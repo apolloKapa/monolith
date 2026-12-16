@@ -2,7 +2,9 @@
 
 mod actions;
 mod app;
+mod chooser;
 mod clip;
+mod compare;
 mod dragout;
 mod convert;
 mod dir;
@@ -10,13 +12,17 @@ mod exif;
 mod fonts;
 mod git;
 mod icons;
+mod inside;
 mod keys;
 mod lan;
 mod marks;
 mod mime;
+mod moves;
 mod net;
 mod open;
+mod phones;
 mod ops;
+mod pace;
 mod places;
 mod preview;
 mod recent;
@@ -29,7 +35,9 @@ mod share;
 mod shots;
 mod skin;
 mod sizes;
+mod sums;
 mod tags;
+mod tidy;
 mod theme;
 mod thumbs;
 mod tree;
@@ -50,6 +58,7 @@ const HELP: &str = "Strata, a file manager
   strata --import DRIVE       offer to copy a camera's photos into Pictures
   strata --autorun DRIVE      ask whether to run a drive's own program
   strata --service     serve org.freedesktop.FileManager1 (started by D-Bus)
+  strata --portal      serve the desktop portal's file chooser (started by D-Bus)
   strata --automount   mount drives as they are plugged in (Settings → Drives turns it on)
   strata --version
   strata --help
@@ -79,7 +88,20 @@ fn main() {
     // (a drive plugged in: what the automount helper asks about)
     let mut ask: Option<(bool, PathBuf)> = None;
     let mut next_ask: Option<bool> = None;
+    // (picking for another app: what it asked, from the portal service (#116))
+    let mut pick: Option<chooser::Ask> = None;
+    let mut next_pick = false;
     for a in std::env::args().skip(1) {
+        if std::mem::take(&mut next_pick) {
+            match chooser::Ask::from_json(&a) {
+                Some(ask) => pick = Some(ask),
+                None => {
+                    eprintln!("strata: --pick: that isn't a request");
+                    std::process::exit(2);
+                }
+            }
+            continue;
+        }
         match a.as_str() {
             "-h" | "--help" => {
                 println!("{HELP}");
@@ -96,6 +118,14 @@ fn main() {
                 }
                 return;
             }
+            "--portal" => {
+                if let Err(e) = chooser::run() {
+                    eprintln!("strata: {e}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            "--pick" => next_pick = true,
             "--automount" => {
                 if let Err(e) = udisks::helper() {
                     eprintln!("strata: {e}");
@@ -118,19 +148,26 @@ fn main() {
             _ if selecting => {
                 let p = util::path_of_uri(&a).unwrap_or_else(|| util::expand(&a));
                 let p = if p.is_absolute() { p } else { std::env::current_dir().unwrap_or_default().join(p) };
-                if let Some(dir) = p.parent().filter(|d| d.is_dir()) {
-                    let place = Place::Dir(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+                if let (Some(dir), Some(name)) = (p.parent().filter(|d| d.is_dir()), p.file_name()) {
+                    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+                    // (the thing itself in its real folder: a link stays the link, not what it
+                    // points to (#100))
+                    select.push(dir.join(name));
+                    let place = Place::Dir(dir);
                     if !start.contains(&place) {
                         start.push(place);
                     }
-                    select.push(std::fs::canonicalize(&p).unwrap_or(p));
                 }
             }
             _ => start.push(place_of(&a)),
         }
     }
+    if let Some(ask) = &pick {
+        start = vec![Place::Dir(ask.folder.clone().filter(|d| d.is_dir()).unwrap_or_else(util::home))];
+    }
+    let title = pick.as_ref().map(|a| a.title.clone()).unwrap_or_else(|| "Strata".into());
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_app_id("strata").with_title("Strata").with_inner_size([1040.0, 680.0]).with_min_inner_size([460.0, 320.0]).with_transparent(true),
+        viewport: egui::ViewportBuilder::default().with_app_id("strata").with_title(title).with_inner_size([1040.0, 680.0]).with_min_inner_size([460.0, 320.0]).with_transparent(true),
         // (Ctrl+C/X/V come as keys: on files they copy and paste files, in a text field app.rs
         // turns them back into the text's own copy and paste)
         clipboard_shortcuts: false,
@@ -143,10 +180,16 @@ fn main() {
     }
     let r = eframe::run_native("strata", options, Box::new(move |cc| {
         let mut app = app::App::new(&cc.egui_ctx, start);
+        if let Some(ask) = pick {
+            app.pick = Some(app::Pick { filter: ask.current, name: ask.name.clone(), ask, replace: None, said: None });
+        }
         app.dragout = dragout_for(cc);
+        if let Some(d) = &app.dragout {
+            d.set_ctx(&cc.egui_ctx);
+        }
         app.reveal(select, props);
         if let Some((import, at)) = ask {
-            app.ask_drive(import, at);
+            app.ask_drive(import, at, &cc.egui_ctx);
         }
         Ok(Box::new(ui::Window(app)))
     }));

@@ -109,6 +109,9 @@ tumbler                   xfce-base/tumbler                  # Thunar's image/vi
 7zip                      app-arch/7zip                      # Strata: zip/7z/rar
 poppler                   app-text/poppler                   # Strata: PDF previews
 udisks2                   sys-fs/udisks                      # Strata: drives
+gvfs-mtp                  sys-fs/simple-mtpfs                # Strata: phones (MTP)
+gvfs-gphoto2              -                                  # Strata: cameras (PTP)
+libarchive                app-arch/libarchive                # Vessel: archives dropped on it (bsdtar)
 ffmpegthumbnailer         media-video/ffmpegthumbnailer
 mission-center            sys-apps/mission-center             # (guru)
 librewolf                 www-client/librewolf                # (librewolf)

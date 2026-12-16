@@ -28,6 +28,11 @@ pub struct State {
     mo: Motion,
     max_scroll: f32,
     glide: crate::draw::Glide,
+    /// the app Enter pins (its place among those shown), ringed; moved by the arrow keys and kept
+    /// in view. Enter took the first in the whole list, scrolled out of sight or not (#224)
+    pub sel: usize,
+    /// the arrows moved it last (the grid follows it); the wheel last: it follows the grid
+    keyed: bool,
 }
 
 impl State {
@@ -35,7 +40,7 @@ impl State {
         let mut apps: Vec<Entry> = crate::launcher::load(crate::launcher::Kind::Apps).into_iter().filter(|e| !e.id.is_empty()).collect();
         apps.sort_by_key(|e| e.name.to_lowercase());
         apps.dedup_by(|a, b| a.id == b.id);
-        State { query: String::new(), apps, icons: crate::icons::Icons::new(text_hex), hover: None, scroll: 0.0, opened: std::time::Instant::now(), mo: Motion::default(), max_scroll: 0.0, glide: Default::default() }
+        State { query: String::new(), apps, icons: crate::icons::Icons::new(text_hex), hover: None, scroll: 0.0, opened: std::time::Instant::now(), mo: Motion::default(), max_scroll: 0.0, glide: Default::default(), sel: 0, keyed: false }
     }
     /// the apps to show: not pinned, matching what's typed (name, or its keywords)
     fn shown(&self, pinned: &[String]) -> Vec<usize> {
@@ -43,11 +48,21 @@ impl State {
         self.apps.iter().enumerate().filter(|(_, e)| !pinned.iter().any(|p| p == &e.id || format!("{p}.desktop") == e.id || p == e.id.trim_end_matches(".desktop")))
             .filter(|(_, e)| q.is_empty() || e.name.to_lowercase().contains(&q) || e.keywords.to_lowercase().contains(&q)).map(|(i, _)| i).collect()
     }
-    /// the first one shown (Enter pins it)
-    pub fn first(&self, pinned: &[String]) -> Option<Entry> { self.shown(pinned).first().map(|&i| self.apps[i].clone()) }
+    /// the one picked (Enter pins it)
+    pub fn first(&self, pinned: &[String]) -> Option<Entry> { let l = self.shown(pinned); l.get(self.sel.min(l.len().saturating_sub(1))).map(|&i| self.apps[i].clone()) }
+    /// the arrows: the pick moved `d` places (a row is COLS), kept in the list
+    pub fn step(&mut self, d: i32, pinned: &[String]) {
+        let n = self.shown(pinned).len();
+        if n == 0 { return; }
+        let to = self.sel as i32 + d;
+        if (0..n as i32).contains(&to) { self.sel = to as usize; }
+        self.keyed = true;
+    }
+    /// a row's worth of places, for the arrows
+    pub const ROW: i32 = COLS as i32;
     pub fn entry(&self, app: &str) -> Option<Entry> { self.apps.iter().find(|e| e.id == app).cloned() }
-    pub fn scroll_by(&mut self, d: f32, notch: bool) { self.glide.to = self.scroll; self.glide.by(d, notch, 0.0, self.max_scroll); self.scroll = self.glide.to; }
-    pub fn typed(&mut self) { self.scroll = 0.0; }
+    pub fn scroll_by(&mut self, d: f32, notch: bool) { self.glide.to = self.scroll; self.glide.by(d, notch, 0.0, self.max_scroll); self.scroll = self.glide.to; self.keyed = false; }
+    pub fn typed(&mut self) { self.scroll = 0.0; self.sel = 0; }
     /// something still easing: more frames
     pub fn moving(&self) -> bool { self.mo.moving || self.glide.moving() }
 }
@@ -107,6 +122,17 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     let cw = gw / COLS as f32;
     let rows = list.len().div_ceil(COLS);
     st.max_scroll = (rows as f32 * CELL_H - gh + 8.0).max(0.0);
+    st.sel = st.sel.min(list.len().saturating_sub(1));
+    // (the pick kept in view as the arrows move it; the grid scrolled by the wheel: the pick
+    // moved onto a row that shows)
+    let top = (st.sel / COLS) as f32 * CELL_H;
+    if st.keyed {
+        if top < st.scroll { st.scroll = top; }
+        if top + CELL_H > st.scroll + gh { st.scroll = top + CELL_H - gh + 8.0; }
+    } else if !list.is_empty() && (top < st.scroll - 1.0 || top + CELL_H > st.scroll + gh + 1.0) {
+        let row = ((st.scroll / CELL_H).ceil() as usize).min((rows.max(1) - 1) as usize);
+        st.sel = (row * COLS + st.sel % COLS).min(list.len() - 1);
+    }
     st.scroll = st.scroll.clamp(0.0, st.max_scroll);
     if (st.glide.to - st.scroll).abs() > 0.01 { st.glide.go(st.scroll, false); }
     let sy = st.glide.now();
@@ -131,6 +157,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
                 let hot = st.hover.as_ref() == Some(&Hit::App(e.id.clone()));
                 let hk = st.mo.to(id(&format!("dph {}", e.id), 0), hot as u8 as f32, 140.0, OUT_CUBIC);
                 if hk > 0.01 { Painter::pill(&mut lm, (ax + 2.0) * s, (ay + 2.0) * s, (cw - 4.0) * s, (CELL_H - 4.0) * s, 12.0_f32.min(r) * s, alpha(crate::draw::lerp(high, highest, 0.5), hk * arrive)); }
+                // (the one Enter pins: ringed)
+                if k == st.sel { crate::prefs::boxed(&mut lm, ax + 2.0, ay + 2.0, cw - 4.0, CELL_H - 4.0, 12.0_f32.min(r), Color::TRANSPARENT, 2.0, alpha(accent, 0.8 * arrive), s); }
                 let isz = 38.0 * (1.0 + 0.08 * hk);
                 crate::launcher::app_icon(p, &mut st.icons, &mut lm, e, (ax + cw / 2.0) * s, (ay + 32.0) * s, isz * s, s);
                 let mut name = e.name.clone();

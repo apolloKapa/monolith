@@ -60,6 +60,21 @@ pub struct Extras<B: Backend + 'static> {
     /// the pointer moved by hand since Bedrock started: screens coming on no longer put it on the
     /// main one
     pub pointer_moved: bool,
+    /// the mouse buttons held, by device: the same button held on two mice is one press for
+    /// the apps and grabs, let go when the last lets go of it (#731)
+    pub buttons_held: std::collections::HashSet<(String, u32)>,
+    /// the keys each keyboard holds (by device and key code), as buttons_held (#713)
+    pub keys_held: std::collections::HashSet<(String, u32)>,
+    /// touchscreens' and pens' own screens (by device), from udev (#80)
+    pub device_screens: std::collections::HashMap<String, String>,
+    /// the pointer picture the mouse's app asked for, and whether a pen's is shown in its place
+    /// (#428)
+    pub mouse_image: Option<smithay::input::pointer::CursorImageStatus>,
+    pub pen_image: bool,
+    /// the touchscreens there now (by device) (#711)
+    pub touch_devices: std::collections::HashSet<String>,
+    /// where each pen was last (#427)
+    pub pen_at: std::collections::HashMap<smithay::backend::input::TabletToolDescriptor, smithay::utils::Point<f64, smithay::utils::Logical>>,
 }
 
 impl<B: Backend + 'static> std::fmt::Debug for Extras<B> {
@@ -84,6 +99,13 @@ impl<B: Backend + 'static> Extras<B> {
             idle_inhibit: IdleInhibitManagerState::new::<AnvilState<B>>(dh),
             inhibitors: Vec::new(),
             pointer_moved: false,
+            buttons_held: Default::default(),
+            keys_held: Default::default(),
+            device_screens: Default::default(),
+            pen_at: Default::default(),
+            mouse_image: None,
+            pen_image: false,
+            touch_devices: Default::default(),
         }
     }
 

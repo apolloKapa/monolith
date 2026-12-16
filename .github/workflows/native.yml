@@ -2,6 +2,8 @@
 # monolith-bar-x86_64-linux (+ .sha256), which the installer downloads (install/modules/native.sh).
 # Strata, the file manager (monolith/native/strata), the same way: strata-x86_64-linux (+ .sha256),
 # downloaded by install/modules/files.sh.
+# Vessel, the launcher for games and apps outside Steam (monolith/native/vessel), the same way:
+# vessel-x86_64-linux (+ .sha256), downloaded by install/modules/vessel.sh and its get.sh.
 # Built on an older Ubuntu so the one program runs on any current glibc (Arch, Gentoo, ...); it
 # links only glibc, libxkbcommon and PAM.
 # Bedrock, the compositor (monolith/native/bedrock): bedrock-x86_64-linux (+ .sha256), downloaded by
@@ -69,6 +71,21 @@ jobs:
           strip strata-x86_64-linux
           sha256sum strata-x86_64-linux > strata-x86_64-linux.sha256
           gh release upload "$TAG" strata-x86_64-linux strata-x86_64-linux.sha256 --clobber -R "$GITHUB_REPOSITORY"
+      - name: Build Vessel
+        working-directory: monolith/native/vessel
+        run: cargo build --release --locked
+      - name: Check Vessel runs
+        working-directory: monolith/native/vessel
+        run: ./target/release/vessel --version
+      - name: Attach Vessel to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd monolith/native/vessel/target/release
+          cp vessel vessel-x86_64-linux
+          strip vessel-x86_64-linux
+          sha256sum vessel-x86_64-linux > vessel-x86_64-linux.sha256
+          gh release upload "$TAG" vessel-x86_64-linux vessel-x86_64-linux.sha256 --clobber -R "$GITHUB_REPOSITORY"
 
   bedrock:
     runs-on: ubuntu-latest

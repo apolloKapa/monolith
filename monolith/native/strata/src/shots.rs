@@ -191,6 +191,38 @@ impl Bench<'_> {
         self.h.step();
     }
 
+    /// a key as the window gets it: through App::raw_input first (the path bar's Tab and Escape)
+    fn hooked_key(&mut self, key: Key) {
+        for pressed in [true, false] {
+            self.h.input_mut().events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        }
+        let ctx = self.h.ctx.clone();
+        let mut raw = std::mem::take(self.h.input_mut());
+        self.app(|a| a.raw_input(&ctx, &mut raw));
+        *self.h.input_mut() = raw;
+        self.h.step();
+        self.h.step();
+    }
+
+    fn typed_path(&self) -> Option<String> {
+        self.app(|a| {
+            let id = a.active();
+            a.pane(id).unwrap().edit_path.as_ref().map(|(t, _)| t.clone())
+        })
+    }
+
+    /// the menus open now are all inside the window; how many there are
+    fn menus_inside(&self, what: &str) -> usize {
+        let screen = self.h.ctx.content_rect();
+        self.h.ctx.memory(|m| {
+            let open: Vec<egui::Rect> = m.layer_ids().filter(|l| l.order == egui::Order::Foreground && m.areas().is_visible(l)).filter_map(|l| m.area_rect(l.id)).collect();
+            for r in &open {
+                assert!(screen.expand(0.5).contains_rect(*r), "{what}: a menu at {r:?} is not inside {screen:?}");
+            }
+            open.len()
+        })
+    }
+
     fn close_menus(&mut self) {
         self.key(Modifiers::NONE, Key::Escape);
         self.h.event(Event::PointerGone);
@@ -209,6 +241,227 @@ fn guard() -> Option<(PathBuf, PathBuf)> {
         assert!(p.starts_with(&root), "{v} must be inside {}", root.display());
     }
     Some((out, util::home()))
+}
+
+/// the Convert to menu on a video and on a song, with everything they can become
+#[test]
+#[ignore]
+fn convert_menus() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let mut b = Bench::new(1040.0, 900.0, &out);
+    b.wait(200);
+    b.settled();
+    for (folder, file, shot) in [("Videos", "holiday.mp4", "c1-video"), ("Music", "demo.mp3", "c2-song")] {
+        let p = b.at(folder);
+        b.click(p);
+        b.key(Modifiers::NONE, Key::Enter);
+        b.settled();
+        assert_eq!(b.here(), home.join(folder));
+        let p = b.at(file);
+        b.right_click(p);
+        b.wait(80);
+        b.h.get_by_label("Convert to").hover();
+        b.wait(400);
+        b.shot(shot);
+        b.key(Modifiers::NONE, Key::Escape);
+        b.wait(100);
+        b.key(Modifiers::ALT, Key::ArrowUp);
+        b.settled();
+    }
+}
+
+/// icons in the theme's colour: none, folders, every icon; and the setting
+#[test]
+#[ignore]
+fn icon_tint() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let _ = home;
+    let mut b = Bench::new(1040.0, 640.0, &out);
+    b.wait(200);
+    b.settled();
+    for (k, name) in ["tint0-none", "tint1-folders", "tint2-all"].iter().enumerate() {
+        b.app(|a| a.sh.settings.icon_tint = k as u8);
+        b.wait(150);
+        b.settled();
+        if k == 2 {
+            let p = b.at("Documents");
+            b.click(p);
+            b.key(Modifiers::NONE, Key::Enter);
+            b.settled();
+            b.wait(300);
+        }
+        b.shot(name);
+    }
+    b.key(Modifiers::COMMAND, Key::Comma);
+    b.wait(300);
+    b.shot("tint3-settings");
+}
+
+/// Settings as pages (each one shot), and every file icon in the theme's colour
+#[test]
+#[ignore]
+fn settings_pages() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let dir = home.join("Tinted");
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in ["app.exe", "disc.iso", "tool.AppImage", "notes.txt", "song.mp3", "film.mkv", "sheet.ods", "code.rs"] {
+        std::fs::write(dir.join(n), b"x").unwrap();
+    }
+    let mut b = Bench::new(1100.0, 760.0, &out);
+    b.wait(200);
+    b.settled();
+    b.app(|a| a.sh.settings.icon_tint = 2);
+    let p = b.at("Tinted");
+    b.click(p);
+    b.key(Modifiers::NONE, Key::Enter);
+    b.settled();
+    b.wait(300);
+    b.shot("sp0-files-tinted");
+    b.key(Modifiers::COMMAND, Key::Comma);
+    b.wait(300);
+    for (i, page) in crate::ui::SETTING_PAGES.iter().enumerate() {
+        b.h.get_by_role_and_label(egui::accesskit::Role::Tab, page).click();
+        b.wait(250);
+        b.shot(&format!("sp{}-{}", i + 1, page.to_lowercase().replace(' ', "-")));
+    }
+    // (off: the icon set's own colours)
+    b.h.get_by_role_and_label(egui::accesskit::Role::Tab, "Icons").click();
+    b.wait(200);
+    b.h.get_by_label("Icons in the theme's colour").click();
+    b.wait(300);
+    b.shot("sp-icons-off");
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(300);
+    b.shot("sp-files-untinted");
+}
+
+/// a highlight colours the file's own icon (not a box behind it); a picture with a preview gets
+/// a frame in the colour
+#[test]
+#[ignore]
+fn highlight_colours_the_icon() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let mut b = Bench::new(1040.0, 560.0, &out);
+    b.wait(200);
+    b.settled();
+    let p = b.at("Music");
+    b.click(p);
+    b.key(Modifiers::NONE, Key::Enter);
+    b.settled();
+    for (name, colour) in [("demo.mp3", "Yellow"), ("Night Drive", "Teal"), ("loop.ogg", "Pink")] {
+        let p = b.at(name);
+        b.right_click(p);
+        b.wait(80);
+        b.h.get_by_label("Highlight").hover();
+        b.wait(300);
+        b.h.get_by_label(colour).click();
+        b.wait(200);
+    }
+    b.key(Modifiers::NONE, Key::Escape);
+    b.settled();
+    b.wait(300);
+    b.shot("hl1-music");
+    let got = b.app(|a| a.sh.marks.get(&home.join("Music/demo.mp3")).and_then(|m| m.colour.clone()));
+    assert_eq!(got.as_deref(), Some("Yellow"));
+    b.app(|a| a.sh.settings.view = crate::settings::View::List);
+    b.settled();
+    b.wait(200);
+    b.shot("hl2-list");
+}
+
+/// the tidying and editing added in 8.0.4: Edit, Checksum, an archive opened like a folder,
+/// copies, what fills a folder, Trim
+#[test]
+#[ignore]
+fn tidy_and_edit() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    std::fs::copy(home.join("Pictures/photo-1.jpg"), home.join("Pictures/photo-1 copy.jpg")).unwrap();
+    std::fs::create_dir_all(home.join("Pictures/old")).unwrap();
+    std::fs::copy(home.join("Pictures/photo-1.jpg"), home.join("Pictures/old/IMG_0001.jpg")).unwrap();
+    let mut b = Bench::new(1040.0, 760.0, &out);
+    b.wait(200);
+    b.settled();
+    let go = |b: &mut Bench, name: &str| {
+        let p = b.at(name);
+        b.click(p);
+        b.key(Modifiers::NONE, Key::Enter);
+        b.settled();
+    };
+    // Edit on a photo
+    go(&mut b, "Pictures");
+    let p = b.at("photo-2.jpg");
+    b.right_click(p);
+    b.wait(80);
+    b.h.get_by_label("Edit").hover();
+    b.wait(400);
+    b.shot("t1-edit-menu");
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(100);
+    // copies in Pictures: the two of photo-1 ticked, the oldest kept
+    b.app(|a| {
+        let here = a.tabs[a.tab].panes[0].place.dir().unwrap().to_path_buf();
+        a.perform(crate::app::Action::FindCopies(here), &egui::Context::default());
+    });
+    b.until("the copies were found", |a| matches!(&a.dialog, Some(crate::app::Dialog::Copies { hunt, .. }) if hunt.got.lock().unwrap().is_some()));
+    b.wait(300);
+    b.shot("t2-copies");
+    let n = b.app(|a| match &a.dialog { Some(crate::app::Dialog::Copies { ticked, .. }) => ticked.len(), _ => 0 });
+    assert_eq!(n, 2, "two of the three photo-1s ticked");
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(200);
+    // Checksum in Properties
+    let p = b.at("photo-2.jpg");
+    b.click(p);
+    b.key(Modifiers::ALT, Key::Enter);
+    b.wait(200);
+    b.h.get_by_label("Checksum").click();
+    b.until("the checksums were read", |a| matches!(&a.dialog, Some(crate::app::Dialog::Properties(p)) if p.sums.as_ref().is_some_and(|s| s.got.lock().unwrap().is_some())));
+    let sha = b.app(|a| match &mut a.dialog {
+        Some(crate::app::Dialog::Properties(p)) => {
+            let s = p.sums.as_ref().unwrap().got.lock().unwrap().clone().unwrap().unwrap();
+            p.pasted = s[0].to_uppercase();
+            s[0].clone()
+        }
+        _ => String::new(),
+    });
+    assert_eq!(sha.len(), 64);
+    b.wait(300);
+    b.shot("t3-checksum");
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(200);
+    // an archive opened like a folder
+    b.key(Modifiers::ALT, Key::ArrowUp);
+    b.settled();
+    go(&mut b, "Downloads");
+    go(&mut b, "papers.zip");
+    b.until("the archive was opened", |a| a.tabs[a.tab].panes[0].place.dir().is_some_and(|d| d.ends_with("papers.zip")));
+    b.settled();
+    b.wait(300);
+    b.shot("t4-archive");
+    let inside: Vec<String> = b.app(|a| a.tabs[a.tab].panes[0].entries.iter().map(|e| e.name.clone()).collect());
+    assert!(inside.contains(&"budget.csv".to_string()) && inside.contains(&"notes.txt".to_string()), "{inside:?}");
+    b.key(Modifiers::ALT, Key::ArrowUp);
+    b.settled();
+    assert_eq!(b.here(), home.join("Downloads"), "up from an archive: where it is");
+    // what fills home
+    b.key(Modifiers::ALT, Key::ArrowUp);
+    b.settled();
+    b.app(|a| a.perform(crate::app::Action::WhatFills((a.tab, 0), a.tabs[a.tab].panes[0].place.dir().unwrap().to_path_buf()), &egui::Context::default()));
+    b.until("home was measured", |a| matches!(&a.dialog, Some(crate::app::Dialog::Fills { survey, .. }) if survey.got.lock().unwrap().is_some()));
+    b.wait(300);
+    b.shot("t5-what-fills");
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(200);
+    // Trim on a song
+    go(&mut b, "Music");
+    let p = b.at("demo.mp3");
+    b.right_click(p);
+    b.wait(80);
+    b.h.get_by_label("Edit").hover();
+    b.wait(300);
+    b.h.get_by_label("Trim…").click();
+    b.wait(300);
+    b.shot("t6-trim");
 }
 
 #[test]
@@ -342,6 +595,9 @@ fn shots() {
     b.wait(100);
     b.settled();
     assert!(home.join("Music/sticker.png").is_file() && !home.join("Pictures/sticker.png").exists(), "dragged across");
+    // (the other windows told, to show it at once (#118))
+    let note = std::fs::read_to_string(crate::moves::dir().join("last")).unwrap_or_default();
+    assert!(note.contains("Music/sticker.png"), "{note}");
 
     // the same name already there: a question
     std::fs::write(home.join("Pictures/sticker.png"), b"another").unwrap();
@@ -349,7 +605,8 @@ fn shots() {
     assert!(b.app(|a| matches!(a.dialog, Some(Dialog::Conflict { .. }))));
     b.wait(200);
     b.shot("13-conflict");
-    b.h.get_by_label("Keep both").click();
+    // (Keep both is each one's answer at first)
+    b.h.get_by_label("Go on").click();
     b.wait(100);
     b.settled();
     assert!(home.join("Music/sticker (1).png").is_file(), "both kept");
@@ -454,7 +711,7 @@ fn shots() {
     b.act(Action::OpenWithAsk(vec![home.join("Pictures/photo-2.jpg")], "image/jpeg".into()));
     b.wait(300);
     b.shot("23-open-with");
-    b.h.get_by_label("Cancel").click();
+    b.h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
     b.wait(60);
 
     // about
@@ -473,6 +730,9 @@ fn shots() {
     b.wait(400);
     b.shot("25-settings");
     let hidden = b.app(|a| a.sh.settings.hidden);
+    // (Settings has pages: the switch is on Files)
+    b.h.get_by_role_and_label(egui::accesskit::Role::Tab, "Files").click();
+    b.wait(200);
     b.h.get_by_label("Show hidden files").scroll_to_me();
     b.wait(300);
     b.h.get_by_label("Show hidden files").click();
@@ -480,11 +740,15 @@ fn shots() {
     b.shot("26-settings-switching");
     b.wait(300);
     assert_eq!(b.app(|a| a.sh.settings.hidden), !hidden, "the switch turned hidden files on");
+    b.h.get_by_role_and_label(egui::accesskit::Role::Tab, "Look").click();
+    b.wait(200);
     b.h.get_by_label("A list").scroll_to_me();
     b.wait(300);
     b.h.get_by_label("A list").click();
     b.wait(400);
     assert_eq!(b.app(|a| a.sh.settings.view), crate::settings::View::List);
+    b.h.get_by_role_and_label(egui::accesskit::Role::Tab, "Drives").click();
+    b.wait(200);
     b.h.get_by_label("Mount drives when they're plugged in").scroll_to_me();
     b.wait(400);
     b.shot("27-settings-drives");
@@ -895,12 +1159,24 @@ fn features2() {
     b.app(|a| if let Some(crate::app::Dialog::Properties(p)) = &mut a.dialog { p.tab = 1 });
     b.wait(300);
     b.shot("g05-rights");
+    // (changed in a job, away from the window, and looked at again after (#492))
+    {
+        use std::os::unix::fs::PermissionsExt;
+        b.h.get_by_label("Can be run as a program").click();
+        b.settled();
+        b.wait(300);
+        let m = std::fs::metadata(pics.join("photo-2.jpg")).unwrap().permissions().mode();
+        assert!(m & 0o100 != 0, "{m:o}");
+        let seen = b.app(|a| if let Some(crate::app::Dialog::Properties(p)) = &a.dialog { p.rights.lock().unwrap().as_ref().map(|s| s.items[0].mode) } else { None });
+        assert_eq!(seen, Some(m), "looked at again");
+        std::fs::set_permissions(pics.join("photo-2.jpg"), std::fs::Permissions::from_mode(m & !0o111)).unwrap();
+    }
     b.key(Modifiers::NONE, Key::Escape);
     b.wait(100);
 
     // a song's tags, changed
     let song = home.join("Music/demo.mp3");
-    b.act(Action::WriteTags(song.clone(), vec!["Night Song".into(), "The Band".into(), String::new(), String::new(), "3".into(), String::new(), String::new(), String::new()]));
+    b.act(Action::WriteTags(song.clone(), vec!["Night Song".into(), "The Band".into(), String::new(), String::new(), "3".into(), String::new(), String::new(), String::new()], None));
     b.settled();
     let tags = crate::tags::read(&song).unwrap();
     assert_eq!((tags[0].as_str(), tags[1].as_str()), ("Night Song", "The Band"));
@@ -940,9 +1216,13 @@ fn features2() {
     b.close_menus();
 
     // keys: Select everything set to Ctrl+Shift+A
-    b.app(|a| a.sh.recording = Some("select_all"));
     b.act(Action::Settings);
     b.wait(200);
+    // (the keys are on their own page of Settings)
+    b.h.get_by_role_and_label(egui::accesskit::Role::Tab, "Keys").click();
+    b.wait(200);
+    b.app(|a| a.sh.recording = Some("select_all"));
+    b.wait(100);
     b.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
     b.wait(100);
     assert_eq!(b.app(|a| a.sh.settings.keys.get("select_all").cloned()), Some("Ctrl+Shift+A".into()));
@@ -961,15 +1241,23 @@ fn features2() {
     b.act(Action::NewTab(Place::Dir(home.join("Music"))));
     b.wait(600);
     b.shot("g08-tree");
-    let (kept, front) = crate::marks::load_tabs();
-    assert_eq!(kept.len(), 2, "{kept:?}");
-    assert_eq!(front, 1);
+    let kept = crate::marks::load_tabs().unwrap();
+    assert_eq!(kept.tabs.len(), 2, "{kept:?}");
+    assert_eq!(kept.front, 1);
+    // (a split tab kept with both its sides (#102))
+    b.act(Action::Split);
+    b.wait(300);
+    let kept = crate::marks::load_tabs().unwrap();
+    assert!(kept.splits[1].is_some(), "{kept:?}");
+    b.act(Action::Split);
+    b.wait(300);
 
     // a camera plugged in: its photos copied into Pictures
     let cam = home.join("cam");
     std::fs::create_dir_all(cam.join("DCIM/100CAM")).unwrap();
     std::fs::copy(pics.join("photo-2.jpg"), cam.join("DCIM/100CAM/IMG_0001.jpg")).unwrap();
-    b.app(|a| a.ask_drive(true, cam.clone()));
+    let ctx = b.h.ctx.clone();
+    b.app(|a| a.ask_drive(true, cam.clone(), &ctx));
     b.wait(300);
     b.shot("g09-import");
     b.h.get_by_label("Copy them").click();
@@ -1078,4 +1366,1064 @@ fn perf() {
         b.key(Modifiers::NONE, Key::Escape);
         b.shot(&format!("perf-{n}"));
     }
+}
+
+/// 8.0.4's everyday things: a path step copied (and the folders above, Tab, Escape), copy to the
+/// other side, the conflict question one by one, the copies list, the quick look's zoom, a closed
+/// tab opened again
+#[test]
+#[ignore]
+fn everyday() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    use egui::accesskit::Role;
+    let pics = home.join("Pictures");
+    let deep = home.join("Documents/Old stuff/2019/Trips/Summer in the mountains/Day one/Photos");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::create_dir_all(pics.join("Sorted/inside")).unwrap();
+    // (a see-through picture, bigger than the quick look: a ring, stripes in it)
+    let img = image::RgbaImage::from_fn(1600, 1200, |x, y| {
+        let (dx, dy) = (x as f32 - 800.0, y as f32 - 600.0);
+        let d = (dx * dx + dy * dy).sqrt();
+        if (300.0..520.0).contains(&d) { image::Rgba([if (x / 8) % 2 == 0 { 240 } else { 40 }, 120, 200, 255]) } else { image::Rgba([0, 0, 0, 0]) }
+    });
+    img.save(pics.join("clear.png")).unwrap();
+    let mut b = Bench::new(1100.0, 720.0, &out);
+    b.wait(200);
+    b.settled();
+
+    // a deep folder: the first steps make way ("…"); a step right-clicked, its path copied there
+    b.go(&deep);
+    b.wait(200);
+    b.shot("q01-deep-path");
+    b.h.get_by_role_and_label(Role::Link, "Day one").click_secondary();
+    b.wait(200);
+    b.shot("q02-step-menu");
+    b.h.get_by_label("Copy the path").click();
+    b.until("the path was copied", |a| a.sh.toast.as_ref().is_some_and(|t| t.text.contains("Day one")));
+    assert_eq!(crate::clip::test_text(), Some(deep.parent().unwrap().to_string_lossy().into_owned()));
+    assert_eq!(b.here(), deep, "copying a step's path doesn't go there");
+    b.wait(200);
+    b.shot("q03-copied");
+    b.h.get_by_label("The folders above").click();
+    b.wait(250);
+    b.shot("q04-folders-above");
+    // (the side bar has a Documents too: the one in the list)
+    b.h.query_all_by_label("Documents").find(|n| n.rect().top() < 120.0 && n.rect().left() > 290.0).expect("Documents in the list").click();
+    b.settled();
+    assert_eq!(b.here(), home.join("Documents"));
+
+    // Ctrl+L: Tab completes a folder; several: listed; Escape goes back, the selection kept
+    b.go(&home);
+    b.click(b.at("Music"));
+    assert_eq!(b.selected(), ["Music"]);
+    b.key(Modifiers::COMMAND, Key::L);
+    b.wait(100);
+    b.type_text("~/Mu");
+    b.hooked_key(Key::Tab);
+    assert_eq!(b.typed_path().as_deref(), Some("~/Music/"));
+    b.type_text("ni");
+    b.hooked_key(Key::Tab);
+    assert_eq!(b.typed_path().as_deref(), Some("~/Music/Night Drive/"), "any case");
+    b.key(Modifiers::COMMAND, Key::A);
+    b.type_text("~/P");
+    b.hooked_key(Key::Tab);
+    b.wait(150);
+    assert_eq!(b.typed_path().as_deref(), Some("~/P"));
+    assert_eq!(b.app(|a| a.tabs[0].panes[0].completions.clone()), ["Pictures", "Projects"]);
+    b.shot("q05-tab-several");
+    b.hooked_key(Key::Escape);
+    b.wait(100);
+    assert_eq!(b.typed_path(), None);
+    assert_eq!(b.here(), home, "Escape doesn't go anywhere");
+    assert_eq!(b.selected(), ["Music"], "…and leaves the selection");
+
+    // side by side: copy to the other side, asked first; the clipboard kept; shown there after
+    b.go(&pics);
+    b.click(b.at("logo.svg"));
+    b.key(Modifiers::COMMAND, Key::C);
+    b.key(Modifiers::NONE, Key::F3);
+    b.settled();
+    b.go(&pics.join("Sorted"));
+    b.key(Modifiers::NONE, Key::Tab);
+    b.wait(100);
+    assert_eq!(b.app(|a| a.active()), (0, 0));
+    b.click(b.at("photo-1.jpg"));
+    b.button(b.at("photo-2.jpg"), PointerButton::Primary, Modifiers::COMMAND);
+    assert_eq!(b.selected(), ["photo-1.jpg", "photo-2.jpg"]);
+    b.right_click(b.at("photo-2.jpg"));
+    b.wait(250);
+    b.shot("q06-other-side-menu");
+    b.h.get_by_label("Copy to the other side…").click();
+    b.wait(250);
+    assert!(b.app(|a| matches!(a.dialog, Some(Dialog::SendOver { .. }))));
+    b.shot("q07-asked");
+    b.key(Modifiers::NONE, Key::Enter);
+    b.settled();
+    b.wait(200);
+    assert!(pics.join("Sorted/photo-1.jpg").is_file() && pics.join("Sorted/photo-2.jpg").is_file() && pics.join("photo-1.jpg").is_file());
+    assert_eq!(b.app(|a| a.sh.clip.paths.clone()), [pics.join("logo.svg")], "the clipboard is kept");
+    let there: Vec<String> = b.app(|a| a.tabs[0].panes[1].selection().into_iter().map(|e| e.name).collect());
+    assert_eq!(there, ["photo-1.jpg", "photo-2.jpg"], "shown on the other side");
+    b.shot("q08-sent");
+
+    // again, with photo-3: two are there now (one of them a different picture): each its own answer
+    std::fs::copy(pics.join("photo-4.jpg"), pics.join("Sorted/photo-1.jpg")).unwrap();
+    b.button(b.at("photo-3.jpg"), PointerButton::Primary, Modifiers::COMMAND);
+    b.key(Modifiers::SHIFT, Key::F5);
+    b.wait(150);
+    b.key(Modifiers::NONE, Key::Enter);
+    b.wait(300);
+    assert_eq!(b.app(|a| match &a.dialog { Some(Dialog::Conflict { clashes, .. }) => clashes.len(), _ => 0 }), 2);
+    b.until("both pictures are shown", |a| a.sh.thumbs.ready() >= 4);
+    b.wait(300);
+    b.shot("q09-conflict");
+    b.app(|a| {
+        if let Some(Dialog::Conflict { clashes, .. }) = &mut a.dialog {
+            clashes[0].choice = crate::ops::Conflict::Replace;
+            clashes[1].choice = crate::ops::Conflict::Skip;
+        }
+    });
+    b.wait(250);
+    b.shot("q10-conflict-picked");
+    b.h.get_by_label("Go on").click();
+    b.settled();
+    let len = |p: &Path| std::fs::metadata(p).unwrap().len();
+    assert_eq!(len(&pics.join("Sorted/photo-1.jpg")), len(&pics.join("photo-1.jpg")), "replaced");
+    assert!(pics.join("Sorted/photo-3.jpg").is_file() && !pics.join("Sorted/photo-2 (1).jpg").exists());
+
+    // the copies list: one paused on its way, one that failed, the ones done
+    let big = home.join("Videos/big.bin");
+    std::fs::File::create(&big).unwrap().set_len(512 << 20).unwrap();
+    let ctx = b.h.ctx.clone();
+    b.app(|a| {
+        let j = crate::ops::transfer(&ctx, vec![big.clone()], home.join("Downloads"), crate::ops::Conflict::KeepBoth, false);
+        j.paused.store(true, std::sync::atomic::Ordering::Relaxed);
+        a.sh.jobs.push(j);
+    });
+    b.act(Action::Transfer { sources: vec![pics.join("Sorted")], dest: pics.join("Sorted/inside"), moving: false });
+    b.until("the failed copy ended", |a| a.sh.finished.iter().any(|f| f.error.is_some()));
+    b.wait(1200);
+    b.h.get_by_label("All the work going on, and the copies done").click();
+    b.wait(300);
+    b.shot("q11-copies-list");
+    b.h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+    b.until("the big copy stopped", |a| a.sh.jobs.is_empty());
+    assert!(!home.join("Downloads/big.bin").exists(), "a stopped copy leaves nothing half done");
+    b.app(|a| a.sh.jobs_open = true);
+    b.wait(300);
+    b.shot("q12-copies-done");
+    b.app(|a| a.sh.jobs_open = false);
+    std::fs::remove_file(&big).unwrap();
+
+    // the quick look: checks behind a see-through picture, its own pixels, dragged about
+    b.key(Modifiers::NONE, Key::F3);
+    b.settled();
+    b.click(b.at("clear.png"));
+    b.app(|a| a.sh.settings.look_checker = true);
+    b.key(Modifiers::NONE, Key::Space);
+    b.until("the picture is read", |a| a.preview.as_ref().is_some_and(|p| matches!(p.shown, crate::preview::Shown::Picture { .. })));
+    b.wait(300);
+    b.shot("q13-look-checks");
+    b.key(Modifiers::NONE, Key::Num1);
+    b.wait(300);
+    assert_eq!(b.app(|a| a.preview.as_ref().unwrap().zoom), Some(1.0));
+    b.shot("q14-look-own-pixels");
+    b.drag(pos2(550.0, 360.0), pos2(750.0, 460.0), PointerButton::Primary);
+    b.wait(200);
+    assert!(b.app(|a| a.preview.as_ref().unwrap().pan.length() > 50.0));
+    b.shot("q15-look-dragged");
+    b.key(Modifiers::NONE, Key::Num0);
+    assert_eq!(b.app(|a| a.preview.as_ref().unwrap().zoom), None);
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(200);
+    // (three selected: the arrows go through those only, the selection kept; the zoom kept too)
+    b.click(b.at("photo-1.jpg"));
+    b.button(b.at("photo-3.jpg"), PointerButton::Primary, Modifiers::COMMAND);
+    b.button(b.at("photo-5.jpg"), PointerButton::Primary, Modifiers::COMMAND);
+    b.app(|a| a.sh.settings.look_keep_zoom = true);
+    b.key(Modifiers::NONE, Key::Space);
+    b.wait(200);
+    let shown = |b: &Bench| b.app(|a| a.preview.as_ref().map(|p| p.entry.name.clone()).unwrap_or_default());
+    assert_eq!(shown(&b), "photo-5.jpg", "the one clicked last");
+    b.key(Modifiers::NONE, Key::Num1);
+    b.key(Modifiers::NONE, Key::ArrowLeft);
+    b.wait(300);
+    assert_eq!(shown(&b), "photo-3.jpg", "photo-4 is passed by");
+    assert_eq!(b.selected().len(), 3, "the selection is kept");
+    assert_eq!(b.app(|a| a.preview.as_ref().unwrap().zoom), Some(1.0), "the zoom is kept");
+    b.shot("q16-look-the-selected");
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(200);
+
+    // a closed tab opened again: its folder and what was selected
+    b.key(Modifiers::COMMAND, Key::T);
+    b.settled();
+    b.go(&home.join("Music"));
+    b.click(b.at("demo.mp3"));
+    b.key(Modifiers::COMMAND, Key::W);
+    b.wait(200);
+    assert_eq!(b.app(|a| (a.tabs.len(), a.sh.closed)), (1, 1));
+    b.key(Modifiers::COMMAND, Key::T);
+    b.settled();
+    b.right_click(pos2(190.0 + 60.0, 46.0 + 15.0));
+    b.wait(250);
+    b.shot("q17-tab-menu");
+    b.close_menus();
+    b.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
+    b.settled();
+    b.wait(200);
+    assert_eq!(b.here(), home.join("Music"));
+    assert_eq!(b.selected(), ["demo.mp3"]);
+    assert_eq!(b.app(|a| (a.tabs.len(), a.sh.closed)), (3, 0));
+    b.shot("q18-reopened");
+
+    // Settings → Files: the quick look's two
+    b.key(Modifiers::COMMAND, Key::Comma);
+    b.wait(250);
+    b.h.get_by_role_and_label(Role::Tab, "Files").click();
+    b.wait(250);
+    b.h.get_by_label("Keep the zoom from photo to photo").scroll_to_me();
+    b.wait(250);
+    b.shot("q19-settings-files");
+}
+
+/// 8.0.4's searches and sides: a search narrowed by kind and date, kept in the side bar and run
+/// again; two folders compared (and looked inside); the line between them dragged
+#[test]
+#[ignore]
+fn searches_and_sides() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let pics = home.join("Pictures");
+    let backup = pics.join("Backup");
+    std::fs::create_dir_all(&backup).unwrap();
+    std::fs::copy(pics.join("photo-1.jpg"), backup.join("photo-1.jpg")).unwrap();
+    // (the same size, a byte changed; and one cut short)
+    let mut b2 = std::fs::read(pics.join("photo-2.jpg")).unwrap();
+    let mid = b2.len() / 2;
+    b2[mid] ^= 0xff;
+    std::fs::write(backup.join("photo-2.jpg"), &b2).unwrap();
+    let b3 = std::fs::read(pics.join("photo-3.jpg")).unwrap();
+    std::fs::write(backup.join("photo-3.jpg"), &b3[..b3.len() / 2]).unwrap();
+    std::fs::write(backup.join("only in the backup.txt"), "x").unwrap();
+    let before: Vec<(String, u64)> = std::fs::read_dir(&backup).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().unwrap().len())).collect();
+    let mut b = Bench::new(1100.0, 720.0, &out);
+    b.wait(200);
+    b.settled();
+
+    // a search from home: "photo", narrowed to pictures from the last 7 days
+    b.key(Modifiers::COMMAND, Key::F);
+    b.type_text("photo");
+    b.wait(600);
+    b.h.get_by_label("Narrow it: kind, date, size").click();
+    b.wait(250);
+    b.shot("s01-narrow");
+    b.app(|a| {
+        let p = &mut a.tabs[0].panes[0];
+        p.filters = crate::search::Filters { kind: 2, when: 2, size: 0 };
+    });
+    b.close_menus();
+    b.until("the search found them", |a| a.tabs[0].panes[0].search.as_ref().is_some_and(|s| s.done && s.filters.kind == 2));
+    b.wait(400);
+    let found: Vec<String> = b.app(|a| a.tabs[0].panes[0].shown.iter().map(|&i| a.tabs[0].panes[0].entries[i].name.clone()).collect());
+    assert!(found.iter().all(|n| n.starts_with("photo-") && n.ends_with(".jpg")) && found.len() >= 6, "{found:?}");
+    b.shot("s02-narrowed");
+    // (kept by name in the side bar, cleared, then run again from there)
+    b.h.get_by_label("Keep this search…").click();
+    b.wait(250);
+    b.shot("s03-keep");
+    b.key(Modifiers::NONE, Key::Enter);
+    b.wait(250);
+    let name = b.app(|a| a.sh.searches.first().map(|s| s.name.clone())).expect("kept");
+    assert!(name.starts_with("“photo”, pictures, the last 7 days in "), "{name}");
+    b.h.get_by_label("Clear").click();
+    b.wait(250);
+    assert!(b.app(|a| a.tabs[0].panes[0].filter.is_empty() && !a.tabs[0].panes[0].filters.any()));
+    b.go(&home.join("Music"));
+    b.h.get_by_label(&name).click();
+    b.until("the kept search ran again", |a| a.tabs[0].panes[0].search.as_ref().is_some_and(|s| s.done && s.query == "photo"));
+    b.wait(300);
+    assert_eq!(b.here(), home);
+    b.shot("s04-run-again");
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(200);
+    assert!(!b.app(|a| a.tabs[0].panes[0].filters.any()), "Escape takes the filters off too");
+
+    // two sides compared: Pictures and its backup
+    b.go(&pics);
+    b.key(Modifiers::NONE, Key::F3);
+    b.settled();
+    b.go(&backup);
+    b.h.get_by_label("Menu").click();
+    b.wait(200);
+    b.h.get_by_label("Compare the two sides").click();
+    b.wait(400);
+    let diffs = |b: &Bench, p: usize| b.app(|a| a.tabs[0].panes[p].diffs.clone());
+    use crate::compare::Diff;
+    let (l, r) = (diffs(&b, 0), diffs(&b, 1));
+    assert_eq!(l.get("photo-3.jpg"), Some(&Diff::Size));
+    assert_eq!(l.get("photo-4.jpg"), Some(&Diff::Only));
+    assert_eq!(r.get("only in the backup.txt"), Some(&Diff::Only));
+    assert!(l.get("photo-1.jpg").is_none() && l.get("photo-2.jpg").is_none(), "same size: not marked without looking inside");
+    b.close_menus();
+    b.wait(300);
+    b.shot("s05-compared");
+    b.h.get_by_label("Menu").click();
+    b.wait(200);
+    b.h.get_by_label("…and look inside same-size files").click();
+    b.until("the same-size files were looked into", |a| a.tabs[0].compare.as_ref().and_then(|c| c.check.as_ref()).is_some_and(|k| k.finished.load(std::sync::atomic::Ordering::Relaxed)));
+    b.close_menus();
+    b.wait(300);
+    assert_eq!(diffs(&b, 0).get("photo-2.jpg"), Some(&Diff::Inside));
+    assert!(diffs(&b, 0).get("photo-1.jpg").is_none(), "the same inside");
+    b.shot("s06-looked-inside");
+    // (nothing on either side changed)
+    let after: Vec<(String, u64)> = std::fs::read_dir(&backup).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().unwrap().len())).collect();
+    assert_eq!(before, after);
+
+    // the line between them dragged; a double-click puts it back
+    b.drag(pos2(641.0, 400.0), pos2(480.0, 400.0), PointerButton::Primary);
+    b.wait(300);
+    let share = b.app(|a| a.tabs[0].split);
+    assert!(share < 0.4, "{share}");
+    b.shot("s07-wider-right");
+    let line = pos2(190.0 + ((902.0 - 8.0) * share).round() + 4.0, 400.0);
+    b.h.event(Event::PointerMoved(line));
+    b.h.step();
+    // (the bench takes one press or let-go a frame, a quarter second apart: a double-click's
+    // time stretched to fit)
+    b.h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    for pressed in [true, false, true, false] {
+        b.h.event(Event::PointerButton { pos: line, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    b.wait(200);
+    b.wait(200);
+    assert_eq!(b.app(|a| a.tabs[0].split), 0.5);
+}
+
+/// 8.0.4's tabs: many open (the row slides, the one in front kept in sight), one pinned, one
+/// dragged to another place, and the list of them searched
+#[test]
+#[ignore]
+fn many_tabs() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let mut b = Bench::new(900.0, 560.0, &out);
+    b.wait(200);
+    b.settled();
+    for d in ["Documents", "Downloads", "Music", "Pictures", "Projects", "Videos", "Pictures/Backup"] {
+        let p = home.join(d);
+        std::fs::create_dir_all(&p).unwrap();
+        b.act(Action::NewTab(Place::Dir(p)));
+        b.wait(60);
+    }
+    b.settled();
+    assert_eq!(b.app(|a| (a.tabs.len(), a.tab)), (8, 7));
+    b.shot("t01-slid-to-the-last");
+    // (the one in front is in sight: its tab is inside the row)
+    let r = b.h.get_by_role_and_label(egui::Role::Tab, "Backup").rect();
+    assert!(r.right() <= 900.0 - 8.0 - 68.0 + 1.0, "{r:?}");
+    // pinned from its menu: to the front, no close button
+    b.h.get_by_role_and_label(egui::Role::Tab, "Music").click_secondary();
+    b.wait(200);
+    b.shot("t02-tab-menu");
+    b.h.get_by_label("Pin the tab").click();
+    b.wait(300);
+    let titles = |b: &Bench| b.app(|a| a.tabs.iter().map(|t| (t.panes[t.active].place.title(), t.pinned)).collect::<Vec<_>>());
+    assert_eq!(titles(&b)[0], ("Music".to_string(), true));
+    b.shot("t03-pinned");
+    // dragged: Downloads put before Home, even dropped on the pinned one (it stays after it)
+    b.act(Action::SwitchTab(0));
+    b.wait(300);
+    let (from, to) = (b.h.get_by_role_and_label(egui::Role::Tab, "Downloads").rect().center(), b.h.get_by_role_and_label(egui::Role::Tab, "Music").rect().left_center() + vec2(4.0, 0.0));
+    b.drag(from, to, PointerButton::Primary);
+    b.wait(300);
+    let names: Vec<String> = titles(&b).into_iter().map(|x| x.0).collect();
+    assert_eq!(names.iter().position(|n| n == "Downloads"), Some(1), "{names:?}");
+    assert_eq!(names[0], "Music");
+    assert_eq!(b.app(|a| a.tab), 0, "the one in front stays in front");
+    // the list, searched: "back" and Enter
+    b.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    b.wait(250);
+    assert!(b.app(|a| a.sh.tab_list));
+    b.shot("t04-list");
+    b.type_text("back");
+    b.wait(250);
+    b.shot("t05-list-found");
+    b.key(Modifiers::NONE, Key::Enter);
+    b.wait(300);
+    assert!(b.app(|a| !a.sh.tab_list));
+    assert_eq!(b.app(|a| a.tabs[a.tab].panes[0].place.title()), "Backup");
+    b.shot("t06-went-there");
+    // (a pinned one closed and opened again: pinned still)
+    b.act(Action::CloseTab(0));
+    b.wait(200);
+    b.act(Action::ReopenTab);
+    b.wait(300);
+    assert_eq!(titles(&b)[0], ("Music".to_string(), true));
+}
+
+/// 8.0.4's picture paste: a picture on the clipboard (with see-through parts) saved as a file,
+/// its name taken already first
+#[test]
+#[ignore]
+fn paste_picture() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let dir = home.join("Downloads");
+    std::fs::write(dir.join("Screenshot.png"), "taken").unwrap();
+    // (a gradient with a see-through hole, as a PNG on the clipboard)
+    let mut img = image::RgbaImage::from_fn(320, 200, |x, y| image::Rgba([(x * 255 / 320) as u8, (y * 255 / 200) as u8, 180, 255]));
+    for y in 60..140 {
+        for x in 110..210 {
+            img.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
+        }
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    crate::clip::set_test_image(Some(png.into_inner()));
+    let mut b = Bench::new(1000.0, 680.0, &out);
+    b.wait(200);
+    b.settled();
+    b.go(&dir);
+    b.key(Modifiers::COMMAND, Key::V);
+    b.wait(300);
+    assert!(b.app(|a| matches!(a.dialog, Some(Dialog::PastePicture { .. }))));
+    // (a name that's there: Save can't be pressed until another is picked)
+    b.app(|a| {
+        if let Some(Dialog::PastePicture { name, .. }) = &mut a.dialog {
+            *name = "Screenshot".into();
+        }
+    });
+    b.wait(250);
+    b.shot("p01-name-taken");
+    b.key(Modifiers::NONE, Key::Enter);
+    b.wait(200);
+    assert!(b.app(|a| a.dialog.is_some()), "Enter does nothing while the name is taken");
+    b.h.get_by_label("Use a free name").click();
+    b.wait(200);
+    b.h.get_by_label("WebP").click();
+    b.wait(200);
+    b.shot("p02-free-name-webp");
+    b.h.get_by_label("Save").click();
+    b.until("the picture was saved", |a| a.dialog.is_none() && a.picture_rx.is_none());
+    b.wait(400);
+    let saved = dir.join("Screenshot (1).webp");
+    let back = image::open(&saved).expect("saved").to_rgba8();
+    assert_eq!(back, img, "the same pixels, see-through ones too");
+    assert_eq!(std::fs::read_to_string(dir.join("Screenshot.png")).unwrap(), "taken", "the other one untouched");
+    assert!(b.app(|a| a.tabs[0].panes[0].selection().iter().any(|e| e.path == saved)), "the new one is selected");
+    b.shot("p03-saved");
+    crate::clip::set_test_image(None);
+}
+
+/// Strata as another app's file chooser: its filter, a file opened is the one picked; saving,
+/// a name that is there already asked about first (run: --ignored picking) (#116)
+#[test]
+#[ignore]
+fn picking() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let pics = home.join("Pictures");
+    std::fs::write(pics.join("notes.txt"), "not a picture").unwrap();
+    let answer = home.join("pick-answer.json");
+    let _ = std::fs::remove_file(&answer);
+    let ask = crate::chooser::Ask { title: "Open photo".into(), accept: "Open".into(), multiple: false, filters: vec![("Pictures".into(), vec![(0, "*.jpg".into()), (1, "image/png".into())])], current: Some(0), answer: answer.clone(), folder: Some(pics.clone()), ..Default::default() };
+    let mut b = Bench::new(1000.0, 680.0, &out);
+    b.wait(100);
+    b.app(|a| a.pick = Some(crate::app::Pick { filter: ask.current, name: String::new(), ask: ask.clone(), replace: None, said: None }));
+    b.go(&pics);
+    let shown: Vec<String> = b.app(|a| a.tabs[0].panes[0].shown.iter().map(|&i| a.tabs[0].panes[0].entries[i].name.clone()).collect());
+    assert!(shown.contains(&"photo-1.jpg".to_string()) && shown.contains(&"sticker.png".to_string()), "{shown:?}");
+    assert!(!shown.iter().any(|n| n == "notes.txt" || n == "logo.svg"), "the app's filter: {shown:?}");
+    b.shot("k01-open");
+    b.h.get_by_label("Open").click();
+    b.wait(100);
+    assert!(b.app(|a| a.pick.as_ref().unwrap().said.is_some()), "nothing picked: said");
+    let e = crate::dir::entry_of(&pics.join("photo-2.jpg")).unwrap();
+    b.act(Action::Open((0, 0), vec![e]));
+    b.wait(100);
+    let got = std::fs::read_to_string(&answer).expect("answered");
+    assert!(got.contains("photo-2.jpg") && got.contains("\"filter\":0"), "{got}");
+    // saving: a name there already is asked about first
+    let _ = std::fs::remove_file(&answer);
+    let save = crate::chooser::Ask { title: "Save photo".into(), accept: "Save".into(), save: true, name: "photo-3.jpg".into(), answer: answer.clone(), folder: Some(pics.clone()), ..Default::default() };
+    b.app(|a| a.pick = Some(crate::app::Pick { filter: None, name: save.name.clone(), ask: save.clone(), replace: None, said: None }));
+    b.wait(150);
+    b.h.get_by_label("Save").click();
+    b.wait(150);
+    b.shot("k02-save-there");
+    assert!(!answer.exists(), "asked first");
+    b.h.get_by_label("Save").click();
+    b.wait(150);
+    let said = b.app(|a| a.pick.as_ref().and_then(|p| p.said.clone()));
+    let got = std::fs::read_to_string(&answer).unwrap_or_else(|_| panic!("answered: {said:?}"));
+    assert!(got.contains("photo-3.jpg"), "{got}");
+    std::fs::remove_file(pics.join("notes.txt")).unwrap();
+}
+
+/// the right-click menus, each pictured: a file's, a folder's, several things', the empty part's,
+/// a menu inside a menu, the trash's, the side bar's, the tabs' and the window's own; in a square
+/// style and a round one, and in a window too small for them (run: --ignored menus)
+#[test]
+#[ignore]
+fn menus() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let only_first = std::env::var_os("STRATA_MENUS_FIRST").is_some();
+    let mut b = Bench::new(1040.0, 860.0, &out);
+    b.wait(200);
+    b.settled();
+    // (the styles are Monolith's: its palette has to be there)
+    let state = home.join(".local/state/monolith");
+    if !state.join("shell-palette.json").exists() && !state.join("next-palette.json").exists() {
+        let role = |c: &str| format!("{{\"dark\":{{\"color\":\"{c}\"}},\"light\":{{\"color\":\"{c}\"}},\"default\":{{\"color\":\"{c}\"}}}}");
+        let text = format!("{{\"mode\":\"dark\",\"colors\":{{\"surface\":{},\"surface_container_low\":{},\"surface_container_high\":{},\"on_surface\":{},\"on_surface_variant\":{},\"primary\":{},\"on_primary\":{},\"outline_variant\":{},\"error\":{}}}}}", role("#141218"), role("#1d1b20"), role("#2b2930"), role("#e6e0e9"), role("#cac4d0"), role("#d0bcff"), role("#381e72"), role("#49454f"), role("#f2b8b5"));
+        std::fs::write(state.join("shell-palette.json"), text).unwrap();
+        b.wait(1200);
+    }
+    let pics = home.join("Pictures");
+    std::fs::create_dir_all(pics.join("Albums")).unwrap();
+    b.go(&pics);
+    // a file
+    b.right_click(b.at("photo-2.jpg"));
+    b.wait(300);
+    b.shot("m01-file");
+    if only_first {
+        return;
+    }
+    // (every menu stays inside the window)
+    let inside = |b: &Bench, what: &str| assert!(b.menus_inside(what) >= 1, "{what}: no menu is open");
+    inside(&b, "a file's menu");
+    // (a row that throws away, pointed at: lit in its own colour)
+    b.h.get_by_label("Move to the trash").hover();
+    b.wait(300);
+    b.shot("m01b-danger-hover");
+    // its menus inside
+    for (label, shot) in [("Open with", "m02-open-with"), ("Convert to", "m03-convert-to"), ("Edit", "m04-edit"), ("Highlight", "m05-highlight"), ("Send to", "m06-send-to"), ("Compress to", "m07-compress-to")] {
+        b.h.get_by_label(label).hover();
+        b.wait(400);
+        b.shot(shot);
+        inside(&b, label);
+    }
+    b.close_menus();
+    // a folder
+    b.right_click(b.at("Albums"));
+    b.wait(300);
+    b.shot("m08-folder");
+    inside(&b, "a folder's menu");
+    b.h.get_by_label("Convert what is inside").hover();
+    b.until("the folder was looked into", |a| a.sh.inside.as_ref().is_some_and(|i| i.found.is_some()));
+    b.wait(400);
+    b.shot("m08b-folder-inside");
+    b.h.get_by_label("More").hover();
+    b.wait(400);
+    b.shot("m08c-folder-more");
+    inside(&b, "a folder's More");
+    b.close_menus();
+    // several things
+    b.click(b.at("photo-1.jpg"));
+    b.button(b.at("photo-2.jpg"), PointerButton::Primary, Modifiers::COMMAND);
+    b.button(b.at("photo-3.jpg"), PointerButton::Primary, Modifiers::COMMAND);
+    assert_eq!(b.selected().len(), 3);
+    b.right_click(b.at("photo-3.jpg"));
+    b.wait(300);
+    b.shot("m09-several");
+    b.close_menus();
+    // the empty part of the folder
+    let empty = pos2(b.size.x - 200.0, b.size.y - 330.0);
+    b.right_click(empty);
+    b.wait(300);
+    b.shot("m10-background");
+    b.h.get_by_label("New from a template").hover();
+    b.wait(400);
+    b.shot("m10b-templates");
+    b.h.get_by_label("More").hover();
+    b.wait(400);
+    b.shot("m10c-more");
+    b.h.get_by_label("Sort by").hover();
+    b.wait(400);
+    b.shot("m11-sort-by");
+    inside(&b, "the folder's menu");
+    b.close_menus();
+    // at the window's bottom right corner: it opens where it fits
+    b.right_click(pos2(b.size.x - 20.0, b.size.y - 44.0));
+    b.wait(300);
+    b.shot("m12-background-corner");
+    inside(&b, "the folder's menu in the corner");
+    b.close_menus();
+    // the trash
+    b.act(Action::Trash(vec![pics.join("photo-6.jpg")]));
+    b.settled();
+    let id = b.app(|a| a.active());
+    b.act(Action::Go(id, Place::Trash));
+    b.settled();
+    b.right_click(b.at("photo-6.jpg"));
+    b.wait(300);
+    b.shot("m13-trash-item");
+    b.close_menus();
+    b.right_click(empty);
+    b.wait(300);
+    b.shot("m14-trash-background");
+    b.close_menus();
+    // the side bar: a place, a bookmark, the trash
+    b.go(&pics);
+    b.h.get_by_role_and_label(egui::Role::Link, "Projects").click_secondary();
+    b.wait(300);
+    b.shot("m15-side-bookmark");
+    b.close_menus();
+    b.h.get_by_role_and_label(egui::Role::Link, "Trash").click_secondary();
+    b.wait(300);
+    b.shot("m16-side-trash");
+    b.close_menus();
+    // a tab, and the window's own menu
+    b.act(Action::NewTab(Place::Dir(home.join("Music"))));
+    b.settled();
+    b.h.get_by_role_and_label(egui::Role::Tab, "Music").click_secondary();
+    b.wait(300);
+    b.shot("m17-tab");
+    b.close_menus();
+    b.h.get_by_label("Menu").click();
+    b.wait(300);
+    b.h.get_by_label("Sort by").hover();
+    b.wait(400);
+    b.shot("m18-window-menu");
+    inside(&b, "the window's menu");
+    b.close_menus();
+    let tab = b.app(|a| a.tab);
+    b.act(Action::CloseTab(tab));
+    b.settled();
+    // the keys: down the rows, into a menu inside and back out
+    b.right_click(b.at("photo-2.jpg"));
+    b.wait(300);
+    for _ in 0..2 {
+        b.key(Modifiers::NONE, Key::ArrowDown);
+    }
+    b.key(Modifiers::NONE, Key::ArrowRight);
+    b.wait(300);
+    b.shot("m19-keys");
+    b.close_menus();
+    // a square style and a round one
+    for (style, radius) in [("terminal", 7), ("concrete", 7), ("doodle", 7), ("cyberpunk", 7), ("material", 14), ("material", 3)] {
+        let was = b.app(|a| a.sh.theme.clone());
+        std::fs::write(home.join(".config/monolith/next.json"), format!("{{\"theme\":{{\"style\":\"{style}\",\"radius\":{radius}}}}}")).unwrap();
+        b.until(&format!("the style {style} was taken up"), |a| a.sh.theme != was);
+        b.wait(500);
+        b.right_click(b.at("photo-2.jpg"));
+        b.wait(300);
+        b.h.get_by_label("Convert to").hover();
+        b.wait(400);
+        b.shot(&format!("m20-style-{style}-{radius}"));
+        if style == "terminal" || style == "concrete" {
+            assert_eq!(b.app(|a| a.sh.theme.radius), 0.0, "{style} is square");
+        }
+        b.close_menus();
+    }
+    // light colours
+    let palette = ["shell-palette.json", "next-palette.json"].iter().map(|n| state.join(n)).find(|p| p.exists()).unwrap();
+    let role = |d: &str, l: &str| format!("{{\"dark\":{{\"color\":\"{d}\"}},\"light\":{{\"color\":\"{l}\"}},\"default\":{{\"color\":\"{l}\"}}}}");
+    let text = format!(
+        "{{\"mode\":\"light\",\"colors\":{{\"surface\":{},\"surface_container_low\":{},\"surface_container_high\":{},\"on_surface\":{},\"on_surface_variant\":{},\"primary\":{},\"on_primary\":{},\"outline_variant\":{},\"error\":{}}}}}",
+        role("#141218", "#fbf8f1"), role("#1d1b20", "#f3efe4"), role("#2b2930", "#e7e2d3"), role("#e6e0e9", "#1d1b16"), role("#cac4d0", "#5c584c"), role("#d0bcff", "#8a5a00"), role("#381e72", "#ffffff"), role("#49454f", "#cfc8b4"), role("#f2b8b5", "#b3261e")
+    );
+    let was = b.app(|a| a.sh.theme.clone());
+    std::fs::write(&palette, text).unwrap();
+    std::fs::write(home.join(".config/monolith/next.json"), "{\"theme\":{\"style\":\"material\",\"radius\":7,\"mode\":\"light\"}}").unwrap();
+    b.until("the light colours were taken up", |a| a.sh.theme != was && !a.sh.theme.dark);
+    b.wait(500);
+    b.right_click(b.at("photo-2.jpg"));
+    b.wait(300);
+    b.h.get_by_label("Open with").hover();
+    b.wait(400);
+    b.shot("m21-light");
+    b.close_menus();
+    b.right_click(b.at("Albums"));
+    b.wait(300);
+    b.shot("m22-light-folder");
+    b.close_menus();
+    // everything one and a half times as big (a screen scaled 150%)
+    b.h.ctx.set_zoom_factor(1.5);
+    b.size /= 1.5;
+    b.wait(300);
+    b.right_click(b.at("photo-2.jpg"));
+    b.wait(300);
+    b.h.get_by_label("Open with").hover();
+    b.wait(400);
+    b.shot("m23-scale-150");
+    inside(&b, "a file's menu at 150%");
+    b.close_menus();
+}
+
+/// a window too small for the menu: all of it is still inside, and what is past the end scrolls
+/// into reach (run: --ignored menus_small)
+#[test]
+#[ignore]
+fn menus_small() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let mut b = Bench::new(620.0, 400.0, &out);
+    b.wait(200);
+    b.settled();
+    b.go(&home.join("Pictures"));
+    b.right_click(b.at("photo-2.jpg"));
+    b.wait(300);
+    b.shot("m30-small-window");
+    let screen = b.h.ctx.content_rect();
+    assert_eq!(b.menus_inside("the menu in a small window"), 1);
+    // (the rest is reached by the wheel…)
+    let cut = b.h.get_by_label("Properties").rect();
+    assert!(!screen.contains_rect(cut), "the window is too short for the whole menu");
+    b.h.event(Event::PointerMoved(b.h.get_by_label("Copy").rect().center()));
+    b.h.step();
+    b.h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -150.0), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+    b.wait(400);
+    b.shot("m31-small-window-wheel");
+    assert!(b.h.get_by_label("Properties").rect().top() < cut.top() - 100.0, "the wheel scrolls the menu");
+    // (…and by resting the pointer on its faded end)
+    let end = pos2(b.h.get_by_label("Copy").rect().center().x, screen.bottom() - 16.0);
+    b.h.event(Event::PointerMoved(end));
+    b.wait(2500);
+    let r = b.h.get_by_label("Properties").rect();
+    assert!(screen.contains_rect(r), "Properties at {r:?} is in reach");
+    b.shot("m32-small-window-end");
+    // a menu inside it fits too
+    b.h.get_by_label("Convert to").hover();
+    b.wait(400);
+    b.shot("m33-small-window-inside");
+    assert_eq!(b.menus_inside("the menu inside, in a small window"), 2);
+    b.close_menus();
+}
+
+/// the shell's Roundness, low to high, a square style, and Strata's own: the window, a menu,
+/// Settings and a dialog each time (run: --ignored round, MONOLITH_DATA at the shell's folder)
+#[test]
+#[ignore]
+fn round() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let mut b = Bench::new(1040.0, 700.0, &out);
+    b.wait(200);
+    b.settled();
+    b.go(&home.join("Pictures"));
+    let conf = home.join(".config/monolith/next.json");
+    let all = |b: &mut Bench, name: &str| {
+        b.click(b.at("photo-2.jpg"));
+        b.wait(200);
+        b.shot(&format!("r-{name}-1-window"));
+        b.right_click(b.at("photo-3.jpg"));
+        b.wait(300);
+        b.h.get_by_label("Open with").hover();
+        b.wait(400);
+        b.shot(&format!("r-{name}-2-menu"));
+        b.close_menus();
+        b.act(Action::Settings);
+        b.wait(400);
+        b.shot(&format!("r-{name}-3-settings"));
+        b.key(Modifiers::NONE, Key::Escape);
+        b.wait(300);
+        b.click(b.at("photo-2.jpg"));
+        b.key(Modifiers::NONE, Key::F2);
+        b.wait(400);
+        b.shot(&format!("r-{name}-4-rename"));
+        b.key(Modifiers::NONE, Key::Escape);
+        b.wait(300);
+    };
+    // (followed: the shell's Roundness from low to all the way up, then a square style)
+    let mut last = -1.0;
+    for (style, r) in [("material", 2), ("material", 7), ("material", 12), ("material", 24), ("material", 40), ("terminal", 12)] {
+        std::fs::write(&conf, format!("{{\"theme\":{{\"style\":\"{style}\",\"radius\":{r}}}}}")).unwrap();
+        b.until(&format!("{style} at Roundness {r} was taken up"), |a| a.sh.theme.shell.as_ref().is_some_and(|s| s.setting == r as f32 && s.style.to_lowercase() == style));
+        b.wait(300);
+        let t = b.app(|a| a.sh.theme.clone());
+        println!("{style} {r}: radius {}, a row {}, a card {}, a dialog {}", t.radius, t.corner(32.0), t.card(), t.panel());
+        if style == "terminal" {
+            assert!(t.square(), "a square style stays square");
+        } else {
+            assert!(t.radius > last, "more Roundness in the shell is more here");
+            last = t.radius;
+        }
+        all(&mut b, &format!("{style}-{r:02}"));
+    }
+    // (Strata's own: picked in Settings, it starts where the corners are now, then the slider)
+    std::fs::write(&conf, "{\"theme\":{\"style\":\"material\",\"radius\":7}}").unwrap();
+    b.until("Material at 7 again", |a| (a.sh.theme.radius - 12.6).abs() < 0.01);
+    b.act(Action::Settings);
+    b.wait(400);
+    b.h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Strata's own").click();
+    b.wait(400);
+    assert!(b.app(|a| !a.sh.settings.round_follow && a.sh.settings.roundness == 13.0 && a.sh.theme.radius == 13.0), "its own starts where the shell's was");
+    b.shot("r-own-0-starts-as-it-was");
+    let knob = b.h.get_by_role_and_label(egui::accesskit::Role::Slider, "Roundness").rect();
+    let (y, x0, x1) = (knob.center().y, knob.left() + 9.0, knob.right() - 9.0);
+    let from = pos2(x0 + (x1 - x0) * 13.0 / 28.0, y);
+    b.drag(from, pos2(x1 + 30.0, y), PointerButton::Primary);
+    b.wait(300);
+    assert_eq!(b.app(|a| a.sh.theme.radius), crate::theme::ROUND_MAX, "the slider at its end, applied at once");
+    b.shot("r-own-1-fully-round-settings");
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(300);
+    all(&mut b, "own-fully-round");
+    // (the shell changes its Roundness: Strata's own stays)
+    std::fs::write(&conf, "{\"theme\":{\"style\":\"material\",\"radius\":3}}").unwrap();
+    b.until("the shell's change was read", |a| a.sh.theme.shell.as_ref().is_some_and(|s| s.setting == 3.0));
+    assert_eq!(b.app(|a| a.sh.theme.radius), crate::theme::ROUND_MAX);
+    b.act(Action::Settings);
+    b.wait(400);
+    let from = pos2(x1, y);
+    b.drag(from, pos2(x0 + (x1 - x0) * 5.0 / 28.0, y), PointerButton::Primary);
+    b.wait(300);
+    assert_eq!(b.app(|a| a.sh.theme.radius), 5.0);
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(300);
+    all(&mut b, "own-05");
+    b.act(Action::Settings);
+    b.wait(400);
+    b.drag(pos2(x0 + (x1 - x0) * 5.0 / 28.0, y), pos2(x0 - 40.0, y), PointerButton::Primary);
+    b.wait(300);
+    assert!(b.app(|a| a.sh.theme.square()), "0 is square");
+    b.shot("r-own-2-square-settings");
+    // (its own on a square style: its own)
+    b.drag(pos2(x0, y), pos2(x0 + (x1 - x0) * 16.0 / 28.0, y), PointerButton::Primary);
+    b.wait(200);
+    std::fs::write(&conf, "{\"theme\":{\"style\":\"terminal\",\"radius\":12}}").unwrap();
+    b.until("Terminal was taken up", |a| a.sh.theme.frame > 0.0);
+    b.wait(300);
+    assert_eq!(b.app(|a| a.sh.theme.radius), 16.0);
+    b.shot("r-own-3-on-a-square-style");
+    // (followed again: square, as the style)
+    b.h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Follow Monolith").click();
+    b.wait(400);
+    assert!(b.app(|a| a.sh.settings.round_follow && a.sh.theme.square()));
+    b.shot("r-own-4-followed-again");
+    // (no Monolith here: only the slider, and it is what counts)
+    std::fs::remove_file(&conf).unwrap();
+    b.until("the shell's settings are gone", |a| a.sh.theme.shell.is_none());
+    b.wait(300);
+    assert_eq!(b.app(|a| a.sh.theme.radius), 16.0);
+    b.shot("r-own-5-no-monolith");
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(300);
+}
+
+/// the progress window: a copy on its way (its speed, what is left, about how long), details
+/// open, paused, two jobs at once, one cancelled, a move to another drive, a move within one
+/// (no window), packing and unpacking, light and square (run: --ignored progress, with
+/// STRATA_OTHER_DRIVE a scratch folder on another drive than the scratch home)
+#[test]
+#[ignore]
+fn progress() {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::Ordering;
+    const MB: u64 = 1 << 20;
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    // (the files worked on: in the scratch folder, and on another drive a scratch folder too)
+    let root = out.parent().unwrap().to_path_buf();
+    let work = root.join("work");
+    assert!(work.starts_with(&root) && root.join(".strata-scratch").is_file());
+    let other = PathBuf::from(std::env::var_os("STRATA_OTHER_DRIVE").expect("STRATA_OTHER_DRIVE must be set"));
+    assert!(other.file_name().is_some_and(|n| n.to_string_lossy().starts_with("claude-1000-strata-")) && other.join(".strata-scratch").is_file(), "the other drive's folder must be a scratch one");
+    let _ = std::fs::remove_dir_all(&work);
+    let down = work.join("Downloads");
+    for d in [down.join("Holiday videos"), down.join("Project backup"), down.join("Photos"), down.join("Notes"), work.join("Videos"), work.join("Light"), other.join("Archive")] {
+        std::fs::create_dir_all(&d).unwrap();
+    }
+    assert_ne!(std::fs::metadata(&work).unwrap().dev(), std::fs::metadata(&other).unwrap().dev(), "STRATA_OTHER_DRIVE is on the same drive");
+    let plain = |p: &Path, mb: u64| std::fs::write(p, vec![0x5au8; (mb * MB) as usize]).unwrap();
+    for k in 1..=6 {
+        plain(&down.join(format!("Holiday videos/clip-{k:02}.mp4")), 16);
+    }
+    for n in ["site.tar", "photos-2019.tar", "mail.mbox"] {
+        plain(&down.join("Project backup").join(n), 16);
+    }
+    for k in 0..200 {
+        std::fs::write(down.join(format!("Notes/note-{k:03}.txt")), "a note\n").unwrap();
+    }
+    // (nothing a packer can make smaller: packing and unpacking take their time)
+    let mut x = 0x2545f4914f6cdd1du64;
+    for k in 1..=6 {
+        let mut v = vec![0u8; (24 * MB) as usize];
+        for c in v.chunks_exact_mut(8) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            c.copy_from_slice(&x.to_le_bytes());
+        }
+        std::fs::write(down.join(format!("Photos/IMG_{:04}.raw", 4100 + k)), v).unwrap();
+    }
+    assert!(std::process::Command::new("tar").arg("--bzip2").arg("-cf").arg(down.join("photos-2019.tar.bz2")).arg("-C").arg(&down).arg("Photos").status().unwrap().success());
+
+    let mut b = Bench::new(1040.0, 700.0, &out);
+    b.wait(200);
+    b.settled();
+    b.go(&down);
+    let jobs = |b: &Bench| b.app(|a| a.sh.jobs.clone());
+    let shown = |b: &Bench| b.app(|a| a.sh.jobs_pop);
+    let details = |b: &mut Bench, on: bool| {
+        if b.app(|a| a.sh.settings.job_details) != on {
+            b.h.get_by_label_contains(if on { "More details" } else { "Fewer details" }).click();
+            b.wait(250);
+        }
+    };
+
+    // ── a copy: nothing for the first second, then the window by itself ──
+    crate::ops::LIMIT.store(6 * MB, Ordering::Relaxed);
+    b.act(Action::Transfer { sources: vec![down.join("Holiday videos")], dest: work.join("Videos"), moving: false });
+    let copy = jobs(&b).pop().expect("the copy started");
+    b.wait(500);
+    assert!(!shown(&b), "not within the first second");
+    b.until("the progress window shows by itself", |a| a.sh.jobs_pop);
+    assert!(copy.started.elapsed().as_secs_f64() >= 1.0);
+    b.until("there is enough to go on for the time left", |_| copy.left().is_some());
+    assert_eq!((copy.total.load(Ordering::Relaxed), copy.items.load(Ordering::Relaxed), copy.unit()), (96 * MB, 6, crate::ops::Unit::Bytes));
+    let v = copy.speed().unwrap() / MB as f64;
+    assert!((4.5..=7.5).contains(&v), "about the 6 MiB a second it is held to: {v}");
+    assert_eq!(copy.headline(), "Copying 6 items from Downloads to Videos");
+    details(&mut b, false);
+    b.shot("p-01-copy");
+    details(&mut b, true);
+    b.wait(400);
+    b.shot("p-02-copy-details");
+    // ── paused: nothing is copied; Resume goes on ──
+    b.h.get_by_role_and_label(egui::accesskit::Role::Button, "Pause").click();
+    b.wait(700);
+    let held = copy.done.load(Ordering::Relaxed);
+    b.wait(700);
+    assert!(copy.paused.load(Ordering::Relaxed) && copy.done.load(Ordering::Relaxed) == held, "paused: nothing more is copied");
+    b.shot("p-03-paused-details");
+    details(&mut b, false);
+    b.shot("p-04-paused");
+    b.h.get_by_role_and_label(egui::accesskit::Role::Button, "Resume").click();
+    b.wait(300);
+    assert!(!copy.paused.load(Ordering::Relaxed));
+    // ── a second job: a move to another drive; both in the one window ──
+    b.act(Action::Transfer { sources: vec![down.join("Project backup")], dest: other.join("Archive"), moving: true });
+    let mv = jobs(&b).pop().expect("the move started");
+    assert!(mv.id != copy.id);
+    b.until("the move has its time left too", |_| mv.left().is_some() && copy.left().is_some());
+    assert_eq!(mv.headline(), "Moving 3 items from Downloads to Archive");
+    assert_eq!(b.menus_inside("the progress window with two jobs"), 1);
+    b.shot("p-05-two-jobs");
+    details(&mut b, true);
+    b.wait(300);
+    b.shot("p-06-two-jobs-details");
+    details(&mut b, false);
+    // ── the copy cancelled: it stops, and no half-written file is left ──
+    assert!(!copy.finished.load(Ordering::SeqCst), "the copy is still going");
+    b.h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Cancel").next().unwrap().click();
+    b.until("the copy stopped", |_| copy.finished.load(Ordering::SeqCst));
+    assert!(copy.stopped() && copy.error.lock().unwrap().is_none());
+    let came: Vec<(String, u64)> = std::fs::read_dir(work.join("Videos/Holiday videos")).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().unwrap().len())).collect();
+    assert!(came.len() < 6 && came.iter().all(|(n, len)| n.starts_with("clip-") && *len == 16 * MB), "only whole files: {came:?}");
+    b.wait(300);
+    assert!(shown(&b) && jobs(&b).len() == 1, "the move goes on, its window stays");
+    b.shot("p-07-move-after-the-copy-was-cancelled");
+    // ── done: the window goes by itself ──
+    mv.limit.store(0, Ordering::Relaxed);
+    b.until("the move ended", |a| a.sh.jobs.is_empty());
+    b.wait(200);
+    assert!(!shown(&b), "gone with the last of the work");
+    assert!(mv.error.lock().unwrap().is_none() && !down.join("Project backup").exists());
+    assert_eq!(std::fs::read_dir(other.join("Archive/Project backup")).unwrap().count(), 3);
+    b.shot("p-08-done-the-window-is-gone");
+    // ── a move within the drive: given its new place at once, no window ──
+    b.act(Action::Transfer { sources: vec![down.join("Notes")], dest: work.join("Videos"), moving: true });
+    let rn = jobs(&b).pop();
+    for _ in 0..80 {
+        b.h.step();
+        assert!(!shown(&b), "a rename shows no progress window");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(jobs(&b).is_empty() && rn.is_none_or(|j| j.error.lock().unwrap().is_none()));
+    assert_eq!(std::fs::read_dir(work.join("Videos/Notes")).unwrap().count(), 200);
+    // ── packing (7z says how far it is itself) ──
+    crate::ops::LIMIT.store(0, Ordering::Relaxed);
+    let photos = down.join("Photos");
+    let kinds = crate::convert::targets_for(&[crate::dir::entry_of(&photos).unwrap()]);
+    let kind = |ext: &str| kinds.iter().find(|t| t.ext == ext && t.missing.is_none()).unwrap_or_else(|| panic!("{ext} can be made here")).clone();
+    let leftovers = |d: &Path| -> Vec<String> { std::fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("strata-work") || n.ends_with(".7z") || n.ends_with(".tar.xz")).collect() };
+    b.act(Action::Convert(vec![photos.clone()], kind("7z"), down.clone()));
+    let pack = jobs(&b).pop().expect("the packing started");
+    b.until("the packing shows and has its time left", |a| a.sh.jobs_pop && (pack.left().is_some() || pack.finished.load(Ordering::SeqCst)));
+    assert!(!pack.finished.load(Ordering::SeqCst), "still packing");
+    assert_eq!((pack.unit(), pack.total.load(Ordering::Relaxed)), (crate::ops::Unit::Bytes, 144 * MB), "its percent is read as it goes, in bytes of what is packed");
+    let f = pack.fraction().unwrap();
+    assert!(f > 0.05 && f < 0.95, "on its way: {f}");
+    assert_eq!(pack.headline(), "Compressing “Photos” in Downloads");
+    b.shot("p-09-compress");
+    // (paused: the packer itself is held; cancelled: nothing of it is left)
+    b.h.get_by_role_and_label(egui::accesskit::Role::Button, "Pause").click();
+    b.wait(600);
+    let held = pack.done.load(Ordering::Relaxed);
+    b.wait(900);
+    assert!(pack.done.load(Ordering::Relaxed) == held && !pack.finished.load(Ordering::SeqCst), "paused: the packer works no more");
+    b.h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+    b.until("the packing stopped", |a| a.sh.jobs.is_empty());
+    assert!(leftovers(&down).is_empty(), "nothing half-made left: {:?}", leftovers(&down));
+    // (tar.xz: xz takes a folder this small in whole before it packs any of it. Once it has read
+    // it all there is no telling how far it is, and none is told: a bar going to and fro)
+    b.act(Action::Convert(vec![photos.clone()], kind("tar.xz"), down.clone()));
+    let pack = jobs(&b).pop().expect("the packing started");
+    b.until("the packing shows", |a| a.sh.jobs_pop);
+    b.wait(1200);
+    assert!(!pack.finished.load(Ordering::SeqCst), "still packing");
+    assert!(pack.fraction().is_none() && pack.left().is_none() && pack.speed().is_none(), "nothing made up: {:?}", pack.fraction());
+    b.shot("p-09b-compress-no-telling-how-far");
+    b.h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+    b.until("the packing stopped", |a| a.sh.jobs.is_empty());
+    assert!(leftovers(&down).is_empty(), "nothing half-made left: {:?}", leftovers(&down));
+    // ── unpacking (tar.bz2: how far into the archive, and the files so far) ──
+    std::fs::remove_dir_all(&photos).unwrap();
+    b.act(Action::Extract(vec![down.join("photos-2019.tar.bz2")], down.clone()));
+    let unpack = jobs(&b).pop().expect("the unpacking started");
+    b.until("the unpacking shows", |a| a.sh.jobs_pop);
+    b.h.get_by_role_and_label(egui::accesskit::Role::Button, "Pause").click();
+    b.wait(500);
+    let held = unpack.done.load(Ordering::Relaxed);
+    b.wait(700);
+    assert!(unpack.done.load(Ordering::Relaxed) == held && !unpack.finished.load(Ordering::SeqCst), "paused: the unpacker is held");
+    b.h.get_by_role_and_label(egui::accesskit::Role::Button, "Resume").click();
+    b.until("the unpacking has its time left", |_| unpack.left().is_some() || unpack.finished.load(Ordering::SeqCst));
+    assert!(!unpack.finished.load(Ordering::SeqCst), "still unpacking");
+    assert_eq!(unpack.unit(), crate::ops::Unit::Bytes, "read off the unpacker: how far into the archive it is");
+    assert_eq!(unpack.headline(), "Extracting “photos-2019.tar.bz2” in Downloads");
+    details(&mut b, false);
+    b.shot("p-10-extract");
+    details(&mut b, true);
+    b.wait(250);
+    b.shot("p-11-extract-details");
+    details(&mut b, false);
+    b.until("the unpacking ended", |a| a.sh.jobs.is_empty());
+    assert!(unpack.error.lock().unwrap().is_none(), "{:?}", unpack.error.lock().unwrap());
+    let got: Vec<u64> = std::fs::read_dir(down.join("Photos")).unwrap().flatten().map(|e| e.metadata().unwrap().len()).collect();
+    assert!(got.len() == 6 && got.iter().all(|l| *l == 24 * MB), "{got:?}");
+    b.wait(200);
+    assert!(!shown(&b));
+    // ── light, then a square style ──
+    b.act(Action::Colours(crate::theme::Colours::Light));
+    b.wait(400);
+    crate::ops::LIMIT.store(5 * MB, Ordering::Relaxed);
+    b.act(Action::Transfer { sources: vec![down.join("Holiday videos")], dest: work.join("Light"), moving: false });
+    let copy = jobs(&b).pop().expect("the copy started");
+    b.until("the copy shows and has its time left", |a| a.sh.jobs_pop && copy.left().is_some());
+    b.shot("p-12-light");
+    details(&mut b, true);
+    b.wait(300);
+    b.shot("p-13-light-details");
+    b.act(Action::Colours(crate::theme::Colours::Auto));
+    let conf = home.join(".config/monolith/next.json");
+    for (style, frame) in [("terminal", 1.0), ("concrete", 3.0)] {
+        std::fs::write(&conf, format!("{{\"theme\":{{\"style\":\"{style}\",\"radius\":12}}}}")).unwrap();
+        b.until(&format!("{style} was taken up"), |a| a.sh.theme.square() && a.sh.theme.shell.as_ref().is_some_and(|s| s.style.to_lowercase() == style));
+        let _ = frame;
+        b.wait(400);
+        assert!(!copy.finished.load(Ordering::SeqCst), "still copying");
+        details(&mut b, true);
+        b.shot(&format!("p-14-square-{style}-details"));
+        details(&mut b, false);
+        b.shot(&format!("p-15-square-{style}"));
+    }
+    // (closed away: the work goes on, the status bar still shows it, and it isn't shown again by itself)
+    b.h.get_by_label_contains("Close this").click();
+    b.wait(1500);
+    assert!(!shown(&b) && !copy.finished.load(Ordering::SeqCst) && jobs(&b).len() == 1);
+    b.shot("p-16-closed-away-the-status-bar-still-shows-it");
+    copy.cancel.store(true, Ordering::Relaxed);
+    b.until("the copy stopped", |a| a.sh.jobs.is_empty());
+    crate::ops::LIMIT.store(0, Ordering::Relaxed);
+    // (the files made for this: gone again)
+    let _ = std::fs::remove_dir_all(&work);
+    let _ = std::fs::remove_dir_all(other.join("Archive"));
 }

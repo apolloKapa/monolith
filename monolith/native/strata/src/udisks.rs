@@ -339,7 +339,7 @@ pub fn helper() -> Result<(), String> {
     std::thread::spawn(|| {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(20));
-            let s = Settings::load();
+            let s = Settings::read();
             if !s.automount && !s.automount_internal {
                 std::process::exit(0);
             }
@@ -348,7 +348,7 @@ pub fn helper() -> Result<(), String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut at_login = true;
     loop {
-        let s = Settings::load();
+        let s = Settings::read();
         if !s.automount && !s.automount_internal {
             return Ok(());
         }

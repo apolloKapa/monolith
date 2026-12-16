@@ -23,9 +23,9 @@ const ZONES: [&str; 8] = ["outLeft", "left", "leftMid", "center", "midRight", "r
 /// the modules with settings of their own: (id, name, icon)
 const TABS: &[(&str, &str, &str)] = &[("clock", "Clock", "schedule"), ("workspaces", "Workspaces", "view_week"), ("visualizer", "Visualiser", "graphic_eq"), ("stats", "System stats", "memory"),
     ("media", "Now playing", "music_note"), ("sound", "Sound", "volume_up"), ("weather", "Weather", "partly_cloudy_day"), ("title", "Window title", "title"),
-    ("notifications", "Notifications", "notifications"), ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("bluetooth", "Bluetooth", "bluetooth"), ("tray", "Tray", "apps")];
+    ("notifications", "Notifications", "notifications"), ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("bluetooth", "Bluetooth", "bluetooth"), ("power", "Power button", "power_settings_new"), ("tray", "Tray", "apps")];
 
-fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+pub(crate) fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
 /// the zones' modules as set (the shell's defaults when nothing is)
 pub fn zones(v: &Value) -> Vec<Vec<String>> {
@@ -36,6 +36,25 @@ pub fn zones(v: &Value) -> Vec<Vec<String>> {
         return vec![vec![], d(&["cc", "search", "clock", "workspaces"]), vec![], d(&["media"]), vec![], d(&["updates", "live", "gaming", "tray", "stats", "notifications", "network", "sound", "battery", "power"]), vec![], vec![]];
     }
     ZONES.iter().map(|z| list(z)).collect()
+}
+
+/// the workspaces' tile that's lit: Letters and Roman numerals are Numbers with other labels
+fn ws_tile(bar: &Value) -> &str {
+    match (bar["workspaces"].as_str().unwrap_or(crate::island::ws_default()), bar["ws"]["labels"].as_str()) {
+        ("numbers", Some("letters" | "small")) => "letters",
+        ("numbers", Some("roman")) => "roman",
+        (st, _) => st,
+    }
+}
+/// what a tile stands for: the style, and its labels when it has its own
+pub fn ws_tile_parts(tile: &'static str) -> (&'static str, Option<&'static str>) {
+    match tile { "numbers" => ("numbers", Some("numbers")), "letters" => ("numbers", Some("letters")), "roman" => ("numbers", Some("roman")), st => (st, None) }
+}
+/// a bar's settings as a tile would have them (small letters stay small)
+fn ws_tile_spec(bar: &mut Value, tile: &'static str) {
+    let (st, labels) = ws_tile_parts(tile);
+    bar["workspaces"] = st.into();
+    if let Some(l) = labels { if !(l == "letters" && bar["ws"]["labels"] == "small") { bar["ws"]["labels"] = l.into(); } }
 }
 
 fn tab_of(v: &Value) -> String { get(v, "settings.barModuleTab").as_str().filter(|t| TABS.iter().any(|x| x.0 == *t)).unwrap_or("clock").to_string() }
@@ -113,19 +132,30 @@ pub fn rows() -> Vec<&'static Row> {
     static TITLE3: &[(Lit, &str)] = &[(Lit::S("title"), "Title"), (Lit::S("app"), "App name"), (Lit::S("both"), "Both")];
     static ICON3: &[(Lit, &str)] = &[(Lit::S("generic"), "Window"), (Lit::S("app"), "App's icon"), (Lit::S("none"), "None")];
     static BAT4: &[(Lit, &str)] = &[(Lit::S("icon"), "Icon"), (Lit::S("cell"), "Battery"), (Lit::S("ring"), "Ring"), (Lit::S("text"), "Number only")];
+    static LABELS4: &[(Lit, &str)] = &[(Lit::S("numbers"), "1 2 3"), (Lit::S("letters"), "A B C"), (Lit::S("small"), "a b c"), (Lit::S("roman"), "I II III")];
     static PLACE2: &[(Lit, &str)] = &[(Lit::S("beside"), "Beside"), (Lit::S("inside"), "Inside")];
     match tab.as_str() {
         "clock" => {
             put(Some(bare("modpreview:clock")));
             put(Some(bare("label:Theme")));
             put(Some(bare("samples:clock")));
+            // (a bar down a side has one clock, whatever the theme: said (#481))
+            if matches!(b["position"].as_str(), Some("left") | Some("right")) { put(Some(bare("note:On a bar down a side the clock is the hours over the minutes, whatever the theme: the theme shows on a bar along the top or bottom"))); }
             if b["clock"]["theme"].as_str() != Some("words") { put(have("bar.clock.seconds")); }
-            for k in ["bar.clock.stackTime", "bar.clock.hour12", "bar.clock.date", "bar.clock.dateLayout", "bar.clock.weekday"] { put(have(k)); }
+            // (12-hour time: not for the analog and words clocks, which are 12-hour and show no
+            // AM / PM (#482))
+            let twelve_here = !matches!(b["clock"]["theme"].as_str(), Some("analog") | Some("words")) || matches!(b["position"].as_str(), Some("left") | Some("right"));
+            for k in ["bar.clock.stackTime", "bar.clock.hour12", "bar.clock.date", "bar.clock.dateLayout", "bar.clock.weekday"] { if k != "bar.clock.hour12" || twelve_here { put(have(k)); } }
         }
         "workspaces" => {
             put(Some(bare("note:Shown with four sample workspaces: the second open, the first three with windows")));
             put(Some(bare("samples:ws")));
             put(have("bar.ws.anim"));
+            // (the labels: on the numbered looks only)
+            if matches!(b["workspaces"].as_str().unwrap_or(crate::island::ws_default()), "numbers" | "numberPills" | "bubbles") {
+                put(Some(choice("bar.ws.labels", "numbers", "format_list_numbered", "Labels", "What each workspace is called on the switcher", LABELS4)));
+                put(Some(make(Row { page: "BarLayout", key: "bar.ws.font", def: Lit::S(""), icon: "font_download", title: "Label font", desc: "Just for the workspace labels", ctl: Ctl::DynChoice("fonts-own"), show: Show::Always })));
+            }
             put(Some(toggle("bar.ws.hideEmpty", false, "filter_alt", "Hide empty workspaces", "Only the ones with windows, and the one you're on")));
             put(Some(toggle("bar.ws.scroll", true, "mouse", "Scroll to switch", "The wheel over the workspaces goes to the next or previous one")));
             put(have("bar.ws.gap"));
@@ -193,6 +223,14 @@ pub fn rows() -> Vec<&'static Row> {
             put(Some(bare("modpreview:bluetooth")));
             put(Some(toggle("bar.bt.count", true, "tag", "Connected devices", "How many, beside the icon")));
             put(Some(toggle("bar.bt.hideOff", false, "visibility_off", "Hide when Bluetooth is off", "")));
+        }
+        "power" => {
+            // (the same settings as Bar → Power button, where the module's own are looked for)
+            if !zones(&v).iter().flatten().any(|m| m == "power") { put(Some(bare("note:The power button isn't on the bar now: drag Power onto it above"))); }
+            put(Some(bare("modpreview:power")));
+            for k in ["bar.powerColour", "bar.powerSize"] { put(crate::prefs_data::ROWS.iter().find(|r| r.page == "PowerButton" && r.key == k)); }
+            put(Some(bare("label:What it shows")));
+            put(Some(bare("powerlook")));
         }
         _ => {
             put(Some(number("bar.tray.size", 16.0, 10.0, 40.0, "px", "photo_size_select_small", "Icon size", "How big the apps' icons are")));
@@ -282,6 +320,8 @@ fn layout(p: &mut Painter, v: &Value, w: f32, s: f32) -> (Vec<ZBox>, f32) {
 
 /// the modules of a zone as the editor lists them (8: the ones not on the bar)
 fn zone_list(v: &Value, zi: usize) -> Vec<String> {
+    // (the menus on the screen's edges: 40 and on, edgepage.rs)
+    if zi >= 40 { return crate::edgepage::list(v, zi); }
     // (the desktop's menu: 20 its tiles, 21 its rows, 28 what's not in it, and always a line to add)
     if zi >= 30 {
         let (shown, hidden) = tray_lists(v);
@@ -316,13 +356,14 @@ pub fn zone_move(st: &mut Prefs, x: f32, y: f32) -> bool {
 }
 
 /// the zone under a point of the window, as last drawn
-fn zone_at(st: &Prefs, x: f32, y: f32) -> Option<&ZBox> { st.zgeo.iter().find(|b| x >= b.rect[0] && x <= b.rect[0] + b.rect[2] && y >= b.rect[1] && y <= b.rect[1] + b.rect[3]) }
+pub(crate) fn zone_at(st: &Prefs, x: f32, y: f32) -> Option<&ZBox> { st.zgeo.iter().find(|b| x >= b.rect[0] && x <= b.rect[0] + b.rect[2] && y >= b.rect[1] && y <= b.rect[1] + b.rect[3]) }
 pub fn zone_over(st: &Prefs) -> Option<usize> { st.zdrag.as_ref().filter(|d| d.moved).and_then(|d| zone_at(st, d.at.0, d.at.1)).map(|b| b.zone) }
 
 /// let go: dropped into the zone under it (or off the bar), or, never moved, a click: that module's settings
 pub fn zone_release(st: &mut Prefs) -> crate::prefs::Do {
     use crate::prefs::Do;
     let Some(d) = st.zdrag.take() else { return Do::Nothing };
+    if d.from >= 40 { return crate::edgepage::release(st, d); }
     if d.from >= 30 { return tray_release(st, d); }
     if d.from >= 20 { return menu_release(st, d); }
     // (let go: its chip glides to its place from where the pointer left it)
@@ -364,8 +405,8 @@ pub fn zone_release(st: &mut Prefs) -> crate::prefs::Do {
 
 // ── drawing ──
 
-struct Tones { text: Color, sub: Color, accent: Color, on_accent: Color, container: Color, high: Color, control: Color, acc_box: Color, on_acc_box: Color, frame: Color, ring: Color, low: Color }
-fn tones(p: &Painter) -> Tones {
+pub(crate) struct Tones { pub text: Color, pub sub: Color, pub accent: Color, pub on_accent: Color, pub container: Color, pub high: Color, pub control: Color, pub acc_box: Color, pub on_acc_box: Color, pub frame: Color, pub ring: Color, pub low: Color }
+pub(crate) fn tones(p: &Painter) -> Tones {
     let c = &p.colors;
     let f = c.frame();
     Tones { text: c.text, sub: c.m("on_surface_variant", (160, 160, 160), 1.0), accent: c.accent, on_accent: c.m("on_primary", (0, 0, 0), 1.0), container: c.m("surface_container", (20, 20, 20), 1.0),
@@ -374,11 +415,11 @@ fn tones(p: &Painter) -> Tones {
         frame: Color::from_rgba(f.red(), f.green(), f.blue(), 1.0).unwrap_or(f), ring: alpha(c.text, 0.14), low: c.m("surface_container_lowest", (16, 16, 20), 1.0) }
 }
 
-fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color, bw: f32, line: Color, s: f32) {
+pub(crate) fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color, bw: f32, line: Color, s: f32) {
     Painter::outlined(pm, x * s, y * s, w * s, h * s, r * s, fill, bw * s, line);
 }
 
-fn wrap(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> {
+pub(crate) fn wrap(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> {
     let t = crate::i18n::tr(t);
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -502,10 +543,10 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             // each theme or style on a little bar, as the module would draw it
             let clock = kind == "samples:clock";
             let opts: &[(&'static str, &str)] = if clock { &[("digital", "Digital"), ("pill", "Pill"), ("segment", "Segment"), ("flip", "Flip"), ("dots", "Dots"), ("analog", "Analog"), ("words", "Words"), ("binary", "Binary")] }
-                else { &[("pills", "Pills"), ("dots", "Dots"), ("lines", "Lines"), ("rings", "Rings"), ("squares", "Squares"), ("numbers", "Numbers"), ("numberPills", "Numbered pill"), ("bubbles", "Bubbles"), ("stockings", "Stockings")] };
-            let cur = if clock { bar["clock"]["theme"].as_str().unwrap_or("digital").to_string() } else { bar["workspaces"].as_str().unwrap_or(crate::island::ws_default()).to_string() };
+                else { &[("pills", "Pills"), ("dots", "Dots"), ("lines", "Lines"), ("rings", "Rings"), ("squares", "Squares"), ("numbers", "Numbers"), ("letters", "Letters"), ("roman", "Roman numerals"), ("numberPills", "Numbered pill"), ("bubbles", "Bubbles"), ("stockings", "Stockings")] };
+            let cur = if clock { bar["clock"]["theme"].as_str().unwrap_or("digital").to_string() } else { ws_tile(&bar).to_string() };
             let d = crate::island::Data::sample();
-            let specs: Vec<crate::island::Spec> = opts.iter().map(|o| { let mut sp = spec.clone(); if clock { sp.opts["clock"]["theme"] = o.0.into(); } else { sp.opts["workspaces"] = o.0.into(); } sp }).collect();
+            let specs: Vec<crate::island::Spec> = opts.iter().map(|o| { let mut sp = spec.clone(); if clock { sp.opts["clock"]["theme"] = o.0.into(); } else { ws_tile_spec(&mut sp.opts, o.0); } sp }).collect();
             let module = if clock { "clock" } else { "workspaces" };
             let widths: Vec<f32> = specs.iter().map(|sp| crate::island::sample(p, None, module, 0.0, 0.0, 1.0, sp, &d)).collect();
             let ws: Vec<f32> = widths.iter().map(|mw| (mw + if clock { 44.0 } else { 28.0 }).max(120.0)).collect();
@@ -513,7 +554,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let (at, fh) = flow(&ws, w, 8.0, ch);
             for (i, (o, a)) in opts.iter().zip(&at).enumerate() {
                 let on = cur == o.0;
-                let hit = Hit::Set(if clock { "bar.clock.theme" } else { "bar.workspaces" }, o.0);
+                let hit = Hit::Set(if clock { "bar.clock.theme" } else { "ws:tile" }, o.0);
                 let (cx, cy, cw) = (x + a.0, y + a.1, ws[i]);
                 if let Some(pm) = pm.as_deref_mut() {
                     edged(pm, cx, cy, cw, ch, 10.0, if on { t.acc_box } else if st.hover.as_ref() == Some(&hit) { t.high } else { t.container }, if on { 2.0 } else { 0.0 }, t.accent, s);
@@ -527,6 +568,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             fh
         }
         "deskmenu" => menu_editor(p, pm, x, y, w, s, st, hits),
+        "edgemenus" => crate::edgepage::editor(p, pm, x, y, w, s, st, hits),
         "trayorder" => tray_editor(p, pm, x, y, w, s, st, hits),
         "zones" => {
             let (boxes, h) = layout(p, &st.v, w, s);
@@ -910,7 +952,7 @@ fn tray_every(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w
             let dim = if *running { 1.0 } else { 0.55 };
             // its icon: the tray's own while it runs, else the app's, else a dot
             let (_, pic) = tray_app(id);
-            let pic = pic.or_else(|| crate::desk::icon_of(&crate::desk::App { id: id.clone(), icon: id.clone(), running: false, focused: false }, (22.0 * s).round() as u32));
+            let pic = pic.or_else(|| crate::desk::icon_of(&crate::desk::App { id: id.clone(), icon: id.clone(), running: false, focused: false, asking: false }, (22.0 * s).round() as u32));
             match &pic { Some(ic) => tray_pic(pm, Some(ic), x + 14.0, ry + (rh - 22.0) / 2.0, 22.0, s, dim), None => Painter::pill(pm, (x + 19.0) * s, (ry + rh / 2.0 - 6.0) * s, 12.0 * s, 12.0 * s, 6.0 * s, alpha(t.sub, 0.5)) }
             let room = (segs_x - (x + 48.0) - 12.0).max(40.0);
             let label = p.fit(name, 12.5 * s, 0, room * s);
@@ -1023,6 +1065,7 @@ pub fn drag_chip(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &mut Prefs) {
     let k = st.motion.to(crate::draw::mid("chiplift", 0), on as u8 as f32, 160.0, crate::draw::OUT_BACK);
     let Some(d) = st.zdrag.as_ref().filter(|d| d.moved) else { return };
     let t = tones(p);
+    if d.from >= 40 { let d = d.clone(); crate::edgepage::drag_chip(p, pm, s, k, st, &d); return; }
     if d.from >= 30 {
         // (a tray app: its own icon and name)
         let (name, pic) = tray_app(&d.key);
@@ -1044,4 +1087,21 @@ pub fn drag_chip(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &mut Prefs) {
     edged(pm, x, y, w, 38.0, 10.0, t.acc_box, 2.0, t.accent, s);
     glyph_f(p, pm, icon, x + 12.0 + 8.5, y + 19.0, 17.0, t.on_acc_box, s, true);
     p.text_k(pm, name, (x + 35.0) * s, (y + 19.0) * s, 12.0 * s, t.on_acc_box, 5);
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use super::*;
+    /// each workspace tile, picked, is the one lit after; A B C's small letters light Letters too
+    #[test]
+    fn a_picked_tile_is_the_lit_one() {
+        for t in ["pills", "squares", "numbers", "letters", "roman", "numberPills", "bubbles"] {
+            let mut b = serde_json::json!({ "workspaces": "squares", "ws": { "labels": "roman", "anim": "worm" } });
+            ws_tile_spec(&mut b, t);
+            assert_eq!(ws_tile(&b), t);
+            assert_eq!(b["ws"]["anim"], "worm");
+        }
+        assert_eq!(ws_tile(&serde_json::json!({ "workspaces": "numbers", "ws": { "labels": "small" } })), "letters");
+        assert_eq!(ws_tile(&serde_json::json!({ "workspaces": "numbers" })), "numbers");
+    }
 }

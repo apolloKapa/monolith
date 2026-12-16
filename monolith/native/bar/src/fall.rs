@@ -79,13 +79,13 @@ impl Part {
         let Some(pool) = &mut self.pool else { return false };
         let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return false };
         canvas.fill(0);
-        let (bx, k) = shape(self.from, self.to, t);
-        let sf = s as f32;
-        let at = [(bx[0] - self.bbox[0] as f32) * sf, (bx[1] - self.bbox[1] as f32) * sf, bx[2] * sf, bx[3] * sf];
         // (turning, from across an edge to down a side or back: a picture stretched to the other
         // shape was all streaks. The box turns in the bar's colour instead, the old picture fading
         // out of it as it is, the new one fading in)
         let turning = (self.from[2] >= self.from[3]) != (self.to[2] >= self.to[3]);
+        let (bx, k) = if turning { (turn_shape(self.from, self.to, t), 0.0) } else { shape(self.from, self.to, t) };
+        let sf = s as f32;
+        let at = [(bx[0] - self.bbox[0] as f32) * sf, (bx[1] - self.bbox[1] as f32) * sf, bx[2] * sf, bx[3] * sf];
         match self.fill.filter(|_| turning) {
             Some(fill) => turn_frame(canvas, w as usize, h as usize, &self.old, &self.new, at, t, fill, sf),
             None => crate::morph::frame(canvas, w as usize, h as usize, &self.old, Some(&self.new), at, k, EDGE * sf),
@@ -152,9 +152,50 @@ pub fn shape(from: [f32; 4], to: [f32; 4], t: f32) -> ([f32; 4], f32) {
     ([l(from[0], to[0]), l(from[1], to[1]), l(from[2], to[2]), l(from[3], to[3])], k * k * (3.0 - 2.0 * k))
 }
 
+/// the end of a bar `r` nearest a point, a square as thick as the bar
+fn end_toward(r: [f32; 4], p: (f32, f32)) -> [f32; 4] {
+    let th = r[2].min(r[3]);
+    if r[2] >= r[3] {
+        let c = p.0.clamp(r[0] + th / 2.0, r[0] + r[2] - th / 2.0);
+        [c - th / 2.0, r[1], th, th]
+    } else {
+        let c = p.1.clamp(r[1] + th / 2.0, r[1] + r[3] - th / 2.0);
+        [r[0], c - th / 2.0, th, th]
+    }
+}
+
+/// the box `t` of the way when the bar turns to another side (across the top to down a side, or
+/// back): it draws in along its length to its end nearest the new place, goes over there and
+/// grows out along the new side. (Each side of the box went straight from one to the other: half
+/// way it was a slab over a quarter of the screen, in front of everything)
+pub fn turn_shape(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
+    let mid = |r: [f32; 4]| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let (a, b) = (end_toward(from, mid(to)), end_toward(to, mid(from)));
+    let e = |x: f32| crate::draw::curve(crate::draw::STANDARD, x.clamp(0.0, 1.0));
+    let l = |p: [f32; 4], q: [f32; 4], k: f32| [p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k, p[2] + (q[2] - p[2]) * k, p[3] + (q[3] - p[3]) * k];
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.4 { l(from, a, e(t / 0.4)) } else if t < 0.6 { l(a, b, e((t - 0.4) / 0.2)) } else { l(b, to, e((t - 0.6) / 0.4)) }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::shape;
+    use super::{shape, turn_shape};
+
+    /// turning from the top to a side, the box is never much more than the bar's own: no slab
+    #[test]
+    fn turning_stays_a_bar() {
+        for (from, to) in [([0.0, 0.0, 1878.0, 45.0], [0.0, 0.0, 45.0, 1038.0]), ([0.0, 0.0, 1878.0, 45.0], [1833.0, 0.0, 45.0, 1038.0]),
+                           ([400.0, 8.0, 1000.0, 40.0], [8.0, 200.0, 40.0, 600.0]), ([0.0, 0.0, 45.0, 1038.0], [0.0, 993.0, 1878.0, 45.0])] {
+            let a0 = turn_shape(from, to, 0.0);
+            let a1 = turn_shape(from, to, 1.0);
+            for i in 0..4 { assert!((a0[i] - from[i]).abs() < 0.01 && (a1[i] - to[i]).abs() < 0.01, "{from:?} {to:?}"); }
+            for n in 0..=100 {
+                let b = turn_shape(from, to, n as f32 / 100.0);
+                assert!(b[2].min(b[3]) <= 45.5, "{from:?} → {to:?} at {n}: {b:?}");
+            }
+        }
+    }
+
     #[test]
     fn starts_as_the_bar_and_lands_as_the_taskbar() {
         let (from, to) = ([700.0, 0.0, 1160.0, 40.0], [790.0, 1376.0, 980.0, 52.0]);

@@ -73,6 +73,9 @@ impl Editor {
             drawing: None, editing: None, hover: None, busy: false, view: (1.0, 0.0, 0.0) })
     }
 
+    /// anything drawn, cropped or undone since it opened: work that would be lost
+    pub fn changed(&self) -> bool { !self.shapes.is_empty() || self.crop.is_some() || !self.past.is_empty() }
+
     /// a picture wider than 1920 gets thicker lines and bigger text, so they look the same
     fn unit(&self) -> f32 { (self.img.width() as f32 / 1920.0).max(1.0) }
     fn line_w(&self) -> f32 { [3.0, 6.0, 12.0][self.size.min(2)] * self.unit() }
@@ -164,6 +167,12 @@ impl Editor {
     pub fn key(&mut self, sym: smithay_client_toolkit::seat::keyboard::Keysym, utf8: Option<&str>, ctrl: bool, shift: bool) -> Act {
         use smithay_client_toolkit::seat::keyboard::Keysym;
         if let Some(i) = self.editing {
+            // (Ctrl+S and Ctrl+C work while a text is typed: the text ends there and the picture
+            // is saved or copied with it; they did nothing till Enter (#72))
+            if ctrl && matches!(sym, Keysym::s | Keysym::S | Keysym::c | Keysym::C) {
+                self.end_text();
+                return if matches!(sym, Keysym::s | Keysym::S) { Act::Save } else { Act::Copy };
+            }
             match sym {
                 Keysym::Return | Keysym::KP_Enter | Keysym::Escape => self.end_text(),
                 Keysym::BackSpace => { if let Some(s) = self.shapes.get_mut(i) { s.text.pop(); } }

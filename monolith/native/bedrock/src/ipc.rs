@@ -27,15 +27,54 @@ pub struct Ipc {
 }
 
 impl Ipc {
-    /// one event to every subscriber that asked for its family (one that's gone: dropped)
+    /// one event to every subscriber that asked for its family and hasn't had it as it is now
+    /// (one that's gone: dropped). Each one's own last: one that joined in between missed a
+    /// change back to what all were sent before (#555), and a mode said at once went out again
+    /// with the next round (#554)
     pub fn send_event(&mut self, name: &str, data: Value) {
+        let t = data.to_string();
         let line = format!("{}\n", json!({ "event": name, "data": data }));
         self.subscribers.retain_mut(|sub| {
-            if !sub.fams.is_empty() && !sub.fams.iter().any(|f| f == name) {
+            if !sub.fams.is_empty() && !sub.fams.iter().any(|f| f == name) || sub.last.get(name) == Some(&t) {
                 return sub.flush();
             }
+            sub.last.insert(name.to_string(), t.clone());
             sub.send(line.as_bytes())
         });
+    }
+}
+
+impl Ipc {
+    /// the rest of what subscribers' sockets couldn't take before (one that's gone: dropped)
+    pub fn flush_waiting(&mut self) {
+        if self.subscribers.iter().any(|s| !s.pending.is_empty()) {
+            self.subscribers.retain_mut(|s| s.flush());
+        }
+    }
+}
+
+/// a reply written whole on a socket that never blocks: what it can't take now waited for a
+/// moment at a time, a second at most (a client reading it stays a client; one that never reads
+/// doesn't hold the compositor long). It wrote what fitted and lost the rest (#55)
+fn reply(s: &UnixStream, bytes: &[u8]) {
+    let mut w = s;
+    let mut left = bytes;
+    let until = std::time::Instant::now() + Duration::from_secs(1);
+    while !left.is_empty() {
+        match w.write(left) {
+            Ok(0) => return,
+            Ok(n) => left = &left[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= until {
+                    tracing::warn!("IPC reply: the client stopped reading, {} bytes not sent", left.len());
+                    return;
+                }
+                let mut p = libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(s), events: libc::POLLOUT, revents: 0 };
+                unsafe { libc::poll(&mut p, 1, 50) };
+            }
+            Err(_) => return,
+        }
     }
 }
 
@@ -49,11 +88,15 @@ pub struct Sub {
     pub s: UnixStream,
     pub fams: Vec<String>,
     pending: Vec<u8>,
+    /// what it was last sent of each family
+    last: std::collections::HashMap<String, String>,
+    /// the connection it came on (its own number)
+    pub conn: u64,
 }
 
 impl Sub {
-    pub fn new(s: UnixStream, fams: Vec<String>) -> Sub {
-        Sub { s, fams, pending: Vec::new() }
+    pub fn new(s: UnixStream, fams: Vec<String>, conn: u64) -> Sub {
+        Sub { s, fams, pending: Vec::new(), last: Default::default(), conn }
     }
 
     /// queued, then as much written as the socket takes now; false: gone or too far behind
@@ -128,21 +171,37 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                         }
                         let _ = stream.set_nonblocking(true);
                         let mut buf: Vec<u8> = Vec::new();
+                        static CONNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                        let conn = CONNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let _ = h.insert_source(Generic::new(stream, Interest::READ, CMode::Level), move |_, s, state: &mut AnvilState<B>| {
                             crate::redraw::dirty();
                             let mut chunk = [0u8; 4096];
+                            // (the connection closed: its subscription goes with it, not left
+                            // holding the socket till an event it wants comes (#557))
+                            let gone = |state: &mut AnvilState<B>| state.wm.ipc.subscribers.retain(|x| x.conn != conn);
+                            // (its sending side closed after a whole request: that one still
+                            // answered, then the connection let go. It was dropped unread (#56))
+                            let mut ended = false;
+                            let mut subscribed = false;
                             loop {
                                 match unsafe { s.get_mut() }.read(&mut chunk) {
-                                    Ok(0) => return Ok(PostAction::Remove),
+                                    Ok(0) => {
+                                        ended = true;
+                                        break;
+                                    }
                                     Ok(n) => {
                                         buf.extend_from_slice(&chunk[..n]);
                                         // (a request is a line: megabytes with no end of line is no request)
                                         if buf.len() > MAX_REQUEST {
+                                            gone(state);
                                             return Ok(PostAction::Remove);
                                         }
                                     }
                                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                                    Err(_) => return Ok(PostAction::Remove),
+                                    Err(_) => {
+                                        gone(state);
+                                        return Ok(PostAction::Remove);
+                                    }
                                 }
                             }
                             while let Some(nl) = buf.iter().position(|b| *b == b'\n') {
@@ -154,6 +213,7 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                                 let req: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "cmd": "action", "action": text }));
                                 let stream: &UnixStream = s;
                                 if req["cmd"] == "subscribe" {
+                                    subscribed = true;
                                     // (the clone shares the socket: it stays non-blocking, as the reader
                                     // above needs; a blocking one hung the whole compositor)
                                     if let Ok(c) = stream.try_clone() {
@@ -166,13 +226,17 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                                             ("keyboard_layout", state.ipc_keyboard()),
                                             ("mode", json!({ "mode": state.wm.mode.name() })),
                                         ];
-                                        let mut sub = Sub::new(c, fams);
+                                        let mut sub = Sub::new(c, fams, conn);
                                         let mut ok = true;
                                         for (name, v) in now {
                                             if sub.fams.is_empty() || sub.fams.iter().any(|f| f == name) {
+                                                sub.last.insert(name.to_string(), v.to_string());
                                                 ok &= sub.send(format!("{}\n", json!({ "event": name, "data": v })).as_bytes());
                                             }
                                         }
+                                        // (subscribed again on the same connection: the new list in
+                                        // place of the old, not both sending each event (#556))
+                                        state.wm.ipc.subscribers.retain(|x| x.conn != conn);
                                         if ok {
                                             state.wm.ipc.subscribers.push(sub);
                                         }
@@ -183,8 +247,15 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                                     Ok(v) => json!({ "ok": v }),
                                     Err(e) => json!({ "err": e }),
                                 };
-                                let mut w = stream;
-                                let _ = w.write_all(format!("{answer}\n").as_bytes());
+                                reply(stream, format!("{answer}\n").as_bytes());
+                            }
+                            if ended {
+                                // (a subscription asked for just before is kept: its events are
+                                // what the client waits for; a closed reader drops it at a send)
+                                if !subscribed {
+                                    gone(state);
+                                }
+                                return Ok(PostAction::Remove);
                             }
                             Ok(PostAction::Continue)
                         });
@@ -230,12 +301,36 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
             let path = format!("{dir}/bedrock-shot-{}-{}.ppm", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
+            // (ones of Bedrock's never picked up (the caller gave up waiting) gone after a minute;
+            // one not written whole removed at once (#561))
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                let mine = format!("bedrock-shot-{}-", std::process::id());
+                for e in rd.flatten() {
+                    let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(60));
+                    if old && e.file_name().to_string_lossy().starts_with(&mine) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
             let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
-            f.write_all(&out).map_err(|e| e.to_string())?;
+            if let Err(e) = f.write_all(&out) {
+                let _ = std::fs::remove_file(&path);
+                return Err(e.to_string());
+            }
             Ok(json!({ "path": path, "w": size.w, "h": size.h }))
         }
         "keyboard_layout" | "keyboard-layout" => Ok(state.ipc_keyboard()),
+        // (the keys in force: the shortcut sheet lists these, not a keymap Bedrock may not have (#29))
+        "binds" => Ok(Value::Array(crate::config::binds_text(&state.wm.config).into_iter().map(|(k, a)| json!({ "key": k, "action": a })).collect())),
         "mode" => Ok(json!({ "mode": state.wm.mode.name() })),
+        // (the pointer's picture now: a shape's name, "surface" for an app's own, "hidden")
+        "cursor" => Ok(json!({ "cursor": match &state.cursor_status {
+            smithay::input::pointer::CursorImageStatus::Named(i) => i.name(),
+            smithay::input::pointer::CursorImageStatus::Surface(_) => "surface",
+            smithay::input::pointer::CursorImageStatus::Hidden => "hidden",
+        } })),
+        // (where the pointer is and what it's on: for a report that its picture is wrong)
+        "pointer" => Ok(state.ipc_pointer()),
         "version" => Ok(json!({ "name": "bedrock", "version": env!("CARGO_PKG_VERSION") })),
         "focused-window" => {
             let w = state.ipc_windows();
@@ -247,12 +342,26 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
                 // (Umbriel's fields)
                 "workspace-switch" => {
                     let n = req["workspace"].as_u64().or_else(|| req["workspace"].as_str().and_then(|s| s.parse().ok())).ok_or("workspace-switch: which workspace?")?;
-                    let s = req["output"].as_str().and_then(|o| state.wm.screens.iter().position(|x| x.name == o)).unwrap_or(state.wm.screen);
-                    state.switch_workspace(s, (n as usize).saturating_sub(1));
+                    // (a number out of range, or a screen that isn't there (unplugged since it was
+                    // picked): refused, nothing changed. Another screen's workspace was switched,
+                    // and the answer said it worked (#57, #151))
+                    if n < 1 || n as usize > crate::layout::WORKSPACES {
+                        return Err(format!("workspace-switch: a number 1-{}", crate::layout::WORKSPACES));
+                    }
+                    let s = match req["output"].as_str() {
+                        Some(o) => state.wm.screens.iter().position(|x| x.name == o).ok_or_else(|| format!("workspace-switch: no screen {o:?}"))?,
+                        None => state.wm.screen,
+                    };
+                    state.switch_workspace(s, n as usize - 1);
                     Ok(Value::Null)
                 }
-                "window-focus" | "window-minimize" | "window-close" if req["window"].is_string() => {
-                    let w = req["window"].as_str().unwrap();
+                // (a window given as a number: taken as that window. Any other "window" that isn't
+                // one is refused: it fell through to the plain action, which closed or minimized
+                // the focused window instead (#150))
+                "window-focus" | "window-minimize" | "window-close" if !req["window"].is_null() && !req["window"].is_string() && req["window"].as_u64().is_none() => Err(format!("{action}: \"window\" isn't a window")),
+                "window-focus" | "window-minimize" | "window-close" if req["window"].is_string() || req["window"].as_u64().is_some() => {
+                    let num = req["window"].as_u64().map(|n| format!("win-{n}"));
+                    let w = num.as_deref().or_else(|| req["window"].as_str()).unwrap_or_default();
                     if action == "window-close" {
                         let id: u64 = w.trim_start_matches("win-").parse().map_err(|_| "no such window")?;
                         let e = state.wm.windows.get(&id).cloned().ok_or("no such window")?;
@@ -261,6 +370,8 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
                     }
                     state.wm_action(&format!("{action} {w}")).map(|_| Value::Null)
                 }
+                // (none named: refused; "mode " was the next mode (#553))
+                "mode-set" if req["mode"].as_str().is_some_and(|m| m.trim().is_empty()) => Err("mode-set: which mode?".into()),
                 "mode-set" if req["mode"].is_string() => state.wm_action(&format!("mode {}", req["mode"].as_str().unwrap())).map(|_| Value::Null),
                 a => state.wm_action(a).map(|_| Value::Null),
             }
@@ -290,11 +401,12 @@ pub fn client(args: &[String]) -> i32 {
         eprintln!("bedrock: can't reach {path}");
         return 1;
     };
-    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    let sub = req["cmd"] == "subscribe";
+    // (a subscription waits as long as it takes: three quiet seconds ended it, as if done (#12))
+    let _ = s.set_read_timeout(if sub { None } else { Some(Duration::from_secs(3)) });
     if s.write_all(format!("{req}\n").as_bytes()).is_err() {
         return 1;
     }
-    let sub = req["cmd"] == "subscribe";
     let mut r = BufReader::new(s);
     let mut line = String::new();
     loop {
@@ -302,7 +414,15 @@ pub fn client(args: &[String]) -> i32 {
         if r.read_line(&mut line).unwrap_or(0) == 0 {
             return if sub { 0 } else { 1 };
         }
-        let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+        // (a reply cut short or not JSON: an error, not a quiet success (#558))
+        let v: Value = match serde_json::from_str(line.trim()) {
+            Ok(v) if line.ends_with('\n') => v,
+            _ if sub => continue,
+            _ => {
+                eprintln!("bedrock: the reply was cut short or not understood");
+                return 1;
+            }
+        };
         if let Some(e) = v.get("err") {
             eprintln!("bedrock: {}", e.as_str().unwrap_or(&e.to_string()));
             return 1;

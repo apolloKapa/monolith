@@ -25,6 +25,9 @@ pub struct CPick {
 
 pub fn parse(t: &str) -> Option<(f32, f32, f32, f32)> {
     let t = t.trim().trim_start_matches('#');
+    // (#abc as #aabbcc, as themes may write it: such colours were missing from Edit colours (#566))
+    let long: String;
+    let t = if t.len() == 3 { long = t.chars().flat_map(|c| [c, c]).collect(); long.as_str() } else { t };
     if t.len() != 6 && t.len() != 8 || !t.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
     let n = |i: usize| u8::from_str_radix(&t[i..i + 2], 16).ok().map(|x| x as f32 / 255.0);
     Some((n(0)?, n(2)?, n(4)?, if t.len() == 8 { n(6)? } else { 1.0 }))
@@ -193,8 +196,23 @@ pub fn card(p: &mut Painter, pm: &mut PixmapMut, c: &CPick, bounds: (f32, f32, f
     let typing = c.typing.is_some();
     if let Some(path) = rr(fx * s, yy * s, fw * s, 34.0 * s, 10.0 * s) { fill(pm, &path, container); if typing { stroke(pm, &path, p.colors.accent, 2.0 * s); } }
     let shown = c.typing.clone().unwrap_or_else(|| c.code());
-    let end = p.text_k(pm, &shown, (fx + 12.0) * s, (yy + 17.0) * s, 12.0 * s, text, 0) / s;
-    if typing { if let Some(path) = rr((end + 1.0) * s, (yy + 9.0) * s, 1.5 * s, 16.0 * s, 0.0) { fill(pm, &path, p.colors.accent); } }
+    // (the caret where it really is, and what's selected lit: it was always drawn at the end,
+    // and a digit went in somewhere else than it showed (#563))
+    let upto = |p: &mut Painter, n: usize| -> f32 { let t: String = shown.chars().take(n).collect(); p.width(&t, 12.0 * s) / s };
+    if typing {
+        if let Some((a, b)) = crate::typed::selection(&shown) {
+            let (xa, xb) = (upto(p, a), upto(p, b));
+            if let Some(path) = rr((fx + 12.0 + xa) * s, (yy + 8.0) * s, (xb - xa).max(1.0) * s, 18.0 * s, 3.0 * s) { fill(pm, &path, crate::typed::faded(p.colors.accent, 0.35)); }
+        }
+    }
+    p.text_k(pm, &shown, (fx + 12.0) * s, (yy + 17.0) * s, 12.0 * s, text, 0);
+    if typing {
+        let at = fx + 12.0 + upto(p, crate::typed::caret(&shown));
+        if let Some(path) = rr((at + 1.0) * s, (yy + 9.0) * s, 1.5 * s, 16.0 * s, 0.0) { fill(pm, &path, p.colors.accent); }
+        // (a code that can't be one yet: what it takes said under the field (#564))
+        let digits = shown.trim_start_matches('#').len();
+        if digits != 6 && digits != 8 { let hint = crate::i18n::tr("6 or 8 digits, Enter to use"); let hw = p.width(hint, 10.0 * s) / s; p.text_k(pm, hint, (fx + fw - 10.0 - hw) * s, (yy + 17.0) * s, 10.0 * s, sub, 0); }
+    }
     hits.push((fx, yy, fw, 34.0, 4));
     yy += 34.0 + 12.0;
     // a row of colours: the accent, the text, the quieter text, then the usual ones

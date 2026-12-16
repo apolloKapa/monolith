@@ -94,9 +94,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, img: Op
 pub fn act(hit: Hit, file: &str) {
     use std::process::Command;
     match hit {
-        Hit::Copy => { crate::reap::bg(Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\" || magick \"$1\" png:- | wl-copy --type image/png", "_", file]).spawn()); }
+        // (a saved JPEG or WebP made into a PNG first: its bytes went out called PNG, and apps that
+        // want one refused the paste (#33). No magick: as what it is)
+        Hit::Copy => {
+            let l = file.to_lowercase();
+            let mime = if l.ends_with(".jpg") || l.ends_with(".jpeg") { "image/jpeg" } else if l.ends_with(".webp") { "image/webp" } else { "image/png" };
+            let script = if mime == "image/png" { "wl-copy --type image/png < \"$1\" || magick \"$1\" png:- | wl-copy --type image/png" }
+                else { "{ command -v magick >/dev/null && magick \"$1\" png:- | wl-copy --type image/png; } || wl-copy --type \"$2\" < \"$1\"" };
+            crate::reap::bg(Command::new("sh").args(["-c", script, "_", file, mime]).spawn());
+        }
         Hit::Folder => { if let Some(d) = std::path::Path::new(file).parent() { crate::reap::bg(Command::new("xdg-open").arg(d).spawn()); } }
-        Hit::Delete => { let _ = std::fs::remove_file(file); }
+        // (to the Trash, where it can be brought back: not gone for good)
+        Hit::Delete => { crate::deskicons::to_trash(&[std::path::PathBuf::from(file)]); }
         _ => {}
     }
 }

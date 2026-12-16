@@ -11,7 +11,17 @@ shell's colour (as the shell shows it: the wallpaper's or a colour theme's). The
     fastfetch.py delete NAME
     fastfetch.py picture NAME FILE [small|medium|large]   a picture as NAME's logo (kitty)
     fastfetch.py picsize NAME small|medium|large          the picture's size
-    fastfetch.py text NAME         back to the text logo NAME had before its picture
+    fastfetch.py ascii NAME FILE   a text file (ASCII art) as NAME's logo: $1…$9 colour codes as
+                                   fastfetch reads them, or the file's own colours (ANSI escapes).
+                                   Kept in the ASCII list too, under the file's name
+    fastfetch.py asciis            JSON: the ASCII arts kept (every file ever picked, until deleted):
+                                   each one's title, its first lines and the presets showing it
+    fastfetch.py ascii-use NAME TITLE   a kept ASCII art as NAME's logo
+    fastfetch.py ascii-forget TITLE     a kept ASCII art deleted (presets showing it keep their copy)
+    fastfetch.py text NAME         back to the text logo NAME had before its picture or ASCII art
+    fastfetch.py distros NAME LOGO…  fastfetch's own logos of those systems side by side as NAME's
+                                   logo, in that order (none: back to the text logo)
+    fastfetch.py logos             JSON: every logo name this fastfetch has, lower case
     fastfetch.py support           "yes" if this fastfetch can show pictures at all
     fastfetch.py seed              copy in the bundled presets that are missing (list does it too)
 """
@@ -23,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 HOME = os.path.expanduser("~")
 CONF = os.environ.get("XDG_CONFIG_HOME") or HOME + "/.config"
@@ -83,7 +94,7 @@ def seed():
         if names:
             try:
                 write_target("Monolith" if "Monolith" in names else names[0])
-            except OSError:
+            except (OSError, ValueError):
                 pass
 
 
@@ -187,18 +198,131 @@ def strip_jsonc(text):
         else:
             out.append(ch)
         i += 1
-    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+    # (trailing commas: only those outside strings. A label with ",]" in it lost its comma (#596))
+    text, out = "".join(out), []
+    for kind, a, b in tokens(text, keep_space=True):
+        if kind == "," and CLOSE.match(text, b):
+            continue
+        out.append(text[a:b])
+    return "".join(out)
+
+
+CLOSE = re.compile(r"\s*[}\]]")
+
+
+def tokens(text, keep_space=False):
+    """(kind, start, end) for the parts of a JSONC text: "s" a string, "w" a word (number, true…),
+    a punctuation mark as itself, " " a gap (keep_space only); comments are skipped"""
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            yield ("s", i, min(j + 1, n))
+            i = j + 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        elif ch in "{}[]:,":
+            yield (ch, i, i + 1)
+            i += 1
+        elif ch.isspace():
+            j = i
+            while j < n and text[j].isspace():
+                j += 1
+            if keep_space:
+                yield (" ", i, j)
+            i = j
+        else:
+            j = i
+            while j < n and not text[j].isspace() and text[j] not in '{}[]:,"' and not text.startswith(("//", "/*"), j):
+                j += 1
+            yield ("w", i, j)
+            i = j
+
+
+def set_member(raw, key, value):
+    """raw (a JSONC preset) with its top-level KEY set to VALUE (None: taken out), everything else
+    as it was: comments, other keys, their spelling. Picture edits rewrote the whole preset from
+    its parsed data, and the comments in it went (#597)"""
+    toks = list(tokens(raw))
+    depth, at = 0, None
+    for k, (kind, a, b) in enumerate(toks):
+        if kind in "{[":
+            depth += 1
+        elif kind in "}]":
+            depth -= 1
+        elif kind == "s" and depth == 1 and k + 1 < len(toks) and toks[k + 1][0] == ":" and toks[k - 1][0] in "{,":
+            try:
+                if json.loads(raw[a:b]) == key:
+                    at = k
+                    break
+            except ValueError:
+                pass
+    line = raw.rfind("\n", 0, toks[at][1]) + 1 if at is not None else 0
+    indent = re.match(r"[ \t]*", raw[line:]).group(0) if at is not None else "  "
+    text = json.dumps(value, indent=2, ensure_ascii=False).replace("\n", "\n" + indent)
+    if at is not None:
+        # the value's end: its closing bracket, or the one word
+        v, d, end = at + 2, 0, at + 2
+        for end in range(v, len(toks)):
+            if toks[end][0] in "{[":
+                d += 1
+            elif toks[end][0] in "}]":
+                d -= 1
+            if d == 0:
+                break
+        a, b = toks[at][1], toks[end][2]
+        if value is not None:
+            return raw[:toks[v][1]] + text + raw[b:]
+        # (taken out with its comma: the one after it, else the one before)
+        if end + 1 < len(toks) and toks[end + 1][0] == ",":
+            b = toks[end + 1][2]
+            b += len(re.match(r"[ \t]*\n?", raw[b:]).group(0))
+            a = line if not raw[line:a].strip() else a
+        elif toks[at - 1][0] == ",":
+            a = toks[at - 1][1]
+        return raw[:a] + raw[b:]
+    if value is None:
+        return raw
+    first = next((k for k, t in enumerate(toks) if t[0] == "{"), None)
+    if first is None:
+        raise ValueError("not a fastfetch config")
+    more = "," if toks[first + 1][0] != "}" else ""
+    o = toks[first][2]
+    return raw[:o] + "\n" + indent + json.dumps(key) + ": " + text + more + raw[o:]
 
 
 def read_preset(name):
     raw = open(path(name), encoding="utf-8").read()
-    head = "".join(l for l in raw.splitlines(True)[:5] if l.lstrip().startswith("//") and not l.lstrip().startswith("// Picture:"))
-    return head, json.loads(strip_jsonc(raw))
+    return raw, json.loads(strip_jsonc(raw))
 
 
-def write_preset(name, head, data, note=""):
-    with open(path(name), "w", encoding="utf-8") as f:
-        f.write(head + (note and "// Picture: " + note + "\n") + json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+def write_preset(name, raw, logo, note=None):
+    """the preset with LOGO as its logo (None: none), the rest of it as it was; NOTE: the picture's
+    file name for its "// Picture:" line ("": the line goes, None: kept). Written beside it, then
+    put in its place"""
+    raw = set_member(raw, "logo", logo)
+    if note is not None:
+        raw = "".join(l for l in raw.splitlines(True) if not l.startswith("// Picture:"))
+        if note:
+            lines = raw.splitlines(True)
+            k = next((i for i, l in enumerate(lines) if not l.lstrip().startswith("//")), len(lines))
+            lines.insert(k, "// Picture: " + one_line(note) + "\n")
+            raw = "".join(lines)
+    part = path(name) + ".part"
+    with open(part, "w", encoding="utf-8") as f:
+        f.write(raw)
+    os.replace(part, path(name))
+
+
+def one_line(text):
+    return " ".join(str(text).split())
 
 
 def picture_of(data):
@@ -227,23 +351,28 @@ def fit_picture(src, dest, cells):
 
 
 def set_picture(name, src, size="medium"):
-    head, data = read_preset(name)
+    raw, data = read_preset(name)
     keep = IMAGES + "/" + name + ".logo.json"
     if not picture_of(data) and not os.path.exists(keep):
         os.makedirs(IMAGES, exist_ok=True)
         json.dump(data.get("logo", {}), open(keep, "w"))
+    if os.path.exists(IMAGES + "/" + name + ".txt"):
+        os.remove(IMAGES + "/" + name + ".txt")
     dest = IMAGES + "/" + name + ".png"
     cells = SIZES.get(size, SIZES["medium"])
     rows = fit_picture(src, dest, cells)
-    data["logo"] = {"type": "kitty-direct", "source": dest, "width": cells, "height": rows,
-                    "position": "left", "padding": {"top": 1, "left": 2, "right": 3}}
-    write_preset(name, head, data, os.path.basename(src))
+    logo = {"type": "kitty-direct", "source": dest, "width": cells, "height": rows,
+            "position": "left", "padding": {"top": 1, "left": 2, "right": 3}}
+    write_preset(name, raw, logo, os.path.basename(src))
     if name == active():
-        write_target(name)
+        try:
+            write_target(name)
+        except ValueError:
+            pass
 
 
 def set_size(name, size):
-    head, data = read_preset(name)
+    raw, data = read_preset(name)
     logo = picture_of(data)
     if not logo or not os.path.exists(logo.get("source", "")):
         return
@@ -251,9 +380,12 @@ def set_size(name, size):
     w, h = Image.open(logo["source"]).size
     cells = SIZES.get(size, SIZES["medium"])
     logo["width"], logo["height"] = cells, max(1, round(cells * (h / w) / 2.1))
-    write_preset(name, head, data)
+    write_preset(name, raw, logo)
     if name == active():
-        write_target(name)
+        try:
+            write_target(name)
+        except ValueError:
+            pass
 
 
 def image_support():
@@ -272,21 +404,240 @@ def image_support():
         os.unlink(tmp)
 
 
+def ascii_of(data):
+    """the preset's own ASCII art (a file Monolith keeps beside the pictures), or None"""
+    logo = data.get("logo")
+    if isinstance(logo, dict) and logo.get("type") in ("file", "file-raw") and str(logo.get("source", "")).startswith(IMAGES + "/"):
+        return logo
+    return None
+
+
+def read_art(src):
+    """SRC's text, if it can be ASCII art (not too big, not empty, not a binary file)"""
+    raw_text = open(src, "rb").read()
+    if len(raw_text) > 256 * 1024:
+        raise ValueError("that file is too big for ASCII art")
+    try:
+        text = raw_text.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw_text.decode("latin-1")
+    if not text.strip():
+        raise ValueError("that file is empty")
+    if "\x00" in text:
+        raise ValueError("that isn't a text file")
+    return text.replace("\r\n", "\n")
+
+
+# ── the ASCII arts kept: every file picked stays in the list until it's deleted ──
+ARTS = DIR + "/ascii"
+
+
+def art_title(text):
+    """a title fit for a file name: one line, no slashes or leading dots"""
+    t = one_line(text).replace("/", "-").replace("\\", "-").lstrip(".").strip()
+    return t[:60] or "ASCII art"
+
+
+def keep_art(src):
+    """SRC's text kept in the list under its file's name (another text of that name: "NAME 2");
+    the same text kept already: that one. Returns its title"""
+    text = read_art(src)
+    os.makedirs(ARTS, exist_ok=True)
+    for t in arts():
+        try:
+            if open(ARTS + "/" + t + ".txt", encoding="utf-8").read() == text:
+                return t
+        except (OSError, UnicodeDecodeError):
+            pass
+    base = art_title(os.path.splitext(os.path.basename(src))[0])
+    title, i = base, 2
+    while os.path.exists(ARTS + "/" + title + ".txt"):
+        title, i = "%s %d" % (base, i), i + 1
+    part = ARTS + "/" + title + ".txt.part"
+    with open(part, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(part, ARTS + "/" + title + ".txt")
+    return title
+
+
+def arts():
+    """the kept arts' titles, the first kept first"""
+    try:
+        files = [f for f in os.listdir(ARTS) if f.endswith(".txt") and not f.startswith(".")]
+    except OSError:
+        return []
+    files.sort(key=lambda f: (os.path.getmtime(ARTS + "/" + f), f))
+    return [f[:-4] for f in files]
+
+
+def art_path(title):
+    """a kept art's file, or ValueError for a title that isn't one"""
+    if not title or "/" in title or title.startswith(".") or not os.path.isfile(ARTS + "/" + title + ".txt"):
+        raise ValueError("there's no ASCII art called “%s” any more" % title)
+    return ARTS + "/" + title + ".txt"
+
+
+def arts_list():
+    """each kept art: its title, its first lines (no colour codes) and the presets showing it"""
+    shown = {}
+    for n in presets():
+        try:
+            if ascii_of(read_preset(n)[1]) and not distros_of(read_preset(n)[0]):
+                shown[n] = open(IMAGES + "/" + n + ".txt", encoding="utf-8").read()
+        except (OSError, ValueError, UnicodeDecodeError):
+            pass
+    out = []
+    for t in arts():
+        try:
+            text = open(ARTS + "/" + t + ".txt", encoding="utf-8").read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        lines = [re.sub(r"\$[1-9]", "", ANSI.sub("", l)).rstrip() for l in text.split("\n")]
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        while lines and not lines[-1].strip():
+            lines.pop()
+        out.append({"title": t, "lines": lines[:14], "uses": [n for n, v in shown.items() if v == text]})
+    return out
+
+
+def set_ascii(name, src, note=None):
+    """SRC's text as NAME's logo: copied beside the pictures (the original can move or go), its
+    old logo kept for Back to text. Colour escapes in it: shown as they are (file-raw).
+    NOTE: what its "// Picture:" line says (the file's name when not given)"""
+    text = read_art(src)
+    raw, data = read_preset(name)
+    keep = IMAGES + "/" + name + ".logo.json"
+    if not picture_of(data) and not ascii_of(data) and not os.path.exists(keep):
+        os.makedirs(IMAGES, exist_ok=True)
+        json.dump(data.get("logo", {}), open(keep, "w"))
+    # (a picture it had before: its file goes, the text logo kept from before it stays)
+    if os.path.exists(IMAGES + "/" + name + ".png"):
+        os.remove(IMAGES + "/" + name + ".png")
+    os.makedirs(IMAGES, exist_ok=True)
+    dest = IMAGES + "/" + name + ".txt"
+    tmp = dest + ".part"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, dest)
+    raw_colours = "\x1b[" in text
+    logo = {"type": "file-raw" if raw_colours else "file", "source": dest,
+            "padding": {"top": 1, "left": 2, "right": 3}}
+    write_preset(name, raw, logo, note or os.path.basename(src))
+    if name == active():
+        try:
+            write_target(name)
+        except ValueError:
+            pass
+
+
+# the Pokes preset's Pokémon as the previews last drew it (`monolith pokes` keeps it there)
+POKES_KEEP = STATE_DIR + "/pokes-preview.ansi"
+
+
+def command_logo(data):
+    """the preset's logo is what a command prints (Pokes): it can be any size from one look to the next"""
+    logo = data.get("logo")
+    return isinstance(logo, dict) and logo.get("type") in ("command", "command-raw")
+
+
+# ── several systems' logos side by side ──
+DISTROS_NOTE = "logos of "
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def builtin_logos():
+    """every name this fastfetch has a logo for (each logo answers to a few), lower case"""
+    try:
+        out = subprocess.run(["fastfetch", "--list-logos"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    names = []
+    for line in out.splitlines():
+        names += [n.lower() for n in re.findall(r'"([^"]+)"', line)]
+    return names
+
+
+def logo_lines(logo):
+    """fastfetch's own logo of that name as it prints it, in its colours: its lines, no blank
+    ones at the top or the bottom"""
+    out = subprocess.run(["fastfetch", "-c", "none", "--logo-type", "builtin", "-l", logo, "-s", "Break", "--pipe", "false"],
+                         capture_output=True, text=True, timeout=10).stdout
+    # (colours stay; anything that moves the cursor goes)
+    out = ANSI.sub(lambda m: m.group(0) if m.group(0).endswith("m") else "", out).replace("\r", "")
+    lines = [l.rstrip() for l in out.split("\n")]
+    blank = lambda l: not ANSI.sub("", l).strip()
+    while lines and blank(lines[0]):
+        lines.pop(0)
+    while lines and blank(lines[-1]):
+        lines.pop()
+    return lines
+
+
+def shown_width(line):
+    return sum(cell_width(c) for c in ANSI.sub("", line))
+
+
+def distros_of(raw):
+    """the systems whose logos NAME shows side by side (its "// Picture:" line says), or []"""
+    for l in raw.splitlines():
+        if l.startswith("// Picture: " + DISTROS_NOTE):
+            return l[len("// Picture: " + DISTROS_NOTE):].split()
+        if not l.lstrip().startswith("//"):
+            break
+    return []
+
+
+def set_distros(name, logos):
+    """those systems' logos side by side as NAME's logo, in that order, each in its own colours,
+    the shorter ones in the middle of the tallest's height"""
+    have = builtin_logos()
+    logos = [l.lower() for l in logos][:6]
+    bad = [l for l in logos if l not in have]
+    if bad:
+        raise ValueError("this fastfetch has no logo for " + ", ".join(bad))
+    if not logos:
+        back_to_text(name)
+        return
+    blocks = [logo_lines(l) for l in logos]
+    if any(not b for b in blocks):
+        raise ValueError("fastfetch printed no logo")
+    tall = max(len(b) for b in blocks)
+    rows = [""] * tall
+    for k, b in enumerate(blocks):
+        wide = max(shown_width(l) for l in b)
+        top = (tall - len(b)) // 2
+        for i in range(tall):
+            line = b[i - top] if top <= i < top + len(b) else ""
+            # (its colours end with it: the room to the next one stays plain)
+            rows[i] += line + "\x1b[m" + " " * (wide - shown_width(line)) + ("   " if k < len(blocks) - 1 else "")
+    fd, tmp = tempfile.mkstemp(suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(r.rstrip() for r in rows) + "\n")
+        set_ascii(name, tmp, DISTROS_NOTE + " ".join(logos))
+    finally:
+        os.remove(tmp)
+
+
 def back_to_text(name):
-    head, data = read_preset(name)
+    raw, data = read_preset(name)
     keep = IMAGES + "/" + name + ".logo.json"
     try:
-        data["logo"] = json.load(open(keep))
+        logo = json.load(open(keep))
     except (OSError, ValueError):
-        data.pop("logo", None)
-    for f in (keep, IMAGES + "/" + name + ".png"):
+        logo = None
+    # (the preset saved first, the picture and the kept logo taken away only once it is: they went
+    # first, and a preset that couldn't be written pointed at a picture that was gone (#595))
+    write_preset(name, raw, logo or None, "")
+    for f in (keep, IMAGES + "/" + name + ".png", IMAGES + "/" + name + ".txt"):
         if os.path.exists(f):
             os.remove(f)
-    if not data.get("logo"):
-        data.pop("logo", None)
-    write_preset(name, head, data)
     if name == active():
-        write_target(name)
+        try:
+            write_target(name)
+        except ValueError:
+            pass
 
 
 def no_pretty_name(body):
@@ -299,9 +650,18 @@ def no_pretty_name(body):
 
 
 def write_target(name):
+    """The preset put in use. Read first: one that isn't whole (a brace missing while it's being
+    edited) raises ValueError and the one in use stays as it was (#593: it was written over the
+    working config first and only read after). Written beside it, then put in its place"""
     os.makedirs(os.path.dirname(TARGET), exist_ok=True)
     body = no_pretty_name(coloured(open(path(name)).read()))
-    open(TARGET, "w").write(HEADER % (name, path(name)) + body)
+    data = json.loads(strip_jsonc(body))
+    if not isinstance(data, dict):
+        raise ValueError("not a fastfetch config")
+    part = TARGET + ".part"
+    with open(part, "w") as f:
+        f.write(HEADER % (name, path(name)) + body)
+    os.replace(part, TARGET)
     write_fits(body)
 
 
@@ -391,6 +751,13 @@ def xterm256(n):
     return "#%02x%02x%02x" % (g, g, g)
 
 
+def cell_width(ch):
+    """how many terminal cells a character takes: 0 for an accent that sits on the one before, 2 for a wide one"""
+    if unicodedata.combining(ch) or ch in "\u200d\ufe0e\ufe0f":
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
 def to_html(out):
     rows, r, c = [[]], 0, 0
     style = {"fg": None, "bold": False}
@@ -400,6 +767,14 @@ def to_html(out):
         while len(rows) <= r:
             rows.append([])
         row = rows[r]
+        # a terminal's cells: an accent goes with the letter before it, a wide letter takes two
+        # (one column each, they pushed what followed out of line, #605)
+        w = cell_width(ch)
+        if w == 0:
+            if 0 < c <= len(row):
+                prev = row[c - 1]
+                row[c - 1] = (prev[0] + ch, prev[1], prev[2])
+            return
         while len(row) < c:
             row.append((" ", None, False))
         cell = (ch, style["fg"], style["bold"])
@@ -408,6 +783,13 @@ def to_html(out):
         else:
             row.append(cell)
         c += 1
+        if w == 2:
+            filler = ("", style["fg"], style["bold"])
+            if c < len(row):
+                row[c] = filler
+            else:
+                row.append(filler)
+            c += 1
 
     i = 0
     while i < len(out):
@@ -554,6 +936,8 @@ def preview(name):
         except (ImportError, KeyError):
             pass
         env["FF_PREVIEW_CONF"] = tmp
+        # (a preset that draws something random, Pokes: the same one at each look, until Reload)
+        env["MONOLITH_POKES_KEEP"] = POKES_KEEP
         out = subprocess.run([shell, "-c", 'fastfetch -c "$FF_PREVIEW_CONF" --pipe false'], capture_output=True, text=True, timeout=6,
                              stdin=subprocess.DEVNULL, env=env).stdout
         # (colour codes sit right against the name, so no word boundary before it)
@@ -581,6 +965,11 @@ def main():
         sys.exit(__doc__)
     if a[0] == "list":
         seed()
+        # (Reload pressed: a new random one)
+        if os.environ.get("MONOLITH_FF_FRESH") == "1":
+            for f in (POKES_KEEP, POKES_KEEP + ".key"):
+                if os.path.exists(f):
+                    os.remove(f)
         cur = active()
         items = []
         for n in presets():
@@ -592,16 +981,33 @@ def main():
                     pic = {"image": logo.get("source", ""), "cols": logo.get("width", 0), "rows": logo.get("height", 0),
                            "size": size, "padTop": (logo.get("padding") or {}).get("top", 0),
                            "padLeft": (logo.get("padding") or {}).get("left", 0)}
+                elif ascii_of(read_preset(n)[1]):
+                    pic = {"ascii": True, "distros": distros_of(read_preset(n)[0])}
+                elif command_logo(read_preset(n)[1]):
+                    pic = {"command": True}
             except (OSError, ValueError):
                 pass
-            items.append({"name": n, "active": n == cur, "html": preview(n), **pic})
+            # one preset that can't be read or shown keeps its card (empty preview), and the
+            # rest still come: one failure ended the list, and Settings said "No presets yet" (#600)
+            try:
+                html = preview(n)
+            except Exception:  # noqa: BLE001 (anything one preset does wrong)
+                html = ""
+            # its own file, as this script finds it (XDG_CONFIG_HOME): what Edit opens (#598)
+            items.append({"name": n, "active": n == cur, "html": html, "path": path(n), **pic})
         print(json.dumps(items))
     elif a[0] == "apply":
-        write_target(a[1])
+        try:
+            write_target(a[1])
+        except ValueError as e:
+            sys.exit("“%s” can't be read (%s): the preset in use is kept" % (a[1], e))
     elif a[0] == "render":
         cur = active()
         if cur and os.path.exists(path(cur)):
-            write_target(cur)
+            try:
+                write_target(cur)
+            except ValueError:
+                pass
     elif a[0] == "new":
         name = fresh_name("New preset")
         out = subprocess.run(["fastfetch", "--gen-config", path(name)], capture_output=True)
@@ -611,17 +1017,56 @@ def main():
     elif a[0] == "duplicate":
         name = fresh_name(a[1] + " copy")
         shutil.copy(path(a[1]), path(name))
+        # (its picture and kept text logo copied too, and the copy pointed at its own picture: it
+        # used the original's, gone with it when that was deleted (#594))
+        for ext in (".png", ".txt", ".logo.json"):
+            if os.path.exists(IMAGES + "/" + a[1] + ext):
+                shutil.copy(IMAGES + "/" + a[1] + ext, IMAGES + "/" + name + ext)
+        try:
+            raw, data = read_preset(name)
+            logo = picture_of(data) or ascii_of(data)
+            for ext in (".png", ".txt"):
+                if logo and logo.get("source") == IMAGES + "/" + a[1] + ext:
+                    logo["source"] = IMAGES + "/" + name + ext
+                    write_preset(name, raw, logo)
+        except (OSError, ValueError):
+            pass
         print(name)
     elif a[0] == "delete":
         if a[1] != active() and os.path.exists(path(a[1])):
             os.remove(path(a[1]))
-            for f in (IMAGES + "/" + a[1] + ".png", IMAGES + "/" + a[1] + ".logo.json"):
+            for f in (IMAGES + "/" + a[1] + ".png", IMAGES + "/" + a[1] + ".txt", IMAGES + "/" + a[1] + ".logo.json"):
                 if os.path.exists(f):
                     os.remove(f)
     elif a[0] == "picture":
         set_picture(a[1], a[2], a[3] if len(a) > 3 else "medium")
     elif a[0] == "picsize":
         set_size(a[1], a[2])
+    elif a[0] == "ascii":
+        try:
+            title = keep_art(a[2])
+            set_ascii(a[1], art_path(title), title)
+        except (OSError, ValueError) as e:
+            sys.exit("Couldn't use that file: %s" % e)
+    elif a[0] == "asciis":
+        print(json.dumps(arts_list()))
+    elif a[0] == "ascii-use":
+        try:
+            set_ascii(a[1], art_path(a[2]), a[2])
+        except (OSError, ValueError) as e:
+            sys.exit("Couldn't use that ASCII art: %s" % e)
+    elif a[0] == "ascii-forget":
+        try:
+            os.remove(art_path(a[1]))
+        except (OSError, ValueError):
+            pass
+    elif a[0] == "distros":
+        try:
+            set_distros(a[1], a[2:])
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            sys.exit("Couldn't make that logo: %s" % e)
+    elif a[0] == "logos":
+        print(json.dumps(builtin_logos()))
     elif a[0] == "text":
         back_to_text(a[1])
     elif a[0] == "seed":

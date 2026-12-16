@@ -228,5 +228,15 @@
  "Enter shows the others, {} picks the next one": "Το Enter δείχνει τα υπόλοιπα, το {} επιλέγει το επόμενο",
  "System services": "Υπηρεσίες συστήματος",
  "Background services: the admin password prompt (polkit), D-Bus, seatd.": "Υπηρεσίες παρασκηνίου: το παράθυρο κωδικού διαχειριστή (polkit), D-Bus, seatd.",
- "Anything else Monolith uses that fits none of the groups above.": "Ό,τι άλλο χρησιμοποιεί το Monolith και δεν ταιριάζει σε καμία από τις παραπάνω ομάδες."
+ "Anything else Monolith uses that fits none of the groups above.": "Ό,τι άλλο χρησιμοποιεί το Monolith και δεν ταιριάζει σε καμία από τις παραπάνω ομάδες.",
+ "Strata": "Strata",
+ "Monolith's own file manager, in your colours and icons. It converts anything: a song into a video, a video small enough to send, photos into one PDF. It opens phones and archives like folders, finds duplicates and shows what fills your disk.": "Ο δικός του διαχειριστής αρχείων του Monolith, στα χρώματα και τα εικονίδιά σας. Μετατρέπει τα πάντα: ένα τραγούδι σε βίντεο, ένα βίντεο αρκετά μικρό για αποστολή, φωτογραφίες σε ένα PDF. Ανοίγει κινητά και αρχεία συμπίεσης σαν φακέλους, βρίσκει διπλότυπα και δείχνει τι γεμίζει τον δίσκο σας.",
+ "Install Strata": "Εγκατάσταση του Strata",
+ "Installed: updated along with Monolith, and Mod+E opens it. Off: {} opens folders instead.": "Εγκατεστημένο: ενημερώνεται μαζί με το Monolith και το Mod+E το ανοίγει. Ανενεργό: τους φακέλους ανοίγει το {}.",
+ "On: installed, and Mod+E and your folders open in it. Off: {} is your file manager instead.": "Ενεργό: εγκαθίσταται και το Mod+E και οι φάκελοί σας ανοίγουν σε αυτό. Ανενεργό: διαχειριστής αρχείων σας είναι το {}.",
+ "Vessel": "Vessel",
+ "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "Ο εκκινητής του Monolith για τα παιχνίδια και τις εφαρμογές που έχετε εκτός Steam, στα χρώματα και το στιλ σας. Τρέχει παιχνίδια Windows με Proton ή Wine, το καθένα στο δικό του prefix, κατεβάζει μόνος του το GE-Proton και κρατά εξώφυλλα και χρόνο παιχνιδιού.",
+ "Install Vessel": "Εγκατάσταση του Vessel",
+ "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "Εγκατεστημένο: ενημερώνεται μαζί με το Monolith. Ανενεργό: αυτή τη φορά μένει όπως είναι.",
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Ενεργό: εγκαθίσταται και βρίσκεται στο μενού εφαρμογών σας. Ανενεργό: δεν εγκαθίσταται· μπορείτε να το προσθέσετε αργότερα από Ρυθμίσεις → Πρόσθετα."
 }

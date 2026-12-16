@@ -30,6 +30,11 @@ pub struct WindowState {
     pub radius: f64,
     /// the screen it belongs to (drawn there only: sliding or half off, it doesn't show on the next one)
     pub home: Option<String>,
+    /// being dragged: drawn on every screen it's over, not its home's alone (else a window
+    /// dragged to the next screen showed there only once dropped)
+    pub held: bool,
+    /// a dialog of the fullscreen window on its screen: drawn over it (wm.rs relayout)
+    pub over_full: bool,
     /// every screen the window's box is over, as the space says (its own part of each): the
     /// window is told of its home screen's alone (see WindowElement::output_enter)
     pub over: Vec<(smithay::output::Output, smithay::utils::Rectangle<i32, smithay::utils::Logical>)>,
@@ -39,6 +44,19 @@ pub struct WindowState {
     pub last: Option<Box<dyn std::any::Any>>,
     /// the rounded border's element: who it is, and what it was last drawn as
     pub ring: (smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Option<(smithay::utils::Rectangle<i32, smithay::utils::Physical>, u32, u32, [u32; 4])>),
+}
+
+/// a finger held on a title bar: which one, where it went down and is now (on the bar), the
+/// button under it, its press, and whether it waits to move far enough to drag (a maximised or
+/// snapped window's)
+#[derive(Debug, Clone, Copy)]
+pub struct TouchPress {
+    pub slot: smithay::backend::input::TouchSlot,
+    pub from: Point<f64, Logical>,
+    pub now: Point<f64, Logical>,
+    pub btn: Option<crate::titlebar::Btn>,
+    pub serial: Serial,
+    pub waiting: bool,
 }
 
 /// Desktop mode's title bar on a window (titlebar.rs draws it)
@@ -52,6 +70,8 @@ pub struct HeaderBar {
     pub last_press: Option<(std::time::Instant, Point<f64, Logical>)>,
     /// a maximised window's bar held: it comes loose only once the pointer moves (where, which press)
     pub drag_from: Option<(Point<f64, Logical>, Serial)>,
+    /// a finger on the bar, kept apart from the mouse's place and press (#743, #744)
+    pub touch: Option<TouchPress>,
     /// its picture, and what it was drawn from
     pub buffer: Option<MemoryRenderBuffer>,
     pub key: Option<crate::titlebar::Key>,
@@ -169,43 +189,97 @@ impl HeaderBar {
             state.handle.insert_idle(move |data| data.wm_title_drag(&w, &seat, serial, at));
             return;
         }
-        self.drag_from = None;
-        let was = self.pressed.take();
-        if button != LEFT || was.is_none() || was != over {
+        // (another button let go: the left one's press stays as it was. It was taken, and the
+        // left one let go over the button did nothing (#183))
+        if button != LEFT {
             return;
         }
-        match was {
-            Some(crate::titlebar::Btn::Close) => crate::wm::close(window),
-            Some(crate::titlebar::Btn::Max) => {
-                state.handle.insert_idle(move |data| data.wm_toggle_max(id));
-            }
-            Some(crate::titlebar::Btn::Min) => {
-                let _ = state.handle.insert_idle(move |data| {
-                    let _ = data.wm_action(&format!("window-minimize {id}"));
-                });
-            }
-            None => {}
+        self.drag_from = None;
+        let was = self.pressed.take();
+        if was.is_none() || was != over {
+            return;
+        }
+        if let Some(b) = was {
+            press_button(b, state, window);
         }
     }
 
+    /// a finger down on the bar (`at`: on the bar). Its own press, not the mouse's: a tap moved
+    /// where the mouse was taken to be, and a second finger's lift pressed the first's button
+    /// (#743, #744). Away from the buttons it moves the window, as a touch drag (#184)
     pub fn touch_down<BackendData: Backend>(
         &mut self,
         seat: &Seat<AnvilState<BackendData>>,
         state: &mut AnvilState<BackendData>,
         window: &WindowElement,
         serial: Serial,
+        slot: smithay::backend::input::TouchSlot,
+        at: Point<f64, Logical>,
     ) {
-        self.clicked(seat, state, window, serial, 0x110, true);
+        if self.touch.is_some() {
+            return;
+        }
+        let id = crate::wm::win_id(window);
+        state.handle.insert_idle(move |data| data.wm_focus(Some(id)));
+        let btn = if at.y >= 0.0 && at.y < HEADER_BAR_HEIGHT as f64 { crate::titlebar::button_at(self.width as i32, at.x) } else { None };
+        let mut t = TouchPress { slot, from: at, now: at, btn, serial, waiting: false };
+        if btn.is_none() {
+            let now = std::time::Instant::now();
+            let ms = if state.wm.desk.double_ms == 0 { 300 } else { state.wm.desk.double_ms } as u128;
+            // (a finger lands less exactly than a mouse: a little more room for the second tap)
+            let double = self.last_press.is_some_and(|(t, p)| now.duration_since(t).as_millis() < ms && (p.x - at.x).abs() < 12.0 && (p.y - at.y).abs() < 12.0);
+            if double {
+                self.last_press = None;
+                state.handle.insert_idle(move |data| data.wm_toggle_max(id));
+                return;
+            }
+            self.last_press = Some((now, at));
+            if self.maxed || self.snapped {
+                t.waiting = true;
+            } else {
+                let seat = seat.clone();
+                let w = window.clone();
+                state.handle.insert_idle(move |data| data.wm_title_touch_drag(&w, &seat, serial, at, None));
+            }
+        }
+        self.touch = Some(t);
     }
 
-    pub fn touch_up<BackendData: Backend>(
+    /// that finger moved (on the bar): a held maximised or snapped window comes loose and follows
+    pub fn touch_moved<BackendData: Backend>(
         &mut self,
         seat: &Seat<AnvilState<BackendData>>,
         state: &mut AnvilState<BackendData>,
         window: &WindowElement,
-        serial: Serial,
+        slot: smithay::backend::input::TouchSlot,
+        at: Point<f64, Logical>,
     ) {
-        self.clicked(seat, state, window, serial, 0x110, false);
+        let Some(t) = self.touch.as_mut().filter(|t| t.slot == slot) else { return };
+        t.now = at;
+        if !t.waiting || (at.x - t.from.x).abs() + (at.y - t.from.y).abs() < 8.0 {
+            return;
+        }
+        t.waiting = false;
+        self.last_press = None;
+        let (from, serial) = (t.from, t.serial);
+        let seat = seat.clone();
+        let w = window.clone();
+        state.handle.insert_idle(move |data| {
+            // (the finger's place on the desktop: the bar's corner is the window's)
+            let p = data.space.element_location(&w).map(|l| l.to_f64() + at);
+            data.wm_title_touch_drag(&w, &seat, serial, from, p);
+        });
+    }
+
+    /// that finger lifted: a button under it still acts
+    pub fn touch_up<BackendData: Backend>(&mut self, state: &mut AnvilState<BackendData>, window: &WindowElement, slot: smithay::backend::input::TouchSlot) {
+        let Some(t) = self.touch.filter(|t| t.slot == slot) else { return };
+        self.touch = None;
+        let Some(b) = t.btn else { return };
+        let still = t.now.y >= 0.0 && t.now.y < HEADER_BAR_HEIGHT as f64 && crate::titlebar::button_at(self.width as i32, t.now.x) == Some(b);
+        if still {
+            press_button(b, state, window);
+        }
     }
 
     /// its picture made again if what it shows changed (true: a new one)
@@ -237,6 +311,22 @@ impl HeaderBar {
     }
 }
 
+/// a title-bar button let go over: it acts
+fn press_button<BackendData: Backend>(b: crate::titlebar::Btn, state: &mut AnvilState<BackendData>, window: &WindowElement) {
+    let id = crate::wm::win_id(window);
+    match b {
+        crate::titlebar::Btn::Close => crate::wm::close(window),
+        crate::titlebar::Btn::Max => {
+            state.handle.insert_idle(move |data| data.wm_toggle_max(id));
+        }
+        crate::titlebar::Btn::Min => {
+            let _ = state.handle.insert_idle(move |data| {
+                let _ = data.wm_action(&format!("window-minimize {id}"));
+            });
+        }
+    }
+}
+
 impl WindowElement {
     pub fn decoration_state(&self) -> RefMut<'_, WindowState> {
         self.user_data().insert_if_missing(|| {
@@ -246,6 +336,8 @@ impl WindowElement {
                 edges: Default::default(),
                 radius: 0.0,
                 home: None,
+                held: false,
+                over_full: false,
                 over: Vec::new(),
                 fx: None,
                 last: None,
@@ -256,6 +348,7 @@ impl WindowElement {
                     pressed: None,
                     last_press: None,
                     drag_from: None,
+                    touch: None,
                     buffer: None,
                     key: None,
                     title: String::new(),
@@ -301,6 +394,22 @@ impl WindowElement {
                 }
             }
         }
+    }
+
+    pub fn set_over_full(&self, on: bool) {
+        self.decoration_state().over_full = on;
+    }
+
+    pub fn over_full(&self) -> bool {
+        self.decoration_state().over_full
+    }
+
+    pub fn set_held(&self, held: bool) {
+        self.decoration_state().held = held;
+    }
+
+    pub fn held(&self) -> bool {
+        self.decoration_state().held
     }
 
     pub fn home(&self) -> Option<String> {

@@ -3,7 +3,7 @@ use std::{cell::RefCell, os::unix::io::OwnedFd};
 use smithay::{
     desktop::{space::SpaceElement, Window},
     input::pointer::Focus,
-    utils::{Logical, Rectangle, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
         selection::{
@@ -26,7 +26,7 @@ use smithay::{
 };
 use tracing::{error, trace};
 
-use crate::{focus::KeyboardFocusTarget, state::Backend, AnvilState};
+use crate::{focus::{KeyboardFocusTarget, PointerFocusTarget}, state::Backend, AnvilState};
 
 use super::{
     place_new_window, FullscreenSurface, PointerMoveSurfaceGrab, PointerResizeSurfaceGrab, ResizeData,
@@ -62,7 +62,10 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
         window.set_mapped(true).unwrap();
         // (asked for fullscreen before it showed (_NET_WM_STATE set before the map, as most games
-        // and Wine do): fullscreen as it comes. It came up as a small floating window)
+        // and Wine do): fullscreen as it comes. It came up as a small floating window. What it
+        // set on itself is read here: only a request sent as a message was known, so a Wine
+        // game's fullscreen was missed and it came up as a tile, drawn for the whole screen)
+        let _ = window.read_initial_net_state();
         let wants_full = window.is_fullscreen();
         let window = WindowElement(Window::new_x11_window(window));
         window.set_ssd(false);
@@ -76,6 +79,13 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         use smithay::xwayland::xwm::WmWindowProperty as P;
         if matches!(property, P::NormalHints | P::WindowType | P::TransientFor) {
             self.wm_x11_hints(&window);
+        }
+        // (a new title: the bar and Alt+Tab told (#45))
+        if matches!(property, P::Title) {
+            self.wm.ipc_dirty = true;
+            if let Some(e) = self.wm.windows.values().find(|e| e.0.x11_surface() == Some(&window)).cloned() {
+                self.wm_title_changed(&e);
+            }
         }
     }
 
@@ -104,6 +114,24 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
 
     fn destroyed_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
 
+    // (its own minimise button: on the desktop to the taskbar, as a Wayland app's (#525))
+    fn minimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if !self.wm.desk.on {
+            return;
+        }
+        if let Some(id) = self.wm.windows.iter().find(|(_, w)| w.0.x11_surface() == Some(&window)).map(|(i, _)| *i) {
+            let _ = self.wm_action(&format!("window-minimize {id}"));
+        }
+    }
+
+    fn unminimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(id) = self.wm.windows.iter().find(|(_, w)| w.0.x11_surface() == Some(&window)).map(|(i, _)| *i) {
+            if self.wm.win(id).is_some_and(|x| x.minimized) {
+                self.wm_focus(Some(id));
+            }
+        }
+    }
+
     fn configure_request(
         &mut self,
         _xwm: XwmId,
@@ -114,6 +142,16 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         h: Option<u32>,
         _reorder: Option<Reorder>,
     ) {
+        // (a window the layout sizes (a tile, fullscreen, maximised): it stays as the layout has
+        // it, and is told so again. It was given whatever size it asked for, so a game that
+        // asked for its resolution's size sat that big in a corner of its tile or of the screen,
+        // while Bedrock still took it for the tile's size)
+        // A floating one may have the size it asks for, and the layout keeps it: it was given it
+        // and the next layout (a click on another window) took it back, so a game that changed
+        // its resolution was drawn for the new size in a window of the old one
+        if self.wm_x11_own_size(&window, w, h) {
+            return;
+        }
         // we just set the new size, but don't let windows move themselves around freely
         let mut geo = window.geometry();
         if let Some(w) = w {
@@ -140,7 +178,10 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         else {
             return;
         };
-        self.space.map_element(elem, geometry.loc, false);
+        // (a window with Bedrock's title bar: its own part is told to sit under the bar, and the
+        // whole is mapped from the bar's top; it went down by a bar each time (#529))
+        let bar = if self.wm.windows.contains_key(&crate::wm::win_id(&elem)) { crate::desk::bar_h(&elem) } else { 0 };
+        self.space.map_element(elem, geometry.loc - smithay::utils::Point::from((0, bar)), false);
         // (mapping it again raised it: an X11 window resizing itself came up over floating
         // windows and dialogs. The layout's order again)
         self.restack();
@@ -149,10 +190,20 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
     }
 
     fn maximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        // (a window of the layout's: maximised as Bedrock's own are (Desktop mode), else told it
+        // isn't. It was made the whole screen's size behind the layout's back, under the panels,
+        // and the next layout took it back while the app still said maximised (#26, #527))
+        if self.wm_x11_max_request(&window, true) {
+            return;
+        }
         self.maximize_request_x11(&window);
     }
 
     fn unmaximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        // (back to the size it had, its own part: the frame's box was handed to it (#528))
+        if self.wm_x11_max_request(&window, false) {
+            return;
+        }
         let Some(elem) = self
             .space
             .elements()
@@ -240,7 +291,9 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
 
     fn resize_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32, edges: X11ResizeEdge) {
         // luckily anvil only supports one seat anyway...
-        let start_data = self.pointer.grab_start_data().unwrap();
+        // (a request come late, the button already let go: no drag to resize with, so nothing.
+        // It unwrapped here, and a quick press on a window's edge could end the session (#531))
+        let Some(start_data) = self.pointer.grab_start_data() else { return };
 
         let Some(element) = self
             .space
@@ -251,7 +304,7 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         };
 
         let geometry = element.geometry();
-        let loc = self.space.element_location(element).unwrap();
+        let Some(loc) = self.space.element_location(element) else { return };
         let (initial_window_location, initial_window_size) = (loc, geometry.size);
 
         with_states(&element.wl_surface().unwrap(), move |states| {
@@ -382,15 +435,23 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     }
 
     pub fn move_request_x11(&mut self, window: &X11Surface) {
-        if let Some(touch) = self.seat.get_touch() {
-            if let Some(start_data) = touch.grab_start_data() {
+        // (the press it began with: the mouse's when a button is held on this window. A finger
+        // down anywhere else took the drag over (#533)); a touch only when it's on this window
+        let on_it = |f: &Option<(PointerFocusTarget, Point<f64, Logical>)>| match f.as_ref().map(|f| &f.0) {
+            Some(PointerFocusTarget::X11Surface(x)) => x == window,
+            Some(PointerFocusTarget::WlSurface(s)) => window.wl_surface().is_some_and(|ws| ws == *s),
+            _ => false,
+        };
+        let mouse = self.pointer.grab_start_data().is_some_and(|d| on_it(&d.focus));
+        if let Some(touch) = self.seat.get_touch().filter(|_| !mouse) {
+            if let Some(start_data) = touch.grab_start_data().filter(|d| on_it(&d.focus)) {
                 let element = self
                     .space
                     .elements()
                     .find(|e| matches!(e.0.x11_surface(), Some(w) if w == window));
 
                 if let Some(element) = element {
-                    let mut initial_window_location = self.space.element_location(element).unwrap();
+                    let Some(mut initial_window_location) = self.space.element_location(element) else { return };
 
                     // If surface is maximized then unmaximize it
                     if window.is_maximized() {
@@ -425,6 +486,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         };
 
+        // (one of the layout's: dragged as a Wayland one's title bar is. Maximised or snapped,
+        // back to its size under the pointer as far across as it was held; it put its top left
+        // corner at the pointer, mostly off the screen when held near its right (#534))
+        if let Some(w) = self.wm.windows.values().find(|e| e.0.x11_surface() == Some(window)).cloned() {
+            let pointer = self.pointer.clone();
+            if let Some(serial) = pointer.with_grab(|s, _| s) {
+                let at = start_data.location - self.space.element_location(&w).unwrap_or_default().to_f64();
+                let seat = self.seat.clone();
+                self.wm_title_drag(&w, &seat, serial, at);
+            }
+            return;
+        }
+
         let Some(element) = self
             .space
             .elements()
@@ -433,7 +507,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         };
 
-        let mut initial_window_location = self.space.element_location(element).unwrap();
+        let Some(mut initial_window_location) = self.space.element_location(element) else { return };
 
         // If surface is maximized then unmaximize it
         if window.is_maximized() {

@@ -58,7 +58,7 @@ fn read() -> Data {
         d.muted = v.contains("MUTED");
     }
     // (none without a player on the bus: playerctl not run to say so)
-    if crate::bus::players_there() == Some(false) {} else if let Some(m) = run("playerctl", &["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}"]) {
+    if crate::bus::players_there() == Some(false) {} else if let Some(m) = { let pa = player_args(); let mut a: Vec<&str> = pa.iter().map(String::as_str).collect(); a.extend(["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}"]); run("playerctl", &a) } {
         let p: Vec<&str> = m.splitn(3, '\t').collect();
         if p.len() == 3 && !p[1].is_empty() { d.media = Some((p[0] == "Playing", p[1].into(), p[2].into())); }
     }
@@ -94,7 +94,32 @@ pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
 }
 
 /// something done (off the main thread: the panel never waits on a command)
+/// the player picked on the Media page (its playerctl name; empty: playerctl's own pick). Every
+/// control and what's read follow it: the player button did nothing, and with two players the
+/// controls went to whichever playerctl chose (#153)
+pub static PLAYER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// `--player=…` for playerctl when one is picked
+pub fn player_args() -> Vec<String> {
+    PLAYER.lock().ok().filter(|p| !p.is_empty()).map(|p| vec![format!("--player={}", *p)]).unwrap_or_default()
+}
+
+/// playerctl, aimed at the picked player
+pub fn playerctl() -> Command { let mut c = Command::new("playerctl"); c.args(player_args()); c }
+
+/// the next player there is picked (round, back to the first); its name
+pub fn player_next() -> Option<String> {
+    let l = Command::new("playerctl").arg("-l").output().ok().filter(|o| o.status.success())?;
+    let all: Vec<String> = String::from_utf8_lossy(&l.stdout).lines().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+    if all.is_empty() { return None; }
+    let mut p = PLAYER.lock().ok()?;
+    let i = all.iter().position(|x| *x == *p).map_or(if all.len() > 1 { 1 } else { 0 }, |i| (i + 1) % all.len());
+    *p = all[i].clone();
+    Some(p.clone())
+}
+
 pub fn act(cmd: &'static str, args: Vec<String>) {
+    let args = if cmd == "playerctl" { let mut a = player_args(); a.extend(args); a } else { args };
     // (no PipeWire: the volume words done on the sound here, sndio's or PulseAudio's)
     if cmd == "wpctl" && crate::audio::backend() != crate::audio::Backend::Wp {
         if let Some(a) = crate::audio::from_wpctl(&args) { std::thread::spawn(move || crate::audio::act(a)); }

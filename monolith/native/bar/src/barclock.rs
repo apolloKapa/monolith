@@ -500,9 +500,9 @@ fn analog(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32,
 fn words(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32, t: &Time) -> f32 {
     let (sub, accent) = (p.colors.dim, p.colors.accent);
     const NAMES: [&str; 12] = ["twelve", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven"];
-    let mut m = ((t.m as f32 + t.sec as f32 / 60.0) / 5.0).round() as u32 * 5;
+    // (the word clock widget's rule: the five minutes it's in (#480))
+    let m = crate::wclocks::five_mark(t.m).0;
     let mut h = t.h;
-    if m == 60 { m = 0; h += 1; }
     let lead = match m { 5 => "five past", 10 => "ten past", 15 => "quarter past", 20 => "twenty past", 25 => "twenty-five past", 30 => "half past", 35 => "twenty-five to", 40 => "twenty to", 45 => "quarter to", 50 => "ten to", 55 => "five to", _ => "" };
     if m > 30 { h += 1; }
     let name = NAMES[(h % 12) as usize];

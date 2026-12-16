@@ -76,6 +76,17 @@ fn local(secs: i64) -> libc::tm {
     tm
 }
 
+/// when the day `secs` is in began, and its year (local time)
+pub fn day_start(secs: i64) -> i64 {
+    let t = local(secs);
+    secs - (t.tm_hour as i64 * 3600 + t.tm_min as i64 * 60 + t.tm_sec as i64)
+}
+
+pub fn year_start(secs: i64) -> i64 {
+    let t = local(secs);
+    day_start(secs) - t.tm_yday as i64 * 86400
+}
+
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// how dates are written (Settings): 0 "Today 14:02", 1 2026-12-11 14:02, 2 11 December 2026
@@ -193,6 +204,73 @@ pub fn split_ext(name: &str) -> (&str, &str) {
     (&name[..at], &name[at + 1..])
 }
 
+/// "name (n).ext" made from a name's own bytes: one that isn't UTF-8 keeps its spelling, where
+/// text made of it turned the odd bytes into "�" and named the copy something else (#99)
+pub fn numbered(name: &std::ffi::OsStr, n: u32) -> std::ffi::OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let b = name.as_bytes();
+    let lead = b.iter().take_while(|c| **c == b'.').count();
+    let mut at = b[lead..].iter().rposition(|c| *c == b'.').map(|d| lead + d);
+    // (a doubled ending: .tar.gz, .tar.xz…)
+    if let Some(a) = at {
+        if let Some(d2) = b[lead..a].iter().rposition(|c| *c == b'.') {
+            if &b[lead + d2 + 1..a] == b"tar" {
+                at = Some(lead + d2);
+            }
+        }
+    }
+    let at = at.filter(|a| a + 1 < b.len());
+    let (stem, ext) = match at {
+        Some(a) => (&b[..a], &b[a..]),
+        None => (b, &b[b.len()..]),
+    };
+    let mut out = stem.to_vec();
+    out.extend_from_slice(format!(" ({n})").as_bytes());
+    out.extend_from_slice(ext);
+    std::ffi::OsString::from_vec(out)
+}
+
+/// `unique` for a name as its bytes are
+pub fn unique_os(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    let first = dir.join(name);
+    if std::fs::symlink_metadata(&first).is_err() {
+        return first;
+    }
+    for n in 1..100_000 {
+        let p = dir.join(numbered(name, n));
+        if std::fs::symlink_metadata(&p).is_err() {
+            return p;
+        }
+    }
+    first
+}
+
+/// a small list file changed: read again, changed, written whole through a file beside it, all
+/// under a lock other Strata windows wait for. One that is there but can't be read is an error,
+/// not an empty list to write over it (#303, #318). `change` gives None to write nothing.
+pub fn edit_file(f: &Path, change: impl FnOnce(String) -> Result<Option<String>, String>) -> Result<(), String> {
+    use std::os::unix::io::AsRawFd;
+    let locks = config_dir().join("strata");
+    let _ = std::fs::create_dir_all(&locks);
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!(".{:016x}.lock", fnv(&f.to_string_lossy())))).map_err(|e| format!("Couldn't change {}: {e}", f.display()))?;
+    unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+    let text = match std::fs::read_to_string(f) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Couldn't read {}, so it was left as it is: {e}", tilde(f))),
+    };
+    let Some(new) = change(text)? else { return Ok(()) };
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = f.with_file_name(format!(".{name}.strata-{}", std::process::id()));
+    std::fs::write(&tmp, new).and_then(|_| std::fs::rename(&tmp, f)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Couldn't save {}: {e}", tilde(f))
+    })
+}
+
 /// a name in `dir` nothing has yet: "name.ext", then "name (1).ext", "name (2).ext"…
 pub fn unique(dir: &Path, name: &str) -> PathBuf {
     let first = dir.join(name);
@@ -212,12 +290,28 @@ pub fn unique(dir: &Path, name: &str) -> PathBuf {
 
 /// a path as a file:// address (what the clipboard and the trash records use)
 pub fn uri_of(path: &Path) -> String {
-    format!("file://{}", pct_encode(&path.to_string_lossy()))
+    use std::os::unix::ffi::OsStrExt;
+    format!("file://{}", pct_encode_bytes(path.as_os_str().as_bytes()))
+}
+
+/// this computer's name
+pub fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    if unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) } != 0 {
+        return String::new();
+    }
+    let n = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..n]).into_owned()
 }
 
 pub fn pct_encode(s: &str) -> String {
+    pct_encode_bytes(s.as_bytes())
+}
+
+/// …of any bytes (a path that isn't UTF-8 kept as it is (#99))
+pub fn pct_encode_bytes(s: &[u8]) -> String {
     let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
+    for &b in s {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
             out.push(b as char);
         } else {
@@ -228,6 +322,11 @@ pub fn pct_encode(s: &str) -> String {
 }
 
 pub fn pct_decode(s: &str) -> String {
+    String::from_utf8_lossy(&pct_decode_bytes(s)).into_owned()
+}
+
+/// …to the bytes as they were
+pub fn pct_decode_bytes(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -242,14 +341,25 @@ pub fn pct_decode(s: &str) -> String {
         out.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 pub fn path_of_uri(uri: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
     let rest = uri.trim().strip_prefix("file://")?;
-    // (file://host/path: only this computer's)
-    let rest = if rest.starts_with('/') { rest } else { &rest[rest.find('/')?..] };
-    Some(PathBuf::from(pct_decode(rest)))
+    // (file://host/path: only this computer's; another computer's path isn't one here (#309))
+    let rest = if rest.starts_with('/') {
+        rest
+    } else {
+        let slash = rest.find('/')?;
+        let host = &rest[..slash];
+        if !host.eq_ignore_ascii_case("localhost") && host != hostname() {
+            return None;
+        }
+        &rest[slash..]
+    };
+    // (its bytes as they were: a name that isn't UTF-8 kept (#99))
+    Some(PathBuf::from(std::ffi::OsString::from_vec(pct_decode_bytes(rest))))
 }
 
 /// a stable hash for cache file names
@@ -288,6 +398,102 @@ pub fn expand(text: &str) -> PathBuf {
     PathBuf::from(t)
 }
 
+/// a program's output, given `most` to finish (then stopped): None when it couldn't start or
+/// took longer. stderr is read too unless it was sent elsewhere
+pub fn output_within(c: &mut std::process::Command, most: std::time::Duration) -> Option<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+    let take = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut v);
+            }
+            v
+        })
+    };
+    let out = take(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let err = take(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let end = std::time::Instant::now() + most;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    Some(std::process::Output { status, stdout: out.join().ok()?, stderr: err.join().ok()? })
+}
+
+/// `gio`, saying its words in English whatever the desktop's language: its answers are read
+/// ("local path:", its questions); in Greek one connected was taken for failed (#719)
+pub fn gio() -> std::process::Command {
+    let mut c = std::process::Command::new("gio");
+    c.env("LC_ALL", "C.UTF-8").env("LANGUAGE", "C");
+    c
+}
+
+/// a path typed as seen from `here`: "photos" and "../photos" there, not in the folder Strata
+/// started in (#636); ".." and "." taken out
+pub fn absolute_in(here: &Path, p: &Path) -> PathBuf {
+    use std::path::Component;
+    let joined = if p.is_absolute() { p.to_path_buf() } else { here.join(p) };
+    let mut out = PathBuf::from("/");
+    for c in joined.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(n) => out.push(n),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// a folder's path being typed, completed (Tab in the path bar): the last part filled in as far
+/// as the folders there agree, and the folders it could be (none: nothing there starts so)
+pub fn complete_folder(typed: &str, hidden: bool) -> (String, Vec<String>) {
+    if typed.trim() == "~" {
+        return ("~/".into(), Vec::new());
+    }
+    let Some(cut) = typed.rfind('/') else { return (typed.to_string(), Vec::new()) };
+    let (head, word) = typed.split_at(cut + 1);
+    let dir = expand(head);
+    let Ok(rd) = std::fs::read_dir(&dir) else { return (typed.to_string(), Vec::new()) };
+    let mut folders: Vec<String> = rd
+        .flatten()
+        .filter(|e| std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| hidden || word.starts_with('.') || !n.starts_with('.'))
+        .collect();
+    folders.sort_by(|a, b| natural_cmp(a, b));
+    // (the same letters first; else any case: "mu" finds Music)
+    let mut found: Vec<String> = folders.iter().filter(|n| n.starts_with(word)).cloned().collect();
+    if found.is_empty() {
+        let w = word.to_lowercase();
+        found = folders.into_iter().filter(|n| n.to_lowercase().starts_with(&w)).collect();
+    }
+    match found.as_slice() {
+        [] => (typed.to_string(), found),
+        [one] => (format!("{head}{one}/"), found),
+        [first, rest @ ..] => {
+            // (as far as they all agree, letters compared in any case)
+            let mut n = first.chars().count();
+            for o in rest {
+                n = n.min(first.chars().zip(o.chars()).take_while(|(a, b)| a.to_lowercase().eq(b.to_lowercase())).count());
+            }
+            let common: String = first.chars().take(n).collect();
+            if common.chars().count() > word.chars().count() { (format!("{head}{common}"), found) } else { (typed.to_string(), found) }
+        }
+    }
+}
+
 /// a program started on its own: it outlives this window and never becomes a zombie of it
 pub fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
@@ -309,6 +515,54 @@ pub fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a name that isn't UTF-8 keeps its bytes in a numbered copy and in an address (#99); another
+    /// computer's address isn't a path here (#309)
+    #[test]
+    fn typed_paths_are_from_the_folder_shown() {
+        let here = Path::new("/home/u/Pictures");
+        assert_eq!(absolute_in(here, Path::new("photos")), PathBuf::from("/home/u/Pictures/photos"));
+        assert_eq!(absolute_in(here, Path::new("../Music/./a")), PathBuf::from("/home/u/Music/a"));
+        assert_eq!(absolute_in(here, Path::new("/etc/../tmp")), PathBuf::from("/tmp"));
+    }
+
+    #[test]
+    fn odd_names_keep_their_bytes() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let odd = std::ffi::OsString::from_vec(b"caf\xe9.tar.gz".to_vec());
+        assert_eq!(numbered(&odd, 2).as_bytes(), b"caf\xe9 (2).tar.gz");
+        assert_eq!(numbered(std::ffi::OsStr::new(".bashrc"), 1), ".bashrc (1)");
+        assert_eq!(numbered(std::ffi::OsStr::new("a."), 1), "a. (1)");
+        let p = Path::new("/tmp").join(&odd);
+        assert_eq!(path_of_uri(&uri_of(&p)).unwrap(), p);
+        assert_eq!(path_of_uri("file://localhost/etc/x").unwrap(), Path::new("/etc/x"));
+        assert!(path_of_uri("file://some-other-box/etc/x").is_none());
+    }
+
+    #[test]
+    fn folders_are_completed() {
+        let d = std::env::temp_dir().join(format!("strata-complete-{}", std::process::id()));
+        for f in ["Music", "Musicals", "Movies", ".config", "Pictures"] {
+            std::fs::create_dir_all(d.join(f)).unwrap();
+        }
+        std::fs::write(d.join("Mustard.txt"), "a file").unwrap();
+        let at = |w: &str| format!("{}/{w}", d.display());
+        // (one folder: all of it, and a slash to go on)
+        assert_eq!(complete_folder(&at("Pi"), false).0, at("Pictures/"));
+        // (several: as far as they agree, and which they are; files aren't offered)
+        let (text, found) = complete_folder(&at("Mu"), false);
+        assert_eq!(text, at("Music"));
+        assert_eq!(found, vec!["Music".to_string(), "Musicals".to_string()]);
+        // (any case when the same letters find none)
+        assert_eq!(complete_folder(&at("pic"), false).0, at("Pictures/"));
+        // (nothing: left as it was)
+        assert_eq!(complete_folder(&at("Zz"), false), (at("Zz"), Vec::new()));
+        // (hidden folders only when asked for, or typed with their dot)
+        assert!(complete_folder(&at(""), false).1.iter().all(|n| !n.starts_with('.')));
+        assert_eq!(complete_folder(&at(".c"), false).0, at(".config/"));
+        assert_eq!(complete_folder("~", false).0, "~/");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn names_sort_like_people_expect() {

@@ -16,7 +16,9 @@ pub enum Hit { Copy, Edit, Close, Body }
 /// or shrunk to 70 % of the screen and centred
 pub fn place(at: Option<(f32, f32)>, pw: f32, ph: f32, sw: f32, sh: f32) -> (i32, i32, u32, u32) {
     let k = (sw * 0.7 / pw).min(sh * 0.7 / ph).min(1.0);
-    let (w, h) = ((pw * k).round().max(60.0), (ph * k).round().max(40.0));
+    // (wide enough for its three buttons (Copy, Edit, ×: 114 px) and tall enough for them: a
+    // narrow one had Copy off its edge (#195); the picture sits in the middle of the extra)
+    let (w, h) = ((pw * k).round().max(120.0), (ph * k).round().max(48.0));
     let (x, y) = match at { Some((x, y)) if k >= 1.0 => (x.round(), y.round()), _ => ((sw - w) / 2.0, (sh - h) / 2.0) };
     (x.max(0.0) as i32, y.max(0.0) as i32, w as u32, h as u32)
 }

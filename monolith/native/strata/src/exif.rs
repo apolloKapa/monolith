@@ -7,6 +7,12 @@ use std::path::Path;
 pub type Taken = (i32, u32, u32, u32, u32, u32);
 
 pub fn taken(path: &Path) -> Option<Taken> {
+    taken_how(path).map(|(d, _)| d)
+}
+
+/// …and whether it is the capture date (DateTimeOriginal: true) or only the date the picture
+/// was last written (DateTime, set by an editor or an export: false) (#346)
+pub fn taken_how(path: &Path) -> Option<(Taken, bool)> {
     use std::io::Read;
     let mut f = std::fs::File::open(path).ok()?;
     let mut buf = vec![0u8; 256 * 1024];
@@ -36,7 +42,7 @@ fn jpeg_exif(b: &[u8]) -> Option<&[u8]> {
     None
 }
 
-fn date_in(t: &[u8]) -> Option<Taken> {
+fn date_in(t: &[u8]) -> Option<(Taken, bool)> {
     let le = t.get(0..2)? == b"II";
     let u16_at = |o: usize| -> Option<u16> { let s = t.get(o..o + 2)?; Some(if le { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) }) };
     let u32_at = |o: usize| -> Option<u32> { let s = t.get(o..o + 4)?; Some(if le { u32::from_le_bytes([s[0], s[1], s[2], s[3]]) } else { u32::from_be_bytes([s[0], s[1], s[2], s[3]]) }) };
@@ -59,10 +65,10 @@ fn date_in(t: &[u8]) -> Option<Taken> {
     // DateTimeOriginal (0x9003) in the Exif directory (0x8769), else DateTime (0x0132)
     if let Some(v) = find(ifd0, 0x8769) {
         if let Some(d) = u32_at(v).and_then(|exif| find(exif as usize, 0x9003)).and_then(text_at) {
-            return Some(d);
+            return Some((d, true));
         }
     }
-    find(ifd0, 0x0132).and_then(text_at)
+    find(ifd0, 0x0132).and_then(text_at).map(|d| (d, false))
 }
 
 /// a date written with % codes: %Y %m %d %H %M %S
@@ -121,6 +127,7 @@ mod tests {
             let got = taken(&f).expect("a date");
             assert_eq!(got, (2024, 7, 14, 18, 3, 55));
             assert_eq!(format(got, "%Y-%m-%d %H.%M"), "2024-07-14 18.03");
+            assert_eq!(taken_how(&f).map(|x| x.1), Some(true), "the capture date (#346)");
         }
         std::fs::write(d.join("x.jpg"), [0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
         assert!(taken(&d.join("x.jpg")).is_none());

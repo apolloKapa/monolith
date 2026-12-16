@@ -58,7 +58,9 @@ impl Addr {
             None => (None, auth_host),
         };
         let (host, port) = match host_port.rsplit_once(':').filter(|(h, _)| !h.ends_with(']') || h.starts_with('[')) {
-            Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (h.to_string(), Some(p.parse::<u16>().map_err(|_| "That port isn't a number from 1 to 65535")?)),
+            // (0, or not a number ("office.local:abc"): said, not taken as part of the name (#734))
+            Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (h.to_string(), Some(p.parse::<u16>().ok().filter(|p| *p > 0).ok_or("That port isn't a number from 1 to 65535")?)),
+            Some((h, _)) if !(h.starts_with('[') && host_port.ends_with(']')) => return Err("That port isn't a number from 1 to 65535".into()),
             _ => (host_port.to_string(), None),
         };
         if host.is_empty() || host.contains(|c: char| c.is_whitespace() || "\"',;\\".contains(c)) {
@@ -103,9 +105,14 @@ impl Addr {
         }
     }
 
-    /// where sshfs and rclone mount it
+    /// where sshfs and rclone mount it: its name, and a mark of its whole address (port and folder
+    /// too): two folders on one server had the same place, and the second opened the first (#718)
     pub fn mount_point(&self) -> PathBuf {
-        let label: String = format!("{}-{}", self.scheme, self.name()).chars().map(|c| if c.is_alphanumeric() || "@.-_".contains(c) { c } else { '_' }).collect();
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in self.url().bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        let label: String = format!("{}-{}-{:08x}", self.scheme, self.name(), h as u32).chars().map(|c| if c.is_alphanumeric() || "@.-_".contains(c) { c } else { '_' }).collect();
         base().join(label)
     }
 }
@@ -120,7 +127,8 @@ fn gvfs_has(scheme: &str) -> bool {
         return false;
     }
     let helper = format!("gvfsd-{}", if scheme.starts_with("dav") { "dav" } else { scheme });
-    ["/usr/libexec", "/usr/libexec/gvfs", "/usr/lib/gvfs", "/usr/lib64/gvfs", "/usr/lib/x86_64-linux-gnu/gvfs", "/usr/lib/aarch64-linux-gnu/gvfs", "/usr/local/libexec", "/run/current-system/sw/libexec"].iter().any(|d| Path::new(d).join(&helper).exists())
+    // (/usr/lib itself: Arch puts them there (#720))
+    ["/usr/libexec", "/usr/libexec/gvfs", "/usr/lib", "/usr/lib/gvfs", "/usr/lib64/gvfs", "/usr/lib/x86_64-linux-gnu/gvfs", "/usr/lib/aarch64-linux-gnu/gvfs", "/usr/local/libexec", "/run/current-system/sw/libexec"].iter().any(|d| Path::new(d).join(&helper).exists())
 }
 
 /// what can mount this kind, best first
@@ -153,7 +161,7 @@ fn fuse_mounted(at: &Path) -> bool {
 
 /// where GVfs shows it, when it is mounted there
 fn gio_path(a: &Addr) -> Option<PathBuf> {
-    let o = Command::new("gio").args(["info", "-a", "standard::name"]).arg(a.url()).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let o = util::gio().args(["info", "-a", "standard::name"]).arg(a.url()).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&o.stdout);
     let p = text.lines().find_map(|l| l.trim().strip_prefix("local path: ")).map(PathBuf::from)?;
     p.exists().then_some(p)
@@ -237,7 +245,7 @@ pub fn gio_answer(prompt: &str, said: &str, a: &Addr, password: &str, asked_pass
 /// `gio mount`, answering its questions as they come (their order depends on the server)
 fn gio_mount(a: &Addr, password: &str) -> Result<(), String> {
     use std::io::Read;
-    let mut child = Command::new("gio").arg("mount").arg(a.url()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Couldn't start gio: {e}"))?;
+    let mut child = util::gio().arg("mount").arg(a.url()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Couldn't start gio: {e}"))?;
     let mut input = child.stdin.take();
     let mut stdout = child.stdout.take().ok_or("gio has no output")?;
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
@@ -457,7 +465,7 @@ pub fn disconnect(a: &Addr) -> Result<(), String> {
         return Ok(());
     }
     if gvfs_has(&a.scheme) {
-        let o = Command::new("gio").args(["mount", "-u"]).arg(a.url()).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+        let o = util::gio().args(["mount", "-u"]).arg(a.url()).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
         if !o.status.success() {
             return Err(said(&o));
         }
@@ -474,17 +482,15 @@ pub fn kept() -> Vec<String> {
 }
 
 pub fn keep(url: &str, on: bool) -> Result<(), String> {
-    let mut v = kept();
-    v.retain(|u| u != url);
-    if on {
-        v.push(url.to_string());
-    }
-    let f = kept_file();
-    if let Some(d) = f.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let text: String = v.iter().map(|u| format!("{u}\n")).collect();
-    std::fs::write(f, text).map_err(|e| format!("Couldn't keep the server: {e}"))
+    // (a list that can't be read is left as it is, not written over with this one (#318))
+    util::edit_file(&kept_file(), |text| {
+        let mut v: Vec<String> = text.lines().map(str::trim).filter(|l| l.contains("://")).map(String::from).collect();
+        v.retain(|u| u != url);
+        if on {
+            v.push(url.to_string());
+        }
+        Ok(Some(v.iter().map(|u| format!("{u}\n")).collect()))
+    })
 }
 
 /// the servers kept and the ones connected now (looked at on a thread)
@@ -526,6 +532,11 @@ mod tests {
         assert!(Addr::parse("sftp://bad host/").is_err());
         assert_eq!(Addr::parse("ssh://h").unwrap().scheme, "sftp");
         assert!(Addr::parse("sftp://h:99999").is_err());
+        // (port 0 and a port that is not a number (#734); an IPv6 address in brackets still read)
+        assert!(Addr::parse("sftp://h:0").is_err());
+        assert!(Addr::parse("sftp://office.local:abc/").is_err());
+        assert_eq!(Addr::parse("sftp://[::1]/").unwrap().host, "[::1]");
+        assert_eq!(Addr::parse("sftp://[::1]:2222/").unwrap().port, Some(2222));
         assert!(Addr::parse("sftp://-oProxyCommand=touch%20x/").is_err());
         assert!(Addr::parse("sftp://-oProxyCommand=x@h/").is_err());
     }
@@ -540,7 +551,14 @@ mod tests {
         assert_eq!(rclone_remote(&d, None), ":webdav,url=\"https://cloud.example/remote.php/dav\":");
         let s = Addr::parse("smb://nas/share/sub").unwrap();
         assert_eq!(rclone_remote(&s, None), ":smb,host=\"nas\":share/sub");
-        assert!(a.mount_point().ends_with("sftp-me@box"));
+        assert!(a.mount_point().file_name().unwrap().to_string_lossy().starts_with("sftp-me@box-"));
+        // (another folder or port on the same server: a place of its own (#718))
+        let photos = Addr::parse("sftp://me@box/photos").unwrap();
+        let music = Addr::parse("sftp://me@box/music").unwrap();
+        let other_port = Addr::parse("sftp://me@box:2200/photos").unwrap();
+        assert_ne!(photos.mount_point(), music.mount_point());
+        assert_ne!(photos.mount_point(), other_port.mount_point());
+        assert_eq!(photos.mount_point(), Addr::parse("sftp://me@box/photos").unwrap().mount_point());
     }
 
     #[test]

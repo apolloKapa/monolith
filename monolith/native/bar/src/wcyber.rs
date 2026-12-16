@@ -337,20 +337,30 @@ pub fn metric(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
 }
 
 pub fn github(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
-    let (days, total, _, user) = crate::github::days();
-    let cd = card(p, pm, w, h, s, n, &crate::i18n::trf("Commits // {}", &[&(if user.is_empty() { "set a user" } else { &user })]));
-    let tw = text(p, pm, &cd, &total.to_string(), cd.x, cd.y, cd.w * 0.4, cd.h * 0.42, cd.ink, cd.bold, true, 0);
+    let crate::github::Seen { days, total, failed, user, loaded } = crate::github::days();
+    // (contributions in the last year, as the other face and GitHub's count say: "Commits" and
+    // "this year" they weren't (#512))
+    let cd = card(p, pm, w, h, s, n, &crate::i18n::trf("Contributions // {}", &[&(if user.is_empty() { "set a user" } else { &user })]));
+    // (a number only once one's come in: "0" stood there while loading, or when GitHub couldn't be
+    // reached (#511))
+    let shown = if loaded { total.to_string() } else if failed && !user.is_empty() { "--".into() } else { "…".into() };
+    let tw = text(p, pm, &cd, &shown, cd.x, cd.y, cd.w * 0.4, cd.h * 0.42, cd.ink, cd.bold, true, 0);
     let px = (cd.u * 0.09).max(9.0 * s);
-    label(p, pm, "THIS YEAR", cd.x + tw.min(cd.w * 0.4) + cd.u * 0.04, cd.y, cd.h * 0.42, px, cd.neon, cd.bold, cd.w * 0.5);
+    label(p, pm, "LAST 12 MONTHS", cd.x + tw.min(cd.w * 0.4) + cd.u * 0.04, cd.y, cd.h * 0.42, px, cd.neon, cd.bold, cd.w * 0.5);
     let gh = cd.h * 0.5;
     let gy = cd.y + cd.h - gh;
     let sp = (gh / 7.0 * 0.18).max(1.0);
     let cell = (gh - sp * 6.0) / 7.0;
     let weeks = ((cd.w / (gh / 7.0)).floor() as usize).max(4);
-    let shown = &days[days.len().saturating_sub(weeks * 7)..];
-    for (i, d) in shown.iter().enumerate() {
-        let col = if d.level == 0 { alpha(cd.edge, 0.1) } else if d.level >= 4 { cd.hot } else { alpha(cd.edge, 0.3 + 0.2 * d.level as f32) };
-        Painter::pill_plain(pm, cd.x + (i / 7) as f32 * (cell + sp), gy + (i % 7) as f32 * (cell + sp), cell, cell, 0.0, col);
+    // (calendar weeks, each day in its weekday's row, the last week as far as it's got (#513))
+    let cols = crate::github::weeks(&days);
+    let shown = &cols[cols.len().saturating_sub(weeks)..];
+    for (ci, col) in shown.iter().enumerate() {
+        for (ri, d) in col.iter().enumerate() {
+            let Some(d) = d else { continue };
+            let col = if d.level == 0 { alpha(cd.edge, 0.1) } else if d.level >= 4 { cd.hot } else { alpha(cd.edge, 0.3 + 0.2 * d.level as f32) };
+            Painter::pill_plain(pm, cd.x + ci as f32 * (cell + sp), gy + ri as f32 * (cell + sp), cell, cell, 0.0, col);
+        }
     }
 }
 

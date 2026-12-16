@@ -25,7 +25,11 @@ pub fn write_private(path: &Path, data: &[u8]) -> bool {
     if let Some(dir) = path.parent() {
         if !dir.exists() && std::fs::create_dir_all(dir).is_ok() { let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)); }
     }
-    let tmp = path.with_extension(format!("native-{}", std::process::id()));
+    // (its own name for each write: two threads writing at once used the same one, and one's
+    // half-written file could be what the other put in place)
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("native-{}-{n}", std::process::id()));
     let ok = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)
         .and_then(|mut f| { f.write_all(data)?; f.sync_all() }).is_ok();
     // (an old file kept its mode through the rename of a new one: the new one's is 0600 already)

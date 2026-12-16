@@ -228,5 +228,15 @@
  "Enter shows the others, {} picks the next one": "Enter で他を表示、{} で次を選択",
  "System services": "システムサービス",
  "Background services: the admin password prompt (polkit), D-Bus, seatd.": "バックグラウンドサービス: 管理者パスワードの確認 (polkit)、D-Bus、seatd。",
- "Anything else Monolith uses that fits none of the groups above.": "上のどのグループにも入らない、Monolith が使うその他のもの。"
+ "Anything else Monolith uses that fits none of the groups above.": "上のどのグループにも入らない、Monolith が使うその他のもの。",
+ "Strata": "Strata",
+ "Monolith's own file manager, in your colours and icons. It converts anything: a song into a video, a video small enough to send, photos into one PDF. It opens phones and archives like folders, finds duplicates and shows what fills your disk.": "Monolith 独自のファイルマネージャー。あなたの色とアイコンで表示されます。曲を動画に、動画を送れるサイズに、写真を 1 つの PDF に、何でも変換します。スマホやアーカイブをフォルダーのように開き、重複ファイルを見つけ、ディスクを何が占めているかを表示します。",
+ "Install Strata": "Strata をインストール",
+ "Installed: updated along with Monolith, and Mod+E opens it. Off: {} opens folders instead.": "インストール済み: Monolith と一緒に更新され、Mod+E で開きます。オフ: 代わりに {} がフォルダーを開きます。",
+ "On: installed, and Mod+E and your folders open in it. Off: {} is your file manager instead.": "オン: インストールされ、Mod+E とフォルダーがこれで開きます。オフ: ファイルマネージャーは {} になります。",
+ "Vessel": "Vessel",
+ "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "Steam 以外のゲームやアプリのための Monolith のランチャー。あなたの色とスタイルで表示されます。Windows のゲームを Proton や Wine で、それぞれ専用のプレフィックスで実行し、GE-Proton を自動で取得し、カバー画像とプレイ時間を記録します。",
+ "Install Vessel": "Vessel をインストール",
+ "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "インストール済み: Monolith と一緒に更新されます。オフ: 今回はそのままにします。",
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "オン: インストールされ、アプリメニューに追加されます。オフ: インストールしません。後から 設定 → 追加機能 で追加できます。"
 }

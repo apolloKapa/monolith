@@ -228,5 +228,15 @@
  "Enter shows the others, {} picks the next one": "Enter mostra os outros, {} escolhe o próximo",
  "System services": "Serviços do sistema",
  "Background services: the admin password prompt (polkit), D-Bus, seatd.": "Serviços em segundo plano: o pedido da senha de administrador (polkit), D-Bus, seatd.",
- "Anything else Monolith uses that fits none of the groups above.": "Tudo o mais que o Monolith usa e não cabe em nenhum dos grupos acima."
+ "Anything else Monolith uses that fits none of the groups above.": "Tudo o mais que o Monolith usa e não cabe em nenhum dos grupos acima.",
+ "Strata": "Strata",
+ "Monolith's own file manager, in your colours and icons. It converts anything: a song into a video, a video small enough to send, photos into one PDF. It opens phones and archives like folders, finds duplicates and shows what fills your disk.": "O gestor de ficheiros do Monolith, com as suas cores e ícones. Converte tudo: uma música em vídeo, um vídeo pequeno o bastante para enviar, fotos num único PDF. Abre telemóveis e arquivos como pastas, encontra duplicados e mostra o que enche o disco.",
+ "Install Strata": "Instalar o Strata",
+ "Installed: updated along with Monolith, and Mod+E opens it. Off: {} opens folders instead.": "Instalado: atualizado com o Monolith, e Mod+E abre-o. Desligado: as pastas abrem no {}.",
+ "On: installed, and Mod+E and your folders open in it. Off: {} is your file manager instead.": "Ligado: é instalado, e Mod+E e as suas pastas abrem nele. Desligado: o seu gestor de ficheiros é o {}.",
+ "Vessel": "Vessel",
+ "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "O lançador do Monolith para os jogos e aplicações que tem fora do Steam, com as suas cores e o seu estilo. Corre jogos de Windows com Proton ou Wine, cada um no seu próprio prefixo, obtém o GE-Proton sozinho e guarda capas e tempo de jogo.",
+ "Install Vessel": "Instalar o Vessel",
+ "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "Instalado: atualizado com o Monolith. Desligado: desta vez fica como está.",
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Ligado: é instalado e aparece no seu menu de aplicações. Desligado: não é instalado; Definições → Extras pode adicioná-lo mais tarde."
 }

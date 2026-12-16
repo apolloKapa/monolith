@@ -88,14 +88,21 @@ pub fn name_of(p: &Path, ext: bool) -> String {
 /// made: the picker is drawn again
 pub fn make_stills(list: Vec<PathBuf>) {
     static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+    // (asked while a run was on: kept and done after it. They were dropped, and a video that came
+    // in meanwhile (a Workshop download) had no card for good (#369))
+    static AGAIN: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
+    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { if let Ok(mut a) = AGAIN.lock() { *a = Some(list); } return; }
     std::thread::spawn(move || {
+        let mut list = list;
+        loop {
         let home = std::env::var("HOME").unwrap_or_default();
         let dir = PathBuf::from(format!("{home}/.cache/monolith/live-thumbs"));
         let _ = std::fs::create_dir_all(&dir);
         let previews: std::collections::HashMap<PathBuf, PathBuf> = crate::wengine::found().items.into_iter().filter_map(|i| Some((i.video, i.preview?))).collect();
         // (the ones without a still, in the list's order: the first cards first)
-        let todo: Vec<PathBuf> = list.into_iter().filter(|v| moving(v) && !dir.join(format!("{:x}.jpg", md5::compute(v.to_string_lossy().as_bytes()))).is_file()).collect();
+        // (a still older than its video, one replaced under the same name, is made again (#575))
+        let mt = |f: &Path| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+        let todo: Vec<PathBuf> = list.iter().filter(|v| { let s = dir.join(format!("{:x}.jpg", md5::compute(v.to_string_lossy().as_bytes()))); moving(v) && (!s.is_file() || mt(&s) < mt(v)) }).cloned().collect();
         let queue = std::sync::Arc::new(std::sync::Mutex::new(todo.into_iter()));
         let previews = std::sync::Arc::new(previews);
         // (three at once, each ffmpeg on two threads: a long list done in a few seconds, the
@@ -128,7 +135,11 @@ pub fn make_stills(list: Vec<PathBuf>) {
             })
         }).collect();
         for w in workers { let _ = w.join(); }
-        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        // (the next asked meanwhile; none: done. Looked at under the lock with BUSY let go, so one
+        // asked just then isn't missed)
+        let next = AGAIN.lock().ok().and_then(|mut a| { let n = a.take(); if n.is_none() { BUSY.store(false, std::sync::atomic::Ordering::SeqCst); } n });
+        match next { Some(l) => list = l, None => break }
+        }
     });
 }
 
@@ -250,8 +261,17 @@ fn thumb(p: &Path, (w, h): (u32, u32)) -> Option<Pixmap> {
     // (a GIF too: the picture reader here reads PNG and JPEG only, so its still is made like a video's)
     let video = moving(p);
     let cached = if video { PathBuf::from(format!("{home}/.cache/monolith/live-thumbs/{key}.jpg")) } else { PathBuf::from(format!("{home}/.cache/monolith/wall-thumbs/{key}-960.jpg")) };
-    let src = if cached.is_file() { cached } else if video { return None } else { p.to_path_buf() };
-    let px = crate::wall::render(&src, w, h)?;
+    // (the shell's thumbnail when it's there, newer than the picture and readable; else the picture
+    // itself. A thumbnail that couldn't be read was used all the same, a blank card for good (#121),
+    // and one older than a picture replaced in place kept the old look (#122))
+    let mtime = |f: &Path| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+    let usable = cached.is_file() && (video || mtime(&cached) >= mtime(p));
+    if usable {
+        if let Some(px) = crate::wall::render(&cached, w, h) { return Pixmap::from_vec(px, IntSize::from_wh(w, h)?); }
+        let _ = std::fs::remove_file(&cached);
+    }
+    if video { return None; }
+    let px = crate::wall::render(&p.to_path_buf(), w, h)?;
     Pixmap::from_vec(px, IntSize::from_wh(w, h)?)
 }
 
@@ -282,7 +302,9 @@ pub fn worker(asks: Receiver<Vec<ThumbRequest>>, tx: Sender<ThumbResult>) {
             let (i, path) = queue.remove(0);
             let size = if i >= BIG_KEY { BIG } else { SMALL };
             let image = thumb(&path, size);
-            last = Some((i, path.clone()));
+            // (only one that came out counts as done: an empty one (a video's still not made yet)
+            // is made again when asked again. Asking again when the still came was dropped (#370))
+            last = image.is_some().then(|| (i, path.clone()));
             if tx.send((i, path, image)).is_err() { return; }
         }
     });
@@ -293,6 +315,7 @@ pub static AIM: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// one screen's own wallpaper ("" : the shared one again), as the shell's Wall.setFor
 pub fn set_for(screen: &str, path: &str) -> bool {
+    ask();
     let mut all = crate::settings::get("wallpaper.screens");
     if !all.is_object() { all = serde_json::json!({}); }
     let key = screen.replace('.', "_");
@@ -300,10 +323,29 @@ pub fn set_for(screen: &str, path: &str) -> bool {
     crate::settings::write("wallpaper.screens", all)
 }
 
+/// each wallpaper asked for (a pick, a download started): a download that ends after another was
+/// asked for doesn't put itself over it (#364)
+static ASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn ask() -> u64 { ASKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 }
+
+/// the screen being picked for, taken (it lasts one choice)
+fn take_aim() -> String { AIM.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default() }
+
+/// the screen being picked for let go when it's no longer there (a monitor unplugged since: the
+/// picker showed All and still put the choice on the missing one (#365))
+pub fn aim_check(screens: &[String]) {
+    if let Ok(mut a) = AIM.lock() { if !a.is_empty() && !screens.iter().any(|s| *s == *a) { a.clear(); } }
+}
+
 /// set as the wallpaper: wallpaper.path in the settings, everything else as it was
 pub fn set(p: &Path) -> bool {
-    let aim = AIM.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
-    if !aim.is_empty() { return set_for(&aim, &p.to_string_lossy()); }
+    ask();
+    set_to(p, &take_aim())
+}
+
+/// set on `aim` ("" : every screen)
+fn set_to(p: &Path, aim: &str) -> bool {
+    if !aim.is_empty() { return set_for(aim, &p.to_string_lossy()); }
     // (every screen: each one's own choice cleared, as the shell's Wall.set)
     crate::settings::write("wallpaper.path", serde_json::Value::String(p.to_string_lossy().to_string())) && crate::settings::write("wallpaper.screens", serde_json::json!({}))
 }
@@ -392,6 +434,8 @@ pub struct State {
     pub flow: bool,
     /// the coverflow: where it's going (in steps, not wrapped) and where it is
     pub flow_to: f32,
+    /// a touchpad's scroll in the coverflow, gathered till it makes a step (#374)
+    pub flow_wheel: f64,
     pub flow_at: crate::draw::Tween,
     /// each tab's grid: where it's scrolled to and going, the one picked with the keys
     pub scroll: [f32; 3],
@@ -454,7 +498,7 @@ pub struct State {
 
 impl State {
     pub fn new(list: Vec<PathBuf>, current: Option<&str>, favs: Vec<String>, tab: usize, flow: bool) -> State {
-        let mut st = State { list, tab, flow, flow_to: 0.0, flow_at: crate::draw::Tween::at(0.0), scroll: [0.0; 3], scroll_to: [0.0; 3], sel: [0; 3], keyed: false, hover: None, favs, thumbs: Default::default(), cards: Default::default(), tiles: Default::default(), overlays: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab,
+        let mut st = State { list, tab, flow, flow_to: 0.0, flow_wheel: 0.0, flow_at: crate::draw::Tween::at(0.0), scroll: [0.0; 3], scroll_to: [0.0; 3], sel: [0; 3], keyed: false, hover: None, favs, thumbs: Default::default(), cards: Default::default(), tiles: Default::default(), overlays: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab,
             online: false, wh: WhSearch { query: String::new(), sort: "toplist".into(), cats: "100".into(), fit: true, screen: String::new() }, wh_typing: None, ws: false, ws_q: crate::wengine::Search { query: String::new(), sort: "trend".into(), days: 7, age: "Everyone".into(), res: String::new(), genres: Vec::new(), misc: Vec::new(), screen: String::new() }, ws_filters: false, type_gen: 0, ws_warn: false, wh_scroll: 0.0, wh_scroll_to: 0.0, wh_more: false,
             wh_seen: Default::default(), wh_tiles: Default::default(), wh_anim: false, skel: None, born: std::time::Instant::now(), preview_play: None, preview: None, marks: [Mark::new(), Mark::new(), Mark::new(), Mark::new()], side: 0, side_k: crate::draw::Tween::at(0.0), field_press: None, tune_drag: None, tune_val: None, menu: None };
         let pics = st.of(0);
@@ -469,6 +513,10 @@ impl State {
         // with them all there, nothing made again or popping in)
         if let Some(k) = KEPT.with(|k| k.borrow_mut().take()).filter(|k| k.list == st.list) {
             (st.thumbs, st.tiles, st.overlays, st.cards) = (k.thumbs, k.tiles, k.overlays, k.cards);
+            // (the ones that couldn't be read tried again: kept failed, a picture fixed since stayed
+            // blank till the list itself changed (#122))
+            let failed: Vec<usize> = st.thumbs.iter().filter(|(_, x)| x.is_none()).map(|(k, _)| *k).collect();
+            for k in failed { st.thumbs.remove(&k); st.tiles.remove(&(k & !BIG_KEY)); }
         }
         st
     }
@@ -1268,6 +1316,13 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
             // (hovered: its video playing in the card)
             if let Some((_, pv)) = st.preview.as_ref().filter(|p| p.0 == idx) { card(lm, t, Some(pv), (x * s).round(), (y * s).round(), tw_ as f32, th_ as f32, r * s, ring); }
             let shown = has_pic || st.preview.as_ref().is_some_and(|p| p.0 == idx);
+            // (a picture that couldn't be read says so: the card was blank with nothing said (#121))
+            if !live && !shown && st.thumbs.get(&size_key).is_some_and(|x| x.is_none()) {
+                crate::cc::glyph_f(p, lm, "broken_image", x + ww / 2.0, y + hh / 2.0 - 8.0, 30.0, t.faint, s, false);
+                let msg = "Can't show this picture";
+                let mw = p.width_k(msg, 10.5 * s, 0) / s;
+                if mw < ww - 12.0 { p.text_k(lm, msg, (x + (ww - mw) / 2.0) * s, (y + hh / 2.0 + 22.0) * s, 10.5 * s, t.faint, 0); }
+            }
             if live {
                 if !shown { crate::cc::glyph_f(p, lm, "movie", x + ww / 2.0, y + hh / 2.0, 40.0, t.faint, s, false); }
                 // (a dark fall at the bottom with its name, LIVE or GIF in the corner: made once)
@@ -1507,6 +1562,9 @@ pub fn wh_load(fresh: bool, q: WhSearch) {
 pub fn wh_download(id: String, url: String) {
     if wh(|d| d.downloads.get(&id) == Some(&"loading")) { return; }
     wh(|d| { d.downloads.insert(id.clone(), "loading"); });
+    // (where it goes, as it was when it was clicked: taken when it was done, it went to the screen
+    // picked since, or to All, clearing every screen's own (#364))
+    let (n, aim) = (ask(), take_aim());
     redraw();
     std::thread::spawn(move || {
         let ext = url.rsplit('.').next().map(|e| e.to_lowercase()).filter(|e| ["jpg", "jpeg", "png", "webp"].contains(&e.as_str())).unwrap_or_else(|| "jpg".into());
@@ -1518,7 +1576,7 @@ pub fn wh_download(id: String, url: String) {
             let r = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "180", "-A", "Monolith", "-o"]).arg(&part).arg(&url).status().is_ok_and(|s| s.success());
             if r { std::fs::rename(&part, &f).is_ok() } else { let _ = std::fs::remove_file(&part); false }
         };
-        if ok { set(&f); }
+        if ok && ASKS.load(std::sync::atomic::Ordering::SeqCst) == n { set_to(&f, &aim); }
         wh(|w| { w.downloads.insert(id, if ok { "done" } else { "failed" }); });
         redraw();
     });

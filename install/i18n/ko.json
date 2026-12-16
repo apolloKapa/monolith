@@ -228,5 +228,15 @@
  "Enter shows the others, {} picks the next one": "Enter로 나머지 보기, {}로 다음 선택",
  "System services": "시스템 서비스",
  "Background services: the admin password prompt (polkit), D-Bus, seatd.": "백그라운드 서비스: 관리자 비밀번호 확인 창 (polkit), D-Bus, seatd.",
- "Anything else Monolith uses that fits none of the groups above.": "위의 어느 그룹에도 속하지 않는, Monolith가 쓰는 나머지."
+ "Anything else Monolith uses that fits none of the groups above.": "위의 어느 그룹에도 속하지 않는, Monolith가 쓰는 나머지.",
+ "Strata": "Strata",
+ "Monolith's own file manager, in your colours and icons. It converts anything: a song into a video, a video small enough to send, photos into one PDF. It opens phones and archives like folders, finds duplicates and shows what fills your disk.": "내 색상과 아이콘으로 보이는 Monolith 전용 파일 관리자. 무엇이든 변환합니다: 노래를 동영상으로, 동영상을 보낼 수 있는 크기로, 사진을 하나의 PDF로. 휴대폰과 압축 파일을 폴더처럼 열고, 중복 파일을 찾고, 디스크를 무엇이 채우는지 보여 줍니다.",
+ "Install Strata": "Strata 설치",
+ "Installed: updated along with Monolith, and Mod+E opens it. Off: {} opens folders instead.": "설치됨: Monolith와 함께 업데이트되고 Mod+E로 열립니다. 끔: 대신 {}에서 폴더가 열립니다.",
+ "On: installed, and Mod+E and your folders open in it. Off: {} is your file manager instead.": "켬: 설치되고 Mod+E와 폴더가 여기서 열립니다. 끔: 파일 관리자는 {}입니다.",
+ "Vessel": "Vessel",
+ "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "Steam 밖에 있는 게임과 앱을 위한 Monolith의 런처. 내 색상과 스타일로 보입니다. Windows 게임을 Proton이나 Wine으로, 각각 자기 프리픽스에서 실행하고, GE-Proton을 알아서 받아 오며, 커버와 플레이 시간을 기록합니다.",
+ "Install Vessel": "Vessel 설치",
+ "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "설치됨: Monolith와 함께 업데이트됩니다. 끔: 이번에는 그대로 둡니다.",
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "켬: 설치되고 앱 메뉴에 나타납니다. 끔: 설치하지 않습니다. 나중에 설정 → 추가 기능에서 추가할 수 있습니다."
 }

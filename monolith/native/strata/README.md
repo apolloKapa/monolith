@@ -14,17 +14,40 @@ files and folders into other formats from the right-click menu.
   MKV, WebM, MOV, GIF, or just its sound), pictures (PNG, JPG, WebP, AVIF, JPEG XL, …), documents,
   PDF pages. *Compress to*: ZIP, 7z, tar.gz/xz/zst, RAR. Archives convert into one another, and
   *Convert what is inside* turns a whole folder of music or pictures into a folder of another
-  format. Nothing is ever written over: results get a free name beside the original.
+  format. Nothing is ever written over: results get a free name beside the original. A song can
+  become a video (cover art, waveform, visualiser), a video a GIF, WebP, contact sheet or an MP4
+  small enough for Discord, and pictures or scanned PDFs give their text (OCR).
+- **Quick edits.** Right-click → *Edit*: turn photos (losslessly for JPEGs), remove their
+  location and camera info, make a smaller copy to send; trim a song or video, even out its
+  loudness. Undo brings the old file back.
+- **Archives as folders.** A ZIP, 7z, RAR or tar opens like a folder to look through and copy
+  from.
+- **Phones and cameras.** Android phones (MTP) and cameras (PTP) plugged in by USB are under
+  Drives.
+- **Tidying.** *What fills it* maps what takes the room in a folder; *Find copies* finds files
+  that are there more than once. Properties → *Checksum* checks a download against the one its
+  page gives.
 - **The rest of a file manager.** Tabs, two folders side by side (F3), icon and list views,
   previews of pictures, videos and PDFs, a trash you can undo out of, drag and drop between
   folders, panes, tabs and the side bar, drives to mount and eject, a filter, type-to-find.
 
 ## With Monolith
 
-Monolith's installer sets Strata up by default (Extras → File manager): the release's build, or
+Monolith's installer sets Strata up by default (Extras → Install Strata, or Packages → File manager): the release's build, or
 built here when there isn't one, with its launcher entry, the "show in folder" service
 (`org.freedesktop.FileManager1`, for browsers and the shell) and folders opening in it. Mod+E opens
 it (`monolith files`).
+
+## Without Monolith
+
+Strata runs on any Linux desktop (GNOME, KDE, Hyprland, sway…), in the colours of KDE, GTK or pywal
+when there's no Monolith. One line installs it in your own folders, no password:
+
+    curl -fsSL https://raw.githubusercontent.com/apolloKapa/monolith/main/monolith/native/strata/get.sh | sh
+
+Add `-s -- --default` after `sh` to make it the app folders open in, or `-s -- --remove` to take it
+out. It takes the newest release's build (checked against its checksum), or builds it from source
+where that can't run (not x86_64, musl) when Rust is there.
 
 ## Build
 
@@ -47,8 +70,13 @@ Strata uses the tools that are installed and greys out what it can't do, saying 
 | tar.gz, tar.xz, tar.zst | `tar` |
 | RAR | `rar` to make them, `unrar` or `7z` to open them |
 | Documents (DOCX, ODT, PDF, …) | LibreOffice, and `pandoc` for Markdown and EPUB |
-| PDF pages and text | poppler (`pdftoppm`, `pdftotext`) |
+| PDF pages and text, splitting and joining PDFs | poppler (`pdftoppm`, `pdftotext`, `pdfseparate`, `pdfunite`) |
+| Text from pictures and scans (OCR) | `tesseract` and its language data |
+| Turning JPEGs without losing quality | `jpegtran` (libjpeg-turbo); without it they are saved again at high quality |
+| Traced SVGs | `potrace` |
+| E-books / fonts | Calibre (`ebook-convert`) / fontTools (`fonttools`) |
 | Mounting drives | `udisksctl` |
+| Phones and cameras | gvfs's MTP and gPhoto2 parts (`gio`), or `jmtpfs`, `simple-mtpfs`, `go-mtpfs` for phones |
 
 ### Your own converters
 

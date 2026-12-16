@@ -25,6 +25,8 @@ pub struct State {
     pub workspaces: Vec<Workspace>,
     /// window id -> (title, its workspace, its app id)
     windows: HashMap<u64, (String, Option<u64>, String)>,
+    /// windows asking for you (the compositor's "urgent")
+    asking: std::collections::HashSet<u64>,
     pub focused: Option<u64>,
     /// Hyprland: each window's place in its focus history (0: the one focused)
     hist: HashMap<u64, i64>,
@@ -72,12 +74,13 @@ impl State {
             }
             "WindowsChanged" => {
                 self.windows.clear();
+                self.asking.clear();
                 self.tiles.clear();
                 self.sizes.clear();
                 for w in body["windows"].as_array().into_iter().flatten() { self.window(w); }
             }
             "WindowOpenedOrChanged" => self.window(&body["window"]),
-            "WindowClosed" => { if let Some(id) = body["id"].as_u64() { self.windows.remove(&id); self.tiles.remove(&id); self.sizes.remove(&id); } }
+            "WindowClosed" => { if let Some(id) = body["id"].as_u64() { self.windows.remove(&id); self.asking.remove(&id); self.tiles.remove(&id); self.sizes.remove(&id); } }
             "WindowLayoutsChanged" => {
                 for c in body["changes"].as_array().into_iter().flatten() {
                     let (Some(id), Some(l)) = (c.get(0).and_then(|v| v.as_u64()), c.get(1)) else { continue };
@@ -106,6 +109,7 @@ impl State {
         let Some(id) = w["id"].as_u64() else { return };
         if helper_window(w["app_id"].as_str().unwrap_or("")) { stop_video_bridge(); self.windows.remove(&id); self.tiles.remove(&id); self.sizes.remove(&id); return; }
         self.windows.insert(id, (w["title"].as_str().unwrap_or("").to_string(), w["workspace_id"].as_u64(), w["app_id"].as_str().unwrap_or("").to_string()));
+        if w["is_urgent"].as_bool() == Some(true) { self.asking.insert(id); } else { self.asking.remove(&id); }
         self.tiles.insert(id, tile_of(w));
         if let Some(sz) = tile_size(&w["layout"]) { self.sizes.insert(id, sz); }
         if let Some(h) = w["focus_history"].as_i64() { self.hist.insert(id, h); }
@@ -203,6 +207,13 @@ impl State {
         let mut out: Vec<String> = Vec::new();
         for (_, a) in ids { if !out.contains(&a) { out.push(a); } }
         (out, self.focused.and_then(|id| self.windows.get(&id)).map(|w| w.2.clone()))
+    }
+
+    /// the apps with a window asking for you (each once)
+    pub fn asking_apps(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for id in &self.asking { if let Some(w) = self.windows.get(id) { if !w.2.is_empty() && !out.contains(&w.2) { out.push(w.2.clone()); } } }
+        out
     }
 
     /// a window of this app (to go to it)

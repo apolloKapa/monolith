@@ -20,6 +20,10 @@ wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 raw-window-handle = "0.6"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+# (Properties → Checksum)
+sha2 = "0.10"
+sha1 = "0.10"
+md-5 = "0.10"
 
 [profile.release]
 opt-level = 3

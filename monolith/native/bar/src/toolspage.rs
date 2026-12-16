@@ -13,17 +13,38 @@ pub const W: f32 = 940.0;
 pub const H: f32 = 470.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Preset(u32), Less, More, Start, Pause, NewNote, Note(usize), Pin, Delete, Editor, Kind(usize), From(usize), To(usize), Amount }
+pub enum Hit { Preset(u32), Less, More, Start, Pause, NewNote, Note(usize), Pin, Delete, Editor, Kind(usize), From(usize), To(usize), Amount, NotesUp, NotesDown }
 
 /// the page's own state: the note open (its id) and whether you're writing in it (the cursor, in
 /// characters), the custom timer length, the converter's choices and amount
 #[derive(Clone, Debug, PartialEq)]
-pub struct Tools { pub sel: Option<String>, pub editing: bool, pub cursor: usize, pub custom: u32, pub kind: usize, pub from: usize, pub to: usize, pub amount: String, pub amount_on: bool }
-impl Default for Tools { fn default() -> Self { Tools { sel: None, editing: false, cursor: 0, custom: 20, kind: 0, from: 0, to: 1, amount: "1".into(), amount_on: false } } }
+pub struct Tools { pub sel: Option<String>, pub editing: bool, pub cursor: usize, pub custom: u32, pub kind: usize, pub from: usize, pub to: usize, pub amount: String, pub amount_on: bool,
+    /// the first note the list shows (it shows nine): older ones were out of reach (#64)
+    pub notes_top: usize }
+impl Default for Tools { fn default() -> Self { Tools { sel: None, editing: false, cursor: 0, custom: 20, kind: 0, from: 0, to: 1, amount: "1".into(), amount_on: false, notes_top: 0 } } }
 
-/// the timer: its length, what's left (seconds), running
+/// how many notes the list shows at once
+pub const NOTES_SHOWN: usize = 9;
+
+/// the timer: its length, what's left (seconds), running, and when it ends while it runs (what's
+/// left is read off that: a second taken per tick ended it up to a second early, or late when
+/// ticks were missed (#63))
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Timer { pub total: u64, pub remaining: u64, pub timing: bool }
+pub struct Timer { pub total: u64, pub remaining: u64, pub timing: bool, pub ends: Option<std::time::Instant> }
+
+impl Timer {
+    /// paused or going again: what's left kept while it waits, its end set again when it goes
+    pub fn pause_toggle(&mut self) {
+        if self.timing { self.timing = false; self.ends = None; }
+        else { self.timing = true; self.ends = Some(std::time::Instant::now() + std::time::Duration::from_secs(self.remaining)); }
+    }
+    /// minutes added (its end later too)
+    pub fn add(&mut self, secs: u64) {
+        self.total += secs;
+        self.remaining += secs;
+        if let Some(e) = &mut self.ends { *e += std::time::Duration::from_secs(secs); }
+    }
+}
 
 pub const KINDS: &[(&str, &[(&str, f64)])] = &[
     ("Length", &[("m", 1.0), ("km", 1000.0), ("cm", 0.01), ("mm", 0.001), ("mi", 1609.344), ("ft", 0.3048), ("in", 0.0254)]),
@@ -60,39 +81,59 @@ pub fn notes() -> Vec<Note> {
 
 fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
-fn save(l: &[Note]) {
+fn save(l: &[Note]) -> bool {
     let a: Vec<Value> = l.iter().map(|n| json!({ "id": n.id, "title": n.title, "content": n.content, "pinned": n.pinned, "updatedAt": n.updated })).collect();
-    crate::settings::write("notes.list", Value::Array(a));
+    crate::settings::write("notes.list", Value::Array(a))
 }
 
 pub fn create() -> String {
     let mut l = notes();
     let id = format!("n{:x}", now());
     l.insert(0, Note { id: id.clone(), title: String::new(), content: String::new(), pinned: false, updated: now() });
-    save(&l);
+    let _ = save(&l);
     id
 }
 
+/// a note's text saved. Not saved (the settings file couldn't be written): said, once a minute at
+/// most, while what's typed stays on screen to copy (#66: it looked saved, and the old text came back)
 pub fn set_content(id: &str, content: &str) {
     let mut l = notes();
-    if let Some(n) = l.iter_mut().find(|n| n.id == id) { if n.content != content { n.content = content.to_string(); n.updated = now(); save(&l); } }
+    if let Some(n) = l.iter_mut().find(|n| n.id == id) {
+        if n.content != content {
+            n.content = content.to_string();
+            n.updated = now();
+            if !save(&l) {
+                static SAID: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+                let mut s = SAID.lock().unwrap_or_else(|e| e.into_inner());
+                if s.is_none_or(|t| t.elapsed().as_secs() >= 60) {
+                    *s = Some(std::time::Instant::now());
+                    crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "Notes", "Couldn't save your note: copy what you typed somewhere safe"]).spawn());
+                }
+            }
+        }
+    }
 }
 
-pub fn toggle_pin(id: &str) { let mut l = notes(); if let Some(n) = l.iter_mut().find(|n| n.id == id) { n.pinned = !n.pinned; save(&l); } }
+pub fn toggle_pin(id: &str) { let mut l = notes(); if let Some(n) = l.iter_mut().find(|n| n.id == id) { n.pinned = !n.pinned; let _ = save(&l); } }
 
-/// a note taken away (kept in the trash, the last 30, unless it was empty)
-pub fn remove(id: &str) {
+/// a note taken away (kept in the trash, the last 30, unless it was empty). Only once it's in the
+/// trash: if that couldn't be written the note stays, and false says so (#65: it went from the
+/// list either way, and could be in neither)
+pub fn remove(id: &str) -> bool {
     let l = notes();
     if let Some(n) = l.iter().find(|n| n.id == id) {
         if !n.title.trim().is_empty() || !n.content.trim().is_empty() {
-            let v = crate::prefs::load();
+            let v = crate::prefs::load_raw();
             let mut t: Vec<Value> = v["notes"]["trash"].as_array().cloned().unwrap_or_default();
             t.insert(0, json!({ "id": n.id, "title": n.title, "content": n.content, "pinned": n.pinned, "updatedAt": n.updated, "deletedAt": now() }));
             t.truncate(30);
-            crate::settings::write("notes.trash", Value::Array(t));
+            if !crate::settings::write("notes.trash", Value::Array(t)) {
+                crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Notes", "Couldn't move the note to the trash, so it's kept"]).spawn());
+                return false;
+            }
         }
     }
-    save(&l.into_iter().filter(|n| n.id != id).collect::<Vec<_>>());
+    save(&l.into_iter().filter(|n| n.id != id).collect::<Vec<_>>())
 }
 
 fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -190,7 +231,17 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, t: &
         p.text_k(pm, "No notes yet:", (nx + 16.0) * s, (ny + 70.0) * s, 11.5 * s, sub, 0);
         p.text_k(pm, "+ makes one", (nx + 16.0) * s, (ny + 86.0) * s, 11.5 * s, sub, 0);
     }
-    for (i, n) in notes.iter().enumerate().take(9) {
+    // (more than fit: up and down beside +, newer and older)
+    let top_i = t.notes_top.min(notes.len().saturating_sub(NOTES_SHOWN));
+    if notes.len() > NOTES_SHOWN {
+        for (k, (ic, hh, can)) in [("expand_more", Hit::NotesDown, top_i + NOTES_SHOWN < notes.len()), ("expand_less", Hit::NotesUp, top_i > 0)].into_iter().enumerate() {
+            let bx = nx + cw2 - 44.0 - ce - 34.0 * (k as f32 + 1.0);
+            Painter::pill(pm, bx * s, (ny + 8.0) * s, 30.0 * s, 30.0 * s, 15.0 * s, if hover == Some(hh) && can { highest } else { high });
+            glyph_f(p, pm, ic, bx + 15.0, ny + 23.0, 18.0, if can { text } else { alpha(text, 0.3) }, s, false);
+            if can { hits.push((bx, ny + 8.0, 30.0, 30.0, hh)); }
+        }
+    }
+    for (i, n) in notes.iter().enumerate().skip(top_i).take(NOTES_SHOWN) {
         let open = t.sel.as_deref() == Some(n.id.as_str());
         let head = if !n.title.trim().is_empty() { n.title.clone() } else { n.content.lines().find(|l| !l.trim().is_empty()).unwrap_or("Empty note").to_string() };
         let mut h2 = head;
@@ -272,9 +323,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, t: &
         uy += 44.0;
     }
     // the answer
-    let v = t.amount.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0);
+    let v = crate::quicktools::amount(&t.amount);
     let r = convert(t.kind, t.from, t.to, v);
-    let rt = format!("{} {}", ((r * 10000.0).round() / 10000.0), units.get(t.to).map_or("", |u| u.0));
+    let rt = if r.is_finite() { format!("{} {}", ((r * 10000.0).round() / 10000.0), units.get(t.to).map_or("", |u| u.0)) } else { "Not a number".to_string() };
     p.text_k(pm, &rt, (vx + 16.0) * s, (uy + 14.0) * s, 20.0 * s, accent, 5);
     hits
 }

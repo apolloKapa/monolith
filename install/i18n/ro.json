@@ -228,5 +228,15 @@
  "Enter shows the others, {} picks the next one": "Enter le arată pe celelalte, {} o alege pe următoarea",
  "System services": "Servicii de sistem",
  "Background services: the admin password prompt (polkit), D-Bus, seatd.": "Servicii de fundal: cererea parolei de administrator (polkit), D-Bus, seatd.",
- "Anything else Monolith uses that fits none of the groups above.": "Orice altceva folosește Monolith și nu se încadrează în niciunul dintre grupurile de mai sus."
+ "Anything else Monolith uses that fits none of the groups above.": "Orice altceva folosește Monolith și nu se încadrează în niciunul dintre grupurile de mai sus.",
+ "Strata": "Strata",
+ "Monolith's own file manager, in your colours and icons. It converts anything: a song into a video, a video small enough to send, photos into one PDF. It opens phones and archives like folders, finds duplicates and shows what fills your disk.": "Managerul de fișiere al Monolith, în culorile și iconițele tale. Convertește orice: o melodie în video, un video destul de mic cât să-l trimiți, poze într-un singur PDF. Deschide telefoane și arhive ca pe niște dosare, găsește duplicate și arată ce îți umple discul.",
+ "Install Strata": "Instalează Strata",
+ "Installed: updated along with Monolith, and Mod+E opens it. Off: {} opens folders instead.": "Instalat: se actualizează odată cu Monolith, iar Mod+E îl deschide. Oprit: dosarele se deschid în {}.",
+ "On: installed, and Mod+E and your folders open in it. Off: {} is your file manager instead.": "Pornit: se instalează, iar Mod+E și dosarele tale se deschid în el. Oprit: managerul tău de fișiere este {}.",
+ "Vessel": "Vessel",
+ "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "Lansatorul Monolith pentru jocurile și aplicațiile pe care le ai în afara Steam, în culorile și stilul tău. Rulează jocuri de Windows cu Proton sau Wine, fiecare în prefixul lui, își ia singur GE-Proton și ține minte coperțile și timpul de joc.",
+ "Install Vessel": "Instalează Vessel",
+ "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "Instalat: se actualizează odată cu Monolith. Oprit: de data asta rămâne cum este.",
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Pornit: se instalează și apare în meniul de aplicații. Oprit: nu se instalează; îl poți adăuga mai târziu din Setări → Extra."
 }

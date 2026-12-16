@@ -60,6 +60,9 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
             // (Canvas: the size it drew at is its size there; the first one it says places it
             // again, clear of the others)
             state.wm_size_seen(surface);
+            // (its title changed (a browser tab, a document) with nothing else: the bar and
+            // Alt+Tab told (#45))
+            state.wm_title_seen(surface);
         });
     }
 
@@ -137,7 +140,7 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
                     return;
                 }
                 let geometry = window.geometry();
-                let loc = self.space.element_location(&window).unwrap();
+                let Some(loc) = self.space.element_location(&window) else { return };
                 let (initial_window_location, initial_window_size) = (loc, geometry.size);
 
                 with_states(surface.wl_surface(), move |states| {
@@ -191,7 +194,7 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
         }
 
         let geometry = window.geometry();
-        let loc = self.space.element_location(&window).unwrap();
+        let Some(loc) = self.space.element_location(&window) else { return };
         let (initial_window_location, initial_window_size) = (loc, geometry.size);
 
         with_states(surface.wl_surface(), move |states| {
@@ -285,11 +288,23 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
         }
     }
 
-    fn fullscreen_request(&mut self, surface: ToplevelSurface, _wl_output: Option<wl_output::WlOutput>) {
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, wl_output: Option<wl_output::WlOutput>) {
         // (the layout's: the whole screen, over everything, until asked back)
         let window = self.wm.windows.values().find(|w| w.0.toplevel() == Some(&surface)).cloned();
         match window {
-            Some(w) => self.wm_set_fullscreen(&w, true),
+            Some(w) => {
+                // (on the screen it asks for (a presentation on the projector), when that's one
+                // of them; it went fullscreen where it was (#457))
+                let want = wl_output.as_ref().and_then(Output::from_resource).map(|o| o.name());
+                let id = crate::wm::win_id(&w);
+                let t = want.and_then(|n| self.wm.screens.iter().position(|x| x.name == n));
+                if let (Some(t), Some((s, _, _))) = (t, self.wm.find(id)) {
+                    if t != s {
+                        self.move_to_screen(id, t, None);
+                    }
+                }
+                self.wm_set_fullscreen(&w, true)
+            }
             None => {
                 surface.with_pending_state(|state| {
                     state.states.set(xdg_toplevel::State::Fullscreen);
@@ -425,7 +440,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     return;
                 }
 
-                let mut initial_window_location = self.space.element_location(&window).unwrap();
+                let Some(mut initial_window_location) = self.space.element_location(&window) else { return };
 
                 // If surface is maximized then unmaximize it
                 let current_state = surface.current_state();
@@ -492,14 +507,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // (Desktop mode: an app's own title bar dragged (Discord, Chrome, VS Code) goes the way
         // Bedrock's own do: maximised or snapped, back to its size under the pointer where it was
         // held. The stock way put the window's corner at the pointer: it jumped to its top-left)
-        if self.wm.desk.on {
+        // (and a window Bedrock maximised, anywhere: it comes back to its size as it's dragged,
+        // or the next layout maximised it again (#696))
+        if self.wm.desk.on || self.wm.win(crate::wm::win_id(&window)).is_some_and(|x| x.maxed.is_some()) {
             let loc = self.space.element_location(&window).unwrap_or_default().to_f64();
             let at = start_data.location - loc;
             self.wm_title_drag(&window, seat, serial, at);
             return;
         }
 
-        let mut initial_window_location = self.space.element_location(&window).unwrap();
+        let Some(mut initial_window_location) = self.space.element_location(&window) else { return };
 
         // If surface is maximized then unmaximize it
         let current_state = surface.current_state();
@@ -535,35 +552,57 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         pointer.set_grab(self, grab, serial, Focus::Clear);
     }
 
-    fn unconstrain_popup(&self, popup: &PopupSurface) {
+    pub(crate) fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;
         };
         let Some(window) = self.window_for_surface(&root) else {
+            // (a panel's menu: kept on the panel's screen too. Only a window's were, and a menu
+            // near a screen's edge was cut off (#462))
+            for o in self.space.outputs() {
+                let map = layer_map_for_output(o);
+                let Some(layer) = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL) else { continue };
+                let (Some(lg), Some(og)) = (map.layer_geometry(layer), self.space.output_geometry(o)) else { return };
+                let mut target = smithay::utils::Rectangle::new((0, 0).into(), og.size);
+                target.loc -= lg.loc;
+                target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
+                popup.with_pending_state(|state| {
+                    state.geometry = state.positioner.get_unconstrained_geometry(target);
+                });
+                return;
+            }
             return;
         };
 
-        let mut outputs_for_window = self.space.outputs_for_element(&window);
-        if outputs_for_window.is_empty() {
-            return;
-        }
-
-        // Get a union of all outputs' geometries.
-        let mut outputs_geo = self
-            .space
-            .output_geometry(&outputs_for_window.pop().unwrap())
-            .unwrap();
-        for output in outputs_for_window {
-            outputs_geo = outputs_geo.merge(self.space.output_geometry(&output).unwrap());
-        }
-
-        let window_geo = self.space.element_geometry(&window).unwrap();
+        // (kept on the window's own screen: a window is drawn on its home screen alone. The union of
+        // every screen it touched (anvil's way) reached past that screen's edge where the screens
+        // differ in size (a smaller one above), and a menu opened there was cut off at the edge)
+        let home = window.home();
+        let outs: Vec<_> = self.space.outputs().cloned().collect();
+        let Some(window_geo) = self.space.element_geometry(&window) else { return };
+        let geo_of = |o: &smithay::output::Output| self.space.output_geometry(o);
+        let screen = outs.iter().find(|o| home.as_deref() == Some(o.name().as_str())).and_then(geo_of)
+            .or_else(|| {
+                // (no home yet: the screen it's most on, else the first)
+                outs.iter().filter_map(geo_of).filter_map(|g| g.intersection(window_geo).map(|i| (i.size.w as i64 * i.size.h as i64, g))).max_by_key(|(a, _)| *a).map(|(_, g)| g)
+            })
+            .or_else(|| outs.first().and_then(geo_of));
+        let Some(outputs_geo) = screen else { return };
 
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
-        let mut target = outputs_geo;
+        // (a window drawn smaller on a zoomed-out canvas, its menus with it: the room the screen
+        // has in the window's own terms is that much bigger. A menu that fitted turned or
+        // shrank (#461))
+        let z = self.window_zoom(&window).max(0.01);
+        let mut target = smithay::utils::Rectangle::new(
+            (outputs_geo.loc - window_geo.loc).to_f64().downscale(z).to_i32_round(),
+            outputs_geo.size.to_f64().downscale(z).to_i32_round(),
+        );
         target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
-        target.loc -= window_geo.loc;
+        // (from the window's own corner, under Bedrock's title bar: a menu that just fitted went
+        // past the screen's bottom by the bar's height (#460))
+        target.loc.y -= crate::desk::bar_h(&window);
 
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(target);

@@ -59,8 +59,20 @@ impl WindowElement {
         window_type: WindowSurfaceType,
     ) -> Option<(PointerFocusTarget, Point<i32, Logical>)> {
         let state = self.decoration_state();
+        // (a menu of its own drawn over the bar (one opening upwards): the menu's, as it's seen
+        // in front. The bar took its clicks (#459))
+        if state.is_ssd && window_type.contains(WindowSurfaceType::POPUP) {
+            if let WindowSurface::Wayland(_) = self.0.underlying_surface() {
+                let offset = Point::<i32, Logical>::from((0, HEADER_BAR_HEIGHT));
+                if let Some((surface, loc)) = self.0.surface_under(location - offset.to_f64(), WindowSurfaceType::POPUP) {
+                    return Some((PointerFocusTarget::WlSurface(surface), loc + offset));
+                }
+            }
+        }
         if state.is_ssd && self.on_bar(location) {
-            return Some((PointerFocusTarget::SSD(SSD(self.clone())), Point::default()));
+            // (the bar's own corner, where it's drawn: a window with an inset (its own geometry
+            // not at 0,0) had its buttons answer off where they're seen (#742))
+            return Some((PointerFocusTarget::SSD(SSD(self.clone())), SpaceElement::geometry(&self.0).loc));
         }
         // (above or beside the bar: not this window's)
         if state.is_ssd && location.y < HEADER_BAR_HEIGHT as f64 {
@@ -312,8 +324,7 @@ impl<BackendData: Backend> TouchTarget<AnvilState<BackendData>> for SSD {
     ) {
         let mut state = self.0.decoration_state();
         if state.is_ssd {
-            state.header_bar.pointer_enter(event.location);
-            state.header_bar.touch_down(seat, data, &self.0, event.serial);
+            state.header_bar.touch_down(seat, data, &self.0, event.serial, event.slot, event.location);
         }
     }
 
@@ -324,22 +335,23 @@ impl<BackendData: Backend> TouchTarget<AnvilState<BackendData>> for SSD {
         event: &smithay::input::touch::UpEvent,
         _seq: Serial,
     ) {
+        let _ = seat;
         let mut state = self.0.decoration_state();
         if state.is_ssd {
-            state.header_bar.touch_up(seat, data, &self.0, event.serial);
+            state.header_bar.touch_up(data, &self.0, event.slot);
         }
     }
 
     fn motion(
         &self,
-        _seat: &Seat<AnvilState<BackendData>>,
-        _data: &mut AnvilState<BackendData>,
+        seat: &Seat<AnvilState<BackendData>>,
+        data: &mut AnvilState<BackendData>,
         event: &smithay::input::touch::MotionEvent,
         _seq: Serial,
     ) {
         let mut state = self.0.decoration_state();
         if state.is_ssd {
-            state.header_bar.pointer_enter(event.location);
+            state.header_bar.touch_moved(seat, data, &self.0, event.slot, event.location);
         }
     }
 
@@ -357,6 +369,7 @@ impl<BackendData: Backend> TouchTarget<AnvilState<BackendData>> for SSD {
         _data: &mut AnvilState<BackendData>,
         _seq: Serial,
     ) {
+        self.0.decoration_state().header_bar.touch = None;
     }
 
     fn shape(

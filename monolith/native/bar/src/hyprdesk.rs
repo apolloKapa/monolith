@@ -228,6 +228,10 @@ fn rules_lua(w: &Want, bars: bool, cmd: &str, script: &str) -> String {
     let mut s = String::from("MonolithDesk = MonolithDesk or {}; ");
     s += if w.on { "if MonolithDesk.dragWas == nil then MonolithDesk.dragWas = hl.get_config(\"binds.drag_center_window\") end; hl.config({ binds = { drag_center_window = false } }); " }
          else { "if MonolithDesk.dragWas ~= nil then hl.config({ binds = { drag_center_window = MonolithDesk.dragWas } }); MonolithDesk.dragWas = nil end; " };
+    // (a window is picked by clicking it, as on a desktop, not by the pointer passing over it:
+    // follow_mouse 2 while Desktop mode is on, yours again when it's off)
+    s += if w.on { "if MonolithDesk.followWas == nil then MonolithDesk.followWas = hl.get_config(\"input.follow_mouse\") or 1 end; hl.config({ input = { follow_mouse = 2 } }); " }
+         else { "if MonolithDesk.followWas ~= nil then hl.config({ input = { follow_mouse = MonolithDesk.followWas } }); MonolithDesk.followWas = nil end; " };
     s += "if MonolithDesk.hv ~= 9 then for _, k in ipairs({ \"min\", \"open\", \"reloadHook\", \"spHook\", \"fsHook\", \"casc\" }) do if MonolithDesk[k] then pcall(function() MonolithDesk[k]:remove() end); MonolithDesk[k] = nil end end; MonolithDesk.hv = 10 end; ";
     // out of fullscreen, back to maximised when it was (Electron asks for the opposite as it leaves)
     s += "if not MonolithDesk.fsHook then MonolithDesk.fsMode = { }; MonolithDesk.fsBack = { }; \

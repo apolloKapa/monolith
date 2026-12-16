@@ -34,6 +34,8 @@ pub struct Start {
     /// your favourites and the grid's apps (indexes into the apps)
     pub favs: Vec<usize>,
     pub grid: Vec<usize>,
+    /// the apps hidden from it (their ids)
+    pub hidden: Vec<String>,
 }
 
 fn settings() -> serde_json::Value {
@@ -47,26 +49,60 @@ impl Start {
     pub fn new(apps: &[Entry]) -> Start {
         let v = settings();
         let se = &v["search"];
-        let hidden: Vec<String> = se["hidden"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
-        let uses = |e: &Entry| v["launches"][e.id.replace('.', "_")].as_u64().unwrap_or(0);
+        let hidden: Vec<String> = se["hidden"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.trim_end_matches(".desktop").to_string())).collect();
+        // (the counts as the launcher keeps them (5 or 5.0: read as none (#470)), and only with
+        // Usage ranking on, as the launcher (#471))
+        let ranked = se["ranking"].as_bool() != Some(false);
+        let uses = |e: &Entry| if ranked { v["launches"][e.id.replace('.', "_")].as_f64().unwrap_or(0.0) as i64 } else { 0 };
         let mut grid: Vec<usize> = (0..apps.len()).filter(|&i| !hidden.contains(&apps[i].id)).collect();
         grid.sort_by(|&a, &b| uses(&apps[b]).cmp(&uses(&apps[a])).then_with(|| apps[a].name.to_lowercase().cmp(&apps[b].name.to_lowercase())));
-        let favs = se["favorites"].as_array().into_iter().flatten().filter_map(|x| x.as_str())
+        // (none with Favourite apps off, as in the launcher; the list kept (#467))
+        let favs = if se["showFavorites"].as_bool() == Some(false) { Vec::new() } else { se["favorites"].as_array().into_iter().flatten().filter_map(|x| x.as_str())
             .filter_map(|id| apps.iter().position(|e| e.id == id || e.id == id.trim_end_matches(".desktop")))
-            .filter(|&i| !hidden.contains(&apps[i].id)).collect();
+            .filter(|&i| !hidden.contains(&apps[i].id)).collect() };
         let fav_side = matches!(se["favPlace"].as_str(), Some("left") | Some("right"));
+        let width = se["width"].as_f64().unwrap_or(640.0) as f32 + RAIL;
+        // (as many favourites' columns as leave the list 240 px)
+        let fav_fit = (((width - RAIL - 8.0 - 240.0) / FAV_CELL).floor() as usize).max(1);
         Start {
-            width: se["width"].as_f64().unwrap_or(640.0) as f32 + RAIL,
+            width,
             height: se["height"].as_f64().unwrap_or(0.0).max(7.0 * 44.0 + 8.0) as f32,
             cols: se["gridColumns"].as_u64().unwrap_or(6).clamp(2, 12) as usize,
-            fav_cols: if fav_side { se["favSideColumns"].as_u64().unwrap_or(2).clamp(1, 8) as usize } else { 4 },
+            fav_cols: if fav_side { se["favSideColumns"].as_u64().unwrap_or(2).clamp(1, 8) as usize } else { 4 }.min(fav_fit),
             favs,
             grid,
+            hidden,
         }
+    }
+    /// what's typed found: the hidden apps left out, as they are from the grid. The search went
+    /// through every app, and one hidden came back as soon as something was typed (#465)
+    pub fn hide_from(&self, apps: &[Entry], results: &mut Vec<usize>) {
+        results.retain(|&i| apps.get(i).is_none_or(|e| e.id.is_empty() || !self.hidden.contains(&e.id)));
+    }
+    /// the grid's choice moved by the arrows (`dx` columns, `dy` rows), kept on it (#466)
+    pub fn grid_move(&self, sel: usize, dx: i32, dy: i32) -> usize {
+        let n = self.grid.len();
+        if n == 0 { return 0; }
+        let sel = sel.min(n - 1) as i64;
+        let to = sel + dx as i64 + dy as i64 * self.cols as i64;
+        // (up past the first row, down past the last: where it is)
+        if dy != 0 && !(0..n as i64).contains(&to) { return sel as usize; }
+        to.clamp(0, n as i64 - 1) as usize
+    }
+    /// the grid's first row shown so that the choice is in view
+    pub fn grid_top(&self, sel: usize, top: usize) -> usize {
+        let row = sel / self.cols.max(1);
+        let rows = ((self.height / GRID_ROW).floor() as usize).max(1);
+        if row < top { row } else if row >= top + rows { row + 1 - rows } else { top }
     }
     /// the panel's size (logical)
     pub fn size(&self) -> (u32, u32) { ((self.width + 2.0 * pad()).round() as u32, (pad() + 1.0 + FIELD_H + 8.0 + self.height + pad() + 2.0).round() as u32) }
-    fn fav_w(&self) -> f32 { self.fav_cols as f32 * FAV_CELL }
+    /// the favourites' column: none without favourites, and never so wide the list beside it has no
+    /// room (with none, four columns of room were kept, and results were cut to a few letters: #468)
+    fn fav_w(&self) -> f32 {
+        if self.favs.is_empty() { return 0.0; }
+        self.fav_cols as f32 * FAV_CELL
+    }
     fn page_y(&self) -> f32 { pad() + 1.0 + FIELD_H + 8.0 }
     /// the grid's rows in view
     pub fn rows_shown(&self) -> usize { (self.height / GRID_ROW).ceil() as usize }
@@ -94,6 +130,8 @@ pub struct View<'a> {
     pub avatar: Option<&'a tiny_skia::Pixmap>,
     /// the favourites scrolled down this far (logical px, gliding)
     pub fav_y: f32,
+    /// the arrows have moved the grid's choice (shown then)
+    pub keyed: bool,
 }
 
 fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -210,9 +248,9 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         pm.draw_pixmap((fx0 * s).round() as i32, (py * s).round() as i32, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
     }
     let _ = clip;
-    Painter::pill(&mut pm, (fx0 + st.fav_w() - 4.0) * s, py * s, s, ph * s, 0.0, track);
+    if st.fav_w() > 0.0 { Painter::pill(&mut pm, (fx0 + st.fav_w() - 4.0) * s, py * s, s, ph * s, 0.0, track); }
     // every app (a grid), or what matches what's typed (a list)
-    let gx = px0 + RAIL + st.fav_w() + 8.0;
+    let gx = px0 + RAIL + st.fav_w() + if st.fav_w() > 0.0 { 8.0 } else { 0.0 };
     let gw = wf - pad() - gx;
     // (the grid and list cut at the page's edges)
     // (scrolled by pixels and gliding: rows start part-way, the layer below cuts them)
@@ -239,7 +277,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         let mut lm = layer.as_mut();
         for (k, &(x, y, tw, th, i)) in page.iter().enumerate() {
             if v.query.is_empty() {
-                tile(p, icons, &mut lm, &v.apps[i], x, y, tw, th, s, v.hover == Some(i), clip);
+                tile(p, icons, &mut lm, &v.apps[i], x, y, tw, th, s, v.hover == Some(i) || (v.keyed && st.grid.get(v.sel) == Some(&i)), clip);
             } else {
                 let at = top_i + k;
                 if at == v.sel { Painter::pill(&mut lm, x * s, y * s, tw * s, th * s, 10.0 * s, p.colors.m("secondary_container", (79, 79, 79), 1.0)); }

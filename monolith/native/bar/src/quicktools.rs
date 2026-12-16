@@ -3,6 +3,11 @@
 //! page) and the system's usage. Each draws itself in the room the open bar gives it and says what
 //! can be pressed; typing goes to the one open (main.rs: quick_key).
 
+thread_local! {
+    /// the drawing pad's rounded box, as a mask: what it was made for, and it
+    static PAD_MASK: std::cell::RefCell<Option<((u32, u32, u32, u32, u32, u32, u32), tiny_skia::Mask)>> = const { std::cell::RefCell::new(None) };
+}
+
 use std::f32::consts::PI;
 
 use tiny_skia::{Color, PathBuilder, Paint, PixmapMut, Stroke, Transform};
@@ -18,7 +23,7 @@ pub enum Hit {
     // converter
     Kind(usize), From(usize), To(usize), Swap, Amount, CopyResult, Other(usize),
     // notes
-    NewNote, Note(usize), NoteBack, NotePin, NoteDelete, NoteText,
+    NewNote, Note(usize), NoteBack, NotePin, NoteDelete, NoteText, NotesTo(usize), HistTo(usize),
     // timer
     Preset(u32), Add(u32), Less, More, Start, Pause, Stop,
     // the timer or the stopwatch (true); the stopwatch: start/pause, a lap, reset, copy the time, copy
@@ -33,6 +38,13 @@ pub enum Hit {
 /// each tool's own state, kept while the shell runs (what's typed, what's picked)
 pub struct State {
     pub expr: String, pub result: String, pub sci: bool, pub deg: bool, pub ans: String,
+    /// the sum the answer shown is for: "ans+1" worked out again after = used the new ans, and
+    /// showed (and copied) 7 where history had 6 (#59)
+    pub said: String,
+    /// the first note the list shows: older ones that didn't fit were out of reach (#64)
+    pub notes_top: usize,
+    /// the first row of the timers' history shown (it keeps 50: the older ones were out of reach (#702))
+    pub hist_top: usize,
     pub kind: usize, pub from: usize, pub to: usize, pub amount: String,
     /// the note open, where you're writing in it (characters)
     pub note: Option<String>, pub cursor: usize,
@@ -56,8 +68,12 @@ impl Stopwatch {
     pub fn running(&self) -> bool { self.since.is_some() }
     pub fn ms(&self) -> f64 { self.accum + self.since.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0) }
     pub fn toggle(&mut self) { match self.since.take() { Some(t) => self.accum += t.elapsed().as_secs_f64() * 1000.0, None => self.since = Some(std::time::Instant::now()) } }
-    pub fn lap(&mut self) { let m = self.ms(); if m > 0.0 { self.laps.insert(0, m); self.laps.truncate(99); } }
+    /// (99 at most, and no more taken after: the oldest was dropped at the hundredth, and every
+    /// lap's number and the first split changed unsaid (#703). False: not taken)
+    pub fn lap(&mut self) -> bool { let m = self.ms(); if m <= 0.0 || self.laps.len() >= LAPS_MAX { return false; } self.laps.insert(0, m); true }
 }
+
+pub const LAPS_MAX: usize = 99;
 
 /// something timed (quick.timerHistory, as the shell kept it): a timer started (when, its seconds)
 /// or a stopwatch run (when, its ms, its laps newest first)
@@ -76,16 +92,26 @@ pub fn history() -> Vec<Past> {
 }
 
 /// one more in the history (first; 50 kept)
-pub fn remember(mut e: serde_json::Value) {
+/// (whether it was kept: a run is let go of only once it's in the history (#700))
+pub fn remember(mut e: serde_json::Value) -> bool {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     e["at"] = now.into();
     let mut list: Vec<serde_json::Value> = crate::prefs::load()["quick"]["timerHistory"].as_array().cloned().unwrap_or_default();
     list.insert(0, e);
     list.truncate(50);
-    crate::settings::write("quick.timerHistory", list.into());
+    crate::settings::write("quick.timerHistory", list.into())
 }
 
 /// hours too once there are some ("1:02:03"), else "2:03"
+/// "-( … )" around the whole of it: what's inside. Only when that "(" closes at the very end:
+/// "-(2)+(3)" lost its ends and became "2)+(3" (#61)
+fn wrapped_neg(e: &str) -> Option<&str> {
+    let inner = e.strip_prefix("-(")?.strip_suffix(')')?;
+    let mut depth = 0i32;
+    for c in inner.chars() { match c { '(' => depth += 1, ')' => { depth -= 1; if depth < 0 { return None; } } _ => {} } }
+    (depth == 0).then_some(inner)
+}
+
 pub fn fmt_long(s: u64) -> String { if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 /// a stopwatch's time, to the hundredth ("2:03.45")
 pub fn fmt_ms(ms: f64) -> String { let m = ms.max(0.0); format!("{}.{:02}", fmt_long((m / 1000.0) as u64), (m / 10.0) as u64 % 100) }
@@ -99,7 +125,7 @@ pub fn run_text(ms: f64, laps: &[f64]) -> String {
 impl Default for State {
     fn default() -> State {
         let v = crate::prefs::load();
-        State { expr: String::new(), result: String::new(), sci: v["quick"]["calcSci"].as_bool() == Some(true), deg: true, ans: "0".into(),
+        State { expr: String::new(), result: String::new(), sci: v["quick"]["calcSci"].as_bool() == Some(true), deg: true, ans: "0".into(), said: String::new(), notes_top: 0, hist_top: 0,
             kind: 0, from: 0, to: 1, amount: "1".into(), note: None, cursor: 0, mins: 20, graph: 0, typing: false, draw: Default::default(),
             sw: Stopwatch::default(), sw_mode: false, show_hist: false, hist: history() }
     }
@@ -121,6 +147,14 @@ pub const UNITS: &[(&str, &[(&str, f64)])] = &[
     ("Energy", &[("J", 1.0), ("kJ", 1000.0), ("cal", 4.184), ("kcal", 4184.0), ("Wh", 3600.0), ("kWh", 3.6e6), ("eV", 1.602176634e-19)]),
     ("Angle", &[("°", 1.0), ("rad", 57.29577951308232), ("grad", 0.9), ("turn", 360.0)]),
 ];
+
+/// the converter's amount as typed: nothing typed is 0; what isn't a number is no number (NaN,
+/// shown "—" and not copied): "1..5" came out as 0, and 32 °F looked like an answer (#62)
+pub fn amount(s: &str) -> f64 {
+    let t = s.trim().replace(',', ".");
+    if t.is_empty() { return 0.0; }
+    t.parse().unwrap_or(f64::NAN)
+}
 
 pub fn convert(kind: usize, from: usize, to: usize, v: f64) -> f64 {
     let Some((name, u)) = UNITS.get(kind) else { return 0.0 };
@@ -181,6 +215,16 @@ impl Calc<'_> {
             if c.is_ascii_digit() || c == '.' {
                 let st = self.i;
                 while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '.') { self.i += 1; }
+                // (its exponent too, as the answers show big and small numbers ("1.000000e-10"): the
+                // e was read as Euler's number times the rest (#58). "2e" alone is still 2 × e)
+                if self.peek() == Some('e') {
+                    let sign = matches!(self.s.get(self.i + 1), Some('+') | Some('-'));
+                    let at = self.i + 1 + sign as usize;
+                    if self.s.get(at).is_some_and(|c| c.is_ascii_digit()) {
+                        self.i = at;
+                        while self.peek().is_some_and(|c| c.is_ascii_digit()) { self.i += 1; }
+                    }
+                }
                 return self.s[st..self.i].iter().collect::<String>().parse().ok();
             }
             if c.is_ascii_alphabetic() {
@@ -199,7 +243,9 @@ impl Calc<'_> {
                     "sin" => (a * k).sin(), "cos" => (a * k).cos(), "tan" => (a * k).tan(),
                     "asin" => a.asin() / k, "acos" => a.acos() / k, "atan" => a.atan() / k,
                     "sqrt" => a.sqrt(), "ln" => a.ln(), "log" => a.log10(), "abs" => a.abs(),
-                    "fact" => { let mut r = 1.0; let mut i = 2.0; while i <= a.floor().min(170.0) { r *= i; i += 1.0; } r }
+                    // (whole numbers 0 to 170 only: another was quietly taken as one of those (#60))
+                    "fact" if a < 0.0 || a.fract() != 0.0 || a > 170.0 => f64::NAN,
+                    "fact" => { let mut r = 1.0; let mut i = 2.0; while i <= a { r *= i; i += 1.0; } r }
                     _ => return None,
                 });
             }
@@ -222,14 +268,14 @@ pub fn press(st: &mut State, k: &str) -> Option<String> {
         "⌫" => { st.expr.pop(); }
         "=" => {
             let r = compute(&st.expr, st.deg, &st.ans);
-            if !r.is_empty() { st.result = r.clone(); if r != "Error" { st.ans = r.clone(); return Some(r); } }
+            if !r.is_empty() { st.result = r.clone(); st.said = st.expr.clone(); if r != "Error" { st.ans = r.clone(); return Some(r); } }
         }
         "sin" | "cos" | "tan" | "ln" | "log" | "asin" | "acos" | "atan" | "abs" | "fact" => { st.expr.push_str(k); st.expr.push('('); }
         "√" => st.expr.push_str("√("),
         "x²" => st.expr.push_str("^2"),
         "xʸ" => st.expr.push('^'),
         "1/x" => st.expr = format!("1/({})", st.expr),
-        "±" => st.expr = if st.expr.starts_with("-(") && st.expr.ends_with(')') { st.expr[2..st.expr.len() - 1].to_string() } else { format!("-({})", st.expr) },
+        "±" => st.expr = match wrapped_neg(&st.expr) { Some(inner) => inner.to_string(), None => format!("-({})", st.expr) },
         _ => st.expr.push_str(k),
     }
     None
@@ -362,7 +408,7 @@ fn calc(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f3
     p.text_k(pm, &ex, (x + w - 14.0 - ew) * s, (dy + 22.0) * s, 16.0 * s, ik.sub, 0);
     Painter::pill(pm, (x + w - 13.0) * s, (dy + 12.0) * s, 2.0 * s, 20.0 * s, 1.0 * s, ik.accent);
     let live = compute(&st.expr, st.deg, &st.ans);
-    let pending = !live.is_empty() && live != "Error" && live != st.result;
+    let pending = !live.is_empty() && live != "Error" && live != st.result && st.expr != st.said;
     let big = if pending { format!("= {live}") } else if st.result.is_empty() { "0".into() } else { st.result.clone() };
     let big = cut(p, &big, 28.0, 3, w - 60.0, s);
     let bw = text_w(p, &big, 28.0, 3, s);
@@ -448,7 +494,7 @@ fn conv(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f3
     yy += 16.0;
     yy += chips(p, pm, x, yy, w, &names, st.to, Hit::To, hover, &ik, s, hits) + 12.0;
     // the answer, big
-    let v: f64 = st.amount.replace(',', ".").parse().unwrap_or(0.0);
+    let v = amount(&st.amount);
     let out = convert(st.kind, st.from, st.to, v);
     rbox(pm, x, yy, w, 76.0, 4.0, ik.acc_box, s);
     let big = format!("{} {}", nice(out), names.get(st.to).copied().unwrap_or(""));
@@ -506,8 +552,21 @@ fn notes(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
                 let tw = text_w(p, t, 12.0, 0, s);
                 p.text_k(pm, t, (x + (w - tw) / 2.0) * s, (top + (h - 38.0) / 2.0) * s, 12.0 * s, ik.sub, 0);
             }
+            // (as many as fit, from notes_top; up and down beside New note when there are more)
+            let fit = (((h - 38.0 - 8.0) / 60.0).floor() as usize).max(1);
+            let first = st.notes_top.min(d.notes.len().saturating_sub(fit));
+            if d.notes.len() > fit {
+                // (each goes a page less one: the note at the edge stays in sight)
+                let (down, up) = (Hit::NotesTo((first + fit - 1).min(d.notes.len() - fit)), Hit::NotesTo(first.saturating_sub(fit.saturating_sub(1).max(1))));
+                for (k, (ic, hh, can)) in [("expand_more", down, first + fit < d.notes.len()), ("expand_less", up, first > 0)].into_iter().enumerate() {
+                    let bx = x + w - lw - 36.0 * (k as f32 + 1.0);
+                    if hover == Some(&hh) && can { rbox(pm, bx, y, 30.0, 30.0, 0.0, ik.high, s); }
+                    glyph_f(p, pm, ic, bx + 15.0, y + 15.0, 20.0, if can { ik.text } else { ik.sub }, s, false);
+                    if can { hits.push((bx, y, 30.0, 30.0, hh)); }
+                }
+            }
             let mut ny = top + 8.0;
-            for (i, n) in d.notes.iter().enumerate() {
+            for (i, n) in d.notes.iter().enumerate().skip(first) {
                 if ny + 54.0 > y + h - 8.0 { break; }
                 let hh = Hit::Note(i);
                 rbox(pm, x + 8.0, ny, w - 16.0, 54.0, 0.0, if hover == Some(&hh) { ik.control } else { ik.high }, s);
@@ -573,6 +632,7 @@ fn notes(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
 fn timer(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f32, f32), st: &State, d: &Data, hover: Option<&Hit>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     let ik = ink(p);
     let wide = w > 760.0;
+    TIMER_WIDE.store(wide, std::sync::atomic::Ordering::Relaxed);
     let mw = if wide { (w - 14.0) * 0.6 } else { w };
     let hist_here = st.show_hist && !wide;
     title(p, pm, x, y + 4.0, if hist_here { "History" } else if st.sw_mode { "Stopwatch" } else { "Timer" }, &ik, s);
@@ -605,6 +665,10 @@ fn timer(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
         history_list(p, pm, s, (hx, y + 40.0, x + w - hx, h - 40.0), st, hover, &ik, hits);
     }
 }
+
+/// the Timer tool was last drawn wide (the history beside the stopwatch, not in its place): the
+/// stopwatch is in sight then, and drawn every frame. It was taken as hidden by the history (#704)
+pub static TIMER_WIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// the stopwatch: its time (click: copy it), start/pause, a lap, reset, the laps
 #[allow(clippy::too_many_arguments)]
@@ -687,8 +751,20 @@ fn history_list(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32,
         p.text_k(pm, &l, (x + (w - lw) / 2.0) * s, (y + bh / 2.0) * s, 12.0 * s, ik.sub, 0);
         return;
     }
+    let fit = (((bh - 10.0) / 42.0).floor() as usize).max(1);
+    let first = st.hist_top.min(st.hist.len().saturating_sub(fit));
+    // (more than fit: up and down at the foot's left, a page less one at a time)
+    if st.hist.len() > fit {
+        let (down, up) = (Hit::HistTo((first + fit - 1).min(st.hist.len() - fit)), Hit::HistTo(first.saturating_sub(fit.saturating_sub(1).max(1))));
+        for (k, (ic, hh, can)) in [("expand_less", up, first > 0), ("expand_more", down, first + fit < st.hist.len())].into_iter().enumerate() {
+            let (bx, by) = (x + 36.0 * k as f32, y + bh + 6.0);
+            if hover == Some(&hh) && can { rbox(pm, bx, by, 30.0, 30.0, 0.0, ik.high, s); }
+            glyph_f(p, pm, ic, bx + 15.0, by + 15.0, 20.0, if can { ik.text } else { ik.sub }, s, false);
+            if can { hits.push((bx, by, 30.0, 30.0, hh)); }
+        }
+    }
     let mut ry = y + 6.0;
-    for (i, e) in st.hist.iter().enumerate() {
+    for (i, e) in st.hist.iter().enumerate().skip(first) {
         if ry + 40.0 > y + bh - 4.0 { break; }
         let (rx, rw) = (x + 6.0, w - 12.0);
         let row = Hit::Hist(i);
@@ -738,6 +814,19 @@ fn timer_body(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f
     let sw = text_w(p, &say, 12.0, 0, s);
     p.text_k(pm, &say, (cx - sw / 2.0) * s, (cy + 26.0) * s, 12.0 * s, ik.sub, 0);
     let mut yy = cy + r + 22.0;
+    // (one going: Pause and Stop first, right under the ring. Last, they were past the bottom of a
+    // short panel (#705))
+    if t.total > 0 {
+        let half = (w - 8.0) / 2.0;
+        let pl = if t.remaining == 0 { "Clear" } else if t.timing { "Pause" } else { "Resume" };
+        button(p, pm, x, yy, if t.remaining > 0 { half } else { w }, 40.0, if t.timing { "pause" } else { "play_arrow" }, pl, false, hover == Some(&Hit::Pause), &ik, s);
+        hits.push((x, yy, if t.remaining > 0 { half } else { w }, 40.0, Hit::Pause));
+        if t.remaining > 0 {
+            button(p, pm, x + half + 8.0, yy, half, 40.0, "stop", "Stop", false, hover == Some(&Hit::Stop), &ik, s);
+            hits.push((x + half + 8.0, yy, half, 40.0, Hit::Stop));
+        }
+        yy += 48.0;
+    }
     // add a minute or more to one running
     if t.total > 0 && t.remaining > 0 {
         let mut ax = x;
@@ -765,17 +854,7 @@ fn timer_body(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f
     let lbl = crate::i18n::trf("Start {} min", &[&(st.mins)]);
     button(p, pm, x + 92.0, yy, w - 92.0, 44.0, "play_arrow", &lbl, true, hover == Some(&Hit::Start), &ik, s);
     hits.push((x + 92.0, yy, w - 92.0, 44.0, Hit::Start));
-    yy += 52.0;
-    if t.total > 0 {
-        let half = (w - 8.0) / 2.0;
-        let pl = if t.remaining == 0 { "Clear" } else if t.timing { "Pause" } else { "Resume" };
-        button(p, pm, x, yy, if t.remaining > 0 { half } else { w }, 40.0, if t.timing { "pause" } else { "play_arrow" }, pl, false, hover == Some(&Hit::Pause), &ik, s);
-        hits.push((x, yy, if t.remaining > 0 { half } else { w }, 40.0, Hit::Pause));
-        if t.remaining > 0 {
-            button(p, pm, x + half + 8.0, yy, half, 40.0, "stop", "Stop", false, hover == Some(&Hit::Stop), &ik, s);
-            hits.push((x + half + 8.0, yy, half, 40.0, Hit::Stop));
-        }
-    }
+    let _ = (yy, h);
 }
 
 fn bytes(b: u64) -> String { let g = b as f64 / 1_073_741_824.0; if g >= 1.0 { format!("{g:.1} GB") } else { format!("{:.0} MB", b as f64 / 1_048_576.0) } }
@@ -859,7 +938,30 @@ fn usage(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
 
 #[cfg(test)]
 mod tests {
+    // (± only unwraps a "-( )" that holds the whole of it (#61))
+    #[test]
+    fn sign_wrap() {
+        assert_eq!(super::wrapped_neg("-(2+3)"), Some("2+3"));
+        assert_eq!(super::wrapped_neg("-(2)+(3)"), None);
+        assert_eq!(super::wrapped_neg("-((2)+(3))"), Some("(2)+(3)"));
+    }
     use super::*;
+    /// its own big/small numbers read back (#58), factorials of whole numbers only (#60), an
+    /// amount that isn't one is no answer (#62)
+    #[test]
+    fn exponents_factorials_amounts() {
+        assert_eq!(compute("1.000000e-10", true, "0"), nice(1e-10));
+        assert_eq!(compute("2e+3", true, "0"), "2000");
+        assert_eq!(compute("2e", true, "0"), nice(2.0 * std::f64::consts::E));
+        assert_eq!(compute("fact(5)", true, "0"), "120");
+        assert_eq!(compute("fact(3.9)", true, "0"), "Error");
+        assert_eq!(compute("fact(-1)", true, "0"), "Error");
+        assert_eq!(compute("fact(171)", true, "0"), "Error");
+        assert!(amount("1..5").is_nan());
+        assert_eq!(amount(""), 0.0);
+        assert_eq!(amount("2,5"), 2.5);
+    }
+
     #[test]
     fn sums() {
         assert_eq!(compute("2+3×4", true, "0"), "14");
@@ -937,23 +1039,32 @@ fn draw(p: &mut Painter, pm: &mut PixmapMut, s: f32, room: (f32, f32, f32, f32),
     rbox(pm, pb.0, pb.1, pb.2, pb.3, 4.0, ik.container, s);
     let (accent, text, danger, _) = real_tones(p);
     let (pw, ph) = ((pb.2 * s).round() as u32, (pb.3 * s).round() as u32);
-    if let Some(pic) = qd::paint_pad(sk, pw, ph, s, &grid, alpha(ik.text, 0.22), accent, text, danger) {
+    {
+        // (the pad's rounded box as a mask: made once for its size and place, not every frame)
         let r = crate::draw::theme_corner(pb.3.min(pb.2), 4.0);
-        let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-        if let Some(m) = &mut mask {
-            let mut b = PathBuilder::new();
-            if let Some(rect) = tiny_skia::Rect::from_xywh(pb.0 * s, pb.1 * s, pb.2 * s, pb.3 * s) {
-                let rr = (r * s).min(rect.width() / 2.0).min(rect.height() / 2.0);
-                let k = 0.5523 * rr;
-                let (x0, y0, x1, y1) = (rect.left(), rect.top(), rect.right(), rect.bottom());
-                b.move_to(x0 + rr, y0); b.line_to(x1 - rr, y0); b.cubic_to(x1 - rr + k, y0, x1, y0 + rr - k, x1, y0 + rr);
-                b.line_to(x1, y1 - rr); b.cubic_to(x1, y1 - rr + k, x1 - rr + k, y1, x1 - rr, y1);
-                b.line_to(x0 + rr, y1); b.cubic_to(x0 + rr - k, y1, x0, y1 - rr + k, x0, y1 - rr);
-                b.line_to(x0, y0 + rr); b.cubic_to(x0, y0 + rr - k, x0 + rr - k, y0, x0 + rr, y0); b.close();
+        let mkey = (pm.width(), pm.height(), (pb.0 * s).to_bits(), (pb.1 * s).to_bits(), (pb.2 * s).to_bits(), (pb.3 * s).to_bits(), (r * s).to_bits());
+        PAD_MASK.with(|cell| {
+            let mut cell = cell.borrow_mut();
+            if cell.as_ref().is_none_or(|(k, _)| *k != mkey) {
+                let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
+                if let Some(m) = &mut mask {
+                    let mut b = PathBuilder::new();
+                    if let Some(rect) = tiny_skia::Rect::from_xywh(pb.0 * s, pb.1 * s, pb.2 * s, pb.3 * s) {
+                        let rr = (r * s).min(rect.width() / 2.0).min(rect.height() / 2.0);
+                        let k = 0.5523 * rr;
+                        let (x0, y0, x1, y1) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+                        b.move_to(x0 + rr, y0); b.line_to(x1 - rr, y0); b.cubic_to(x1 - rr + k, y0, x1, y0 + rr - k, x1, y0 + rr);
+                        b.line_to(x1, y1 - rr); b.cubic_to(x1, y1 - rr + k, x1 - rr + k, y1, x1 - rr, y1);
+                        b.line_to(x0 + rr, y1); b.cubic_to(x0 + rr - k, y1, x0, y1 - rr + k, x0, y1 - rr);
+                        b.line_to(x0, y0 + rr); b.cubic_to(x0, y0 + rr - k, x0 + rr - k, y0, x0 + rr, y0); b.close();
+                    }
+                    if let Some(path) = b.finish() { m.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity()); }
+                }
+                *cell = mask.map(|m| (mkey, m));
             }
-            if let Some(path) = b.finish() { m.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity()); }
-        }
-        pm.draw_pixmap((pb.0 * s).round() as i32, (pb.1 * s).round() as i32, pic.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
+            let mask = cell.as_ref().map(|(_, m)| m);
+            qd::paint_pad_into(pm, (pb.0 * s).round() as i32, (pb.1 * s).round() as i32, mask, sk, pw, ph, s, &grid, alpha(ik.text, 0.22), accent, text, danger);
+        });
     }
     if sk.lines.is_empty() && !sk.busy() {
         let t = "Draw anywhere: the wheel zooms, the right button moves around";

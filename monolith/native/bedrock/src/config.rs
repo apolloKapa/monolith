@@ -148,14 +148,30 @@ pub struct AnimSaved {
     pub close_ms: Option<u64>,
     pub move_ms: Option<u64>,
     pub workspace_ms: Option<u64>,
+    /// the workspace switch as a crossfade where the windows are (Settings' Fade), not a slide
+    pub workspace_fade: bool,
+    /// each kind's feel: "spring 0.6" (its damping), or a curve ("ease-out-expo", "bezier …")
+    pub open_ease: Option<String>,
+    pub close_ease: Option<String>,
+    pub move_ease: Option<String>,
+    pub workspace_ease: Option<String>,
 }
 
-/// input.toml: what Settings → Input set for the mouse and the touchpad
+/// input.toml: what Settings → Input set for the mouse, the touchpad and the keyboard
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct InputSaved {
     mouse: PointerConf,
     touchpad: PointerConf,
+    keyboard: KeyboardSaved,
+}
+
+/// Settings → Input's keyboard languages ("us,gr") and xkb options (the keys that switch them)
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct KeyboardSaved {
+    layout: Option<String>,
+    options: Option<String>,
 }
 
 /// a pointer device's settings (none set: libinput's own)
@@ -249,6 +265,26 @@ pub fn path() -> std::path::PathBuf {
 }
 
 /// the settings file read (its mistakes said in the log, and the defaults used instead)
+/// the settings read again (reload-config), or why they can't be: config.toml or Monolith's keys
+/// (monolith.toml) there but unreadable or half-written. Defaults took their place, and a reload
+/// in the middle of a save took every shortcut and setting away (#352)
+pub fn load_checked() -> Result<Config, String> {
+    let p = path();
+    for (f, keys) in [(p.clone(), false), (p.with_file_name("monolith.toml"), true)] {
+        match std::fs::read_to_string(&f) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", f.display())),
+            Ok(text) => {
+                let bad = if keys { toml::from_str::<KeysOnly>(&text).err() } else { toml::from_str::<Config>(&text).err() };
+                if let Some(e) = bad {
+                    return Err(format!("{}: {e}", f.display()));
+                }
+            }
+        }
+    }
+    Ok(load())
+}
+
 pub fn load() -> Config {
     let p = path();
     let mut c = match std::fs::read_to_string(&p) {
@@ -273,6 +309,9 @@ pub fn load() -> Config {
             if saved.accel_profile.is_some() { mine.accel_profile = saved.accel_profile; }
             if saved.speed.is_some() { mine.speed = saved.speed; }
         }
+        // (the keyboard's languages and switch keys: Monolith couldn't keep them on Bedrock (#13))
+        if let Some(l) = i.keyboard.layout.filter(|l| !l.trim().is_empty()) { c.input.layout = Some(l); }
+        if let Some(o) = i.keyboard.options { c.input.options = Some(o); }
     }
     // (the window animations as set in Settings → Animations: animations.toml)
     if let Some(a) = std::fs::read_to_string(p.with_file_name("animations.toml")).ok().and_then(|t| toml::from_str::<AnimSaved>(&t).ok()) {
@@ -308,18 +347,27 @@ pub fn saved_outputs() -> BTreeMap<String, OutputConf> {
     std::fs::read_to_string(outputs_path()).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
 }
 
-pub fn save_outputs(o: &BTreeMap<String, OutputConf>) {
+/// the same, a file there that can't be read or understood an error: not taken as none, which a
+/// later save turned into the file with only the screens changed then (#505)
+pub fn saved_outputs_checked() -> Result<BTreeMap<String, OutputConf>, String> {
+    let p = outputs_path();
+    match std::fs::read_to_string(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+        Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", p.display())),
+    }
+}
+
+/// (Err: not kept, and why; it was only said in the log, and the change taken as kept (#111))
+pub fn save_outputs(o: &BTreeMap<String, OutputConf>) -> Result<(), String> {
     let p = outputs_path();
     let head = "# The screens as set in Monolith's Settings → Displays (or another screen tool).\n# Read over config.toml's [output.NAME] tables. Delete a table to go back to those.\n\n";
-    match toml::to_string(o) {
-        Ok(t) => {
-            let tmp = p.with_extension("toml.new");
-            if std::fs::write(&tmp, format!("{head}{t}")).and_then(|_| std::fs::rename(&tmp, &p)).is_err() {
-                tracing::warn!("couldn't write {}", p.display());
-            }
-        }
-        Err(e) => tracing::warn!("outputs.toml: {e}"),
+    let t = toml::to_string(o).map_err(|e| format!("outputs.toml: {e}"))?;
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
     }
+    let tmp = p.with_extension("toml.new");
+    std::fs::write(&tmp, format!("{head}{t}")).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| format!("couldn't write {}: {e}", p.display()))
 }
 
 /// "#rrggbb" or "#rrggbbaa" as a colour (0..1 each)
@@ -445,6 +493,36 @@ pub fn super_tap(c: &Config) -> Option<String> {
     tap
 }
 
+/// the key that does `action` now (the defaults, then yours and Monolith's over them), as written:
+/// what the mode messages name, so they never name a key that does something else here (#50)
+pub fn key_for(c: &Config, action: &str) -> Option<String> {
+    binds_text(c).into_iter().find(|(_, a)| a.trim() == action).map(|(k, _)| k)
+}
+
+/// every key in force and what it does, as written (the IPC's "binds": Monolith's shortcut sheet)
+pub fn binds_text(c: &Config) -> Vec<(String, String)> {
+    let terminal = c.general.terminal.clone().unwrap_or_else(|| "kitty".into());
+    let mut all: Vec<(String, String)> = default_binds(&terminal);
+    for (k, a) in c.monolith_keys.iter().chain(c.keybinds.iter()) {
+        if is_tap_key(k) {
+            continue;
+        }
+        let Some(combo) = Combo::parse(k) else { continue };
+        all.retain(|(dk, _)| Combo::parse(dk) != Some(combo));
+        if a.trim() != "none" {
+            all.push((k.clone(), a.clone()));
+        }
+    }
+    all
+}
+
+/// Ctrl+Alt+BackSpace given an action of your own in the settings ("none" too): then it does that,
+/// not Bedrock's built-in quit (#728: the quit ran first, so "none" still ended the session)
+pub fn quit_key_taken(c: &Config) -> bool {
+    let quit = Combo { logo: false, shift: false, ctrl: true, alt: true, sym: 0xff08 };
+    c.monolith_keys.iter().chain(c.keybinds.iter()).any(|(k, _)| !is_tap_key(k) && Combo::parse(k) == Some(quit))
+}
+
 /// the keys in force: the defaults, then the settings' own over them ("none" takes one away)
 pub fn binds(c: &Config) -> Vec<(Combo, String)> {
     let terminal = c.general.terminal.clone().unwrap_or_else(|| "kitty".into());
@@ -476,6 +554,18 @@ mod tests {
         assert_eq!(c.sym, xkb::keysym_from_name("p", 0).raw());
         assert!(Combo::parse("Super+Return").is_some());
         assert!(Combo::parse("Hyper+X").is_none());
+    }
+
+    /// Ctrl+Alt+BackSpace of your own (an action or "none") takes it from the built-in quit (#728)
+    #[test]
+    fn quit_key_can_be_taken() {
+        let mut c = Config::default();
+        assert!(!quit_key_taken(&c));
+        c.keybinds.insert("Ctrl+Alt+BackSpace".into(), "none".into());
+        assert!(quit_key_taken(&c));
+        let mut d = Config::default();
+        d.keybinds.insert("Super+Q".into(), "close".into());
+        assert!(!quit_key_taken(&d));
     }
 
     #[test]
@@ -558,5 +648,14 @@ mod input_saved_tests {
         assert_eq!(i.mouse.speed, Some(0.35));
         assert_eq!(i.touchpad.speed, Some(-0.2));
         assert_eq!(i.touchpad.accel_profile, None);
+    }
+
+    /// the keyboard's languages and switch keys as Monolith writes them (#13)
+    #[test]
+    fn input_toml_keyboard() {
+        let t = "[keyboard]\nlayout = \"us,gr\"\noptions = \"grp:alt_shift_toggle\"\n";
+        let i: InputSaved = toml::from_str(t).unwrap();
+        assert_eq!(i.keyboard.layout.as_deref(), Some("us,gr"));
+        assert_eq!(i.keyboard.options.as_deref(), Some("grp:alt_shift_toggle"));
     }
 }

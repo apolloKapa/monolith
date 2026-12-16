@@ -24,6 +24,7 @@ source "$INSTALL_DIR/modules/wizard.sh"
 # (the apps to pick: their names and texts; nothing in it runs anything. Offered as on Arch)
 BIN_DIR=/nonexistent
 source "$INSTALL_DIR/modules/files.sh"
+source "$INSTALL_DIR/modules/vessel.sh"
 source "$INSTALL_DIR/modules/deps.sh"
 APP_PICKS_FILE=/nonexistent/app-picks
 source "$INSTALL_DIR/modules/apps.sh"
@@ -40,7 +41,7 @@ PM_NAME=pacman; [ "$KIND" = gentoo ] && PM_NAME=portage
 pm_has_pkg() { return 0; }; APP_AVAIL=(); apps_load
 DESKTOP=bedrock; HYPR_KEYS=mine; DRIFT_KEYS=monolith; UMB_KEYS=monolith; SWAY_KEYS=monolith; NIRI_MODE=replace; WALLPAPERS=random
 OPT_SDDM=true; REPLACE_DM=true; SDDM_LOOK=wallpaper; SDDM_ANIM=true; SDDM_WAYLAND=true
-OPT_HDMI=false; OPT_NIRI_EXTRAS=false; IS_REINSTALL=false; UPDATE_ONLY=false; MONOLITH_STARTED=false
+OPT_HDMI=false; OPT_NIRI_EXTRAS=false; OPT_VESSEL=false; IS_REINSTALL=false; UPDATE_ONLY=false; MONOLITH_STARTED=false
 OTHER_SHELLS_FOUND="Waybar"; OTHER_SHELLS_ELSEWHERE=""; OPT_REPLACE_SHELLS=true
 FAILED_PKGS=()
 CURRENT_DM=gdm

@@ -565,7 +565,9 @@ fn opt_row(ui: &mut Ui, e: &mut Edit, k: usize, o: &Opt, v: &Value, x: f32, y: f
                 yy += 32.0;
             }
             let open = matches!(&e.drop, Some(d) if d.what == DropWhat::Opt(k));
-            ui.drop_field(zones, x, yy, cw, 34.0, 9.0, if list.is_empty() { "Add an app (type to find one)" } else { "Add another app" }, open, hov == Some(Hit::Drop(k)), Hit::Drop(k));
+            // (as many as it shows: no Add past them (#632))
+            if list.len() >= crate::wapps::MAX { ui.text(&crate::i18n::trf("That's the most it shows ({})", &[&crate::wapps::MAX]), x + 4.0, yy + 17.0, 12.0, c.sub, 0); }
+            else { ui.drop_field(zones, x, yy, cw, 34.0, 9.0, if list.is_empty() { "Add an app (type to find one)" } else { "Add another app" }, open, hov == Some(Hit::Drop(k)), Hit::Drop(k)); }
         }
         Ctl::Toggle(_) | Ctl::Header => {}
     }
@@ -692,7 +694,13 @@ fn opts(ui: &mut Ui, e: &mut Edit, l: &Chosen, zones: &mut Vec<Zone>) {
     if e.opt_room > 0.0 {
         let th = (win[3] * win[3] / content).max(24.0);
         let ty = win[1] + (win[3] - th) * scroll / e.opt_room;
-        ui.rect(panel_x + panel_w - 7.0, ty, 3.0, th, 1.5, alpha(c.text, 0.25));
+        e.opt_track = [win[1], win[3], th];
+        // (held, or the pointer on it: wider and brighter, to be taken and dragged)
+        let held = matches!(e.drag, Some(crate::widedit::Drag::Bar { list: false, .. }));
+        let on = held || e.hover == Some(Hit::OptBar);
+        let bw = if on { 6.0 } else { 3.0 };
+        ui.rect(panel_x + panel_w - 5.5 - bw / 2.0, ty, bw, th, bw / 2.0, alpha(c.text, if held { 0.6 } else if on { 0.45 } else { 0.25 }));
+        zones.push(Zone { r: [panel_x + panel_w - 14.0, win[1], 14.0, win[3]], turn: None, hit: Hit::OptBar });
     }
 }
 
@@ -902,7 +910,12 @@ fn drop_list(ui: &mut Ui, e: &mut Edit, l: &List, zones: &mut Vec<Zone>) {
     });
     if room > 0.0 {
         let th = (win[3] * win[3] / (items.len() as f32 * 34.0)).max(20.0);
-        ui.rect(x + w - 5.0, win[1] + (win[3] - th) * scroll / room, 3.0, th, 1.5, alpha(c.text, 0.25));
+        e.drop_track = [win[1], win[3], th];
+        let held = matches!(e.drag, Some(crate::widedit::Drag::Bar { list: true, .. }));
+        let on = held || e.hover == Some(Hit::DropBar);
+        let bw = if on { 6.0 } else { 3.0 };
+        ui.rect(x + w - 3.5 - bw / 2.0, win[1] + (win[3] - th) * scroll / room, bw, th, bw / 2.0, alpha(c.text, if held { 0.6 } else if on { 0.45 } else { 0.25 }));
+        zones.push(Zone { r: [x + w - 14.0, win[1], 14.0, win[3]], turn: None, hit: Hit::DropBar });
     }
 }
 
@@ -1115,7 +1128,8 @@ fn part_of(h: &Hit) -> Option<Part> {
     Some(match h {
         Hit::Bar | Hit::Look(_) | Hit::Picture(_) | Hit::Turn(_) | Hit::Tune | Hit::Remove(_) => Part::Bar,
         Hit::Panel | Hit::Toggle(_) | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..) => Part::Opts,
-        Hit::DropItem(_) | Hit::DropList => Part::List,
+        Hit::DropItem(_) | Hit::DropList | Hit::DropBar => Part::List,
+        Hit::OptBar => Part::Opts,
         Hit::Tool | Hit::Mode(_) | Hit::Screen | Hit::Add | Hit::Presets | Hit::Grid | Hit::GridSize | Hit::Distances | Hit::Reset | Hit::Done => Part::Tool,
         Hit::Strip | Hit::Cat(_) | Hit::Card(_) => Part::Add,
         Hit::Preset(_) => Part::Presets,
@@ -1320,7 +1334,7 @@ impl Stage {
         if fresh || inner(self, Part::List) {
             let l = if shut { None } else { list_lay(p, s, e, name, lw, lh) };
             let (tag, up) = l.as_ref().map_or((0, false), |l| (l.tag, l.up));
-            let k = if !fresh { old(self, Part::List) } else { l.as_ref().map_or(0, |l| keyed(&(l.bx, l.items.len(), &l.cur, &l.filter, e.drop.as_ref().map(|d| d.scroll), hl))) };
+            let k = if !fresh { old(self, Part::List) } else { l.as_ref().map_or(0, |l| keyed(&(l.bx, l.items.len(), &l.cur, &l.filter, e.drop.as_ref().map(|d| d.scroll), hl, matches!(e.drag, Some(Drag::Bar { list: true, .. }))))) };
             self.put(Part::List, tag, k, l.as_ref().map(|l| l.bx), (0.5, if up { 1.0 } else { 0.0 }), p, s, 0, |ui, z| if let Some(l) = &l { drop_list(ui, e, l, z) });
         }
 

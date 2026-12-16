@@ -15,12 +15,17 @@ fn settings() -> String { format!("{}/.config/monolith/next.json", std::env::var
 
 pub fn stamp() -> Option<SystemTime> { std::fs::metadata(settings()).ok()?.modified().ok() }
 
+/// the videos a wallpaper can be: one list for adding, previews and playing. The picker took AVI
+/// and M4V, the desktop played neither and showed no still for them (#367)
+pub const VIDEOS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v", "avi"];
+/// a video (not a GIF)
+pub fn is_video(p: &str) -> bool { let l = p.to_lowercase(); VIDEOS.iter().any(|e| l.ends_with(&format!(".{e}"))) }
 /// a video or an animated picture (shown as "Live")
-pub fn is_live(p: &str) -> bool { let l = p.to_lowercase(); [".mp4", ".webm", ".mkv", ".mov", ".gif"].iter().any(|e| l.ends_with(e)) }
+pub fn is_live(p: &str) -> bool { is_video(p) || p.to_lowercase().ends_with(".gif") }
 /// the file to show for a wallpaper: itself, or the still the shell made of a video
 pub fn still_of(p: &str) -> String {
     let l = p.to_lowercase();
-    if [".mp4", ".webm", ".mkv", ".mov"].iter().any(|e| l.ends_with(e)) { format!("{}/.cache/monolith/live-thumbs/{:x}.jpg", std::env::var("HOME").unwrap_or_default(), md5::compute(p.as_bytes())) } else { p.to_string() }
+    if is_video(&l) { format!("{}/.cache/monolith/live-thumbs/{:x}.jpg", std::env::var("HOME").unwrap_or_default(), md5::compute(p.as_bytes())) } else { p.to_string() }
 }
 
 /// a still of a video (a frame that shows it, not a black first one), as a JPEG at `out`
@@ -33,13 +38,20 @@ pub fn make_still(video: &std::path::Path, out: &std::path::Path) -> bool {
     ok && std::fs::rename(&tmp, out).is_ok()
 }
 
+/// a monitor's own wallpaper in `wallpaper` (settings keep "DP.1" as "DP_1": a dot would be a step
+/// in the setting's name. Looked for by the literal name only, a screen with a dot in its name lost
+/// its own wallpaper (#363)); the literal name still read, as older settings may have it
+pub fn screen_own<'a>(w: &'a serde_json::Value, output: &str) -> Option<&'a str> {
+    w["screens"][output.replace('.', "_")].as_str().filter(|s| !s.is_empty()).or_else(|| w["screens"][output].as_str().filter(|s| !s.is_empty()))
+}
+
 /// the picture for a monitor (by its name)
 pub fn path_for(output: &str) -> Option<PathBuf> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;
     let w = &v["wallpaper"];
-    let p = w["screens"][output].as_str().filter(|s| !s.is_empty()).or(w["path"].as_str())?.to_string();
+    let p = screen_own(w, output).or(w["path"].as_str())?.to_string();
     let lower = p.to_lowercase();
-    if [".mp4", ".webm", ".mkv", ".mov"].iter().any(|e| lower.ends_with(e)) {
+    if is_video(&lower) {
         // (a video: the still the shell made of it)
         let home = std::env::var("HOME").unwrap_or_default();
         return Some(PathBuf::from(format!("{home}/.cache/monolith/live-thumbs/{:x}.jpg", md5::compute(p.as_bytes()))));
@@ -51,7 +63,7 @@ pub fn path_for(output: &str) -> Option<PathBuf> {
 pub fn live_for(output: &str) -> Option<PathBuf> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;
     let w = &v["wallpaper"];
-    let p = w["screens"][output].as_str().filter(|s| !s.is_empty()).or(w["path"].as_str())?;
+    let p = screen_own(w, output).or(w["path"].as_str())?;
     (is_live(p) && std::path::Path::new(p).is_file()).then(|| PathBuf::from(p))
 }
 
@@ -428,30 +440,43 @@ pub fn decode(path: &PathBuf) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
     if too_big(&bytes) { return None; }
     let _turn = if big(&bytes) { Some(turn()) } else { None };
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { return Pixmap::decode_png(&bytes).ok(); }
+    // (a PNG or JPEG this reader can't take (CMYK, arithmetic-coded, 12-bit, odd chunks): ffmpeg
+    // makes a PNG of it. It was None, and the picker showed a blank card with nothing said (#121))
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { return Pixmap::decode_png(&bytes).ok().or_else(|| via_ffmpeg(path, "png_pipe")); }
     // (anything but a PNG or JPEG (WebP, AVIF, GIF, BMP…): made a PNG once by ffmpeg, kept. Read
     // as a JPEG it failed, and Liquid glass, with no wallpaper to bend, drew every card the slow way)
     if !bytes.starts_with(&[0xFF, 0xD8]) {
         // (only a picture, read as the kind its first bytes say it is: see `picture_kind`)
-        let kind = picture_kind(&bytes)?;
-        let stamp = std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-        let out = PathBuf::from(format!("{}/.cache/monolith/decoded/{:x}.png", std::env::var("HOME").unwrap_or_default(), md5::compute(format!("{}|{stamp}", path.display()))));
-        if !out.is_file() {
-            if let Some(d) = out.parent() { let _ = std::fs::create_dir_all(d); }
-            let tmp = out.with_extension("part.png");
-            let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind, "-i"]).arg(path).args(["-frames:v", "1"]).arg(&tmp)
-                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
-            if !ok || std::fs::rename(&tmp, &out).is_err() { let _ = std::fs::remove_file(&tmp); return None; }
-        }
-        let made = std::fs::read(&out).ok()?;
-        if too_big(&made) { return None; }
-        return Pixmap::decode_png(&made).ok();
+        return via_ffmpeg(path, picture_kind(&bytes)?);
     }
     let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut d = JpegDecoder::new_with_options(ZCursor::new(&bytes), opts);
-    let data = d.decode().ok()?;
-    let info = d.info()?;
-    Pixmap::from_vec(data, IntSize::from_wh(info.width as u32, info.height as u32)?)
+    let got = d.decode().ok().and_then(|data| { let info = d.info()?; Pixmap::from_vec(data, IntSize::from_wh(info.width as u32, info.height as u32)?) });
+    got.or_else(|| via_ffmpeg(path, "jpeg_pipe"))
+}
+
+/// a picture made a PNG by ffmpeg (once: kept by its name and time), and read
+fn via_ffmpeg(path: &PathBuf, kind: &str) -> Option<Pixmap> {
+    // (known by the file's own time to the nanosecond, its size and inode: by the second, a picture
+    // replaced within that second brought back the one before it (#200))
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok();
+    let stamp = m.as_ref().map_or(String::new(), |m| format!("{}.{}|{}|{}", m.mtime(), m.mtime_nsec(), m.len(), m.ino()));
+    let out = PathBuf::from(format!("{}/.cache/monolith/decoded/{:x}.png", std::env::var("HOME").unwrap_or_default(), md5::compute(format!("{}|{stamp}", path.display()))));
+    let read = |f: &PathBuf| -> Option<Pixmap> { let made = std::fs::read(f).ok()?; if too_big(&made) { return None; } Pixmap::decode_png(&made).ok() };
+    if out.is_file() {
+        if let Some(px) = read(&out) { return Some(px); }
+        // (one that can't be read: made again, not used as it is)
+        let _ = std::fs::remove_file(&out);
+    }
+    if let Some(d) = out.parent() { let _ = std::fs::create_dir_all(d); }
+    // (a name of its own per try: two readers of one picture at once wrote over each other's)
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = out.with_extension(format!("{}-{}.part.png", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind, "-i"]).arg(path).args(["-frames:v", "1"]).arg(&tmp)
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    if !ok || std::fs::rename(&tmp, &out).is_err() { let _ = std::fs::remove_file(&tmp); return None; }
+    read(&out)
 }
 
 /// the picture `w` x `h`, cropped to fill, in the buffers' order (B, G, R, A)
@@ -971,5 +996,19 @@ mod untrusted_tests {
         std::fs::write(&f, "#EXTM3U\n#EXTINF:1,\n/etc/hostname\n").unwrap();
         assert!(decode(&f).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod odd_pictures_tests {
+    /// (#121: a JPEG the reader here can't take, CMYK, and a WebP: read through ffmpeg). Run by
+    /// hand with WALL_TEST_DIR holding cmyk.jpg and p.webp, HOME a scratch folder
+    #[test]
+    fn cmyk_jpeg_and_webp_are_read() {
+        let Ok(d) = std::env::var("WALL_TEST_DIR") else { return };
+        for f in ["cmyk.jpg", "p.webp"] {
+            let px = super::decode(&std::path::PathBuf::from(format!("{d}/{f}"))).unwrap_or_else(|| panic!("{f} not read"));
+            assert_eq!((px.width(), px.height()), (64, 48), "{f}");
+        }
     }
 }

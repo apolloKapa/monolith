@@ -142,7 +142,8 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
                 #[cfg(feature = "udev")]
                 if let Some(acquire_point) = acquire_point {
                     if let Ok((blocker, source)) = acquire_point.generate_blocker() {
-                        let client = surface.client().unwrap();
+                        // (none: its app has just gone)
+                        let Some(client) = surface.client() else { return };
                         let res = state.handle.insert_source(source, move |_, _, data| {
                             let dh = data.display_handle.clone();
                             data.client_compositor_state(&client).blocker_cleared(data, &dh);
@@ -190,6 +191,7 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
                 if self.wm.desk.on {
                     self.desk_size_seen(&window);
                 }
+                self.wm_newcomer_shown(&window);
 
                 if &root == surface {
                     let buffer_offset = with_states(surface, |states| {
@@ -252,7 +254,47 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
             });
         }
 
-        ensure_initial_configure(surface, &self.space, &mut self.popups)
+        ensure_initial_configure(surface, &self.space, &mut self.popups);
+        self.layer_keys_on_show(surface);
+    }
+}
+
+/// whether a panel's surface had a picture at its last commit (layer_keys_on_show)
+struct LayerShown(std::sync::atomic::AtomicBool);
+
+impl<BackendData: Backend> AnvilState<BackendData> {
+    /// A menu that takes the keys when asked (on-demand) and has just come up: it gets them, as
+    /// niri and Hyprland give them. Bedrock gave them only once it was clicked, so Escape closed
+    /// nothing the shell had just opened (the sound menu, the hub, a right-click menu): the key
+    /// went to the window underneath. The keys go back when it's gone (layer_keys_back), or to a
+    /// window that's clicked. Not Quick access: it comes out when the pointer rests at an edge,
+    /// and takes the keys once it's clicked
+    fn layer_keys_on_show(&mut self, surface: &WlSurface) {
+        use smithay::wayland::shell::wlr_layer::KeyboardInteractivity;
+        if smithay::wayland::compositor::get_role(surface) != Some(smithay::wayland::shell::wlr_layer::LAYER_SURFACE_ROLE) {
+            return;
+        }
+        let has = smithay::backend::renderer::utils::with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false);
+        let was = with_states(surface, |states| {
+            states.data_map.insert_if_missing_threadsafe(|| LayerShown(std::sync::atomic::AtomicBool::new(false)));
+            states.data_map.get::<LayerShown>().map(|f| f.0.swap(has, std::sync::atomic::Ordering::Relaxed)).unwrap_or(true)
+        });
+        if !has || was || self.is_locked() {
+            return;
+        }
+        let Some(layer) = self.space.outputs().find_map(|o| layer_map_for_output(o).layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).cloned()) else { return };
+        let st = layer.cached_state();
+        if st.keyboard_interactivity != KeyboardInteractivity::OnDemand || !matches!(st.layer, Layer::Top | Layer::Overlay) || layer.namespace() == "monolith-quick" {
+            return;
+        }
+        let Some(keyboard) = self.seat.get_keyboard() else { return };
+        // (a menu that holds every key (the launcher, a password prompt) keeps them)
+        if let Some(crate::focus::KeyboardFocusTarget::LayerSurface(l)) = keyboard.current_focus() {
+            if l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive {
+                return;
+            }
+        }
+        keyboard.set_focus(self, Some(layer.into()), smithay::utils::SERIAL_COUNTER.next_serial());
     }
 }
 
@@ -274,6 +316,11 @@ impl<BackendData: Backend> WlrLayerShellHandler for AnvilState<BackendData> {
             .unwrap_or_else(|| self.space.outputs().next().unwrap().clone());
         let mut map = layer_map_for_output(&output);
         map.map_layer(&LayerSurface::new(surface, namespace)).unwrap();
+    }
+
+    // (a panel's menu given its panel: kept on the screen now it has one (#462))
+    fn new_popup(&mut self, _parent: WlrLayerSurface, popup: smithay::wayland::shell::xdg::PopupSurface) {
+        self.unconstrain_popup(&popup);
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {

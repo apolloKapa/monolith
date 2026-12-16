@@ -74,11 +74,33 @@ pub fn eq_wave(from: &[f32; 10], to: &[f32; 10], ms: f32) -> ([f32; 10], bool) {
 
 /// the equaliser kept (eq.*) and put on
 pub fn eq_apply(e: &Eq) {
-    crate::settings::write("eq.gains", serde_json::json!(e.gains.iter().map(|g| *g as f64).collect::<Vec<_>>()));
-    crate::settings::write("eq.preset", e.preset.clone().into());
-    crate::settings::write("eq.enabled", e.enabled.into());
+    // (the three in one write: one at a time, a write that stopped halfway brought the new curve
+    // back under the old name. And a failed one is said (#658))
+    let mut all = crate::settings::current()["eq"].as_object().cloned().unwrap_or_default();
+    all.insert("gains".into(), serde_json::json!(e.gains.iter().map(|g| *g as f64).collect::<Vec<_>>()));
+    all.insert("preset".into(), e.preset.clone().into());
+    all.insert("enabled".into(), e.enabled.into());
+    if !crate::settings::write("eq", serde_json::Value::Object(all)) {
+        crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-error", crate::i18n::tr("The equalizer wasn't saved"), crate::i18n::tr("It's on for now, but comes back as it was")]).spawn());
+    }
     eq_send(e);
 }
+
+/// EasyEffects' own record of the output preset loaded last (its rc file; the Flatpak's in its sandbox)
+fn ee_last(flatpak: bool) -> Option<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let conf = if flatpak { format!("{home}/.var/app/{EE_ID}/config") } else { std::env::var("XDG_CONFIG_HOME").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{home}/.config")) };
+    let t = std::fs::read_to_string(format!("{conf}/easyeffects/db/easyeffectsrc")).ok()?;
+    let mut sec = "";
+    for l in t.lines() {
+        let l = l.trim();
+        if l.starts_with('[') { sec = l; continue; }
+        if sec == "[Presets]" { if let Some(v) = l.strip_prefix("lastLoadedOutputPreset=") { return Some(v.trim().to_string()).filter(|v| !v.is_empty()); } }
+    }
+    None
+}
+/// the preset that was on before Monolith's (put back when the equalizer's switched off (#659))
+fn before_file() -> String { format!("{}/monolith/eq-before", std::env::var("XDG_STATE_HOME").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()))) }
 
 /// what's waiting to go to EasyEffects (the newest only), and whether its sender is at work
 static EQ_NEXT: std::sync::Mutex<(Option<(String, String, bool, bool)>, bool)> = std::sync::Mutex::new((None, false));
@@ -107,6 +129,17 @@ pub fn eq_send(e: &Eq) {
         let job = { let mut n = EQ_NEXT.lock().unwrap_or_else(|p| p.into_inner()); let j = n.0.take(); if j.is_none() { n.1 = false; } j };
         let Some((file, text, on, flatpak)) = job else { return };
         if let Some(dir) = std::path::Path::new(&file).parent() { let _ = std::fs::create_dir_all(dir); }
+        // (switched on: the preset that was on (another one's limiter, say) remembered. Switched
+        // off: that one put back, rather than Monolith's with its equalizer bypassed, which left the
+        // rest of that chain out (#659))
+        let before = before_file();
+        if on {
+            if let Some(prev) = ee_last(flatpak).filter(|p| p != "monolith") { if let Some(d) = std::path::Path::new(&before).parent() { let _ = std::fs::create_dir_all(d); } let _ = std::fs::write(&before, prev); }
+        } else if let Some(prev) = std::fs::read_to_string(&before).ok().map(|p| p.trim().to_string()).filter(|p| !p.is_empty() && !p.contains(['/', '\n', ':']) && std::path::Path::new(&file).with_file_name(format!("{p}.json")).is_file()) {
+            let ee = if flatpak { format!("flatpak run --command=easyeffects {EE_ID}") } else { "easyeffects".into() };
+            let back = eq_tell(&format!("load_preset:output:{prev}\n")) || Command::new("sh").args(["-c", &format!("{ee} -l \"$1\" >/dev/null 2>&1"), "_", &prev]).status().is_ok_and(|s| s.success());
+            if back { let _ = std::fs::remove_file(&before); continue; }
+        }
         if std::fs::write(&file, &text).is_err() { continue; }
         // (running: told over its own socket, as its "-l" does: at once, no program started)
         // (turned on: EasyEffects' own bypass off too. It's kept between its runs, so one switched
@@ -114,8 +147,11 @@ pub fn eq_send(e: &Eq) {
         // (one line a connection: EasyEffects 7 read a single message from each)
         if eq_tell("load_preset:output:monolith\n") { if on { eq_tell("global_bypass:0\n"); } std::thread::sleep(std::time::Duration::from_millis(40)); continue; }
         let ee = if flatpak { format!("flatpak run --command=easyeffects {EE_ID}") } else { "easyeffects".into() };
-        let unbypass = if on { format!("; {ee} -b 2 >/dev/null 2>&1") } else { String::new() };
-        let _ = Command::new("sh").args(["-c", &format!("pgrep -x easyeffects >/dev/null || setsid -f {ee} --service-mode >/dev/null 2>&1; for i in $(seq 1 30); do pactl list short sinks 2>/dev/null | grep -q easyeffects_sink && {{ [ $i -gt 1 ] && sleep 0.5; {ee} -l monolith{unbypass}; exit 0; }}; sleep 0.5; done; exit 1")]).status();
+        // (the bypass lifted only once the preset is in: lifted after a failed load, effects you had
+        // bypassed came back on (#660); and a load that failed is said)
+        let unbypass = if on { format!(" && {ee} -b 2 >/dev/null 2>&1") } else { String::new() };
+        let ok = Command::new("sh").args(["-c", &format!("pgrep -x easyeffects >/dev/null || setsid -f {ee} --service-mode >/dev/null 2>&1; for i in $(seq 1 30); do pactl list short sinks 2>/dev/null | grep -q easyeffects_sink && {{ [ $i -gt 1 ] && sleep 0.5; {ee} -l monolith{unbypass}; exit $?; }}; sleep 0.5; done; exit 1")]).status().is_ok_and(|s| s.success());
+        if !ok { crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-error", crate::i18n::tr("The equalizer couldn't be put on"), crate::i18n::tr("EasyEffects didn't load it")]).spawn()); }
     });
 }
 
@@ -139,29 +175,52 @@ fn eq_tell(line: &str) -> bool {
 pub struct Player { pub name: String, pub shuffle: Option<bool>, pub looping: Option<String>, pub count: usize }
 
 pub fn player_read() -> Player {
-    let o = |a: &[&str]| Command::new("playerctl").args(a).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    // (the picked player gone: playerctl's own pick again)
+    let there = Command::new("playerctl").arg("-l").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    if let Ok(mut p) = crate::hub::PLAYER.lock() { if !p.is_empty() && !there.lines().any(|l| l.trim() == *p) { p.clear(); } }
+    let o = |a: &[&str]| crate::hub::playerctl().args(a).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let bus = o(&["metadata", "--format", "{{playerInstance}}"]).unwrap_or_default();
     // (its own name for itself, MPRIS's Identity, else the bus name)
     let identity = (!bus.is_empty()).then(|| Command::new("busctl").args(["--user", "get-property", &format!("org.mpris.MediaPlayer2.{bus}"), "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Identity"]).output().ok()).flatten()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_start_matches("s ").trim_matches('"').to_string()).filter(|x| !x.is_empty());
     let mut c = bus.chars();
-    Player { name: identity.unwrap_or_else(|| c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()), shuffle: o(&["shuffle"]).map(|s| s == "On"), looping: o(&["loop"]), count: o(&["-l"]).map_or(0, |l| l.lines().count()) }
+    Player { name: identity.unwrap_or_else(|| c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()), shuffle: o(&["shuffle"]).map(|s| s == "On"), looping: o(&["loop"]), count: there.lines().filter(|l| !l.trim().is_empty()).count() }
 }
 
-/// the cover's colour (its most colourful bright pixel group; grey covers: the accent)
+/// The cover's colour: the colour most of its colour is in, at its most colourful there; a cover
+/// with next to none (grey, black and white): the accent. (It was the single most colourful pixel
+/// anywhere on it: a lens flare a few pixels wide on a pale photo made the whole page green, a
+/// small picture on a yellow sleeve made it blue.)
 pub fn tone(art: Option<&Pixmap>, accent: Color) -> Color {
     let Some(a) = art else { return accent };
-    let (mut best, mut score) = (None, -1.0f32);
+    // (the colours sorted round the wheel in 24 parts, each weighed by how much colour is in it)
+    const N: usize = 24;
+    let mut weight = [0.0f32; N];
+    let mut best: [Option<(f32, (f32, f32, f32, f32, f32))>; N] = [None; N];
+    let (mut seen, mut coloured) = (0u32, 0u32);
     for px in a.pixels().iter().step_by(7) {
+        if px.alpha() == 0 { continue; }
         let c = px.demultiply();
         // (the buffer's colours are B, G, R)
         let (r, g, b) = (c.blue() as f32 / 255.0, c.green() as f32 / 255.0, c.red() as f32 / 255.0);
         let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        seen += 1;
         let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+        if mx <= 0.25 || sat < 0.18 { continue; }
+        coloured += 1;
+        let d = mx - mn;
+        let hue = (if mx == r { ((g - b) / d).rem_euclid(6.0) } else if mx == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }) / 6.0;
+        let k = ((hue * N as f32) as usize).min(N - 1);
         let sc = sat * (0.35 + mx);
-        if mx > 0.25 && sc > score { score = sc; best = Some((r, g, b, sat, mx)); }
+        weight[k] += sc;
+        if best[k].is_none_or(|x| sc > x.0) { best[k] = Some((sc, (r, g, b, sat, mx))); }
     }
-    let Some((r, g, b, sat, v)) = best.filter(|b| b.3 >= 0.18) else { return accent };
+    // (a few coloured pixels on a grey cover aren't its colour)
+    if seen == 0 || (coloured as f32) < seen as f32 * 0.03 { return accent; }
+    let near = |k: usize| [(k + N - 1) % N, k, (k + 1) % N];
+    let heavy = |k: usize| weight[k] + 0.5 * (weight[(k + N - 1) % N] + weight[(k + 1) % N]);
+    let k = (0..N).max_by(|x, y| heavy(*x).total_cmp(&heavy(*y))).unwrap_or(0);
+    let Some((_, (r, g, b, sat, v))) = near(k).into_iter().filter_map(|j| best[j]).max_by(|x, y| x.0.total_cmp(&y.0)) else { return accent };
     // (bright enough on the dark look: the value raised, the saturation kept in hand)
     let nv = v.max(0.78);
     let ns = sat.min(0.75);
@@ -176,6 +235,28 @@ thread_local! {
     static COVER: std::cell::RefCell<Option<(String, Pixmap)>> = const { std::cell::RefCell::new(None) };
 }
 /// the kept pictures let go (the menu closed)
+thread_local! {
+    /// plain lyrics scrolled: how far, how far it can go, and for which song
+    static PLAIN_SCROLL: std::cell::RefCell<(f32, f32, String)> = const { std::cell::RefCell::new((0.0, 0.0, String::new())) };
+}
+thread_local! {
+    /// the outputs' list scrolled: the first row shown, and the most it can be
+    static OUT_FIRST: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static OUT_WHEEL: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+/// the wheel over the open outputs' list: a row per 36 px (true: moved)
+pub fn out_scroll(d: f32) -> bool {
+    let acc = OUT_WHEEL.with(|w| w.get()) + d;
+    let rows = (acc / 36.0).trunc();
+    OUT_WHEEL.with(|w| w.set(acc - rows * 36.0));
+    if rows == 0.0 { return false; }
+    OUT_FIRST.with(|c| { let (f, max) = c.get(); let n = (f as i64 + rows as i64).clamp(0, max as i64) as usize; c.set((n, max)); n != f })
+}
+/// the wheel on the Media page: plain lyrics longer than the body scroll (true: moved)
+pub fn plain_scroll(d: f32) -> bool {
+    PLAIN_SCROLL.with(|c| { let mut st = c.borrow_mut(); let n = (st.0 + d).clamp(0.0, st.1); let moved = n != st.0; st.0 = n; moved })
+}
+
 pub fn forget() { BACK.with(|b| *b.borrow_mut() = None); COVER.with(|c| *c.borrow_mut() = None); }
 
 /// `src` laid over `dst` (both premultiplied, the same size)
@@ -660,7 +741,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                 p.text_k(pm, &ft, (cxb - fw / 2.0) * s, (ry + track_h + 22.0 + 6.0) * s, 9.0 * s, alpha(text, 0.45 * op), 0);
                 hits.push((bx0 + band_w * i as f32, ry, band_w, track_h, Hit::Band(i)));
             }
-            // (it can't work here: the reason, over it)
+            // (it can't work here: the reason, over it, and the controls under it can't be pressed.
+            // A click on the notice turned the equalizer on unseen, or saved another preset (#657))
+            if !e.missing.is_empty() { hits.retain(|h| !matches!(h.4, Hit::EqToggle | Hit::Preset(_) | Hit::Band(_))); }
             if !e.missing.is_empty() {
                 Painter::pill(pm, bx0 * s, by0 * s, bw * s, bh * s, 22.0 * s, alpha(p.colors.frame(), 0.92 / p.colors.see.max(0.01)));
                 let (t1, t2) = if e.missing == "app" { ("The equalizer needs EasyEffects", "Install easyeffects; the equalizer runs through it.") }
@@ -734,11 +817,23 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
             }
             // (the outputs' list over what's under it: the tone only on the one playing)
             if v.out_open {
-                let n = v.sound.sinks.len() as f32;
-                let lh = n * 36.0 + 8.0;
+                // (as many rows as fit above the window's bottom, the wheel bringing the rest: eight
+                // outputs ran past it, the last ones out of reach (#661))
+                let total = v.sound.sinks.len();
+                let room = ((pm.height() as f32 / s - 10.0 - list_y - 8.0) / 36.0).floor().max(1.0) as usize;
+                let shown = total.min(room);
+                let first = OUT_FIRST.with(|c| { let max = total - shown; let f = c.get().0.min(max); c.set((f, max)); f });
+                let lh = shown as f32 * 36.0 + 8.0;
                 crate::cc::edged(pm, ox, list_y, ow, lh, 14.0, s, p.colors.frame(), alpha(text, 0.12));
-                for (i, d) in v.sound.sinks.iter().enumerate() {
-                    let ry = list_y + 4.0 + i as f32 * 36.0;
+                if total > shown {
+                    // (where in the list this is: a thin bar at the right)
+                    let track = lh - 16.0;
+                    let th = (track * shown as f32 / total as f32).max(12.0);
+                    let ty = list_y + 8.0 + (track - th) * first as f32 / (total - shown) as f32;
+                    Painter::pill(pm, (ox + ow - 6.0) * s, ty * s, 3.0 * s, th * s, 1.5 * s, alpha(text, 0.25));
+                }
+                for (i, d) in v.sound.sinks.iter().enumerate().skip(first).take(shown) {
+                    let ry = list_y + 4.0 + (i - first) as f32 * 36.0;
                     let on = Some(&d.name) == v.sound.sink.as_ref();
                     if on { Painter::pill(pm, (ox + 4.0) * s, ry * s, (ow - 8.0) * s, 36.0 * s, 12.0 * s, alpha(tone, 0.12)); }
                     else if v.hover == Some(&Hit::OutPick(i)) { Painter::pill(pm, (ox + 4.0) * s, ry * s, (ow - 8.0) * s, 36.0 * s, 12.0 * s, alpha(text, 0.06)); }
@@ -797,11 +892,17 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                 }
             } else {
                 let loading = l.state == crate::lyrics::State::Loading;
-                let t = if loading { "Looking for lyrics…".to_string() } else if !l.plain.is_empty() { l.plain.lines().take(8).collect::<Vec<_>>().join(" / ") } else { "No lyrics found for this song".into() };
-                let lines = crate::netpage::balanced(p, &t, 15.0 * s, bw * s);
+                // (words with no times: all of them, line by line, the wheel scrolling them. Only
+                // the first eight showed, joined by slashes, the rest out of reach (#156))
+                let lines: Vec<String> = if loading { crate::netpage::balanced(p, "Looking for lyrics…", 15.0 * s, bw * s) }
+                    else if !l.plain.is_empty() { l.plain.lines().flat_map(|ln| if ln.trim().is_empty() { vec![String::new()] } else { crate::netpage::balanced(p, ln.trim(), 15.0 * s, bw * s) }).collect() }
+                    else { crate::netpage::balanced(p, "No lyrics found for this song", 15.0 * s, bw * s) };
                 let show_button = !loading && l.state != crate::lyrics::State::None;
                 let total = 40.0 + 10.0 + lines.len() as f32 * 20.0 + if show_button { 10.0 + 40.0 } else { 0.0 };
-                let mut y = by0 + (bh - total) / 2.0;
+                let over = (total + 24.0 - bh).max(0.0);
+                let off = PLAIN_SCROLL.with(|c| { let mut st = c.borrow_mut(); if st.2 != l.key { *st = (0.0, 0.0, l.key.clone()); } st.1 = over; st.0 = st.0.clamp(0.0, over); st.0 });
+                let mut y = if over > 0.0 { by0 + 12.0 - off } else { by0 + (bh - total) / 2.0 };
+                let mut paint = |pm: &mut PixmapMut, hits: &mut Vec<(f32, f32, f32, f32, Hit)>| {
                 glyph(p, pm, if loading { "progress_activity" } else { "lyrics" }, bx0 + bw / 2.0, y + 20.0, 40.0, faint, s);
                 y += 50.0;
                 for line in lines { let lw = p.width_k(&line, 15.0 * s, 0) / s; p.text_k(pm, &line, (bx0 + (bw - lw) / 2.0) * s, (y + 10.0) * s, 15.0 * s, if l.plain.is_empty() { sub } else { text }, 0); y += 20.0; }
@@ -816,7 +917,12 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                     let ix = bxx + (bwid - (18.0 + 6.0 + lw)) / 2.0;
                     glyph(p, pm, "folder_open", ix + 9.0, y + 20.0, 18.0, text, s);
                     p.text_k(pm, label, (ix + 24.0) * s, (y + 20.0) * s, 13.0 * s, text, 5);
-                    hits.push((bxx, y, bwid, 40.0, Hit::PickLyrics));
+                    if y >= by0 && y + 40.0 <= by0 + bh { hits.push((bxx, y, bwid, 40.0, Hit::PickLyrics)); }
+                }
+                };
+                match crate::draw::scratch(pm.width(), pm.height()).filter(|_| over > 0.0) {
+                    Some(mut layer) => { paint(&mut layer.as_mut(), hits); crate::draw::blit_clip(pm, &layer, 0.0, by0 * s, pm.width() as f32, bh * s); }
+                    None => paint(pm, hits),
                 }
             }
         }
@@ -889,6 +995,47 @@ mod over_test {
 #[cfg(test)]
 mod draw_test {
     use super::*;
+    /// a cover of rows of colours (true r, g, b), as the page gets it (B, G, R in the buffer)
+    fn rows(rows: &[((u8, u8, u8), u32)]) -> tiny_skia::Pixmap {
+        let h: u32 = rows.iter().map(|r| r.1).sum();
+        let mut pm = tiny_skia::Pixmap::new(70, h).unwrap();
+        let mut y = 0;
+        for ((r, g, b), n) in rows {
+            pm.fill_rect(tiny_skia::Rect::from_xywh(0.0, y as f32, 70.0, *n as f32).unwrap(), &{ let mut p = tiny_skia::Paint::default(); p.set_color_rgba8(*b, *g, *r, 255); p.anti_alias = false; p }, tiny_skia::Transform::identity(), None);
+            y += n;
+        }
+        pm
+    }
+
+    #[test]
+    fn the_covers_colour_is_where_most_of_its_colour_is() {
+        let accent = Color::from_rgba8(210, 210, 210, 255);
+        // (the shell's colours are kept as the screen's buffer has them, blue first: read back as r, g, b)
+        let rgb = |t: Color| (t.blue(), t.green(), t.red());
+        // a grey photo with a lens flare: a row of vivid green in seventy
+        let flare = rows(&[((120, 120, 120), 40), ((30, 220, 90), 1), ((90, 90, 90), 29)]);
+        assert_eq!(super::tone(Some(&flare), accent), accent, "a few coloured pixels aren't the cover's colour");
+        // a pale blue sky over grey, the same flare in it: the sky's blue, not the flare's green
+        let sky = rows(&[((150, 175, 215), 14), ((30, 220, 90), 1), ((110, 110, 110), 55)]);
+        let (r, g, b) = rgb(super::tone(Some(&sky), accent));
+        assert!(b > g && g > r, "blue: {r} {g} {b}");
+        // a yellow sleeve with a small blue picture on it: yellow
+        let sleeve = rows(&[((240, 225, 120), 60), ((40, 80, 230), 6), ((240, 225, 120), 4)]);
+        let (r, g, b) = rgb(super::tone(Some(&sleeve), accent));
+        assert!(r > b && g > b, "yellow: {r} {g} {b}");
+        // one colour all over: that one
+        let red = rows(&[((200, 40, 50), 70)]);
+        let (r, g, b) = rgb(super::tone(Some(&red), accent));
+        assert!(r > g * 2.0 && r > b * 2.0, "red: {r} {g} {b}");
+        // (a real cover, to look at: MONO_COVER=/path/to/cover.jpg)
+        if let Ok(f) = std::env::var("MONO_COVER") {
+            let (r, g, b) = rgb(super::tone(crate::widgets::art(&f, 240).as_ref(), accent));
+            eprintln!("cover tone: {} {} {}", (r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8);
+        }
+        // no cover: the accent
+        assert_eq!(super::tone(None, accent), accent);
+    }
+
     #[test]
     fn page_draws_with_hovers() {
         let mut p = crate::draw::Painter::new();

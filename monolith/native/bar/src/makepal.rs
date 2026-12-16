@@ -136,11 +136,28 @@ pub fn editing(v: &Value, dir: &Path) -> Option<(String, Map<String, Value>, Map
     let picked = theme["palette"].as_str().unwrap_or("");
     let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { "wallpaper".into() };
     let base: Map<String, Value> = match name.as_str() { "style" => style["colors"].as_object().cloned()?, "wallpaper" => return None, _ => read_json(dir.join(format!("themes/{name}.json")))["colors"].as_object().cloned()? };
-    let key = if name == "style" { format!("style:{style_id}") } else { name };
+    let key = if name == "style" { format!("style:{style_id}") } else { name.clone() };
     let overrides = theme["overrides"][&key].as_object().cloned().unwrap_or_default();
     let mut raw = tune(&base, Adjust::of(&theme["adjust"][&key]));
     for (k, x) in &overrides { raw.insert(k.clone(), x.clone()); }
+    // (turned round for dark or light: shown as they are on screen, a white picked there is white.
+    // The colours from before the turn were shown, and a white came out black (#570))
+    if theme["paletteFlip"].as_str() == Some(name.as_str()) { return Some((key, flip(&base), flip(&raw))); }
     Some((key, base, raw))
+}
+
+/// whether the colours being edited are shown turned round (dark or light): an edit's colour is
+/// turned back before it's kept (#570)
+pub fn editing_flipped(v: &Value) -> bool {
+    let picked = v["theme"]["palette"].as_str().unwrap_or("");
+    let name = if !picked.is_empty() { picked.to_string() } else { match palette_mode(v) { Some((n, _)) => n, None => return false } };
+    v["theme"]["paletteFlip"].as_str() == Some(name.as_str())
+}
+/// one colour turned round as the theme is (#aarrggbb or #rrggbb)
+pub fn flip_one(hex: &str) -> String {
+    let mut m = Map::new();
+    m.insert("c".into(), Value::String(hex.to_string()));
+    flip(&m).get("c").and_then(|x| x.as_str()).map(String::from).unwrap_or_else(|| hex.to_string())
 }
 
 /// the shell's palette from the settings (Look + Theme + AppColours.shellPalette)
@@ -163,7 +180,9 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let flipped = raw.is_some() && theme["paletteFlip"].as_str() == Some(name.as_str());
     let colors: Option<Map<String, Value>> = raw.as_ref().map(|m| if flipped { flip(m) } else { m.clone() });
     let from_file = name != "style" && name != "wallpaper";
-    let file_apps = file["apps"].as_object().map(|m| tune(m, adjust));
+    // (the edits on the apps' own set too, where a theme has one: Twilight's apps kept their
+    // colours whatever was changed under Other apps (#571))
+    let file_apps = file["apps"].as_object().map(|m| { let mut m = tune(m, adjust); for (k, x) in &overrides { if m.contains_key(k) { m.insert(k.clone(), x.clone()); } } m });
     let app_colors = if from_file && !flipped { file_apps } else { None };
     let mode_setting = theme["mode"].as_str().unwrap_or("dark").to_string();
     let apps_mode = match &colors {
@@ -255,6 +274,7 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
         format!("accent2={}", accent_container.over(opaque).hex()), format!("accent3={}", selected.over(opaque).hex()),
         format!("look={}", v["login"]["background"].as_str().unwrap_or("wallpaper")), format!("animated={}", v["login"]["animated"].as_bool() != Some(false) && !in_vm()),
     ];
+    let login = login_layout(v, login);
     // (Theme.corner(400, 6): Alt+Tab's corners)
     let old_radius = read_json(format!("{}/.config/monolith/settings.json", home()))["theme"]["borderRadius"].as_f64().unwrap_or(12.0);
     let radius_setting = theme["radius"].as_f64().unwrap_or(old_radius);
@@ -362,7 +382,10 @@ fn matugen_to(path: &str, mode: &str, out: &str) -> bool {
     let mut src = path.to_string();
     if is_video(path) {
         let still = format!("{}/.cache/monolith/live-thumbs/{:x}.jpg", home(), md5::compute(path.as_bytes()));
-        if std::fs::metadata(&still).is_ok_and(|m| m.len() > 0) { src = still; }
+        // (only a still made since the video was: a new video under the old name got the old
+        // one's colours (#575))
+        let mt = |f: &str| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+        if std::fs::metadata(&still).is_ok_and(|m| m.len() > 0) && mt(&still) >= mt(path) { src = still; }
         else if frame(path, &small, false) { src = small.clone(); }
     }
     let tmp = format!("{out}.tmp");
@@ -489,6 +512,9 @@ pub fn own_palette((hue, s): (f64, f64), mode: &str) -> Value {
     json!({"colors": m, "mode": Value::Null, "is_dark_mode": mode != "light", "made_by": "monolith"})
 }
 
+/// Reapply asked: the next run sends everything to the apps again
+static FORCE: AtomicBool = AtomicBool::new(false);
+
 #[derive(Default)]
 struct Last { wall: String, written: String, apps_mode: String, login: String, targets: String, first: bool }
 
@@ -501,7 +527,10 @@ impl MakePal {
     pub fn set_wake(&self, p: calloop::ping::Ping) { *self.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(p); }
 
     /// dark or light told to the apps again on the next run (Apps follow dark or light switched on)
-    pub fn reapply_apps(&self) { self.last.lock().unwrap_or_else(|e| e.into_inner()).apps_mode.clear(); self.request(); }
+    /// (asked by a flag the worker reads: taking its lock here waited, the whole shell with it, for
+    /// a wallpaper's colours being made (#573). And the colours sent to the apps again too, not only
+    /// dark or light: a lost kitty colour file stayed lost (#572))
+    pub fn reapply_apps(&self) { FORCE.store(true, Ordering::SeqCst); self.request(); }
 
     pub fn request(&self) {
         if self.busy.swap(true, Ordering::SeqCst) { self.again.store(true, Ordering::SeqCst); return; }
@@ -523,22 +552,22 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
     let v = read_json(format!("{}/.config/monolith/next.json", home()));
     if !v.is_object() { return; }
     let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+    if FORCE.swap(false, Ordering::SeqCst) { l.apps_mode.clear(); l.written.clear(); }
     let path = v["wallpaper"]["path"].as_str().unwrap_or("").to_string();
     let mode = v["theme"]["mode"].as_str().unwrap_or("dark").to_string();
     // the wallpaper's colours: a new picture or dark/light (at the start, only if there are none)
     // (the picture's time and size in it too: a picture changed in place, the same name, made again)
     let key = if path.is_empty() { format!("|{mode}") } else { kept(&path, &mode) };
     let pal_file = format!("{}/next-palette.json", state_dir());
+    // (the picture counted as done only once its colours were made: kept before, a picture that
+    // couldn't be read for a moment left the old colours on, and it was never tried again (#574))
     if l.first {
-        l.first = false;
-        l.wall = key.clone();
         let empty = std::fs::metadata(&pal_file).map(|m| m.len() == 0).unwrap_or(true);
         // (or made by an older Monolith, before a grey picture's colours were grey: none kept under today's key)
         let stale = !path.is_empty() && (!std::fs::metadata(kept(&path, &mode)).is_ok_and(|m| m.len() > 0) || !palette_is_from(&path, &mode));
-        if (empty || stale) && !path.is_empty() { matugen_kept(&path, &mode); }
+        if !((empty || stale) && !path.is_empty()) || matugen_kept(&path, &mode) { l.first = false; l.wall = key.clone(); }
     } else if key != l.wall && !path.is_empty() {
-        l.wall = key.clone();
-        matugen_kept(&path, &mode);
+        if matugen_kept(&path, &mode) { l.wall = key.clone(); }
     }
     if !path.is_empty() { warm(path.clone(), if mode == "light" { "dark".into() } else { "light".into() }); }
     let made = compute(&v, &dir);
@@ -581,17 +610,28 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
     let still = if is_video(&path) {
         format!("{}/.cache/monolith/live-thumbs/{:x}.jpg", home(), md5::compute(path.as_bytes()))
     } else { path.clone() };
+    // (Login screen → Background → A picture of your own: that picture in the wallpaper's place)
+    let own = v["login"]["picture"].as_str().unwrap_or("").to_string();
+    let still = if v["login"]["background"].as_str() == Some("picture") && !own.is_empty() && std::path::Path::new(&own).is_file() { own } else { still };
     // (the picture the shell itself shows: avatar_path; none: the login screen drops its copy)
     let avatar = crate::avatar_path().unwrap_or_default();
     let font = v["theme"]["font"].as_str().filter(|s| !s.is_empty()).unwrap_or("Google Sans").to_string();
     // (the login screen's clock: 12-hour as the shell's is, Bar → Clock → 12-hour time)
     let h12 = format!("hour12={}", v["bar"]["clock"]["hour12"].as_bool() == Some(true));
-    let login_key = format!("{still}|{avatar}|{font}|{}|{h12}", made.login.join("|"));
+    // (its words and date in your language: they were English whatever you picked (#53))
+    let lang = crate::i18n::lang();
+    let words: Vec<String> = std::iter::once(format!("lang={lang}")).chain([("t_wrong", "Wrong password"), ("t_caps", "Caps Lock is on"), ("t_password", "password"),
+        ("t_sleep", "Sleep"), ("t_restart", "Restart"), ("t_off", "Power off")].iter().map(|(k, w)| format!("{k}={}", crate::i18n::tr(w)))).collect();
+    // (the pictures' own times and sizes too: one replaced at the same path with the colours fixed
+    // changed nothing here, and the login screen kept the old one (#576))
+    let rev = |f: &str| std::fs::metadata(f).ok().map(|m| format!("{}:{}", m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()), m.len())).unwrap_or_default();
+    let login_key = format!("{still}@{}|{avatar}@{}|{font}|{}|{h12}|{}", rev(&still), rev(&avatar), made.login.join("|"), words.join("|"));
     if l.login != login_key {
         l.login = login_key;
         let mut args = vec![still, avatar, font];
         args.extend(made.login.iter().cloned());
         args.push(h12);
+        args.extend(words);
         if let Ok(mut c) = Command::new("python3").arg(scripts.join("login_sync.py")).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
     }
 }
@@ -621,6 +661,33 @@ mod own_colours {
         assert_eq!(n["colors"]["primary"]["light"]["color"], "#aa5500");
         assert_eq!(n["colors"]["surface"]["dark"]["color"], "#101010");
     }
+}
+
+/// the login screen's layout (Settings → Appearance → Login screen) added to what login_sync.py
+/// is told, and the colour of its buttons when one of your own is picked
+pub fn login_layout(v: &Value, mut login: Vec<String>) -> Vec<String> {
+    let w = |k: &str, d: &str| v["login"][k].as_str().filter(|x| !x.is_empty()).unwrap_or(d).to_string();
+    let b = |k: &str| v["login"][k].as_bool() != Some(false);
+    login.extend([
+        format!("blur={}", w("blur", "strong")), format!("layout={}", w("layout", "center")), format!("clock={}", w("clock", "big")), format!("shape={}", w("shape", "pill")),
+        format!("date={}", b("date")), format!("showface={}", b("face")), format!("power={}", b("power")), format!("session={}", b("session")),
+        format!("dim={}", v["login"]["dim"].as_f64().unwrap_or(50.0).clamp(0.0, 100.0).round() as i64),
+    ]);
+    // (a line of your own: one line, not too long for the screen)
+    let g: String = v["login"]["greeting"].as_str().unwrap_or("").replace(['\n', '\r'], " ").trim().chars().take(80).collect();
+    if !g.is_empty() { login.push(format!("greeting={g}")); }
+    // (its own accent: the arrow, the caret, the ring round the box; the arrow's ink black or white, whichever reads)
+    let a = v["login"]["accent"].as_str().unwrap_or("").trim().to_string();
+    let a = if a.starts_with('#') { a } else { format!("#{a}") };
+    if a.len() == 7 && a[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+        let ch = |i: usize| u8::from_str_radix(&a[i..i + 2], 16).unwrap_or(0) as f64 / 255.0;
+        let lum = 0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5);
+        for l in login.iter_mut() {
+            if l.starts_with("primary=") { *l = format!("primary={}", a.to_lowercase()); }
+            if l.starts_with("onPrimary=") { *l = format!("onPrimary={}", if lum > 0.5 { "#111111" } else { "#ffffff" }); }
+        }
+    }
+    login
 }
 
 /// running in a virtual machine (its firmware says so, or the CPU's hypervisor flag). The login

@@ -397,6 +397,47 @@ class Page:
 
 FOCUS = ("item", "card", "btn", "cell")
 
+# the apps' icons in pixels (two to a character, ▀ and ▄). Strata's: its three layers on its dark tile
+LOGOS = {
+    "strata": ([
+        "...kkkkkkkkkkkkkk...",
+        ".kkkkkkkkkkkkkkkkkk.",
+        "kkkkkkkkaaaakkkkkkkk",
+        "kkkkkaaaaaaaaaakkkkk",
+        "kkkaaaaaaaaaaaaaakkk",
+        "kkkkkaaaaaaaaaakkkkk",
+        "kkkbbkkkaaaakkkbbkkk",
+        "kkkbbbbkkkkkkbbbbkkk",
+        "kkkkkbbbbkkbbbbkkkkk",
+        "kkkcckkkbbbbkkkcckkk",
+        "kkkcccckkkkkkcccckkk",
+        "kkkkkcccckkcccckkkkk",
+        "kkkkkkkkcccckkkkkkkk",
+        "kkkkkkkkkkkkkkkkkkkk",
+        ".kkkkkkkkkkkkkkkkkk.",
+        "...kkkkkkkkkkkkkk...",
+    ], {"k": 0x1D1B20, "a": 0xD0BCFF, "b": 0xA78BDA, "c": 0x7A62B3}),
+    # (Vessel's: its flask on its dark tile, the liquid from cyan to violet, the play mark in it)
+    "vessel": ([
+        "...kkkkkkkkkkkkkk...",
+        ".kkkkkkwwwwwwkkkkkk.",
+        "kkkkkkkkwkkwkkkkkkkk",
+        "kkkkkkkkwkkwkkkkkkkk",
+        "kkkkkkkwkkkkwkkkkkkk",
+        "kkkkkwwkkkkkkwwkkkkk",
+        "kkkkwkkkkkkkkkkwkkkk",
+        "kkkwaaaaabbbbbbbwkkk",
+        "kkkwaaaabbbbbbbbwkkk",
+        "kkkwaaabpbbbbbccwkkk",
+        "kkkwaabbpppbbcccwkkk",
+        "kkkkwbbbpbbbcccwkkkk",
+        "kkkkkwwbbbbccwwkkkkk",
+        "kkkkkkkwwwwwwkkkkkkk",
+        ".kkkkkkkkkkkkkkkkkk.",
+        "...kkkkkkkkkkkkkk...",
+    ], {"k": 0x1A1924, "w": 0xE8E8F2, "a": 0x5EE7DF, "b": 0x7F8CFF, "c": 0xB06CFF, "p": 0xFFFFFF}),
+}
+
 
 class App:
     def __init__(self, args):
@@ -1397,6 +1438,42 @@ class App:
             sp = self.glyph("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "|/-\\")
             fr.put(fr.w - 3, fr.h - 1, sp[int((self.now - self.t0) * 12) % len(sp)], PINK)
 
+    def logo_block(self, fr, r, x0, cw_):
+        """an app's icon (LOGOS[id]) with its name beside it, bold, and a line or two under that;
+        the name alone on the Linux console, or when the page is too narrow for the picture"""
+        tr = self.tr
+        art, pal = LOGOS.get(r.id, ([], {}))
+        pic = bool(art) and not self.term.safe and cw_ >= len(art[0]) + 24
+        pw = len(art[0]) + 3 if pic else 0
+        words = wrap(tr(r.desc), cw_ - pw - 1) if r.desc else []
+        h = max((len(art) + 1) // 2 if pic else 0, 1 + len(words))
+
+        def draw(yy):
+            if pic:
+                for ln in range(0, len(art), 2):
+                    top, bot = art[ln], art[ln + 1] if ln + 1 < len(art) else "." * len(art[ln])
+                    for i, (a, b) in enumerate(zip(top, bot)):
+                        x, y = x0 + 1 + i, yy + ln // 2
+                        if not (0 <= y < fr.h and 0 <= x < fr.w):
+                            continue
+                        under = fr.rows[y][x][2]
+                        if a == "." and b == ".":
+                            continue
+                        if a == b:
+                            fr.put(x, y, " ", TEXT, pal[a])
+                        elif a == ".":
+                            fr.put(x, y, "▄", pal[b], under)
+                        elif b == ".":
+                            fr.put(x, y, "▀", pal[a], under)
+                        else:
+                            fr.put(x, y, "▀", pal[a], pal[b])
+            # (the words in the middle of the picture's height)
+            ty = yy + max(0, (h - 1 - len(words)) // 2)
+            fr.put(x0 + 1 + pw, ty, clip(tr(r.label), cw_ - pw - 1), TEXT, None, 1)
+            for n, ln in enumerate(words):
+                fr.put(x0 + 1 + pw, ty + 1 + n, ln, MUTED)
+        return (h, draw, [])
+
     def form(self, fr, p, x0, y0, cw_, ch, window=True):
         tr = self.tr
         focus = next((r for r in p.rows if r.id == p.focus and r.kind in FOCUS), None)
@@ -1442,6 +1519,8 @@ class App:
                 blocks.append((1, kv, []))
             elif r.kind == "item":
                 blocks.append((1, (lambda yy, r=r: self.item(fr, r, x0, yy, cw_, p)), [r.id]))
+            elif r.kind == "logo":
+                blocks.append(self.logo_block(fr, r, x0, cw_))
         # as tall as what's on it, in the upper middle; scrolled when there's more than fits
         total = sum(b[0] for b in blocks)
         while blocks and blocks[-1][1] is None:

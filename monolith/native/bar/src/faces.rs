@@ -362,14 +362,16 @@ pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
     let (hh, mm, ss) = n.hms;
     // (the second hand sweeps: the part of the second gone, from the clock, when it's the same
     // second this was asked for; a test's fixed time has none)
-    let sec = if SWEEP.load(std::sync::atomic::Ordering::Relaxed) {
+    // (its Seconds hand off: no hand, no light from it, hands still between minutes (#478))
+    let secs_on = opt_on(n.o, "showSeconds", true);
+    let sec = if !secs_on { 0.0 } else if SWEEP.load(std::sync::atomic::Ordering::Relaxed) {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(ss as f32, |d| sweep_sec(ss, (d.as_secs() % 60) as u32, d.subsec_micros() as f32 / 1e6))
     } else { ss as f32 };
     let hour_deg = (hh % 12) as f32 * 30.0 + mm as f32 / 2.0 + sec / 120.0;
     let minute_deg = mm as f32 * 6.0 + sec / 10.0;
     let second_deg = sec * 6.0;
     let light = |hand: f32, mark: f32, reach: f32| { let off = ((hand - mark) % 360.0 + 360.0) % 360.0; let gap = off.min(360.0 - off); if gap >= reach { 0.0 } else { (gap / reach * std::f32::consts::FRAC_PI_2).cos().powi(2) } };
-    let lights: Vec<(f32, f32, f32)> = (0..12).map(|k| { let m = k as f32 * 30.0; (light(hour_deg, m, 45.0), light(minute_deg, m, 40.0), light(second_deg, m, 32.0) * 0.85) }).collect();
+    let lights: Vec<(f32, f32, f32)> = (0..12).map(|k| { let m = k as f32 * 30.0; (light(hour_deg, m, 45.0), light(minute_deg, m, 40.0), if secs_on { light(second_deg, m, 32.0) * 0.85 } else { 0.0 }) }).collect();
     let lit: Vec<f32> = lights.iter().map(|l| l.0.max(l.1).max(l.2)).collect();
     // (its Main colour: the hour and minute hands and the dial's shade (a deep tone of it, blue
     // first as the dial's tones are kept); the
@@ -477,9 +479,11 @@ pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
             circle(pm, mx, my, side * 0.11 * 0.92 / 2.0, alpha(hand, glow * 0.24));
             let t = hour.to_string();
             let px = side * 0.054;
-            let tw = p.width_k(&t, px, 3);
+            // (the widget's Font when one's set, as the other clocks: it was always the look's own (#124))
+            let fk = crate::wfaces::font(p, n, 3);
+            let tw = p.width_k(&t, px, fk);
             let ink = if glow > 0.5 { figure } else { hand };
-            p.text_k(pm, &t, mx - tw / 2.0, my, px, alpha(ink, glow), 3);
+            p.text_k(pm, &t, mx - tw / 2.0, my, px, alpha(ink, glow), fk);
         }
     }
     // the hands
@@ -492,7 +496,7 @@ pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
     };
     arm(pm, hour_deg, side * 0.22, side * 0.06, side * 0.03, hour_ink);
     arm(pm, minute_deg, side * 0.32, side * 0.042, side * 0.021, minute_ink);
-    arm(pm, second_deg, side * 0.37, (side * 0.014).max(2.0), side * 0.07, second_ink);
+    if secs_on { arm(pm, second_deg, side * 0.37, (side * 0.014).max(2.0), side * 0.07, second_ink); }
     circle(pm, cx, cy, side * 0.085 / 2.0, second_ink);
     let (d0, d1, d2) = id;
     circle(pm, cx, cy, side * 0.085 * 0.4 / 2.0, c((d0 * 255.0) as u8, (d1 * 255.0) as u8, (d2 * 255.0) as u8, 255));

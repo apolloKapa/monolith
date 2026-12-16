@@ -230,5 +230,15 @@
  "Enter shows the others, {} picks the next one": "Enter ukáže ostatní, {} vybere další",
  "System services": "Systémové služby",
  "Background services: the admin password prompt (polkit), D-Bus, seatd.": "Služby na pozadí: dotaz na heslo správce (polkit), D-Bus, seatd.",
- "Anything else Monolith uses that fits none of the groups above.": "Vše ostatní, co Monolith používá a nepatří do skupin výše."
+ "Anything else Monolith uses that fits none of the groups above.": "Vše ostatní, co Monolith používá a nepatří do skupin výše.",
+ "Strata": "Strata",
+ "Monolith's own file manager, in your colours and icons. It converts anything: a song into a video, a video small enough to send, photos into one PDF. It opens phones and archives like folders, finds duplicates and shows what fills your disk.": "Vlastní správce souborů Monolithu ve vašich barvách a ikonách. Převede cokoli: píseň na video, video tak malé, aby šlo poslat, fotky do jednoho PDF. Otevírá telefony a archivy jako složky, najde duplikáty a ukáže, co zabírá disk.",
+ "Install Strata": "Nainstalovat Strata",
+ "Installed: updated along with Monolith, and Mod+E opens it. Off: {} opens folders instead.": "Nainstalováno: aktualizuje se spolu s Monolithem a Mod+E ho otevírá. Vypnuto: složky místo něj otevírá {}.",
+ "On: installed, and Mod+E and your folders open in it. Off: {} is your file manager instead.": "Zapnuto: nainstaluje se a Mod+E i vaše složky se otevírají v něm. Vypnuto: vaším správcem souborů bude {}.",
+ "Vessel": "Vessel",
+ "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "Spouštěč Monolithu pro hry a aplikace, které máte mimo Steam, ve vašich barvách a stylu. Spouští hry pro Windows přes Proton nebo Wine, každou ve vlastním prefixu, sám si stáhne GE-Proton a pamatuje si obaly i odehraný čas.",
+ "Install Vessel": "Nainstalovat Vessel",
+ "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "Nainstalováno: aktualizuje se spolu s Monolithem. Vypnuto: tentokrát zůstane, jak je.",
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Zapnuto: nainstaluje se a najdete ho v nabídce aplikací. Vypnuto: nenainstaluje se; později ho lze přidat v Nastavení → Doplňky."
 }

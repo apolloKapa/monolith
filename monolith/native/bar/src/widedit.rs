@@ -30,6 +30,8 @@ pub enum Hit {
     AppUp(usize, usize), AppDel(usize, usize),
     // an open list
     DropItem(usize), DropList,
+    // a scroll bar held (the open list's, the settings'): the list follows the pointer
+    DropBar, OptBar,
     // the toolbar
     Tool, Mode(bool), Screen, Add, Presets, Grid, GridSize, Distances, Reset, Done,
     // the strips at the bottom
@@ -65,6 +67,9 @@ pub enum Drag {
     Slide { k: usize, x0: f32, len: f32 },
     /// a card of the add strip: its kind, where it was pressed, dragged out yet, the ghost's place
     Card { kind: &'static str, sx: f32, sy: f32, out: bool, x: f32, y: f32 },
+    /// a scroll bar held: the list's (true) or the settings', where it was pressed, the scroll then,
+    /// how far the list goes for a pixel the pointer goes
+    Bar { list: bool, y0: f32, s0: f32, k: f32 },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -116,6 +121,9 @@ pub struct Edit {
     pub opt_room: f32,
     pub drop: Option<DropList>,
     pub drop_room: f32,
+    /// the scroll bars' tracks (top, length, thumb length): the open list's, the settings'
+    pub drop_track: [f32; 3],
+    pub opt_track: [f32; 3],
     pub field: Option<Field>,
     /// the lines a moving widget is lined up with (x, y, w, h), on the screen it's on
     pub guides: Vec<[f32; 4]>,
@@ -200,7 +208,7 @@ struct Best { pos: f32, diff: f32, line: f32, refs: Vec<Measure> }
 impl Edit {
     pub fn new(screens: Vec<(String, (f32, f32))>, focused: String, lock: bool) -> Edit {
         let mut e = Edit { lock, pw: None, items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, strip_scroll: 0.0, presets_open: false,
-            opts_open: false, opt_scroll: 0.0, opt_room: 0.0, drop: None, drop_room: 0.0, field: None, guides: Vec::new(), measures: Vec::new(), guide_screen: String::new(), reset_armed: None,
+            opts_open: false, opt_scroll: 0.0, opt_room: 0.0, drop: None, drop_room: 0.0, drop_track: [0.0; 3], opt_track: [0.0; 3], field: None, guides: Vec::new(), measures: Vec::new(), guide_screen: String::new(), reset_armed: None,
             ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, apps: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0, quiet: false };
         e.load(lock);
         e
@@ -464,11 +472,13 @@ impl Edit {
                 let (k, i) = (*k, self.selected.unwrap_or(usize::MAX));
                 match self.options(i).get(k).map(|o| o.ctl.clone()) {
                     Some(Ctl::Dropdown(_, l)) => l,
-                    Some(Ctl::Font) => { let mut l = vec![(String::new(), "The look's own".to_string())]; l.extend(self.font_list().iter().map(|f| (f.clone(), f.clone()))); l }
+                    Some(Ctl::Font) => { let mut l = vec![(String::new(), "The look's own".to_string())]; l.extend(self.font_list().iter().filter(|f| crate::draw::family_usable(f) != Some(false)).map(|f| (f.clone(), f.clone()))); l }
                     // (every app not in the list yet, A to Z)
                     Some(Ctl::Apps) => {
-                        let have: Vec<String> = self.items.get(i).map(|it| crate::wapps::chosen(&it["opts"]).into_iter().map(|a| a.id).collect()).unwrap_or_default();
-                        self.app_list().iter().filter(|e| !have.contains(&e.id)).map(|e| (e.id.clone(), e.name.clone())).collect()
+                        // (by the id without ".desktop": an inherited "editor.desktop" and the list's
+                        // "editor" are the same app, offered again before (#631))
+                        let have: Vec<String> = self.items.get(i).map(|it| crate::wapps::chosen(&it["opts"]).into_iter().map(|a| a.id.trim_end_matches(".desktop").to_string()).collect()).unwrap_or_default();
+                        self.app_list().iter().filter(|e| !have.contains(&e.id.trim_end_matches(".desktop").to_string())).map(|e| (e.id.clone(), e.name.clone())).collect()
                     }
                     _ => Vec::new(),
                 }
@@ -494,6 +504,7 @@ impl Edit {
             let weight = [" Thin", " Light", " ExtraLight", " Medium", " SemiBold", " Bold", " ExtraBold", " Black", " Heavy", " Obl", " Italic", " NL"];
             let mut l: Vec<String> = out.lines().filter_map(|l| l.split(',').next().map(|s| s.trim().to_string())).filter(|n| !n.is_empty() && !bad.iter().any(|b| n.contains(b)) && !weight.iter().any(|w| n.ends_with(w) || n.contains(&format!("{w} ")))).collect();
             l.sort_by_key(|a| a.to_lowercase()); l.dedup();
+            crate::draw::check_families(l.clone());
             l
         })
     }
@@ -589,12 +600,14 @@ impl Edit {
         if self.drop.is_some() {
             match hit {
                 Some(Hit::DropItem(j)) => self.drop_pick(j),
+                Some(Hit::DropBar) => self.bar_press(true, y),
                 Some(Hit::DropList) => {}
                 _ => self.drop = None,
             }
             return Act::None;
         }
         if !matches!(hit, Some(Hit::Reset)) { self.reset_armed = None; }
+        if hit == Some(Hit::OptBar) { self.bar_press(false, y); return Act::None; }
         let (sw, sh) = self.size_of(screen);
         match hit {
             Some(Hit::Item(i)) => {
@@ -616,7 +629,7 @@ impl Edit {
                 if double { self.pw = Some((self.pw.as_ref().map(|p| p.0.clone()).unwrap_or_default(), 0.5, 0.86)); self.changed = true; }
                 else if let Some((_, fx, fy)) = &self.pw { self.drag = Some(Drag::Password(x - fx * sw, y - fy * sh)); self.selected = None; }
             }
-            Some(Hit::Bar) | Some(Hit::Panel) | Some(Hit::Tool) | Some(Hit::Strip) | Some(Hit::DropList) | Some(Hit::DropItem(_)) => {}
+            Some(Hit::Bar) | Some(Hit::Panel) | Some(Hit::Tool) | Some(Hit::Strip) | Some(Hit::DropList) | Some(Hit::DropItem(_)) | Some(Hit::DropBar) | Some(Hit::OptBar) => {}
             Some(Hit::Look(i)) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Look(i), at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); self.drop_at_current(); } }
             Some(Hit::Picture(i)) => { if let Some(it) = self.items.get(i) { return Act::Pick(it["id"].as_str().unwrap_or("").into(), "imagePath".into()); } }
             Some(Hit::Turn(i)) => { let a = wspec::rot(&self.items[i]["opts"]); self.angle_to(i, (a / 90.0).round() * 90.0 + 90.0, None); }
@@ -698,7 +711,10 @@ impl Edit {
                 if o.ctl == Ctl::Apps {
                     // (added at the end, as the dock keeps one: its id, name and icon)
                     let mut l = crate::wapps::chosen_raw(&self.items[i]["opts"]);
-                    if let Some(e) = self.app_list().iter().find(|e| e.id == *v) { l.push(json!({ "id": e.id, "name": e.name, "icon": e.icon })); }
+                    // (no more than it shows (#632))
+                    let bare = |x: &str| x.trim_end_matches(".desktop").to_string();
+                    let there = l.iter().any(|x| x.as_str().or(x["id"].as_str()).is_some_and(|x| bare(x) == bare(v)));
+                    if l.len() < crate::wapps::MAX && !there { if let Some(e) = self.app_list().iter().find(|e| e.id == *v) { l.push(json!({ "id": e.id, "name": e.name, "icon": e.icon })); } }
                     self.set_opt(i, &o.key, Value::Array(l));
                 } else { self.set_opt(i, &o.key, json!(v)); }
             } } }
@@ -722,9 +738,26 @@ impl Edit {
         self.set_opt(i, &o.key, json!(v));
     }
 
+    /// a scroll bar pressed: on its thumb it's held where it was taken; on the track the thumb
+    /// comes to the pointer first (its middle there), then follows it
+    fn bar_press(&mut self, list: bool, y: f32) {
+        let ([top, len, th], room, now) = if list { (self.drop_track, self.drop_room, self.drop.as_ref().map(|d| d.scroll).unwrap_or(0.0)) } else { (self.opt_track, self.opt_room, self.opt_scroll) };
+        if room <= 0.0 || len - th <= 0.0 { return; }
+        let k = room / (len - th);
+        let ty = top + (len - th) * now / room;
+        let s0 = if y >= ty && y <= ty + th { now } else { ((y - th / 2.0 - top) * k).clamp(0.0, room) };
+        if list { if let Some(d) = &mut self.drop { d.scroll = s0; } } else { self.opt_scroll = s0; }
+        self.drag = Some(Drag::Bar { list, y0: y, s0, k });
+    }
+
     pub fn motion(&mut self, screen: &str, x: f32, y: f32) {
         let (sw, sh) = self.size_of(screen);
         let free = self.ctrl;
+        if let Some(Drag::Bar { list, y0, s0, k }) = self.drag {
+            let v = s0 + (y - y0) * k;
+            if list { let room = self.drop_room.max(0.0); if let Some(d) = &mut self.drop { d.scroll = v.clamp(0.0, room); } } else { self.opt_scroll = v.clamp(0.0, self.opt_room.max(0.0)); }
+            return;
+        }
         match self.drag {
             Some(Drag::Move { i, dx, dy }) => {
                 let Some(it) = self.items.get(i) else { return };
@@ -791,7 +824,7 @@ impl Edit {
                 let (gx, gy) = if out { self.place(screen, None, true, w, h, x - w / 2.0, y - h / 2.0, free) } else { (x, y) };
                 self.drag = Some(Drag::Card { kind, sx, sy, out, x: gx, y: gy });
             }
-            None => {}
+            None | Some(Drag::Bar { .. }) => {}
         }
     }
 
@@ -813,7 +846,8 @@ impl Edit {
     /// the wheel over something that scrolls
     pub fn wheel(&mut self, hit: Option<Hit>, dy: f32) -> bool {
         match hit {
-            Some(Hit::DropItem(_)) | Some(Hit::DropList) => { self.drop_scroll(dy); true }
+            Some(Hit::DropItem(_)) | Some(Hit::DropList) | Some(Hit::DropBar) => { self.drop_scroll(dy); true }
+            Some(Hit::OptBar) => { self.opt_scroll = (self.opt_scroll + dy).clamp(0.0, self.opt_room.max(0.0)); true }
             // (over a slider the options scroll: the wheel never changes a value)
             Some(Hit::Panel | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Toggle(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..)) if self.drop.is_none() => {
                 self.opt_scroll = (self.opt_scroll + dy).clamp(0.0, self.opt_room.max(0.0)); true

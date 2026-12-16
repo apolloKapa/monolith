@@ -62,6 +62,8 @@ fn cur_for(shown: &str) -> (usize, usize) {
     CUR.with(|c| c.borrow().as_ref().filter(|c| c.shown == shown).map_or((n, n), |c| (c.caret.min(n), c.anchor.min(n))))
 }
 fn set_cur(shown: String, caret: usize, anchor: usize) { CUR.with(|c| *c.borrow_mut() = Some(Cur { shown, caret, anchor })); }
+/// where a field's caret is (letters from the start)
+pub fn caret(shown: &str) -> usize { cur_for(shown).0 }
 /// the selected part of a field's text (letters from, to), if any
 pub fn selection(shown: &str) -> Option<(usize, usize)> { let (c, a) = cur_for(shown); (c != a).then(|| (c.min(a), c.max(a))) }
 /// a press at `x`, `y` (canvas pixels) on a field drawn there with text in it: its caret put
@@ -112,13 +114,46 @@ fn clipboard_text() -> String {
     let out = std::process::Command::new("timeout").args(["1", "wl-paste", "--no-newline", "--type", "text"]).stderr(std::process::Stdio::null()).output();
     let t = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     // (a field is one line: line breaks and tabs become spaces, other control characters go)
-    t.chars().map(|c| if c == '\n' || c == '\t' || c == '\r' { ' ' } else { c }).filter(|c| !c.is_control()).collect::<String>().trim_end().to_string()
+    // Only the line break(s) at the very end go (copied lines end in one); spaces you meant stay:
+    // "blue " then "sky" made "bluesky" (#222)
+    t.trim_end_matches(['\n', '\r']).chars().map(|c| if c == '\n' || c == '\t' || c == '\r' { ' ' } else { c }).filter(|c| !c.is_control()).collect::<String>()
 }
-fn copy(t: &str) {
-    if t.is_empty() { return; }
+/// copied: whether the clipboard took it (wl-copy hands it to its own copy that stays, and says
+/// so at once)
+fn copy(t: &str) -> bool {
+    if t.is_empty() { return false; }
     let mut c = std::process::Command::new("wl-copy");
-    c.arg("--").arg(t).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    if let Ok(mut ch) = c.spawn() { std::thread::spawn(move || { let _ = ch.wait(); }); }
+    c.arg("--").arg(t).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    c.status().is_ok_and(|s| s.success())
+}
+
+/// a paste read on a thread, waiting to go in: the shell isn't held while the clipboard's owner
+/// answers (it was, up to a second, the bar and every menu with it (#221)). The shell is woken by
+/// PASTE_WAKE and hands the field a Keysym::XF86_Paste, which puts this in
+pub static PASTED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub static PASTE_WAKE: std::sync::OnceLock<std::sync::Mutex<calloop::channel::Sender<()>>> = std::sync::OnceLock::new();
+fn paste_ask() {
+    std::thread::spawn(|| {
+        let t = clipboard_text();
+        if t.is_empty() { return; }
+        if let Ok(mut p) = PASTED.lock() { *p = Some(t); }
+        if let Some(w) = PASTE_WAKE.get() { if let Ok(w) = w.lock() { let _ = w.send(()); } }
+    });
+}
+
+/// the Latin letter of a key in another alphabet, for Ctrl's shortcuts: Greek (α ψ χ ω) and
+/// Russian (ф с ч м) have their letters where A, C, X and V are, and Ctrl+A/C/X/V did nothing
+/// with them on (#220)
+pub fn latin(sym: smithay_client_toolkit::seat::keyboard::Keysym) -> smithay_client_toolkit::seat::keyboard::Keysym {
+    use smithay_client_toolkit::seat::keyboard::Keysym as K;
+    match sym {
+        K::Greek_alpha | K::Greek_ALPHA | K::Cyrillic_ef | K::Cyrillic_EF => K::a,
+        K::Greek_psi | K::Greek_PSI | K::Cyrillic_es | K::Cyrillic_ES => K::c,
+        K::Greek_chi | K::Greek_CHI | K::Cyrillic_che | K::Cyrillic_CHE => K::x,
+        K::Greek_omega | K::Greek_OMEGA | K::Cyrillic_em | K::Cyrillic_EM => K::v,
+        K::Greek_finalsmallsigma | K::Greek_SIGMA | K::Cyrillic_ya | K::Cyrillic_YA => K::z,
+        _ => sym,
+    }
 }
 
 /// the keys every text field has, the same everywhere: Ctrl+A selects all of it, Ctrl+C copies
@@ -139,7 +174,13 @@ pub fn edit(text: &mut String, sym: smithay_client_toolkit::seat::keyboard::Keys
     // (a word's start before `i`, its end after it)
     let word_left = |c: &[char], i: usize| { let mut j = i; while j > 0 && c[j - 1].is_whitespace() { j -= 1; } while j > 0 && !c[j - 1].is_whitespace() { j -= 1; } j };
     let word_right = |c: &[char], i: usize| { let mut j = i; while j < c.len() && c[j].is_whitespace() { j += 1; } while j < c.len() && !c[j].is_whitespace() { j += 1; } j };
+    let sym = if ctrl { latin(sym) } else { sym };
     let out = match sym {
+        // (a paste read (paste_ask) put in now)
+        Keysym::XF86_Paste => {
+            let Some(t) = PASTED.lock().ok().and_then(|mut p| p.take()) else { return Edit::Handled };
+            chars.drain(a..b); let add: Vec<char> = t.chars().take(max.saturating_sub(chars.len())).collect(); let k = add.len(); chars.splice(a..a, add); caret = a + k; anchor = caret; Edit::Changed
+        }
         Keysym::a | Keysym::A if ctrl => { if n == 0 { return Edit::Handled; } caret = n; anchor = 0; Edit::Handled }
         Keysym::c | Keysym::C | Keysym::Insert if ctrl => {
             if secret.is_none() && n > 0 { let (f, t) = if sel { (a, b) } else { (0, n) }; copy(&chars[f..t].iter().collect::<String>()); }
@@ -148,11 +189,12 @@ pub fn edit(text: &mut String, sym: smithay_client_toolkit::seat::keyboard::Keys
         Keysym::x | Keysym::X if ctrl => {
             if secret.is_some() || n == 0 { return Edit::Handled; }
             let (f, t) = if sel { (a, b) } else { (0, n) };
-            copy(&chars[f..t].iter().collect::<String>());
+            // (taken out only once it's on the clipboard: a copy that failed lost the text (#219))
+            if !copy(&chars[f..t].iter().collect::<String>()) { return Edit::Handled; }
             chars.drain(f..t); caret = f; anchor = f; Edit::Changed
         }
-        Keysym::v | Keysym::V if ctrl => { let t = clipboard_text(); if t.is_empty() { return Edit::Handled; } chars.drain(a..b); let add: Vec<char> = t.chars().take(max.saturating_sub(chars.len())).collect(); let k = add.len(); chars.splice(a..a, add); caret = a + k; anchor = caret; Edit::Changed }
-        Keysym::Insert if shift => { let t = clipboard_text(); if t.is_empty() { return Edit::Handled; } chars.drain(a..b); let add: Vec<char> = t.chars().take(max.saturating_sub(chars.len())).collect(); let k = add.len(); chars.splice(a..a, add); caret = a + k; anchor = caret; Edit::Changed }
+        Keysym::v | Keysym::V if ctrl => { paste_ask(); return Edit::Handled; }
+        Keysym::Insert if shift => { paste_ask(); return Edit::Handled; }
         Keysym::BackSpace | Keysym::Delete if sel => { chars.drain(a..b); caret = a; anchor = a; Edit::Changed }
         Keysym::BackSpace => {
             let from = if ctrl { word_left(&chars, caret) } else { caret.saturating_sub(1) };

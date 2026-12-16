@@ -135,7 +135,7 @@ pub struct UdevData {
     gpus: GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>,
     backends: HashMap<DrmNode, BackendData>,
     /// (the pointer's pictures made ready to draw, by their place in the theme's list)
-    pointer_images: Vec<(&'static str, usize, MemoryRenderBuffer)>,
+    pointer_images: Vec<(&'static str, usize, i32, MemoryRenderBuffer)>,
     pointer_element: PointerElement,
     #[cfg(feature = "debug")]
     fps_texture: Option<MultiTexture>,
@@ -191,6 +191,37 @@ impl Backend for UdevData {
     const HAS_GESTURES: bool = true;
     const OWN_SESSION: bool = true;
 
+    fn screens_power(state: &mut AnvilState<UdevData>, on: bool) {
+        if on {
+            // (each drawn again whole: a frame queued turns its display controller on, and a
+            // pass with nothing changed would queue none)
+            for d in state.backend_data.backends.values_mut() {
+                for s in d.surfaces.values_mut() {
+                    s.drm_output.reset_buffers();
+                }
+            }
+            let nodes: Vec<DrmNode> = state.backend_data.backends.keys().copied().collect();
+            let now = state.clock.now();
+            for node in nodes {
+                state.render(node, None, now);
+            }
+            return;
+        }
+        for d in state.backend_data.backends.values_mut() {
+            for (crtc, s) in d.surfaces.iter_mut() {
+                if let Some(t) = s.idle_timer.take() {
+                    state.handle.remove(t);
+                }
+                if let Some(t) = s.vblank_throttle_timer.take() {
+                    state.handle.remove(t);
+                }
+                if let Err(e) = s.drm_output.with_compositor(|c| c.clear()) {
+                    warn!("screen {crtc:?} not turned off: {e}");
+                }
+            }
+        }
+    }
+
     fn capture(
         state: &mut AnvilState<UdevData>,
         output: &Output,
@@ -199,6 +230,17 @@ impl Backend for UdevData {
         let primary = state.backend_data.primary_gpu;
         let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
         crate::screencopy::capture_gles(r.as_mut(), &state.space, output, pointer)
+    }
+
+    fn capture_changed(
+        state: &mut AnvilState<UdevData>,
+        output: &Output,
+        pointer: Option<crate::screencopy::PointerShot>,
+        tracker: &mut smithay::backend::renderer::damage::OutputDamageTracker,
+    ) -> Result<Vec<smithay::utils::Rectangle<i32, smithay::utils::Physical>>, String> {
+        let primary = state.backend_data.primary_gpu;
+        let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
+        crate::screencopy::changed_gles(r.as_mut(), &state.space, output, pointer, tracker)
     }
 
     fn capture_window(
@@ -214,13 +256,13 @@ impl Backend for UdevData {
     fn screens(state: &AnvilState<UdevData>) -> Vec<crate::outman::ScreenInfo> {
         use crate::outman::{ModeInfo, ScreenInfo};
         let mut out = Vec::new();
-        for device in state.backend_data.backends.values() {
+        for (node, device) in state.backend_data.backends.iter() {
             let drm = device.drm_output_manager.device();
             for (info, _crtc) in device.drm_scanner.crtcs() {
                 if device.non_desktop_connectors.iter().any(|(h, _)| *h == info.handle()) {
                     continue;
                 }
-                let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+                let name = port_name(&state.backend_data.backends, *node, &info);
                 let di = display_info::for_connector(drm, info.handle());
                 let make = di.as_ref().and_then(|i| i.make()).unwrap_or_else(|| "Unknown".into());
                 let model = di.as_ref().and_then(|i| i.model()).unwrap_or_else(|| "Unknown".into());
@@ -258,28 +300,47 @@ impl Backend for UdevData {
     fn reconfigure(state: &mut AnvilState<UdevData>, name: &str, old: &crate::config::OutputConf, new: &crate::config::OutputConf) -> Result<(), String> {
         let on_now = state.space.outputs().any(|o| o.name() == name);
         let want_on = new.enabled != Some(false);
-        let mode_changed = new.mode_wanted() != old.mode_wanted()
-            && state.space.outputs().find(|o| o.name() == name).and_then(|o| o.current_mode()).is_none_or(|c| {
-                new.mode_wanted().is_none_or(|(w, h, r)| !(c.size.w == w && c.size.h == h && r.is_none_or(|r| (c.refresh - r).abs() <= 5)))
-            });
+        let backends = &state.backend_data.backends;
+        let found = backends.iter().find_map(|(node, d)| {
+            d.drm_scanner
+                .crtcs()
+                .find(|(info, _)| port_name(backends, *node, info) == name)
+                .map(|(info, crtc)| (*node, info.clone(), crtc))
+        });
+        // (the mode asked for as setting the screen up picks it: a size alone is its fastest rate.
+        // A slower one in use was taken as it, and the fastest came only at the next plug-in (#502))
+        let want = new.mode_wanted().map(|(w, h, r)| {
+            let fastest = found.as_ref().and_then(|(_, info, _)| info.modes().iter().map(|m| WlMode::from(*m)).filter(|m| m.size.w == w && m.size.h == h).map(|m| m.refresh).max());
+            (w, h, r.or(fastest))
+        });
+        let fits = |c: WlMode, (w, h, r): (i32, i32, Option<i32>)| c.size.w == w && c.size.h == h && r.is_none_or(|r| (c.refresh - r).abs() <= 5);
+        let live = state.space.outputs().find(|o| o.name() == name).and_then(|o| o.current_mode());
+        // (by the mode in use, not by the settings before: a reload had them say the new one
+        // already, and the screen was only moved, never switched to it (#504))
+        let mode_changed = match (want, live) {
+            (Some(want), Some(c)) => !fits(c, want),
+            (Some(_), None) => true,
+            (None, _) => old.mode_wanted().is_some(),
+        };
         if on_now && want_on && !mode_changed {
             return crate::outman::place_live(state, name, new);
         }
         // (switched on or off, or a new mode: the screen set up again, as when it's plugged in)
-        let found = state.backend_data.backends.iter().find_map(|(node, d)| {
-            d.drm_scanner
-                .crtcs()
-                .find(|(info, _)| format!("{}-{}", info.interface().as_str(), info.interface_id()) == name)
-                .map(|(info, crtc)| (*node, info.clone(), crtc))
-        });
         let Some((node, info, crtc)) = found else { return Err(format!("{name}: not connected")) };
         if on_now {
             state.connector_disconnected(node, info.clone(), crtc);
         }
         if want_on {
             state.connector_connected(node, info, crtc);
-            if !state.space.outputs().any(|o| o.name() == name) {
+            let Some(now) = state.space.outputs().find(|o| o.name() == name).cloned() else {
                 return Err(format!("{name}: couldn't be set up"));
+            };
+            // (on, but at another mode than the one asked for (the screen's own, as it hasn't
+            // that one): said, not saved as done (#501))
+            if let (Some(want), Some(c)) = (want, now.current_mode()) {
+                if !fits(c, want) {
+                    return Err(format!("{name}: {}x{} isn't available ({}x{}@{:.3} in use)", want.0, want.1, c.size.w, c.size.h, c.refresh as f64 / 1000.0));
+                }
             }
         }
         Ok(())
@@ -921,7 +982,11 @@ impl AnvilState<UdevData> {
         if self.wm.animating() {
             return true;
         }
-        if matches!(&self.cursor_status, CursorImageStatus::Named(icon) if self.backend_data.pointer_image.animated(icon.name(), 1)) {
+        // (an animated pointer: only the screen it's on; every other one was looked at each
+        // frame for it (#421))
+        if matches!(&self.cursor_status, CursorImageStatus::Named(icon) if self.backend_data.pointer_image.animated(icon.name(), 1))
+            && self.space.output_geometry(output).is_some_and(|g| g.to_f64().contains(self.pointer.current_location()))
+        {
             return true;
         }
         self.commits_held(output)
@@ -1071,6 +1136,7 @@ impl AnvilState<UdevData> {
     }
 
     fn connector_connected(&mut self, node: DrmNode, connector: connector::Info, crtc: crtc::Handle) {
+        let output_name = port_name(&self.backend_data.backends, node, &connector);
         let device = if let Some(device) = self.backend_data.backends.get_mut(&node) {
             device
         } else {
@@ -1080,7 +1146,6 @@ impl AnvilState<UdevData> {
         let render_node = device.render_node.unwrap_or(self.backend_data.primary_gpu);
         let mut renderer = self.backend_data.gpus.single_renderer(&render_node).unwrap();
 
-        let output_name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
         info!(?crtc, "Trying to setup connector {}", output_name,);
 
         let drm_device = device.drm_output_manager.device();
@@ -1129,6 +1194,12 @@ impl AnvilState<UdevData> {
             let conf = self.wm.config.output.get(&output_name).cloned().unwrap_or_default();
             if conf.enabled == Some(false) {
                 info!("Connector {} is turned off in the settings", output_name);
+                return;
+            }
+            // (no modes yet: set up at the next scan that brings some. modes()[0] of none ended
+            // the session (#495))
+            if connector.modes().is_empty() {
+                warn!("{}: no modes yet, left till it has some", output_name);
                 return;
             }
             let preferred = connector
@@ -1186,7 +1257,9 @@ impl AnvilState<UdevData> {
                 if s.fract() == 0.0 { smithay::output::Scale::Integer(s as i32) } else { smithay::output::Scale::Fractional(s) }
             });
 
-            output.set_preferred(wl_mode);
+            // (the screen's own preferred mode, as Displays' list says: the one picked in
+            // settings was called preferred here alone (#503))
+            output.set_preferred(WlMode::from(connector.modes()[preferred]));
             output.change_current_state(Some(wl_mode), Some(transform), scale, Some(position));
             self.space.map_output(&output, position);
 
@@ -1202,6 +1275,10 @@ impl AnvilState<UdevData> {
                 Ok(driver) => driver,
                 Err(err) => {
                     warn!("Failed to query drm driver: {}", err);
+                    // (taken off again: mapped but never drawn, a phantom screen windows and the
+                    // pointer could go to (#6))
+                    self.space.unmap_output(&output);
+                    self.display_handle.remove_global::<AnvilState<UdevData>>(global);
                     return;
                 }
             };
@@ -1210,6 +1287,10 @@ impl AnvilState<UdevData> {
                 Ok(planes) => planes,
                 Err(err) => {
                     warn!("Failed to query crtc planes: {}", err);
+                    // (taken off again: mapped but never drawn, a phantom screen windows and the
+                    // pointer could go to (#6))
+                    self.space.unmap_output(&output);
+                    self.display_handle.remove_global::<AnvilState<UdevData>>(global);
                     return;
                 }
             };
@@ -1239,6 +1320,10 @@ impl AnvilState<UdevData> {
                 Ok(drm_output) => drm_output,
                 Err(err) => {
                     warn!("Failed to initialize drm output: {}", err);
+                    // (taken off again: mapped but never drawn, a phantom screen windows and the
+                    // pointer could go to (#6))
+                    self.space.unmap_output(&output);
+                    self.display_handle.remove_global::<AnvilState<UdevData>>(global);
                     return;
                 }
             };
@@ -1318,6 +1403,11 @@ impl AnvilState<UdevData> {
                 // (its panels told they're closed, as the protocol has it: the shell's and the
                 // video wallpaper's surfaces on it were left waiting on a screen that's gone)
                 close_layers(&output);
+                // (its night light let go, the client told: kept, the same screen plugged in again
+                // refused a new one while the old lived on (#244))
+                if let Some(c) = self.gamma.active.remove(&output.name()) {
+                    c.failed();
+                }
                 self.space.unmap_output(&output);
             }
         }
@@ -1371,6 +1461,33 @@ impl AnvilState<UdevData> {
             }
         }
 
+        // (the scan says only what came and went. A screen given a controller only now (one
+        // freed by another unplugged: it stayed dark, #497), or one whose mode is no longer among
+        // those it offers (#496): set up now)
+        let pairs: Vec<(connector::Info, crtc::Handle)> = self
+            .backend_data
+            .backends
+            .get(&node)
+            .map(|d| d.drm_scanner.crtcs().filter(|(i, _)| !d.non_desktop_connectors.iter().any(|(h, _)| *h == i.handle())).map(|(i, c)| (i.clone(), c)).collect())
+            .unwrap_or_default();
+        for (info, crtc) in pairs {
+            if info.state() != connector::State::Connected || info.modes().is_empty() {
+                continue;
+            }
+            let name = port_name(&self.backend_data.backends, node, &info);
+            let set_up = self.backend_data.backends.get(&node).is_some_and(|d| d.surfaces.contains_key(&crtc));
+            let out = self.space.outputs().find(|o| o.name() == name).cloned();
+            match out {
+                None if !set_up => self.connector_connected(node, info, crtc),
+                Some(o) if o.current_mode().is_some_and(|c| !info.modes().iter().any(|m| WlMode::from(*m) == c)) => {
+                    info!("{name}: its mode is no longer offered: set up again");
+                    self.connector_disconnected(node, info.clone(), crtc);
+                    self.connector_connected(node, info, crtc);
+                }
+                _ => {}
+            }
+        }
+
         // fixup window coordinates
         self.fixup_screens();
         // (the screens laid out: the pointer on the main one, until the mouse is moved)
@@ -1413,6 +1530,8 @@ impl AnvilState<UdevData> {
         }
 
         self.fixup_screens();
+        // (Displays told the screens are gone, as for an unplugged one (#499))
+        self.outman_changed();
     }
 
     fn frame_finish(&mut self, dev_id: DrmNode, crtc: crtc::Handle, metadata: &mut Option<DrmEventMetadata>) {
@@ -1639,6 +1758,11 @@ impl AnvilState<UdevData> {
             return;
         };
 
+        // (the screens turned off: nothing drawn (a frame would turn them on), till a key or the
+        // mouse turns them on (screens_power))
+        if self.wm.screens_off {
+            return;
+        }
         // (a pass now: the resting screen's own look isn't wanted any more)
         let mut looked = false;
         if let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
@@ -1675,11 +1799,14 @@ impl AnvilState<UdevData> {
             }
             _ => "default",
         };
+        // (the theme's picture for the screen's scale, a 48 px one at 200 %, drawn at that buffer
+        // scale; the hotspot in the same units. The 24 px one was always taken and enlarged (#422))
+        let cscale = output.current_scale().integer_scale().max(1);
         let (frame_i, frame) = self
             .backend_data
             .pointer_image
-            .frame_at(shape, 1 /*scale*/, self.clock.now().into());
-        let hotspot = (frame.xhot as i32, frame.yhot as i32);
+            .frame_at(shape, cscale as u32, self.clock.now().into());
+        let hotspot = (frame.xhot as i32 / cscale, frame.yhot as i32 / cscale);
 
         let primary_gpu = self.backend_data.primary_gpu;
         let render_node = surface.render_node.unwrap_or(primary_gpu);
@@ -1696,17 +1823,17 @@ impl AnvilState<UdevData> {
         let pointer_images = &mut self.backend_data.pointer_images;
         let pointer_image = pointer_images
             .iter()
-            .find_map(|(n, i, texture)| (*n == shape && *i == frame_i).then(|| texture.clone()))
+            .find_map(|(n, i, sc, texture)| (*n == shape && *i == frame_i && *sc == cscale).then(|| texture.clone()))
             .unwrap_or_else(|| {
                 let buffer = MemoryRenderBuffer::from_slice(
                     &frame.pixels_rgba,
                     Fourcc::Argb8888,
                     (frame.width as i32, frame.height as i32),
-                    1,
+                    cscale,
                     Transform::Normal,
                     None,
                 );
-                pointer_images.push((shape, frame_i, buffer.clone()));
+                pointer_images.push((shape, frame_i, cscale, buffer.clone()));
                 buffer
             });
 
@@ -1971,19 +2098,13 @@ fn pointer_settings(device: &mut smithay::reexports::input::Device, input: &crat
         None => { if let Some(p) = device.config_accel_default_profile() { let _ = device.config_accel_set_profile(p); } }
     }
     let _ = device.config_accel_set_speed(c.speed.unwrap_or(0.0).clamp(-1.0, 1.0));
-    if let Some(v) = c.natural_scroll {
-        let _ = device.config_scroll_set_natural_scroll_enabled(v);
-    }
-    if let Some(v) = c.left_handed {
-        let _ = device.config_left_handed_set(v);
-    }
+    // (one no longer set: the device's own default again. It kept the old one till it was
+    // plugged in again (#279))
+    let _ = device.config_scroll_set_natural_scroll_enabled(c.natural_scroll.unwrap_or_else(|| device.config_scroll_default_natural_scroll_enabled()));
+    let _ = device.config_left_handed_set(c.left_handed.unwrap_or_else(|| device.config_left_handed_default()));
     if touchpad {
-        if let Some(v) = c.tap {
-            let _ = device.config_tap_set_enabled(v);
-        }
-        if let Some(v) = c.disable_while_typing {
-            let _ = device.config_dwt_set_enabled(v);
-        }
+        let _ = device.config_tap_set_enabled(c.tap.unwrap_or_else(|| device.config_tap_default_enabled()));
+        let _ = device.config_dwt_set_enabled(c.disable_while_typing.unwrap_or_else(|| device.config_dwt_default_enabled()));
     }
     tracing::info!("{}: {} settings applied", device.name(), if touchpad { "touchpad" } else { "mouse" });
 }
@@ -1993,5 +2114,21 @@ pub fn close_layers(output: &Output) {
     let map = smithay::desktop::layer_map_for_output(output);
     for l in map.layers() {
         l.layer_surface().send_close();
+    }
+}
+
+/// a screen's name: DP-1, HDMI-A-1… A second graphics card with a port of the same name gets its
+/// card's number after it (DP-1-card1; the card found first keeps the plain names), so the two
+/// screens don't share one set of settings and workspaces, or a change meant for one reach the
+/// other (#500)
+fn port_name(backends: &HashMap<DrmNode, BackendData>, node: DrmNode, info: &connector::Info) -> String {
+    let base = format!("{}-{}", info.interface().as_str(), info.interface_id());
+    let clash = backends.iter().any(|(n, d)| {
+        n.dev_id() < node.dev_id() && d.drm_scanner.connectors().values().any(|i| i.interface() == info.interface() && i.interface_id() == info.interface_id())
+    });
+    if clash {
+        format!("{base}-card{}", node.minor())
+    } else {
+        base
     }
 }

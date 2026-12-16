@@ -406,6 +406,22 @@ fi
 # (its drive mounting at login, when Settings → Drives had it on)
 rm -f "$CONF/autostart/strata-automount.desktop"
 rm -rf "$CACHE/strata" "$CACHE/monolith-strata-build"
+# Vessel, the launcher for games and apps outside Steam, when it's Monolith's (its menu entry
+# says so): the program, its entry and icon, and "open .exe files with Vessel" where that starts
+# this program. Your library, settings, covers and prefixes (~/.config/vessel,
+# ~/.local/share/vessel) stay; a Vessel open now keeps going till you close it
+if grep -qsF "# Made by Monolith (Vessel)." "$DATA/applications/vessel.desktop"; then
+    if grep -qsF -e "Exec=$BIN/vessel --open" -e "Exec='$BIN/vessel' --open" "$DATA/applications/vessel-open.desktop"; then
+        rm -f "$DATA/applications/vessel-open.desktop"
+        if grep -qs 'vessel-open\.desktop' "$CONF/mimeapps.list"; then
+            awk '{ if (index($0, "vessel-open.desktop")) { gsub(/vessel-open\.desktop;?/, ""); if ($0 ~ /^[^=]*=$/) next } print }' \
+                "$CONF/mimeapps.list" > "$CONF/mimeapps.list.vessel-new" \
+                && mv -f "$CONF/mimeapps.list.vessel-new" "$CONF/mimeapps.list" || rm -f "$CONF/mimeapps.list.vessel-new"
+        fi
+    fi
+    rm -f "$BIN/vessel" "$BIN"/.vessel.* "$DATA/applications/vessel.desktop" "$DATA/icons/hicolor/scalable/apps/vessel.svg"
+fi
+rm -rf "$CACHE/monolith-vessel-build"
 # Bedrock, Monolith's compositor: the program and its start script (a Bedrock session running now
 # keeps going till you log out), the keys Monolith made for it and its screen-sharing files.
 # Your own ~/.config/bedrock/config.toml stays

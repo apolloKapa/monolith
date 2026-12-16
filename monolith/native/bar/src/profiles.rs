@@ -7,8 +7,12 @@
 
 use serde_json::{json, Value};
 
-const KEEP: &[&str] = &["welcome", "launches", "updates", "notes", "software", "quick.calcHistory",
+// (the timers' and stopwatch's history too: a profile brought back old runs over newer ones (#699))
+const KEEP: &[&str] = &["welcome", "launches", "updates", "notes", "software", "quick.calcHistory", "quick.timerHistory",
     "wallpaper.pickerPos", "wallpaper.playlistLast", "wallpaper.playlistApplied", "profile",
+    // (your starred wallpapers: each switch put back those of the day the profile was saved, and
+    // the ones starred since lost their star)
+    "wallpaper.favourites",
     // (game mode's switches with it: a profile saved while "Strip the shell down" was on turned
     // it on again when it was switched to, over your own "off", and the animations stopped (#39))
     "gaming"];
@@ -21,6 +25,94 @@ const COMMANDS: &[&str] = &["idle.actions", "search.terminal"];
 fn yours() -> impl Iterator<Item = &'static str> { KEEP.iter().chain(PERSONAL).chain(COMMANDS).copied() }
 
 fn home() -> String { std::env::var("HOME").unwrap_or_default() }
+fn conf() -> String { std::env::var("XDG_CONFIG_HOME").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| format!("{}/.config", home())) }
+
+/// A full profile (Include shortcuts and desktop settings): the window managers' own files with it,
+/// your shortcuts and Bedrock's settings, as they were when it was saved. Only in profiles you save
+/// yourself: shortcuts run commands, so a shared profile or a backup never carries them (and one
+/// that comes in has them taken out)
+const FILES: &[(&str, &str)] = &[
+    ("keys-niri", "niri/config/keybinds.kdl"),
+    ("keys-hyprland", "monolith/keys-hyprland.json"),
+    ("keys-umbriel", "umbriel/monolith/keymap.kdl"),
+    ("bedrock", "bedrock/config.toml"),
+    ("bedrock-anims", "bedrock/animations.toml"),
+];
+/// the files a full profile takes, as they are now (home written as ~)
+fn files_now() -> Value {
+    let (c, h) = (conf(), home());
+    let mut out = serde_json::Map::new();
+    for (k, rel) in FILES {
+        let Ok(t) = std::fs::read_to_string(format!("{c}/{rel}")) else { continue };
+        if t.len() > 256 * 1024 { continue; }
+        out.insert(k.to_string(), (if h.is_empty() { t } else { t.replace(&format!("{h}/"), "~/") }).into());
+    }
+    Value::Object(out)
+}
+/// Bedrock's copy of Monolith's keys (monolith.toml) made again from the keymap, and Bedrock told
+/// to read its settings again: what `monolith start --login` does, for a change made now
+pub fn bedrock_rekey() {
+    let h = home();
+    // (where `monolith start --login` finds it: beside the shell, or the repo's install/)
+    let k = crate::makepal::shell_dir().into_iter().flat_map(|d| [d.join("../install/modules/bedrock_keys.py"), d.join("../../install/modules/bedrock_keys.py")])
+        .find(|p| p.exists()).unwrap_or_else(|| std::path::PathBuf::from(format!("{h}/.local/share/monolith/install/modules/bedrock_keys.py")));
+    std::thread::spawn(move || {
+        if std::process::Command::new("python3").arg(&k).output().is_ok_and(|o| o.status.success()) {
+            let _ = std::process::Command::new("bedrock").args(["msg", "reload-config"]).output();
+        }
+    });
+}
+
+/// a TOML file's top part and its [sections], in order: (header, text with the header)
+fn toml_parts(t: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![(String::new(), String::new())];
+    for l in t.lines() {
+        let s = l.trim();
+        if s.starts_with('[') && !s.starts_with("[[") && s.ends_with(']') { out.push((s.trim_matches(|c| c == '[' || c == ']').trim().to_string(), String::new())); }
+        if let Some(last) = out.last_mut() { last.1.push_str(l); last.1.push('\n'); }
+    }
+    out
+}
+/// Bedrock's settings from a profile, but the screens as they are now: where they are and their
+/// modes belong to this PC, not to the look
+fn bedrock_merged(from_profile: &str, now: &str) -> String {
+    let screens = |n: &str| n == "output" || n.starts_with("output.");
+    let mut out: String = toml_parts(from_profile).into_iter().filter(|p| !screens(&p.0)).map(|p| p.1).collect();
+    for p in toml_parts(now).into_iter().filter(|p| screens(&p.0)) { if !out.ends_with("\n\n") { out.push('\n'); } out.push_str(&p.1); }
+    out
+}
+/// a full profile's files written back (each kept as <file>.before-profile first); what changed
+fn files_back(files: &Value) -> Vec<&'static str> {
+    let (c, h) = (conf(), home());
+    let mut done = Vec::new();
+    let Some(o) = files.as_object() else { return done };
+    for (k, rel) in FILES {
+        let Some(t) = o.get(*k).and_then(|x| x.as_str()) else { continue };
+        let t = if h.is_empty() { t.to_string() } else { t.replace("~/", &format!("{h}/")) };
+        let f = format!("{c}/{rel}");
+        let now = std::fs::read_to_string(&f).unwrap_or_default();
+        let t = if *k == "bedrock" { bedrock_merged(&t, &now) } else { t };
+        if t == now { continue; }
+        if let Some(d) = std::path::Path::new(&f).parent() { let _ = std::fs::create_dir_all(d); }
+        if !now.is_empty() { let _ = std::fs::write(format!("{f}.before-profile"), &now); }
+        if std::fs::write(&f, t).is_ok() { done.push(*k); }
+    }
+    done
+}
+/// the font families a profile's settings name (the shell's, the workspace labels', the widgets')
+fn fonts_in(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(o) => for (k, x) in o {
+            let lk = k.to_lowercase();
+            if (lk == "font" || lk.ends_with("font") || lk == "fontfamily") && x.is_string() {
+                let f = x.as_str().unwrap_or("").trim().to_string();
+                if !f.is_empty() && !out.contains(&f) { out.push(f); }
+            } else { fonts_in(x, out); }
+        },
+        Value::Array(a) => for x in a { fonts_in(x, out); },
+        _ => {}
+    }
+}
 fn dir() -> std::path::PathBuf { std::path::PathBuf::from(format!("{}/monolith/profiles", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", home())))) }
 fn file_of(name: &str) -> std::path::PathBuf { dir().join(format!("{}.json", name.chars().map(|c| if c.is_alphanumeric() || " ._-".contains(c) { c } else { '_' }).collect::<String>())) }
 
@@ -38,12 +130,14 @@ fn set_path(v: &mut Value, path: &str, x: Value) {
     cur[keys[keys.len() - 1]] = x;
 }
 
-/// every text inside changed by f
+/// every text inside changed by f, but words you wrote (a text widget's, a name, a title): those
+/// stay as typed. "~/Music" written in a text widget came back as the whole home path (#541)
 fn map_text(v: &Value, f: &dyn Fn(&str) -> String) -> Value {
+    fn words(k: &str) -> bool { let k = k.to_lowercase(); ["text", "label", "title", "name", "format", "message"].iter().any(|w| k.contains(w)) }
     match v {
         Value::String(t) => Value::String(f(t)),
         Value::Array(a) => Value::Array(a.iter().map(|x| map_text(x, f)).collect()),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), map_text(x, f))).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), if words(k) { x.clone() } else { map_text(x, f) })).collect()),
         x => x.clone(),
     }
 }
@@ -61,66 +155,147 @@ pub fn list() -> Vec<(String, std::path::PathBuf)> {
 }
 
 /// the profiles with what Settings says of each: (name, when it was saved, whether it carries a wallpaper)
-pub fn info() -> Vec<(String, String, bool)> {
+pub fn info() -> Vec<(String, String, bool)> { info_full().into_iter().map(|(n, s, w, _)| (n, s, w)).collect() }
+/// the same, and whether each is a full one (with your shortcuts and desktop settings)
+pub fn info_full() -> Vec<(String, String, bool, bool)> {
+    // (read again only when a profile file changed: Settings asks for it more than once a refresh,
+    // and each time read every file twice (#545))
+    type Info = Vec<(String, String, bool, bool)>;
+    static KEPT: std::sync::Mutex<Option<(Vec<(std::path::PathBuf, Option<std::time::SystemTime>, u64)>, Info)>> = std::sync::Mutex::new(None);
+    let mut stamp: Vec<(std::path::PathBuf, Option<std::time::SystemTime>, u64)> = std::fs::read_dir(dir()).into_iter().flatten().flatten()
+        .map(|e| { let m = e.metadata().ok(); (e.path(), m.as_ref().and_then(|m| m.modified().ok()), m.map_or(0, |m| m.len())) }).collect();
+    stamp.sort();
+    if let Ok(k) = KEPT.lock() { if let Some((s, i)) = k.as_ref() { if *s == stamp { return i.clone(); } } }
+    let info = info_read();
+    if let Ok(mut k) = KEPT.lock() { *k = Some((stamp, info.clone())); }
+    info
+}
+fn info_read() -> Vec<(String, String, bool, bool)> {
     list().into_iter().map(|(n, p)| {
         let v: Value = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        (n, v["saved"].as_str().unwrap_or("").to_string(), v["wallpaper"].as_bool() != Some(false))
+        (n, v["saved"].as_str().unwrap_or("").to_string(), v["wallpaper"].as_bool() != Some(false), v["files"].as_object().is_some_and(|o| !o.is_empty()))
     }).collect()
 }
 
-/// your settings as a profile keeps them: the look only, your home folder written as ~
-fn snapshot(with_wall: bool) -> Value {
-    let mut d = crate::prefs::load();
-    for p in yours() { drop_path(&mut d, p); }
-    if !with_wall { drop_path(&mut d, "wallpaper.path"); drop_path(&mut d, "wallpaper.screens"); }
-    let h = home();
-    map_text(&d, &|t| if !h.is_empty() && (t == h || t.starts_with(&format!("{h}/"))) { format!("~{}", &t[h.len()..]) } else { t.to_string() })
+/// your settings as they are in the file: None there yet is fine (nothing set), but one there that
+/// can't be read is an error, never taken as "nothing set" (#536, #537: a profile or backup of
+/// nothing was saved as a success, and a switch dropped your own settings)
+fn settings_now() -> Result<Value, String> {
+    match std::fs::read_to_string(crate::settings::path()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(_) => Err("Couldn't read your settings (next.json): nothing was changed".into()),
+        Ok(t) => match serde_json::from_str::<Value>(&t) {
+            Ok(v) if v.is_object() => Ok(v),
+            _ => Err("Your settings file (next.json) can't be read: nothing was changed".into()),
+        },
+    }
 }
+/// home written as ~ in every text
+fn tilde(v: &Value) -> Value {
+    let h = home();
+    map_text(v, &|t| if !h.is_empty() && (t == h || t.starts_with(&format!("{h}/"))) { format!("~{}", &t[h.len()..]) } else { t.to_string() })
+}
+fn untilde(v: &Value) -> Value {
+    let h = home();
+    map_text(v, &|t| if t == "~" { h.clone() } else if let Some(r) = t.strip_prefix("~/") { format!("{h}/{r}") } else { t.to_string() })
+}
+
+/// your settings as a profile keeps them: the look only, your home folder written as ~
+fn snapshot(with_wall: bool) -> Result<Value, String> {
+    let mut d = settings_now()?;
+    for p in yours() { drop_path(&mut d, p); }
+    // (the timed wallpapers go with the wallpaper: left in, a profile "without the wallpaper"
+    // turned your schedule off or put its own on, and that changed the picture (#540))
+    if !with_wall { drop_path(&mut d, "wallpaper.path"); drop_path(&mut d, "wallpaper.screens"); drop_path(&mut d, "wallpaper.playlist"); }
+    Ok(tilde(&d))
+}
+fn now_text() -> String { std::process::Command::new("date").arg("-Iseconds").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default() }
+/// a file written whole or not at all (secure::write_private writes beside it, then puts it in place)
+fn write_whole(path: &std::path::Path, text: &str) -> bool { crate::secure::write_private(path, text.as_bytes()) }
 
 /// the look you're on written to a file for someone (Share a profile → Export)
 pub fn share_out(name: &str, path: &str) -> Result<String, String> {
-    let saved = std::process::Command::new("date").arg("-Iseconds").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    let out = json!({ "monolith": "profile", "name": name, "saved": saved, "wallpaper": true, "data": snapshot(true) });
+    let out = json!({ "monolith": "profile", "name": name, "saved": now_text(), "wallpaper": true, "data": snapshot(true)? });
     let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|_| crate::i18n::trf("Couldn't write {}", &[&path]))?;
-    Ok(format!("Exported “{name}” to {}", path.replacen(&home(), "~", 1)))
+    if !write_whole(std::path::Path::new(path), &text) { return Err(crate::i18n::trf("Couldn't write {}", &[&path])); }
+    Ok(crate::i18n::trf("Exported “{}” to {}", &[&name, &path.replacen(&home(), "~", 1)]))
 }
 
 /// your settings now saved as a profile (the look only)
-pub fn save(name: &str, with_wall: bool) -> Result<(), String> {
+pub fn save(name: &str, with_wall: bool) -> Result<(), String> { save_full(name, with_wall, false) }
+/// the same, `full`: with your shortcuts and the window managers' settings (Include shortcuts…)
+pub fn save_full(name: &str, with_wall: bool, full: bool) -> Result<(), String> {
+    save_as(name, with_wall, full)?;
+    crate::settings::write("profile.current", name.trim().into());
+    Ok(())
+}
+/// saved, the profile you're on left as it was (the one kept before a restore, #539)
+fn save_as(name: &str, with_wall: bool, full: bool) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() { return Err("A profile needs a name".into()); }
-    let d = snapshot(with_wall);
-    let saved = std::process::Command::new("date").arg("-Iseconds").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    let out = json!({ "name": name, "saved": saved, "wallpaper": with_wall, "data": d });
+    // (names with a dot first are hidden files, and were the restore's own: #538)
+    if name.starts_with('.') { return Err("A profile's name can't start with a dot".into()); }
+    let d = snapshot(with_wall)?;
+    let mut out = json!({ "name": name, "saved": now_text(), "wallpaper": with_wall, "data": d });
+    if full { out["files"] = files_now(); }
     let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
-    if !crate::secure::write_private(&file_of(name), text.as_bytes()) { return Err("Couldn't save it".into()); }
-    crate::settings::write("profile.current", name.into());
+    // (this profile's own file; a new one's, unless another profile has it already: "Work+Play"
+    // and "Work_Play" are both Work_Play.json, and one wrote over the other (#27))
+    let f = match list().into_iter().find(|(n, _)| n == name) {
+        Some((_, f)) => f,
+        None => {
+            let f = file_of(name);
+            if f.exists() { return Err("A profile with a name much like it has that file already: pick another name".into()); }
+            f
+        }
+    };
+    if !write_whole(&f, &text) { return Err("Couldn't save it".into()); }
     Ok(())
 }
 
-/// switched to a profile: its look, your own things as they are
-pub fn apply(name: &str) -> Result<(), String> {
-    let file = list().into_iter().find(|(n, _)| n == name).map(|x| x.1).unwrap_or_else(|| file_of(name));
+/// switched to a profile: its look, your own things as they are; Ok says what else to know (a
+/// full one's shortcuts back, fonts it names that aren't installed here)
+pub fn apply(name: &str) -> Result<String, String> {
+    // (by its name only: never another profile whose file name looks the same, #27)
+    let file = list().into_iter().find(|(n, _)| n == name).map(|x| x.1).ok_or_else(|| crate::i18n::trf("No profile called “{}”", &[&name]))?;
     let j: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| crate::i18n::trf("Couldn't read “{}”", &[&name]))?;
-    let Some(data) = j.get("data").filter(|d| d.is_object()) else { return Err(format!("“{name}” isn't a profile")) };
-    let h = home();
-    let mut next = map_text(data, &|t| if t == "~" { h.clone() } else if let Some(r) = t.strip_prefix("~/") { format!("{h}/{r}") } else { t.to_string() });
-    let now = crate::prefs::load();
+    if !j.get("data").is_some_and(|d| d.is_object()) { return Err(format!("“{name}” isn't a profile")) }
+    let label = j["name"].as_str().unwrap_or(name).to_string();
+    apply_data(&j, Some(&label), true)
+}
+
+/// a profile's (or a backup's) settings made yours. `keep`: your own things (who you are, what
+/// runs commands…) kept as they are; a backup of your own brings those back too, all but the
+/// commands. Your settings that can't be read: nothing done (#537)
+fn apply_data(j: &Value, label: Option<&str>, keep: bool) -> Result<String, String> {
+    let now = settings_now()?;
+    let mut next = untilde(&j["data"]);
     let keep_wall = j["wallpaper"].as_bool() == Some(false);
-    let mut kept: Vec<&str> = yours().collect();
-    if keep_wall { kept.extend(["wallpaper.path", "wallpaper.screens"]); }
+    let mut kept: Vec<&str> = if keep { yours().collect() } else { COMMANDS.to_vec() };
+    if keep_wall { kept.extend(["wallpaper.path", "wallpaper.screens", "wallpaper.playlist"]); }
     for p in kept { match get_path(&now, p) { Some(x) => set_path(&mut next, p, x.clone()), None => drop_path(&mut next, p) } }
-    set_path(&mut next, "profile.current", j["name"].as_str().unwrap_or(name).into());
-    let text = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())? + "\n";
-    let f = std::path::PathBuf::from(format!("{h}/.config/monolith/next.json"));
-    if crate::secure::write_private(&f, text.as_bytes()) { Ok(()) } else { Err("Couldn't write the settings".into()) }
+    match label { Some(l) => set_path(&mut next, "profile.current", l.into()), None => drop_path(&mut next, "profile.current") }
+    if !crate::settings::replace_all(&next) { return Err("Couldn't write the settings".into()); }
+    let mut said: Vec<String> = Vec::new();
+    // (a full one's shortcuts and desktop settings: only ever in a profile saved here, see share_in)
+    let back = files_back(&j["files"]);
+    if !back.is_empty() {
+        // (Bedrock: Monolith's keys made again from the keymap, and its settings read again; niri
+        // reads its file by itself; the others at the next login)
+        if crate::umbriel::bedrock() { bedrock_rekey(); }
+        said.push(if crate::umbriel::bedrock() || crate::niri_here() { "shortcuts and desktop settings back too".into() } else { "shortcuts and desktop settings back at the next login".into() });
+    }
+    let mut fonts = Vec::new();
+    fonts_in(&next, &mut fonts);
+    let missing: Vec<String> = fonts.into_iter().filter(|f| !crate::draw::font_there(f)).collect();
+    if !missing.is_empty() { said.push(crate::i18n::trf("not installed here: {} (the shell's font is used instead)", &[&missing.join(", ")])); }
+    Ok(said.join(" · "))
 }
 
 pub fn remove(name: &str) -> bool {
-    let file = list().into_iter().find(|(n, _)| n == name).map(|x| x.1).unwrap_or_else(|| file_of(name));
-    let ok = std::fs::remove_file(file).is_ok();
-    if crate::prefs::load()["profile"]["current"].as_str() == Some(name) { crate::settings::unset("profile.current"); }
+    let ok = list().into_iter().find(|(n, _)| n == name).is_some_and(|(_, f)| std::fs::remove_file(f).is_ok());
+    // (only once it's really gone: one still there kept its check mark (#544))
+    if ok && crate::prefs::load()["profile"]["current"].as_str() == Some(name) { crate::settings::unset("profile.current"); }
     ok
 }
 
@@ -130,54 +305,81 @@ pub fn cli(args: &[String]) -> i32 {
     match (args.first().map(String::as_str), args.get(1)) {
         (None | Some("list"), _) => { for (n, _) in list() { println!("{n}"); } 0 }
         (Some("save"), Some(n)) => say(save(n, !args.iter().any(|a| a == "--no-wallpaper")), "Saved"),
-        (Some("apply"), Some(n)) => say(apply(n), "Switched"),
+        (Some("apply"), Some(n)) => say(apply(n).map(|m| if !m.is_empty() { println!("{m}"); }), "Switched"),
         (Some("export"), Some(f)) => match export_to(f) { Ok(m) => { println!("{m}"); 0 } Err(e) => { eprintln!("{e}"); 1 } },
         (Some("import"), Some(f)) => match import_from(f) { Ok(m) => { println!("{m}"); 0 } Err(e) => { eprintln!("{e}"); 1 } },
         (Some("remove"), Some(n)) => if remove(n) { 0 } else { eprintln!("No profile called {n}"); 1 },
-        (Some(n), None) => say(apply(n), "Switched"),
+        (Some(n), None) => say(apply(n).map(|m| if !m.is_empty() { println!("{m}"); }), "Switched"),
         _ => { eprintln!("monolith-bar profile [list | save <name> | apply <name> | remove <name>]"); 2 }
     }
 }
 
-/// a backup: the look as a profile file of its own, wherever you picked
+/// A backup: all your settings, written straight to the file you picked (never through your
+/// profiles: one called Backup was written over, then deleted (#20)), and all of them, your own
+/// things too (#535: it was the look only). Only what runs commands stays out (what happens when
+/// you're away, the terminal): a backup file can come from anywhere when it's brought back
 pub fn export_to(path: &str) -> Result<String, String> {
-    save("Backup", true)?;
-    let from = file_of("Backup");
-    std::fs::copy(&from, path).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(from);
-    crate::settings::unset("profile.current");
-    Ok(format!("Backed up to {path}"))
+    let mut d = settings_now()?;
+    for p in COMMANDS { drop_path(&mut d, p); }
+    drop_path(&mut d, "profile.current");
+    let out = json!({ "monolith": "backup", "saved": now_text(), "wallpaper": true, "data": tilde(&d) });
+    let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
+    if !write_whole(std::path::Path::new(path), &text) { return Err(crate::i18n::trf("Couldn't write {}", &[&path])); }
+    Ok(crate::i18n::trf("Backed up to {}", &[&path]))
+}
+
+/// the top-level groups Monolith's settings have: a file with none of them isn't Monolith's (#21:
+/// any JSON, {} too, was taken as your settings and reset them)
+const GROUPS: &[&str] = &["theme", "bar", "dock", "widgets", "wallpaper", "general", "weather", "notifications", "animations",
+    "desktop", "fastfetch", "lock", "idle", "nightlight", "sounds", "apps", "quick", "settings", "experimental", "updates", "profile",
+    "welcome", "search", "osd", "menus", "audio", "capture", "cava", "eq", "gaming", "hypr", "input", "launches", "status", "sysmon", "windows"];
+/// what a file holds, read for a restore: (its settings, whether it's a backup of your own)
+fn restorable(v: &Value) -> Result<(Value, bool), String> {
+    let no = || "That isn't a Monolith backup".to_string();
+    let o = v.as_object().ok_or_else(no)?;
+    let (data, backup) = match o.get("data") {
+        Some(d) if d.is_object() => (d.clone(), o.get("monolith").and_then(|m| m.as_str()) == Some("backup")),
+        Some(_) => return Err(no()),
+        // (a next.json itself: your own, as a backup)
+        None => (v.clone(), true),
+    };
+    let known = data.as_object().is_some_and(|d| d.keys().any(|k| GROUPS.contains(&k.as_str())));
+    if !known { return Err(no()); }
+    Ok((data, backup))
 }
 
 /// a backup, a profile or a next.json brought back (what you have now saved as a profile first)
 pub fn import_from(path: &str) -> Result<String, String> {
     let t = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_str(&t).map_err(|_| "That isn't a Monolith backup".to_string())?;
-    if !v.is_object() { return Err("That isn't a Monolith backup".into()); }
-    save("Before the backup", true)?;
-    // (a profile file has its settings under "data"; a next.json is them)
-    let mut j = if v.get("data").is_some_and(|d| d.is_object()) { v } else { json!({ "wallpaper": true, "data": v }) };
-    j["name"] = ".import".into();
-    let tmp = file_of(".import");
-    if !crate::secure::write_private(&tmp, serde_json::to_string(&j).unwrap_or_default().as_bytes()) { return Err("Couldn't read it in".into()); }
-    let r = apply(".import");
-    let _ = std::fs::remove_file(&tmp);
-    crate::settings::unset("profile.current");
-    r.map(|_| "Brought back; what you had is the profile “Before the backup”".to_string())
+    let (data, backup) = restorable(&v)?;
+    // (what you had, kept; the profile you're on stays named until this has worked, #539)
+    save_as("Before the backup", true, false)?;
+    // (straight in: no file in your profiles for it, #538; shortcuts never come in from a file)
+    let j = json!({ "wallpaper": v.get("wallpaper").and_then(|w| w.as_bool()).unwrap_or(true), "data": data });
+    apply_data(&j, None, !backup)
+        .map(|m| crate::i18n::trf("Brought back; what you had is the profile “Before the backup”{}", &[&if m.is_empty() { String::new() } else { format!(" · {m}") }]))
 }
 
-/// someone's profile file added to your list (not switched to), under its own name
+/// someone's profile file added to your list (not switched to), under its own name (one of yours
+/// with that name already: the new one beside it, "Name 2")
 pub fn share_in(path: &str) -> Result<String, String> {
     let t = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut v: Value = serde_json::from_str(&t).map_err(|_| "That isn't a Monolith profile".to_string())?;
     if !v.get("data").is_some_and(|d| d.is_object()) { return Err("That isn't a Monolith profile".into()); }
-    let name = v["name"].as_str().map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !n.starts_with('.')).unwrap_or_else(|| "Shared".into());
+    let base = v["name"].as_str().map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !n.starts_with('.')).unwrap_or_else(|| "Shared".into());
+    let names: Vec<String> = list().into_iter().map(|x| x.0).collect();
+    let mut name = base.clone();
+    let mut i = 2;
+    while names.contains(&name) || file_of(&name).exists() { name = format!("{base} {i}"); i += 1; }
     // (only the look comes in: whatever personal things it may carry are taken out)
     for p in yours() { if let Some(d) = v.get_mut("data") { drop_path(d, p); } }
+    // (and never someone's shortcuts or window manager settings: they run commands)
+    if let Some(o) = v.as_object_mut() { o.remove("files"); o.remove("monolith"); }
     v["name"] = name.clone().into();
     let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    if !crate::secure::write_private(&file_of(&name), text.as_bytes()) { return Err("Couldn't add it".into()); }
-    Ok(format!("“{name}” is in your profiles"))
+    if !write_whole(&file_of(&name), &text) { return Err("Couldn't add it".into()); }
+    Ok(crate::i18n::trf("“{}” is in your profiles", &[&name]))
 }
 
 #[cfg(test)]
@@ -200,13 +402,23 @@ mod command_tests {
         assert_eq!(data["search"]["engine"], "ddg");
         assert_eq!(data["theme"]["style"], "cyberpunk");
     }
+
+    /// your starred wallpapers are yours: no profile carries them, so a switch leaves them be
+    #[test]
+    fn starred_wallpapers_stay_out_of_profiles() {
+        let mut data = json!({ "wallpaper": { "favourites": ["~/Pictures/a.jpg"], "path": "~/Pictures/a.jpg" } });
+        for p in yours() { drop_path(&mut data, p); }
+        assert!(data["wallpaper"].get("favourites").is_none());
+        assert_eq!(data["wallpaper"]["path"], "~/Pictures/a.jpg");
+    }
 }
 
 /// your settings as NixOS's programs.monolith.settings (Settings → About → Copy as Nix, #27): what a
 /// profile keeps, and the same left out (what's yours alone, the commands, the counters), with
 /// your home folder's paths as they are (the shell reads them as written)
 pub fn as_nix() -> String {
-    let mut d = crate::prefs::load();
+    // (as you set them: game mode's stripping isn't yours to keep (#28))
+    let mut d = crate::prefs::load_raw();
     for p in yours() { drop_path(&mut d, p); }
     format!("programs.monolith.settings = {};\n", nix_value(&d, 1))
 }
@@ -273,5 +485,49 @@ mod nix_tests {
         // (a whole float stays a float in Nix: written with ".0")
         assert_eq!(nix_value(&json!(2.0), 1), "2.0");
         assert!(nix_value(&json!(1e300), 1).ends_with(".0"));
+    }
+}
+
+#[cfg(test)]
+mod full_tests {
+    use super::*;
+
+    /// Bedrock's settings come back from a full profile, but the screens stay as they are now
+    #[test]
+    fn bedrock_keeps_this_pcs_screens() {
+        let from = "# mine\n[general]\nmode = \"tiling\"\n\n[output.DP-1]\nposition = [0, 0]\n\n[keybinds]\n\"Super+Q\" = \"close\"\n";
+        let now = "[general]\nmode = \"scrolling\"\n\n[output.DP-1]\nposition = [0, 1080]\n\n[output.HDMI-A-1]\nenabled = false\n";
+        let out = bedrock_merged(from, now);
+        assert!(out.contains("mode = \"tiling\""));
+        assert!(out.contains("\"Super+Q\" = \"close\""));
+        assert!(out.contains("position = [0, 1080]"));
+        assert!(!out.contains("position = [0, 0]"));
+        assert!(out.contains("[output.HDMI-A-1]"));
+        assert!(out.starts_with("# mine\n"));
+    }
+
+    /// every font a profile names, once each
+    #[test]
+    fn fonts_named_in_a_profile() {
+        let v = json!({ "theme": { "font": "Inter" }, "bar": { "ws": { "font": "Fira Sans" } }, "widgets": [{ "o": { "font": "Inter" } }, { "o": { "clockFont": "Lobster" } }], "x": { "font": "" } });
+        let mut f = Vec::new();
+        fonts_in(&v, &mut f);
+        f.sort();
+        assert_eq!(f, vec!["Fira Sans", "Inter", "Lobster"]);
+    }
+
+    /// a restore takes Monolith's settings only: {} or someone else's JSON is refused (#21)
+    #[test]
+    fn restore_refuses_what_isnt_monolith() {
+        assert!(restorable(&json!({})).is_err());
+        assert!(restorable(&json!({ "name": "x", "version": 2 })).is_err());
+        assert!(restorable(&json!({ "data": {} })).is_err());
+        assert!(restorable(&json!([1, 2])).is_err());
+        let (d, mine) = restorable(&json!({ "theme": { "style": "aero" } })).unwrap();
+        assert!(mine && d["theme"]["style"] == "aero");
+        let (_, mine) = restorable(&json!({ "name": "Gaming", "data": { "bar": {} } })).unwrap();
+        assert!(!mine);
+        let (_, mine) = restorable(&json!({ "monolith": "backup", "data": { "bar": {} } })).unwrap();
+        assert!(mine);
     }
 }

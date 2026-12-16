@@ -27,16 +27,34 @@ pub static LIVE: Mutex<Vec<(String, String, Option<Pixmap>)>> = Mutex::new(Vec::
 #[derive(Clone, Debug)]
 pub struct Entry { pub id: i32, pub label: String, pub enabled: bool, pub separator: bool, pub toggle: Option<bool>, pub depth: u8 }
 
-pub enum Out { Items(Vec<Item>), Menu { key: String, entries: Vec<Entry> } }
+/// `req`: the click it answers (see `ask`)
+pub enum Out { Items(Vec<Item>), Menu { key: String, entries: Vec<Entry>, req: u64 } }
 
 pub enum Ev {
     Add(String, String),
-    Changed(String, String),
+    /// a signal from an item: its sender, its path, whether it was NewIcon
+    Changed(String, String, bool),
     Gone(String),
-    Activate { key: String, x: i32, y: i32 },
-    OpenMenu { key: String },
+    /// a well-known name taken by a connection (its new owner)
+    Owner(String, String),
+    Activate { key: String, x: i32, y: i32, req: u64 },
+    OpenMenu { key: String, x: i32, y: i32, req: u64 },
     Click { key: String, id: i32 },
+    /// (an app's thread: what it read of its item)
+    Read { bus: String, path: String, owner: String, item: Option<Item> },
 }
+
+/// the clicks on icons, counted: a menu opens only for the last one. Two quick clicks on two
+/// icons both moved the menu's place, and the first app's reply opened its menu by the second's
+/// icon, even on another screen (#400)
+static REQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// a click on an icon (right: its menu) as the event the tray takes, numbered
+pub fn ask(key: String, right: bool, x: i32, y: i32) -> Ev {
+    let req = REQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    if right { Ev::OpenMenu { key, x, y, req } } else { Ev::Activate { key, x, y, req } }
+}
+/// whether a menu's reply is for the last click (an older one is dropped)
+pub fn latest(req: u64) -> bool { REQ.load(std::sync::atomic::Ordering::SeqCst) == req }
 
 struct Watcher { tx: StdSender<Ev>, list: Arc<Mutex<Vec<String>>> }
 
@@ -59,11 +77,18 @@ impl Watcher {
 
 struct Known { bus: String, path: String, owner: String, menu: Option<String>, item_is_menu: bool }
 
+/// an app's item as the tray's own thread knows it: what talks to it is its own thread (`app`)
+struct Reg { bus: String, path: String, owner: String, jobs: StdSender<Job> }
+
+/// what an app's thread does, in the order asked
+enum Job { Read { icon: bool }, Activate { x: i32, y: i32, req: u64 }, OpenMenu { x: i32, y: i32, req: u64 }, Click { id: i32 } }
+
 /// the tray, for good: `ev_rx` takes what happens (registrations, the shell's clicks), `tx` gets
 /// the icons and the menus. False when the watcher's name is someone else's (a tray already there)
 pub fn run(tx: Sender<Out>, ev_tx: StdSender<Ev>, ev_rx: Receiver<Ev>, text_hex: String) -> bool {
     let list = Arc::new(Mutex::new(Vec::new()));
-    let conn = match zbus::blocking::connection::Builder::session().and_then(|b| b.name(WATCHER)).and_then(|b| b.serve_at(WATCHER_PATH, Watcher { tx: ev_tx.clone(), list: list.clone() })).and_then(|b| b.build()) {
+    // (an app's calls given 5 s: one that never answers holds up only its own thread (#408))
+    let conn = match zbus::blocking::connection::Builder::session().map(|b| b.method_timeout(std::time::Duration::from_secs(5))).and_then(|b| b.name(WATCHER)).and_then(|b| b.serve_at(WATCHER_PATH, Watcher { tx: ev_tx.clone(), list: list.clone() })).and_then(|b| b.build()) {
         Ok(c) => c,
         Err(e) => { eprintln!("tray: not taken ({e})"); return false; }
     };
@@ -77,72 +102,126 @@ pub fn run(tx: Sender<Out>, ev_tx: StdSender<Ev>, ev_rx: Receiver<Ev>, text_hex:
                 let h = m.header();
                 if kind == 0 {
                     let (Some(s), Some(p)) = (h.sender(), h.path()) else { continue };
-                    if t.send(Ev::Changed(s.to_string(), p.to_string())).is_err() { return; }
+                    let icon = h.member().is_some_and(|m| m.as_str() == "NewIcon");
+                    if t.send(Ev::Changed(s.to_string(), p.to_string(), icon)).is_err() { return; }
                 } else if let Ok((name, _old, new)) = m.body().deserialize::<(String, String, String)>() {
-                    if new.is_empty() && t.send(Ev::Gone(name)).is_err() { return; }
+                    if new.is_empty() { if t.send(Ev::Gone(name)).is_err() { return; } }
+                    // (an app's name taken again: its new owner, so its signals are known (#412))
+                    else if !name.starts_with(':') && t.send(Ev::Owner(name, new)).is_err() { return; }
                 }
             }
         });
     }
+    // (each app's calls on a thread of its own, in the order asked: one slow app held up every
+    // other icon's clicks, and one that had gone stayed shown until it answered (#408))
+    let icons = Arc::new(Mutex::new(crate::icons::Icons::new(&text_hex)));
     std::thread::spawn(move || {
-        let mut icons = crate::icons::Icons::new(&text_hex);
-        let mut known: Vec<Known> = Vec::new();
+        let mut known: Vec<Reg> = Vec::new();
         let mut shown: HashMap<String, Item> = HashMap::new();
-        let send_items = |known: &Vec<Known>, shown: &HashMap<String, Item>, tx: &Sender<Out>| {
-            let items = known.iter().filter_map(|k| shown.get(&key(k))).cloned().collect();
+        let send_items = |known: &Vec<Reg>, shown: &HashMap<String, Item>, tx: &Sender<Out>| {
+            let items = known.iter().filter_map(|k| shown.get(&format!("{}{}", k.bus, k.path))).cloned().collect();
             tx.send(Out::Items(items)).is_ok()
         };
+        let find = |known: &Vec<Reg>, k: &str| known.iter().position(|i| format!("{}{}", i.bus, i.path) == k);
         for ev in ev_rx {
             match ev {
                 Ev::Add(bus, path) => {
-                    let owner = owner_of(&conn, &bus);
                     known.retain(|k| !(k.bus == bus && k.path == path));
-                    let mut k = Known { bus, path, owner, menu: None, item_is_menu: false };
-                    if let Some(i) = read(&conn, &mut k, &mut icons) { shown.insert(key(&k), i); }
-                    known.push(k);
+                    let jobs = app(conn.clone(), bus.clone(), path.clone(), icons.clone(), ev_tx.clone(), tx.clone());
+                    let _ = jobs.send(Job::Read { icon: false });
+                    known.push(Reg { bus, path, owner: String::new(), jobs });
                     if let Ok(mut l) = list.lock() { *l = known.iter().map(|k| format!("{}{}", k.bus, k.path)).collect(); }
                     let _ = conn.emit_signal(None::<&str>, WATCHER_PATH, WATCHER, "StatusNotifierItemRegistered", &(known.last().map(|k| format!("{}{}", k.bus, k.path)).unwrap_or_default(),));
+                }
+                Ev::Read { bus, path, owner, item } => {
+                    // (gone meanwhile: nothing)
+                    let Some(k) = known.iter_mut().find(|k| k.bus == bus && k.path == path) else { continue };
+                    if !owner.is_empty() { k.owner = owner; }
+                    if let Some(i) = item { shown.insert(format!("{bus}{path}"), i); }
                     if !send_items(&known, &shown, &tx) { return; }
                 }
-                Ev::Changed(sender, path) => {
-                    let mut changed = false;
-                    for k in known.iter_mut().filter(|k| k.path == path && (k.owner == sender || k.bus == sender)) {
-                        if let Some(i) = read(&conn, k, &mut icons) { shown.insert(key(k), i); changed = true; }
+                Ev::Changed(sender, path, icon) => {
+                    // (one whose owner couldn't be found when it came: read again, which looks for it
+                    // again. Its signals were refused for good (#412))
+                    for k in known.iter().filter(|k| k.path == path && (k.owner == sender || k.bus == sender || k.owner.is_empty())) {
+                        let _ = k.jobs.send(Job::Read { icon });
                     }
-                    if changed && !send_items(&known, &shown, &tx) { return; }
+                }
+                Ev::Owner(name, new) => {
+                    for k in known.iter_mut().filter(|k| k.bus == name) { k.owner = new.clone(); let _ = k.jobs.send(Job::Read { icon: true }); }
                 }
                 Ev::Gone(name) => {
                     let before = known.len();
-                    known.retain(|k| { let gone = k.bus == name || k.owner == name; if gone { shown.remove(&key(k)); } !gone });
+                    known.retain(|k| { let gone = k.bus == name || k.owner == name; if gone { shown.remove(&format!("{}{}", k.bus, k.path)); } !gone });
                     if known.len() != before {
                         if let Ok(mut l) = list.lock() { *l = known.iter().map(|k| format!("{}{}", k.bus, k.path)).collect(); }
                         if !send_items(&known, &shown, &tx) { return; }
                     }
                 }
-                Ev::Activate { key: k, x, y } => {
-                    let Some(it) = known.iter().find(|i| key(i) == k) else { continue };
-                    // (an item that's only a menu: its menu)
-                    if it.item_is_menu || item(&conn, it).and_then(|p| p.call_method("Activate", &(x, y)).ok()).is_none() {
-                        if let Some(entries) = menu(&conn, it) { let _ = tx.send(Out::Menu { key: k, entries }); }
-                    }
-                }
-                Ev::OpenMenu { key: k } => {
-                    let Some(it) = known.iter().find(|i| key(i) == k) else { continue };
-                    if let Some(entries) = menu(&conn, it) { let _ = tx.send(Out::Menu { key: k, entries }); }
-                    else { let _ = item(&conn, it).and_then(|p| p.call_method("ContextMenu", &(0i32, 0i32)).ok()); }
-                }
-                Ev::Click { key: k, id } => {
-                    let Some(it) = known.iter().find(|i| key(i) == k) else { continue };
-                    let Some(m) = it.menu.as_ref() else { continue };
-                    if let Ok(p) = Proxy::new(&conn, it.bus.as_str(), m.as_str(), "com.canonical.dbusmenu") {
-                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0);
-                        let _ = p.call_method("Event", &(id, "clicked", Value::from(""), now));
-                    }
-                }
+                Ev::Activate { key: k, x, y, req } => { if let Some(i) = find(&known, &k) { let _ = known[i].jobs.send(Job::Activate { x, y, req }); } }
+                Ev::OpenMenu { key: k, x, y, req } => { if let Some(i) = find(&known, &k) { let _ = known[i].jobs.send(Job::OpenMenu { x, y, req }); } }
+                Ev::Click { key: k, id } => { if let Some(i) = find(&known, &k) { let _ = known[i].jobs.send(Job::Click { id }); } }
             }
         }
     });
     true
+}
+
+/// an app's thread: its item read, its clicks and its menu, one after another; it ends when the
+/// app is gone (the tray lets go of its end)
+fn app(conn: Connection, bus: String, path: String, icons: Arc<Mutex<crate::icons::Icons>>, back: StdSender<Ev>, out: Sender<Out>) -> StdSender<Job> {
+    let (jtx, jrx) = std::sync::mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        let mut k = Known { bus, path, owner: String::new(), menu: None, item_is_menu: false };
+        // (the menu shown last: its path and its rows, for a click on it (#401))
+        let mut last: Option<(String, Vec<Entry>)> = None;
+        for job in jrx {
+            match job {
+                Job::Read { icon } => {
+                    k.owner = owner_of(&conn, &k.bus);
+                    let item = read(&conn, &mut k, &icons, icon);
+                    if back.send(Ev::Read { bus: k.bus.clone(), path: k.path.clone(), owner: k.owner.clone(), item }).is_err() { return; }
+                }
+                Job::Activate { x, y, req } => {
+                    // (an item that's only a menu: its menu)
+                    if k.item_is_menu || item(&conn, &k).and_then(|p| p.call_method("Activate", &(x, y)).ok()).is_none() { open(&conn, &k, &out, &mut last, x, y, req); }
+                }
+                Job::OpenMenu { x, y, req } => open(&conn, &k, &out, &mut last, x, y, req),
+                Job::Click { id } => click(&conn, &k, &last, id),
+            }
+        }
+    });
+    jtx
+}
+
+/// an item's menu shown; none (no menu, or nothing in it to pick): its own, ContextMenu. A left
+/// click on a menu-only item whose menu failed did nothing, and an empty menu was dropped (#406)
+#[allow(clippy::too_many_arguments)]
+fn open(conn: &Connection, k: &Known, out: &Sender<Out>, last: &mut Option<(String, Vec<Entry>)>, x: i32, y: i32, req: u64) {
+    match menu(conn, k, true).filter(|e| e.iter().any(|e| !e.separator)) {
+        Some(entries) => {
+            *last = Some((k.menu.clone().unwrap_or_default(), entries.clone()));
+            let _ = out.send(Out::Menu { key: key(k), entries, req });
+        }
+        None => { let _ = item(conn, k).and_then(|p| p.call_method("ContextMenu", &(x, y)).ok()); }
+    }
+}
+
+/// a row of the menu shown picked: sent only while the app's menu still has that row there, as it
+/// was shown. A menu changed under it (another path, its ids given to other rows) got the click
+/// for whatever has that id now (#401)
+fn click(conn: &Connection, k: &Known, last: &Option<(String, Vec<Entry>)>, id: i32) {
+    let (Some(m), Some((was_path, rows))) = (k.menu.as_ref(), last.as_ref()) else { return };
+    let Some(was) = rows.iter().find(|e| e.id == id) else { return };
+    let now = if m == was_path { menu(conn, k, false) } else { None };
+    if !now.is_some_and(|now| now.iter().any(|e| e.id == id && e.label == was.label && e.enabled && !e.separator)) {
+        eprintln!("tray: \"{}\" changed in the app's menu before it was picked: not sent", was.label);
+        return;
+    }
+    if let Ok(p) = Proxy::new(conn, k.bus.as_str(), m.as_str(), "com.canonical.dbusmenu") {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0);
+        let _ = p.call_method("Event", &(id, "clicked", Value::from(""), now));
+    }
 }
 
 fn key(k: &Known) -> String { format!("{}{}", k.bus, k.path) }
@@ -158,7 +237,8 @@ fn item<'a>(conn: &'a Connection, k: &'a Known) -> Option<Proxy<'a>> {
 }
 
 /// an item's title, status and icon (its themed name, its own theme folder, else its pixels)
-fn read(conn: &Connection, k: &mut Known, icons: &mut crate::icons::Icons) -> Option<Item> {
+/// `fresh`: its icon changed (NewIcon): read again, not the one kept for its name (#409)
+fn read(conn: &Connection, k: &mut Known, icons: &Mutex<crate::icons::Icons>, fresh: bool) -> Option<Item> {
     let p = Proxy::new(conn, k.bus.clone(), k.path.clone(), "org.kde.StatusNotifierItem").ok()?;
     let s = |n: &str| p.get_property::<String>(n).unwrap_or_default();
     let (title, status, name, theme) = (s("Title"), s("Status"), s("IconName"), s("IconThemePath"));
@@ -175,14 +255,41 @@ fn read(conn: &Connection, k: &mut Known, icons: &mut crate::icons::Icons) -> Op
     k.item_is_menu = item_is_menu;
     let mut icon = None;
     if !name.is_empty() {
+        let Ok(mut icons) = icons.lock() else { return None };
+        // (an app that writes its icon's file again under the same name: the kept picture, or a
+        // file not found before, went on being shown (#409))
+        if fresh { icons.forget(&name, ICON_PX); }
         if !theme.is_empty() {
             icon = ["svg", "png"].iter().map(|e| std::path::PathBuf::from(format!("{theme}/{name}.{e}"))).find(|p| p.is_file())
-                .and_then(|f| icons.get(&f.to_string_lossy(), ICON_PX).cloned());
+                .and_then(|f| { let f = f.to_string_lossy().to_string(); if fresh { icons.forget(&f, ICON_PX); } icons.get(&f, ICON_PX).cloned() });
         }
         if icon.is_none() { icon = icons.get(&name, ICON_PX).cloned(); }
     }
     if icon.is_none() { if let Some(list) = &pixmap_list { icon = pixels(list); } }
+    // (no picture at all: a plain app icon, else a drawn one, so the cell that can be clicked
+    // shows something (#410))
+    if icon.is_none() {
+        if let Ok(mut icons) = icons.lock() { icon = ["application-x-executable", "applications-other", "application-default-icon"].iter().find_map(|n| icons.get(n, ICON_PX).cloned()); }
+    }
+    if icon.is_none() { icon = placeholder(); }
     Some(Item { key: key(k), id, title, icon, passive: status == "Passive" })
+}
+
+/// a rounded square with a dot in it, in grey: an app that gave no picture
+fn placeholder() -> Option<Pixmap> {
+    let mut pm = Pixmap::new(ICON_PX, ICON_PX)?;
+    let n = ICON_PX as f32;
+    let mut paint = tiny_skia::Paint::default();
+    paint.anti_alias = true;
+    paint.set_color_rgba8(160, 160, 160, 230);
+    let mut pb = tiny_skia::PathBuilder::new();
+    let (a, b, r) = (n * 0.12, n * 0.88, n * 0.2);
+    pb.move_to(a + r, a); pb.line_to(b - r, a); pb.quad_to(b, a, b, a + r); pb.line_to(b, b - r); pb.quad_to(b, b, b - r, b);
+    pb.line_to(a + r, b); pb.quad_to(a, b, a, b - r); pb.line_to(a, a + r); pb.quad_to(a, a, a + r, a); pb.close();
+    let stroke = tiny_skia::Stroke { width: n * 0.08, ..Default::default() };
+    if let Some(path) = pb.finish() { pm.stroke_path(&path, &paint, &stroke, tiny_skia::Transform::identity(), None); }
+    if let Some(dot) = tiny_skia::PathBuilder::from_circle(n / 2.0, n / 2.0, n * 0.12) { pm.fill_path(&dot, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None); }
+    Some(pm)
 }
 
 /// the pixels an app sends (ARGB32, big-endian), the size nearest the one drawn, as B, G, R, A
@@ -198,25 +305,40 @@ fn pixels(list: &[(i32, i32, Vec<u8>)]) -> Option<Pixmap> {
         // (premultiplied, red and blue swapped for the buffers)
         px[0] = (b * a / 255) as u8; px[1] = (g * a / 255) as u8; px[2] = (r * a / 255) as u8; px[3] = a as u8;
     }
-    if *w as u32 == ICON_PX { return Some(src); }
+    // (kept as it came only when it's the square drawn: a 36 × 72 one was kept, and the bar,
+    // which scales by the width, drew it twice as tall over the icons by it. Others fitted in the
+    // square, in its middle (#411))
+    if *w as u32 == ICON_PX && *h as u32 == ICON_PX { return Some(src); }
     let mut out = Pixmap::new(ICON_PX, ICON_PX)?;
     let k = ICON_PX as f32 / (*w).max(*h) as f32;
-    out.draw_pixmap(0, 0, src.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, tiny_skia::Transform::from_scale(k, k), None);
+    let (dx, dy) = ((ICON_PX as f32 - *w as f32 * k) / 2.0, (ICON_PX as f32 - *h as f32 * k) / 2.0);
+    out.draw_pixmap(0, 0, src.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, dx, dy), None);
     Some(out)
 }
 
-/// an item's menu, flattened (a submenu's entries indented under it)
-fn menu(conn: &Connection, k: &Known) -> Option<Vec<Entry>> {
+/// an item's menu, flattened (a submenu's entries indented under it). `show`: told it's about to be
+/// shown, its submenus too, and read again when one of them says it changed: an app that fills a
+/// submenu only when asked showed it empty (#404)
+fn menu(conn: &Connection, k: &Known, show: bool) -> Option<Vec<Entry>> {
     let m = k.menu.as_ref()?;
     let p = Proxy::new(conn, k.bus.as_str(), m.as_str(), "com.canonical.dbusmenu").ok()?;
-    let _ = p.call_method("AboutToShow", &(0i32,));
-    let (_rev, layout): (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>)) = p.call("GetLayout", &(0i32, -1i32, Vec::<String>::new())).ok()?;
-    let mut out = Vec::new();
-    for child in &layout.2 { walk(child, 0, &mut out); }
-    Some(out)
+    if show { let _ = p.call_method("AboutToShow", &(0i32,)); }
+    let get = || -> Option<(Vec<Entry>, Vec<i32>)> {
+        let (_rev, layout): (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>)) = p.call("GetLayout", &(0i32, -1i32, Vec::<String>::new())).ok()?;
+        let (mut out, mut subs) = (Vec::new(), Vec::new());
+        for child in &layout.2 { walk(child, 0, true, &mut out, &mut subs); }
+        Some((out, subs))
+    };
+    let (out, subs) = get()?;
+    if !show || subs.is_empty() { return Some(out); }
+    let mut again = false;
+    for id in subs.iter().take(16) { again |= p.call::<_, _, bool>("AboutToShow", &(*id,)).unwrap_or(false); }
+    if again { get().map(|g| g.0) } else { Some(out) }
 }
 
-fn walk(v: &Value, depth: u8, out: &mut Vec<Entry>) {
+/// `on`: its parents can be picked (a submenu that can't is the same for all in it (#403));
+/// `subs`: the submenus met
+fn walk(v: &Value, depth: u8, on: bool, out: &mut Vec<Entry>, subs: &mut Vec<i32>) {
     let v = if let Value::Value(inner) = v { inner.as_ref() } else { v };
     let Value::Structure(s) = v else { return };
     let f = s.fields();
@@ -233,13 +355,19 @@ fn walk(v: &Value, depth: u8, out: &mut Vec<Entry>) {
     // ("_File": the underscore marks a shortcut letter; "__" is one underscore)
     let label = label.replace("__", "\u{1}").replace('_', "").replace('\u{1}', "_");
     let separator = matches!(props.get("type"), Some(Value::Str(t)) if t.as_str() == "separator");
-    let enabled = !matches!(props.get("enabled"), Some(Value::Bool(false)));
+    let enabled = on && !matches!(props.get("enabled"), Some(Value::Bool(false)));
     let toggle = match (props.get("toggle-type"), props.get("toggle-state")) {
         (Some(Value::Str(t)), Some(Value::I32(st))) if !t.is_empty() => Some(*st == 1),
         _ => None,
     };
+    let sub = matches!(props.get("children-display"), Some(Value::Str(t)) if t.as_str() == "submenu");
+    if sub { subs.push(*id); }
+    let at = out.len();
     if separator || !label.is_empty() { out.push(Entry { id: *id, label, enabled, separator, toggle, depth }); }
-    if let Value::Array(children) = &f[2] { for c in children.iter() { walk(c, depth + 1, out); } }
+    if let Value::Array(children) = &f[2] { for c in children.iter() { walk(c, depth + 1, enabled, out, subs); } }
+    // (a submenu with nothing in it: shown, but not to be picked; one with rows is their heading,
+    // menu::paint)
+    if sub && out.len() == at + 1 { out[at].enabled = false; }
 }
 
 #[cfg(test)]

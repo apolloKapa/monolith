@@ -18,6 +18,10 @@ pub struct Lyrics {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Word { pub t: f32, pub text: String, pub space: bool }
 
+/// a recording's lyrics key: artist, title and where it plays from. Two recordings of one song
+/// (the album's, a live one) shared one key, and the first one's timings stayed (#155)
+pub fn key_of(m: &crate::widgets::Media) -> String { format!("{}\u{1}{}\u{1}{}", m.artist, m.title, m.url) }
+
 /// the shell's key for a song's picked file: djb2-xor over the UTF-16 of "artist\u{1}title"
 fn hash(t: &str) -> String {
     let mut h: u32 = 5381;
@@ -53,14 +57,25 @@ pub fn parse_full(lrc: &str) -> (Vec<(f32, String)>, Vec<Vec<Word>>) {
                 (None, '<') => tag = Some(String::new()),
                 (Some(tg), '>') => {
                     let t = stamp(tg);
+                    // (not a time: the words as written, "<3" and all. They went (#157))
+                    let Some(t) = t else {
+                        let lit = format!("<{tg}>");
+                        tag = None;
+                        text.push_str(&lit); if let Some((_, w)) = &mut cur { w.push_str(&lit); }
+                        continue;
+                    };
                     tag = None;
                     if let Some((wt, wtext)) = cur.take() { if !wtext.trim().is_empty() { words.push(Word { t: wt, text: wtext.trim().to_string(), space: wtext.ends_with(char::is_whitespace) }); } }
-                    if let Some(t) = t { cur = Some((t, String::new())); }
+                    cur = Some((t, String::new()));
                 }
+                // (a "<" inside what looked like a stamp: the first one was a letter)
+                (Some(tg), '<') => { let lit = format!("<{tg}"); text.push_str(&lit); if let Some((_, w)) = &mut cur { w.push_str(&lit); } tg.clear(); }
                 (Some(tg), c) => tg.push(c),
                 (None, c) => { text.push(c); if let Some((_, w)) = &mut cur { w.push(c); } }
             }
         }
+        // (a "<" never closed: kept as typed, with what followed)
+        if let Some(tg) = tag.take() { let lit = format!("<{tg}"); text.push_str(&lit); if let Some((_, w)) = &mut cur { w.push_str(&lit); } }
         if let Some((wt, wtext)) = cur.take() { if !wtext.trim().is_empty() { words.push(Word { t: wt, text: wtext.trim().to_string(), space: true }); } }
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         // (word times belong to one stamp's line: a line sung several times has none)
@@ -446,13 +461,33 @@ fn lrclib(path: &str) -> Option<serde_json::Value> {
 
 /// a song's name without what marks a version of it ("Song - Sped Up", "Song (2011 Remaster)",
 /// "Song [Live]" are all "Song"): the name its other uploads go by
-fn plain_title(t: &str) -> String {
+fn plain_title(t: &str, artist: &str) -> String {
     let mut out = String::new();
     let mut depth = 0;
     for c in t.chars() {
         match c { '(' | '[' => depth += 1, ')' | ']' => depth = (depth - 1).max(0), _ if depth == 0 => out.push(c), _ => {} }
     }
-    let out = out.split(" - ").next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    // (a video's title naming its artist: "ARTIST - SONG" kept the artist (the part before the
+    // dash) and "SONG 🔥 ARTIST" kept it glued on, and lrclib found nothing for either (#49))
+    let a = artist.trim().to_lowercase();
+    // (the signs between a song and the artist glued to it: dashes, bars, emoji. Not a song's
+    // own ending (? ! ' ")
+    let glue = |c: char| !c.is_alphanumeric() && !"?!'\")".contains(c);
+    if !a.is_empty() {
+        // (by letters, not bytes: a letter's lowercase can be another size)
+        let cs: Vec<char> = out.chars().collect();
+        let n = a.chars().count();
+        let same = |part: &[char]| part.iter().collect::<String>().to_lowercase() == a;
+        if cs.len() > n && same(&cs[..n]) && !cs[n].is_alphanumeric() {
+            let rest = cs[n..].iter().collect::<String>().trim_start_matches(|c: char| glue(c) || c.is_whitespace()).to_string();
+            if !rest.is_empty() { out = rest; }
+        } else if cs.len() > n && same(&cs[cs.len() - n..]) && !cs[cs.len() - n - 1].is_alphanumeric() {
+            let rest = cs[..cs.len() - n].iter().collect::<String>().trim_end_matches(|c: char| glue(c) || c.is_whitespace()).to_string();
+            if !rest.is_empty() { out = rest; }
+        }
+    }
+    let out = [" - ", " – ", " — "].iter().fold(out, |o, d| o.split(d).next().unwrap_or("").to_string()).trim().to_string();
     if out.is_empty() { t.trim().to_string() } else { out }
 }
 
@@ -545,14 +580,16 @@ fn settle(l: &mut Lyrics) {
 /// upload of it that has them (`borrow`), else worked out (`words_of`)
 pub fn fetch(m: &crate::widgets::Media, tell: &mut dyn FnMut(Lyrics)) {
     let key = format!("{}\u{1}{}", m.artist, m.title);
-    let mut out = Lyrics { key: key.clone(), state: State::Missing, ..Default::default() };
+    let mut out = Lyrics { key: key_of(m), state: State::Missing, ..Default::default() };
     // (the song's name goes to lrclib.net: not when Settings has online lyrics off)
     let v: serde_json::Value = (*crate::settings::current()).clone();
     let online = v["lyrics"]["online"].as_bool() != Some(false);
     // the file you picked, or the song's own .lrc
     let song = m.url.strip_prefix("file://").map(|u| percent_decode(u)).unwrap_or_default();
     let beside = std::path::Path::new(&song).with_extension("lrc");
-    for f in [picked(&key).map(std::path::PathBuf::from), (!song.is_empty()).then_some(beside)].into_iter().flatten() {
+    // (the file picked for this recording, else for any with its name)
+    let mine = (!m.url.is_empty()).then(|| picked(&format!("{key}\u{1}{}", m.url))).flatten();
+    for f in [mine.or_else(|| picked(&key)).map(std::path::PathBuf::from), (!song.is_empty()).then_some(beside)].into_iter().flatten() {
         if let Ok(t) = std::fs::read_to_string(&f) {
             if t.trim().is_empty() { continue; }
             (out.lines, out.words) = parse_full(&t);
@@ -590,8 +627,27 @@ pub fn fetch(m: &crate::widgets::Media, tell: &mut dyn FnMut(Lyrics)) {
     // the lines themselves when this song's name had none)
     if !out.lines.is_empty() { let mut now = out.clone(); settle(&mut now); tell(now); }
     let artist = m.artist.split(", ").next().unwrap_or("");
-    let found = lrclib(&format!("search?track_name={}&artist_name={}", enc(&plain_title(&m.title)), enc(artist)));
-    let found: Vec<serde_json::Value> = found.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    // (the name with the artist taken out of it, then as it is (cleaned): the first that finds
+    // the song)
+    let mut names = vec![plain_title(&m.title, artist)];
+    let bare = plain_title(&m.title, "");
+    if !names.contains(&bare) { names.push(bare); }
+    let mut found: Vec<serde_json::Value> = Vec::new();
+    for n in &names {
+        found = lrclib(&format!("search?track_name={}&artist_name={}", enc(n), enc(artist))).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        if !found.is_empty() { break; }
+    }
+    // (a player that doesn't say the length yet: its first upload with times, one with word
+    // times first. The search was never looked at, and the card said there were no lyrics)
+    if out.lines.is_empty() && m.len <= 0.0 {
+        let synced = |x: &&serde_json::Value| x["syncedLyrics"].as_str().is_some_and(|s| !s.trim().is_empty());
+        let pick = found.iter().filter(synced).find(|x| x["hasWordSync"].as_bool() == Some(true)).or_else(|| found.iter().find(synced));
+        if let Some(x) = pick {
+            (out.lines, out.words) = parse_full(x["syncedLyrics"].as_str().unwrap_or(""));
+            if out.plain.is_empty() { out.plain = x["plainLyrics"].as_str().unwrap_or("").to_string(); }
+            if !out.lines.is_empty() { out.state = State::Ok; }
+        }
+    }
     if out.lines.is_empty() && m.len > 0.0 {
         // (the upload as long as ours: the same recording under another name. One with word
         // times before one without, then the nearest in length)
@@ -634,12 +690,16 @@ pub fn fetch(m: &crate::widgets::Media, tell: &mut dyn FnMut(Lyrics)) {
     tell(out);
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() { if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v); i += 3; continue; } }
+        // (two hex digits read as bytes: a slice of the text could cut a letter in two ("%aé") and
+        // take the shell down)
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            if let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("x"), 16) { out.push(v); i += 3; continue; }
+        }
         out.push(b[i]);
         i += 1;
     }
@@ -655,7 +715,8 @@ pub fn index_at(lines: &[(f32, String)], pos: f64) -> Option<usize> {
 
 /// a lyrics file picked for this song (zenity or kdialog), kept as the shell keeps it
 pub fn pick(m: &crate::widgets::Media) -> bool {
-    let key = format!("{}\u{1}{}", m.artist, m.title);
+    // (for this recording when the player says which: a live one and the album one each their own)
+    let key = if m.url.is_empty() { format!("{}\u{1}{}", m.artist, m.title) } else { format!("{}\u{1}{}\u{1}{}", m.artist, m.title, m.url) };
     let o = Command::new("sh").args(["-c", "if command -v zenity >/dev/null; then zenity --file-selection --title='Lyrics for this song' --file-filter='Lyrics (.lrc, .txt) | *.lrc *.LRC *.txt' --file-filter='All files | *'; elif command -v kdialog >/dev/null; then kdialog --title 'Lyrics for this song' --getopenfilename \"$HOME\" 'Lyrics (*.lrc *.txt)'; else notify-send -a Monolith 'No file chooser' 'Install zenity or kdialog to pick a lyrics file'; fi"]).output();
     let Some(path) = o.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|p| !p.is_empty()) else { return false };
     crate::settings::write(&format!("lyrics.files.k{}", hash(&key)), path.into())
@@ -832,10 +893,17 @@ mod word_tests {
 
     #[test]
     fn version_marks_leave_the_name() {
-        assert_eq!(plain_title("Messages from the Stars - Sped Up"), "Messages from the Stars");
-        assert_eq!(plain_title("Yellow (2011 Remaster) [Live]"), "Yellow");
-        assert_eq!(plain_title("(What's the Story) Morning Glory?"), "Morning Glory?");
-        assert_eq!(plain_title("(Intro)"), "(Intro)");
+        assert_eq!(plain_title("Messages from the Stars - Sped Up", ""), "Messages from the Stars");
+        assert_eq!(plain_title("Yellow (2011 Remaster) [Live]", ""), "Yellow");
+        assert_eq!(plain_title("(What's the Story) Morning Glory?", ""), "Morning Glory?");
+        assert_eq!(plain_title("(Intro)", ""), "(Intro)");
+        // (#49: a video's title naming its artist, in front or behind)
+        assert_eq!(plain_title("Rafa Espino - No hay canción que te defina (Lyric Vídeo)", "Rafa Espino"), "No hay canción que te defina");
+        assert_eq!(plain_title("NO QUERÍA ACORDARME 🔥 Brock Ansiolitiko [Incendio]", "Brock Ansiolitiko"), "NO QUERÍA ACORDARME");
+        assert_eq!(plain_title("Messages from the Stars - Sped Up", "The Midnight"), "Messages from the Stars");
+        assert_eq!(plain_title("Morning Glory?", "Oasis"), "Morning Glory?");
+        // (an artist's name that's only the start of a word isn't cut)
+        assert_eq!(plain_title("Abbaland", "Abba"), "Abbaland");
     }
 
     /// How far the words are from real ones, over uploads lrclib has (MONOLITH_LYRICS_DATA: a
@@ -967,5 +1035,17 @@ mod word_tests {
             println!("told {n} after {:.1} s: {:?}, {} lines, {} with words", t0.elapsed().as_secs_f32(), l.state, l.lines.len(), l.words.iter().filter(|w| !w.is_empty()).count());
             if n > 1 || std::env::var("MONOLITH_LYRICS_ALL").is_ok() { for (i, (at, text)) in l.lines.iter().enumerate().take(24) { if !text.is_empty() { println!("{:7.2} {}", at, l.words[i].iter().map(|w| format!("{}@{:.2}", w.text, w.t - at)).collect::<Vec<_>>().join(" ")); } } }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // (a "<" that isn't a word's time stays as written (#157))
+    #[test]
+    fn less_than_kept() {
+        let (l, _) = super::parse_full("[00:01.00]I <3 you\n[00:02.00]a <b> c\n[00:03.00]<00:03.10>word <00:03.50>two");
+        assert_eq!(l[0].1, "I <3 you");
+        assert_eq!(l[1].1, "a <b> c");
+        assert_eq!(l[2].1, "word two");
     }
 }

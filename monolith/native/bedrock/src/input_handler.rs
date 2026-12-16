@@ -144,6 +144,21 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let keycode = evt.key_code();
         let state = evt.state();
         debug!(?keycode, ?state, "key");
+        // (a key another keyboard holds already: its press and release are that one's. Super let
+        // go on one of two ended it while the other still held it (#713))
+        {
+            let dev = evt.device().id();
+            let held = &mut self.extras.keys_held;
+            let others = held.iter().any(|(d, k)| *k == keycode.raw() && *d != dev);
+            if state == KeyState::Pressed {
+                held.insert((dev, keycode.raw()));
+            } else {
+                held.remove(&(dev, keycode.raw()));
+            }
+            if others {
+                return KeyAction::None;
+            }
+        }
         let serial = SCOUNTER.next_serial();
         let time = Event::time_msec(&evt);
         let mut suppressed_keys = self.suppressed_keys.clone();
@@ -231,6 +246,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 // (Super pressed and let go alone: a tap. Anything else in between (a key, a
                 // click, the wheel), or held long, isn't one)
                 let is_super = matches!(::xkbcommon::xkb::keysym_get_name(keysym).as_str(), "Super_L" | "Super_R");
+                // (a key typed into the shell (the launcher, a menu): what opens next is yours)
+                if let KeyState::Pressed = state {
+                    if matches!(data.seat.get_keyboard().and_then(|k| k.current_focus()), Some(crate::focus::KeyboardFocusTarget::LayerSurface(_))) {
+                        data.wm.user_launch = Some(std::time::Instant::now());
+                    }
+                }
                 if let KeyState::Pressed = state {
                     data.super_tap = (is_super && !modifiers.shift && !modifiers.ctrl && !modifiers.alt && !inhibited).then(std::time::Instant::now);
                 } else if is_super {
@@ -260,14 +281,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     let raw = handle.raw_latin_sym_or_raw_current_sym().unwrap_or(keysym);
                     let shot = inhibited.then(|| data.bind_for(modifiers, raw)).flatten().filter(|a| crate::wm::always_bound(a));
                     if let Some(a) = shot {
-                        suppressed_keys.push(keysym);
+                        suppressed_keys.push(handle.raw_code());
                         FilterResult::Intercept(KeyAction::Wm(a))
                     } else if !inhibited {
+                        // (your own keys first: one set on Ctrl+Alt+BackSpace, or "none" there, wins
+                        // over the built-in quit (#728))
                         let action = process_keyboard_shortcut(*modifiers, keysym)
+                            .filter(|a| !(matches!(a, KeyAction::Quit) && data.wm.quit_key_taken))
                             .or_else(|| data.bind_for(modifiers, raw).map(KeyAction::Wm));
 
+                        // (the key itself (its code), not the symbol it made: Super+Shift+1 made "!",
+                        // and with Shift let go first its release made "1"; "!" stayed held back and
+                        // a later Shift+1 reached the app without its release (#351))
                         if action.is_some() {
-                            suppressed_keys.push(keysym);
+                            suppressed_keys.push(handle.raw_code());
                         }
 
                         action
@@ -277,9 +304,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         FilterResult::Forward
                     }
                 } else {
-                    let suppressed = suppressed_keys.contains(&keysym);
+                    let code = handle.raw_code();
+                    let suppressed = suppressed_keys.contains(&code);
                     if suppressed {
-                        suppressed_keys.retain(|k| *k != keysym);
+                        suppressed_keys.retain(|k| *k != code);
                         FilterResult::Intercept(KeyAction::None)
                     } else {
                         FilterResult::Forward
@@ -287,15 +315,25 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
             })
             .unwrap_or(KeyAction::None);
-        // (Alt+Tab ends when Alt (and Super, for a Super+Tab bound to it) is let go)
+        // (Alt+Tab ends when the modifiers it began with are let go: Alt, Super for a Super+Tab
+        // bound to it, Ctrl for a Ctrl+Tab. Begun with none of them: when Alt and Super are up)
         if self.wm.cycle.is_some() {
             let m = keyboard.modifier_state();
-            if !m.alt && !m.logo {
+            let (c, a, l) = self.wm.cycle_mods;
+            let held = if c || a || l { (c && m.ctrl) || (a && m.alt) || (l && m.logo) } else { m.alt || m.logo };
+            if !held {
                 self.cycle_end();
             }
         }
 
         self.suppressed_keys = suppressed_keys;
+        // (the language changed by the keys themselves (xkb's own Alt+Shift option): the bar told,
+        // as when it's changed by a command (#11: it kept showing the old one))
+        let layout = keyboard.with_xkb_state(self, |ctx| ctx.xkb().lock().unwrap().active_layout().0);
+        if layout != self.wm.kb_layout {
+            self.wm.kb_layout = layout;
+            self.wm.ipc_dirty = true;
+        }
         // (a tap of Super: its action, the key itself handed on as it was)
         // (only in Desktop mode, as the start menu: on the tiling layouts Super is held for keys,
         // and a tap opening the launcher got in the way)
@@ -328,11 +366,47 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let button = evt.button_code();
 
         let state = wl_pointer::ButtonState::from(evt.state());
+        // (a button another mouse holds already: its press and release are that one's; the first
+        // let go of two ended a window drag with the other still held (#731))
+        {
+            let dev = evt.device().id();
+            let held = &mut self.extras.buttons_held;
+            let others = held.iter().any(|(d, b)| *b == button && *d != dev);
+            if wl_pointer::ButtonState::Pressed == state {
+                held.insert((dev, button));
+            } else {
+                held.remove(&(dev, button));
+            }
+            if others {
+                return;
+            }
+        }
 
         // (Super with the left or right button: the window moved or resized, not clicked)
         self.extras.idle.notify_activity(&self.seat);
         // (a click: a Super tap is no tap any more)
         self.super_tap = None;
+        // (debug-keys: what a press finds, so "Super+drag does nothing" can be told apart)
+        if wl_pointer::ButtonState::Pressed == state && KEY_TRACE.load(Ordering::Relaxed) {
+            let at = self.pointer.current_location();
+            let mods = self.seat.get_keyboard().map(|k| k.modifier_state().logo);
+            info!(
+                "button {button:#x} at {at:?}: super mod {mods:?}, super key held {}, shell panel under {}, grabbed {}, window under {:?}, locked {}",
+                self.super_held(),
+                self.shell_layer_under(at),
+                self.pointer.is_grabbed(),
+                self.window_under(at).map(|(w, _)| crate::wm::win_id(&w)),
+                self.is_locked()
+            );
+        }
+        // (a click on the shell or on the desktop itself, not in a window: what opens next is
+        // something you started (wm.rs new_window_takes_keys))
+        if wl_pointer::ButtonState::Pressed == state && !self.is_locked() {
+            let at = self.pointer.current_location();
+            if self.shell_layer_under(at) || self.window_under(at).is_none() {
+                self.wm.user_launch = Some(std::time::Instant::now());
+            }
+        }
         // (Desktop mode: a window's edge held, it's resized from there)
         if wl_pointer::ButtonState::Pressed == state
             && !self.is_locked()
@@ -403,14 +477,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 if full.is_some() {
                     let layers = layer_map_for_output(output);
                     if let Some((layer, _, _)) = layer_hit(&layers, location - output_geo.loc.to_f64(), &[WlrLayer::Overlay])
-                        .filter(|(l, _, _)| l.cached_state().keyboard_interactivity != KeyboardInteractivity::None)
+                        .filter(|(l, _, _)| l.cached_state().keyboard_interactivity != KeyboardInteractivity::None || !pass_through(l.namespace()))
                     {
+                        // (one that takes keys gets them; a card that doesn't (the screenshot
+                        // preview) has the click, and the keys stay where they were)
                         let layer = layer.clone();
                         drop(layers);
-                        keyboard.set_focus(self, Some(layer.into()), serial);
+                        if layer.cached_state().keyboard_interactivity != KeyboardInteractivity::None {
+                            keyboard.set_focus(self, Some(layer.into()), serial);
+                        }
                         return;
                     }
                 }
+                // (a dialog of its own over it: that one, below)
+                let full = full.filter(|_| !self.window_under(location).is_some_and(|(w, _)| w.over_full()));
                 if let Some(window) = full
                 {
                     if let Some((_, _)) =
@@ -438,6 +518,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
             if let Some((window, _)) = self.window_under(location) {
                 self.space.raise_element(&window, true);
+                // (in front in the layout's order too: one already focused by hovering kept its
+                // old place there, and the next restack put it behind its neighbour again (#650))
+                let id = crate::wm::win_id(&window);
+                if self.wm.windows.contains_key(&id) {
+                    self.wm.stack.retain(|x| *x != id);
+                    self.wm.stack.push(id);
+                }
                 #[cfg(feature = "xwayland")]
                 if let Some(surface) = window.0.x11_surface() {
                     self.xwm.as_mut().unwrap().raise_window(surface).unwrap();
@@ -468,7 +555,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     fn shell_layer_under(&self, pos: Point<f64, Logical>) -> bool {
         let Some(output) = self.space.outputs().find(|o| self.space.output_geometry(o).is_some_and(|g| g.to_f64().contains(pos))) else { return false };
         let g = self.space.output_geometry(output).unwrap_or_default();
-        layer_hit(&layer_map_for_output(output), pos - g.loc.to_f64(), &[WlrLayer::Overlay, WlrLayer::Top]).is_some()
+        // (a window fullscreen there: the bar and the dock are under it, not under the pointer)
+        let full = output.user_data().get::<FullscreenSurface>().and_then(|f| f.get()).is_some_and(|w| w.fx().is_none());
+        let over: &[WlrLayer] = if full { &[WlrLayer::Overlay] } else { &[WlrLayer::Overlay, WlrLayer::Top] };
+        layer_hit(&layer_map_for_output(output), pos - g.loc.to_f64(), over).is_some()
     }
 
     pub fn surface_under(
@@ -491,7 +581,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let layers = layer_map_for_output(output);
 
         let mut under = None;
-        let full = output.user_data().get::<FullscreenSurface>().and_then(|f| f.get());
+        // (one still growing to the screen is drawn as any window, where it is on its way: found
+        // the same way, below. Taken as at the screen's corner already, a click landed off what
+        // was under the pointer (#458))
+        let full = output.user_data().get::<FullscreenSurface>().and_then(|f| f.get()).filter(|w| w.fx().is_none());
         // (over a fullscreen window: the Overlay panels that take the keyboard (the screen-share
         // picker, the launcher, a menu, a prompt) take the pointer too. They're drawn over it, but
         // the window got every click and none could be picked. Panels that don't take the keys
@@ -500,10 +593,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // Overlay surface under the pointer, its click-catching cover too. Else a click outside
         // the launcher went to the game, the launcher never closed, and the next keys typed
         // went into its search)
+        // (and every other panel drawn over it (the screenshot preview card, a notification): what
+        // can be seen can be clicked. Only Quick access's invisible edge strip leaves the game
+        // its clicks at the screen's edge. A game holding the pointer still (a locked pointer)
+        // never lands on one: the pointer doesn't move)
+        // (its own dialogs, drawn over it: theirs first)
+        let dialog = full.as_ref().and_then(|_| self.window_under(pos)).filter(|(w, _)| w.over_full());
+        let full = full.filter(|_| dialog.is_none());
+        let over_dialog = dialog.is_some();
         let modal = full.is_some() && modal_open(&layers);
         let asking = full.as_ref().and_then(|_| {
             layer_hit(&layers, pos - output_geo.loc.to_f64(), &[WlrLayer::Overlay])
-                .filter(|(l, _, _)| modal || l.cached_state().keyboard_interactivity != KeyboardInteractivity::None)
+                .filter(|(l, _, _)| modal || l.cached_state().keyboard_interactivity != KeyboardInteractivity::None || !pass_through(l.namespace()))
         });
         if let Some((_, surface, loc)) = asking {
             under = Some((PointerFocusTarget::from(surface), loc + output_geo.loc));
@@ -511,16 +612,23 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             .and_then(|w| w.surface_under(pos - output_geo.loc.to_f64(), WindowSurfaceType::ALL))
         {
             under = Some((surface, loc + output_geo.loc));
-        } else if let Some(focus) = layer_hit(&layers, pos - output_geo.loc.to_f64(), &[WlrLayer::Overlay, WlrLayer::Top])
+        } else if let Some(focus) = layer_hit(&layers, pos - output_geo.loc.to_f64(), if over_dialog { &[WlrLayer::Overlay] } else { &[WlrLayer::Overlay, WlrLayer::Top] })
             .map(|(_, surface, loc)| (PointerFocusTarget::from(surface), loc + output_geo.loc))
         {
             under = Some(focus)
         } else if let Some((window, loc)) = self.window_under(pos) {
             // (a zoomed canvas: the point inside the window as it is unzoomed; the place handed
             // with it makes the window see that point, worked out again at every move)
-            let z = self.canvas_zoom_at(pos).unwrap_or(1.0);
+            // (and as drawn: its effect's scale undone too (render.rs), the canvas zoom being one)
             let geo = smithay::desktop::space::SpaceElement::geometry(&window);
-            let local = if z != 1.0 { (pos - (loc + geo.loc).to_f64()).downscale(z) + geo.loc.to_f64() } else { pos - loc.to_f64() };
+            let local = match window.fx().filter(|f| (f.sx - 1.0).abs() > 1e-6 || (f.sy - 1.0).abs() > 1e-6) {
+                Some(f) => {
+                    let origin = (loc + geo.loc).to_f64() + f.anchor;
+                    let d = pos - origin;
+                    origin + Point::from((d.x / f.sx.max(0.01), d.y / f.sy.max(0.01))) - loc.to_f64()
+                }
+                None => pos - loc.to_f64(),
+            };
             if let Some((surface, surf_loc)) = window.surface_under(local, WindowSurfaceType::ALL) {
                 return Some((surface, pos - local + surf_loc.to_f64()));
             }
@@ -607,10 +715,134 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             pointer.frame(self);
         }
     }
+    fn touch_location_transformed<B: InputBackend, E: AbsolutePositionEvent<B>>(
+        &self,
+        evt: &E,
+    ) -> Option<Point<f64, Logical>> {
+        // (the device's own screen when udev says which (WL_OUTPUT): an outside touchscreen's
+        // taps went to the laptop's (#80). Else the built-in one, else the first)
+        let own = self.extras.device_screens.get(&evt.device().id());
+        let output = own
+            .and_then(|n| self.space.outputs().find(|o| o.name() == *n))
+            .or_else(|| self.space.outputs().find(|output| output.name().starts_with("eDP")))
+            .or_else(|| self.space.outputs().next());
+
+        let output = output?;
+        let output_geometry = self.space.output_geometry(output)?;
+
+        let transform = output.current_transform();
+        let size = transform.invert().transform_size(output_geometry.size);
+        Some(
+            transform.transform_point_in(evt.position_transformed(size), &size.to_f64())
+                + output_geometry.loc.to_f64(),
+        )
+    }
+
+    fn on_touch_down<B: InputBackend>(&mut self, evt: B::TouchDownEvent) {
+        let Some(handle) = self.seat.get_touch() else {
+            return;
+        };
+
+        let Some(touch_location) = self.touch_location_transformed(&evt) else {
+            return;
+        };
+
+        // (a finger or a pen is someone there too: they never counted, and a touch-only session
+        // went idle (#79))
+        self.extras.idle.notify_activity(&self.seat);
+        // (Super held while a window is touched: not a tap of Super, as with a click (#730))
+        self.super_tap = None;
+        let serial = SCOUNTER.next_serial();
+        self.update_keyboard_focus(touch_location, serial);
+
+        let under = self.surface_under(touch_location);
+        handle.down(
+            self,
+            under,
+            &DownEvent {
+                slot: evt.slot(),
+                location: touch_location,
+                serial,
+                time: evt.time_msec(),
+            },
+        );
+    }
+    fn on_touch_up<B: InputBackend>(&mut self, evt: B::TouchUpEvent) {
+        let Some(handle) = self.seat.get_touch() else {
+            return;
+        };
+        let serial = SCOUNTER.next_serial();
+        handle.up(
+            self,
+            &UpEvent {
+                slot: evt.slot(),
+                serial,
+                time: evt.time_msec(),
+            },
+        )
+    }
+    fn on_touch_motion<B: InputBackend>(&mut self, evt: B::TouchMotionEvent) {
+        let Some(handle) = self.seat.get_touch() else {
+            return;
+        };
+        let Some(touch_location) = self.touch_location_transformed(&evt) else {
+            return;
+        };
+        self.extras.idle.notify_activity(&self.seat);
+
+        let under = self.surface_under(touch_location);
+        handle.motion(
+            self,
+            under,
+            &smithay::input::touch::MotionEvent {
+                slot: evt.slot(),
+                location: touch_location,
+                time: evt.time_msec(),
+            },
+        );
+    }
+    fn on_touch_frame<B: InputBackend>(&mut self, _evt: B::TouchFrameEvent) {
+        let Some(handle) = self.seat.get_touch() else {
+            return;
+        };
+        handle.frame(self);
+    }
+    fn on_touch_cancel<B: InputBackend>(&mut self, _evt: B::TouchCancelEvent) {
+        let Some(handle) = self.seat.get_touch() else {
+            return;
+        };
+        handle.cancel(self);
+    }
+
 }
 
 #[cfg(any(feature = "winit", feature = "x11"))]
 impl<BackendData: Backend> AnvilState<BackendData> {
+    /// the mouse moved after a pen: its own pointer picture again, not the pen's brush (#428)
+    pub fn mouse_image_back(&mut self) {
+        if std::mem::take(&mut self.extras.pen_image) {
+            if let Some(i) = self.extras.mouse_image.clone() {
+                self.cursor_status = i;
+            }
+        }
+    }
+
+    /// every key held let go (the window Bedrock runs in lost the keys: their releases go to
+    /// the app that has them now, and Shift stayed held here (#681)). Ones a shortcut took
+    /// weren't the app's: let go without telling it
+    pub fn keys_let_go(&mut self) {
+        let Some(keyboard) = self.seat.get_keyboard() else { return };
+        let suppressed = std::mem::take(&mut self.suppressed_keys);
+        let time = self.clock.now().as_millis();
+        for code in keyboard.pressed_keys() {
+            let serial = SCOUNTER.next_serial();
+            let mine = suppressed.contains(&code);
+            keyboard.input::<(), _>(self, code, KeyState::Released, serial, time, |_, _, _| if mine { FilterResult::Intercept(()) } else { FilterResult::Forward });
+        }
+        self.extras.keys_held.clear();
+        self.super_tap = None;
+    }
+
     pub fn process_input_event_windowed<B: InputBackend>(&mut self, event: InputEvent<B>, output_name: &str) {
         match event {
             InputEvent::Keyboard { event } => match self.keyboard_key_to_action::<B>(event) {
@@ -698,6 +930,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             InputEvent::PointerButton { event } => self.on_pointer_button::<B>(event),
             InputEvent::PointerAxis { event } => self.on_pointer_axis::<B>(event),
+            // (a touchscreen on the host: fingers to the apps as on a real session; they were
+            // dropped here (#682). The seat gets touch at the first one)
+            InputEvent::TouchDown { event } => {
+                if self.seat.get_touch().is_none() {
+                    self.seat.add_touch();
+                }
+                self.on_touch_down::<B>(event)
+            }
+            InputEvent::TouchUp { event } => self.on_touch_up::<B>(event),
+            InputEvent::TouchMotion { event } => self.on_touch_motion::<B>(event),
+            InputEvent::TouchFrame { event } => self.on_touch_frame::<B>(event),
+            InputEvent::TouchCancel { event } => self.on_touch_cancel::<B>(event),
             _ => (), // other events are not handled in anvil (yet)
         }
     }
@@ -754,6 +998,21 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 #[cfg(feature = "udev")]
 impl AnvilState<UdevData> {
     pub fn process_input_event<B: InputBackend>(&mut self, dh: &DisplayHandle, event: InputEvent<B>) {
+        // (the screens turned off (Super+Shift+P, or idle): a key pressed or the mouse, touchpad,
+        // pen or a finger used turns them on again (a key let go doesn't: the one that turned
+        // them off is let go after)
+        if self.wm.screens_off {
+            let woke = match &event {
+                InputEvent::Keyboard { event, .. } => event.state() == KeyState::Pressed,
+                InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. } | InputEvent::PointerButton { .. }
+                | InputEvent::PointerAxis { .. } | InputEvent::TouchDown { .. } | InputEvent::TabletToolProximity { .. }
+                | InputEvent::TabletToolTip { .. } | InputEvent::GestureSwipeBegin { .. } | InputEvent::GesturePinchBegin { .. } => true,
+                _ => false,
+            };
+            if woke {
+                self.screens_power(true);
+            }
+        }
         match event {
             InputEvent::Keyboard { event, .. } => match self.keyboard_key_to_action::<B>(event) {
                 #[cfg(feature = "udev")]
@@ -937,11 +1196,34 @@ impl AnvilState<UdevData> {
                         .tablet_seat()
                         .add_tablet::<Self>(dh, &TabletDescriptor::from(&device));
                 }
-                if device.has_capability(DeviceCapability::Touch) && self.seat.get_touch().is_none() {
-                    self.seat.add_touch();
+                if device.has_capability(DeviceCapability::Touch) {
+                    self.extras.touch_devices.insert(device.id());
+                    if self.seat.get_touch().is_none() {
+                        self.seat.add_touch();
+                    }
+                }
+                // (a touchscreen's or pen display's own screen, as udev names it (WL_OUTPUT))
+                #[cfg(feature = "udev")]
+                if device.has_capability(DeviceCapability::Touch) || device.has_capability(DeviceCapability::TabletTool) {
+                    let screen = device.syspath().and_then(|p| smithay::reexports::udev::Device::from_syspath(&p).ok()).and_then(|d| {
+                        d.property_value("WL_OUTPUT").map(|v| v.to_string_lossy().into_owned())
+                    });
+                    if let Some(screen) = screen {
+                        tracing::info!("{}: on screen {screen}", device.name());
+                        self.extras.device_screens.insert(device.id(), screen);
+                    }
                 }
             }
             InputEvent::DeviceRemoved { device } => {
+                // (its buttons held are let go with it)
+                let id = device.id();
+                self.extras.buttons_held.retain(|(d, _)| *d != id);
+                self.extras.keys_held.retain(|(d, _)| *d != id);
+                self.extras.device_screens.remove(&id);
+                // (the last touchscreen gone: apps no longer offered touch (#711))
+                if self.extras.touch_devices.remove(&id) && self.extras.touch_devices.is_empty() && self.seat.get_touch().is_some() {
+                    self.seat.remove_touch();
+                }
                 if device.has_capability(DeviceCapability::TabletTool) {
                     let tablet_seat = self.seat.tablet_seat();
 
@@ -962,6 +1244,7 @@ impl AnvilState<UdevData> {
     fn on_pointer_move<B: InputBackend>(&mut self, _dh: &DisplayHandle, evt: B::PointerMotionEvent) {
         self.extras.idle.notify_activity(&self.seat);
         self.extras.pointer_moved = true;
+        self.mouse_image_back();
         let mut pointer_location = self.pointer.current_location();
         let serial = SCOUNTER.next_serial();
 
@@ -1047,9 +1330,13 @@ impl AnvilState<UdevData> {
             }
         }
 
+        // (what's under the pointer where it ends up: the one under where it was, handed in with
+        // the new place, left hover and the wheel on the window it had just left (#181). Confined,
+        // it's the game's own surface still)
+        let target = if pointer_confined { under } else { new_under.clone() };
         pointer.motion(
             self,
-            under,
+            target,
             &MotionEvent {
                 location: pointer_location,
                 serial,
@@ -1062,6 +1349,9 @@ impl AnvilState<UdevData> {
         // TODO Anywhere else pointer is moved needs to do this
         if let Some((under, surface_location)) =
             new_under.and_then(|(target, loc)| Some((target.wl_surface()?.into_owned(), loc)))
+                // (only for the one that has the pointer: a window being dragged is under it but
+                // hasn't, and a game's hold taken up again there froze the drag)
+                .filter(|(s, _)| self.pointer.current_focus().and_then(|f| f.wl_surface().map(|x| x.into_owned())).as_ref() == Some(s))
         {
             with_pointer_constraint(&under, &pointer, |constraint| match constraint {
                 Some(constraint) if !constraint.is_active() => {
@@ -1083,6 +1373,7 @@ impl AnvilState<UdevData> {
     ) {
         self.extras.idle.notify_activity(&self.seat);
         self.extras.pointer_moved = true;
+        self.mouse_image_back();
         let serial = SCOUNTER.next_serial();
 
         // (an absolute device spans every screen: the box round them all, wherever they are)
@@ -1109,9 +1400,11 @@ impl AnvilState<UdevData> {
     }
 
     fn on_tablet_tool_axis<B: InputBackend>(&mut self, evt: B::TabletToolAxisEvent) {
+        self.extras.idle.notify_activity(&self.seat);
         let tablet_seat = self.seat.tablet_seat();
 
         if let Some(pointer_location) = self.touch_location_transformed(&evt) {
+            self.extras.pen_at.insert(evt.tool(), pointer_location);
             let pointer = self.pointer.clone();
             let under = self.surface_under(pointer_location);
             let tablet = tablet_seat.get_tablet(&TabletDescriptor::from(&evt.device()));
@@ -1165,10 +1458,12 @@ impl AnvilState<UdevData> {
         dh: &DisplayHandle,
         evt: B::TabletToolProximityEvent,
     ) {
+        self.extras.idle.notify_activity(&self.seat);
         let tablet_seat = self.seat.tablet_seat();
 
         if let Some(pointer_location) = self.touch_location_transformed(&evt) {
             let tool = evt.tool();
+            self.extras.pen_at.insert(tool.clone(), pointer_location);
             tablet_seat.add_tool::<Self>(self, dh, &tool);
 
             let pointer = self.pointer.clone();
@@ -1207,6 +1502,7 @@ impl AnvilState<UdevData> {
     }
 
     fn on_tablet_tool_tip<B: InputBackend>(&mut self, evt: B::TabletToolTipEvent) {
+        self.extras.idle.notify_activity(&self.seat);
         let tool = self.seat.tablet_seat().get_tool(&evt.tool());
 
         if let Some(tool) = tool {
@@ -1215,8 +1511,9 @@ impl AnvilState<UdevData> {
                     let serial = SCOUNTER.next_serial();
                     tool.tip_down(serial, evt.time_msec());
 
-                    // change the keyboard focus
-                    self.update_keyboard_focus(self.pointer.current_location(), serial);
+                    // change the keyboard focus: where the pen is, not the mouse moved off since (#427)
+                    let at = self.extras.pen_at.get(&evt.tool()).copied().unwrap_or_else(|| self.pointer.current_location());
+                    self.update_keyboard_focus(at, serial);
                 }
                 TabletToolTipState::Up => {
                     tool.tip_up(evt.time_msec());
@@ -1340,97 +1637,6 @@ impl AnvilState<UdevData> {
         );
     }
 
-    fn touch_location_transformed<B: InputBackend, E: AbsolutePositionEvent<B>>(
-        &self,
-        evt: &E,
-    ) -> Option<Point<f64, Logical>> {
-        let output = self
-            .space
-            .outputs()
-            .find(|output| output.name().starts_with("eDP"))
-            .or_else(|| self.space.outputs().next());
-
-        let output = output?;
-        let output_geometry = self.space.output_geometry(output)?;
-
-        let transform = output.current_transform();
-        let size = transform.invert().transform_size(output_geometry.size);
-        Some(
-            transform.transform_point_in(evt.position_transformed(size), &size.to_f64())
-                + output_geometry.loc.to_f64(),
-        )
-    }
-
-    fn on_touch_down<B: InputBackend>(&mut self, evt: B::TouchDownEvent) {
-        let Some(handle) = self.seat.get_touch() else {
-            return;
-        };
-
-        let Some(touch_location) = self.touch_location_transformed(&evt) else {
-            return;
-        };
-
-        let serial = SCOUNTER.next_serial();
-        self.update_keyboard_focus(touch_location, serial);
-
-        let under = self.surface_under(touch_location);
-        handle.down(
-            self,
-            under,
-            &DownEvent {
-                slot: evt.slot(),
-                location: touch_location,
-                serial,
-                time: evt.time_msec(),
-            },
-        );
-    }
-    fn on_touch_up<B: InputBackend>(&mut self, evt: B::TouchUpEvent) {
-        let Some(handle) = self.seat.get_touch() else {
-            return;
-        };
-        let serial = SCOUNTER.next_serial();
-        handle.up(
-            self,
-            &UpEvent {
-                slot: evt.slot(),
-                serial,
-                time: evt.time_msec(),
-            },
-        )
-    }
-    fn on_touch_motion<B: InputBackend>(&mut self, evt: B::TouchMotionEvent) {
-        let Some(handle) = self.seat.get_touch() else {
-            return;
-        };
-        let Some(touch_location) = self.touch_location_transformed(&evt) else {
-            return;
-        };
-
-        let under = self.surface_under(touch_location);
-        handle.motion(
-            self,
-            under,
-            &smithay::input::touch::MotionEvent {
-                slot: evt.slot(),
-                location: touch_location,
-                time: evt.time_msec(),
-            },
-        );
-    }
-    fn on_touch_frame<B: InputBackend>(&mut self, _evt: B::TouchFrameEvent) {
-        let Some(handle) = self.seat.get_touch() else {
-            return;
-        };
-        handle.frame(self);
-    }
-    fn on_touch_cancel<B: InputBackend>(&mut self, _evt: B::TouchCancelEvent) {
-        let Some(handle) = self.seat.get_touch() else {
-            return;
-        };
-        handle.cancel(self);
-    }
-
     fn clamp_coords(&self, pos: Point<f64, Logical>) -> Point<f64, Logical> {
         // (the screens wherever they are, side by side, stacked or staggered: on one, the pointer
         // goes where it was moved; past them all, to the nearest point of the nearest screen)
@@ -1501,6 +1707,12 @@ pub fn layer_hit(
 }
 
 /// a menu that holds all the keys (Exclusive, the launcher) shown on this screen's Overlay layer
+/// a panel over a fullscreen window that leaves it its clicks: Quick access's strip along the
+/// screen's edge (unseen; there to open it by pushing the pointer at the edge)
+pub fn pass_through(namespace: &str) -> bool {
+    namespace == "monolith-quick-edge"
+}
+
 pub fn modal_open(layers: &smithay::desktop::LayerMap) -> bool {
     layers.layers().any(|l| {
         l.layer() == WlrLayer::Overlay

@@ -39,40 +39,63 @@ fn run(args: &[&str]) -> Option<Vec<u8>> {
 pub fn sync() { let _ = run(&["sync", &folder()]); }
 
 /// the folder watched (unless software.appimagesAuto is off): an AppImage arriving, leaving or
-/// finished copying is synced a moment later; once a few seconds after the start too
+/// finished copying is synced a moment later; once a few seconds after the start too. The switch
+/// and the folder are looked at again every few seconds: they were read once at the start, so a
+/// new folder kept the old one watched, and turning it on or off did nothing till a restart (#34)
 pub fn watch() {
-    if settings()["software"]["appimagesAuto"].as_bool() == Some(false) { return; }
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(8));
-        let f = folder();
-        let _ = std::fs::create_dir_all(&f);
-        let _ = run(&["sync", &f]);
-        let mut cmd = Command::new("inotifywait");
-        cmd.args(["-m", "-q", "-e", "close_write,moved_to,moved_from,delete", "--format", "%f"]).arg(&f).stdout(Stdio::piped()).stderr(Stdio::null());
-        #[cfg(target_os = "linux")]
-        unsafe { cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
-        let child = cmd.spawn();
-        match child {
-            Ok(mut c) => {
-                let Some(out) = c.stdout.take() else { return };
-                let (tx, rx) = std::sync::mpsc::channel::<()>();
-                std::thread::spawn(move || for l in BufReader::new(out).lines().map_while(Result::ok) { if l.to_lowercase().ends_with(".appimage") && tx.send(()).is_err() { return; } });
-                // (a run of changes, a copy finishing: one sync 1.5 s after the last)
-                loop {
-                    if rx.recv().is_err() { return; }
-                    while rx.recv_timeout(Duration::from_millis(1500)).is_ok() {}
-                    let _ = run(&["sync", &folder()]);
+        // (each watcher's word comes tagged with its folder: one for a folder no longer watched is let go)
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let mut cur: Option<(String, Option<std::process::Child>)> = None;
+        let names = |f: &str| -> Vec<String> { let mut v: Vec<String> = std::fs::read_dir(f).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.to_lowercase().ends_with(".appimage")).collect(); v.sort(); v };
+        let mut seen: Vec<String> = Vec::new();
+        let mut polled = std::time::Instant::now();
+        loop {
+            let want = (settings()["software"]["appimagesAuto"].as_bool() != Some(false)).then(folder);
+            // (the watcher ended (the folder gone, inotifywait killed): started again, it stopped
+            // for good and new AppImages were missed (#708))
+            if let Some((_, Some(c))) = &mut cur { if !matches!(c.try_wait(), Ok(None)) { cur = None; } }
+            if want != cur.as_ref().map(|c| c.0.clone()) {
+                if let Some((_, Some(mut c))) = cur.take() { let _ = c.kill(); let _ = c.wait(); }
+                cur = None;
+                if let Some(f) = want {
+                    let _ = std::fs::create_dir_all(&f);
+                    let _ = run(&["sync", &f]);
+                    let mut cmd = Command::new("inotifywait");
+                    cmd.args(["-m", "-q", "-e", "close_write,moved_to,moved_from,delete", "--format", "%f"]).arg(&f).stdout(Stdio::piped()).stderr(Stdio::null());
+                    #[cfg(target_os = "linux")]
+                    unsafe { cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
+                    let child = cmd.spawn().ok().map(|mut c| {
+                        if let Some(out) = c.stdout.take() {
+                            let (tx, tag) = (tx.clone(), f.clone());
+                            std::thread::spawn(move || for l in BufReader::new(out).lines().map_while(Result::ok) { if l.to_lowercase().ends_with(".appimage") && tx.send(tag.clone()).is_err() { return; } });
+                        }
+                        c
+                    });
+                    seen = names(&f);
+                    polled = std::time::Instant::now();
+                    cur = Some((f, child));
                 }
             }
-            // (no inotifywait: the folder looked at every 30 s)
-            Err(_) => {
-                let names = || -> Vec<String> { let mut v: Vec<String> = std::fs::read_dir(folder()).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.to_lowercase().ends_with(".appimage")).collect(); v.sort(); v };
-                let mut seen = names();
-                loop {
-                    std::thread::sleep(Duration::from_secs(30));
-                    let now = names();
-                    if now != seen { seen = now; let _ = run(&["sync", &folder()]); }
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(from) if cur.as_ref().is_some_and(|c| c.0 == from) => {
+                    // (a run of changes, a copy finishing: one sync 1.5 s after the last)
+                    while rx.recv_timeout(Duration::from_millis(1500)).is_ok() {}
+                    let _ = run(&["sync", &from]);
                 }
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // (no inotifywait: the folder looked at every 30 s)
+                    if let Some((f, None)) = &cur {
+                        if polled.elapsed() >= Duration::from_secs(30) {
+                            polled = std::time::Instant::now();
+                            let now = names(f);
+                            if now != seen { seen = now; let _ = run(&["sync", f]); }
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
             }
         }
     });
@@ -138,7 +161,9 @@ pub struct State {
     /// the list as drawn: gliding to `scroll` after a wheel's notch
     pub glide: crate::draw::Glide,
     /// the row whose Delete was pressed once ("Delete the file?"), and when
-    pub confirm: Option<(usize, std::time::Instant)>,
+    /// Delete pressed once: the row, when, and the file it was for (#706: the list can change under
+    /// it, another one finishing its setup, and the row then be another file's)
+    pub confirm: Option<(usize, std::time::Instant, String)>,
     pub hover: Option<Hit>,
     /// something being dragged over the window, and what's being set up
     pub drop_hover: bool, pub jobs: Vec<Job>,
@@ -284,7 +309,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 else { glyph_f(p, &mut lm, "deployed_code", m + 31.0, ry + rh / 2.0, 26.0, sub, s, false); }
                 // its buttons, from the right: Delete, Add to apps / Remove, Run
                 let mut bx = wl - m - 10.0;
-                let confirming = st.confirm.is_some_and(|(k, t)| k == i && t.elapsed().as_secs() < 4);
+                let confirming = st.confirm.as_ref().is_some_and(|(k, t, f)| *k == i && *f == it.file && t.elapsed().as_secs() < 4);
                 let mut btns: Vec<(String, &str, Hit, bool)> = Vec::new();
                 btns.push((if confirming { "Delete the file?".into() } else { "Delete".into() }, "delete", Hit::Delete(i), false));
                 if it.added { btns.push(("Remove".into(), "", Hit::Remove(i), false)); } else { btns.push(("Add to apps".into(), "", Hit::Add(i), true)); }

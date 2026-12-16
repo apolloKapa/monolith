@@ -228,5 +228,15 @@
  "Enter shows the others, {} picks the next one": "Enter muestra los demás, {} elige el siguiente",
  "System services": "Servicios del sistema",
  "Background services: the admin password prompt (polkit), D-Bus, seatd.": "Servicios en segundo plano: la petición de contraseña de administrador (polkit), D-Bus, seatd.",
- "Anything else Monolith uses that fits none of the groups above.": "Todo lo demás que usa Monolith y no encaja en ninguno de los grupos de arriba."
+ "Anything else Monolith uses that fits none of the groups above.": "Todo lo demás que usa Monolith y no encaja en ninguno de los grupos de arriba.",
+ "Strata": "Strata",
+ "Monolith's own file manager, in your colours and icons. It converts anything: a song into a video, a video small enough to send, photos into one PDF. It opens phones and archives like folders, finds duplicates and shows what fills your disk.": "El gestor de archivos propio de Monolith, con tus colores e iconos. Lo convierte todo: una canción en vídeo, un vídeo lo bastante pequeño para enviarlo, fotos en un solo PDF. Abre móviles y archivos comprimidos como carpetas, encuentra duplicados y muestra qué llena tu disco.",
+ "Install Strata": "Instalar Strata",
+ "Installed: updated along with Monolith, and Mod+E opens it. Off: {} opens folders instead.": "Instalado: se actualiza junto con Monolith y Mod+E lo abre. Desactivado: las carpetas se abren en {}.",
+ "On: installed, and Mod+E and your folders open in it. Off: {} is your file manager instead.": "Activado: se instala, y Mod+E y tus carpetas se abren en él. Desactivado: tu gestor de archivos es {}.",
+ "Vessel": "Vessel",
+ "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "El lanzador de Monolith para los juegos y aplicaciones que tienes fuera de Steam, con tus colores y tu estilo. Ejecuta juegos de Windows con Proton o Wine, cada uno en su propio prefijo, descarga GE-Proton por sí mismo y guarda carátulas y tiempo de juego.",
+ "Install Vessel": "Instalar Vessel",
+ "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "Instalado: se actualiza junto con Monolith. Desactivado: esta vez se deja como está.",
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Activado: se instala y aparece en tu menú de aplicaciones. Desactivado: no se instala; Configuración → Extras puede añadirlo más tarde."
 }

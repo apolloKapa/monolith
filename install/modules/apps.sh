@@ -44,9 +44,10 @@ APP_CATALOG=(
 # what an app brings with it (its helpers: previews, archives, drives)
 app_helpers() {
     case "$1" in
-        # (archives: 7z; PDF previews and pages: poppler; mounting drives: udisks. ffmpeg and
-        # ImageMagick, for sound, video and pictures, are the shell's already)
-        strata) printf '%s\n' 7zip poppler udisks2 ;;
+        # (archives: 7z; PDF previews and pages: poppler; mounting drives: udisks; phones and
+        # cameras: gvfs's MTP and PTP parts. ffmpeg and ImageMagick, for sound, video and
+        # pictures, are the shell's already)
+        strata) printf '%s\n' 7zip poppler udisks2 gvfs-mtp gvfs-gphoto2 ;;
         thunar) printf '%s\n' tumbler ffmpegthumbnailer ;;
     esac
 }

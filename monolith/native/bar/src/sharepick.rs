@@ -37,12 +37,24 @@ pub struct State {
     pub items: Vec<Item>,
     pub tab: usize,
     pub chosen: Option<usize>,
+    /// the main screen's card: the one picked to begin with
+    main: Option<usize>,
     pub hover: Option<Hit>,
     pub last_click: Option<(usize, std::time::Instant)>,
     /// the portal told already (else, gone some other way: told nothing is shared)
     answered: bool,
     mo: Motion,
+    /// the cards scrolled (logical px), and how far they go: more than two rows didn't show, and
+    /// the arrows could still pick one of them (#745)
+    pub scroll: f32,
+    max_scroll: f32,
+    /// when the asking command stops waiting (`monolith share-pick` waits 2 minutes, then takes its
+    /// folder away): a pick after it went nowhere, unsaid (#747)
+    until: std::time::Instant,
 }
+
+/// how long the asking command waits (bin/monolith share-pick: 1200 × 0.1 s), a little less
+const WAIT: std::time::Duration = std::time::Duration::from_secs(115);
 
 impl Drop for State {
     fn drop(&mut self) {
@@ -84,16 +96,28 @@ impl State {
                 Some(Item { line: l.to_string(), kind, name, sub, pic, at: None })
             })
             .collect::<Vec<_>>();
-        let mut st = State { dir: dir.to_path_buf(), items, tab: 0, chosen: None, hover: None, last_click: None, answered: false, mo: Motion::default() };
+        let mut st = State { dir: dir.to_path_buf(), items, tab: 0, chosen: None, main: None, hover: None, last_click: None, answered: false, mo: Motion::default(), scroll: 0.0, max_scroll: 0.0, until: std::time::Instant::now() + WAIT };
         if st.shown().is_empty() && !st.of(1).is_empty() { st.tab = 1; }
-        st.chosen = st.shown().first().copied();
+        st.chosen = st.first();
         st
     }
-    /// where the screens are: (name, logical position, logical size) of each the shell knows
-    pub fn place(&mut self, screens: &[(String, (i32, i32), (i32, i32))]) {
+    /// the card picked to begin with: the main screen, else the first one
+    fn first(&self) -> Option<usize> {
+        let s = self.shown();
+        self.main.filter(|m| s.contains(m)).or(s.first().copied())
+    }
+    /// where the screens are: (name, logical position, logical size) of each the shell knows; the
+    /// main one is picked to begin with (`wanted`, else the biggest, as Bedrock has it: the portal
+    /// lists them in any order, and the first was picked whichever it was)
+    pub fn place(&mut self, screens: &[(String, (i32, i32), (i32, i32))], wanted: Option<&str>) {
         for it in self.items.iter_mut().filter(|i| i.kind == Kind::Screen) {
             it.at = screens.iter().find(|s| s.0 == it.name).map(|s| (s.1 .0, s.1 .1, s.2 .0.max(1), s.2 .1.max(1)));
         }
+        let list: Vec<usize> = self.of(0).into_iter().filter(|&i| self.items[i].at.is_some()).collect();
+        let area = |i: usize| self.items[i].at.map_or(0, |a| a.2 as i64 * a.3 as i64);
+        self.main = list.iter().copied().find(|&i| Some(self.items[i].name.as_str()) == wanted)
+            .or_else(|| list.iter().copied().min_by(|&a, &b| area(b).cmp(&area(a)).then_with(|| self.items[a].name.cmp(&self.items[b].name))));
+        self.chosen = self.first();
     }
     /// the Screens tab as the screens are set out (two or more, each placed): each screen's box in
     /// an area gw×gh, the whole layout scaled to fit it and in its middle
@@ -141,8 +165,18 @@ impl State {
     pub fn set_tab(&mut self, t: usize) {
         if t > 1 || t == self.tab { return; }
         self.tab = t;
-        self.chosen = self.shown().first().copied();
+        self.scroll = 0.0;
+        self.chosen = self.first();
     }
+    /// the wheel over the cards; true when they moved
+    pub fn scroll_by(&mut self, dy: f32) -> bool {
+        let to = (self.scroll + dy).clamp(0.0, self.max_scroll);
+        let moved = (to - self.scroll).abs() > 0.01;
+        self.scroll = to;
+        moved
+    }
+    /// the asking command still waiting for the answer (its folder there, its time not up)
+    pub fn alive(&self) -> bool { !self.answered && std::time::Instant::now() < self.until && self.dir.join("list").exists() }
     /// the arrow keys: the next card that way
     pub fn step(&mut self, d: i32) {
         let s = self.shown();
@@ -150,15 +184,24 @@ impl State {
         let at = self.chosen.and_then(|c| s.iter().position(|x| *x == c)).unwrap_or(0) as i32;
         self.chosen = Some(s[(at + d).clamp(0, s.len() as i32 - 1) as usize]);
     }
-    /// the answer for the portal (nothing: cancelled)
-    pub fn answer(&mut self, share: bool) {
-        if self.answered { return; }
+    /// the answer for the portal (nothing: cancelled). False when it didn't get there: the
+    /// command stopped waiting, or the answer couldn't be written (#747)
+    pub fn answer(&mut self, share: bool) -> bool {
+        if self.answered { return false; }
+        let alive = self.alive();
         self.answered = true;
+        if !alive { return false; }
         let line = if share { self.chosen.and_then(|c| self.items.get(c)).map(|i| i.line.clone()).unwrap_or_default() } else { String::new() };
         let tmp = self.dir.join("answer.tmp");
-        if std::fs::write(&tmp, line + "\n").is_ok() { let _ = std::fs::rename(&tmp, self.dir.join("answer")); }
+        std::fs::write(&tmp, line + "\n").is_ok() && std::fs::rename(&tmp, self.dir.join("answer")).is_ok()
     }
     pub fn moving(&self) -> bool { self.mo.moving }
+}
+
+/// the app asking to share stopped waiting before anything was picked: said so (#747)
+pub fn gone_note() {
+    crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Nothing was shared",
+        "The app asking to share your screen stopped waiting. Ask again from the app."]).spawn());
 }
 
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -217,6 +260,23 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
         p.text_k(&mut pm, msg, (wl / 2.0 - mw / 2.0) * s, (gy + gh / 2.0) * s, 13.0 * s, sub, 0);
     }
     let laid = st.layout(gw, gh);
+    // (the cards past the grid's foot scrolled to, the one picked kept in view (#745))
+    if laid.is_none() {
+        let rows = list.len().div_ceil(COLS) as f32;
+        st.max_scroll = (rows * (CARD_H + 12.0) - 12.0 - gh).max(0.0);
+        if let Some(k) = st.chosen.and_then(|c| list.iter().position(|x| *x == c)) {
+            let top = (k / COLS) as f32 * (CARD_H + 12.0);
+            if top < st.scroll { st.scroll = top; }
+            if top + CARD_H > st.scroll + gh { st.scroll = top + CARD_H - gh; }
+        }
+        st.scroll = st.scroll.clamp(0.0, st.max_scroll);
+    } else { st.max_scroll = 0.0; st.scroll = 0.0; }
+    let sy = st.scroll;
+    // (a card's clickable part: only what shows of it in the grid (#746))
+    let clip = |x: f32, y: f32, w: f32, h: f32| -> Option<(f32, f32, f32, f32)> {
+        let (t, b) = (y.max(gy), (y + h).min(gy + gh));
+        (b - t >= 8.0).then_some((x, t, w, b - t))
+    };
     if let Some(mut layer) = Pixmap::new((gw * s).ceil() as u32, (gh * s).ceil() as u32) {
         {
             let mut lm = layer.as_mut();
@@ -255,12 +315,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
                 if ck > 0.01 {
                     crate::prefs::boxed(&mut lm, x, y, bw, bh, cr, Color::TRANSPARENT, 2.5, alpha(accent, ck * arrive), s);
                 }
-                hits.push((gx + x, gy + y, bw, bh, Hit::Item(ii)));
+                if let Some((hx, hy, hw, hh)) = clip(gx + x, gy + y, bw, bh) { hits.push((hx, hy, hw, hh, Hit::Item(ii))); }
             }
             for (k, &ii) in list.iter().enumerate().filter(|_| laid.is_none()) {
                 let it = &st.items[ii];
-                let (x, y) = ((k % COLS) as f32 * (cw + 12.0), (k / COLS) as f32 * (CARD_H + 12.0));
+                let (x, y) = ((k % COLS) as f32 * (cw + 12.0), (k / COLS) as f32 * (CARD_H + 12.0) - sy);
                 if y > gh { break; }
+                if y + CARD_H < 0.0 { continue; }
                 let arrive = st.mo.arrive(id(&format!("sp-a {}", it.line), st.tab), 0.0, 1.0, (k.min(12) * 35) as f32, 260.0, OUT_CUBIC);
                 let y = y + 12.0 * (1.0 - arrive);
                 let chosen = st.chosen == Some(ii);
@@ -301,7 +362,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
                     let sb = fit(p, &it.sub, 11.5);
                     p.text_k(&mut lm, &sb, (x + 12.0) * s, (y + CARD_H - 14.0) * s, 11.5 * s, alpha(sub, arrive), 0);
                 }
-                hits.push((gx + x, gy + y, cw, CARD_H, Hit::Item(ii)));
+                if let Some((hx, hy, hw, hh)) = clip(gx + x, gy + y, cw, CARD_H) { hits.push((hx, hy, hw, hh, Hit::Item(ii))); }
             }
         }
         pm.draw_pixmap((gx * s).round() as i32, (gy * s).round() as i32, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
@@ -337,6 +398,33 @@ mod tests {
         assert!(super::parse("nonsense").is_none());
     }
 
+    #[test]
+    fn the_main_screen_is_picked_first() {
+        let dir = std::env::temp_dir().join(format!("monolith-sharepick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("list"), "Monitor: DP-2 Samsung\nMonitor: DP-1 LG\nWindow: Firefox (firefox)\n").unwrap();
+        let mut st = super::State::load(&dir);
+        let at = [("DP-2".to_string(), (320, 0), (1920, 1080)), ("DP-1".to_string(), (0, 1080), (2560, 1440))];
+        let name = |st: &super::State| st.chosen.map(|c| st.items[c].name.clone()).unwrap_or_default();
+        // (none set: the biggest; one set: that one; one set that isn't there: the biggest)
+        st.place(&at, None);
+        assert_eq!(name(&st), "DP-1");
+        st.place(&at, Some("DP-2"));
+        assert_eq!(name(&st), "DP-2");
+        st.place(&at, Some("HDMI-A-1"));
+        assert_eq!(name(&st), "DP-1");
+        // (and again after a look at the windows)
+        st.set_tab(1);
+        assert_eq!(name(&st), "Firefox");
+        st.set_tab(0);
+        assert_eq!(name(&st), "DP-1");
+        // (screens the shell doesn't know: the first, as before)
+        st.place(&[], None);
+        assert_eq!(name(&st), "DP-2");
+        st.answer(false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// (a look at it: drawn to $PICK_PNG from the folder $PICK_DIR)
     #[test]
     #[ignore]
@@ -353,7 +441,7 @@ mod tests {
             let v: Vec<i32> = r.split(',').filter_map(|k| k.trim().parse().ok()).collect();
             (v.len() == 4).then(|| (n.to_string(), (v[0], v[1]), (v[2], v[3])))
         }).collect();
-        st.place(&at);
+        st.place(&at, std::env::var("PICK_MAIN").ok().as_deref());
         if let Ok(k) = std::env::var("PICK_STEP") { for c in k.chars() { match c { 'u' => st.step_dir(0, -1), 'd' => st.step_dir(0, 1), 'l' => st.step_dir(-1, 0), 'r' => st.step_dir(1, 0), _ => {} } } }
         for _ in 0..40 { super::paint(&mut p, &mut buf, w, h, s, &mut st); std::thread::sleep(std::time::Duration::from_millis(16)); }
         tiny_skia::PixmapRef::from_bytes(&buf, w, h).unwrap().to_owned().save_png(out).unwrap();

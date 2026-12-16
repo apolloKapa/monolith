@@ -33,13 +33,33 @@ impl Wellbeing {
     /// what's been counted (days, hours, apps' hours), up to now
     pub fn data(&self) -> &Value { &self.data }
 
+    /// Your history read in. None yet: a new one. One that couldn't be read just now (busy disk,
+    /// a permission): not loaded, so nothing's counted or written over it, and it's read again at
+    /// the next tick. One that's there but isn't history (cut short, broken): kept beside it as
+    /// next-wellbeing.json.broken-<time>, and a new one started (#76: each of these started empty,
+    /// and the next save replaced your history)
     pub fn load() -> Wellbeing {
-        let data = std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(|v| v.is_object()).unwrap_or_else(|| json!({ "v": 2, "days": {}, "hours": {}, "appHours": {} }));
-        Wellbeing { data, loaded: true, warned: Vec::new(), dirty: false }
+        let fresh = || json!({ "v": 2, "days": {}, "hours": {}, "appHours": {} });
+        let f = file();
+        let (data, loaded) = match std::fs::read_to_string(&f) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (fresh(), true),
+            Err(_) => (fresh(), false),
+            Ok(s) => match serde_json::from_str::<Value>(&s) {
+                Ok(v) if v.is_object() => (v, true),
+                _ => {
+                    let aside = format!("{f}.broken-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+                    // (kept: if it can't be moved aside, nothing is written over it either)
+                    (fresh(), std::fs::rename(&f, &aside).is_ok())
+                }
+            },
+        };
+        Wellbeing { data, loaded, warned: Vec::new(), dirty: false }
     }
 
     /// 10 s more for the app in front (its app id), unless idle; `name` for what's said about limits
     pub fn tick(&mut self, app: &str, idle: bool, name: &dyn Fn(&str) -> String) {
+        // (not read yet: tried again, the time not counted till it is)
+        if !self.loaded { *self = Wellbeing::load(); }
         if !self.loaded || idle || app.is_empty() { return; }
         let settings: Value = (*crate::settings::current()).clone();
         if settings["wellbeing"]["track"].as_bool() == Some(false) { return; }
@@ -78,13 +98,13 @@ impl Wellbeing {
 
     /// written (atomically) when something was counted since the last time
     pub fn save(&mut self) {
-        if !self.dirty { return; }
-        self.dirty = false;
+        if !self.dirty || !self.loaded { return; }
         let mut out = self.data.clone();
         out["v"] = 2.into();
         let f = file();
         // (which apps you used and when: readable by you alone, in a folder only you can open)
         if let Some(dir) = std::path::Path::new(&f).parent() { crate::secure::private_dir(dir); }
-        crate::secure::write_private(std::path::Path::new(&f), out.to_string().as_bytes());
+        // (still to save till it has been: a failed write tried again at the next save (#77))
+        if crate::secure::write_private(std::path::Path::new(&f), out.to_string().as_bytes()) { self.dirty = false; }
     }
 }

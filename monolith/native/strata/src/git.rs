@@ -52,6 +52,9 @@ pub struct Repo {
     /// files by their whole path; folders get the state of what changed inside them
     pub states: HashMap<PathBuf, State>,
     pub changed: usize,
+    /// the files themselves (no folders), and whether each is added (staged) already: what a
+    /// commit takes (#259)
+    pub files: Vec<(PathBuf, State, bool)>,
 }
 
 /// git's settings that make it run a program: never taken from a folder Strata is only showing
@@ -136,14 +139,18 @@ fn parse(root: &Path, out: &[u8]) -> Repo {
             _ => State::Changed,
         };
         repo.changed += 1;
-        // (the folders up to the repo's top: changed inside)
+        repo.files.push((path.clone(), state, x != b' ' && x != b'?'));
+        // (the folders up to the repo's top: changed inside; a conflict shows over anything else,
+        // whichever git said first (#260))
         let mut up = path.parent();
         while let Some(d) = up {
             if !d.starts_with(root) || d == root {
                 break;
             }
             let e = repo.states.entry(d.to_path_buf()).or_insert(state);
-            if *e == State::New && state != State::New {
+            if state == State::Conflict {
+                *e = State::Conflict;
+            } else if *e == State::New && state != State::New {
                 *e = State::Changed;
             }
             up = d.parent();
@@ -157,6 +164,9 @@ fn parse(root: &Path, out: &[u8]) -> Repo {
 pub struct Repos {
     pub by_dir: HashMap<PathBuf, Option<Repo>>,
     asked: HashSet<PathBuf>,
+    /// asked for afresh while being read: read again once that is in, so a change isn't lost to
+    /// an older reading (#261)
+    again: HashSet<PathBuf>,
     tx: Sender<(PathBuf, Option<Repo>)>,
     rx: Receiver<(PathBuf, Option<Repo>)>,
     ctx: egui::Context,
@@ -165,12 +175,16 @@ pub struct Repos {
 impl Repos {
     pub fn new(ctx: &egui::Context) -> Repos {
         let (tx, rx) = channel();
-        Repos { by_dir: HashMap::new(), asked: HashSet::new(), tx, rx, ctx: ctx.clone() }
+        Repos { by_dir: HashMap::new(), asked: HashSet::new(), again: HashSet::new(), tx, rx, ctx: ctx.clone() }
     }
 
     /// the folder's repo (read again when `fresh`)
     pub fn ask(&mut self, dir: &Path, fresh: bool) {
-        if !crate::util::has("git") || (!fresh && (self.by_dir.contains_key(dir) || self.asked.contains(dir))) || (fresh && self.asked.contains(dir)) {
+        if fresh && self.asked.contains(dir) {
+            self.again.insert(dir.to_path_buf());
+            return;
+        }
+        if !crate::util::has("git") || (!fresh && (self.by_dir.contains_key(dir) || self.asked.contains(dir))) {
             return;
         }
         self.asked.insert(dir.to_path_buf());
@@ -185,6 +199,9 @@ impl Repos {
     pub fn poll(&mut self) {
         while let Ok((d, r)) = self.rx.try_recv() {
             self.asked.remove(&d);
+            if self.again.remove(&d) {
+                self.ask(&d, true);
+            }
             self.by_dir.insert(d, r);
         }
     }
@@ -236,7 +253,8 @@ impl Cmd {
             }
             Cmd::Pull => vec![v(&["pull", "--ff-only"])],
             Cmd::Push => vec![v(&["push"])],
-            Cmd::Restore(ps) => vec![[v(&["restore", "--staged", "--worktree", "--source=HEAD", "--"]), rel(ps)].concat()],
+            // (run in its own steps: restore_keeping_new)
+            Cmd::Restore(ps) => vec![[v(&["restore", "--staged", "--"]), rel(ps)].concat()],
         }
     }
 }
@@ -246,6 +264,9 @@ pub fn start(ctx: &egui::Context, root: PathBuf, cmd: Cmd) -> crate::ops::JobRef
     crate::ops::spawn(cmd.title(), ctx, move |job| {
         if risky(&root) {
             return Err("This repository's own settings run programs: Strata leaves it alone".into());
+        }
+        if let Cmd::Restore(ps) = &cmd {
+            return restore_keeping_new(job, &root, ps);
         }
         for args in cmd.argv(&root) {
             let mut c = git(&root);
@@ -260,6 +281,27 @@ pub fn start(ctx: &egui::Context, root: PathBuf, cmd: Cmd) -> crate::ops::JobRef
         }
         Ok(())
     })
+}
+
+/// changes taken back to the last commit, new files kept: first taken out of what is to be
+/// committed (an added file stays on the disk, untracked), then the tracked ones put back as the
+/// commit has them. `restore --source=HEAD --worktree` deleted a newly added file, which the
+/// question promises to leave alone (#257)
+fn restore_keeping_new(job: &crate::ops::Job, root: &Path, ps: &[PathBuf]) -> Result<(), String> {
+    let rel: Vec<String> = ps.iter().map(|p| p.strip_prefix(root).unwrap_or(p).to_string_lossy().into_owned()).collect();
+    let mut c = git(root);
+    c.args(["restore", "--staged", "--"]).args(&rel);
+    crate::ops::run(job, &mut c, |l| job.note(l))?;
+    // (only what git still knows (tracked) is put back: an untracked one alone matched nothing)
+    let out = git(root).args(["ls-files", "-z", "--"]).args(&rel).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
+    let tracked: Vec<String> = out.stdout.split(|b| *b == 0).filter(|x| !x.is_empty()).map(|x| String::from_utf8_lossy(x).into_owned()).collect();
+    let keep: Vec<&String> = rel.iter().filter(|r| tracked.iter().any(|t| t == *r || r.is_empty() || r.as_str() == "." || t.starts_with(&format!("{}/", r.trim_end_matches('/'))))).collect();
+    if keep.is_empty() {
+        return Ok(());
+    }
+    let mut c = git(root);
+    c.args(["restore", "--worktree", "--"]).args(keep);
+    crate::ops::run(job, &mut c, |l| job.note(l))
 }
 
 /// a terminal showing a git command's output, kept open until Enter
@@ -295,6 +337,12 @@ mod tests {
         assert!(!r.states.contains_key(Path::new("/r/old.rs")));
         assert_eq!(r.states.get(Path::new("/r/d.rs")), Some(&State::Conflict));
         assert_eq!(r.changed, 5);
+        // (what a commit of only the added ones takes (#259))
+        let staged: Vec<_> = r.files.iter().filter(|f| f.2).map(|f| f.0.clone()).collect();
+        assert_eq!(staged, [PathBuf::from("/r/b.rs"), PathBuf::from("/r/c.rs"), PathBuf::from("/r/d.rs")]);
+        // (a conflict after a change in the same folder still shows on the folder (#260))
+        let r = parse(Path::new("/r"), b" M f/a.rs UU f/b.rs ");
+        assert_eq!(r.states.get(Path::new("/r/f")), Some(&State::Conflict));
     }
 
     #[test]
@@ -344,6 +392,39 @@ mod tests {
         let r = read(&d.join("sub")).expect("a repo");
         assert_eq!(r.states.get(&d.join("sub/x.txt")), Some(&State::New));
         assert!(read(Path::new("/")).is_none() || !Path::new("/.git").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// taking the changes back keeps a newly added file on the disk (#257)
+    #[test]
+    fn take_back_keeps_new_files() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("strata-git-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("dir")).unwrap();
+        let g = |args: &[&str]| assert!(Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-C"]).arg(&d).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap().status.success(), "{args:?}");
+        g(&["init", "-q"]);
+        std::fs::write(d.join("dir/old.txt"), "committed").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-q", "-m", "one"]);
+        std::fs::write(d.join("dir/old.txt"), "changed").unwrap();
+        std::fs::write(d.join("dir/new.txt"), "new work").unwrap();
+        std::fs::write(d.join("alone.txt"), "new too").unwrap();
+        g(&["add", "."]);
+        let ctx = egui::Context::default();
+        let j = start(&ctx, d.clone(), Cmd::Restore(vec![d.join("dir"), d.join("alone.txt")]));
+        for _ in 0..500 {
+            if j.finished.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(j.error.lock().unwrap().clone(), None);
+        assert_eq!(std::fs::read_to_string(d.join("dir/old.txt")).unwrap(), "committed");
+        assert_eq!(std::fs::read_to_string(d.join("dir/new.txt")).unwrap(), "new work");
+        assert_eq!(std::fs::read_to_string(d.join("alone.txt")).unwrap(), "new too");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

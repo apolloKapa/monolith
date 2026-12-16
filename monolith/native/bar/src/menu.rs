@@ -25,6 +25,30 @@ pub fn height(entries: &[Entry]) -> u32 {
     (pad() * 2.0 + entries.iter().map(|e| if e.separator { SEP } else { ROW }).sum::<f32>()).ceil().max(40.0) as u32
 }
 
+/// how far a tray app's menu is scrolled (logical px) and how far it can go: one taller than the
+/// screen ran off it, its last rows out of reach (#405)
+static SCROLL: std::sync::Mutex<(f32, f32)> = std::sync::Mutex::new((0.0, 0.0));
+/// a tray app's menu opening: as tall as it is, at most `room` (the screen's height less the
+/// bar's and a margin), scrolled to its top
+pub fn open_height(entries: &[Entry], room: u32) -> u32 {
+    let full = height(entries);
+    let h = full.min(room.max(120));
+    if let Ok(mut sc) = SCROLL.lock() { *sc = (0.0, (full - h) as f32); }
+    h
+}
+/// the wheel on it: true when it moved
+pub fn scroll_by(dy: f32) -> bool {
+    let Ok(mut sc) = SCROLL.lock() else { return false };
+    let to = (sc.0 + dy).clamp(0.0, sc.1);
+    let moved = (to - sc.0).abs() > 0.01;
+    sc.0 = to;
+    moved
+}
+/// a row that heads a submenu (the rows after it, further in): not picked itself (#404)
+fn heading(entries: &[Entry], i: usize) -> bool {
+    entries.get(i + 1).is_some_and(|n| !n.separator && n.depth > entries[i].depth)
+}
+
 /// the menu at `progress` (fading in); returns each pickable row's box (logical) and its entry
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, entries: &[Entry], hover: Option<usize>) -> Vec<(f32, f32, f32, f32, usize)> {
     canvas.fill(0);
@@ -34,34 +58,58 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (Liquid glass: the menu's own box is glass like every other menu's, frosted as Glass frost
     // says. It had only its see-through fill: the wallpaper showed sharp through it)
     crate::finish::glass_pane(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 15.0 * s);
+    let (off, most) = SCROLL.lock().map_or((0.0, 0.0), |sc| (sc.0.min(sc.1), sc.1));
+    // (one that scrolls: its rows drawn apart, then put in inside its margins)
+    let edge = pad() * s / 2.0;
+    let rows = match if most > 0.0 { crate::draw::scratch(w, h) } else { None } {
+        Some(mut layer) => {
+            let rows = paint_rows(p, &mut layer.as_mut(), wf, hf, s, entries, hover, off, edge);
+            crate::draw::blit_clip(&mut pm, &layer, 0.0, edge, wf, hf - 2.0 * edge);
+            rows
+        }
+        None => paint_rows(p, &mut pm, wf, hf, s, entries, hover, off, 0.0),
+    };
+    if progress < 0.999 {
+        let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+        for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+    }
+    rows
+}
+
+/// a tray menu's rows, `off` scrolled, kept `edge` in from the top and bottom
+#[allow(clippy::too_many_arguments)]
+fn paint_rows(p: &mut Painter, t: &mut PixmapMut, wf: f32, hf: f32, s: f32, entries: &[Entry], hover: Option<usize>, off: f32, edge: f32) -> Vec<(f32, f32, f32, f32, usize)> {
     let mut rows = Vec::new();
-    let mut y = pad() * s;
+    let mut y = (pad() - off) * s;
     for (i, e) in entries.iter().enumerate() {
+        // (scrolled: the rows out of the panel neither drawn nor picked)
+        let rh = if e.separator { SEP } else { ROW } * s;
+        if y + rh <= edge || y >= hf - edge { y += rh; continue; }
         if e.separator {
             // (waving with wavy lines on, as the shell's dividers)
             let dx = side() + 8.0;
-            crate::draw::divider(&mut pm, dx * s, y + SEP * s / 2.0 - 0.5 * s, wf - 2.0 * dx * s, s, p.colors.soft);
-            y += SEP * s;
+            crate::draw::divider(t, dx * s, y + SEP * s / 2.0 - 0.5 * s, wf - 2.0 * dx * s, s, p.colors.soft);
+            y += rh;
             continue;
         }
-        let rh = ROW * s;
         let sx = side();
-        if hover == Some(i) && e.enabled { Painter::pill(&mut pm, sx * s, y, wf - 2.0 * sx * s, rh, 10.0 * s, p.colors.softer); }
+        let pick = e.enabled && !heading(entries, i);
+        if hover == Some(i) && pick { Painter::pill(t, sx * s, y, wf - 2.0 * sx * s, rh, 10.0 * s, p.colors.softer); }
         let mut x = (sx + 10.0 + e.depth as f32 * 14.0) * s;
         if let Some(on) = e.toggle {
-            if on { p.text(&mut pm, "\u{e5ca}", x - 4.0 * s, y + rh / 2.0, 18.0 * s, p.colors.accent, true); }
+            if on { p.text(t, "\u{e5ca}", x - 4.0 * s, y + rh / 2.0, 18.0 * s, p.colors.accent, true); }
             x += 20.0 * s;
         }
         let col = if e.enabled { p.colors.text } else { p.colors.faint };
         let mut label = e.label.clone();
         while p.width(&label, 13.5 * s) > wf - x - (sx + 8.0) * s && label.chars().count() > 2 { label.pop(); label.pop(); label.push('…'); }
-        p.text(&mut pm, &label, x, y + rh / 2.0, 13.5 * s, col, false);
-        if e.enabled { rows.push((sx, y / s, wf / s - 2.0 * sx, ROW, i)); }
+        p.text(t, &label, x, y + rh / 2.0, 13.5 * s, col, false);
+        // (a row cut by the panel's edge: picked only where it shows)
+        if pick {
+            let (top, bot) = (y.max(edge) / s, (y + rh).min(hf - edge) / s);
+            if bot > top { rows.push((sx, top, wf / s - 2.0 * sx, bot - top, i)); }
+        }
         y += rh;
-    }
-    if progress < 0.999 {
-        let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
-        for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
     }
     rows
 }
@@ -151,6 +199,8 @@ pub const A_END: i32 = 34;
 pub const A_FAV: i32 = 35;
 pub const A_UNFAV: i32 = 36;
 pub const A_HIDE: i32 = 37;
+/// the launcher's app menu: Uninstall, in a terminal that asks first (#55)
+pub const A_UNINSTALL: i32 = 38;
 pub const A_ACT: i32 = 300;
 
 /// the desktop's icons (Desktop mode): an icon's menu, and what the desktop's own menu gains
@@ -169,7 +219,7 @@ pub const I_KEEP: i32 = 49;
 fn row_icon(id: i32) -> &'static str {
     match id { NIGHT => "nightlight", AWAKE => "coffee", LOCK => "lock", RESTART | P_REBOOT => "restart_alt", P_SLEEP => "bedtime", P_LOGOUT => "logout", P_OFF => "power_settings_new", 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
         I_OPEN => "open_in_new", I_FOLDER => "folder_open", I_RENAME => "edit", I_COPY => "content_copy", I_TRASH | I_EMPTY | I_EMPTY_YES => "delete", I_NEW_FOLDER => "folder", I_SORT => "apps", I_KEEP => "close",
-        A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", A_END => "dangerous", A_FAV | A_UNFAV => "star", A_HIDE => "visibility_off", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
+        A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", A_END => "dangerous", A_FAV | A_UNFAV => "star", A_HIDE => "visibility_off", A_UNINSTALL => "delete", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
 }
 /// a row's height: the widget's name stands taller, a small heading lower, the look's box with room under it
 fn row_h(e: &Entry) -> f32 {
@@ -254,7 +304,7 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
         if e.id == W_HEAD {
             let (icon, name) = e.label.split_once('\u{1f}').unwrap_or(("widgets", &e.label));
             // (an app's menu: the app's own icon ("app:" and its icon's name, with the id after a tab)
-            let own = icon.strip_prefix("app:").and_then(|a| { let (ic, id) = a.split_once('\t').unwrap_or((a, a)); crate::desk::icon_of(&crate::desk::App { id: id.into(), icon: ic.into(), running: false, focused: false }, (30.0 * s).round() as u32) });
+            let own = icon.strip_prefix("app:").and_then(|a| { let (ic, id) = a.split_once('\t').unwrap_or((a, a)); crate::desk::icon_of(&crate::desk::App { id: id.into(), icon: ic.into(), running: false, focused: false, asking: false }, (30.0 * s).round() as u32) });
             match own {
                 Some(ic) => crate::draw::blit_over(&mut pm, &ic, ((29.0 - 15.0) * s).round() as i32, ((y + 23.0 - 15.0) * s).round() as i32, None),
                 None => {

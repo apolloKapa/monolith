@@ -37,6 +37,8 @@ pub struct Desk {
     /// sizes windows were left at by hand here, by app (their own part, without the title bar)
     pub sizes: HashMap<String, (i32, i32)>,
     pub sizes_loaded: bool,
+    /// sizes not written yet (the file couldn't be): tried again each second (#215)
+    pub sizes_unsaved: bool,
     /// Monolith's own per-app sizes (its settings' desktop.sizes)
     pub monolith_sizes: HashMap<String, (i32, i32)>,
     /// the pointer's cursor was set here (a window's edge): put back when it leaves
@@ -45,6 +47,9 @@ pub struct Desk {
     pub double_ms: u64,
     /// windows dragged to a screen's edge take its half, quarter, or the whole of it (desktop.snap)
     pub snap: bool,
+    /// every new window gets the keys, as in the tiling layouts (desktop.newWindows = "focus");
+    /// off: one an app opens by itself while you're in another doesn't (wm.rs new_window_takes_keys)
+    pub new_focus_always: bool,
     /// the place a window being dragged would snap to, were it let go now (its screen's name, and
     /// the place in the screen's coordinates)
     pub snap_to: Option<(u64, Snap, String, Rectangle<i32, Logical>)>,
@@ -70,12 +75,19 @@ fn sizes_file() -> std::path::PathBuf {
     state.join("bedrock/desktop-sizes.json")
 }
 
-fn settings() -> serde_json::Value {
+/// Monolith's settings; None when they're there but can't be read now (mid-save, say): what
+/// was read last stands then. An unreadable read was taken as no settings at all, and turned
+/// Desktop mode off till the next good one (#213)
+fn settings() -> Option<serde_json::Value> {
     let conf = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
         .unwrap_or_default();
-    std::fs::read_to_string(conf.join("monolith/next.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    match std::fs::read_to_string(conf.join("monolith/next.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(serde_json::Value::Null),
+        Err(_) => None,
+        Ok(t) => serde_json::from_str(&t).ok(),
+    }
 }
 
 /// how far outside a window's box its edge still takes the pointer (logical px)
@@ -151,9 +163,25 @@ pub fn preview_for(output: &str, scale: f64) -> Option<(u64, Rectangle<i32, Logi
     })
 }
 
+/// a snap's place in a screen's room of this size (from the room's corner)
+fn snap_rect(z: Snap, room: Size<i32, Logical>) -> Rectangle<i32, Logical> {
+    let (aw, ah) = (room.w, room.h);
+    let (hw, hh) = (aw / 2, ah / 2);
+    let (x, y, w, h) = match z {
+        Snap::Max => (0, 0, aw, ah),
+        Snap::Left => (0, 0, hw, ah),
+        Snap::Right => (hw, 0, aw - hw, ah),
+        Snap::TopLeft => (0, 0, hw, hh),
+        Snap::TopRight => (hw, 0, aw - hw, hh),
+        Snap::BottomLeft => (0, hh, hw, ah - hh),
+        Snap::BottomRight => (hw, hh, aw - hw, ah - hh),
+    };
+    Rectangle::new((x, y).into(), (w, h).into())
+}
+
 /// a new window while Desktop mode is on: floating, its place waiting for its own size
 pub fn desk_new(win: &mut crate::layout::Win) {
-    win.desk_was = Some((win.floating, None));
+    win.desk_was = Some((win.floating, None, None));
     win.floating = true;
     win.desk_wait = true;
 }
@@ -165,13 +193,22 @@ impl<B: Backend> AnvilState<B> {
             return;
         }
         self.wm.desk.polled = Some(Instant::now());
-        let v = settings();
+        if self.wm.desk.sizes_unsaved && self.desk_load_sizes() {
+            self.desk_save_sizes();
+        }
+        let Some(v) = settings() else { return };
         let on = std::env::var("BEDROCK_DESKTOP").map(|x| x == "1").unwrap_or_else(|_| {
             v["desktop"]["enabled"].as_bool() == Some(true) && v["experimental"]["enabled"].as_bool() != Some(false) && v["desktop"]["floating"].as_bool() != Some(false)
         });
         let bars = on && v["desktop"]["titlebars"].as_bool() != Some(false);
         self.wm.desk.double_ms = v["desktop"]["doubleClickMs"].as_u64().unwrap_or(300).clamp(100, 700);
         self.wm.desk.snap = v["desktop"]["snap"].as_bool() != Some(false);
+        self.wm.desk.new_focus_always = std::env::var("BEDROCK_NEW_FOCUS").map(|x| x == "1").unwrap_or_else(|_| v["desktop"]["newWindows"].as_str() == Some("focus"));
+        // (snapping turned off mid-drag: the place shown goes, not taken at the drop (#218))
+        if (!self.wm.desk.snap || !on) && self.wm.desk.snap_to.is_some() {
+            self.wm.desk.snap_to = None;
+            preview_set(None);
+        }
         if on {
             crate::titlebar::refresh(&v);
             self.wm.desk.monolith_sizes = v["desktop"]["sizes"]
@@ -197,16 +234,8 @@ impl<B: Backend> AnvilState<B> {
             }
         }
         self.wm.desk.titlebars = bars;
-        if on && !self.wm.desk.sizes_loaded {
-            self.wm.desk.sizes_loaded = true;
-            let v: serde_json::Value = std::fs::read_to_string(sizes_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-            if let Some(m) = v.as_object() {
-                for (k, s) in m {
-                    if let (Some(w), Some(h)) = (s[0].as_i64(), s[1].as_i64()) {
-                        self.wm.desk.sizes.insert(k.clone(), (w as i32, h as i32));
-                    }
-                }
-            }
+        if on {
+            self.desk_load_sizes();
         }
         if on != was {
             tracing::info!("desktop mode {}", if on { "on" } else { "off" });
@@ -222,7 +251,7 @@ impl<B: Backend> AnvilState<B> {
                     for w in &mut ws.wins {
                         if on {
                             if w.desk_was.is_none() {
-                                w.desk_was = Some((w.floating, w.float_rect));
+                                w.desk_was = Some((w.floating, w.float_rect, w.maxed));
                             }
                             w.floating = true;
                             w.float_rect = w.desk_rect.take();
@@ -230,12 +259,16 @@ impl<B: Backend> AnvilState<B> {
                             w.desk_wait = w.float_rect.is_none();
                         } else {
                             w.desk_rect = w.float_rect.filter(|_| w.floating);
-                            if let Some((f, r)) = w.desk_was.take() {
+                            // (maximised from before and still: kept so, with its size from
+                            // before. It came back unmaximised, untouched (#280))
+                            let mut was_max = None;
+                            if let Some((f, r, m)) = w.desk_was.take() {
                                 w.floating = f;
                                 w.float_rect = r;
+                                was_max = m;
                             }
                             w.desk_wait = false;
-                            w.maxed = None;
+                            w.maxed = if w.maxed.is_some() { was_max } else { None };
                         }
                     }
                 }
@@ -254,6 +287,33 @@ impl<B: Backend> AnvilState<B> {
             }
         }
         self.relayout();
+    }
+
+    /// the sizes kept from before read in, once (true: they're in). A file there that can't be
+    /// read or understood now is tried again later: taken as read, it was written over at the
+    /// next resize with only the sizes since (#214)
+    fn desk_load_sizes(&mut self) -> bool {
+        if self.wm.desk.sizes_loaded {
+            return true;
+        }
+        let v: serde_json::Value = match std::fs::read_to_string(sizes_file()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
+            Err(_) => return false,
+            Ok(t) => match serde_json::from_str(&t) {
+                Ok(v) => v,
+                Err(_) => return false,
+            },
+        };
+        self.wm.desk.sizes_loaded = true;
+        if let Some(m) = v.as_object() {
+            for (k, s) in m {
+                if let (Some(w), Some(h)) = (s[0].as_i64(), s[1].as_i64()) {
+                    // (a size changed here since stays)
+                    self.wm.desk.sizes.entry(k.clone()).or_insert((w as i32, h as i32));
+                }
+            }
+        }
+        true
     }
 
     /// a window's commit while Desktop mode is on: a new one placed once its size is known
@@ -318,6 +378,10 @@ impl<B: Backend> AnvilState<B> {
             x.float_rect = Some(Rectangle::new(at, whole));
             x.desk_wait = false;
             x.natural = whole;
+            // (one that came maximised: this size to come back to, not the screen's it said)
+            if let Some(m) = &mut x.maxed {
+                *m = whole;
+            }
         }
         // (straight there: not gliding in from where it was mapped before it had a size)
         self.wm.anims.remove(&id);
@@ -335,15 +399,35 @@ impl<B: Backend> AnvilState<B> {
         }
         let own = (whole.w, whole.h - bar_h(w));
         self.wm.desk.sizes.insert(app, own);
+        if !self.desk_load_sizes() {
+            tracing::warn!("desktop: the kept sizes can't be read now; this one is kept till they can");
+            return;
+        }
+        self.desk_save_sizes();
+    }
+
+    /// every kept size forgotten (`forget-sizes`)
+    pub fn desk_forget_sizes(&mut self) {
+        self.wm.desk.sizes.clear();
+        self.wm.desk.sizes_loaded = true;
+        self.desk_save_sizes();
+    }
+
+    /// the sizes written out; one that can't be said in the log and tried again (#215)
+    fn desk_save_sizes(&mut self) {
         let m: serde_json::Map<String, serde_json::Value> = self.wm.desk.sizes.iter().map(|(k, v)| (k.clone(), serde_json::json!([v.0, v.1]))).collect();
         let f = sizes_file();
         if let Some(d) = f.parent() {
             let _ = std::fs::create_dir_all(d);
         }
         let tmp = f.with_extension("json.tmp");
-        if std::fs::write(&tmp, serde_json::Value::Object(m).to_string()).is_ok() {
-            let _ = std::fs::rename(tmp, f);
+        let r = std::fs::write(&tmp, serde_json::Value::Object(m).to_string()).and_then(|_| std::fs::rename(&tmp, &f));
+        if let Err(e) = &r {
+            if !self.wm.desk.sizes_unsaved {
+                tracing::warn!("desktop: window sizes not kept ({}: {e}); trying again", f.display());
+            }
         }
+        self.wm.desk.sizes_unsaved = r.is_err();
     }
 
     /// maximised, or back (the title bar's button, a double click on it)
@@ -363,7 +447,7 @@ impl<B: Backend> AnvilState<B> {
         let Some(id) = self.wm.windows.iter().find(|(_, w)| w.0.toplevel() == Some(surface)).map(|(i, _)| *i) else { return false };
         let is = self.wm.win(id).is_some_and(|x| x.maxed.is_some());
         if is != max {
-            self.wm_toggle_max(id);
+            let _ = self.max_toggle(id, false);
         } else if surface.is_initial_configure_sent() {
             surface.send_configure();
         }
@@ -374,7 +458,10 @@ impl<B: Backend> AnvilState<B> {
     pub fn wm_lower(&mut self, id: u64) {
         self.wm.stack.retain(|x| *x != id);
         self.wm.stack.insert(0, id);
-        let next = self.wm.stack.iter().rev().copied().find(|x| *x != id && self.wm.win(*x).is_some_and(|w| !w.minimized));
+        // (the next one of the same workspace, shown: one of another workspace or screen
+        // switched to it (#25))
+        let place = self.wm.find(id).map(|(s, k, _)| (s, k));
+        let next = self.wm.stack.iter().rev().copied().find(|x| *x != id && self.wm.win(*x).is_some_and(|w| !w.minimized) && self.wm.find(*x).map(|(s, k, _)| (s, k)) == place);
         self.relayout();
         if next.is_some() {
             self.wm_focus(next);
@@ -430,18 +517,27 @@ impl<B: Backend> AnvilState<B> {
         } else {
             return None;
         };
-        let (ax, ay, aw, ah) = (area.loc.x, area.loc.y, area.size.w, area.size.h);
-        let (hw, hh) = (aw / 2, ah / 2);
-        let (x, y, w, h) = match z {
-            Snap::Max => (ax, ay, aw, ah),
-            Snap::Left => (ax, ay, hw, ah),
-            Snap::Right => (ax + hw, ay, aw - hw, ah),
-            Snap::TopLeft => (ax, ay, hw, hh),
-            Snap::TopRight => (ax + hw, ay, aw - hw, hh),
-            Snap::BottomLeft => (ax, ay + hh, hw, ah - hh),
-            Snap::BottomRight => (ax + hw, ay + hh, aw - hw, ah - hh),
-        };
-        Some((z, o.name(), Rectangle::new((x, y).into(), (w, h).into())))
+        let r = snap_rect(z, area.size);
+        Some((z, o.name(), Rectangle::new(area.loc + r.loc, r.size)))
+    }
+
+    /// the screens changed (a new resolution, the bar's room): the snapped windows take their
+    /// half or quarter of the room there is now. They kept the old place, past a smaller screen's
+    /// edge (#397)
+    pub fn desk_resnap(&mut self) {
+        // (a screen gone: its windows over on the one they go to first)
+        self.sync_screens();
+        for o in self.space.outputs().cloned().collect::<Vec<_>>() {
+            let Some((area, _)) = areas(&self.space, &o) else { continue };
+            let Some(sc) = self.wm.screens.iter_mut().find(|s| s.name == o.name()) else { continue };
+            for ws in &mut sc.wss {
+                for w in ws.wins.iter_mut() {
+                    if let Some((_, z)) = w.desk_snapped.filter(|_| w.floating) {
+                        w.float_rect = Some(snap_rect(z, area.size));
+                    }
+                }
+            }
+        }
     }
 
     /// a window being dragged: the place it'd snap to, shown, as the pointer reaches an edge
@@ -455,11 +551,18 @@ impl<B: Backend> AnvilState<B> {
         }
     }
 
+    /// a drag given up: the place shown goes, nothing taken
+    pub fn desk_drag_cancel(&mut self) {
+        if self.wm.desk.snap_to.take().is_some() {
+            preview_set(None);
+        }
+    }
+
     /// the drag over: let go where a place was shown, the window takes it
     pub fn desk_drag_end(&mut self, w: &WindowElement) {
         preview_set(None);
         let Some((id, z, name, rect)) = self.wm.desk.snap_to.take() else { return };
-        if id != win_id(w) || !self.wm.desk.on || !smithay::utils::IsAlive::alive(w) {
+        if id != win_id(w) || !self.wm.desk.on || !self.wm.desk.snap || !smithay::utils::IsAlive::alive(w) {
             return;
         }
         let Some(o) = self.space.outputs().find(|o| o.name() == name).cloned() else { return };
@@ -474,9 +577,8 @@ impl<B: Backend> AnvilState<B> {
         if let Some(x) = self.wm.win_mut(id) {
             // (the size it had before the first snap: a window moved from one half to the other
             // keeps the one from before)
-            if x.desk_snapped.is_none() {
-                x.desk_snapped = Some(x.float_rect.map(|r| r.size).unwrap_or(now));
-            }
+            let before = x.desk_snapped.map(|s| s.0).unwrap_or_else(|| x.float_rect.map(|r| r.size).unwrap_or(now));
+            x.desk_snapped = Some((before, z));
             x.maxed = None;
             x.float_rect = Some(Rectangle::new(rect.loc - area.loc, rect.size));
             x.want_size = true;
@@ -485,36 +587,43 @@ impl<B: Backend> AnvilState<B> {
         self.relayout();
     }
 
+    /// a maximised or snapped window held to be dragged (`p`: the pointer; `at`: where it's held,
+    /// from the window's corner): back to its size from before, under the pointer as far across
+    /// as it was held; snapped and then maximised: the size from before the snap. true: it was
+    pub fn desk_pull_free(&mut self, w: &WindowElement, p: Point<f64, Logical>, at: Point<f64, Logical>) -> bool {
+        let id = win_id(w);
+        let Some(was) = self.wm.win(id).and_then(|x| x.desk_snapped.map(|s| s.0).or(x.maxed)) else { return false };
+        let width = SpaceElement::geometry(w).size.w.max(1) as f64;
+        let frac = (at.x / width).clamp(0.0, 1.0);
+        let area = self.wm.find(id).and_then(|(s, _, _)| {
+            let n = self.wm.screens[s].name.clone();
+            self.space.outputs().find(|o| o.name() == n).cloned()
+        });
+        let area = area.and_then(|o| areas(&self.space, &o)).map(|a| a.0);
+        let (Some(x), Some(area)) = (self.wm.win_mut(id), area) else { return false };
+        x.maxed = None;
+        x.desk_snapped = None;
+        let loc = Point::from(((p.x - frac * was.w as f64) as i32 - area.loc.x, (p.y - at.y) as i32 - area.loc.y));
+        x.float_rect = Some(Rectangle::new(loc, was));
+        x.want_size = true;
+        self.wm.anims.remove(&id);
+        self.relayout();
+        self.space.map_element(w.clone(), area.loc + loc, false);
+        true
+    }
+
     pub fn wm_title_drag(&mut self, w: &WindowElement, seat: &Seat<Self>, serial: Serial, at: Point<f64, Logical>) {
         let Some(pointer) = seat.get_pointer() else { return };
         // (let go already: nothing to drag)
         if !pointer.has_grab(serial) {
             return;
         }
-        let Some(start_data) = pointer.grab_start_data() else { return };
-        let id = win_id(w);
-        // (maximised or snapped: back to its size from before, under the pointer as far across as
-        // it was held; snapped and then maximised: the size from before the snap)
-        let maxed = self.wm.win(id).and_then(|x| x.desk_snapped.or(x.maxed));
-        if let Some(was) = maxed {
-            let p = pointer.current_location();
-            let width = SpaceElement::geometry(w).size.w.max(1) as f64;
-            let frac = (at.x / width).clamp(0.0, 1.0);
-            let area = self.wm.find(id).and_then(|(s, _, _)| {
-                let n = self.wm.screens[s].name.clone();
-                self.space.outputs().find(|o| o.name() == n).cloned()
-            });
-            let area = area.and_then(|o| areas(&self.space, &o)).map(|a| a.0);
-            if let (Some(x), Some(area)) = (self.wm.win_mut(id), area) {
-                x.maxed = None;
-                x.desk_snapped = None;
-                let loc = Point::from(((p.x - frac * was.w as f64) as i32 - area.loc.x, (p.y - at.y) as i32 - area.loc.y));
-                x.float_rect = Some(Rectangle::new(loc, was));
-                x.want_size = true;
-                self.wm.anims.remove(&id);
-                self.relayout();
-                self.space.map_element(w.clone(), area.loc + loc, false);
-            }
+        let Some(mut start_data) = pointer.grab_start_data() else { return };
+        let p = pointer.current_location();
+        if self.desk_pull_free(w, p, at) {
+            // (the drag from here: put under the pointer where it is now, it went on by the
+            // whole way from the press as well, and jumped (#182))
+            start_data.location = p;
         }
         if !self.wm_can_move(w) {
             return;
@@ -522,6 +631,29 @@ impl<B: Backend> AnvilState<B> {
         let initial_window_location = self.space.element_location(w).unwrap_or_default();
         let grab = PointerMoveSurfaceGrab { start_data, window: w.clone(), initial_window_location };
         pointer.set_grab(self, grab, serial, Focus::Clear);
+    }
+
+    /// a title bar dragged by a finger (`at`: where it went down on the bar; `p`: where it is
+    /// now on the desktop, to pull a maximised or snapped one loose under it): the window moved
+    /// as the touch drag an app asks for (#184)
+    pub fn wm_title_touch_drag(&mut self, w: &WindowElement, seat: &Seat<Self>, serial: Serial, at: Point<f64, Logical>, p: Option<Point<f64, Logical>>) {
+        let Some(touch) = seat.get_touch() else { return };
+        if !touch.has_grab(serial) {
+            w.decoration_state().header_bar.touch = None;
+            return;
+        }
+        let Some(mut start_data) = touch.grab_start_data() else { return };
+        if let Some(p) = p {
+            if self.desk_pull_free(w, p, at) {
+                start_data.location = p;
+            }
+        }
+        if !self.wm_can_move(w) {
+            return;
+        }
+        let initial_window_location = self.space.element_location(w).unwrap_or_default();
+        let grab = crate::shell::TouchMoveSurfaceGrab { start_data, window: w.clone(), initial_window_location };
+        touch.set_grab(self, grab, serial);
     }
 
     /// the floating window whose edge is at this point, not over another window, and which
@@ -532,9 +664,16 @@ impl<B: Backend> AnvilState<B> {
             return None;
         }
         let under = self.window_under(p).map(|(w, _)| win_id(&w));
+        let rank = |id: u64| self.wm.stack.iter().position(|x| *x == id);
+        // (only the windows of the screen the pointer is on: one flush with the next screen's
+        // edge took the pointer there, on that screen's empty desktop (#618))
+        let here = self.space.output_under(p).next().map(|o| o.name());
         // (front to back, as they're stacked)
         for id in self.wm.stack.iter().rev() {
             let Some(w) = self.wm.windows.get(id) else { continue };
+            if here.is_some() && w.home().is_some_and(|h| Some(h) != here) {
+                continue;
+            }
             let Some(x) = self.wm.win(*id) else { continue };
             if x.minimized || x.fullscreen || x.maxed.is_some() || !x.floating {
                 continue;
@@ -552,22 +691,25 @@ impl<B: Backend> AnvilState<B> {
                 // (on this window itself: its own, no edge (a window in front won already))
                 return None;
             }
-            // (another window in front covers this point: that one's)
-            if under.is_some_and(|u| u != *id) {
+            // (another window in front covers this point: that one's. One behind it doesn't: it
+            // took the front one's edge away (#617))
+            if under.is_some_and(|u| u != *id && rank(u) > rank(*id)) {
                 return None;
             }
             let mut e = ResizeEdge::empty();
             let corner: f64 = 16.0;
-            if p.x < l + corner.min(r.size.w / 3.0) && (p.x < l || p.y < t || p.y > b) && (p.x < l || p.y < t + corner || p.y > b - corner) {
+            // (past the right and bottom edges from their own line on, as "inside" stops there: the
+            // first pixel past them was neither (#217))
+            if p.x < l + corner.min(r.size.w / 3.0) && (p.x < l || p.y < t || p.y >= b) && (p.x < l || p.y < t + corner || p.y > b - corner) {
                 e |= ResizeEdge::LEFT;
             }
-            if p.x > rr - corner.min(r.size.w / 3.0) && (p.x > rr || p.y < t || p.y > b) && (p.x > rr || p.y < t + corner || p.y > b - corner) {
+            if p.x > rr - corner.min(r.size.w / 3.0) && (p.x >= rr || p.y < t || p.y >= b) && (p.x >= rr || p.y < t + corner || p.y > b - corner) {
                 e |= ResizeEdge::RIGHT;
             }
-            if p.y < t + corner.min(r.size.h / 3.0) && (p.y < t || p.x < l || p.x > rr) && (p.y < t || p.x < l + corner || p.x > rr - corner) {
+            if p.y < t + corner.min(r.size.h / 3.0) && (p.y < t || p.x < l || p.x >= rr) && (p.y < t || p.x < l + corner || p.x > rr - corner) {
                 e |= ResizeEdge::TOP;
             }
-            if p.y > b - corner.min(r.size.h / 3.0) && (p.y > b || p.x < l || p.x > rr) && (p.y > b || p.x < l + corner || p.x > rr - corner) {
+            if p.y > b - corner.min(r.size.h / 3.0) && (p.y >= b || p.x < l || p.x >= rr) && (p.y >= b || p.x < l + corner || p.x > rr - corner) {
                 e |= ResizeEdge::BOTTOM;
             }
             if e.is_empty() {
@@ -605,11 +747,42 @@ impl<B: Backend> AnvilState<B> {
             None if self.wm.desk.edge_cursor => {
                 self.wm.desk.edge_cursor = false;
                 if !self.pointer.is_grabbed() {
-                    self.cursor_status = CursorImageStatus::default_named();
+                    // (off the edge: the picture what's under the pointer last asked for. An app
+                    // asked as the pointer came onto it, under the arrows, and won't again: the
+                    // plain arrow stayed over a window reached across another's edge)
+                    self.cursor_status = match self.extras.mouse_image.clone() {
+                        Some(CursorImageStatus::Surface(s)) if !smithay::utils::IsAlive::alive(&s) => CursorImageStatus::default_named(),
+                        Some(i) => i,
+                        None => CursorImageStatus::default_named(),
+                    };
                 }
             }
             None => {}
         }
+    }
+
+    /// the pointer for `bedrock ipc pointer`: its place, its picture, what it's on (an app's
+    /// surface, a title bar, nothing), the window under it and the one whose edge it's on
+    pub fn ipc_pointer(&self) -> serde_json::Value {
+        use smithay::input::pointer::CursorImageStatus;
+        let p = self.pointer.current_location();
+        let on = match self.pointer.current_focus() {
+            Some(crate::focus::PointerFocusTarget::SSD(_)) => "title",
+            Some(_) => "surface",
+            None => "none",
+        };
+        let picture = match &self.cursor_status {
+            CursorImageStatus::Named(i) => i.name(),
+            CursorImageStatus::Surface(_) => "surface",
+            CursorImageStatus::Hidden => "hidden",
+        };
+        serde_json::json!({
+            "x": p.x, "y": p.y, "cursor": picture, "on": on,
+            "window": self.window_under(p).map(|(w, _)| format!("win-{}", win_id(&w))),
+            "edge": self.desk_edge_at(p).map(|(w, _)| format!("win-{}", win_id(&w))),
+            "edge_shown": self.wm.desk.edge_cursor,
+            "grabbed": self.pointer.is_grabbed(),
+        })
     }
 
     /// a press on a window's edge: it's resized from there. true: taken

@@ -3,6 +3,8 @@
 
 
 
+/// the settings file's place (profiles read it as the shell writes it)
+pub fn path() -> std::path::PathBuf { file() }
 fn file() -> std::path::PathBuf { std::path::PathBuf::from(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())) }
 
 /// the settings as they are now, read again only when the file changed (its time and size): the
@@ -91,10 +93,21 @@ fn kept(lean_too: bool) -> std::sync::Arc<serde_json::Value> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Vals { pub idle: bool, pub lock_min: u64, pub off_min: u64, pub sleep_min: u64, pub dnd: bool }
 
+/// One change to the settings file at a time, whichever kind: a write and a reset each read the
+/// whole file and wrote it back, under locks of their own, so one could undo the other (#15)
+static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// the whole settings file put in place (a profile switched to, a backup brought back), under the
+/// same lock as single changes
+pub fn replace_all(v: &serde_json::Value) -> bool {
+    let _held = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(text) = serde_json::to_string_pretty(v) else { return false };
+    crate::secure::write_private(&file(), (text + "\n").as_bytes())
+}
+
 /// one setting taken out (back to its default), as the shell's Store.unset
 pub fn unset(path: &str) -> bool {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _held = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let f = file();
     let Ok(t) = std::fs::read_to_string(&f) else { return false };
     let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&t) else { return false };
@@ -123,9 +136,8 @@ pub fn read() -> Vals {
 
 /// one setting written (its place, "idle.lockAfter"), everything else as it was
 pub fn write(path: &str, value: serde_json::Value) -> bool {
-    // (one at a time here: the update check writes from a thread of its own)
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // (one at a time: the update check writes from a thread of its own)
+    let _held = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let f = file();
     // (a file that's there but can't be read as settings is left alone, not replaced by one key)
     let mut v: serde_json::Value = match std::fs::read_to_string(&f) {

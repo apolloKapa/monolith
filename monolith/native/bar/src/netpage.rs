@@ -17,11 +17,67 @@ use crate::draw::Painter;
 pub const W: u32 = (680.0 + 2.0 * 11.0) as u32 + 1;
 
 #[derive(Clone, Default, PartialEq, Debug)]
-pub struct Net { pub ssid: String, pub strength: u32, pub secure: bool, pub security: String, pub active: bool, pub saved: bool }
+pub struct Net { pub ssid: String, pub strength: u32, pub secure: bool, pub security: String, pub active: bool, pub saved: bool,
+    /// its band ("2.4", "5", "6": GHz) and channel; the network's other bands (a dual-band router
+    /// under one name, shown once) (#52)
+    pub band: String, pub chan: String, pub also: Vec<String>,
+    /// the adapter it's seen on (in use on), and its saved profile's id (#431, #432)
+    pub dev: String, pub uuid: String }
+
+/// a frequency nmcli gives ("5805 MHz") as its band in GHz
+fn band_of(freq: &str) -> String {
+    match freq.split_whitespace().next().and_then(|f| f.parse::<u32>().ok()) {
+        Some(f) if f >= 5925 => "6".into(),
+        Some(f) if f >= 4900 => "5".into(),
+        Some(f) if f >= 2400 && f < 2500 => "2.4".into(),
+        _ => String::new(),
+    }
+}
+
+/// "5 GHz, channel 161" (and the other bands it's on: "also on 2.4 GHz")
+fn band_words(n: &Net) -> String {
+    if n.band.is_empty() { return String::new(); }
+    let mut s = format!("{} GHz", n.band);
+    if !n.chan.is_empty() { s += &format!(", {}", crate::i18n::trf("channel {}", &[&n.chan])); }
+    let also: Vec<String> = n.also.iter().filter(|b| **b != n.band).map(|b| format!("{b} GHz")).collect();
+    if !also.is_empty() { s += &format!(" ({})", crate::i18n::trf("also on {}", &[&also.join(", ")])); }
+    s
+}
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Dev { pub name: String, pub kind: String, pub state: String, pub conn: String }
 #[derive(Clone, Default, PartialEq, Debug)]
-pub struct Bt { pub addr: String, pub name: String, pub paired: bool, pub connected: bool, pub icon: String, pub battery: Option<u32> }
+pub struct Bt { pub addr: String, pub name: String, pub paired: bool, pub connected: bool, pub icon: String, pub battery: Option<u32>,
+    /// what it is (paired, connected) known: false when bluetoothctl didn't answer for it and it
+    /// wasn't known before (a click then does nothing: it can't be told to pair one that is (#442))
+    pub known: bool }
+
+/// each device as last read, for a read where bluetoothctl didn't answer for it (#442)
+static BT_LAST: std::sync::Mutex<Vec<Bt>> = std::sync::Mutex::new(Vec::new());
+
+/// a Bluetooth search: 0 none, 1 on, 2 it couldn't start. Its own: the page's switch only turned
+/// on and off with the clicks, said "Looking…" after the search's 20 s were over, and the next
+/// click stopped instead of looking again (#440)
+static SCAN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static SCAN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// a search for new devices on
+pub fn discovering() -> bool { SCAN.load(Ordering::SeqCst) == 1 }
+/// the last search couldn't start
+pub fn discover_failed() -> bool { SCAN.load(Ordering::SeqCst) == 2 }
+/// a click on "Find new devices": started (20 s), or stopped when it's on
+pub fn discover_toggle() {
+    let turn = SCAN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    if discovering() {
+        SCAN.store(0, Ordering::SeqCst);
+        crate::reap::bg(Command::new("bluetoothctl").args(["scan", "off"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
+        return;
+    }
+    SCAN.store(1, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let ok = Command::new("bluetoothctl").args(["--timeout", "20", "scan", "on"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .status().is_ok_and(|s| s.success());
+        if SCAN_GEN.load(Ordering::SeqCst) == turn { SCAN.store(if ok { 0 } else { 2 }, Ordering::SeqCst); }
+    });
+}
 
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Data {
@@ -37,16 +93,92 @@ pub struct Data {
     /// "Wi-Fi is off"), and the Bluetooth part
     pub read: bool,
     pub bt_read: bool,
+    /// the opening it was read for (`fresh`), whether it ends a "Scan again", and whether
+    /// NetworkManager couldn't be asked at all (not the same as no adapter: #434)
+    pub opening: u64,
+    pub rescanned: bool,
+    pub failed: bool,
 }
 
+/// the Network page's openings, counted: a read still going when it was closed came in after it
+/// was opened again, and an older picture took the newer one's place (#436)
+static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// read for the page as it's open now
+pub fn fresh(d: &Data) -> bool { d.opening == GEN.load(Ordering::SeqCst) }
+
+/// the connection under way (its network), kept apart from the page: opened again, the page
+/// forgot it, a second one could start, and the first one's end cleared the second's (#437)
+static PENDING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// a connection starting: false while another is still under way
+pub fn begin(ssid: &str) -> bool {
+    let Ok(mut p) = PENDING.lock() else { return false };
+    if p.is_some() { return false; }
+    *p = Some(ssid.to_string());
+    true
+}
+pub fn end() { if let Ok(mut p) = PENDING.lock() { *p = None; } }
+pub fn pending() -> Option<String> { PENDING.lock().ok().and_then(|p| p.clone()) }
+
 impl Data {
-    pub fn wifi_dev(&self) -> Option<&Dev> { self.devices.iter().find(|d| d.kind == "wifi") }
+    /// the Wi-Fi adapter: the one the network in use is on, else a connected one, else the first.
+    /// The first was taken, and with a second one connected the page showed the first's address
+    /// and Disconnect let go of the wrong one (#431)
+    pub fn wifi_dev(&self) -> Option<&Dev> {
+        let wifi = || self.devices.iter().filter(|d| d.kind == "wifi");
+        self.active().and_then(|n| wifi().find(|d| d.name == n.dev))
+            .or_else(|| wifi().find(|d| d.state == "connected"))
+            .or_else(|| wifi().next())
+    }
     pub fn ip(&self, dev: &str) -> String { self.ips.iter().find(|(d, _)| d == dev).map(|(_, i)| i.clone()).unwrap_or_default() }
     pub fn active(&self) -> Option<&Net> { self.nets.iter().find(|n| n.active) }
 }
 
-fn out(cmd: &str, args: &[&str]) -> String {
-    crate::reap::plain_words(&mut Command::new(cmd)).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
+fn out(cmd: &str, args: &[&str]) -> String { out_ok(cmd, args).unwrap_or_default() }
+
+/// what a command printed, None when it couldn't run or said it failed
+fn out_ok(cmd: &str, args: &[&str]) -> Option<String> {
+    let o = crate::reap::plain_words(&mut Command::new(cmd)).args(args).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
+}
+
+/// the saved Wi-Fi profiles: the network each is for (its SSID, not its name: one renamed "Home
+/// upstairs" for "Home" looked unsaved (#432)) and its id. Each profile's SSID asked once
+fn saved_profiles() -> Vec<(String, String)> {
+    static SSIDS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> = std::sync::Mutex::new(None);
+    let list: Vec<(String, String)> = out("nmcli", &["-t", "-f", "UUID,TYPE,NAME", "connection"]).lines().filter_map(|l| {
+        let p = fields(l);
+        (p.get(1).map(String::as_str) == Some("802-11-wireless")).then(|| (p[0].clone(), p.get(2).cloned().unwrap_or_default()))
+    }).collect();
+    let Ok(mut cache) = SSIDS.lock() else { return list.into_iter().map(|(u, n)| (n, u)).collect() };
+    let cache = cache.get_or_insert_with(Default::default);
+    list.into_iter().map(|(uuid, name)| {
+        let ssid = cache.entry(uuid.clone()).or_insert_with(|| {
+            out_ok("nmcli", &["-g", "802-11-wireless.ssid", "connection", "show", "uuid", &uuid])
+                .map(|o| fields(o.lines().next().unwrap_or("")).join(":")).filter(|x| !x.is_empty()).unwrap_or_else(|| name.clone())
+        }).clone();
+        (ssid, uuid)
+    }).collect()
+}
+
+/// a saved network forgotten: by its profile's id when it's known, else a profile of its name
+pub fn forget(target: &str) {
+    if target.len() == 36 && target.chars().filter(|c| *c == '-').count() == 4 {
+        let _ = crate::reap::plain_words(&mut Command::new("nmcli")).args(["connection", "delete", "uuid", target]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        return;
+    }
+    let _ = crate::reap::plain_words(&mut Command::new("sh")).args(["-c", "if [ \"$(nmcli -g connection.type connection show id \"$1\" 2>/dev/null)\" = 802-11-wireless ]; then nmcli connection delete id \"$1\"; fi", "sh", target])
+        .stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// "Scan again": a new scan, then the page read; its end said even when the scan failed (it said
+/// "Looking…" for good: #429)
+pub fn rescan(tx: Sender<Data>) {
+    std::thread::spawn(move || {
+        let _ = crate::reap::plain_words(&mut Command::new("nmcli")).args(["dev", "wifi", "rescan"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let mut d = read();
+        d.rescanned = true;
+        let _ = tx.send(d);
+    });
 }
 
 /// nmcli's terse fields ("a:b\:c" → ["a", "b:c"])
@@ -67,7 +199,7 @@ pub fn read() -> Data { read_steps(true, &mut |_, _| {}) }
 /// nothing shown until all of it was done. `rescan`: the list may be scanned anew (not on the
 /// first read of an opening: what NetworkManager has is shown first)
 pub fn read_steps(rescan: bool, step: &mut dyn FnMut(&Data, u8)) -> Data {
-    let mut d = Data::default();
+    let mut d = Data { opening: GEN.load(Ordering::SeqCst), ..Default::default() };
     // (OpenBSD: no NetworkManager; what ifconfig says, to look at. Joining a network there is
     // root's: `doas ifconfig <dev> join <name> wpakey <key>`, or /etc/hostname.<dev>)
     if cfg!(any(target_os = "openbsd", target_os = "freebsd")) {
@@ -79,7 +211,9 @@ pub fn read_steps(rescan: bool, step: &mut dyn FnMut(&Data, u8)) -> Data {
         step(&d, 1);
         return d;
     }
-    d.devices = out("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev"]).lines().filter(|l| !l.is_empty()).map(|l| {
+    let devs = out_ok("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev"]);
+    d.failed = devs.is_none();
+    d.devices = devs.unwrap_or_default().lines().filter(|l| !l.is_empty()).map(|l| {
         let p = fields(l);
         let g = |i: usize| p.get(i).cloned().unwrap_or_default();
         Dev { name: g(0), kind: g(1), state: g(2), conn: g(3) }
@@ -96,18 +230,25 @@ pub fn read_steps(rescan: bool, step: &mut dyn FnMut(&Data, u8)) -> Data {
     d.read = true;
     step(&d, 1);
     if d.wifi_dev().is_some() && d.wifi_on {
-        let saved: Vec<String> = out("nmcli", &["-t", "-f", "NAME,TYPE", "connection"]).lines().filter_map(|l| { let p = fields(l); (p.get(1).map(String::as_str) == Some("802-11-wireless")).then(|| p[0].clone()) }).collect();
-        let list = |how: &str| -> Vec<Net> { out("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", how]).lines().filter(|l| !l.is_empty()).map(|l| {
+        let saved = saved_profiles();
+        let list = |how: &str| -> Vec<Net> { out("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY,CHAN,FREQ,DEVICE", "dev", "wifi", "list", "--rescan", how]).lines().filter(|l| !l.is_empty()).map(|l| {
             let p = fields(l);
             let g = |i: usize| p.get(i).cloned().unwrap_or_default();
             let sec = g(3).trim().to_string();
-            Net { active: g(0) == "*", ssid: g(1), strength: g(2).parse().unwrap_or(0), secure: !sec.is_empty() && sec != "--", security: if sec == "--" { String::new() } else { sec }, saved: saved.contains(&g(1)) }
+            let uuid = saved.iter().find(|(ssid, _)| *ssid == g(1)).map(|(_, u)| u.clone()).unwrap_or_default();
+            Net { active: g(0) == "*", ssid: g(1), strength: g(2).parse().unwrap_or(0), secure: !sec.is_empty() && sec != "--", security: if sec == "--" { String::new() } else { sec }, saved: !uuid.is_empty(),
+                band: band_of(&g(5)), chan: g(4).trim().to_string(), also: Vec::new(), dev: g(6), uuid }
         }).collect() };
         // (what NetworkManager knows already; nothing there: scanned after all)
         let mut nets = if rescan { list("auto") } else { let l = list("no"); if l.is_empty() { list("auto") } else { l } };
         nets.sort_by(|a, b| b.active.cmp(&a.active).then(b.saved.cmp(&a.saved)).then(b.strength.cmp(&a.strength)));
+        // (every band each name is on, before the name is kept once: the one you're on, else
+        // the strongest)
+        let mut bands: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        for n in &nets { let b = bands.entry(n.ssid.clone()).or_default(); if !n.band.is_empty() && !b.contains(&n.band) { b.push(n.band.clone()); } }
         let mut seen = std::collections::HashSet::new();
         nets.retain(|n| !n.ssid.is_empty() && seen.insert(n.ssid.clone()));
+        for n in &mut nets { n.also = bands.get(&n.ssid).cloned().unwrap_or_default(); n.also.sort_by(|a, b| a.parse::<f32>().unwrap_or(0.0).total_cmp(&b.parse::<f32>().unwrap_or(0.0))); }
         d.nets = nets;
         d.listed = true;
     }
@@ -128,16 +269,30 @@ pub fn read_steps(rescan: bool, step: &mut dyn FnMut(&Data, u8)) -> Data {
         };
         d.bt_on = run(&["show"]).contains("Powered: yes");
         if d.bt_on {
-            for l in run(&["devices"]).lines() {
+            // (each device asked at the same time, a second at most all together: one after another,
+            // ten that didn't answer held the list (and the next Wi-Fi read) up ten seconds (#441))
+            let devs: Vec<(String, String)> = run(&["devices"]).lines().filter_map(|l| {
                 let mut it = l.splitn(3, ' ');
-                if it.next() != Some("Device") { continue; }
-                let (Some(addr), name) = (it.next(), it.next().unwrap_or("")) else { continue };
-                let info = run(&["info", addr]);
+                if it.next() != Some("Device") { return None; }
+                Some((it.next()?.to_string(), it.next().unwrap_or("").to_string()))
+            }).take(64).collect();
+            let infos: Vec<String> = std::thread::scope(|sc| {
+                let hs: Vec<_> = devs.iter().map(|(addr, _)| sc.spawn(|| run(&["info", addr.as_str()]))).collect();
+                hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            });
+            let last = BT_LAST.lock().map(|l| l.clone()).unwrap_or_default();
+            for ((addr, name), info) in devs.into_iter().zip(infos) {
+                // (no answer for it: as it was last read, else not known (#442))
+                if info.trim().is_empty() {
+                    d.bt.push(last.iter().find(|b| b.addr == addr).cloned().map(|mut b| { b.name = name.clone(); b }).unwrap_or(Bt { addr, name, known: false, ..Default::default() }));
+                    continue;
+                }
                 let has = |k: &str| info.lines().any(|x| x.trim() == k);
                 let icon = info.lines().find_map(|x| x.trim().strip_prefix("Icon: ")).unwrap_or("").to_string();
                 let battery = info.lines().find_map(|x| x.trim().strip_prefix("Battery Percentage: ")).and_then(|b| b.split('(').nth(1)?.trim_end_matches(')').parse().ok());
-                d.bt.push(Bt { addr: addr.into(), name: name.into(), paired: has("Paired: yes"), connected: has("Connected: yes"), icon, battery });
+                d.bt.push(Bt { addr, name, paired: has("Paired: yes"), connected: has("Connected: yes"), icon, battery, known: true });
             }
+            if let Ok(mut l) = BT_LAST.lock() { *l = d.bt.iter().filter(|b| b.known).cloned().collect(); }
             d.bt.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.paired.cmp(&a.paired)));
         }
     }
@@ -147,6 +302,8 @@ pub fn read_steps(rescan: bool, step: &mut dyn FnMut(&Data, u8)) -> Data {
 
 /// read now and every 5 s while `open`
 pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
+    // (a new opening: what's read for the ones before it is dropped (#436))
+    GEN.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
         // (each part shown as soon as it's read; a part not read yet in this round keeps what the
         // round before had, so nothing on the page comes and goes)
@@ -171,7 +328,33 @@ pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
 /// the page's state besides its data: the tab, the row opened (asking a password, or its details),
 /// what's typed, a connection under way, what went wrong
 #[derive(Clone, Default)]
-pub struct State { pub tab: usize, pub open: Option<String>, pub asking: bool, pub pw: String, pub reveal: bool, pub busy: Option<String>, pub error: Option<(String, String)>, pub scanning: bool, pub discovering: bool }
+pub struct State { pub tab: usize, pub open: Option<String>, pub asking: bool, pub pw: String, pub reveal: bool, pub busy: Option<String>, pub error: Option<(String, String)>, pub scanning: bool, pub discovering: bool,
+    /// scrolled how far, how far it can go (set as it's drawn), the row opened as last drawn and
+    /// where that row is in the page (from its top). The page stopped at 600 px with no way to
+    /// the rows under that (#430)
+    pub scroll: std::cell::Cell<f32>, pub max_scroll: std::cell::Cell<f32>, pub open_seen: std::cell::RefCell<Option<String>>, pub open_span: std::cell::Cell<(f32, f32)> }
+
+impl State {
+    /// the wheel on the page: true when it moved
+    pub fn scroll_by(&mut self, dy: f32) -> bool {
+        let to = (self.scroll.get() + dy).clamp(0.0, self.max_scroll.get());
+        let moved = (to - self.scroll.get()).abs() > 0.01;
+        self.scroll.set(to);
+        moved
+    }
+
+    /// another tab: what was opened, typed or said on this one goes with it. The bar's Bluetooth
+    /// button turned the tab alone, and the keys still went to the hidden Wi-Fi password (#439)
+    pub fn to_tab(&mut self, t: usize) {
+        if self.tab == t { return; }
+        self.tab = t;
+        self.scroll.set(0.0);
+        self.open = None;
+        self.asking = false;
+        self.error = None;
+        crate::secure::wipe(&mut self.pw);
+    }
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hit { Tab(usize), Switch, Rescan, Row(String), Expand(String), Eye, Connect(String), Forget(String), Disconnect, Wired(String, bool), BtRow(String), BtSwitch, Discover, TurnOn }
@@ -357,6 +540,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
         // (not read yet, the first moment of the first opening: said so. It drew what it had,
         // nothing, as if that were the truth: "No Wi-Fi here", "Wi-Fi is off")
         0 | 1 if !d.read => empty(p, pm, &mut y, "progress_activity", "Looking…", "", None, hits),
+        // (NetworkManager not answering: said so, with a way to ask again. It looked like a computer
+        // with no adapter at all (#434))
+        0 | 1 if d.failed => empty(p, pm, &mut y, "error", "Couldn't ask NetworkManager", "Its service may not be running. Start it, then try again.", Some(("Try again", "refresh", Hit::Rescan)), hits),
         0 => {
             match d.wifi_dev() {
                 None => empty(p, pm, &mut y, "wifi_off", "No Wi-Fi here", "This computer has no Wi-Fi adapter, or its driver isn't loaded.", None, hits),
@@ -365,7 +551,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                     let ic = if !d.wifi_on { "wifi_off" } else { act.map_or("wifi_find", |n| bars(n.strength)) };
                     let title = if !d.wifi_on { "Wi-Fi is off".to_string() } else { act.map_or("Not connected".into(), |n| n.ssid.clone()) };
                     let sub_t = if !d.wifi_on { "Turn it on to see the networks around you".to_string() } else { act.map_or("Pick a network below to get online".into(), |n| {
-                        [crate::i18n::tr("Connected").to_string(), crate::i18n::tr(word(n.strength)).to_string(), d.ip(&dev.name)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ") }) };
+                        [crate::i18n::tr("Connected").to_string(), crate::i18n::tr(word(n.strength)).to_string(), band_words(n), d.ip(if n.dev.is_empty() { &dev.name } else { &n.dev })].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ") }) };
                     hero(p, pm, &mut y, ic, &title, &sub_t, d.wifi_on, d.wifi_on && act.is_some(), true, Hit::Switch, hits);
                     if !d.wifi_on {
                         empty(p, pm, &mut y, "wifi_off", "Wi-Fi is off", "Turn it on and the networks around you show up here.", Some(("Turn on Wi-Fi", "wifi", Hit::TurnOn)), hits);
@@ -383,12 +569,13 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                             let trouble = st.error.as_ref().filter(|(e, _)| e == &n.ssid).map(|(_, m)| m.clone());
                             let extra = if opened { (if asking { 44.0 + 8.0 + 15.0 } else { 40.0 }) + 14.0 } else { 0.0 };
                             let rh = 56.0 + extra;
+                            if opened { st.open_span.set((y - top, y - top + rh)); }
                             if paint {
                                 edged(pm, x0, y, pw, rh, 10.0, s, if n.active { selected } else if opened { container } else { high }, edge);
                                 bubble(p, pm, x0 + 10.0, y + 10.0, 36.0, bars(n.strength), n.active, s);
                                 let bad = trouble.is_some() && !opened && !busy;
-                                let sub_t = if busy { "Connecting…".to_string() } else if let (true, Some(t)) = (bad, &trouble) { t.clone() } else if n.active { "Connected".into() } else {
-                                    format!("{}  ·  {}", if n.saved { "Saved" } else if n.secure { "Needs a password" } else { "Open, no password" }, word(n.strength)) };
+                                let sub_t = if busy { "Connecting…".to_string() } else if let (true, Some(t)) = (bad, &trouble) { t.clone() } else if n.active { [crate::i18n::tr("Connected").to_string(), band_words(n)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ") } else {
+                                    [crate::i18n::tr(if n.saved { "Saved" } else if n.secure { "Needs a password" } else { "Open, no password" }).to_string(), crate::i18n::tr(word(n.strength)).to_string(), band_words(n)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ") };
                                 let room = (pw - 58.0 - 8.0 - 12.0 - 60.0) * s;
                                 let t = cut(p, &n.ssid, 13.0 * s, 5, room);
                                 p.text_k(pm, &t, (x0 + 58.0) * s, (y + 19.0) * s, 13.0 * s, text, 5);
@@ -404,7 +591,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                 if busy { glyph(p, pm, "progress_activity", tx - 10.0, y + 28.0, 20.0, accent, s); }
                                 else if n.active { glyph_f(p, pm, "check_circle", tx - 10.0, y + 28.0, 20.0, accent, s, true); }
                                 else if n.secure && !n.saved { glyph(p, pm, "lock", tx - 9.0, y + 28.0, 18.0, sub, s); }
-                                hits.push((x0, y, pw - 50.0, 56.0, Hit::Row(n.ssid.clone())));
+                                // (the whole row, but for its arrow when it has one: the lock beside an
+                                // unsaved network was a spot that did nothing (#433))
+                                hits.push((x0, y, if !busy && (n.saved || n.active) { pw - 50.0 } else { pw }, 56.0, Hit::Row(n.ssid.clone())));
                                 // opened: the password asked for, or its details and what to do
                                 if opened {
                                     let (px, py, pw2) = (x0 + 14.0, y + 58.0, pw - 28.0);
@@ -435,7 +624,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                         let note = trouble.clone().unwrap_or_else(|| if !st.pw.is_empty() && st.pw.chars().count() < min { crate::i18n::trf("At least {} characters", &[&(min)]) } else { "Enter connects  ·  Esc cancels".into() });
                                         p.text_k(pm, &note, (px + 4.0) * s, (py + 44.0 + 8.0 + 7.0) * s, 11.0 * s, if trouble.is_some() { danger } else { sub }, 0);
                                     } else {
-                                        let info = [if n.security.is_empty() { "Open".to_string() } else { n.security.clone() }, format!("{}% signal", n.strength), if n.active { d.ip(&dev.name) } else { String::new() }]
+                                        let info = [if n.security.is_empty() { "Open".to_string() } else { n.security.clone() }, format!("{}% signal", n.strength), if n.active { d.ip(if n.dev.is_empty() { &dev.name } else { &n.dev }) } else { String::new() }]
                                             .into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ");
                                         p.text_k(pm, &info, (px + 4.0) * s, (py + 20.0) * s, 13.0 * s, sub, 0);
                                         let mut bx = px + pw2;
@@ -443,7 +632,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                         if !n.active { buttons.push(("Connect", "", true, Hit::Connect(n.ssid.clone()))); }
                                         // (OpenBSD: joining and leaving are root's (ifconfig); shown, not changed)
                                         if n.active && !cfg!(any(target_os = "openbsd", target_os = "freebsd")) { buttons.push(("Disconnect", "link_off", false, Hit::Disconnect)); }
-                                        if n.saved { buttons.push(("Forget", "delete", false, Hit::Forget(n.ssid.clone()))); }
+                                        if n.saved { buttons.push(("Forget", "delete", false, Hit::Forget(if n.uuid.is_empty() { n.ssid.clone() } else { n.uuid.clone() }))); }
                                         for (label, ic, primary, hit) in buttons {
                                             let lw = p.width_k(label, 13.0 * s, 5) / s;
                                             let iw = if ic.is_empty() { 0.0 } else { 24.0 };
@@ -486,7 +675,8 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                 hero(p, pm, &mut y, ic, &title, sub_t, d.bt_on, d.bt_on && !con.is_empty(), true, Hit::BtSwitch, hits);
                 if !d.bt_on { empty(p, pm, &mut y, "bluetooth_disabled", "Bluetooth is off", "Turn it on to connect headphones, a mouse or a controller.", Some(("Turn on Bluetooth", "bluetooth", Hit::BtSwitch)), hits); }
                 else if !d.bt.is_empty() {
-                    section(p, pm, &mut y, "Devices", if st.discovering { "Looking… click to stop" } else { "Find new devices" }, if st.discovering { "progress_activity" } else { "bluetooth_searching" }, Hit::Discover, hits);
+                    let on = discovering();
+                    section(p, pm, &mut y, "Devices", if on { "Looking… click to stop" } else if discover_failed() { "Couldn't look: try again" } else { "Find new devices" }, if on { "progress_activity" } else { "bluetooth_searching" }, Hit::Discover, hits);
                     for b in &d.bt {
                         y += gap;
                         if paint {
@@ -495,9 +685,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                             bubble(p, pm, x0 + 10.0, y + 10.0, 36.0, ic, b.connected, s);
                             let name = if b.name.is_empty() { &b.addr } else { &b.name };
                             p.text_k(pm, name, (x0 + 58.0) * s, (y + 19.0) * s, 13.0 * s, text, 5);
-                            let sub_t = if b.connected { crate::i18n::trf("Connected{}", &[&(b.battery.map(|v| format!("  ·  {v}% battery")).unwrap_or_default())]) } else if b.paired { "Paired  ·  click to connect".into() } else { "Click to pair".into() };
+                            let sub_t = if !b.known { "Checking…".into() } else if b.connected { crate::i18n::trf("Connected{}", &[&(b.battery.map(|v| format!("  ·  {v}% battery")).unwrap_or_default())]) } else if b.paired { "Paired  ·  click to connect".into() } else { "Click to pair".into() };
                             p.text_k(pm, &sub_t, (x0 + 58.0) * s, (y + 37.0) * s, 11.0 * s, sub, 0);
-                            let tr = if b.connected { "check_circle" } else if b.paired { "" } else { "add_link" };
+                            let tr = if !b.known { "" } else if b.connected { "check_circle" } else if b.paired { "" } else { "add_link" };
                             if !tr.is_empty() { glyph(p, pm, tr, x0 + pw - 16.0 - 9.0, y + 28.0, 18.0, sub, s); }
                             hits.push((x0, y, pw, 56.0, Hit::BtRow(b.addr.clone())));
                         }
@@ -542,7 +732,7 @@ pub fn ifconfig_read(text: &str) -> (Vec<Dev>, Vec<(String, String)>, Vec<Net>) 
         if kind.is_empty() { return; }
         let on = active && (kind != "wifi" || !ssid.is_empty());
         if let Some(ip) = ip { ips.push((name.clone(), ip)); }
-        if kind == "wifi" && on { nets.push(Net { ssid: ssid.clone(), strength: signal, secure: true, security: String::new(), active: true, saved: false }); }
+        if kind == "wifi" && on { nets.push(Net { ssid: ssid.clone(), strength: signal, secure: true, security: String::new(), active: true, saved: false, ..Default::default() }); }
         devs.push(Dev { name, kind, state: if on { "connected" } else { "disconnected" }.into(), conn: if on { ssid } else { String::new() } });
     };
     for l in text.lines() {
@@ -589,5 +779,20 @@ pflog0: flags=141<UP,RUNNING,PROMISC> mtu 33136\n\tgroups: pflog\n";
         assert_eq!(ips, vec![("em0".to_string(), "10.0.2.15".to_string()), ("iwm0".into(), "192.168.1.5".into())]);
         assert_eq!(nets.len(), 1);
         assert_eq!((nets[0].ssid.as_str(), nets[0].strength), ("My Home", 64));
+    }
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+    #[test]
+    fn bands_from_nmcli() {
+        assert_eq!(band_of("2437 MHz"), "2.4");
+        assert_eq!(band_of("5805 MHz"), "5");
+        assert_eq!(band_of("6115 MHz"), "6");
+        assert_eq!(band_of(""), "");
+        let n = Net { ssid: "CASTELLON".into(), band: "5".into(), chan: "161".into(), also: vec!["2.4".into(), "5".into()], ..Default::default() };
+        let w = band_words(&n);
+        assert!(w.starts_with("5 GHz") && w.contains("161") && w.contains("2.4 GHz"), "{w}");
     }
 }

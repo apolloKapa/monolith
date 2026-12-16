@@ -223,7 +223,21 @@ fn keys() -> Vec<Entry> {
     }
     // (Umbriel: its keys as it has them now, from the config it runs (`umbriel config get`):
     // "Mod+Shift+Q" = "window-close", or a table with its action)
-    // (Bedrock: its keys are Monolith's keymap's, read below as on niri)
+    // (Bedrock: the keys it has in force (its own defaults, Monolith's keymap and yours over them),
+    // not niri's list: that named keys Bedrock doesn't have, and missed ones it does (#29). An older
+    // Bedrock without the request: Monolith's keymap, read below as on niri)
+    if let Some(binds) = crate::umbriel::bedrock().then(crate::umbriel::bedrock_binds).flatten() {
+        for (k, a) in binds {
+            let words: Vec<&str> = a.split_whitespace().collect();
+            let run = words.first().is_some_and(|w| *w == "spawn");
+            let mono = run && words.get(1).is_some_and(|w| *w == "monolith" || w.ends_with("/monolith"));
+            let said = a.replace('-', " ");
+            let mut c = said.chars();
+            let desc = if mono { monolith_says(&words[2..]) } else if run { words[1..].join(" ") } else { c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() };
+            out.push(mk(k, desc));
+        }
+        return out;
+    }
     if crate::umbriel::real() {
         let get = |k: &str| Command::new("umbriel").args(["config", "get", k, "--json"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).map(|v| v["value"].clone()).unwrap_or_default();
         let modk = match get("general.mod_key").as_str().unwrap_or("Super").to_lowercase().as_str() { "alt" => "Alt", "ctrl" | "control" => "Ctrl", "shift" => "Shift", _ => "Super" };
@@ -285,15 +299,24 @@ fn keys() -> Vec<Entry> {
 
 /// every app to show (the first file of each name wins: yours over the system's)
 pub fn apps() -> Vec<Entry> {
+    let locs = locales();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for d in dirs() {
-        let Ok(rd) = std::fs::read_dir(format!("{d}/applications")) else { continue };
-        for f in rd.flatten() {
-            let path = f.path();
-            let id = f.file_name().to_string_lossy().to_string();
-            if !id.ends_with(".desktop") || !seen.insert(id) { continue; }
-            if let Some(mut e) = parse(&std::fs::read_to_string(&path).unwrap_or_default()) { e.id = f.file_name().to_string_lossy().trim_end_matches(".desktop").to_string(); out.push(e); }
+        // (folders inside too, as the desktop-entry rules have it: applications/vendor/editor.desktop
+        // is "vendor-editor". Only the top folder was read, and such apps were missing (#634))
+        let root = std::path::PathBuf::from(format!("{d}/applications"));
+        let mut todo = vec![(root, String::new(), 0)];
+        while let Some((dir, pre, depth)) = todo.pop() {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for f in rd.flatten() {
+                let path = f.path();
+                let name = f.file_name().to_string_lossy().to_string();
+                if f.file_type().is_ok_and(|t| t.is_dir()) { if depth < 4 { todo.push((path, format!("{pre}{name}-"), depth + 1)); } continue; }
+                let id = format!("{pre}{name}");
+                if !id.ends_with(".desktop") || !seen.insert(id.clone()) { continue; }
+                if let Some(mut e) = parse_in(&std::fs::read_to_string(&path).unwrap_or_default(), &locs) { e.id = id.trim_end_matches(".desktop").to_string(); out.push(e); }
+            }
         }
     }
     out.sort_by_key(|e| e.name.to_lowercase());
@@ -301,11 +324,24 @@ pub fn apps() -> Vec<Entry> {
 }
 
 /// a desktop file's entry (an app's: its name, icon and command), for the desktop's shortcuts too
-pub(crate) fn parse_entry(text: &str) -> Option<Entry> { parse(text) }
+pub(crate) fn parse_entry(text: &str) -> Option<Entry> { parse_in(text, &locales()) }
 
-fn parse(text: &str) -> Option<Entry> {
+/// the shell's language as desktop files name theirs, the closest first ("pt_BR", "pt"); none for English
+fn locales() -> Vec<String> {
+    let l = crate::i18n::lang();
+    if l == "en" || l.is_empty() { return Vec::new(); }
+    let full = l.replace('-', "_");
+    let two = full.split('_').next().unwrap_or("").to_string();
+    if full == two { vec![two] } else { vec![full, two] }
+}
+
+/// `locs`: its names in the shell's language when it has them (Name[el]=…), the English ones
+/// kept to search by. Only the plain ones were read, and an app found by its Greek name wasn't (#474)
+fn parse_in(text: &str, locs: &[String]) -> Option<Entry> {
     let mut in_entry = false;
     let (mut name, mut generic, mut comment, mut exec, mut keywords, mut icon) = (None, None, None, None, String::new(), String::new());
+    // (each field's translation: how close its language is (0 the closest), and it)
+    let mut own: [Option<(usize, String)>; 4] = Default::default();
     let (mut hidden, mut terminal, mut app) = (false, false, false);
     let mut cats = String::new();
     for line in text.lines() {
@@ -313,6 +349,13 @@ fn parse(text: &str) -> Option<Entry> {
         if line.starts_with('[') { in_entry = line == "[Desktop Entry]"; continue; }
         if !in_entry { continue; }
         let Some((k, v)) = line.split_once('=') else { continue };
+        if let Some((base, loc)) = k.trim().strip_suffix(']').and_then(|k| k.split_once('[')) {
+            let slot = match base { "Name" => 0, "GenericName" => 1, "Comment" => 2, "Keywords" => 3, _ => continue };
+            if let Some(rank) = locs.iter().position(|l| l == loc) {
+                if own[slot].as_ref().is_none_or(|(r, _)| rank < *r) { own[slot] = Some((rank, v.to_string())); }
+            }
+            continue;
+        }
         match k.trim() {
             "Name" => name = Some(v.to_string()),
             "GenericName" => generic = Some(v.to_string()),
@@ -328,20 +371,107 @@ fn parse(text: &str) -> Option<Entry> {
         }
     }
     if hidden || !app { return None; }
+    let [own_name, own_generic, own_comment, own_keys] = own.map(|o| o.map(|(_, v)| v));
+    if let Some(k) = own_keys { keywords = format!("{} {keywords}", k.replace(';', " ")); }
+    if let (Some(n), Some(orig)) = (&own_name, &name) { if n != orig { keywords = format!("{keywords} {orig}"); } }
+    let name = own_name.or(name);
+    let (generic, comment) = (own_generic.or(generic), own_comment.or(comment));
     Some(Entry { id: String::new(), name: name?, sub: generic.or(comment).unwrap_or_default(), keywords, icon, glyph: None, act: Do::Run { exec: exec?, terminal }, cats })
 }
 
-/// the clipboard's history, newest first (cliphist's; a picture says so)
+/// the clipboard's history, newest first (cliphist's). Each says what it is: a picture (its size,
+/// shown small once it's read), a colour (its swatch), a link (its site), a command, a file's
+/// place, or words (how many)
 fn clipboard() -> Vec<Entry> {
     let Ok(o) = Command::new("cliphist").arg("list").output() else { return Vec::new() };
-    String::from_utf8_lossy(&o.stdout).lines().take(300).filter_map(|line| {
-        let (_, text) = line.split_once('\t')?;
-        let (name, glyph) = match text.strip_prefix("[[ binary data ").and_then(|t| t.strip_suffix(" ]]")) {
-            Some(what) => (crate::i18n::trf("Picture · {}", &[&(what)]), "\u{e3f4}"),
-            None => (text.split_whitespace().collect::<Vec<_>>().join(" "), "\u{e14f}"),
-        };
-        Some(Entry { cats: String::new(), id: String::new(), name, sub: String::new(), keywords: String::new(), icon: String::new(), glyph: Some((glyph.into(), 1)), act: Do::Clip(line.to_string()) })
-    }).collect()
+    let out: Vec<Entry> = String::from_utf8_lossy(&o.stdout).lines().take(300).filter_map(|line| {
+        let (id, text) = line.split_once('\t')?;
+        let (name, sub, glyph, icon) = clip_kind(id, text);
+        Some(Entry { cats: String::new(), id: String::new(), name, sub, keywords: String::new(), icon, glyph: Some((crate::glyphs::icon(glyph).to_string(), 1)), act: Do::Clip(line.to_string()) })
+    }).collect();
+    clip_thumbs(&out);
+    out
+}
+
+/// what a clipboard entry is: its name, its second line, its icon, and a picture or a swatch to
+/// show in the icon's place ("clip:<id>", "swatch:#rrggbb")
+fn clip_kind(id: &str, text: &str) -> (String, String, &'static str, String) {
+    // (a picture: "[[ binary data 666 B png 320x200 ]]")
+    if let Some(what) = text.strip_prefix("[[ binary data ").and_then(|t| t.strip_suffix(" ]]")) {
+        let w: Vec<&str> = what.split_whitespace().collect();
+        let size = w.get(..2).map(|x| x.join(" ")).unwrap_or_default();
+        let kind = w.get(2).map(|k| k.to_uppercase()).unwrap_or_default();
+        let dims = w.get(3).map(|d| d.replace('x', " × ")).unwrap_or_default();
+        let picture = matches!(kind.as_str(), "PNG" | "JPEG" | "JPG" | "WEBP" | "BMP" | "GIF");
+        let sub = [kind.as_str(), size.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+        return (if dims.is_empty() { crate::i18n::tr("Picture").to_string() } else { crate::i18n::trf("Picture · {}", &[&dims]) }, sub, "image", if picture { format!("clip:{id}") } else { String::new() });
+    }
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = text.trim();
+    let words = t.split_whitespace().count();
+    // (a colour code)
+    let hex = t.strip_prefix('#').filter(|h| (h.len() == 6 || h.len() == 3) && h.chars().all(|c| c.is_ascii_hexdigit()));
+    if let Some(h) = hex {
+        let h = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect::<String>() } else { h.to_string() };
+        return (one, crate::i18n::tr("Colour").to_string(), "palette", format!("swatch:#{}", h.to_lowercase()));
+    }
+    // (a link: its site under it)
+    if !t.contains(char::is_whitespace) && (t.starts_with("http://") || t.starts_with("https://") || t.starts_with("www.")) {
+        let host = t.split("://").last().unwrap_or(t).split(['/', '?', '#']).next().unwrap_or("").trim_start_matches("www.").to_string();
+        return (one, crate::i18n::trf("Link · {}", &[&host]), "link", String::new());
+    }
+    if !t.contains(char::is_whitespace) && t.contains('@') && t.contains('.') && !t.starts_with('@') { return (one, crate::i18n::tr("Email address").to_string(), "mail", String::new()); }
+    // (a place on the disk)
+    if (t.starts_with('/') || t.starts_with("~/") || t.starts_with("file://")) && !t.contains('\n') && words <= 2 { return (one, crate::i18n::tr("File or folder").to_string(), "folder", String::new()); }
+    // (a command: a prompt's "$ ", a pipe, or the start of one most terminals know)
+    const CMDS: &[&str] = &["sudo", "doas", "cd", "ls", "git", "cargo", "npm", "pnpm", "yarn", "python", "python3", "pip", "make", "cmake", "docker", "podman", "systemctl", "rc-service", "emerge", "pacman", "paru", "yay", "apt", "dnf", "zypper", "xbps-install", "apk", "flatpak", "curl", "wget", "ssh", "rm", "cp", "mv", "mkdir", "chmod", "chown", "grep", "find", "cat", "echo", "export", "nix", "kill", "pkill", "monolith"];
+    let first = t.trim_start_matches("$ ").split_whitespace().next().unwrap_or("");
+    if words >= 2 && (t.starts_with("$ ") || t.contains("$ ") || t.contains(" | ") || t.contains(" && ") || CMDS.contains(&first)) && !t.contains(". ") {
+        return (one, crate::i18n::tr("Command").to_string(), "terminal", String::new());
+    }
+    let chars = t.chars().count();
+    let sub = if words > 1 { crate::i18n::trf("Text · {} words", &[&words]) } else { crate::i18n::trf("Text · {} characters", &[&chars]) };
+    (one, sub, "content_paste", String::new())
+}
+
+thread_local! {
+    /// the clipboard's pictures read small, by cliphist id (None: tried, couldn't be read)
+    static CLIP_PICS: std::cell::RefCell<std::collections::HashMap<String, Option<tiny_skia::Pixmap>>> = std::cell::RefCell::new(Default::default());
+}
+/// pictures read on a thread come back here (their id, the picture's pixels)
+static CLIP_READY: std::sync::Mutex<Vec<(String, Option<Vec<u8>>)>> = std::sync::Mutex::new(Vec::new());
+/// the clipboard thumbnail's size in the list (px at 1×; drawn at the screen's scale)
+const CLIP_THUMB: u32 = 68;
+
+/// the newest pictures not read yet: read small on a thread (cliphist decodes each to a file of
+/// its own in the runtime folder, gone once it's read), the list drawn again when they're in
+fn clip_thumbs(list: &[Entry]) {
+    let have: Vec<String> = CLIP_PICS.with(|c| c.borrow().keys().cloned().collect());
+    let want: Vec<String> = list.iter().filter_map(|e| e.icon.strip_prefix("clip:")).filter(|id| !have.iter().any(|h| h == id)).take(24).map(String::from).collect();
+    if want.is_empty() { return; }
+    CLIP_PICS.with(|c| { let mut c = c.borrow_mut(); for id in &want { c.insert(id.clone(), None); } });
+    std::thread::spawn(move || {
+        let dir = std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("monolith-clip");
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)); }
+        for id in want {
+            let f = dir.join(format!("{id}.pic"));
+            let got = std::fs::File::create(&f).ok().and_then(|out| Command::new("cliphist").arg("decode").arg(&id).stdout(out).stderr(std::process::Stdio::null()).status().ok())
+                .filter(|s| s.success()).and_then(|_| crate::wall::render(&f, CLIP_THUMB * 2, CLIP_THUMB * 2));
+            let _ = std::fs::remove_file(&f);
+            if let Ok(mut r) = CLIP_READY.lock() { r.push((id, got)); }
+        }
+        crate::pages::redraw();
+    });
+}
+/// a clipboard picture, if it's been read (pictures read since the last draw taken in first)
+fn clip_pic(id: &str) -> Option<tiny_skia::Pixmap> {
+    let ready: Vec<(String, Option<Vec<u8>>)> = CLIP_READY.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
+    CLIP_PICS.with(|c| {
+        let mut c = c.borrow_mut();
+        for (k, px) in ready { c.insert(k, px.and_then(|v| tiny_skia::Pixmap::from_vec(v, tiny_skia::IntSize::from_wh(CLIP_THUMB * 2, CLIP_THUMB * 2)?))); }
+        c.get(id).cloned().flatten()
+    })
 }
 
 /// the shell's emoji list (core/emoji.js: [emoji, name, group, short names, tags])
@@ -391,8 +521,11 @@ pub fn search(apps: &[Entry], q: &str) -> Vec<usize> {
             else { return None };
         Some((score, i))
     }).collect();
-    // (the clipboard keeps its newest-first order; the rest, shortest names first)
-    scored.sort_by_key(|&(s, i)| (s, if matches!(apps[i].act, Do::Clip(_)) { i } else { apps[i].name.len() }));
+    // (the clipboard keeps its newest-first order, whatever matched better: an older entry starting
+    // with what's typed came before a newer one with it inside (#475); the rest, best first and
+    // then shortest names first)
+    if apps.first().is_some_and(|e| matches!(e.act, Do::Clip(_))) { return scored.into_iter().map(|(_, i)| i).collect(); }
+    scored.sort_by_key(|&(s, i)| (s, apps[i].name.len()));
     scored.into_iter().map(|(_, i)| i).collect()
 }
 
@@ -576,7 +709,20 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         let rm = ry + (ROW - 4.0) * s / 2.0;
         // its glyph (an emoji, an icon on a tile), its app icon, else a tile with its first letter
         let isz = (34.0 * s).round() as u32;
-        if let Some((g, k)) = &e.glyph {
+        // (the clipboard: a picture shown small, a colour as its swatch, in the icon's place)
+        let pic = e.icon.strip_prefix("clip:").and_then(clip_pic);
+        let swatch = e.icon.strip_prefix("swatch:#").and_then(|h| u32::from_str_radix(h, 16).ok());
+        if let Some(pic) = pic {
+            let sz = (34.0 * s).round();
+            if let Some(small) = crate::wall::render_pixmap(&pic, sz as u32, sz as u32) {
+                crate::pages::blit_round(pm, &small, (fx + 10.0 * s).round(), (rm - 17.0 * s).round(), 10.0 * s);
+            }
+        } else if let Some(c) = swatch {
+            // (the screen's pixels are blue-green-red: the code's colour turned round to them)
+            let col = tiny_skia::Color::from_rgba8((c & 0xff) as u8, (c >> 8 & 0xff) as u8, (c >> 16) as u8, 255);
+            Painter::pill(pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, p.colors.soft);
+            Painter::pill(pm, fx + 16.0 * s, rm - 11.0 * s, 22.0 * s, 22.0 * s, 11.0 * s, col);
+        } else if let Some((g, k)) = &e.glyph {
             if *k == 1 { Painter::pill(pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, p.colors.soft); }
             let gx = fx + 27.0 * s - if *k == 2 { 13.0 } else { 11.0 } * s;
             // (an emoji joined from several, "heart on fire": its first, the renderer joins none)
@@ -848,8 +994,9 @@ pub fn rank_apps(apps: &mut Vec<Entry>) {
 pub fn count_launch(e: &Entry) {
     if e.id.is_empty() || !matches!(e.act, Do::Run { .. }) { return; }
     let k = format!("launches.{}", e.id.replace('.', "_"));
-    let n = crate::settings::get(&k).as_f64().unwrap_or(0.0);
-    crate::settings::write(&k, (n + 1.0).into());
+    // (a whole number: Start read 5.0 as none at all (#470))
+    let n = crate::settings::get(&k).as_f64().unwrap_or(0.0).max(0.0).round() as u64;
+    crate::settings::write(&k, (n + 1).into());
 }
 
 /// what was typed: the matching apps (indexes into the first `base` of `apps`), or after them the
@@ -879,39 +1026,12 @@ pub fn query_apps(apps: &mut Vec<Entry>, base: usize, emojis: &mut Option<Vec<En
     if t.starts_with('/') || t.starts_with('~') {
         let home = std::env::var("HOME").unwrap_or_default();
         let path = if let Some(r) = t.strip_prefix('~') { format!("{home}{r}") } else { t.to_string() };
-        let mut found: Vec<String> = Vec::new();
-        let p = std::path::Path::new(&path);
-        if p.is_dir() {
-            if let Ok(rd) = std::fs::read_dir(p) {
-                // (hidden ones left out: they sorted first, "~/" was 40 dotfiles; "~/.co" finds them)
-                let mut names: Vec<(String, bool)> = rd.flatten().map(|f| (f.file_name().to_string_lossy().to_string(), f.path().is_dir())).filter(|n| !n.0.starts_with('.')).collect();
-                names.sort_by_key(|n| n.0.to_lowercase());
-                for (n, d) in names.into_iter().take(40) { found.push(format!("{}/{n}{}", path.trim_end_matches('/'), if d { "/" } else { "" })); }
-            }
-        } else if let (Some(dir), Some(b)) = (p.parent(), p.file_name()) {
-            let b = b.to_string_lossy().to_lowercase();
-            let mut stack = vec![(dir.to_path_buf(), 0)];
-            // (looked for as you type: a few hundred folders at most, and not the kernel's own
-            // (/proc, /sys, /dev); from / or /usr it read 800 folders a letter, the launcher stuck)
-            let mut reads = 0;
-            let dots = b.starts_with('.');
-            while let Some((d, depth)) = stack.pop() {
-                if reads >= 250 { break; }
-                if ["/proc", "/sys", "/dev", "/run"].iter().any(|x| d == std::path::Path::new(x)) { continue; }
-                reads += 1;
-                let Ok(rd) = std::fs::read_dir(&d) else { continue };
-                for f in rd.flatten() {
-                    let name = f.file_name().to_string_lossy().to_string();
-                    // (hidden ones only when that's what's typed: "~/.co" finds .config)
-                    if name.starts_with('.') && !dots { continue; }
-                    let is_dir = f.path().is_dir();
-                    if name.to_lowercase().contains(&b) { found.push(format!("{}{}", f.path().display(), if is_dir { "/" } else { "" })); }
-                    if is_dir && depth < 2 { stack.push((f.path(), depth + 1)); }
-                    if found.len() >= 40 { break; }
-                }
-                if found.len() >= 40 { break; }
-            }
-        }
+        // (looked for on a thread, the list filled in when it's done: it read up to 250 folders a
+        // letter right here, and a slow drive held the whole shell up (#472))
+        let Some(found) = files_for(&path) else {
+            apps.push(mk(crate::i18n::tr("Looking…").into(), path.replacen(&home, "~", 1), "progress_activity", Do::Nothing));
+            return vec![base];
+        };
         for f in found {
             let name = f.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
             let sub = f.replacen(&home, "~", 1);
@@ -924,6 +1044,78 @@ pub fn query_apps(apps: &mut Vec<Entry>, base: usize, emojis: &mut Option<Vec<En
     if let Some(r) = calc(t) { apps.push(mk(r.clone(), "Copy the result".into(), "calculate", Do::Copy(r))); out.push(base); }
     out.extend(search(&apps[..base], t));
     out
+}
+
+/// the launcher's file search (#472): the path last asked for, what was found there (None: still
+/// looking) and when; told to the shell by FILES_DONE once it's done
+static FILES: std::sync::Mutex<Option<(String, Option<Vec<String>>, std::time::Instant)>> = std::sync::Mutex::new(None);
+pub static FILES_DONE: std::sync::OnceLock<calloop::channel::Sender<()>> = std::sync::OnceLock::new();
+
+/// whether what's typed is a file search
+pub fn is_path(q: &str) -> bool { let t = q.trim(); t.starts_with('/') || t.starts_with('~') }
+
+/// the files for `path`: found already (and not older than a few seconds), else a search started
+/// for it on a thread and None meanwhile. One for a path no longer typed stops at its next folder
+fn files_for(path: &str) -> Option<Vec<String>> {
+    let mut f = FILES.lock().ok()?;
+    if let Some((q, found, at)) = &*f {
+        if q == path && (found.is_none() || at.elapsed() < std::time::Duration::from_secs(5)) { return found.clone(); }
+    }
+    *f = Some((path.to_string(), None, std::time::Instant::now()));
+    let p = path.to_string();
+    std::thread::spawn(move || {
+        let wanted = || FILES.lock().is_ok_and(|f| f.as_ref().is_some_and(|(q, _, _)| *q == p));
+        let found = find_files(&p, &wanted);
+        let Ok(mut f) = FILES.lock() else { return };
+        if f.as_ref().is_some_and(|(q, _, _)| *q == p) {
+            *f = Some((p.clone(), Some(found), std::time::Instant::now()));
+            drop(f);
+            if let Some(tx) = FILES_DONE.get() { let _ = tx.send(()); }
+        }
+    });
+    None
+}
+
+/// the files a path typed names: a folder's own (40 at most), else the ones whose names have its
+/// last part in them, two folders deep. A file of exactly that path comes first: 40 others of
+/// like names found before it left it out (#473)
+fn find_files(path: &str, wanted: &dyn Fn() -> bool) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let p = std::path::Path::new(path);
+    if p.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(p) {
+            // (hidden ones left out: they sorted first, "~/" was 40 dotfiles; "~/.co" finds them)
+            let mut names: Vec<(String, bool)> = rd.flatten().map(|f| (f.file_name().to_string_lossy().to_string(), f.path().is_dir())).filter(|n| !n.0.starts_with('.')).collect();
+            names.sort_by_key(|n| n.0.to_lowercase());
+            for (n, d) in names.into_iter().take(40) { found.push(format!("{}/{n}{}", path.trim_end_matches('/'), if d { "/" } else { "" })); }
+        }
+    } else if let (Some(dir), Some(b)) = (p.parent(), p.file_name()) {
+        if p.exists() { found.push(path.to_string()); }
+        let b = b.to_string_lossy().to_lowercase();
+        let mut stack = vec![(dir.to_path_buf(), 0)];
+        // (looked for as you type: a few hundred folders at most, and not the kernel's own
+        // (/proc, /sys, /dev); from / or /usr it read 800 folders a letter, the launcher stuck)
+        let mut reads = 0;
+        let dots = b.starts_with('.');
+        while let Some((d, depth)) = stack.pop() {
+            if reads >= 250 || !wanted() { break; }
+            if ["/proc", "/sys", "/dev", "/run"].iter().any(|x| d == std::path::Path::new(x)) { continue; }
+            reads += 1;
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for f in rd.flatten() {
+                let name = f.file_name().to_string_lossy().to_string();
+                // (hidden ones only when that's what's typed: "~/.co" finds .config)
+                if name.starts_with('.') && !dots { continue; }
+                let is_dir = f.path().is_dir();
+                let shown = format!("{}{}", f.path().display(), if is_dir { "/" } else { "" });
+                if name.to_lowercase().contains(&b) && f.path() != p { found.push(shown); }
+                if is_dir && depth < 2 { stack.push((f.path(), depth + 1)); }
+                if found.len() >= 40 { break; }
+            }
+            if found.len() >= 40 { break; }
+        }
+    }
+    found
 }
 
 /// a sum typed in the launcher ("12*4+2", "2^10", "15%4"), worked out; None when it isn't one
@@ -957,9 +1149,10 @@ fn calc(q: &str) -> Option<String> {
     let mut i = 0;
     let v = expr(&s, &mut i)?;
     if i != s.len() || !v.is_finite() { return None; }
-    // (rounded to 10 places; a big one as it is: rounding it ran past the largest number, "inf")
-    let r = if v.abs() < 1e15 { (v * 1e10).round() / 1e10 } else { v };
-    Some(if r.fract() == 0.0 && r.abs() < 1e15 { format!("{}", r as i64) } else { format!("{r}") })
+    // (to 12 significant digits, very small and very big ones as powers of ten: rounded to 10
+    // places, 1/100000000000 came out 0 (#476). 0.1+0.2 is still 0.3)
+    let r: f64 = format!("{v:.11e}").parse().unwrap_or(v);
+    Some(if r == 0.0 { "0".into() } else if r.fract() == 0.0 && r.abs() < 1e15 { format!("{}", r as i64) } else if r.abs() < 1e-6 || r.abs() >= 1e15 { format!("{r:e}") } else { format!("{r}") })
 }
 
 pub struct AppsView<'a> {
@@ -1178,9 +1371,11 @@ mod calc_test {
         assert_eq!(calc("-2^2").as_deref(), Some("-4"));
         assert_eq!(calc("2^-1").as_deref(), Some("0.5"));
         assert_eq!(calc("(1+2)*-3").as_deref(), Some("-9"));
-        assert_eq!(calc("1/3").as_deref(), Some("0.3333333333"));
+        // (12 significant digits; tiny and huge ones as powers of ten)
+        assert_eq!(calc("1/3").as_deref(), Some("0.333333333333"));
+        assert_eq!(calc("0.000001/4").as_deref(), Some("2.5e-7"));
         assert_eq!(calc("1,5*2").as_deref(), Some("3"));
-        assert_eq!(calc("10^300").map(|r| r.len()), Some(301));
+        assert_eq!(calc("10^300").as_deref(), Some("1e300"));
         assert_eq!(calc("1/0"), None);
         assert_eq!(calc("5-"), None);
         assert_eq!(calc("hello"), None);

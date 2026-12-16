@@ -295,6 +295,8 @@ all_target_packages() {
     if [ "$OPT_SDDM" = true ]; then sddm_packages; fi
     # (the apps picked for the keys, and their helpers: apps.sh)
     declare -f app_packages >/dev/null && app_packages
+    # (Vessel switched on: bsdtar, which unpacks an archive dropped on it)
+    if [ "${OPT_VESSEL:-false}" = true ] && declare -f vessel_packages >/dev/null; then vessel_packages | tr ' ' '\n' | sed '/^$/d'; fi
     for p in "${PM_EXTRA_PKGS[@]}"; do echo "$p"; done
     # (Artix: the services' start scripts, their own packages there)
     if declare -f pm_service_pkgs >/dev/null; then
@@ -318,7 +320,7 @@ pkg_group_r() {
     if pkg_needed "$p"; then REPLY=needed; return; fi
     if declare -f app_package_of >/dev/null && app_package_of "$p"; then REPLY=apps; return; fi
     case "$p" in
-        tumbler | ffmpegthumbnailer | 7zip | poppler | udisks2) REPLY=helpers; return ;;
+        tumbler | ffmpegthumbnailer | 7zip | poppler | udisks2 | libarchive) REPLY=helpers; return ;;
     esac
     [[ "$PKG_LOGIN_LIST" == *" $p "* ]] && { REPLY=login; return; }
     REPLY=other

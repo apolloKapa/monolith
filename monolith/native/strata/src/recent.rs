@@ -27,18 +27,48 @@ fn days(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// "2026-11-04T22:06:55.735191Z" as seconds since 1970 (UTC)
+#[cfg(test)]
 pub fn parse_time(t: &str) -> Option<i64> {
+    parse_ms(t).map(|ms| ms.div_euclid(1000))
+}
+
+/// …in milliseconds: its fraction kept, so two opened in one second keep their order (#578), and
+/// its zone ("+02:00") taken off, so apps writing local times sort with the others (#577)
+pub fn parse_ms(t: &str) -> Option<i64> {
     let b = t.as_bytes();
     if b.len() < 19 || b[4] != b'-' || b[10] != b'T' {
         return None;
     }
     let n = |a: usize, z: usize| t.get(a..z)?.parse::<i64>().ok();
     let (y, mo, d, h, mi, s) = (n(0, 4)?, n(5, 7)?, n(8, 10)?, n(11, 13)?, n(14, 16)?, n(17, 19)?);
-    Some(days(y, mo, d) * 86400 + h * 3600 + mi * 60 + s)
+    let mut rest = &t[19..];
+    let mut ms = 0;
+    if let Some(f) = rest.strip_prefix(['.', ',']) {
+        let digits = f.bytes().take_while(u8::is_ascii_digit).count();
+        let three: String = f[..digits].chars().chain(std::iter::repeat('0')).take(3).collect();
+        ms = three.parse::<i64>().unwrap_or(0);
+        rest = &f[digits..];
+    }
+    let zone = match rest.as_bytes().first() {
+        Some(sign @ (b'+' | b'-')) => {
+            let z = rest[1..].replace(':', "");
+            let (zh, zm) = (z.get(0..2)?.parse::<i64>().ok()?, z.get(2..4).and_then(|m| m.parse::<i64>().ok()).unwrap_or(0));
+            (zh * 3600 + zm * 60) * if *sign == b'+' { 1 } else { -1 }
+        }
+        _ => 0,
+    };
+    Some((days(y, mo, d) * 86400 + h * 3600 + mi * 60 + s - zone) * 1000 + ms)
 }
 
 /// seconds since 1970 as the list writes times
+#[cfg(test)]
 pub fn format_time(secs: i64) -> String {
+    format_ms(secs * 1000)
+}
+
+/// …from milliseconds, the fraction written (not .000000 (#578))
+fn format_ms(ms: i64) -> String {
+    let (secs, frac) = (ms.div_euclid(1000), ms.rem_euclid(1000));
     let (d, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     // (civil from days)
     let z = d + 719468;
@@ -50,15 +80,44 @@ pub fn format_time(secs: i64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000000Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{frac:03}000Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-/// an attribute's value in a tag's text
+/// an attribute's value in a tag's text: after any space (a line break too), in either quote,
+/// spaces around its = allowed (a bookmark written so was passed over (#580))
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let key = format!(" {name}=\"");
-    let at = tag.find(&key)? + key.len();
-    let end = tag[at..].find('"')?;
-    Some(&tag[at..at + end])
+    attr_at(tag, name).map(|(a, z)| &tag[a..z])
+}
+
+/// …where its value is in the tag
+fn attr_at(tag: &str, name: &str) -> Option<(usize, usize)> {
+    let b = tag.as_bytes();
+    let mut from = 0;
+    while let Some(i) = tag[from..].find(name) {
+        let at = from + i;
+        from = at + name.len();
+        if at == 0 || !b[at - 1].is_ascii_whitespace() {
+            continue;
+        }
+        let mut k = at + name.len();
+        while b.get(k).is_some_and(u8::is_ascii_whitespace) {
+            k += 1;
+        }
+        if b.get(k) != Some(&b'=') {
+            continue;
+        }
+        k += 1;
+        while b.get(k).is_some_and(u8::is_ascii_whitespace) {
+            k += 1;
+        }
+        let q = *b.get(k)?;
+        if q != b'"' && q != b'\'' {
+            continue;
+        }
+        let end = tag[k + 1..].find(q as char)?;
+        return Some((k + 1, k + 1 + end));
+    }
+    None
 }
 
 fn unescape(s: &str) -> String {
@@ -70,11 +129,17 @@ fn escape(s: &str) -> String {
 }
 
 /// the bookmarks in the list's text: (where in the text each starts and ends, its path, when it
-/// was last used)
+/// was last used, in milliseconds)
 fn bookmarks(text: &str) -> Vec<(usize, usize, PathBuf, i64)> {
+    blocks(text).into_iter().filter_map(|(s, e, p, w)| Some((s, e, p?, w))).collect()
+}
+
+/// every bookmark, a file's or not (a web address, another computer's): None for those
+fn blocks(text: &str) -> Vec<(usize, usize, Option<PathBuf>, i64)> {
     let mut out = Vec::new();
     let mut at = 0;
-    while let Some(i) = text[at..].find("<bookmark ") {
+    // (the tag's name then any space, a line break too (#580))
+    while let Some(i) = text[at..].match_indices("<bookmark").map(|(i, _)| i).find(|i| text.as_bytes().get(at + i + 9).is_some_and(u8::is_ascii_whitespace)) {
         let start = at + i;
         let Some(tag_end) = text[start..].find('>').map(|e| start + e) else { break };
         let tag = &text[start..=tag_end];
@@ -86,10 +151,9 @@ fn bookmarks(text: &str) -> Vec<(usize, usize, PathBuf, i64)> {
                 None => break,
             }
         };
-        if let Some(path) = attr(tag, "href").map(unescape).as_deref().and_then(util::path_of_uri) {
-            let when = ["visited", "modified", "added"].iter().filter_map(|k| attr(tag, k).and_then(parse_time)).max().unwrap_or(0);
-            out.push((start, end, path, when));
-        }
+        let path = attr(tag, "href").map(unescape).as_deref().and_then(util::path_of_uri);
+        let when = ["visited", "modified", "added"].iter().filter_map(|k| attr(tag, k).and_then(parse_ms)).max().unwrap_or(0);
+        out.push((start, end, path, when));
         at = end;
     }
     out
@@ -117,13 +181,29 @@ pub fn list() -> Vec<Entry> {
     out
 }
 
+/// one change to the list at a time in this Strata: two opens at once each read it, changed their
+/// own copy and wrote it, the later one undoing the other (or bringing back a cleared list) (#137)
+static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// the list's text to change: "" when there is none yet; one that is there but can't be read
+/// is an error, not an empty list to write over it (#138)
+fn read_list() -> Result<String, String> {
+    match std::fs::read_to_string(file()) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("Couldn't read the recent list: {e}")),
+    }
+}
+
 /// written whole through a file beside it, so a reader never sees half of it
 fn write(text: &str) -> Result<(), String> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let f = file();
     if let Some(d) = f.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    let tmp = f.with_extension(format!("xbel.strata-{}", std::process::id()));
+    // (a name of its own each time (#137))
+    let tmp = f.with_extension(format!("xbel.strata-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::write(&tmp, text).map_err(|e| format!("Couldn't keep the recent list: {e}"))?;
     std::fs::rename(&tmp, &f).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
@@ -138,21 +218,28 @@ pub fn add(paths: &[PathBuf]) {
     if cfg!(test) && std::env::var_os("STRATA_RECENT_TEST").is_none() {
         return;
     }
-    let now = format_time(util::now());
-    let mut text = std::fs::read_to_string(file()).unwrap_or_default();
+    let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(util::now() * 1000);
+    let now = format_ms(now_ms);
+    let Ok(mut text) = read_list() else { return };
     if !text.contains("<xbel") {
         text = format!("{HEAD}</xbel>\n");
+    }
+    // (an empty list written <xbel version="1.0"/>: opened up, else nothing was ever put in (#581))
+    if !text.contains("</xbel>") {
+        if let Some(i) = text.find("<xbel") {
+            if let Some(e) = text[i..].find("/>").map(|e| i + e) {
+                if !text[i..e].contains('>') {
+                    text.replace_range(e..e + 2, ">\n</xbel>");
+                }
+            }
+        }
     }
     for p in paths {
         let marks = bookmarks(&text);
         if let Some((start, end, _, _)) = marks.iter().find(|m| m.2 == *p) {
             // (there already: its times now)
-            let mut block = text[*start..*end].to_string();
-            for k in ["modified", "visited"] {
-                if let Some(v) = attr(&block, k).map(String::from) {
-                    block = block.replacen(&format!(" {k}=\"{v}\""), &format!(" {k}=\"{now}\""), 1);
-                }
-            }
+            let block = reopened(&text[*start..*end], &now);
             text.replace_range(*start..*end, &block);
             continue;
         }
@@ -169,12 +256,56 @@ pub fn add(paths: &[PathBuf]) {
     let _ = write(&text);
 }
 
+/// a bookmark opened again: its times now (put in when it had none: one with only "added" kept
+/// its old place (#579)), and Strata's own line in its apps counted up, or put in (#582)
+fn reopened(block: &str, now: &str) -> String {
+    let tag_end = block.find('>').unwrap_or(block.len());
+    let (mut tag, mut rest) = (block[..tag_end].to_string(), block[tag_end..].to_string());
+    for k in ["modified", "visited"] {
+        match attr_at(&tag, k) {
+            Some((a, z)) => tag.replace_range(a..z, now),
+            None => {
+                let at = if tag.ends_with('/') { tag.len() - 1 } else { tag.len() };
+                tag.insert_str(at, &format!(" {k}=\"{now}\""));
+            }
+        }
+    }
+    let strata = rest.match_indices("<bookmark:application").map(|(i, _)| i).find(|i| {
+        let e = rest[*i..].find('>').map_or(rest.len(), |e| i + e);
+        attr(&rest[*i..e], "name") == Some("Strata")
+    });
+    match strata {
+        Some(i) => {
+            let e = rest[i..].find('>').map_or(rest.len(), |e| i + e);
+            let mut app = rest[i..e].to_string();
+            if let Some((a, z)) = attr_at(&app, "modified") {
+                app.replace_range(a..z, now);
+            }
+            if let Some((a, z)) = attr_at(&app, "count") {
+                let n = app[a..z].trim().parse::<u64>().unwrap_or(0) + 1;
+                app.replace_range(a..z, &n.to_string());
+            }
+            rest.replace_range(i..e, &app);
+        }
+        None => {
+            let line = format!("<bookmark:application name=\"Strata\" exec=\"&apos;strata %u&apos;\" modified=\"{now}\" count=\"1\"/>");
+            if let Some(i) = rest.find("</bookmark:applications>") {
+                rest.insert_str(i, &format!("  {line}\n        "));
+            }
+        }
+    }
+    tag + &rest
+}
+
 /// these taken out of the list (the files themselves are left alone); all of it with None
 pub fn forget(paths: Option<&[PathBuf]>) -> Result<(), String> {
-    let mut text = std::fs::read_to_string(file()).unwrap_or_default();
-    let marks = bookmarks(&text);
+    let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut text = read_list()?;
+    // (all of it: what isn't a file here too (web addresses, other computers'), as the
+    // question said (#139))
+    let marks = blocks(&text);
     for (start, end, path, _) in marks.iter().rev() {
-        if paths.is_none_or(|ps| ps.contains(path)) {
+        if paths.is_none_or(|ps| path.as_ref().is_some_and(|p| ps.contains(p))) {
             // (its line goes with it)
             let mut s = *start;
             while s > 0 && text.as_bytes()[s - 1] == b' ' {
@@ -193,8 +324,83 @@ fn starred_file() -> PathBuf {
     util::config_dir().join("strata/starred")
 }
 
+/// the first line of the list as written now: each path a line, its bytes kept whole (\\ \n
+/// and bytes that aren't text written as escapes). Without it, a list of before: a line each,
+/// as it is
+const STARS_V2: &str = "# strata starred 2";
+
+/// a path as a line of the list
+fn star_line(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::new();
+    for chunk in p.as_os_str().as_bytes().utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                c => out.push(c),
+            }
+        }
+        for b in chunk.invalid() {
+            out.push_str(&format!("\\x{b:02x}"));
+        }
+    }
+    out
+}
+
+/// …and back
+fn star_path(line: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let (b, mut out, mut i) = (line.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            match b[i + 1] {
+                b'n' => out.push(b'\n'),
+                b'r' => out.push(b'\r'),
+                b'x' if line.get(i + 2..i + 4).and_then(|h| u8::from_str_radix(h, 16).ok()).is_some() => {
+                    out.push(u8::from_str_radix(&line[i + 2..i + 4], 16).unwrap_or(0));
+                    i += 4;
+                    continue;
+                }
+                c => out.push(c),
+            }
+            i += 2;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    PathBuf::from(std::ffi::OsString::from_vec(out))
+}
+
+/// the list's text read: names kept as they are, a space at the end too ("notes " is not
+/// "notes" (#584))
+fn parse_stars(text: &str) -> Vec<PathBuf> {
+    let mut lines = text.lines();
+    let v2 = text.starts_with(STARS_V2);
+    if v2 {
+        lines.next();
+    }
+    lines.filter(|l| l.starts_with('/')).map(|l| if v2 { star_path(l) } else { PathBuf::from(l.trim_end_matches('\r')) }).collect()
+}
+
+fn stars_text(v: &[PathBuf]) -> String {
+    let mut t = format!("{STARS_V2}\n");
+    for p in v {
+        t.push_str(&star_line(p));
+        t.push('\n');
+    }
+    t
+}
+
 pub fn starred() -> Vec<PathBuf> {
-    std::fs::read_to_string(starred_file()).unwrap_or_default().lines().map(str::trim).filter(|l| l.starts_with('/')).map(PathBuf::from).collect()
+    parse_stars(&std::fs::read_to_string(starred_file()).unwrap_or_default())
+}
+
+/// when the list was last changed (by this window or another), to see that it was
+pub fn starred_stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(starred_file()).and_then(|m| m.modified()).ok()
 }
 
 pub fn starred_list() -> Vec<Entry> {
@@ -203,43 +409,54 @@ pub fn starred_list() -> Vec<Entry> {
 
 /// these starred (or not any more)
 pub fn star(paths: &[PathBuf], on: bool) -> Result<Vec<PathBuf>, String> {
-    let mut v = starred();
-    for p in paths {
-        v.retain(|x| x != p);
-        if on {
-            v.push(p.clone());
+    change_stars(|v| {
+        for p in paths {
+            v.retain(|x| x != p);
+            if on {
+                v.push(p.clone());
+            }
         }
+    })
+}
+
+/// the list changed as it is in the file now, one window at a time, written whole: two windows
+/// each wrote their own copy, the later one's star the only one left (#586); one that couldn't be
+/// read stops the change, not taken for an empty list (#585)
+fn change_stars(f: impl FnOnce(&mut Vec<PathBuf>)) -> Result<Vec<PathBuf>, String> {
+    if cfg!(test) && std::env::var_os("STRATA_RECENT_TEST").is_none() {
+        let mut v = starred();
+        f(&mut v);
+        return Ok(v);
     }
-    let f = starred_file();
-    if let Some(d) = f.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let text: String = v.iter().map(|p| format!("{}\n", p.to_string_lossy())).collect();
-    if !cfg!(test) || std::env::var_os("STRATA_RECENT_TEST").is_some() {
-        std::fs::write(&f, text).map_err(|e| format!("Couldn't keep the stars: {e}"))?;
-    }
-    Ok(v)
+    let mut out = Vec::new();
+    util::edit_file(&starred_file(), |text| {
+        let mut v = parse_stars(&text);
+        f(&mut v);
+        let t = stars_text(&v);
+        out = v;
+        Ok((t != text).then_some(t))
+    })
+    .map_err(|e| format!("Couldn't keep the stars: {e}"))?;
+    Ok(out)
 }
 
 /// a starred thing moved or renamed: its star goes with it
 pub fn starred_moved(pairs: &[(PathBuf, PathBuf)]) {
-    let v = starred();
-    if !pairs.iter().any(|(from, _)| v.iter().any(|s| s == from || s.starts_with(from))) {
+    if !pairs.iter().any(|(from, _)| starred().iter().any(|s| s == from || s.starts_with(from))) {
         return;
     }
-    let moved: Vec<PathBuf> = v
-        .iter()
-        .map(|s| {
+    // (one write of the whole list: taking all out, then putting them back, lost them all when
+    // the second write failed (#140))
+    let _ = change_stars(|v| {
+        for s in v.iter_mut() {
             for (from, to) in pairs {
-                if let Ok(rest) = s.strip_prefix(from) {
-                    return if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
+                if let Ok(rest) = s.strip_prefix(&*from) {
+                    *s = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
+                    break;
                 }
             }
-            s.clone()
-        })
-        .collect();
-    let _ = star(&v, false);
-    let _ = star(&moved, true);
+        }
+    });
 }
 
 pub fn is_starred(stars: &[PathBuf], p: &Path) -> bool {
@@ -250,9 +467,21 @@ pub fn is_starred(stars: &[PathBuf], p: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// clearing all of it sees what isn't a file too (#139)
+    #[test]
+    fn every_bookmark_is_seen() {
+        let text = format!("{HEAD}  <bookmark href=\"file:///tmp/a.txt\" added=\"2026-01-01T00:00:00Z\"/>\n  <bookmark href=\"sftp://box/x\" added=\"2026-01-01T00:00:00Z\"/>\n</xbel>\n");
+        assert_eq!(bookmarks(&text).len(), 1);
+        assert_eq!(blocks(&text).len(), 2);
+    }
+
     #[test]
     fn times_go_both_ways() {
         assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));
+        // (a zone taken off (#577); the fraction kept (#578))
+        assert!(parse_ms("2026-01-01T12:00:00+02:00") < parse_ms("2026-01-01T11:00:00Z"));
+        assert_eq!(parse_ms("1970-01-01T01:00:00.250+01:00"), Some(250));
+        assert_eq!(format_ms(1250), "1970-01-01T00:00:01.250000Z");
         assert_eq!(parse_time("2026-11-04T22:06:55.735191Z"), Some(1_793_830_015));
         for t in [0, 1_793_830_015, 951_782_400, 4_102_444_800] {
             assert_eq!(parse_time(&format_time(t)), Some(t));
@@ -265,8 +494,34 @@ mod tests {
         let b = bookmarks(&text);
         assert_eq!(b.len(), 2);
         assert_eq!(b[0].2, PathBuf::from("/a/b c.txt"));
-        assert_eq!(b[0].3, parse_time("2026-01-03T00:00:00Z").unwrap());
+        assert_eq!(b[0].3, parse_ms("2026-01-03T00:00:00Z").unwrap());
         assert_eq!(b[1].2, PathBuf::from("/a/d&e.png"));
         assert!(text[b[0].1..].starts_with("\n  <bookmark"));
+        // (single quotes, a line break before them (#580))
+        let odd = format!("{HEAD}  <bookmark\n    href='file:///a/x.txt' added='2026-03-01T00:00:00Z'/>\n</xbel>\n");
+        assert_eq!(bookmarks(&odd)[0].2, PathBuf::from("/a/x.txt"));
+    }
+
+    /// names kept whole: a space at the end, a line break, bytes that aren't text (#584)
+    #[test]
+    fn stars_keep_odd_names() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = vec![PathBuf::from("/a/notes "), PathBuf::from("/a/notes"), PathBuf::from("/a/two\nlines"), PathBuf::from(std::ffi::OsStr::from_bytes(b"/a/\xff\\x")), PathBuf::from("/a/x\\n")];
+        assert_eq!(parse_stars(&stars_text(&odd)), odd);
+        assert_eq!(parse_stars("/old/one\n/old/two \n"), vec![PathBuf::from("/old/one"), PathBuf::from("/old/two ")], "a list of before still read");
+    }
+
+    /// opened again: times there or not, and Strata's own line counted (#579, #582)
+    #[test]
+    fn reopened_bookmarks_move_up() {
+        let now = "2026-05-05T00:00:00.000000Z";
+        let b = reopened("<bookmark href=\"file:///a\" added=\"2020-01-01T00:00:00Z\">\n<info><metadata><bookmark:applications>\n<bookmark:application name=\"gedit\" count=\"3\"/>\n</bookmark:applications></metadata></info>\n</bookmark>", now);
+        assert_eq!(attr(&b, "visited"), Some(now));
+        assert!(b.contains("name=\"Strata\"") && b.contains("count=\"1\""), "{b}");
+        let again = reopened(&b, "2026-06-06T00:00:00.000000Z");
+        assert!(again.contains("count=\"2\"") && again.contains("count=\"3\""), "{again}");
+        let selfclosed = reopened("<bookmark href='file:///b' added='2020-01-01T00:00:00Z'/>", now);
+        assert_eq!(attr(&selfclosed, "visited"), Some(now));
+        assert!(selfclosed.ends_with("/>"), "{selfclosed}");
     }
 }

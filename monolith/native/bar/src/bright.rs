@@ -147,9 +147,19 @@ fn monitors() -> Vec<Ddc> {
     }).collect()
 }
 
-fn write_ddc(m: &Ddc) {
+/// the level sent to a monitor; whether it took it. Not taken: what it really has read back into
+/// `m` (the slider and the level kept showed one the monitor never took (#106)), and said once
+fn write_ddc(m: &mut Ddc) -> bool {
     let raw = (m.v * m.most + 50) / 100;
-    let _ = Command::new("ddcutil").args(["--bus", &m.bus, "--noverify", "setvcp", "10", &raw.to_string()]).output();
+    let ok = Command::new("ddcutil").args(["--bus", &m.bus, "--noverify", "setvcp", "10", &raw.to_string()]).output().is_ok_and(|o| o.status.success());
+    if !ok {
+        if let Some((v, most)) = out("ddcutil", &["--bus", &m.bus, "getvcp", "10", "--brief"]).and_then(|s| parse_vcp(&s)) { m.v = (v * 100 + most / 2) / most; m.most = most; }
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", "display-brightness", "Brightness not changed", &format!("{} didn't take the new level (DDC/CI may be off in its menu)", m.name)]).spawn());
+        }
+    }
+    ok
 }
 
 /// wsconsctl's brightness ("62.50%", or with its name in front) as a whole percent
@@ -225,10 +235,11 @@ pub fn run(asks: Receiver<Ask>, tx: Sender<Told>) {
                 let list = ddc.get_or_insert_with(monitors);
                 let Some(i) = list.iter().position(|m| m.name == name) else { continue };
                 list[i].v = v;
+                // (sent first, then shown and kept: as the monitor has it)
+                write_ddc(&mut list[i]);
                 let one = list[i].clone();
                 if back.is_none() { let _ = tx.send(Told::Quiet(list.iter().map(|m| m.v).sum::<u32>() as f32 / list.len() as f32 / 100.0)); }
                 publish(&back, &ddc);
-                write_ddc(&one);
                 keep_levels(std::slice::from_ref(&one));
             }
             // the keys, the control center's slider: every screen there is to set
@@ -243,12 +254,14 @@ pub fn run(asks: Receiver<Ask>, tx: Sender<Told>) {
             }
             let list = ddc.get_or_insert_with(Vec::new);
             // (none found: one may have been turned on since)
-            if list.is_empty() { *list = monitors(); looked = Instant::now(); publish(&back, &ddc); continue; }
+            // (one found now: the key or slider that asked is used on it, not dropped (#107))
+            if list.is_empty() { *list = monitors(); looked = Instant::now(); let none = list.is_empty(); publish(&back, &ddc); if none { continue; } }
+            let list = ddc.get_or_insert_with(Vec::new);
             for m in list.iter_mut() { for a in &wish { m.v = step(m.v, a); } }
+            for m in list.iter_mut() { write_ddc(m); }
             let _ = tx.send(Told::Level(list.iter().map(|m| m.v).sum::<u32>() as f32 / list.len() as f32 / 100.0));
             let all = list.clone();
             publish(&back, &ddc);
-            for m in &all { write_ddc(m); }
             keep_levels(&all);
         }
     });

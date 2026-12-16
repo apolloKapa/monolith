@@ -45,11 +45,11 @@ pub fn drawn(kind: &str, face: &str) -> bool {
         | ("media", "full" | "cover" | "card") | ("visualizer", "bars" | "continuous") | ("wellbeing", "card" | "ring" | "week" | "apps") | ("github", "default") | ("usage", "rings" | "bars") | ("weather", "full" | "compact" | "round")
         | ("apps", "grid" | "staggered" | "honeycomb" | "circle" | "diamond" | "pyramid" | "wave" | "zigzag")
         | ("cpu" | "ram" | "temp" | "disk", "default" | "circle") | ("battery", "default" | "circle" | "cell" | "tall" | "minimal")
-        | ("calendar", "month") | ("notes", "default") | ("text", "default") | ("image", "rounded" | "rect" | "round") | ("notifications", "list"))
+        | ("calendar", "month") | ("convert", "default") | ("download", "default") | ("notes", "default") | ("text", "default") | ("image", "rounded" | "rect" | "round") | ("notifications", "list"))
 }
 /// a kind the lock screen can show: every one (they're only looked at there: nothing on them is pressed)
-/// (the Apps widget starts apps: not on the lock screen)
-pub fn on_lock(kind: &str) -> bool { kind != "apps" }
+/// (the Apps widget starts apps, the Convert widget takes files: not on the lock screen)
+pub fn on_lock(kind: &str) -> bool { kind != "apps" && kind != "convert" && kind != "download" }
 /// a kind the desktop shows
 pub fn on_desktop(kind: &str) -> bool { kind != "fingerprint" }
 
@@ -82,7 +82,8 @@ enum Cover { None, File(String), Web(std::path::PathBuf) }
 /// and others give an https address) kept under ~/.cache/monolith/covers once fetched. Only
 /// files were taken: with Spotify playing no widget, nor the bar, nor the Media menu had a cover
 fn cover_of(url: &str) -> Cover {
-    if let Some(p) = url.strip_prefix("file://") { return if p.starts_with('/') { Cover::File(p.to_string()) } else { Cover::None }; }
+    // (its %20s and the like undone: "Album%20Art.jpg" is the file "Album Art.jpg" (#158))
+    if let Some(p) = url.strip_prefix("file://") { return if p.starts_with('/') { Cover::File(crate::lyrics::percent_decode(p)) } else { Cover::None }; }
     // (https only: nothing asked for in the clear, nothing that isn't an address)
     if !url.starts_with("https://") || url.len() > 2048 || url.chars().any(|c| c.is_whitespace() || c.is_control()) { return Cover::None; }
     use std::hash::{Hash, Hasher};
@@ -115,13 +116,16 @@ pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let mut last = None;
         // (a cover that couldn't be fetched: not asked for again for a minute)
-        let mut missed: Option<(String, std::time::Instant)> = None;
+        let missed: Arc<std::sync::Mutex<Option<(String, std::time::Instant)>>> = Arc::new(std::sync::Mutex::new(None));
+        // (a cover being fetched, on a thread of its own: up to 10 s, and the song's changes, a
+        // pause, waited behind it (#160))
+        let fetching = Arc::new(AtomicBool::new(false));
         // (no player on the session bus: nothing playing, without running playerctl to say so.
         // It was run every 2 s all day, a player there or not)
         let none_there = || crate::bus::players_there() == Some(false);
         while on.load(Ordering::Relaxed) {
             let mut want: Option<(String, std::path::PathBuf)> = None;
-            let m = if none_there() { Media::default() } else { Command::new("playerctl").args(["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{mpris:artUrl}}\t{{position}}\t{{mpris:length}}\t{{xesam:album}}\t{{xesam:url}}"]).output().ok()
+            let m = if none_there() { Media::default() } else { crate::hub::playerctl().args(["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{mpris:artUrl}}\t{{position}}\t{{mpris:length}}\t{{xesam:album}}\t{{xesam:url}}"]).output().ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).map(|s| {
                     let p: Vec<&str> = s.split('\t').collect();
                     let g = |i: usize| p.get(i).copied().unwrap_or("").to_string();
@@ -137,10 +141,15 @@ pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
                 }).unwrap_or_default() };
             if last.as_ref() != Some(&m) { last = Some(m.clone()); if tx.send(m).is_err() { return; } }
             if let Some((url, to)) = want {
-                if missed.as_ref().is_none_or(|(u, t)| *u != url || t.elapsed() >= Duration::from_secs(60)) {
-                    // (fetched: looked at again at once, with its cover)
-                    if fetch_cover(&url, &to) { missed = None; continue; }
-                    missed = Some((url, std::time::Instant::now()));
+                let due = missed.lock().map(|m| m.as_ref().is_none_or(|(u, t)| *u != url || t.elapsed() >= Duration::from_secs(60))).unwrap_or(true);
+                if due && !fetching.swap(true, Ordering::Relaxed) {
+                    let (missed, fetching) = (missed.clone(), fetching.clone());
+                    // (fetched: the next look, 2 s on at most, finds it there and shows it)
+                    std::thread::spawn(move || {
+                        let ok = fetch_cover(&url, &to);
+                        if let Ok(mut m) = missed.lock() { *m = if ok { None } else { Some((url, std::time::Instant::now())) }; }
+                        fetching.store(false, Ordering::Relaxed);
+                    });
                 }
             }
             std::thread::sleep(Duration::from_secs(2));
@@ -312,6 +321,8 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
         }
         ("github", _) => crate::github::paint(p, &mut pm, wf, hf, s, &now),
         ("apps", f) => return crate::wapps::paint(p, &mut pm, wf, hf, s, &now, f),
+        ("convert", _) => return crate::wconvert::paint(p, &mut pm, wf, hf, s, &now, &spec.id),
+        ("download", _) => return crate::wdownload::paint(p, &mut pm, wf, hf, s, &now, &spec.id),
         _ => {}
     }
     Vec::new()
@@ -460,7 +471,7 @@ fn radius_base(spec: &Spec) -> Result<f32, i32> {
         ("cpu" | "ram" | "temp" | "disk", _) => crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 }),
         ("battery", _) => crate::draw::theme_corner(80.0, 12.0),
         ("weather", "compact") => crate::draw::theme_corner(80.0, 14.0),
-        ("usage" | "calendar" | "notes" | "apps", _) | ("wellbeing", "week" | "apps") | ("media", "lyrics" | "card") => crate::draw::theme_corner(80.0, 16.0),
+        ("usage" | "calendar" | "notes" | "apps" | "convert" | "download", _) | ("wellbeing", "week" | "apps") | ("media", "lyrics" | "card") => crate::draw::theme_corner(80.0, 16.0),
         ("media", "full") => crate::draw::theme_corner(80.0, 14.0),
         ("notifications", _) => crate::draw::theme_corner(54.0, 8.0),
         _ => crate::draw::themed(26.0) };
@@ -532,10 +543,8 @@ pub fn blur_shape(spec: &Spec, feed: usize) -> Vec<(i32, i32, i32, i32)> {
 pub fn well() -> crate::faces::Well {
     let home = std::env::var("HOME").unwrap_or_default();
     let v: serde_json::Value = std::fs::read_to_string(format!("{home}/.local/state/monolith/next-wellbeing.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let day_of = |off: i64| unsafe {
-        let now = libc::time(std::ptr::null_mut()) + off * 86400;
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
+    let day_of = |off: i64| {
+        let tm = crate::wellpage::local_day(off);
         (format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday), tm.tm_wday)
     };
     let total = |k: &str| v["days"][k].as_object().map(|o| o.values().filter_map(|x| x.as_u64()).sum()).unwrap_or(0u64);

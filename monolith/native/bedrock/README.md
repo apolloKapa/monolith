@@ -25,8 +25,9 @@ the whole screen (a box in the accent colour shows where first); dragged away it
 (`desktop.snap`). The title bars come in six styles (`desktop.titlebarStyle`: monolith, square,
 dots, round, pill, minimal), and a double click maximises only within `desktop.doubleClickMs`.
 
-A tap of **Super** on its own opens Monolith's launcher (the start menu in Desktop mode). Super with
-any other key, click or wheel is a shortcut as before. Set `"Super" = "…"` in `[keybinds]` for
+In Desktop mode a tap of **Super** on its own opens Monolith's start menu (on the tiling layouts
+Super is only held for shortcuts: the launcher has its own key there). Super with any other key, click or wheel
+is a shortcut as before. Set `"Super" = "…"` in `[keybinds]` for
 another action, `"none"` for nothing.
 
 ## Running

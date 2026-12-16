@@ -43,7 +43,16 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
 
         let delta = event.location - self.start_data.location;
         let new_location = self.initial_window_location.to_f64() + delta;
+        // (moved further than a click's give: the press isn't half of a double click any more. The
+        // bar travels with the pointer, and a quick press after the drop maximised it (#619))
+        if delta.x.abs() + delta.y.abs() >= 4.0 {
+            let mut st = self.window.decoration_state();
+            if st.header_bar.last_press.is_some() {
+                st.header_bar.last_press = None;
+            }
+        }
 
+        self.window.set_held(true);
         data.space
             .map_element(self.window.clone(), new_location.to_i32_round(), true);
         data.wm_dragged(&self.window, new_location.to_i32_round(), event.location);
@@ -66,7 +75,9 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
         event: &ButtonEvent,
     ) {
         handle.button(data, event);
-        if handle.current_pressed().is_empty() {
+        // (the button it began with let go ends it, another one still held or not: a second
+        // button kept the window following the pointer after the drag was let go (#698))
+        if handle.current_pressed().is_empty() || (event.state == smithay::backend::input::ButtonState::Released && event.button == self.start_data.button) {
             // No more buttons are pressed, release the grab.
             handle.unset_grab(self, data, event.serial, event.time, true);
         }
@@ -166,6 +177,7 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
     }
 
     fn unset(&mut self, data: &mut AnvilState<BackendData>) {
+        self.window.set_held(false);
         // (Desktop mode: let go at a screen's edge, it takes the half, quarter or whole shown)
         data.desk_drag_end(&self.window);
     }
@@ -178,6 +190,9 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
 pub enum SuperKind {
     Swap,
     Grow { last_x: f64, width: f64 },
+    /// a fullscreen window held: a few pixels on, it comes out of fullscreen and is dragged
+    /// (a plain Super+click leaves it as it is)
+    Pull { window: WindowElement, from: Point<f64, Logical>, done: bool },
     /// the Canvas held on empty space: it follows the pointer
     Pan { last: Point<f64, Logical> },
 }
@@ -200,7 +215,16 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for SuperGrab<Ba
         // (Swap: the tile follows the pointer until let go)
         if let (SuperKind::Swap, Some(w)) = (&self.kind, self.window.clone()) {
             let at = event.location;
+            w.set_held(true);
             data.handle.insert_idle(move |data| data.wm_drag_follow(&w, at));
+        }
+        if let SuperKind::Pull { window, from, done } = &mut self.kind {
+            let d = event.location - *from;
+            if !*done && d.x.abs() + d.y.abs() >= 8.0 {
+                *done = true;
+                let (w, button) = (window.clone(), self.start_data.button);
+                data.handle.insert_idle(move |data| data.wm_pull_full(&w, button));
+            }
         }
         if let SuperKind::Pan { last } = &mut self.kind {
             let d = event.location - *last;
@@ -239,7 +263,9 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for SuperGrab<Ba
         event: &ButtonEvent,
     ) {
         handle.button(data, event);
-        if handle.current_pressed().is_empty() {
+        // (the button it began with let go ends it, another one still held or not: a second
+        // button kept the window following the pointer after the drag was let go (#698))
+        if handle.current_pressed().is_empty() || (event.state == smithay::backend::input::ButtonState::Released && event.button == self.start_data.button) {
             // (Swap: let go over another tile, the two change places)
             if let (SuperKind::Swap, Some(w)) = (&self.kind, self.window.clone()) {
                 let at = handle.current_location();
@@ -349,9 +375,27 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for SuperGrab<Ba
     }
 
     fn unset(&mut self, data: &mut AnvilState<BackendData>) {
+        if let Some(w) = &self.window {
+            w.set_held(false);
+        }
         // (a by-hand resize over, however it ended: animations again)
         if matches!(self.kind, SuperKind::Grow { .. }) {
             data.wm.growing = false;
+        }
+        // (a tile drag ended some other way than its button let go (the grab taken by another):
+        // back into its place, not left following nothing and see-through (#393). After the
+        // drop's own turn, which clears it first when it was let go)
+        if let (SuperKind::Swap, Some(w)) = (&self.kind, self.window.clone()) {
+            data.handle.insert_idle(move |data| {
+                let id = crate::wm::win_id(&w);
+                if data.wm.dragging.is_some_and(|(d, _)| d == id) {
+                    data.wm.dragging = None;
+                    data.relayout();
+                }
+            });
+        }
+        if matches!(self.kind, SuperKind::Pan { .. }) {
+            data.handle.insert_idle(|data| data.wm.pan_ws = None);
         }
     }
 }
@@ -360,6 +404,18 @@ pub struct TouchMoveSurfaceGrab<BackendData: Backend + 'static> {
     pub start_data: TouchGrabStartData<AnvilState<BackendData>>,
     pub window: WindowElement,
     pub initial_window_location: Point<i32, Logical>,
+}
+
+/// a touch drag's Desktop snap: taken when the finger lifts, dropped when the touch is cancelled
+/// (the finger only let the window go, the place shown stayed and nothing snapped (#326))
+fn touch_move_over<BackendData: Backend>(data: &mut AnvilState<BackendData>, w: &WindowElement, cancelled: bool) {
+    w.set_held(false);
+    w.decoration_state().header_bar.touch = None;
+    if cancelled {
+        data.desk_drag_cancel();
+    } else {
+        data.desk_drag_end(w);
+    }
 }
 
 impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfaceGrab<BackendData> {
@@ -388,6 +444,7 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
         }
 
         handle.up(data, event, seq);
+        touch_move_over(data, &self.window, false);
         handle.unset_grab(self, data);
     }
 
@@ -408,6 +465,7 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
 
         let delta = event.location - self.start_data.location;
         let new_location = self.initial_window_location.to_f64() + delta;
+        self.window.set_held(true);
         data.space
             .map_element(self.window.clone(), new_location.to_i32_round(), true);
         data.wm_dragged(&self.window, new_location.to_i32_round(), event.location);
@@ -428,6 +486,7 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
         seq: Serial,
     ) {
         handle.cancel(data, seq);
+        touch_move_over(data, &self.window, true);
         handle.unset_grab(self, data);
     }
 
@@ -455,7 +514,12 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
         &self.start_data
     }
 
-    fn unset(&mut self, _data: &mut AnvilState<BackendData>) {}
+    fn unset(&mut self, data: &mut AnvilState<BackendData>) {
+        self.window.set_held(false);
+        self.window.decoration_state().header_bar.touch = None;
+        // (ended some other way: no place left shown)
+        data.desk_drag_cancel();
+    }
 }
 
 bitflags::bitflags! {
@@ -555,74 +619,8 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerResiz
             return;
         }
 
-        let (mut dx, mut dy) = (event.location - self.start_data.location).into();
-        // (a zoomed-out canvas draws the window smaller: the pointer's way across it is more of
-        // the window's own pixels)
-        let z = data.window_zoom(&self.window);
-        dx /= z;
-        dy /= z;
-
-        let mut new_window_width = self.initial_window_size.w;
-        let mut new_window_height = self.initial_window_size.h;
-
-        let left_right = ResizeEdge::LEFT | ResizeEdge::RIGHT;
-        let top_bottom = ResizeEdge::TOP | ResizeEdge::BOTTOM;
-
-        if self.edges.intersects(left_right) {
-            if self.edges.intersects(ResizeEdge::LEFT) {
-                dx = -dx;
-            }
-
-            new_window_width = (self.initial_window_size.w as f64 + dx) as i32;
-        }
-
-        if self.edges.intersects(top_bottom) {
-            if self.edges.intersects(ResizeEdge::TOP) {
-                dy = -dy;
-            }
-
-            new_window_height = (self.initial_window_size.h as f64 + dy) as i32;
-        }
-
-        let (min_size, max_size) = if let Some(surface) = self.window.wl_surface() {
-            with_states(&surface, |states| {
-                let mut guard = states.cached_state.get::<SurfaceCachedState>();
-                let data = guard.current();
-                (data.min_size, data.max_size)
-            })
-        } else {
-            ((0, 0).into(), (0, 0).into())
-        };
-
-        // (sizes here are the whole box, Desktop mode's title bar too: the window's own part is
-        // that much shorter)
-        let bar = crate::desk::bar_h(&self.window);
-        let min_width = min_size.w.max(1);
-        let min_height = min_size.h.max(1) + bar;
-        let max_width = if max_size.w == 0 { i32::MAX } else { max_size.w };
-        let max_height = if max_size.h == 0 { i32::MAX } else { max_size.h + bar };
-
-        new_window_width = new_window_width.max(min_width).min(max_width);
-        new_window_height = new_window_height.max(min_height).min(max_height);
-
-        self.last_window_size = (new_window_width, new_window_height).into();
-        let own: smithay::utils::Size<i32, Logical> = (new_window_width, (new_window_height - bar).max(1)).into();
-
-        match &self.window.0.underlying_surface() {
-            WindowSurface::Wayland(xdg) => {
-                xdg.with_pending_state(|state| {
-                    state.states.set(xdg_toplevel::State::Resizing);
-                    state.size = Some(own);
-                });
-                xdg.send_pending_configure();
-            }
-            #[cfg(feature = "xwayland")]
-            WindowSurface::X11(x11) => {
-                let location = data.space.element_location(&self.window).unwrap();
-                x11.configure(Rectangle::new(location + smithay::utils::Point::from((0, bar)), own))
-                    .unwrap();
-            }
-        }
+        let delta = event.location - self.start_data.location;
+        self.last_window_size = resize_to(data, &self.window, self.edges, self.initial_window_size, delta);
     }
 
     fn relative_motion(
@@ -642,90 +640,13 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerResiz
         event: &ButtonEvent,
     ) {
         handle.button(data, event);
-        if handle.current_pressed().is_empty() {
+        // (the button it began with let go ends it, another one still held or not: a second
+        // button kept the window following the pointer after the drag was let go (#698))
+        if handle.current_pressed().is_empty() || (event.state == smithay::backend::input::ButtonState::Released && event.button == self.start_data.button) {
             // No more buttons are pressed, release the grab.
             handle.unset_grab(self, data, event.serial, event.time, true);
 
-            // If toplevel is dead, we can't resize it, so we return early.
-            if !self.window.alive() {
-                return;
-            }
-
-            data.wm_resized(&self.window, self.last_window_size);
-            let bar = crate::desk::bar_h(&self.window);
-            let own: smithay::utils::Size<i32, Logical> = (self.last_window_size.w, (self.last_window_size.h - bar).max(1)).into();
-            match &self.window.0.underlying_surface() {
-                WindowSurface::Wayland(xdg) => {
-                    xdg.with_pending_state(|state| {
-                        state.states.unset(xdg_toplevel::State::Resizing);
-                        state.size = Some(own);
-                    });
-                    xdg.send_pending_configure();
-                    if self.edges.intersects(ResizeEdge::TOP_LEFT) {
-                        let geometry = self.window.geometry();
-                        let mut location = data.space.element_location(&self.window).unwrap();
-
-                        if self.edges.intersects(ResizeEdge::LEFT) {
-                            location.x = self.initial_window_location.x
-                                + (self.initial_window_size.w - geometry.size.w);
-                        }
-                        if self.edges.intersects(ResizeEdge::TOP) {
-                            location.y = self.initial_window_location.y
-                                + (self.initial_window_size.h - geometry.size.h);
-                        }
-
-                        data.space.map_element(self.window.clone(), location, true);
-                    }
-
-                    with_states(&self.window.wl_surface().unwrap(), |states| {
-                        let mut data = states
-                            .data_map
-                            .get_or_insert(|| RefCell::new(SurfaceData::default()))
-                            .borrow_mut();
-                        if let ResizeState::Resizing(resize_data) = data.resize_state {
-                            data.resize_state = ResizeState::WaitingForFinalAck(resize_data, event.serial);
-                        } else {
-                            tracing::warn!("resize ended in state {:?}", data.resize_state);
-                        }
-                    });
-                }
-                #[cfg(feature = "xwayland")]
-                WindowSurface::X11(x11) => {
-                    let mut location = data.space.element_location(&self.window).unwrap();
-                    if self.edges.intersects(ResizeEdge::TOP_LEFT) {
-                        let geometry = self.window.geometry();
-
-                        if self.edges.intersects(ResizeEdge::LEFT) {
-                            location.x = self.initial_window_location.x
-                                + (self.initial_window_size.w - geometry.size.w);
-                        }
-                        if self.edges.intersects(ResizeEdge::TOP) {
-                            location.y = self.initial_window_location.y
-                                + (self.initial_window_size.h - geometry.size.h);
-                        }
-
-                        data.space.map_element(self.window.clone(), location, true);
-                    }
-                    x11.configure(Rectangle::new(location + smithay::utils::Point::from((0, bar)), own))
-                        .unwrap();
-
-                    let Some(surface) = self.window.wl_surface() else {
-                        // X11 Window got unmapped, abort
-                        return;
-                    };
-                    with_states(&surface, |states| {
-                        let mut data = states
-                            .data_map
-                            .get_or_insert(|| RefCell::new(SurfaceData::default()))
-                            .borrow_mut();
-                        if let ResizeState::Resizing(resize_data) = data.resize_state {
-                            data.resize_state = ResizeState::WaitingForCommit(resize_data);
-                        } else {
-                            tracing::warn!("resize ended in state {:?}", data.resize_state);
-                        }
-                    });
-                }
-            }
+            resize_over(data, &self.window, self.edges, self.initial_window_location, self.initial_window_size, self.last_window_size, event.serial);
         }
     }
 
@@ -859,84 +780,7 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchResizeSur
             return;
         }
         handle.unset_grab(self, data);
-
-        // If toplevel is dead, we can't resize it, so we return early.
-        if !self.window.alive() {
-            return;
-        }
-
-        match self.window.0.underlying_surface() {
-            WindowSurface::Wayland(xdg) => {
-                xdg.with_pending_state(|state| {
-                    state.states.unset(xdg_toplevel::State::Resizing);
-                    state.size = Some(self.last_window_size);
-                });
-                xdg.send_pending_configure();
-                if self.edges.intersects(ResizeEdge::TOP_LEFT) {
-                    let geometry = self.window.geometry();
-                    let mut location = data.space.element_location(&self.window).unwrap();
-
-                    if self.edges.intersects(ResizeEdge::LEFT) {
-                        location.x =
-                            self.initial_window_location.x + (self.initial_window_size.w - geometry.size.w);
-                    }
-                    if self.edges.intersects(ResizeEdge::TOP) {
-                        location.y =
-                            self.initial_window_location.y + (self.initial_window_size.h - geometry.size.h);
-                    }
-
-                    data.space.map_element(self.window.clone(), location, true);
-                }
-
-                with_states(&self.window.wl_surface().unwrap(), |states| {
-                    let mut data = states
-                        .data_map
-                        .get_or_insert(|| RefCell::new(SurfaceData::default()))
-                        .borrow_mut();
-                    if let ResizeState::Resizing(resize_data) = data.resize_state {
-                        data.resize_state = ResizeState::WaitingForFinalAck(resize_data, event.serial);
-                    } else {
-                        tracing::warn!("resize ended in state {:?}", data.resize_state);
-                    }
-                });
-            }
-            #[cfg(feature = "xwayland")]
-            WindowSurface::X11(x11) => {
-                let mut location = data.space.element_location(&self.window).unwrap();
-                if self.edges.intersects(ResizeEdge::TOP_LEFT) {
-                    let geometry = self.window.geometry();
-
-                    if self.edges.intersects(ResizeEdge::LEFT) {
-                        location.x =
-                            self.initial_window_location.x + (self.initial_window_size.w - geometry.size.w);
-                    }
-                    if self.edges.intersects(ResizeEdge::TOP) {
-                        location.y =
-                            self.initial_window_location.y + (self.initial_window_size.h - geometry.size.h);
-                    }
-
-                    data.space.map_element(self.window.clone(), location, true);
-                }
-                x11.configure(Rectangle::new(location, self.last_window_size))
-                    .unwrap();
-
-                let Some(surface) = self.window.wl_surface() else {
-                    // X11 Window got unmapped, abort
-                    return;
-                };
-                with_states(&surface, |states| {
-                    let mut data = states
-                        .data_map
-                        .get_or_insert(|| RefCell::new(SurfaceData::default()))
-                        .borrow_mut();
-                    if let ResizeState::Resizing(resize_data) = data.resize_state {
-                        data.resize_state = ResizeState::WaitingForCommit(resize_data);
-                    } else {
-                        tracing::warn!("resize ended in state {:?}", data.resize_state);
-                    }
-                });
-            }
-        }
+        resize_over(data, &self.window, self.edges, self.initial_window_location, self.initial_window_size, self.last_window_size, event.serial);
     }
 
     fn motion(
@@ -960,65 +804,9 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchResizeSur
             return;
         }
 
-        let (mut dx, mut dy) = (event.location - self.start_data.location).into();
-
-        let mut new_window_width = self.initial_window_size.w;
-        let mut new_window_height = self.initial_window_size.h;
-
-        let left_right = ResizeEdge::LEFT | ResizeEdge::RIGHT;
-        let top_bottom = ResizeEdge::TOP | ResizeEdge::BOTTOM;
-
-        if self.edges.intersects(left_right) {
-            if self.edges.intersects(ResizeEdge::LEFT) {
-                dx = -dx;
-            }
-
-            new_window_width = (self.initial_window_size.w as f64 + dx) as i32;
-        }
-
-        if self.edges.intersects(top_bottom) {
-            if self.edges.intersects(ResizeEdge::TOP) {
-                dy = -dy;
-            }
-
-            new_window_height = (self.initial_window_size.h as f64 + dy) as i32;
-        }
-
-        let (min_size, max_size) = if let Some(surface) = self.window.wl_surface() {
-            with_states(&surface, |states| {
-                let mut guard = states.cached_state.get::<SurfaceCachedState>();
-                let data = guard.current();
-                (data.min_size, data.max_size)
-            })
-        } else {
-            ((0, 0).into(), (0, 0).into())
-        };
-
-        let min_width = min_size.w.max(1);
-        let min_height = min_size.h.max(1);
-        let max_width = if max_size.w == 0 { i32::MAX } else { max_size.w };
-        let max_height = if max_size.h == 0 { i32::MAX } else { max_size.h };
-
-        new_window_width = new_window_width.max(min_width).min(max_width);
-        new_window_height = new_window_height.max(min_height).min(max_height);
-
-        self.last_window_size = (new_window_width, new_window_height).into();
-
-        match self.window.0.underlying_surface() {
-            WindowSurface::Wayland(xdg) => {
-                xdg.with_pending_state(|state| {
-                    state.states.set(xdg_toplevel::State::Resizing);
-                    state.size = Some(self.last_window_size);
-                });
-                xdg.send_pending_configure();
-            }
-            #[cfg(feature = "xwayland")]
-            WindowSurface::X11(x11) => {
-                let location = data.space.element_location(&self.window).unwrap();
-                x11.configure(Rectangle::new(location, self.last_window_size))
-                    .unwrap();
-            }
-        }
+        // (as the pointer's: the zoom, the title bar and an X11 app's own limits counted (#327, #331))
+        let delta = event.location - self.start_data.location;
+        self.last_window_size = resize_to(data, &self.window, self.edges, self.initial_window_size, delta);
     }
 
     fn frame(
@@ -1037,6 +825,9 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchResizeSur
     ) {
         handle.cancel(data, seq);
         handle.unset_grab(self, data);
+        // (given up: the app told it's over and the resize's state cleared, at the size it got to.
+        // It stayed "resizing" and later sizes moved it by the old edge (#329))
+        resize_over(data, &self.window, self.edges, self.initial_window_location, self.initial_window_size, self.last_window_size, smithay::utils::SERIAL_COUNTER.next_serial());
     }
 
     fn shape(
@@ -1064,4 +855,162 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchResizeSur
     }
 
     fn unset(&mut self, _data: &mut AnvilState<BackendData>) {}
+}
+
+/// a resize drag `delta` from where it began: the box's new size (the zoom, Desktop mode's
+/// title bar and the app's own limits counted), told to the app as its own part
+fn resize_to<BackendData: Backend>(
+    data: &mut AnvilState<BackendData>,
+    window: &WindowElement,
+    edges: ResizeEdge,
+    initial: Size<i32, Logical>,
+    delta: Point<f64, Logical>,
+) -> Size<i32, Logical> {
+    let (mut dx, mut dy) = delta.into();
+    // (a zoomed-out canvas draws the window smaller: the pointer's way across it is more of
+    // the window's own pixels)
+    let z = data.window_zoom(window);
+    dx /= z;
+    dy /= z;
+
+    let mut new_window_width = initial.w;
+    let mut new_window_height = initial.h;
+
+    let left_right = ResizeEdge::LEFT | ResizeEdge::RIGHT;
+    let top_bottom = ResizeEdge::TOP | ResizeEdge::BOTTOM;
+
+    if edges.intersects(left_right) {
+        if edges.intersects(ResizeEdge::LEFT) {
+            dx = -dx;
+        }
+        new_window_width = (initial.w as f64 + dx) as i32;
+    }
+    if edges.intersects(top_bottom) {
+        if edges.intersects(ResizeEdge::TOP) {
+            dy = -dy;
+        }
+        new_window_height = (initial.h as f64 + dy) as i32;
+    }
+
+    let (min_size, max_size) = match window.0.underlying_surface() {
+        // (an X11 one: its own size hints; the Wayland state read for it had none, and an app
+        // was dragged smaller or bigger than it can be (#532))
+        #[cfg(feature = "xwayland")]
+        WindowSurface::X11(x) => (x.min_size().unwrap_or_default(), x.max_size().unwrap_or_default()),
+        _ => match window.wl_surface() {
+            Some(surface) => with_states(&surface, |states| {
+                let mut guard = states.cached_state.get::<SurfaceCachedState>();
+                let data = guard.current();
+                (data.min_size, data.max_size)
+            }),
+            None => ((0, 0).into(), (0, 0).into()),
+        },
+    };
+
+    // (sizes here are the whole box, Desktop mode's title bar too: the window's own part is
+    // that much shorter)
+    let bar = crate::desk::bar_h(window);
+    let min_width = min_size.w.max(1);
+    let min_height = min_size.h.max(1) + bar;
+    let max_width = if max_size.w == 0 { i32::MAX } else { max_size.w };
+    let max_height = if max_size.h == 0 { i32::MAX } else { max_size.h + bar };
+
+    new_window_width = new_window_width.max(min_width).min(max_width);
+    new_window_height = new_window_height.max(min_height).min(max_height);
+
+    let size: Size<i32, Logical> = (new_window_width, new_window_height).into();
+    let own: Size<i32, Logical> = (new_window_width, (new_window_height - bar).max(1)).into();
+
+    match &window.0.underlying_surface() {
+        WindowSurface::Wayland(xdg) => {
+            xdg.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Resizing);
+                state.size = Some(own);
+            });
+            xdg.send_pending_configure();
+        }
+        #[cfg(feature = "xwayland")]
+        WindowSurface::X11(x11) => {
+            if let Some(location) = data.space.element_location(window) {
+                let _ = x11.configure(Rectangle::new(location + Point::from((0, bar)), own));
+            }
+        }
+    }
+    size
+}
+
+/// a resize drag over (let go, or given up): the app told, its size kept for the next of it
+/// (touch too: a finger's was forgotten, #330), and a window resized by its top or left edge
+/// kept where that edge is, by the zoom it's drawn at as its commits are (#328)
+fn resize_over<BackendData: Backend>(
+    data: &mut AnvilState<BackendData>,
+    window: &WindowElement,
+    edges: ResizeEdge,
+    initial_loc: Point<i32, Logical>,
+    initial: Size<i32, Logical>,
+    last: Size<i32, Logical>,
+    serial: Serial,
+) {
+    // If toplevel is dead, we can't resize it, so we return early.
+    if !window.alive() {
+        return;
+    }
+    // (only when its size changed: a press on a snapped window's edge let go where it was
+    // forgot the size it had before the snap, and kept the snapped one as its app's (#216))
+    if last != initial {
+        data.wm_resized(window, last);
+    }
+    let bar = crate::desk::bar_h(window);
+    let own: Size<i32, Logical> = (last.w, (last.h - bar).max(1)).into();
+    let z = data.window_zoom(window);
+    let moved = |data: &mut AnvilState<BackendData>| {
+        let mut location = data.space.element_location(window)?;
+        if edges.intersects(ResizeEdge::TOP_LEFT) {
+            let geometry = window.geometry();
+            if edges.intersects(ResizeEdge::LEFT) {
+                location.x = initial_loc.x + ((initial.w - geometry.size.w) as f64 * z).round() as i32;
+            }
+            if edges.intersects(ResizeEdge::TOP) {
+                location.y = initial_loc.y + ((initial.h - geometry.size.h) as f64 * z).round() as i32;
+            }
+            data.space.map_element(window.clone(), location, true);
+        }
+        Some(location)
+    };
+    match &window.0.underlying_surface() {
+        WindowSurface::Wayland(xdg) => {
+            xdg.with_pending_state(|state| {
+                state.states.unset(xdg_toplevel::State::Resizing);
+                state.size = Some(own);
+            });
+            xdg.send_pending_configure();
+            moved(data);
+            let Some(surface) = window.wl_surface() else { return };
+            with_states(&surface, |states| {
+                let mut data = states.data_map.get_or_insert(|| RefCell::new(SurfaceData::default())).borrow_mut();
+                if let ResizeState::Resizing(resize_data) = data.resize_state {
+                    data.resize_state = ResizeState::WaitingForFinalAck(resize_data, serial);
+                } else {
+                    tracing::warn!("resize ended in state {:?}", data.resize_state);
+                }
+            });
+        }
+        #[cfg(feature = "xwayland")]
+        WindowSurface::X11(x11) => {
+            let Some(location) = moved(data) else { return };
+            let _ = x11.configure(Rectangle::new(location + Point::from((0, bar)), own));
+            let Some(surface) = window.wl_surface() else {
+                // X11 Window got unmapped, abort
+                return;
+            };
+            with_states(&surface, |states| {
+                let mut data = states.data_map.get_or_insert(|| RefCell::new(SurfaceData::default())).borrow_mut();
+                if let ResizeState::Resizing(resize_data) = data.resize_state {
+                    data.resize_state = ResizeState::WaitingForCommit(resize_data);
+                } else {
+                    tracing::warn!("resize ended in state {:?}", data.resize_state);
+                }
+            });
+        }
+    }
 }

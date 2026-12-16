@@ -27,6 +27,8 @@ serde_json = "1"
 toml = "0.8"
 # (Desktop mode's title bars: drawn on the CPU, the text with Monolith's font)
 fontdue = "0.9.5"
+swash = "0.2"
+unicode-bidi = "0.3"
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 # (libwayland 1.23+: a bigger buffer for each app, set in udev.rs/winit.rs)
 wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
@@ -56,3 +58,12 @@ profile-with-tracy-mem = []
 
 [profile.release]
 debug = 1
+# (the whole program optimised as one: calls across crates (smithay's element and damage code, run
+# for every window on every frame) can be put in place; "thin" keeps the build time near what it was)
+lto = "thin"
+codegen-units = 1
+
+# (smithay 0.7.0 with one fix: shm damage clipped to the texture, vendor/smithay/src/backend/
+# renderer/gles/mod.rs, "Bedrock:")
+[patch.crates-io]
+smithay = { path = "vendor/smithay" }

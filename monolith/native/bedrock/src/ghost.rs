@@ -33,6 +33,18 @@ pub struct Part<T> {
 pub struct Picture<T> {
     pub parts: Vec<Part<T>>,
     pub scale: f64,
+    /// how see-through it was drawn (fading in or between workspaces)
+    pub alpha: f32,
+    /// Bedrock's own title bar and border round it, kept with it: they went at once while the
+    /// window's content faded (#592)
+    pub deco: Vec<Deco>,
+}
+
+/// a piece of Bedrock's own frame round a window, from the window's box corner (physical)
+pub enum Deco {
+    Title { buf: smithay::backend::renderer::element::memory::MemoryRenderBuffer, at: Point<f64, Physical>, size: Size<i32, Logical> },
+    Ring { geo: Rectangle<i32, Physical>, radius: f32, width: f32, color: [f32; 4] },
+    Solid { geo: Rectangle<i32, Physical>, color: [f32; 4] },
 }
 
 /// a window gone, its picture fading
@@ -42,6 +54,8 @@ pub struct Ghost {
     pub size: Size<i32, Logical>,
     pub start: Instant,
     pub ms: f64,
+    /// its curve (Settings → Animations; a spring: the usual ease-out)
+    pub ease: crate::wm::Ease,
     /// the canvas zoom it was drawn at (1: none): it fades as it was shown, not grown back
     pub zoom: f64,
     /// a Picture<the renderer's texture>
@@ -54,7 +68,10 @@ impl Ghost {
     /// how far it is, 0 to 1 (eased): it shrinks to 92 % and fades out
     pub fn eased(&self) -> f64 {
         let t = (self.start.elapsed().as_secs_f64() * 1000.0 / self.ms.max(1.0)).min(1.0);
-        1.0 - (1.0 - t).powi(3)
+        match self.ease {
+            crate::wm::Ease::Spring(_) => 1.0 - (1.0 - t).powi(3),
+            e => crate::wm::curve_at(e, t),
+        }
     }
 
     pub fn done(&self) -> bool {

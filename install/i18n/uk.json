@@ -228,5 +228,15 @@
  "Enter shows the others, {} picks the next one": "Enter показує решту, {} вибирає наступний",
  "System services": "Системні служби",
  "Background services: the admin password prompt (polkit), D-Bus, seatd.": "Фонові служби: запит пароля адміністратора (polkit), D-Bus, seatd.",
- "Anything else Monolith uses that fits none of the groups above.": "Усе інше, що використовує Monolith і що не входить у жодну з груп вище."
+ "Anything else Monolith uses that fits none of the groups above.": "Усе інше, що використовує Monolith і що не входить у жодну з груп вище.",
+ "Strata": "Strata",
+ "Monolith's own file manager, in your colours and icons. It converts anything: a song into a video, a video small enough to send, photos into one PDF. It opens phones and archives like folders, finds duplicates and shows what fills your disk.": "Власний файловий менеджер Monolith, у ваших кольорах і значках. Перетворює будь-що: пісню на відео, відео настільки мале, щоб його надіслати, фото в один PDF. Відкриває телефони й архіви як теки, знаходить дублікати й показує, що заповнює диск.",
+ "Install Strata": "Встановити Strata",
+ "Installed: updated along with Monolith, and Mod+E opens it. Off: {} opens folders instead.": "Встановлено: оновлюється разом із Monolith, Mod+E відкриває його. Вимкнено: теки відкриває {}.",
+ "On: installed, and Mod+E and your folders open in it. Off: {} is your file manager instead.": "Увімкнено: буде встановлено, і Mod+E та ваші теки відкриватимуться в ньому. Вимкнено: вашим файловим менеджером буде {}.",
+ "Vessel": "Vessel",
+ "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "Засіб запуску Monolith для ігор і програм, які ви маєте поза Steam, у ваших кольорах і стилі. Запускає ігри для Windows через Proton або Wine, кожну у власному префіксі, сам завантажує GE-Proton і зберігає обкладинки та час гри.",
+ "Install Vessel": "Встановити Vessel",
+ "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "Встановлено: оновлюється разом із Monolith. Вимкнено: цього разу залишається як є.",
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Увімкнено: буде встановлено, і він з'явиться в меню програм. Вимкнено: не буде встановлено; пізніше його можна додати в Налаштування → Додатки."
 }

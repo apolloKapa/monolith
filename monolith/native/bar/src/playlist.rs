@@ -11,12 +11,16 @@ fn settings() -> serde_json::Value {
     (*crate::settings::current()).clone()
 }
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
-fn video(p: &str) -> bool { let l = p.to_lowercase(); [".mp4", ".webm", ".mkv", ".mov"].iter().any(|e| l.ends_with(e)) }
 
 /// a random other one from the pool (or, in order, the one after `p`)
 fn next_from(pool: &[String], p: &str, avoid: &[String], in_order: bool) -> String {
     if pool.is_empty() { return String::new(); }
-    if in_order { let i = pool.iter().position(|x| x == p).map_or(0, |i| i + 1); return pool[i % pool.len()].clone(); }
+    // (in order: the next one no other screen has just got, while there's one: two screens on the
+    // same picture both went to the same next one (#108))
+    if in_order {
+        let i = pool.iter().position(|x| x == p).map_or(0, |i| i + 1);
+        return (0..pool.len()).map(|k| &pool[(i + k) % pool.len()]).find(|x| !avoid.contains(x)).unwrap_or(&pool[i % pool.len()]).clone();
+    }
     let others: Vec<&String> = pool.iter().filter(|x| x.as_str() != p && !avoid.contains(x)).collect();
     let from: Vec<&String> = if others.is_empty() { pool.iter().filter(|x| x.as_str() != p).collect() } else { others };
     if from.is_empty() { return pool[0].clone(); }
@@ -41,14 +45,25 @@ impl Playlist {
             let mins = |e: &serde_json::Value| -> Option<i64> { let mut p = e["at"].as_str()?.split(':'); Some(p.next()?.parse::<i64>().ok()? * 60 + p.next()?.parse::<i64>().ok()?) };
             let mut t: Vec<(i64, String)> = pl["times"].as_array().into_iter().flatten().filter_map(|e| Some((mins(e)?, e["path"].as_str()?.to_string()))).filter(|(_, p)| !p.is_empty()).collect();
             if t.is_empty() { return; }
-            t.sort();
+            // (by time only, the list's order kept: of two at one minute, the one added last wins.
+            // Sorted by path too, Z.jpg won over A.jpg whichever came last (#750))
+            t.sort_by_key(|x| x.0);
             let cur = t.iter().rev().find(|(m, _)| *m <= now).unwrap_or(t.last().unwrap()).clone();
-            let at = format!("{:02}:{:02}{}", cur.0 / 60, cur.0 % 60, cur.1);
+            // (each time's turn once, on its day: the day, the time and the picture kept. Only the
+            // picture was, and after one picked by hand the next day's change was skipped (#109).
+            // Before its time today, the turn is last night's)
+            let tm = crate::wellpage::local_day(if cur.0 <= now { 0 } else { -1 });
+            let at = format!("{:04}-{:02}-{:02} {:02}:{:02} {}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, cur.0 / 60, cur.0 % 60, cur.1);
             let applied = v["wallpaper"]["playlistApplied"].as_str().unwrap_or("");
-            // (the shell keeps "H:MM" as written: compare on the path and the minute both ways)
-            if path != cur.1 && !applied.ends_with(&cur.1) {
+            if applied != at {
+                // (one kept the old way ("H:MM" and the picture), for this same turn: taken as done,
+                // not done again over a picture chosen by hand since)
+                let old_same = !applied.get(..4).is_some_and(|y| y.chars().all(|c| c.is_ascii_digit())) && applied.ends_with(&cur.1);
                 crate::settings::write("wallpaper.playlistApplied", at.into());
-                set(&cur.1);
+                // (a screen with its own picture counts as not on it yet: the turn puts every screen
+                // on it. Only the shared one was looked at, and a screen kept its own (#749))
+                let own = v["wallpaper"]["screens"].as_object().is_some_and(|o| o.values().any(|x| x.as_str().is_some_and(|x| !x.is_empty() && x != cur.1)));
+                if (path != cur.1 || own) && !old_same { set(&cur.1); }
             }
             return;
         }
@@ -71,10 +86,11 @@ fn turn(v: &serde_json::Value, screens: &[String]) {
         // the pool: pictures, live ones, all, or the favourites that are there
         let all: Vec<String> = crate::wallpick::list().iter().map(|p| p.to_string_lossy().to_string()).collect();
         let pool: Vec<String> = match pl["from"].as_str().unwrap_or("pictures") {
-            "live" => all.iter().filter(|p| video(p)).cloned().collect(),
+            // (GIFs are live, as the picker and the desktop play them: a pictures-only list put one on (#368))
+            "live" => all.iter().filter(|p| crate::wall::is_live(p)).cloned().collect(),
             "all" => all.clone(),
             "favourites" => v["wallpaper"]["favourites"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).filter(|f| all.contains(f)).collect(),
-            _ => all.iter().filter(|p| !video(p)).cloned().collect(),
+            _ => all.iter().filter(|p| !crate::wall::is_live(p)).cloned().collect(),
         };
         if pool.is_empty() { return; }
         crate::settings::write("wallpaper.playlistLast", now_ms().into());

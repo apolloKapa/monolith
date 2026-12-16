@@ -7,6 +7,9 @@
 pub static ORDER: &[(&str, &[&str])] = &[
     ("About", &["*Monolith ", "@about:update", "@about:changelog", "---", "Check automatically", "Check every", "---", "Experimental features", "@about:exp", "---", "Welcome tour", "Keybinds", "Copy as Nix", "@small:Clean up", "…", "@about:recheck"]),
     ("Info", &["@about:pc"]),
+    // (Monolith's own apps together, each its card)
+    ("OwnApps", &["@extras:strata", "@extras:vessel"]),
+    ("OtherWms", &["@extras:wms"]),
     ("Access", &["@text:Make Monolith easier to read and calmer to watch. These work with every style.", "Increase contrast", "Reduce transparency", "Reduce motion"]),
     ("Animations", &["#The shell (menus, the bar, pop-ups)", "~Point at the preview to play it", "@anim:preview", "Animations", "Smooth sailing", "=theme.animSpeed", "=theme.animIntensity", "#Windows (niri)", "Window animations", "Overall speed", "Ready-made sets", "…"]),
     ("Appearance", &["Dark or light", "Apps follow dark or light", "---", "Font", "@look:fontpreview", "---", "Icons", "@look:icons", "---", "Cursor", "@look:cursors"]),
@@ -18,14 +21,15 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("DesktopMode", &["Desktop mode", "---", "Where the taskbar goes", "Apps on the taskbar", "Start button", "Taskbar size", "---", "Windows float", "Remembered window sizes", "---", "Title bars", "Title bar style", "Title bar colour", "Title bars on every window", "Double-click speed", "Snap to the edges", "No title bar for", "---", "Icons on the desktop", "Icon size", "Home on the desktop", "Trash on the desktop", "---", "Show desktop", "Minimising", "---", "Your bar and dock"]),
     ("Desktop", &["Desktop widgets", "---", "GitHub widget", "Picture widget's picture", "Shadows under widgets", "---", "From a keybind"]),
     ("Devices", &["@small:Microphone", "Microphone level", "@dev:mics", "@small:Camera", "Look through the camera"]),
+    ("PowerButton", &["#Power button", "~What the bar's power button shows (it opens the power menu either way). Add it to the bar on Layout & modules if it isn't there", "Its colour", "Its size", "---", "@powerlook"]),
     ("Dock", &["Desktop mode is on", "Dock", "#Where it sits", "Position", "=dock.margin", "#When it shows", "When it shows", "Hides after", "Keep windows clear of it", "Above fullscreen apps", "#Apps", "Open apps that aren't pinned", "Unpinned open apps", "Open apps only on their screen", "Most apps shown", "Start button", "Edit the dock", "Pinned apps", "#Size and look", "Size", "Space between apps", "Magnify on hover", "Open-window dots", "Glass", "Icons", "Tint colour", "Dock opacity", "Outline", "---", "Its own roundness", "=dock:radiuspx"]),
     ("Effects", &["#See-through panels", "Transparency", "Panel opacity", "Blur behind panels", "Blur over fullscreen apps", "Blur strength", "#Finishes", "Material", "Texture", "---", "Film grain", "Edge light", "#Shadows", "Shadows", "Strength", "Softness", "Distance", "Direction", "Colour"]),
-    ("Fastfetch", &["Fastfetchlings", "Fastfetch's own colours", "@ff:cards"]),
-    ("General", &["Language", "---", "Your picture", "---", "Location", "@found", "Temperature units", "Weather refresh", "---", "Lyrics from the internet"]),
+    ("Fastfetch", &["Fastfetchlings", "Fastfetch's own colours", "@ff:cards", "---", "Pokes", "Your favourite", "Shiny", "Get the Pokémon"]),
+    ("General", &["Language", "---", "Your picture", "---", "Location", "@found", "Show my location", "Temperature units", "Weather refresh", "---", "Lyrics from the internet"]),
     ("Idle", &["When you're away", "Lock after", "Screens off after", "Dim first", "Suspend after", "Not while playing", "@small:Lock screen", "Each screen its own lock screen", "Password box on", "Arrange the lock screen", "Media on the lock screen", "Locking animation", "Unlocking animation", "Animation length", "Try the lock animation", "Lock now", "@small:Your own actions", "Run a command when you're away"]),
     ("Input", &["@small:Keyboard", "Main keyboard language", "Keyboard languages", "Switch language with", "Repeat delay", "Repeat rate", "Num Lock on at login", "@small:Mouse", "Mouse speed", "No acceleration", "Mouse scroll speed", "Natural scrolling (mouse)", "Hide the pointer when it's still", "Hide after", "@small:Touchpad", "Tap to click", "Natural scrolling (touchpad)", "Off while typing", "Touchpad speed"]),
     ("MenuOpening", &["@menu:intro", "@menu:stage", "---", "Opening speed", "Closing speed", "How menus open", "Style effect speed"]),
-    ("Menus", &["*Menus come out of the bar", "Hanging from the bar", "Floating", "---", "Menus share one window with tabs", "---", "Open by hovering the edge", "Menu scroll speed", "@small:Each menu", "~Two choices for each, like the defaults above: out of the bar (first), and where it floats when it isn't (second)", "…"]),
+    ("Menus", &["*Menus come out of the bar", "Hanging from the bar", "Floating", "---", "Menus share one window with tabs", "---", "#Menus on the screen's edges", "Open by hovering the edge", "@edgemenus", "Wait before it opens", "Wait before it goes", "---", "Menu scroll speed", "@small:Each menu", "~Two choices for each, like the defaults above: out of the bar (first), and where it floats when it isn't (second)", "…"]),
     ("Night", &["Night light", "Warmth", "Schedule", "Custom hours"]),
     ("Notifications", &["Do not disturb", "---", "How long they stay", "While an app is fullscreen", "Thrown away", "Try it", "---", "Style", "Where at the side"]),
     ("Osd", &["Show a pop-up", "---", "Horizontal position", "Vertical position", "Direction", "---", "Volume", "Brightness", "Keyboard layout", "Caps Lock", "Num Lock", "Airplane mode"]),
@@ -40,7 +44,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("Windows", &["Gaps", "---", "Borders", "Border width", "=border:active:mode", "=border:active:solid", "=border:active:a", "=border:active:b", "=border:active:angle", "=border:inactive:mode", "=border:inactive:solid", "=border:inactive:a", "=border:inactive:b", "=border:inactive:angle", "Frame theme", "Framed windows", "Make room for frames", "Frame desktop widgets", "Frame the dock", "Frame the bar", "---", "Focus ring", "Window corners", "Window opacity", "Other windows' opacity", "Window animations", "#Alt+Tab", "Window switcher", "In the theme's look", "Preview size", "Show after"]),
     ("Workspaces", &["@text:How many workspaces each screen keeps. They're always there, even when empty, and go back to their screen when it's turned off and on. 0: as many as you use (they come and go).", "…"]),
     ("WorkspaceSwitch", &["@ws:intro", "@ws:stage", "Style", "Speed", "Feel"]),
-    ("Login", &["@login:intro", "@login:stage", "Background", "Moving background"]),
+    ("Login", &["@login:intro", "@login:stage", "#Behind it", "Background", "The picture", "Blur", "Shade", "Moving background", "#On it", "Where it sits", "Clock", "Date", "A line of your own", "Password box", "Your picture", "Accent", "#In the corners", "Power buttons", "Session"]),
 ];
 
 pub fn of(page: &str) -> &'static [&'static str] { ORDER.iter().find(|o| o.0 == page).map_or(&[], |o| o.1) }

@@ -51,12 +51,15 @@ pub struct Entry {
     pub size: u64,
     pub count: Option<u32>,
     pub mtime: i64,
+    /// which file it is and when to the nanosecond (inode, ns): a picture replaced by another of
+    /// the same size within the second isn't taken for the old one (#268)
+    pub stamp: u64,
     pub mime: String,
     pub kind: Kind,
     /// in the trash: where it was, and its record
     pub origin: Option<PathBuf>,
     pub info: Option<PathBuf>,
-    /// when it was last opened (Recent: what it is sorted by), 0: not known
+    /// when it was last opened, in milliseconds (Recent: what it is sorted by), 0: not known
     pub used: i64,
 }
 
@@ -125,6 +128,7 @@ pub fn entry_of(path: &Path) -> Option<Entry> {
         size: if is_dir { 0 } else { m.len() },
         count: None,
         mtime: m.mtime(),
+        stamp: m.ino().wrapping_mul(1_000_000_007) ^ m.mtime_nsec() as u64,
         mime,
         origin: None,
         info: None,
@@ -163,20 +167,68 @@ pub fn list(place: &Place) -> Result<Vec<Entry>, String> {
     }
 }
 
+#[cfg(test)]
 pub fn sort(v: &mut [Entry], by: SortBy, descending: bool, folders_first: bool) {
-    v.sort_by(|a, b| {
+    sort_with(v, by, descending, folders_first, None);
+}
+
+/// …with folders' totals (as the Size column shows them) when there are: by Size, a folder goes
+/// by its total; one not counted yet goes after the counted ones whichever way it is sorted, by
+/// how many things it holds among those (#201)
+pub fn sort_with(v: &mut [Entry], by: SortBy, descending: bool, folders_first: bool, totals: Option<&dyn Fn(&Entry) -> Option<u64>>) {
+    let totals: Vec<Option<u64>> = match (by, totals) {
+        (SortBy::Size, Some(f)) => v.iter().map(|e| if e.is_dir { f(e) } else { Some(e.size) }).collect(),
+        _ => Vec::new(),
+    };
+    let mut order: Vec<usize> = (0..v.len()).collect();
+    let cmp = |ia: usize, ib: usize| -> std::cmp::Ordering {
+        let (a, b) = (&v[ia], &v[ib]);
         if folders_first && a.is_dir != b.is_dir {
             return b.is_dir.cmp(&a.is_dir);
         }
         let name = || util::natural_cmp(&a.name, &b.name);
+        if !totals.is_empty() {
+            let o = match (totals[ia], totals[ib]) {
+                (Some(x), Some(y)) => x.cmp(&y).then_with(|| a.count.cmp(&b.count)).then_with(name),
+                (Some(_), None) => return std::cmp::Ordering::Less,
+                (None, Some(_)) => return std::cmp::Ordering::Greater,
+                (None, None) => a.count.cmp(&b.count).then_with(name),
+            };
+            return if descending { o.reverse() } else { o };
+        }
         let o = match by {
             SortBy::Name => name(),
             SortBy::Size => a.size.cmp(&b.size).then_with(|| a.count.cmp(&b.count)).then_with(name),
             SortBy::Modified => a.mtime.cmp(&b.mtime).then_with(name),
-            SortBy::Type => a.mime.cmp(&b.mime).then_with(name),
+            // (the trash's "Was in" and a search's "In" column sort by the folder they show; a
+            // folder's own things all have the same one, so by their type (#202))
+            SortBy::Type => {
+                fn folder(e: &Entry) -> Option<&Path> {
+                    e.origin.as_deref().and_then(Path::parent).or(e.path.parent())
+                }
+                folder(a).cmp(&folder(b)).then_with(|| a.mime.cmp(&b.mime)).then_with(name)
+            }
         };
         if descending { o.reverse() } else { o }
-    });
+    };
+    order.sort_by(|&a, &b| cmp(a, b));
+    // (put in that order where they are, without copies: slot i takes what was at order[i])
+    let mut done = vec![false; v.len()];
+    for start in 0..v.len() {
+        if done[start] {
+            continue;
+        }
+        let mut at = start;
+        loop {
+            done[at] = true;
+            let from = order[at];
+            if from == start {
+                break;
+            }
+            v.swap(at, from);
+            at = from;
+        }
+    }
 }
 
 /// a folder read on its own thread; the answer comes back with the number it was asked with,
@@ -229,15 +281,26 @@ impl Watcher {
                         break;
                     }
                     let mut at = 0usize;
-                    let mut any = false;
+                    let (mut any, mut urgent) = (false, false);
                     while at + std::mem::size_of::<libc::inotify_event>() <= n as usize {
                         let ev = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(at) as *const libc::inotify_event) };
-                        if let Some(p) = map2.lock().unwrap().get(&ev.wd) {
+                        let mut map = map2.lock().unwrap();
+                        if let Some(p) = map.get(&ev.wd) {
                             any |= tx.send(p.clone()).is_ok();
+                            // (another window's moves: at once, not after the wait (#118))
+                            urgent |= p.ends_with("strata-moves");
                         }
+                        // (the folder gone (or its drive): its watch ended, so taken out; one made
+                        // again at that path is watched anew, not taken as watched already (#178))
+                        if ev.mask & libc::IN_IGNORED != 0 {
+                            map.remove(&ev.wd);
+                        }
+                        drop(map);
                         at += std::mem::size_of::<libc::inotify_event>() + ev.len as usize;
                     }
-                    if any {
+                    if urgent {
+                        ctx.request_repaint();
+                    } else if any {
                         ctx.request_repaint_after(std::time::Duration::from_millis(120));
                     }
                 }
@@ -398,6 +461,18 @@ mod tests {
         sort(&mut v, SortBy::Size, true, true);
         let names: Vec<&str> = v.iter().filter(|e| !e.is_dir).map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["song.flac", "b2.txt", "b10.txt", ".hidden"]);
+        // (folders by their totals as shown; one not counted yet after, either way (#201))
+        let big = |e: &Entry| match e.name.as_str() {
+            "Alpha" => Some(9_000_000),
+            _ => None,
+        };
+        sort_with(&mut v, SortBy::Size, true, true, Some(&big));
+        assert_eq!(v[0].name, "Alpha");
+        sort_with(&mut v, SortBy::Size, false, true, Some(&big));
+        assert_eq!(v[0].name, "Alpha", "not counted yet: last, whichever way");
+        let small = |e: &Entry| if e.name == "zeta" { Some(1) } else { Some(5) };
+        sort_with(&mut v, SortBy::Size, true, true, Some(&small));
+        assert_eq!(v[0].name, "Alpha");
         assert!(list(&Place::Dir(d.join("missing"))).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -420,6 +495,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         assert_eq!(seen, vec![d.clone()]);
+        // (that one write is seen twice, made and closed: the second may come a moment later)
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let _ = w.changed();
         w.set(&[]);
         std::fs::write(d.join("more.txt"), "x").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(80));
@@ -437,7 +515,7 @@ mod bench_sort {
     fn bench_refilter_parts() {
         let mut v: Vec<Entry> = (0..50_000).map(|i| {
             let name = format!("file-{i:05}.txt");
-            Entry { path: PathBuf::from(format!("/x/{name}")), name, is_dir: false, link: false, broken: false, hidden: false, exec: false, size: 1, count: None, mtime: 0, mime: "text/plain".into(), kind: Kind::Text, origin: None, info: None, used: 0 }
+            Entry { path: PathBuf::from(format!("/x/{name}")), name, is_dir: false, link: false, broken: false, hidden: false, exec: false, size: 1, count: None, mtime: 0, stamp: 0, mime: "text/plain".into(), kind: Kind::Text, origin: None, info: None, used: 0 }
         }).collect();
         sort(&mut v, SortBy::Name, false, true);
         let t = std::time::Instant::now();

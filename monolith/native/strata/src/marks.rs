@@ -48,6 +48,22 @@ impl Mark {
 #[derive(Clone, Debug, Default)]
 pub struct Marks {
     pub by: BTreeMap<PathBuf, Mark>,
+    /// as last read or written: a save puts only what this window changed since over what is in
+    /// the file now, so another window's marks stay (#388)
+    known: BTreeMap<PathBuf, Mark>,
+}
+
+/// what is in the file now, with what changed here since `known` put over it
+fn merge<T: PartialEq + Clone>(ours: &BTreeMap<PathBuf, T>, known: &BTreeMap<PathBuf, T>, mut disk: BTreeMap<PathBuf, T>) -> BTreeMap<PathBuf, T> {
+    for k in ours.keys().chain(known.keys()) {
+        if ours.get(k) != known.get(k) {
+            match ours.get(k) {
+                Some(v) => disk.insert(k.clone(), v.clone()),
+                None => disk.remove(k),
+            };
+        }
+    }
+    disk
 }
 
 fn marks_file() -> PathBuf {
@@ -69,7 +85,12 @@ impl Marks {
     }
 
     fn load_from(f: &Path) -> Marks {
-        let j: Value = std::fs::read_to_string(f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        let by = Self::parse(&std::fs::read_to_string(f).unwrap_or_default());
+        Marks { known: by.clone(), by }
+    }
+
+    fn parse(text: &str) -> BTreeMap<PathBuf, Mark> {
+        let j: Value = serde_json::from_str(text).unwrap_or(Value::Null);
         let mut by = BTreeMap::new();
         if let Some(o) = j.as_object() {
             for (k, v) in o {
@@ -83,15 +104,30 @@ impl Marks {
                 }
             }
         }
-        Marks { by }
+        by
     }
 
-    pub fn save(&self) -> Result<(), String> {
+    pub fn save(&mut self) -> Result<(), String> {
         if cfg!(test) && std::env::var_os("STRATA_RECENT_TEST").is_none() {
             return Ok(());
         }
+        let mut merged = None;
+        crate::util::edit_file(&marks_file(), |text| {
+            let all = merge(&self.by, &self.known, Self::parse(&text));
+            let out = Self::to_text(&all);
+            merged = Some(all);
+            Ok(Some(out))
+        })?;
+        if let Some(all) = merged {
+            self.known = all.clone();
+            self.by = all;
+        }
+        Ok(())
+    }
+
+    fn to_text(by: &BTreeMap<PathBuf, Mark>) -> String {
         let mut o = serde_json::Map::new();
-        for (p, m) in &self.by {
+        for (p, m) in by {
             let mut e = serde_json::Map::new();
             if let Some(c) = &m.colour {
                 e.insert("colour".into(), json!(c));
@@ -104,7 +140,7 @@ impl Marks {
             }
             o.insert(p.to_string_lossy().into_owned(), Value::Object(e));
         }
-        write(&marks_file(), &Value::Object(o))
+        serde_json::to_string_pretty(&Value::Object(o)).unwrap_or_default() + "\n"
     }
 
     pub fn get(&self, p: &Path) -> Option<&Mark> {
@@ -126,17 +162,19 @@ impl Marks {
     /// things moved or renamed (from → to): their marks go with them, and those of what is inside
     /// a folder that moved
     pub fn moved(&mut self, pairs: &[(PathBuf, PathBuf)]) -> bool {
-        let mut changed = false;
+        // (all taken out first, then put at their new places: names swapped round (a ↔ b) each
+        // keep their own, where one at a time b's went over a's and back (#98))
+        let mut out = Vec::new();
         for (from, to) in pairs {
             let keys: Vec<PathBuf> = self.by.keys().filter(|k| k.starts_with(from)).cloned().collect();
             for k in keys {
                 if let (Some(m), Ok(rest)) = (self.by.remove(&k), k.strip_prefix(from)) {
-                    let nk = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
-                    self.by.insert(nk, m);
-                    changed = true;
+                    out.push((if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) }, m));
                 }
             }
         }
+        let changed = !out.is_empty();
+        self.by.extend(out);
         if changed {
             let _ = self.save();
         }
@@ -157,6 +195,10 @@ pub struct Folder {
 #[derive(Clone, Debug, Default)]
 pub struct Folders {
     pub by: BTreeMap<PathBuf, Folder>,
+    /// as marks: changes merged into the file as it is now (#388)
+    known: BTreeMap<PathBuf, Folder>,
+    /// a save that failed, to be said (the change stays here, and goes with the next save (#390))
+    pub failed: Option<String>,
 }
 
 fn folders_file() -> PathBuf {
@@ -165,7 +207,12 @@ fn folders_file() -> PathBuf {
 
 impl Folders {
     pub fn load() -> Folders {
-        let j: Value = std::fs::read_to_string(folders_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        let by = Self::parse(&std::fs::read_to_string(folders_file()).unwrap_or_default());
+        Folders { known: by.clone(), by, failed: None }
+    }
+
+    fn parse(text: &str) -> BTreeMap<PathBuf, Folder> {
+        let j: Value = serde_json::from_str(text).unwrap_or(Value::Null);
         let mut by = BTreeMap::new();
         if let Some(o) = j.as_object() {
             for (k, v) in o {
@@ -179,15 +226,32 @@ impl Folders {
                 by.insert(PathBuf::from(k), Folder { look, free: v["free"].as_bool().unwrap_or(false), at });
             }
         }
-        Folders { by }
+        by
     }
 
-    pub fn save(&self) {
+    pub fn save(&mut self) {
         if cfg!(test) && std::env::var_os("STRATA_RECENT_TEST").is_none() {
             return;
         }
+        let mut merged = None;
+        if let Err(e) = crate::util::edit_file(&folders_file(), |text| {
+            let all = merge(&self.by, &self.known, Self::parse(&text));
+            let out = Self::to_text(&all);
+            merged = Some(all);
+            Ok(Some(out))
+        }) {
+            self.failed = Some(format!("The folders' views and places couldn't be kept: {e}"));
+            return;
+        }
+        if let Some(all) = merged {
+            self.known = all.clone();
+            self.by = all;
+        }
+    }
+
+    fn to_text(by: &BTreeMap<PathBuf, Folder>) -> String {
         let mut o = serde_json::Map::new();
-        for (p, f) in &self.by {
+        for (p, f) in by {
             let mut e = serde_json::Map::new();
             if let Some(l) = f.look {
                 e.insert("view".into(), json!(l.view.key()));
@@ -205,7 +269,7 @@ impl Folders {
                 o.insert(p.to_string_lossy().into_owned(), Value::Object(e));
             }
         }
-        let _ = write(&folders_file(), &Value::Object(o));
+        serde_json::to_string_pretty(&Value::Object(o)).unwrap_or_default() + "\n"
     }
 
     pub fn get(&self, p: &Path) -> Option<&Folder> {
@@ -224,12 +288,14 @@ impl Folders {
     /// a folder renamed or moved: what is kept about it goes along
     pub fn moved(&mut self, pairs: &[(PathBuf, PathBuf)]) {
         let mut changed = false;
+        // (taken out first, put back after, as marks are: swapped names keep their own (#98))
+        let mut out = Vec::new();
+        let mut places = Vec::new();
         for (from, to) in pairs {
             let keys: Vec<PathBuf> = self.by.keys().filter(|k| k.starts_with(from)).cloned().collect();
             for k in keys {
                 if let (Some(f), Ok(rest)) = (self.by.remove(&k), k.strip_prefix(from)) {
-                    self.by.insert(if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) }, f);
-                    changed = true;
+                    out.push((if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) }, f));
                 }
             }
             // (a thing renamed in a freely arranged folder keeps its place)
@@ -237,11 +303,17 @@ impl Folders {
                 if fd == tf {
                     if let Some(f) = self.by.get_mut(fd) {
                         if let Some(xy) = f.at.remove(&*fname.to_string_lossy()) {
-                            f.at.insert(tname.to_string_lossy().into_owned(), xy);
-                            changed = true;
+                            places.push((fd.to_path_buf(), tname.to_string_lossy().into_owned(), xy));
                         }
                     }
                 }
+            }
+        }
+        changed |= !out.is_empty() || !places.is_empty();
+        self.by.extend(out);
+        for (fd, name, xy) in places {
+            if let Some(f) = self.by.get_mut(&fd) {
+                f.at.insert(name, xy);
             }
         }
         if changed {
@@ -256,20 +328,58 @@ fn tabs_file() -> PathBuf {
     util::config_dir().join("strata/tabs.json")
 }
 
-/// the places of the tabs and the one that was in front ("trash:", "recent:", "starred:", paths)
-pub fn save_tabs(places: &[String], front: usize) {
-    let _ = write(&tabs_file(), &json!({ "tabs": places, "front": front }));
+/// the places of the tabs, the one that was in front ("trash:", "recent:", "starred:", paths),
+/// and how many at the front are pinned
+/// the tabs kept for next time: each tab's place (its side in front, when split), the one in
+/// front, how many are pinned; a split tab's two sides and which is in front (#102); and tabs
+/// on a folder not there at the start (a drive not plugged in), with where they were: kept for
+/// when it is back, not forgotten at the next save (#103)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Kept {
+    pub tabs: Vec<String>,
+    pub front: usize,
+    pub pinned: usize,
+    pub splits: Vec<Option<(String, String, usize)>>,
+    pub away: Vec<(usize, String)>,
 }
 
-pub fn load_tabs() -> (Vec<String>, usize) {
-    let j: Value = std::fs::read_to_string(tabs_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let tabs = j["tabs"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-    (tabs, j["front"].as_u64().unwrap_or(0) as usize)
+pub fn save_tabs(k: &Kept) -> Result<(), String> {
+    let splits: Vec<Value> = k.splits.iter().map(|s| s.as_ref().map(|(a, b, n)| json!([a, b, n])).unwrap_or(Value::Null)).collect();
+    let away: Vec<Value> = k.away.iter().map(|(i, p)| json!([i, p])).collect();
+    write(&tabs_file(), &json!({ "tabs": k.tabs, "front": k.front, "pinned": k.pinned, "splits": splits, "away": away }))
+}
+
+/// the tabs kept (none when nothing was kept yet); None when the file is there but can't be read
+/// (or is cut short): it is left as it is, not written over with Home (#645)
+pub fn load_tabs() -> Option<Kept> {
+    let f = tabs_file();
+    let text = match std::fs::read_to_string(&f) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Kept::default()),
+        Err(_) => return None,
+    };
+    let j: Value = serde_json::from_str(&text).ok()?;
+    let tabs: Vec<String> = j["tabs"].as_array()?.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+    let mut splits: Vec<Option<(String, String, usize)>> = j["splits"].as_array().map(|a| a.iter().map(|v| Some((v[0].as_str()?.to_string(), v[1].as_str()?.to_string(), v[2].as_u64()? as usize))).collect()).unwrap_or_default();
+    splits.resize(tabs.len(), None);
+    let away = j["away"].as_array().map(|a| a.iter().filter_map(|v| Some((v[0].as_u64()? as usize, v[1].as_str()?.to_string()))).collect()).unwrap_or_default();
+    Some(Kept { tabs, front: j["front"].as_u64().unwrap_or(0) as usize, pinned: j["pinned"].as_u64().unwrap_or(0) as usize, splits, away })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// two windows' marks both kept: only what changed here goes over the file's (#388)
+    #[test]
+    fn marks_from_two_windows_are_both_kept() {
+        let p = |s: &str| PathBuf::from(s);
+        let known: BTreeMap<PathBuf, u8> = [(p("/a"), 1), (p("/b"), 2)].into();
+        let ours: BTreeMap<PathBuf, u8> = [(p("/a"), 1), (p("/c"), 3)].into(); // b taken off, c added
+        let disk: BTreeMap<PathBuf, u8> = [(p("/a"), 9), (p("/b"), 2), (p("/d"), 4)].into(); // a, d by another
+        let all = merge(&ours, &known, disk);
+        assert_eq!(all, [(p("/a"), 9), (p("/c"), 3), (p("/d"), 4)].into());
+    }
 
     #[test]
     fn marks_go_along() {
@@ -281,6 +391,13 @@ mod tests {
         assert!(m.get(Path::new("/z/q")).is_some_and(|x| x.colour.as_deref() == Some("Red")));
         assert!(m.get(Path::new("/z/q/c.txt")).is_some());
         assert!(m.get(Path::new("/a/bc")).is_some(), "only what is inside goes along");
+        // (two names swapped round: each keeps its own (#98))
+        let mut m = Marks::default();
+        m.by.insert(PathBuf::from("/d/a"), Mark { colour: Some("Red".into()), ..Default::default() });
+        m.by.insert(PathBuf::from("/d/b"), Mark { colour: Some("Blue".into()), ..Default::default() });
+        m.moved(&[(PathBuf::from("/d/a"), PathBuf::from("/d/b")), (PathBuf::from("/d/b"), PathBuf::from("/d/a"))]);
+        assert_eq!(m.get(Path::new("/d/b")).and_then(|x| x.colour.clone()).as_deref(), Some("Red"));
+        assert_eq!(m.get(Path::new("/d/a")).and_then(|x| x.colour.clone()).as_deref(), Some("Blue"));
         assert!(colour_of("blue").is_some());
     }
 

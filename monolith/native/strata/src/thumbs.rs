@@ -23,7 +23,8 @@ enum State {
     Failed,
 }
 
-type Key = (PathBuf, i64, u64);
+/// (path, mtime, size, stamp (#268))
+type Key = (PathBuf, i64, u64, u64);
 
 struct Queue {
     jobs: Mutex<VecDeque<Key>>,
@@ -39,7 +40,7 @@ pub struct Thumbs {
 }
 
 fn cache_file(key: &Key) -> PathBuf {
-    util::cache_dir().join("strata/thumbs").join(format!("{:016x}.png", util::fnv(&format!("{}|{}|{}", key.0.display(), key.1, key.2))))
+    util::cache_dir().join("strata/thumbs").join(format!("{:016x}.png", util::fnv(&format!("{}|{}|{}|{}", key.0.display(), key.1, key.2, key.3))))
 }
 
 fn shrink(img: image::DynamicImage) -> (u32, u32, Vec<u8>) {
@@ -72,7 +73,8 @@ pub fn is_video(path: &Path) -> bool {
     use std::io::Read;
     let mut h = [0u8; 16];
     let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut h)).unwrap_or(0);
-    n >= 12 && (&h[4..8] == b"ftyp" || h[..4] == [0x1A, 0x45, 0xDF, 0xA3] || (&h[..4] == b"RIFF" && &h[8..12] == b"AVI ") || h[..4] == [0x30, 0x26, 0xB2, 0x75] || &h[..3] == b"FLV")
+    n >= 12 && (&h[4..8] == b"ftyp" || h[..4] == [0x1A, 0x45, 0xDF, 0xA3] || (&h[..4] == b"RIFF" && &h[8..12] == b"AVI ") || h[..4] == [0x30, 0x26, 0xB2, 0x75] || &h[..3] == b"FLV" || &h[..4] == b"OggS")
+    // (Ogg too: an .ogv had no picture and no quick look (#736))
 }
 
 pub fn tool_frame(cmd: &mut std::process::Command, out: &Path) -> Option<image::DynamicImage> {
@@ -185,6 +187,11 @@ impl Thumbs {
         Thumbs { queue, rx, map: HashMap::new(), used: VecDeque::new() }
     }
 
+    /// the ones that failed tried again (F5: it may have been for a moment (#269))
+    pub fn retry_failed(&mut self) {
+        self.map.retain(|_, s| !matches!(s, State::Failed));
+    }
+
     /// how many previews are made and held
     #[cfg(test)]
     pub fn ready(&self) -> usize {
@@ -194,6 +201,11 @@ impl Thumbs {
     /// the preview of a file, if it has one yet (asked for if not)
     pub fn get(&mut self, ctx: &egui::Context, e: &Entry) -> Option<(TextureId, Vec2)> {
         while let Ok((key, made)) = self.rx.try_recv() {
+            // (let go meanwhile (scrolled far past): not made into a picture nothing will let go
+            // of (#270))
+            if !matches!(self.map.get(&key), Some(State::Wanted)) {
+                continue;
+            }
             let st = match made {
                 Some((w, h, data)) => State::Ready(ctx.load_texture("thumb", ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &data), TextureOptions::LINEAR)),
                 None => State::Failed,
@@ -203,7 +215,7 @@ impl Thumbs {
         if !wanted(e) {
             return None;
         }
-        let key: Key = (e.path.clone(), e.mtime, e.size);
+        let key: Key = (e.path.clone(), e.mtime, e.size, e.stamp);
         match self.map.get(&key) {
             Some(State::Ready(t)) => {
                 let out = (t.id(), t.size_vec2());

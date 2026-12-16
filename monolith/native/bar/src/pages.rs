@@ -11,6 +11,35 @@ use crate::prefs::{get, Hit, Prefs};
 
 /// what the place lookup last said ("Looking…", "Nothing found"), shown after the place
 pub static PLACE_SAID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// your location shown (a place just picked, or Show pressed): since when. Hidden again after three
+/// seconds, and at once when the page is left; a redraw never starts it again
+static PLACE_SHOWN: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+const PLACE_SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+pub fn place_reveal() {
+    if let Ok(mut s) = PLACE_SHOWN.lock() { *s = Some(std::time::Instant::now()); }
+    // (hidden again when the time's up, without waiting for something else to redraw)
+    std::thread::spawn(|| { std::thread::sleep(PLACE_SHOWN_FOR + std::time::Duration::from_millis(50)); redraw(); });
+}
+pub fn place_hide() { if let Ok(mut s) = PLACE_SHOWN.lock() { *s = None; } }
+fn place_shown() -> bool { PLACE_SHOWN.lock().ok().and_then(|s| *s).is_some_and(|t| t.elapsed() < PLACE_SHOWN_FOR) }
+/// the Pokes preset's sprite tool (`monolith pokes tool`): None till looked at, "" none
+static POKES_TOOL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub fn pokes_look() {
+    std::thread::spawn(|| {
+        let t = std::process::Command::new("monolith").args(["pokes", "tool"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        if let Ok(mut s) = POKES_TOOL.lock() { *s = Some(if t == "none" { String::new() } else { t.rsplit('/').next().unwrap_or("").to_string() }); }
+        redraw();
+    });
+}
+fn pokes_tool() -> Option<String> {
+    let now = POKES_TOOL.lock().ok().and_then(|s| s.clone());
+    if now.is_none() { if let Ok(mut s) = POKES_TOOL.lock() { *s = Some("…".into()); } pokes_look(); }
+    now.filter(|t| t != "…")
+}
+/// no sprite tool yet: the Get button shows
+pub fn pokes_missing(_: &Value) -> bool { pokes_tool().is_some_and(|t| t.is_empty()) }
+/// a location set (the Show button is there only then)
+pub fn place_set(v: &Value) -> bool { get(v, "weather.location").is_object() }
 
 fn num(v: &Value, k: &str, d: f64) -> f64 { get(v, k).as_f64().unwrap_or(d) }
 fn word(v: &Value, k: &str, d: &str) -> String { get(v, k).as_str().unwrap_or(d).to_string() }
@@ -53,10 +82,17 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
     Some(match (page, title) {
         ("General", "Location") => {
             let l = get(v, "weather.location");
-            let place = if l.is_object() { format!("{}  ·  {:.2}, {:.2}", l["city"].as_str().filter(|c| !c.is_empty()).unwrap_or("Set"), l["latitude"].as_f64().unwrap_or(0.0), l["longitude"].as_f64().unwrap_or(0.0)) } else { "Not set: no weather yet".to_string() };
+            let place = if !l.is_object() { "Not set: no weather yet".to_string() }
+                else if !place_shown() { crate::i18n::tr("Set, and hidden: Show below shows it for 3 seconds").to_string() }
+                else { format!("{}  ·  {:.2}, {:.2}", l["city"].as_str().filter(|c| !c.is_empty()).unwrap_or("Set"), l["latitude"].as_f64().unwrap_or(0.0), l["longitude"].as_f64().unwrap_or(0.0)) };
             let said = PLACE_SAID.lock().map(|s| s.clone()).unwrap_or_default();
             if said.is_empty() { place } else { format!("{place}   ·   {said}") }
         }
+        ("Fastfetch", "Pokes") => match pokes_tool() {
+            None => "The Pokes preset: a Pokémon beside your system info. Looking for a sprite tool…".into(),
+            Some(t) if t.is_empty() => "The Pokes preset: a Pokémon beside your system info. It needs a sprite tool (pokemon-colorscripts, krabby or pokeget): till then it shows your distro's logo".into(),
+            Some(t) => format!("The Pokes preset: a Pokémon beside your system info, drawn by {t}. Use it on its card below"),
+        },
         ("General", "Weather refresh") => { let n = num(v, "weather.interval", 20.0).round().clamp(1.0, 60.0) as i64; crate::i18n::trf("How often it looks again: every {} {}", &[&(n), &(if n == 1 { "minute" } else { "minutes" })]) }
         ("About", "Check automatically") => { let n = num(v, "updates.interval", 60.0).round().clamp(1.0, 60.0) as i64; crate::i18n::trf("In the background, every {} {}", &[&(n), &(if n == 1 { "minute" } else { "minutes" })]) }
         ("About", "Experimental features") => if on(v, "experimental.enabled", false) { "On: Desktop mode is in Settings → Desktop. Turning this off turns Desktop mode off too".into() } else { "Things still being made, like Desktop mode (a taskbar, a start menu and floating windows)".into() },
@@ -179,6 +215,16 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
 
 /// the places a city's name found, to pick from (General → Location): what it says, and the place
 pub static FOUND: std::sync::Mutex<Vec<(String, Value)>> = std::sync::Mutex::new(Vec::new());
+/// the place search now: each search, pick or dismissal moves it on, and an answer for an older
+/// one is let go (a slow one filled the list again after a pick, or wrote over a chosen city, #128)
+pub static PLACE_ASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// the matches cleared, and any search still out made old
+pub fn found_clear() -> u64 {
+    if let Ok(mut f) = FOUND.lock() { f.clear(); }
+    PLACE_ASK.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+/// whether a search's answer is still wanted
+pub fn place_ask_now(n: u64) -> bool { PLACE_ASK.load(std::sync::atomic::Ordering::SeqCst) == n }
 /// asks the Settings window to be drawn again (something it shows arrived from a thread)
 pub static REDRAW: std::sync::OnceLock<calloop::channel::Sender<()>> = std::sync::OnceLock::new();
 pub fn redraw() { if let Some(tx) = REDRAW.get() { let _ = tx.send(()); } }
@@ -238,10 +284,28 @@ pub fn about_check() {
     std::thread::spawn(|| {
         let Some(dir) = crate::helper::shell_dir() else { about(|a| a.state = "idle".into()); redraw(); return };
         let out = std::process::Command::new("sh").arg(dir.join("scripts/updates.sh")).arg("check").arg(&dir).output();
-        let (text, code) = out.map(|o| (String::from_utf8_lossy(&o.stdout).to_string(), o.status.code().unwrap_or(0))).unwrap_or_default();
+        // (a check that didn't start, or ended without a code: -1, a failure. It was taken as 0,
+        // "Monolith is up to date", and the waiting update's changelog thrown away (#336))
+        let (text, code) = out.map(|o| (String::from_utf8_lossy(&o.stdout).to_string(), o.status.code().unwrap_or(-1))).unwrap_or_else(|_| (String::new(), -1));
+        about_found(&text, code);
+    });
+}
+
+/// what a check said (`text`, its exit `code`), whichever asked (the card, or the bar's checker):
+/// About and the bar's dot shown from one answer. Each kept its own, and they disagreed (#337)
+pub fn about_found(text: &str, code: i32) {
+    {
         let lines: Vec<String> = text.lines().filter(|l| !l.is_empty()).map(String::from).collect();
         let head: Option<Vec<String>> = lines.first().and_then(|l| l.strip_prefix('@')).map(|h| h.split(' ').map(String::from).collect());
         let now = std::process::Command::new("date").arg("+%H:%M").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        // (only a check that worked says anything: up to date (0), or a version line. Anything
+        // else leaves the last answer as it was, and says it couldn't check)
+        if head.is_none() && code != 0 {
+            about(|a| { a.checked = now; a.state = if code == 2 { "offline".into() } else { "failed".into() }; });
+            redraw();
+            return;
+        }
+        crate::updates::WAITING.store(head.is_some(), std::sync::atomic::Ordering::Relaxed);
         about(|a| {
             a.newer = head.is_some();
             a.new_version = head.as_ref().and_then(|h| h.first().cloned()).unwrap_or_default();
@@ -255,12 +319,13 @@ pub fn about_check() {
             }).collect() } else { Vec::new() };
             if let Ok(mut u) = LOG_UI.lock() { *u = (Default::default(), false); }
             a.checked = now;
-            a.state = if code == 2 { "offline".into() } else { "idle".into() };
+            a.state = "idle".into();
         });
         redraw();
         // (what the update brings, in the changelog card)
-        if code != 2 { upcoming_found(head.is_some()); redraw(); }
-    });
+        upcoming_found(head.is_some());
+        redraw();
+    }
 }
 /// What's new: the changes opened (by place, newest first), and whether all are shown
 static LOG_UI: std::sync::Mutex<(std::collections::BTreeSet<usize>, bool)> = std::sync::Mutex::new((std::collections::BTreeSet::new(), false));
@@ -466,8 +531,8 @@ echo "cpu=$cpu"; echo "threads=$n"; echo "mem=$mem"; echo "gpu=$gpu"; echo "host
 for b in $DESK_BIN; do command -v "$b" >/dev/null 2>&1 || continue
   case $b in hyprctl) v=$(hyprctl version 2>/dev/null | head -1);; mango) v=$(mango -v 2>&1 | head -1);; *) v=$($b --version 2>/dev/null | head -1);; esac
   echo "desk=$v"; break; done"#;
-        let desk = crate::winalpha::desktop();
-        let bins = match desk { "hyprland" => "hyprctl Hyprland", "mango" => "mango", "driftwm" => "driftwm", "umbriel" => "umbriel", "sway" => "sway", _ => "niri" };
+        let desk = wm_key();
+        let bins = match desk { "hyprland" => "hyprctl Hyprland", "mango" => "mango", "driftwm" => "driftwm", "umbriel" => "umbriel", "bedrock" => "bedrock", "sway" => "sway", _ => "niri" };
         let out = std::process::Command::new("sh").args(["-c", cmd]).env("DESK_BIN", bins).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
         let mut info: std::collections::HashMap<String, String> = out.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect();
         tidy_specs(&mut info, desk);
@@ -502,7 +567,7 @@ fn tidy_specs(info: &mut std::collections::HashMap<String, String>, desk: &str) 
         Some(h) => { let w: Vec<&str> = h.split_whitespace().collect(); let h = if w.len() > 1 && w[1].starts_with(w[0]) { w[1..].join(" ") } else { h }; info.insert("host".into(), h.replace("ASUSTeK COMPUTER INC.", "ASUS").replace("Micro-Star International Co., Ltd.", "MSI").replace("Gigabyte Technology Co., Ltd.", "Gigabyte")); }
         None => { info.remove("host"); }
     }
-    let name = match desk { "hyprland" => "Hyprland", "mango" => "mango", "driftwm" => "DriftWM", "umbriel" => "Umbriel", "sway" => "sway", _ => "niri" };
+    let name = wm_name(desk);
     let ver = info.get("desk").and_then(|d| d.split_whitespace().map(|w| w.trim_start_matches('v')).find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).map(|w| w.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-').collect::<String>()));
     info.insert("desk".into(), match ver { Some(v) => format!("{name} {v}"), None => name.into() });
 }
@@ -572,6 +637,117 @@ fn wordmark(pm: &mut PixmapMut, x: f32, y: f32, cw: f32, top: tiny_skia::Color, 
     }
 }
 /// the About card's spec lines: (label, value), the ones known
+// ── Extras: Strata, and Monolith on the other desktops ──
+
+/// what Extras shows, looked up in the background: Strata (installed, its version, folders open in
+/// it) and each desktop (its key, and "set up", "new" or "not installed", as new-wm.sh --list says)
+#[derive(Clone, Default)]
+pub struct Extras {
+    at: Option<std::time::Instant>,
+    busy: bool,
+    pub strata: Option<(bool, String, bool)>,
+    /// Vessel: installed, its version
+    pub vessel: Option<(bool, String)>,
+    pub wms: Option<Vec<(String, String)>>,
+}
+static EXTRAS: std::sync::Mutex<Extras> = std::sync::Mutex::new(Extras { at: None, busy: false, strata: None, vessel: None, wms: None });
+
+/// looked up again (on the page, every few seconds; at once after the terminal it opened closes)
+pub fn extras_look(now: bool) {
+    {
+        let mut e = EXTRAS.lock().unwrap_or_else(|e| e.into_inner());
+        if e.busy || (!now && e.at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5))) { return; }
+        e.busy = true;
+        e.at = Some(std::time::Instant::now());
+    }
+    std::thread::spawn(|| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let own = std::path::PathBuf::from(format!("{home}/.local/bin/strata"));
+        let bin = if own.is_file() { Some(own) } else {
+            std::env::var("PATH").unwrap_or_default().split(':').map(|d| std::path::Path::new(d).join("strata")).find(|p| p.is_file())
+        };
+        let strata = match bin {
+            Some(b) => {
+                let v = std::process::Command::new(&b).arg("--version").stdin(std::process::Stdio::null()).output().ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().last().unwrap_or("").to_string()).unwrap_or_default();
+                let def = std::process::Command::new("xdg-mime").args(["query", "default", "inode/directory"]).output().ok()
+                    .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "strata.desktop");
+                (true, v, def)
+            }
+            None => (false, String::new(), false),
+        };
+        // (Vessel: Monolith's own install is asked its version. One of your own elsewhere on the
+        // PATH is only seen, never run: an old Vessel opened its window for any argument)
+        let vown = std::path::PathBuf::from(format!("{home}/.local/bin/vessel"));
+        let vessel = if vown.is_file() {
+            let v = std::process::Command::new(&vown).arg("--version").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().last().unwrap_or("").to_string()).unwrap_or_default();
+            (true, v)
+        } else {
+            (std::env::var("PATH").unwrap_or_default().split(':').any(|d| !d.is_empty() && std::path::Path::new(d).join("vessel").is_file()), String::new())
+        };
+        let wms = std::process::Command::new("monolith").args(["new", "wm", "--list"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().map(|o| {
+            String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| {
+                let mut f = l.split('\t');
+                let k = f.next()?.trim().to_string();
+                let st = f.next()?.trim().to_string();
+                (!k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric())).then_some((k, st))
+            }).collect::<Vec<_>>()
+        });
+        let mut e = EXTRAS.lock().unwrap_or_else(|e| e.into_inner());
+        e.strata = Some(strata);
+        e.vessel = Some(vessel);
+        if wms.as_ref().is_some_and(|w| !w.is_empty()) || e.wms.is_none() { e.wms = wms; }
+        e.busy = false;
+        drop(e);
+        redraw();
+    });
+}
+fn extras_now() -> Extras { EXTRAS.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+
+/// one block's height in the About card's band (side by side: the band's; stacked: each's)
+fn band_one(side: bool, band: f32) -> f32 { if side { band } else { 44.0 } }
+
+/// the window manager running: its key (Bedrock answers as Umbriel: it's told apart first)
+pub(crate) fn wm_key() -> &'static str {
+    if crate::umbriel::bedrock() { "bedrock" } else { crate::winalpha::desktop() }
+}
+pub(crate) fn wm_name(key: &str) -> &'static str {
+    match key { "hyprland" => "Hyprland", "mango" => "mango", "driftwm" => "DriftWM", "umbriel" => "Umbriel", "bedrock" => "Bedrock", "sway" => "Sway", _ => "niri" }
+}
+/// Monolith's logo and each window manager's, as the website shows them
+fn logo_svg(key: &str) -> Option<&'static [u8]> {
+    Some(match key {
+        "monolith" => include_bytes!("../logos/monolith.svg"),
+        "niri" => include_bytes!("../logos/niri.svg"),
+        "hyprland" => include_bytes!("../logos/hyprland.svg"),
+        "sway" => include_bytes!("../logos/sway.svg"),
+        "mango" => include_bytes!("../logos/mango.svg"),
+        "driftwm" => include_bytes!("../logos/driftwm.svg"),
+        "umbriel" => include_bytes!("../logos/umbriel.svg"),
+        "strata" => include_bytes!("../logos/strata.svg"),
+        "vessel" => include_bytes!("../logos/vessel.svg"),
+        "bedrock" => include_bytes!("../logos/bedrock.svg"),
+        _ => return None,
+    })
+}
+/// a logo drawn at `px` (kept: drawn once a size)
+pub(crate) fn logo_pic(key: &str, px: u32) -> Option<std::rc::Rc<tiny_skia::Pixmap>> {
+    thread_local! { static L: std::cell::RefCell<std::collections::HashMap<(String, u32), Option<std::rc::Rc<tiny_skia::Pixmap>>>> = std::cell::RefCell::new(std::collections::HashMap::new()); }
+    L.with(|l| l.borrow_mut().entry((key.to_string(), px)).or_insert_with(|| {
+        let tree = resvg::usvg::Tree::from_data(logo_svg(key)?, &resvg::usvg::Options::default()).ok()?;
+        let size = tree.size();
+        let k = px as f32 / size.width().max(size.height());
+        let mut pm = tiny_skia::Pixmap::new(px.max(1), px.max(1))?;
+        let (dx, dy) = ((px as f32 - size.width() * k) / 2.0, (px as f32 - size.height() * k) / 2.0);
+        resvg::render(&tree, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, dx, dy), &mut pm.as_mut());
+        // (the shell's pictures are blue-green-red, as the screen takes them: the logo's own
+        // colours turned round to match, else niri's orange came out blue)
+        for px in pm.data_mut().chunks_exact_mut(4) { px.swap(0, 2); }
+        Some(std::rc::Rc::new(pm))
+    }).clone())
+}
+
 fn spec_rows(a: &About) -> Vec<(&'static str, String)> {
     let g = |k: &str| a.info.get(k).filter(|v| !v.trim().is_empty()).cloned();
     let mut rows: Vec<(&'static str, String)> = Vec::new();
@@ -584,7 +760,6 @@ fn spec_rows(a: &About) -> Vec<(&'static str, String)> {
     if let Some(m) = g("mem") { rows.push(("Memory", m)); }
     let sc = screens();
     if !sc.is_empty() { rows.push(("Screens", sc.iter().map(|(n, w, h)| format!("{w} × {h} ({n})")).collect::<Vec<_>>().join(" · "))); }
-    if let Some(d) = g("desk") { rows.push(("Desktop", d)); }
     if let Some(u) = g("boot").and_then(|b| uptime(&b)) { rows.push(("Uptime", u)); }
     if a.info.is_empty() { rows.push(("", "…".into())); }
     rows
@@ -645,14 +820,36 @@ pub fn before(key: &str) -> Option<(&'static str, &'static str)> {
 /// a run of text in a preview line: its words, its colour (None: the text colour), bold
 type Run = (String, Option<(u8, u8, u8)>, bool);
 #[derive(Clone)]
-pub struct FfPreset { pub name: String, pub active: bool, pub image: bool, pub size: String, pub lines: Vec<Vec<Run>> }
+pub struct FfPreset { pub name: String, pub active: bool, pub image: bool, pub ascii: bool,
+    /// its logo is what a command prints (Pokes: a Pokémon, any size): its card keeps one size
+    pub command: bool,
+    /// the systems whose logos it shows side by side (fastfetch's names), in order; none: not that
+    pub distros: Vec<String>,
+    pub size: String, pub lines: Vec<Vec<Run>>, pub path: String, pub pic: Option<std::sync::Arc<tiny_skia::Pixmap>> }
+/// the preview's height on a card whose logo a command draws: 27 lines, the tallest sprites whole
+const FF_FIXED_H: f32 = 430.0;
+/// Reload pressed: the next list asks for a new random Pokémon (else the last one is kept)
+pub static FF_FRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// the picture shown beside a preview, read small (#602: only "it has one" was kept)
+const FF_PIC: u32 = 192;
 #[derive(Default, Clone)]
-pub struct Ff { asked: bool, pub loaded: bool, pub list: Vec<FfPreset>, pub pictures: bool, pub armed: Option<(String, std::time::Instant)> }
+pub struct Ff { asked: bool, pub loaded: bool, pub list: Vec<FfPreset>, pub pictures: bool, pub armed: Option<(String, std::time::Instant)>,
+    /// the preset whose logos are being picked (its card shows the tiles)
+    pub picking: Option<String>,
+    /// every logo name this fastfetch has (asked once)
+    pub known: std::sync::Arc<Vec<String>>,
+    /// the preset whose ASCII list is open (its card shows the kept arts)
+    pub arting: Option<String>,
+    /// the ASCII arts kept: every file picked, until it's deleted
+    pub arts: std::sync::Arc<Vec<FfArt>> }
+/// an ASCII art kept in the list: its title, its first lines, the presets showing it
+#[derive(Clone, Default)]
+pub struct FfArt { pub title: String, pub lines: Vec<String>, pub uses: Vec<String> }
 pub static FF: std::sync::Mutex<Option<Ff>> = std::sync::Mutex::new(None);
 fn ff<R>(f: impl FnOnce(&mut Ff) -> R) -> R { let mut g = FF.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(|| Ff { pictures: true, ..Default::default() })) }
 /// the preview's coloured text out of fastfetch.py's HTML (<span style="color:#…"><b>…</b></span>)
 fn ff_parse(html: &str) -> Vec<Vec<Run>> {
-    let unesc = |t: &str| t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    let unesc = |t: &str| t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&amp;", "&");
     let mut lines: Vec<Vec<Run>> = vec![Vec::new()];
     let (mut colours, mut bold): (Vec<Option<(u8, u8, u8)>>, u32) = (Vec::new(), 0);
     let mut rest = html;
@@ -681,28 +878,92 @@ fn ff_parse(html: &str) -> Vec<Vec<Run>> {
     while lines.first().is_some_and(|l| l.is_empty()) { lines.remove(0); }
     lines
 }
+/// each list asked for: only the newest one's answer is shown. An older, slower one put the old
+/// "in use" mark back after a newer pick (#606)
+static FF_ASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub fn ff_load() {
-    std::thread::spawn(|| {
+    let n = FF_ASK.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
         let Some(d) = crate::helper::shell_dir() else { return };
         let own = crate::prefs::load()["fastfetch"]["defaultColors"].as_bool() == Some(true);
-        let out = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("list").env("MONOLITH_FF_DEFAULTS", if own { "1" } else { "0" }).stderr(std::process::Stdio::null()).output().map(|o| o.stdout).unwrap_or_default();
+        let out = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("list").env("MONOLITH_FF_DEFAULTS", if own { "1" } else { "0" }).env("MONOLITH_FF_FRESH", if FF_FRESH.swap(false, std::sync::atomic::Ordering::SeqCst) { "1" } else { "0" }).stderr(std::process::Stdio::null()).output().map(|o| o.stdout).unwrap_or_default();
         let v: Value = serde_json::from_slice(&out).unwrap_or_default();
-        let list = v.as_array().into_iter().flatten().filter_map(|x| Some(FfPreset { name: x["name"].as_str()?.to_string(), active: x["active"].as_bool() == Some(true), image: x["image"].as_str().is_some_and(|i| !i.is_empty()), size: x["size"].as_str().unwrap_or("").to_string(), lines: ff_parse(x["html"].as_str().unwrap_or("")) })).collect();
+        let pic_of = |i: &str| -> Option<std::sync::Arc<tiny_skia::Pixmap>> {
+            let i = if let Some(r) = i.strip_prefix("~/") { format!("{}/{r}", std::env::var("HOME").unwrap_or_default()) } else { i.to_string() };
+            let px = crate::wall::render(&std::path::PathBuf::from(i), FF_PIC, FF_PIC)?;
+            tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(FF_PIC, FF_PIC)?).map(std::sync::Arc::new)
+        };
+        let list = v.as_array().into_iter().flatten().filter_map(|x| { let img = x["image"].as_str().unwrap_or(""); Some(FfPreset { name: x["name"].as_str()?.to_string(), active: x["active"].as_bool() == Some(true), distros: x["distros"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect(), image: !img.is_empty(), ascii: x["ascii"].as_bool() == Some(true), command: x["command"].as_bool() == Some(true), size: x["size"].as_str().unwrap_or("").to_string(), lines: ff_parse(x["html"].as_str().unwrap_or("")), path: x["path"].as_str().unwrap_or("").to_string(), pic: if img.is_empty() { None } else { pic_of(img) } }) }).collect();
         let pics = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("support").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() != "no").unwrap_or(true);
-        ff(|f| { f.list = list; f.loaded = true; f.pictures = pics; });
+        // (the logos this fastfetch has, for the picker: asked once)
+        if ff(|f| f.known.is_empty()) {
+            let known: Vec<String> = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("logos").stderr(std::process::Stdio::null()).output().ok()
+                .and_then(|o| serde_json::from_slice::<Vec<String>>(&o.stdout).ok()).unwrap_or_default();
+            if !known.is_empty() { ff(|f| f.known = std::sync::Arc::new(known)); }
+        }
+        // (the ASCII arts kept, for their list)
+        let arts: Vec<FfArt> = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("asciis").stderr(std::process::Stdio::null()).output().ok()
+            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default().iter()
+            .filter_map(|a| Some(FfArt { title: a["title"].as_str()?.to_string(),
+                lines: a["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect(),
+                uses: a["uses"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect() })).collect();
+        if FF_ASK.load(std::sync::atomic::Ordering::SeqCst) != n { return; }
+        ff(|f| { f.list = list; f.loaded = true; f.pictures = pics; f.arts = std::sync::Arc::new(arts); });
         redraw();
     });
 }
 /// fastfetch.py with these words, then the presets read again
+/// (one at a time, in the order asked: two quick ones wrote the same file and its measuring file
+/// together, and could end the wrong way round. And one that failed says so (#601))
 pub fn ff_run(args: Vec<String>) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     std::thread::spawn(move || {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(d) = crate::helper::shell_dir() {
             let own = crate::prefs::load()["fastfetch"]["defaultColors"].as_bool() == Some(true);
-            let _ = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).args(&args).env("MONOLITH_FF_DEFAULTS", if own { "1" } else { "0" }).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+            let out = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).args(&args).env("MONOLITH_FF_DEFAULTS", if own { "1" } else { "0" }).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).output();
+            let why = match &out { Ok(o) if o.status.success() => None, Ok(o) => Some(String::from_utf8_lossy(&o.stderr).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()), Err(e) => Some(e.to_string()) };
+            if let Some(why) = why {
+                let what = args.first().map(String::as_str).unwrap_or("");
+                crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-error", &crate::i18n::trf("Fastfetch: that didn't work ({})", &[&what]), &why]).spawn());
+            }
         }
         ff_load();
     });
 }
+/// how many terminal cells a character takes (as fastfetch.py's grid counts them): 0 for an
+/// accent that sits on the letter before, 2 for a wide one (CJK, emoji)
+fn cell_width(ch: char) -> usize {
+    let c = ch as u32;
+    if matches!(c, 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F | 0x200D | 0xFE0E | 0xFE0F) { return 0; }
+    if matches!(c, 0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F64F | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD) { return 2; }
+    1
+}
+/// fastfetch's name for one of the shell's logos (desk::LOGOS's key), if this fastfetch has it
+fn ff_logo_name(key: &str, known: &[String]) -> Option<&'static str> {
+    let k = match key { "aosc" => "aoscos", "tux" => "linux", "illumos" => "openindiana", k => crate::desk::LOGOS.iter().find(|l| l.0 == k)?.0 };
+    known.iter().any(|n| n == k).then_some(k)
+}
+/// the logos picker of a preset's card opened, or shut if it's that one's already
+pub fn ff_pick(name: &str) { ff(|f| { f.picking = if f.picking.as_deref() == Some(name) { None } else { Some(name.to_string()) }; f.arting = None; }); }
+/// the ASCII list of a preset's card opened, or shut if it's that one's already (the logos
+/// picker shut: one at a time)
+pub fn ff_arts(name: &str) { ff(|f| { f.arting = if f.arting.as_deref() == Some(name) { None } else { Some(name.to_string()) }; f.picking = None; }); }
+/// a logo's tile clicked in the picker: in the preset's row of logos if it wasn't (at its end,
+/// six at most), out of it if it was; what `fastfetch.py distros` is run with
+pub fn ff_toggle_distro(name: &str, logo: &str) -> Option<Vec<String>> {
+    ff(|f| {
+        let pr = f.list.iter_mut().find(|p| p.name == name)?;
+        if let Some(i) = pr.distros.iter().position(|d| d == logo) { pr.distros.remove(i); }
+        else if pr.distros.len() < 6 { pr.distros.push(logo.to_string()); }
+        else { return None; }
+        let mut args = vec!["distros".to_string(), name.to_string()];
+        args.extend(pr.distros.iter().cloned());
+        Some(args)
+    })
+}
+/// a preset's own file, as the list said it
+pub fn ff_path(name: &str) -> Option<String> { ff(|f| f.list.iter().find(|p| p.name == name).map(|p| p.path.clone()).filter(|p| !p.is_empty())) }
 /// Delete pressed once: it asks "Sure?" for four seconds
 pub fn ff_arm(name: &str) -> bool {
     ff(|f| {
@@ -727,22 +988,71 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
     let mut yy = y;
     let lh = 15.0;
     for pr in &f.list {
-        let pic_row = if pr.image { 44.0 } else { 0.0 };
-        let pv_h = (pr.lines.len() as f32 * lh + 24.0).min(360.0);
-        let card_h = 10.0 + 40.0 + pic_row + 8.0 + pv_h + 12.0;
+        // (its logos being picked: the tiles between the buttons and the preview)
+        let picking = f.picking.as_deref() == Some(pr.name.as_str());
+        // (the row under the buttons that says what its logo is: there while picking too, so the
+        // tiles don't move down under the pointer at the first one picked)
+        let pic_row = if pr.image || pr.ascii || picking { 44.0 } else { 0.0 };
+        // (a logo a command draws: one big size always. Each Pokémon is another height, and the
+        // card with its buttons moved as they changed)
+        let pv_h = if pr.command { FF_FIXED_H } else { (pr.lines.len() as f32 * lh + 24.0).min(360.0) };
+        let tiles: Vec<(&'static str, &'static str, char)> = if picking { crate::desk::LOGOS.iter().filter_map(|l| ff_logo_name(l.0, &f.known).map(|n| (n, l.1, l.2))).collect() } else { Vec::new() };
+        let (tw, th, tgap) = (96.0f32, 62.0f32, 6.0f32);
+        let tcols = (((w - 28.0) + tgap) / (tw + tgap)).floor().max(2.0) as usize;
+        let tcw = ((w - 28.0) - (tcols - 1) as f32 * tgap) / tcols as f32;
+        // (its ASCII list open: a tile for each art kept, and one to add a file)
+        let arting = f.arting.as_deref() == Some(pr.name.as_str());
+        let (aw, ah) = (150.0f32, 112.0f32);
+        let acols = (((w - 28.0) + tgap) / (aw + tgap)).floor().max(1.0) as usize;
+        let acw = ((w - 28.0) - (acols - 1) as f32 * tgap) / acols as f32;
+        let pick_h = if arting { 26.0 + (f.arts.len() + 1).div_ceil(acols) as f32 * (ah + tgap) + 4.0 }
+            else if !picking { 0.0 } else if tiles.is_empty() { 30.0 } else { 26.0 + tiles.len().div_ceil(tcols) as f32 * (th + tgap) + 4.0 };
+        let card_h = 10.0 + 40.0 + pic_row + pick_h + 8.0 + pv_h + 12.0;
         let name = crate::prefs::intern(&pr.name);
         if let Some(pm) = pm.as_deref_mut() {
             crate::prefs::boxed(pm, x, yy, w, card_h, 16.0, if pr.active { acc_box } else { container }, if pr.active { 2.0 } else { 0.0 }, accent, s);
-            p.text_k(pm, &pr.name, (x + 14.0) * s, (yy + 10.0 + 20.0) * s, 16.0 * s, if pr.active { p.colors.m("on_primary_container", (230, 230, 240), 1.0) } else { text }, 5);
         }
         // (its buttons, from the right: Delete, Copy, Edit, Picture…, Use)
         let armed = f.armed.as_ref().is_some_and(|a| a.0 == pr.name && a.1.elapsed().as_secs() < 4);
         let mut btns: Vec<(&str, &str, bool, Hit)> = Vec::new();
         if !pr.active { btns.push(("Use", "", true, Hit::Set("ff:use", name))); }
-        btns.push((if pr.image { "Change picture" } else { "Picture…" }, "image", false, Hit::Set("ff:picture", name)));
+        // (no pictures in this fastfetch: not offered, and said on a card that has one (#599))
+        if f.pictures { btns.push((if pr.image { "Change picture" } else { "Picture…" }, "image", false, Hit::Set("ff:picture", name))); }
+        // (your own ASCII art from a text file: any fastfetch shows it)
+        // (it opens the list of the arts kept: each file picked stays there until it's deleted)
+        btns.push((if arting { "Done" } else { "ASCII…" }, "notes", arting, Hit::Set("ff:arts", name)));
+        // (the logos of the systems you pick, side by side: fastfetch's own, in their colours)
+        btns.push((if picking { "Done" } else { "Distros…" }, "grid_view", picking, Hit::Set("ff:distros", name)));
         btns.push(("Edit", "edit", false, Hit::Set("ff:edit", name)));
         btns.push(("Copy", "content_copy", false, Hit::Set("ff:copy", name)));
         if !pr.active { btns.push((if armed { "Sure?" } else { "Delete" }, "", false, Hit::Set("ff:delete", name))); }
+        // (The buttons and the name share the row. Too many to fit beside the name: Edit and Copy
+        // are their pictures alone, then Delete too and the long labels short; the name is cut
+        // with … only when even that isn't enough. The buttons ran over the name)
+        let name_w = p.width_k(&pr.name, 16.0 * s, 5) / s;
+        let room = w - 28.0 - 12.0;
+        fn short<'a>(tier: u8, label: &'a str, icon: &'a str, hit: &Hit) -> (&'a str, &'a str) {
+            let key = match hit { Hit::Set(k, _) => *k, _ => "" };
+            match (tier, key) {
+                (1.., "ff:edit" | "ff:copy") => ("", icon),
+                (2.., "ff:delete") if label == "Delete" => ("", "delete"),
+                (2.., "ff:picture") => ("Picture", icon),
+                (2.., "ff:arts") if label != "Done" => ("ASCII", icon),
+                _ => (label, icon),
+            }
+        }
+        let mut tier = 0u8;
+        loop {
+            let total: f32 = btns.iter().map(|(l, i, _, h)| { let (l, i) = short(tier, l, i, h); crate::prefs::button_w(p, l, i, s) + 6.0 }).sum::<f32>() - 6.0;
+            if total + name_w <= room || tier == 2 { break; }
+            tier += 1;
+        }
+        let btns: Vec<(&str, &str, bool, Hit)> = btns.into_iter().map(|(l, i, prim, h)| { let (l, i) = short(tier, l, i, &h); (l, i, prim, h) }).collect();
+        let btns_w: f32 = btns.iter().map(|(l, i, _, _)| crate::prefs::button_w(p, l, i, s) + 6.0).sum::<f32>() - 6.0;
+        if let Some(pm) = pm.as_deref_mut() {
+            let shown = p.fit(&pr.name, 16.0 * s, 5, (room - btns_w).max(40.0) * s);
+            p.text_k(pm, &shown, (x + 14.0) * s, (yy + 10.0 + 20.0) * s, 16.0 * s, if pr.active { p.colors.m("on_primary_container", (230, 230, 240), 1.0) } else { text }, 5);
+        }
         let mut bx = x + w - 14.0;
         for (label, icon, primary, hit) in btns.iter().rev() {
             let bw = crate::prefs::button_w(p, label, icon, s);
@@ -754,18 +1064,45 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
             hits.push((bx, yy + 10.0, bw, 40.0, hit.clone()));
             bx -= 6.0;
         }
-        // (a picture logo: its size, and back to the text one)
-        if pr.image {
+        // (picking, nothing picked yet: the row says so)
+        if picking && !pr.ascii && !pr.image {
             let ry = yy + 10.0 + 40.0 + 4.0 + 20.0;
             if let Some(pm) = pm.as_deref_mut() {
-                crate::cc::glyph_f(p, pm, "image", x + 14.0 + 9.0, ry, 18.0, sub, s, false);
-                p.text_k(pm, "Picture logo", (x + 14.0 + 26.0) * s, ry * s, 12.0 * s, sub, 0);
+                crate::cc::glyph_f(p, pm, "grid_view", x + 14.0 + 9.0, ry, 18.0, sub, s, false);
+                p.text_k(pm, "No logos picked yet: the preset's own logo shows", (x + 14.0 + 26.0) * s, ry * s, 12.0 * s, sub, 0);
+            }
+        }
+        // (your own ASCII art: back to the preset's logo from before)
+        if pr.ascii && !pr.image {
+            let ry = yy + 10.0 + 40.0 + 4.0 + 20.0;
+            if let Some(pm) = pm.as_deref_mut() {
+                crate::cc::glyph_f(p, pm, "notes", x + 14.0 + 9.0, ry, 18.0, sub, s, false);
+                let kept = f.arts.iter().find(|a| a.uses.iter().any(|u| u == &pr.name)).map(|a| a.title.as_str());
+                let what = if let (true, Some(t)) = (pr.distros.is_empty(), kept) { crate::i18n::trf("ASCII art: {}", &[&t]) } else if pr.distros.is_empty() { "Your own ASCII art".to_string() } else {
+                    let names: Vec<&str> = pr.distros.iter().map(|d| crate::desk::LOGOS.iter().find(|l| l.0 == d || ff_logo_name(l.0, &f.known) == Some(d.as_str())).map_or(d.as_str(), |l| l.1)).collect();
+                    crate::i18n::trf("The logos of {}", &[&names.join(", ")])
+                };
+                let bw0 = crate::prefs::button_w(p, "Back to text", "text_fields", s);
+                let what = p.fit(&what, 12.0 * s, 0, (w - 28.0 - 26.0 - bw0 - 12.0) * s);
+                p.text_k(pm, &what, (x + 14.0 + 26.0) * s, ry * s, 12.0 * s, sub, 0);
             }
             let bw = crate::prefs::button_w(p, "Back to text", "text_fields", s);
             let bx = x + w - 14.0 - bw;
             if let Some(pm) = pm.as_deref_mut() { crate::prefs::button(p, pm, bx, ry, bw, "Back to text", "text_fields", highest, text, (st.hover.as_ref() == Some(&Hit::Set("ff:text", name))) as u8 as f32, 0.0, s); }
             hits.push((bx, ry - 20.0, bw, 40.0, Hit::Set("ff:text", name)));
-            for (k, (id, label)) in [("small", "Small"), ("medium", "Medium"), ("large", "Large")].iter().enumerate() {
+        }
+        // (a picture logo: its size, and back to the text one)
+        if pr.image {
+            let ry = yy + 10.0 + 40.0 + 4.0 + 20.0;
+            if let Some(pm) = pm.as_deref_mut() {
+                crate::cc::glyph_f(p, pm, if f.pictures { "image" } else { "warning" }, x + 14.0 + 9.0, ry, 18.0, sub, s, false);
+                p.text_k(pm, if f.pictures { "Picture logo" } else { "This fastfetch can't show pictures: use Back to text" }, (x + 14.0 + 26.0) * s, ry * s, 12.0 * s, sub, 0);
+            }
+            let bw = crate::prefs::button_w(p, "Back to text", "text_fields", s);
+            let bx = x + w - 14.0 - bw;
+            if let Some(pm) = pm.as_deref_mut() { crate::prefs::button(p, pm, bx, ry, bw, "Back to text", "text_fields", highest, text, (st.hover.as_ref() == Some(&Hit::Set("ff:text", name))) as u8 as f32, 0.0, s); }
+            hits.push((bx, ry - 20.0, bw, 40.0, Hit::Set("ff:text", name)));
+            for (k, (id, label)) in [("small", "Small"), ("medium", "Medium"), ("large", "Large")].iter().enumerate().filter(|_| f.pictures) {
                 let cw = 72.0;
                 let cx = bx - 10.0 - (3 - k) as f32 * (cw + 4.0);
                 let on = pr.size == *id;
@@ -778,9 +1115,114 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
                 hits.push((cx, ry - 16.0, cw, 32.0, hit));
             }
         }
+        // (the picker: a tile for each system fastfetch has a logo of; the ones picked lit, with
+        // their place in the row)
+        if picking {
+            let py = yy + 10.0 + 40.0 + pic_row + 4.0;
+            let on_box = p.colors.m("on_primary_container", (230, 230, 240), 1.0);
+            let high = p.colors.m("surface_container_high", (40, 40, 44), 1.0);
+            if let Some(pm) = pm.as_deref_mut() {
+                let note = if tiles.is_empty() { "fastfetch isn't installed, or lists no logos" } else if pr.distros.len() >= 6 { "Six at most: click one that's lit to take it out" } else { "Click the systems to show, in the order you want them (click again to take one out)" };
+                p.text_k(pm, note, (x + 14.0 + 2.0) * s, (py + 11.0) * s, 11.5 * s, sub, 0);
+                let cs: Vec<char> = tiles.iter().map(|t| t.2).collect();
+                p.logos_ready(&cs, 22.0 * s);
+            }
+            for (i, (key, label, g)) in tiles.iter().enumerate() {
+                let (cx, cy) = (x + 14.0 + (i % tcols) as f32 * (tcw + tgap), py + 26.0 + (i / tcols) as f32 * (th + tgap));
+                let at = pr.distros.iter().position(|d| d == key);
+                let hit = Hit::Set("ff:distro", crate::prefs::intern(&format!("{}\u{1f}{key}", pr.name)));
+                if let Some(pm) = pm.as_deref_mut() {
+                    let hov = st.hover.as_ref() == Some(&hit);
+                    crate::prefs::boxed(pm, cx, cy, tcw, th, 12.0, if at.is_some() { acc_box } else if hov { highest } else { high }, if at.is_some() { 2.0 } else { 0.0 }, accent, s);
+                    let gs = g.to_string();
+                    let px = 22.0 * s;
+                    let gw = p.width_k(&gs, px, 4);
+                    p.text_k(pm, &gs, (cx + tcw / 2.0) * s - gw / 2.0, (cy + 23.0) * s, px, if at.is_some() { on_box } else { accent }, 4);
+                    let l = p.fit(label, 10.5 * s, 0, (tcw - 10.0) * s);
+                    let lw = p.width(&l, 10.5 * s);
+                    p.text_k(pm, &l, (cx + tcw / 2.0) * s - lw / 2.0, (cy + 48.0) * s, 10.5 * s, if at.is_some() { on_box } else { text }, 0);
+                    // (its place in the row, at the tile's corner)
+                    if let Some(n) = at {
+                        Painter::pill(pm, (cx + tcw - 22.0) * s, (cy + 5.0) * s, 17.0 * s, 17.0 * s, 8.5 * s, accent);
+                        let t = (n + 1).to_string();
+                        let nw = p.width_k(&t, 10.5 * s, 5);
+                        p.text_k(pm, &t, (cx + tcw - 13.5) * s - nw / 2.0, (cy + 13.5) * s, 10.5 * s, on_accent, 5);
+                    }
+                }
+                hits.push((cx, cy, tcw, th, hit));
+            }
+        }
+        // (the ASCII list: "Add a file…" first, then each art kept, the one this preset shows lit;
+        // its × deletes it from the list, asked twice)
+        if arting {
+            let py = yy + 10.0 + 40.0 + pic_row + 4.0;
+            let on_box = p.colors.m("on_primary_container", (230, 230, 240), 1.0);
+            let high = p.colors.m("surface_container_high", (40, 40, 44), 1.0);
+            let red = p.colors.m("error", (220, 90, 90), 1.0);
+            if let Some(pm) = pm.as_deref_mut() {
+                let note = if f.arts.is_empty() { "No ASCII art kept yet: add a text file, it stays here until you delete it" } else { "Click one to show it. Every file you add stays here until you delete it (×)" };
+                p.text_k(pm, note, (x + 14.0 + 2.0) * s, (py + 11.0) * s, 11.5 * s, sub, 0);
+            }
+            let (mono, cell_k) = p.mono_k();
+            for i in 0..=f.arts.len() {
+                let (cx, cy) = (x + 14.0 + (i % acols) as f32 * (acw + tgap), py + 26.0 + (i / acols) as f32 * (ah + tgap));
+                if i == 0 {
+                    let hit = Hit::Set("ff:ascii", name);
+                    if let Some(pm) = pm.as_deref_mut() {
+                        let hov = st.hover.as_ref() == Some(&hit);
+                        crate::prefs::boxed(pm, cx, cy, acw, ah, 12.0, if hov { highest } else { high }, 0.0, accent, s);
+                        crate::cc::glyph_f(p, pm, "add", cx + acw / 2.0, cy + ah / 2.0 - 10.0, 26.0, accent, s, false);
+                        let l = "Add a file…";
+                        let lw = p.width(l, 11.5 * s);
+                        p.text_k(pm, l, (cx + acw / 2.0) * s - lw / 2.0, (cy + ah / 2.0 + 18.0) * s, 11.5 * s, text, 0);
+                    }
+                    hits.push((cx, cy, acw, ah, hit));
+                    continue;
+                }
+                let art = &f.arts[i - 1];
+                let on = art.uses.iter().any(|u| u == &pr.name) && pr.ascii;
+                let hit = Hit::Set("ff:artuse", crate::prefs::intern(&format!("{}\u{1f}{}", pr.name, art.title)));
+                let del = Hit::Set("ff:artdel", crate::prefs::intern(&art.title));
+                let armed = f.armed.as_ref().is_some_and(|a| a.0 == format!("art\u{1f}{}", art.title) && a.1.elapsed().as_secs() < 4);
+                let (dx, dy, ds) = (cx + acw - 26.0, cy + 4.0, 22.0);
+                if let Some(pm) = pm.as_deref_mut() {
+                    let hov = st.hover.as_ref() == Some(&hit);
+                    crate::prefs::boxed(pm, cx, cy, acw, ah, 12.0, if on { acc_box } else if hov { highest } else { high }, if on { 2.0 } else { 0.0 }, accent, s);
+                    // (the art itself in the fixed-width font, as big as fits above its title (11 px
+                    // at most, 4 at least: a wide one is cut at the edge), in the middle)
+                    let (bw, bh) = (acw - 16.0, ah - 34.0);
+                    let rows = art.lines.len().max(1) as f32;
+                    let widest = art.lines.iter().map(|l| l.chars().count()).max().unwrap_or(1).max(1) as f32;
+                    let size = (bw / (widest * cell_k.max(0.3))).min(bh / (rows * 1.2)).clamp(4.0, 11.0);
+                    let (cell, lh) = (cell_k * size, size * 1.2);
+                    let cols = (bw / cell).floor().max(1.0) as usize;
+                    let shown = ((bh / lh).floor() as usize).max(1);
+                    let ox = cx + 8.0 + ((bw - widest.min(cols as f32) * cell) / 2.0).max(0.0);
+                    let oy = cy + 8.0 + ((bh - rows.min(shown as f32) * lh) / 2.0).max(0.0);
+                    let mut one = [0u8; 4];
+                    for (k, line) in art.lines.iter().take(shown).enumerate() {
+                        let ly = oy + k as f32 * lh + lh / 2.0;
+                        for (c, ch) in line.chars().take(cols).enumerate() {
+                            if ch != ' ' && !ch.is_control() { p.text_k(pm, ch.encode_utf8(&mut one), (ox + c as f32 * cell) * s, ly * s, size * s, if on { on_box } else { text }, mono); }
+                        }
+                    }
+                    let l = p.fit(&art.title, 11.0 * s, 0, (acw - 16.0) * s);
+                    p.text_k(pm, &l, (cx + 8.0) * s, (cy + ah - 12.0) * s, 11.0 * s, if on { on_box } else { sub }, 0);
+                    // (the ×: red once pressed, a second press within four seconds deletes it)
+                    let dh = st.hover.as_ref() == Some(&del);
+                    if dh || armed || hov {
+                        Painter::pill(pm, dx * s, dy * s, ds * s, ds * s, ds / 2.0 * s, if armed { red } else if dh { highest } else { high });
+                        crate::cc::glyph_f(p, pm, if armed { "delete" } else { "close" }, dx + ds / 2.0, dy + ds / 2.0, 14.0, if armed { on_accent } else { text }, s, false);
+                    }
+                }
+                // (the × first: it wins over the tile under it)
+                hits.push((dx, dy, ds, ds, del));
+                hits.push((cx, cy, acw, ah, hit));
+            }
+        }
         // what a terminal would show, in its colours
         if let Some(pm) = pm.as_deref_mut() {
-            let (vx, vy, vw) = (x + 14.0, yy + 10.0 + 40.0 + pic_row + 8.0, w - 28.0);
+            let (vx, vy, vw) = (x + 14.0, yy + 10.0 + 40.0 + pic_row + pick_h + 8.0, w - 28.0);
             crate::prefs::boxed(pm, vx, vy, vw, pv_h, 10.0, lowest, 0.0, lowest, s);
             // (as a terminal writes it: every letter in its own cell of one width, in the system's
             // fixed-width font. Written as running text in the shell's font, a logo's lines went
@@ -790,18 +1232,33 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
             let (mono, cell_k) = p.mono_k();
             let size = 11.0;
             let cell = (cell_k * size).max(4.0);
-            let cols = ((vw - 24.0) / cell).floor().max(1.0) as usize;
+            // (its picture where a terminal puts it, the text beside it (#602))
+            let pic_w = if let Some(pic) = &pr.pic {
+                let side = (pv_h - 24.0).clamp(48.0, 120.0);
+                let k = side * s / FF_PIC as f32;
+                pm.draw_pixmap(0, 0, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_scale(k, k).post_translate((vx + 12.0) * s, (vy + 12.0) * s), None);
+                side + 12.0
+            } else { 0.0 };
+            let cols = ((vw - 24.0 - pic_w) / cell).floor().max(1.0) as usize;
             let mut one = [0u8; 4];
             for (k, line) in pr.lines.iter().enumerate() {
                 let ly = vy + 12.0 + k as f32 * lh + lh / 2.0;
                 if ly + lh / 2.0 > vy + pv_h - 6.0 { break; }
                 let mut col_n = 0usize;
-                'line: for (t, c, _) in line {
+                'line: for (t, c, bold) in line {
                     let col = c.map_or(text, |(r, g, b)| crate::draw::c(r, g, b, 255));
                     for ch in t.chars() {
-                        if col_n >= cols { break 'line; }
-                        if ch != ' ' && !ch.is_control() { p.text_k(pm, ch.encode_utf8(&mut one), (vx + 12.0 + col_n as f32 * cell) * s, ly * s, size * s, col, mono); }
-                        col_n += 1;
+                        // (a terminal's cells: an accent on the letter before, a wide letter two
+                        // (#605); bold drawn twice a hair apart, the columns kept (#604))
+                        let cw = cell_width(ch);
+                        let at = if cw == 0 { col_n.saturating_sub(1) } else { col_n };
+                        if at >= cols { break 'line; }
+                        if ch != ' ' && !ch.is_control() {
+                            let gx = (vx + 12.0 + pic_w + at as f32 * cell) * s;
+                            p.text_k(pm, ch.encode_utf8(&mut one), gx, ly * s, size * s, col, mono);
+                            if *bold { p.text_k(pm, ch.encode_utf8(&mut one), gx + 0.6 * s, ly * s, size * s, col, mono); }
+                        }
+                        col_n += cw;
                     }
                 }
             }
@@ -818,10 +1275,16 @@ pub static EDITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 pub const SHELL_KEYS: &[(&str, &str)] = &[("base", "Background"), ("mantle", "Cards and panels"), ("surface0", "Rows and tiles"), ("surface1", "Buttons and tracks"), ("surface2", "Raised buttons"), ("text", "Text"), ("subtext0", "Quieter text"), ("mauve", "Accent"), ("red", "Warnings and errors")];
 pub const APP_KEYS: &[(&str, &str)] = &[("crust", "Darkest shade"), ("overlay0", "Outlines"), ("overlay1", "Dim lines"), ("overlay2", "Faint text"), ("subtext1", "Second text"), ("maroon", "Deep red"), ("peach", "Orange"), ("yellow", "Yellow"), ("green", "Green"), ("teal", "Teal"), ("sky", "Sky"), ("sapphire", "Sapphire"), ("blue", "Blue"), ("lavender", "Lavender"), ("pink", "Pink"), ("flamingo", "Flamingo"), ("rosewater", "Rosewater")];
 /// what the editor edits (kept until the settings change)
+thread_local! {
+    /// each colour's card in Edit colours, where it was last drawn (x, y, w, h)
+    pub static SWATCH_AT: std::cell::RefCell<std::collections::HashMap<String, (f32, f32, f32, f32)>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+pub fn swatch_at(k: &str) -> (f32, f32, f32, f32) { SWATCH_AT.with(|m| m.borrow().get(k).copied().unwrap_or((0.0, 0.0, 120.0, 36.0))) }
+
 pub fn edit_theme(v: &Value) -> Option<(String, serde_json::Map<String, Value>, serde_json::Map<String, Value>)> {
     use std::cell::RefCell;
     thread_local! { static K: RefCell<(String, Option<(String, serde_json::Map<String, Value>, serde_json::Map<String, Value>)>)> = const { RefCell::new((String::new(), None)) }; }
-    let stamp = format!("{}{}{}{}", v["theme"]["style"], v["theme"]["palette"], v["theme"]["overrides"], v["theme"]["adjust"]);
+    let stamp = format!("{}{}{}{}{}", v["theme"]["style"], v["theme"]["palette"], v["theme"]["overrides"], v["theme"]["adjust"], v["theme"]["paletteFlip"]);
     K.with(|k| {
         let mut k = k.borrow_mut();
         if k.0 != stamp { *k = (stamp, crate::helper::shell_dir().and_then(|d| crate::makepal::editing(v, &d))); }
@@ -943,7 +1406,10 @@ fn edit_colours(p: &mut Painter, pm: Option<&mut PixmapMut>, apps: bool, x: f32,
         let now = raw.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
         let changed = !overrides[k.as_str()].is_null();
         let open = st.cpick.as_ref().is_some_and(|c| c.key == crate::prefs::intern(&format!("ovr:{k}")));
-        let hit = Hit::Set("ovr:open", crate::prefs::intern(&format!("{k}\u{1f}{cx}\u{1f}{cy}\u{1f}{cw}\u{1f}{ch}")));
+        // (where it is, kept beside it for this drawing; the hit names the colour only. Its place
+        // in the hit made a new string kept for good at each scroll (#567))
+        SWATCH_AT.with(|m| { m.borrow_mut().insert(k.clone(), (cx, cy, cw, ch)); });
+        let hit = Hit::Set("ovr:open", crate::prefs::intern(k));
         if let Some(pm) = pm.as_deref_mut() {
             let (ow, oc) = crate::draw::outline(text, accent);
             crate::prefs::boxed(pm, cx, cy, cw, ch, 12.0, if open || st.hover.as_ref() == Some(&hit) { highest } else { high }, if changed { ow.max(1.0) } else { ow }, if changed { accent } else { oc }, s);
@@ -982,7 +1448,7 @@ pub fn bar_places(v: &Value) -> Vec<(&'static str, String, String)> {
         ("start", (if side { "From the bar, top" } else { "From the bar, left" }).to_string(), crate::i18n::trf("Grows {} out of the bar at its {} end", &[&(grows), &(if side { "top" } else { "left" })])),
         ("center", "From the bar, middle".to_string(), crate::i18n::trf("Grows {} out of the bar, in the middle", &[&(grows)])),
         ("end", (if side { "From the bar, bottom" } else { "From the bar, right" }).to_string(), crate::i18n::trf("Grows {} out of the bar at its {} end", &[&(grows), &(if side { "bottom" } else { "right" })]))];
-    for (id, name, what) in [("left", "From the left edge", "Slides out of the screen's left side"), ("right", "From the right edge", "Slides out of the screen's right side"), ("bottom", "From the bottom edge", "Slides up out of the screen's bottom")] {
+    for (id, name, what) in [("left", "From the left edge", "Slides out of the screen's left side"), ("right", "From the right edge", "Slides out of the screen's right side"), ("bottom", "From the bottom edge", "Slides up out of the screen's bottom"), ("top", "From the top edge", "Slides down out of the screen's top")] {
         if id != edge { out.push((id, name.to_string(), format!("{what}{frame}"))); }
     }
     out
@@ -1106,7 +1572,9 @@ fn apps_list(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32
 
 /// the apps (id, name, icon, starts at login) and the AppImages, read on a thread when the page opens
 #[derive(Default, Clone)]
-pub struct Software { asked: bool, pub apps: Vec<(String, String, String, bool)>, pub images: Vec<crate::appimages::Item> }
+pub struct Software { asked: bool, pub apps: Vec<(String, String, String, bool)>, pub images: Vec<crate::appimages::Item>,
+    /// the apps whose entry is for other desktops only: not started here, not counted (#724)
+    pub elsewhere: Vec<String> }
 pub static SOFTWARE: std::sync::Mutex<Option<Software>> = std::sync::Mutex::new(None);
 /// all the apps listed, not only the ones that start; what's typed to find one
 pub static STARTUP_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1114,16 +1582,18 @@ pub static STARTUP_FIND: std::sync::Mutex<String> = std::sync::Mutex::new(String
 fn software<R>(f: impl FnOnce(&mut Software) -> R) -> R { let mut g = SOFTWARE.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(Software::default)) }
 pub fn software_load() {
     std::thread::spawn(|| {
-        let apps: Vec<(String, String, String, bool)> = crate::helper::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/startup.py")).arg("apps").stderr(std::process::Stdio::null()).output().ok())
-            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default().iter()
+        let out: Vec<Value> = crate::helper::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/startup.py")).arg("apps").stderr(std::process::Stdio::null()).output().ok())
+            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        let apps: Vec<(String, String, String, bool)> = out.iter()
             .filter_map(|a| Some((a["id"].as_str()?.to_string(), a["name"].as_str()?.to_string(), a["icon"].as_str().unwrap_or("").to_string(), a["on"].as_bool() == Some(true)))).collect();
+        let elsewhere: Vec<String> = out.iter().filter(|a| a["here"].as_bool() == Some(false)).filter_map(|a| a["id"].as_str().map(str::to_string)).collect();
         let images = crate::appimages::list();
-        software(|s| { s.apps = apps; s.images = images; });
+        software(|s| { s.apps = apps; s.images = images; s.elsewhere = elsewhere; });
         redraw();
     });
 }
 fn software_now() -> Software { if !software(|s| std::mem::replace(&mut s.asked, true)) { software_load(); } software(|s| s.clone()) }
-pub fn startup_count() -> usize { software_now().apps.iter().filter(|a| a.3).count() }
+pub fn startup_count() -> usize { let sw = software_now(); sw.apps.iter().filter(|a| a.3 && !sw.elsewhere.contains(&a.0)).count() }
 
 /// an app's icon `px` big (from the icon theme, kept)
 fn app_icon(p: &Painter, name: &str, px: u32) -> Option<tiny_skia::Pixmap> {
@@ -1195,7 +1665,11 @@ fn startup_list(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: 
         if let Some(pm) = pm.as_deref_mut() {
             crate::prefs::boxed(pm, x, yy, w, 52.0, 12.0, high, 0.0, high, s);
             if let Some(ic) = app_icon(p, &a.2, (28.0 * s).round() as u32) { pm.draw_pixmap(((x + 14.0) * s).round() as i32, ((yy + 12.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
-            p.text_k(pm, &a.1, (x + 54.0) * s, (yy + 26.0) * s, 13.0 * s, text, if a.3 { 5 } else { 0 });
+            // (one for other desktops only: said under its name (#724))
+            if sw.elsewhere.contains(&a.0) {
+                p.text_k(pm, &a.1, (x + 54.0) * s, (yy + 19.0) * s, 13.0 * s, text, if a.3 { 5 } else { 0 });
+                p.text_k(pm, "Not started on this desktop: it's set for others only", (x + 54.0) * s, (yy + 36.0) * s, 11.0 * s, sub, 0);
+            } else { p.text_k(pm, &a.1, (x + 54.0) * s, (yy + 26.0) * s, 13.0 * s, text, if a.3 { 5 } else { 0 }); }
             // (its switch)
             let (tx, mid) = (x + w - 14.0 - 52.0, yy + 26.0);
             Painter::pill(pm, tx * s, (mid - 16.0) * s, 52.0 * s, 32.0 * s, 16.0 * s, if a.3 { accent } else { highest });
@@ -1504,8 +1978,33 @@ pub struct Anim { pub mode: &'static str, pub damping: f64, pub stiffness: f64, 
 
 fn after<'a>(t: &'a str, key: &str) -> Option<&'a str> { t.find(key).map(|i| t[i + key.len()..].trim_start()) }
 fn lead_num(t: &str) -> Option<f64> { let e = t.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(t.len()); t[..e].parse().ok() }
+/// Bedrock's own for an animation not set in Settings: from config.toml's [look] animation_ms
+/// (400 ms when it has none), closing 6/10 of it on its curve; the cards showed niri's 150 ms (#299)
+fn bedrock_default(name: &str) -> Option<String> {
+    let mut sec = String::new();
+    let mut base = 400.0f64;
+    for l in std::fs::read_to_string(crate::prefs::main_screen_file().with_file_name("config.toml")).unwrap_or_default().lines() {
+        let l = l.split(" #").next().unwrap_or("").trim();
+        if let Some(n) = l.strip_prefix('[').and_then(|x| x.strip_suffix(']')) { sec = n.trim().to_string(); continue; }
+        if sec != "look" { continue; }
+        if let Some((k, x)) = l.split_once('=') { if k.trim() == "animation_ms" { if let Ok(n) = x.trim().parse::<f64>() { base = n.clamp(0.0, 2000.0); } } }
+    }
+    let spring = |ms: f64| if ms <= 0.0 { "{ off; }".to_string() } else { format!("{{ spring damping-ratio=1.0 stiffness={} epsilon=0.0001; }}", (10000.0 / ms).powi(2).round() as i64) };
+    match name {
+        "window-open" | "window-movement" | "window-resize" => Some(spring(base)),
+        "window-close" => Some(if base <= 0.0 { "{ off; }".into() } else { format!("{{ duration-ms {}; curve \"ease-out-cubic\"; }}", (base * 0.6).round() as i64) }),
+        _ => None,
+    }
+}
+
+/// an animation's own, not set in Settings: Bedrock's there, else niri's
+fn anim_default(name: &str) -> String {
+    if crate::umbriel::bedrock() { if let Some(d) = bedrock_default(name) { return d; } }
+    ANIMS.iter().find(|a| a.0 == name).map_or("", |a| a.3).to_string()
+}
+
 pub fn anim_of(name: &str, niri: &serde_json::Map<String, Value>) -> Anim {
-    let def = ANIMS.iter().find(|a| a.0 == name).map_or("", |a| a.3);
+    let def = anim_default(name);
     let have = niri.get(&format!("animations|{name}")).filter(|x| !x.is_null()).map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string()));
     let raw = have.clone().unwrap_or_else(|| def.to_string());
     let mut o = Anim { mode: if have.is_some() { "" } else { "default" }, damping: 1.0, stiffness: 800.0, epsilon: 0.0001, ms: 150.0, curve: "ease-out-quad".into() };
@@ -1522,7 +2021,7 @@ pub fn anim_of(name: &str, niri: &serde_json::Map<String, Value>) -> Anim {
     if let Some(c) = after(&raw, "curve").and_then(|t| t.strip_prefix('"')).and_then(|t| t.split('"').next()) { o.curve = c.to_string(); }
     o
 }
-fn anim_springy(name: &str, a: &Anim) -> bool { a.mode == "spring" || (a.mode == "default" && ANIMS.iter().any(|x| x.0 == name && x.3.contains("spring"))) }
+fn anim_springy(name: &str, a: &Anim) -> bool { a.mode == "spring" || (a.mode == "default" && anim_default(name).contains("spring")) }
 fn anim_text(o: &Anim) -> String {
     let eps = { let t = format!("{}", o.epsilon); t };
     match o.mode { "off" => "{ off; }".into(), "spring" => format!("{{ spring damping-ratio={:.2} stiffness={} epsilon={eps}; }}", o.damping, o.stiffness.round() as i64), _ => format!("{{ duration-ms {}; curve \"{}\"; }}", o.ms.round() as i64, o.curve) }
@@ -2237,6 +2736,7 @@ pub fn preview_cap(h: Option<f32>) { PREVIEW_CAP.with(|c| c.set(h)); }
 pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: f32, _w: f32, s: f32, _st: &mut Prefs, _hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> Option<f32> {
     // the start button's logo: Automatic, then every logo there is, as tiles to pick from
     if kind == "startlogo" { return Some(start_logos(p, pm, x, y, _w, s, _st, _hits)); }
+    if kind == "powerlook" { return Some(power_looks(p, pm, x, y, _w, s, _st, _hits)); }
     // a line across the page between two of its parts (prefs.rs: with_lines): a hairline, wavy
     // when the dividers are (Styles → Wavy lines), as the one between the sidebar's groups
     if kind == "line" {
@@ -2288,7 +2788,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             if !crate::prefs::login_theme(&st.v) { return Some(0.0); }
             let look = word(&st.v, "login.background", "wallpaper");
             let file = crate::prefs::login_dir().join(match look.as_str() { "mono" => "wallpaper-mono.jpg", "colours" => "backdrop.jpg", "black" => "backdrop-black.jpg", _ => "wallpaper.jpg" });
-            let (pw, ph) = ((w.min(420.0) * s).round().max(1.0) as u32, (w.min(420.0) * 9.0 / 16.0 * s).round().max(1.0) as u32);
+            let (pw, ph) = ((w.min(640.0) * s).round().max(1.0) as u32, (w.min(640.0) * 9.0 / 16.0 * s).round().max(1.0) as u32);
             if let Some(pm) = pm {
                 type Kept = Option<(std::path::PathBuf, Option<std::time::SystemTime>, u32, Option<tiny_skia::Pixmap>)>;
                 thread_local! { static PIC: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(None) }; }
@@ -2303,14 +2803,66 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     match c.as_ref().and_then(|k| k.3.as_ref()) {
                         Some(pic) => {
                             blit_round(pm, pic, x0, y0, 12.0 * s);
-                            // (the clock and the password box, sketched: where they sit on it)
+                            // (the login screen sketched on it as it's set: the shade, the clock, the
+                            // date and your line, the password box where it sits, the corners)
                             let (_, _, _, _, _, accent) = tones(p);
-                            let white = tiny_skia::Color::from_rgba8(255, 255, 255, 235);
-                            let tw = p.width_k("12:00", 30.0 * s, 5);
-                            p.text_k(pm, "12:00", x0 + (pw as f32 - tw) / 2.0, y0 + ph as f32 * 0.36, 30.0 * s, white, 5);
-                            let (bw, bh) = (pw as f32 * 0.34, 16.0 * s);
-                            Painter::pill(pm, x0 + (pw as f32 - bw) / 2.0, y0 + ph as f32 * 0.62, bw, bh, bh / 2.0, fade(tiny_skia::Color::from_rgba8(20, 20, 24, 255), 0.72));
-                            Painter::pill(pm, x0 + (pw as f32 - bw) / 2.0 + bw - bh, y0 + ph as f32 * 0.62, bh, bh, bh / 2.0, accent);
+                            let lv = &st.v["login"];
+                            let (fw, fh) = (pw as f32, ph as f32);
+                            let k = fw / 1920.0;
+                            let dim = lv["dim"].as_f64().unwrap_or(50.0).clamp(0.0, 100.0) as f32 / 50.0;
+                            if let (true, Some(mut shade)) = (dim > 0.0, tiny_skia::Pixmap::new(pw, ph)) {
+                                // (darker towards the bottom, in bands: the theme's gradient; on a
+                                // picture of its own, laid on rounded as the preview is)
+                                let n = 24;
+                                for i in 0..n {
+                                    let t = (i as f32 + 0.5) / n as f32;
+                                    let a = if t < 0.55 { 0.18 + (0.32 - 0.18) * t / 0.55 } else { 0.32 + (0.72 - 0.32) * (t - 0.55) / 0.45 };
+                                    let band = fh / n as f32;
+                                    let mut sk = tiny_skia::Paint::default();
+                                    sk.set_color(tiny_skia::Color::from_rgba(0.06, 0.06, 0.07, (a * dim).min(1.0)).unwrap_or(tiny_skia::Color::BLACK));
+                                    let (t0, t1) = ((i as f32 * band).round(), ((i + 1) as f32 * band).round());
+                                    if let Some(rc) = tiny_skia::Rect::from_xywh(0.0, t0, fw, t1 - t0) { shade.fill_rect(rc, &sk, tiny_skia::Transform::identity(), None); }
+                                }
+                                blit_round(pm, &shade, x0, y0, 12.0 * s);
+                            }
+                            let white = tiny_skia::Color::from_rgba8(255, 255, 255, 240);
+                            let soft = tiny_skia::Color::from_rgba8(225, 225, 230, 200);
+                            let acc = lv["accent"].as_str().and_then(|h| { let h = h.trim().trim_start_matches('#'); (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten() })
+                                .map_or(accent, |c| tiny_skia::Color::from_rgba8((c & 0xff) as u8, (c >> 8 & 0xff) as u8, (c >> 16) as u8, 255));
+                            let along = |w: f32| match lv["layout"].as_str().unwrap_or("center") { "left" => fw * 0.27 - w / 2.0, "right" => fw * 0.73 - w / 2.0, _ => (fw - w) / 2.0 };
+                            // (the clock, the date and your line, stacked round the 36 % line)
+                            let clock = lv["clock"].as_str().unwrap_or("big");
+                            let cpx = if clock == "small" { 76.0 } else { 132.0 } * k;
+                            let mut lines: Vec<(String, f32, tiny_skia::Color, u8)> = Vec::new();
+                            if clock != "off" { lines.push(("12:00".into(), cpx, white, 5)); }
+                            if lv["date"].as_bool() != Some(false) { lines.push(("Wednesday 16 December".into(), (22.0 * k).max(7.0 * s), soft, 0)); }
+                            let g = lv["greeting"].as_str().unwrap_or("").trim().to_string();
+                            if !g.is_empty() { lines.push((g, (18.0 * k).max(7.0 * s), white, 0)); }
+                            let total: f32 = lines.iter().map(|l| l.1 * 1.15).sum();
+                            let mut ly = y0 + fh * 0.36 - total / 2.0;
+                            for (t, px, col, wt) in &lines {
+                                let t = p.fit(t, *px, *wt, fw * 0.6);
+                                let tw = p.width_k(&t, *px, *wt);
+                                ly += px * 1.15;
+                                p.text_k(pm, &t, x0 + along(tw), ly - px * 0.3, *px, *col, *wt);
+                            }
+                            // (the password box: its corners as picked, your picture in it or not)
+                            let (bw, bh) = ((420.0 * k).max(60.0 * s), (64.0 * k).max(12.0 * s));
+                            let rad = match lv["shape"].as_str().unwrap_or("pill") { "square" => 6.0 * k, "rounded" => (18.0 * k).min(bh / 2.0), _ => bh / 2.0 };
+                            let (bx, by) = (x0 + along(bw), y0 + fh * 0.62 - bh / 2.0);
+                            Painter::pill(pm, bx, by, bw, bh, rad, fade(tiny_skia::Color::from_rgba8(30, 30, 34, 255), 0.82));
+                            let d = bh * 0.69;
+                            let mut tx = bx + bh * 0.25;
+                            if lv["face"].as_bool() != Some(false) { Painter::pill(pm, bx + bh * 0.16, by + (bh - d) / 2.0, d, d, d / 2.0, acc); tx = bx + bh * 0.16 + d + bh * 0.25; }
+                            let dot = (bh * 0.16).max(2.0);
+                            for i in 0..5 { Painter::pill(pm, tx + i as f32 * dot * 1.7, by + (bh - dot) / 2.0, dot, dot, dot / 2.0, soft); }
+                            let gr = if lv["shape"].as_str().unwrap_or("pill") == "pill" { d / 2.0 } else { rad * 0.7 };
+                            Painter::pill(pm, bx + bw - bh * 0.16 - d, by + (bh - d) / 2.0, d, d, gr, acc);
+                            // (the corners: the session bottom left, the power buttons bottom right)
+                            let cs = (44.0 * k).max(8.0 * s);
+                            let m = 28.0 * k;
+                            if lv["session"].as_bool() != Some(false) { Painter::pill(pm, x0 + m, y0 + fh - m - cs, cs * 3.2, cs, cs / 2.0, fade(tiny_skia::Color::from_rgba8(30, 30, 34, 255), 0.6)); }
+                            if lv["power"].as_bool() != Some(false) { for i in 0..3 { let ic = cs * 0.42; Painter::pill(pm, x0 + fw - m - cs / 2.0 - ic / 2.0 - i as f32 * (cs + 6.0 * k), y0 + fh - m - cs / 2.0 - ic / 2.0, ic, ic, ic / 2.0, soft); } }
                         }
                         None => {
                             let sub = tones(p).4;
@@ -2681,6 +3233,128 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         "look:themes" => return Some(theme_cards_all(p, pm, x, y, w, s, st, hits)),
         "look:icons" => return Some(theme_cards(p, pm, false, x, y, w, s, st, hits)),
         "look:cursors" => return Some(theme_cards(p, pm, true, x, y, w, s, st, hits)),
+        // Extras → Strata: its logo, what it does, whether it's here, and the buttons
+        // Extras → Strata, Extras → Vessel: the app with its logo, whether it's installed, and the
+        // buttons that install, update, open or remove it (`monolith strata …`, `monolith vessel …`)
+        "extras:strata" | "extras:vessel" => {
+            extras_look(false);
+            let e = extras_now();
+            let vessel = kind == "extras:vessel";
+            let pad = 22.0;
+            let (container, _, _, text, sub, accent) = tones(p);
+            let room = w - 2.0 * pad - 96.0;
+            let about = crate::i18n::tr(if vessel { "Monolith's launcher for the games and apps you have outside Steam: Windows games through Proton or Wine, and native ones, each with its cover, its own prefix and its settings. It follows your theme's colours and style, like Strata, and gets new GE-Proton releases by itself." }
+                else { "Monolith's own file manager, in your theme's colours and icons. It converts anything (a song into a video, a video small enough to send, photos into one PDF), opens phones, cameras and archives like folders, finds duplicate files and shows what fills your disk." });
+            let lines = wrap(p, &about, 12.5 * s, room * s);
+            // (installed, its version, and for Strata whether your folders open in it)
+            let found: Option<(bool, String, bool)> = if vessel { e.vessel.clone().map(|(on, v)| (on, v, false)) } else { e.strata.clone() };
+            let state = match &found {
+                None => crate::i18n::tr("Looking…").to_string(),
+                Some((false, _, _)) => crate::i18n::tr("Not installed").to_string(),
+                Some((true, v, def)) => {
+                    let mut t = if v.is_empty() { crate::i18n::tr("Installed").to_string() } else { crate::i18n::trf("Installed: version {}", &[v]) };
+                    if *def { t += &format!("  ·  {}", crate::i18n::tr("your folders open in it")); }
+                    t
+                }
+            };
+            let installed = found.as_ref().is_some_and(|x| x.0);
+            let note = crate::i18n::tr(match (installed, vessel) {
+                (true, true) => "Update gets the newest build. Remove takes it off this computer; your library, covers, settings and game prefixes stay.",
+                (true, false) => "Update gets the newest build. Remove takes it off this computer; its settings stay.",
+                (false, true) => "Downloads the newest build from Monolith's releases (or builds it, where that can't run) and puts it in your apps. A library you already have in Vessel is kept. Nothing needs your password.",
+                (false, false) => "Downloads the newest build from Monolith's releases (or builds it, where that can't run), makes it the app your folders open in, and Mod+E opens it. Nothing needs your password.",
+            });
+            let notes = wrap(p, &note, 11.5 * s, (w - 2.0 * pad) * s);
+            let text_h = 26.0 + 20.0 + lines.len() as f32 * 18.0 + 10.0 + 20.0;
+            let top_h = text_h.max(96.0);
+            let total = pad + top_h + 16.0 + 40.0 + 12.0 + notes.len() as f32 * 16.0 + pad;
+            let mut pm = pm;
+            if let Some(pm) = pm.as_deref_mut() {
+                let (ow, oc) = crate::draw::outline(text, accent);
+                crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
+                let lp = (80.0 * s).round() as u32;
+                if let Some(pic) = logo_pic(if vessel { "vessel" } else { "strata" }, lp) {
+                    pm.draw_pixmap(((x + pad) * s).round() as i32, ((y + pad) * s).round() as i32, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                }
+                let tx = x + pad + 96.0;
+                p.text_k(pm, if vessel { "Vessel" } else { "Strata" }, tx * s, (y + pad + 12.0) * s, 20.0 * s, text, 5);
+                p.text_k(pm, &state, tx * s, (y + pad + 34.0) * s, 12.0 * s, if installed { accent } else { sub }, 0);
+                for (i, l) in lines.iter().enumerate() {
+                    p.text_k(pm, l, tx * s, (y + pad + 58.0 + i as f32 * 18.0) * s, 12.5 * s, text, 0);
+                }
+                for (i, l) in notes.iter().enumerate() {
+                    p.text_k(pm, l, (x + pad) * s, (y + pad + top_h + 16.0 + 40.0 + 12.0 + 8.0 + i as f32 * 16.0) * s, 11.5 * s, sub, 0);
+                }
+            }
+            let mid = y + pad + top_h + 16.0 + 20.0;
+            let mut bx = x + pad;
+            let (open, put, out) = if vessel { ("vessel-open", "vessel-install", "vessel-remove") } else { ("strata-open", "strata-install", "strata-remove") };
+            if installed {
+                bx += press(p, pm.as_deref_mut(), bx, mid, if vessel { "Open Vessel" } else { "Open Strata" }, if vessel { "sports_esports" } else { "folder_open" }, true, Hit::Set("extras:do", open), st, hits, s) + 8.0;
+                bx += press(p, pm.as_deref_mut(), bx, mid, "Update", "download", false, Hit::Set("extras:do", put), st, hits, s) + 8.0;
+                press(p, pm.as_deref_mut(), bx, mid, "Remove", "delete", false, Hit::Set("extras:do", out), st, hits, s);
+            } else {
+                press(p, pm.as_deref_mut(), bx, mid, if vessel { "Install Vessel" } else { "Install Strata" }, "download", true, Hit::Set("extras:do", put), st, hits, s);
+            }
+            return Some(total);
+        }
+        // Extras → Other desktops: each desktop with its logo and whether Monolith is on it; the
+        // button starts `monolith new wm` (sets Monolith up there, settings carried, installs it)
+        "extras:wms" => {
+            extras_look(false);
+            let e = extras_now();
+            let pad = 22.0;
+            let (container, _, highest, text, sub, accent) = tones(p);
+            let packaged = crate::helper::packaged();
+            let intro = crate::i18n::tr(if packaged { "Monolith is part of this system's configuration here (NixOS): its desktops are set there, in programs.monolith." } else { "Monolith on your other window managers: set up there the way the installer would (its config backed up first, Monolith started at login, its keys), with your settings brought along: screens, keyboard, mouse, touchpad, cursor, gaps and borders. Desktops you don't have yet can be installed from it too." });
+            let lines = wrap(p, &intro, 12.5 * s, (w - 2.0 * pad) * s);
+            let here = wm_key();
+            let list: Vec<(String, String)> = e.wms.clone().unwrap_or_default();
+            let cols = if w >= 640.0 { 3 } else if w >= 420.0 { 2 } else { 1 };
+            let tw = (w - 2.0 * pad - (cols - 1) as f32 * 10.0) / cols as f32;
+            let th = 62.0;
+            let rows_n = list.len().div_ceil(cols);
+            let grid_h = if list.is_empty() { 24.0 } else { rows_n as f32 * (th + 10.0) - 10.0 };
+            let total = pad + lines.len() as f32 * 18.0 + 14.0 + grid_h + if packaged { 0.0 } else { 16.0 + 40.0 } + pad;
+            let mut pm = pm;
+            if let Some(pm) = pm.as_deref_mut() {
+                let (ow, oc) = crate::draw::outline(text, accent);
+                crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
+                for (i, l) in lines.iter().enumerate() {
+                    p.text_k(pm, l, (x + pad) * s, (y + pad + 9.0 + i as f32 * 18.0) * s, 12.5 * s, text, 0);
+                }
+                let gy = y + pad + lines.len() as f32 * 18.0 + 14.0;
+                if list.is_empty() {
+                    let t = crate::i18n::tr(if e.wms.is_none() { "Looking for your desktops…" } else { "Couldn't list your desktops" });
+                    p.text_k(pm, &t, (x + pad) * s, (gy + 10.0) * s, 12.0 * s, sub, 0);
+                }
+                for (i, (k, st_)) in list.iter().enumerate() {
+                    let (cx, cy) = (x + pad + (i % cols) as f32 * (tw + 10.0), gy + (i / cols) as f32 * (th + 10.0));
+                    Painter::pill(pm, cx * s, cy * s, tw * s, th * s, 14.0 * s, fade(highest, 0.7));
+                    let lp = (34.0 * s).round() as u32;
+                    if let Some(pic) = logo_pic(k, lp) {
+                        pm.draw_pixmap(((cx + 14.0) * s).round() as i32, ((cy + th / 2.0) * s - lp as f32 / 2.0).round() as i32, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                    }
+                    let nx = cx + 60.0;
+                    let fit_w = (tw - 70.0).max(20.0) * s;
+                    let name = p.fit(wm_name(k), 14.0 * s, 5, fit_w);
+                    p.text_k(pm, &name, nx * s, (cy + 22.0) * s, 14.0 * s, text, 5);
+                    let (label, lit) = match st_.as_str() {
+                        _ if k == here => (crate::i18n::tr("You're on it now"), true),
+                        "set up" => (crate::i18n::tr("Monolith is on it"), true),
+                        "new" => (crate::i18n::tr("Installed, without Monolith"), false),
+                        _ => (crate::i18n::tr("Not installed: can be added"), false),
+                    };
+                    let label = p.fit(&label, 11.5 * s, 0, fit_w);
+                    p.text_k(pm, &label, nx * s, (cy + 42.0) * s, 11.5 * s, if lit { accent } else { sub }, 0);
+                }
+            }
+            if !packaged {
+                let mid = y + total - pad - 20.0;
+                press(p, pm.as_deref_mut(), x + pad, mid, "Set up Monolith on another desktop", "swap_horiz", true, Hit::Set("extras:do", "newwm"), st, hits, s);
+            }
+            return Some(total);
+        }
         // General → Information: Monolith's wordmark and version, then this computer: its distro
         // (logo and name, the kernel under it) and its specs, line by line
         "about:pc" => {
@@ -2689,7 +3363,9 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let rows = spec_rows(&a);
             let pad = 20.0;
             let cw = ((w - 2.0 * pad) / wordmark_cols() as f32).min(8.0);
-            let (head, band, rh) = (cw * 12.0 + 28.0, 44.0, 24.0);
+            // (Monolith, the window manager and the system side by side; stacked when narrow)
+            let side = w >= 600.0;
+            let (head, band, rh) = (cw * 12.0 + 28.0, if side { 44.0 } else { 44.0 * 3.0 + 20.0 }, 24.0);
             let rows_y = pad + head + 33.0 + band + 14.0;
             let total = rows_y + rows.len() as f32 * rh + pad - 6.0;
             if let Some(pm) = pm {
@@ -2706,18 +3382,42 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 // (a line between Monolith and the computer)
                 let ly = ty + head + 16.0;
                 Painter::pill(pm, lx * s, ly * s, (w - 2.0 * pad) * s, (1.0 * s).max(1.0), 0.0, fade(sub, 0.25));
-                // the distro: its logo, its name, the kernel
+                // Monolith, the window manager, the system: each its logo, its name and a line under it
                 let by = ly + 17.0;
+                let room = w - 2.0 * pad;
+                let cwid = if side { room / 3.0 } else { room };
+                let at = |i: usize| if side { (lx + i as f32 * cwid, by) } else { (lx, by + i as f32 * 54.0) };
+                let wm = wm_key();
+                let desk = a.info.get("desk").cloned().unwrap_or_else(|| wm_name(wm).to_string());
+                let wm_ver = desk.strip_prefix(wm_name(wm)).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+                let blocks: [(Option<&str>, String, String); 3] = [
+                    (Some("monolith"), "Monolith".to_string(), crate::i18n::tr("The desktop shell").to_string()),
+                    (Some(wm), wm_name(wm).to_string(), match &wm_ver { Some(v) => format!("{v} · {}", crate::i18n::tr("Window manager")), None => crate::i18n::tr("Window manager").to_string() }),
+                    (None, a.info.get("os").cloned().unwrap_or_else(|| "…".into()), a.info.get("kernel").cloned().unwrap_or_default()),
+                ];
                 let g = crate::desk::distro_auto();
-                let gs = g.to_string();
                 p.logos_ready(&[g], 38.0 * s);
-                let gw = p.width_k(&gs, 38.0 * s, 4);
-                p.text_k(pm, &gs, (lx + 22.0) * s - gw / 2.0, (by + band / 2.0) * s, 38.0 * s, accent, 4);
-                let nx = lx + 58.0;
-                let os = a.info.get("os").cloned().unwrap_or_else(|| "…".into());
-                let os = p.fit(&os, 16.0 * s, 5, (x + w - pad - nx) * s);
-                p.text_k(pm, &os, nx * s, (by + 12.0) * s, 16.0 * s, text, 5);
-                if let Some(k) = a.info.get("kernel") { let k = p.fit(k, 12.0 * s, 0, (x + w - pad - nx) * s); p.text_k(pm, &k, nx * s, (by + 33.0) * s, 12.0 * s, sub, 0); }
+                for (i, (logo, name, under)) in blocks.iter().enumerate() {
+                    let (bx, byy) = at(i);
+                    match logo {
+                        Some(k) => {
+                            let lp = (38.0 * s).round() as u32;
+                            if let Some(pic) = logo_pic(k, lp) {
+                                pm.draw_pixmap(((bx + 3.0) * s).round() as i32, ((byy + band_one(side, band) / 2.0) * s - lp as f32 / 2.0).round() as i32, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                            }
+                        }
+                        None => {
+                            let gs = g.to_string();
+                            let gw = p.width_k(&gs, 38.0 * s, 4);
+                            p.text_k(pm, &gs, (bx + 22.0) * s - gw / 2.0, (byy + band_one(side, band) / 2.0) * s, 38.0 * s, accent, 4);
+                        }
+                    }
+                    let nx = bx + 54.0;
+                    let fit_w = (bx + cwid - nx - 10.0).max(20.0) * s;
+                    let n = p.fit(name, 15.0 * s, 5, fit_w);
+                    p.text_k(pm, &n, nx * s, (byy + 12.0) * s, 15.0 * s, text, 5);
+                    if !under.is_empty() { let u = p.fit(under, 12.0 * s, 0, fit_w); p.text_k(pm, &u, nx * s, (byy + 33.0) * s, 12.0 * s, sub, 0); }
+                }
                 // the specs
                 let col = 120.0_f32.min(w * 0.3);
                 for (i, (label, val)) in rows.iter().enumerate() {
@@ -2778,11 +3478,11 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 let (ow, oc) = crate::draw::outline(text, accent);
                 crate::prefs::boxed(pm, x, y, w, total, 18.0, if a.newer { acc_box } else { high }, ow, oc, s);
                 Painter::pill(pm, (x + 18.0) * s, (y + 18.0) * s, 52.0 * s, 52.0 * s, 10.0 * s, if a.newer { accent } else { highest });
-                let icon = if a.state == "checking" { "progress_activity" } else if a.newer { "upgrade" } else if a.state == "offline" { "cloud_off" } else { "verified" };
+                let icon = if a.state == "checking" { "progress_activity" } else if a.newer { "upgrade" } else if a.state == "offline" { "cloud_off" } else if a.state == "failed" { "error" } else { "verified" };
                 crate::cc::glyph_f(p, pm, icon, x + 18.0 + 26.0, y + 18.0 + 26.0, 28.0, if a.newer { on_accent } else { accent }, s, true);
                 let head = if a.state == "checking" { "Looking for updates…".to_string() }
                     else if a.newer { crate::i18n::trf("A new version is here{}", &[&(if !a.new_version.is_empty() && !["new", "git", mine.as_str()].contains(&a.new_version.as_str()) { format!(": {}", a.new_version) } else { String::new() })]) }
-                    else if a.state == "offline" { "Couldn't reach GitHub".to_string() } else { "Monolith is up to date".to_string() };
+                    else if a.state == "offline" { "Couldn't reach GitHub".to_string() } else if a.state == "failed" { crate::i18n::tr("Couldn't check for updates").to_string() } else { "Monolith is up to date".to_string() };
                 let mut sub_t = crate::i18n::trf("You have {}", &[&(if mine.is_empty() { "?" } else { &mine })]);
                 if a.newer && !a.log.is_empty() { sub_t += &format!("  ·  {} {} since", a.log.len(), if a.log.len() == 1 { "change" } else { "changes" }); }
                 if !a.checked.is_empty() { sub_t += &format!("  ·  checked {}", a.checked); }
@@ -3042,6 +3742,102 @@ mod changelog_test {
         let mut seen = std::collections::HashSet::new();
         assert!(real.iter().all(|r| seen.insert(&r.number)));
     }
+}
+
+/// what the bar's power button can show: the power symbol, the system's logo, the window
+/// manager's, Monolith's, then every logo there is (key, name)
+pub fn power_choices() -> Vec<(&'static str, String)> {
+    let wm = wm_key();
+    let mut v: Vec<(&'static str, String)> = vec![("power", "Power symbol".into()), ("distro", "Your system".into()), ("wm", wm_name(wm).to_string()), ("monolith", "Monolith".into())];
+    v.extend(crate::desk::LOGOS.iter().map(|l| (l.0, l.1.to_string())));
+    v
+}
+
+/// one of them drawn, centred on (cx, cy), `size` across: a symbol, a logo letter or a picture
+/// (in `col`, or the logo's own colours when `own`)
+#[allow(clippy::too_many_arguments)]
+pub fn power_mark(p: &mut Painter, pm: &mut PixmapMut, key: &str, cx: f32, cy: f32, size: f32, col: tiny_skia::Color, own: bool) {
+    let svg = match key { "monolith" => Some("monolith"), "wm" => Some(wm_key()), _ => None };
+    if let Some(k) = svg {
+        let px = size.round().max(4.0) as u32;
+        if let Some(pic) = logo_pic(k, px) {
+            let pic = if own { pic } else { tinted(k, &pic, col) };
+            pm.draw_pixmap((cx - px as f32 / 2.0).round() as i32, (cy - px as f32 / 2.0).round() as i32, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            return;
+        }
+    }
+    let ch = match key {
+        "power" => { let g = crate::glyphs::icon("power_settings_new").to_string(); let gw = p.width_k(&g, size * 0.9, 1); p.text_k(pm, &g, cx - gw / 2.0, cy, size * 0.9, col, 1); return; }
+        "distro" | "auto" => crate::desk::distro_auto(),
+        // (a window manager without a picture of its own: its letter from the logo font, if any)
+        "wm" => crate::desk::LOGOS.iter().find(|l| l.0 == wm_key()).map_or_else(crate::desk::distro_auto, |l| l.2),
+        k => crate::desk::LOGOS.iter().find(|l| l.0 == k).map_or_else(crate::desk::distro_auto, |l| l.2),
+    };
+    p.logos_ready(&[ch], size);
+    let g = ch.to_string();
+    let gw = p.width_k(&g, size, 4);
+    p.text_k(pm, &g, cx - gw / 2.0, cy, size, col, 4);
+}
+
+/// a logo's picture in one colour: each pixel as solid as it's bright (its brightest the colour
+/// whole), so a logo drawn in shades keeps them and a dark backing drops away (kept per colour)
+fn tinted(key: &str, pic: &tiny_skia::Pixmap, col: tiny_skia::Color) -> std::rc::Rc<tiny_skia::Pixmap> {
+    thread_local! { static T: std::cell::RefCell<std::collections::HashMap<(String, u32, [u8; 4]), std::rc::Rc<tiny_skia::Pixmap>>> = std::cell::RefCell::new(Default::default()); }
+    let c8 = col.to_color_u8();
+    let ck = [c8.red(), c8.green(), c8.blue(), c8.alpha()];
+    T.with(|t| t.borrow_mut().entry((key.to_string(), pic.width(), ck)).or_insert_with(|| {
+        let mut out = pic.clone();
+        let lum = |px: &tiny_skia::PremultipliedColorU8| { let a = px.alpha() as f32; if a == 0.0 { 0.0 } else { (0.2126 * px.blue() as f32 + 0.7152 * px.green() as f32 + 0.0722 * px.red() as f32) / a } };
+        let most = pic.pixels().iter().map(lum).fold(0.0f32, f32::max).max(0.05);
+        for (o, i) in out.pixels_mut().iter_mut().zip(pic.pixels()) {
+            let a = (i.alpha() as f32 / 255.0) * (lum(i) / most).clamp(0.0, 1.0) * (ck[3] as f32 / 255.0);
+            let pr = |v: u8| (v as f32 * a).round() as u8;
+            *o = tiny_skia::PremultipliedColorU8::from_rgba(pr(ck[0]), pr(ck[1]), pr(ck[2]), (a * 255.0).round() as u8).unwrap_or(*o);
+        }
+        if c8.alpha() == 0 { out.fill(tiny_skia::Color::TRANSPARENT); }
+        std::rc::Rc::new(out)
+    }).clone())
+}
+
+/// the colour the power button is drawn in (Bar → Power button → Its colour)
+pub fn power_colour(p: &Painter, v: &serde_json::Value) -> (tiny_skia::Color, bool) {
+    match v["bar"]["powerColour"].as_str().unwrap_or("red") {
+        "accent" => (p.colors.accent, false),
+        "text" => (p.colors.m("on_surface", (230, 230, 230), 1.0), false),
+        "own" => (p.colors.accent, true),
+        _ => (p.colors.m("error", (255, 180, 171), 1.0), false),
+    }
+}
+
+/// Settings → Bar → Power button: a tile for each look, the one picked lit
+#[allow(clippy::too_many_arguments)]
+fn power_looks(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let (_, high, highest, text, _sub, accent) = tones(p);
+    let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
+    let on_box = p.colors.m("on_primary_container", (230, 230, 240), 1.0);
+    let cur = st.v["bar"]["powerLook"].as_str().unwrap_or("power").to_string();
+    let (col, own) = power_colour(p, &st.v);
+    let all = power_choices();
+    let cols = ((w + 8.0) / 104.0).floor().max(3.0) as usize;
+    let cw = (w - (cols - 1) as f32 * 8.0) / cols as f32;
+    let ch = 78.0;
+    for (i, (key, name)) in all.iter().enumerate() {
+        let (cx, cy) = (x + (i % cols) as f32 * (cw + 8.0), y + (i / cols) as f32 * (ch + 8.0));
+        let on = cur == *key;
+        let hit = Hit::Set("bar.powerLook", key);
+        if let Some(pm) = pm.as_deref_mut() {
+            let hov = st.hover.as_ref() == Some(&hit);
+            crate::prefs::boxed(pm, cx, cy, cw, ch, 14.0, if on { acc_box } else if hov { highest } else { high }, if on { 2.0 } else { 0.0 }, accent, s);
+            // (the first four in the colour picked below, as the bar will show them)
+            let tint = if i < 4 { col } else if on { on_box } else { accent };
+            power_mark(p, pm, key, (cx + cw / 2.0) * s, (cy + 30.0) * s, 28.0 * s, tint, own && i < 4);
+            let label = p.fit(name, 10.5 * s, 0, (cw - 10.0) * s);
+            let lw = p.width(&label, 10.5 * s);
+            p.text_k(pm, &label, (cx + cw / 2.0) * s - lw / 2.0, (cy + 62.0) * s, 10.5 * s, if on { on_box } else { text }, 0);
+        }
+        hits.push((cx, cy, cw, ch, hit));
+    }
+    all.len().div_ceil(cols) as f32 * (ch + 8.0) - 8.0
 }
 
 /// Settings → Desktop mode (and Dock) → the start button's logo: a tile for each, the one picked lit

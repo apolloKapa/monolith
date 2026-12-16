@@ -52,7 +52,13 @@ impl ConnectorScanner {
                     (State::Connected, State::Disconnected) => removed.push(conn),
                     (State::Disconnected | State::Unknown, State::Connected) => added.push(conn),
                     //
-                    (State::Connected, State::Connected) => {}
+                    // (Bedrock: connected without modes at first, then with some: reported now,
+                    // as Bedrock leaves one with none till it has them (#495))
+                    (State::Connected, State::Connected) => {
+                        if old.modes().is_empty() && !conn.modes().is_empty() {
+                            added.push(conn)
+                        }
+                    }
                     (State::Disconnected, State::Disconnected) => {}
                     //
                     (State::Unknown, _) => {}
@@ -60,6 +66,17 @@ impl ConnectorScanner {
                 }
             } else if curr_state == State::Connected {
                 added.push(conn)
+            }
+        }
+
+        // (Bedrock: a port gone from the device's list altogether (a dock's, unplugged) is gone,
+        // not kept as connected with its screen and its controller (#498))
+        let gone: Vec<connector::Handle> = self.connectors.keys().filter(|h| !connector_handles.contains(h)).copied().collect();
+        for h in gone {
+            if let Some(old) = self.connectors.remove(&h) {
+                if old.state() == connector::State::Connected {
+                    removed.push(old);
+                }
             }
         }
 

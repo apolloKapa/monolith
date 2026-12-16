@@ -21,6 +21,9 @@
 #   monolith install [--update]                   update Monolith, or change the install's choices
 #   monolith remove [--yes]                       take Monolith off this computer (asks first)
 #   monolith new wm                               Monolith on this PC's other desktops too (a menu; their shells removed or kept)
+#   monolith strata install | remove              Strata, the file manager: installed (folders open in it) or taken out
+#   monolith vessel install | remove | open       Vessel, the launcher for games and apps outside Steam: installed, taken out, opened
+#   monolith pokes [tool | get]                   the Pokes Fastfetch preset's picture (a Pokémon); its sprite tool
 #   monolith migrate                              point an older niri config at this shell
 #   monolith niri-config                          Monolith's niri config into ~/.config/niri (yours backed up)
 #   monolith session [niri | mango | driftwm | sway | umbriel | bedrock]  the desktop, from the text console (OpenBSD: no login screen)
@@ -233,6 +236,8 @@ native_run() {
         # (the session ending: nothing to come back to)
         compositor_alive || exit 0
         [ "$code" = 0 ] && exit 0
+        # (75: the compositor dropped its connection; not a crash: started again, not counted)
+        if [ "$code" = 75 ]; then sleep 1; continue; fi
         now=$(date +%s)
         fails=$(for f in $fails $now; do [ $((now - f)) -lt 120 ] && echo "$f"; done)
         if [ "$(echo "$fails" | wc -w)" -ge 3 ]; then
@@ -589,23 +594,26 @@ clipboard_history() {
         # (this session's watchers. The plain "cliphist store" ones, what Monolith's niri config
         # started until 8.0.0, give way to Monolith's own, the same with passwords left out;
         # any other watcher is yours and is the history's feed as before)
-        old="" mine=false other=false
+        # (Monolith's two looked at one by one: with the image one gone and the text one still
+        # there, neither was started again, and pictures stayed out of the history (#709))
+        old="" text=false image=false other=false
         for p in $(pgrep -x -u "$(id -u)" wl-paste); do
             c=$(proc_cmd "$p")
             case "$c" in *--watch*) ;; *) continue ;; esac
             proc_env "$p" | grep -qx "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" || continue
             case "$c" in
-                *clip-store*) mine=true ;;
+                *"--type image"*clip-store*) image=true ;;
+                *clip-store*) text=true ;;
                 *"--watch cliphist store"*) old="$old $p" ;;
                 *) other=true ;;
             esac
         done
         [ -n "$old" ] && kill $old 2>/dev/null
-        $mine && exit 0
-        [ -z "$old" ] && $other && exit 0
+        $text && $image && exit 0
+        [ -z "$old" ] && $other && ! $text && ! $image && exit 0
         self=$(readlink -f "$0")
-        setsid -f wl-paste --type text --watch sh "$self" clip-store >/dev/null 2>&1 < /dev/null
-        setsid -f wl-paste --type image --watch sh "$self" clip-store >/dev/null 2>&1 < /dev/null
+        $text || setsid -f wl-paste --type text --watch sh "$self" clip-store >/dev/null 2>&1 < /dev/null
+        $image || setsid -f wl-paste --type image --watch sh "$self" clip-store >/dev/null 2>&1 < /dev/null
     ) >/dev/null 2>&1 &
 }
 
@@ -705,7 +713,11 @@ start_sound() {
     local lock=""
     [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -O "$XDG_RUNTIME_DIR" ] && lock="$XDG_RUNTIME_DIR/monolith-sound.lock"
     if [ -n "$lock" ] && [ ! -L "$lock" ] && command -v flock >/dev/null && ( : 9>>"$lock" ) 2>/dev/null; then
-        ( flock -w 15 9; start_sound_now ) 9>>"$lock"
+        # (the wait running out (flock's 1): another check still at it, so none here. It went on all
+        # the same, and two at once could stop each other's sound (#710). Any other error: no lock)
+        ( flock -w 15 9; r=$?
+          [ "$r" -eq 1 ] && { sound_note "skipped: another sound check still running"; exit 0; }
+          start_sound_now ) 9>>"$lock"
     else
         start_sound_now
     fi
@@ -927,9 +939,14 @@ case "$1" in
         if native_up && { [ $full = 0 ] || [ $edit = 1 ]; }; then
             exec "$(native_bin)" msg capture photo "$([ $full = 1 ] && echo screen || echo region)" "$([ $edit = 1 ] && echo edit)"
         fi
+        # --full alone with the shell running: saved by it at once, in the folder and format set in
+        # Settings → Screenshots, copied only when that says so (it skipped those settings, #31)
+        if native_up && [ $full = 1 ]; then exec "$(native_bin)" msg capture photo screen save; fi
         # --full alone (or the shell not running): the compositor's own, saved and copied
         if ! on_hyprland && ! on_mango && ! on_drift && ! on_sway && ! on_umbriel; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
         mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
+        # (a name not taken: two in the same second had the same one, #32)
+        if [ -e "$f" ]; then i=2; while [ -e "${f%.png} ($i).png" ]; do i=$((i+1)); done; f="${f%.png} ($i).png"; fi
         if [ $full = 1 ]; then
             if on_mango; then mon=$(mmsg get all-monitors | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin)["monitors"] if m.get("active")))')
             elif on_sway; then mon=$(swaymsg -t get_outputs | python3 -c 'import json,sys; print(next(o["name"] for o in json.load(sys.stdin) if o.get("focused")))')
@@ -1029,6 +1046,100 @@ case "$1" in
             [ -f "$i" ] && exec bash "$i" "$@"
         done
         echo "No installer found." >&2; exit 1
+        ;;
+    # Strata, Monolith's file manager, on its own (Settings → Extras → Strata): the release's build
+    # (else built here), made the app folders open in; or taken out again (its settings stay)
+    strata)
+        case "${2:-}" in
+            install | update) a=--default ;;
+            remove | uninstall) a=--remove ;;
+            *) printf '%s\n' "monolith strata install   Strata installed or updated; folders open in it" "monolith strata remove    Strata taken out (its settings stay)" >&2; exit 1 ;;
+        esac
+        for i in "$HOME/.local/share/monolith/install/strata-get.sh" "$here/native/strata/get.sh"; do
+            [ -f "$i" ] && exec sh "$i" "$a"
+        done
+        # (no copy here: the one on GitHub)
+        curl -fsSL --proto '=https' "https://raw.githubusercontent.com/apolloKapa/monolith/main/monolith/native/strata/get.sh" | sh -s -- "$a"
+        exit $?
+        ;;
+    # Vessel, Monolith's launcher for the games and apps outside Steam, on its own (Settings →
+    # Extras → Vessel): the release's build (else built here); or taken out again (your library,
+    # settings and prefixes stay); or opened
+    vessel)
+        case "${2:-}" in
+            install | update) a="" ;;
+            remove | uninstall) a=--remove ;;
+            # (by its full path first: a key's spawn may not have ~/.local/bin in its PATH)
+            open)
+                shift 2
+                [ -x "$HOME/.local/bin/vessel" ] && exec "$HOME/.local/bin/vessel" "$@"
+                command -v vessel >/dev/null 2>&1 && exec vessel "$@"
+                echo "Vessel isn't installed: monolith vessel install" >&2; exit 1 ;;
+            *) printf '%s\n' "monolith vessel install   Vessel installed or updated" "monolith vessel remove    Vessel taken out (your library, settings and prefixes stay)" "monolith vessel open      Vessel's window" >&2; exit 1 ;;
+        esac
+        for i in "$HOME/.local/share/monolith/install/vessel-get.sh" "$here/native/vessel/get.sh"; do
+            [ -f "$i" ] && exec sh "$i" $a
+        done
+        # (no copy here: the one on GitHub)
+        curl -fsSL --proto '=https' "https://raw.githubusercontent.com/apolloKapa/monolith/main/monolith/native/vessel/get.sh" | sh -s -- $a
+        exit $?
+        ;;
+    # The Pokes Fastfetch preset's picture (Settings → Appearance → Fastfetchlings): your favourite
+    # Pokémon or a random one for each new terminal, from the sprite tool installed
+    # (pokemon-colorscripts, krabby or pokeget). Without one: the distro's small logo.
+    # `monolith pokes tool` says which tool there is; `monolith pokes get` installs krabby (cargo)
+    pokes)
+        tool=""
+        for t in pokemon-colorscripts krabby pokeget; do command -v "$t" >/dev/null 2>&1 && { tool=$t; break; }; done
+        [ -z "$tool" ] && [ -x "$HOME/.cargo/bin/krabby" ] && tool="$HOME/.cargo/bin/krabby"
+        case "${2:-}" in
+            tool) echo "${tool:-none}"; exit 0 ;;
+            get)
+                if [ -n "$tool" ]; then echo "Already there: $tool"; exit 0; fi
+                if command -v cargo >/dev/null 2>&1 || [ -x "$HOME/.cargo/bin/cargo" ]; then
+                    PATH="$HOME/.cargo/bin:$PATH" cargo install krabby; exit $?
+                fi
+                echo "The Pokes preset needs a sprite tool: install pokemon-colorscripts, krabby or pokeget"
+                echo "from your distribution, or Rust (rustup) and then: cargo install krabby"
+                exit 1 ;;
+        esac
+        # (your favourite and shiny, from the settings; a name with anything but letters, digits
+        # and - is left out)
+        conf="${XDG_CONFIG_HOME:-$HOME/.config}/monolith/next.json"
+        fav=$(sed -n 's/.*"pokes"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9-]*\)".*/\1/p' "$conf" 2>/dev/null | head -n 1 | tr 'A-Z' 'a-z')
+        shiny=$(grep -q '"pokesShiny"[[:space:]]*:[[:space:]]*true' "$conf" 2>/dev/null && echo 1)
+        # (Settings' preview, MONOLITH_POKES_KEEP a file: the one drawn last time again, while the
+        # favourite, shiny and the tool are the same. A random one came new at every look, each a
+        # different height, and the preset's card jumped about under the pointer)
+        keep="${MONOLITH_POKES_KEEP:-}"
+        if [ -n "$keep" ] && [ -s "$keep" ] && [ "$(cat "$keep.key" 2>/dev/null)" = "$tool|$fav|$shiny" ]; then
+            cat "$keep"; exit 0
+        fi
+        poke() {
+            case "$tool" in
+                pokemon-colorscripts)
+                    if [ -n "$fav" ]; then pokemon-colorscripts -n "$fav" --no-title ${shiny:+-s} 2>/dev/null
+                    else pokemon-colorscripts -r --no-title 2>/dev/null; fi ;;
+                *krabby)
+                    if [ -n "$fav" ]; then "$tool" name "$fav" --no-title ${shiny:+-s} 2>/dev/null
+                    else "$tool" random --no-title 2>/dev/null; fi ;;
+                pokeget)
+                    pokeget "${fav:-random}" --hide-name ${shiny:+--shiny} 2>/dev/null ;;
+                *) return 1 ;;
+            esac
+        }
+        if [ -n "$keep" ] && mkdir -p "$(dirname "$keep")" 2>/dev/null; then
+            if poke > "$keep.new" && [ -s "$keep.new" ]; then
+                mv -f "$keep.new" "$keep" && printf '%s' "$tool|$fav|$shiny" > "$keep.key"
+                cat "$keep"; exit 0
+            fi
+            rm -f "$keep.new"
+        else
+            poke && exit 0
+        fi
+        # (no tool, or a name it doesn't know: the distro's small logo, without your config, so
+        # this never runs itself again)
+        exec fastfetch -c none --logo-type small -s none --pipe false 2>/dev/null
         ;;
     # Monolith on the other desktops of this PC it isn't set up on yet (install/new-wm.sh: a menu
     # of them, and whether each one's shell goes)

@@ -117,8 +117,12 @@ pub fn watch(tx: Sender<Status>) {
     std::thread::spawn(move || {
         let mut failed = 0u32;
         loop {
-            let every = Duration::from_secs(60 * settings("next.json")["weather"]["interval"].as_u64().unwrap_or(5).clamp(1, 60));
+            // (Settings' default, 20 minutes, and a number as Settings writes it (20.0 too): it
+            // fetched every 5 minutes with none set, or one written as 20.0 (#130))
+            let every = Duration::from_secs(60 * settings("next.json")["weather"]["interval"].as_f64().map_or(20, |m| m.round().max(1.0) as u64).clamp(1, 60));
             let unit = imperial();
+            let place = || crate::settings::raw()["weather"]["location"].to_string();
+            let here = place();
             match weather() {
                 Some(w) => { failed = 0; if wtx.send(w).is_err() { return; } }
                 None => failed += 1,
@@ -128,7 +132,8 @@ pub fn watch(tx: Sender<Status>) {
             let until = std::time::Instant::now() + weather_wait(failed, every);
             while std::time::Instant::now() < until {
                 std::thread::sleep(Duration::from_secs(1));
-                if imperial() != unit { failed = 0; break; }
+                // (and a new place: its weather at once, not when the next look was due (#126))
+                if imperial() != unit || place() != here { failed = 0; break; }
             }
         }
     });

@@ -39,7 +39,10 @@ pub fn pill(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: 
 fn with_alpha(col: Color, a: u8) -> Color { let mut x = col; x.set_alpha(a as f32 / 255.0); x }
 
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct App { pub id: String, pub icon: String, pub running: bool, pub focused: bool }
+pub struct App { pub id: String, pub icon: String, pub running: bool, pub focused: bool,
+    /// a window of it opened without the keys and hasn't had them since (the compositor's
+    /// "urgent": Bedrock's Desktop mode): the taskbar shows it asking for you
+    pub asking: bool }
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
@@ -400,7 +403,7 @@ pub fn bars_look(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, h: f32, vals: &[f
 }
 
 /// an app's icon by its id alone (a window's app)
-pub fn icon_by_id(id: &str, px: u32) -> Option<Pixmap> { icon_of(&App { id: id.to_string(), icon: id.to_lowercase(), running: false, focused: false }, px) }
+pub fn icon_by_id(id: &str, px: u32) -> Option<Pixmap> { icon_of(&App { id: id.to_string(), icon: id.to_lowercase(), running: false, focused: false, asking: false }, px) }
 
 /// the media mini bar: the cover (turning while it plays), the title, the bars; returns its width
 /// when `canvas` is None

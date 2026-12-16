@@ -54,36 +54,69 @@ impl Default for Sketch {
 /// where pasted pictures are kept (as the shell had it)
 pub fn pics_dir() -> String { format!("{}/monolith/quick-draw", std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()))) }
 
-thread_local! {
-    /// pictures read from their files: as they are (R, G, B) and as the screen's canvases take them (blue first)
-    static PICS: std::cell::RefCell<std::collections::HashMap<String, Option<(Pixmap, Pixmap)>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+/// a picture read from its file: as it is (R, G, B, for the saved picture), and for the screen's
+/// canvases (blue first) at its own size, half, a quarter… down to 32 px. The pad draws the
+/// smallest that's still as big as it's shown: zoomed out, a 2400 px photo is drawn from a copy
+/// near its size (smooth, no shimmer, and quick) instead of the whole of it every frame
+struct Pic { rgb: Pixmap, levels: Vec<Pixmap> }
+
+/// (shared by the threads that paint the pad's bands)
+static PICS: std::sync::Mutex<Option<std::collections::HashMap<String, Option<std::sync::Arc<Pic>>>>> = std::sync::Mutex::new(None);
+
+/// half as wide and tall: each pixel the mean of four (the colours are premultiplied: a plain mean)
+fn halve(p: &Pixmap) -> Option<Pixmap> {
+    let (w, h) = (p.width(), p.height());
+    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+    let mut out = Pixmap::new(nw, nh)?;
+    let src = p.data();
+    let dst = out.data_mut();
+    for y in 0..nh {
+        let (y0, y1) = ((2 * y).min(h - 1), (2 * y + 1).min(h - 1));
+        for x in 0..nw {
+            let (x0, x1) = ((2 * x).min(w - 1), (2 * x + 1).min(w - 1));
+            let at = |xx: u32, yy: u32| ((yy * w + xx) * 4) as usize;
+            let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+            let o = ((y * nw + x) * 4) as usize;
+            for k in 0..4 {
+                dst[o + k] = ((src[a + k] as u32 + src[b + k] as u32 + src[c + k] as u32 + src[d + k] as u32 + 2) / 4) as u8;
+            }
+        }
+    }
+    Some(out)
 }
+
 /// a picture's file read (once): at most 2400 px on its longer side
-fn pic(path: &str, swapped: bool) -> Option<Pixmap> {
-    PICS.with(|c| {
-        let mut c = c.borrow_mut();
+fn pic(path: &str) -> Option<std::sync::Arc<Pic>> {
+    {
+        let mut c = PICS.lock().unwrap_or_else(|e| e.into_inner());
+        let c = c.get_or_insert_with(Default::default);
         if !c.contains_key(path) {
             let made = crate::wall::decode(&std::path::PathBuf::from(path)).and_then(|p| {
                 let k = 2400.0 / p.width().max(p.height()) as f32;
                 let p = if k < 1.0 {
                     let mut small = Pixmap::new(((p.width() as f32 * k) as u32).max(1), ((p.height() as f32 * k) as u32).max(1))?;
-                    small.draw_pixmap(0, 0, p.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, k), None);
+                    small.draw_pixmap(0, 0, p.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, Transform::from_scale(k, k), None);
                     small
                 } else { p };
                 let mut sw = p.clone();
                 for q in sw.data_mut().chunks_exact_mut(4) { q.swap(0, 2); }
-                Some((p, sw))
+                let mut levels = vec![sw];
+                while levels.last().is_some_and(|l| l.width().max(l.height()) > 32) {
+                    let Some(next) = halve(levels.last()?) else { break };
+                    levels.push(next);
+                }
+                Some(std::sync::Arc::new(Pic { rgb: p, levels }))
             });
             if c.len() > 24 { c.clear(); }
             c.insert(path.to_string(), made);
         }
-        c.get(path).and_then(|x| x.as_ref()).map(|(a, b)| if swapped { b.clone() } else { a.clone() })
-    })
+        c.get(path).and_then(|x| x.clone())
+    }
 }
 /// whether a file is a picture this can read: its bytes only looked at, nothing kept (for a thread)
 pub fn pic_readable(path: &str) -> bool { crate::wall::decode(&std::path::PathBuf::from(path)).is_some() }
 /// a picture file's size in pixels (None: not a picture this can read)
-pub fn pic_size(path: &str) -> Option<(u32, u32)> { pic(path, false).map(|p| (p.width(), p.height())) }
+pub fn pic_size(path: &str) -> Option<(u32, u32)> { pic(path).map(|p| (p.rgb.width(), p.rgb.height())) }
 
 fn file() -> String { format!("{}/monolith/quick-draw.json", std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()))) }
 
@@ -272,7 +305,10 @@ impl Sketch {
         if cfg!(test) { return; }
         let used: std::collections::HashSet<&str> = self.lines.iter().chain(self.past.iter().flatten()).chain(self.future.iter().flatten()).filter(|l| l.t == "img").map(|l| l.c.as_str()).collect();
         let Ok(rd) = std::fs::read_dir(pics_dir()) else { return };
-        for e in rd.flatten() { let p = e.path(); if p.is_file() && !used.contains(p.to_string_lossy().as_ref()) { let _ = std::fs::remove_file(p); } }
+        // (not one made in the last minute: another paste's, still on its way to the drawing. One
+        // paste's tidy-up removed the next one's file and its picture never came (#68))
+        let fresh = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age < std::time::Duration::from_secs(60));
+        for e in rd.flatten() { let p = e.path(); if p.is_file() && !used.contains(p.to_string_lossy().as_ref()) && !fresh(&p) { let _ = std::fs::remove_file(p); } }
     }
     pub fn panning(&self) -> bool { self.pan.is_some() }
 
@@ -327,10 +363,17 @@ fn near(l: &Line, x: f32, y: f32, r: f32) -> bool {
 /// canvases (blue first)
 fn draw_img(pm: &mut PixmapMut, l: &Line, t: Transform, swapped: bool) {
     if l.pts.len() < 4 { return; }
-    let Some(src) = pic(&l.c, swapped) else { return };
+    let Some(p) = pic(&l.c) else { return };
+    // (the copy nearest its size on the screen, not smaller: then a smooth scale down of under 2×)
+    let shown = l.pts[2] * t.sx.abs().max(1e-6);
+    let src = if swapped {
+        p.levels.iter().rev().find(|lv| lv.width() as f32 >= shown).unwrap_or(&p.levels[0])
+    } else { &p.rgb };
     let (sx, sy) = (l.pts[2] / src.width() as f32, l.pts[3] / src.height() as f32);
     let tr = Transform::from_scale(sx, sy).post_translate(l.pts[0], l.pts[1]).post_concat(t);
-    pm.draw_pixmap(0, 0, src.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tr, None);
+    // (made bigger than its own pixels (zoomed in): Bicubic keeps edges soft, not blocky)
+    let q = if shown > src.width() as f32 * 1.05 { tiny_skia::FilterQuality::Bicubic } else { tiny_skia::FilterQuality::Bilinear };
+    pm.draw_pixmap(0, 0, src.as_ref(), &tiny_skia::PixmapPaint { quality: q, ..Default::default() }, tr, None);
 }
 
 /// a stroke drawn with `t` (the drawing's units to pixels), its colour `col`; `k` the zoom
@@ -370,69 +413,264 @@ fn stroke_line(pm: &mut PixmapMut, l: &Line, col: Color, t: Transform, k: f32) {
     pm.stroke_path(&path, &paint, &st, t, None);
 }
 
+/// a stroke drawn as stroke_line does, cut by `mask`
+fn stroke_line_masked(pm: &mut PixmapMut, l: &Line, col: Color, t: Transform, mask: Option<&tiny_skia::Mask>) {
+    if mask.is_none() { return stroke_line(pm, l, col, t, 1.0); }
+    // (into a picture of the stroke's own box, then onto the canvas through the mask)
+    let Some((a, b, c, d)) = line_box(l) else { return };
+    // (the pad's transforms only scale and move)
+    let map = |x: f32, y: f32| (x * t.sx + t.tx, y * t.sy + t.ty);
+    let (p0, p1) = (map(a, b), map(c, d));
+    let (x0, y0) = (p0.0.min(p1.0).floor().max(0.0) as i32, p0.1.min(p1.1).floor().max(0.0) as i32);
+    let (x1, y1) = (p0.0.max(p1.0).ceil().min(pm.width() as f32) as i32, p0.1.max(p1.1).ceil().min(pm.height() as f32) as i32);
+    if x1 <= x0 || y1 <= y0 { return; }
+    let Some(mut part) = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32) else { return };
+    stroke_line(&mut part.as_mut(), l, col, t.post_translate(-x0 as f32, -y0 as f32), 1.0);
+    pm.draw_pixmap(x0, y0, part.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask);
+}
+
+/// a stroke's or picture's box in the drawing's units, its ink's width round it
+fn line_box(l: &Line) -> Option<(f32, f32, f32, f32)> {
+    let p = &l.pts;
+    if l.t == "img" {
+        return (p.len() >= 4).then(|| (p[0], p[1], p[0] + p[2], p[1] + p[3]));
+    }
+    if p.len() < 2 { return None; }
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for q in p.chunks_exact(2) { x0 = x0.min(q[0]); y0 = y0.min(q[1]); x1 = x1.max(q[0]); y1 = y1.max(q[1]); }
+    let m = l.s * if l.t == "hl" { 3.0 } else { 1.0 } + if l.t == "arrow" { (l.s * 3.5).max(10.0) } else { 0.0 } + 2.0;
+    Some((x0 - m, y0 - m, x1 + m, y1 + m))
+}
+
+/// what a stroke is, in a number: the pad's picture of the drawing is kept while they're the same
+fn line_sig(l: &Line) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    l.t.hash(&mut h); l.c.hash(&mut h); l.s.to_bits().hash(&mut h);
+    for v in &l.pts { v.to_bits().hash(&mut h); }
+    h.finish()
+}
+
+/// the grid and the strokes (`lines`) in the part (`rx`, `ry`, `rw`, `rh`, pad pixels) of a pad
+/// whose view is (`ox`, `oy`) at zoom `z` (`sk` for the grid's spacing), into `pm` at its 0, 0
+#[allow(clippy::too_many_arguments)]
+fn paint_part(pm: &mut PixmapMut, sk: &Sketch, lines: &[Line], ox: f32, oy: f32, z: f32, (rx, ry, rw, rh): (i32, i32, i32, i32), s: f32, grid: &str, line_col: Color, tones: ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8))) {
+    let (fx, fy) = (rx as f32, ry as f32);
+    if grid != "off" {
+        let st = sk.grid_step();
+        // (the grid's places as on the whole pad, then moved to this part: the same pixels as
+        // the parts painted before)
+        let (gx0, gy0) = (((ox + fx / z) / st).floor() as i64 - 1, ((oy + fy / z) / st).floor() as i64 - 1);
+        let (nx, ny) = ((rw as f32 / (st * z)).ceil() as i64 + 3, (rh as f32 / (st * z)).ceil() as i64 + 3);
+        let xs: Vec<(i64, f32)> = (0..nx).map(|i| { let g = gx0 + i; (g, ((g as f32 * st - ox) * z).round() - fx) }).collect();
+        let ys: Vec<(i64, f32)> = (0..ny).map(|j| { let g = gy0 + j; (g, ((g as f32 * st - oy) * z).round() - fy) }).collect();
+        if grid == "dots" {
+            // (one dot of each kind made once, then stamped: a path filled per dot was most of
+            // the grid's time)
+            let stamp = |r: f32, a: f32| -> Option<Pixmap> {
+                // (an even size: its middle on a pixel's corner, as the dot's place is, so a band
+                // stamps it where the whole pad does)
+                let d = 2 * r.ceil() as u32 + 2;
+                let mut dot = Pixmap::new(d, d)?;
+                let mut c = line_col; c.set_alpha(c.alpha() * a);
+                let mut paint = Paint::default(); paint.set_color(c); paint.anti_alias = true;
+                let path = PathBuilder::from_circle(d as f32 / 2.0, d as f32 / 2.0, r)?;
+                dot.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+                Some(dot)
+            };
+            if let (Some(weak), Some(strong)) = (stamp(1.0 * s, 0.7), stamp(1.6 * s, 1.0)) {
+                for &(gx, px) in &xs {
+                    for &(gy, py) in &ys {
+                        let dot = if gx % 4 == 0 && gy % 4 == 0 { &strong } else { &weak };
+                        let h = (dot.width() / 2) as i32;
+                        pm.draw_pixmap(px as i32 - h, py as i32 - h, dot.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+                    }
+                }
+            }
+        } else if grid == "lines" {
+            for &(gx, px) in &xs {
+                let mut c = line_col; c.set_alpha(c.alpha() * if gx % 4 == 0 { 0.9 } else { 0.4 });
+                crate::draw::Painter::pill(pm, px, 0.0, s.max(1.0), rh as f32, 0.0, c);
+            }
+            for &(gy, py) in &ys {
+                let mut c = line_col; c.set_alpha(c.alpha() * if gy % 4 == 0 { 0.9 } else { 0.4 });
+                crate::draw::Painter::pill(pm, 0.0, py, rw as f32, s.max(1.0), 0.0, c);
+            }
+        }
+    }
+    let t = Transform::from_translate(-ox, -oy).post_scale(z, z).post_translate(-fx, -fy);
+    // (the screen's canvases are blue first: a colour goes on swapped)
+    let swap = |c: Color| crate::draw::c((c.red() * 255.0) as u8, (c.green() * 255.0) as u8, (c.blue() * 255.0) as u8, (c.alpha() * 255.0) as u8);
+    // (only what's in this part: the rest is skipped before its outline is worked out)
+    let (wx0, wy0, wx1, wy1) = (ox + fx / z, oy + fy / z, ox + (fx + rw as f32) / z, oy + (fy + rh as f32) / z);
+    for l in lines {
+        if let Some((a, b, c, d)) = line_box(l) { if c < wx0 || a > wx1 || d < wy0 || b > wy1 { continue; } }
+        if l.t == "img" { draw_img(pm, l, t, true); } else { stroke_line(pm, l, swap(real_colour(&l.c, tones.0, tones.1, tones.2)), t, z); }
+    }
+}
+
+/// the pad's picture of the grid and the drawing, kept from one frame to the next: what it was
+/// made for, the view it shows (moved by whole pixels only), and each stroke in it
+struct PadPic { key: (u32, u32, u32, u32, String, [u8; 4], [u8; 9]), ox: f32, oy: f32, lines: Vec<u64>, pic: Pixmap }
+
+thread_local! {
+    static PAD: std::cell::RefCell<Option<PadPic>> = const { std::cell::RefCell::new(None) };
+}
+
 /// the pad: the grid (moving and scaling with the drawing) and every stroke, in a `w` × `h` pixel
 /// picture at scale `s`; `grid` off, dots or lines; the colours as the screen's canvases take them
 #[allow(clippy::too_many_arguments)]
 pub fn paint_pad(sk: &Sketch, w: u32, h: u32, s: f32, grid: &str, line_col: Color, accent: (u8, u8, u8), text: (u8, u8, u8), danger: (u8, u8, u8)) -> Option<Pixmap> {
     let mut pic = Pixmap::new(w.max(1), h.max(1))?;
+    paint_pad_into(&mut pic.as_mut(), 0, 0, None, sk, w, h, s, grid, line_col, accent, text, danger);
+    Some(pic)
+}
+
+/// the pad drawn into `pm` at (`x`, `y`), cut by `mask` (`pm`'s size). Its grid and strokes are kept
+/// as a picture: a stroke being drawn goes on over it, new strokes are added to it, moving
+/// around shifts it and paints only the edge that came into view; only zooming, a change to
+/// the strokes before (undo, the eraser, a picture moved) or another size paints it all again
+#[allow(clippy::too_many_arguments)]
+pub fn paint_pad_into(pm: &mut PixmapMut, x: i32, y: i32, mask: Option<&tiny_skia::Mask>, sk: &Sketch, w: u32, h: u32, s: f32, grid: &str, line_col: Color, accent: (u8, u8, u8), text: (u8, u8, u8), danger: (u8, u8, u8)) {
+    let (w, h) = (w.max(1), h.max(1));
     let z = sk.z * s;
-    if grid != "off" {
-        let st = sk.grid_step();
-        let (x0, y0) = ((sk.ox / st).floor() as i64, (sk.oy / st).floor() as i64);
-        let (nx, ny) = ((w as f32 / (st * z)).ceil() as i64 + 2, (h as f32 / (st * z)).ceil() as i64 + 2);
-        let mut pm = pic.as_mut();
-        for i in 0..nx {
-            let gx = x0 + i;
-            let px = ((gx as f32 * st - sk.ox) * z).round();
-            for j in 0..ny {
-                let gy = y0 + j;
-                let py = ((gy as f32 * st - sk.oy) * z).round();
-                if grid == "dots" {
-                    let strong = gx % 4 == 0 && gy % 4 == 0;
-                    let r = if strong { 1.6 } else { 1.0 } * s;
-                    let mut c = line_col; c.set_alpha(c.alpha() * if strong { 1.0 } else { 0.7 });
-                    if let Some(path) = PathBuilder::from_circle(px, py, r) { let mut paint = Paint::default(); paint.set_color(c); paint.anti_alias = true; pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None); }
+    let tones = (accent, text, danger);
+    let lc = line_col.to_color_u8();
+    let key = (w, h, s.to_bits(), z.to_bits(), grid.to_string(), [lc.red(), lc.green(), lc.blue(), lc.alpha()], [accent.0, accent.1, accent.2, text.0, text.1, text.2, danger.0, danger.1, danger.2]);
+    let sigs: Vec<u64> = sk.lines.iter().map(line_sig).collect();
+    PAD.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        // (all of it painted: in bands, one a thread, each with the strokes that cross it)
+        let fresh = |ox: f32, oy: f32| -> Option<Pixmap> {
+            let mut p = Pixmap::new(w, h)?;
+            let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8).min((h / 64).max(1) as usize);
+            if n <= 1 {
+                paint_part(&mut p.as_mut(), sk, &sk.lines, ox, oy, z, (0, 0, w as i32, h as i32), s, grid, line_col, tones);
+                return Some(p);
+            }
+            let band = (h as usize).div_ceil(n) as i32;
+            let parts: Vec<(i32, Option<Pixmap>)> = std::thread::scope(|sc| {
+                let jobs: Vec<_> = (0..n as i32).map(|k| {
+                    let (y0, bh) = (k * band, band.min(h as i32 - k * band));
+                    sc.spawn(move || {
+                        if bh <= 0 { return (y0, None); }
+                        let mut part = Pixmap::new(w, bh as u32);
+                        if let Some(pp) = &mut part { paint_part(&mut pp.as_mut(), sk, &sk.lines, ox, oy, z, (0, y0, w as i32, bh), s, grid, line_col, tones); }
+                        (y0, part)
+                    })
+                }).collect();
+                jobs.into_iter().filter_map(|j| j.join().ok()).collect()
+            });
+            let row = (w * 4) as usize;
+            for (y0, part) in parts {
+                let Some(part) = part else { continue };
+                let at = y0 as usize * row;
+                p.data_mut()[at..at + part.data().len()].copy_from_slice(part.data());
+            }
+            Some(p)
+        };
+        let reuse = cell.as_mut().filter(|c| c.key == key);
+        let made = match reuse {
+            Some(c) => {
+                // (moved by whole pixels: the view kept a whisker off where it is, not blurred)
+                let (dx, dy) = (((sk.ox - c.ox) * z).round() as i32, ((sk.oy - c.oy) * z).round() as i32);
+                if dx.unsigned_abs() >= w || dy.unsigned_abs() >= h {
+                    None
+                } else {
+                    let (vox, voy) = (c.ox + dx as f32 / z, c.oy + dy as f32 / z);
+                    let prefix = sigs.len() >= c.lines.len() && sigs[..c.lines.len()] == c.lines[..];
+                    if !prefix {
+                        None
+                    } else {
+                        if dx != 0 || dy != 0 {
+                            let mut moved = Pixmap::new(w, h);
+                            if let Some(m) = &mut moved {
+                                shift_copy(&c.pic, m, dx, dy);
+                                // (the edges that came into view)
+                                let (wi, hi) = (w as i32, h as i32);
+                                let mut parts = Vec::new();
+                                if dx > 0 { parts.push((wi - dx, 0, dx, hi)); } else if dx < 0 { parts.push((0, 0, -dx, hi)); }
+                                let (cx0, cx1) = (if dx < 0 { -dx } else { 0 }, if dx > 0 { wi - dx } else { wi });
+                                if dy > 0 { parts.push((cx0, hi - dy, cx1 - cx0, dy)); } else if dy < 0 { parts.push((cx0, 0, cx1 - cx0, -dy)); }
+                                for r in parts {
+                                    if r.2 <= 0 || r.3 <= 0 { continue; }
+                                    let Some(mut part) = Pixmap::new(r.2 as u32, r.3 as u32) else { continue };
+                                    // (the strokes in it as they were then: the new ones go on below)
+                                    let n = c.lines.len();
+                                    paint_part(&mut part.as_mut(), sk, &sk.lines[..n], vox, voy, z, r, s, grid, line_col, tones);
+                                    m.draw_pixmap(r.0, r.1, part.as_ref(), &tiny_skia::PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() }, Transform::identity(), None);
+                                }
+                            }
+                            match moved { Some(m) => { c.pic = m; c.ox = vox; c.oy = voy; } None => return }
+                        }
+                        // (strokes added since: on over it)
+                        if sigs.len() > c.lines.len() {
+                            let n = c.lines.len();
+                            let (ox, oy) = (c.ox, c.oy);
+                            let t = Transform::from_translate(-ox, -oy).post_scale(z, z);
+                            let swap = |c: Color| crate::draw::c((c.red() * 255.0) as u8, (c.green() * 255.0) as u8, (c.blue() * 255.0) as u8, (c.alpha() * 255.0) as u8);
+                            for l in &sk.lines[n..] {
+                                if l.t == "img" { draw_img(&mut c.pic.as_mut(), l, t, true); } else { stroke_line(&mut c.pic.as_mut(), l, swap(real_colour(&l.c, accent, text, danger)), t, z); }
+                            }
+                            c.lines = sigs.clone();
+                        }
+                        Some(())
+                    }
                 }
             }
-            if grid == "lines" {
-                let mut c = line_col; c.set_alpha(c.alpha() * if gx % 4 == 0 { 0.9 } else { 0.4 });
-                crate::draw::Painter::pill(&mut pm, px, 0.0, s.max(1.0), h as f32, 0.0, c);
-            }
+            None => None,
+        };
+        if made.is_none() {
+            let Some(p) = fresh(sk.ox, sk.oy) else { return };
+            *cell = Some(PadPic { key, ox: sk.ox, oy: sk.oy, lines: sigs, pic: p });
         }
-        if grid == "lines" {
-            for j in 0..ny {
-                let gy = y0 + j;
-                let py = ((gy as f32 * st - sk.oy) * z).round();
-                let mut c = line_col; c.set_alpha(c.alpha() * if gy % 4 == 0 { 0.9 } else { 0.4 });
-                crate::draw::Painter::pill(&mut pm, 0.0, py, w as f32, s.max(1.0), 0.0, c);
+        let Some(c) = cell.as_ref() else { return };
+        let overlay = sk.tool == "hand" && sk.lines.iter().any(|l| l.t == "img");
+        if !overlay {
+            pm.draw_pixmap(x, y, c.pic.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask);
+            // (the stroke being drawn: straight onto the screen's canvas, over the kept picture)
+            if let Some(l) = &sk.cur {
+                let t = Transform::from_translate(-c.ox, -c.oy).post_scale(z, z).post_translate(x as f32, y as f32);
+                let swap = |col: Color| crate::draw::c((col.red() * 255.0) as u8, (col.green() * 255.0) as u8, (col.blue() * 255.0) as u8, (col.alpha() * 255.0) as u8);
+                stroke_line_masked(pm, l, swap(real_colour(&l.c, accent, text, danger)), t, mask);
             }
+            return;
         }
-    }
-    let t = Transform::from_translate(-sk.ox, -sk.oy).post_scale(z, z);
-    // (the screen's canvases are blue first: a colour goes on swapped)
-    let swap = |c: Color| crate::draw::c((c.red() * 255.0) as u8, (c.green() * 255.0) as u8, (c.blue() * 255.0) as u8, (c.alpha() * 255.0) as u8);
-    for l in sk.lines.iter().chain(sk.cur.iter()) {
-        if l.t == "img" { draw_img(&mut pic.as_mut(), l, t, true); } else { stroke_line(&mut pic.as_mut(), l, swap(real_colour(&l.c, accent, text, danger)), t, z); }
-    }
-    // (with the hand: each picture's box and the corner it's resized by)
-    if sk.tool == "hand" {
+        // (with the hand: each picture's box and the corner it's resized by, on a copy)
+        let mut pic = c.pic.clone();
         let acc = crate::draw::c(accent.0, accent.1, accent.2, 255);
-        let mut pm = pic.as_mut();
+        let mut p = pic.as_mut();
         for l in sk.lines.iter().filter(|l| l.t == "img" && l.pts.len() >= 4) {
-            let (x0, y0) = ((l.pts[0] - sk.ox) * z, (l.pts[1] - sk.oy) * z);
+            let (x0, y0) = ((l.pts[0] - c.ox) * z, (l.pts[1] - c.oy) * z);
             let (bw, bh) = (l.pts[2] * z, l.pts[3] * z);
             let mut soft = acc; soft.set_alpha(0.7);
             let th = (1.5 * s).max(1.0);
-            crate::draw::Painter::pill(&mut pm, x0, y0, bw, th, 0.0, soft);
-            crate::draw::Painter::pill(&mut pm, x0, y0 + bh - th, bw, th, 0.0, soft);
-            crate::draw::Painter::pill(&mut pm, x0, y0, th, bh, 0.0, soft);
-            crate::draw::Painter::pill(&mut pm, x0 + bw - th, y0, th, bh, 0.0, soft);
+            crate::draw::Painter::pill(&mut p, x0, y0, bw, th, 0.0, soft);
+            crate::draw::Painter::pill(&mut p, x0, y0 + bh - th, bw, th, 0.0, soft);
+            crate::draw::Painter::pill(&mut p, x0, y0, th, bh, 0.0, soft);
+            crate::draw::Painter::pill(&mut p, x0 + bw - th, y0, th, bh, 0.0, soft);
             let g = 12.0 * s;
-            crate::draw::Painter::pill(&mut pm, x0 + bw - g * 0.6, y0 + bh - g * 0.6, g, g, g / 2.0, crate::draw::c(255, 255, 255, 255));
-            crate::draw::Painter::pill(&mut pm, x0 + bw - g * 0.6 + 2.0 * s, y0 + bh - g * 0.6 + 2.0 * s, g - 4.0 * s, g - 4.0 * s, (g - 4.0 * s) / 2.0, acc);
+            crate::draw::Painter::pill(&mut p, x0 + bw - g * 0.6, y0 + bh - g * 0.6, g, g, g / 2.0, crate::draw::c(255, 255, 255, 255));
+            crate::draw::Painter::pill(&mut p, x0 + bw - g * 0.6 + 2.0 * s, y0 + bh - g * 0.6 + 2.0 * s, g - 4.0 * s, g - 4.0 * s, (g - 4.0 * s) / 2.0, acc);
         }
+        pm.draw_pixmap(x, y, pic.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask);
+    });
+}
+
+/// `from` moved by (-`dx`, -`dy`) into `to` (the same size), row by row
+fn shift_copy(from: &Pixmap, to: &mut Pixmap, dx: i32, dy: i32) {
+    let (w, h) = (from.width() as i32, from.height() as i32);
+    let src = from.data();
+    let dst = to.data_mut();
+    let (x0, x1) = ((-dx).max(0), (w - dx).min(w));
+    if x1 <= x0 { return; }
+    for y in 0..h {
+        let sy = y + dy;
+        if sy < 0 || sy >= h { continue; }
+        let (d, s) = (((y * w + x0) * 4) as usize, ((sy * w + x0 + dx) * 4) as usize);
+        let n = ((x1 - x0) * 4) as usize;
+        dst[d..d + n].copy_from_slice(&src[s..s + n]);
     }
-    Some(pic)
 }
 
 /// an ink's colour as the screen shows it (for its swatch)
@@ -468,6 +706,94 @@ mod tests {
         let after = sk.world(100.0, 80.0);
         assert!((before.0 - after.0).abs() < 1e-3 && (before.1 - after.1).abs() < 1e-3);
         assert!(sk.png((1, 2, 3), (4, 5, 6), (7, 8, 9), None).is_some());
+    }
+
+    /// how long the pad takes to paint: a busy drawing with two big pictures, the dot grid, at
+    /// 1.5× (`cargo test --release pad_speed -- --ignored --nocapture`)
+    #[test]
+    #[ignore]
+    fn pad_speed() {
+        let dir = std::env::temp_dir().join(format!("mono-draw-speed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("big.png");
+        let mut p = Pixmap::new(3000, 2000).unwrap();
+        for (i, q) in p.data_mut().chunks_exact_mut(4).enumerate() { q.copy_from_slice(&[(i % 251) as u8, (i % 97) as u8, 90, 255]); }
+        p.save_png(&f).unwrap();
+        let f = f.to_string_lossy().to_string();
+        let mut sk = Sketch { loaded: true, ..Default::default() };
+        sk.add_picture(&f, 3000, 2000, 800.0, 600.0);
+        sk.add_picture(&f, 3000, 2000, 800.0, 600.0);
+        for k in 0..300 {
+            let mut pts = Vec::new();
+            for j in 0..60 { pts.push((k * 3 + j * 4) as f32 % 900.0); pts.push((k * 2) as f32 % 600.0 + (j as f32 * 0.3).sin() * 20.0); }
+            sk.lines.push(Line { t: "pen".into(), c: "#ffffff".into(), s: 4.0, pts });
+        }
+        let fresh = |sk: &Sketch, grid: &str| { PAD.with(|c| *c.borrow_mut() = None); paint_pad(sk, 1500, 1000, 1.5, grid, Color::WHITE, (1, 2, 3), (4, 5, 6), (7, 8, 9)).unwrap() };
+        let _ = fresh(&sk, "dots");
+        for grid in ["dots", "lines", "off"] {
+            let t = std::time::Instant::now();
+            for i in 0..10 { sk.ox = i as f32 * 3.0; let _ = fresh(&sk, grid); }
+            eprintln!("PAD {grid}, all painted (zooming): {:.1} ms a frame", t.elapsed().as_secs_f64() * 1000.0 / 10.0);
+            let t = std::time::Instant::now();
+            for i in 0..60 { sk.ox = 30.0 + i as f32 * 2.3; sk.oy = i as f32 * 1.1; let _ = paint_pad(&sk, 1500, 1000, 1.5, grid, Color::WHITE, (1, 2, 3), (4, 5, 6), (7, 8, 9)); }
+            eprintln!("PAD {grid}, moving around: {:.1} ms a frame", t.elapsed().as_secs_f64() * 1000.0 / 60.0);
+        }
+        sk.tool = "pen";
+        sk.press(100.0, 100.0, 0, "", false);
+        let t = std::time::Instant::now();
+        let mut each = Vec::new();
+        for i in 0..120 { let t1 = std::time::Instant::now(); sk.motion(100.0 + i as f32 * 3.0, 100.0 + (i as f32 * 0.2).sin() * 40.0, false); let _ = paint_pad(&sk, 1500, 1000, 1.5, "dots", Color::WHITE, (1, 2, 3), (4, 5, 6), (7, 8, 9)); each.push(t1.elapsed().as_secs_f64() * 1000.0); }
+        eprintln!("PAD stroke frames: first {:.1}, then {:?}", each[0], each.iter().skip(1).step_by(20).map(|v| (v * 10.0).round() / 10.0).collect::<Vec<_>>());
+        eprintln!("PAD drawing a stroke: {:.1} ms a frame", t.elapsed().as_secs_f64() * 1000.0 / 120.0);
+        sk.release();
+        sk.tool = "hand";
+        let b = sk.lines[0].pts.clone();
+        let (cx, cy) = (((b[0] + b[2] / 2.0) - sk.ox) * sk.z, ((b[1] + b[3] / 2.0) - sk.oy) * sk.z);
+        sk.press(cx, cy, 0, "", false);
+        assert!(sk.grab.is_some(), "a picture held");
+        let t = std::time::Instant::now();
+        for i in 0..30 { sk.motion(cx + i as f32 * 4.0, cy + i as f32 * 2.0, false); let _ = paint_pad(&sk, 1500, 1000, 1.5, "dots", Color::WHITE, (1, 2, 3), (4, 5, 6), (7, 8, 9)); }
+        eprintln!("PAD moving a picture: {:.1} ms a frame", t.elapsed().as_secs_f64() * 1000.0 / 30.0);
+        sk.release();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// the pad's kept picture, moved round and added to, is the picture painted afresh (at the
+    /// view it moved to): no seams where the edges came in, no stroke missing or twice
+    #[test]
+    fn the_kept_pad_is_the_pad() {
+        let mut sk = Sketch { loaded: true, ..Default::default() };
+        for k in 0..40 {
+            let pts: Vec<f32> = (0..30).flat_map(|j| [(k * 17 + j * 9) as f32 % 700.0, (k * 13) as f32 % 500.0 + (j as f32 * 0.5).sin() * 30.0]).collect();
+            sk.lines.push(Line { t: if k % 5 == 0 { "hl".into() } else { "pen".into() }, c: INKS[k % INKS.len()].into(), s: 3.0 + (k % 4) as f32, pts });
+        }
+        sk.lines.push(Line { t: "arrow".into(), c: "accent".into(), s: 4.0, pts: vec![10.0, 10.0, 300.0, 200.0] });
+        for grid in ["dots", "lines", "off"] {
+            PAD.with(|c| *c.borrow_mut() = None);
+            let paint = |sk: &Sketch| paint_pad(sk, 640, 420, 1.25, grid, Color::WHITE, (200, 100, 50), (240, 240, 240), (250, 60, 60)).unwrap();
+            let _ = paint(&sk);
+            for (i, (dx, dy)) in [(7.3, 0.0), (0.0, -11.6), (-23.4, 5.2), (101.0, 64.0), (-0.2, 0.1)].iter().enumerate() {
+                sk.ox += dx; sk.oy += dy;
+                if i == 2 { sk.lines.push(Line { t: "rect".into(), c: "#2fb5a8".into(), s: 5.0, pts: vec![50.0, 60.0, 400.0, 300.0] }); }
+                let kept = paint(&sk);
+                let (vox, voy) = PAD.with(|c| c.borrow().as_ref().map(|p| (p.ox, p.oy)).unwrap());
+                assert!(((vox - sk.ox) * sk.z * 1.25).abs() <= 0.501 && ((voy - sk.oy) * sk.z * 1.25).abs() <= 0.501, "within half a pixel");
+                let mut again = Sketch { loaded: true, ox: vox, oy: voy, ..Default::default() };
+                again.lines = sk.lines.clone();
+                PAD.with(|c| *c.borrow_mut() = None);
+                let whole = paint(&again);
+                // (edges may land a quarter pixel's coverage apart (tiny-skia's steps; the view
+                // moved by whole pixels is a hair off the one painted afresh): small. A stroke
+                // missing or painted twice, a seam, is a big difference over many pixels)
+                let diffs: Vec<i32> = kept.data().iter().zip(whole.data()).map(|(a, b)| (*a as i32 - *b as i32).abs()).collect();
+                let big = diffs.iter().filter(|d| **d > 70).count();
+                let mean = diffs.iter().map(|d| *d as f64).sum::<f64>() / diffs.len() as f64;
+                assert!(big <= 4 && mean < 0.05, "{grid} step {i}: {big} bytes far off, {mean:.4} on average");
+                // (and the kept picture goes on from the one just painted)
+                let _ = paint(&sk);
+            }
+        }
+        PAD.with(|c| *c.borrow_mut() = None);
     }
 
     /// a picture goes in the middle of the pad at a size that fits, is drawn into the saved

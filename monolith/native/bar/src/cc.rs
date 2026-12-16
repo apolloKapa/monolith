@@ -306,9 +306,30 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 let off = pos - st.tab as f32;
                 let mut hh = nh.borrow_mut();
                 hh.clear();
-                crate::netpage::draw(p, &mut layer.as_mut(), y0 + NAV_Y, s, wf - 2.0 * PAD, d, st, nhov, &mut hh, true, pos);
+                // (scrolled: drawn from higher up, its hits only where it shows (#430))
+                let sc = st.scroll.get().clamp(0.0, st.max_scroll.get());
+                let full = crate::netpage::draw(p, &mut layer.as_mut(), y0 + NAV_Y - sc, s, wf - 2.0 * PAD, d, st, nhov, &mut hh, true, pos);
+                st.max_scroll.set((full - ph).max(0.0));
+                // (a row just opened: scrolled to show it whole, and drawn again there)
+                if *st.open_seen.borrow() != st.open {
+                    *st.open_seen.borrow_mut() = st.open.clone();
+                    let (a, b) = st.open_span.get();
+                    let want = if st.open.is_none() { sc } else if b - sc > ph { b - ph } else if a < sc { a } else { sc };
+                    let want = want.clamp(0.0, st.max_scroll.get());
+                    if (want - sc).abs() > 0.5 {
+                        st.scroll.set(want);
+                        layer.fill(tiny_skia::Color::TRANSPARENT);
+                        hh.clear();
+                        crate::netpage::draw(p, &mut layer.as_mut(), y0 + NAV_Y - want, s, wf - 2.0 * PAD, d, st, nhov, &mut hh, true, pos);
+                    }
+                }
+                let (vt, vb) = (y0 + NAV_Y, y0 + NAV_Y + ph);
+                hh.retain_mut(|t| { let (a, b) = (t.1.max(vt), (t.1 + t.3).min(vb)); t.3 = b - a; t.1 = a; b > a });
                 if off.abs() > 0.004 {
                     let cut = y0 + NAV_Y + 46.0;
+                    // (the page sliding in: its hits moved with it, a quick click on a moving switch
+                    // missed it (#435))
+                    for t in hh.iter_mut().filter(|t| t.1 >= cut) { t.0 -= off * 28.0; }
                     crate::draw::blit_clip(pm, &layer, 0.0, (y0 + NAV_Y) * s, pm.width() as f32, 46.0 * s);
                     crate::draw::blit_shift(pm, &layer, (0.0, cut * s, pm.width() as f32, (y0 + NAV_Y + ph) * s), -off * 28.0 * s, 1.0 - off.abs().min(1.0));
                 } else {
@@ -842,9 +863,10 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra, hit
     p.text_k(pm, &crate::i18n::trf("Week {}", &[&(week)]), x * s, (y + 99.0) * s, 11.0 * s, sub, 0);
     let gx = x + 92.0 + 16.0;
     let cell = (inner - 92.0 - 16.0) / 7.0;
-    for (i, l) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
-        let tw = p.width_k(l, 10.0 * s, 0) / s;
-        p.text_k(pm, l, (gx + cell * i as f32 + (cell - tw) / 2.0) * s, (y + 10.0) * s, 10.0 * s, sub, 0);
+    for (i, l) in day_heads().iter().enumerate() {
+        let px = fit_px(p, l, 10.0, cell - 2.0, s);
+        let tw = p.width_k(l, px * s, 0) / s;
+        p.text_k(pm, l, (gx + cell * i as f32 + (cell - tw) / 2.0) * s, (y + 10.0) * s, px * s, sub, 0);
     }
     for i in 0..(first + days) {
         let day = i as i32 - first as i32 + 1;
@@ -889,6 +911,39 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra, hit
     }
 }
 
+/// the calendars' weekday heads, Monday first, in the language picked: each day its own (the
+/// same "T" went to the translator for Tuesday and Thursday, "S" for Saturday and Sunday, and a
+/// language can't tell them apart from that (#333)). The short names' first letters when they're
+/// all different, else their last ones (Chinese: 一 … 日), else the short names
+fn day_heads() -> [String; 7] {
+    const SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let short: Vec<String> = SHORT.iter().map(|d| crate::i18n::tr(d).to_string()).collect();
+    if short.iter().zip(SHORT).all(|(a, b)| a == b) { return ["M", "T", "W", "T", "F", "S", "S"].map(String::from); }
+    let pick = |f: &dyn Fn(&str) -> Option<char>| -> Option<Vec<String>> {
+        let l: Vec<String> = short.iter().map(|d| f(d).map(|c| c.to_uppercase().collect())).collect::<Option<_>>()?;
+        let distinct = l.iter().enumerate().all(|(i, a)| l.iter().skip(i + 1).all(|b| a != b));
+        distinct.then_some(l)
+    };
+    let l = pick(&|d: &str| d.chars().next()).or_else(|| pick(&|d: &str| d.chars().last())).unwrap_or_else(|| short.clone());
+    std::array::from_fn(|i| l[i].clone())
+}
+
+/// a head's size: `px`, smaller when it's wider than `room` (logical)
+fn fit_px(p: &mut Painter, t: &str, px: f32, room: f32, s: f32) -> f32 {
+    let w = p.width_k(t, px * s, 0) / s;
+    if w <= room || w <= 0.0 { px } else { (px * room / w).max(6.0) }
+}
+
+/// the ISO week of a day (`yd` 0-based day of the year, `wd` 0 Sunday) in year `y`: Monday first,
+/// the first week the one with the year's first Thursday. The count before started weeks on
+/// Sunday, and 3 and 4 January 2026, in one row of the Monday-first grid, were weeks 1 and 2 (#332)
+fn iso_week(y: i32, yd: i32, wd: i32) -> u32 {
+    let jan1 = |y: i32| { let y = y - 1; (1 + 5 * (y % 4) + 4 * (y % 100) + 6 * (y % 400)) % 7 };
+    let weeks = |y: i32| -> u32 { let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; if jan1(y) == 4 || (leap && jan1(y) == 3) { 53 } else { 52 } };
+    let w = (yd + 1 - (wd + 6) % 7 - 1 + 10) / 7;
+    if w < 1 { weeks(y - 1) } else if w as u32 > weeks(y) { 1 } else { w as u32 }
+}
+
 /// this month: (year, month 0-11, today, weekday 0=Sunday, the 1st's column (Monday first), days, ISO-ish week)
 fn month() -> (i32, usize, u32, usize, usize, usize, u32) {
     unsafe {
@@ -900,9 +955,7 @@ fn month() -> (i32, usize, u32, usize, usize, usize, u32) {
         let first = ((first_wd + 6) % 7) as usize;
         let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
         let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m];
-        // (the shell's: days since the 1st of January plus that day's weekday, over 7, rounded up)
-        let jan1_wd = ((wd as i32 - yd as i32) % 7 + 7) % 7;
-        let week = ((yd as f32 + jan1_wd as f32 + 1.0) / 7.0).ceil() as u32;
+        let week = iso_week(y, yd as i32, wd as i32);
         (y, m, d, wd, first, days, week)
     }
 }
@@ -1069,7 +1122,9 @@ pub fn disks() -> Vec<(String, u64, u64)> {
 
 /// one ping to 1.1.1.1 (ms), -1 when there's no answer
 pub fn ping() -> f32 {
-    std::process::Command::new("ping").args(["-c1", "-W2", "1.1.1.1"]).output().ok()
+    // (its words in English: "time=" is "tiempo=" in Spanish, and the card said Offline on any
+    // system in another language (#51))
+    crate::reap::plain_words(&mut std::process::Command::new("ping")).args(["-c1", "-W2", "1.1.1.1"]).output().ok()
         .and_then(|o| String::from_utf8_lossy(&o.stdout).split("time=").nth(1).and_then(|t| t.split_whitespace().next()?.parse::<f32>().ok())).unwrap_or(-1.0)
 }
 
@@ -1347,9 +1402,10 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
     let cw = (iw - 12.0) / 7.0;
     let head = 14.5;
     let rh = (gh - head - 6.0 * 2.0) / 6.0;
-    for (i, l) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
-        let lw = p.width_k(l, 11.0 * s, 0) / s;
-        p.text_k(pm, l, (ix + i as f32 * (cw + 2.0) + (cw - lw) / 2.0) * s, (gy + head / 2.0) * s, 11.0 * s, sub, 0);
+    for (i, l) in day_heads().iter().enumerate() {
+        let px = fit_px(p, l, 11.0, cw - 2.0, s);
+        let lw = p.width_k(l, px * s, 0) / s;
+        p.text_k(pm, l, (ix + i as f32 * (cw + 2.0) + (cw - lw) / 2.0) * s, (gy + head / 2.0) * s, px * s, sub, 0);
     }
     for (i, (y, m, d)) in cells.iter().enumerate() {
         let (c, r) = (i % 7, i / 7);
@@ -1490,5 +1546,21 @@ mod pretty_tests {
         assert_eq!(super::pretty_id("org.gnome.Nautilus"), "Nautilus");
         assert_eq!(super::pretty_id("firefox"), "firefox");
         assert_eq!(super::pretty_id("steam_app_123"), "steam_app_123");
+    }
+}
+
+#[cfg(test)]
+mod week_test {
+    #[test]
+    fn iso_weeks() {
+        // (2026-01-03 Saturday, -04 Sunday: both week 1; -05 Monday week 2 (#332))
+        assert_eq!(super::iso_week(2026, 2, 6), 1);
+        assert_eq!(super::iso_week(2026, 3, 0), 1);
+        assert_eq!(super::iso_week(2026, 4, 1), 2);
+        // (2027-01-01 Friday: week 53 of 2026; 2024-12-30 Monday: week 1 of 2025)
+        assert_eq!(super::iso_week(2027, 0, 5), 53);
+        assert_eq!(super::iso_week(2024, 364, 1), 1);
+        // (2026-12-16 Wednesday: week 51)
+        assert_eq!(super::iso_week(2026, 349, 3), 51);
     }
 }

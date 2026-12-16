@@ -108,32 +108,30 @@ pub fn bookmarks() -> Vec<Spot> {
 }
 
 pub fn add_bookmark(path: &Path) -> Result<(), String> {
-    let f = bookmarks_file();
-    let mut text = std::fs::read_to_string(&f).unwrap_or_default();
     let uri = util::uri_of(path);
-    if text.lines().any(|l| l.split(' ').next() == Some(uri.as_str())) {
-        return Ok(());
-    }
-    if !text.is_empty() && !text.ends_with('\n') {
+    // (read again and written whole under a lock, one that can't be read left alone (#303, #318))
+    util::edit_file(&bookmarks_file(), |mut text| {
+        if text.lines().any(|l| l.split(' ').next() == Some(uri.as_str())) {
+            return Ok(None);
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&uri);
         text.push('\n');
-    }
-    text.push_str(&uri);
-    text.push('\n');
-    if let Some(d) = f.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    std::fs::write(&f, text).map_err(|e| format!("Couldn't save the bookmark: {e}"))
+        Ok(Some(text))
+    })
 }
 
 pub fn remove_bookmark(path: &Path) -> Result<(), String> {
-    let f = bookmarks_file();
-    let text = std::fs::read_to_string(&f).unwrap_or_default();
-    let kept: Vec<&str> = text.lines().filter(|l| l.split(' ').next().and_then(util::path_of_uri).as_deref() != Some(path)).collect();
-    let mut out = kept.join("\n");
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    std::fs::write(&f, out).map_err(|e| format!("Couldn't save the bookmarks: {e}"))
+    util::edit_file(&bookmarks_file(), |text| {
+        let kept: Vec<&str> = text.lines().filter(|l| l.split(' ').next().and_then(util::path_of_uri).as_deref() != Some(path)).collect();
+        let mut out = kept.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        Ok(Some(out))
+    })
 }
 
 // ---- drives ----------------------------------------------------------------------------------
@@ -278,16 +276,81 @@ pub fn drives() -> Vec<Drive> {
         }
         out.push(Drive { name: label, device: dev, mount: None, removable });
     }
+    // (phones and cameras by USB: "mtp:001,005", mounted by phones.rs)
+    let phones = crate::phones::list();
+    for p in &phones {
+        out.push(Drive { name: p.name.clone(), device: p.device(), mount: crate::phones::mounted_at(p, &phones), removable: true });
+    }
     out
+}
+
+/// a phone's or camera's place in the drives list
+pub fn is_phone(device: &str) -> bool {
+    device.starts_with("mtp:") || device.starts_with("ptp:")
 }
 
 /// a drive mounted; where it now is (udisks: polkit may ask for the password first)
 pub fn mount(device: &str) -> Result<PathBuf, String> {
+    if is_phone(device) {
+        return crate::phones::mount(device);
+    }
     crate::udisks::mount(device)
 }
 
 pub fn unmount(device: &str) -> Result<(), String> {
+    if is_phone(device) {
+        return crate::phones::unmount(device);
+    }
     crate::udisks::unmount(device)
+}
+
+/// the whole disk a partition is on ("/dev/sdb1" → "sdb", "/dev/nvme0n1p2" → "nvme0n1"), from
+/// /sys; None where that can't be told
+fn disk_of(device: &str) -> Option<String> {
+    let dev = std::fs::canonicalize(device).ok()?;
+    let name = dev.file_name()?.to_string_lossy().into_owned();
+    let sys = std::fs::canonicalize(format!("/sys/class/block/{name}")).ok()?;
+    // (a partition's folder sits in its disk's; a whole disk's in the controller's)
+    if sys.join("partition").exists() {
+        sys.parent()?.file_name().map(|n| n.to_string_lossy().into_owned())
+    } else {
+        Some(name)
+    }
+}
+
+/// the other parts of the same physical drive still in use (their mount points), once one part
+/// was let go: the drive can't be taken out while any is (#320). None: it can't be told here
+pub fn still_mounted_with(device: &str) -> Option<Vec<PathBuf>> {
+    let disk = disk_of(device)?;
+    Some(mounts().into_iter().filter(|(_, _, dev)| dev.starts_with("/dev/") && dev != device && disk_of(dev).as_deref() == Some(disk.as_str())).map(|m| m.0).collect())
+}
+
+/// `space`, for what is drawn: asked on a thread of its own and kept a few seconds, the last
+/// answer (or None) given meanwhile. A slow drive (a sleeping disk, a server) froze the window
+/// every frame the pointer was over it (#325)
+pub fn space_soon(path: &Path, ctx: &egui::Context) -> Option<(u64, u64)> {
+    use std::collections::HashMap;
+    type Kept = HashMap<PathBuf, (Option<std::time::Instant>, Option<(u64, u64)>, bool)>;
+    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+    let mut g = KEPT.lock().ok()?;
+    let kept = g.get_or_insert_with(HashMap::new);
+    let now = std::time::Instant::now();
+    let (at, last, asking) = kept.get(path).copied().unwrap_or((None, None, false));
+    if !asking && at.is_none_or(|at| now.duration_since(at) > std::time::Duration::from_secs(4)) {
+        if kept.len() > 200 {
+            kept.retain(|_, v| v.2);
+        }
+        kept.insert(path.to_path_buf(), (at, last, true));
+        let (p, ctx) = (path.to_path_buf(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = space(&p);
+            if let Ok(mut g) = KEPT.lock() {
+                g.get_or_insert_with(HashMap::new).insert(p, (Some(std::time::Instant::now()), r, false));
+            }
+            ctx.request_repaint();
+        });
+    }
+    last
 }
 
 /// (free, whole) bytes of the drive a folder is on
@@ -299,6 +362,18 @@ pub fn space(path: &Path) -> Option<(u64, u64)> {
 
 #[cfg(test)]
 mod tests {
+    /// a partition's disk is found: the one it starts with (#320)
+    #[test]
+    fn a_partitions_disk_is_found() {
+        for (_, _, dev) in super::mounts().into_iter().filter(|m| m.2.starts_with("/dev/sd") || m.2.starts_with("/dev/nvme") || m.2.starts_with("/dev/vd")) {
+            let real = std::fs::canonicalize(&dev).unwrap();
+            let name = real.file_name().unwrap().to_string_lossy().into_owned();
+            let disk = super::disk_of(&dev).expect("a disk");
+            assert!(name.starts_with(&disk), "{name} on {disk}");
+            assert!(super::still_mounted_with(&dev).unwrap().iter().all(|p| p.is_absolute()));
+        }
+    }
+
     #[test]
     fn the_bsds_mount_lines_are_read() {
         let freebsd = "/dev/ada0p2 on / (ufs, local, soft-updates)\ndevfs on /dev (devfs)\n/dev/da0s1 on /media/usb stick (msdosfs, local)\nzroot/home on /home (zfs, local, noatime)";
@@ -348,6 +423,12 @@ pub fn watch_drives(ctx: &egui::Context) -> std::sync::Arc<std::sync::atomic::At
             let ino = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
             if ino >= 0 {
                 unsafe { libc::inotify_add_watch(ino, c"/dev".as_ptr(), libc::IN_CREATE | libc::IN_DELETE) };
+                // (a phone or camera plugged in: a new node in its bus's folder)
+                for bus in std::fs::read_dir("/dev/bus/usb").into_iter().flatten().flatten() {
+                    if let Ok(c) = std::ffi::CString::new(bus.path().as_os_str().as_encoded_bytes()) {
+                        unsafe { libc::inotify_add_watch(ino, c.as_ptr(), libc::IN_CREATE | libc::IN_DELETE) };
+                    }
+                }
             }
             use std::os::fd::AsRawFd;
             let mut buf = [0u8; 4096];

@@ -81,6 +81,10 @@ pub struct Settings {
     pub folders_first: bool,
     pub previews: bool,
     pub colours: Colours,
+    /// the corners: Monolith's Roundness where the shell is (false: Strata's own, below)
+    pub round_follow: bool,
+    /// Strata's own Roundness (0 square, theme::ROUND_MAX fully round): what counts without the shell
+    pub roundness: f32,
     pub sidebar: f32,
     pub sidebar_shown: bool,
     pub info: bool,
@@ -101,6 +105,8 @@ pub struct Settings {
     pub automount_only: BTreeMap<String, String>,
     /// Ctrl+F looks in the folders inside too
     pub deep_search: bool,
+    /// an archive opens like a folder (else in the app set for it)
+    pub archives_as_folders: bool,
     /// the list says how much each folder holds (added up all the way down)
     pub folder_sizes: bool,
     /// the side bar shows the folders as a tree, not the places
@@ -118,12 +124,19 @@ pub struct Settings {
     pub status_date: bool,
     /// 0 "Today 14:02", 1 2026-12-11 14:02, 2 11 December 2026 14:02, 3 the system's own
     pub date_style: u8,
+    /// icons in the theme's colour: 0 none, 1 folders, 2 every icon
+    pub icon_tint: u8,
     /// a camera or phone plugged in: its photos, offered to be copied into Pictures
     pub autorun_photos: bool,
     /// a video DVD or Blu-ray: played
     pub autorun_video: bool,
     /// a drive with a program of its own to run (autorun.sh): asked about
     pub autorun_program: bool,
+    /// the quick look: checks behind see-through pictures; the zoom kept going from one to the next
+    pub look_checker: bool,
+    pub look_keep_zoom: bool,
+    /// the progress window: how the speed went along the way shown too (More details)
+    pub job_details: bool,
     /// the keys changed from what they are at first: a command's name, its keys ("Ctrl+Shift+Z",
     /// several with ", ", none: "")
     pub keys: BTreeMap<String, String>,
@@ -133,7 +146,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::Icons, zoom: 64.0, hidden: false, sort: SortBy::Name, descending: false, folders_first: true, previews: true, colours: Colours::Auto, sidebar: 190.0, sidebar_shown: true, info: false, quality: 1, rest: true, single_click: false, automount: false, automount_internal: false, automount_open: false, automount_pick: false, automount_only: BTreeMap::new(), deep_search: true, folder_sizes: true, side_tree: false, per_folder: false, restore_tabs: false, tools: TOOLS_SHOWN.iter().map(|s| s.to_string()).collect(), status_size: true, status_bytes: false, status_type: true, status_date: false, date_style: 0, autorun_photos: true, autorun_video: false, autorun_program: true, keys: BTreeMap::new(), saved_look: None }
+        Settings { view: View::Icons, zoom: 64.0, hidden: false, sort: SortBy::Name, descending: false, folders_first: true, previews: true, colours: Colours::Auto, round_follow: true, roundness: crate::theme::ROUND_OWN, sidebar: 190.0, sidebar_shown: true, info: false, quality: 1, rest: true, single_click: false, automount: false, automount_internal: false, automount_open: false, automount_pick: false, automount_only: BTreeMap::new(), deep_search: true, archives_as_folders: true, folder_sizes: true, side_tree: false, per_folder: false, restore_tabs: false, tools: TOOLS_SHOWN.iter().map(|s| s.to_string()).collect(), status_size: true, status_bytes: false, status_type: true, status_date: false, date_style: 0, icon_tint: 2, autorun_photos: true, autorun_video: false, autorun_program: true, look_checker: false, look_keep_zoom: false, job_details: false, keys: BTreeMap::new(), saved_look: None }
     }
 }
 
@@ -141,8 +154,34 @@ fn file() -> std::path::PathBuf {
     util::config_dir().join("strata/settings.json")
 }
 
+/// the settings as this window last read or wrote them: a save writes only what this window
+/// changed since, over what is in the file now, so another window's changes stay (#208); nothing
+/// changed, nothing written (#210)
+static KNOWN: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+/// a save that failed, to be told once
+static FAILED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// why the last save failed (taken, so it is said once)
+pub fn save_failed() -> Option<String> {
+    FAILED.lock().ok()?.take()
+}
+
 impl Settings {
+    /// the corners as Settings has them (theme.rs)
+    pub fn corners(&self) -> crate::theme::Corners {
+        crate::theme::Corners { follow: self.round_follow, own: self.roundness }
+    }
+
     pub fn load() -> Settings {
+        let s = Settings::read();
+        if let Ok(mut k) = KNOWN.lock() {
+            *k = Some(s.to_json());
+        }
+        s
+    }
+
+    /// the file read, without counting as what this window knows (the drive watcher reads it again and again)
+    pub fn read() -> Settings {
         let d = Settings::default();
         let Some(j) = std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return d };
         let b = |k: &str, def: bool| j[k].as_bool().unwrap_or(def);
@@ -155,6 +194,8 @@ impl Settings {
             folders_first: b("foldersFirst", d.folders_first),
             previews: b("previews", d.previews),
             colours: Colours::from_key(j["colours"].as_str().unwrap_or("auto")),
+            round_follow: b("roundFollow", d.round_follow),
+            roundness: (j["roundness"].as_f64().unwrap_or(d.roundness as f64) as f32).clamp(0.0, crate::theme::ROUND_MAX),
             sidebar: (j["sidebar"].as_f64().unwrap_or(d.sidebar as f64) as f32).clamp(120.0, 420.0),
             sidebar_shown: b("sidebarShown", d.sidebar_shown),
             info: b("info", d.info),
@@ -167,6 +208,7 @@ impl Settings {
             automount_pick: b("automountPick", d.automount_pick),
             automount_only: j["automountOnly"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
             deep_search: b("deepSearch", d.deep_search),
+            archives_as_folders: b("archivesAsFolders", d.archives_as_folders),
             folder_sizes: b("folderSizes", d.folder_sizes),
             side_tree: b("sideTree", d.side_tree),
             per_folder: b("perFolder", d.per_folder),
@@ -177,9 +219,13 @@ impl Settings {
             status_type: b("statusType", d.status_type),
             status_date: b("statusDate", d.status_date),
             date_style: j["dateStyle"].as_u64().unwrap_or(0).min(3) as u8,
+            icon_tint: j["iconTint"].as_u64().unwrap_or(2).min(2) as u8,
             autorun_photos: b("autorunPhotos", d.autorun_photos),
             autorun_video: b("autorunVideo", d.autorun_video),
             autorun_program: b("autorunProgram", d.autorun_program),
+            look_checker: b("lookChecker", d.look_checker),
+            look_keep_zoom: b("lookKeepZoom", d.look_keep_zoom),
+            job_details: b("jobDetails", d.job_details),
             keys: j["keys"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
             saved_look: None,
         }
@@ -190,9 +236,45 @@ impl Settings {
         if cfg!(test) {
             return;
         }
+        if let Err(e) = self.write() {
+            if let Ok(mut f) = FAILED.lock() {
+                *f = Some(e);
+            }
+        }
+    }
+
+    fn write(&self) -> Result<(), String> {
+        let ours = self.to_json();
+        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        if known.as_ref() == Some(&ours) {
+            return Ok(());
+        }
+        // (what is in the file now, with what this window changed put over it)
+        let f = file();
+        let mut out = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or_else(|| ours.clone());
+        if let (Some(o), Some(mine)) = (out.as_object_mut(), ours.as_object()) {
+            for (k, v) in mine {
+                if known.as_ref().is_none_or(|kn| kn.get(k) != Some(v)) {
+                    o.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        // (written beside it, then put in its place: a failed write leaves the old one whole (#209))
+        let d = f.parent().ok_or("No folder")?;
+        std::fs::create_dir_all(d).map_err(|e| format!("Couldn't keep the settings: {e}"))?;
+        let tmp = f.with_extension(format!("json.strata-{}", std::process::id()));
+        std::fs::write(&tmp, serde_json::to_string_pretty(&out).unwrap_or_default() + "\n").and_then(|_| std::fs::rename(&tmp, &f)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Couldn't keep the settings: {e}")
+        })?;
+        *known = Some(ours);
+        Ok(())
+    }
+
+    fn to_json(&self) -> Value {
         // (a folder's own look on show: the default is what is kept)
         let look = self.saved_look.unwrap_or(Look::of(self));
-        let j = json!({
+        json!({
             "view": look.view.key(),
             "zoom": look.zoom,
             "hidden": self.hidden,
@@ -201,6 +283,8 @@ impl Settings {
             "foldersFirst": self.folders_first,
             "previews": self.previews,
             "colours": self.colours.key(),
+            "roundFollow": self.round_follow,
+            "roundness": self.roundness,
             "sidebar": self.sidebar,
             "sidebarShown": self.sidebar_shown,
             "info": self.info,
@@ -213,6 +297,7 @@ impl Settings {
             "automountPick": self.automount_pick,
             "automountOnly": self.automount_only,
             "deepSearch": self.deep_search,
+            "archivesAsFolders": self.archives_as_folders,
             "folderSizes": self.folder_sizes,
             "sideTree": self.side_tree,
             "perFolder": self.per_folder,
@@ -223,15 +308,14 @@ impl Settings {
             "statusType": self.status_type,
             "statusDate": self.status_date,
             "dateStyle": self.date_style,
+            "iconTint": self.icon_tint,
             "autorunPhotos": self.autorun_photos,
             "autorunVideo": self.autorun_video,
             "autorunProgram": self.autorun_program,
+            "lookChecker": self.look_checker,
+            "lookKeepZoom": self.look_keep_zoom,
+            "jobDetails": self.job_details,
             "keys": self.keys,
-        });
-        let f = file();
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(f, serde_json::to_string_pretty(&j).unwrap_or_default() + "\n");
+        })
     }
 }

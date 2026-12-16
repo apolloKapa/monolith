@@ -10,6 +10,8 @@ installer, owned by you, readable by SDDM; nothing happens without it):
   backdrop.jpg      soft light in your colours (the Colours look); backdrop-black.jpg (Black)
 Called by the shell (core/LoginSync.qml) when any of it changes:
   login_sync.py WALLPAPER AVATAR FONT MODE key=#rrggbb ... look=LOOK animated=true|false
+                blur=none|soft|strong layout=center|left|right clock=big|small|off date= showface= power=
+                session=true|false shape=pill|rounded|square dim=0..100 greeting=TEXT
 LOOK (Settings, or the installer's login screen menu): wallpaper, mono, colours or black.
 WALLPAPER is a still picture (a live one's frame). Work already done is skipped (a stamp per part)."""
 import os, sys, pwd, subprocess
@@ -59,12 +61,17 @@ def save(img, name, **kw):
 # the wallpaper, blurred: scaled to 1280 across (blurred, more pixels show nothing), the blur as
 # strong as the lock screen's
 have_wall = os.path.exists(f'{D}/wallpaper.jpg')
-k = key_of(wall, 'v2')
+# (how soft: Settings → Login screen → Blur; strong as it always was)
+blur = colors.get('blur', 'strong')
+blur = blur if blur in ('none', 'soft', 'strong') else 'strong'
+k = key_of(wall, 'v2', blur)
 if Image and k and not (stamp_ok('wallpaper', k) and have_wall):
     try:
         im = ImageOps.exif_transpose(Image.open(wall)).convert('RGB')
-        im.thumbnail((1280, 1280), Image.LANCZOS)
-        im = im.filter(ImageFilter.GaussianBlur(radius=max(12, im.width // 48)))
+        # (sharp: as many pixels as a big screen shows; blurred, more show nothing)
+        im.thumbnail((2560, 2560) if blur == 'none' else (1280, 1280), Image.LANCZOS)
+        if blur != 'none':
+            im = im.filter(ImageFilter.GaussianBlur(radius=max(12, im.width // 48) if blur == 'strong' else max(4, im.width // 160)))
         save(im, 'wallpaper.jpg', quality=90)
         # (Monochrome: in greys, a touch darker and flatter so the white text stays clear)
         save(ImageOps.autocontrast(ImageOps.grayscale(im), cutoff=2).point(lambda v: int(v * 0.82)).convert('RGB'), 'wallpaper-mono.jpg', quality=90)
@@ -158,15 +165,36 @@ if have_backdrop:
     lines.append(f'backdrop={D}/backdrop.jpg')
     lines.append(f'backdropBlack={D}/backdrop-black.jpg')
 look = colors.get('look', 'wallpaper')
+# (a picture of your own is shown as the wallpaper is: the shell sends it in the wallpaper's place)
 lines.append(f'look={look if look in ("wallpaper", "mono", "colours", "black") else "wallpaper"}')
 lines.append(f'animated={"false" if colors.get("animated") == "false" else "true"}')
 lines.append(f'hour12={"true" if colors.get("hour12") == "true" else "false"}')
 if have_face:
     lines.append(f'face={D}/face.png')
+# how it's laid out (Settings → Appearance → Login screen): only the words the theme knows
+for name, allowed in (('layout', ('center', 'left', 'right')), ('clock', ('big', 'small', 'off')), ('shape', ('pill', 'rounded', 'square')),
+                      ('date', ('true', 'false')), ('showface', ('true', 'false')), ('power', ('true', 'false')), ('session', ('true', 'false'))):
+    v = colors.get(name, '')
+    if v in allowed:
+        lines.append(f'{name}={v}')
+dim = colors.get('dim', '')
+if dim.isdigit() and 0 <= int(dim) <= 100:
+    lines.append(f'dim={dim}')
 for name in ('primary', 'onPrimary', 'surface', 'onSurface', 'onSurfaceVariant', 'container', 'error', 'outline'):
     v = colors.get(name, '')
     if len(v) == 7 and v.startswith('#'):
         lines.append(f'{name}={v}')
+# the screen's words in your language (shell's tr), and its language for the date (#53). Quoted:
+# SDDM reads this as an INI file, where a comma would make a value a list
+def quoted(v):
+    return '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
+lang = colors.get('lang', '')
+if lang and all(ch.isalnum() or ch == '-' for ch in lang):
+    lines.append(f'locale={lang.replace("-", "_")}')
+for name in ('t_wrong', 't_caps', 't_password', 't_sleep', 't_restart', 't_off', 'greeting'):
+    v = colors.get(name, '').replace('\n', ' ').strip()
+    if v:
+        lines.append(f'{name}={quoted(v)}')
 text = '\n'.join(lines) + '\n'
 try:
     old = open(f'{D}/theme.conf.user').read()

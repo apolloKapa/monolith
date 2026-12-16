@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Vessel
+GenericName=Game launcher
+Comment=Play games and run apps from outside Steam with Proton, Wine or natively
+Exec=vessel %F
+Icon=vessel
+Terminal=false
+Categories=Game;
+Keywords=games;launcher;proton;wine;ge-proton;exe;
+StartupWMClass=vessel

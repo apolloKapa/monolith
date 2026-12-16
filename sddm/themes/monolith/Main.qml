@@ -27,6 +27,20 @@ Rectangle {
     // black (a dim glow of your accent); moving (slowly drifting and zooming) or still
     readonly property string look: { const v = cfg("look", "wallpaper"); return ["wallpaper", "mono", "colours", "black"].indexOf(v) !== -1 ? v : "wallpaper"; }
     readonly property bool moving: cfg("animated", "true") !== "false"
+    // ── how it's laid out (Settings → Appearance → Login screen) ──
+    // where the clock and the password sit across the screen: the middle, a third in from a side
+    readonly property string layout: { const v = cfg("layout", "center"); return ["center", "left", "right"].indexOf(v) !== -1 ? v : "center"; }
+    function across(w) { return layout === "left" ? width * 0.27 - w / 2 : layout === "right" ? width * 0.73 - w / 2 : (width - w) / 2; }
+    readonly property string clockSize: cfg("clock", "big")
+    readonly property bool showDate: cfg("date", "true") !== "false"
+    readonly property string greeting: cfg("greeting", "")
+    // how dark the shade over the picture is: 50 as it always was, 0 none, 100 twice as dark
+    readonly property real dimK: { const n = Number(cfg("dim", "50")); return isNaN(n) ? 1 : Math.max(0, Math.min(100, n)) / 50; }
+    readonly property string shape: cfg("shape", "pill")
+    function rounded(h) { return shape === "square" ? 6 * s : shape === "rounded" ? Math.min(h / 2, 18 * s) : h / 2; }
+    readonly property bool showFace: cfg("showface", "true") !== "false"
+    readonly property bool showPower: cfg("power", "true") !== "false"
+    readonly property bool showSession: cfg("session", "true") !== "false"
     QtObject {
         id: c
         readonly property bool mono: root.look === "mono"
@@ -121,7 +135,7 @@ Rectangle {
         function onLoginSucceeded() { Qt.quit(); }
         function onLoginFailed() {
             root.busy = false;
-            root.message = "Wrong password";
+            root.message = root.cfg("t_wrong", "Wrong password");
             pwd.text = "";
             shake.restart();
             msgTimer.restart();
@@ -200,9 +214,9 @@ Rectangle {
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0.0; color: Qt.alpha(c.surface, 0.18) }
-            GradientStop { position: 0.55; color: Qt.alpha(c.surface, 0.32) }
-            GradientStop { position: 1.0; color: Qt.alpha(c.surface, 0.72) }
+            GradientStop { position: 0.0; color: Qt.alpha(c.surface, Math.min(1, 0.18 * root.dimK)) }
+            GradientStop { position: 0.55; color: Qt.alpha(c.surface, Math.min(1, 0.32 * root.dimK)) }
+            GradientStop { position: 1.0; color: Qt.alpha(c.surface, Math.min(1, 0.72 * root.dimK)) }
         }
     }
 
@@ -232,15 +246,17 @@ Rectangle {
 
     Column {
         id: clockCol
-        anchors.horizontalCenter: parent.horizontalCenter
+        x: root.across(width)
+        visible: root.clockSize !== "off" || root.showDate || root.greeting !== ""
         y: root.height * 0.36 - height / 2 + (1 - root.part(0, 0.6)) * 24 * root.s
         opacity: root.part(0, 0.6)
         spacing: 2 * root.s
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
+            visible: root.clockSize !== "off"
             text: root.cfg("hour12", "false") === "true" ? Qt.formatTime(now.date, "h:mm AP") : Qt.formatTime(now.date, "hh:mm")
             font.family: root.font
-            font.pixelSize: 132 * root.s
+            font.pixelSize: (root.clockSize === "small" ? 76 : 132) * root.s
             font.weight: Font.DemiBold
             font.letterSpacing: -2 * root.s
             color: c.text
@@ -248,11 +264,25 @@ Rectangle {
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: Qt.formatDate(now.date, "dddd d MMMM")
+            // (in your language: Monolith's, sent with the rest (login_sync.py); the greeter's
+            // own is the system's, English on most installs (#53))
+            visible: root.showDate
+            text: now.date.toLocaleDateString(Qt.locale(root.cfg("locale", "")), "dddd d MMMM")
             font.family: root.font
             font.pixelSize: 22 * root.s
             font.weight: Font.Medium
             color: c.sub
+        }
+        // (a line of your own under it: Settings → Login screen → Greeting)
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: root.greeting !== ""
+            topPadding: 6 * root.s
+            text: root.greeting
+            font.family: root.font
+            font.pixelSize: 18 * root.s
+            color: c.text
+            opacity: 0.85
         }
     }
 
@@ -261,7 +291,7 @@ Rectangle {
         id: who
         width: 420 * root.s
         height: pill.height + 40 * root.s
-        anchors.horizontalCenter: parent.horizontalCenter
+        x: root.across(width)
         y: root.height * 0.62 - pill.height / 2 + (1 - root.part(0.25, 0.6)) * 24 * root.s
         opacity: root.part(0.25, 0.6)
         transform: Translate { id: shakeX }
@@ -270,7 +300,7 @@ Rectangle {
             id: pill
             width: parent.width
             height: 64 * root.s
-            radius: height / 2
+            radius: root.rounded(height)
             color: Qt.alpha(c.container, 0.78)
             border.width: Math.max(1, root.s)
             border.color: root.message !== "" ? Qt.alpha(c.error, 0.9) : (pwd.activeFocus ? Qt.alpha(c.primary, 0.55) : Qt.alpha(c.outline, 0.5))
@@ -281,7 +311,8 @@ Rectangle {
                 id: avatar
                 x: 10 * root.s
                 anchors.verticalCenter: parent.verticalCenter
-                width: 44 * root.s; height: width; radius: width / 2
+                visible: root.showFace
+                width: root.showFace ? 44 * root.s : 0; height: 44 * root.s; radius: height / 2
                 color: c.primary
                 Text {
                     anchors.centerIn: parent
@@ -353,7 +384,7 @@ Rectangle {
 
             TextInput {
                 id: pwd
-                anchors.left: avatar.right; anchors.leftMargin: 16 * root.s
+                anchors.left: avatar.right; anchors.leftMargin: (root.showFace ? 16 : 14) * root.s
                 anchors.right: go.left; anchors.rightMargin: 12 * root.s
                 anchors.verticalCenter: parent.verticalCenter
                 // (what's typed is kept here and never drawn: the dots below stand for it, so each
@@ -387,7 +418,7 @@ Rectangle {
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: pwd.text === ""
-                    text: root.userName + "  ·  password"
+                    text: root.userName + "  ·  " + root.cfg("t_password", "password")
                     font.family: root.font
                     font.pixelSize: 17 * root.s
                     color: c.sub
@@ -467,7 +498,7 @@ Rectangle {
                 id: go
                 anchors.right: parent.right; anchors.rightMargin: 10 * root.s
                 anchors.verticalCenter: parent.verticalCenter
-                width: 44 * root.s; height: width; radius: width / 2
+                width: 44 * root.s; height: width; radius: root.shape === "pill" ? width / 2 : root.rounded(64 * root.s) * 0.7
                 color: goMouse.containsMouse ? Qt.lighter(c.primary, 1.08) : c.primary
                 readonly property bool on: pwd.text !== "" || root.busy
                 opacity: on ? 1 : 0
@@ -491,7 +522,7 @@ Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: pill.bottom; anchors.topMargin: 14 * root.s
             readonly property bool caps: typeof keyboard !== "undefined" && keyboard && keyboard.capsLock
-            text: root.message !== "" ? root.message : (caps ? "Caps Lock is on" : "")
+            text: root.message !== "" ? root.message : (caps ? root.cfg("t_caps", "Caps Lock is on") : "")
             color: root.message !== "" ? c.error : c.sub
             font.family: root.font
             font.pixelSize: 14 * root.s
@@ -562,7 +593,7 @@ Rectangle {
         x: 28 * root.s
         y: root.height - height - 28 * root.s
         opacity: root.part(0.5, 0.5)
-        visible: root.sessionCount > 1 || root.sessionName !== ""
+        visible: root.showSession && (root.sessionCount > 1 || root.sessionName !== "")
         wide: true
         icon: "desktop_windows"
         label: root.sessionName
@@ -706,6 +737,7 @@ Rectangle {
 
     Row {
         id: power
+        visible: root.showPower
         x: root.width - width - 28 * root.s
         y: root.height - height - 28 * root.s
         opacity: root.part(0.5, 0.5)
@@ -713,7 +745,7 @@ Rectangle {
         // what the button under the pointer does, beside them
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            text: sleepB.hovered ? "Sleep" : rebootB.hovered ? "Restart" : offB.hovered ? "Power off" : ""
+            text: sleepB.hovered ? root.cfg("t_sleep", "Sleep") : rebootB.hovered ? root.cfg("t_restart", "Restart") : offB.hovered ? root.cfg("t_off", "Power off") : ""
             font.family: root.font
             font.pixelSize: 15 * root.s
             font.weight: Font.Medium

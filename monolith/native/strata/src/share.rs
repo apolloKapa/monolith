@@ -26,8 +26,12 @@ pub fn missing() -> Option<String> {
     None
 }
 
+/// `net usershare …`, given 15 seconds at most (it waited for as long as Samba took (#740))
 fn net(args: &[&str]) -> Result<String, String> {
-    let o = Command::new("net").arg("usershare").args(args).stdin(Stdio::null()).output().map_err(|e| format!("Couldn't run net: {e}"))?;
+    if !crate::util::has("net") {
+        return Err("Couldn't run net: it isn't installed".into());
+    }
+    let o = crate::util::output_within(Command::new("net").arg("usershare").args(args).stderr(Stdio::piped()), std::time::Duration::from_secs(15)).ok_or("Samba didn't answer in time")?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     } else {
@@ -36,12 +40,12 @@ fn net(args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// the folders shared now
-pub fn list() -> Vec<Share> {
+/// the folders shared now; a list that couldn't be had is an error, not "none" (#739)
+pub fn list() -> Result<Vec<Share>, String> {
     if missing().is_some() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    parse(&net(&["info", "--long"]).unwrap_or_default())
+    net(&["info", "--long"]).map(|t| parse(&t))
 }
 
 fn parse(text: &str) -> Vec<Share> {
@@ -67,14 +71,15 @@ pub fn clean_name(n: &str) -> String {
     n.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' }).take(80).collect::<String>().trim().to_string()
 }
 
-pub fn add(s: &Share) -> Result<(), String> {
+/// shared; the name it has (as Samba takes it)
+pub fn add(s: &Share) -> Result<String, String> {
     let name = clean_name(&s.name);
     if name.is_empty() {
         return Err("The share needs a name".into());
     }
     let acl = if s.writable { "Everyone:F" } else { "Everyone:R" };
     let guest = if s.guests { "guest_ok=y" } else { "guest_ok=n" };
-    net(&["add", &name, &s.path.to_string_lossy(), &s.comment, acl, guest]).map(|_| ())
+    net(&["add", &name, &s.path.to_string_lossy(), &s.comment, acl, guest]).map(|_| name)
 }
 
 pub fn remove(name: &str) -> Result<(), String> {

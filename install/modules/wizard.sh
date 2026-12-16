@@ -327,8 +327,36 @@ wiz_desktop() {
 wiz_extras() {
     declare -f current_login_manager >/dev/null && current_login_manager
     local dm=${CURRENT_DM:-}
+    # (Strata off: the file manager it was, else the first other one there is)
+    local files_other
+    files_other=$(app_pick files)
+    [ "$files_other" = strata ] && files_other=$(app_first files thunar dolphin nautilus nemo pcmanfm-qt)
     while true; do
         rows_reset
+        if app_available files strata; then
+            row logo strata "Strata" "" "" \
+                "Monolith's own file manager, in your colours and icons. It converts anything: a song into a video, a video small enough to send, photos into one PDF. It opens phones and archives like folders, finds duplicates and shows what fills your disk."
+            if [ -x "${STRATA_BIN:-/nonexistent}" ]; then
+                row item strata "Install Strata" "" "$(onoff "$([ "$(app_pick files)" = strata ] && echo true || echo false)")" \
+                    "$(T "Installed: updated along with Monolith, and Mod+E opens it. Off: {} opens folders instead." "$(app_name files "$files_other")")"
+            else
+                row item strata "Install Strata" "" "$(onoff "$([ "$(app_pick files)" = strata ] && echo true || echo false)")" \
+                    "$(T "On: installed, and Mod+E and your folders open in it. Off: {} is your file manager instead." "$(app_name files "$files_other")")"
+            fi
+            row gap
+        fi
+        if declare -f vessel_installable >/dev/null && vessel_installable; then
+            row logo vessel "Vessel" "" "" \
+                "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime."
+            if vessel_present; then
+                row item vessel "Install Vessel" "" "$(onoff "${OPT_VESSEL:-false}")" \
+                    "Installed: brought up to date along with Monolith. Off: it's left as it is this time."
+            else
+                row item vessel "Install Vessel" "" "$(onoff "${OPT_VESSEL:-false}")" \
+                    "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later."
+            fi
+            row gap
+        fi
         row head "" "Your desktop"
         row item wallpapers "Wallpapers" "$(wp_name)" word \
             "10 random wallpapers and 2 live ones (about 80 MB), 20 and 5 (about 200 MB), all of them (about 1.1 GB), or none."
@@ -372,6 +400,8 @@ wiz_extras() {
             back) return 2 ;;
             quit) return 3 ;;
             pick) case "$UI_ARG" in
+                    strata) if [ "$(app_pick files)" = strata ]; then app_set files "$files_other"; else app_set files strata; fi ;;
+                    vessel) OPT_VESSEL=$([ "$OPT_VESSEL" = true ] && echo false || echo true); WIZ_PKG_KEY="" ;;
                     wallpapers) WALLPAPERS=$(wiz_next "$WALLPAPERS" random more full none) ;;
                     replace) OPT_REPLACE_SHELLS=$([ "$OPT_REPLACE_SHELLS" = true ] && echo false || echo true) ;;
                     sddm)
@@ -398,7 +428,7 @@ declare -A WIZ_MISSING=() WIZ_HASBIN=() WIZ_APP_HERE=()
 WIZ_PKGS=()
 WIZ_BIN_KNOWN=false
 wiz_pkg_gather() {
-    local key="$DESKTOP $OPT_SDDM ${APP_PICK[*]}"
+    local key="$DESKTOP $OPT_SDDM ${OPT_VESSEL:-false} ${APP_PICK[*]}"
     [ "$key" = "$WIZ_PKG_KEY" ] && return 0
     ui_send busy "Looking at what's installed" || return 1
     local names=() p missing_raw got=()
@@ -509,6 +539,7 @@ wiz_review() {
             case "$SDDM_LOOK" in mono) look="Monochrome" ;; colours) look="Your colours" ;; black) look="Black" ;; *) look="Your wallpaper" ;; esac
             row kv "" "Login screen" "$(T "{}, on {}" "$look" "$([ "$SDDM_WAYLAND" = true ] && echo Wayland || echo X11)")"
         else row kv "" "Login screen" "Off"; fi
+        [ "${OPT_VESSEL:-false}" = true ] && row kv "" "Vessel" "On"
         row kv "" "Wallpapers" "$(wp_name)"
         [ -n "${OTHER_SHELLS_FOUND:-}" ] && row kv "" "Other shells" "$([ "$OPT_REPLACE_SHELLS" = true ] && echo Remove || echo Keep)"
         [ "$(hdmi_target)" != none ] && [ "$OPT_HDMI" = true ] && row kv "" "HDMI scaling for TVs" "On"

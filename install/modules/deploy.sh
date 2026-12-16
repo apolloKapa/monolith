@@ -33,6 +33,10 @@ deploy_shell() {
     # a copy of the installer, so `monolith install` works without the repo around
     cp -r "$project_root/install" "$SHELL_HOME/install"
     printf 'REPO_SLUG="%s"\nMONOLITH_BRANCH="%s"\n' "$REPO_SLUG" "$MONOLITH_BRANCH" > "$SHELL_HOME/install/source.env"
+    # (Strata's own installer: `monolith strata install`, Settings → Extras → Strata)
+    cp "$project_root/monolith/native/strata/get.sh" "$SHELL_HOME/install/strata-get.sh" 2>/dev/null || true
+    # (Vessel's: `monolith vessel install`, Settings → Extras → Vessel)
+    cp "$project_root/monolith/native/vessel/get.sh" "$SHELL_HOME/install/vessel-get.sh" 2>/dev/null || true
     # Monolith's niri keymap, which Hyprland's key layout is made from (modules/hyprland.sh)
     cp "$project_root/config/niri/config/keybinds.kdl" "$SHELL_HOME/install/niri-keybinds.kdl" 2>/dev/null || true
     chmod +x "$SHELL_HOME"/bin/* "$SHELL_HOME"/install/*.sh "$SHELL_HOME"/shell/scripts/*

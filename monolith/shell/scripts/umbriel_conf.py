@@ -59,6 +59,7 @@ KNOWN = {
     "appearance.border_width": 2, "appearance.corner_radius": 10, "appearance.shadow.enabled": True,
     "colors.border.focused": "#7aa3ffff", "colors.border.unfocused": "#292933ff",
     "layout.gap": 8, "animation.enabled": True,
+    "layout.mode": "scrolling", "input.tiled_edge_resize": False, "appearance.title_bar.mode": "off",
     # (Settings → Animations → Workspace switching: "" leaves Umbriel's own as it is; "slide" its
     # slide on that spring, "fade" a crossfade that many ms long (Monolith's shader), "off" at once)
     "monolith.ws.style": "", "monolith.ws.curve": "spring:1,900", "monolith.ws.ms": 300,

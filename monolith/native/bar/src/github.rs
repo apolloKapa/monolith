@@ -14,11 +14,12 @@ use crate::draw::Painter;
 #[derive(Clone, Debug, Default)]
 pub struct Day { pub date: String, pub count: u64, pub level: u8 }
 
-/// what's known: for whom, the days (oldest first), the total, when it was read, and whether it failed
+/// what's known: for whom, the days (oldest first), the total, when to ask again, whether the
+/// last ask failed and whether a read for this user has come in at all
 #[derive(Default)]
-struct Got { user: String, days: Vec<Day>, total: u64, at: Option<Instant>, failed: bool, asking: bool }
+struct Got { user: String, days: Vec<Day>, total: u64, next: Option<Instant>, failed: bool, asking: bool, loaded: bool }
 
-static GOT: Mutex<Got> = Mutex::new(Got { user: String::new(), days: Vec::new(), total: 0, at: None, failed: false, asking: false });
+static GOT: Mutex<Got> = Mutex::new(Got { user: String::new(), days: Vec::new(), total: 0, next: None, failed: false, asking: false, loaded: false });
 
 /// whose contributions to show (Settings → Desktop → GitHub widget): GitHub's own rules for a name
 fn user() -> String {
@@ -26,40 +27,67 @@ fn user() -> String {
     if !u.is_empty() && u.len() <= 39 && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { u } else { String::new() }
 }
 
+/// what the widget shows: the days, the total, whether the last ask failed, for whom, and whether
+/// they've been read for them (not: still loading, or failed before any came in)
+pub struct Seen { pub days: Vec<Day>, pub total: u64, pub failed: bool, pub user: String, pub loaded: bool }
+
+/// a read that came in: its days and total, None when the answer wasn't GitHub's list at all (an
+/// error page, another shape): an empty list is a year with none, not "Loading…" for good (#509)
+fn parse(v: &serde_json::Value) -> Option<(Vec<Day>, u64)> {
+    let list = v["contributions"].as_array()?;
+    let days: Vec<Day> = list.iter().map(|d| Day {
+        date: d["date"].as_str().unwrap_or("").to_string(),
+        count: d["count"].as_u64().unwrap_or(0),
+        level: d["level"].as_u64().unwrap_or(0).min(4) as u8,
+    }).collect();
+    let total = v["total"]["lastYear"].as_u64().unwrap_or_else(|| days.iter().map(|d| d.count).sum());
+    Some((days, total))
+}
+
 /// the days known for the user set now (asked for on a thread when there are none yet or they're
-/// half an hour old); (days, total, failed). Something new: GEN goes up, the widget draws again
-pub fn days() -> (Vec<Day>, u64, bool, String) {
+/// half an hour old). Something new: GEN goes up, the widget draws again
+pub fn days() -> Seen {
     let u = user();
+    // (the half-hour's ask is its own: GEN goes up when one is due, so the widget draws and asks.
+    // It was only looked at when the widget was drawn, and a desktop nothing else changed on
+    // never asked again (#507))
+    static TICK: std::sync::Once = std::sync::Once::new();
+    TICK.call_once(|| { std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(60));
+        let due = GOT.lock().map(|g| !g.asking && !g.user.is_empty() && g.next.is_some_and(|t| Instant::now() >= t)).unwrap_or(false);
+        if due { GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+    }); });
     let mut g = GOT.lock().unwrap_or_else(|e| e.into_inner());
-    let stale = g.user != u || g.at.is_none_or(|t| t.elapsed() > Duration::from_secs(1800));
+    let stale = g.user != u || g.next.is_none_or(|t| Instant::now() >= t);
     if !u.is_empty() && stale && !g.asking {
         g.asking = true;
         let who = u.clone();
         std::thread::spawn(move || {
             let url = format!("https://github-contributions-api.jogruber.de/v4/{who}?y=last");
             let out = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "15", &url]).output();
-            let parsed = out.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
+            let parsed = out.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).and_then(|v| parse(&v));
             let mut g = GOT.lock().unwrap_or_else(|e| e.into_inner());
             g.asking = false;
-            g.at = Some(Instant::now());
+            // (another user's days are never kept under this name: a failed first ask for a new
+            // name showed the old one's chart under it (#506))
+            if g.user != who { g.days.clear(); g.total = 0; g.loaded = false; }
             g.user = who;
             match parsed {
-                Some(v) => {
-                    g.days = v["contributions"].as_array().into_iter().flatten().map(|d| Day {
-                        date: d["date"].as_str().unwrap_or("").to_string(),
-                        count: d["count"].as_u64().unwrap_or(0),
-                        level: d["level"].as_u64().unwrap_or(0).min(4) as u8,
-                    }).collect();
-                    g.total = v["total"]["lastYear"].as_u64().unwrap_or_else(|| g.days.iter().map(|d| d.count).sum());
+                Some((days, total)) => {
+                    g.days = days;
+                    g.total = total;
                     g.failed = false;
+                    g.loaded = true;
+                    g.next = Some(Instant::now() + Duration::from_secs(1800));
                 }
-                None => { g.failed = true; }
+                // (a failure asks again in two minutes, not half an hour (#508))
+                None => { g.failed = true; g.next = Some(Instant::now() + Duration::from_secs(120)); }
             }
             GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });
     }
-    if g.user != u { return (Vec::new(), 0, false, u); }
-    (g.days.clone(), g.total, g.failed, u)
+    if g.user != u { return Seen { days: Vec::new(), total: 0, failed: false, user: u, loaded: false }; }
+    Seen { days: g.days.clone(), total: g.total, failed: g.failed, user: u, loaded: g.loaded }
 }
 
 /// goes up when new days come in (the widget's drawing depends on it)
@@ -72,7 +100,7 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &cr
     crate::faces::plate(p, pm, 0.0, 0.0, w, h, s, n, 22.0);
     let c = &p.colors;
     let (text, sub, accent) = (c.text, c.dim, c.accent);
-    let (days, total, failed, u) = days();
+    let Seen { days, total, failed, user: u, loaded } = days();
     let pad = 18.0 * s;
     crate::cc::glyph_f(p, pm, "commit", (pad + 9.0 * s) / s, (pad + 9.0 * s) / s, 18.0, accent, s, true);
     let name = if u.is_empty() { "Set your GitHub name in Settings" } else { u.as_str() };
@@ -81,7 +109,7 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &cr
     let (gx, gy) = (pad, pad + 30.0 * s);
     let (gw, gh) = (w - 2.0 * pad, h - gy - pad - bottom_room);
     if days.is_empty() {
-        let msg = if u.is_empty() { "" } else if failed { "Couldn't reach GitHub" } else { "Loading…" };
+        let msg = if u.is_empty() { "" } else if loaded { "No contributions in the last year" } else if failed { "Couldn't reach GitHub" } else { "Loading…" };
         let mw = p.width(msg, 12.0 * s);
         p.text(pm, msg, (w - mw) / 2.0, gy + gh / 2.0, 12.0 * s, sub, false);
         return;
@@ -91,17 +119,7 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &cr
     let cell = (gh / (7.0 + 6.0 * 0.22)).min(16.0 * s).max(3.0 * s);
     let gap = cell * 0.22;
     let weeks_fit = (((gw + gap) / (cell + gap)).floor() as usize).max(1);
-    // (the days from the first Sunday of the weeks that fit)
-    let first_dow = weekday(&days[0].date);
-    let mut cols: Vec<[Option<&Day>; 7]> = Vec::new();
-    let mut col = [None; 7];
-    let mut dow = first_dow;
-    for d in &days {
-        col[dow] = Some(d);
-        dow += 1;
-        if dow == 7 { cols.push(col); col = [None; 7]; dow = 0; }
-    }
-    if dow > 0 { cols.push(col); }
+    let cols = weeks(&days);
     let shown = &cols[cols.len().saturating_sub(weeks_fit)..];
     let total_w = shown.len() as f32 * (cell + gap) - gap;
     let x0 = gx + (gw - total_w).max(0.0);
@@ -114,6 +132,34 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &cr
     }
     let t = format!("{total} contributions in the last year");
     p.text(pm, &t, pad, h - pad - 8.0 * s, 12.0 * s, sub, false);
+}
+
+/// the days in calendar weeks, Sunday first, oldest week first (the last one as far as it's got).
+/// Each day in its week's column and its weekday's row, by its own date: they were laid one after
+/// another from the first one's weekday, and a day missing moved every later one a row (#510).
+/// The Cyber face's grid too: it took whole sevens from the end, and the days changed rows every
+/// day (#513)
+pub fn weeks(days: &[Day]) -> Vec<[Option<&Day>; 7]> {
+    let mut cols: Vec<[Option<&Day>; 7]> = Vec::new();
+    let Some(d0) = days.first() else { return cols };
+    let first = day_number(&d0.date).map(|n| n - weekday(&d0.date) as i64);
+    for (k, d) in days.iter().enumerate() {
+        let at = match (first, day_number(&d.date)) { (Some(f), Some(n)) if n >= f => (n - f) as usize, _ => k + weekday(&d0.date) };
+        let (c, r) = (at / 7, at % 7);
+        if c > 800 { continue; }
+        while cols.len() <= c { cols.push([None; 7]); }
+        cols[c][r] = Some(d);
+    }
+    cols
+}
+
+/// "YYYY-MM-DD" as a count of days (days from 1 March of year 0: only differences matter)
+fn day_number(date: &str) -> Option<i64> {
+    let p: Vec<i64> = date.split('-').filter_map(|x| x.parse().ok()).collect();
+    let [y, m, d] = p.as_slice() else { return None };
+    if !(1..=12).contains(m) || !(1..=31).contains(d) { return None; }
+    let (y, m) = if *m < 3 { (y - 1, m + 9) } else { (*y, m - 3) };
+    Some(365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 1)
 }
 
 /// the day of the week of "YYYY-MM-DD" (0 Sunday)
@@ -133,5 +179,9 @@ mod tests {
         assert_eq!(super::weekday("2026-12-02"), 3, "a Wednesday");
         assert_eq!(super::weekday("2024-02-29"), 4, "a Thursday");
         assert_eq!(super::weekday("2000-01-01"), 6, "a Saturday");
+        let n = |d: &str| super::day_number(d).unwrap();
+        assert_eq!(n("2026-03-01") - n("2026-02-28"), 1);
+        assert_eq!(n("2024-03-01") - n("2024-02-28"), 2, "a leap year");
+        assert_eq!(n("2027-01-01") - n("2026-12-31"), 1);
     }
 }

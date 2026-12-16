@@ -80,8 +80,12 @@ impl Cursor {
     }
 
     /// whether the picture changes by itself (a busy pointer's frames): the screen keeps drawing
+    /// (frames that never come (no time to any): still. One with several kept every screen
+    /// drawing for a picture that never changed (#424))
     pub fn animated(&self, name: &str, scale: u32) -> bool {
-        nearest_images(self.size * scale, self.set(name)).nth(1).is_some()
+        let images = self.set(name);
+        let n = nearest_images(self.size * scale, images).count();
+        n > 1 && nearest_images(self.size * scale, images).map(|i| i.delay).sum::<u32>() > 0
     }
 }
 
@@ -92,9 +96,9 @@ fn nearest_images(size: u32, images: &[Image]) -> impl Iterator<Item = &Image> {
         .min_by_key(|image| (size as i32 - image.size as i32).abs())
         .unwrap();
 
-    images
-        .iter()
-        .filter(move |image| image.width == nearest_image.width && image.height == nearest_image.height)
+    // (the frames of that size, by the size they're made for: two sizes drawn on the same canvas
+    // took turns as one animation, and a size's frames of other dimensions were left out (#423))
+    images.iter().filter(move |image| image.size == nearest_image.size)
 }
 
 fn frame(mut millis: u32, size: u32, images: &[Image]) -> &Image {
@@ -136,6 +140,37 @@ fn load_icon(theme: &CursorTheme, name: &str) -> Result<Vec<Image>, Error> {
 mod tests {
     use super::*;
     use smithay::input::pointer::CursorIcon;
+
+    fn img(size: u32, w: u32, delay: u32, px: u8) -> Image {
+        Image { size, width: w, height: w, xhot: 0, yhot: 0, delay, pixels_rgba: vec![px; (w * w * 4) as usize], pixels_argb: vec![] }
+    }
+
+    /// the hand, the text beam and a resize arrow are other pictures than the arrow, from a
+    /// theme that has them (run where MONOLITH_CURSOR_TEST names one; the pictures compared)
+    #[test]
+    fn shapes_are_their_own_pictures() {
+        let Ok(theme) = std::env::var("MONOLITH_CURSOR_TEST") else { return };
+        std::env::set_var("XCURSOR_THEME", &theme);
+        std::env::set_var("XCURSOR_SIZE", "22");
+        let mut c = Cursor::load();
+        use smithay::input::pointer::CursorIcon;
+        let arrow = c.frame_at("default", 1, Duration::ZERO).1.pixels_rgba.clone();
+        for icon in [CursorIcon::Pointer, CursorIcon::Text, CursorIcon::EwResize, CursorIcon::Grab, CursorIcon::NotAllowed] {
+            c.want(icon);
+            let px = &c.frame_at(icon.name(), 1, Duration::ZERO).1.pixels_rgba;
+            assert!(*px != arrow, "{} is the arrow's picture", icon.name());
+        }
+    }
+
+    /// frames by the size they're for, and frames with no time still (#423, #424)
+    #[test]
+    fn frames_by_nominal_size() {
+        let set = vec![img(24, 32, 50, 1), img(48, 32, 50, 2), img(24, 40, 50, 3)];
+        let got: Vec<u8> = nearest_images(24, &set).map(|i| i.pixels_rgba[0]).collect();
+        assert_eq!(got, vec![1, 3]);
+        let c = Cursor { sets: vec![("default".into(), vec![img(24, 32, 0, 1), img(24, 32, 0, 2)])], theme: CursorTheme::load("default"), size: 24 };
+        assert!(!c.animated("default", 1));
+    }
 
     #[test]
     fn a_named_shape_is_its_own_picture() {

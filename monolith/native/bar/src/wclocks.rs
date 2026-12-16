@@ -30,10 +30,15 @@ fn word_at(w: &str) -> Option<(usize, usize, usize)> {
     })
 }
 
-/// the words that say the time, to the nearest five minutes
+/// the five minutes the time is in (10:04 is 10:00): the word clocks' rule, the bar's too, and the
+/// minutes past it as the dots. Rounded to the nearest, 10:03 and 10:04 were "five past" with no
+/// dot lit, and the bar (by the second) could say another time than the widget (#479, #480)
+pub fn five_mark(m: u32) -> (u32, u32) { (m / 5 * 5 % 60, m % 5) }
+
+/// the words that say the time, in five minutes (five_mark)
 fn time_words(h: u32, m: u32) -> Vec<&'static str> {
-    let m5 = ((m + 2) / 5 * 5) % 60;
-    let hr = if (m + 2) / 5 * 5 >= 60 || m5 > 30 { (h + 1) % 12 } else { h % 12 };
+    let m5 = five_mark(m).0;
+    let hr = if m5 > 30 { (h + 1) % 12 } else { h % 12 };
     let mut v = vec!["IT", "IS"];
     match m5 {
         0 => {}
@@ -75,8 +80,7 @@ pub fn words(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
         }
     });
     // (the minutes past the five: four dots in the corners, as word clocks have)
-    let extra = n.hms.1 % 5;
-    let extra = if extra >= 3 { 0 } else { extra };
+    let extra = five_mark(n.hms.1).1;
     let d = cell * 0.12;
     let e = inset * 0.5;
     for (i, (cx, cy)) in [(e, e), (w - e, e), (w - e, h - e), (e, h - e)].into_iter().enumerate() {
@@ -308,4 +312,19 @@ pub fn day(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now)
         }
         circle(pm, bx + bw * frac, bar_y + bar_h / 2.0, bar_h * 0.95, main);
     });
+}
+
+#[cfg(test)]
+mod words_test {
+    #[test]
+    fn the_five_minutes_and_the_dots() {
+        // (10:03 and 10:04: ten o'clock and three, four dots; 10:05 five past with none (#479))
+        assert_eq!(super::five_mark(3), (0, 3));
+        assert_eq!(super::five_mark(4), (0, 4));
+        assert_eq!(super::five_mark(5), (5, 0));
+        assert_eq!(super::five_mark(59), (55, 4));
+        assert!(super::time_words(10, 4).contains(&"OCLOCK"));
+        assert!(super::time_words(10, 35).contains(&"ELEVEN"));
+        assert!(super::time_words(10, 34).contains(&"TEN"));
+    }
 }

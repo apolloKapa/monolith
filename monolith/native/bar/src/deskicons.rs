@@ -75,7 +75,17 @@ fn folder_from(dirs: &str, home: &str) -> Option<PathBuf> {
 pub fn trash_dir() -> PathBuf {
     std::env::var("XDG_DATA_HOME").ok().filter(|x| !x.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("Trash/files")
 }
-pub fn trash_count() -> usize { std::fs::read_dir(trash_dir()).map(|d| d.count()).unwrap_or(0) }
+/// what's in the Trash: the home one's and each drive's own (.Trash-<uid>, .Trash/<uid>), as
+/// "Empty the Trash" (gio) empties them all. Only the home one was counted: a drive's trashed files
+/// left the Trash looking empty, with no Empty in its menu (#284)
+pub fn trash_count() -> usize {
+    let uid = unsafe { libc::getuid() };
+    let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    let drives = mounts.lines().filter_map(|l| l.split_whitespace().nth(1)).map(|m| m.replace("\\040", " ")).filter(|m| m != "/" && !m.starts_with("/proc") && !m.starts_with("/sys") && !m.starts_with("/dev") && !m.starts_with("/run/user"))
+        .flat_map(|m| [PathBuf::from(&m).join(format!(".Trash-{uid}/files")), PathBuf::from(&m).join(format!(".Trash/{uid}/files"))]);
+    let mut seen = HashSet::new();
+    std::iter::once(trash_dir()).chain(drives).filter(|d| seen.insert(d.clone())).map(|d| std::fs::read_dir(d).map(|d| d.count()).unwrap_or(0)).sum()
+}
 
 /// A shortcut is run only when it's yours to run: marked executable (as KDE and GNOME ask), or
 /// one of the system's own app files (a link to it, or the file itself). A .desktop file that
@@ -105,13 +115,16 @@ fn link_of(text: &str) -> Option<(String, String, String)> {
 }
 
 /// what's on the desktop: Home and the Trash (when wanted), then the folder's own, folders
-/// first, each kind by name. Hidden files are left out. No cells yet (`place`)
-pub fn scan(dir: &Path, o: &Opts) -> Vec<Item> {
+/// first, each kind by name. Hidden files are left out. No cells yet (`place`). And whether the
+/// folder was read: one that couldn't be (for a moment) isn't an empty desktop to keep (#293)
+pub fn scan(dir: &Path, o: &Opts) -> (Vec<Item>, bool) {
+    let read = std::fs::read_dir(dir);
+    let whole = match &read { Ok(_) => true, Err(e) => e.kind() == std::io::ErrorKind::NotFound };
     let mut out = Vec::new();
     if o.home { out.push(Item { key: ":home".into(), path: home(), label: "Home".into(), kind: Kind::Home, icon: String::new(), cell: (0, 0) }); }
     if o.trash { out.push(Item { key: ":trash".into(), path: trash_dir(), label: "Trash".into(), kind: Kind::Trash, icon: String::new(), cell: (0, 0) }); }
     let mut own = Vec::new();
-    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    for f in read.into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().to_string();
         if name.starts_with('.') || name.ends_with('~') || name.ends_with(".part") { continue; }
         let path = f.path();
@@ -127,26 +140,29 @@ pub fn scan(dir: &Path, o: &Opts) -> Vec<Item> {
     }
     own.sort_by_key(|i| (i.kind != Kind::Folder, i.label.to_lowercase(), i.key.clone()));
     out.extend(own);
-    out
+    (out, whole)
 }
 
 /// Each item its cell: the one kept for it when that's on the grid and free, else the first
-/// free one, down each column from the left (Windows' order). More items than cells: the last
-/// ones share the last cell rather than go off the screen. `blocked`: cells a widget covers, where
-/// an icon goes only if you put it there yourself (or there's no room left anywhere else)
-pub fn place(items: &mut [Item], saved: &HashMap<String, (u32, u32)>, cols: u32, rows: u32, blocked: &HashSet<(u32, u32)>) {
+/// free one, down each column from the left (Windows' order). More items than cells: the ones
+/// with no cell are given back (shown as one "N more" icon: they were stacked in the last cell,
+/// one hiding the next (#294)). `blocked`: cells a widget covers, where an icon goes only if you
+/// put it there yourself (or there's no room left anywhere else)
+pub fn place(items: &mut [Item], saved: &HashMap<String, (u32, u32)>, cols: u32, rows: u32, blocked: &HashSet<(u32, u32)>) -> Vec<usize> {
     let (cols, rows) = (cols.max(1), rows.max(1));
     let mut taken: HashSet<(u32, u32)> = HashSet::new();
     let mut loose = Vec::new();
     for (i, it) in items.iter_mut().enumerate() {
         match saved.get(&it.key) { Some(&c) if c.0 < cols && c.1 < rows && taken.insert(c) => it.cell = c, _ => loose.push(i) }
     }
+    let mut over = Vec::new();
     for i in loose {
         let both: HashSet<(u32, u32)> = taken.union(blocked).copied().collect();
-        let c = first_free(&both, cols, rows).or_else(|| first_free(&taken, cols, rows)).unwrap_or((cols - 1, rows - 1));
+        let Some(c) = first_free(&both, cols, rows).or_else(|| first_free(&taken, cols, rows)) else { items[i].cell = (cols - 1, rows - 1); over.push(i); continue };
         taken.insert(c);
         items[i].cell = c;
     }
+    over
 }
 fn first_free(taken: &HashSet<(u32, u32)>, cols: u32, rows: u32) -> Option<(u32, u32)> {
     (0..cols).flat_map(|c| (0..rows).map(move |r| (c, r))).find(|c| !taken.contains(c))
@@ -359,6 +375,19 @@ pub fn to_trash(paths: &[PathBuf]) -> bool {
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     c.status().is_ok_and(|s| s.success())
 }
+/// files to the Trash off the shell's thread; what couldn't go is said, and given back to be
+/// selected again. It was all let go of unsaid (#285)
+pub fn trash_files(paths: Vec<PathBuf>) {
+    std::thread::spawn(move || {
+        if to_trash(&paths) { return; }
+        let left: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists() || p.is_symlink()).collect();
+        if left.is_empty() { return; }
+        let names: Vec<String> = left.iter().take(3).map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).collect();
+        let more = if left.len() > 3 { format!(" (+{})", left.len() - 3) } else { String::new() };
+        crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-error", crate::i18n::tr("Couldn't move to the Trash"), &format!("{}{more}", names.join(", "))]).spawn());
+        tell(Msg::Left(left));
+    });
+}
 pub fn empty_trash() {
     let mut c = std::process::Command::new("gio");
     c.args(["trash", "--empty"]);
@@ -383,12 +412,22 @@ fn uri_path(p: &str) -> String {
 
 /// a name not yet in the folder: "New folder", "New folder 2"…
 pub fn free_name(dir: &Path, base: &str) -> String {
-    (1..).map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") }).find(|n| !dir.join(n).exists()).unwrap_or_else(|| base.to_string())
+    // (a link to nothing has the name too: exists() said it was free, and New folder failed on it
+    // each time (#288))
+    (1..).map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") }).find(|n| !dir.join(n).exists() && !dir.join(n).is_symlink()).unwrap_or_else(|| base.to_string())
 }
 pub fn new_folder(dir: &Path) -> Option<String> {
     let _ = std::fs::create_dir_all(dir);
-    let name = free_name(dir, "New folder");
-    std::fs::create_dir(dir.join(&name)).ok().map(|_| name)
+    // (taken meanwhile: the next free name tried)
+    for _ in 0..8 {
+        let name = free_name(dir, "New folder");
+        match std::fs::create_dir(dir.join(&name)) {
+            Ok(()) => return Some(name),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 /// A new name for a file, when it's one a file can have here: not empty, no / in it, not . or
@@ -403,16 +442,19 @@ pub fn rename(path: &Path, to: &str) -> Option<String> {
 }
 
 /// what the watcher and the picture reader tell the shell
-pub enum Msg { Changed, Thumb(String, u32, Vec<u8>) }
+pub enum Msg { Changed, Thumb(String, String, u32, Vec<u8>), Left(Vec<PathBuf>) }
 pub static FEED: OnceLock<Mutex<calloop::channel::Sender<Msg>>> = OnceLock::new();
 fn tell(m: Msg) -> bool { FEED.get().and_then(|f| f.lock().ok().map(|f| f.send(m).is_ok())).unwrap_or(false) }
 
 /// a picture file read small, off the shell's own thread (a photo takes a moment)
-pub fn thumb(key: String, path: PathBuf, px: u32) {
+/// (`stamp`: the file's change time it was asked for, said back: an older reading that comes in
+/// late isn't put over a newer one (#290))
+pub fn thumb(key: String, stamp: String, path: PathBuf, px: u32) {
     std::thread::spawn(move || {
         // (nothing huge: a picture of the sky from a telescope isn't read for an icon)
-        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(u64::MAX) > 64 * 1024 * 1024 { return; }
-        if let Some(v) = crate::wall::render(&path, px, px) { tell(Msg::Thumb(key, px, v)); }
+        // (none made (too big, unreadable): said, so the old file's picture isn't left on it (#291))
+        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(u64::MAX) > 64 * 1024 * 1024 { tell(Msg::Thumb(key, stamp, 0, Vec::new())); return; }
+        match crate::wall::render(&path, px, px) { Some(v) => { tell(Msg::Thumb(key, stamp, px, v)); } None => { tell(Msg::Thumb(key, stamp, 0, Vec::new())); } }
     });
 }
 
@@ -427,19 +469,27 @@ pub fn watch() {
         if fd < 0 { return; }
         let mask = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE | libc::IN_ATTRIB;
         let mut buf = [0u8; 4096];
+        let mut had = [-2i32; 2];
         loop {
             // (added again each round: a folder made after the shell started is caught, one
             // taken away and made anew too. Adding one already watched changes nothing)
             let mut any = false;
-            for d in [folder(), trash_dir()] {
+            let mut fresh = false;
+            for (k, d) in [folder(), trash_dir()].into_iter().enumerate() {
                 use std::os::unix::ffi::OsStrExt;
                 let Ok(c) = std::ffi::CString::new(d.as_os_str().as_bytes()) else { continue };
-                if unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) } >= 0 { any = true; }
+                let wd = unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) };
+                if wd >= 0 { any = true; }
+                // (a folder watched now that wasn't (made since, or made anew): looked at at once,
+                // what was put in it before the watch is shown (#295))
+                if wd >= 0 && wd != had[k] && had[k] != -2 { fresh = true; }
+                had[k] = if wd >= 0 { wd } else { -1 };
             }
+            if fresh && !tell(Msg::Changed) { break; }
             if !any { std::thread::sleep(std::time::Duration::from_secs(5)); if !tell(Msg::Changed) { break; } continue; }
             let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-            // (woken every half minute all the same, for a folder that wasn't there before)
-            let n = unsafe { libc::poll(&mut p, 1, 30_000) };
+            // (woken all the same for a folder that isn't there yet: every 5 s then, else 30)
+            let n = unsafe { libc::poll(&mut p, 1, if had.contains(&-1) { 5_000 } else { 30_000 }) };
             if n <= 0 { continue; }
             std::thread::sleep(std::time::Duration::from_millis(150));
             while unsafe { libc::poll(&mut p, 1, 0) } > 0 { if unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } <= 0 { break; } }
@@ -492,8 +542,10 @@ mod tests {
         let cells: HashSet<(u32, u32)> = items.iter().map(|i| i.cell).collect();
         assert_eq!(cells.len(), 5);
         // (more icons than cells: none off the grid)
-        place(&mut items, &HashMap::new(), 2, 2, &HashSet::new());
+        let over = place(&mut items, &HashMap::new(), 2, 2, &HashSet::new());
         assert!(items.iter().all(|i| i.cell.0 < 2 && i.cell.1 < 2));
+        // (the one with no cell is given back, for the "N more" icon (#294))
+        assert_eq!(over.len(), 1);
     }
 
     /// let go over a taken cell, an icon lands in the nearest free one
@@ -581,13 +633,13 @@ mod tests {
         let entry = "[Desktop Entry]\nType=Application\nName=Paint\nExec=paint %f\nIcon=paint\n";
         std::fs::write(dir.join("paint.desktop"), entry).unwrap();
         let o = Opts { on: true, size: 48, home: true, trash: false, screen: String::new() };
-        let found = scan(&dir, &o);
+        let (found, _) = scan(&dir, &o);
         assert_eq!(found[0].kind, Kind::Home);
         let paint = found.iter().find(|i| i.key == "paint.desktop").unwrap();
         assert_eq!((paint.kind.clone(), paint.label.as_str()), (Kind::File, "paint.desktop"));
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir.join("paint.desktop"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let found = scan(&dir, &o);
+        let (found, _) = scan(&dir, &o);
         let paint = found.iter().find(|i| i.key == "paint.desktop").unwrap();
         assert_eq!((paint.kind.clone(), paint.label.as_str(), paint.icon.as_str()), (Kind::App { exec: "paint %f".into(), terminal: false }, "Paint", "paint"));
         // (folders first, then by name)

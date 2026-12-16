@@ -88,15 +88,16 @@ pub struct Win {
     pub want_size: bool,
     /// the size it asked for or had last (a floating or drifting window keeps it)
     pub natural: Size<i32, Logical>,
-    /// Desktop mode (desk.rs): whether it floated, and where, before it came on (None: off)
-    pub desk_was: Option<(bool, Option<Rectangle<i32, Logical>>)>,
+    /// Desktop mode (desk.rs): whether it floated, and where, and whether it was maximised (the
+    /// size to go back to), before it came on (None: off)
+    pub desk_was: Option<(bool, Option<Rectangle<i32, Logical>>, Option<Size<i32, Logical>>)>,
     /// Desktop mode: its place waits for the size it picks itself
     pub desk_wait: bool,
     /// where it was on the desktop when Desktop mode went off (back there when it comes on)
     pub desk_rect: Option<Rectangle<i32, Logical>>,
     /// Desktop mode: snapped to a half or a quarter of its screen, and the size it had before
-    /// (dragged away, it gets it back)
-    pub desk_snapped: Option<Size<i32, Logical>>,
+    /// (dragged away, it gets it back), and which part (taken again when the screen changes)
+    pub desk_snapped: Option<(Size<i32, Logical>, crate::desk::Snap)>,
 }
 
 impl Win {
@@ -193,15 +194,24 @@ impl Node {
     }
     /// the split holding this window as one of its two parts: its ratio moved by `d` (the window's
     /// own part grows with a positive d)
-    fn grow(&mut self, id: u64, d: f64) -> bool {
+    /// (by the leaves shown: a split whose other side is all hidden isn't seen, so the one
+    /// above it is the window's)
+    fn grow(&mut self, id: u64, d: f64, shown: &[u64]) -> bool {
         if let Node::Split { ratio, a, b } = self {
-            let in_a = matches!(**a, Node::Leaf(i) if i == id);
-            let in_b = matches!(**b, Node::Leaf(i) if i == id);
+            let seen = |n: &Node| {
+                let mut v = Vec::new();
+                n.ids(&mut v);
+                v.retain(|i| shown.contains(i));
+                v
+            };
+            let (sa, sb) = (seen(a), seen(b));
+            let in_a = sa == [id] && !sb.is_empty();
+            let in_b = sb == [id] && !sa.is_empty();
             if in_a || in_b {
                 *ratio = (*ratio + if in_a { d } else { -d }).clamp(0.1, 0.9);
                 return true;
             }
-            return a.grow(id, d) || b.grow(id, d);
+            return a.grow(id, d, shown) || b.grow(id, d, shown);
         }
         false
     }
@@ -289,6 +299,9 @@ impl Ws {
         }
     }
 
+    /// (a window minimised, floating for a while (Desktop mode, Super+R) or hidden by Show
+    /// Desktop keeps its leaf, and the splits their sizes: only one gone from the workspace leaves
+    /// the tree. They were taken out, and came back into new splits at half and half (#144, #395))
     fn sync_tree(&mut self) {
         let want = self.tiled_ids(Mode::Hypr);
         let mut tree = self.tree.take();
@@ -296,7 +309,7 @@ impl Ws {
         if let Some(t) = &tree {
             t.ids(&mut have);
         }
-        for id in have.iter().filter(|i| !want.contains(i)) {
+        for id in have.iter().filter(|i| !self.wins.iter().any(|w| w.id == **i)) {
             tree = tree.and_then(|t| t.remove(*id));
         }
         for id in want.iter().filter(|i| !have.contains(i)) {
@@ -305,6 +318,11 @@ impl Ws {
                 Some(t) => {
                     let mut ids = Vec::new();
                     t.ids(&mut ids);
+                    // (split a tile that's shown: a hidden one's half went with it)
+                    ids.retain(|i| want.contains(i));
+                    if ids.is_empty() {
+                        t.ids(&mut ids);
+                    }
                     let hint = self.split_at.take().filter(|(f, _)| ids.contains(f) && f != id);
                     let (at, first) = hint.or_else(|| self.focus.filter(|f| ids.contains(f) && f != id).map(|f| (f, false))).unwrap_or((*ids.last().unwrap(), false));
                     t.split(at, *id, first)
@@ -312,6 +330,20 @@ impl Ws {
             });
         }
         self.tree = tree;
+    }
+
+    /// the tree as it's shown: without the leaves of the windows not tiled now
+    fn shown_tree(&self) -> Option<Node> {
+        let want = self.tiled_ids(Mode::Hypr);
+        let mut tree = self.tree.clone();
+        let mut have = Vec::new();
+        if let Some(t) = &tree {
+            t.ids(&mut have);
+        }
+        for id in have.iter().filter(|i| !want.contains(i)) {
+            tree = tree.and_then(|t| t.remove(*id));
+        }
+        tree
     }
 }
 
@@ -354,6 +386,15 @@ pub struct Place {
     pub sized: bool,
     pub tiled: bool,
     pub above: bool,
+}
+
+/// a floating window's box (relative to its screen) moved and shrunk to lie wholly on a screen of
+/// this size
+pub fn fit_in(r: Rectangle<i32, Logical>, room: Size<i32, Logical>) -> Rectangle<i32, Logical> {
+    let s = Size::from((r.size.w.min(room.w).max(1), r.size.h.min(room.h).max(1)));
+    let x = r.loc.x.clamp(0, (room.w - s.w).max(0));
+    let y = r.loc.y.clamp(0, (room.h - s.h).max(0));
+    Rectangle::new((x, y).into(), s)
 }
 
 /// the floating windows (Tiling and Hypr) over the tiles, where they float: a new one in the middle
@@ -411,13 +452,17 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
                     x += w + look.gap_in;
                 }
                 let total = x - look.gap_in;
-                let f = ws.focus.and_then(|f| ids.iter().position(|i| *i == f)).unwrap_or(0);
+                // (the focused tile kept in sight; a floating one (a dialog) focused: the strip
+                // stays where it is. It went back to the first column (#145))
+                let f = ws.focus.and_then(|f| ids.iter().position(|i| *i == f));
                 let mut sc = ws.scroll;
-                if (xs[f] as f64) < sc {
-                    sc = xs[f] as f64;
-                }
-                if ((xs[f] + widths[f]) as f64) > sc + inner.size.w as f64 {
-                    sc = (xs[f] + widths[f] - inner.size.w) as f64;
+                if let Some(f) = f {
+                    if (xs[f] as f64) < sc {
+                        sc = xs[f] as f64;
+                    }
+                    if ((xs[f] + widths[f]) as f64) > sc + inner.size.w as f64 {
+                        sc = (xs[f] + widths[f] - inner.size.w) as f64;
+                    }
                 }
                 sc = sc.clamp(0.0, ((total - inner.size.w).max(0)) as f64);
                 ws.scroll = sc;
@@ -431,7 +476,7 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
         }
         Mode::Hypr => {
             ws.sync_tree();
-            if let Some(t) = &ws.tree {
+            if let Some(t) = &ws.shown_tree() {
                 let mut l = Vec::new();
                 t.place(inner, look.gap_in, &mut l);
                 for (id, r) in l {
@@ -499,7 +544,9 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
 /// the window on the given side of the focused one (focus moves there): in Tiling the strip's
 /// neighbours, else the nearest window whose middle is that way
 pub fn neighbour(places: &[Place], from: u64, dir: Dir, mode: Mode, order: &[u64]) -> Option<u64> {
-    if mode == Mode::Tiling {
+    // (the strip's order; from a floating window (a dialog), which isn't in it: by where things
+    // are on the screen, as the other modes go. It found nothing, and went to the next screen (#356))
+    if mode == Mode::Tiling && order.contains(&from) {
         let k = order.iter().position(|i| *i == from)?;
         return match dir {
             Dir::Left => k.checked_sub(1).map(|j| order[j]),
@@ -561,14 +608,15 @@ pub fn move_window(ws: &mut Ws, mode: Mode, places: &[Place], id: u64, dir: Dir)
                 return;
             }
             let Some(k) = ws.wins.iter().position(|w| w.id == id) else { return };
-            // (the next shown one that way: minimised ones are skipped over)
+            // (the next tile that way: minimised and floating ones are skipped over; a float in
+            // between took the move, and the strip looked the same (#24))
             let step: isize = match dir {
                 Dir::Left => -1,
                 Dir::Right => 1,
                 _ => return,
             };
             let mut j = k as isize + step;
-            while j >= 0 && (j as usize) < ws.wins.len() && ws.wins[j as usize].minimized {
+            while j >= 0 && (j as usize) < ws.wins.len() && (ws.wins[j as usize].minimized || ws.wins[j as usize].floating) {
                 j += step;
             }
             if j >= 0 && (j as usize) < ws.wins.len() {
@@ -586,7 +634,10 @@ pub fn move_window(ws: &mut Ws, mode: Mode, places: &[Place], id: u64, dir: Dir)
                 return;
             }
             let order = ws.tiled_ids(mode);
-            if let Some(other) = neighbour(places, id, dir, mode, &order) {
+            // (with another tile of the tree only: a floating one has no place in it, and the
+            // swap lost the tile's place and split (#146))
+            let tiles: Vec<Place> = places.iter().filter(|p| p.id == id || order.contains(&p.id)).cloned().collect();
+            if let Some(other) = neighbour(&tiles, id, dir, mode, &order).filter(|o| order.contains(o)) {
                 if let Some(t) = &mut ws.tree {
                     t.swap(id, other);
                 }
@@ -624,8 +675,9 @@ pub fn resize(ws: &mut Ws, mode: Mode, id: u64, d: f64) {
             }
         }
         Mode::Hypr => {
+            let shown = ws.tiled_ids(Mode::Hypr);
             if let Some(t) = &mut ws.tree {
-                t.grow(id, d);
+                t.grow(id, d, &shown);
             }
         }
         Mode::Drift => {}
@@ -640,6 +692,16 @@ pub fn next_width(w: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    /// a floating window from a bigger screen lands wholly on the smaller one (#19)
+    #[test]
+    fn floats_fit_a_smaller_screen() {
+        let room: Size<i32, Logical> = (1920, 1080).into();
+        let r = super::fit_in(Rectangle::new((2100, 300).into(), (800, 600).into()), room);
+        assert_eq!((r.loc.x, r.loc.y, r.size.w, r.size.h), (1120, 300, 800, 600));
+        let big = super::fit_in(Rectangle::new((-50, -20).into(), (2560, 1400).into()), room);
+        assert_eq!((big.loc.x, big.loc.y, big.size.w, big.size.h), (0, 0, 1920, 1080));
+    }
+
     use super::*;
 
     fn area() -> Rectangle<i32, Logical> {
@@ -678,6 +740,27 @@ mod tests {
         ws.focus = Some(1);
         let p = arrange(&mut ws, Mode::Tiling, area(), area(), LOOK);
         assert_eq!(p.iter().find(|x| x.id == 1).unwrap().rect.loc.x, 0);
+    }
+
+    /// a floating window between two tiles takes no part in a move (#24), and focusing it leaves
+    /// the strip where it was (#145)
+    #[test]
+    fn floats_stay_out_of_the_strip() {
+        let mut ws = ws_with(3);
+        ws.get_mut(2).unwrap().floating = true;
+        move_window(&mut ws, Mode::Tiling, &[], 1, Dir::Right);
+        let order: Vec<u64> = ws.wins.iter().filter(|w| !w.floating).map(|w| w.id).collect();
+        assert_eq!(order, vec![3, 1]);
+        let mut ws = ws_with(4);
+        ws.wins.push(Win::new(9));
+        ws.get_mut(9).unwrap().floating = true;
+        ws.focus = Some(4);
+        arrange(&mut ws, Mode::Tiling, area(), area(), LOOK);
+        let before = ws.scroll;
+        assert!(before > 0.0);
+        ws.focus = Some(9);
+        arrange(&mut ws, Mode::Tiling, area(), area(), LOOK);
+        assert_eq!(ws.scroll, before);
     }
 
     #[test]
@@ -726,6 +809,38 @@ mod tests {
         let p = arrange(&mut ws, Mode::Hypr, area(), area(), LOOK);
         assert_eq!(neighbour(&p, 1, Dir::Right, Mode::Hypr, &[]), Some(2));
         assert_eq!(neighbour(&p, 1, Dir::Left, Mode::Hypr, &[]), None);
+    }
+
+    /// a split's sizes outlive its windows being hidden (Show Desktop, Desktop mode's floating)
+    /// for a while (#144, #395)
+    #[test]
+    fn hidden_tiles_keep_their_split() {
+        let mut ws = ws_with(2);
+        arrange(&mut ws, Mode::Hypr, area(), area(), LOOK);
+        resize(&mut ws, Mode::Hypr, 1, 0.2);
+        let before = arrange(&mut ws, Mode::Hypr, area(), area(), LOOK);
+        for w in ws.wins.iter_mut() {
+            w.minimized = true;
+        }
+        assert!(arrange(&mut ws, Mode::Hypr, area(), area(), LOOK).is_empty());
+        for w in ws.wins.iter_mut() {
+            w.minimized = false;
+            w.floating = true;
+        }
+        arrange(&mut ws, Mode::Hypr, area(), area(), LOOK);
+        for w in ws.wins.iter_mut() {
+            w.floating = false;
+        }
+        assert_eq!(arrange(&mut ws, Mode::Hypr, area(), area(), LOOK), before);
+        // (one of three hidden: the other two fill its place, and growing one shows)
+        let mut ws = ws_with(3);
+        arrange(&mut ws, Mode::Hypr, area(), area(), LOOK);
+        ws.get_mut(2).unwrap().minimized = true;
+        let p = arrange(&mut ws, Mode::Hypr, area(), area(), LOOK);
+        let w3 = p.iter().find(|x| x.id == 3).unwrap().rect.size.w;
+        resize(&mut ws, Mode::Hypr, 3, 0.1);
+        let p = arrange(&mut ws, Mode::Hypr, area(), area(), LOOK);
+        assert!(p.iter().find(|x| x.id == 3).unwrap().rect.size.w > w3);
     }
 
     #[test]

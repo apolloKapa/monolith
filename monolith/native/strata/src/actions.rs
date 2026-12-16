@@ -36,34 +36,79 @@ fn file() -> PathBuf {
     util::config_dir().join("strata/actions.json")
 }
 
+/// the list as this window last read or wrote it: a save takes out what was taken out here and
+/// adds what was added here, over the list in the file now, so another window's are kept (#443)
+static KNOWN: std::sync::Mutex<Vec<Custom>> = std::sync::Mutex::new(Vec::new());
+
+/// menu items that ran and failed, to be said
+static FAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn failed() -> Vec<String> {
+    FAILED.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default()
+}
+
 pub fn load() -> Vec<Custom> {
-    let j: Value = std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    j.as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| {
-                    let on = |k: &str| v["for"].as_array().is_none_or(|f| f.iter().any(|x| x.as_str() == Some(k)));
-                    Some(Custom {
-                        name: v["name"].as_str()?.to_string(),
-                        command: v["command"].as_str()?.to_string(),
-                        patterns: v["patterns"].as_str().unwrap_or("*").to_string(),
-                        folders: on("folders"),
-                        text: on("text"),
-                        images: on("images"),
-                        audio: on("audio"),
-                        video: on("video"),
-                        other: on("other"),
-                    })
-                })
-                .collect()
+    let v = parse(&std::fs::read_to_string(file()).unwrap_or_default()).unwrap_or_default();
+    if let Ok(mut k) = KNOWN.lock() {
+        *k = v.clone();
+    }
+    v
+}
+
+/// the list in the file's text; a file that doesn't read as one is an error (#446)
+fn parse(text: &str) -> Result<Vec<Custom>, String> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let j: Value = serde_json::from_str(text).map_err(|e| format!("Your menu items file doesn't read ({e}), so it was left as it is"))?;
+    let Some(a) = j.as_array() else { return Err("Your menu items file isn't a list, so it was left as it is".into()) };
+    // (one that doesn't read is an error too: written back without it, it was lost)
+    a.iter()
+        .map(|v| {
+            let on = |k: &str| v["for"].as_array().is_none_or(|f| f.iter().any(|x| x.as_str() == Some(k)));
+            Some(Custom {
+                name: v["name"].as_str()?.to_string(),
+                command: v["command"].as_str()?.to_string(),
+                patterns: v["patterns"].as_str().unwrap_or("*").to_string(),
+                folders: on("folders"),
+                text: on("text"),
+                images: on("images"),
+                audio: on("audio"),
+                video: on("video"),
+                other: on("other"),
+            })
         })
-        .unwrap_or_default()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| "An item in your menu items file has no name or command, so the file was left as it is".to_string())
+}
+
+/// the list in the file now, less what was taken out here, with what was added here
+fn merge(ours: &[Custom], known: &[Custom], disk: Vec<Custom>) -> Vec<Custom> {
+    let mut out: Vec<Custom> = disk.into_iter().filter(|c| !known.contains(c) || ours.contains(c)).collect();
+    for c in ours {
+        if !known.contains(c) && !out.contains(c) {
+            out.push(c.clone());
+        }
+    }
+    out
 }
 
 pub fn save(all: &[Custom]) -> Result<(), String> {
     if cfg!(test) {
         return Ok(());
     }
+    let all: Vec<Custom> = all.iter().filter(|c| !c.name.trim().is_empty() && !c.command.trim().is_empty()).map(|c| Custom { name: c.name.trim().into(), command: c.command.trim().into(), patterns: c.patterns.trim().into(), ..c.clone() }).collect();
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut merged = Vec::new();
+    util::edit_file(&file(), |text| {
+        merged = merge(&all, &known, parse(&text)?);
+        Ok(Some(to_text(&merged)))
+    })?;
+    *known = merged;
+    Ok(())
+}
+
+fn to_text(all: &[Custom]) -> String {
     let v: Vec<Value> = all
         .iter()
         .filter(|c| !c.name.trim().is_empty() && !c.command.trim().is_empty())
@@ -72,11 +117,7 @@ pub fn save(all: &[Custom]) -> Result<(), String> {
             json!({ "name": c.name.trim(), "command": c.command.trim(), "patterns": c.patterns.trim(), "for": fr })
         })
         .collect();
-    let f = file();
-    if let Some(d) = f.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&f, serde_json::to_string_pretty(&Value::Array(v)).unwrap_or_default() + "\n").map_err(|e| format!("Couldn't keep them: {e}"))
+    serde_json::to_string_pretty(&Value::Array(v)).unwrap_or_default() + "\n"
 }
 
 impl Custom {
@@ -133,17 +174,71 @@ impl Custom {
     }
 
     /// started, in the folder of the first thing (or the folder itself)
-    pub fn run(&self, paths: &[PathBuf], here: &Path) -> Result<(), String> {
+    /// started; one that then fails (its program missing, an error) is said later, with the
+    /// last thing it wrote, through `failed` (#448)
+    pub fn run(&self, paths: &[PathBuf], here: &Path, ctx: &egui::Context) -> Result<(), String> {
+        use std::io::Read;
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
         let cmd = self.command_for(paths);
         let mut c = std::process::Command::new("sh");
-        c.arg("-c").arg(&cmd).current_dir(here);
-        util::spawn_detached(&mut c).map_err(|e| format!("Couldn't start “{}”: {e}", self.name))
+        c.arg("-c").arg(&cmd).current_dir(here).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut child = c.spawn().map_err(|e| format!("Couldn't start “{}”: {e}", self.name))?;
+        let (name, ctx) = (self.name.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            // (what it writes read as it comes, the last of it kept: a program that writes a lot
+            // never waits on a full pipe)
+            let mut last: Vec<u8> = Vec::new();
+            if let Some(mut err) = child.stderr.take() {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = err.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    last.extend_from_slice(&buf[..n]);
+                    if last.len() > 8192 {
+                        last.drain(..last.len() - 4096);
+                    }
+                }
+            }
+            let Ok(st) = child.wait() else { return };
+            if !st.success() && st.code().is_some() {
+                let text = String::from_utf8_lossy(&last).into_owned();
+                let said = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+                let msg = if said.is_empty() { format!("“{name}” didn't work (it ended with {})", st.code().unwrap_or(-1)) } else { format!("“{name}” didn't work: {said}") };
+                if let Ok(mut f) = FAILED.lock() {
+                    f.push(msg);
+                }
+                ctx.request_repaint();
+            }
+        });
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// another window's items kept; an edit here replaces its old one; a file that doesn't
+    /// read is an error, not an empty list (#443, #446)
+    #[test]
+    fn two_windows_items_are_both_kept() {
+        let c = |n: &str| Custom { name: n.into(), command: "true".into(), ..Default::default() };
+        let known = vec![c("a"), c("b")];
+        let ours = vec![c("a2"), c("b")];
+        let disk = vec![c("a"), c("b"), c("other")];
+        assert_eq!(merge(&ours, &known, disk), vec![c("b"), c("other"), c("a2")]);
+        assert!(parse("{ not json").is_err());
+        assert!(parse("[{\"name\": \"x\"}]").is_err());
+        assert_eq!(parse("").unwrap(), vec![]);
+    }
 
     #[test]
     fn things_are_put_in_quoted() {

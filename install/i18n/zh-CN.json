@@ -228,5 +228,15 @@
  "Enter shows the others, {} picks the next one": "按 Enter 显示其他选项，{} 选择下一个",
  "System services": "系统服务",
  "Background services: the admin password prompt (polkit), D-Bus, seatd.": "后台服务：管理员密码提示 (polkit)、D-Bus、seatd。",
- "Anything else Monolith uses that fits none of the groups above.": "Monolith 使用的、不属于以上任何一组的其他内容。"
+ "Anything else Monolith uses that fits none of the groups above.": "Monolith 使用的、不属于以上任何一组的其他内容。",
+ "Strata": "Strata",
+ "Monolith's own file manager, in your colours and icons. It converts anything: a song into a video, a video small enough to send, photos into one PDF. It opens phones and archives like folders, finds duplicates and shows what fills your disk.": "Monolith 自带的文件管理器，使用你的颜色和图标。它什么都能转换：把歌曲变成视频，把视频压到能发送的大小，把照片合成一个 PDF。它能像文件夹一样打开手机和压缩包，找出重复文件，并显示是什么占满了磁盘。",
+ "Install Strata": "安装 Strata",
+ "Installed: updated along with Monolith, and Mod+E opens it. Off: {} opens folders instead.": "已安装：随 Monolith 一起更新，Mod+E 打开它。关闭：改由 {} 打开文件夹。",
+ "On: installed, and Mod+E and your folders open in it. Off: {} is your file manager instead.": "开启：会安装它，Mod+E 和你的文件夹都在其中打开。关闭：你的文件管理器是 {}。",
+ "Vessel": "Vessel",
+ "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "Monolith 的启动器，用来运行 Steam 以外的游戏和应用，使用你的颜色和风格。它用 Proton 或 Wine 运行 Windows 游戏，每个游戏都有自己的前缀，会自动获取 GE-Proton，并记录封面和游戏时长。",
+ "Install Vessel": "安装 Vessel",
+ "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "已安装：随 Monolith 一起更新。关闭：这次保持原样。",
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "开启：会安装它，并出现在你的应用菜单中。关闭：不安装；以后可以在 设置 → 附加项 中添加。"
 }

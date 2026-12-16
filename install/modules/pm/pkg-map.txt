@@ -96,6 +96,8 @@ tumbler                   tumbler
 7zip                      7zip|p7zip                         # Strata: zip/7z/rar
 poppler                   poppler-utils                      # Strata: PDF previews
 udisks2                   none                               # Strata: drives
+gvfs-mtp                  none                               # Strata: phones (MTP)
+gvfs-gphoto2              none                               # Strata: cameras (PTP)
 ffmpegthumbnailer         ffmpegthumbnailer
 mission-center            none
 librewolf                 librewolf

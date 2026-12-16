@@ -107,7 +107,9 @@ pub fn apply() {
     // workspace time). It went to Umbriel's settings before (Bedrock answers as Umbriel), and the
     // speed picked here changed nothing)
     if crate::umbriel::bedrock() {
-        let val = niri_value(&style, &speed, &feel);
+        // (Fade (and Reduce motion): Bedrock's crossfade, as long as the shell's own fade)
+        let fade = style == "fade" || (crate::draw::reduced_motion() && style != "off");
+        let val = if fade { format!("{{ duration-ms {}; fade; }}", ms_of(Kind::Fade, &speed)) } else { niri_value(&style, &speed, &feel) };
         std::thread::spawn(move || { crate::prefs::bedrock_anim("workspace-switch", Some(&val)); });
         return;
     }

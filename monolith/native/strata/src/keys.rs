@@ -28,10 +28,14 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("new_window", "New window", "Ctrl+N"),
     ("new_tab", "New tab", "Ctrl+T"),
     ("close_tab", "Close the tab", "Ctrl+W"),
+    ("reopen_tab", "Open the closed tab again", "Ctrl+Shift+T"),
+    ("find_tab", "Find a tab", "Ctrl+Shift+A"),
     ("next_tab", "Next tab", "Ctrl+Tab, Ctrl+PageDown"),
     ("prev_tab", "Tab before", "Ctrl+Shift+Tab, Ctrl+PageUp"),
     ("other_pane", "The other folder (side by side)", "Tab"),
     ("split", "Two folders side by side", "F3"),
+    ("copy_over", "Copy to the other side (side by side)", "Shift+F5"),
+    ("move_over", "Move to the other side (side by side)", "Shift+F6"),
     ("terminal", "Terminal here", "F4"),
     ("reload", "Read again", "F5, Ctrl+R"),
     ("sidebar", "Side bar on or off", "F9"),
@@ -90,6 +94,12 @@ pub fn keys_text(set: &BTreeMap<String, String>, name: &str) -> String {
     set.get(name).cloned().unwrap_or_else(|| COMMANDS.iter().find(|c| c.0 == name).map(|c| c.2.to_string()).unwrap_or_default())
 }
 
+/// the keys set for a command that can't be read (a mistake in the settings file): they do
+/// nothing, and are said (#310)
+pub fn unreadable(set: &BTreeMap<String, String>, name: &str) -> Vec<String> {
+    keys_text(set, name).split(',').map(str::trim).filter(|t| !t.is_empty() && parse(t).is_none()).map(String::from).collect()
+}
+
 pub fn combos(set: &BTreeMap<String, String>, name: &str) -> Vec<Combo> {
     keys_text(set, name).split(',').filter_map(parse).collect()
 }
@@ -142,5 +152,9 @@ mod tests {
         let t = table(&BTreeMap::new());
         let at = |n: &str| t.iter().position(|(_, x)| *x == n).unwrap();
         assert!(at("redo") < at("undo"), "Ctrl+Shift+Z is asked before Ctrl+Z");
+        // (keys that can't be read are said (#310))
+        set.insert("undo".to_string(), "Ctrl+Banana, Ctrl+U".to_string());
+        assert_eq!(unreadable(&set, "undo"), ["Ctrl+Banana"]);
+        assert!(unreadable(&set, "redo").is_empty());
     }
 }

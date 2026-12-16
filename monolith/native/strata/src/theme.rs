@@ -27,8 +27,12 @@ pub struct Theme {
     pub on_accent: Color32,
     pub outline: Color32,
     pub error: Color32,
-    /// rows' and buttons' corners (0: square, as the Terminal and Concrete styles)
+    /// Roundness, as the shell's own Theme.radius: its setting times its style's scale, or
+    /// Strata's own (0: square, as the Terminal and Concrete styles). What is drawn takes its
+    /// corner from this: `corner`, `card`, `panel` below
     pub radius: f32,
+    /// the shell's Roundness when Monolith's settings are here (None: no shell), for Settings
+    pub shell: Option<ShellRound>,
     /// the style's frame round cards, menus and dialogs (Terminal's thin accent line, Concrete's
     /// heavy ink): its width (0: none, a faint edge instead) and colour
     pub frame: f32,
@@ -42,6 +46,61 @@ pub struct Theme {
     /// Monolith's colours: the shell's settings and style, to paint the window's background as the
     /// shell paints its menus (skin.rs). None for the other colour sources
     pub skin: Option<crate::skin::Source>,
+}
+
+/// the shell's Roundness: the number in its Settings, what its style makes of it, the style's name
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShellRound {
+    pub setting: f32,
+    pub radius: f32,
+    pub style: String,
+}
+
+/// the corners as Strata's Settings has them: Monolith's Roundness followed where the shell is,
+/// else (or when not followed) its own
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Corners {
+    pub follow: bool,
+    pub own: f32,
+}
+
+/// Strata's own Roundness: where its slider ends (rows are pills well before, dialogs stop
+/// growing here) and where it starts
+pub const ROUND_MAX: f32 = 28.0;
+pub const ROUND_OWN: f32 = 14.0;
+/// about how tall the shell's own rows and buttons are: its Roundness is their corner
+const SHELL_ROW: f32 = 40.0;
+
+impl Theme {
+    pub fn square(&self) -> bool {
+        self.radius < 0.5
+    }
+
+    /// a row's, a button's, a field's corner, `h` tall. The shell's rows are taller than the ones
+    /// here: with its Roundness as it is, every row here was a pill from Roundness 7 up, whatever
+    /// the shell's own looked like. A lower one is as round for its height as the shell's is: a
+    /// pill only where the shell's are, a tile never a blob
+    pub fn corner(&self, h: f32) -> f32 {
+        if self.square() {
+            return 0.0;
+        }
+        (self.radius * (h / SHELL_ROW).min(1.0)).max(2.0).min(h / 2.0).min(28.0)
+    }
+
+    /// a card's (the shell's Theme.corner(56, 6): Roundness and a little, never a blob)
+    pub fn card(&self) -> f32 {
+        if self.square() { 0.0 } else { (self.radius + 6.0).min(28.0) }
+    }
+
+    /// a dialog's, as the shell's menus: Roundness and as much again, up to 12 more
+    pub fn panel(&self) -> f32 {
+        if self.square() { 0.0 } else { (self.radius + self.radius.min(12.0)).clamp(4.0, 40.0) }
+    }
+
+    /// a small fixed corner (a mark's, a bar's): kept as it is, square in a square style
+    pub fn small(&self, r: f32) -> f32 {
+        if self.square() { 0.0 } else { r }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +186,8 @@ fn derive(bg: Color32, text: Color32, accent: Color32, from: &'static str) -> Th
         on_accent: ink_on(accent),
         outline: mix(bg, text, 0.15),
         error: if dark { Color32::from_rgb(255, 138, 128) } else { Color32::from_rgb(186, 26, 26) },
-        radius: 14.0,
+        radius: ROUND_OWN,
+        shell: None,
         frame: 0.0,
         frame_colour: mix(bg, text, 0.15),
         hard_shadow: 0.0,
@@ -142,6 +202,12 @@ fn derive(bg: Color32, text: Color32, accent: Color32, from: &'static str) -> Th
 pub fn shell_style(id: &str) -> serde_json::Value {
     let mut dirs: Vec<PathBuf> = std::env::var("MONOLITH_DATA").ok().filter(|d| !d.is_empty()).map(PathBuf::from).into_iter().collect();
     dirs.extend(util::data_dirs().into_iter().map(|d| d.join("monolith/shell")));
+    // (where the shell itself looks: beside the programs (a prefix, a package), and in your home
+    // whatever the data folder is set to)
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok()).and_then(|e| Some(e.parent()?.parent()?.join("share/monolith/shell"))) {
+        dirs.push(d);
+    }
+    dirs.push(util::home().join(".local/share/monolith/shell"));
     dirs.push(PathBuf::from("/run/current-system/sw/share/monolith/shell"));
     for d in dirs {
         let Ok(t) = std::fs::read_to_string(d.join("core/styles.js")) else { continue };
@@ -153,23 +219,50 @@ pub fn shell_style(id: &str) -> serde_json::Value {
         }
         break;
     }
-    // (no styles file to read: the square ones are known)
+    // (no styles file to read: the square ones are known, and what each makes of Roundness)
     match id {
         "terminal" | "concrete" => serde_json::json!({ "square": true }),
-        "cyberpunk" => serde_json::json!({ "chamfer": true }),
+        "cyberpunk" => serde_json::json!({ "chamfer": true, "radiusScale": 1.5 }),
+        "material" | "fluid" => serde_json::json!({ "radiusScale": 1.8 }),
+        "christmas" => serde_json::json!({ "radiusScale": 1.5 }),
+        "aero" | "aqua" => serde_json::json!({ "radiusScale": 1.4 }),
+        "doodle" => serde_json::json!({ "radiusScale": 1.3 }),
+        "industrial" => serde_json::json!({ "radiusScale": 0.8 }),
+        "luxe" => serde_json::json!({ "radiusScale": 0.55 }),
+        "paper" => serde_json::json!({ "radiusScale": 0.35 }),
         _ => serde_json::Value::Null,
     }
+}
+
+/// what a style makes of the shell's Roundness (its Theme.radius: 0 square)
+fn style_radius(style: &serde_json::Value, setting: f32) -> f32 {
+    let square = style["square"].as_bool() == Some(true) || style["chamfer"].as_bool() == Some(true) || setting <= 0.0;
+    if square { 0.0 } else { (setting * style["radiusScale"].as_f64().unwrap_or(1.0) as f32).max(0.0) }
+}
+
+/// the shell's Roundness, from its settings (None: Monolith isn't set up here)
+pub fn shell_round() -> Option<ShellRound> {
+    shell_round_from(&json(monolith_files().2)?)
+}
+
+fn shell_round_from(conf: &serde_json::Value) -> Option<ShellRound> {
+    let th = conf.get("theme").filter(|t| t.is_object())?;
+    let id = th["style"].as_str().unwrap_or("material");
+    let style = shell_style(id);
+    let setting = th["radius"].as_f64().unwrap_or(12.0) as f32;
+    let name = style["name"].as_str().map(String::from).unwrap_or_else(|| {
+        let mut c = id.chars();
+        c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    });
+    Some(ShellRound { setting, radius: style_radius(&style, setting), style: name })
 }
 
 /// the shape the shell's style and Roundness give: Strata's corners follow them as the shell's do
 /// (the style's own scale of your Roundness; square for Terminal and Concrete, and for Cyberpunk's
 /// cut corners, which are angular too), its frame lines, hard shadow and font
 pub fn shape(t: &mut Theme, style: &serde_json::Value, setting: f32, font: &str) {
-    let square = style["square"].as_bool() == Some(true) || style["chamfer"].as_bool() == Some(true) || setting <= 0.0;
-    let scale = style["radiusScale"].as_f64().unwrap_or(1.0) as f32;
-    // (as the shell's own Theme.radius (draw::radius): your Roundness times the style's scale.
-    // Rows round to it, never further than half their height: the shell has no pill rows)
-    t.radius = if square { 0.0 } else { (setting * scale).max(0.0) };
+    // (as the shell's own Theme.radius (draw::radius): your Roundness times the style's scale)
+    t.radius = style_radius(style, setting);
     t.frame = style["outline"][0].as_f64().unwrap_or(0.0) as f32;
     t.frame_colour = match style["outlineRole"].as_str().unwrap_or("rule") {
         "accent" => t.accent,
@@ -202,8 +295,13 @@ fn monolith_files() -> (PathBuf, PathBuf, PathBuf) {
 /// the shell is in, with its roundness and font
 pub fn monolith() -> Option<Theme> {
     let (shell, wall, conf) = monolith_files();
-    let data = json(shell).or_else(|| json(wall))?;
     let conf = json(conf).unwrap_or_default();
+    // (the shell's palette, else the wallpaper's: one the shell left without a colour it needs
+    // doesn't hide a whole one behind it (#672))
+    [shell, wall].into_iter().filter_map(json).find_map(|data| monolith_from(&data, &conf))
+}
+
+fn monolith_from(data: &serde_json::Value, conf: &serde_json::Value) -> Option<Theme> {
     let th = &conf["theme"];
     let mode = data["mode"].as_str().filter(|m| ["dark", "light"].contains(m)).or(th["mode"].as_str()).unwrap_or("dark").to_string();
     let role = |name: &str| -> Option<Color32> {
@@ -280,15 +378,39 @@ fn kde() -> Option<Theme> {
     Some(th)
 }
 
+/// a stylesheet's `@define-color name value;`s, comments left out (an old colour in one won over
+/// the one in use) and any spaces or tabs between (#673)
+fn css_defines(text: &str) -> Vec<(String, String)> {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("/*") {
+        plain.push_str(&rest[..at]);
+        plain.push(' ');
+        rest = rest[at + 2..].find("*/").map(|e| &rest[at + 2 + e + 2..]).unwrap_or("");
+    }
+    plain.push_str(rest);
+    plain
+        .split(';')
+        .filter_map(|decl| {
+            let d = &decl[decl.rfind("@define-color")?..];
+            let mut it = d["@define-color".len()..].trim_start().splitn(2, char::is_whitespace);
+            let name = it.next()?.trim();
+            let value = it.next()?.trim();
+            (!name.is_empty() && !value.is_empty()).then(|| (name.to_string(), value.to_string()))
+        })
+        .collect()
+}
+
 /// the colours a GTK css file names (`@define-color window_bg_color #…;`), one name looked up
 fn css_colour(text: &str, name: &str, depth: u8) -> Option<Color32> {
-    let needle = format!("@define-color {name} ");
+    css_colour_in(&css_defines(text), name, depth)
+}
+
+fn css_colour_in(defs: &[(String, String)], name: &str, depth: u8) -> Option<Color32> {
     // (the last one wins, as in CSS)
-    let at = text.rfind(&needle)?;
-    let rest = &text[at + needle.len()..];
-    let v = rest[..rest.find(';')?].trim();
+    let v = defs.iter().rev().find(|(n, _)| n == name)?.1.as_str();
     if let Some(other) = v.strip_prefix('@') {
-        return if depth < 4 { css_colour(text, other.trim(), depth + 1) } else { None };
+        return if depth < 4 { css_colour_in(defs, other.trim(), depth + 1) } else { None };
     }
     if v.starts_with('#') {
         return hex(v);
@@ -366,14 +488,26 @@ pub fn system() -> Theme {
     order.iter().find_map(|f| f()).unwrap_or_else(|| plain(true))
 }
 
-pub fn load(pref: Colours) -> Theme {
-    match pref {
+pub fn load(pref: Colours, corners: Corners) -> Theme {
+    let t = match pref {
         Colours::Dark => plain(true),
         Colours::Light => plain(false),
         Colours::System => system(),
         Colours::Monolith => monolith().unwrap_or_else(system),
         Colours::Auto => monolith().unwrap_or_else(system),
-    }
+    };
+    rounded(t, corners, shell_round())
+}
+
+/// the corners: the shell's Roundness where the shell is and it is followed (whatever the colours
+/// are from), else Strata's own
+fn rounded(mut t: Theme, corners: Corners, shell: Option<ShellRound>) -> Theme {
+    t.radius = match (&shell, corners.follow) {
+        (Some(s), true) => s.radius,
+        _ => corners.own.clamp(0.0, ROUND_MAX),
+    };
+    t.shell = shell;
+    t
 }
 
 /// the icon set in use: the GTK setting (what Monolith and most desktops set), KDE's own in a
@@ -435,28 +569,43 @@ fn listen() {
         if cfg!(test) || !util::has("gsettings") {
             return;
         }
+        // (started again when it stops, after a while, and everything looked at again then: a
+        // monitor that died left changes unseen until Strata was started again (#674))
         std::thread::spawn(|| {
             use std::io::BufRead;
             #[cfg(target_os = "linux")]
             use std::os::unix::process::CommandExt;
-            let mut cmd = std::process::Command::new("gsettings");
-            cmd.args(["monitor", "org.gnome.desktop.interface"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
-            #[cfg(target_os = "linux")]
-            unsafe {
-                cmd.pre_exec(|| {
-                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                    Ok(())
-                });
-            }
-            let Ok(mut child) = cmd.spawn() else { return };
-            if let Some(out) = child.stdout.take() {
-                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                    if ["icon-theme", "color-scheme", "accent-color", "gtk-theme", "font-name"].iter().any(|k| line.starts_with(k)) {
-                        SETTING_CHANGED.store(true, Ordering::Relaxed);
+            let (mut wait, mut worked) = (2u64, false);
+            loop {
+                let mut cmd = std::process::Command::new("gsettings");
+                cmd.args(["monitor", "org.gnome.desktop.interface"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    cmd.pre_exec(|| {
+                        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                        Ok(())
+                    });
+                }
+                let started = Instant::now();
+                if let Ok(mut child) = cmd.spawn() {
+                    if let Some(out) = child.stdout.take() {
+                        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                            if ["icon-theme", "color-scheme", "accent-color", "gtk-theme", "font-name"].iter().any(|k| line.starts_with(k)) {
+                                SETTING_CHANGED.store(true, Ordering::Relaxed);
+                            }
+                        }
                     }
+                    let _ = child.wait();
+                }
+                // (a monitor that ran a good while: again soon; one that dies at once: less and less often)
+                wait = if started.elapsed().as_secs() > 60 { 2 } else { (wait * 2).min(300) };
+                worked |= started.elapsed().as_secs() > 5;
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                // (what changed while it wasn't listening)
+                if worked {
+                    SETTING_CHANGED.store(true, Ordering::Relaxed);
                 }
             }
-            let _ = child.wait();
         });
     });
 }
@@ -471,9 +620,8 @@ pub fn apply(ctx: &egui::Context, t: &Theme) {
     let which = if t.dark { egui::Theme::Dark } else { egui::Theme::Light };
     let mut style = (*ctx.style_of(which)).clone();
     let mut v = if t.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    // (buttons and fields are pills at most; menus and windows rounder, around what is in them)
-    let r = t.radius.round().clamp(0.0, 13.0) as u8;
-    let square = t.radius < 1.0;
+    // (buttons and fields, 26 tall; menus and windows rounder, around what is in them)
+    let r = t.corner(26.0).round() as u8;
     v.panel_fill = t.bg;
     v.window_fill = t.panel;
     v.extreme_bg_color = t.raised;
@@ -481,11 +629,13 @@ pub fn apply(ctx: &egui::Context, t: &Theme) {
     v.faint_bg_color = t.panel;
     v.code_bg_color = t.raised;
     v.window_stroke = if t.frame > 0.0 { Stroke::new(t.frame, t.frame_colour) } else { Stroke::new(1.0, t.outline) };
-    v.window_corner_radius = CornerRadius::same(if square { 0 } else { r.saturating_add(10).min(26) });
-    v.menu_corner_radius = CornerRadius::same(if square { 0 } else { r.saturating_add(6).min(20) });
+    v.window_corner_radius = CornerRadius::same(t.panel().round() as u8);
+    v.menu_corner_radius = CornerRadius::same(if t.square() { 0 } else { r.saturating_add(6) });
     v.hyperlink_color = t.accent;
     v.weak_text_color = Some(t.dim);
     v.override_text_color = Some(t.text);
+    // (the hand over a button, as over the shell's own: the pointer stayed an arrow on all of them)
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     v.selection.bg_fill = alpha(t.accent, 0.38);
     v.selection.stroke = Stroke::new(1.0, t.accent);
     v.window_shadow = egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(if t.dark { 90 } else { 40 }) };
@@ -554,24 +704,34 @@ fn fc_query(pattern: &str) -> Option<(String, String, u32)> {
 /// desktop's sans; behind it, fonts for other scripts so file names in any language show.
 pub fn install_fonts(ctx: &egui::Context, family: &str) {
     let mut fonts = egui::FontDefinitions::default();
-    let mut seen: Vec<String> = Vec::new();
+    // (each face once, by its file and its place in it; a file mapped once for all its faces: the
+    // Japanese and Korean faces of one collection are two faces, the second was left out (#676))
+    let mut seen: Vec<(String, u32)> = Vec::new();
+    let mut mapped: std::collections::HashMap<String, egui::epaint::text::Blob> = std::collections::HashMap::new();
     let mut add = |fonts: &mut egui::FontDefinitions, key: &str, found: Option<(String, u32)>, cap: u64| -> bool {
         let Some((file, index)) = found else { return false };
-        if seen.contains(&file) || std::fs::metadata(&file).map(|m| m.len()).unwrap_or(u64::MAX) > cap {
+        if seen.iter().any(|(f, i)| *f == file && *i == index) || std::fs::metadata(&file).map(|m| m.len()).unwrap_or(u64::MAX) > cap {
             return false;
         }
         // (mapped, not read: only the parts of a font drawn with are ever loaded. The CJK fallback
         // alone is 20 MB, read whole at every start before; fonts are replaced by a new file on
         // updates, so the mapping stays good)
-        let Ok(f) = std::fs::File::open(&file) else { return false };
-        let blob: egui::epaint::text::Blob = match unsafe { memmap2::Mmap::map(&f) } {
-            Ok(m) => std::sync::Arc::new(m),
-            Err(_) => match std::fs::read(&file) {
-                Ok(bytes) => std::sync::Arc::new(bytes),
-                Err(_) => return false,
-            },
+        let blob = match mapped.get(&file) {
+            Some(b) => b.clone(),
+            None => {
+                let Ok(f) = std::fs::File::open(&file) else { return false };
+                let blob: egui::epaint::text::Blob = match unsafe { memmap2::Mmap::map(&f) } {
+                    Ok(m) => std::sync::Arc::new(m),
+                    Err(_) => match std::fs::read(&file) {
+                        Ok(bytes) => std::sync::Arc::new(bytes),
+                        Err(_) => return false,
+                    },
+                };
+                mapped.insert(file.clone(), blob.clone());
+                blob
+            }
         };
-        seen.push(file);
+        seen.push((file, index));
         fonts.font_data.insert(key.to_string(), std::sync::Arc::new(egui::FontData::from_blob(blob, index)));
         true
     };
@@ -628,6 +788,59 @@ mod tests {
         assert_eq!(css_colour(css, "accent_bg_color", 0), Some(Color32::from_rgb(0x11, 0x22, 0x33)));
         assert_eq!(css_colour(css, "view_bg_color", 0), Some(Color32::from_rgb(23, 18, 22)));
         assert_eq!(css_colour(css, "missing", 0), None);
+        // (one in a comment after it doesn't win; a tab between is read (#673))
+        let css = "@define-color accent_bg_color\t#112233;\n/* old:\n@define-color accent_bg_color #ffffff;\n*/\n";
+        assert_eq!(css_colour(css, "accent_bg_color", 0), Some(Color32::from_rgb(0x11, 0x22, 0x33)));
+    }
+
+    #[test]
+    fn corners_follow_the_shell_or_are_strata_s_own() {
+        let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let follow = Corners { follow: true, own: 20.0 };
+        let own = Corners { follow: false, own: 20.0 };
+        // (the shell's Roundness as its style takes it: Material's 7 × 1.8)
+        let shell = shell_round_from(&j(r#"{"theme":{"style":"material","radius":7}}"#)).unwrap();
+        assert!((shell.radius - 12.6).abs() < 0.01 && shell.setting == 7.0 && shell.style == "Material", "{shell:?}");
+        assert!((rounded(plain(true), follow, Some(shell.clone())).radius - 12.6).abs() < 0.01, "followed, whatever the colours are from");
+        assert_eq!(rounded(plain(true), own, Some(shell.clone())).radius, 20.0, "its own");
+        // (a square style stays square while followed; its own is its own)
+        let square = shell_round_from(&j(r#"{"theme":{"style":"terminal","radius":12}}"#)).unwrap();
+        assert_eq!(square.radius, 0.0);
+        assert!(rounded(plain(true), follow, Some(square.clone())).square());
+        assert_eq!(rounded(plain(true), own, Some(square)).radius, 20.0);
+        // (Roundness never set: the shell's 12; at 0: square)
+        assert!((shell_round_from(&j(r#"{"theme":{"style":"fjord"}}"#)).unwrap().radius - 12.0).abs() < 0.01);
+        assert_eq!(shell_round_from(&j(r#"{"theme":{"style":"material","radius":0}}"#)).unwrap().radius, 0.0);
+        // (no shell here: the slider is what counts, followed or not, kept inside its ends)
+        assert!(shell_round_from(&j("{}")).is_none());
+        assert_eq!(rounded(plain(true), follow, None).radius, 20.0);
+        assert_eq!(rounded(plain(true), Corners { follow: true, own: 99.0 }, None).radius, ROUND_MAX);
+        assert!(rounded(plain(true), Corners { follow: true, own: 0.0 }, None).square());
+    }
+
+    #[test]
+    fn corners_are_as_round_for_their_height_as_the_shell_s() {
+        let at = |r: f32| Theme { radius: r, ..plain(true) };
+        // (square: everything, the small fixed ones too)
+        let t = at(0.0);
+        assert_eq!((t.corner(32.0), t.card(), t.panel(), t.small(3.0)), (0.0, 0.0, 0.0, 0.0));
+        // (the shell's Material at Roundness 7: a 32 tall row is rounded, not a pill)
+        let t = at(12.6);
+        assert!((t.corner(40.0) - 12.6).abs() < 0.01 && (t.corner(32.0) - 10.08).abs() < 0.01 && t.corner(32.0) < 16.0);
+        assert!((t.card() - 18.6).abs() < 0.01 && (t.panel() - 24.6).abs() < 0.01 && t.small(3.0) == 3.0);
+        // (more Roundness is rounder all the way up: a row until it is a pill, a dialog further)
+        let mut was = (0.0, 0.0, 0.0);
+        for r in [2.0, 5.0, 9.0, 12.6, 16.0, 19.9] {
+            let t = at(r);
+            let now = (t.corner(32.0), t.card(), t.panel());
+            assert!(now.0 > was.0 && now.1 > was.1 && now.2 > was.2, "{r}: {now:?} after {was:?}");
+            was = now;
+        }
+        // (turned all the way up: pills, and no blobs)
+        let t = at(72.0);
+        assert_eq!((t.corner(32.0), t.corner(26.0), t.corner(120.0), t.card(), t.panel()), (16.0, 13.0, 28.0, 28.0, 40.0));
+        // (barely any: still a corner, as the shell's)
+        assert_eq!(at(0.7).corner(26.0), 2.0);
     }
 
     #[test]

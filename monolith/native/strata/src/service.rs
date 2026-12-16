@@ -28,13 +28,16 @@ fn open(args: Vec<String>, token: &str) {
     let _ = util::spawn_detached(&mut c);
 }
 
-/// the local paths among the addresses (file:// ones, or plain paths)
-fn paths(uris: &[String]) -> Vec<String> {
+/// the local paths among the addresses (file:// ones, or plain paths): all of them, not the first
+/// 16 (#610), up to `most`
+fn paths(uris: &[String], most: usize) -> Vec<String> {
     uris.iter()
         .filter_map(|u| if u.starts_with('/') { Some(PathBuf::from(u)) } else { util::path_of_uri(u) })
         .filter(|p| p.exists() || p.parent().is_some_and(|d| d.is_dir()))
-        .map(|p| p.to_string_lossy().into_owned())
-        .take(16)
+        .take(most)
+        // (passed on as addresses: decoded exactly, a name ending in a space kept (plain, it was
+        // trimmed, and "report " became "report" (#717)), and one that isn't text too)
+        .map(|p| util::uri_of(&p))
         .collect()
 }
 
@@ -46,7 +49,8 @@ struct Fm1 {
 impl Fm1 {
     fn show_folders(&self, uris: Vec<String>, startup_id: &str) {
         self.last.store(now(), Ordering::Relaxed);
-        let p = paths(&uris);
+        // (each folder a tab: a few hundred at most)
+        let p = paths(&uris, 256);
         if !p.is_empty() {
             open(p, startup_id);
         }
@@ -54,7 +58,7 @@ impl Fm1 {
 
     fn show_items(&self, uris: Vec<String>, startup_id: &str) {
         self.last.store(now(), Ordering::Relaxed);
-        let p = paths(&uris);
+        let p = paths(&uris, 100_000);
         if !p.is_empty() {
             open(std::iter::once("--select".to_string()).chain(p).collect(), startup_id);
         }
@@ -62,7 +66,7 @@ impl Fm1 {
 
     fn show_item_properties(&self, uris: Vec<String>, startup_id: &str) {
         self.last.store(now(), Ordering::Relaxed);
-        let p = paths(&uris);
+        let p = paths(&uris, 100_000);
         if !p.is_empty() {
             open(std::iter::once("--properties".to_string()).chain(p).collect(), startup_id);
         }
@@ -92,8 +96,11 @@ mod tests {
         let d = std::env::temp_dir();
         let f = d.join("strata-svc-test.txt");
         std::fs::write(&f, "x").unwrap();
-        let got = paths(&[util::uri_of(&f), f.to_string_lossy().into_owned(), "https://example.org/a".into(), "file:///no/such/place/at/all".into()]);
+        let got = paths(&[util::uri_of(&f), f.to_string_lossy().into_owned(), "https://example.org/a".into(), "file:///no/such/place/at/all".into()], 16);
         let _ = std::fs::remove_file(&f);
-        assert_eq!(got, vec![f.to_string_lossy().into_owned(); 2]);
+        assert_eq!(got, vec![util::uri_of(&f); 2]);
+        // (a name ending in a space comes back exactly (#717))
+        let sp = d.join("strata-svc report ");
+        assert_eq!(util::path_of_uri(&paths(&[util::uri_of(&sp)], 16)[0]), Some(sp));
     }
 }

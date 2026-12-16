@@ -39,14 +39,17 @@ pub struct Painter {
     glyph_bytes: usize,
     /// fonts a widget asked for by name (its Font setting): font 16 and up, in the order asked;
     /// (family + weight, the font, its line (ascent, descent per px), the font used when it has no such letter)
-    custom: Vec<(String, Option<Font>, (f32, f32), u8)>,
+    custom: Vec<(String, Option<OwnFont>, (f32, f32), u8)>,
+    /// when each of `custom` was last asked for: when they're all taken, the one longest unused
+    /// makes room (a 13th font choice fell back for good, the editor keeping it all the same (#123))
+    custom_at: Vec<std::time::Instant>,
     /// a font has no such glyph (asked again every frame: not looked for again)
     missing: std::collections::HashSet<(char, u8)>,
     /// a character the text font hasn't (an arrow, another script's letters): the file of the font
     /// fontconfig gives for it, asked once a character (none: drawn as it was, the font's own blank)
     spare: HashMap<char, Option<String>>,
     /// those fonts while text is being written (let go with the others)
-    spare_fonts: HashMap<String, Font>,
+    spare_fonts: HashMap<String, SpareFont>,
     /// a search for other fonts running (one at a time)
     spare_busy: bool,
     /// characters whose other font is being found and read on a thread of its own (a big one, a
@@ -140,17 +143,182 @@ fn weight_cut(file: &str, weight: &str) -> Option<String> {
 /// a character from another font: there, on its way (being read on a thread), or none has it
 enum Spare { Got((Metrics, Vec<u8>)), Wait, None }
 
+/// Another font, for the letters the shell's own hasn't: its file as it is, a letter's outline
+/// read out of it only when that letter is drawn. (The text fonts' reader takes every glyph of a
+/// font in at once: for a CJK font's 65,000 that was 350 MB and half a second, to write the four
+/// letters of a song's name, and the memory stayed the shell's for as long as it ran)
+pub struct SpareFont { bytes: Vec<u8> }
+impl SpareFont {
+    pub fn read(path: &str) -> Option<SpareFont> {
+        let f = SpareFont { bytes: std::fs::read(path).ok()? };
+        f.face().map(|_| ())?;
+        Some(f)
+    }
+    fn face(&self) -> Option<ttf_parser::Face<'_>> { ttf_parser::Face::parse(&self.bytes, 0).ok() }
+    /// the font has this letter
+    pub fn has(&self, ch: char) -> bool { self.face().and_then(|f| f.glyph_index(ch)).is_some_and(|g| g.0 != 0) }
+    /// how many glyphs the font has
+    fn glyphs(&self) -> usize { self.face().map_or(0, |f| f.number_of_glyphs() as usize) }
+    /// how far the pen moves on after the letter at `px` (0: it hasn't the letter)
+    pub fn advance(&self, ch: char, px: f32) -> f32 {
+        self.face().and_then(|f| { let g = f.glyph_index(ch)?; Some(f.glyph_hor_advance(g)? as f32 * px / f.units_per_em() as f32) }).unwrap_or(0.0)
+    }
+    /// a line's ascent and descent (negative), per px of size
+    pub fn line(&self) -> Option<(f32, f32)> {
+        let f = self.face()?;
+        let u = f.units_per_em() as f32;
+        (u > 0.0).then(|| (f.ascender() as f32 / u, f.descender() as f32 / u))
+    }
+    /// the letter's picture at `px` (as the text fonts give theirs: where its box is from the pen
+    /// and the baseline, how far the pen moves on, and how much of each dot it covers). A letter
+    /// with nothing to draw (a space; one that's a colour picture only) comes without a picture,
+    /// its step alone; None: the font hasn't the letter
+    pub fn rasterize(&self, ch: char, px: f32) -> Option<(Metrics, Vec<u8>)> {
+        // (the outline as straight pieces, at the size asked, y still going up)
+        struct Out { s: f32, at: (f32, f32), from: (f32, f32), lines: Vec<((f32, f32), (f32, f32))> }
+        impl Out {
+            fn to(&mut self, p: (f32, f32)) { self.lines.push((self.at, p)); self.at = p; }
+        }
+        impl ttf_parser::OutlineBuilder for Out {
+            fn move_to(&mut self, x: f32, y: f32) { self.at = (x * self.s, y * self.s); self.from = self.at; }
+            fn line_to(&mut self, x: f32, y: f32) { self.to((x * self.s, y * self.s)); }
+            fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+                let (p0, p1, p2) = (self.at, (x1 * self.s, y1 * self.s), (x * self.s, y * self.s));
+                // (as many pieces as keep the bend within a tenth of a dot)
+                let dev = ((p0.0 - 2.0 * p1.0 + p2.0).powi(2) + (p0.1 - 2.0 * p1.1 + p2.1).powi(2)).sqrt();
+                let n = ((dev * 2.5).sqrt().ceil() as usize).clamp(1, 256);
+                for i in 1..=n {
+                    let t = i as f32 / n as f32;
+                    let u = 1.0 - t;
+                    self.to((u * u * p0.0 + 2.0 * u * t * p1.0 + t * t * p2.0, u * u * p0.1 + 2.0 * u * t * p1.1 + t * t * p2.1));
+                }
+            }
+            fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+                let (p0, p1, p2, p3) = (self.at, (x1 * self.s, y1 * self.s), (x2 * self.s, y2 * self.s), (x * self.s, y * self.s));
+                let d = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| ((a.0 - 2.0 * b.0 + c.0).powi(2) + (a.1 - 2.0 * b.1 + c.1).powi(2)).sqrt();
+                let dev = d(p0, p1, p2).max(d(p1, p2, p3));
+                let n = ((dev * 7.5).sqrt().ceil() as usize).clamp(1, 256);
+                for i in 1..=n {
+                    let t = i as f32 / n as f32;
+                    let u = 1.0 - t;
+                    let (a, b, c, e) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                    self.to((a * p0.0 + b * p1.0 + c * p2.0 + e * p3.0, a * p0.1 + b * p1.1 + c * p2.1 + e * p3.1));
+                }
+            }
+            fn close(&mut self) { if self.at != self.from { let f = self.from; self.to(f); } }
+        }
+        let face = self.face()?;
+        let g = face.glyph_index(ch).filter(|g| g.0 != 0)?;
+        let s = px / face.units_per_em() as f32;
+        let step = face.glyph_hor_advance(g).unwrap_or(0) as f32 * s;
+        let blank = || Some((Metrics { xmin: 0, ymin: 0, width: 0, height: 0, advance_width: step, advance_height: 0.0, bounds: fontdue::OutlineBounds { xmin: 0.0, ymin: 0.0, width: 0.0, height: 0.0 } }, Vec::new()));
+        let mut out = Out { s, at: (0.0, 0.0), from: (0.0, 0.0), lines: Vec::new() };
+        if face.outline_glyph(g, &mut out).is_none() || out.lines.is_empty() { return blank(); }
+        // (the box of what's really drawn: the one the font says for itself may be wrong)
+        let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+        for (a, b) in &out.lines { for p in [a, b] { lo = (lo.0.min(p.0), lo.1.min(p.1)); hi = (hi.0.max(p.0), hi.1.max(p.1)); } }
+        if !(lo.0.is_finite() && lo.1.is_finite() && hi.0.is_finite() && hi.1.is_finite()) { return blank(); }
+        let (x0, y0, x1, y1) = (lo.0.floor(), lo.1.floor(), hi.0.ceil(), hi.1.ceil());
+        let (w, h) = ((x1 - x0) as i64, (y1 - y0) as i64);
+        // (a box no letter has: a broken outline isn't given a picture of megabytes)
+        if w <= 0 || h <= 0 || w > 4096 || h > 4096 { return blank(); }
+        let (w, h) = (w as usize, h as usize);
+        // (How much of each dot the outline covers, exactly: every piece adds what lies to its
+        // right to the dots it crosses, signed by its way up or down, and a running sum along the
+        // picture then fills the inside. As the text fonts' reader does it, so a letter from here
+        // sits beside theirs without looking another weight)
+        let mut acc = vec![0f32; w * h + 4];
+        let mut add = |i: usize, v: f32| if let Some(c) = acc.get_mut(i) { *c += v; };
+        for (a, b) in &out.lines {
+            // (to the picture: its left edge at 0, y going down from its top; kept inside it)
+            let turn = |p: &(f32, f32)| ((p.0 - x0).clamp(0.0, w as f32), (y1 - p.1).clamp(0.0, h as f32));
+            let (p0, p1) = (turn(a), turn(b));
+            if p0.1 == p1.1 { continue; }
+            let (dir, p0, p1) = if p0.1 < p1.1 { (1.0f32, p0, p1) } else { (-1.0f32, p1, p0) };
+            let dxdy = (p1.0 - p0.0) / (p1.1 - p0.1);
+            let mut x = p0.0;
+            for y in (p0.1 as usize)..h.min(p1.1.ceil() as usize) {
+                let row = y * w;
+                let dy = ((y + 1) as f32).min(p1.1) - (y as f32).max(p0.1);
+                let xnext = x + dxdy * dy;
+                let d = dy * dir;
+                let (xa, xb) = if x < xnext { (x, xnext) } else { (xnext, x) };
+                let (xaf, xbc) = (xa.floor(), xb.ceil());
+                let (xai, xbi) = (xaf as usize, xbc as usize);
+                if xbi <= xai + 1 {
+                    let xm = 0.5 * (x + xnext) - xaf;
+                    add(row + xai, d - d * xm);
+                    add(row + xai + 1, d * xm);
+                } else {
+                    let r = 1.0 / (xb - xa);
+                    let f0 = xa - xaf;
+                    let a0 = 0.5 * r * (1.0 - f0) * (1.0 - f0);
+                    let f1 = xb - xbc + 1.0;
+                    let am = 0.5 * r * f1 * f1;
+                    add(row + xai, d * a0);
+                    if xbi == xai + 2 {
+                        add(row + xai + 1, d * (1.0 - a0 - am));
+                    } else {
+                        let a1 = r * (1.5 - f0);
+                        add(row + xai + 1, d * (a1 - a0));
+                        for xi in xai + 2..xbi - 1 { add(row + xi, d * r); }
+                        let a2 = a1 + (xbi - xai - 3) as f32 * r;
+                        add(row + xbi - 1, d * (1.0 - a2 - am));
+                    }
+                    add(row + xbi, d * am);
+                }
+                x = xnext;
+            }
+        }
+        let mut sum = 0f32;
+        let bits: Vec<u8> = acc[..w * h].iter().map(|v| { sum += v; (sum.abs().min(1.0) * 255.0 + 0.5) as u8 }).collect();
+        let m = Metrics {
+            xmin: x0 as i32, ymin: y0 as i32, width: w, height: h, advance_width: step, advance_height: 0.0,
+            bounds: fontdue::OutlineBounds { xmin: lo.0, ymin: lo.1, width: hi.0 - lo.0, height: hi.1 - lo.1 },
+        };
+        Some((m, bits))
+    }
+}
+
+/// A widget's own font (its Font setting; a terminal's): read whole as the text fonts are, or, a
+/// font of thousands of glyphs (a Nerd Font's 10,000, a CJK one's 65,000), letter by letter as
+/// they're drawn. (Read whole, a Nerd Font on a clock was 40 MB kept for ten digits, and 70 ms
+/// the picture waited each time it was read)
+pub(crate) enum OwnFont { Whole(Font), Lazy(SpareFont) }
+/// (more glyphs than this: letter by letter. The fonts text is written with have fewer, and are
+/// drawn as they always were)
+const LAZY_GLYPHS: usize = 4000;
+impl OwnFont {
+    /// the font at `path`, if text can be written with it
+    fn read(path: &str) -> Option<OwnFont> {
+        if let Some(l) = SpareFont::read(path).filter(|l| l.glyphs() > LAZY_GLYPHS) {
+            let writes = l.line().is_some() && "aZ0".chars().all(|c| l.rasterize(c, 24.0).is_some_and(|(m, bmp)| m.width >= 4 && m.height >= 4 && m.advance_width > 2.0 && bmp.iter().filter(|v| **v > 96).count() >= 12));
+            if writes { return Some(OwnFont::Lazy(l)); }
+        }
+        load(path).filter(draws).map(OwnFont::Whole)
+    }
+    fn rasterize(&self, ch: char, px: f32) -> Option<(Metrics, Vec<u8>)> {
+        match self { OwnFont::Whole(f) => (f.lookup_glyph_index(ch) != 0).then(|| f.rasterize(ch, px)), OwnFont::Lazy(f) => f.rasterize(ch, px) }
+    }
+    fn advance(&self, ch: char, px: f32) -> f32 { match self { OwnFont::Whole(f) => f.metrics(ch, px).advance_width, OwnFont::Lazy(f) => f.advance(ch, px) } }
+    /// a line's ascent and descent (negative), per px of size
+    fn line(&self) -> Option<(f32, f32)> {
+        match self { OwnFont::Whole(f) => f.horizontal_line_metrics(100.0).map(|m| (m.ascent / 100.0, m.descent / 100.0)), OwnFont::Lazy(f) => f.line() }
+    }
+}
+
 /// for each character, the font fontconfig has for it (not one of `own`), and each of those fonts
-/// read: run on a thread of its own (a whole CJK font takes half a second to read)
-/// (`have`: the other fonts read already, not read again: a CJK one is tens of megabytes)
-pub fn find_spares(chars: &[char], own: &[String], have: &[String]) -> (Vec<(char, Option<String>)>, Vec<(String, Font)>) {
+/// read: run on a thread of its own (fontconfig is asked letter by letter, a CJK font's file is
+/// tens of megabytes)
+/// (`have`: the other fonts read already, not read again)
+pub fn find_spares(chars: &[char], own: &[String], have: &[String]) -> (Vec<(char, Option<String>)>, Vec<(String, SpareFont)>) {
     let mut found = Vec::new();
-    let mut fonts: Vec<(String, Font)> = Vec::new();
+    let mut fonts: Vec<(String, SpareFont)> = Vec::new();
     for &ch in chars {
         let mut file = font_file(&format!(":charset={:x}:weight=medium", ch as u32)).filter(|f| !own.contains(f));
         if let Some(f) = file.clone() {
             if !have.contains(&f) && !fonts.iter().any(|x| x.0 == f) {
-                match load(&f) { Some(font) => fonts.push((f, font)), None => file = None }
+                match SpareFont::read(&f) { Some(font) => fonts.push((f, font)), None => file = None }
             }
         }
         found.push((ch, file));
@@ -158,11 +326,88 @@ pub fn find_spares(chars: &[char], own: &[String], have: &[String]) -> (Vec<(cha
     (found, fonts)
 }
 
+/// the logos' font file: asked of fontconfig once (found; not found, it's asked again: it may be
+/// installed since)
+fn nerd_file() -> Option<String> {
+    static FILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let mut f = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    if f.is_none() { *f = font_file("Symbols Nerd Font Mono"); }
+    f.clone()
+}
+
+/// where a logo's picture is kept between runs: ~/.cache/monolith/logo-glyphs, a file for the
+/// font's file as it is now (its size and date: another font, another picture), the logo and
+/// its size
+fn logo_file(font: &str, ch: char, px: f32) -> Option<std::path::PathBuf> {
+    let m = std::fs::metadata(font).ok()?;
+    let when = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in font.bytes().chain(m.len().to_le_bytes()).chain(when.to_le_bytes()).chain((ch as u32).to_le_bytes()).chain(px.to_bits().to_le_bytes()) { h = (h ^ b as u64).wrapping_mul(0x100000001b3); }
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
+    Some(std::path::PathBuf::from(format!("{home}/.cache/monolith/logo-glyphs/{h:016x}")))
+}
+
+/// a logo's picture as kept on disk, with its font's line (ascent, descent a px): `Some((None, …))`
+/// = the font has no such logo; `None` = not kept (or not readable as one: drawn again)
+#[allow(clippy::type_complexity)]
+fn logo_kept(font: &str, ch: char, px: f32) -> Option<(Option<(Metrics, Vec<u8>)>, Option<(f32, f32)>)> {
+    let b = std::fs::read(logo_file(font, ch, px)?).ok()?;
+    if b.len() < 56 || &b[..4] != b"MLG1" { return None; }
+    let i = |at: usize| i32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let f = |at: usize| f32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let line = (b[5] == 1).then(|| (f(8), f(12))).filter(|l| l.0.is_finite() && l.1.is_finite());
+    if b[4] == 0 { return Some((None, line)); }
+    let (w, h) = (i(24) as usize, i(28) as usize);
+    if w > 4096 || h > 4096 || b.len() != 56 + w * h { return None; }
+    let m = Metrics { xmin: i(16), ymin: i(20), width: w, height: h, advance_width: f(32), advance_height: f(36),
+        bounds: fontdue::OutlineBounds { xmin: f(40), ymin: f(44), width: f(48), height: f(52) } };
+    Some((Some((m, b[56..].to_vec())), line))
+}
+
+/// a logo's picture written for the next time (None: the font hasn't it). Written whole under
+/// another name and moved in place, so a half-written one is never read
+fn logo_keep(font: &str, ch: char, px: f32, g: Option<&(Metrics, Vec<u8>)>, line: Option<(f32, f32)>) {
+    let Some(file) = logo_file(font, ch, px) else { return };
+    let Some(dir) = file.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() { return; }
+    let mut b = Vec::with_capacity(56 + g.map_or(0, |g| g.1.len()));
+    b.extend_from_slice(b"MLG1");
+    b.push(g.is_some() as u8); b.push(line.is_some() as u8); b.extend_from_slice(&[0, 0]);
+    let line = line.unwrap_or((0.0, 0.0));
+    b.extend_from_slice(&line.0.to_le_bytes()); b.extend_from_slice(&line.1.to_le_bytes());
+    match g {
+        Some((m, bits)) => {
+            if bits.len() != m.width * m.height { return; }
+            for v in [m.xmin, m.ymin, m.width as i32, m.height as i32] { b.extend_from_slice(&v.to_le_bytes()); }
+            for v in [m.advance_width, m.advance_height, m.bounds.xmin, m.bounds.ymin, m.bounds.width, m.bounds.height] { b.extend_from_slice(&v.to_le_bytes()); }
+            b.extend_from_slice(bits);
+        }
+        None => b.resize(56, 0),
+    }
+    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, &b).is_ok() && std::fs::rename(&tmp, &file).is_err() { let _ = std::fs::remove_file(&tmp); }
+}
+
 /// the file of a font family (fontconfig's pick)
 fn font_file(family: &str) -> Option<String> {
     let out = std::process::Command::new("fc-match").args(["-f", "%{file}", family]).output().ok()?;
     let f = String::from_utf8(out.stdout).ok()?;
     (!f.is_empty()).then_some(f)
+}
+
+/// Which font families the widgets' Font menu can offer: one is left out once it's known its file
+/// isn't one this program can draw with (as font_k checks: it fell back to the look's own unsaid,
+/// though the menu offered it (#125)). Checked off to the side, a family at a time
+static FAMILY_OK: std::sync::Mutex<Option<HashMap<String, bool>>> = std::sync::Mutex::new(None);
+pub fn family_usable(family: &str) -> Option<bool> { FAMILY_OK.lock().ok()?.as_ref()?.get(family).copied() }
+pub fn check_families(list: Vec<String>) {
+    std::thread::spawn(move || {
+        for f in list {
+            if family_usable(&f).is_some() { continue; }
+            let ok = font_installed(&f) && font_file(&format!("{f}:weight=black")).is_some_and(|p| OwnFont::read(&p).is_some());
+            if let Ok(mut m) = FAMILY_OK.lock() { m.get_or_insert_with(HashMap::new).insert(f, ok); }
+        }
+    });
 }
 
 /// a font file text can be written with: one this program reads (TrueType or OpenType: not a
@@ -288,6 +533,8 @@ fn shell_font() -> String {
         .unwrap_or_else(|| "sans-serif".into())
 }
 
+/// a font family installed (for a profile's fonts: Settings says which aren't)
+pub fn font_there(family: &str) -> bool { font_installed(family) }
 /// a font family installed (fontconfig knows it by that name)
 fn font_installed(family: &str) -> bool {
     std::process::Command::new("fc-list").arg(format!("{family}:")).arg("family").output().ok()
@@ -318,7 +565,7 @@ impl Painter {
             filled: None,
             semi: None,
             glyphs: HashMap::new(), glyph_bytes: 0,
-            custom: Vec::new(),
+            custom: Vec::new(), custom_at: Vec::new(),
             missing: Default::default(), spare: Default::default(), spare_fonts: Default::default(), spare_want: Vec::new(), spare_busy: false, spare_asked: Default::default(),
             src,
             lines: HashMap::new(),
@@ -362,7 +609,7 @@ impl Painter {
         let want = shell_font();
         self.src = [text_font_file(&want, "medium"), text_font_file(&want, "black"), text_font_file(&want, "demibold")];
         self.font = None; self.bold = None; self.semi = None; self.icons = None; self.filled = None;
-        self.glyphs.clear(); self.glyph_bytes = 0; self.missing.clear(); self.lines.clear(); self.spare.clear(); self.spare_fonts.clear(); self.custom.clear();
+        self.glyphs.clear(); self.glyph_bytes = 0; self.missing.clear(); self.lines.clear(); self.spare.clear(); self.spare_fonts.clear(); self.custom.clear(); self.custom_at.clear();
         for k in [0u8, 3, 5, 1] { self.ensure(k); }
         true
     }
@@ -377,24 +624,44 @@ impl Painter {
         unsafe { libc::malloc_trim(0); }
     }
 
+    /// a place in `custom` for a new font: a free one, else the one longest unused (not one asked
+    /// for in the last few seconds: a frame may be drawing with it), what was drawn with it let go
+    fn custom_slot(&mut self) -> Option<usize> {
+        if self.custom.len() < 12 { return Some(self.custom.len()); }
+        let (i, at) = self.custom_at.iter().enumerate().min_by_key(|(_, t)| **t).map(|(i, t)| (i, *t))?;
+        if at.elapsed().as_secs() < 5 { return None; }
+        let k = 16 + i as u8;
+        self.glyphs.retain(|g, _| g.2 != k);
+        self.glyph_bytes = self.glyphs.values().map(|g| g.1.len() + 48).sum();
+        self.missing.retain(|m| m.1 != k);
+        self.lines.remove(&k);
+        Some(i)
+    }
+
+    /// a font put at `slot` (from custom_slot)
+    fn custom_put(&mut self, slot: usize, entry: (String, Option<OwnFont>, (f32, f32), u8)) {
+        if slot == self.custom.len() { self.custom.push(entry); self.custom_at.push(std::time::Instant::now()); }
+        else { self.custom[slot] = entry; self.custom_at[slot] = std::time::Instant::now(); }
+    }
+
     /// the system's fixed-width font (what a terminal writes with), as a font number for the text
     /// calls, and how wide one of its letters is per px of size; the text font (0) when there's none
     pub fn mono_k(&mut self) -> (u8, f32) {
         let key = "monospace:medium";
         let i = match self.custom.iter().position(|c| c.0 == key) {
-            Some(i) => i,
+            Some(i) => { self.custom_at[i] = std::time::Instant::now(); i }
             None => {
-                if self.custom.len() >= 12 { return (0, self.width("0", 100.0) / 100.0); }
+                let Some(slot) = self.custom_slot() else { return (0, self.width("0", 100.0) / 100.0) };
                 // (fontconfig's own choice for "monospace"; kept only if its letters really are one width)
-                let f = font_file("monospace:weight=medium").and_then(|f| load(&f)).filter(draws)
-                    .filter(|f| { let a = |c| f.metrics(c, 100.0).advance_width; (a('i') - a('M')).abs() < 0.5 });
-                let line = f.as_ref().and_then(|f| f.horizontal_line_metrics(100.0)).map_or((0.8, -0.2), |m| (m.ascent / 100.0, m.descent / 100.0));
-                self.custom.push((key.to_string(), f, line, 0));
-                self.custom.len() - 1
+                let f = font_file("monospace:weight=medium").and_then(|f| OwnFont::read(&f))
+                    .filter(|f| { let a = |c| f.advance(c, 100.0); (a('i') - a('M')).abs() < 0.5 });
+                let line = f.as_ref().and_then(|f| f.line()).unwrap_or((0.8, -0.2));
+                self.custom_put(slot, (key.to_string(), f, line, 0));
+                slot
             }
         };
         match &self.custom[i].1 {
-            Some(f) => (16 + i as u8, f.metrics('M', 100.0).advance_width / 100.0),
+            Some(f) => (16 + i as u8, f.advance('M', 100.0) / 100.0),
             None => (0, self.width("0", 100.0) / 100.0),
         }
     }
@@ -404,14 +671,13 @@ impl Painter {
     pub fn font_k(&mut self, family: &str, fallback: u8) -> u8 {
         let weight = match fallback { 3 => "black", 5 => "demibold", _ => "medium" };
         let key = format!("{family}:{weight}");
-        if let Some(i) = self.custom.iter().position(|c| c.0 == key) { return if self.custom[i].1.is_some() { 16 + i as u8 } else { fallback }; }
-        // (a handful at most: each is a font held in memory)
-        if self.custom.len() >= 12 { return fallback; }
-        let f = font_installed(family).then(|| font_file(&format!("{family}:weight={weight}"))).flatten().and_then(|f| load(&f)).filter(draws);
-        let line = f.as_ref().and_then(|f| f.horizontal_line_metrics(100.0)).map_or((0.8, -0.2), |m| (m.ascent / 100.0, m.descent / 100.0));
-        self.custom.push((key, f, line, fallback));
-        let i = self.custom.len() - 1;
-        if self.custom[i].1.is_some() { 16 + i as u8 } else { fallback }
+        if let Some(i) = self.custom.iter().position(|c| c.0 == key) { self.custom_at[i] = std::time::Instant::now(); return if self.custom[i].1.is_some() { 16 + i as u8 } else { fallback }; }
+        // (a handful at most: each is a font held in memory; the one longest unused gives way)
+        let Some(slot) = self.custom_slot() else { return fallback };
+        let f = font_installed(family).then(|| font_file(&format!("{family}:weight={weight}"))).flatten().and_then(|f| OwnFont::read(&f));
+        let line = f.as_ref().and_then(|f| f.line()).unwrap_or((0.8, -0.2));
+        self.custom_put(slot, (key, f, line, fallback));
+        if self.custom[slot].1.is_some() { 16 + slot as u8 } else { fallback }
     }
 
     /// a line's ascent and descent (negative) in font `k` at `px`
@@ -480,9 +746,23 @@ impl Painter {
     pub fn logos_ready(&mut self, chars: &[char], px: f32) {
         let want: Vec<char> = chars.iter().copied().filter(|c| !self.glyphs.contains_key(&(*c, (px * 4.0) as u32, 4))).collect();
         if want.is_empty() { return; }
-        let Some(f) = font_file("Symbols Nerd Font Mono").and_then(|p| load(&p)) else { return };
-        for ch in want { if let Some(g) = own_logo(ch, px) { self.keep_glyph((ch, (px * 4.0) as u32, 4), g); } else if f.lookup_glyph_index(ch) != 0 { let g = f.rasterize(ch, px); self.keep_glyph((ch, (px * 4.0) as u32, 4), g); } }
-        if self.nerd.is_none() { self.nerd = Some(None); self.nerd_metrics = f.horizontal_line_metrics(px).map(|m| (m.ascent / px, m.descent / px)); }
+        let Some(file) = nerd_file() else { return };
+        // (the ones drawn before come from their kept pictures; the font is read only for the rest)
+        let mut rest = Vec::new();
+        for ch in want {
+            if let Some(g) = own_logo(ch, px) { self.keep_glyph((ch, (px * 4.0) as u32, 4), g); continue; }
+            match logo_kept(&file, ch, px) {
+                Some((g, line)) => { if self.nerd.is_none() { self.nerd = Some(None); self.nerd_metrics = line; } if let Some(g) = g { self.keep_glyph((ch, (px * 4.0) as u32, 4), g); } }
+                None => rest.push(ch),
+            }
+        }
+        if rest.is_empty() { return; }
+        let Some(f) = load(&file) else { return };
+        let line = f.horizontal_line_metrics(px).map(|m| (m.ascent / px, m.descent / px));
+        for ch in rest {
+            if f.lookup_glyph_index(ch) != 0 { let g = f.rasterize(ch, px); logo_keep(&file, ch, px, Some(&g), line); self.keep_glyph((ch, (px * 4.0) as u32, 4), g); } else { logo_keep(&file, ch, px, None, line); }
+        }
+        if self.nerd.is_none() { self.nerd = Some(None); self.nerd_metrics = line; }
         drop(f);
         #[cfg(target_env = "gnu")]
         unsafe { libc::malloc_trim(0); }
@@ -508,7 +788,7 @@ impl Painter {
             if !self.glyphs.contains_key(&key) {
                 let Some(c) = self.custom.get((k - 16) as usize) else { return None };
                 let back = c.3;
-                match c.1.as_ref().filter(|f| f.lookup_glyph_index(ch) != 0).map(|f| f.rasterize(ch, px)) {
+                match c.1.as_ref().and_then(|f| f.rasterize(ch, px)) {
                     Some(g) => { self.keep_glyph(key, g); }
                     None => return self.glyph_k(ch, px, back),
                 }
@@ -517,12 +797,25 @@ impl Painter {
         }
         // (the logos' font has 10 000 glyphs, ~20 MB of outlines: loaded for the one glyph, then let go)
         if k == 4 && !self.glyphs.contains_key(&key) { if let Some(g) = own_logo(ch, px) { self.keep_glyph(key, g); } }
+        // (drawn once before, by this run or an earlier one: its picture is kept on disk (logo_kept),
+        // and the font isn't read at all. It was read at every start, 70 ms of the bar's first
+        // picture for the one logo on it)
         if k == 4 && !self.glyphs.contains_key(&key) {
-            let f = font_file("Symbols Nerd Font Mono").and_then(|p| load(&p))?;
-            if f.lookup_glyph_index(ch) == 0 { return None; }
+            if self.missing.contains(&(ch, 4)) { return None; }
+            let file = nerd_file()?;
+            let kept = logo_kept(&file, ch, px);
+            if let Some((g, line)) = kept {
+                if self.nerd.is_none() { self.nerd = Some(None); self.nerd_metrics = line; }
+                match g { Some(g) => self.keep_glyph(key, g), None => { self.missing.insert((ch, 4)); return None; } }
+                return self.glyphs.get(&key);
+            }
+            let f = load(&file)?;
+            let line = f.horizontal_line_metrics(px).map(|m| (m.ascent / px, m.descent / px));
+            if f.lookup_glyph_index(ch) == 0 { logo_keep(&file, ch, px, None, line); self.missing.insert((ch, 4)); return None; }
             let g = f.rasterize(ch, px);
+            logo_keep(&file, ch, px, Some(&g), line);
             self.keep_glyph(key, g);
-            if self.nerd.is_none() { self.nerd = Some(None); self.nerd_metrics = f.horizontal_line_metrics(px).map(|m| (m.ascent / px, m.descent / px)); }
+            if self.nerd.is_none() { self.nerd = Some(None); self.nerd_metrics = line; }
             drop(f);
             #[cfg(target_env = "gnu")]
             unsafe { libc::malloc_trim(0); }
@@ -561,7 +854,7 @@ impl Painter {
         // (one of the other fonts read already has it: that one, without asking: a page of titles
         // in Chinese asks once, not for each new letter)
         if !self.spare.contains_key(&ch) {
-            if let Some(file) = self.spare_fonts.iter().find(|(_, f)| f.lookup_glyph_index(ch) != 0).map(|x| x.0.clone()) { self.spare.insert(ch, Some(file)); }
+            if let Some(file) = self.spare_fonts.iter().find(|(_, f)| f.has(ch)).map(|x| x.0.clone()) { self.spare.insert(ch, Some(file)); }
         }
         let ready = match self.spare.get(&ch) { None => false, Some(None) => return Spare::None, Some(Some(f)) => self.spare_fonts.contains_key(f) };
         if !ready {
@@ -570,7 +863,7 @@ impl Painter {
         }
         let Some(Some(file)) = self.spare.get(&ch).cloned() else { return Spare::None };
         let Some(f) = self.spare_fonts.get(&file) else { return Spare::Wait };
-        let g = if f.lookup_glyph_index(ch) != 0 { Some(f.rasterize(ch, px)) } else { None }.filter(|(m, b)| m.width > 0 && b.iter().any(|v| *v > 0));
+        let g = f.rasterize(ch, px).filter(|(m, b)| m.width > 0 && b.iter().any(|v| *v > 0));
         // (a font that has it only as a picture, or not after all: not asked again)
         match g { Some(g) => Spare::Got(g), None => { self.spare.insert(ch, None); Spare::None } }
     }
@@ -583,7 +876,7 @@ impl Painter {
         if self.spare_want.is_empty() || self.spare_busy { return None; }
         let mut want = std::mem::take(&mut self.spare_want);
         want.retain(|ch| {
-            let had = self.spare_fonts.iter().find(|(_, f)| f.lookup_glyph_index(*ch) != 0).map(|x| x.0.clone());
+            let had = self.spare_fonts.iter().find(|(_, f)| f.has(*ch)).map(|x| x.0.clone());
             if let Some(f) = had { self.spare.insert(*ch, Some(f)); self.spare_asked.remove(ch); false } else { true }
         });
         if want.is_empty() { return None; }
@@ -599,7 +892,7 @@ impl Painter {
     pub fn want_for(&mut self, t: &str) { for k in [3u8, 0] { let _ = self.width_k(t, 16.0, k); } }
 
     /// what `find_spares` found: each character's font file (or none) and the fonts read
-    pub fn spares_found(&mut self, found: Vec<(char, Option<String>)>, fonts: Vec<(String, Font)>) {
+    pub fn spares_found(&mut self, found: Vec<(char, Option<String>)>, fonts: Vec<(String, SpareFont)>) {
         self.spare_busy = false;
         for (f, font) in fonts { self.spare_fonts.entry(f).or_insert(font); }
         for (ch, f) in found {
@@ -2013,7 +2306,10 @@ pub fn outline(text: Color, accent: Color) -> (f32, Color) {
 /// style's own effect, nor Dynamic, which has its own way out of the bar's module)
 pub fn menu_anim_for(page: &str) -> Anim {
     let a = menu_anim();
-    if matches!(a, Anim::Fx(_)) || menu_dynamic() || reduced_motion() { return a; }
+    if matches!(a, Anim::Fx(_)) || reduced_motion() { return a; }
+    // (out of a side of the screen: out of that side, Dynamic or not (it has no module there))
+    if let Some(e) = crate::screen_edge_of(&crate::prefs::load(), page) { return Anim::Grow(e); }
+    if menu_dynamic() { return a; }
     match crate::menu_bar_edge(page) { Some(e) => Anim::Grow(e), None => a }
 }
 
@@ -2258,6 +2554,41 @@ pub fn blit_over(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: i32, y: i32, cl
             if ia == 0 { dp.copy_from_slice(sp); continue; }
             for c in 0..4 { dp[c] = (sp[c] as u32 + (dp[c] as u32 * ia + 127) / 255) as u8; }
         }
+    }
+}
+
+#[cfg(test)]
+mod logo_keep_test {
+    /// a logo's picture kept and read back: the same picture, the same measures; one the font
+    /// hasn't: said so; a file cut short: not taken
+    #[test]
+    fn kept_logo_reads_back() {
+        let dir = std::env::temp_dir().join(format!("monolith-logo-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let font = dir.join("font.ttf");
+        std::fs::write(&font, b"not a font, only a file with a size and a date").unwrap();
+        let font = font.to_str().unwrap();
+        // (kept under HOME: a scratch one for this test)
+        let home = std::env::var("HOME").unwrap_or_default();
+        if !(home.starts_with("/tmp/") || home.contains("scratch")) { eprintln!("skipped: HOME isn't a scratch one"); return; }
+        let m = super::Metrics { xmin: -2, ymin: 3, width: 4, height: 3, advance_width: 5.5, advance_height: 0.0, bounds: fontdue::OutlineBounds { xmin: -1.5, ymin: 2.5, width: 3.75, height: 2.25 } };
+        let bits: Vec<u8> = (0..12).map(|i| i * 20).collect();
+        super::logo_keep(font, 'x', 18.0, Some(&(m, bits.clone())), Some((0.8, -0.2)));
+        let (g, line) = super::logo_kept(font, 'x', 18.0).expect("kept");
+        let (m2, b2) = g.expect("a picture");
+        assert_eq!((m2.xmin, m2.ymin, m2.width, m2.height), (-2, 3, 4, 3));
+        assert_eq!((m2.advance_width, m2.bounds.xmin, m2.bounds.width, m2.bounds.height), (5.5, -1.5, 3.75, 2.25));
+        assert_eq!(b2, bits);
+        assert_eq!(line, Some((0.8, -0.2)));
+        assert!(super::logo_kept(font, 'x', 19.0).is_none(), "another size: not kept");
+        super::logo_keep(font, 'y', 18.0, None, None);
+        assert!(matches!(super::logo_kept(font, 'y', 18.0), Some((None, None))), "the font hasn't it: said so");
+        let file = super::logo_file(font, 'x', 18.0).unwrap();
+        let whole = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &whole[..whole.len() - 3]).unwrap();
+        assert!(super::logo_kept(font, 'x', 18.0).is_none(), "cut short: not taken");
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -3117,5 +3448,86 @@ pub fn scratch_idle() {
     if freed {
         #[cfg(target_env = "gnu")]
         unsafe { libc::malloc_trim(0); }
+    }
+}
+
+#[cfg(test)]
+mod spare_font_test {
+    use super::*;
+    /// a letter read on its own comes out as the text fonts' reader draws it: the same box, the
+    /// same step, and a picture a dot's shade apart at most here and there
+    #[test]
+    fn a_letter_alone_matches_the_whole_font() {
+        let Some(file) = font_file("DejaVu Sans").or_else(|| font_file("sans")) else { return };
+        if !file.ends_with(".ttf") && !file.ends_with(".otf") { return; }
+        let (Some(whole), Some(lazy)) = (load(&file), SpareFont::read(&file)) else { return };
+        for ch in ['a', 'g', 'W', '8', '@', 'é'] {
+            if whole.lookup_glyph_index(ch) == 0 { continue; }
+            assert!(lazy.has(ch), "{ch}");
+            for px in [11.0f32, 14.0, 22.5, 48.0] {
+                let (m, bits) = whole.rasterize(ch, px);
+                let (lm, lbits) = lazy.rasterize(ch, px).expect("a picture");
+                assert!((m.advance_width - lm.advance_width).abs() < 0.01, "{ch} {px}: step {} against {}", m.advance_width, lm.advance_width);
+                assert!((m.xmin - lm.xmin).abs() <= 1 && (m.ymin - lm.ymin).abs() <= 1, "{ch} {px}: box at {},{} against {},{}", m.xmin, m.ymin, lm.xmin, lm.ymin);
+                assert!((m.width as i64 - lm.width as i64).abs() <= 1 && (m.height as i64 - lm.height as i64).abs() <= 1, "{ch} {px}: {}x{} against {}x{}", m.width, m.height, lm.width, lm.height);
+                assert_eq!(lbits.len(), lm.width * lm.height);
+                // (as much ink in both: the letter is as heavy)
+                let (a, b) = (bits.iter().map(|v| *v as f64).sum::<f64>(), lbits.iter().map(|v| *v as f64).sum::<f64>());
+                assert!((a - b).abs() <= a * 0.04 + 255.0, "{ch} {px}: ink {a} against {b}");
+                if (m.width, m.height, m.xmin, m.ymin) == (lm.width, lm.height, lm.xmin, lm.ymin) {
+                    let off = bits.iter().zip(&lbits).map(|(x, y)| (*x as i32 - *y as i32).abs() as f64).sum::<f64>() / bits.len().max(1) as f64;
+                    assert!(off < 6.0, "{ch} {px}: {off} apart a dot");
+                }
+            }
+        }
+        assert!(!lazy.has('\u{10FFFD}') && lazy.rasterize('\u{10FFFD}', 14.0).is_none());
+        // (a space: no picture, the same step)
+        let (sm, sb) = lazy.rasterize(' ', 14.0).expect("a space");
+        assert!(sb.is_empty() && sm.width == 0 && (sm.advance_width - whole.metrics(' ', 14.0).advance_width).abs() < 0.01);
+        assert!((lazy.advance('M', 100.0) - whole.metrics('M', 100.0).advance_width).abs() < 0.01);
+        let (l, w) = (lazy.line().unwrap(), whole.horizontal_line_metrics(100.0).unwrap());
+        assert!((l.0 - w.ascent / 100.0).abs() < 0.001 && (l.1 - w.descent / 100.0).abs() < 0.001, "line {l:?} against {} {}", w.ascent / 100.0, w.descent / 100.0);
+    }
+    /// the fonts on this computer that are read letter by letter (thousands of glyphs) write as
+    /// they did read whole: the digits and letters of a clock at its sizes (MONOLITH_FONT_FILES:
+    /// the files to try, one a line; else a Nerd Font fontconfig knows)
+    #[test]
+    fn big_fonts_write_as_before() {
+        let files: Vec<String> = match std::env::var("MONOLITH_FONT_FILES") {
+            Ok(l) => l.lines().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+            Err(_) => ["JetBrainsMono Nerd Font", "Symbols Nerd Font Mono"].iter().filter_map(|n| font_file(n)).collect(),
+        };
+        for file in files {
+            let Some(OwnFont::Lazy(lazy)) = OwnFont::read(&file) else { continue };
+            let Some(whole) = load(&file).filter(draws) else { continue };
+            let (l, w) = (lazy.line().unwrap(), whole.horizontal_line_metrics(100.0).unwrap());
+            assert!((l.0 - w.ascent / 100.0).abs() < 0.001 && (l.1 - w.descent / 100.0).abs() < 0.001, "{file}: line {l:?} against {} {}", w.ascent / 100.0, w.descent / 100.0);
+            let (mut worst, mut moved, mut which) = (0.0f64, 0, (' ', 0.0f32));
+            for ch in "0123456789:AMPamp gWy.,-".chars() {
+                for px in [13.0f32, 16.0, 28.0, 64.0, 120.0] {
+                    let (m, bits) = whole.rasterize(ch, px);
+                    let (lm, lbits) = lazy.rasterize(ch, px).expect("the letter");
+                    assert!((m.advance_width - lm.advance_width).abs() < 0.01, "{file} {ch:?} {px}: step");
+                    if m.width == 0 { assert!(lbits.is_empty()); continue; }
+                    assert!((m.xmin - lm.xmin).abs() <= 1 && (m.ymin - lm.ymin).abs() <= 1 && (m.width as i64 - lm.width as i64).abs() <= 1 && (m.height as i64 - lm.height as i64).abs() <= 1, "{file} {ch:?} {px}: box {m:?} against {lm:?}");
+                    if (m.width, m.height, m.xmin, m.ymin) != (lm.width, lm.height, lm.xmin, lm.ymin) { moved += 1; continue; }
+                    let off = bits.iter().zip(&lbits).map(|(x, y)| (*x as i32 - *y as i32).abs() as f64).sum::<f64>() / bits.len().max(1) as f64;
+                    if off > worst { worst = off; which = (ch, px); }
+                }
+            }
+            eprintln!("{file}: at most {worst:.2} of 255 apart a dot ({:?} at {}), {moved} boxes a dot off", which.0, which.1);
+            // (a few shades of 255 on the smallest marks, where the two cut a bend into straight
+            // pieces differently: not seen)
+            assert!(worst < 10.0, "{file}: {worst} apart a dot");
+        }
+    }
+    /// a font that isn't one is refused, not kept
+    #[test]
+    fn not_a_font_is_refused() {
+        let d = std::env::temp_dir().join(format!("monolith-spare-{}", std::process::id()));
+        std::fs::write(&d, b"not a font at all").unwrap();
+        assert!(SpareFont::read(&d.to_string_lossy()).is_none());
+        let _ = std::fs::remove_file(&d);
+        assert!(SpareFont::read("/nonexistent/font.ttf").is_none());
     }
 }

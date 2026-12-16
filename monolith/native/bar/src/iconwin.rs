@@ -64,6 +64,8 @@ pub struct DeskIcons {
     menu_at: Option<(f64, f64)>,
     /// the icon whose surface may have the keyboard (the one last clicked, while something's selected)
     kb: Option<String>,
+    /// the folder changed while an icon was dragged: looked at again once it's let go (#292)
+    missed: bool,
 }
 
 const RENAME_W: u32 = 230;
@@ -88,7 +90,7 @@ impl DeskIcons {
 }
 
 /// a file that can be renamed, trashed or moved: one of the folder's own (not Home, not the Trash)
-fn own(it: &Item) -> bool { !matches!(it.kind, Kind::Home | Kind::Trash) }
+fn own(it: &Item) -> bool { !matches!(it.kind, Kind::Home | Kind::Trash) && !it.key.starts_with(':') }
 
 impl App {
     fn icon_layer(&self, out: &wl_output::WlOutput, at: (i32, i32), size: (u32, u32), ghost: bool) -> LayerSurface { self.icon_layer_on(out, at, size, ghost, if ghost { Layer::Overlay } else { Layer::Bottom }) }
@@ -169,11 +171,23 @@ impl App {
         }
         self.icons.out = Some(out.clone());
         (self.icons.scale, self.icons.size, self.icons.origin, self.icons.grid) = (scale, o.size, origin, grid);
-        let mut items = deskicons::scan(&deskicons::folder(), &o);
+        let (mut items, whole) = deskicons::scan(&deskicons::folder(), &o);
         let saved = deskicons::load_cells();
         let blocked = self.icon_cells_under_widgets(&out, origin, grid, o.size);
-        deskicons::place(&mut items, &saved, grid.0, grid.1, &blocked);
-        if items.len() != saved.len() || items.iter().any(|it| saved.get(&it.key) != Some(&it.cell)) { deskicons::save_cells(&items); }
+        let over = deskicons::place(&mut items, &saved, grid.0, grid.1, &blocked);
+        // (kept only from a whole reading: a folder that couldn't be read for a moment wrote its
+        // empty desktop over every icon's place (#293))
+        if whole && (items.len() != saved.len() || items.iter().any(|it| saved.get(&it.key) != Some(&it.cell))) { deskicons::save_cells(&items); }
+        // (no room for them all: the last cell is "N more", the folder opened from it (#294))
+        if !over.is_empty() {
+            let last = (grid.0 - 1, grid.1 - 1);
+            let mut gone: HashSet<usize> = over.into_iter().collect();
+            if let Some(k) = items.iter().enumerate().position(|(i, it)| it.cell == last && !gone.contains(&i)) { gone.insert(k); }
+            let n = gone.len();
+            let mut k = 0;
+            items.retain(|_| { k += 1; !gone.contains(&(k - 1)) });
+            items.push(Item { key: ":more".into(), path: deskicons::folder(), label: crate::i18n::trf("{} more", &[&n]), kind: Kind::Folder, icon: String::new(), cell: last });
+        }
         self.icons.trash_full = o.trash && deskicons::trash_count() > 0;
         self.icons.surfs.retain(|s| items.iter().any(|it| it.key == s.key));
         self.icons.sel.retain(|k| items.iter().any(|it| &it.key == k));
@@ -187,8 +201,8 @@ impl App {
             if it.kind != Kind::File || !deskicons::is_picture(&it.path) { continue; }
             let stamp = std::fs::metadata(&it.path).and_then(|m| m.modified()).map(|t| format!("{t:?}")).unwrap_or_default();
             if self.icons.asked.get(&it.key) == Some(&stamp) { continue; }
-            self.icons.asked.insert(it.key.clone(), stamp);
-            deskicons::thumb(it.key.clone(), it.path.clone(), o.size * scale as u32);
+            self.icons.asked.insert(it.key.clone(), stamp.clone());
+            deskicons::thumb(it.key.clone(), stamp, it.path.clone(), o.size * scale as u32);
         }
         self.icons_draw_all();
     }
@@ -402,12 +416,21 @@ impl App {
     /// the folder changed, or a picture file's small picture is ready
     pub(crate) fn icon_msg(&mut self, m: deskicons::Msg) {
         match m {
-            deskicons::Msg::Changed => { if self.icons.press.as_ref().is_none_or(|p| !p.moved) { self.sync_icons(); } }
-            deskicons::Msg::Thumb(key, px, v) => {
+            deskicons::Msg::Changed => { if self.icons.press.as_ref().is_none_or(|p| !p.moved) { self.sync_icons(); } else { self.icons.missed = true; } }
+            deskicons::Msg::Thumb(key, stamp, px, v) => {
+                if self.icons.asked.get(&key) != Some(&stamp) { return; }
+                if px == 0 { if self.icons.thumbs.remove(&key).is_some() { if let Some(sf) = self.icons.surfs.iter_mut().find(|s| s.key == key) { sf.drawn.clear(); } self.draw_icon_of(&key); } return; }
                 if px != self.icons.size * self.icons.scale.max(1) as u32 { return; }
                 let Some(pm) = tiny_skia::IntSize::from_wh(px, px).and_then(|sz| Pixmap::from_vec(v, sz)) else { return };
                 self.icons.thumbs.insert(key.clone(), pm);
+                // (drawn anew: a picture replaced by another had one before too, and the check
+                // that a redraw's needed saw nothing new (#289))
+                if let Some(sf) = self.icons.surfs.iter_mut().find(|s| s.key == key) { sf.drawn.clear(); }
                 self.draw_icon_of(&key);
+            }
+            deskicons::Msg::Left(paths) => {
+                for it in &self.icons.items { if paths.contains(&it.path) { self.icons.sel.insert(it.key.clone()); } }
+                self.icons_draw_all();
             }
         }
     }
@@ -535,6 +558,36 @@ impl App {
             let to = (at.0 + (x - p.from.0).round() as i32, at.1 + (y - p.from.1).round() as i32);
             if let Some(g) = p.ghost.as_mut().filter(|g| g.at != to) { g.at = to; g.layer.set_margin(to.1, 0, 0, to.0); g.layer.commit(); }
         }
+        // (held over the AppImages window: it lights up as for files from a file manager)
+        if self.icons.press.as_ref().is_some_and(|p| p.moved) {
+            let over = matches!(self.icon_over_menu(&out, (at.0 as f64 + x, at.1 as f64 + y)), Some(crate::DropTo::AppImages));
+            if self.appimg_win.as_ref().is_some_and(|w| w.st.drop_hover != over) {
+                if let Some(w) = &mut self.appimg_win { w.st.drop_hover = over; }
+                self.draw_appimages();
+            }
+        }
+    }
+
+    /// An icon held at (x, y) on its screen: the menu or widget of the shell's under it that takes
+    /// files (the AppImages window, a Convert widget). Icons are moved by the shell itself, not
+    /// handed to the compositor as a file manager's are, so nothing told those it was over them:
+    /// an AppImage on the desktop couldn't be dragged into the AppImages window
+    fn icon_over_menu(&self, out: &wl_output::WlOutput, at: (f64, f64)) -> Option<crate::DropTo> {
+        let inside = |r: Option<(i32, i32, i32, i32)>| r.is_some_and(|(x, y, w, h)| at.0 >= x as f64 && at.1 >= y as f64 && at.0 < (x + w) as f64 && at.1 < (y + h) as f64);
+        if let Some(w) = self.appimg_win.as_ref().filter(|w| w.p.closing.is_none() && &w.p.output == out) {
+            if inside(self.placed_rect(out, &w.p.layer)) { return Some(crate::DropTo::AppImages); }
+        }
+        self.widgets.iter().find(|w| matches!(w.spec.kind.as_str(), "convert" | "download") && &w.output == out && inside(self.placed_rect(out, &w.layer))).map(|w| crate::DropTo::Convert(w.spec.id.clone()))
+    }
+
+    /// where a surface of the shell's is on its screen (left, top, wide, high), from what it was
+    /// told (anchors, size, margins)
+    fn placed_rect(&self, out: &wl_output::WlOutput, l: &crate::shadow::Placed) -> Option<(i32, i32, i32, i32)> {
+        let b = self.bars.iter().find(|b| &b.output == out)?;
+        let kept = match b.kept { Some(("top", z)) => (z, 0, 0, 0), Some(("right", z)) => (0, z, 0, 0), Some(("bottom", z)) => (0, 0, z, 0), Some(("left", z)) => (0, 0, 0, z), _ => (0, 0, 0, 0) };
+        let link = l.link.borrow();
+        let o = crate::shadow::origin(&link.place, (b.wall.size.0 as i32, b.wall.size.1 as i32), kept);
+        Some((o.0, o.1, link.place.size.0 as i32, link.place.size.1 as i32))
     }
 
     /// Hyprland, an icon held: where the pointer is, asked of Hyprland (it tells the held icon only
@@ -582,6 +635,32 @@ impl App {
     /// into it. Elsewhere: each to the cell it's over, the others of the selection keeping
     /// their places beside it, a taken cell giving way to the nearest free one
     fn icon_drop(&mut self, p: &Press, k: usize) {
+        self.icon_drop_now(p, k);
+        if std::mem::take(&mut self.icons.missed) { self.sync_icons(); }
+    }
+
+    fn icon_drop_now(&mut self, p: &Press, k: usize) {
+        // (let go over the AppImages window or a Convert widget: the files go to it, as files
+        // from a file manager do; the icons keep their places)
+        if let Some(out) = self.icons.out.clone() {
+            let at = self.icons.surfs[k].at;
+            if let Some(to) = self.icon_over_menu(&out, (at.0 as f64 + p.at.0, at.1 as f64 + p.at.1)) {
+                let ic = &self.icons;
+                let mut moving = ic.chosen();
+                if let Some(held) = ic.item(&p.key) { if !moving.iter().any(|i| i.key == held.key) { moving.push(held.clone()); } }
+                let files: Vec<String> = moving.iter().filter(|i| own(i)).map(|i| i.path.to_string_lossy().to_string()).collect();
+                if let Some(w) = &mut self.appimg_win { w.st.drop_hover = false; }
+                if !files.is_empty() {
+                    match to {
+                        crate::DropTo::AppImages => self.add_appimages(files),
+                        crate::DropTo::Convert(item) => self.convert_dropped(&item, &files.join("\n")),
+                        _ => {}
+                    }
+                }
+                self.draw_appimages();
+                return;
+            }
+        }
         let ic = &self.icons;
         let at = ic.surfs[k].at;
         let (cw, ch) = deskicons::cell(ic.size);
@@ -589,12 +668,14 @@ impl App {
         let target = ic.cell_at(mid.0, mid.1);
         let Some(held) = ic.item(&p.key).cloned() else { return };
         let moving: Vec<Item> = { let mut v = ic.chosen(); if !v.iter().any(|i| i.key == held.key) { v.push(held.clone()); } v };
-        if let Some(into) = ic.items.iter().find(|i| i.cell == target && !moving.iter().any(|m| m.key == i.key) && matches!(i.kind, Kind::Folder | Kind::Trash)).cloned() {
+        if let Some(into) = ic.items.iter().find(|i| i.cell == target && !moving.iter().any(|m| m.key == i.key) && matches!(i.kind, Kind::Folder | Kind::Trash) && i.key != ":more").cloned() {
             let files: Vec<std::path::PathBuf> = moving.iter().filter(|i| own(i)).map(|i| i.path.clone()).collect();
-            if into.kind == Kind::Trash { std::thread::spawn(move || { deskicons::to_trash(&files); }); }
+            if into.kind == Kind::Trash { deskicons::trash_files(files); }
             else {
-                // (nothing is ever written over: a name the folder already has stays on the desktop)
-                for f in files { if let Some(n) = f.file_name() { let to = into.path.join(n); if !to.exists() && !to.is_symlink() { let _ = std::fs::rename(&f, &to); } } }
+                // (nothing is ever written over: a name the folder already has stays on the desktop;
+                // a folder on another drive too, and what didn't go is said (it failed unsaid, #283))
+                let dir = into.path.clone();
+                std::thread::spawn(move || crate::drop_problems(&crate::put_into(&files, &dir, false)));
             }
             self.sync_icons();
             return;
@@ -700,7 +781,7 @@ impl App {
                 self.icons.sel.clear();
                 self.icon_keys_off();
                 self.icons_draw_all();
-                std::thread::spawn(move || { deskicons::to_trash(&files); });
+                deskicons::trash_files(files);
             }
             Keysym::Return | Keysym::KP_Enter => self.icon_open_chosen(),
             Keysym::Escape => { self.icons.sel.clear(); self.icon_keys_off(); self.icons_draw_all(); }
@@ -748,7 +829,7 @@ impl App {
         } else {
             let mut v = vec![e(menu::I_OPEN, if chosen.len() > 1 { "Open all" } else { "Open" })];
             // (a shortcut's name is its own, inside its file: not the file's name to change)
-            if chosen.len() == 1 && matches!(first.kind, Kind::Folder | Kind::File) { v.push(e(menu::I_RENAME, "Rename")); }
+            if chosen.len() == 1 && matches!(first.kind, Kind::Folder | Kind::File) && own(first) { v.push(e(menu::I_RENAME, "Rename")); }
             if files > 0 { v.extend([e(menu::I_COPY, "Copy"), sep(), e(menu::I_TRASH, "Move to the Trash")]); }
             v
         };
@@ -772,7 +853,7 @@ impl App {
             menu::I_OPEN => self.icon_open_chosen(),
             menu::I_RENAME => { if let Some(k) = chosen.first().map(|i| i.key.clone()) { self.icon_rename_start(&k); } }
             menu::I_COPY => deskicons::copy(&files),
-            menu::I_TRASH => { std::thread::spawn(move || { deskicons::to_trash(&files); }); }
+            menu::I_TRASH => deskicons::trash_files(files),
             menu::I_EMPTY => { if let Some((x, y)) = self.icons.menu_at { self.open_icon_menu(x, y, true); } }
             menu::I_EMPTY_YES => deskicons::empty_trash(),
             menu::I_FOLDER => deskicons::open_folder(&deskicons::folder()),
@@ -828,10 +909,20 @@ impl App {
     /// the box shut: the name taken (when a file can have it), or left as it was
     fn icon_rename_end(&mut self, take: bool) {
         let Some(mut r) = self.icons.rename.take() else { return };
+        if !take { r.p.gone(); return; }
+        let Some(it) = self.icons.item(&r.key).cloned() else { r.p.gone(); return };
+        let want = format!("{}{}", r.before, r.after);
+        let Some(new) = deskicons::rename(&it.path, &want) else {
+            // (the box stays with what was typed, and why it can't be is said: it shut, and the
+            // name typed was lost (#286))
+            let t = want.trim();
+            let why = if t.is_empty() || t.contains('/') || t == "." || t == ".." || t.len() > 255 { "A file can't have that name" } else if it.path.with_file_name(t).exists() || it.path.with_file_name(t).is_symlink() { "There's already something called that" } else { "It couldn't be renamed" };
+            crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-error", crate::i18n::tr(why), t]).spawn());
+            self.icons.rename = Some(r);
+            self.draw_icon_rename();
+            return;
+        };
         r.p.gone();
-        if !take { return; }
-        let Some(it) = self.icons.item(&r.key).cloned() else { return };
-        let Some(new) = deskicons::rename(&it.path, &format!("{}{}", r.before, r.after)) else { return };
         if new == it.key { return; }
         // (it stays in its cell under its new name)
         if let Some(i) = self.icons.items.iter_mut().find(|i| i.key == r.key) { i.key = new.clone(); }
@@ -858,7 +949,9 @@ impl App {
             Keysym::End => { let a = std::mem::take(&mut r.after); r.before.push_str(&a); }
             _ => {
                 let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && !t.chars().any(|c| c.is_control() || c == '/')) else { return };
-                if ctrl || r.before.len() + r.after.len() + t.len() > 255 { return; }
+                // (what's selected goes: counted without it, a 255-byte name took no letter (#287))
+                let kept = if r.fresh { r.after.len() } else { r.before.len() + r.after.len() };
+                if ctrl || kept + t.len() > 255 { return; }
                 if r.fresh { r.before.clear(); }
                 r.before.push_str(t);
             }

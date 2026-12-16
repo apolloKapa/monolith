@@ -220,10 +220,34 @@ def add(folder, path, keep=False):
     os.makedirs(folder, exist_ok=True)
     if not keep and os.path.dirname(path) != os.path.realpath(folder):
         dest = os.path.join(folder, os.path.basename(path))
-        # dropping a newer copy of one that's already set up replaces it
-        if os.path.exists(dest) and os.path.realpath(dest) != path:
-            os.remove(dest)
-        shutil.move(path, dest)
+        # dropping a newer copy of one that's already set up replaces it: copied in beside it
+        # first, and only put in its place once it's all there (#22: the old one was removed
+        # first, and a copy that failed, a full disk, left neither)
+        part = os.path.join(folder, "." + os.path.basename(path) + ".part")
+        moved = False
+        try:
+            try:
+                os.rename(path, part)
+                moved = True
+            except OSError:
+                shutil.copy2(path, part)
+            os.replace(part, dest)
+        except OSError as e:
+            # (renamed: put back where it came from; a copy: the half of it gone)
+            try:
+                if moved:
+                    os.rename(part, path)
+                else:
+                    os.remove(part)
+            except OSError:
+                pass
+            return {"ok": False, "file": path, "error": "Couldn't move it in: %s" % (e.strerror or e)}
+        # (copied from another drive: the original goes once the copy is in place)
+        if os.path.exists(path) and os.path.realpath(path) != os.path.realpath(dest):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
         path = os.path.realpath(dest)
     os.chmod(path, os.stat(path).st_mode | 0o755)
 
@@ -233,9 +257,13 @@ def add(folder, path, keep=False):
         sl = slug(name)
         old = entries().get(path)
         entry = old[0] if old else os.path.join(APPS, "appimage-" + sl + ".desktop")
-        if not old and os.path.exists(entry) and read_desktop(entry).get(MARK) not in (None, path):
+        # (a file there that isn't this one's: another name. One without the mark is a launcher
+        # of your own, and was written over (#36))
+        if not old and os.path.exists(entry) and read_desktop(entry).get(MARK) != path:
             entry = free_path(APPS, "appimage-" + sl + ".desktop")
-        icon = install_icon(icon_file, "appimage-" + sl) if icon_file else "application-x-executable"
+        # (the icon named after its own launcher, appimage-name-2 beside appimage-name: two apps
+        # of one name shared one icon, and the second wrote over the first's (#37))
+        icon = install_icon(icon_file, os.path.splitext(os.path.basename(entry))[0]) if icon_file else "application-x-executable"
         lines = ["[Desktop Entry]", "Type=Application"]
         for k in CARRY:
             if k == "Name":
@@ -262,7 +290,9 @@ def remove(path, delete=False):
         d, e = found
         os.remove(d)
         icon = e.get("Icon", "")
-        if icon.startswith("appimage-"):
+        # (not while another launcher still shows it: one made before #37 can share it)
+        others = [x for x in glob.glob(os.path.join(APPS, "*.desktop")) if x != d and read_desktop(x).get("Icon") == icon]
+        if icon.startswith("appimage-") and not others:
             for f in glob.glob(os.path.join(ICONS, "*", "apps", icon + ".*")):
                 os.remove(f)
     if delete and os.path.isfile(path):
@@ -294,16 +324,45 @@ def listing(folder):
         out.append({"file": f, "name": e.get("Name") or plain_name(f), "comment": e.get("Comment", ""),
                     "icon": e.get("Icon", ""), "added": bool(d), "entry": d or "",
                     "inFolder": os.path.dirname(f) == folder, "size": os.path.getsize(f)})
-    # entries made here whose file has gone
-    gone = [{"file": f, "name": e.get("Name", ""), "entry": d} for f, (d, e) in ents.items() if MARK in e and not os.path.exists(f)]
+    # entries made here whose file has gone (not those on a drive that isn't there now: its
+    # folder missing or empty, as an unplugged drive's mount point is. Their launchers were
+    # removed, and plugged back in, an app kept outside the watched folder never came back, #35)
+    gone = [{"file": f, "name": e.get("Name", ""), "entry": d} for f, (d, e) in ents.items() if MARK in e and not os.path.exists(f) and not away(f)]
     return {"folder": folder, "items": out, "gone": gone}
+
+
+def away(f):
+    """the file's folder isn't there, or is empty (an unplugged drive's mount point): its
+    launcher kept for when the drive is back"""
+    d = os.path.dirname(f)
+    if not os.path.isdir(d):
+        return True
+    try:
+        if not os.listdir(d):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def changed(it, ents):
+    """a file set up here that was replaced since (a newer download at the same path): not runnable,
+    or put there (its ctime: a move in, a copy, a chmod) after its launcher was written (#707)"""
+    d, e = ents.get(it["file"], (None, {}))
+    if not d or MARK not in e:
+        return False
+    try:
+        return not os.access(it["file"], os.X_OK) or os.stat(it["file"]).st_ctime > os.stat(d).st_mtime
+    except OSError:
+        return False
 
 
 def sync(folder):
     done = []
     skip = removed_files()
+    ents = entries()
     for it in listing(folder)["items"]:
-        if not it["added"] and it["inFolder"] and it["file"] not in skip:
+        if it["inFolder"] and it["file"] not in skip and (not it["added"] or changed(it, ents)):
             done.append(add(folder, it["file"], keep=True))
     for g in listing(folder)["gone"]:
         os.remove(g["entry"])

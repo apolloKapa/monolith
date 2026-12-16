@@ -97,6 +97,15 @@ impl Backend for WinitData {
     ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String> {
         crate::screencopy::capture_gles(state.backend_data.backend.renderer(), &state.space, output, pointer)
     }
+    fn capture_changed(
+        state: &mut AnvilState<WinitData>,
+        output: &Output,
+        pointer: Option<crate::screencopy::PointerShot>,
+        tracker: &mut smithay::backend::renderer::damage::OutputDamageTracker,
+    ) -> Result<Vec<smithay::utils::Rectangle<i32, smithay::utils::Physical>>, String> {
+        crate::screencopy::changed_gles(state.backend_data.backend.renderer(), &state.space, output, pointer, tracker)
+    }
+
     fn capture_window(
         state: &mut AnvilState<WinitData>,
         w: &crate::shell::WindowElement,
@@ -255,6 +264,7 @@ pub fn run_winit() {
     // something moves, the scene isn't as it was, or every IDLE_POLL. The harness tests the wakes)
     let mut resting = false;
     let mut rest_at = std::time::Instant::now();
+    let mut last_icon: Option<smithay::input::pointer::CursorIcon> = None;
     let mut scene = 0u64;
     let mut pass_log = std::time::Instant::now();
     while state.running.load(Ordering::SeqCst) {
@@ -296,6 +306,13 @@ pub fn run_winit() {
                 crate::redraw::dirty();
                 state.process_input_event_windowed(event, OUTPUT_NAME)
             }
+            // (the host window's Close: Bedrock quits, as its own quit does (#680))
+            WinitEvent::CloseRequested => state.running.store(false, Ordering::SeqCst),
+            // (the keys gone to another app: the ones held here let go (#681))
+            WinitEvent::Focus(false) => {
+                state.keys_let_go();
+                crate::redraw::dirty();
+            }
             _ => crate::redraw::dirty(),
         });
 
@@ -328,7 +345,9 @@ pub fn run_winit() {
             if reset {
                 state.cursor_status = CursorImageStatus::default_named();
             }
-            let cursor_visible = !matches!(state.cursor_status, CursorImageStatus::Surface(_));
+            // (the host's arrow for a named shape alone: an app's own cursor is drawn here, and one
+            // hidden (a video, a game) hides the host's too: it stayed over it (#425))
+            let cursor_visible = matches!(state.cursor_status, CursorImageStatus::Named(_));
 
             pointer_element.set_status(state.cursor_status.clone());
 
@@ -455,9 +474,15 @@ pub fn run_winit() {
                     if std::env::var_os("BEDROCK_REDRAW_LOG").is_some() {
                         PASSES.fetch_add(1, Ordering::Relaxed);
                     }
+                    // (a frame that didn't reach the host isn't said to be shown, and the next is
+                    // drawn whole (#683))
+                    let mut shown = has_rendered;
                     if let Some(damage) = render_output_result.damage {
                         if let Err(err) = backend.submit(Some(damage)) {
                             warn!("Failed to submit buffer: {}", err);
+                            shown = false;
+                            state.backend_data.full_redraw = state.backend_data.full_redraw.max(2);
+                            resting = false;
                         }
                     }
 
@@ -480,12 +505,20 @@ pub fn run_winit() {
                     }
 
                     backend.window().set_cursor_visible(cursor_visible);
+                    // (the host's arrow as the shape asked for: a text beam, resize arrows. It
+                    // stayed the arrow (#426))
+                    if let CursorImageStatus::Named(icon) = &state.cursor_status {
+                        if last_icon != Some(*icon) {
+                            backend.window().set_cursor(*icon);
+                            last_icon = Some(*icon);
+                        }
+                    }
 
                     let states = render_output_result.states;
                     // (which screen each surface is shown on: without it every client was sent its
                     // next frame only once a second, the throttle's, and drew at 1 fps here)
                     update_primary_scanout_output(&state.space, &output, &state.dnd_icon, &state.cursor_status, &states);
-                    if has_rendered {
+                    if shown {
                         let mut output_presentation_feedback =
                             take_presentation_feedback(&output, &state.space, &states);
                         output_presentation_feedback.presented(

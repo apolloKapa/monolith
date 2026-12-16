@@ -271,9 +271,12 @@ fn apps(p: &mut Painter, mut pm: Option<&mut PixmapMut>, spec: &Spec, d: &Data, 
         if let Some(pm) = pm.as_deref_mut() {
             if d.edit && carried { Painter::pill(pm, x, y, cell, cell, r, hi); }
             else if a.focused && !d.edit { Painter::pill(pm, x, y, cell, cell, r, sel); }
+            // (a window of it opened behind the one you're in and waits: its cell in the accent's
+            // tint and a long mark, till it's clicked)
+            else if a.asking && !d.edit { Painter::pill(pm, x, y, cell, cell, r, tiny_skia::Color::from_rgba(accent.red(), accent.green(), accent.blue(), accent.alpha() * 0.22).unwrap_or(sel)); }
             if a.running {
-                let along = if a.focused { cell * 0.32 } else { cell * 0.1 };
-                let tone = if a.focused { accent } else { dim };
+                let along = if a.focused { cell * 0.32 } else if a.asking { cell * 0.5 } else { cell * 0.1 };
+                let tone = if a.focused || a.asking { accent } else { dim };
                 // (the mark: under the app; down a side, at its outer side)
                 if vert { Painter::pill(pm, if spec.side == 2 { x + cell - 4.0 * s } else { x + 1.0 * s }, y + (cell - along) / 2.0, 3.0 * s, along, 1.5 * s, tone); }
                 else { Painter::pill(pm, x + (cell - along) / 2.0, y + cell - 4.0 * s, along, 3.0 * s, 1.5 * s, tone); }
@@ -602,6 +605,27 @@ fn ws_scale(d: &Data, anim: &str, m: &WsMark, hovered: bool) -> f32 {
     grow * press
 }
 
+thread_local! {
+    /// the workspaces' labels as picked (Bar → Workspaces): numbers, letters or Roman numerals, and
+    /// their own font ("" the shell's); set before each switcher is drawn
+    static WS_LABEL: std::cell::RefCell<(String, String)> = const { std::cell::RefCell::new((String::new(), String::new())) };
+}
+fn ws_label_set(spec: &Spec) { WS_LABEL.with(|l| *l.borrow_mut() = (spec.word("ws.labels", "numbers"), spec.word("ws.font", ""))); }
+/// workspace `n`'s label in the kind picked: 1 → A, a, or I (past Z: AA, AB…)
+pub fn ws_label(kind: &str, n: u32) -> String {
+    let letters = |n: u32, base: u8| { let (mut n, mut out) = (n.max(1), Vec::new()); while n > 0 { n -= 1; out.push((base + (n % 26) as u8) as char); n /= 26; } out.iter().rev().collect::<String>() };
+    match kind {
+        "letters" => letters(n, b'A'),
+        "small" => letters(n, b'a'),
+        "roman" if (1..4000).contains(&n) => {
+            let mut n = n; let mut out = String::new();
+            for (v, r) in [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")] { while n >= v { out.push_str(r); n -= v; } }
+            out
+        }
+        _ => n.to_string(),
+    }
+}
+
 /// a mark drawn: `l` long and `t` thick about (cx, cy), in the look it has between empty and busy
 #[allow(clippy::too_many_arguments)]
 fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool, cx: f32, cy: f32, w: f32, h: f32, sc: f32, s: f32, cols: (Color, Color, Color, Color, Color), small: f32, swing: f32) {
@@ -628,11 +652,14 @@ fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool,
         else { Painter::pill(pm, x, y, w, h, r, line); Painter::clear_box(pm, x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge, (r - edge).max(0.0)); }
     } else if fill.alpha() > 0.003 { Painter::pill(pm, x, y, w, h, r, fill); }
     if lb.num && m.there > 0.3 {
-        let t = m.idx.to_string();
-        let size = small * sc.clamp(0.6, 1.3);
-        let tw = p.width_k(&t, size, 5);
+        let (kind, font) = WS_LABEL.with(|l| l.borrow().clone());
+        let t = ws_label(&kind, m.idx as u32);
+        let k = if font.is_empty() { 5 } else { p.font_k(&font, 5) };
+        // (a longer label, like VIII, smaller so it still fits its mark)
+        let size = small * sc.clamp(0.6, 1.3) * if t.chars().count() > 2 { 0.8 } else { 1.0 };
+        let tw = p.width_k(&t, size, k);
         let ink = if lit { on_accent } else { blend(p.colors.faint, text, m.kb) };
-        p.text_k(pm, &t, cx - tw / 2.0, cy, size, alpha(ink, m.there), 5);
+        p.text_k(pm, &t, cx - tw / 2.0, cy, size, alpha(ink, m.there), k);
     }
 }
 
@@ -892,7 +919,20 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
         }
         "gaming" => glyph(p, pm, "sports_esports", d.game, if d.game { accent } else { text }, Hit::Gaming, hits),
         "network" => glyph(p, pm, if d.net.is_empty() { "signal_disconnected" } else { &d.net }, true, text, Hit::Net, hits),
-        "power" => glyph(p, pm, "power_settings_new", false, danger, Hit::Power, hits),
+        // (its look: Bar → Power button; the symbol in red unless another is picked)
+        "power" => {
+            let v = crate::settings::current();
+            let look = v["bar"]["powerLook"].as_str().unwrap_or("power");
+            // (its size, when one was picked; never taller than the bar)
+            let size = v["bar"]["powerSize"].as_f64().map(|z| (z as f32).clamp(12.0, 32.0).min(spec.height as f32 - 6.0));
+            if look == "power" && size.is_none_or(|z| z == 20.0) && v["bar"]["powerColour"].as_str().unwrap_or("red") == "red" { glyph(p, pm, "power_settings_new", false, danger, Hit::Power, hits) } else {
+                let z = size.unwrap_or(if look == "power" { 20.0 } else { 19.0 });
+                let w = (z + 12.0).max(32.0) * s;
+                if let Some(pm) = pm { let (col, own) = crate::pages::power_colour(p, &v); crate::pages::power_mark(p, pm, look, x + w / 2.0, mid, z * s, col, own); }
+                hits.push((x / s, (x + w) / s, Hit::Power));
+                w
+            }
+        }
         "search" | "cc" => glyph(p, pm, if name == "cc" { "tune" } else { "search" }, false, text, if name == "cc" { Hit::Power } else { Hit::Start }, hits),
         "nightlight" => glyph(p, pm, "nightlight", d.night, if d.night { accent } else { text }, Hit::Night, hits),
         "awake" => glyph(p, pm, "coffee", d.awake, if d.awake { accent } else { text }, Hit::Awake, hits),
@@ -1023,6 +1063,7 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             let hide = spec.on("ws.hideEmpty", false);
             let list: Vec<&crate::niri::Workspace> = d.ws.iter().filter(|w| !hide || w.active || w.has_windows).collect();
             let numbered = matches!(st.as_str(), "numbers" | "numberPills" | "bubbles");
+            ws_label_set(spec);
             let gap = { let g = spec.num("ws.gap", -1.0); if g >= 0.0 { g } else if numbered { 3.0 } else { 5.0 } } * s;
             let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
             let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
@@ -1038,7 +1079,10 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             // (where the lit mark is going: its place and width)
             let lit_at: Option<(f32, f32, u64)> = marks.iter().zip(&slots).find(|(m, _)| m.active && !m.gone).map(|(m, at)| (*at, m.along * s, m.id));
             // (stockings don't slide a light along: the lit one swings on its hook instead)
+            // (kept from the switcher's own left edge, not the bar's: a pass that only measures runs
+            // at another x, and the mark set off from there, left of the first workspace)
             let moving = (anim != "none" && st != "stockings" && crate::draw::animations_on()).then(|| lit_at).flatten().and_then(|(lx, lw, id)| WS_MOVE.with(|w| {
+                let lx = lx - x;
                 let mut w = w.borrow_mut();
                 let e = w.entry(d.bar_id).or_insert(((lx, lw), (lx, lw), std::time::Instant::now() - std::time::Duration::from_secs(5), 0.0, id));
                 if e.4 != id {
@@ -1064,6 +1108,7 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             }
             // the switch on its way: the lit mark from the one before to this one, as picked
             if let (Some(((fx, fw), (tx, tw), k)), Some(pm)) = (moving, pm.as_deref_mut()) {
+                let (fx, tx) = (fx + x, tx + x);
                 let lit = ws_look(&st, true, true, accent, dim, text, high);
                 let lh = lit.across * s;
                 let ease = |t: f32| 1.0 - (1.0 - t).powi(3);
@@ -1077,7 +1122,14 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                         let (tl, tr) = (tx, tx + tw);
                         let right = tx > fx;
                         let (l, rr) = if right { (fl + (tl - fl) * b, fr_ + (tr - fr_) * a) } else { (fl + (tl - fl) * a, fr_ + (tr - fr_) * b) };
-                        Painter::pill(pm, l, mid - lh / 2.0, (rr - l).max(1.0), lh, r(rr - l), lit.fill);
+                        // (a mark taller than it's wide, Lines: thinner the further it's stretched,
+                        // down to a third of its height, and tall again as it gathers at the new
+                        // place. At its full height all the way it was a ball over three workspaces)
+                        let len = (rr - l).max(1.0);
+                        let rest = fw + (tw - fw) * e;
+                        let thin = lh.min(fw.min(tw).max(lh * 0.3));
+                        let th = (lh - (len - rest).max(0.0) * 1.5).clamp(thin, lh);
+                        Painter::pill(pm, l, mid - th / 2.0, len, th, r(len).min(th / 2.0), lit.fill);
                     }
                     // sliding over, or past it and back (bouncy)
                     "slide" | "bouncy" => {
@@ -1471,6 +1523,22 @@ pub fn glide_put(canvas: &mut [u8], cw: i32, ch: i32, src: &[u8], sw: i32, sh: i
 }
 
 #[cfg(test)]
+mod label_test {
+    /// the workspace labels: numbers, letters (past Z: AA), small letters, Roman numerals
+    #[test]
+    fn labels() {
+        assert_eq!(super::ws_label("numbers", 3), "3");
+        assert_eq!(super::ws_label("letters", 1), "A");
+        assert_eq!(super::ws_label("letters", 26), "Z");
+        assert_eq!(super::ws_label("letters", 27), "AA");
+        assert_eq!(super::ws_label("small", 2), "b");
+        assert_eq!(super::ws_label("roman", 4), "IV");
+        assert_eq!(super::ws_label("roman", 9), "IX");
+        assert_eq!(super::ws_label("roman", 14), "XIV");
+    }
+}
+
+#[cfg(test)]
 mod glide_test {
     use super::*;
     // a song starts: the bar grows from 400 to 700 px about its middle. The clock (left end) and the
@@ -1780,6 +1848,7 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
             let hide = spec.on("ws.hideEmpty", false);
             let list: Vec<&crate::niri::Workspace> = d.ws.iter().filter(|w| !hide || w.active || w.has_windows).collect();
             let numbered = matches!(st.as_str(), "numbers" | "numberPills" | "bubbles");
+            ws_label_set(spec);
             let gap = { let g = spec.num("ws.gap", -1.0); if g >= 0.0 { g } else if numbered { 3.0 } else { 5.0 } } * s;
             let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
             let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
@@ -1812,6 +1881,10 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
             cy += px * 1.05;
             centred(p, pm.as_deref_mut(), &format!("{:02}", d.hms.1), cy + px * 0.55, px, accent, 5);
             cy += px * 1.1;
+            // (the seconds, and AM / PM with 12-hour time, small under them: on a side bar they
+            // weren't shown at all (#481, #482))
+            if o.seconds { centred(p, pm.as_deref_mut(), &format!("{:02}", d.hms.2), cy + px * 0.4, px * 0.7, dim, 5); cy += px * 0.85; }
+            if o.h12 { let tiny = 9.0 * s; centred(p, pm.as_deref_mut(), if d.hms.0 < 12 { "AM" } else { "PM" }, cy + tiny * 0.6, tiny, dim, 5); cy += tiny * 1.3; }
             if o.date {
                 let tiny = 9.0 * s;
                 for part in d.date.1.split(' ') { cy += 1.0 * s; centred(p, pm.as_deref_mut(), part, cy + tiny * 0.6, tiny, dim, 0); cy += tiny * 1.15; }

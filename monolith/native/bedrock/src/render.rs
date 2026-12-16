@@ -180,13 +180,24 @@ where
         let scale = output.current_scale().fractional_scale().into();
         let window_render_elements: Vec<WindowRenderElement<R>> =
             AsRenderElements::<R>::render_elements(&window, renderer, (0, 0).into(), scale, 1.0);
+        // (its picture kept as drawn here too: closed, it faded from one from before it went
+        // fullscreen, or not at all (#590))
+        if let (Some(loc), Some(geo)) = (space.element_location(&window), space.output_geometry(output)) {
+            keep_picture(&window, &window_render_elements, (loc - geo.loc).to_physical_precise_round(scale.x), scale.x, 1.0);
+        }
 
         // (Overlay panels stay over a fullscreen window: notifications, the volume, the launcher)
         let overlay = layer_elements(renderer, output, &[Layer::Overlay]);
+        // (its own dialogs over it: they opened behind it, unseen, with the keys)
+        let dialogs = match space.output_geometry(output) {
+            Some(g) if space.elements().any(|e| e.over_full()) => window_elements(renderer, space, output, g, &|e| e.over_full()),
+            _ => Vec::new(),
+        };
         let elements = custom_elements
             .into_iter()
             .map(OutputRenderElements::from)
             .chain(overlay.into_iter().map(OutputRenderElements::Space))
+            .chain(dialogs)
             .chain(
                 window_render_elements
                     .into_iter()
@@ -211,14 +222,15 @@ where
         let over = layer_elements(renderer, output, &[Layer::Overlay]);
         output_render_elements.extend(over.into_iter().map(OutputRenderElements::Space));
         if let (Some(output_geo), Some(g)) = (space.output_geometry(output), growing.as_ref()) {
+            output_render_elements.extend(window_elements(renderer, space, output, output_geo, &|e| e != g && e.over_full()));
             output_render_elements.extend(window_elements(renderer, space, output, output_geo, &|e| e == g));
         }
         let top = layer_elements(renderer, output, &[Layer::Top]);
         output_render_elements.extend(top.into_iter().map(OutputRenderElements::Space));
         if let Some(output_geo) = space.output_geometry(output) {
-            output_render_elements.extend(ghost_elements(output, output_geo));
+            output_render_elements.extend(ghost_elements(renderer, output, output_geo));
             WALL.with(|w| *w.borrow_mut() = wallpaper(output));
-            output_render_elements.extend(window_elements(renderer, space, output, output_geo, &|e| growing.as_ref() != Some(e)));
+            output_render_elements.extend(window_elements(renderer, space, output, output_geo, &|e| growing.as_ref() != Some(e) && !(growing.is_some() && e.over_full())));
             WALL.with(|w| *w.borrow_mut() = None);
         }
         let lower = layer_elements(renderer, output, &[Layer::Bottom, Layer::Background]);
@@ -230,13 +242,26 @@ where
 
 /// a window's picture as drawn this frame kept (its textures held, not copied): it fades from it
 /// when it goes (ghost.rs)
-fn keep_picture<R>(e: &WindowElement, elements: &[WindowRenderElement<R>], corner: Point<i32, Physical>, scale: f64)
+fn keep_picture<R>(e: &WindowElement, elements: &[WindowRenderElement<R>], corner: Point<i32, Physical>, scale: f64, alpha: f32)
 where
     R: Renderer + ImportAll + ImportMem + RoundRenderer,
     R::TextureId: Clone + Send + 'static,
 {
     use smithay::backend::renderer::element::{surface::WaylandSurfaceTexture, Element};
     let s = Scale::from(scale);
+    let title_buf = e.decoration_state().header_bar.buffer.clone();
+    let mut deco: Vec<crate::ghost::Deco> = Vec::new();
+    for el in elements {
+        match el {
+            WindowRenderElement::Title(t) => if let Some(buf) = title_buf.clone() {
+                let g = t.geometry(s);
+                deco.push(crate::ghost::Deco::Title { buf, at: (g.loc - corner).to_f64(), size: g.size.to_f64().to_logical(scale).to_i32_round() });
+            },
+            WindowRenderElement::Ring(b) => deco.push(crate::ghost::Deco::Ring { geo: Rectangle::new(b.geo.loc - corner, b.geo.size), radius: b.radius, width: b.width, color: b.color }),
+            WindowRenderElement::Decoration(d) => { let g = d.geometry(s); deco.push(crate::ghost::Deco::Solid { geo: Rectangle::new(g.loc - corner, g.size), color: d.color().components() }); }
+            _ => {}
+        }
+    }
     let parts: Vec<crate::ghost::Part<R::TextureId>> = elements
         .iter()
         .filter_map(|el| match el {
@@ -259,12 +284,12 @@ where
         })
         .collect();
     if !parts.is_empty() {
-        e.decoration_state().last = Some(Box::new(crate::ghost::Picture { parts, scale }));
+        e.decoration_state().last = Some(Box::new(crate::ghost::Picture { parts, scale, alpha, deco }));
     }
 }
 
 /// the windows gone from this screen, fading where they were (front first; faded ones let go)
-fn ghost_elements<R>(output: &Output, output_geo: Rectangle<i32, Logical>) -> Vec<OutputRenderElements<R, WindowRenderElement<R>>>
+fn ghost_elements<R>(renderer: &mut R, output: &Output, output_geo: Rectangle<i32, Logical>) -> Vec<OutputRenderElements<R, WindowRenderElement<R>>>
 where
     R: Renderer + ImportAll + ImportMem + RoundRenderer,
     R::TextureId: Clone + Send + 'static,
@@ -282,7 +307,8 @@ where
         }
         let e = g.eased();
         let k = 1.0 - 0.08 * e;
-        let alpha = (1.0 - e) as f32;
+        // (from how see-through it was shown last: one half faded in came back whole (#591))
+        let alpha = (1.0 - e) as f32 * pic.alpha;
         g.commit.increment();
         let corner = (g.at - output_geo.loc).to_physical_precise_round(scale);
         // (shrinking a little about its middle as shown; on a zoomed canvas it was shown smaller
@@ -293,8 +319,31 @@ where
         let anchor = if (1.0 - kk).abs() > 1e-6 { (z * mid.0 * (1.0 - k) / (1.0 - kk), z * mid.1 * (1.0 - k) / (1.0 - kk)) } else { (0.0, 0.0) };
         let origin = ((g.at - output_geo.loc).to_f64() + Point::from(anchor)).to_physical(scale).to_i32_round();
         let k = kk;
-        while g.ids.len() < pic.parts.len() {
+        while g.ids.len() < pic.parts.len() + pic.deco.len() {
             g.ids.push(smithay::backend::renderer::element::Id::new());
+        }
+        let wrap = |el: WindowRenderElement<R>, v: &mut Vec<OutputRenderElements<R, WindowRenderElement<R>>>| {
+            let grown = RescaleRenderElement::from_element(el, origin, Scale { x: k, y: k });
+            let moved = RelocateRenderElement::from_element(grown, (0, 0), Relocate::Relative);
+            if let Some(c) = CropRenderElement::from_element(moved, scale, screen) {
+                v.push(OutputRenderElements::Preview(c));
+            }
+        };
+        let mut frame_parts: Vec<WindowRenderElement<R>> = Vec::new();
+        for (d, id) in pic.deco.iter().zip(g.ids.iter().skip(pic.parts.len())) {
+            match d {
+                crate::ghost::Deco::Title { buf, at, size } => {
+                    if let Ok(t) = smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement::from_buffer(renderer, *at + corner.to_f64(), buf, Some(alpha), None, Some(*size), smithay::backend::renderer::element::Kind::Unspecified) {
+                        frame_parts.push(WindowRenderElement::Title(t));
+                    }
+                }
+                crate::ghost::Deco::Ring { geo, radius, width, color } => frame_parts.push(WindowRenderElement::Ring(crate::round::RoundBorder {
+                    id: id.clone(), commit: g.commit, geo: Rectangle::new(geo.loc + corner, geo.size), radius: *radius, width: *width, color: *color, alpha,
+                })),
+                crate::ghost::Deco::Solid { geo, color } => frame_parts.push(WindowRenderElement::Decoration(smithay::backend::renderer::element::solid::SolidColorRenderElement::new(
+                    id.clone(), Rectangle::new(geo.loc + corner, geo.size), g.commit, [color[0] * alpha, color[1] * alpha, color[2] * alpha, color[3] * alpha], smithay::backend::renderer::element::Kind::Unspecified,
+                ))),
+            }
         }
         for (p, id) in pic.parts.iter().zip(g.ids.iter()) {
             let el = crate::ghost::GhostElement::<R> {
@@ -314,12 +363,10 @@ where
                 solid: None,
                 scale: Scale::from(scale),
             };
-            let grown = RescaleRenderElement::from_element(WindowRenderElement::Ghost(rounded), origin, Scale { x: k, y: k });
-            let moved = RelocateRenderElement::from_element(grown, (0, 0), Relocate::Relative);
-            if let Some(c) = CropRenderElement::from_element(moved, scale, screen) {
-                v.push(OutputRenderElements::Preview(c));
-            }
+            wrap(WindowRenderElement::Ghost(rounded), &mut v);
         }
+        // (its title bar and border, under its surfaces as they were drawn)
+        for el in frame_parts { wrap(el, &mut v); }
     }
     v
 }
@@ -371,7 +418,8 @@ where
         if !output_geo.overlaps(bbox) {
             continue;
         }
-        if e.home().is_some_and(|h| h != name) || !keep(e) {
+        // (a window drawn on its home screen only; one being dragged on each screen it's over)
+        if e.home().is_some_and(|h| h != name) && !e.held() || !keep(e) {
             continue;
         }
         let box_at = loc - output_geo.loc;
@@ -379,7 +427,7 @@ where
         let fx = e.fx();
         let alpha = fx.map_or(1.0, |f| f.alpha);
         let elements: Vec<WindowRenderElement<R>> = AsRenderElements::<R>::render_elements(e, renderer, at, Scale::from(scale), alpha);
-        keep_picture(e, &elements, box_at.to_physical_precise_round(scale), scale);
+        keep_picture(e, &elements, box_at.to_physical_precise_round(scale), scale, alpha);
         match fx {
             Some(f) if (f.sx - 1.0).abs() > 1e-3 || (f.sy - 1.0).abs() > 1e-3 => {
                 let origin = (box_at.to_f64() + f.anchor).to_physical(scale).to_i32_round();

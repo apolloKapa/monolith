@@ -15,12 +15,30 @@ pub const H: f32 = 560.0;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Prev, Next, Today }
 
-/// "2026-11-27" for `back` days ago, and how it's said ("Today", "Yesterday", "Wed 25 Nov")
-pub fn day(back: i64) -> (String, String) {
+/// the local date `off` days from today (negative: back), by the calendar: midday today, the day
+/// of the month moved, put right by mktime. Days of 86 400 s skipped a day or gave today twice
+/// around a clock change (#75)
+pub fn local_day(off: i64) -> libc::tm {
     unsafe {
-        let now = libc::time(std::ptr::null_mut()) - back * 86400;
+        let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
+        tm.tm_hour = 12;
+        tm.tm_min = 0;
+        tm.tm_sec = 0;
+        tm.tm_isdst = -1;
+        tm.tm_mday += off as libc::c_int;
+        let t = libc::mktime(&mut tm);
+        let mut out: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut out);
+        out
+    }
+}
+
+/// "2026-11-27" for `back` days ago, and how it's said ("Today", "Yesterday", "Wed 25 Nov")
+pub fn day(back: i64) -> (String, String) {
+    {
+        let tm = local_day(-back);
         const D: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
         const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let key = format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);

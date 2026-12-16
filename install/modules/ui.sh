@@ -743,6 +743,8 @@ run_installer_ui() {
         menu_add head "Extras"
         menu_add item "Login screen" "$(v_on "$OPT_SDDM")" \
             "Monolith's login screen (SDDM), with your wallpaper and colours. Enter for its options." sddm
+        declare -f vessel_installable >/dev/null && vessel_installable && menu_add item "Vessel" "$(v_on "$OPT_VESSEL")" \
+            "Monolith's launcher for the games and apps outside Steam (Proton, Wine or native), in your colours and style. $(vessel_present && echo "On: brought up to date along with Monolith. Off: left as it is this time." || echo "On: installed. Off: not installed; Settings → Extras can add it later.")" vessel
         local wp
         wp=$(wp_name)
         menu_add item "Wallpapers" "$(v_word "$wp")" \
@@ -796,6 +798,7 @@ run_installer_ui() {
             umbkeys) UMB_KEYS=$([ "$UMB_KEYS" = monolith ] && echo own || echo monolith) ;;
             hdmi) OPT_HDMI=$([ "$OPT_HDMI" = true ] && echo false || echo true) ;;
             niriextras) OPT_NIRI_EXTRAS=$([ "$OPT_NIRI_EXTRAS" = true ] && echo false || echo true) ;;
+            vessel) OPT_VESSEL=$([ "$OPT_VESSEL" = true ] && echo false || echo true) ;;
             replace) OPT_REPLACE_SHELLS=$([ "$OPT_REPLACE_SHELLS" = true ] && echo false || echo true) ;;
             packages) show_package_overview ;;
             niri) NIRI_MODE=$([ "$NIRI_MODE" = replace ] && echo keep || echo replace) ;;

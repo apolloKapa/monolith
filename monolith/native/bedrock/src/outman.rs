@@ -83,7 +83,7 @@ pub fn init<B: Backend + 'static>(dh: &DisplayHandle) {
     dh.create_global::<AnvilState<B>, ZwlrOutputManagerV1, ()>(4, ());
 }
 
-fn transform_name(t: Transform) -> &'static str {
+pub fn transform_name(t: Transform) -> &'static str {
     match t {
         Transform::Normal => "normal",
         Transform::_90 => "90",
@@ -205,10 +205,11 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.wm.outman.told = now;
     }
 
-    /// screens changed by an app (or `bedrock msg`): applied, and kept in outputs.toml
-    pub fn apply_screens(&mut self, changes: Vec<(String, OutputConf)>) -> Result<(), String> {
-        // (one screen at least left on)
+    /// screens to change looked at before anything is: what Test answers, and what Apply checks
+    /// first (#7: Test said yes to all of them, every screen off too)
+    pub fn check_screens(&self, changes: &[(String, OutputConf)]) -> Result<(), String> {
         let screens = B::screens(self);
+        // (one screen at least left on)
         let on_after = screens
             .iter()
             .filter(|s| changes.iter().find(|(n, _)| *n == s.name).map_or(s.enabled, |(_, c)| c.enabled != Some(false)))
@@ -216,7 +217,34 @@ impl<B: Backend + 'static> AnvilState<B> {
         if on_after == 0 {
             return Err("every screen would be off".into());
         }
-        let mut saved = crate::config::saved_outputs();
+        for (name, c) in changes {
+            let Some(s) = screens.iter().find(|s| s.name == *name) else { return Err(format!("{name}: no such screen")) };
+            if c.enabled == Some(false) {
+                continue;
+            }
+            if let Some(x) = c.scale {
+                if !(x > 0.0 && x <= 10.0) {
+                    return Err(format!("{name}: scale {x} is out of range"));
+                }
+            }
+            if let Some(m) = &c.mode {
+                let Some((w, h, r)) = c.mode_wanted() else { return Err(format!("{name}: can't read the mode {m:?}")) };
+                // (one the screen has: its size, and the rate within 5 mHz-ish of one it lists)
+                if !s.modes.is_empty() && !s.modes.iter().any(|x| x.w == w && x.h == h && r.is_none_or(|r| (x.refresh - r).abs() <= 5)) {
+                    return Err(format!("{name}: has no mode {m}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// screens changed by an app (or `bedrock msg`): applied, and kept in outputs.toml. All or
+    /// nothing: one that fails puts the ones before it back as they were (#7)
+    pub fn apply_screens(&mut self, changes: Vec<(String, OutputConf)>) -> Result<(), String> {
+        self.check_screens(&changes)?;
+        let read = crate::config::saved_outputs_checked();
+        let mut saved = read.clone().unwrap_or_default();
+        let mut done: Vec<(String, OutputConf, OutputConf)> = Vec::new();
         for (name, c) in &changes {
             let old = self.wm.config.output.get(name).cloned().unwrap_or_default();
             let mut new = old.clone();
@@ -237,13 +265,29 @@ impl<B: Backend + 'static> AnvilState<B> {
             }
             self.wm.config.output.insert(name.clone(), new.clone());
             saved.insert(name.clone(), new.clone());
-            B::reconfigure(self, name, &old, &new)?;
+            if let Err(e) = B::reconfigure(self, name, &old, &new) {
+                // (this one and the ones done before it: back as they were, nothing saved)
+                done.push((name.clone(), old, new));
+                for (n, old, new) in done.into_iter().rev() {
+                    self.wm.config.output.insert(n.clone(), old.clone());
+                    if let Err(e2) = B::reconfigure(self, &n, &new, &old) {
+                        tracing::warn!("screens: {n} couldn't be put back: {e2}");
+                    }
+                }
+                self.fixup_screens();
+                self.relayout();
+                self.outman_changed();
+                return Err(e);
+            }
+            done.push((name.clone(), old, new));
         }
-        crate::config::save_outputs(&saved);
+        // (on now either way; not kept for the next login said as a failure, the file left as it
+        // was when it couldn't be read)
+        let kept = read.and_then(|_| crate::config::save_outputs(&saved));
         self.fixup_screens();
         self.relayout();
         self.outman_changed();
-        Ok(())
+        kept.map_err(|e| format!("changed for now, but not kept: {e}"))
     }
 }
 
@@ -395,7 +439,13 @@ impl<B: Backend + 'static> Dispatch<ZwlrOutputConfigurationV1, ConfData> for Anv
                     changes.push((name.clone(), c));
                 }
                 if !apply {
-                    conf.succeeded();
+                    match state.check_screens(&changes) {
+                        Ok(()) => conf.succeeded(),
+                        Err(e) => {
+                            tracing::info!("screens (test): {e}");
+                            conf.failed();
+                        }
+                    }
                     return;
                 }
                 match state.apply_screens(changes) {

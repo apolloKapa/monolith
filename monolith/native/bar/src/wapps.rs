@@ -35,10 +35,56 @@ pub fn chosen(o: &Value) -> Vec<App> {
     let list = if o["apps"].is_array() { o["apps"].as_array().cloned().unwrap_or_default() } else { dock_apps() };
     list.iter().filter_map(app_of).take(MAX).collect()
 }
-/// the same as kept (for the editor to change)
+/// the same as kept (for the editor to change), all of it: cut at MAX here, an edit saved the
+/// list cut and the apps past it were gone (#632)
 pub fn chosen_raw(o: &Value) -> Vec<Value> {
     let list = if o["apps"].is_array() { o["apps"].as_array().cloned().unwrap_or_default() } else { dock_apps() };
-    list.into_iter().filter(|v| app_of(v).is_some()).take(MAX).collect()
+    list.into_iter().filter(|v| app_of(v).is_some()).collect()
+}
+
+/// the apps each widget drew, by its settings: a click starts the one drawn on the tile. Taken
+/// from the list again at the click, the dock's (only apps installed) could have changed since,
+/// and the tile started the app after it (#629)
+static DRAWN: std::sync::Mutex<Vec<(String, Vec<App>)>> = std::sync::Mutex::new(Vec::new());
+/// the tiles' shape each widget drew, by its settings: (shape, corner, smoothing), for `hit`
+static SHAPES: std::sync::Mutex<Vec<(String, (String, f32, f32))>> = std::sync::Mutex::new(Vec::new());
+
+/// a point (logical) on tile button `b` of a widget with these settings, by the tile's own shape:
+/// a hexagon's tips past the square answered nothing, a circle's empty corners started its app
+/// (#626)
+pub fn hit(o: &Value, b: &(f32, f32, f32, f32, u8), x: f32, y: f32) -> bool {
+    if b.4 < BASE { return true; }
+    let key = o.to_string();
+    let Some((shape, rk, sm)) = SHAPES.lock().ok().and_then(|l| l.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())) else { return true };
+    if shape == "none" { return true; }
+    let t = b.2;
+    let r = t * rk;
+    let corner = if shape == "squircle" { crate::draw::smooth_corner(r, t / 2.0, sm) } else { (r, 2.0) };
+    tile_sdf(x - (b.0 + b.2 / 2.0), y - (b.1 + b.3 / 2.0), t, &shape, r, corner) <= 0.5
+}
+
+/// the corner slider's share of a tile as drawn: a hexagon's corners go to a fifth of it, so the
+/// slider's 0 to 50 % is spread over that (from 20 up all were the same) (#627)
+fn corner_k(shape: &str, pct: f32) -> f32 {
+    let k = (pct / 100.0).clamp(0.0, 0.5);
+    if shape == "hexagon" { k / 0.5 * 0.2 } else { k }
+}
+
+/// tile `k` of a widget with these settings clicked: its app started, on a thread (finding it reads
+/// every app's file: the shell waited for that (#633)), said so when it can't be (#630)
+pub fn press(o: &Value, k: usize) {
+    let key = o.to_string();
+    let drawn = DRAWN.lock().ok().and_then(|d| d.iter().find(|(o, _)| *o == key).and_then(|(_, l)| l.get(k).cloned()));
+    let Some(app) = drawn.or_else(|| chosen(o).get(k).cloned()) else { return };
+    std::thread::spawn(move || {
+        // (its id as the launcher has them, without ".desktop": with it, it never matched)
+        let id = app.id.trim_end_matches(".desktop");
+        if !crate::launcher::start(id) {
+            let mut c = std::process::Command::new("notify-send");
+            c.args(["-a", "Monolith", &crate::i18n::trf("Couldn't start {}", &[&app.name]), &crate::i18n::trf("No installed app is called {}", &[&id])]);
+            crate::reap::bg(c.spawn());
+        }
+    });
 }
 
 /// where each tile's middle is, in tiles (a tile 1 across; `p` from one tile to the next), and
@@ -52,9 +98,14 @@ fn place(pattern: &str, n: usize, cols: usize, p: f32) -> Vec<(f32, f32)> {
         "honeycomb" => (0..n).map(|i| { let (r, k) = (i / c, i % c); (k as f32 * p + if r % 2 == 1 { p / 2.0 } else { 0.0 }, r as f32 * p * h3) }).collect(),
         "circle" => {
             if n <= 1 { return vec![(0.0, 0.0); n]; }
-            // (round a circle, the first at the top, each a tile and its gap from the next)
+            // (round a circle, the first at the top, each a tile and its gap from the next, across or
+            // down: square tiles a tile apart on the slant still overlapped at their corners (#625))
+            let at = |rad: f32| -> Vec<(f32, f32)> { (0..n).map(|i| { let a = i as f32 / n as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2; (rad * a.cos(), rad * a.sin()) }).collect() };
             let rad = (p / (2.0 * (std::f32::consts::PI / n as f32).sin())).max(p / 2.0);
-            (0..n).map(|i| { let a = i as f32 / n as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2; (rad * a.cos(), rad * a.sin()) }).collect()
+            let pts = at(rad);
+            let mut near = f32::MAX;
+            for a in 0..n { for b in a + 1..n { near = near.min((pts[a].0 - pts[b].0).abs().max((pts[a].1 - pts[b].1).abs())); } }
+            if near < p * 0.999 && near > 0.0 { at(rad * p / near) } else { pts }
         }
         "diamond" | "pyramid" => {
             // (rows growing by one, the diamond's shrinking again past its widest; each row centred)
@@ -175,6 +226,12 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     let o = n.o;
     plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
     let apps = chosen(o);
+    if let Ok(mut d) = DRAWN.lock() {
+        let key = o.to_string();
+        d.retain(|(k, _)| *k != key);
+        d.push((key, apps.clone()));
+        while d.len() > 16 { d.remove(0); }
+    }
     let text = p.colors.text;
     if apps.is_empty() {
         let z = (w / 240.0).min(h / 120.0).clamp(0.3, 2.0);
@@ -186,17 +243,31 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     }
     let shape = match opt_str(o, "tileShape", "") { "" => if pattern == "honeycomb" { "hexagon" } else { "squircle" }, s => s }.to_string();
     let bare = shape == "none";
-    let labels = opt_on(o, "labels", false);
+    let mut labels = opt_on(o, "labels", false);
     let gap = (opt_num(o, "gap", 22.0) as f32 / 100.0).clamp(0.0, 1.5);
     let cols = opt_num(o, "columns", 0.0).max(0.0) as usize;
     // (room round the edge: a card's own, none when there's no card)
     let pad = if opt_str(o, "background", "blur") == "clear" { 4.0 * s } else { (w.min(h) * 0.06).clamp(8.0 * s, 20.0 * s) };
-    let label_k = if labels { 0.34 } else { 0.0 };
+    let mut label_k = if labels { 0.34 } else { 0.0 };
     let max_t = opt_num(o, "maxTile", 160.0) as f32 * s;
-    let (pts, t) = layout(pattern, apps.len(), cols, gap, label_k, shape == "hexagon", w - 2.0 * pad, h - 2.0 * pad, max_t);
+    let (mut pts, mut t) = layout(pattern, apps.len(), cols, gap, label_k, shape == "hexagon", w - 2.0 * pad, h - 2.0 * pad, max_t);
+    // (the names' room is a third of a tile; less than their smallest text (8 px) needs: no names.
+    // A small tile's name ran over the rows above and below it (#628))
+    if labels && t * label_k < 8.0 * s * 1.25 {
+        labels = false;
+        label_k = 0.0;
+        (pts, t) = layout(pattern, apps.len(), cols, gap, label_k, shape == "hexagon", w - 2.0 * pad, h - 2.0 * pad, max_t);
+    }
     if t < 4.0 { return Vec::new(); }
-    let r = t * (opt_num(o, "tileRadius", 28.0) as f32 / 100.0).clamp(0.0, 0.5);
+    let rk = corner_k(&shape, opt_num(o, "tileRadius", if shape == "hexagon" { 50.0 } else { 28.0 }) as f32);
+    let r = t * rk;
     let sm = if shape == "rounded" { 0.0 } else { (opt_num(o, "cornerSmoothing", 0.8) as f32).clamp(0.0, 1.0) };
+    if let Ok(mut l) = SHAPES.lock() {
+        let key = o.to_string();
+        l.retain(|(k, _)| *k != key);
+        l.push((key, (shape.clone(), rk, sm)));
+        while l.len() > 16 { l.remove(0); }
+    }
     // (the tiles' fill follows Transparency, as the cards do)
     let ta = if crate::draw::see_through() { (opt_num(o, "tileOpacity", 0.85) as f32).clamp(0.0, 1.0) } else { 1.0 };
     let base = rgb(p, "surface_container_highest", (40, 40, 40), 1.0);
@@ -232,7 +303,9 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
             let below = if shape == "hexagon" { t * 0.5774 } else { t * 0.5 };
             p.text_k(pm, &nm, cx - nw / 2.0, cy + below + t * label_k * 0.5, px, label_c, 0);
         }
-        out.push(((cx - t / 2.0) / s, (cy - t / 2.0) / s, t / s, t / s, id));
+        // (its button the tile's whole height: a hexagon's tips too (#626))
+        let th = if shape == "hexagon" { t * 1.1547 } else { t };
+        out.push(((cx - t / 2.0) / s, (cy - th / 2.0) / s, t / s, th / s, id));
     }
     out
 }

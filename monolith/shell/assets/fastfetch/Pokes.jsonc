@@ -1,0 +1,27 @@
+// Pokes: a Pokémon beside your system info, your favourite or a random one for each new terminal
+// (Settings → Appearance → Fastfetchlings). The picture comes from `monolith pokes`: a sprite tool
+// (pokemon-colorscripts, krabby or pokeget) if one's installed, else your distro's small logo
+{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/master/doc/json_schema.json",
+  "logo": {
+    "type": "command-raw",
+    "source": "monolith pokes",
+    "padding": { "top": 1, "right": 3 }
+  },
+  "display": {
+    "separator": "  ",
+    "color": { "keys": "{{primary}}", "output": "{{on_surface}}" }
+  },
+  "modules": [
+    { "type": "title", "color": { "user": "{{primary}}", "host": "{{tertiary}}" } },
+    "separator",
+    { "type": "os", "key": "os", "format": "{pretty-name}" },
+    { "type": "kernel", "key": "kernel" },
+    { "type": "wm", "key": "wm", "format": "{pretty-name}" },
+    { "type": "shell", "key": "shell" },
+    { "type": "uptime", "key": "uptime" },
+    { "type": "memory", "key": "memory" },
+    "break",
+    { "type": "colors", "symbol": "circle" }
+  ]
+}

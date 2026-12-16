@@ -38,6 +38,34 @@ pub fn bedrock() -> bool {
     })
 }
 
+/// The Bedrock that's running isn't the one installed: its program was replaced since it started
+/// (an update puts the new one in its place; the one running goes on till you log out). Its new
+/// keys and fixes aren't there yet: 8.0.3's Super+Alt+P did nothing for those who updated, till
+/// their next login, and nothing said why. Told by the running one's own program, which the
+/// system marks once its file is gone from the folder; a new one has to be there in its place
+#[cfg(target_os = "linux")]
+pub fn bedrock_outdated() -> bool {
+    if !bedrock() { return false; }
+    let Some(sock) = socket() else { return false };
+    let Ok(conn) = std::os::unix::net::UnixStream::connect(&sock) else { return false };
+    // (who listens on Bedrock's socket: the compositor itself)
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    use std::os::fd::AsRawFd;
+    let rc = unsafe { libc::getsockopt(conn.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len) };
+    if rc != 0 || cred.pid <= 0 { return false; }
+    let Ok(exe) = std::fs::read_link(format!("/proc/{}/exe", cred.pid)) else { return false };
+    exe_replaced(&exe.to_string_lossy())
+}
+#[cfg(not(target_os = "linux"))]
+pub fn bedrock_outdated() -> bool { false }
+
+/// a running program's own file, as /proc names it: gone from its folder ("… (deleted)") with
+/// another now there under its name
+fn exe_replaced(link: &str) -> bool {
+    link.strip_suffix(" (deleted)").is_some_and(|was| std::path::Path::new(was).is_file())
+}
+
 /// whether the shell is running on Umbriel or Bedrock (it says so in XDG_CURRENT_DESKTOP or sets
 /// UMBRIEL_SOCKET / BEDROCK_SOCKET, and its socket is there): their windows and workspaces
 pub fn here() -> bool {
@@ -284,6 +312,14 @@ pub fn window_pids(ids: &[u64]) -> Vec<i32> {
         .filter_map(|w| w["pid"].as_i64().filter(|p| *p > 1).map(|p| p as i32)).collect()
 }
 
+/// Bedrock's keys in force now, as (key, action): its own defaults with Monolith's and yours over
+/// them. None from a Bedrock without the request (an older one)
+pub fn bedrock_binds() -> Option<Vec<(String, String)>> {
+    let l = ask(&json!({ "cmd": "binds" }))?;
+    let l = l.as_array()?;
+    Some(l.iter().filter_map(|b| Some((b["key"].as_str()?.to_string(), b["action"].as_str()?.to_string()))).collect())
+}
+
 /// the windows as (id, app id, title, focused): the launcher's list of them
 pub fn windows() -> Vec<(u64, String, String, bool)> {
     let l = ask(&json!({ "cmd": "windows" })).unwrap_or(Value::Null);
@@ -295,6 +331,17 @@ pub fn windows() -> Vec<(u64, String, String, bool)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_replaced_program_is_told() {
+        let me = std::env::current_exe().unwrap();
+        let me = me.to_string_lossy();
+        // (its file still there under that name: another was put in its place)
+        assert!(super::exe_replaced(&format!("{me} (deleted)")));
+        // (as it is; or gone for good, with nothing in its place: not "an update")
+        assert!(!super::exe_replaced(&me));
+        assert!(!super::exe_replaced("/nonexistent/bedrock (deleted)"));
+    }
+
     use serde_json::json;
 
     #[test]

@@ -54,8 +54,16 @@ pub fn read() -> Data {
         Stream { index: v["index"].as_u64().unwrap_or(0) as u32, app: pr["application.name"].as_str().unwrap_or("App").into(), media: pr["media.name"].as_str().unwrap_or("").into(), vol: vol(v), muted: v["mute"].as_bool() == Some(true) }
     }).collect();
     let sink = Some(text(&["get-default-sink"])).filter(|s| !s.is_empty());
-    Data { sinks, sink, source, streams }
+    let d = Data { sinks, sink, source, streams };
+    if let Ok(mut l) = LAST.lock() { *l = Some(d.clone()); }
+    d
 }
+
+/// the last reading, from any thread
+static LAST: std::sync::Mutex<Option<Data>> = std::sync::Mutex::new(None);
+/// what the panel opens with: the last reading, the watcher bringing the new one. Only the very
+/// first open reads here (five pactl runs on the shell's thread each open, #165)
+pub fn cached() -> Data { LAST.lock().ok().and_then(|l| l.clone()).unwrap_or_else(read) }
 
 /// read now, then again whenever the sound server says something changed, while `open`. (It was
 /// read every second: five pactl runs a second while the panel was open, #43.) With no word from
@@ -72,10 +80,11 @@ pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
         while open.load(Ordering::Relaxed) {
             // (and every 15 s whatever was said; each second when nothing can be)
             let every = Duration::from_secs(if crate::pulse::running() { 15 } else { 1 });
-            if want || read_at.elapsed() >= every {
+            let force = REREAD.swap(false, Ordering::Relaxed);
+            if want || force || read_at.elapsed() >= every {
                 let d = read();
                 (want, read_at) = (false, std::time::Instant::now());
-                if last.as_ref() != Some(&d) { last = Some(d.clone()); if tx.send(d).is_err() { return; } }
+                if force || last.as_ref() != Some(&d) { last = Some(d.clone()); if tx.send(d).is_err() { return; } }
             }
             // (100 ms at a time, so a closed panel ends this soon. A slider dragged elsewhere says
             // a lot at once: read once for the lot, a moment after the first word)
@@ -88,16 +97,40 @@ pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
     });
 }
 
-/// something set (off the main thread)
+/// after something was set: the sound read again and sent even when it looks the same as last
+/// time, so the panel shows what the server has (a mute that didn't take, a device not switched:
+/// the panel kept showing what was asked (#163); a change missed while a slider was held (#162))
+static REREAD: AtomicBool = AtomicBool::new(false);
+
+/// something set (off the main thread). One worker does them in the order they were asked, the
+/// slider's many steps for one thing merged into the last: each had a thread of its own, and an
+/// earlier value could land after the last one (#164)
 pub fn act(args: Vec<String>) {
-    std::thread::spawn(move || {
-        // (no pactl, as on OpenBSD: the volume words done on the sound here)
-        if !matches!(crate::audio::backend(), crate::audio::Backend::Wp | crate::audio::Backend::Pa) {
-            if let Some(a) = crate::audio::from_pactl(&args) { crate::audio::act(a); }
-            return;
-        }
-        let _ = Command::new("pactl").args(&args).status();
+    static Q: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Vec<String>>>> = std::sync::OnceLock::new();
+    let q = Q.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
+        std::thread::spawn(move || {
+            while let Ok(first) = rx.recv() {
+                let mut batch = vec![first];
+                while let Ok(more) = rx.try_recv() { batch.push(more); }
+                // (a set-…-volume or -mute for the same thing as a later one: only the later one)
+                let key = |a: &Vec<String>| (a.first().is_some_and(|c| c.starts_with("set-") && (c.ends_with("-volume"))).then(|| (a[0].clone(), a.get(1).cloned().unwrap_or_default())));
+                let n = batch.len();
+                for (i, args) in batch.iter().enumerate() {
+                    if let Some(k) = key(args) { if batch[i + 1..n].iter().any(|b| key(b).as_ref() == Some(&k)) { continue; } }
+                    // (no pactl, as on OpenBSD: the volume words done on the sound here)
+                    if !matches!(crate::audio::backend(), crate::audio::Backend::Wp | crate::audio::Backend::Pa) {
+                        if let Some(a) = crate::audio::from_pactl(args) { crate::audio::act(a); }
+                        continue;
+                    }
+                    let _ = Command::new("pactl").args(args).status();
+                }
+                REREAD.store(true, Ordering::Relaxed);
+            }
+        });
+        std::sync::Mutex::new(tx)
     });
+    if let Ok(tx) = q.lock() { let _ = tx.send(args); }
 }
 
 /// what a level is: the output, the microphone, an app (its stream)
@@ -164,7 +197,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     while p.width_k(&nm, 13.0 * s, 5) > room && nm.chars().count() > 1 { nm.pop(); }
     if nm != name { nm.push('…'); }
     p.text_k(pm, &nm, (bx + 62.0) * s, (by + 16.0) * s, 13.0 * s, text_c, 5);
-    p.text_k(pm, if muted { "Muted" } else { "Playing here" }, (bx + 62.0) * s, (by + 34.0) * s, 11.0 * s, sub, 0);
+    // (no output there: said once, its controls not offered. It read "Playing here" too (#170))
+    p.text_k(pm, if cur.is_none() { "Pick one below" } else if muted { "Muted" } else { "Playing here" }, (bx + 62.0) * s, (by + 34.0) * s, 11.0 * s, sub, 0);
     // (the sound's bars at rest: short ticks)
     let mx = x0 + cw - 14.0 - 44.0;
     let bars_x = mx - 12.0 - 72.0;
@@ -172,12 +206,16 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let hov = v.hover == Some(Hit::Mute);
     Painter::pill(pm, mx * s, (by + 3.0) * s, 44.0 * s, 44.0 * s, 10.0 * s, if muted { accent } else if hov { high } else { control });
     glyph_f(p, pm, if muted { "volume_off" } else { "volume_up" }, mx + 22.0, by + 25.0, 20.0, if muted { on_accent } else { text_c }, s, true);
-    hits.push((mx, by + 3.0, 44.0, 44.0, Hit::Mute));
+    if cur.is_some() { hits.push((mx, by + 3.0, 44.0, 44.0, Hit::Mute)); }
     let ov = level(Level::Out, cur.map_or(0.0, |c| c.vol));
     let vi = if muted || ov == 0.0 { "volume_off" } else if ov < 0.4 { "volume_down" } else { "volume_up" };
     let r = slider(p, pm, x0 + 16.0, y + 84.0, cw - 32.0, 50.0, s, vi, ov, muted);
-    hits.push((r.0, r.1, r.2, r.3, Hit::Level(Level::Out)));
-    hits.push((x0 + 16.0, y + 84.0, 50.0, 50.0, Hit::Icon(Level::Out)));
+    // (the icon first: the first box a click is in wins, and the slider's has the icon inside it,
+    // so a click on the icon set the volume instead of muting (#168))
+    if cur.is_some() {
+        hits.push((x0 + 16.0, y + 84.0, 50.0, 50.0, Hit::Icon(Level::Out)));
+        hits.push((r.0, r.1, r.2, r.3, Hit::Level(Level::Out)));
+    }
     y += 150.0;
     // the other outputs
     if d.sinks.len() > 1 {
@@ -209,8 +247,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         Painter::pill(pm, x0 * s, y * s, cw * s, 100.0 * s, 20.0 * s, high);
         p.text_k(pm, &format!("{}{}", src.desc, if src.muted { "  ·  Muted" } else { "" }), (x0 + 14.0) * s, (y + 12.0 + 7.0) * s, 11.0 * s, sub, 0);
         let r = slider(p, pm, x0 + 14.0, y + 40.0, cw - 28.0, 46.0, s, if src.muted { "mic_off" } else { "mic" }, level(Level::Mic, src.vol), src.muted);
-        hits.push((r.0, r.1, r.2, r.3, Hit::Level(Level::Mic)));
         hits.push((x0 + 14.0, y + 40.0, 46.0, 46.0, Hit::Icon(Level::Mic)));
+        hits.push((r.0, r.1, r.2, r.3, Hit::Level(Level::Mic)));
         y += 100.0;
     }
     // the apps playing
@@ -218,9 +256,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         y += 10.0;
         p.text_k(pm, "Apps", (x0 + 6.0) * s, (y + 9.0) * s, 11.0 * s, sub, 5);
         y += 18.0;
-        for st in &d.streams {
+        // (room kept at the foot for "More sound settings", and the apps that don't fit said there:
+        // past the panel's height they were cut off, the mixer's way in with them (#166))
+        let foot = 10.0 + 40.0 + 22.0;
+        for (k, st) in d.streams.iter().enumerate() {
+            if y + 10.0 + 100.0 > hf - pad() - foot {
+                let more = d.streams.len() - k;
+                let t = if more == 1 { "1 more app: in More sound settings".to_string() } else { format!("{more} more apps: in More sound settings") };
+                p.text_k(pm, &t, (x0 + 6.0) * s, (y + 10.0 + 9.0) * s, 11.0 * s, sub, 0);
+                y += 22.0;
+                break;
+            }
             y += 10.0;
-            if y > hf { break; }
             Painter::pill(pm, x0 * s, y * s, cw * s, 100.0 * s, 20.0 * s, high);
             let label = if st.media.is_empty() { st.app.clone() } else { format!("{}  ·  {}", st.app, st.media) };
             let mut l = label.clone();
@@ -229,14 +276,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             p.text_k(pm, &l, (x0 + 14.0) * s, (y + 19.0) * s, 11.0 * s, sub, 0);
             let lv = Level::App(st.index);
             let r = slider(p, pm, x0 + 14.0, y + 40.0, cw - 28.0, 46.0, s, if st.muted { "volume_off" } else { "volume_up" }, level(lv, st.vol), st.muted);
-            hits.push((r.0, r.1, r.2, r.3, Hit::Level(lv)));
             hits.push((x0 + 14.0, y + 40.0, 46.0, 46.0, Hit::Icon(lv)));
+            hits.push((r.0, r.1, r.2, r.3, Hit::Level(lv)));
             y += 100.0;
         }
     }
-    // more sound settings (the full mixer)
-    y += 10.0;
-    if y + 40.0 <= hf {
+    // more sound settings (the full mixer): always in reach
+    y = (y + 10.0).min(hf - pad() - 40.0);
+    {
         if v.hover == Some(Hit::More) { Painter::pill(pm, x0 * s, y * s, cw * s, 40.0 * s, 10.0 * s, container); }
         let t = "More sound settings";
         let tw = p.width_k(t, 11.0 * s, 0) / s;

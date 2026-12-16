@@ -5,12 +5,19 @@ pub struct Stats {
     pub cpu: u32,
     pub mem: u32,
     pub gpu: u32,
+    /// a GPU's use was read (none: no card that says it; shown as "—", not as an idle 0% (#251))
+    pub gpu_seen: bool,
     /// memory in use (bytes), the CPU's temperature (°C)
     pub mem_used: u64,
     pub temp: f32,
     temp_file: Option<Option<std::path::PathBuf>>,
-    /// the GPU (amdgpu): its device folder and sensor folder, found once
-    gpu_dirs: Option<(Option<std::path::PathBuf>, Option<std::path::PathBuf>)>,
+    /// when the CPU sensor was last looked for (none found: looked for again every 30 s, a driver
+    /// loaded late was missing for the whole session (#250))
+    temp_looked: Option<std::time::Instant>,
+    /// whether this second's temperatures were read (a sensor that stopped answering kept its last
+    /// one, and the heat warning went on about it (#249))
+    pub temp_fresh: bool,
+    pub gpu_fresh: bool,
     pub vram_used: u64,
     pub vram_total: u64,
     pub gpu_temp: f32,
@@ -53,33 +60,40 @@ impl Stats {
                 if t > 0 { self.mem = (100 * used / t) as u32; self.mem_used = used * 1024; self.mem_total = t * 1024; }
             }
         }
-        // the GPU's busy share (AMD's gpu_busy_percent; the busiest card)
-        self.gpu = std::fs::read_dir("/sys/class/drm").ok().map(|d| d.flatten().filter_map(|e| std::fs::read_to_string(e.path().join("device/gpu_busy_percent")).ok()?.trim().parse::<u32>().ok()).max().unwrap_or(0)).unwrap_or(0);
-        // the CPU package sensor (k10temp / zenpower on AMD, coretemp on Intel), found once
+        // the GPU: the busiest card (AMD's gpu_busy_percent), and its own memory and sensor folder.
+        // They were three lookups: a busy card's use with another card's memory and heat (#248)
+        let busiest = std::fs::read_dir("/sys/class/drm").ok().into_iter().flatten().flatten()
+            .filter_map(|e| { let d = e.path().join("device"); let b = std::fs::read_to_string(d.join("gpu_busy_percent")).ok()?.trim().parse::<u32>().ok()?; Some((b, d)) })
+            .max_by_key(|x| x.0);
+        self.gpu = busiest.as_ref().map_or(0, |x| x.0);
+        self.gpu_seen = busiest.is_some();
+        // the CPU package sensor (k10temp / zenpower on AMD, coretemp on Intel); none: looked for again
+        if matches!(self.temp_file, Some(None)) && self.temp_looked.is_none_or(|t| t.elapsed().as_secs() >= 30) { self.temp_file = None; }
         if self.temp_file.is_none() {
+            self.temp_looked = Some(std::time::Instant::now());
             self.temp_file = Some(std::fs::read_dir("/sys/class/hwmon").ok().and_then(|d| d.flatten().find(|e| {
                 matches!(std::fs::read_to_string(e.path().join("name")).unwrap_or_default().trim(), "k10temp" | "zenpower" | "coretemp")
             }).map(|e| e.path().join("temp1_input"))));
         }
+        self.temp_fresh = false;
         if let Some(Some(f)) = &self.temp_file {
-            if let Some(v) = std::fs::read_to_string(f).ok().and_then(|s| s.trim().parse::<f32>().ok()) { self.temp = v / 1000.0; }
-        }
-        // the GPU: video memory, its temperature, power draw and clock (the shell's amdgpu readings)
-        if self.gpu_dirs.is_none() {
-            let dev = std::fs::read_dir("/sys/class/drm").ok().and_then(|d| d.flatten().map(|e| e.path().join("device")).find(|p| p.join("gpu_busy_percent").is_file()));
-            let mon = std::fs::read_dir("/sys/class/hwmon").ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| std::fs::read_to_string(p.join("name")).unwrap_or_default().trim() == "amdgpu"));
-            self.gpu_dirs = Some((dev, mon));
-        }
-        let num = |p: std::path::PathBuf| std::fs::read_to_string(p).ok().and_then(|s| s.trim().parse::<f64>().ok());
-        if let Some((dev, mon)) = &self.gpu_dirs {
-            if let Some(d) = dev {
-                self.vram_used = num(d.join("mem_info_vram_used")).unwrap_or(0.0) as u64;
-                self.vram_total = num(d.join("mem_info_vram_total")).unwrap_or(0.0) as u64;
+            match std::fs::read_to_string(f).ok().and_then(|s| s.trim().parse::<f32>().ok()) {
+                Some(v) => { self.temp = v / 1000.0; self.temp_fresh = true; }
+                // (the sensor gone: looked for again)
+                None => self.temp_file = None,
             }
+        }
+        // the GPU's video memory, temperature, power draw and clock: that card's own (its hwmon)
+        let num = |p: std::path::PathBuf| std::fs::read_to_string(p).ok().and_then(|s| s.trim().parse::<f64>().ok());
+        self.gpu_fresh = false;
+        if let Some((_, d)) = &busiest {
+            self.vram_used = num(d.join("mem_info_vram_used")).unwrap_or(0.0) as u64;
+            self.vram_total = num(d.join("mem_info_vram_total")).unwrap_or(0.0) as u64;
+            let mon = std::fs::read_dir(d.join("hwmon")).ok().and_then(|r| r.flatten().map(|e| e.path()).next());
             if let Some(m) = mon {
-                if let Some(v) = num(m.join("temp1_input")) { self.gpu_temp = (v / 1000.0) as f32; }
-                if let Some(v) = num(m.join("power1_average")) { self.gpu_watts = (v / 1e6) as f32; }
-                if let Some(v) = num(m.join("freq1_input")) { self.gpu_clock = (v / 1e6) as f32; }
+                if let Some(v) = num(m.join("temp1_input")) { self.gpu_temp = (v / 1000.0) as f32; self.gpu_fresh = true; }
+                self.gpu_watts = num(m.join("power1_average")).or_else(|| num(m.join("power1_input"))).map_or(0.0, |v| (v / 1e6) as f32);
+                self.gpu_clock = num(m.join("freq1_input")).map_or(0.0, |v| (v / 1e6) as f32);
             }
         }
         // memory: what's in use (everything but what's available)

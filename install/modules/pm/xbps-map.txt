@@ -108,6 +108,9 @@ tumbler                   tumbler
 7zip                      7zip|p7zip                         # Strata: zip/7z/rar
 poppler                   poppler-utils|poppler              # Strata: PDF previews
 udisks2                   udisks2                            # Strata: drives
+gvfs-mtp                  gvfs-mtp                           # Strata: phones (MTP)
+gvfs-gphoto2              gvfs-gphoto2                       # Strata: cameras (PTP)
+libarchive                bsdtar                             # Vessel: archives dropped on it (bsdtar)
 ffmpegthumbnailer         ffmpegthumbnailer
 mission-center            flatpak:io.missioncenter.MissionCenter
 librewolf                 flatpak:io.gitlab.librewolf-community

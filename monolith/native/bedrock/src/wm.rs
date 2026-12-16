@@ -67,6 +67,121 @@ pub struct Anim {
     v0: f64,
     /// how long it takes (ms): a glide's, or a workspace switch's
     ms: f64,
+    /// how it moves (Settings → Animations: its Bounce or Curve)
+    ease: Ease,
+}
+
+/// how an animation moves, as Settings → Animations set it: a spring (its damping ratio: 1
+/// settles without going past, less bounces) or a timed curve (niri's). Only the time reached
+/// Bedrock: Bounce and Curve changed on screen and nothing here (#297, #298)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ease {
+    Spring(f64),
+    Linear,
+    OutQuad,
+    OutCubic,
+    OutExpo,
+    Bezier(f64, f64, f64, f64),
+}
+
+impl Default for Ease {
+    fn default() -> Self {
+        Ease::Spring(1.0)
+    }
+}
+
+impl Ease {
+    /// animations.toml's words: "spring 0.6", "linear", "ease-out-quad", "ease-out-cubic",
+    /// "ease-out-expo", "bezier x1 y1 x2 y2"; anything else, the plain spring
+    pub fn parse(s: &str) -> Ease {
+        let w: Vec<&str> = s.split_whitespace().collect();
+        let n = |i: usize| w.get(i).and_then(|x| x.parse::<f64>().ok());
+        match w.first().copied() {
+            Some("spring") => Ease::Spring(n(1).unwrap_or(1.0).clamp(0.2, 1.0)),
+            Some("linear") => Ease::Linear,
+            Some("ease-out-quad") => Ease::OutQuad,
+            Some("ease-out-cubic") => Ease::OutCubic,
+            Some("ease-out-expo") => Ease::OutExpo,
+            Some("bezier") => match (n(1), n(2), n(3), n(4)) {
+                (Some(a), Some(b), Some(c), Some(d)) => Ease::Bezier(a.clamp(0.0, 1.0), b, c.clamp(0.0, 1.0), d),
+                _ => Ease::OutCubic,
+            },
+            _ => Ease::default(),
+        }
+    }
+
+    /// how long it runs, given its time: a bouncy spring settles later than a still one
+    fn settle_s(self, ms: f64) -> f64 {
+        let t = (ms / 1000.0).max(0.001);
+        match self {
+            Ease::Spring(z) if z < 0.999 => t / z.max(0.2),
+            _ => t,
+        }
+    }
+}
+
+/// a curve's place and slope (per whole time) at `u` (0..1 of its time)
+fn curve(e: Ease, u: f64) -> (f64, f64) {
+    let u = u.clamp(0.0, 1.0);
+    match e {
+        Ease::Linear => (u, 1.0),
+        Ease::OutQuad => (1.0 - (1.0 - u).powi(2), 2.0 * (1.0 - u)),
+        Ease::OutCubic => (1.0 - (1.0 - u).powi(3), 3.0 * (1.0 - u).powi(2)),
+        Ease::OutExpo => {
+            if u >= 1.0 {
+                (1.0, 0.0)
+            } else {
+                (1.0 - 2f64.powf(-10.0 * u), 10.0 * std::f64::consts::LN_2 * 2f64.powf(-10.0 * u))
+            }
+        }
+        Ease::Bezier(x1, y1, x2, y2) => {
+            // (x(s) = u found by halving, then y(s) and dy/dx there)
+            let b = |s: f64, p1: f64, p2: f64| 3.0 * (1.0 - s).powi(2) * s * p1 + 3.0 * (1.0 - s) * s * s * p2 + s * s * s;
+            let db = |s: f64, p1: f64, p2: f64| 3.0 * (1.0 - s).powi(2) * p1 + 6.0 * (1.0 - s) * s * (p2 - p1) + 3.0 * s * s * (1.0 - p2);
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..30 {
+                let mid = (lo + hi) / 2.0;
+                if b(mid, x1, x2) < u { lo = mid } else { hi = mid }
+            }
+            let s = (lo + hi) / 2.0;
+            let dx = db(s, x1, x2);
+            (b(s, y1, y2), if dx.abs() < 1e-6 { 0.0 } else { db(s, y1, y2) / dx })
+        }
+        Ease::Spring(_) => (u, 1.0),
+    }
+}
+
+/// a curve's place at `u` (0..1 of its time), for the close fade
+pub fn curve_at(e: Ease, u: f64) -> f64 {
+    curve(e, u).0
+}
+
+/// where an animation is `t` s in (0 → 1, a bouncy spring past 1 and back) and its speed (parts a
+/// second); exactly (1, 0) once it has settled
+fn motion(t: f64, ms: f64, v0: f64, e: Ease) -> (f64, f64) {
+    match e {
+        Ease::Spring(z) if z >= 0.999 => spring(t, ms, v0),
+        Ease::Spring(z) => {
+            // (an underdamped spring: as stiff as the still one of this time, less damped)
+            let w0 = 10.0 / (ms / 1000.0).max(0.001);
+            let a = z * w0;
+            if a * t >= 10.0 {
+                return (1.0, 0.0);
+            }
+            let wd = w0 * (1.0 - z * z).sqrt();
+            let b = (v0 - a) / wd;
+            let (e, c, s) = ((-a * t).exp(), (wd * t).cos(), (wd * t).sin());
+            (1.0 + e * (-c + b * s), e * (v0 * c + (wd - a * b) * s))
+        }
+        _ => {
+            let total = (ms / 1000.0).max(0.001);
+            if t >= total {
+                return (1.0, 0.0);
+            }
+            let (x, d) = curve(e, t / total);
+            (x, d / total)
+        }
+    }
 }
 
 /// a critically damped spring (as niri's): from 0 to 1, setting off at speed v0 (parts a second),
@@ -91,6 +206,36 @@ pub struct SizeAnim {
     /// started before the window had its new size (fullscreen, maximise): its old picture
     /// stretched on the way meanwhile, so the key shows at once, not when the app gets there
     ahead: bool,
+}
+
+/// a window pulled out of fullscreen by Super+drag
+#[derive(Debug, Clone, Copy)]
+pub struct Pull {
+    id: u64,
+    /// where it's held, as a share of its size
+    frac: (f64, f64),
+    from: Size<f64, Logical>,
+    /// its size out of fullscreen
+    to: Size<i32, Logical>,
+    /// how small it's drawn while held (a tile is nearly the screen: drawn smaller, so it can be
+    /// seen going somewhere)
+    k: f64,
+    start: Instant,
+}
+
+impl Pull {
+    /// how a picture `size` big is drawn `t` of the way: its scale, and the point it's scaled
+    /// about (from its corner, which is at the pointer less `frac` of `to`), so that the place
+    /// it's held by stays under the pointer
+    fn drawn(&self, size: Size<i32, Logical>, t: f64) -> (f64, Point<f64, Logical>) {
+        let want = (self.from.w + (self.to.w as f64 * self.k - self.from.w) * t, self.from.h + (self.to.h as f64 * self.k - self.from.h) * t);
+        let (sw, sh) = (size.w.max(1) as f64, size.h.max(1) as f64);
+        let mut r = (want.0 / sw).min(want.1 / sh).max(0.01);
+        // (about a point: a scale of exactly one moves nothing)
+        if (r - 1.0).abs() < 5e-4 { r = 1.0 - 5e-4; }
+        let at = |f: f64, to: i32, s: f64| f * (to as f64 - r * s) / (1.0 - r);
+        (r, (at(self.frac.0, self.to.w, sw), at(self.frac.1, self.to.h, sh)).into())
+    }
 }
 
 /// what each family of the IPC's picture was when it was last sent
@@ -121,6 +266,11 @@ pub struct Wm {
     /// a tile dragged with Super and the left button (Tiling): it follows the pointer, at this
     /// offset from it, until let go over another
     pub dragging: Option<(u64, Point<f64, Logical>)>,
+    /// a window pulled out of fullscreen by a drag: it shrinks round the pointer (wm_pull_full)
+    pub pulled: Option<Pull>,
+    /// new windows not shown yet, and whether they took the keys: with their first picture a
+    /// fullscreen window of their workspace makes way for them
+    pub newcomers: Vec<(u64, bool)>,
     /// a tile being made wider or narrower by hand (Super+right drag): everything follows the
     /// pointer at once, no glides or stretching, till it's let go
     pub growing: bool,
@@ -128,32 +278,63 @@ pub struct Wm {
     pub cam_at: Instant,
     /// windows sent to another workspace (Super+Shift+number), sliding off its way and fading
     pub sending: std::collections::HashSet<u64>,
+    /// fullscreen windows moved to another screen: hidden (no glide across, no old picture
+    /// stretched) till the app has drawn at the new screen's size, then grown in as when opened:
+    /// its size before, and since when (not waited for past 700 ms)
+    pub arriving: HashMap<u64, (Size<i32, Logical>, Instant)>,
+    /// Fade switching: windows fading in (true) or out where they are, since when
+    pub fading: HashMap<u64, (Instant, bool)>,
     /// the window the pointer was last over: hover focus follows only into another one
     pub hovered: Option<u64>,
     /// the screen the pointer was last seen on: going over to another one makes that the screen
     /// the keys act on
     pub pointer_on: Option<String>,
+    /// when you last started something yourself: a key that runs a command, a click or a key
+    /// on the shell (the launcher, the taskbar, a desktop icon). Desktop mode: a window that
+    /// comes soon after is yours, and gets the keys
+    pub user_launch: Option<Instant>,
+    /// surfaces an app asked to bring forward with a token it was given for it (xdg-activation),
+    /// not shown yet: they get the keys when they are (Desktop mode)
+    pub activated: Vec<(smithay::reexports::wayland_server::backend::ObjectId, Instant)>,
+    /// windows that opened without the keys (Desktop mode) and haven't had them since: the
+    /// taskbar shows them as asking for you ("urgent")
+    pub attention: Vec<u64>,
     /// Alt+Tab going on (Alt still held): the windows most recent first, the one on now, and the
     /// raise order from before it started
     pub cycle: Option<(Vec<u64>, usize, Vec<u64>)>,
+    /// the modifiers held as the cycle began (ctrl, alt, logo): it ends when they're let go, so a
+    /// Ctrl+Tab bound to it goes on past two windows (#729: it ended unless Alt or Super was held)
+    pub cycle_mods: (bool, bool, bool),
     /// windows just switched to: a soft breath in and out, since when
     pub pulse: HashMap<u64, Instant>,
     /// the apps told of the screens (outman.rs)
     pub outman: crate::outman::OutMan,
     /// a Canvas pan's last moments: when and how far
     pub pan_track: std::collections::VecDeque<(Instant, Point<f64, Logical>)>,
+    /// the screen and workspace a Super-drag pan took hold of, till it's let go (#277)
+    pub pan_ws: Option<(String, usize)>,
     /// closed by a key (Super+Q): fading out first, then asked to close (and when it was asked)
     pub closing: HashMap<u64, (Instant, Option<Instant>)>,
     /// windows gone still fading (ghost.rs) till then
     pub ghosts_until: Option<Instant>,
-    /// Super and the wheel: how far it's turned since the last step, and when
+    /// Super and the wheel: how far it's turned since the last step, and when, and over which
+    /// screen
     pub wheel: (f64, f64, Option<Instant>),
+    pub wheel_on: usize,
     pub places: HashMap<String, Vec<Place>>,
     pub focused: Option<u64>,
     /// the screen the keys work on (the focused window's, else the pointer's)
     pub screen: usize,
     pub config: Config,
     pub binds: Vec<(Combo, String)>,
+    /// Ctrl+Alt+BackSpace bound (or taken away) in the settings: the built-in quit leaves it be
+    pub quit_key_taken: bool,
+    /// the keyboard layout last seen in use (a change by the keys themselves is told the bar)
+    pub kb_layout: u32,
+    /// the screens turned off (dpms-off): nothing drawn till a key or the mouse turns them on
+    pub screens_off: bool,
+    /// each window's title as last looked at (wm_title_seen)
+    pub titles_seen: HashMap<u64, String>,
     pub look: Look,
     pub active_color: [f32; 4],
     pub inactive_color: [f32; 4],
@@ -163,6 +344,13 @@ pub struct Wm {
     pub open_ms: u64,
     pub close_ms: u64,
     pub ws_ms: u64,
+    /// each kind's feel (Settings → Animations' Bounce or Curve)
+    pub move_ease: Ease,
+    pub open_ease: Ease,
+    pub close_ease: Ease,
+    pub ws_ease: Ease,
+    /// workspaces switched with a crossfade where the windows are (Settings → Fade)
+    pub ws_fade: bool,
     pub ipc: crate::ipc::Ipc,
     pub ipc_dirty: bool,
     pub ipc_at: Instant,
@@ -199,30 +387,49 @@ impl Wm {
             sizes: HashMap::new(),
             leaving: Default::default(),
             dragging: None,
+            pulled: None,
+            newcomers: Vec::new(),
             growing: false,
             cam_at: Instant::now(),
             sending: Default::default(),
+            arriving: HashMap::new(),
+            fading: HashMap::new(),
             hovered: None,
             pointer_on: None,
+            user_launch: None,
+            activated: Vec::new(),
+            attention: Vec::new(),
             cycle: None,
+            cycle_mods: (false, true, false),
             pulse: HashMap::new(),
             outman: Default::default(),
             pan_track: Default::default(),
+            pan_ws: None,
             closing: HashMap::new(),
             ghosts_until: None,
             wheel: (0.0, 0.0, None),
+            wheel_on: 0,
             places: HashMap::new(),
             focused: None,
             screen: 0,
             config: Config::default(),
             binds: Vec::new(),
+            quit_key_taken: false,
+            kb_layout: 0,
+            screens_off: false,
+            titles_seen: HashMap::new(),
             look: Look { gap_in: 6, gap_out: 10, border: 2 },
             active_color: [0.54, 0.71, 0.98, 1.0],
             inactive_color: [0.27, 0.28, 0.35, 1.0],
             anim_ms: 400,
             open_ms: 400,
             close_ms: 240,
+            move_ease: Ease::default(),
+            open_ease: Ease::default(),
+            close_ease: Ease::default(),
+            ws_ease: Ease::default(),
             ws_ms: 400,
+            ws_fade: false,
             ipc: crate::ipc::Ipc::default(),
             ipc_dirty: true,
             ipc_at: Instant::now(),
@@ -263,13 +470,28 @@ impl Wm {
         self.open_ms = pick(a.open_ms, base);
         self.close_ms = pick(a.close_ms, base * 6 / 10);
         self.ws_ms = pick(a.workspace_ms, base);
+        self.ws_fade = a.workspace_fade;
+        let ease = |x: &Option<String>| x.as_deref().map(Ease::parse).unwrap_or_default();
+        self.move_ease = ease(&a.move_ease);
+        self.open_ease = ease(&a.open_ease);
+        self.close_ease = ease(&a.close_ease);
+        self.ws_ease = ease(&a.workspace_ease);
         self.corner = c.look.corner_radius.fixed().or_else(config::monolith_corners).unwrap_or(10.0);
         self.binds = config::binds(&c);
+        self.quit_key_taken = config::quit_key_taken(&c);
         self.super_tap = config::super_tap(&c);
         self.config = c;
     }
 
     /// which screen and workspace a window is on, and its place in the list there
+    /// the window a screen's shown workspace gives the keys to: the one it had, unless that one
+    /// was minimised since (then the first one shown). Focusing a minimised one brings it back,
+    /// and crossing to a screen did that to one you'd put away (#10)
+    pub fn shown_focus(&self, s: usize) -> Option<u64> {
+        let ws = self.screens.get(s)?.ws();
+        ws.focus.filter(|f| ws.get(*f).is_some_and(|w| !w.minimized)).or_else(|| ws.wins.iter().find(|w| !w.minimized).map(|w| w.id))
+    }
+
     pub fn find(&self, id: u64) -> Option<(usize, usize, usize)> {
         for (s, sc) in self.screens.iter().enumerate() {
             for (k, ws) in sc.wss.iter().enumerate() {
@@ -306,7 +528,12 @@ impl Wm {
         if a.ms <= 0.0 {
             return 1.0;
         }
-        spring(a.start.elapsed().as_secs_f64(), a.ms, a.v0).0
+        motion(a.start.elapsed().as_secs_f64(), a.ms, a.v0, a.ease).0
+    }
+
+    /// a glide over (a bouncy one passes its end before it rests there)
+    pub fn settled(&self, a: &Anim) -> bool {
+        a.ms <= 0.0 || a.start.elapsed().as_secs_f64() >= a.ease.settle_s(a.ms)
     }
 
     /// how fast a glide moves now (logical px a second)
@@ -314,26 +541,33 @@ impl Wm {
         if a.ms <= 0.0 {
             return (0.0, 0.0).into();
         }
-        let v = spring(a.start.elapsed().as_secs_f64(), a.ms, a.v0).1;
+        let v = motion(a.start.elapsed().as_secs_f64(), a.ms, a.v0, a.ease).1;
         (a.to.to_f64() - a.from).upscale(v)
     }
 
     pub fn animating(&self) -> bool {
-        !self.anims.is_empty() || !self.opening.is_empty() || !self.sizing.is_empty() || self.dragging.is_some() || !self.closing.is_empty() || !self.pulse.is_empty() || self.ghosts_until.is_some_and(|t| Instant::now() < t)
+        // (a window waiting for its first picture (or hidden before it drew) isn't moving yet: it
+        // kept every screen drawing each frame till it showed (#392); its commit wakes the loop)
+        !self.anims.is_empty() || self.opening.values().any(|v| v.is_some()) || !self.sizing.is_empty() || !self.arriving.is_empty() || !self.fading.is_empty() || self.dragging.is_some() || self.pulled.is_some() || !self.closing.is_empty() || !self.pulse.is_empty() || self.ghosts_until.is_some_and(|t| Instant::now() < t)
             || self.screens.iter().any(|s| s.wss.iter().any(|w| w.view.is_some() || w.zoom_view.is_some() || w.fling.is_some()))
     }
 
     /// 0 → 1 over the animation time, eased out (quick, then settling)
     fn eased(&self, start: Instant) -> f64 {
-        Self::eased_ms(start, self.anim_ms)
+        Self::eased_ms(start, self.anim_ms, self.move_ease)
     }
 
-    /// the same over `ms` (a window opening: its own time)
-    fn eased_ms(start: Instant, ms: u64) -> f64 {
+    /// the same over `ms` (a window opening: its own time and feel)
+    fn eased_ms(start: Instant, ms: u64, ease: Ease) -> f64 {
         if ms == 0 {
             return 1.0;
         }
-        spring(start.elapsed().as_secs_f64(), ms as f64, 0.0).0
+        motion(start.elapsed().as_secs_f64(), ms as f64, 0.0, ease).0
+    }
+
+    /// whether one started at `start` is over
+    fn over(start: Instant, ms: u64, ease: Ease) -> bool {
+        ms == 0 || start.elapsed().as_secs_f64() >= ease.settle_s(ms as f64)
     }
 
     /// a size change's size right now
@@ -372,7 +606,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
     /// a screen of the layout's for every output there is (and the windows of one that went, to
     /// the first)
-    fn sync_screens(&mut self) {
+    pub(crate) fn sync_screens(&mut self) {
         let outs = self.outputs();
         for o in &outs {
             if !self.wm.screens.iter().any(|s| s.name == o.name()) {
@@ -383,14 +617,59 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         }
         let gone: Vec<usize> = (0..self.wm.screens.len()).filter(|i| !outs.iter().any(|o| o.name() == self.wm.screens[*i].name)).collect();
+        // (the screen the keys act on, by name: another one before it in the list going took its
+        // number, and the workspace keys went to the next screen (#679))
+        let keys_on = (!gone.is_empty()).then(|| self.wm.screens.get(self.wm.screen).map(|s| s.name.clone())).flatten();
+        let any_gone = !gone.is_empty();
+        // (the screen they go to: its size, for the floating windows to fit on it)
+        let room = self.space.output_geometry(&outs[0]).map(|g| g.size);
         for i in gone.into_iter().rev() {
             let sc = self.wm.screens.remove(i);
             let first = outs[0].name();
             if let Some(t) = self.wm.screens.iter_mut().find(|s| s.name == first) {
-                for (k, ws) in sc.wss.into_iter().enumerate() {
+                for (k, mut ws) in sc.wss.into_iter().enumerate() {
+                    // (a floating window keeps its place on the screen it was on: from a bigger
+                    // one it could be wholly off this one (x 2100 on a 1920 screen), so it's
+                    // moved in, and made smaller if it's bigger than the screen (#19))
+                    if let Some(room) = room {
+                        for w in ws.wins.iter_mut() {
+                            if let Some(r) = w.float_rect.as_mut() {
+                                *r = crate::layout::fit_in(*r, room);
+                            }
+                        }
+                    }
+                    // (the ones Show Desktop put away there: with the desktop shown here too, they
+                    // join its list; else they come back. The list was dropped, and the next toggle
+                    // couldn't bring them back (#152))
+                    if !ws.hidden_by_desktop.is_empty() {
+                        if t.wss[k].hidden_by_desktop.is_empty() {
+                            for w in ws.wins.iter_mut().filter(|w| ws.hidden_by_desktop.contains(&w.id)) {
+                                w.minimized = false;
+                            }
+                        } else {
+                            t.wss[k].hidden_by_desktop.extend(ws.hidden_by_desktop.iter().copied());
+                        }
+                    }
                     t.wss[k].wins.extend(ws.wins);
                 }
             }
+        }
+        // (the focused window came over from a screen that went, onto a workspace that isn't the
+        // one shown there: that workspace shown, so the window with the keys is one you can see
+        // (#47: it kept them, hidden)). Only when a screen went: done at every layout, it took each
+        // switch to another workspace straight back to the focused window's (Super+2 did nothing)
+        if let Some(f) = self.wm.focused.filter(|_| any_gone) {
+            if let Some((s, k, _)) = self.wm.find(f) {
+                if self.wm.screens[s].active != k {
+                    self.wm.screens[s].active = k;
+                }
+            }
+        }
+        match keys_on.map(|n| self.wm.screens.iter().position(|s| s.name == n)) {
+            Some(Some(i)) => self.wm.screen = i,
+            // (that screen itself went: the one its windows went to)
+            Some(None) => self.wm.screen = self.wm.screens.iter().position(|s| s.name == outs[0].name()).unwrap_or(0),
+            None => {}
         }
         self.wm.screen = self.wm.screen.min(self.wm.screens.len().saturating_sub(1));
     }
@@ -417,7 +696,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         pointer.frame(self);
         self.sync_screens();
         if let Some(i) = self.wm.screens.iter().position(|s| s.name == name) {
+            // (the keys go over with it, to that screen's window: only the screen was changed,
+            // and typing stayed with the old screen's app while the keys' actions found nothing (#649))
+            let menu_keys = matches!(self.seat.get_keyboard().and_then(|k| k.current_focus()), Some(crate::focus::KeyboardFocusTarget::LayerSurface(_)));
             self.wm.screen = i;
+            if force && !menu_keys && self.wm.focused.is_some_and(|f| self.wm.find(f).is_some_and(|(s, _, _)| s != i)) {
+                let f = self.wm.shown_focus(i).filter(|id| self.wm.windows.contains_key(id) && !self.wm.leaving.contains(id));
+                self.wm_focus(f);
+                self.wm.screen = i;
+            }
+            self.wm.pointer_on = Some(name.clone());
         }
         self.wm_hover();
     }
@@ -443,6 +731,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             self.wm.screens.push(Screen::new("pending"));
         }
         let s = self.screen_under_pointer().min(self.wm.screens.len() - 1);
+        // (Desktop mode: a window an app opens by itself while you're in another doesn't take the
+        // keys from it; see new_window_takes_keys)
+        let takes = self.new_window_takes_keys(&w);
+        let screen_was = self.wm.screen;
         self.wm.screen = s;
         // (Tiling, Hyprland's way: it splits the tile under the pointer, on the pointer's side of
         // it; no tile there: the focused one)
@@ -480,8 +772,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // (an X11 window that asked for fullscreen before it showed (games do): fullscreen here too)
         #[cfg(feature = "xwayland")]
         if let Some(x) = w.0.x11_surface() { if x.is_fullscreen() { win.fullscreen = true; } }
+        // (and one that comes back maximised as it was left: maximised on the desktop. It showed
+        // at its normal size with the app's restore button (#526))
+        #[cfg(feature = "xwayland")]
+        if let Some(x) = w.0.x11_surface() {
+            if self.wm.desk.on && x.is_maximized() && !win.fullscreen {
+                win.maxed = Some(win.natural);
+            }
+        }
         ws.wins.insert(at, win);
-        ws.focus = Some(id);
+        if takes || ws.focus.is_none() {
+            ws.focus = Some(id);
+        }
         self.wm.stack.push(id);
         if self.wm.open_ms > 0 {
             self.wm.opening.insert(id, None);
@@ -492,8 +794,91 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 st.decoration_mode = Some(smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode::ServerSide);
             });
         }
+        self.wm.newcomers.push((id, takes));
         self.relayout();
-        self.wm_focus(Some(id));
+        if takes {
+            self.wm_focus(Some(id));
+        } else {
+            // (The keys left where they are, and the new one put just under the window that has
+            // them, as Windows and Plasma do: it doesn't cover what you're doing. The taskbar
+            // shows it, asking for you, till it's clicked)
+            self.wm.screen = screen_was;
+            self.wm.stack.retain(|x| *x != id);
+            let under = self.wm.focused.and_then(|f| self.wm.stack.iter().position(|x| *x == f)).unwrap_or(self.wm.stack.len());
+            self.wm.stack.insert(under, id);
+            self.wm.attention.retain(|x| *x != id);
+            self.wm.attention.push(id);
+            w.set_activate(false);
+            self.restack();
+            self.wm.ipc_dirty = true;
+            tracing::info!("a new window opened by an app while another had the keys: not given them (Desktop mode)");
+        }
+    }
+
+    /// Whether a new window gets the keys. Always, but in Desktop mode: there, as on Windows and
+    /// Plasma, a window an app opens by itself while you're working in another one is shown but
+    /// doesn't take the keys away (a game went on without its keys when it, or something else,
+    /// opened a window). It still gets them when:
+    /// - no window has them (or a menu of the shell's has);
+    /// - you started it: a key that runs a command, the launcher, the taskbar, a desktop icon, a
+    ///   few seconds ago;
+    /// - it's the first window of an app that had none (an app started from a terminal or by
+    ///   another app);
+    /// - it belongs to the window that has the keys (its dialog: a file picker, "Save changes?");
+    /// - the app asked for it with a token it got for your click or key (xdg-activation: what GTK,
+    ///   Qt and the browsers do for a window you opened with a key or a menu).
+    /// Settings → Desktop → "New windows take the focus" (desktop.newWindows = "focus") turns it off.
+    fn new_window_takes_keys(&mut self, w: &WindowElement) -> bool {
+        if !self.wm.desk.on || self.wm.desk.new_focus_always {
+            return true;
+        }
+        let now = Instant::now();
+        self.wm.activated.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(10));
+        let Some(keyboard) = self.seat.get_keyboard() else { return true };
+        // (the window that has them: the focused one, when the keys are really with a window)
+        if !matches!(keyboard.current_focus(), Some(crate::focus::KeyboardFocusTarget::Window(_))) {
+            return true;
+        }
+        let Some(has) = self.wm.focused.filter(|f| self.wm.win(*f).is_some_and(|x| !x.minimized)).and_then(|f| self.wm.windows.get(&f).cloned()) else { return true };
+        if self.wm.user_launch.is_some_and(|t| now.duration_since(t) < Duration::from_secs(4)) {
+            return true;
+        }
+        use smithay::reexports::wayland_server::Resource;
+        if let Some(surface) = w.wl_surface() {
+            let sid = surface.id();
+            if let Some(i) = self.wm.activated.iter().position(|(a, _)| *a == sid) {
+                self.wm.activated.remove(i);
+                return true;
+            }
+        }
+        // (its dialog)
+        if let (Some(t), Some(ht)) = (w.0.toplevel(), has.0.toplevel()) {
+            if t.parent().is_some_and(|p| p == *ht.wl_surface()) {
+                return true;
+            }
+        }
+        #[cfg(feature = "xwayland")]
+        if let (Some(x), Some(hx)) = (w.0.x11_surface(), has.0.x11_surface()) {
+            if x.is_transient_for() == Some(hx.window_id()) {
+                return true;
+            }
+        }
+        // (the first window of its app: no other window is the same program's)
+        let same = |a: &WindowElement, b: &WindowElement| -> bool {
+            #[cfg(feature = "xwayland")]
+            if let (Some(x), Some(y)) = (a.0.x11_surface(), b.0.x11_surface()) {
+                return match (x.pid(), y.pid()) {
+                    (Some(p), Some(q)) => p == q,
+                    _ => !x.class().is_empty() && x.class() == y.class(),
+                };
+            }
+            match (a.0.toplevel(), b.0.toplevel()) {
+                (Some(x), Some(y)) => x.wl_surface().client().is_some_and(|c| y.wl_surface().client().is_some_and(|d| c.id() == d.id())),
+                _ => false,
+            }
+        };
+        let id = win_id(w);
+        !self.wm.windows.iter().any(|(i, o)| *i != id && same(w, o))
     }
 
     /// an X11 window's hints changed: one that turns out to be a dialog (a fixed size, a dialog's
@@ -538,6 +923,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         size: SpaceElement::geometry(w).size,
                         start: Instant::now(),
                         ms,
+                        ease: self.wm.close_ease,
                         zoom,
                         pic,
                         ids: Vec::new(),
@@ -556,6 +942,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.wm.sizes.remove(&id);
         self.wm.leaving.remove(&id);
         self.wm.closing.remove(&id);
+        // (its fades and the rest go with it: one left behind kept animating() true, and both
+        // screens drawing every frame for ever (#5))
+        self.wm.fading.remove(&id);
+        self.wm.arriving.remove(&id);
+        self.wm.pulse.remove(&id);
+        self.wm.sending.remove(&id);
+        self.wm.titles_seen.remove(&id);
+        self.wm.newcomers.retain(|x| x.0 != id);
+        if self.wm.pulled.is_some_and(|p| p.id == id) { self.wm.pulled = None; }
         self.wm.stack.retain(|x| *x != id);
         let mut next = None;
         if let Some((s, k, i)) = self.wm.find(id) {
@@ -563,9 +958,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             let ws = &mut self.wm.screens[s].wss[k];
             ws.wins.remove(i);
             if ws.focus == Some(id) {
-                // (the one beside it, as Umbriel and Hyprland do: the left one, else the right)
-                let shown: Vec<u64> = ws.wins.iter().filter(|w| !w.minimized).map(|w| w.id).collect();
-                ws.focus = (i > 0).then(|| ws.wins.get(i - 1).map(|w| w.id)).flatten().or_else(|| shown.first().copied());
+                // (the one beside it, as Umbriel and Hyprland do: the nearest shown one on the left,
+                // else the first shown; a minimised one beside it was brought back (#9))
+                ws.focus = ws.wins[..i].iter().rev().find(|w| !w.minimized).or_else(|| ws.wins.iter().find(|w| !w.minimized)).map(|w| w.id);
                 if here {
                     next = ws.focus;
                 }
@@ -640,6 +1035,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 self.place(&w, p.id, target);
                 shown.push(p.id);
             }
+            // (a fullscreen window's own dialogs are drawn over it)
+            for p in &places {
+                let Some(w) = self.wm.windows.get(&p.id).cloned() else { continue };
+                let over = full_win.as_ref().is_some_and(|f| f != &w && self.belongs_to(&w, f));
+                w.set_over_full(over);
+            }
             // (a fullscreen window is drawn alone: the output knows which)
             o.user_data().insert_if_missing(FullscreenSurface::default);
             let fs = o.user_data().get::<FullscreenSurface>().unwrap();
@@ -706,6 +1107,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             let want = Rectangle::new(p.rect.loc, size);
             let flip = x.is_fullscreen() != fullscreen;
             if flip { let _ = x.set_fullscreen(fullscreen); }
+            // (maximised as the layout has it, so the app's own button says the truth (#26))
+            let max = maxed && !p.tiled && !fullscreen;
+            if x.is_maximized() != max { let _ = x.set_maximized(max); }
             // (told only when its box changes: it was told again at every relayout (a focus change,
             // the bar's room as the pointer went over it), and X11 games and Wine take each for a
             // resize, so a fullscreen game "resized randomly" as the pointer moved over the bar)
@@ -749,7 +1153,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         }
                         None => 0.0,
                     };
-                    self.wm.anims.insert(id, Anim { from, to: target, start: Instant::now(), v0, ms: self.wm.anim_ms as f64 });
+                    self.wm.anims.insert(id, Anim { from, to: target, start: Instant::now(), v0, ms: self.wm.anim_ms as f64, ease: self.wm.move_ease });
                 }
                 self.space.map_element(w.clone(), from.to_i32_round(), false);
             }
@@ -779,6 +1183,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         };
         if sig != self.wm.screens_sig {
             self.wm.screens_sig = sig;
+            self.desk_resnap();
             self.relayout();
         }
         // (corners as Monolith's Roundness: a change in its Settings shows within a second)
@@ -804,11 +1209,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     self.wm.anims.remove(&id);
                     continue;
                 };
-                let done = self.wm.progress(&a) >= 1.0;
+                let done = self.wm.settled(&a);
                 if done && self.wm.leaving.remove(&id) {
-                    // (slid off with its workspace: gone from the screen now)
+                    // (slid off with its workspace: gone from the screen now; the window list told
+                    // again (a fullscreen one counted as shown till the next change, #46))
                     self.wm.anims.remove(&id);
                     self.space.unmap_elem(&w);
+                    self.wm.ipc_dirty = true;
                     continue;
                 }
                 let at = if done { a.to } else { self.wm.shown_at(id, a.to).to_i32_round() };
@@ -829,6 +1236,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             self.wm.ipc_at = Instant::now();
             self.ipc_broadcast();
         }
+        // (what a listener's socket couldn't take at once, sent on as it reads: it waited for the
+        // next change before, half a line left hanging when nothing changed (#54))
+        self.wm.ipc.flush_waiting();
         self.wm.animating()
     }
 
@@ -840,8 +1250,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             let id = win_id(w);
             let above = self.wm.win(id).is_some_and(|x| x.fullscreen || (self.wm.mode != Mode::Drift && x.floating));
             let dragged = self.wm.dragging.is_some_and(|(d, _)| d == id);
-            let pos = if dragged { usize::MAX } else { self.wm.stack.iter().position(|x| *x == id).unwrap_or(0) };
-            order.push((above || dragged, pos, w.clone()));
+            // (an X11 menu or tooltip, not the layout's: over everything, as it was mapped. It
+            // went to the bottom, behind the floating window it belongs to (#530))
+            let loose = !self.wm.windows.contains_key(&id);
+            let pos = if dragged || loose { usize::MAX } else { self.wm.stack.iter().position(|x| *x == id).unwrap_or(0) };
+            order.push((above || dragged || loose, pos, w.clone()));
         }
         order.sort_by_key(|o| (o.0, o.1));
         for (_, _, w) in order {
@@ -860,6 +1273,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     // (focused: a minimised one comes back, as from a taskbar)
                     x.minimized = false;
                 }
+                // (brought back by hand: no longer Show Desktop's to bring back, so minimised
+                // again by hand later it stays so when the desktop is toggled back (#394))
+                for sc in &mut self.wm.screens {
+                    for ws in &mut sc.wss {
+                        ws.hidden_by_desktop.retain(|x| *x != id);
+                    }
+                }
                 if let Some((s, k, _)) = self.wm.find(id) {
                     self.wm.screen = s;
                     let sc = &mut self.wm.screens[s];
@@ -870,6 +1290,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
                 self.wm.stack.retain(|x| *x != id);
                 self.wm.stack.push(id);
+                self.wm.attention.retain(|x| *x != id);
                 self.wm.focused = Some(id);
                 #[cfg(feature = "xwayland")]
                 if let Some(x) = w.0.x11_surface() {
@@ -891,9 +1312,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 self.restack();
             }
             None => {
-                self.wm.focused = None;
+                let had = self.wm.focused.take();
                 if !self.is_locked() {
                     keyboard.set_focus(self, None, serial);
+                }
+                // (the window that had them told it hasn't, and its border and title bar drawn so:
+                // focusing an empty screen left it looking active on the other one (#648))
+                if had.is_some() {
+                    for e in self.space.elements().cloned().collect::<Vec<_>>() {
+                        e.set_activate(false);
+                        if let Some(t) = e.0.toplevel() {
+                            t.send_pending_configure();
+                        }
+                    }
+                    self.relayout();
                 }
                 self.wm.ipc_dirty = true;
             }
@@ -1007,13 +1439,17 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if s == self.wm.screen {
             return;
         }
+        // (Desktop mode: the keys stay with the window that has them till another is clicked, as
+        // on a desktop. The pointer going over to another screen gave the window there the keys:
+        // with two screens, moving the mouse across took them from the one you were typing in.
+        // The shell is still told which screen the pointer is on: its menus open there)
+        if self.wm.desk.on && self.wm.focused.is_some_and(|f| self.wm.windows.contains_key(&f) && self.wm.win(f).is_some_and(|x| !x.minimized)) {
+            self.wm.ipc_dirty = true;
+            return;
+        }
         tracing::debug!("pointer over to screen {name}: the keys act there now");
         self.wm.screen = s;
-        let f = {
-            let sc = &self.wm.screens[s];
-            sc.wss[sc.active].focus
-        }
-        .filter(|id| self.wm.windows.contains_key(id) && !self.wm.leaving.contains(id));
+        let f = self.wm.shown_focus(s).filter(|id| self.wm.windows.contains_key(id) && !self.wm.leaving.contains(id));
         let stack = self.wm.stack.clone();
         self.wm_focus(f);
         self.wm.stack = stack;
@@ -1224,14 +1660,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if self.wm.desk.on {
             // (Desktop mode places the windows: the mode comes back when it's off)
             self.wm.desk.was_mode = Some(m);
+            // (kept for the next login too: it was this session's alone (#355))
+            save_mode(m, self.wm.config.general.mode.as_deref().and_then(Mode::parse));
             self.say("Desktop mode is on", &format!("{} comes when Desktop mode is off (Settings → Desktop)", m.title()));
+            return;
+        }
+        // (the mode it's in already: nothing changes; the maximised ones were let go first, and
+        // stayed big till a later change shrank them (#51))
+        if self.wm.mode == m {
             return;
         }
         // (maximised ones let go: each mode places its windows its own way)
         for sc in &mut self.wm.screens { for ws in &mut sc.wss { for w in &mut ws.wins { if w.maxed.take().is_some() { w.want_size = true; } } } }
-        if self.wm.mode == m {
-            return;
-        }
         // (into Drift: every window stays on the canvas where it is on the screen now)
         if m == Mode::Drift {
             for o in self.outputs() {
@@ -1259,7 +1699,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     let ps = layout::arrange(ws, self.wm.mode, area, area, self.wm.look);
                     let (cam, z) = (ws.shown_cam(), ws.shown_zoom());
                     for p in ps {
-                        if let Some(w) = ws.get_mut(p.id) {
+                        // (a fullscreen one keeps its own place on the canvas, as on the workspace
+                        // shown: the screen's box was taken as it (#651))
+                        if let Some(w) = ws.get_mut(p.id).filter(|w| !w.fullscreen) {
                             w.canvas = Some(Rectangle::new((((p.rect.loc.x - area.loc.x) as f64 / z + cam.x) as i32, ((p.rect.loc.y - area.loc.y) as f64 / z + cam.y) as i32).into(), p.rect.size));
                         }
                     }
@@ -1273,6 +1715,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     for w in &mut ws.wins {
                         if let Some(c) = w.canvas {
                             w.natural = c.size;
+                            // (and a floating one's own box takes the size it had there: it went
+                            // back to its old one (#147))
+                            if let Some(r) = &mut w.float_rect {
+                                r.size = c.size;
+                            }
                         }
                     }
                 }
@@ -1284,17 +1731,28 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 ws.zoom = 1.0;
                 ws.zoom_view = None;
                 ws.zoom_anchor = None;
+                ws.zoom_v = 0.0;
                 ws.fling = None;
             }
         }
         self.wm.mode = m;
         tracing::info!("mode: {}", m.name());
         save_mode(m, self.wm.config.general.mode.as_deref().and_then(Mode::parse));
-        self.say(&format!("{} mode", m.title()), match m {
-            Mode::Tiling => "The first window fills the screen; the next ones open beside it",
-            Mode::Hypr => "Each new window splits the one under the pointer; Super+V floats a window",
-            Mode::Drift => "Windows stay where you put them; Super+Ctrl+arrows move the view",
-        });
+        // (the keys named as they are here: Monolith's own can be on others than Bedrock's (#50))
+        let key = |a: &str| config::key_for(&self.wm.config, a);
+        let body = match m {
+            Mode::Tiling => "The first window fills the screen; the next ones open beside it".to_string(),
+            Mode::Hypr => match key("float") {
+                Some(k) => format!("Each new window splits the one under the pointer; {k} floats a window"),
+                None => "Each new window splits the one under the pointer".to_string(),
+            },
+            Mode::Drift => match key("pan left") {
+                Some(k) if k.ends_with("Left") => format!("Windows stay where you put them; {}arrows move the view", &k[..k.len() - 4]),
+                Some(k) => format!("Windows stay where you put them; {k} moves the view left"),
+                None => "Windows stay where you put them".to_string(),
+            },
+        };
+        self.say(&format!("{} mode", m.title()), &body);
         self.relayout();
         self.wm.ipc.send_event("mode", json!({ "mode": m.name() }));
     }
@@ -1306,7 +1764,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let (s, k) = self.focused_screen_ws();
         let focused = self.wm.focused.filter(|f| self.wm.find(*f).is_some_and(|(a, b, _)| a == s && b == k));
         match name {
-            "spawn" | "exec" => self.spawn(arg),
+            "spawn" | "exec" => {
+                self.wm.user_launch = Some(Instant::now());
+                self.spawn(arg)
+            }
             "quit" | "exit" => self.running.store(false, Ordering::SeqCst),
             // (the watchdog's test: the main loop held for 15 s; only with BEDROCK_WATCHDOG_TEST=1)
             "watchdog-test" if std::env::var("BEDROCK_WATCHDOG_TEST").is_ok_and(|v| v == "1") => {
@@ -1318,13 +1779,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 crate::winit::TEST_PLUG.store(if action == "test-unplug" { 1 } else { 2 }, std::sync::atomic::Ordering::SeqCst);
             }
             "close" | "window-close" => {
-                if let Some(w) = focused.and_then(|f| self.wm.windows.get(&f).cloned()) {
+                // (a window named: that one, or nothing if it's gone; never the focused one in its place)
+                let target = if arg.is_empty() { focused } else { Some(parse_win(arg)?) };
+                if let Some(w) = target.and_then(|f| self.wm.windows.get(&f).cloned()) {
                     // (closed at once: once it's gone its last picture fades (ghost.rs), as any
                     // window closing does. One that asks "are you sure?" stays as it is)
                     close(&w);
                 }
             }
-            "mode-next" | "mode" if arg.is_empty() => self.set_mode(self.wm.mode.next()),
+            // (Desktop mode on: on from the one waiting for it to be off, not from Desktop's own:
+            // it said Canvas each time (#354))
+            "mode-next" | "mode" if arg.is_empty() => {
+                let now = if self.wm.desk.on { self.wm.desk.was_mode.unwrap_or(self.wm.mode) } else { self.wm.mode };
+                self.set_mode(now.next())
+            }
             "mode" | "mode-set" => self.set_mode(Mode::parse(arg).ok_or_else(|| format!("no mode {arg:?}"))?),
             "focus" => {
                 let dir = Dir::parse(arg).ok_or("focus: left, right, up or down")?;
@@ -1332,6 +1800,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let places = self.places_here();
                 let order = self.wm.screens[s].wss[k].tiled_ids(self.wm.mode);
                 match layout::neighbour(&places, f, dir, self.wm.mode, &order) {
+                    // (Canvas: one out of view is glided to as well; typing went to a window
+                    // you couldn't see (#357))
+                    Some(n) if self.wm.mode == Mode::Drift => self.focus_reveal(n),
                     Some(n) => self.wm_focus(Some(n)),
                     // (none that way in the strip: the next screen's, as Umbriel does)
                     None => self.focus_screen_toward(dir),
@@ -1346,15 +1817,21 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 self.relayout();
             }
             "workspace" | "workspace-switch" => {
-                let n: usize = arg.parse().map_err(|_| "workspace: a number 1-10")?;
+                let n: usize = arg.parse().ok().filter(|n| (1..=layout::WORKSPACES).contains(n)).ok_or("workspace: a number 1-10")?;
                 let t = std::time::Instant::now();
-                self.switch_workspace(s, n.clamp(1, layout::WORKSPACES) - 1);
+                // (Desktop mode: the screen the pointer is on. The keys stay with the window that
+                // has them there, so "the screen in use" was that window's: with two screens the
+                // number keys only ever switched the one screen, wherever the mouse was)
+                let s = if self.wm.desk.on { self.screen_under_pointer() } else { s };
+                self.switch_workspace(s, n - 1);
                 crate::redraw::trace_note(&format!("workspace {n} (the switch itself {:.2} ms)", t.elapsed().as_secs_f64() * 1000.0));
             }
             "move-to-workspace" => {
-                let n: usize = arg.parse().map_err(|_| "move-to-workspace: a number 1-10")?;
+                // (out of range: refused, the window left where it is; it went to the first or the
+                // last workspace (#151))
+                let n: usize = arg.parse().ok().filter(|n| (1..=layout::WORKSPACES).contains(n)).ok_or("move-to-workspace: a number 1-10")?;
                 let Some(f) = focused else { return Ok(()) };
-                let to = n.clamp(1, layout::WORKSPACES) - 1;
+                let to = n - 1;
                 if to == k {
                     return Ok(());
                 }
@@ -1376,7 +1853,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     let d = if to > k { 1 } else { -1 };
                     self.wm.leaving.insert(f);
                     self.wm.sending.insert(f);
-                    self.wm.anims.insert(f, Anim { from: at.to_f64(), to: at + Point::from((0, d * h * 2 / 3)), start: Instant::now(), v0: 0.0, ms: self.wm.ws_ms as f64 });
+                    self.wm.anims.insert(f, Anim { from: at.to_f64(), to: at + Point::from((0, d * h * 2 / 3)), start: Instant::now(), v0: 0.0, ms: self.wm.ws_ms as f64, ease: self.wm.ws_ease });
                     self.space.map_element(w, at, true);
                 }
                 self.relayout();
@@ -1384,11 +1861,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             "float" | "toggle-float" => {
                 let Some(f) = focused else { return Ok(()) };
-                if let Some(w) = self.wm.win_mut(f) {
-                    w.floating = !w.floating;
-                }
+                // (Canvas: every window floats there; the flag left as it is, or the window
+                // came out of Canvas floating when it had been a tile (#53))
                 if self.wm.mode == Mode::Drift {
                     self.say("Floating", "In Canvas every window floats already");
+                    return Ok(());
+                }
+                // (Desktop mode too: a window made a tile there filled the screen and lost its
+                // title bar (#396))
+                if self.wm.desk.on {
+                    self.say("Floating", "In Desktop mode every window floats already");
+                    return Ok(());
+                }
+                if let Some(w) = self.wm.win_mut(f) {
+                    w.floating = !w.floating;
                 }
                 self.relayout();
             }
@@ -1396,6 +1882,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let Some(f) = focused else { return Ok(()) };
                 if let Some(w) = self.wm.win_mut(f) {
                     w.fullscreen = !w.fullscreen;
+                    // (out of it: told its own size again; on the Canvas it kept the screen's (#455))
+                    w.want_size |= !w.fullscreen;
                 }
                 self.relayout();
                 self.size_ahead(f);
@@ -1404,30 +1892,22 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // to its size and place. Zoomed out on the canvas, the view comes back to 1:1 first)
             "maximize" | "maximise" | "toggle-maximize" => {
                 let Some(f) = focused else { return Ok(()) };
-                let geo = self.wm.windows.get(&f).map(|w| SpaceElement::geometry(w).size);
-                let zoomed = self.wm.mode == Mode::Drift && self.wm.screens[s].wss[k].target_zoom() != 1.0;
-                if let Some(w) = self.wm.win_mut(f) {
-                    w.fullscreen = false;
-                    match w.maxed.take() {
-                        Some(was) => {
-                            if let Some(c) = &mut w.canvas { c.size = was; }
-                            if let Some(c) = &mut w.float_rect { c.size = was; }
-                            w.want_size = true;
-                        }
-                        // (a floating one goes back to its floating size: the size it has now may be
-                        // one it asked for before it was placed (kitty starting maximised))
-                        None => w.maxed = Some(w.float_rect.filter(|_| w.floating).map(|r| r.size).or(w.canvas.map(|c| c.size)).or(geo).unwrap_or(w.natural)),
-                    }
-                }
-                if zoomed { self.zoom_key("reset")?; }
-                self.relayout();
-                self.size_ahead(f);
+                self.max_toggle(f, true)?;
             }
             "width-next" => {
                 let Some(f) = focused else { return Ok(()) };
+                // (a floating one has no column: its width left alone, not changed out of sight
+                // till it's a tile again (#359))
+                if self.wm.win(f).is_some_and(|w| w.floating) {
+                    return Ok(());
+                }
                 if self.wm.mode == Mode::Tiling {
+                    // (alone and untouched it fills the screen: the next step is from there, a
+                    // third, as "grow" counts it. It went to two thirds (#358))
+                    let lone = self.wm.screens[s].wss[k].tiled_ids(Mode::Tiling).len() == 1;
                     if let Some(w) = self.wm.win_mut(f) {
-                        w.width = layout::next_width(w.width);
+                        let from = if lone && !w.by_hand { 1.0 } else { w.width };
+                        w.width = layout::next_width(from);
                         w.by_hand = true;
                     }
                     self.relayout();
@@ -1436,6 +1916,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             "grow" => {
                 let d: f64 = arg.parse().map_err(|_| "grow: a share like 0.05 or -0.05")?;
                 let Some(f) = focused else { return Ok(()) };
+                // (floating: no share of the strip to grow (#359))
+                if self.wm.mode == Mode::Tiling && self.wm.win(f).is_some_and(|w| w.floating) {
+                    return Ok(());
+                }
                 let mode = self.wm.mode;
                 layout::resize(&mut self.wm.screens[s].wss[k], mode, f, d);
                 self.relayout();
@@ -1446,7 +1930,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let t = self.screen_toward(s, arg).ok_or("focus-screen: left, right, up, down or next")?;
                 if t != s {
                     self.wm.screen = t;
-                    let f = self.wm.screens[t].ws().focus;
+                    let f = self.wm.shown_focus(t);
                     self.wm_focus(f);
                     self.wm.screen = t;
                     self.pointer_to_screen(t);
@@ -1469,6 +1953,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let ws = &mut self.wm.screens[s].wss[k];
                 // (the view glides there: cam_tick)
                 ws.view = Some(ws.shown_cam());
+                // (a coast after a drag stops: it carried the view on from home (#148))
+                ws.fling = None;
+                let was = ws.cam;
                 if arg == "home" {
                     ws.cam = Point::from((0.0, 0.0));
                 } else {
@@ -1476,13 +1963,33 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     let (dx, dy) = layout::dir_step(dir, 400);
                     ws.cam += Point::from((dx as f64, dy as f64));
                 }
+                // (zooming meanwhile: the point it zooms about goes along, so the pan shows as
+                // it zooms, not all at once at its end (#652))
+                if let Some((sp, cp)) = ws.zoom_anchor {
+                    ws.zoom_anchor = Some((sp, cp + (ws.cam - was)));
+                }
             }
             "window-focus" => {
                 let id = parse_win(arg)?;
-                self.wm_focus(Some(id));
+                // (gone by the time it's asked for (Alt+Tab's pick closed meanwhile): nothing
+                // changes, the window you're in keeps the keys (#48))
+                if !self.wm.windows.contains_key(&id) {
+                    return Err(format!("no window {arg:?}"));
+                }
+                self.fullscreen_gives_way(id);
+                // (shown as Alt+Tab's own cycle shows it: its workspace, the Canvas view panned
+                // to it (#23: Monolith's Alt+Tab focused one off the view and left it there))
+                self.focus_reveal(id);
             }
+            // (Desktop mode's kept window sizes forgotten, its own file too: for Settings' "Forget
+            // them", which cleared Monolith's alone (#16))
+            "forget-sizes" => self.desk_forget_sizes(),
             "window-minimize" => {
                 let id = if arg.is_empty() { focused.ok_or("no window")? } else { parse_win(arg)? };
+                // (gone since it was picked: said, not a quiet success (#559))
+                if self.wm.win(id).is_none() {
+                    return Err(format!("no window {arg:?}"));
+                }
                 if let Some(w) = self.wm.win_mut(id) {
                     w.minimized = true;
                 }
@@ -1496,6 +2003,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             "workspace-toggle-show-desktop" | "show-desktop" => {
                 let ws = &mut self.wm.screens[s].wss[k];
+                // (the ones still put away by it: closed or brought back since, they're out of its
+                // list; a list of only closed ones restored nothing and left new windows up (#242))
+                let wins = &ws.wins;
+                ws.hidden_by_desktop.retain(|id| wins.iter().any(|w| w.id == *id && w.minimized));
                 if ws.hidden_by_desktop.is_empty() {
                     let ids: Vec<u64> = ws.wins.iter().filter(|w| !w.minimized).map(|w| w.id).collect();
                     for w in ws.wins.iter_mut() {
@@ -1515,10 +2026,28 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
             }
             "reload-config" => {
-                let c = config::load();
+                // (a file that can't be read now: the settings in use kept, and why said)
+                let c = config::load_checked().map_err(|e| {
+                    tracing::warn!("reload-config: {e}; the settings in use are kept");
+                    format!("not reloaded: {e}")
+                })?;
                 let before = self.wm.mode;
                 // (mice and touchpads: Settings' speed and acceleration now, not at the next plug-in)
                 self.backend_data.pointer_settings(&c.input);
+                // (the keyboard's layouts, variants and options: in use now, not only when the
+                // keyboard was first made at the start (#49))
+                let (old, new) = (&self.wm.config.input, &c.input);
+                if (&old.layout, &old.variant, &old.options) != (&new.layout, &new.variant, &new.options) {
+                    let (layout, variant) = (new.layout.clone().unwrap_or_default(), new.variant.clone().unwrap_or_default());
+                    let xkb = smithay::input::keyboard::XkbConfig { layout: &layout, variant: &variant, options: new.options.clone(), ..Default::default() };
+                    if let Some(k) = self.seat.get_keyboard() {
+                        if let Err(e) = k.set_xkb_config(self, xkb) {
+                            tracing::warn!("keyboard layout {layout:?} not usable: {e:?}; the one before kept");
+                        }
+                    }
+                    self.wm.kb_layout = 0;
+                    self.wm.ipc_dirty = true;
+                }
                 self.wm.apply_config(c);
                 // (the mode as it is now: the file's is only where Bedrock starts)
                 self.wm.mode = before;
@@ -1531,9 +2060,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let p = crate::config::main_screen_path();
                 match arg {
                     "" => {}
-                    "none" => {
-                        let _ = std::fs::remove_file(&p);
-                    }
+                    // (not forgotten (the file couldn't be removed): said, not taken as done (#353))
+                    "none" => match std::fs::remove_file(&p) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", p.display())),
+                        _ => {}
+                    },
                     n => {
                         if !self.space.outputs().any(|o| o.name() == n) && !self.wm.config.output.contains_key(n) {
                             return Err(format!("no screen called {n}"));
@@ -1571,13 +2102,53 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 t.store(on, std::sync::atomic::Ordering::Relaxed);
                 tracing::info!("debug-keys {}", if on { "on: each key pressed is said here" } else { "off" });
             }
-            // (screens off when idle, Monolith asks: not done yet, so not refused either)
-            "dpms-off" | "dpms-on" | "power-off-monitors" | "power-on-monitors" => {
-                tracing::info!("{name}: Bedrock can't turn screens off yet");
-            }
+            // (screens off: Super+Shift+P, or Monolith when you've been away; any key or the
+            // mouse turns them on again. They were said to be off and stayed on (#8))
+            "dpms-off" | "power-off-monitors" => self.screens_power(false),
+            "dpms-on" | "power-on-monitors" => self.screens_power(true),
             _ => return Err(format!("unknown action {name:?}")),
         }
         Ok(())
+    }
+
+    /// a window maximised, or back to its size and place (`leave_full`: out of fullscreen too, as
+    /// the key does; an app asking leaves its fullscreen as it is, only what comes after changes
+    /// (#694)). Never focused or shown by this: an app in the background asking for it stays
+    /// where it is (#693)
+    pub fn max_toggle(&mut self, f: u64, leave_full: bool) -> Result<(), String> {
+        let Some((s, k, _)) = self.wm.find(f) else { return Ok(()) };
+        let geo = self.wm.windows.get(&f).map(|w| SpaceElement::geometry(w).size);
+        let zoomed = self.wm.mode == Mode::Drift && self.wm.screens[s].wss[k].target_zoom() != 1.0;
+        if let Some(w) = self.wm.win_mut(f) {
+            if leave_full {
+                w.fullscreen = false;
+            }
+            match w.maxed.take() {
+                Some(was) => {
+                    if let Some(c) = &mut w.canvas { c.size = was; }
+                    if let Some(c) = &mut w.float_rect { c.size = was; }
+                    w.want_size = true;
+                }
+                // (a floating one goes back to its floating size: the size it has now may be
+                // one it asked for before it was placed (kitty starting maximised))
+                None => w.maxed = Some(w.float_rect.filter(|_| w.floating).map(|r| r.size).or(w.canvas.map(|c| c.size)).or(geo).unwrap_or(w.natural)),
+            }
+        }
+        if zoomed && s == self.focused_screen_ws().0 { self.zoom_key("reset")?; }
+        self.relayout();
+        self.size_ahead(f);
+        Ok(())
+    }
+
+    /// the screens turned off or on (see Backend::screens_power)
+    pub fn screens_power(&mut self, on: bool) {
+        if self.wm.screens_off == !on {
+            return;
+        }
+        self.wm.screens_off = !on;
+        tracing::info!("screens {}", if on { "on" } else { "off" });
+        BackendData::screens_power(self, on);
+        crate::redraw::dirty();
     }
 
     fn places_here(&self) -> Vec<Place> {
@@ -1585,45 +2156,56 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.wm.screens.get(s).and_then(|sc| self.wm.places.get(&sc.name)).cloned().unwrap_or_default()
     }
 
+    /// (the screen found as focus-screen finds it: by straight distance. This one went by the
+    /// sum of the two offsets, and with three screens the two picked different ones (#243))
     fn focus_screen_toward(&mut self, dir: Dir) {
-        let outs = self.outputs();
         let (s, _) = self.focused_screen_ws();
-        let Some(me) = self.wm.screens.get(s).and_then(|sc| outs.iter().find(|o| o.name() == sc.name)) else { return };
-        let Some(g) = self.space.output_geometry(me) else { return };
-        let mid = |r: Rectangle<i32, Logical>| (r.loc.x + r.size.w / 2, r.loc.y + r.size.h / 2);
-        let (mx, my) = mid(g);
-        let best = outs
-            .iter()
-            .filter(|o| o.name() != me.name())
-            .filter_map(|o| {
-                let (x, y) = mid(self.space.output_geometry(o)?);
-                let ok = match dir {
-                    Dir::Left => x < mx,
-                    Dir::Right => x > mx,
-                    Dir::Up => y < my,
-                    Dir::Down => y > my,
-                };
-                ok.then_some((o.name(), (x - mx).abs() + (y - my).abs()))
-            })
-            .min_by_key(|x| x.1);
-        if let Some((name, _)) = best {
-            if let Some(t) = self.wm.screens.iter().position(|sc| sc.name == name) {
-                self.wm.screen = t;
-                let f = self.wm.screens[t].ws().focus;
-                self.wm_focus(f);
-            }
-        }
+        let name = match dir {
+            Dir::Left => "left",
+            Dir::Right => "right",
+            Dir::Up => "up",
+            Dir::Down => "down",
+        };
+        let Some(t) = self.screen_toward(s, name).filter(|t| *t != s) else { return };
+        self.wm.screen = t;
+        let f = self.wm.shown_focus(t);
+        self.wm_focus(f);
     }
 
     /// each frame: opening windows grow in and fade in; a window whose size changed is drawn
     /// going from the old size to the new one
     fn window_fx(&mut self) {
+        // (and anything left of a window gone some other way: never a reason to keep drawing)
+        let wins = &self.wm.windows;
+        self.wm.fading.retain(|id, _| wins.contains_key(id));
+        self.wm.arriving.retain(|id, _| wins.contains_key(id));
+        self.wm.pulse.retain(|id, _| wins.contains_key(id));
+        self.wm.sending.retain(|id| wins.contains_key(id));
         let ids: Vec<u64> = self.wm.windows.keys().copied().collect();
         for id in ids {
             let Some(w) = self.wm.windows.get(&id).cloned() else { continue };
             let geo = SpaceElement::geometry(&w);
             let mapped = self.space.element_location(&w).is_some();
             let size = geo.size;
+            // (a fullscreen window come over from another screen: unseen till it has drawn at its
+            // new place's size, then in as when opened)
+            if let Some((old, t0)) = self.wm.arriving.get(&id).copied() {
+                let want = self.wm.places.values().flatten().find(|p| p.id == id).map(|p| p.rect.size);
+                let there = want.is_none_or(|s| s == size) || (want.is_some() && want == Some(old) && size == old);
+                if there || t0.elapsed() > Duration::from_millis(700) || !mapped {
+                    self.wm.arriving.remove(&id);
+                    self.wm.sizes.insert(id, size);
+                    self.wm.sizing.remove(&id);
+                    self.wm.opening.insert(id, None);
+                } else {
+                    self.wm.sizes.insert(id, size);
+                    let fx = Some(Fx { sx: 1.0, sy: 1.0, alpha: 0.0, anchor: (0.0, 0.0).into() });
+                    if w.fx() != fx {
+                        w.set_fx(fx);
+                    }
+                    continue;
+                }
+            }
             // (a size change: not while it's being dragged bigger (it follows the pointer), nor
             // when it first gets a size. Going fullscreen and back too, as on niri: it grows to
             // the screen from where it was)
@@ -1654,12 +2236,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     }
                     None => {}
                     Some(t0) => {
-                        let t = Wm::eased_ms(t0, self.wm.open_ms);
-                        if t >= 1.0 {
+                        let t = Wm::eased_ms(t0, self.wm.open_ms, self.wm.open_ease);
+                        if Wm::over(t0, self.wm.open_ms, self.wm.open_ease) {
                             self.wm.opening.remove(&id);
                         } else {
                             let k = 0.88 + 0.12 * t;
-                            fx = Some(Fx { sx: k, sy: k, alpha: t as f32, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
+                            fx = Some(Fx { sx: k, sy: k, alpha: t.clamp(0.0, 1.0) as f32, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
                         }
                     }
                 }
@@ -1673,7 +2255,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     fx = Some(Fx { sx: now.w / size.w.max(1) as f64, sy: now.h / size.h.max(1) as f64, alpha: 1.0, anchor: (0.0, 0.0).into() });
                 }
             } else if let Some(a) = self.wm.sizing.get(&id).copied() {
-                if self.wm.eased(a.start) >= 1.0 || a.to != size {
+                if Wm::over(a.start, self.wm.anim_ms, self.wm.move_ease) || a.to != size {
                     self.wm.sizing.remove(&id);
                 } else {
                     let now = self.wm.size_now(&a);
@@ -1706,6 +2288,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             if fx.is_none() && self.wm.anims.contains_key(&id) && self.wm.win(id).is_some_and(|x| x.fullscreen) {
                 fx = Some(Fx { sx: 1.0, sy: 1.0, alpha: 1.0, anchor: (0.0, 0.0).into() });
             }
+            // (Fade switching: coming up or going where it is)
+            if let Some((t0, coming)) = self.wm.fading.get(&id).copied() {
+                let t = (t0.elapsed().as_secs_f64() * 1000.0 / self.wm.ws_ms.max(1) as f64).min(1.0);
+                if t >= 1.0 || !mapped {
+                    self.wm.fading.remove(&id);
+                } else {
+                    let e = 1.0 - (1.0 - t).powi(3);
+                    let a = (if coming { e } else { 1.0 - e }) as f32;
+                    fx = Some(match fx {
+                        Some(f) => Fx { alpha: f.alpha * a, ..f },
+                        None => Fx { sx: 1.0, sy: 1.0, alpha: a, anchor: (0.0, 0.0).into() },
+                    });
+                }
+            }
             // (sent to another workspace: fading and a little smaller as it slides off)
             if self.wm.sending.contains(&id) {
                 match self.wm.anims.get(&id).copied().filter(|_| self.wm.leaving.contains(&id)) {
@@ -1734,13 +2330,28 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
             }
             // (held by the pointer: a little smaller and see-through, lifted off the strip)
-            if self.wm.dragging.is_some_and(|(d, _)| d == id) {
+            if let Some(p) = self.wm.pulled.filter(|p| p.id == id) {
+                // (pulled out of fullscreen: shrinking round the pointer, its old picture too till
+                // the app has drawn the new size; a floating one whole again at the end)
+                let held = self.wm.dragging.is_some_and(|(d, _)| d == id);
+                let t = self.wm.eased(p.start);
+                let there = size == p.to || p.start.elapsed() > Duration::from_millis(1500);
+                self.wm.sizing.remove(&id);
+                if !held && (p.k < 1.0 || t >= 1.0 && there && Wm::over(p.start, self.wm.anim_ms, self.wm.move_ease)) {
+                    self.wm.pulled = None;
+                } else {
+                    let (r, anchor) = p.drawn(size, t);
+                    fx = Some(Fx { sx: r, sy: r, alpha: if held { 1.0 - 0.15 * t.clamp(0.0, 1.0) as f32 } else { 1.0 }, anchor });
+                }
+            } else if self.wm.dragging.is_some_and(|(d, _)| d == id) {
                 fx = Some(Fx { sx: 0.96, sy: 0.96, alpha: 0.85, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
             }
             // (Canvas zoomed: drawn smaller about its box's corner, on top of any other effect)
             if self.wm.mode == Mode::Drift {
                 let z = self.wm.find(id).map_or(1.0, |(s, k, _)| self.wm.screens[s].wss[k].shown_zoom());
-                if (z - 1.0).abs() > 1e-4 && !self.wm.win(id).is_some_and(|x| x.fullscreen) {
+                // (a maximised one too stays whole: it fills the screen's room whatever the zoom,
+                // and was shrunk into its corner while still told it was maximised (#456))
+                if (z - 1.0).abs() > 1e-4 && !self.wm.win(id).is_some_and(|x| x.fullscreen || x.maxed.is_some()) {
                     fx = Some(match fx {
                         None => Fx { sx: z, sy: z, alpha: 1.0, anchor: (0.0, 0.0).into() },
                         Some(f) => {
@@ -1779,11 +2390,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             Vec::new()
         };
         self.wm.screens[s].active = to;
-        let f = self.wm.screens[s].ws().focus.filter(|f| self.wm.screens[s].ws().get(*f).is_some_and(|w| !w.minimized));
+        // (the one it had, else the first shown: its own was minimised meanwhile, and none had the
+        // keys on the way back (#240))
+        let f = self.wm.shown_focus(s);
         self.relayout();
         // (no glide in from where the windows were on the other workspace; one still sliding off
         // to here (just sent) is simply here)
+        // (the workspace it's on already: nothing comes from elsewhere, a window on its way to a
+        // new place carries on. It was put straight there (#647))
+        let stay = from_ws == to;
         for id in self.wm.screens[s].ws().wins.iter().map(|w| w.id).collect::<Vec<_>>() {
+            if stay && !self.wm.leaving.contains(&id) && !self.wm.sending.contains(&id) {
+                continue;
+            }
             self.wm.leaving.remove(&id);
             self.wm.sending.remove(&id);
             if let Some(a) = self.wm.anims.remove(&id) {
@@ -1794,7 +2413,41 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
         // (the workspaces as a column, as on niri: going to a later one, the old slides up and
         // the new comes from below; to an earlier one, the other way)
-        if from_ws != to && self.wm.ws_ms > 0 {
+        // (Fade: each in its place, the new ones coming up as the old ones go. Nothing travels: the
+        // slide went up through the screen above, and quick switches up and down showed pieces
+        // of it. A window already fading carries on from how faded it is)
+        if from_ws != to && self.wm.ws_ms > 0 && self.wm.ws_fade {
+            let ms = self.wm.ws_ms;
+            let now = Instant::now();
+            let from_seen = |f: Option<&(Instant, bool)>, coming: bool| -> Instant {
+                match f {
+                    Some((t0, was_in)) => {
+                        // (by how much is seen now, through the fade's curve both ways: the time
+                        // taken as the part seen flashed it, 87 % seen going on from 12 % (#391))
+                        let t = (t0.elapsed().as_secs_f64() * 1000.0 / ms as f64).min(1.0);
+                        let e = 1.0 - (1.0 - t).powi(3);
+                        let seen = if *was_in { e } else { 1.0 - e };
+                        let want = if coming { seen } else { 1.0 - seen };
+                        let k = 1.0 - (1.0 - want).clamp(0.0, 1.0).cbrt();
+                        now - Duration::from_secs_f64(k * ms as f64 / 1000.0)
+                    }
+                    None => now,
+                }
+            };
+            for id in self.wm.screens[s].ws().wins.iter().map(|w| w.id).collect::<Vec<_>>() {
+                let t0 = from_seen(self.wm.fading.get(&id), true);
+                self.wm.fading.insert(id, (t0, true));
+            }
+            for (id, w, at) in leaving {
+                let t0 = from_seen(self.wm.fading.get(&id), false);
+                self.wm.fading.insert(id, (t0, false));
+                self.wm.leaving.insert(id);
+                // (unmapped when its fade is over: a glide that goes nowhere, as long)
+                let left = ms as f64 - t0.elapsed().as_secs_f64() * 1000.0;
+                self.wm.anims.insert(id, Anim { from: at.to_f64(), to: at, start: now, v0: 0.0, ms: left.max(1.0), ease: Ease::default() });
+                self.space.map_element(w, at, false);
+            }
+        } else if from_ws != to && self.wm.ws_ms > 0 {
             let name = self.wm.screens[s].name.clone();
             let h = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| self.space.output_geometry(&o)).map_or(1080, |g| g.size.h);
             let d = if to > from_ws { 1 } else { -1 };
@@ -1804,12 +2457,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 // (a fullscreen one slides in too: drawn as any window till it's in place)
                 let Some(at) = self.space.element_location(&w) else { continue };
                 let from = at + Point::from((0, d * h));
-                self.wm.anims.insert(id, Anim { from: from.to_f64(), to: at, start, v0: 0.0, ms: self.wm.ws_ms as f64 });
+                self.wm.anims.insert(id, Anim { from: from.to_f64(), to: at, start, v0: 0.0, ms: self.wm.ws_ms as f64, ease: self.wm.ws_ease });
                 self.space.map_element(w, from, false);
             }
             for (id, w, at) in leaving {
                 self.wm.leaving.insert(id);
-                self.wm.anims.insert(id, Anim { from: at.to_f64(), to: at - Point::from((0, d * h)), start, v0: 0.0, ms: self.wm.ws_ms as f64 });
+                self.wm.anims.insert(id, Anim { from: at.to_f64(), to: at - Point::from((0, d * h)), start, v0: 0.0, ms: self.wm.ws_ms as f64, ease: self.wm.ws_ease });
                 self.space.map_element(w, at, false);
             }
         }
@@ -1866,7 +2519,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let name = self.wm.screens[s].name.clone();
         let Some(o) = self.outputs().into_iter().find(|o| o.name() == name) else { return };
         let Some((area, _)) = areas(&self.space, &o) else { return };
-        let geo = SpaceElement::geometry(w);
+        // (just out of fullscreen, the app not at its new size yet: that one, not the screen's)
+        let size = self.wm.pulled.filter(|p| p.id == id).map_or_else(|| SpaceElement::geometry(w).size, |p| p.to);
         // (`loc` is the window's own corner, as the space has it: the shadow isn't in it)
         let at = loc;
         let mode = self.wm.mode;
@@ -1874,9 +2528,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let (cam, z) = (ws.shown_cam(), ws.shown_zoom());
         if let Some(x) = ws.get_mut(id) {
             match mode {
-                Mode::Drift => x.canvas = Some(Rectangle::new((((at.x - area.loc.x) as f64 / z + cam.x) as i32, ((at.y - area.loc.y) as f64 / z + cam.y) as i32).into(), geo.size)),
+                Mode::Drift => x.canvas = Some(Rectangle::new((((at.x - area.loc.x) as f64 / z + cam.x) as i32, ((at.y - area.loc.y) as f64 / z + cam.y) as i32).into(), size)),
                 // (a floating one keeps where it's put; a tile stays a tile: the layout has it)
-                Mode::Hypr | Mode::Tiling if x.floating => x.float_rect = Some(Rectangle::new(at - area.loc, geo.size)),
+                Mode::Hypr | Mode::Tiling if x.floating => x.float_rect = Some(Rectangle::new(at - area.loc, size)),
                 Mode::Hypr | Mode::Tiling => {}
             }
         }
@@ -1900,7 +2554,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// it (a floating or drifting one moves; a tile is dropped on another to swap with it), right
     /// resizes it (from the nearest corner; a tile's share follows the pointer). true: taken
     pub fn super_button(&mut self, button: u32, serial: smithay::utils::Serial) -> bool {
-        use crate::shell::{PointerMoveSurfaceGrab, PointerResizeSurfaceGrab, ResizeData, ResizeEdge, ResizeState, SuperGrab, SuperKind, SurfaceData};
+        use crate::shell::{PointerMoveSurfaceGrab, ResizeEdge, SuperGrab, SuperKind};
         use smithay::input::pointer::{Focus, GrabStartData};
         const LEFT: u32 = 0x110;
         const RIGHT: u32 = 0x111;
@@ -1915,7 +2569,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let Some((window, loc)) = self.window_under(at) else {
             // (Canvas, nothing under it: the canvas itself is held and moved)
             if self.wm.mode == Mode::Drift && button == LEFT && !self.is_locked() {
-                let (s, k) = self.focused_screen_ws();
+                // (the canvas under the pointer, kept till it's let go: the keys' screen was
+                // panned, another one when a window there had been focused by key (#277))
+                let s = self.screen_under_pointer();
+                let k = self.wm.screens.get(s).map_or(0, |x| x.active);
+                self.wm.pan_ws = self.wm.screens.get(s).map(|x| (x.name.clone(), k));
                 if let Some(ws) = self.wm.screens.get_mut(s).map(|sc| &mut sc.wss[k]) {
                     ws.fling = None;
                 }
@@ -1930,7 +2588,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let id = win_id(&window);
         let Some((s, k, _)) = self.wm.find(id) else { return false };
         if self.wm.screens[s].wss[k].get(id).is_some_and(|w| w.fullscreen) {
-            return false;
+            if button != LEFT {
+                return false;
+            }
+            // (fullscreen: out of it once the pointer has gone a little way, and dragged on from
+            // there, as on Hyprland and Plasma. It did nothing)
+            self.wm_focus(Some(id));
+            let start_data = GrabStartData { focus: None, button, location: at };
+            let grab = SuperGrab { start_data, window: None, kind: SuperKind::Pull { window, from: at, done: false } };
+            pointer.set_grab(self, grab, serial, Focus::Clear);
+            return true;
         }
         let mode = self.wm.mode;
         let floating = self.wm.screens[s].wss[k].get(id).is_some_and(|w| w.floating);
@@ -1939,6 +2606,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let start_data = GrabStartData { focus: None, button, location: at };
         if button == LEFT {
             if free {
+                // (Desktop mode, maximised or snapped: back to its size under the pointer first, as
+                // its title bar dragged does; it was dragged at the screen's size and its place
+                // to come back to lost (#399))
+                if self.wm.desk.on {
+                    let held = self.space.element_location(&window).map_or((0.0, 0.0).into(), |c| at - c.to_f64());
+                    self.desk_pull_free(&window, at, held);
+                }
                 // (from its own corner, as the space has it: `loc` is its drawn one, shadow and all,
                 // and the window jumped by its shadow as the drag began)
                 let initial_window_location = self.space.element_location(&window).unwrap_or(loc);
@@ -1959,8 +2633,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             pointer.set_grab(self, grab, serial, Focus::Clear);
             return true;
         }
-        // (a floating or drifting window: from the corner nearest the pointer)
-        let Some(toplevel) = window.0.toplevel().cloned() else { return false };
+        // (a floating or drifting window: from the corner nearest the pointer. An X11 one too, as
+        // its edge held does: it needed a Wayland one, and the click went to the app (#398))
         let geo = window.geometry();
         // (its box on the screen; zoomed out, drawn that much smaller)
         let corner = self.space.element_location(&window).unwrap_or(loc + geo.loc);
@@ -1968,15 +2642,84 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let mut edges = ResizeEdge::empty();
         edges |= if rel.x < geo.size.w as f64 / 2.0 { ResizeEdge::LEFT } else { ResizeEdge::RIGHT };
         edges |= if rel.y < geo.size.h as f64 / 2.0 { ResizeEdge::TOP } else { ResizeEdge::BOTTOM };
-        let (initial_window_location, initial_window_size) = (corner, geo.size);
-        with_states(toplevel.wl_surface(), |states| {
-            if let Some(d) = states.data_map.get::<std::cell::RefCell<SurfaceData>>() {
-                d.borrow_mut().resize_state = ResizeState::Resizing(ResizeData { edges, initial_window_location, initial_window_size });
+        self.start_resize(window, edges, button, serial, at)
+    }
+
+    /// a fullscreen window dragged with Super: out of fullscreen, under the pointer at the place
+    /// it was held by, and on with the drag: a tile is carried (smaller) and dropped into the
+    /// layout, here or on another screen; a floating one, or one on the Canvas or the desktop,
+    /// moves at its own size
+    pub fn wm_pull_full(&mut self, w: &WindowElement, button: u32) {
+        use crate::shell::{PointerMoveSurfaceGrab, SuperGrab, SuperKind};
+        use smithay::input::pointer::{Focus, GrabStartData};
+        let id = win_id(w);
+        let pointer = self.pointer.clone();
+        // (let go, closed or out of fullscreen meanwhile)
+        if !pointer.is_grabbed() || !w.alive() || !self.wm.win(id).is_some_and(|x| x.fullscreen) {
+            return;
+        }
+        let at = pointer.current_location();
+        let Some((s, k, _)) = self.wm.find(id) else { return };
+        let name = self.wm.screens[s].name.clone();
+        let Some((area, full)) = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| areas(&self.space, &o)) else { return };
+        let was = SpaceElement::geometry(w).size;
+        let loc = self.space.element_location(w).unwrap_or(full.loc);
+        let frac = (((at.x - loc.x as f64) / was.w.max(1) as f64).clamp(0.0, 1.0), ((at.y - loc.y as f64) / was.h.max(1) as f64).clamp(0.0, 1.0));
+        let mode = self.wm.mode;
+        let ws = &mut self.wm.screens[s].wss[k];
+        let (cam, z) = if mode == Mode::Drift { (ws.shown_cam(), ws.shown_zoom()) } else { ((0.0, 0.0).into(), 1.0) };
+        let Some(x) = ws.get_mut(id) else { return };
+        let free = mode == Mode::Drift || x.floating;
+        x.fullscreen = false;
+        x.want_size = true;
+        let before = x.desk_snapped.take().map(|d| d.0).or(x.maxed.take());
+        let mut corner = at;
+        let mut to = was;
+        if free {
+            // (the size it had; none, or the screen's own (a game that began fullscreen): part of it)
+            let had = before.or(if mode == Mode::Drift { x.canvas.map(|c| c.size) } else { x.float_rect.map(|r| r.size) }).unwrap_or(x.natural);
+            to = if had.w < 1 || had.h < 1 || (had.w >= area.size.w * 19 / 20 && had.h >= area.size.h * 19 / 20) {
+                (area.size.w * 3 / 5, area.size.h * 3 / 5).into()
+            } else {
+                (had.w.min(area.size.w), had.h.min(area.size.h)).into()
+            };
+            corner = Point::from((at.x - frac.0 * to.w as f64 * z, at.y - frac.1 * to.h as f64 * z));
+            let c = corner.to_i32_round::<i32>() - area.loc;
+            if mode == Mode::Drift {
+                x.canvas = Some(Rectangle::new((c.to_f64().downscale(z) + cam).to_i32_round(), to));
+            } else {
+                x.float_rect = Some(Rectangle::new(c, to));
             }
-        });
-        let grab = PointerResizeSurfaceGrab { start_data, window, edges, initial_window_location, initial_window_size, last_window_size: initial_window_size };
-        pointer.set_grab(self, grab, serial, Focus::Clear);
-        true
+        } else {
+            // (before the layout's turn: it leaves the one carried where it is)
+            self.wm.dragging = Some((id, (0.0, 0.0).into()));
+        }
+        self.wm.anims.remove(&id);
+        self.wm.sizing.remove(&id);
+        self.relayout();
+        self.wm.anims.remove(&id);
+        let mut small = 1.0;
+        if !free {
+            to = self.wm.places.get(&name).and_then(|v| v.iter().find(|p| p.id == id)).map_or_else(|| (area.size.w * 3 / 5, area.size.h * 3 / 5).into(), |p| p.rect.size);
+            small = 0.96_f64.min(0.6 * full.size.w as f64 / to.w.max(1) as f64).min(0.6 * full.size.h as f64 / to.h.max(1) as f64);
+            let off = Point::from((-frac.0 * to.w as f64, -frac.1 * to.h as f64));
+            self.wm.dragging = Some((id, off));
+            corner = at + off;
+        }
+        self.wm.pulled = Some(Pull { id, frac, from: was.to_f64(), to, k: small, start: Instant::now() });
+        self.space.map_element(w.clone(), corner.to_i32_round(), true);
+        self.restack();
+        w.set_held(true);
+        tracing::info!("fullscreen {id} pulled out by a drag: {}x{} to {}x{}", was.w, was.h, to.w, to.h);
+        let serial = SERIAL_COUNTER.next_serial();
+        let start_data = GrabStartData { focus: None, button, location: at };
+        if free {
+            let grab = PointerMoveSurfaceGrab { start_data, window: w.clone(), initial_window_location: corner.to_i32_round() };
+            pointer.set_grab(self, grab, serial, Focus::Clear);
+        } else {
+            let grab = SuperGrab { start_data, window: Some(w.clone()), kind: SuperKind::Swap };
+            pointer.set_grab(self, grab, serial, Focus::Clear);
+        }
     }
 
     /// a window resized by the pointer from these edges (Desktop mode: held by its edge)
@@ -2046,12 +2789,28 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // (let go: back into the strip, gliding from where it was dropped (to the other's place,
         // when over another tile)
         self.wm.dragging = None;
-        // (the tile under the pointer: not the dragged one, which is in front there)
+        // (pulled out of fullscreen, drawn smaller while held: it grows into its place from what
+        // was shown, where it was shown)
+        if let Some(p) = self.wm.pulled.take_if(|p| p.id == id) {
+            let size = SpaceElement::geometry(w).size;
+            if let (Some(loc), true) = (self.space.element_location(w), self.wm.anim_ms > 0 && !size.is_empty()) {
+                let (r, anchor) = p.drawn(size, self.wm.eased(p.start));
+                self.space.map_element(w.clone(), (loc.to_f64() + anchor.upscale(1.0 - r)).to_i32_round(), true);
+                self.wm.sizing.insert(id, SizeAnim { from: size.to_f64().upscale(r), to: size, start: Instant::now(), ahead: false });
+            }
+        }
+        // (the tile under the pointer: not the dragged one, which is in front there; and one of
+        // the screen the pointer is on, shown there: a tile of the next screen reaching past its
+        // edge (the strip's) isn't under it, though its box is (#272))
+        let to_screen = self.space.output_under(at).next().map(|o| o.name());
         let other = self
             .space
             .elements()
             .rev()
             .filter(|e| win_id(e) != id)
+            .filter(|e| {
+                self.wm.find(win_id(e)).is_some_and(|(s2, k2, _)| Some(&self.wm.screens[s2].name) == to_screen.as_ref() && self.wm.screens[s2].active == k2)
+            })
             .find(|e| self.space.element_bbox(e).is_some_and(|b| b.to_f64().contains(at)))
             .map(win_id);
         let Some(other) = other else {
@@ -2080,7 +2839,27 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         };
         if (s, k) != (s2, k2) {
+            // (let go over a window of another screen: the dragged one goes there, beside it (split
+            // from it, or after it in the strip). It went back where it came from, and a window
+            // could only be dragged to a screen with nothing on it (#271))
+            let Some(i) = self.wm.screens[s].wss[k].wins.iter().position(|w| w.id == id) else {
+                self.relayout();
+                return;
+            };
+            let mut win = self.wm.screens[s].wss[k].wins.remove(i);
+            win.canvas = None;
+            win.float_rect = None;
+            let rest = self.wm.screens[s].wss[k].wins.iter().find(|w| !w.minimized).map(|w| w.id);
+            self.wm.screens[s].wss[k].focus = rest;
+            let ws = &mut self.wm.screens[s2].wss[k2];
+            let at_other = ws.wins.iter().position(|w| w.id == other).map_or(ws.wins.len(), |j| j + 1);
+            ws.wins.insert(at_other, win);
+            if ws.get(other).is_some_and(|x| !x.floating) {
+                ws.split_at = Some((other, false));
+            }
+            ws.focus = Some(id);
             self.relayout();
+            self.wm_focus(Some(id));
             return;
         }
         // (dropped on a floating one: back to its own place)
@@ -2167,31 +2946,40 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if self.wm.mode == Mode::Drift {
             return false;
         }
-        // (a pause starts the count again: half a turn long ago isn't half a step)
-        if self.wm.wheel.2.is_none_or(|t| t.elapsed() > Duration::from_millis(400)) {
+        // (a pause starts the count again: half a turn long ago isn't half a step; so does
+        // another screen: part of a turn over one isn't the next one's (#274))
+        let s = self.screen_under_pointer();
+        if self.wm.wheel.2.is_none_or(|t| t.elapsed() > Duration::from_millis(400)) || self.wm.wheel_on != s {
             self.wm.wheel.0 = 0.0;
             self.wm.wheel.1 = 0.0;
         }
+        self.wm.wheel_on = s;
         self.wm.wheel.2 = Some(Instant::now());
         self.wm.wheel.0 += dx;
         self.wm.wheel.1 += dy;
         const STEP: f64 = 15.0;
+        // (every whole step taken, the rest kept: two notches at once are two steps, as two
+        // one after the other (#273))
         if self.wm.wheel.1.abs() >= STEP {
             let down = self.wm.wheel.1 > 0.0;
-            self.wm.wheel.1 = 0.0;
+            let steps = (self.wm.wheel.1.abs() / STEP).floor();
+            self.wm.wheel.1 -= self.wm.wheel.1.signum() * steps * STEP;
             self.wm.wheel.0 = 0.0;
-            let s = self.screen_under_pointer();
             if let Some(sc) = self.wm.screens.get(s) {
                 let now = sc.active;
-                let to = if down { (now + 1).min(layout::WORKSPACES - 1) } else { now.saturating_sub(1) };
+                let n = steps as usize;
+                let to = if down { (now + n).min(layout::WORKSPACES - 1) } else { now.saturating_sub(n) };
                 if to != now {
                     self.switch_workspace(s, to);
                 }
             }
         } else if self.wm.wheel.0.abs() >= STEP {
             let right = self.wm.wheel.0 > 0.0;
-            self.wm.wheel.0 = 0.0;
-            let _ = self.wm_action(if right { "focus right" } else { "focus left" });
+            let steps = (self.wm.wheel.0.abs() / STEP).floor().min(10.0);
+            self.wm.wheel.0 -= self.wm.wheel.0.signum() * steps * STEP;
+            for _ in 0..steps as usize {
+                let _ = self.wm_action(if right { "focus right" } else { "focus left" });
+            }
         }
         true
     }
@@ -2215,15 +3003,21 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if self.wm.mode != Mode::Drift {
             return;
         }
-        let (s, k) = self.focused_screen_ws();
+        let (s, k) = self.pan_target();
         if let Some(ws) = self.wm.screens.get_mut(s).map(|sc| &mut sc.wss[k]) {
+            // (from where the view is drawn now, at the zoom drawn now: a glide or a zoom on its
+            // way stops there. The move was put on where it was going, and it jumped (#275))
             let z = ws.shown_zoom();
+            ws.cam = ws.shown_cam();
+            ws.zoom = z;
             ws.cam -= Point::from((dx / z, dy / z));
             ws.view = None;
             ws.view_v = Point::from((0.0, 0.0));
             ws.fling = None;
             ws.zoom_view = None;
             ws.zoom_anchor = None;
+            // (and no speed left from it for the next zoom (#276))
+            ws.zoom_v = 0.0;
         }
         // (the last moments of it kept: how fast it was going when let go)
         let now = Instant::now();
@@ -2239,18 +3033,30 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let now = Instant::now();
         let track: Vec<(Instant, Point<f64, Logical>)> = self.wm.pan_track.drain(..).collect();
         let fresh: Vec<_> = track.iter().filter(|(t, _)| now.duration_since(*t) <= Duration::from_millis(80)).collect();
+        let (s, k) = self.pan_target();
+        self.wm.pan_ws = None;
         if self.wm.mode != Mode::Drift || self.wm.anim_ms == 0 || fresh.len() < 2 {
             return;
         }
         let span = now.duration_since(fresh[0].0).as_secs_f64().max(0.008);
         let total = fresh.iter().skip(1).fold(Point::<f64, Logical>::from((0.0, 0.0)), |a, (_, d)| a + *d);
         let v = total.downscale(span);
-        let (s, k) = self.focused_screen_ws();
         if let Some(ws) = self.wm.screens.get_mut(s).map(|sc| &mut sc.wss[k]) {
             let z = ws.shown_zoom();
             // (the canvas went the other way to the pointer)
             ws.fling = Some(Point::from((-v.x / z, -v.y / z)));
         }
+    }
+
+    /// the canvas a pan moves: the one held (a Super-drag), else the one under the pointer
+    fn pan_target(&self) -> (usize, usize) {
+        if let Some((n, k)) = &self.wm.pan_ws {
+            if let Some(s) = self.wm.screens.iter().position(|x| &x.name == n) {
+                return (s, (*k).min(layout::WORKSPACES - 1));
+            }
+        }
+        let s = self.screen_under_pointer().min(self.wm.screens.len().saturating_sub(1));
+        (s, self.wm.screens.get(s).map_or(0, |x| x.active))
     }
 
     /// a two-finger pan on a touchpad (Canvas): the canvas follows the fingers, coasting when
@@ -2338,10 +3144,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // out past its edge isn't drawn here, and must not take the pointer or the focus (a
         // fullscreen game lost its keys as the pointer neared the edge, 12-11))
         let here = self.space.output_under(pos).next().map(|o| o.name());
-        let mine = |e: &WindowElement| here.is_none() || e.home().is_none_or(|h| Some(h) == here);
-        if let Some(z) = self.canvas_zoom_at(pos) {
+        // (nor the windows of a workspace left, still sliding or fading away: a click on one gave
+        // it the keys, and its workspace came back (#646))
+        let mine = |e: &WindowElement| (here.is_none() || e.home().is_none_or(|h| Some(h) == here)) && !self.wm.leaving.contains(&win_id(e));
+        if self.canvas_zoom_at(pos).is_some() {
             for e in self.space.elements().filter(|e| mine(e)).collect::<Vec<_>>().into_iter().rev() {
                 let Some(at) = self.space.element_location(e) else { continue };
+                // (each at the zoom it's drawn at: a maximised one is whole)
+                let z = self.window_zoom(e);
                 let geo = SpaceElement::geometry(e);
                 let local = (pos - at.to_f64()).downscale(z) + geo.loc.to_f64();
                 if e.is_in_input_region(&local) {
@@ -2446,6 +3256,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         }
         let mut win = self.wm.screens[s].wss[k].wins.remove(i);
+        let full = win.fullscreen;
         let rest = self.wm.screens[s].wss[k].wins.iter().rev().find(|w| !w.minimized).map(|w| w.id);
         if self.wm.screens[s].wss[k].focus == Some(id) {
             self.wm.screens[s].wss[k].focus = rest;
@@ -2454,7 +3265,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let area = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| areas(&self.space, &o)).map(|a| a.0);
         let ta = self.wm.screens[t].active;
         let ws = &mut self.wm.screens[t].wss[ta];
-        let size = self.wm.windows.get(&id).map(|w| w.geometry().size).unwrap_or_default();
+        let size = self.wm.pulled.filter(|p| p.id == id).map(|p| p.to).or_else(|| self.wm.windows.get(&id).map(|w| w.geometry().size)).unwrap_or_default();
         win.canvas = None;
         win.guessed = false;
         match (at, area) {
@@ -2471,13 +3282,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
             }
             _ => {
-                // (by key: Canvas puts it in the view's middle or beside; floating: in the middle)
+                // (by key: Canvas puts it in the view's middle or beside; floating: in the middle,
+                // no longer snapped: its next drag kept the size from before the snap (#697))
                 if win.floating {
                     win.float_rect = None;
                 }
+                win.desk_snapped = None;
             }
         }
-        if !size.is_empty() {
+        // (fullscreen: its size is the old screen's, not its own: kept for when it's back)
+        if !size.is_empty() && !full {
             win.natural = size;
         }
         ws.focus = Some(id);
@@ -2485,6 +3299,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         ws.wins.push(win);
         self.wm.screen = t;
         self.relayout();
+        // (fullscreen: no glide from the other screen (a screen-sized window sliding in from the
+        // edge, its old picture stretched to the new screen while the app caught up: the lag and
+        // the bad animation). Straight to its place, unseen till it has drawn at the new size,
+        // then in as a window opening)
+        if full && self.wm.anim_ms > 0 && self.wm.dragging.is_none_or(|(d, _)| d != id) {
+            if let Some(w) = self.wm.windows.get(&id).cloned() {
+                if let Some(a) = self.wm.anims.remove(&id) {
+                    self.space.map_element(w, a.to, false);
+                }
+                self.wm.sizing.remove(&id);
+                self.wm.opening.remove(&id);
+                self.wm.arriving.insert(id, (size, Instant::now()));
+            }
+        }
         self.wm_focus(Some(id));
     }
 
@@ -2492,7 +3320,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     fn cycle_step(&mut self, d: i32) {
         if self.wm.cycle.is_none() {
             let mut list: Vec<u64> = Vec::new();
-            if let Some(f) = self.wm.focused.filter(|f| self.wm.find(*f).is_some()) {
+            let had = self.wm.focused.filter(|f| self.wm.find(*f).is_some());
+            if let Some(f) = had {
                 list.push(f);
             }
             for id in self.wm.stack.iter().rev() {
@@ -2503,12 +3332,38 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             let mut rest: Vec<u64> = self.wm.windows.keys().copied().filter(|id| !list.contains(id) && self.wm.win(*id).is_some_and(|x| !x.minimized)).collect();
             rest.sort();
             list.extend(rest);
-            if list.len() < 2 {
+            // (nothing focused (an empty workspace): the first step goes to the most recent one,
+            // a lone one too; it needed two, and skipped the first (#237))
+            let start = if had.is_some() {
+                if list.len() < 2 {
+                    return;
+                }
+                0
+            } else {
+                if list.is_empty() {
+                    return;
+                }
+                list.len() - 1
+            };
+            self.wm.cycle = Some((list, start, self.wm.stack.clone()));
+            self.wm.cycle_mods = self.seat.get_keyboard().map(|k| { let m = k.modifier_state(); (m.ctrl, m.alt, m.logo) }).unwrap_or((false, true, false));
+        }
+        // (the ones closed or minimised since the cycle began: passed over, not stopped on or
+        // brought back (#239))
+        let alive: Vec<u64> = match &self.wm.cycle {
+            Some((list, _, _)) => list.iter().copied().filter(|id| self.wm.win(*id).is_some_and(|x| !x.minimized) || self.wm.focused == Some(*id)).collect(),
+            None => return,
+        };
+        let Some((list, idx, _)) = &mut self.wm.cycle else { return };
+        let at = list.get(*idx).copied();
+        if alive.len() != list.len() {
+            *list = alive;
+            if list.is_empty() {
+                self.wm.cycle = None;
                 return;
             }
-            self.wm.cycle = Some((list, 0, self.wm.stack.clone()));
+            *idx = at.and_then(|a| list.iter().position(|x| *x == a)).unwrap_or(list.len() - 1);
         }
-        let Some((list, idx, _)) = &mut self.wm.cycle else { return };
         let n = list.len() as i32;
         *idx = ((*idx as i32 + d).rem_euclid(n)) as usize;
         let id = list[*idx];
@@ -2523,10 +3378,22 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     pub fn cycle_end(&mut self) {
         let Some((list, idx, mut stack)) = self.wm.cycle.take() else { return };
         tracing::debug!("alt-tab done: {:?}", list.get(idx));
-        if let Some(id) = list.get(idx).copied() {
-            stack.retain(|x| *x != id && self.wm.windows.contains_key(x));
+        if let Some(id) = list.get(idx).copied().filter(|id| self.wm.windows.contains_key(id)) {
+            // (the stack as it is now, not as it was when the cycle began: a window opened
+            // meanwhile kept its place, a closed one isn't put back (#238))
+            let live = self.wm.stack.clone();
+            stack.retain(|x| *x != id && live.contains(x));
+            for x in live {
+                if x != id && !stack.contains(&x) {
+                    stack.push(x);
+                }
+            }
             stack.push(id);
             self.wm.stack = stack;
+            // (the one picked in the end, not each one passed on the way: a fullscreen window
+            // of its workspace makes way)
+            self.fullscreen_gives_way(id);
+            self.relayout();
         }
     }
 
@@ -2562,7 +3429,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return 1.0;
         }
         let id = win_id(w);
-        if self.wm.win(id).is_some_and(|x| x.fullscreen) {
+        if self.wm.win(id).is_some_and(|x| x.fullscreen || x.maxed.is_some()) {
             return 1.0;
         }
         self.wm.find(id).map_or(1.0, |(s, k, _)| self.wm.screens[s].wss[k].shown_zoom())
@@ -2586,6 +3453,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.wm.cam_at = Instant::now();
         let mut moved = false;
         let w = 10.0 / (self.wm.anim_ms.max(1) as f64 / 1000.0);
+        // (the springs taken in steps short against their own pace: one step of a whole frame
+        // overshot and swung wider each frame with short times, 100 ms (#149))
+        let steps = (dt * w / 0.1).ceil().clamp(1.0, 200.0) as usize;
+        let h = dt / steps as f64;
         let off = self.wm.anim_ms == 0 || self.wm.mode != Mode::Drift;
         for sc in &mut self.wm.screens {
             for ws in &mut sc.wss {
@@ -2607,10 +3478,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     if off {
                         ws.zoom_view = None;
                         ws.zoom_anchor = None;
+                        moved = true;
                     } else {
-                        let a = (ws.target_zoom() - z) * w * w - ws.zoom_v * 2.0 * w;
-                        ws.zoom_v += a * dt;
-                        z += ws.zoom_v * dt;
+                        for _ in 0..steps {
+                            let a = (ws.target_zoom() - z) * w * w - ws.zoom_v * 2.0 * w;
+                            ws.zoom_v += a * h;
+                            z += ws.zoom_v * h;
+                        }
                         if (ws.target_zoom() - z).abs() < 0.0005 && ws.zoom_v.abs() < 0.01 {
                             ws.zoom_view = None;
                             ws.zoom_v = 0.0;
@@ -2633,14 +3507,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     }
                 }
                 let Some(mut x) = ws.view else { continue };
+                // (no glide: straight there, the windows placed for it now. They stayed where
+                // they were till something else placed them (#52))
                 if off {
                     ws.view = None;
+                    moved = true;
                     continue;
                 }
-                let d = ws.cam - x;
-                let a = d.upscale(w * w) - ws.view_v.upscale(2.0 * w);
-                ws.view_v += a.upscale(dt);
-                x += ws.view_v.upscale(dt);
+                for _ in 0..steps {
+                    let d = ws.cam - x;
+                    let a = d.upscale(w * w) - ws.view_v.upscale(2.0 * w);
+                    ws.view_v += a.upscale(h);
+                    x += ws.view_v.upscale(h);
+                }
                 let left = ws.cam - x;
                 if left.x.abs() < 0.3 && left.y.abs() < 0.3 && ws.view_v.x.abs() < 5.0 && ws.view_v.y.abs() < 5.0 {
                     ws.view = None;
@@ -2664,10 +3543,139 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.wm.anim_ms = anim;
     }
 
+    /// an X11 app's own maximise or restore (its button, a double click on its title): Desktop
+    /// mode's maximise; elsewhere the layout's size stays and the app is told it isn't. true: one
+    /// of the layout's windows
+    #[cfg(feature = "xwayland")]
+    pub fn wm_x11_max_request(&mut self, x: &smithay::xwayland::X11Surface, max: bool) -> bool {
+        let Some(id) = self.wm.windows.iter().find(|(_, w)| w.0.x11_surface() == Some(x)).map(|(i, _)| *i) else { return false };
+        let is = self.wm.win(id).is_some_and(|w| w.maxed.is_some());
+        if self.wm.desk.on && is != max {
+            let _ = self.max_toggle(id, false);
+        } else {
+            let want = is && !self.wm.win(id).is_some_and(|w| w.fullscreen);
+            if x.is_maximized() != want {
+                let _ = x.set_maximized(want);
+            }
+        }
+        true
+    }
+
+    /// An X11 window of the layout's asks for a size of its own (a game picking its resolution).
+    /// A tile, a fullscreen or a maximised one stays as the layout has it and is told so again;
+    /// a floating one gets the size, kept as its own. false: not the layout's, or not placed yet
+    #[cfg(feature = "xwayland")]
+    pub fn wm_x11_own_size(&mut self, x: &smithay::xwayland::X11Surface, w: Option<u32>, h: Option<u32>) -> bool {
+        let Some((id, elem)) = self.wm.windows.iter().find(|(_, e)| e.0.x11_surface() == Some(x)).map(|(i, e)| (*i, e.clone())) else { return false };
+        let Some(place) = self.wm.places.values().flatten().find(|p| p.id == id).cloned() else { return false };
+        let Some(win) = self.wm.win(id) else { return false };
+        if win.fullscreen || win.maxed.is_some() || place.tiled {
+            let _ = x.configure(None);
+            return true;
+        }
+        let mut own = x.geometry().size;
+        if let Some(w) = w { own.w = w as i32; }
+        if let Some(h) = h { own.h = h as i32; }
+        if own.w < 1 || own.h < 1 {
+            return false;
+        }
+        // (the layout's boxes are whole ones, the title bar with them)
+        let whole = Size::from((own.w, own.h + crate::desk::bar_h(&elem)));
+        let Some(win) = self.wm.win_mut(id) else { return false };
+        let kept = match (&mut win.float_rect, &mut win.canvas) {
+            (Some(r), _) if win.floating => { r.size = whole; true }
+            (_, Some(c)) if !win.floating => { c.size = whole; win.want_size = true; true }
+            _ => false,
+        };
+        if !kept {
+            return false;
+        }
+        win.natural = whole;
+        self.relayout();
+        true
+    }
+
     /// a window's fullscreen asked for by the window itself (a game, F11)
+    /// a window asked for by name (Alt+Tab, window-focus) where another window of its workspace
+    /// is fullscreen: that one leaves fullscreen, or the window picked had the keys while still
+    /// unseen behind it (#18). A dialog of the fullscreen app's own leaves it as it is
+    /// a new window that took the keys has its first picture: a fullscreen window of its
+    /// workspace makes way, as on Hyprland (its own dialog is shown over it instead). The new one
+    /// opened behind it, unseen, with the keys
+    pub fn wm_newcomer_shown(&mut self, w: &WindowElement) {
+        let id = win_id(w);
+        let Some(took) = self.wm.newcomers.iter().find(|x| x.0 == id).map(|x| x.1) else { return };
+        if SpaceElement::geometry(w).size.is_empty() {
+            return;
+        }
+        self.wm.newcomers.retain(|x| x.0 != id);
+        if !took {
+            // (Desktop mode, not given the keys: it's the dialog of the window that has them after
+            // all. Whose it is was said after it was added, so "Save changes?" opened without them)
+            let its = self.wm.focused.and_then(|f| self.wm.windows.get(&f).cloned()).is_some_and(|f| self.belongs_to(w, &f));
+            if its && matches!(self.seat.get_keyboard().and_then(|k| k.current_focus()), Some(crate::focus::KeyboardFocusTarget::Window(_))) {
+                self.wm_focus(Some(id));
+            }
+            return;
+        }
+        // (a dialog of the fullscreen window: in the middle of it, at its own size. Whose it is was
+        // said after it was added as a tile, and it stood in the corner)
+        if self.wm.mode != Mode::Drift && !self.wm.desk.on {
+            let of_full = self.wm.find(id).is_some_and(|(s, k, _)| {
+                self.wm.screens[s].wss[k].wins.iter().filter(|x| x.id != id && x.fullscreen).any(|x| self.wm.windows.get(&x.id).is_some_and(|f| self.belongs_to(w, f)))
+            });
+            let size = SpaceElement::geometry(w).size;
+            let tile = self.wm.places.values().flatten().find(|p| p.id == id).map(|p| p.rect.size);
+            if let Some(x) = self.wm.win_mut(id).filter(|x| of_full && !x.floating && !x.fullscreen) {
+                x.floating = true;
+                x.float_rect = None;
+                // (grown to the tile it was first told: not its own size, so the usual one)
+                x.natural = if tile == Some(size) { Size::default() } else { size };
+            }
+        }
+        self.fullscreen_gives_way(id);
+        // (whose dialog it is was said after it was added)
+        self.relayout();
+    }
+
+    /// whether a window is a dialog of this one, or a dialog's dialog
+    fn belongs_to(&self, w: &WindowElement, root: &WindowElement) -> bool {
+        let mut at = w.clone();
+        for _ in 0..8 {
+            if child_of(&at, root) {
+                return true;
+            }
+            let Some(up) = self.wm.windows.values().find(|p| **p != at && child_of(&at, p)).cloned() else { return false };
+            at = up;
+        }
+        false
+    }
+
+    fn fullscreen_gives_way(&mut self, id: u64) {
+        let Some((s, k, _)) = self.wm.find(id) else { return };
+        if self.wm.win(id).is_some_and(|x| x.fullscreen) {
+            return;
+        }
+        let full: Vec<u64> = self.wm.screens[s].wss[k].wins.iter().filter(|w| w.id != id && w.fullscreen).map(|w| w.id).collect();
+        let Some(me) = self.wm.windows.get(&id).cloned() else { return };
+        for f in full {
+            let Some(fw) = self.wm.windows.get(&f).cloned() else { continue };
+            if self.belongs_to(&me, &fw) {
+                continue;
+            }
+            self.wm_set_fullscreen(&fw, false);
+            #[cfg(feature = "xwayland")]
+            if let Some(x) = fw.0.x11_surface() {
+                let _ = x.set_fullscreen(false);
+            }
+        }
+    }
+
     pub fn wm_set_fullscreen(&mut self, w: &WindowElement, on: bool) {
         let id = win_id(w);
         if let Some(x) = self.wm.win_mut(id) {
+            // (out of it: told its own size again; on the Canvas it kept the screen's (#455))
+            x.want_size |= x.fullscreen && !on;
             x.fullscreen = on;
         }
         self.relayout();
@@ -2695,6 +3703,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// the panels and backgrounds on each screen (wlr-layer-shell): their names, layers, places
     pub fn ipc_layers(&self) -> Value {
         let mut v = Vec::new();
+        // (which of them has the keys, if one does)
+        let keys = match self.seat.get_keyboard().and_then(|k| k.current_focus()) { Some(crate::focus::KeyboardFocusTarget::LayerSurface(l)) => Some(l), _ => None };
         for o in self.outputs() {
             let map = layer_map_for_output(&o);
             for l in map.layers() {
@@ -2704,6 +3714,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     "namespace": l.namespace(),
                     "layer": format!("{:?}", l.layer()),
                     "x": g.loc.x, "y": g.loc.y, "w": g.size.w, "h": g.size.h,
+                    "keys": keys.as_ref() == Some(l),
                 }));
             }
         }
@@ -2717,11 +3728,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             let (area, _) = areas(&self.space, &o).unwrap_or((geo, geo));
             let ws = self.wm.screens.iter().find(|s| s.name == o.name()).map(|s| format!("ws-{}-{}", s.name, s.active + 1));
             l.push(json!({
-                "name": o.name(), "enabled": true, "focused": self.wm.screens.get(self.wm.screen).is_some_and(|s| s.name == o.name()),
+                "name": o.name(), "enabled": true, "focused": if self.wm.desk.on && self.wm.pointer_on.is_some() { self.wm.pointer_on.as_deref() == Some(o.name().as_str()) } else { self.wm.screens.get(self.wm.screen).is_some_and(|s| s.name == o.name()) },
                 "position": { "x": geo.loc.x, "y": geo.loc.y },
                 "logical_size": { "width": geo.size.w, "height": geo.size.h },
                 "usable_area": { "x": area.loc.x, "y": area.loc.y, "width": area.size.w, "height": area.size.h },
-                "scale": o.current_scale().fractional_scale(), "transform": format!("{:?}", o.current_transform()).to_lowercase(),
+                "scale": o.current_scale().fractional_scale(), "transform": crate::outman::transform_name(o.current_transform()),
                 "active_workspace": ws, "description": o.description(),
             }));
         }
@@ -2743,6 +3754,31 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         json!(l)
     }
 
+    /// a window's title looked at after its commit: changed since the last look, the windows
+    /// told again (the broadcast sends only what changed)
+    pub fn wm_title_seen(&mut self, surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface) {
+        let Some(e) = self.wm.windows.values().find(|w| w.wl_surface().as_deref() == Some(surface)).cloned() else { return };
+        self.wm_title_changed(&e);
+    }
+
+    /// a window's title looked at again: changed, the windows told and its title bar (Bedrock's
+    /// own, Desktop mode) shows the new one. It showed the old one till the next layout (#620)
+    pub fn wm_title_changed(&mut self, e: &WindowElement) {
+        let id = win_id(e);
+        let (title, _) = window_names(e);
+        if self.wm.titles_seen.get(&id) != Some(&title) {
+            {
+                let mut st = e.decoration_state();
+                if st.is_ssd {
+                    st.header_bar.title = title.clone();
+                }
+            }
+            self.wm.titles_seen.insert(id, title);
+            self.wm.ipc_dirty = true;
+            crate::redraw::dirty();
+        }
+    }
+
     pub fn ipc_windows(&self) -> Value {
         let mut l = Vec::new();
         for (s, sc) in self.wm.screens.iter().enumerate() {
@@ -2751,17 +3787,25 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     let Some(e) = self.wm.windows.get(&w.id) else { continue };
                     let (title, app_id) = window_names(e);
                     let geo = self.space.element_geometry(e);
-                    let visible = geo.is_some();
+                    // (on its screen as drawn (at the Canvas's zoom): one panned wholly off it
+                    // was said to be shown (#587))
+                    let og = self.space.outputs().find(|o| o.name() == sc.name).and_then(|o| self.space.output_geometry(o));
+                    let visible = geo.is_some_and(|g| {
+                        let z = self.window_zoom(e);
+                        let drawn = Rectangle::new(g.loc, ((g.size.w as f64 * z).ceil() as i32, (g.size.h as f64 * z).ceil() as i32).into());
+                        og.is_none_or(|og| drawn.overlaps(og))
+                    });
                     let r = geo
-                        .map(|g| self.wm.anims.get(&w.id).map_or(g, |a| Rectangle::new(a.to + SpaceElement::geometry(e).loc, g.size)))
+                        // (moving: where its box is going, as the box: its shadow's inset was added again (#588))
+                        .map(|g| self.wm.anims.get(&w.id).map_or(g, |a| Rectangle::new(a.to, g.size)))
                         .or_else(|| self.wm.places.get(&sc.name).and_then(|p| p.iter().find(|p| p.id == w.id)).map(|p| p.rect))
                         .unwrap_or_default();
                     l.push(json!({
                         "id": format!("win-{}", w.id), "title": title, "app_id": app_id, "pid": window_pid(e, &self.display_handle),
                         "workspace": format!("ws-{}-{}", sc.name, k + 1), "output": sc.name,
-                        "active": self.wm.focused == Some(w.id), "focused": ws.focus == Some(w.id) && s == self.wm.screen,
+                        "active": self.wm.focused == Some(w.id), "focused": ws.focus == Some(w.id) && s == self.wm.screen && sc.active == k,
                         "floating": self.wm.mode == Mode::Drift || w.floating,
-                        "fullscreen": w.fullscreen, "minimized": w.minimized, "urgent": false, "visible": visible,
+                        "fullscreen": w.fullscreen, "minimized": w.minimized, "urgent": self.wm.attention.contains(&w.id), "visible": visible,
                         "x": r.loc.x, "y": r.loc.y, "w": r.size.w, "h": r.size.h,
                         "xwayland": e.is_x11(),
                     }));
@@ -2793,12 +3837,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             ("keyboard_layout", self.ipc_keyboard()),
             ("mode", json!({ "mode": self.wm.mode.name() })),
         ];
+        // (each subscriber sent what changed since it was last sent: send_event)
         for (name, v) in fams {
-            let t = v.to_string();
-            if self.wm.ipc.sent.families.get(name) == Some(&t) {
-                continue;
-            }
-            self.wm.ipc.sent.families.insert(name, t);
             self.wm.ipc.send_event(name, v);
         }
     }
@@ -2834,6 +3874,18 @@ fn libc_setsid() {
     unsafe {
         setsid();
     }
+}
+
+/// `w` a dialog of `parent`'s (xdg's parent, X11's transient-for)
+fn child_of(w: &WindowElement, parent: &WindowElement) -> bool {
+    if let (Some(t), Some(p)) = (w.0.toplevel(), parent.0.toplevel()) {
+        return t.parent().is_some_and(|s| &s == p.wl_surface());
+    }
+    #[cfg(feature = "xwayland")]
+    if let (Some(x), Some(p)) = (w.0.x11_surface(), parent.0.x11_surface()) {
+        return x.is_transient_for() == Some(p.window_id());
+    }
+    false
 }
 
 fn parse_win(s: &str) -> Result<u64, String> {
@@ -2960,4 +4012,56 @@ fn coast_keep(speed: f64) -> f64 {
     let t = (speed / 2500.0).min(1.0);
     let half = fling * 0.28f64.powf(1.0 - t);
     0.5f64.powf(1.0 / (60.0 * half)).min(0.995)
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    #[test]
+    fn bounce_and_curves_reach_bedrock() {
+        // a bouncy spring goes past its end, then rests exactly there; the still one never does
+        let mut most: f64 = 0.0;
+        for i in 0..400 { most = most.max(motion(i as f64 / 1000.0, 300.0, 0.0, Ease::Spring(0.6)).0); }
+        assert!(most > 1.02, "{most}");
+        assert_eq!(motion(1.0, 300.0, 0.0, Ease::Spring(0.6)), (1.0, 0.0));
+        for i in 0..400 { assert!(motion(i as f64 / 1000.0, 300.0, 0.0, Ease::Spring(1.0)).0 <= 1.0 + 1e-9); }
+        // Smooth and Even at the same time are different motions now
+        let half = |e| motion(0.09, 180.0, 0.0, e).0;
+        assert!((half(Ease::OutExpo) - half(Ease::Linear)).abs() > 0.2);
+        // each curve starts at 0 and ends at 1, never going back
+        for e in [Ease::Linear, Ease::OutQuad, Ease::OutCubic, Ease::OutExpo, Ease::Bezier(0.25, 0.1, 0.25, 1.0)] {
+            let mut last = -1.0;
+            for i in 0..=100 { let x = curve(e, i as f64 / 100.0).0; assert!(x >= last - 1e-9, "{e:?}"); last = x; }
+            assert!(curve(e, 0.0).0.abs() < 1e-3 && (curve(e, 1.0).0 - 1.0).abs() < 1e-3, "{e:?}");
+        }
+        assert_eq!(Ease::parse("spring 0.6"), Ease::Spring(0.6));
+        assert_eq!(Ease::parse("ease-out-expo"), Ease::OutExpo);
+        assert_eq!(Ease::parse("nonsense"), Ease::Spring(1.0));
+    }
+}
+
+#[cfg(test)]
+mod pull_tests {
+    use super::*;
+
+    /// the place a window is held by stays under the pointer all the way, whatever size its
+    /// picture is just then (the app takes a moment to draw the new one)
+    #[test]
+    fn held_place_stays_under_the_pointer() {
+        for k in [0.6, 1.0] {
+            let p = Pull { id: 1, frac: (0.7, 0.2), from: (2560.0, 1440.0).into(), to: (1264, 1370).into(), k, start: Instant::now() };
+            for size in [(2560, 1440), (1264, 1370), (900, 500)] {
+                for t in [0.0, 0.3, 1.0] {
+                    let (r, a) = p.drawn(size.into(), t);
+                    // (its corner is at the pointer less frac × to; a point d of the picture is drawn
+                    // at a + (d - a) × r from there)
+                    let at = |a: f64, d: f64| a + (d - a) * r;
+                    assert!((at(a.x, 0.7 * size.0 as f64) - 0.7 * 1264.0).abs() < 0.01, "{k} {size:?} {t}");
+                    assert!((at(a.y, 0.2 * size.1 as f64) - 0.2 * 1370.0).abs() < 0.01, "{k} {size:?} {t}");
+                    assert!(r > 0.0 && size.0 as f64 * r <= 2560.0 + 0.01);
+                }
+            }
+        }
+    }
 }

@@ -15,6 +15,12 @@ pub struct Found {
 impl Found {
     pub fn url(&self) -> String {
         let host = if self.host.is_empty() { &self.address } else { &self.host };
+        let port = self.odd_port().map(|p| format!(":{p}")).unwrap_or_default();
+        format!("{}://{host}{port}/", self.scheme)
+    }
+
+    /// its port, when it isn't the usual one for its kind
+    pub fn odd_port(&self) -> Option<u16> {
         let default = match self.scheme {
             "smb" => 445,
             "sftp" => 22,
@@ -22,8 +28,7 @@ impl Found {
             "davs" => 443,
             _ => 80,
         };
-        let port = if self.port == default || self.port == 0 { String::new() } else { format!(":{}", self.port) };
-        format!("{}://{host}{port}/", self.scheme)
+        (self.port != default && self.port != 0).then_some(self.port)
     }
     pub fn kind(&self) -> &'static str {
         match self.scheme {
@@ -74,8 +79,9 @@ fn parse(text: &str) -> Vec<Found> {
         let Some(scheme) = scheme_of(f[4]) else { continue };
         let name = unescape(f[3]);
         let found = Found { name, host: f[6].to_string(), address: f[7].to_string(), port: f[8].parse().unwrap_or(0), scheme };
-        // (one per server and kind: IPv4 and IPv6, and SSH as two names)
-        if !out.iter().any(|x| x.host == found.host && x.scheme == found.scheme) {
+        // (one per server, kind and port: IPv4 and IPv6, and SSH as two names; a second one on
+        // another port is another (#732))
+        if !out.iter().any(|x| x.host == found.host && x.scheme == found.scheme && x.port == found.port) {
             out.push(found);
         }
     }

@@ -23,8 +23,15 @@ pub enum Kind {
 pub struct Db {
     exts: HashMap<String, String>,
     names: HashMap<String, String>,
+    /// the rules that care about case ("*.C" is C++, "*.c" is C), looked at first, on the name as
+    /// it is: folded with the others, main.c was C++ (#607)
+    exts_cs: HashMap<String, String>,
+    names_cs: HashMap<String, String>,
+    /// the other patterns ("*.[1-9]" a manual page, "*.so.[0-9]*" a library): passed over, those
+    /// had no type and no Open with (#608)
+    globs: Vec<(String, bool, String)>,
     generic: HashMap<String, String>,
-    said: Mutex<HashMap<String, String>>,
+    said: Mutex<HashMap<String, Option<String>>>,
 }
 
 /// endings known even where there is no file-type database
@@ -52,19 +59,24 @@ pub fn db() -> &'static Db {
 impl Db {
     fn load() -> Db {
         let (mut exts, mut names, mut generic) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let (mut exts_cs, mut names_cs, mut globs): (HashMap<String, String>, HashMap<String, String>, Vec<(String, bool, String)>) = (HashMap::new(), HashMap::new(), Vec::new());
         // (your own first, then the system's; in each file the heavier patterns come first)
         for d in util::data_dirs() {
             if let Ok(t) = std::fs::read_to_string(d.join("mime/globs2")) {
                 for l in t.lines().filter(|l| !l.starts_with('#')) {
                     let mut it = l.splitn(4, ':');
                     let (Some(_w), Some(mime), Some(glob)) = (it.next(), it.next(), it.next()) else { continue };
-                    let glob = glob.to_lowercase();
-                    if let Some(ext) = glob.strip_prefix("*.") {
-                        if !ext.contains(['*', '?', '[']) {
-                            exts.entry(ext.to_string()).or_insert_with(|| mime.to_string());
+                    let cs = it.next().is_some_and(|f| f.split(',').any(|x| x == "cs"));
+                    let glob = if cs { glob.to_string() } else { glob.to_lowercase() };
+                    let (ex, nm) = if cs { (&mut exts_cs, &mut names_cs) } else { (&mut exts, &mut names) };
+                    match glob.strip_prefix("*.") {
+                        Some(ext) if !ext.contains(['*', '?', '[']) => {
+                            ex.entry(ext.to_string()).or_insert_with(|| mime.to_string());
                         }
-                    } else if !glob.contains(['*', '?', '[']) {
-                        names.entry(glob).or_insert_with(|| mime.to_string());
+                        _ if !glob.contains(['*', '?', '[']) => {
+                            nm.entry(glob).or_insert_with(|| mime.to_string());
+                        }
+                        _ => globs.push((glob, cs, mime.to_string())),
                     }
                 }
             }
@@ -79,24 +91,33 @@ impl Db {
         for (e, m) in BUILT_IN {
             exts.entry(e.to_string()).or_insert_with(|| m.to_string());
         }
-        Db { exts, names, generic, said: Mutex::new(HashMap::new()) }
+        Db { exts, names, exts_cs, names_cs, globs, generic, said: Mutex::new(HashMap::new()) }
     }
 
     /// the type of a file from its name ("" when its name says nothing)
     pub fn of_name(&self, name: &str) -> &str {
+        if let Some(m) = self.names_cs.get(name) {
+            return m;
+        }
         let low = name.to_lowercase();
         if let Some(m) = self.names.get(&low) {
             return m;
         }
-        // (the longest ending that is known: "a.tar.gz" is tar.gz before gz)
-        let mut rest = low.as_str();
-        while let Some(dot) = rest.find('.') {
-            rest = &rest[dot + 1..];
-            if let Some(m) = self.exts.get(rest) {
+        // (the longest ending that is known: "a.tar.gz" is tar.gz before gz; one written with its
+        // case first)
+        let (mut rest, mut rest_low) = (name, low.as_str());
+        loop {
+            let (Some(d), Some(dl)) = (rest.find('.'), rest_low.find('.')) else { break };
+            rest = &rest[d + 1..];
+            rest_low = &rest_low[dl + 1..];
+            if let Some(m) = self.exts_cs.get(rest) {
+                return m;
+            }
+            if let Some(m) = self.exts.get(rest_low) {
                 return m;
             }
         }
-        ""
+        self.globs.iter().find(|(g, cs, _)| util::glob_match(g, name, *cs)).map(|g| g.2.as_str()).unwrap_or("")
     }
 
     /// the icon names to try for a type, the most exact first
@@ -122,12 +143,17 @@ impl Db {
 
     /// what people call a type: "FLAC audio", "PNG image"
     pub fn describe(&self, mime: &str, name: &str) -> String {
-        if mime.is_empty() {
+        // (the database's words kept for the type; the stand-in made from each name's own
+        // ending: a .jpeg was called "JPG file" after a .jpg (#609))
+        let fallback = || {
             let (_, ext) = util::split_ext(name);
-            return if ext.is_empty() { "File".into() } else { format!("{} file", ext.to_uppercase()) };
+            if !ext.is_empty() { format!("{} file", ext.to_uppercase()) } else if mime.is_empty() { "File".into() } else { mime.to_string() }
+        };
+        if mime.is_empty() {
+            return fallback();
         }
         if let Some(s) = self.said.lock().unwrap().get(mime) {
-            return s.clone();
+            return s.clone().unwrap_or_else(fallback);
         }
         let mut text = None;
         for d in util::data_dirs() {
@@ -138,12 +164,8 @@ impl Db {
                 }
             }
         }
-        let s = text.unwrap_or_else(|| {
-            let (_, ext) = util::split_ext(name);
-            if ext.is_empty() { mime.to_string() } else { format!("{} file", ext.to_uppercase()) }
-        });
-        self.said.lock().unwrap().insert(mime.to_string(), s.clone());
-        s
+        self.said.lock().unwrap().insert(mime.to_string(), text.clone());
+        text.unwrap_or_else(fallback)
     }
 }
 
@@ -198,6 +220,15 @@ mod tests {
         assert_eq!(d.of_name("photo.png"), "image/png");
         assert!(["application/x-compressed-tar", "application/gzip"].contains(&d.of_name("backup.2026.tar.gz")));
         assert_eq!(d.of_name("no-ending"), "");
+        // (where the system's database is: case kept where it matters (#607), and the patterns
+        // that aren't plain endings (#608))
+        if std::path::Path::new("/usr/share/mime/globs2").is_file() {
+            assert_eq!(d.of_name("main.c"), "text/x-csrc");
+            assert_eq!(d.of_name("main.C"), "text/x-c++src");
+            assert_eq!(d.of_name("tool.1"), "application/x-troff-man");
+        }
+        // (a stand-in name from each file's own ending (#609))
+        assert_eq!(d.describe("", "a.jpeg"), "JPEG file");
         assert_eq!(kind_of(d.of_name("a.zip")), Kind::Archive);
         assert_eq!(kind_of(d.of_name("a.mp4")), Kind::Video);
         assert_eq!(kind_of(d.of_name("a.pdf")), Kind::Pdf);

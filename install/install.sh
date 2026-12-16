@@ -95,6 +95,7 @@ source "$MODULES_DIR/service.sh"
 source "$MODULES_DIR/deploy.sh"
 source "$MODULES_DIR/native.sh"
 source "$MODULES_DIR/files.sh"
+source "$MODULES_DIR/vessel.sh"
 source "$MODULES_DIR/apps.sh"
 source "$MODULES_DIR/niri.sh"
 source "$MODULES_DIR/pam.sh"
@@ -139,6 +140,11 @@ OPT_HDMI=false
 # niri's extras (minimise buttons, windows across screens while dragged): niri patched, modules/niripatches.sh
 OPT_NIRI_EXTRAS=false
 { niri_extras_wanted || niri_extras_patched; } && OPT_NIRI_EXTRAS=true
+
+# Vessel, the launcher for games and apps outside Steam (modules/vessel.sh): an extra, off unless
+# Monolith's is here already (then it's brought up to date along with Monolith)
+OPT_VESSEL=false
+vessel_present && OPT_VESSEL=true
 
 # other shells on this PC (Noctalia, Caelestia, Waybar …): the ones on the desktop Monolith is
 # set up on are replaced unless told not to. One on another desktop (Serpantinum on Hyprland
@@ -245,6 +251,8 @@ command -v monolithd >/dev/null 2>&1 && monolithd stop >/dev/null 2>&1 || true
 deploy_shell "$PROJECT_ROOT"
 step "Apps"
 install_apps "$PROJECT_ROOT"
+# (Vessel, when it's switched on: downloaded, else built; off, one that's here is left as it is)
+if [ "$OPT_VESSEL" = true ]; then vessel_install "$PROJECT_ROOT" "$TARGET_VERSION" || true; fi
 ensure_local_bin_path
 install_desktop_entry "$PROJECT_ROOT"
 deploy_dotfiles_extras "$PROJECT_ROOT"

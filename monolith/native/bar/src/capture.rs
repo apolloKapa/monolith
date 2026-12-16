@@ -73,7 +73,7 @@ pub enum Mode { Region, Screen }
 pub enum Hit { Photo, Video, Region, Screen, Save, Copy, Edit, Pin, Text, Qr, Record, Close }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Drag { New(f32, f32), Move(f32, f32), Corner(u8) }
+pub enum Drag { New(f32, f32), Move(f32, f32) }
 
 pub struct Cap {
     pub frozen: Vec<Frozen>,
@@ -108,7 +108,15 @@ impl Cap {
             if let Some(s) = self.sel {
                 // a corner (14 px round it): resize; inside: move
                 let corners = [(s[0], s[1]), (s[0] + s[2], s[1]), (s[0], s[1] + s[3]), (s[0] + s[2], s[1] + s[3])];
-                if let Some(k) = corners.iter().position(|c| (c.0 - x).abs() <= 14.0 && (c.1 - y).abs() <= 14.0) { self.drag = Some(Drag::Corner(k as u8)); return; }
+                // (a corner: the opposite one held where it was when the drag began. Worked out again
+                // from the last box each move, past the other edge the box shrank as it went (#193))
+                // (the nearest corner, and on a small box only from outside it or right at the
+                // corner: the first in reach won, so a 10×10 box's lower right took its upper
+                // left, and there was no inside left to move it by (#194))
+                let reach = (s[2].min(s[3]) / 3.0).clamp(4.0, 14.0);
+                let near = corners.iter().enumerate().map(|(k, c)| (k, (c.0 - x).abs().max((c.1 - y).abs()))).filter(|(_, d)| *d <= 14.0).min_by(|a, b| a.1.total_cmp(&b.1));
+                let inside = x > s[0] + reach && x < s[0] + s[2] - reach && y > s[1] + reach && y < s[1] + s[3] - reach;
+                if let Some((k, _)) = near.filter(|_| !inside) { let o = corners[3 - k]; self.drag = Some(Drag::New(o.0, o.1)); return; }
                 if x >= s[0] && x <= s[0] + s[2] && y >= s[1] && y <= s[1] + s[3] { self.drag = Some(Drag::Move(x - s[0], y - s[1])); return; }
             }
         }
@@ -125,11 +133,6 @@ impl Cap {
         match (self.drag, self.sel) {
             (Some(Drag::New(x0, y0)), _) => self.sel = Some([x0.min(x), y0.min(y), (x - x0).abs(), (y - y0).abs()]),
             (Some(Drag::Move(dx, dy)), Some(s)) => self.sel = Some([(x - dx).clamp(0.0, w - s[2]), (y - dy).clamp(0.0, h - s[3]), s[2], s[3]]),
-            (Some(Drag::Corner(k)), Some(s)) => {
-                // (the opposite corner stays)
-                let (ox, oy) = match k { 0 => (s[0] + s[2], s[1] + s[3]), 1 => (s[0], s[1] + s[3]), 2 => (s[0] + s[2], s[1]), _ => (s[0], s[1]) };
-                self.sel = Some([ox.min(x), oy.min(y), (x - ox).abs(), (y - oy).abs()]);
-            }
             _ => {}
         }
     }
@@ -391,11 +394,21 @@ pub static EDIT: std::sync::OnceLock<std::sync::Mutex<calloop::channel::Sender<(
 /// whether pictures are edited in Monolith's own editor (Settings → Screenshots → Editor)
 fn own_editor() -> bool { !matches!(crate::prefs::load()["capture"]["editor"].as_str(), Some("satty" | "swappy")) }
 
+/// a name not taken yet: the one given, else "… (2).png", "… (3).png": two shots in the same
+/// second had the same name, and the second was written over the first (#32)
+pub fn free_name(path: String) -> String {
+    let p = std::path::Path::new(&path);
+    if !p.exists() && !p.is_symlink() { return path; }
+    let (stem, ext) = (p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default());
+    let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+    (2..10_000).map(|i| dir.join(format!("{stem} ({i}){ext}"))).find(|c| !c.exists() && !c.is_symlink()).map(|c| c.to_string_lossy().to_string()).unwrap_or(path)
+}
+
 /// where an edited shot goes when nothing says: a new file next to the screenshots, in the format set
 fn new_out() -> String {
     let format = crate::prefs::load()["capture"]["format"].as_str().unwrap_or("png").to_string();
     let date = Command::new("date").arg("+%Y%m%d_%H%M%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    format!("{}/Screenshot_{date}.{format}", folder())
+    free_name(format!("{}/Screenshot_{date}.{format}", folder()))
 }
 
 /// a file opened in the editor: Monolith's own, or Satty or Swappy when one of them is picked;
@@ -415,8 +428,10 @@ pub fn copy_edited(shot: Pixmap) {
         let Ok(png) = shot.encode_png() else { return };
         if !crate::secure::write_private(&tmp, &png) { return; }
         let t = tmp.to_string_lossy().to_string();
-        let _ = Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\"", "_", &t]).status();
-        crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", &t, "Copied", "The edited screenshot is on the clipboard"]).spawn());
+        // (said copied only when wl-copy took it (#73))
+        let ok = Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\"", "_", &t]).status().is_ok_and(|s| s.success());
+        if ok { crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", &t, "Copied", "The edited screenshot is on the clipboard"]).spawn()); }
+        else { crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-error", "Couldn't copy", "The clipboard didn't take it (is wl-clipboard installed?)"]).spawn()); }
     });
 }
 
@@ -429,9 +444,11 @@ pub fn edit_external(path: String, out: Option<String>) {
         let dir = folder();
         let _ = std::fs::create_dir_all(&dir);
         let date = Command::new("date").arg("+%Y%m%d_%H%M%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-        let out = out.unwrap_or_else(|| format!("{dir}/Screenshot_{date}_edited.png"));
+        let out = out.unwrap_or_else(|| free_name(format!("{dir}/Screenshot_{date}_edited.png")));
         let _ = if ed == "satty" { Command::new("satty").args(["--filename", &path, "--output-filename", &out, "--copy-command", "wl-copy", "--early-exit"]).status() }
             else { Command::new("swappy").args(["-f", &path, "-o", &out]).status() };
+        // (a pin's copy made for the editor: gone once the editor is (#198))
+        if std::path::Path::new(&path).file_name().is_some_and(|n| n.to_string_lossy().starts_with("monolith-pin-")) { let _ = std::fs::remove_file(&path); }
     });
 }
 
@@ -440,13 +457,21 @@ pub fn edit_external(path: String, out: Option<String>) {
 pub fn finish(shot: Pixmap, action: Hit, screen: String) { finish_to(shot, action, screen, None) }
 
 /// the same, saved to `to` when it's given (an edited shot goes where it was to go)
-pub fn finish_to(shot: Pixmap, action: Hit, screen: String, to: Option<String>) {
+pub fn finish_to(shot: Pixmap, action: Hit, screen: String, to: Option<String>) { finish_with(shot, action, screen, to, false) }
+
+/// the editor's Save, told back how it went: the editor stays open till its picture is saved, and
+/// stays for another try when it couldn't be (#71: it closed first, and a failed save lost the work)
+pub static SAVED: std::sync::OnceLock<std::sync::Mutex<calloop::channel::Sender<bool>>> = std::sync::OnceLock::new();
+fn tell_saved(ok: bool) { if let Some(tx) = SAVED.get() { if let Ok(tx) = tx.lock() { let _ = tx.send(ok); } } }
+pub fn finish_edited(shot: Pixmap, screen: String, out: String) { finish_with(shot, Hit::Save, screen, Some(out), true) }
+
+fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<String>, tell: bool) {
     std::thread::spawn(move || {
         let run_dir = crate::secure::runtime_dir();
         // (yesterday's shots go: a copied one is kept a day for its card and for pins)
         if let Ok(rd) = std::fs::read_dir(&run_dir) {
             for e in rd.flatten() {
-                if e.file_name().to_string_lossy().starts_with("monolith-shot-") && e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86400) { let _ = std::fs::remove_file(e.path()); }
+                if { let n = e.file_name().to_string_lossy().to_string(); n.starts_with("monolith-shot-") || n.starts_with("monolith-pin-") } && e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86400) { let _ = std::fs::remove_file(e.path()); }
             }
         }
         let preview = crate::shotprev::on();
@@ -456,8 +481,12 @@ pub fn finish_to(shot: Pixmap, action: Hit, screen: String, to: Option<String>) 
         };
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let tmp = run_dir.join(format!("monolith-shot-{stamp}.png"));
-        let Ok(png) = shot.encode_png() else { return };
-        if !crate::secure::write_private(&tmp, &png) { return; }
+        let failed = |what: &str| {
+            crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-error", "Couldn't save the screenshot", what]).spawn());
+            if tell { tell_saved(false); }
+        };
+        let Ok(png) = shot.encode_png() else { failed("It couldn't be made into a PNG"); return };
+        if !crate::secure::write_private(&tmp, &png) { failed("No room for it in the runtime folder"); return; }
         let t = tmp.to_string_lossy().to_string();
         let v = crate::prefs::load();
         let format = v["capture"]["format"].as_str().unwrap_or("png").to_string();
@@ -465,23 +494,30 @@ pub fn finish_to(shot: Pixmap, action: Hit, screen: String, to: Option<String>) 
         let copy_on_save = v["capture"]["copyOnSave"].as_bool() != Some(false);
         let dir = folder();
         let date = Command::new("date").arg("+%Y%m%d_%H%M%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-        let out = to.unwrap_or_else(|| format!("{dir}/Screenshot_{date}.{format}"));
+        let out = to.unwrap_or_else(|| free_name(format!("{dir}/Screenshot_{date}.{format}")));
         let (dir, format) = (std::path::Path::new(&out).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or(dir), std::path::Path::new(&out).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or(format));
         let notify = |title: &str, body: &str, icon: &str| { crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", icon, title, body]).spawn()); };
-        let copy = |f: &str| { let _ = Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\"", "_", f]).status(); };
+        // (whether the clipboard took it: copies are said only when they happened (#73))
+        let copy = |f: &str| Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\"", "_", f]).status().is_ok_and(|s| s.success());
+        let text_copy = |t: &str| Command::new("sh").args(["-c", "printf '%s' \"$1\" | wl-copy", "_", t]).status().is_ok_and(|s| s.success());
         match action {
             Hit::Save => {
                 let _ = std::fs::create_dir_all(&dir);
                 let ok = if format == "png" { std::fs::copy(&t, &out).is_ok() } else { Command::new("magick").arg(&t).args(["-quality", &quality.to_string()]).arg(&out).status().is_ok_and(|s| s.success()) };
                 if ok {
-                    if copy_on_save { copy(&t); }
+                    let copied = copy_on_save && copy(&t);
                     let home = std::env::var("HOME").unwrap_or_default();
                     if preview { card(&out, true, &shot); }
-                    else { notify("Screenshot saved", &format!("{}In {}", if copy_on_save { "Copied too. " } else { "" }, dir.replacen(&home, "~", 1)), &out); }
+                    else { notify("Screenshot saved", &format!("{}In {}", if copied { "Copied too. " } else if copy_on_save { "Not copied: the clipboard didn't take it. " } else { "" }, dir.replacen(&home, "~", 1)), &out); }
                 } else { notify("Couldn't save the screenshot", &dir, "dialog-error"); }
+                if tell { tell_saved(ok); }
             }
             // (its file's kept: the card edits, pins and copies it)
-            Hit::Copy => { copy(&t); if preview { card(&t, false, &shot); return; } notify("Screenshot copied", "", &t); }
+            Hit::Copy => {
+                if !copy(&t) { notify("Couldn't copy the screenshot", "The clipboard didn't take it (is wl-clipboard installed?)", "dialog-error"); return; }
+                if preview { card(&t, false, &shot); return; }
+                notify("Screenshot copied", "", &t);
+            }
             // (Monolith's own editor: the picture's kept for it)
             Hit::Edit if own_editor() => { edit_file(t.clone(), Some(out)); return; }
             Hit::Edit => {
@@ -493,14 +529,25 @@ pub fn finish_to(shot: Pixmap, action: Hit, screen: String, to: Option<String>) 
             }
             Hit::Text => {
                 let lang = v["capture"]["ocr"].as_str().unwrap_or("eng").to_string();
-                let o = Command::new("tesseract").args([&t, "-", "-l", &lang]).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-                if o.trim().is_empty() { notify("No text found", "", "document-scanner"); }
-                else { let _ = Command::new("sh").args(["-c", "printf '%s' \"$1\" | wl-copy", "_", &o]).status(); notify("Text copied", &crate::secure::cap(o.trim().to_string(), 160), "document-scanner"); }
+                // (a reader that couldn't start or failed (a language pack missing) says why: it
+                // looked like a picture with no text in it (#74))
+                let r = Command::new("tesseract").args([&t, "-", "-l", &lang]).stderr(Stdio::piped()).output();
+                let why = match &r { Err(_) => Some("tesseract isn't installed".to_string()), Ok(o) if !o.status.success() => Some(String::from_utf8_lossy(&o.stderr).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it failed").trim().to_string()), _ => None };
+                let o = r.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+                if let Some(why) = why { notify("Couldn't read the text", &crate::secure::cap(why, 160), "dialog-error"); }
+                else if o.trim().is_empty() { notify("No text found", "", "document-scanner"); }
+                else if text_copy(&o) { notify("Text copied", &crate::secure::cap(o.trim().to_string(), 160), "document-scanner"); }
+                else { notify("Couldn't copy the text", &crate::secure::cap(o.trim().to_string(), 160), "dialog-error"); }
             }
             Hit::Qr => {
-                let o = Command::new("zbarimg").args(["-q", "--raw", &t]).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-                if o.trim().is_empty() { notify("No QR code found", "", "qr-code"); }
-                else { let _ = Command::new("sh").args(["-c", "printf '%s' \"$1\" | wl-copy", "_", o.trim()]).status(); notify("QR code copied", &crate::secure::cap(o.trim().to_string(), 160), "qr-code"); }
+                // (zbarimg: 4 is "none found"; any other failure is said (#74))
+                let r = Command::new("zbarimg").args(["-q", "--raw", &t]).stderr(Stdio::piped()).output();
+                let why = match &r { Err(_) => Some("zbarimg isn't installed".to_string()), Ok(o) if !o.status.success() && o.status.code() != Some(4) => Some(String::from_utf8_lossy(&o.stderr).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it failed").trim().to_string()), _ => None };
+                let o = r.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+                if let Some(why) = why { notify("Couldn't read the QR code", &crate::secure::cap(why, 160), "dialog-error"); }
+                else if o.trim().is_empty() { notify("No QR code found", "", "qr-code"); }
+                else if text_copy(o.trim()) { notify("QR code copied", &crate::secure::cap(o.trim().to_string(), 160), "qr-code"); }
+                else { notify("Couldn't copy the QR code", &crate::secure::cap(o.trim().to_string(), 160), "dialog-error"); }
             }
             _ => {}
         }

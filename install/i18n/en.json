@@ -249,5 +249,15 @@
  "Enter shows the others, {} picks the next one",
  "System services",
  "Background services: the admin password prompt (polkit), D-Bus, seatd.",
- "Anything else Monolith uses that fits none of the groups above."
+ "Anything else Monolith uses that fits none of the groups above.",
+ "Strata",
+ "Monolith's own file manager, in your colours and icons. It converts anything: a song into a video, a video small enough to send, photos into one PDF. It opens phones and archives like folders, finds duplicates and shows what fills your disk.",
+ "Install Strata",
+ "Installed: updated along with Monolith, and Mod+E opens it. Off: {} opens folders instead.",
+ "On: installed, and Mod+E and your folders open in it. Off: {} is your file manager instead.",
+ "Vessel",
+ "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.",
+ "Install Vessel",
+ "Installed: brought up to date along with Monolith. Off: it's left as it is this time.",
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later."
 ]

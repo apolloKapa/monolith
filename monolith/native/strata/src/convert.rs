@@ -36,6 +36,20 @@ pub struct Tools {
     pub pandoc: bool,
     pub pdftoppm: bool,
     pub pdftotext: bool,
+    pub potrace: bool,
+    /// Calibre's e-book converter
+    pub calibre: bool,
+    pub python: bool,
+    /// Python's YAML, fontTools and brotli (WOFF2) modules
+    pub pyyaml: bool,
+    pub fonttools: bool,
+    pub brotli: bool,
+    pub jpegtran: bool,
+    /// tesseract, and the languages it reads ("eng", "spa"…)
+    pub tesseract: bool,
+    pub ocr_langs: Vec<String>,
+    pub pdfunite: bool,
+    pub pdfseparate: bool,
 }
 
 fn first(names: &[&'static str]) -> Option<&'static str> {
@@ -59,6 +73,28 @@ pub fn tools() -> &'static Tools {
                 }
             }
         }
+        // (which Python modules are there, asked once)
+        let python = util::has("python3");
+        let mods: Vec<bool> = if python {
+            Command::new("python3")
+                .args(["-I", "-c", "import importlib.util as u\nprint(*[u.find_spec(m) is not None for m in ('yaml', 'fontTools', 'brotli')])"])
+                .stderr(std::process::Stdio::null())
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().map(|w| w == "True").collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let ocr_langs: Vec<String> = if util::has("tesseract") {
+            Command::new("tesseract")
+                .arg("--list-langs")
+                .stderr(std::process::Stdio::null())
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).lines().skip(1).map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && l != "osd").collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Tools {
             ffmpeg,
             ffprobe: util::has("ffprobe"),
@@ -74,6 +110,17 @@ pub fn tools() -> &'static Tools {
             pandoc: util::has("pandoc"),
             pdftoppm: util::has("pdftoppm"),
             pdftotext: util::has("pdftotext"),
+            potrace: util::has("potrace"),
+            calibre: util::has("ebook-convert"),
+            python,
+            pyyaml: mods.first() == Some(&true),
+            fonttools: mods.get(1) == Some(&true),
+            brotli: mods.get(2) == Some(&true),
+            jpegtran: util::has("jpegtran"),
+            tesseract: !ocr_langs.is_empty(),
+            ocr_langs,
+            pdfunite: util::has("pdfunite"),
+            pdfseparate: util::has("pdfseparate"),
         }
     })
 }
@@ -85,7 +132,13 @@ pub enum Group {
     Video,
     Image,
     Document,
+    Subtitles,
+    Data,
+    Ebook,
+    Font,
     Compress,
+    /// changes to the file itself (or a changed copy): the Edit menu
+    Edit,
 }
 
 impl Group {
@@ -96,7 +149,12 @@ impl Group {
             Group::Video => "Video",
             Group::Image => "Picture",
             Group::Document => "Document",
+            Group::Subtitles => "Subtitles",
+            Group::Data => "Data",
+            Group::Ebook => "E-book",
+            Group::Font => "Font",
             Group::Compress => "Archive",
+            Group::Edit => "Edit",
         }
     }
 }
@@ -114,6 +172,85 @@ pub enum How {
     /// an archive into another kind of archive
     Repack,
     Custom(Vec<String>),
+    /// a song as a video: on its cover art, a waveform, a visualiser
+    SongVideo(Look),
+    /// a video made small enough to send (under 10 MB, as Discord takes without Nitro)
+    Small,
+    AnimWebp,
+    /// a picture from the middle of a video
+    Still,
+    /// sixteen pictures from through a video, in a grid
+    Sheet,
+    /// a picture for every second of a video, in a folder
+    Seconds,
+    /// a video's own subtitles taken out
+    SubsOut,
+    /// subtitles into another subtitle format
+    Subs,
+    /// JSON, YAML, TOML, CSV into each other
+    Data,
+    Ebook,
+    Font,
+    /// a picture traced into an SVG's shapes
+    Trace,
+    /// a picture drawn in letters
+    TextArt,
+    /// every picture chosen into one file
+    Together(Join),
+    /// the words in a picture or a scanned PDF, read (tesseract)
+    Ocr,
+    /// every PDF chosen into one, in order
+    MergePdf,
+    /// a PDF for each page, in a folder
+    SplitPdf,
+    /// Edit: a picture turned a quarter, right (true) or left, in place
+    Turn(bool),
+    /// Edit: where it was taken, the camera, the date and the rest taken out of it, in place
+    Clean,
+    /// Edit: a photo made small enough to send (a JPG beside it)
+    Shrink,
+    /// Edit: a song or video cut to (from, to) seconds (a copy beside it)
+    Trim(f64, f64),
+    /// Edit: its loudness evened out, to what streaming apps play at (a copy beside it)
+    Even,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Look {
+    Cover,
+    Wave,
+    Visual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Join {
+    Pdf,
+    Slides,
+}
+
+impl How {
+    /// what to know before picking it: how long the slow ones take, what a result is like
+    pub fn note(&self) -> Option<&'static str> {
+        Some(match self {
+            How::SongVideo(Look::Cover) => "Quick: a few seconds for a song",
+            How::SongVideo(_) => "Slow: every frame is drawn, about a quarter of the song's length (a 3-minute song: about 45 s, 70 MB)",
+            How::Small => "Takes about as long as the video plays, at most: it goes through it twice to land just under 10 MB",
+            How::Together(Join::Slides) => "3 seconds a picture, fading into the next",
+            How::Seconds => "A long video makes a lot of pictures: an hour is 3,600",
+            How::Ocr => "Reads the words in it (tesseract); a scanned PDF page by page",
+            _ => return None,
+        })
+    }
+
+    /// only the format changes (nothing made from it): a file isn't turned into what it is already
+    /// changes the file itself (the old one goes to the trash, Undo brings it back)
+    pub fn in_place(&self) -> bool {
+        matches!(self, How::Turn(_) | How::Clean)
+    }
+
+    fn plain(&self) -> bool {
+        matches!(self, How::Audio | How::Video | How::Image | How::Document | How::Subs | How::Data | How::Ebook | How::Font | How::Repack)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,7 +280,7 @@ fn need_ffmpeg(t: &Tools, encoder: &str) -> Option<String> {
 }
 
 fn audio_targets(t: &Tools) -> Vec<Target> {
-    [("MP3", "mp3", "libmp3lame"), ("FLAC", "flac", "flac"), ("OGG", "ogg", "libvorbis"), ("Opus", "opus", "libopus"), ("M4A", "m4a", "aac"), ("WAV", "wav", "pcm_s16le")]
+    [("MP3", "mp3", "libmp3lame"), ("FLAC", "flac", "flac"), ("OGG", "ogg", "libvorbis"), ("Opus", "opus", "libopus"), ("M4A", "m4a", "aac"), ("WAV", "wav", "pcm_s16le"), ("AIFF", "aiff", "pcm_s16be")]
         .into_iter()
         .map(|(l, e, enc)| target(l, e, Group::Audio, How::Audio, need_ffmpeg(t, enc)))
         .collect()
@@ -157,6 +294,127 @@ fn video_targets(t: &Tools) -> Vec<Target> {
     [("MP4", "mp4", h264(t)), ("MKV", "mkv", ""), ("WebM", "webm", "libvpx-vp9"), ("MOV", "mov", h264(t)), ("AVI", "avi", "mpeg4"), ("GIF", "gif", "gif")]
         .into_iter()
         .map(|(l, e, enc)| target(l, e, Group::Video, How::Video, need_ffmpeg(t, enc)))
+        .collect()
+}
+
+/// a song as a video, for a site that takes only videos (YouTube, a story, a chat)
+fn song_video_targets(t: &Tools) -> Vec<Target> {
+    let m = need_ffmpeg(t, h264(t));
+    vec![
+        target("MP4 on its cover art", "mp4", Group::Video, How::SongVideo(Look::Cover), m.clone()),
+        target("MP4 with a waveform", "mp4", Group::Video, How::SongVideo(Look::Wave), m.clone()),
+        target("MP4 with a visualiser", "mp4", Group::Video, How::SongVideo(Look::Visual), m),
+    ]
+}
+
+/// what more a video can become: small enough to send, an animation, pictures, its subtitles
+fn video_more_targets(t: &Tools) -> Vec<Target> {
+    let small = if !t.ffprobe { Some("needs ffprobe".to_string()) } else if t.ffmpeg && !t.encoders.contains("libx264") { Some("this ffmpeg has no libx264".into()) } else { need_ffmpeg(t, "") };
+    vec![
+        target("MP4 under 10 MB (Discord)", "mp4", Group::Video, How::Small, small),
+        target("Animated WebP", "webp", Group::Video, How::AnimWebp, need_ffmpeg(t, "libwebp_anim")),
+        target("Picture from the middle (PNG)", "png", Group::Image, How::Still, need_ffmpeg(t, "png")),
+        target("Contact sheet (JPG)", "jpg", Group::Image, How::Sheet, need_ffmpeg(t, "mjpeg")),
+        target("A picture every second (JPG)", "jpg", Group::Image, How::Seconds, need_ffmpeg(t, "mjpeg")),
+        target("Its subtitles (SRT)", "srt", Group::Subtitles, How::SubsOut, need_ffmpeg(t, "srt")),
+    ]
+}
+
+/// a picture traced into shapes, or drawn in letters
+fn picture_more_targets(t: &Tools) -> Vec<Target> {
+    vec![
+        target("SVG (traced)", "svg", Group::Image, How::Trace, (!t.potrace).then(|| "needs potrace".to_string())),
+        target("Text art (TXT)", "txt", Group::Image, How::TextArt, None),
+        ocr_target(t, "Text in it (OCR)"),
+    ]
+}
+
+/// the words read out of it (pictures, scanned PDFs)
+fn ocr_target(t: &Tools, label: &str) -> Target {
+    target(label, "txt", Group::Document, How::Ocr, (!t.tesseract).then(|| "needs tesseract (and its language data)".to_string()))
+}
+
+/// what the Edit menu offers for these (empty: no Edit menu)
+pub fn edits_for(entries: &[Entry]) -> Vec<Target> {
+    let t = tools();
+    let mut out = Vec::new();
+    if entries.is_empty() || entries.iter().any(|e| e.is_dir || e.origin.is_some()) {
+        return out;
+    }
+    let exts: Vec<String> = entries.iter().map(|e| ext_of(&e.name)).collect();
+    let kind = entries[0].kind;
+    if !entries.iter().all(|e| e.kind == kind) {
+        return out;
+    }
+    let all_in = |set: &[&str]| exts.iter().all(|e| set.contains(&e.as_str()));
+    match kind {
+        Kind::Image if all_in(&["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff"]) => {
+            out.push(target("Turn left", "", Group::Edit, How::Turn(false), None));
+            out.push(target("Turn right", "", Group::Edit, How::Turn(true), None));
+            if all_in(&["jpg", "jpeg", "png", "webp"]) {
+                out.push(target("Remove location and camera info", "", Group::Edit, How::Clean, None));
+            }
+            out.push(target("Smaller, to send (JPG)", "jpg", Group::Edit, How::Shrink, None));
+        }
+        Kind::Audio | Kind::Video => {
+            let m = need_ffmpeg(t, "");
+            if entries.len() == 1 {
+                out.push(target("Trim…", "", Group::Edit, How::Trim(0.0, 0.0), m.clone()));
+            }
+            out.push(target("Even out the loudness", "", Group::Edit, How::Even, m.clone()));
+            out.push(target("Remove its info (title, location, dates)", "", Group::Edit, How::Clean, m));
+        }
+        _ => {}
+    }
+    out
+}
+
+/// several pictures into one file
+fn together_targets(t: &Tools) -> Vec<Target> {
+    vec![
+        target("One PDF of them all", "pdf", Group::Image, How::Together(Join::Pdf), None),
+        target("Slideshow (MP4)", "mp4", Group::Video, How::Together(Join::Slides), need_ffmpeg(t, h264(t))),
+    ]
+}
+
+const SUBS: &[&str] = &["srt", "vtt", "ass", "ssa"];
+const DATA: &[&str] = &["json", "yaml", "toml"];
+const EBOOKS: &[&str] = &["epub", "mobi", "azw3", "azw", "fb2"];
+const FONTS: &[&str] = &["ttf", "otf", "woff", "woff2"];
+
+fn subtitle_targets(t: &Tools) -> Vec<Target> {
+    [("SRT", "srt"), ("WebVTT", "vtt"), ("ASS", "ass")].into_iter().map(|(l, e)| target(l, e, Group::Subtitles, How::Subs, need_ffmpeg(t, ""))).collect()
+}
+
+fn data_targets(t: &Tools, from: &[String]) -> Vec<Target> {
+    let mut list = vec![("JSON", "json"), ("YAML", "yaml")];
+    // (a table from records: not from a table, nor from TOML, which is never a list at the top)
+    if from.iter().all(|f| f == "json" || f == "yaml") {
+        list.push(("CSV", "csv"));
+    }
+    list.into_iter()
+        .map(|(l, e)| {
+            let yaml = e == "yaml" || from.iter().any(|f| f == "yaml");
+            let why = if !t.python { Some("needs Python".to_string()) } else if yaml && !t.pyyaml { Some("needs PyYAML".into()) } else { None };
+            target(l, e, Group::Data, How::Data, why)
+        })
+        .collect()
+}
+
+fn ebook_targets(t: &Tools) -> Vec<Target> {
+    [("EPUB", "epub"), ("MOBI (Kindle)", "mobi"), ("AZW3 (Kindle)", "azw3"), ("PDF", "pdf")]
+        .into_iter()
+        .map(|(l, e)| target(l, e, Group::Ebook, How::Ebook, (!t.calibre).then(|| "needs Calibre (ebook-convert)".to_string())))
+        .collect()
+}
+
+fn font_targets(t: &Tools) -> Vec<Target> {
+    [("TTF", "ttf"), ("OTF", "otf"), ("WOFF", "woff"), ("WOFF2 (web)", "woff2")]
+        .into_iter()
+        .map(|(l, e)| {
+            let why = if !t.python || !t.fonttools { Some("needs fontTools (python-fonttools)".to_string()) } else if e == "woff2" && !t.brotli { Some("needs brotli for Python".into()) } else { None };
+            target(l, e, Group::Font, How::Font, why)
+        })
         .collect()
 }
 
@@ -252,6 +510,8 @@ fn pdf_targets(t: &Tools) -> Vec<Target> {
         target("PNG pages", "png", Group::Image, How::PdfPages, pages.clone()),
         target("JPG pages", "jpg", Group::Image, How::PdfPages, pages),
         target("Text", "txt", Group::Document, How::PdfText, (!t.pdftotext).then(|| "needs poppler (pdftotext)".to_string())),
+        ocr_target(t, "Text, read from the scan (OCR)"),
+        target("A PDF for each page", "pdf", Group::Document, How::SplitPdf, (!t.pdfseparate).then(|| "needs poppler (pdfseparate)".to_string())),
     ]
 }
 
@@ -293,6 +553,7 @@ fn ext_of(name: &str) -> String {
         "jpeg" | "jpe" => "jpg".into(),
         "tif" => "tiff".into(),
         "tgz" => "tar.gz".into(),
+        "yml" => "yaml".into(),
         _ => e,
     }
 }
@@ -301,12 +562,14 @@ fn ext_of(name: &str) -> String {
 pub fn targets_of_kind(kind: Kind, from: &[String]) -> Vec<Target> {
     let t = tools();
     match kind {
-        Kind::Audio => audio_targets(t),
-        Kind::Video => video_targets(t).into_iter().chain(audio_targets(t)).collect(),
+        Kind::Audio => audio_targets(t).into_iter().chain(song_video_targets(t)).collect(),
+        Kind::Video => video_targets(t).into_iter().chain(video_more_targets(t)).chain(audio_targets(t)).collect(),
         Kind::Image => {
             let mut v = image_targets(t, from);
+            v.extend(picture_more_targets(t).into_iter().filter(|x| !(x.how == How::Trace && from.iter().all(|f| f == "svg"))));
             if from.iter().all(|f| f == "gif") {
                 v.extend(video_targets(t).into_iter().filter(|x| ["mp4", "webm"].contains(&x.ext.as_str())));
+                v.push(target("Animated WebP", "webp", Group::Video, How::AnimWebp, need_ffmpeg(t, "libwebp_anim")));
             }
             v
         }
@@ -334,11 +597,38 @@ pub fn targets_for(entries: &[Entry]) -> Vec<Target> {
         }
         let kind = entries[0].kind;
         let same = entries.iter().all(|e| e.kind == kind || (matches!(kind, Kind::Document | Kind::Text) && matches!(e.kind, Kind::Document | Kind::Text)));
-        if same {
-            out.extend(targets_of_kind(kind, &exts));
+        let all_in = |set: &[&str]| exts.iter().all(|e| set.contains(&e.as_str()));
+        // (kinds of file known by their ending: subtitles, data, fonts are "text" or nothing to
+        // the file-type database, and were offered documents or nothing)
+        if all_in(SUBS) {
+            out.extend(subtitle_targets(t));
+        } else if all_in(FONTS) {
+            out.extend(font_targets(t));
+        } else if all_in(DATA) {
+            out.extend(data_targets(t, &exts));
+        } else {
+            if all_in(EBOOKS) {
+                out.extend(ebook_targets(t));
+            }
+            if same {
+                out.extend(targets_of_kind(kind, &exts));
+            }
+            if all_in(&["csv"]) {
+                out.extend(data_targets(t, &exts));
+            }
+            if same && kind == Kind::Image && entries.len() > 1 {
+                out.extend(together_targets(t));
+            }
+            if all_in(&["pdf"]) && entries.len() > 1 {
+                out.push(target("One PDF of them all", "pdf", Group::Document, How::MergePdf, (!t.pdfunite).then(|| "needs poppler (pdfunite)".to_string())));
+            }
         }
         // (a file is not converted into what it is already)
-        out.retain(|x| x.group == Group::Custom || !exts.iter().all(|e| *e == x.ext));
+        out.retain(|x| x.group == Group::Custom || !x.how.plain() || !exts.iter().all(|e| *e == x.ext));
+        // (an archive is turned into another, not packed into one)
+        if same && kind == Kind::Archive {
+            return out;
+        }
         if same && kind == Kind::Archive {
             return out;
         }
@@ -371,6 +661,7 @@ fn audio_args(ext: &str, quality: u8, cover: bool) -> Vec<String> {
         "ogg" => a.extend(["-c:a", "libvorbis", "-q:a", pick(quality, ["4", "6", "8"])].map(s)),
         "opus" => a.extend(["-c:a", "libopus", "-b:a", pick(quality, ["96k", "128k", "192k"])].map(s)),
         "m4a" => a.extend(["-c:a", "aac", "-b:a", pick(quality, ["128k", "192k", "256k"])].map(s)),
+        "aiff" => a.extend(["-c:a", "pcm_s16be"].map(s)),
         _ => a.extend(["-c:a", "pcm_s16le"].map(s)),
     }
     a
@@ -402,6 +693,11 @@ fn video_args(t: &Tools, ext: &str, quality: u8) -> Vec<String> {
         }
     }
     a
+}
+
+/// how long a song or video is, in seconds
+pub fn length_of(path: &Path) -> Option<f64> {
+    duration(path)
 }
 
 /// how long a sound or video file is, in seconds
@@ -496,6 +792,8 @@ fn save_image(img: image::DynamicImage, out: &Path, ext: &str, quality: u8) -> R
         "bmp" => image::DynamicImage::ImageRgba8(img.to_rgba8()).save_with_format(out, image::ImageFormat::Bmp).map_err(e),
         "gif" => image::DynamicImage::ImageRgba8(img.to_rgba8()).save_with_format(out, image::ImageFormat::Gif).map_err(e),
         "webp" => image::DynamicImage::ImageRgba8(img.to_rgba8()).save_with_format(out, image::ImageFormat::WebP).map_err(e),
+        // (a 16-bit or float TIFF kept deep: turned, it lost its tones to 8 bits (#515))
+        "tiff" if img.color().bytes_per_pixel() / img.color().channel_count().max(1) > 1 => image::DynamicImage::ImageRgba16(img.to_rgba16()).save_with_format(out, image::ImageFormat::Tiff).map_err(e),
         "tiff" => image::DynamicImage::ImageRgba8(img.to_rgba8()).save_with_format(out, image::ImageFormat::Tiff).map_err(e),
         _ => img.save_with_format(out, image::ImageFormat::Png).map_err(e),
     }
@@ -578,6 +876,48 @@ fn document_convert(job: &Job, work: &Path, input: &Path, from: &str, to: &str, 
 static WORK: AtomicU64 = AtomicU64::new(0);
 
 /// a hidden work folder in `dest`, removed when it goes out of use
+/// where the packer runs and the names it is given. Things from more than one folder (Starred,
+/// Recent, a search) are put together in a folder of their own first (linked where they can be,
+/// else copied; a name twice gets " (1)"): given by name in the first one's folder, another
+/// folder's "two.txt" was packed in place of the one picked, or left out (#131)
+fn pack_inputs(job: &Job, sources: &[PathBuf], work: &Path) -> Result<(PathBuf, Vec<std::ffi::OsString>), String> {
+    let first = sources.first().and_then(|p| p.parent()).ok_or("Nothing chosen")?.to_path_buf();
+    if sources.iter().all(|p| p.parent() == Some(first.as_path())) {
+        return Ok((first, sources.iter().filter_map(|p| p.file_name().map(|n| n.to_os_string())).collect()));
+    }
+    let stage = work.join("together");
+    std::fs::create_dir(&stage).map_err(|e| format!("Couldn't put them together: {e}"))?;
+    let mut names = Vec::new();
+    for src in sources {
+        let Some(n) = src.file_name() else { continue };
+        let at = util::unique(&stage, &n.to_string_lossy());
+        stage_one(job, src, &at)?;
+        names.push(at.file_name().unwrap_or_default().to_os_string());
+    }
+    Ok((stage, names))
+}
+
+/// one thing put where it is packed from: a file linked (copied when that can't be), a link as
+/// a link, a folder made and gone through
+fn stage_one(job: &Job, src: &Path, at: &Path) -> Result<(), String> {
+    job.check_stop()?;
+    let m = std::fs::symlink_metadata(src).map_err(|e| format!("Couldn't read “{}”: {e}", src.display()))?;
+    if m.file_type().is_symlink() {
+        let t = std::fs::read_link(src).map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(t, at).map_err(|e| e.to_string())?;
+    } else if m.is_dir() {
+        std::fs::create_dir(at).map_err(|e| e.to_string())?;
+        for e in std::fs::read_dir(src).map_err(|e| format!("Couldn't read “{}”: {e}", src.display()))? {
+            let e = e.map_err(|e| format!("Couldn't read “{}”: {e}", src.display()))?;
+            stage_one(job, &e.path(), &at.join(e.file_name()))?;
+        }
+        let _ = std::fs::set_permissions(at, m.permissions());
+    } else if std::fs::hard_link(src, at).is_err() {
+        std::fs::copy(src, at).map_err(|e| format!("Couldn't read “{}”: {e}", src.display()))?;
+    }
+    Ok(())
+}
+
 struct WorkDir(PathBuf);
 
 impl WorkDir {
@@ -604,14 +944,955 @@ fn keep(made: &Path, dest: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(to)
 }
 
+// ---- the conversions that make something new from a file ----------------------------------------
+
+/// ffmpeg with these arguments (its inputs and its output among them), its progress shown as the
+/// part `share` (from, to: 0..1) of this file's share of the bar, for a result `len` seconds long
+fn ffmpeg_with(job: &Job, base: u64, len: Option<f64>, share: (f64, f64), args: &[std::ffi::OsString]) -> Result<(), String> {
+    let mut c = Command::new("ffmpeg");
+    c.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-progress", "pipe:1", "-nostats"]).args(args);
+    ops::run(job, &mut c, |line| {
+        if let (Some(us), Some(len)) = (line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")).and_then(|v| v.trim().parse::<f64>().ok()), len) {
+            let f = share.0 + (us / 1_000_000.0 / len).clamp(0.0, 1.0) * (share.1 - share.0);
+            job.done.store(base + (f * 1000.0) as u64, Ordering::Relaxed);
+        }
+    })
+}
+
+/// arguments for ffmpeg, from words and paths
+fn argv(words: &[&str]) -> Vec<std::ffi::OsString> {
+    words.iter().map(std::ffi::OsString::from).collect()
+}
+
+/// a file read as a file and nothing else (never a list naming others, or an address)
+fn input_of(path: &Path) -> Vec<std::ffi::OsString> {
+    let mut v = argv(&["-protocol_whitelist", "file", "-i"]);
+    v.push(path.into());
+    v
+}
+
+/// H.264 (or what this ffmpeg has instead) for a video made here
+fn h264_words(t: &Tools, quality: u8) -> Vec<&'static str> {
+    match h264(t) {
+        "libx264" => vec!["-c:v", "libx264", "-preset", "medium", "-crf", pick(quality, ["28", "23", "18"]), "-pix_fmt", "yuv420p"],
+        "libopenh264" => vec!["-c:v", "libopenh264", "-b:v", pick(quality, ["1500k", "3500k", "8000k"]), "-pix_fmt", "yuv420p"],
+        _ => vec!["-c:v", "mpeg4", "-q:v", pick(quality, ["8", "5", "2"])],
+    }
+}
+
+/// a song's cover art: the picture inside it, else one beside it (the song's own name, cover,
+/// folder, front…), linked into the work folder under a plain name
+fn cover_for(work: &Path, input: &Path, src: &Path) -> Option<PathBuf> {
+    let inside = work.join("cover.png");
+    let ok = Command::new("ffmpeg")
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-i"])
+        .arg(input)
+        .args(["-an", "-map", "0:v:0", "-frames:v", "1", "-update", "1"])
+        .arg(&inside)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok && inside.metadata().is_ok_and(|m| m.len() > 0) {
+        return Some(inside);
+    }
+    let name = src.file_name()?.to_string_lossy().to_lowercase();
+    let stem = util::split_ext(&name).0.to_string();
+    let mut found: Option<(u8, PathBuf)> = None;
+    for e in std::fs::read_dir(src.parent()?).ok()?.flatten() {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        let (s, x) = util::split_ext(&n);
+        if !["jpg", "jpeg", "png", "webp"].contains(&x) || !e.path().is_file() {
+            continue;
+        }
+        let rank = if s == stem { 0 } else if ["cover", "folder", "front", "album", "albumart", "albumartlarge"].contains(&s) { 1 } else { continue };
+        if found.as_ref().is_none_or(|f| rank < f.0) {
+            found = Some((rank, e.path()));
+        }
+    }
+    let (_, pic) = found?;
+    let link = work.join(format!("cover.{}", ext_of(&pic.to_string_lossy())));
+    std::os::unix::fs::symlink(&pic, &link).ok()?;
+    Some(link)
+}
+
+/// a song made into a video
+#[allow(clippy::too_many_arguments)]
+fn song_video(job: &Job, base: u64, work: &Path, input: &Path, src: &Path, look: Look, out: &Path, quality: u8) -> Result<(), String> {
+    if is_a_list(input) {
+        return Err("That is a list of other files, not a recording".into());
+    }
+    let t = tools();
+    let len = duration(input);
+    let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // (the cover blurred over the whole screen, darker; the cover itself in the middle)
+    const BACK: &str = "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,gblur=sigma=40,eq=brightness=-0.18";
+    let mut a: Vec<std::ffi::OsString> = Vec::new();
+    let cover = if look == Look::Visual { None } else { cover_for(work, input, src) };
+    match look {
+        Look::Cover => {
+            let c = cover.ok_or_else(|| format!("“{name}” has no cover art, inside it or beside it (cover.jpg, folder.jpg). The waveform or the visualiser need none"))?;
+            a.extend(argv(&["-loop", "1", "-framerate", "2"]));
+            a.extend(input_of(&c));
+            a.extend(input_of(input));
+            a.extend(argv(&["-filter_complex", &format!("[0:v]split[a][b];[a]{BACK}[bg];[b]scale=-2:880:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]")]));
+            a.extend(argv(&["-map", "[v]", "-map", "1:a:0", "-r", "2"]));
+            a.extend(argv(&h264_words(t, quality)));
+            if h264(t) == "libx264" {
+                a.extend(argv(&["-tune", "stillimage"]));
+            }
+        }
+        Look::Wave => {
+            // (over the blurred cover when there is one; else a dark screen)
+            let back = match &cover {
+                Some(c) => {
+                    a.extend(argv(&["-loop", "1", "-framerate", "30"]));
+                    a.extend(input_of(c));
+                    // (darker still than on its own: the waveform is light, and a light cover hid it)
+                    format!("[0:v]{BACK},eq=brightness=-0.22[bg]")
+                }
+                None => {
+                    a.extend(argv(&["-f", "lavfi", "-i", "color=c=0x131318:s=1920x1080:r=30"]));
+                    "[0:v]null[bg]".to_string()
+                }
+            };
+            a.extend(input_of(input));
+            a.extend(argv(&["-filter_complex", &format!("{back};[1:a]showwaves=s=1920x420:mode=cline:rate=30:colors=0xF2EFFA[w];[bg][w]overlay=0:(H-h)/2:shortest=1,format=yuv420p[v]")]));
+            a.extend(argv(&["-map", "[v]", "-map", "1:a:0"]));
+            a.extend(argv(&h264_words(t, quality)));
+        }
+        Look::Visual => {
+            a.extend(input_of(input));
+            a.extend(argv(&["-filter_complex", "[0:a]showcqt=s=1920x1080:fps=30:axis=0:bar_g=2:sono_g=4,format=yuv420p[v]", "-map", "[v]", "-map", "0:a:0"]));
+            a.extend(argv(&h264_words(t, quality)));
+        }
+    }
+    // (moving lines are all detail: left to its quality alone a 3-minute song came to 160 MB)
+    if look != Look::Cover && h264(t) == "libx264" {
+        a.extend(argv(&["-maxrate", pick(quality, ["2000k", "3000k", "5000k"]), "-bufsize", "6000k"]));
+    }
+    a.extend(argv(&["-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart"]));
+    a.push(out.into());
+    ffmpeg_with(job, base, len, (0.0, 1.0), &a)
+}
+
+/// a video made to fit in 10 MB: its size worked out from its length, in two passes so it lands
+/// there; smaller on the screen the less room each second has
+fn small_video(job: &Job, base: u64, work: &Path, input: &Path, name: &str, out: &Path) -> Result<(), String> {
+    if is_a_list(input) {
+        return Err("That is a list of other files, not a recording".into());
+    }
+    let len = duration(input).ok_or_else(|| format!("Couldn't tell how long “{name}” is"))?;
+    const ROOM: f64 = 9.6 * 8.0 * 1024.0; // kbit: a little under 10 MB, for the file's own bookkeeping
+    const SOUND: f64 = 96.0;
+    for squeeze in [1.0, 0.85, 0.7] {
+        let v = (ROOM * squeeze / len - SOUND).floor();
+        if v < 120.0 {
+            return Err(format!("“{name}” is too long to fit in 10 MB (about {} minutes fit)", (ROOM / (120.0 + SOUND) / 60.0).floor()));
+        }
+        let height = if v < 700.0 { 480 } else if v < 1800.0 { 720 } else { 1080 };
+        let scale = format!("scale=-2:'min({height},ih)':flags=lanczos");
+        let log = work.join("pass");
+        let rate = format!("{v}k");
+        let mut one = input_of(input);
+        one.extend(argv(&["-map", "0:v:0", "-c:v", "libx264", "-preset", "medium", "-b:v", &rate, "-pass", "1", "-passlogfile"]));
+        one.push(log.clone().into());
+        one.extend(argv(&["-vf", &scale, "-pix_fmt", "yuv420p", "-an", "-f", "null", "-"]));
+        ffmpeg_with(job, base, Some(len), (0.0, 0.4), &one)?;
+        let mut two = input_of(input);
+        two.extend(argv(&["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "medium", "-b:v", &rate, "-pass", "2", "-passlogfile"]));
+        two.push(log.into());
+        two.extend(argv(&["-vf", &scale, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"]));
+        two.push(out.into());
+        ffmpeg_with(job, base, Some(len), (0.4, 1.0), &two)?;
+        if std::fs::metadata(out).map(|m| m.len()).unwrap_or(u64::MAX) <= 10 * 1000 * 1000 {
+            return Ok(());
+        }
+    }
+    Err(format!("“{name}” didn't fit in 10 MB"))
+}
+
+/// a picture's brightness, on white where it's see-through
+fn luma_on_white(img: &image::DynamicImage) -> image::GrayImage {
+    let rgba = img.to_rgba8();
+    image::GrayImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let p = rgba.get_pixel(x, y);
+        let l = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
+        let a = p[3] as u32;
+        image::Luma([((l * a + 255 * (255 - a)) / 255) as u8])
+    })
+}
+
+/// the brightness that splits a picture best into dark and light (Otsu's)
+fn split_level(g: &image::GrayImage) -> u8 {
+    let mut hist = [0u64; 256];
+    for p in g.pixels() {
+        hist[p[0] as usize] += 1;
+    }
+    let total: u64 = hist.iter().sum();
+    let all: f64 = hist.iter().enumerate().map(|(i, n)| i as f64 * *n as f64).sum();
+    let (mut dark_n, mut dark_sum, mut best, mut at) = (0u64, 0f64, 0f64, 128u8);
+    for (i, n) in hist.iter().enumerate() {
+        dark_n += n;
+        if dark_n == 0 || dark_n == total {
+            continue;
+        }
+        dark_sum += i as f64 * *n as f64;
+        let (w0, w1) = (dark_n as f64, (total - dark_n) as f64);
+        let (m0, m1) = (dark_sum / w0, (all - dark_sum) / w1);
+        let between = w0 * w1 * (m0 - m1) * (m0 - m1);
+        if between > best {
+            best = between;
+            at = i as u8;
+        }
+    }
+    at
+}
+
+/// a picture traced: its dark parts as SVG shapes (potrace)
+fn trace(job: &Job, work: &Path, input: &Path, out: &Path, quality: u8) -> Result<(), String> {
+    let mut img = load_image(input, quality)?;
+    if img.width().max(img.height()) > 3000 {
+        img = img.resize(3000, 3000, image::imageops::FilterType::Lanczos3);
+    }
+    let g = luma_on_white(&img);
+    let level = split_level(&g);
+    let (w, h) = g.dimensions();
+    // (a PBM: one bit a dot, set where it's dark)
+    let mut pbm = format!("P4\n{w} {h}\n").into_bytes();
+    let row = w.div_ceil(8) as usize;
+    for y in 0..h {
+        let mut bits = vec![0u8; row];
+        for x in 0..w {
+            if g.get_pixel(x, y)[0] <= level {
+                bits[(x / 8) as usize] |= 0x80 >> (x % 8);
+            }
+        }
+        pbm.extend_from_slice(&bits);
+    }
+    let pbm_path = work.join("in.pbm");
+    std::fs::write(&pbm_path, pbm).map_err(|e| e.to_string())?;
+    let mut c = Command::new("potrace");
+    c.args(["-s", "--turdsize", pick(quality, ["8", "4", "2"]), "-o"]).arg(out).arg(&pbm_path);
+    ops::run(job, &mut c, |_| {})
+}
+
+/// a picture drawn in letters, darker letters for darker parts (as on white paper)
+fn text_art(input: &Path, out: &Path, quality: u8) -> Result<(), String> {
+    let img = load_image(input, quality)?;
+    let cols = pick(quality, [80u32, 120, 160]).min(img.width().max(1));
+    // (a letter is about twice as tall as it's wide)
+    let rows = ((img.height() as f32 / img.width().max(1) as f32) * cols as f32 * 0.5).round().max(1.0) as u32;
+    let g = luma_on_white(&img.resize_exact(cols, rows, image::imageops::FilterType::Triangle));
+    // (light to dark; paper white stays blank, so a picture's background isn't dots)
+    const RAMP: &[u8] = b" .:-=+*#%@";
+    let mut text = String::new();
+    for y in 0..rows {
+        let line: String = (0..cols).map(|x| RAMP[(255 - g.get_pixel(x, y)[0] as usize) * RAMP.len() / 256] as char).collect();
+        text.push_str(line.trim_end());
+        text.push('\n');
+    }
+    std::fs::write(out, text).map_err(|e| e.to_string())
+}
+
+/// JSON, YAML, TOML and CSV into each other, by Python
+const DATA_PY: &str = r#"
+import sys, json, csv
+src, out, a, b = sys.argv[1:5]
+def load():
+    if a == 'json':
+        return json.load(open(src, encoding='utf-8'))
+    if a == 'yaml':
+        import yaml
+        return yaml.safe_load(open(src, encoding='utf-8'))
+    if a == 'toml':
+        import tomllib
+        return tomllib.load(open(src, 'rb'))
+    if a == 'csv':
+        return list(csv.DictReader(open(src, encoding='utf-8', newline='')))
+    sys.exit('Not a data file this reads')
+d = load()
+if b == 'json':
+    json.dump(d, open(out, 'w', encoding='utf-8'), ensure_ascii=False, indent=2, default=str)
+elif b == 'yaml':
+    import yaml
+    yaml.safe_dump(d, open(out, 'w', encoding='utf-8'), allow_unicode=True, sort_keys=False)
+elif b == 'csv':
+    rows = d
+    if isinstance(d, dict):
+        lists = [v for v in d.values() if isinstance(v, list)]
+        rows = lists[0] if len(lists) == 1 else None
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        sys.exit('Only a list of records (each with the same kind of fields) can become a table')
+    keys = []
+    for r in rows:
+        for k in r:
+            if k not in keys:
+                keys.append(k)
+    w = csv.DictWriter(open(out, 'w', encoding='utf-8', newline=''), fieldnames=keys)
+    w.writeheader()
+    for r in rows:
+        w.writerow({k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v for k, v in r.items()})
+"#;
+
+/// a font into another of its formats, by fontTools
+const FONT_PY: &str = r#"
+import sys
+from fontTools.ttLib import TTFont
+src, out, to = sys.argv[1:4]
+f = TTFont(src)
+cff = 'CFF ' in f or 'CFF2' in f
+if to == 'ttf' and cff:
+    sys.exit('This font is drawn with PostScript (CFF) curves: make it an OTF')
+if to == 'otf' and not cff:
+    sys.exit('This font is drawn with TrueType curves: make it a TTF')
+f.flavor = to if to in ('woff', 'woff2') else None
+f.save(out)
+"#;
+
+/// a picture for a whole-set job, read however it can be (ours, else ImageMagick's), as RGB
+fn picture_for_set(work: &Path, src: &Path, i: usize, quality: u8) -> Result<image::DynamicImage, String> {
+    let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let link = work.join(format!("p{i}.{}", ext_of(&name)));
+    std::os::unix::fs::symlink(src, &link).map_err(|e| e.to_string())?;
+    match load_image(&link, quality) {
+        Ok(img) => Ok(img),
+        Err(e) => {
+            // (HEIC, AVIF, RAW…: ImageMagick reads it into a PNG first, when it's here)
+            let Some(m) = tools().magick else { return Err(format!("“{name}”: {e}")) };
+            let png = work.join(format!("p{i}.png"));
+            let ok = Command::new(m).arg(&link).arg(&png).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+            if !ok {
+                return Err(format!("“{name}”: {e}"));
+            }
+            load_image(&png, quality)
+        }
+    }
+}
+
+/// every picture a page of one PDF (written here: a PDF of JPEG pages needs no tool), each page
+/// as wide as A4 (or as A4 is tall, for a wide picture) and as tall as the picture needs
+fn pictures_pdf(job: &Job, work: &Path, sources: &[PathBuf], out: &Path, quality: u8) -> Result<(), String> {
+    use std::io::Write;
+    let n = sources.len();
+    job.total.store(n as u64 * 1000, Ordering::Relaxed);
+    // (objects 1 and 2: the catalogue and the page list; then a page, its drawing and its picture each)
+    let mut objs: Vec<Vec<u8>> = vec![Vec::new(), Vec::new()];
+    let mut kids = Vec::new();
+    for (i, src) in sources.iter().enumerate() {
+        job.check_stop()?;
+        job.note(&src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        job.done.store(i as u64 * 1000, Ordering::Relaxed);
+        let mut img = picture_for_set(work, src, i, quality)?;
+        if img.width().max(img.height()) > 4000 {
+            img = img.resize(4000, 4000, image::imageops::FilterType::Lanczos3);
+        }
+        // (on white, as JPEG keeps no see-through)
+        let rgba = img.to_rgba8();
+        let rgb = image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+            let p = rgba.get_pixel(x, y);
+            let a = p[3] as u32;
+            let f = |c: u8| ((c as u32 * a + 255 * (255 - a)) / 255) as u8;
+            image::Rgb([f(p[0]), f(p[1]), f(p[2])])
+        });
+        let (w, h) = rgb.dimensions();
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, pick(quality, [75, 88, 95])).encode_image(&rgb).map_err(|e| e.to_string())?;
+        let pw = if w > h { 842.0 } else { 595.0 };
+        let ph = pw * h as f64 / w as f64;
+        let (page, draw, pic) = (objs.len() + 1, objs.len() + 2, objs.len() + 3);
+        kids.push(format!("{page} 0 R"));
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.2} {ph:.2}] /Resources << /XObject << /Im0 {pic} 0 R >> >> /Contents {draw} 0 R >>").into_bytes());
+        let ops_text = format!("q {pw:.2} 0 0 {ph:.2} 0 0 cm /Im0 Do Q");
+        objs.push(format!("<< /Length {} >>\nstream\n{ops_text}\nendstream", ops_text.len()).into_bytes());
+        let mut o = format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n", jpg.len()).into_bytes();
+        o.extend_from_slice(&jpg);
+        o.extend_from_slice(b"\nendstream");
+        objs.push(o);
+    }
+    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>".to_vec();
+    objs[1] = format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), kids.len()).into_bytes();
+    let mut pdf: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut at = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        at.push(pdf.len());
+        writeln!(pdf, "{} 0 obj", i + 1).unwrap();
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).unwrap();
+    for a in at {
+        writeln!(pdf, "{a:010} 00000 n ").unwrap();
+    }
+    write!(pdf, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).unwrap();
+    std::fs::write(out, pdf).map_err(|e| e.to_string())
+}
+
+/// the pictures as a video, a few seconds each, fading into one another
+fn slideshow(job: &Job, work: &Path, sources: &[PathBuf], out: &Path, quality: u8) -> Result<(), String> {
+    const EACH: f64 = 3.0;
+    const FADE: f64 = 0.6;
+    if sources.len() > 300 {
+        return Err("That's too many pictures for one slideshow (300 at most)".into());
+    }
+    job.total.store(2000, Ordering::Relaxed);
+    // (each read here first (turned as its camera says, any format we or ImageMagick read), and
+    // given to ffmpeg as a plain PNG no larger than the screen)
+    let mut frames = Vec::new();
+    for (i, src) in sources.iter().enumerate() {
+        job.check_stop()?;
+        job.done.store((i * 1000 / sources.len()) as u64, Ordering::Relaxed);
+        let img = picture_for_set(work, src, i, quality)?;
+        let img = if img.width() > 1920 || img.height() > 1080 { img.resize(1920, 1080, image::imageops::FilterType::Lanczos3) } else { img };
+        let f = work.join(format!("s{i:04}.png"));
+        image::DynamicImage::ImageRgba8(img.to_rgba8()).save_with_format(&f, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        frames.push(f);
+    }
+    let n = frames.len();
+    let mut a = Vec::new();
+    for f in &frames {
+        a.extend(argv(&["-loop", "1", "-t", &format!("{EACH}"), "-framerate", "30"]));
+        a.extend(input_of(f));
+    }
+    let mut graph = String::new();
+    for i in 0..n {
+        graph += &format!("[{i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0x131318,setsar=1,format=yuv420p,fps=30[v{i}];");
+    }
+    let mut last = "v0".to_string();
+    for k in 1..n {
+        graph += &format!("[{last}][v{k}]xfade=transition=fade:duration={FADE}:offset={:.3}[x{k}];", k as f64 * (EACH - FADE));
+        last = format!("x{k}");
+    }
+    graph.pop();
+    a.extend(argv(&["-filter_complex", &graph, "-map", &format!("[{last}]")]));
+    a.extend(argv(&h264_words(tools(), quality)));
+    a.extend(argv(&["-movflags", "+faststart"]));
+    a.push(out.into());
+    let len = n as f64 * EACH - (n.saturating_sub(1)) as f64 * FADE;
+    ffmpeg_with(job, 1000, Some(len), (0.0, 1.0), &a)
+}
+
+// ---- edits and reading text -------------------------------------------------------------------
+
+/// a JPEG's parts before its picture: (marker, the bytes of that part), and where the picture starts
+fn jpeg_parts(b: &[u8]) -> Option<(Vec<(u8, std::ops::Range<usize>)>, usize)> {
+    if b.len() < 4 || b[0] != 0xFF || b[1] != 0xD8 {
+        return None;
+    }
+    let (mut i, mut v) = (2usize, Vec::new());
+    while i + 4 <= b.len() {
+        if b[i] != 0xFF {
+            return None;
+        }
+        let m = b[i + 1];
+        if m == 0xFF {
+            i += 1;
+            continue;
+        }
+        if m == 0xDA {
+            return Some((v, i));
+        }
+        if (0xD0..=0xD7).contains(&m) || m == 0x01 {
+            v.push((m, i..i + 2));
+            i += 2;
+            continue;
+        }
+        let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
+        if len < 2 || i + 2 + len > b.len() {
+            return None;
+        }
+        v.push((m, i..i + 2 + len));
+        i += 2 + len;
+    }
+    None
+}
+
+/// the EXIF orientation (1–8) a JPEG's info says it's turned by; 1 when it says none
+fn jpeg_orientation(b: &[u8]) -> u16 {
+    exif_orientation_at(b).map(|(v, _, _)| v).unwrap_or(1)
+}
+
+/// where in a JPEG its orientation is: (the value, where its two bytes are, big-endian?)
+fn exif_orientation_at(b: &[u8]) -> Option<(u16, usize, bool)> {
+    let (parts, _) = jpeg_parts(b)?;
+    for (m, r) in parts {
+        if m != 0xE1 || r.len() < 18 || &b[r.start + 4..r.start + 10] != b"Exif\0\0" {
+            continue;
+        }
+        let tiff = r.start + 10;
+        let be = match &b[tiff..tiff + 2] {
+            b"MM" => true,
+            b"II" => false,
+            _ => return None,
+        };
+        let u16_at = |at: usize| -> Option<u16> { let x = b.get(at..at + 2)?; Some(if be { u16::from_be_bytes([x[0], x[1]]) } else { u16::from_le_bytes([x[0], x[1]]) }) };
+        let u32_at = |at: usize| -> Option<u32> { let x = b.get(at..at + 4)?; Some(if be { u32::from_be_bytes([x[0], x[1], x[2], x[3]]) } else { u32::from_le_bytes([x[0], x[1], x[2], x[3]]) }) };
+        let ifd = tiff + u32_at(tiff + 4)? as usize;
+        let n = u16_at(ifd)? as usize;
+        for k in 0..n {
+            let e = ifd + 2 + k * 12;
+            if e + 12 > r.end {
+                return None;
+            }
+            if u16_at(e)? == 0x0112 {
+                return Some((u16_at(e + 8)?, e + 8, be));
+            }
+        }
+    }
+    None
+}
+
+/// a picture whose info says to show it turned or mirrored
+fn turned_by_info(b: &[u8]) -> bool {
+    use image::ImageDecoder;
+    let Ok(r) = image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format() else { return false };
+    r.into_decoder().ok().and_then(|mut d| d.orientation().ok()).is_some_and(|o| o != image::metadata::Orientation::NoTransforms)
+}
+
+/// a JPEG's info told it's no longer turned (its picture has been turned instead)
+fn jpeg_upright(b: &mut [u8]) {
+    if let Some((_, at, be)) = exif_orientation_at(b) {
+        let v = if be { 1u16.to_be_bytes() } else { 1u16.to_le_bytes() };
+        b[at..at + 2].copy_from_slice(&v);
+    }
+    exif_after_turn(b);
+}
+
+/// a turned JPEG's info made to fit it: its small preview (the second IFD) let go of, as it still
+/// faced the old way, and the width and height it says made the picture's own (#517)
+fn exif_after_turn(b: &mut [u8]) {
+    let dims = image::ImageReader::new(std::io::Cursor::new(&*b)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+    let Some((parts, _)) = jpeg_parts(b) else { return };
+    let Some(r) = parts.into_iter().find(|(m, r)| *m == 0xE1 && r.len() >= 18 && &b[r.start + 4..r.start + 10] == b"Exif\0\0").map(|x| x.1) else { return };
+    let tiff = r.start + 10;
+    let be = match &b[tiff..tiff + 2] {
+        b"MM" => true,
+        b"II" => false,
+        _ => return,
+    };
+    let u16_at = |b: &[u8], at: usize| -> Option<u16> { let x = b.get(at..at + 2)?; Some(if be { u16::from_be_bytes([x[0], x[1]]) } else { u16::from_le_bytes([x[0], x[1]]) }) };
+    let u32_at = |b: &[u8], at: usize| -> Option<u32> { let x = b.get(at..at + 4)?; Some(if be { u32::from_be_bytes([x[0], x[1], x[2], x[3]]) } else { u32::from_le_bytes([x[0], x[1], x[2], x[3]]) }) };
+    let put32 = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&if be { v.to_be_bytes() } else { v.to_le_bytes() });
+    let Some(ifd) = u32_at(b, tiff + 4).map(|o| tiff + o as usize) else { return };
+    let Some(n) = u16_at(b, ifd).map(|n| n as usize) else { return };
+    let next = ifd + 2 + n * 12;
+    if next + 4 > r.end {
+        return;
+    }
+    put32(b, next, 0);
+    // (the Exif part's PixelXDimension and PixelYDimension)
+    let Some((w, h)) = dims else { return };
+    let sub = (0..n).map(|k| ifd + 2 + k * 12).find(|e| u16_at(b, *e) == Some(0x8769)).and_then(|e| u32_at(b, e + 8)).map(|o| tiff + o as usize);
+    let Some(sub) = sub else { return };
+    let Some(m) = u16_at(b, sub).map(|n| n as usize) else { return };
+    for k in 0..m {
+        let e = sub + 2 + k * 12;
+        if e + 12 > r.end {
+            return;
+        }
+        let v = match u16_at(b, e) {
+            Some(0xA002) => w,
+            Some(0xA003) => h,
+            _ => continue,
+        };
+        match u16_at(b, e + 2) {
+            Some(3) => {
+                let x = v.min(u16::MAX as u32) as u16;
+                b[e + 8..e + 10].copy_from_slice(&if be { x.to_be_bytes() } else { x.to_le_bytes() });
+            }
+            Some(4) => put32(b, e + 8, v),
+            _ => {}
+        }
+    }
+}
+
+/// a JPEG without its EXIF (camera, place, dates), XMP, IPTC and comments; its colours (ICC) kept
+fn jpeg_clean(b: &[u8]) -> Option<Vec<u8>> {
+    let (parts, pic) = jpeg_parts(b)?;
+    let mut out = b[..2].to_vec();
+    for (m, r) in parts {
+        if !matches!(m, 0xE1 | 0xED | 0xFE) {
+            out.extend_from_slice(&b[r]);
+        }
+    }
+    out.extend_from_slice(&b[pic..]);
+    Some(out)
+}
+
+/// a PNG without its EXIF, text (where the camera or app wrote things) and time
+fn png_clean(b: &[u8]) -> Option<Vec<u8>> {
+    if b.len() < 8 || &b[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let (mut i, mut out) = (8usize, b[..8].to_vec());
+    while i + 12 <= b.len() {
+        let len = u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
+        let end = i.checked_add(12 + len).filter(|e| *e <= b.len())?;
+        let kind = &b[i + 4..i + 8];
+        if !matches!(kind, b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt" | b"tIME") {
+            out.extend_from_slice(&b[i..end]);
+        }
+        i = end;
+    }
+    Some(out)
+}
+
+/// a WebP without its EXIF and XMP
+fn webp_clean(b: &[u8]) -> Option<Vec<u8>> {
+    if b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"WEBP" {
+        return None;
+    }
+    let (mut i, mut out) = (12usize, b[..12].to_vec());
+    while i + 8 <= b.len() {
+        let len = u32::from_le_bytes([b[i + 4], b[i + 5], b[i + 6], b[i + 7]]) as usize;
+        let end = (i + 8 + len + (len & 1)).min(b.len());
+        let kind = &b[i..i + 4];
+        if kind != b"EXIF" && kind != b"XMP " {
+            let at = out.len();
+            out.extend_from_slice(&b[i..end]);
+            if kind == b"VP8X" && out.len() > at + 8 {
+                out[at + 8] &= !(0x08 | 0x04);
+            }
+        }
+        i = end;
+    }
+    let size = (out.len() - 8) as u32;
+    out[4..8].copy_from_slice(&size.to_le_bytes());
+    Some(out)
+}
+
+/// how a JPEG's picture is to be turned to stand as it's seen, then turned right or left once
+/// more: jpegtran's words for that (None: as it is)
+fn jpeg_turn_words(orientation: u16, right: Option<bool>) -> Option<&'static str> {
+    // (an orientation as "mirrored first?, then quarters turned right")
+    let (mut q, flip) = match orientation {
+        2 => (0, true),
+        3 => (2, false),
+        4 => (2, true),
+        5 => (3, true),
+        6 => (1, false),
+        7 => (1, true),
+        8 => (3, false),
+        _ => (0, false),
+    };
+    q = (q + match right { Some(true) => 1, Some(false) => 3, None => 0 }) % 4;
+    match (q, flip) {
+        (0, false) => None,
+        (1, false) => Some("-rotate 90"),
+        (2, false) => Some("-rotate 180"),
+        (3, false) => Some("-rotate 270"),
+        (0, true) => Some("-flip horizontal"),
+        (1, true) => Some("-transverse"),
+        (2, true) => Some("-flip vertical"),
+        _ => Some("-transpose"),
+    }
+}
+
+/// a JPEG turned with nothing lost (jpegtran), its info then told it's upright; false: it couldn't
+/// be (no jpegtran, or a size that won't turn without cutting an edge)
+fn jpeg_turn_lossless(job: &Job, input: &Path, out: &Path, words: &str) -> bool {
+    if !tools().jpegtran {
+        return false;
+    }
+    let mut c = Command::new("jpegtran");
+    c.args(["-copy", "all", "-perfect"]).args(words.split(' ')).arg("-outfile").arg(out).arg(input);
+    if ops::run(job, &mut c, |_| {}).is_err() {
+        let _ = std::fs::remove_file(out);
+        return false;
+    }
+    match std::fs::read(out) {
+        Ok(mut b) => {
+            jpeg_upright(&mut b);
+            std::fs::write(out, b).is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
+/// a WebP that moves, or a TIFF with more than one page (or one that can't be read that far):
+/// turned, only one picture of it would be kept (#514)
+fn many_pictures(b: &[u8], from: &str) -> bool {
+    match from {
+        // (VP8X's flags: the animation bit)
+        "webp" => b.len() > 21 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" && &b[12..16] == b"VP8X" && b[20] & 0x02 != 0,
+        "tif" | "tiff" => {
+            let le = match b.get(0..2) {
+                Some(b"II") => true,
+                Some(b"MM") => false,
+                _ => return true,
+            };
+            let u16_at = |i: usize| b.get(i..i + 2).map(|x| if le { u16::from_le_bytes([x[0], x[1]]) } else { u16::from_be_bytes([x[0], x[1]]) });
+            let u32_at = |i: usize| b.get(i..i + 4).map(|x| if le { u32::from_le_bytes([x[0], x[1], x[2], x[3]]) } else { u32::from_be_bytes([x[0], x[1], x[2], x[3]]) });
+            if u16_at(2) != Some(42) {
+                return true;
+            }
+            let Some(first) = u32_at(4).map(|x| x as usize) else { return true };
+            let Some(n) = u16_at(first).map(|x| x as usize) else { return true };
+            u32_at(first + 2 + 12 * n).is_none_or(|next| next != 0)
+        }
+        _ => false,
+    }
+}
+
+/// a picture turned a quarter, in its own format
+fn turn_picture(job: &Job, input: &Path, from: &str, out: &Path, right: bool, quality: u8) -> Result<(), String> {
+    if (from == "webp" || from == "tif" || from == "tiff") && many_pictures(&std::fs::read(input).map_err(|e| e.to_string())?, from) {
+        return Err(if from == "webp" { "It moves (an animated WebP): turned, only one picture of it would be kept, so it was left as it is".to_string() } else { "It has more than one page: turned, only the first would be kept, so it was left as it is".to_string() });
+    }
+    if from == "jpg" || from == "jpeg" {
+        let b = std::fs::read(input).map_err(|e| e.to_string())?;
+        if let Some(words) = jpeg_turn_words(jpeg_orientation(&b), Some(right)) {
+            if jpeg_turn_lossless(job, input, out, words) {
+                return Ok(());
+            }
+        }
+        // (else drawn again, as good as JPEG keeps it, with its info (now upright) kept)
+        let img = load_image(input, 2)?;
+        let img = if right { img.rotate90() } else { img.rotate270() };
+        let mut enc = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut enc, 95).encode_image(&img.to_rgb8()).map_err(|e| e.to_string())?;
+        let mut keep: Vec<u8> = enc[..2].to_vec();
+        if let Some((parts, _)) = jpeg_parts(&b) {
+            for (m, r) in parts {
+                if m == 0xE1 || m == 0xE2 {
+                    keep.extend_from_slice(&b[r]);
+                }
+            }
+        }
+        keep.extend_from_slice(&enc[2..]);
+        jpeg_upright(&mut keep);
+        return std::fs::write(out, keep).map_err(|e| e.to_string());
+    }
+    let img = load_image(input, quality)?;
+    let img = if right { img.rotate90() } else { img.rotate270() };
+    save_image(img, out, from, 2)
+}
+
+/// a picture, a song or a video without the info written into it
+fn clean_file(job: &Job, base: u64, input: &Path, from: &str, out: &Path, name: &str) -> Result<(), String> {
+    let kind = mime::kind_of(mime::db().of_name(name));
+    if kind == Kind::Audio || kind == Kind::Video {
+        if is_a_list(input) {
+            return Err("That is a list of other files, not a recording".into());
+        }
+        let mut a = input_of(input);
+        a.extend(argv(&["-map", "0", "-map_metadata", "-1", "-map_chapters", "-1", "-c", "copy", "-fflags", "+bitexact"]));
+        a.push(out.into());
+        return ffmpeg_with(job, base, duration(input), (0.0, 1.0), &a);
+    }
+    let b = std::fs::read(input).map_err(|e| e.to_string())?;
+    let clean = match from {
+        "jpg" | "jpeg" => {
+            // (a photo stood upright by its info is turned for real first: else, without it, it lies on its side)
+            let src = match jpeg_turn_words(jpeg_orientation(&b), None) {
+                Some(words) => {
+                    let upright = out.with_extension("upright.jpg");
+                    if jpeg_turn_lossless(job, input, &upright, words) {
+                        let u = std::fs::read(&upright).map_err(|e| e.to_string())?;
+                        let _ = std::fs::remove_file(&upright);
+                        u
+                    } else {
+                        let img = load_image(input, 2)?;
+                        let mut enc = Vec::new();
+                        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut enc, 95).encode_image(&img.to_rgb8()).map_err(|e| e.to_string())?;
+                        enc
+                    }
+                }
+                None => b,
+            };
+            jpeg_clean(&src)
+        }
+        // (one stood upright by its info is drawn upright first, then cleaned: without the info, it
+        // lay on its side (#516))
+        "png" | "webp" if turned_by_info(&b) => {
+            if from == "webp" && many_pictures(&b, from) {
+                return Err("It moves (an animated WebP) and its info turns it: without it, it would lie on its side, so it was left as it is".into());
+            }
+            save_image(load_image(input, 2)?, out, from, 2)?;
+            let again = std::fs::read(out).map_err(|e| e.to_string())?;
+            if from == "png" { png_clean(&again) } else { webp_clean(&again) }
+        }
+        "png" => png_clean(&b),
+        "webp" => webp_clean(&b),
+        _ => None,
+    };
+    std::fs::write(out, clean.ok_or_else(|| format!("“{name}” isn't a picture this can read"))?).map_err(|e| e.to_string())
+}
+
+/// ffmpeg's sound settings for a file of this kind, kept as close to it as can be
+fn sound_codec_for(ext: &str, quality: u8) -> Vec<String> {
+    match ext {
+        "mp4" | "m4v" | "mov" | "mkv" | "m4a" | "aac" => ["-c:a", "aac", "-b:a", pick(quality, ["160k", "192k", "256k"])].map(s).to_vec(),
+        "webm" | "opus" => ["-c:a", "libopus", "-b:a", pick(quality, ["128k", "160k", "192k"])].map(s).to_vec(),
+        // (the codec part of converting to it: its streams are picked by the caller)
+        _ => {
+            let a = audio_args(ext, quality, false);
+            let at = a.iter().position(|w| w == "-c:a").unwrap_or(a.len());
+            a[at..].to_vec()
+        }
+    }
+}
+
+/// a song or video cut to its part from..to (seconds), or its loudness evened out
+fn trim_or_even(job: &Job, base: u64, input: &Path, from: &str, out: &Path, cut: Option<(f64, f64)>, quality: u8) -> Result<(), String> {
+    if is_a_list(input) {
+        return Err("That is a list of other files, not a recording".into());
+    }
+    let len = duration(input);
+    let mut a: Vec<std::ffi::OsString> = Vec::new();
+    let mut part = len;
+    if let Some((s, e)) = cut {
+        // (an end not given (its length couldn't be read): to the end (#523))
+        a.extend(argv(&["-ss", &format!("{s:.3}")]));
+        if e.is_finite() {
+            a.extend(argv(&["-to", &format!("{e:.3}")]));
+            part = Some(e - s);
+        } else {
+            part = len.map(|l| l - s);
+        }
+    }
+    a.extend(input_of(input));
+    let video = mime::kind_of(mime::db().of_name(&format!("x.{from}"))) == Kind::Video;
+    if video {
+        // (every camera angle and every sound track kept, not the first only (#524); a cover
+        // picture (0:v, not 0:V) isn't drawn again as a video)
+        a.extend(argv(&["-map", "0:V", "-map", "0:a?", "-map", "0:s?"]));
+        if cut.is_some() {
+            // (cut exactly where asked: drawn again, in its own kind of video)
+            match from {
+                "webm" => a.extend(argv(&["-c:v", "libvpx-vp9", "-crf", pick(quality, ["38", "32", "24"]), "-b:v", "0", "-row-mt", "1"])),
+                "avi" => a.extend(argv(&["-c:v", "mpeg4", "-q:v", pick(quality, ["8", "5", "2"])])),
+                _ => {
+                    a.extend(argv(&h264_words(tools(), quality)));
+                    if ["mp4", "m4v", "mov"].contains(&from) {
+                        a.extend(argv(&["-movflags", "+faststart"]));
+                    }
+                }
+            }
+            a.extend(argv(&["-c:s", "copy"]));
+        } else {
+            a.extend(argv(&["-c:v", "copy", "-c:s", "copy"]));
+        }
+        a.extend(sound_codec_for(from, quality).iter().map(std::ffi::OsString::from));
+    } else {
+        a.extend(argv(&["-map", "0:a", "-map", "0:v?", "-c:v", "copy"]));
+        a.extend(sound_codec_for(from, quality).iter().map(std::ffi::OsString::from));
+    }
+    if cut.is_none() {
+        a.extend(argv(&["-af", "loudnorm=I=-14:TP=-1.5:LRA=11"]));
+    }
+    a.push(out.into());
+    ffmpeg_with(job, base, part, (0.0, 1.0), &a)
+}
+
+/// the words in a picture, or in each page of a PDF, read by tesseract in the system's language
+/// (and English) where its data is there
+fn ocr(job: &Job, base: u64, work: &Path, input: &Path, from: &str, out: &Path, quality: u8) -> Result<(), String> {
+    let t = tools();
+    let want = match lang_code().as_str() {
+        "es" => "spa", "de" => "deu", "fr" => "fra", "it" => "ita", "pt" => "por", "nl" => "nld", "pl" => "pol", "cs" => "ces",
+        "el" => "ell", "ja" => "jpn", "ko" => "kor", "zh" => "chi_sim", "ro" => "ron", "tr" => "tur", "uk" => "ukr", "ru" => "rus",
+        _ => "eng",
+    };
+    let mut langs: Vec<&str> = [want, "eng"].into_iter().filter(|l| t.ocr_langs.iter().any(|x| x == l)).collect();
+    langs.dedup();
+    if langs.is_empty() {
+        langs.push(t.ocr_langs.first().map(String::as_str).unwrap_or("eng"));
+    }
+    let langs = langs.join("+");
+    let pages: Vec<PathBuf> = if from == "pdf" {
+        if !t.pdftoppm {
+            return Err("Reading a PDF's pages needs poppler (pdftoppm)".into());
+        }
+        let mut c = Command::new("pdftoppm");
+        c.args(["-r", "300", "-gray", "-png"]).arg(input).arg(work.join("page"));
+        ops::run(job, &mut c, |_| {})?;
+        let mut v: Vec<PathBuf> = std::fs::read_dir(work).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("page"))).collect();
+        v.sort_by(|a, b| natural_key(a).cmp(&natural_key(b)));
+        v
+    } else {
+        // (read here first: turned as the camera says, any format; tesseract gets a plain PNG)
+        let png = work.join("page.png");
+        image::DynamicImage::ImageRgb8(load_image(input, quality)?.to_rgb8()).save_with_format(&png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        vec![png]
+    };
+    let mut text = String::new();
+    for (i, p) in pages.iter().enumerate() {
+        job.check_stop()?;
+        job.done.store(base + (i * 1000 / pages.len().max(1)) as u64, Ordering::Relaxed);
+        let mut c = Command::new("tesseract");
+        c.arg(p).arg(work.join("read")).args(["-l", &langs]);
+        ops::run(job, &mut c, |_| {})?;
+        let got = std::fs::read_to_string(work.join("read.txt")).unwrap_or_default();
+        if i > 0 {
+            text.push_str("\n\n");
+        }
+        text.push_str(got.trim_end());
+    }
+    if text.trim().is_empty() {
+        return Err("No words could be read in it".into());
+    }
+    text.push('\n');
+    std::fs::write(out, text).map_err(|e| e.to_string())
+}
+
+/// the system's language, as two letters ("es"); "zh" for Chinese
+fn lang_code() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|v| !v.is_empty() && v != "C" && v != "POSIX")
+        .map(|v| v.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_lowercase())
+        .unwrap_or_else(|| "en".into())
+}
+
+/// a name's numbers in order: page-2 before page-10
+fn natural_key(p: &Path) -> (usize, String) {
+    let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let digits: String = n.chars().filter(|c| c.is_ascii_digit()).collect();
+    (digits.len(), digits)
+}
+
+/// a picture made small enough to send: at most 2048 across, a JPG
+fn shrink(input: &Path, out: &Path, quality: u8) -> Result<(), String> {
+    let img = load_image(input, 2)?;
+    let img = if img.width().max(img.height()) > 2048 { img.resize(2048, 2048, image::imageops::FilterType::Lanczos3) } else { img };
+    let rgba = img.to_rgba8();
+    let rgb = image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let p = rgba.get_pixel(x, y);
+        let a = p[3] as u32;
+        let f = |c: u8| ((c as u32 * a + 255 * (255 - a)) / 255) as u8;
+        image::Rgb([f(p[0]), f(p[1]), f(p[2])])
+    });
+    let mut enc = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut enc, pick(quality, [72, 80, 88])).encode_image(&rgb).map_err(|e| e.to_string())?;
+    std::fs::write(out, enc).map_err(|e| e.to_string())
+}
+
 /// one file converted; the result's path. `base`: where this file's share of the job's bar starts
 fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, dest: &Path) -> Result<PathBuf, String> {
     let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     job.note(&name);
     let (stem, _) = util::split_ext(&name);
     let from = ext_of(&name);
-    let to = target.ext.as_str();
-    let final_name = format!("{stem}.{to}");
+    // (an edit keeps the file's own kind)
+    let to = if target.ext.is_empty() { from.as_str() } else { target.ext.as_str() };
+    // (what's made from a file, not the file in another format, says so in its name)
+    let more = match &target.how {
+        How::Small => " (small)",
+        How::Sheet => " (contact sheet)",
+        How::Still => " (middle)",
+        How::TextArt => " (text art)",
+        How::SongVideo(Look::Wave) => " (waveform)",
+        How::SongVideo(Look::Visual) => " (visualiser)",
+        How::Shrink => " (small)",
+        How::Trim(..) => " (trimmed)",
+        How::Even => " (even)",
+        _ => "",
+    };
+    let final_name = format!("{stem}{more}.{to}");
     if let How::Custom(cmd) = &target.how {
         // (your own command gets the real names: a work folder first, so a half-made file never shows)
         let work = WorkDir::new(dest)?;
@@ -667,12 +1948,168 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
                 _ => keep(&pages, dest, &format!("{stem} ({to})")),
             };
         }
-        How::Pack | How::Repack | How::Custom(_) => unreachable!(),
+        How::SongVideo(look) => song_video(job, base, &work.0, &input, src, *look, &out, quality)?,
+        How::Small => small_video(job, base, &work.0, &input, &name, &out)?,
+        How::AnimWebp => {
+            if is_a_list(&input) {
+                return Err("That is a list of other files, not a recording".into());
+            }
+            let (fps, w) = pick(quality, [(10, 360), (12, 480), (15, 640)]);
+            let mut a = input_of(&input);
+            a.extend(argv(&["-vf", &format!("fps={fps},scale='min({w},iw)':-2:flags=lanczos"), "-c:v", "libwebp_anim", "-loop", "0", "-quality", pick(quality, ["60", "75", "90"]), "-an"]));
+            a.push(out.clone().into());
+            ffmpeg_with(job, base, duration(&input), (0.0, 1.0), &a)?;
+        }
+        How::Still => {
+            if is_a_list(&input) {
+                return Err("That is a list of other files, not a recording".into());
+            }
+            let at = duration(&input).map_or(0.0, |d| d / 2.0);
+            let mut a = argv(&["-ss", &format!("{at:.3}")]);
+            a.extend(input_of(&input));
+            a.extend(argv(&["-frames:v", "1", "-update", "1"]));
+            a.push(out.clone().into());
+            ffmpeg_with(job, base, None, (0.0, 1.0), &a)?;
+        }
+        How::Sheet => {
+            if is_a_list(&input) {
+                return Err("That is a list of other files, not a recording".into());
+            }
+            let rate = duration(&input).map_or("1/10".to_string(), |d| format!("{:.6}", 16.0 / d.max(0.1)));
+            let mut a = input_of(&input);
+            a.extend(argv(&["-vf", &format!("fps={rate},scale=480:-2,tile=4x4:padding=8:margin=8:color=0x131318"), "-frames:v", "1", "-update", "1", "-q:v", "3"]));
+            a.push(out.clone().into());
+            ffmpeg_with(job, base, None, (0.0, 1.0), &a)?;
+        }
+        How::Seconds => {
+            if is_a_list(&input) {
+                return Err("That is a list of other files, not a recording".into());
+            }
+            let frames = work.0.join("frames");
+            std::fs::create_dir(&frames).map_err(|e| e.to_string())?;
+            let mut a = input_of(&input);
+            a.extend(argv(&["-vf", "fps=1", "-q:v", "3"]));
+            a.push(frames.join("%05d.jpg").into());
+            ffmpeg_with(job, base, duration(&input), (0.0, 1.0), &a)?;
+            if std::fs::read_dir(&frames).map_err(|e| e.to_string())?.next().is_none() {
+                return Err(format!("“{name}” has no pictures in it"));
+            }
+            return keep(&frames, dest, &format!("{stem} (every second)"));
+        }
+        How::SubsOut => {
+            if is_a_list(&input) {
+                return Err("That is a list of other files, not a recording".into());
+            }
+            // (which subtitles it has, asked first: ffmpeg's own word for none is "Invalid argument")
+            let kinds = Command::new("ffprobe")
+                .args(["-v", "error", "-protocol_whitelist", "file", "-select_streams", "s", "-show_entries", "stream=codec_name", "-of", "csv=p=0"])
+                .arg(&input)
+                .stderr(std::process::Stdio::null())
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            const PICTURES: &[&str] = &["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"];
+            let Some(at) = kinds.iter().position(|k| !PICTURES.contains(&k.as_str())) else {
+                return Err(if kinds.is_empty() { format!("“{name}” has no subtitles in it") } else { format!("“{name}”'s subtitles are pictures, not text: they can't become an SRT") });
+            };
+            let mut a = input_of(&input);
+            a.extend(argv(&["-map", &format!("0:s:{at}"), "-c:s", "srt"]));
+            a.push(out.clone().into());
+            ffmpeg_with(job, base, None, (0.0, 1.0), &a)?;
+        }
+        How::Subs => {
+            let mut a = input_of(&input);
+            a.push(out.clone().into());
+            ffmpeg_with(job, base, None, (0.0, 1.0), &a)?;
+        }
+        How::Data => {
+            let mut c = Command::new("python3");
+            c.args(["-I", "-c", DATA_PY]).arg(&input).arg(&out).args([from.as_str(), to]);
+            ops::run(job, &mut c, |_| {})?;
+        }
+        How::Font => {
+            let mut c = Command::new("python3");
+            c.args(["-I", "-c", FONT_PY]).arg(&input).arg(&out).arg(to);
+            ops::run(job, &mut c, |_| {})?;
+        }
+        How::Ebook => {
+            let mut c = Command::new("ebook-convert");
+            c.arg(&input).arg(&out);
+            ops::run(job, &mut c, |_| {})?;
+        }
+        How::Ocr => ocr(job, base, &work.0, &input, &from, &out, quality)?,
+        How::SplitPdf => {
+            let pages = work.0.join("pages");
+            std::fs::create_dir(&pages).map_err(|e| e.to_string())?;
+            let mut c = Command::new("pdfseparate");
+            c.arg(&input).arg(pages.join(format!("{stem} - page %d.pdf")));
+            ops::run(job, &mut c, |_| {})?;
+            return keep(&pages, dest, &format!("{stem} (pages)"));
+        }
+        How::Turn(right) => turn_picture(job, &input, &from, &out, *right, quality)?,
+        How::Clean => clean_file(job, base, &input, &from, &out, &name)?,
+        How::Shrink => shrink(&input, &out, quality)?,
+        How::Trim(a, b) => trim_or_even(job, base, &input, &from, &out, Some((*a, *b)), quality)?,
+        How::Even => trim_or_even(job, base, &input, &from, &out, None, quality)?,
+        How::Trace => trace(job, &work.0, &input, &out, quality)?,
+        How::TextArt => text_art(&input, &out, quality)?,
+        How::Pack | How::Repack | How::Custom(_) | How::Together(_) | How::MergePdf => unreachable!(),
     }
     if !out.is_file() {
         return Err(format!("“{name}” couldn't be converted"));
     }
+    if target.how.in_place() {
+        return Ok(replace_with(job, src, &out)?.0);
+    }
     keep(&out, dest, &final_name)
+}
+
+/// a file changed in place: the new one takes its name (and its rights), the old one goes to the
+/// trash. (where it is, the old one in the trash, its trash record)
+fn replace_with(job: &Job, src: &Path, new: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    use std::os::unix::fs::PermissionsExt;
+    job.check_stop()?;
+    // (a link: the file it points to is the one changed, and the link stays a link: it was put in
+    // the trash and a plain file left in its place, no longer the target's (#518))
+    let (real, asked);
+    asked = src.to_path_buf();
+    let src = if std::fs::symlink_metadata(src).is_ok_and(|m| m.file_type().is_symlink()) {
+        real = std::fs::canonicalize(src).map_err(|e| format!("What the link points to isn't there: {e}"))?;
+        real.as_path()
+    } else {
+        src
+    };
+    // (the new one beside it first: the same drive, so the last step is one rename)
+    let next = util::unique(src.parent().ok_or("No folder")?, ".strata-new");
+    if let Err(e) = std::fs::copy(new, &next) {
+        // (a copy cut short (the drive full) isn't left behind, hidden (#520))
+        let _ = std::fs::remove_file(&next);
+        return Err(e.to_string());
+    }
+    if let Ok(m) = std::fs::metadata(src) {
+        let _ = std::fs::set_permissions(&next, std::fs::Permissions::from_mode(m.permissions().mode() & 0o7777));
+    }
+    let (in_trash, record, _) = match ops::trash_one(src) {
+        Ok(x) => x,
+        Err(e) => {
+            let _ = std::fs::remove_file(&next);
+            return Err(e);
+        }
+    };
+    if let Err(e) = std::fs::rename(&next, src) {
+        let _ = std::fs::remove_file(&next);
+        // (put back as it was; its trash record kept when it couldn't be, so it can still be put
+        // back from the trash, and where it is said (#519))
+        return Err(match std::fs::rename(&in_trash, src) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&record);
+                e.to_string()
+            }
+            Err(_) => format!("{e}. The old one is in the trash ({}): put it back from there", util::tilde(&in_trash)),
+        });
+    }
+    job.replaced.lock().unwrap().push((src.to_path_buf(), in_trash.clone(), record.clone()));
+    Ok((asked, in_trash, record))
 }
 
 /// "./name": a name no tool can take for an option (-x) or a list (@x)
@@ -686,17 +2123,18 @@ fn safe(name: &std::ffi::OsStr) -> std::ffi::OsString {
 fn pack(job: &Job, cwd: &Path, names: &[std::ffi::OsString], out: &Path, ext: &str, quality: u8) -> Result<(), String> {
     let t = tools();
     let args: Vec<std::ffi::OsString> = names.iter().map(|n| safe(n)).collect();
-    let percent = |line: &str| {
-        if let Some(p) = line.split('%').next().and_then(|p| p.trim().parse::<u64>().ok()).filter(|_| line.contains('%')) {
-            job.total.store(1000, Ordering::Relaxed);
-            job.done.store(p.min(100) * 10, Ordering::Relaxed);
-        }
-    };
+    // (how much there is to pack: 7z says how far it is itself, the others are watched reading)
+    let all: Vec<PathBuf> = names.iter().map(|n| cwd.join(n)).collect();
+    let (bytes, _, _) = ops::measure(&all, &job.cancel);
+    // (its count is of the files it has read, well ahead of what is packed: not taken for files done)
+    let percent = |line: &str| seven_says(job, line, bytes, false);
+    let mut gauge = ops::Gauge::Reads(bytes);
     let mut c;
     match ext {
         "zip" | "7z" if t.sevenz.is_some() => {
             c = Command::new(t.sevenz.unwrap());
             c.args(["a", if ext == "zip" { "-tzip" } else { "-t7z" }, pick(quality, ["-mx=1", "-mx=5", "-mx=9"]), "-bsp1", "-bso0", "-y"]).arg(out).args(&args);
+            gauge = ops::Gauge::None;
         }
         "zip" if t.zip => {
             c = Command::new("zip");
@@ -723,21 +2161,54 @@ fn pack(job: &Job, cwd: &Path, names: &[std::ffi::OsString], out: &Path, ext: &s
         }
     }
     c.current_dir(cwd);
-    ops::run(job, &mut c, percent)
+    ops::run_gauged(job, &mut c, gauge, percent)
+}
+
+/// a line of 7z's progress (" 45% 12 - folder/file"): the percent, the files so far, the one it is on
+fn seven_line(line: &str) -> Option<(u64, Option<u64>, Option<&str>)> {
+    let (p, rest) = line.split_once('%')?;
+    let p = p.trim().parse::<u64>().ok()?.min(100);
+    let mut it = rest.trim().splitn(3, ' ');
+    let files = it.next().and_then(|n| n.parse::<u64>().ok());
+    let name = match (files, it.next(), it.next()) {
+        (Some(_), Some(sign), Some(name)) if sign.len() == 1 => Some(name.trim()).filter(|n| !n.is_empty()),
+        _ => None,
+    };
+    Some((p, files, name))
+}
+
+/// …taken up by the job: how far (in bytes of `size` when that is known, else a share), the
+/// files so far (unpacking: `counts`), the one it is on
+fn seven_says(job: &Job, line: &str, size: u64, counts: bool) {
+    let Some((p, files, name)) = seven_line(line) else { return };
+    if size > 0 {
+        job.count_in(ops::Unit::Bytes);
+        job.total.store(size, Ordering::Relaxed);
+        job.done.store((size as f64 * p as f64 / 100.0) as u64, Ordering::Relaxed);
+    } else {
+        job.total.store(1000, Ordering::Relaxed);
+        job.done.store(p * 10, Ordering::Relaxed);
+    }
+    if let Some(f) = files.filter(|_| counts) {
+        job.items_done.store(f, Ordering::Relaxed);
+    }
+    if let Some(n) = name.and_then(|n| n.rsplit('/').next()) {
+        job.note(n);
+    }
 }
 
 /// an archive unpacked into the folder `into` (which exists and is empty)
-fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
+pub fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
     let t = tools();
     let name = archive.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     let ext = ext_of(&name);
     let tarred = ext.starts_with("tar") || ["tbz2", "txz", "tzst", "tbz"].contains(&ext.as_str());
-    let percent = |line: &str| {
-        if let Some(p) = line.split('%').next().and_then(|p| p.trim().parse::<u64>().ok()).filter(|_| line.contains('%')) {
-            job.total.store(1000, Ordering::Relaxed);
-            job.done.store(p.min(100) * 10, Ordering::Relaxed);
-        }
-    };
+    // (7z says how far it is itself; the others are watched: how far into the archive they have
+    // read, and the files they have made)
+    let size = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    let percent = |line: &str| seven_says(job, line, size, true);
+    let mut gauge = ops::Gauge::File(archive, into);
+    job.items_done.store(0, Ordering::Relaxed);
     let mut c;
     if tarred && t.tar.is_some() {
         c = Command::new(t.tar.unwrap());
@@ -754,6 +2225,7 @@ fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
         let mut o = std::ffi::OsString::from("-o");
         o.push(into);
         c.args(["x", "-y", "-bsp1", "-bso0", "-p"]).arg(o).arg(archive);
+        gauge = ops::Gauge::None;
     } else if ext == "zip" && t.unzip {
         c = Command::new("unzip");
         c.arg("-q").arg(archive).arg("-d").arg(into);
@@ -763,7 +2235,7 @@ fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
     } else {
         return Err("Opening this archive needs 7z".into());
     }
-    ops::run(job, &mut c, percent)
+    ops::run_gauged(job, &mut c, gauge, percent)
 }
 
 /// whether a 7z is the old p7zip (16.02 and before), asked once
@@ -789,7 +2261,8 @@ fn archive_stem(name: &str) -> String {
 pub fn extract(ctx: &egui::Context, archives: Vec<PathBuf>, dest: PathBuf) -> JobRef {
     let n = archives.len();
     let title = if n == 1 { format!("Extracting “{}”", archives[0].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()) } else { format!("Extracting {n} archives") };
-    ops::spawn(title, ctx, move |job| {
+    let what = if n == 1 { ops::What::new("Extracting", &archives, Some(&dest)) } else { ops::What::said(&title, Some(&dest)) };
+    let job = ops::spawn(title, ctx, move |job| {
         let mut made = Vec::new();
         for a in &archives {
             if job.stopped() {
@@ -809,10 +2282,12 @@ pub fn extract(ctx: &egui::Context, archives: Vec<PathBuf>, dest: PathBuf) -> Jo
                 _ => keep(&out, &dest, &archive_stem(&name))?,
             });
         }
-        *job.undo.lock().unwrap() = Some(ops::Undo::Made(made.clone()));
+        *job.undo.lock().unwrap() = Some(ops::Undo::made(made.clone()));
         *job.made.lock().unwrap() = made;
         Ok(())
-    })
+    });
+    *job.what.lock().unwrap() = Some(what);
+    job
 }
 
 /// the name an archive of these things gets
@@ -833,20 +2308,53 @@ pub fn start(ctx: &egui::Context, sources: Vec<PathBuf>, target: Target, quality
     let one = sources.first().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let title = match &target.how {
         How::Pack => format!("Making a {} archive", target.label),
+        How::Together(Join::Pdf) => format!("Making one PDF of {n} pictures"),
+        How::Together(Join::Slides) => format!("Making a slideshow of {n} pictures"),
+        How::MergePdf => format!("Putting {n} PDFs into one"),
+        How::Turn(_) if n == 1 => format!("Turning “{one}”"),
+        How::Turn(_) => format!("Turning {n} pictures"),
+        How::Clean if n == 1 => format!("Taking the info out of “{one}”"),
+        How::Clean => format!("Taking the info out of {n} files"),
+        How::Trim(..) => format!("Trimming “{one}”"),
+        How::Even if n == 1 => format!("Evening out “{one}”"),
+        How::Even => format!("Evening out {n} files"),
+        How::Ocr if n == 1 => format!("Reading the text in “{one}”"),
         _ if n == 1 => format!("Converting “{one}” to {}", target.label),
         _ => format!("Converting {n} files to {}", target.label),
     };
-    ops::spawn(title, ctx, move |job| {
+    let what = match &target.how {
+        How::Pack => ops::What::new("Compressing", &sources, Some(&dest)),
+        _ => ops::What::said(&title, Some(&dest)),
+    };
+    let job = ops::spawn(title, ctx, move |job| {
         let mut made = Vec::new();
         let r = (|| -> Result<(), String> {
             match &target.how {
                 How::Pack => {
-                    let cwd = sources.first().and_then(|p| p.parent()).ok_or("Nothing chosen")?.to_path_buf();
-                    let names: Vec<std::ffi::OsString> = sources.iter().filter_map(|p| p.file_name().map(|n| n.to_os_string())).collect();
                     let name = pack_name(&sources, &dest, &target.ext);
                     let work = WorkDir::new(&dest)?;
                     let out = work.0.join(format!("out.{}", target.ext));
+                    let (cwd, names) = pack_inputs(job, &sources, &work.0)?;
                     pack(job, &cwd, &names, &out, &target.ext, quality)?;
+                    made.push(keep(&out, &dest, &name)?);
+                }
+                How::Together(join) => {
+                    let name = pack_name(&sources, &dest, &target.ext);
+                    let work = WorkDir::new(&dest)?;
+                    let out = work.0.join(format!("out.{}", target.ext));
+                    match join {
+                        Join::Pdf => pictures_pdf(job, &work.0, &sources, &out, quality)?,
+                        Join::Slides => slideshow(job, &work.0, &sources, &out, quality)?,
+                    }
+                    made.push(keep(&out, &dest, &name)?);
+                }
+                How::MergePdf => {
+                    let name = pack_name(&sources, &dest, "pdf");
+                    let work = WorkDir::new(&dest)?;
+                    let out = work.0.join("out.pdf");
+                    let mut c = Command::new("pdfunite");
+                    c.args(&sources).arg(&out);
+                    ops::run(job, &mut c, |_| {})?;
                     made.push(keep(&out, &dest, &name)?);
                 }
                 How::Repack => {
@@ -870,27 +2378,35 @@ pub fn start(ctx: &egui::Context, sources: Vec<PathBuf>, target: Target, quality
                 }
                 _ => {
                     job.total.store(n as u64 * 1000, Ordering::Relaxed);
+                    job.items.store(n as u64, Ordering::Relaxed);
                     for (i, src) in sources.iter().enumerate() {
                         job.check_stop()?;
                         let base = i as u64 * 1000;
                         job.done.store(base, Ordering::Relaxed);
                         made.push(convert_one(job, base, src, &target, quality, &dest)?);
                         job.done.store(base + 1000, Ordering::Relaxed);
+                        job.items_done.store(i as u64 + 1, Ordering::Relaxed);
                     }
                 }
             }
             Ok(())
         })();
-        if !made.is_empty() {
-            *job.undo.lock().unwrap() = Some(ops::Undo::Made(made.clone()));
+        let replaced = job.replaced.lock().unwrap().clone();
+        if !replaced.is_empty() {
+            *job.undo.lock().unwrap() = Some(ops::Undo::Replaced(replaced));
+        } else if !made.is_empty() {
+            *job.undo.lock().unwrap() = Some(ops::Undo::made(made.clone()));
         }
         *job.made.lock().unwrap() = made;
         r
-    })
+    });
+    *job.what.lock().unwrap() = Some(what);
+    job
 }
 
-/// how many files of each kind these folders hold (looked through to the bottom; stops at 20000)
-pub fn scan_inside(folders: &[PathBuf]) -> Vec<(Kind, usize, Vec<String>)> {
+/// how many files of each kind these folders hold (looked through to the bottom; stops at 20000,
+/// and then says so: the counts are only of what was looked at (#133))
+pub fn scan_inside(folders: &[PathBuf]) -> (Vec<(Kind, usize, Vec<String>)>, bool) {
     let mut found: Vec<(Kind, usize, Vec<String>)> = Vec::new();
     let mut budget = 20_000usize;
     fn walk(dir: &Path, found: &mut Vec<(Kind, usize, Vec<String>)>, budget: &mut usize) {
@@ -927,20 +2443,40 @@ pub fn scan_inside(folders: &[PathBuf]) -> Vec<(Kind, usize, Vec<String>)> {
         walk(f, &mut found, &mut budget);
     }
     found.sort_by(|a, b| b.1.cmp(&a.1));
-    found
+    (found, budget == 0)
 }
 
 /// The files of one kind inside these folders converted, into a new folder beside each
 /// ("Album (mp3)") laid out the same way; with `rest`, the other files (covers, notes) come along.
 pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, target: Target, quality: u8, rest: bool) -> JobRef {
-    ops::spawn(format!("Converting what is inside to {}", target.label), ctx, move |job| {
-        fn gather(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) {
-            let Ok(rd) = std::fs::read_dir(dir) else { return };
-            for e in rd.flatten() {
-                let Ok(ft) = e.file_type() else { continue };
+    let title = format!("Converting what is inside to {}", target.label);
+    let what = ops::What::said(&match folders.as_slice() {
+        [one] => format!("Converting what is inside “{}” to {}", one.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), target.label),
+        more => format!("Converting what is inside {} folders to {}", more.len(), target.label),
+    }, None);
+    let job = ops::spawn(title, ctx, move |job| {
+        // (what couldn't be read is counted, to be said at the end, not left out quietly (#132))
+        fn gather(job: &Job, dir: &Path, rel: &Path, out: &mut Vec<PathBuf>, missed: &mut Vec<String>) {
+            // (Stop heard while looking through, too (#135))
+            if job.stopped() {
+                return;
+            }
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                missed.push(rel.to_string_lossy().into_owned());
+                return;
+            };
+            for e in rd {
+                let Ok(e) = e else {
+                    missed.push(rel.to_string_lossy().into_owned());
+                    continue;
+                };
                 let r = rel.join(e.file_name());
+                let Ok(ft) = e.file_type() else {
+                    missed.push(r.to_string_lossy().into_owned());
+                    continue;
+                };
                 if ft.is_dir() {
-                    gather(&e.path(), &r, out);
+                    gather(job, &e.path(), &r, out, missed);
                 } else if ft.is_file() {
                     out.push(r);
                 }
@@ -952,9 +2488,11 @@ pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, targ
         };
         let mut plans = Vec::new();
         let mut count = 0u64;
+        let mut missed = Vec::new();
         for f in &folders {
             let mut files = Vec::new();
-            gather(f, Path::new(""), &mut files);
+            gather(job, f, Path::new(""), &mut files, &mut missed);
+            job.check_stop()?;
             files.sort();
             count += files.iter().filter(|r| is_kind(&r.to_string_lossy())).count() as u64;
             plans.push((f.clone(), files));
@@ -963,12 +2501,14 @@ pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, targ
             return Err("Nothing inside to convert".into());
         }
         job.total.store(count * 1000, Ordering::Relaxed);
+        job.items.store(count, Ordering::Relaxed);
         let mut made = Vec::new();
         let mut at = 0u64;
         let r = (|| -> Result<(), String> {
             for (folder, files) in &plans {
                 let parent = folder.parent().ok_or("No folder")?;
                 let name = folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                job.check_stop()?;
                 let root = util::unique(parent, &format!("{name} ({})", target.ext));
                 std::fs::create_dir(&root).map_err(|e| format!("Couldn't make “{}”: {e}", root.display()))?;
                 made.push(root.clone());
@@ -982,27 +2522,58 @@ pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, targ
                         convert_one(job, at * 1000, &src, &target, quality, &dest)?;
                         at += 1;
                         job.done.store(at * 1000, Ordering::Relaxed);
+                        job.items_done.store(at, Ordering::Relaxed);
                     } else if rest {
                         if let Some(n) = rel.file_name() {
-                            let _ = std::fs::copy(&src, dest.join(n));
+                            if let Err(e) = std::fs::copy(&src, dest.join(n)) {
+                                missed.push(format!("{} ({e})", rel.to_string_lossy()));
+                            }
                         }
                     }
                 }
             }
+            // (done, but not all of it: said, with the first few (#132))
+            if !missed.is_empty() {
+                let some = missed.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                return Err(format!("Converted, but {} thing{} couldn't be read or brought along: {some}{}", missed.len(), if missed.len() == 1 { "" } else { "s" }, if missed.len() > 3 { "…" } else { "" }));
+            }
             Ok(())
         })();
         if !made.is_empty() {
-            *job.undo.lock().unwrap() = Some(ops::Undo::Made(made.clone()));
+            *job.undo.lock().unwrap() = Some(ops::Undo::made(made.clone()));
         }
         *job.made.lock().unwrap() = made;
         r
-    })
+    });
+    *job.what.lock().unwrap() = Some(what);
+    job
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn seven_zip_s_progress_lines() {
+        assert_eq!(seven_line("  0%"), Some((0, None, None)));
+        assert_eq!(seven_line(" 45% 12 - Photos/2019/holiday.jpg"), Some((45, Some(12), Some("Photos/2019/holiday.jpg"))));
+        assert_eq!(seven_line(" 99% 1204 + a name with spaces.txt"), Some((99, Some(1204), Some("a name with spaces.txt"))));
+        assert_eq!(seven_line("100% 3"), Some((100, Some(3), None)));
+        assert_eq!(seven_line("Everything is Ok"), None);
+        assert_eq!(seven_line("7-Zip 24.09"), None);
+        // (taken up by the job: bytes of the archive's size, the files so far, the one it is on)
+        let ctx = egui::Context::default();
+        let j = ops::spawn("t", &ctx, |job| {
+            seven_says(job, " 45% 12 - Photos/2019/holiday.jpg", 2000, true);
+            Ok(())
+        });
+        while !j.finished.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        assert_eq!((j.total.load(Ordering::Relaxed), j.done.load(Ordering::Relaxed), j.items_done.load(Ordering::Relaxed), j.unit()), (2000, 900, 12, ops::Unit::Bytes));
+        assert_eq!(*j.note.lock().unwrap(), "holiday.jpg");
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("strata-conv-{name}-{}", std::process::id()));
@@ -1043,7 +2614,7 @@ mod tests {
         std::fs::create_dir(d.join("folder")).unwrap();
         let exts = |v: &[Target], g: Group| -> Vec<String> { v.iter().filter(|t| t.group == g).map(|t| t.ext.clone()).collect() };
         let audio = targets_for(&[entry(&d.join("a.flac")), entry(&d.join("b.mp3"))]);
-        assert_eq!(exts(&audio, Group::Audio), ["mp3", "flac", "ogg", "opus", "m4a", "wav"]);
+        assert_eq!(exts(&audio, Group::Audio), ["mp3", "flac", "ogg", "opus", "m4a", "wav", "aiff"]);
         assert!(exts(&audio, Group::Compress).contains(&"zip".to_string()));
         // one flac alone: not offered flac again
         assert!(!exts(&targets_for(&[entry(&d.join("a.flac"))]), Group::Audio).contains(&"flac".to_string()));
@@ -1147,6 +2718,471 @@ mod tests {
     }
 
     #[test]
+    fn songs_videos_pictures_and_more_become_something_new() {
+        let t = tools();
+        let d = scratch("new");
+        let ctx = egui::Context::default();
+        let run = |src: Vec<PathBuf>, tg: &Target| -> Result<Vec<PathBuf>, String> {
+            let j = start(&ctx, src, tg.clone(), 0, d.clone());
+            match wait(&j) { None => Ok(j.made.lock().unwrap().clone()), Some(e) => Err(e) }
+        };
+        let ff = |args: &[&str], out: &Path| assert!(Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y"]).args(args).arg(out).status().unwrap().success());
+        let probe_len = |p: &Path| duration(p).unwrap_or(0.0);
+
+        // ---- what's offered
+        for n in ["a.srt", "f.ttf", "c.json", "s.csv", "p1.png", "p2.png", "song.mp3", "b.epub"] {
+            std::fs::write(d.join(n), "x").unwrap();
+        }
+        let groups = |n: &[&str]| -> Vec<Group> { targets_for(&n.iter().map(|n| entry(&d.join(n))).collect::<Vec<_>>()).iter().map(|t| t.group).collect() };
+        assert!(groups(&["a.srt"]).contains(&Group::Subtitles));
+        assert!(groups(&["f.ttf"]).contains(&Group::Font));
+        let data = groups(&["c.json"]);
+        assert!(data.contains(&Group::Data) && !data.contains(&Group::Document), "data isn't offered as a document");
+        assert!(groups(&["s.csv"]).contains(&Group::Data), "a table can become records");
+        assert!(groups(&["b.epub"]).contains(&Group::Ebook));
+        let two = targets_for(&[entry(&d.join("p1.png")), entry(&d.join("p2.png"))]);
+        assert!(two.iter().any(|t| t.how == How::Together(Join::Pdf)) && two.iter().any(|t| t.how == How::Together(Join::Slides)));
+        assert!(!targets_for(&[entry(&d.join("p1.png"))]).iter().any(|t| matches!(t.how, How::Together(_))), "one picture isn't a set");
+        assert!(targets_for(&[entry(&d.join("song.mp3"))]).iter().any(|t| t.how == How::SongVideo(Look::Cover)));
+        for n in ["a.srt", "f.ttf", "c.json", "s.csv", "p1.png", "p2.png", "song.mp3", "b.epub"] {
+            std::fs::remove_file(d.join(n)).unwrap();
+        }
+
+        // ---- pictures: one PDF of them all, traced, as letters
+        for (i, c) in [[200u8, 40, 40], [40, 200, 40], [40, 40, 200]].iter().enumerate() {
+            let mut img = image::RgbImage::from_pixel(300, if i == 1 { 500 } else { 200 }, image::Rgb([250, 250, 250]));
+            for y in 50..150 { for x in 60..240 { img.put_pixel(x, y, image::Rgb(*c)); } }
+            img.save(d.join(format!("pic{i}.png"))).unwrap();
+        }
+        let pics: Vec<PathBuf> = (0..3).map(|i| d.join(format!("pic{i}.png"))).collect();
+        let set = targets_for(&pics.iter().map(|p| entry(p)).collect::<Vec<_>>());
+        let pdf = run(pics.clone(), of(&set, "pdf", &How::Together(Join::Pdf))).unwrap();
+        let bytes = std::fs::read(&pdf[0]).unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.4") && bytes.windows(8).any(|w| w == b"/Count 3"), "one PDF, three pages");
+        if t.pdftotext {
+            assert!(Command::new("pdfinfo").arg(&pdf[0]).output().map(|o| String::from_utf8_lossy(&o.stdout).contains("Pages:           3")).unwrap_or(true), "a PDF poppler reads");
+        }
+        let one = targets_for(&[entry(&pics[0])]);
+        if t.potrace {
+            let svg = run(vec![pics[0].clone()], of(&one, "svg", &How::Trace)).unwrap();
+            let s = std::fs::read_to_string(&svg[0]).unwrap();
+            assert!(s.contains("<svg") && s.contains("<path"), "traced");
+        }
+        let art = run(vec![pics[0].clone()], of(&one, "txt", &How::TextArt)).unwrap();
+        let a = std::fs::read_to_string(&art[0]).unwrap();
+        assert!(a.lines().count() > 10 && a.contains(['@', '%', '#', '*']) && art[0].to_string_lossy().ends_with("pic0 (text art).txt"), "{a}");
+
+        // ---- data
+        std::fs::write(d.join("people.json"), r#"[{"name": "Ana", "age": 30, "tags": ["a", "b"]}, {"name": "Bo", "city": "Lima"}]"#).unwrap();
+        std::fs::write(d.join("conf.toml"), "title = \"x\"\n[server]\nport = 8080\n").unwrap();
+        if t.python {
+            let p = targets_for(&[entry(&d.join("people.json"))]);
+            let csv = run(vec![d.join("people.json")], of(&p, "csv", &How::Data)).unwrap();
+            let c = std::fs::read_to_string(&csv[0]).unwrap();
+            assert!(c.starts_with("name,age,tags,city") && c.contains("Bo,,,Lima"), "{c}");
+            let back = run(vec![csv[0].clone()], of(&targets_for(&[entry(&csv[0])]), "json", &How::Data)).unwrap();
+            assert!(std::fs::read_to_string(&back[0]).unwrap().contains("\"Lima\""));
+            let tj = run(vec![d.join("conf.toml")], of(&targets_for(&[entry(&d.join("conf.toml"))]), "json", &How::Data)).unwrap();
+            assert!(std::fs::read_to_string(&tj[0]).unwrap().contains("8080"));
+            if t.pyyaml {
+                let y = run(vec![d.join("people.json")], of(&p, "yaml", &How::Data)).unwrap();
+                assert!(std::fs::read_to_string(&y[0]).unwrap().contains("name: Ana"));
+            }
+            // (a table can only be made from records)
+            assert!(run(vec![d.join("conf.toml")], &target("CSV", "csv", Group::Data, How::Data, None)).unwrap_err().contains("list of records"));
+        }
+
+        if !t.ffmpeg || !t.encoders.contains("libx264") {
+            let _ = std::fs::remove_dir_all(&d);
+            return;
+        }
+        // ---- several pictures as a slideshow: 3 s each, fading 0.6 s
+        let show = run(pics.clone(), of(&set, "mp4", &How::Together(Join::Slides))).unwrap();
+        assert!((probe_len(&show[0]) - 7.8).abs() < 0.3, "{}", probe_len(&show[0]));
+
+        // ---- a song: on its cover, with a waveform, a visualiser
+        ff(&["-f", "lavfi", "-i", "sine=frequency=330:duration=3"], &d.join("bare.wav"));
+        assert!(Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-i"]).arg(&pics[1]).args(["-map", "0:a", "-map", "1:v", "-c:a", "libmp3lame", "-c:v", "png", "-disposition:v", "attached_pic", "-id3v2_version", "3"]).arg(d.join("song.mp3")).status().unwrap().success());
+        let song = d.join("song.mp3");
+        let s = targets_for(&[entry(&song)]);
+        for look in [Look::Cover, Look::Wave, Look::Visual] {
+            let v = run(vec![song.clone()], of(&s, "mp4", &How::SongVideo(look))).unwrap_or_else(|e| panic!("{look:?}: {e}"));
+            assert_eq!(&magic(&v[0], 8)[4..], b"ftyp", "{look:?}");
+            assert!((probe_len(&v[0]) - 3.0).abs() < 0.5, "{look:?} {}", probe_len(&v[0]));
+        }
+        let bare = targets_for(&[entry(&d.join("bare.wav"))]);
+        assert!(run(vec![d.join("bare.wav")], of(&bare, "mp4", &How::SongVideo(Look::Cover))).unwrap_err().contains("no cover art"));
+        assert!(run(vec![d.join("bare.wav")], of(&bare, "mp4", &How::SongVideo(Look::Wave))).is_ok(), "a waveform needs no cover");
+        // (a cover beside the song, by its own name)
+        std::fs::copy(&pics[2], d.join("bare.png")).unwrap();
+        assert!(run(vec![d.join("bare.wav")], of(&bare, "mp4", &How::SongVideo(Look::Cover))).is_ok(), "the picture beside it");
+
+        // ---- a video with subtitles: small, animated, pictures, its subtitles
+        std::fs::write(d.join("words.srt"), "1\n00:00:00,500 --> 00:00:02,000\nHello there\n\n2\n00:00:03,000 --> 00:00:05,000\nSecond line\n").unwrap();
+        assert!(Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=6", "-f", "lavfi", "-i", "sine=duration=6", "-i"]).arg(d.join("words.srt")).args(["-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-crf", "10", "-c:a", "aac", "-c:s", "srt"]).arg(d.join("clip.mkv")).status().unwrap().success());
+        let clip = d.join("clip.mkv");
+        let v = targets_for(&[entry(&clip)]);
+        let small = run(vec![clip.clone()], of(&v, "mp4", &How::Small)).unwrap();
+        assert!(std::fs::metadata(&small[0]).unwrap().len() <= 10_000_000 && small[0].to_string_lossy().ends_with("clip (small).mp4"));
+        let webp = run(vec![clip.clone()], of(&v, "webp", &How::AnimWebp)).unwrap();
+        assert!(magic(&webp[0], 4) == b"RIFF" && std::fs::read(&webp[0]).unwrap().windows(4).any(|w| w == b"ANIM"), "an animated WebP");
+        let still = run(vec![clip.clone()], of(&v, "png", &How::Still)).unwrap();
+        assert_eq!(image::image_dimensions(&still[0]).unwrap(), (1280, 720));
+        let sheet = run(vec![clip.clone()], of(&v, "jpg", &How::Sheet)).unwrap();
+        let (sw, _) = image::image_dimensions(&sheet[0]).unwrap();
+        assert!(sw > 4 * 480, "four across: {sw}");
+        let secs = run(vec![clip.clone()], of(&v, "jpg", &How::Seconds)).unwrap();
+        assert!(secs[0].is_dir() && (5..=7).contains(&std::fs::read_dir(&secs[0]).unwrap().count()), "a folder, a picture a second");
+        let subs = run(vec![clip.clone()], of(&v, "srt", &How::SubsOut)).unwrap();
+        assert!(std::fs::read_to_string(&subs[0]).unwrap().contains("Second line"));
+        let nosubs = run(vec![d.join("clip (small).mp4")], of(&v, "srt", &How::SubsOut)).unwrap_err();
+        assert!(nosubs.contains("no subtitles"), "{nosubs}");
+
+        // ---- subtitles into other subtitles
+        let st = targets_for(&[entry(&d.join("words.srt"))]);
+        let vtt = run(vec![d.join("words.srt")], of(&st, "vtt", &How::Subs)).unwrap();
+        assert!(std::fs::read_to_string(&vtt[0]).unwrap().starts_with("WEBVTT"));
+        let ass = run(vec![d.join("words.srt")], of(&st, "ass", &How::Subs)).unwrap();
+        assert!(std::fs::read_to_string(&ass[0]).unwrap().contains("[Script Info]"));
+        assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".strata-work")), "no work folder left");
+        // (STRATA_KEEP=1: the results left there to look at)
+        if std::env::var_os("STRATA_KEEP").is_none() {
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// a JPEG of w×h with its info saying it's turned by `orientation`, and a camera's name in it;
+    /// red in the top-left corner of its pixels
+    fn photo(path: &Path, w: u32, h: u32, orientation: u16) {
+        let img = image::RgbImage::from_fn(w, h, |x, y| if x < w / 4 && y < h / 4 { image::Rgb([230, 20, 20]) } else { image::Rgb([20, 20, 230 - (y * 100 / h) as u8]) });
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 95).encode_image(&img).unwrap();
+        // (EXIF, big-endian: IFD0 with Make "TestCam" and Orientation)
+        let mut tiff: Vec<u8> = b"MM\0\x2a\0\0\0\x08".to_vec();
+        tiff.extend_from_slice(&2u16.to_be_bytes());
+        tiff.extend_from_slice(&[0x01, 0x0F, 0, 2, 0, 0, 0, 8]);
+        tiff.extend_from_slice(&38u32.to_be_bytes());
+        tiff.extend_from_slice(&[0x01, 0x12, 0, 3, 0, 0, 0, 1]);
+        tiff.extend_from_slice(&orientation.to_be_bytes());
+        tiff.extend_from_slice(&[0, 0]);
+        tiff.extend_from_slice(&0u32.to_be_bytes());
+        tiff.extend_from_slice(b"TestCam\0");
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        let mut out = jpg[..2].to_vec();
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpg[2..]);
+        std::fs::write(path, out).unwrap();
+    }
+
+    fn near(a: &image::DynamicImage, b: &image::DynamicImage) -> bool {
+        let (a, b) = (a.to_rgb8(), b.to_rgb8());
+        if a.dimensions() != b.dimensions() {
+            return false;
+        }
+        let diff: u64 = a.pixels().zip(b.pixels()).map(|(p, q)| (0..3).map(|i| (p[i] as i32 - q[i] as i32).unsigned_abs() as u64).sum::<u64>()).sum();
+        diff / (a.width() * a.height()) as u64 <= 12
+    }
+
+    /// turned and cleaned in place, then Undo: needs XDG_DATA_HOME in a scratch folder (the old
+    /// ones go to the trash there): XDG_DATA_HOME=… cargo test edited_in_place -- --ignored
+    #[test]
+    #[ignore]
+    fn edited_in_place() {
+        let data = std::env::var("XDG_DATA_HOME").unwrap_or_default();
+        assert!(data.starts_with(&*std::env::temp_dir().to_string_lossy()) && data.contains("strata"), "XDG_DATA_HOME must be a scratch folder under the temp folder");
+        let d = scratch("inplace");
+        let ctx = egui::Context::default();
+        let run = |src: Vec<PathBuf>, tg: &Target| -> JobRef {
+            let j = start(&ctx, src, tg.clone(), 1, d.clone());
+            assert_eq!(wait(&j), None, "{:?}", tg.how);
+            j
+        };
+        // a phone photo standing upright by its info (6: turned right), turned right once more
+        for (name, w, h) in [("even.jpg", 64u32, 32u32), ("odd.jpg", 61, 37)] {
+            let p = d.join(name);
+            photo(&p, w, h, 6);
+            let seen = load_image(&p, 2).unwrap();
+            assert_eq!((seen.width(), seen.height()), (h, w), "its info turns it");
+            let before = std::fs::read(&p).unwrap();
+            let ed = edits_for(&[entry(&p)]);
+            let j = run(vec![p.clone()], of(&ed, "", &How::Turn(true)));
+            let b = std::fs::read(&p).unwrap();
+            assert_eq!(jpeg_orientation(&b), 1, "{name}: told it's upright now");
+            assert!(b.windows(7).any(|x| x == b"TestCam"), "{name}: its info kept");
+            assert!(near(&load_image(&p, 2).unwrap(), &seen.rotate90()), "{name}: turned a quarter right from how it was seen");
+            // Undo brings the old one back, exactly
+            let u = j.undo.lock().unwrap().clone().unwrap();
+            assert!(matches!(u, ops::Undo::Replaced(_)));
+            let back = ops::undo(&ctx, u);
+            assert_eq!(wait(&back), None);
+            assert_eq!(std::fs::read(&p).unwrap(), before, "{name}: put back as it was");
+        }
+        // left on a PNG
+        let png = d.join("pic.png");
+        image::RgbaImage::from_fn(40, 20, |x, _| image::Rgba([x as u8 * 6, 0, 0, 255])).save(&png).unwrap();
+        run(vec![png.clone()], of(&edits_for(&[entry(&png)]), "", &How::Turn(false)));
+        let img = image::open(&png).unwrap();
+        assert_eq!((img.width(), img.height()), (20, 40));
+        assert!(img.to_rgba8().get_pixel(0, 0)[0] > 200, "the right edge is on top after a left turn");
+        // turned through a link: what it points to is turned, the link stays a link (#518)
+        let link = d.join("pic-link.png");
+        std::os::unix::fs::symlink(&png, &link).unwrap();
+        run(vec![link.clone()], of(&edits_for(&[entry(&link)]), "", &How::Turn(true)));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "still a link");
+        assert_eq!(image::image_dimensions(&png).unwrap(), (40, 20), "what it points to was turned");
+        // the info taken out: no camera, no EXIF, and still standing as it was seen
+        let p = d.join("clean.jpg");
+        photo(&p, 64, 32, 6);
+        let seen = load_image(&p, 2).unwrap();
+        run(vec![p.clone()], of(&edits_for(&[entry(&p)]), "", &How::Clean));
+        let b = std::fs::read(&p).unwrap();
+        assert!(!b.windows(7).any(|x| x == b"TestCam") && !b.windows(4).any(|x| x == b"Exif"), "no info left");
+        assert!(near(&image::open(&p).unwrap(), &seen), "it stands as it was seen, without the info that stood it up");
+        // a PNG stood up by its info (6): drawn upright, then its info taken out (#516)
+        let png6 = d.join("turned.png");
+        {
+            let mut b = Vec::new();
+            image::RgbaImage::from_fn(40, 20, |x, _| image::Rgba([x as u8 * 6, 0, 0, 255])).write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png).unwrap();
+            let mut tiff: Vec<u8> = b"MM\0\x2a\0\0\0\x08".to_vec();
+            tiff.extend_from_slice(&1u16.to_be_bytes());
+            tiff.extend_from_slice(&[0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0]);
+            tiff.extend_from_slice(&0u32.to_be_bytes());
+            let crc = |data: &[u8]| -> u32 {
+                let mut c = 0xFFFF_FFFFu32;
+                for &x in data {
+                    c ^= x as u32;
+                    for _ in 0..8 {
+                        c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                    }
+                }
+                !c
+            };
+            let mut chunk = (tiff.len() as u32).to_be_bytes().to_vec();
+            let mut body = b"eXIf".to_vec();
+            body.extend_from_slice(&tiff);
+            chunk.extend_from_slice(&body);
+            chunk.extend_from_slice(&crc(&body).to_be_bytes());
+            let ihdr_end = 8 + 12 + 13;
+            b.splice(ihdr_end..ihdr_end, chunk);
+            std::fs::write(&png6, b).unwrap();
+        }
+        assert_eq!(load_image(&png6, 2).unwrap().width(), 20, "its info turns it");
+        run(vec![png6.clone()], of(&edits_for(&[entry(&png6)]), "", &How::Clean));
+        let b = std::fs::read(&png6).unwrap();
+        assert!(!b.windows(4).any(|x| x == b"eXIf"), "no info left");
+        assert_eq!(image::image_dimensions(&png6).unwrap(), (20, 40), "standing as it was seen");
+        // a video's info (its place, its title) taken out, its streams kept
+        let t = tools();
+        if t.ffmpeg && t.encoders.contains("libx264") {
+            let v = d.join("trip.mp4");
+            assert!(Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=10:duration=2", "-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-c:a", "aac", "-metadata", "title=Secret trip", "-metadata", "location=+40.6892-074.0445/"]).arg(&v).status().unwrap().success());
+            run(vec![v.clone()], of(&edits_for(&[entry(&v)]), "", &How::Clean));
+            let info = String::from_utf8_lossy(&Command::new("ffprobe").args(["-v", "error", "-show_entries", "format_tags:stream=codec_type", "-of", "default"]).arg(&v).output().unwrap().stdout).into_owned();
+            assert!(!info.contains("Secret") && !info.contains("40.6892"), "{info}");
+            assert!(info.contains("codec_type=video") && info.contains("codec_type=audio"), "{info}");
+        }
+        assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".strata")), "nothing half-made left");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn edits_and_reading_text() {
+        let t = tools();
+        let d = scratch("edits");
+        let ctx = egui::Context::default();
+        let run = |src: Vec<PathBuf>, tg: &Target| -> Result<Vec<PathBuf>, String> {
+            let j = start(&ctx, src, tg.clone(), 1, d.clone());
+            match wait(&j) { None => Ok(j.made.lock().unwrap().clone()), Some(e) => Err(e) }
+        };
+        // a big photo made small enough to send, standing as it was seen
+        let p = d.join("big.jpg");
+        photo(&p, 4000, 2000, 6);
+        let small = run(vec![p.clone()], of(&edits_for(&[entry(&p)]), "jpg", &How::Shrink)).unwrap();
+        assert!(small[0].to_string_lossy().ends_with("big (small).jpg"));
+        assert_eq!(image::image_dimensions(&small[0]).unwrap(), (1024, 2048));
+        // what's offered
+        let names = |e: &[Target]| e.iter().map(|t| t.label.clone()).collect::<Vec<_>>();
+        assert!(edits_for(&[entry(&d.join("big.jpg")), entry(&small[0])]).len() >= 4);
+        std::fs::create_dir(d.join("f")).unwrap();
+        assert!(edits_for(&[entry(&d.join("f"))]).is_empty(), "a folder has nothing to edit");
+        if t.ffmpeg {
+            assert!(Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-af", "volume=0.05"]).arg(d.join("quiet.mp3")).status().unwrap().success());
+            let song = d.join("quiet.mp3");
+            let e = edits_for(&[entry(&song)]);
+            assert!(names(&e).contains(&"Trim…".to_string()), "{:?}", names(&e));
+            let cut = run(vec![song.clone()], &Target { how: How::Trim(1.0, 3.5), ..of(&e, "", &How::Trim(0.0, 0.0)).clone() }).unwrap();
+            assert!(cut[0].to_string_lossy().ends_with("quiet (trimmed).mp3"));
+            assert!((duration(&cut[0]).unwrap() - 2.5).abs() < 0.15, "{:?}", duration(&cut[0]));
+            let even = run(vec![song.clone()], of(&e, "", &How::Even)).unwrap();
+            // (louder than the quiet one it came from)
+            let peak = |p: &Path| -> f64 {
+                let o = Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-i"]).arg(p).args(["-af", "volumedetect", "-f", "null", "-"]).output().unwrap();
+                let s = String::from_utf8_lossy(&o.stderr).into_owned();
+                s.lines().find_map(|l| l.split("mean_volume:").nth(1)).and_then(|v| v.trim().trim_end_matches(" dB").parse().ok()).unwrap()
+            };
+            assert!(peak(&even[0]) > peak(&song) + 10.0, "{} vs {}", peak(&even[0]), peak(&song));
+            if t.encoders.contains("libx264") {
+                assert!(Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=25:duration=6", "-f", "lavfi", "-i", "sine=duration=6", "-c:v", "libx264", "-c:a", "aac", "-shortest"]).arg(d.join("clip.mp4")).status().unwrap().success());
+                let clip = d.join("clip.mp4");
+                let cut = run(vec![clip.clone()], &Target { how: How::Trim(2.0, 4.0), ..of(&edits_for(&[entry(&clip)]), "", &How::Trim(0.0, 0.0)).clone() }).unwrap();
+                assert!((duration(&cut[0]).unwrap() - 2.0).abs() < 0.15, "{:?}", duration(&cut[0]));
+                // (two sound tracks: both kept (#524))
+                assert!(Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=25:duration=6", "-f", "lavfi", "-i", "sine=duration=6", "-f", "lavfi", "-i", "sine=frequency=220:duration=6", "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-c:a", "aac", "-shortest"]).arg(d.join("two.mkv")).status().unwrap().success());
+                let two = d.join("two.mkv");
+                let cut = run(vec![two.clone()], &Target { how: How::Trim(1.0, 3.0), ..of(&edits_for(&[entry(&two)]), "", &How::Trim(0.0, 0.0)).clone() }).unwrap();
+                let info = String::from_utf8_lossy(&Command::new("ffprobe").args(["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0"]).arg(&cut[0]).output().unwrap().stdout).into_owned();
+                assert_eq!(info.lines().filter(|l| l.trim() == "audio").count(), 2, "{info}");
+            }
+        }
+        // the words in a picture, and in a scanned PDF
+        if t.tesseract && tools().magick.is_some() {
+            let m = tools().magick.clone().unwrap();
+            assert!(Command::new(&m).args(["-size", "900x200", "xc:white", "-fill", "black", "-pointsize", "64", "-annotate", "+30+120", "Hello Strata 42"]).arg(d.join("words.png")).status().unwrap().success());
+            let w = d.join("words.png");
+            let txt = run(vec![w.clone()], of(&targets_for(&[entry(&w)]), "txt", &How::Ocr)).unwrap();
+            let s = std::fs::read_to_string(&txt[0]).unwrap();
+            assert!(s.contains("Hello") && s.contains("Strata"), "{s}");
+            if t.pdftoppm && Command::new(&m).arg(&w).arg(&w).arg(d.join("scan.pdf")).status().is_ok_and(|s| s.success()) {
+                let pdf = d.join("scan.pdf");
+                let txt = run(vec![pdf.clone()], of(&targets_for(&[entry(&pdf)]), "txt", &How::Ocr)).unwrap();
+                let s = std::fs::read_to_string(&txt[0]).unwrap();
+                assert_eq!(s.matches("Strata").count(), 2, "both pages read: {s}");
+                // a PDF for each page, then them put together again
+                if t.pdfseparate && t.pdfunite {
+                    let split = run(vec![pdf.clone()], of(&targets_for(&[entry(&pdf)]), "pdf", &How::SplitPdf)).unwrap();
+                    let mut pages: Vec<PathBuf> = std::fs::read_dir(&split[0]).unwrap().flatten().map(|e| e.path()).collect();
+                    pages.sort();
+                    assert_eq!(pages.len(), 2, "{pages:?}");
+                    let both = targets_for(&pages.iter().map(|p| entry(p)).collect::<Vec<_>>());
+                    let one = run(pages.clone(), of(&both, "pdf", &How::MergePdf)).unwrap();
+                    let info = String::from_utf8_lossy(&Command::new("pdfinfo").arg(&one[0]).output().unwrap().stdout).into_owned();
+                    assert!(info.contains("Pages:           2"), "{info}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// STRATA_CONVERT="<file>\t<what it's offered as>" STRATA_DEST=<folder>: one real file
+    /// converted (cargo test converted_for_real -- --ignored)
+    #[test]
+    #[ignore]
+    fn converted_for_real() {
+        let (Ok(arg), Ok(dest)) = (std::env::var("STRATA_CONVERT"), std::env::var("STRATA_DEST")) else { return };
+        let (file, label) = arg.split_once('\t').unwrap();
+        let src = PathBuf::from(file);
+        let offered = targets_for(&[entry(&src)]);
+        let tg = offered.iter().find(|t| t.label == label).unwrap_or_else(|| panic!("not offered: {label}; offered {:?}", offered.iter().map(|t| &t.label).collect::<Vec<_>>()));
+        let j = start(&egui::Context::default(), vec![src], tg.clone(), 1, PathBuf::from(dest));
+        let r = wait(&j);
+        println!("result: {r:?} {:?}", j.made.lock().unwrap());
+    }
+
+    /// a turned JPEG's info: upright, no stale preview, its size the picture's own (#517)
+    #[test]
+    fn turned_jpeg_info_fits_it() {
+        let img = image::RgbImage::new(16, 8);
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 90).encode_image(&img).unwrap();
+        let mut t: Vec<u8> = b"MM\0\x2a\0\0\0\x08".to_vec();
+        t.extend_from_slice(&2u16.to_be_bytes());
+        t.extend_from_slice(&[0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0]);
+        t.extend_from_slice(&[0x87, 0x69, 0, 4, 0, 0, 0, 1, 0, 0, 0, 38]);
+        t.extend_from_slice(&68u32.to_be_bytes());
+        t.extend_from_slice(&2u16.to_be_bytes());
+        t.extend_from_slice(&[0xA0, 0x02, 0, 3, 0, 0, 0, 1, 0x03, 0xE7, 0, 0]);
+        t.extend_from_slice(&[0xA0, 0x03, 0, 4, 0, 0, 0, 1, 0, 0, 0x03, 0x78]);
+        t.extend_from_slice(&0u32.to_be_bytes());
+        t.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&t);
+        let mut b = jpg[..2].to_vec();
+        b.extend_from_slice(&[0xFF, 0xE1]);
+        b.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        b.extend_from_slice(&app1);
+        b.extend_from_slice(&jpg[2..]);
+        jpeg_upright(&mut b);
+        assert_eq!(jpeg_orientation(&b), 1);
+        let tiff = 2 + 4 + 6;
+        let be32 = |at: usize| u32::from_be_bytes(b[tiff + at..tiff + at + 4].try_into().unwrap());
+        assert_eq!(be32(34), 0, "the old preview let go of");
+        assert_eq!(u16::from_be_bytes([b[tiff + 48], b[tiff + 49]]), 16, "width");
+        assert_eq!(be32(60), 8, "height");
+    }
+
+    /// a 16-bit TIFF saved again stays 16-bit (#515)
+    #[test]
+    fn deep_tiffs_stay_deep() {
+        let d = scratch("deep-tiff");
+        let out = d.join("deep.tiff");
+        let img = image::DynamicImage::ImageRgb16(image::ImageBuffer::from_fn(4, 3, |x, _| image::Rgb([x as u16 * 1000 + 7, 3, 65535])));
+        save_image(img, &out, "tiff", 1).unwrap();
+        let back = image::open(&out).unwrap();
+        assert_eq!(back.color(), image::ColorType::Rgba16);
+        assert_eq!(back.to_rgba16().get_pixel(1, 0)[0], 1007, "no tone lost");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    /// a moving WebP and a TIFF with pages are told from still ones (#514)
+    fn moving_and_paged_pictures_are_told() {
+        let mut still = Vec::new();
+        image::RgbaImage::new(3, 2).write_to(&mut std::io::Cursor::new(&mut still), image::ImageFormat::Tiff).unwrap();
+        assert!(!many_pictures(&still, "tiff"));
+        // (a second page: the first one's "next" pointing somewhere)
+        let mut paged = still.clone();
+        let first = u32::from_le_bytes(paged[4..8].try_into().unwrap()) as usize;
+        let n = u16::from_le_bytes(paged[first..first + 2].try_into().unwrap()) as usize;
+        paged[first + 2 + 12 * n..first + 6 + 12 * n].copy_from_slice(&(first as u32).to_le_bytes());
+        assert!(many_pictures(&paged, "tiff"));
+        let mut anim = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0".to_vec();
+        assert!(many_pictures(&anim, "webp"));
+        anim[20] = 0x10;
+        assert!(!many_pictures(&anim, "webp"));
+        let mut plain = Vec::new();
+        image::RgbaImage::new(3, 2).write_with_encoder(image::codecs::webp::WebPEncoder::new_lossless(&mut plain)).unwrap();
+        assert!(!many_pictures(&plain, "webp"));
+    }
+
+    #[test]
+    /// picked from two folders (Starred, a search): each the one picked, a name twice kept twice (#131)
+    fn mixed_folders_pack_what_was_picked() {
+        let d = scratch("arch-mixed");
+        let ctx = egui::Context::default();
+        for (f, t) in [("A/one.txt", "A one"), ("A/two.txt", "A two (not picked)"), ("B/two.txt", "B two"), ("B/one.txt", "B one")] {
+            std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.join(f), t).unwrap();
+        }
+        let srcs = vec![d.join("A/one.txt"), d.join("B/two.txt"), d.join("B/one.txt")];
+        let all = targets_for(&srcs.iter().map(|p| entry(p)).collect::<Vec<_>>());
+        let tg = of(&all, "tar.gz", &How::Pack).clone();
+        if tg.missing.is_some() {
+            return;
+        }
+        let out = d.join("out");
+        std::fs::create_dir(&out).unwrap();
+        assert_eq!(wait(&start(&ctx, srcs, tg, 1, out.clone())), None);
+        let arc = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".tar.gz")).expect("made");
+        let x = d.join("x");
+        std::fs::create_dir(&x).unwrap();
+        assert_eq!(wait(&extract(&ctx, vec![arc], x.clone())), None);
+        let mut got: Vec<(String, String)> = Vec::new();
+        fn walk(p: &Path, got: &mut Vec<(String, String)>) {
+            for e in std::fs::read_dir(p).unwrap().flatten() {
+                if e.path().is_dir() { walk(&e.path(), got) } else { got.push((e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap())) }
+            }
+        }
+        walk(&x, &mut got);
+        got.sort();
+        assert_eq!(got, [("one (1).txt".to_string(), "B one".to_string()), ("one.txt".into(), "A one".into()), ("two.txt".into(), "B two".into())]);
+        assert_eq!(std::fs::read_to_string(d.join("A/two.txt")).unwrap(), "A two (not picked)");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn archives_pack_unpack_and_change_kind() {
         let t = tools();
         let d = scratch("arch");
@@ -1211,7 +3247,8 @@ mod tests {
             assert!(Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1"]).arg(d.join(p)).status().unwrap().success());
         }
         std::fs::write(d.join("Album/cover.txt"), "cover").unwrap();
-        let found = scan_inside(&[d.join("Album")]);
+        let (found, capped) = scan_inside(&[d.join("Album")]);
+        assert!(!capped);
         let audio = found.iter().find(|f| f.0 == Kind::Audio).unwrap();
         assert_eq!((audio.1, audio.2.clone()), (2, vec!["wav".to_string()]));
         let tg = of(&targets_of_kind(Kind::Audio, &audio.2), "flac", &How::Audio).clone();

@@ -99,6 +99,9 @@ pub struct Geo {
     pub inset: f32,
     /// out of a Frame: the frame's line (colour, width) instead of the style's outline (width 0: none)
     pub line: Option<(Color, f32)>,
+    /// out of a Frame: the stretch of the edge where the frame runs straight (between its corners
+    /// and the bar's end), along the edge. The frame's strip and line are drawn only there
+    pub span: (f32, f32),
 }
 
 /// the surface's depth while the bar's folded (the rail, its spring, room for the pull)
@@ -207,6 +210,26 @@ impl Sink {
         }
         let (lc, lw) = g.line.filter(|l| l.1 > 0.0).unwrap_or(outline);
         if lw > 0.0 { crate::island::joined_line(pm, edge, base, u0, u1, self.vis * s, r, e, self.q, lw * s, lc); }
+        // (only along the frame's straight stretch. Its surface lies along the whole edge, and the
+        // strip and the line were drawn the whole way: a line down through the bar's end and past
+        // the frame's round corners for as long as it was out. Never into its own curves)
+        let (a0, a1) = ((g.span.0 * s).min(u0 - e - 2.0).floor(), (g.span.1 * s).max(u1 + e + 2.0).ceil());
+        let band = lw * s + 2.0;
+        let mut clear = |x: f32, y: f32, w: f32, h: f32| {
+            if w <= 0.0 || h <= 0.0 { return; }
+            if let Some(rr) = tiny_skia::Rect::from_xywh(x, y, w, h) {
+                let mut paint = tiny_skia::Paint::default();
+                paint.blend_mode = tiny_skia::BlendMode::Clear;
+                paint.anti_alias = false;
+                pm.fill_rect(rr, &paint, tiny_skia::Transform::identity(), None);
+            }
+        };
+        match edge {
+            "left" => { clear(0.0, 0.0, base + band, a0); clear(0.0, a1, base + band, hf - a1); }
+            "right" => { clear(base - band, 0.0, wf - base + band, a0); clear(base - band, a1, wf - base + band, hf - a1); }
+            "top" => { clear(0.0, 0.0, a0, base + band); clear(a1, 0.0, wf - a1, base + band); }
+            _ => { clear(0.0, base - band, a0, hf - base + band); clear(a1, base - band, wf - a1, hf - base + band); }
+        }
     }
 }
 

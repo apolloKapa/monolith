@@ -36,7 +36,18 @@ pub struct Icons {
     found: HashMap<String, Option<Pixmap>>,
     /// the ink the kept pictures were made for (see `retone`)
     ink: (u8, u8, u8),
+    /// a theme's folders that are really there, nearest size first, for a size asked (and when
+    /// that was worked out). An icon was looked for in every folder a theme names under every
+    /// place themes can be: 12 000 looks for one that isn't in any, 60 to 100 ms each time an app
+    /// with no icon of its own showed up, the dock's or the start menu's whole drawing held
+    dirs: HashMap<(String, u32), (std::sync::Arc<Vec<String>>, std::time::Instant)>,
+    /// folders looked at: there or not, and when (one not there is looked at again after a
+    /// while: an app installed since may have brought it)
+    there: HashMap<String, (bool, std::time::Instant)>,
 }
+
+/// how long a folder that wasn't there is taken as still not there
+const ABSENT_SECS: u64 = 30;
 
 // The shell's text colour, for icons that are one flat colour (set as the palette is read).
 static INK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x00ff_ffff);
@@ -84,7 +95,7 @@ thread_local! { static KEPT: std::cell::RefCell<Option<Icons>> = const { std::ce
 impl Drop for Icons {
     fn drop(&mut self) {
         if self.order.is_empty() { return; }
-        let me = Icons { themes: std::mem::take(&mut self.themes), order: std::mem::take(&mut self.order), style: std::mem::take(&mut self.style), found: std::mem::take(&mut self.found), ink: self.ink };
+        let me = Icons { themes: std::mem::take(&mut self.themes), order: std::mem::take(&mut self.order), style: std::mem::take(&mut self.style), found: std::mem::take(&mut self.found), ink: self.ink, dirs: std::mem::take(&mut self.dirs), there: std::mem::take(&mut self.there) };
         // (one kept at most: the one already there is let go once the slot is free, emptied so
         // it doesn't try to keep itself)
         // (a thread that is ending has no slot any more: let go for good. Handed over all the
@@ -110,7 +121,7 @@ impl Icons {
         if let Some(k) = KEPT.with(|k| k.borrow_mut().take()) {
             if k.style == style && k.order.first() == Some(&theme) { return k; }
         }
-        let mut me = Icons { themes: HashMap::new(), order: Vec::new(), found: HashMap::new(), ink: ink(), style };
+        let mut me = Icons { themes: HashMap::new(), order: Vec::new(), found: HashMap::new(), ink: ink(), style, dirs: HashMap::new(), there: HashMap::new() };
         // the theme, what it inherits (in order, each once), hicolor last
         let mut queue = vec![current()];
         while let Some(t) = queue.first().cloned() {
@@ -137,21 +148,49 @@ impl Icons {
         if name.split('/').any(|part| part == "..") { return None; }
         let bases = bases();
         for t in self.order.clone() {
-            let Some(theme) = self.theme(&t) else { continue };
-            // closest size first; a scalable one counts as exact when it covers the size
-            let mut dirs: Vec<&Dir> = theme.dirs.iter().collect();
-            dirs.sort_by_key(|d| if d.scalable && size >= d.min && size <= d.max { 0 } else { (d.size as i64 - size as i64).unsigned_abs() as u32 + 1 });
-            for d in dirs {
-                for b in &bases {
-                    for ext in ["svg", "png"] {
-                        let p = PathBuf::from(format!("{b}/{t}/{}/{name}.{ext}", d.path));
-                        if p.is_file() { return Some(p); }
-                    }
+            for d in self.dirs_of(&t, size, &bases).iter() {
+                for ext in ["svg", "png"] {
+                    let p = PathBuf::from(format!("{d}/{name}.{ext}"));
+                    if p.is_file() { return Some(p); }
                 }
             }
         }
         ["svg", "png", "xpm"].iter().map(|e| PathBuf::from(crate::helper::data_file(&format!("pixmaps/{name}.{e}")))).find(|p| p.is_file() && !p.to_string_lossy().ends_with(".xpm"))
     }
+
+    /// a theme's folders that exist, in the order an icon `size` big is looked for in them:
+    /// closest size first (a scalable one counts as exact when it covers the size), and for each
+    /// the places themes can be, in their order
+    fn dirs_of(&mut self, t: &str, size: u32, bases: &[String]) -> std::sync::Arc<Vec<String>> {
+        let key = (t.to_string(), size);
+        if let Some((l, at)) = self.dirs.get(&key) { if at.elapsed().as_secs() < ABSENT_SECS { return l.clone(); } }
+        let mut there = std::mem::take(&mut self.there);
+        let mut is_dir = |p: &str| -> bool {
+            match there.get(p) {
+                Some((y, at)) if *y || at.elapsed().as_secs() < ABSENT_SECS => *y,
+                _ => { let y = std::path::Path::new(p).is_dir(); there.insert(p.to_string(), (y, std::time::Instant::now())); y }
+            }
+        };
+        let roots: Vec<String> = bases.iter().map(|b| format!("{b}/{t}")).filter(|r| is_dir(r)).collect();
+        let mut out = Vec::new();
+        if let Some(theme) = self.theme(t) {
+            let mut ds: Vec<&Dir> = theme.dirs.iter().collect();
+            ds.sort_by_key(|d| if d.scalable && size >= d.min && size <= d.max { 0 } else { (d.size as i64 - size as i64).unsigned_abs() as u32 + 1 });
+            for d in ds {
+                for r in &roots {
+                    let p = format!("{r}/{}", d.path);
+                    if is_dir(&p) { out.push(p); }
+                }
+            }
+        }
+        self.there = there;
+        let out = std::sync::Arc::new(out);
+        self.dirs.insert(key, (out.clone(), std::time::Instant::now()));
+        out
+    }
+
+    /// an icon read again next time it's asked for (a tray app's, changed in place: #409)
+    pub fn forget(&mut self, name: &str, px: u32) { self.found.remove(&format!("{name}@{px}")); }
 
     /// an icon `px` big, its colours swapped for the bar's buffers (B, G, R, A)
     pub fn get(&mut self, name: &str, px: u32) -> Option<&Pixmap> {

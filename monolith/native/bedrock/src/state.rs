@@ -165,7 +165,8 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub dnd_icon: Option<DndIcon>,
 
     // input-related fields
-    pub suppressed_keys: Vec<Keysym>,
+    /// keys whose press was a shortcut: their release held back from the app too (by key code)
+    pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
     /// Super pressed alone, when: let go with nothing else between, it's a tap (Wm::super_tap)
     pub super_tap: Option<std::time::Instant>,
     /// a tap just ended: its action is run after the key is handed on
@@ -324,6 +325,16 @@ impl<BackendData: Backend> SeatHandler for AnvilState<BackendData> {
         }
     }
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        // (always what the pointer's on wants: the plain arrow as it comes onto something (smithay
+        // says so at each change), then what that app asks for. Never ask the pointer anything
+        // here: smithay calls this with the pointer locked, and asking hung Bedrock)
+        self.extras.mouse_image = Some(image.clone());
+        self.extras.pen_image = false;
+        // (on a window's resize edge its arrows stay: an app under the edge asked as the pointer
+        // came onto it, and the arrows went until the next move. Its own comes back off the edge)
+        if self.wm.desk.edge_cursor {
+            return;
+        }
         self.cursor_status = image;
     }
 
@@ -335,7 +346,8 @@ delegate_seat!(@<BackendData: Backend + 'static> AnvilState<BackendData>);
 
 impl<BackendData: Backend> TabletSeatHandler for AnvilState<BackendData> {
     fn tablet_tool_image(&mut self, _tool: &TabletToolDescriptor, image: CursorImageStatus) {
-        // TODO: tablet tools should have their own cursors
+        // (shown while the pen is used; the mouse's own back when it moves (#428))
+        self.extras.pen_image = true;
         self.cursor_status = image;
     }
 }
@@ -470,6 +482,22 @@ impl<BackendData: Backend> XdgActivationHandler for AnvilState<BackendData> {
                 .cloned();
             if let Some(window) = w {
                 self.space.raise_element(&window, true);
+                // (Desktop mode: the keys too. The token is only good when the app that made it
+                // had the keys itself (token_created): a window you asked for with a click or a
+                // key in it, a link opened in the browser)
+                if self.wm.desk.on && !self.wm.desk.new_focus_always {
+                    let id = crate::wm::win_id(&window);
+                    if self.wm.windows.contains_key(&id) && self.wm.focused != Some(id) {
+                        self.wm_focus(Some(id));
+                    }
+                }
+            } else if self.wm.desk.on {
+                // (not shown yet: remembered for when it is)
+                use smithay::reexports::wayland_server::Resource;
+                self.wm.activated.push((surface.id(), std::time::Instant::now()));
+                if self.wm.activated.len() > 32 {
+                    self.wm.activated.remove(0);
+                }
             }
         }
     }
@@ -949,8 +977,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                     .map(|commit_timer| commit_timer.lock().unwrap())
                 {
                     commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
-                    clients.insert(client.id(), client);
+                    // (none when its app has just gone: its window is still in the list till the
+                    // next turn. Unwrapped, an app ending at that moment took the session with it)
+                    if let Some(client) = surface.client() { clients.insert(client.id(), client); }
                 }
             });
         });
@@ -964,8 +993,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                     .map(|commit_timer| commit_timer.lock().unwrap())
                 {
                     commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
-                    clients.insert(client.id(), client);
+                    // (none when its app has just gone: its window is still in the list till the
+                    // next turn. Unwrapped, an app ending at that moment took the session with it)
+                    if let Some(client) = surface.client() { clients.insert(client.id(), client); }
                 }
             });
         }
@@ -981,8 +1011,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                     .map(|commit_timer| commit_timer.lock().unwrap())
                 {
                     commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
-                    clients.insert(client.id(), client);
+                    // (none when its app has just gone: its window is still in the list till the
+                    // next turn. Unwrapped, an app ending at that moment took the session with it)
+                    if let Some(client) = surface.client() { clients.insert(client.id(), client); }
                 }
             });
         }
@@ -995,8 +1026,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                     .map(|commit_timer| commit_timer.lock().unwrap())
                 {
                     commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
-                    clients.insert(client.id(), client);
+                    // (none when its app has just gone: its window is still in the list till the
+                    // next turn. Unwrapped, an app ending at that moment took the session with it)
+                    if let Some(client) = surface.client() { clients.insert(client.id(), client); }
                 }
             });
         }
@@ -1044,8 +1076,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 
                     if let Some(fifo_barrier) = fifo_barrier {
                         fifo_barrier.signal();
-                        let client = surface.client().unwrap();
-                        clients.insert(client.id(), client);
+                        // (none when its app has just gone: its window is still in the list till the
+                        // next turn. Unwrapped, an app ending at that moment took the session with it)
+                        if let Some(client) = surface.client() { clients.insert(client.id(), client); }
                     }
                 }
             });
@@ -1089,8 +1122,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 
                     if let Some(fifo_barrier) = fifo_barrier {
                         fifo_barrier.signal();
-                        let client = surface.client().unwrap();
-                        clients.insert(client.id(), client);
+                        // (none when its app has just gone: its window is still in the list till the
+                        // next turn. Unwrapped, an app ending at that moment took the session with it)
+                        if let Some(client) = surface.client() { clients.insert(client.id(), client); }
                     }
                 }
             });
@@ -1152,8 +1186,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 
                     if let Some(fifo_barrier) = fifo_barrier {
                         fifo_barrier.signal();
-                        let client = surface.client().unwrap();
-                        clients.insert(client.id(), client);
+                        // (none when its app has just gone: its window is still in the list till the
+                        // next turn. Unwrapped, an app ending at that moment took the session with it)
+                        if let Some(client) = surface.client() { clients.insert(client.id(), client); }
                     }
                 }
             });
@@ -1183,8 +1218,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 
                     if let Some(fifo_barrier) = fifo_barrier {
                         fifo_barrier.signal();
-                        let client = surface.client().unwrap();
-                        clients.insert(client.id(), client);
+                        // (none when its app has just gone: its window is still in the list till the
+                        // next turn. Unwrapped, an app ending at that moment took the session with it)
+                        if let Some(client) = surface.client() { clients.insert(client.id(), client); }
                     }
                 }
             });
@@ -1300,12 +1336,29 @@ pub trait Backend {
     fn update_led_state(&mut self, led_state: LedState);
     /// the mice and touchpads connected: their settings applied again (Settings changed them)
     fn pointer_settings(&mut self, _input: &crate::config::InputConf) {}
+    /// the screens powered off (blank, their display controllers off) or on again: only a
+    /// session of Bedrock's own has screens to turn off (in a window it's the host's)
+    fn screens_power(_state: &mut AnvilState<Self>, _on: bool)
+    where
+        Self: Sized,
+    {
+    }
     /// a screen drawn off the screen for a screen capture: its RGBA pixels and size
     fn capture(
         state: &mut AnvilState<Self>,
         output: &Output,
         pointer: Option<crate::screencopy::PointerShot>,
     ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String>
+    where
+        Self: Sized;
+    /// what changed on a screen since `tracker` last looked (physical boxes; empty: nothing),
+    /// found without drawing it: change-only screen captures wait on it
+    fn capture_changed(
+        state: &mut AnvilState<Self>,
+        output: &Output,
+        pointer: Option<crate::screencopy::PointerShot>,
+        tracker: &mut smithay::backend::renderer::damage::OutputDamageTracker,
+    ) -> Result<Vec<smithay::utils::Rectangle<i32, smithay::utils::Physical>>, String>
     where
         Self: Sized;
     /// one window drawn alone, at most `max` across and down: its RGBA pixels and size

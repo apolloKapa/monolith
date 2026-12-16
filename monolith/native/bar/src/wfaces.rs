@@ -30,7 +30,7 @@ fn rnd(r: f32) -> f32 { if crate::draw::look().square { 0.0 } else { r } }
 pub(crate) fn lh(p: &Painter, px: f32, k: u8) -> f32 { let (a, d) = p.metrics(px, k); a - d }
 
 /// the font a look writes with: the widget's own Font setting, else the shell's (`d`: its weight)
-fn font(p: &mut Painter, n: &Now, d: u8) -> u8 { let f = opt_str(n.o, "font", ""); if f.is_empty() { d } else { p.font_k(f, d) } }
+pub(crate) fn font(p: &mut Painter, n: &Now, d: u8) -> u8 { let f = opt_str(n.o, "font", ""); if f.is_empty() { d } else { p.font_k(f, d) } }
 
 pub(crate) fn icon(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, cy: f32, px: f32, col: Color, filled: bool) {
     let g = crate::glyphs::icon(name).to_string();
@@ -371,18 +371,21 @@ pub fn disk() -> (u64, u64) {
     *g = Some((std::time::Instant::now(), v));
     v
 }
+/// a disk's size as its maker counts it (GB and TB of 1000s: a 1 TB drive is 1 TB, not "931 GB" (#256))
 fn bytes(b: u64) -> String {
-    let g = b as f64 / 1073741824.0;
-    if g >= 1024.0 { format!("{:.1} TB", g / 1024.0) } else if g >= 100.0 { format!("{g:.0} GB") } else { format!("{g:.1} GB") }
+    let g = b as f64 / 1e9;
+    if g >= 1000.0 { format!("{:.1} TB", g / 1000.0) } else if g >= 100.0 { format!("{g:.0} GB") } else { format!("{g:.1} GB") }
 }
+/// memory as the system counts it (GiB, of 1024s)
+fn gib(b: u64) -> String { format!("{:.1} GiB", b as f64 / 1073741824.0) }
 
 struct Metric { value: f32, text: String, title: &'static str, detail: String, icon: &'static str, col: Color }
 fn metric(p: &Painter, n: &Now, kind: &str) -> Metric {
     let y = &n.sys;
     let accent = p.colors.accent;
     match kind {
-        "ram" => Metric { value: y.mem, text: format!("{:.1}G", y.mem_used as f64 / 1073741824.0), title: "Memory", detail: format!("{}% of {}", (y.mem * 100.0).round(), bytes(y.mem_total)), icon: "memory_alt", col: lighter_col(accent, 1.1) },
-        "temp" => Metric { value: (y.temp / 100.0).min(1.0), text: format!("{}°", y.temp.round()), title: "Temperature", detail: if y.gpu_temp > 0.0 { crate::i18n::trf("GPU {}°", &[&(y.gpu_temp.round())]) } else { String::new() }, icon: "device_thermostat", col: rgb(p, "tertiary", (192, 192, 192), 1.0) },
+        "ram" => Metric { value: y.mem, text: format!("{:.1}G", y.mem_used as f64 / 1073741824.0), title: "Memory", detail: format!("{}% of {}", (y.mem * 100.0).round(), gib(y.mem_total)), icon: "memory_alt", col: lighter_col(accent, 1.1) },
+        "temp" => Metric { value: (y.temp / 100.0).min(1.0), text: crate::stats::temp_text(y.temp, "°"), title: "Temperature", detail: if y.gpu_temp > 0.0 { crate::i18n::trf("GPU {}°", &[&(y.gpu_temp.round())]) } else { String::new() }, icon: "device_thermostat", col: rgb(p, "tertiary", (192, 192, 192), 1.0) },
         "disk" => { let (used, all) = disk(); let v = if all > 0 { used as f32 / all as f32 } else { 0.0 };
             Metric { value: v, text: format!("{}%", (v * 100.0).round()), title: "Disk", detail: format!("{} of {}", bytes(used), bytes(all)), icon: "hard_drive", col: rgb(p, "secondary", (192, 192, 192), 1.0) } }
         _ => Metric { value: y.cpu, text: format!("{}%", (y.cpu * 100.0).round()), title: "CPU", detail: if y.cpu_avg > 0.0 { format!("avg {}%", (y.cpu_avg * 100.0).round()) } else { String::new() }, icon: "developer_board", col: lighter_col(accent, 1.3) },
@@ -594,11 +597,14 @@ pub fn battery() -> Batt {
         Some((laptop, Batt { present: true, level: level.clamp(0.0, 1.0), charging, full, secs, name: if laptop { "Battery".into() } else { read(&p, "model_name").filter(|m| !m.is_empty()).unwrap_or("Battery".into()) } }))
     }).collect()).unwrap_or_default();
     found.sort_by_key(|f| !f.0);
-    let v = found.into_iter().find(|f| f.0 || f.1.level > 0.0).map(|f| f.1).unwrap_or(Batt { name: "No battery".into(), ..Default::default() });
+    // (a device at 0% is still there, and empty: it was left out, and the widget said "On mains
+    // power" just as it ran out (#255))
+    let v = found.into_iter().next().map(|f| f.1).unwrap_or(Batt { name: "No battery".into(), ..Default::default() });
     *g = Some((std::time::Instant::now(), v.clone()));
     v
 }
-pub(crate) fn hm(secs: u64) -> String { let (h, m) = (secs / 3600, (secs % 3600 + 30) / 60); if h > 0 { format!("{h} h {m} min") } else { format!("{m} min") } }
+/// (rounded to minutes first: 1 h 59 min 50 s was "1 h 60 min" (#254))
+pub(crate) fn hm(secs: u64) -> String { let mins = (secs + 30) / 60; let (h, m) = (mins / 60, mins % 60); if h > 0 { format!("{h} h {m} min") } else { format!("{m} min") } }
 impl Batt {
     fn time(&self) -> String {
         if !self.present { "On mains power".into() } else if self.full { "Fully charged".into() }
@@ -1856,7 +1862,9 @@ pub fn wellbeing_week(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f3
     icon(p, pm, "bar_chart", (x0 + 8.0) * z, (y0 + 9.0) * z, 16.0 * z, accent, false);
     p.text_k(pm, "This week", (x0 + 22.0) * z, (y0 + 9.0) * z, 12.0 * z, subc, 5);
     let total: u64 = d.week.iter().map(|x| x.secs).sum();
-    let days = d.week.iter().filter(|x| !x.future && x.secs > 0).count().max(1) as u64;
+    // (every day gone by this week from the first one used, unused ones too: "a day" left them
+    // out, and 2 h, nothing, 1 h came to 90 minutes a day (#335))
+    let days = d.week.iter().skip_while(|x| x.secs == 0 && !x.today).filter(|x| !x.future).count().max(1) as u64;
     let peak = d.week.iter().map(|x| x.secs).max().unwrap_or(0).max(d.goal).max(1);
     let t = crate::faces::fmt_short(total);
     let l18 = lh(p, 18.0 * z, 3);

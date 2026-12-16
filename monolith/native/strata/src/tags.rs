@@ -56,7 +56,7 @@ pub fn read(path: &Path) -> Result<Vec<String>, String> {
 }
 
 /// the tags written (`values` in FIELDS' order); the file keeps its name
-pub fn write(path: &Path, values: &[String]) -> Result<(), String> {
+pub fn write(path: &Path, values: &[String], stopped: &dyn Fn() -> bool) -> Result<(), String> {
     if !crate::util::has("ffmpeg") {
         return Err("Changing tags needs ffmpeg".into());
     }
@@ -66,9 +66,15 @@ pub fn write(path: &Path, values: &[String]) -> Result<(), String> {
     if crate::convert::is_a_list(path) {
         return Err("That is a list of other files, not a song".into());
     }
+    // (a link: the new file would take the link's place, the song itself left with its old tags
+    // (#142))
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("That is a link: change the tags on the song it points to".into());
+    }
     // (made here first, under a name nobody could guess: a link waiting at a fixed name in a shared
     // folder had ffmpeg write over whatever it pointed to)
-    let tmp = new_private(dir, &format!(".{}.strata-tags", crate::util::split_ext(&name).0), &ext)?;
+    // (a short name of its own: the song's whole name in it ran past the 255 a name may have (#349))
+    let tmp = new_private(dir, ".strata-tags", &ext)?;
     let mut c = Command::new("ffmpeg");
     c.args(["-v", "error", "-y", "-protocol_whitelist", "file", "-i"]).arg(path).args(["-map", "0", "-c", "copy", "-map_metadata", "0"]);
     for ((k, _), v) in FIELDS.iter().zip(values) {
@@ -84,7 +90,11 @@ pub fn write(path: &Path, values: &[String]) -> Result<(), String> {
         c.args(["-id3v2_version", "3"]);
     }
     c.arg(&tmp).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    let o = c.output().map_err(|e| format!("Couldn't run ffmpeg: {e}"))?;
+    // (not left behind, empty, when ffmpeg can't even start (#350))
+    let o = c.output().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Couldn't run ffmpeg: {e}")
+    })?;
     if !o.status.success() {
         let _ = std::fs::remove_file(&tmp);
         let e = String::from_utf8_lossy(&o.stderr);
@@ -92,6 +102,10 @@ pub fn write(path: &Path, values: &[String]) -> Result<(), String> {
     }
     if let Ok(m) = std::fs::metadata(path) {
         let _ = std::fs::set_permissions(&tmp, m.permissions());
+    }
+    if stopped() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Stopped".into());
     }
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
@@ -142,7 +156,7 @@ mod tests {
             v[0] = "A Song".into();
             v[1] = "Someone's Band".into();
             v[4] = "3".into();
-            write(&f, &v).unwrap();
+            write(&f, &v, &|| false).unwrap();
             let back = read(&f).unwrap();
             assert_eq!(back[0], "A Song", "{ext}");
             assert_eq!(back[1], "Someone's Band", "{ext}");

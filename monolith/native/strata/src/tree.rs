@@ -31,6 +31,14 @@ impl Tree {
         if let Some(v) = self.kids.get(dir) {
             return Some(v.iter().filter(|p| hidden || !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).cloned().collect());
         }
+        self.refresh(dir, ctx);
+        None
+    }
+
+    /// read again, what was read shown until then: a folder opened in the tree, and every open
+    /// one on F5 (only folders on show in a pane are watched: changes made by another app in
+    /// one only open in the tree stayed unseen (#262))
+    pub fn refresh(&mut self, dir: &Path, ctx: &egui::Context) {
         if self.asked.insert(dir.to_path_buf()) {
             let (tx, d, ctx) = (self.tx.clone(), dir.to_path_buf(), ctx.clone());
             std::thread::spawn(move || {
@@ -40,7 +48,13 @@ impl Tree {
                 ctx.request_repaint();
             });
         }
-        None
+    }
+
+    pub fn refresh_open(&mut self, ctx: &egui::Context) {
+        let open: Vec<PathBuf> = self.kids.keys().filter(|k| self.open.contains(*k)).cloned().collect();
+        for d in open {
+            self.refresh(&d, ctx);
+        }
     }
 
     /// read again (something changed in it)

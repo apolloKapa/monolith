@@ -1,7 +1,7 @@
 //! The window's state, and everything it does: going places, selecting, the work started from
 //! menus and keys. What is drawn is in ui.rs; it only ever asks for things by adding an `Action`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -37,8 +37,13 @@ use crate::{open, util};
 /// (tab, pane in it)
 pub type PaneId = (usize, usize);
 
+/// what is said once paths were copied
+pub fn paths_said(n: usize) -> String {
+    if n == 1 { "Copied the path".to_string() } else { format!("Copied {n} paths") }
+}
+
 /// "Moving 3 things" once it is over: "Moved 3 things"
-fn done_text(title: &str) -> String {
+pub fn done_text(title: &str) -> String {
     for (doing, done) in [("Moving", "Moved"), ("Copying", "Copied"), ("Deleting", "Deleted"), ("Converting", "Converted"), ("Extracting", "Extracted"), ("Installing", "Installed"), ("Restoring", "Put back"), ("Emptying", "Emptied"), ("Undoing", "Undone"), ("Making", "Made")] {
         if let Some(rest) = title.strip_prefix(doing) {
             return format!("{done}{rest}");
@@ -119,6 +124,16 @@ pub struct SelInfo {
 
 pub struct Pane {
     pub place: Place,
+    /// the archive copy it shows, held so no clean-up takes it away meanwhile (#643)
+    pub inside_hold: Option<std::fs::File>,
+    /// where each thing is drawn when the folder is arranged freely (else empty): the arrow keys
+    /// go to the nearest one that way (#386)
+    pub slots: Vec<egui::Rect>,
+    /// this pane, whatever tab it ends up in or its place among the tabs; and how many times it
+    /// has gone somewhere: an archive opened (unpacked a while) goes there only in the same pane,
+    /// and only if nothing else was opened in it meanwhile (#234, #235)
+    pub uid: u64,
+    pub went: u64,
     pub entries: Vec<Entry>,
     /// what is on show (hidden files and the filter taken out), as places in `entries`
     pub shown: Vec<usize>,
@@ -136,6 +151,11 @@ pub struct Pane {
     pub error: Option<String>,
     pub generation: u64,
     pub filter: String,
+    /// what is shown narrowed besides the name: its kind, how new, how big
+    pub filters: search::Filters,
+    /// picking for another app (the file chooser): its filter, and whether only folders are
+    /// picked (#116)
+    pub pick_rule: Option<(Option<crate::chooser::Filter>, bool)>,
     pub filtering: bool,
     pub focus_filter: bool,
     /// bring this one into view
@@ -145,6 +165,10 @@ pub struct Pane {
     pub props_after: bool,
     pub rename: Option<Rename>,
     pub edit_path: Option<(String, bool)>,
+    /// Tab was pressed in the path being typed: the folder completed (ui.rs), and the folders it
+    /// could be when there are several
+    pub complete: bool,
+    pub completions: Vec<String>,
     pub band: Option<egui::Pos2>,
     /// the rubber band's box as last drawn (content coordinates): it fades out from there when let go
     pub band_last: Option<egui::Rect>,
@@ -160,16 +184,30 @@ pub struct Pane {
     pub search: Option<Search>,
     /// when to start (or start again) that search: a moment after the typing stops
     pub search_due: Option<f64>,
+    /// Enter pressed before a search below found anything: the first it finds for this text gets
+    /// selected (#639)
+    pub pick_first: Option<String>,
     /// this folder's own way of being shown (Settings: each folder remembers it)
     pub look: Option<Look>,
     /// the compact view: how many go down a column (the arrows across move by that)
     pub rows: usize,
+    /// side by side and compared: what differs here from the other side, by name
+    pub diffs: HashMap<String, crate::compare::Diff>,
+    /// how far it is scrolled (kept for a closed tab), and where to scroll once it is read
+    pub scroll: egui::Vec2,
+    pub scroll_to: Option<egui::Vec2>,
 }
 
 impl Pane {
     pub fn new(place: Place) -> Pane {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Pane {
             place,
+            inside_hold: None,
+            slots: Vec::new(),
+            pick_rule: None,
+            uid: NEXT.fetch_add(1, Ordering::Relaxed),
+            went: 0,
             entries: Vec::new(),
             shown: Vec::new(),
             selected: Sel::default(),
@@ -183,6 +221,7 @@ impl Pane {
             error: None,
             generation: 0,
             filter: String::new(),
+            filters: search::Filters::default(),
             filtering: false,
             focus_filter: false,
             reveal: None,
@@ -190,6 +229,8 @@ impl Pane {
             props_after: false,
             rename: None,
             edit_path: None,
+            complete: false,
+            completions: Vec::new(),
             band: None,
             band_last: None,
             typed: String::new(),
@@ -200,8 +241,12 @@ impl Pane {
             arrived: 0.0,
             search: None,
             search_due: None,
+            pick_first: None,
             look: None,
             rows: 1,
+            diffs: HashMap::new(),
+            scroll: egui::Vec2::ZERO,
+            scroll_to: None,
         }
     }
 
@@ -218,18 +263,24 @@ impl Pane {
     pub fn set_entries(&mut self, entries: Vec<Entry>, s: &Settings) {
         // (the cursor stays on its thing, wherever that now is)
         let at = self.cursor.and_then(|c| self.shown.get(c)).and_then(|&i| self.entries.get(i)).map(|e| e.path.clone());
+        // (where a Shift-click starts from kept by itself (#313))
+        let from = self.anchor.and_then(|c| self.shown.get(c)).and_then(|&i| self.entries.get(i)).map(|e| e.path.clone());
         self.entries = entries;
         self.shown.clear();
         self.cursor = None;
         self.refilter(s);
         self.cursor = at.and_then(|p| self.index_of(&p));
-        self.anchor = self.cursor;
+        self.anchor = from.and_then(|p| self.index_of(&p)).or(self.cursor);
     }
 
     pub fn refilter(&mut self, s: &Settings) {
         let at = self.cursor.and_then(|c| self.shown.get(c)).and_then(|&i| self.entries.get(i)).map(|e| e.path.clone());
+        let from = self.anchor.and_then(|c| self.shown.get(c)).and_then(|&i| self.entries.get(i)).map(|e| e.path.clone());
         let look = self.look_in(s);
-        dir::sort(&mut self.entries, look.sort, look.descending, s.folders_first);
+        // (folders by the totals the Size column shows, when it shows them (#201))
+        let totals = |e: &Entry| crate::sizes::known(&e.path, e.mtime);
+        let by_totals = s.folder_sizes && self.place != Place::Trash && look.sort == dir::SortBy::Size;
+        dir::sort_with(&mut self.entries, look.sort, look.descending, s.folders_first, by_totals.then_some(&totals as &dyn Fn(&Entry) -> Option<u64>));
         if self.place == Place::Recent {
             // (Recent: the newest first, always)
             self.entries.sort_by(|a, b| b.used.cmp(&a.used));
@@ -241,12 +292,13 @@ impl Pane {
         }
         let words = search::words(&self.filter);
         let trash = self.place == Place::Trash;
+        let (filters, now) = (self.filters, util::now());
         self.shown = (0..self.entries.len()).filter(|&i| {
             let e = &self.entries[i];
-            (s.hidden || trash || !e.hidden) && (words.is_empty() || search::matches(&e.name, &words))
+            (s.hidden || trash || !e.hidden) && (words.is_empty() || search::matches(&e.name, &words)) && filters.keep(e, now) && self.pick_rule.as_ref().is_none_or(|(f, dirs)| e.is_dir || (!dirs && f.as_ref().is_none_or(|f| crate::chooser::allows(f, &e.name, &e.mime))))
         }).collect();
         self.cursor = at.and_then(|p| self.index_of(&p));
-        self.anchor = self.cursor;
+        self.anchor = from.and_then(|p| self.index_of(&p)).or(self.cursor);
     }
 
     pub fn index_of(&self, path: &Path) -> Option<usize> {
@@ -327,6 +379,14 @@ impl Pane {
         matches!(self.place, Place::Recent | Place::Starred) || self.search.is_some()
     }
 
+    /// no search, no filter: all the folder holds in sight (something just made, or asked for)
+    pub fn show_all(&mut self) {
+        self.end_search();
+        self.filter.clear();
+        self.filters = search::Filters::default();
+        self.filtering = false;
+    }
+
     /// the search below stopped, and what the folder holds shown again (from `reload`)
     pub fn end_search(&mut self) -> bool {
         self.search_due = None;
@@ -347,6 +407,31 @@ impl Pane {
 pub struct Tab {
     pub panes: Vec<Pane>,
     pub active: usize,
+    /// side by side: the left one's share of the width (the line between them dragged)
+    pub split: f32,
+    /// the two sides compared (marks on what differs)
+    pub compare: Option<crate::compare::Comparing>,
+    /// kept at the front, narrower, without a close button
+    pub pinned: bool,
+}
+
+impl Tab {
+    pub fn new(panes: Vec<Pane>, active: usize) -> Tab {
+        Tab { panes, active, split: 0.5, compare: None, pinned: false }
+    }
+}
+
+/// where a tab moved from `from` towards `to` can go: pinned ones stay among the pinned (at the
+/// front), the others after them
+pub fn tab_slot(pinned: &[bool], from: usize, to: usize) -> usize {
+    let pins = pinned.iter().filter(|p| **p).count();
+    let to = to.min(pinned.len().saturating_sub(1));
+    if pinned.get(from).copied().unwrap_or(false) { to.min(pins.saturating_sub(1)) } else { to.max(pins) }
+}
+
+/// does a tab's name or folder have every word typed in it (the tab list's search)
+pub fn tab_matches(words: &[String], title: &str, path: &str) -> bool {
+    words.iter().all(|w| search::matches(title, std::slice::from_ref(w)) || search::matches(path, std::slice::from_ref(w)))
 }
 
 pub enum Action {
@@ -358,6 +443,8 @@ pub enum Action {
     Focus(PaneId),
     Open(PaneId, Vec<Entry>),
     OpenWith(String, Vec<PathBuf>),
+    /// …and made the default for this type ("Always")
+    OpenWithAlways(String, Vec<PathBuf>, String),
     OpenWithAsk(Vec<PathBuf>, String),
     Run(PathBuf),
     NewTab(Place),
@@ -365,6 +452,13 @@ pub enum Action {
     SwitchTab(usize),
     Split,
     NewWindow,
+    /// a tab's folder opened in a window of its own
+    TabWindow(usize),
+    /// Find copies' ticked ones, by group, looked at again before they go (#90)
+    TrashCopies(Vec<(Vec<PathBuf>, HashSet<PathBuf>)>),
+    /// a tab moved to another place in the row (pinned ones stay at the front)
+    MoveTab(usize, usize),
+    Pin(usize, bool),
     Copy(Vec<PathBuf>, bool),
     Paste(PathBuf),
     Transfer { sources: Vec<PathBuf>, dest: PathBuf, moving: bool },
@@ -378,6 +472,14 @@ pub enum Action {
     NewFolder(PaneId),
     NewFile(PaneId),
     Convert(Vec<PathBuf>, Target, PathBuf),
+    /// copies of the same file in a folder, found and shown
+    FindCopies(PathBuf),
+    /// a map of what fills a folder
+    WhatFills(PaneId, PathBuf),
+    /// an archive opened like a folder (unpacked into the cache first, once)
+    OpenArchive(PaneId, PathBuf),
+    /// Edit → Trim: asks from where to where first
+    TrimAsk(PathBuf, Target),
     ConvertInside(Vec<PathBuf>, Kind, Target),
     Extract(Vec<PathBuf>, PathBuf),
     /// .ttf / .otf files put in your fonts folder
@@ -387,10 +489,13 @@ pub enum Action {
     Unmount(String),
     Terminal(PathBuf),
     Properties(Vec<Entry>),
-    CopyText(String),
+    /// text put on the clipboard, then the words said once it is there (and only then)
+    CopyText(String, String),
     Undo,
     Resort,
     Colours(Colours),
+    /// the corners: Monolith's Roundness followed, Strata's own
+    Corners(bool, f32),
     Save,
     About,
     Settings,
@@ -429,7 +534,8 @@ pub enum Action {
     Custom(usize, Vec<PathBuf>, PathBuf),
     /// the rights on these and what is inside: (files, folders, a file's run bit kept)
     SetRights(Vec<PathBuf>, u32, u32, bool),
-    WriteTags(PathBuf, Vec<String>),
+    /// the song, its tags as changed, and as they were read (None: write them all)
+    WriteTags(PathBuf, Vec<String>, Option<Vec<String>>),
     Git(PathBuf, git::Cmd),
     GitCommitAsk(PathBuf),
     GitRestoreAsk(PathBuf, Vec<PathBuf>),
@@ -440,11 +546,30 @@ pub enum Action {
     Unshare(String),
     NearbyAsk,
     OpenAsAdmin(PathBuf),
+    /// the rights of each changed, away from the window (path, name, new mode, new group), then
+    /// the Rights tab's look at them (these things) made again (#492)
+    ChangeRights(Vec<(PathBuf, String, Option<u32>, Option<u32>)>, RightsShared, Vec<(PathBuf, String, bool)>),
     /// a folder arranged freely (or lined up again: its places forgotten)
     Arrange(PathBuf, bool),
     LineUp(PathBuf),
     /// things placed freely: (name, where)
     Place(PathBuf, Vec<(String, (f32, f32))>),
+    /// the selection of this pane copied (or moved) into the other folder: asked first
+    SendOver(PaneId, bool),
+    /// where a copy went, with what came in selected
+    ShowMade(PathBuf, Vec<PathBuf>),
+    /// the tab closed last opened again; the closed tabs forgotten
+    ReopenTab,
+    ForgetClosed,
+    /// the search in this pane kept by name (asked first), run again, forgotten
+    SaveSearchAsk(PaneId),
+    SaveSearch(PaneId, String),
+    RunSearch(PaneId, usize),
+    ForgetSearch(usize),
+    /// the name typed and the filters taken off
+    ClearSearch(PaneId),
+    /// the two sides compared (or not), and the same-size files looked into too
+    Compare(bool, bool),
 }
 
 pub struct RenameMany {
@@ -462,6 +587,56 @@ pub struct Connect {
     pub busy: bool,
     /// where the address field puts its cursor the first time
     pub fresh: bool,
+    /// the connection this dialog started: only its answer closes it or is said in it, and one
+    /// called off (Cancel) neither saves nor opens anything (#321, #322)
+    pub req: Option<u64>,
+}
+
+/// a window picking for another app: what it asked, the filter on, the name to save under
+pub struct Pick {
+    pub ask: crate::chooser::Ask,
+    pub filter: Option<usize>,
+    pub name: String,
+    /// saving over this one was asked once: asked again, it is
+    pub replace: Option<PathBuf>,
+    pub said: Option<String>,
+}
+
+/// one thing's rights, as looked at away from the window: every one of a big selection looked at
+/// on each frame froze it (#492)
+#[derive(Clone, Debug)]
+pub struct RightsItem {
+    pub path: PathBuf,
+    pub name: String,
+    pub is_dir: bool,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// …all of them, with the names of their owners and groups and the groups you are in
+#[derive(Clone, Debug, Default)]
+pub struct RightsSeen {
+    pub items: Vec<RightsItem>,
+    pub users: HashMap<u32, String>,
+    pub groups: HashMap<u32, String>,
+    pub mine: Vec<(u32, String)>,
+}
+
+pub type RightsShared = Arc<std::sync::Mutex<Option<RightsSeen>>>;
+
+/// looked at (again) on the calling thread: run on a worker
+pub fn look_at_rights(things: &[(PathBuf, String, bool)]) -> RightsSeen {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mut seen = RightsSeen { mine: util::my_groups(), ..Default::default() };
+    for (path, name, is_dir) in things {
+        if let Ok(m) = std::fs::metadata(path) {
+            seen.users.entry(m.uid()).or_insert_with(|| util::user_name(m.uid()));
+            seen.groups.entry(m.gid()).or_insert_with(|| util::group_name(m.gid()));
+            seen.items.push(RightsItem { path: path.clone(), name: name.clone(), is_dir: *is_dir, mode: m.permissions().mode(), uid: m.uid(), gid: m.gid() });
+        }
+    }
+    seen
 }
 
 pub struct Props {
@@ -473,15 +648,99 @@ pub struct Props {
     pub tab: u8,
     /// the song's tags, as read (and being changed)
     pub tags: Option<Result<Vec<String>, String>>,
+    /// …being read, away from the window (ffprobe on a slow drive froze it (#143))
+    pub tags_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
+    /// …and as they were read, to tell what was changed here (#347)
+    pub tags_was: Option<Vec<String>>,
     /// picking an icon of its own: the words looked for
     pub picking: Option<String>,
+    /// its checksums, being read or read (the Checksum tab), and one pasted in to compare
+    pub sums: Option<Arc<crate::sums::Sums>>,
+    pub pasted: String,
+    /// when the photo was taken, read once with the size, away from the window (read again on
+    /// each frame, it froze it on a slow drive (#485))
+    pub taken: Arc<std::sync::OnceLock<Option<crate::exif::Taken>>>,
+    /// when the file was last looked at again: replaced while this is open, all it says is
+    /// read again together (#486)
+    pub checked: f64,
+    /// the Rights tab's look at them, made away from the window (#492)
+    pub rights: RightsShared,
+    pub rights_asked: bool,
+}
+
+/// the thing nearest to `from` in the direction `dir` (a unit step along x or y), straight ahead
+/// counted nearer than to the side; `from` itself when there is none that way
+pub fn nearest_toward(slots: &[egui::Rect], from: usize, dir: egui::Vec2) -> usize {
+    let Some(here) = slots.get(from).map(|r| r.center()) else { return from };
+    let mut best = (f32::INFINITY, from);
+    for (i, r) in slots.iter().enumerate() {
+        let d = r.center() - here;
+        let ahead = d.x * dir.x + d.y * dir.y;
+        if i == from || ahead < 1.0 || !r.is_finite() {
+            continue;
+        }
+        let side = (d.x * dir.y - d.y * dir.x).abs();
+        let score = ahead + side * 2.0;
+        if score < best.0 {
+            best = (score, i);
+        }
+    }
+    best.1
+}
+
+/// things grouped by the folder each is in: a link made beside each one, not all beside the first
+/// (from Recent, Starred or a search below, they are from all over (#454))
+pub fn beside_each(paths: &[PathBuf]) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let mut out: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    for p in paths {
+        let Some(d) = p.parent() else { continue };
+        match out.iter_mut().find(|(x, _)| x == d) {
+            Some((_, v)) => v.push(p.clone()),
+            None => out.push((d.to_path_buf(), vec![p.clone()])),
+        }
+    }
+    out
+}
+
+/// what Samba is asked, and what came of it
+pub enum ShareDid {
+    Listed,
+    Asked(PathBuf),
+    Add(share::Share),
+    Remove(String),
+    Added(String),
+    Removed(String),
+    Failed(String),
+}
+
+/// a card's photos being counted for the import question, away from the window: it opens at
+/// once, and closing it stops the count (#420)
+pub struct Counting {
+    pub rx: Receiver<(usize, usize, bool)>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Counting {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 pub enum Dialog {
-    Delete(Vec<PathBuf>),
-    Purge(Vec<Entry>),
-    EmptyTrash,
-    Conflict { sources: Vec<PathBuf>, dest: PathBuf, moving: bool, names: Vec<String> },
+    /// what is to be deleted, with which file each was when asked (#225)
+    Delete(Vec<PathBuf>, Vec<Option<ops::Same>>),
+    Purge(Vec<Entry>, Vec<Option<ops::Same>>),
+    /// what was in the trash when asked: only that is deleted (#226)
+    EmptyTrash(Vec<(PathBuf, PathBuf, Option<ops::Same>)>),
+    /// names there already: each one's answer (Keep both at first), shown side by side with the
+    /// one there; `reveal`: the pane to show what came in, once it is done
+    Conflict { sources: Vec<PathBuf>, dest: PathBuf, moving: bool, clashes: Vec<Clash>, reveal: Option<PaneId> },
+    /// the selection copied or moved into the other folder (side by side): asked first
+    SendOver { sources: Vec<PathBuf>, dest: PathBuf, moving: bool, to: PaneId },
+    /// the search in a pane kept: its name being typed
+    SaveSearch { id: PaneId, name: String, fresh: bool },
+    /// a picture on the clipboard, to be saved here as a file: its name and kind picked first
+    PastePicture { dest: PathBuf, img: Arc<image::RgbaImage>, tex: egui::TextureHandle, name: String, webp: bool, fresh: bool },
     Properties(Props),
     OpenWith { paths: Vec<PathBuf>, mime: String, filter: String, always: bool },
     About,
@@ -492,12 +751,60 @@ pub enum Dialog {
     SelectPattern { id: PaneId, pattern: String, case: bool, fresh: bool },
     GitCommit { root: PathBuf, message: String, all: bool },
     GitRestore { root: PathBuf, paths: Vec<PathBuf> },
-    Share { share: share::Share, shared: bool, error: Option<String> },
+    /// `busy`: Samba being asked (the list, or a change), away from the window
+    Share { share: share::Share, shared: bool, error: Option<String>, busy: bool },
     Nearby { rx: Option<Receiver<Result<Vec<lan::Found>, String>>>, found: Vec<lan::Found>, error: Option<String> },
     /// a camera's photos: copied from `from` (DCIM) into `to`?
-    Import { from: PathBuf, to: PathBuf, n: usize },
+    /// `n` photos and videos, `other` other files (copied along: the folder is copied whole (#418)),
+    /// `more`: counting stopped, there are more (#419)
+    Import { from: PathBuf, to: PathBuf, n: usize, other: usize, more: bool, counting: Option<Counting> },
     /// a drive's own program: run it?
     Autorun { program: PathBuf },
+    /// copies found in a folder: the ones ticked go to the trash
+    Copies { dir: PathBuf, hunt: Arc<crate::tidy::Hunt>, ticked: HashSet<PathBuf>, ticked_once: bool },
+    /// what fills a folder: the map, and the folders gone into (by their place in their parent)
+    Fills { pane: PaneId, dir: PathBuf, survey: Arc<crate::tidy::Survey>, into: Vec<usize> },
+    /// a song or video cut: from, to (as typed: "1:05", "65.5"), and how long it is
+    /// `len`: None while it is measured or when it couldn't be (#522, #523)
+    Trim { path: PathBuf, target: Target, from: String, to: String, len: Option<f64>, measuring: Option<Receiver<Option<f64>>> },
+}
+
+/// a name that is there already, for the conflict question
+pub struct Clash {
+    /// the one coming and the one there (None when it can't be read)
+    pub from: Option<Entry>,
+    pub there: Option<Entry>,
+    pub path: PathBuf,
+    pub choice: Conflict,
+    /// what Keep both would name the one coming
+    pub both_name: String,
+}
+
+/// a copy or move that ended this time (Settings has none of it: the status bar's list)
+pub struct Finished {
+    pub title: String,
+    pub route: ops::Route,
+    /// None: it went well; else what went wrong ("Stopped" when it was stopped)
+    pub error: Option<String>,
+    pub made: Vec<PathBuf>,
+    /// what it didn't get to (tried again with Try the rest again)
+    pub left: Vec<PathBuf>,
+}
+
+/// a tab closed (Ctrl+Shift+T opens it again): its folders, where it was, what was selected
+pub struct Closed {
+    pub at: usize,
+    pub active: usize,
+    pub pinned: bool,
+    pub panes: Vec<ClosedPane>,
+}
+
+pub struct ClosedPane {
+    pub place: Place,
+    pub selected: Vec<PathBuf>,
+    pub scroll: egui::Vec2,
+    pub back: Vec<Place>,
+    pub forward: Vec<Place>,
 }
 
 pub struct Toast {
@@ -512,12 +819,13 @@ pub struct Toast {
 /// a drive mounted or let go (in the background: polkit may be asking for the password)
 pub enum DriveDone {
     Mounted(Result<PathBuf, String>),
-    Unmounted(Result<(), String>),
+    /// let go: the other parts of the same drive still in use (None: can't be told)
+    Unmounted(Result<Option<Vec<PathBuf>>, String>),
 }
 
 /// a server connected or let go (in the background)
 pub enum NetDone {
-    Connected { url: String, keep: bool, r: Result<PathBuf, String> },
+    Connected { url: String, keep: bool, req: u64, r: Result<PathBuf, String> },
     Disconnected(Result<(), String>),
 }
 
@@ -532,8 +840,12 @@ pub struct MenuCache {
 /// what the folders selected hold, looked up on a thread when their menu opens
 pub struct Inside {
     pub key: Vec<PathBuf>,
-    pub rx: Receiver<Vec<(Kind, usize, Vec<String>)>>,
-    pub found: Option<Vec<(Kind, usize, Vec<String>)>>,
+    pub rx: Receiver<(Vec<(Kind, usize, Vec<String>)>, bool)>,
+    /// what was found, and whether the looking stopped before the end
+    pub found: Option<(Vec<(Kind, usize, Vec<String>)>, bool)>,
+    /// when it was looked at, and whether that look is done
+    pub at: std::time::Instant,
+    pub done: bool,
 }
 
 /// what the drawing code needs besides the panes
@@ -561,6 +873,8 @@ pub struct Sh {
     pub pickable: Vec<crate::udisks::Pickable>,
     /// the starred things
     pub stars: Vec<PathBuf>,
+    /// when the stars' list was last seen changed: another window's star shows here too (#583)
+    pub stars_stamp: Option<std::time::SystemTime>,
     /// the servers kept and connected
     pub servers: Vec<net::Server>,
     /// the server being connected or let go
@@ -579,12 +893,32 @@ pub struct Sh {
     pub drop_ask: Option<(Vec<PathBuf>, PathBuf, egui::Pos2)>,
     /// the drag on now was started with the right button
     pub drag_secondary: bool,
+    /// files dropped from outside (another window or app): moved (true) or copied, as agreed with it
+    pub drop_moving: Option<bool>,
+    /// a drop from another app taken by a folder this frame (answered "done" only then (#119))
+    pub drop_taken: bool,
     /// Strata running as root (Open as administrator)
     pub admin: bool,
     /// Settings: your own menu item being changed (its place), the command whose keys are
     /// being set (the next keys pressed)
     pub editing: Option<usize>,
     pub recording: Option<&'static str>,
+    /// the copies and moves that ended this time, and whether their list is open (the status bar)
+    pub finished: Vec<Finished>,
+    pub jobs_open: bool,
+    /// the progress window shown by itself (work on files that took more than a second), and the
+    /// jobs it was closed away on (not shown again by itself for those)
+    pub jobs_pop: bool,
+    pub jobs_hid: std::collections::HashSet<u64>,
+    /// side by side: the other folder of the pane being drawn (where Copy to the other folder goes)
+    pub other: Option<(PaneId, Place)>,
+    /// how many closed tabs can be opened again
+    pub closed: usize,
+    /// the searches kept by name (the side bar's Searches)
+    pub searches: Vec<search::Saved>,
+    /// the list of tabs open (to find one by its name), and what is typed in it
+    pub tab_list: bool,
+    pub tab_find: String,
 }
 
 impl Sh {
@@ -596,35 +930,44 @@ impl Sh {
     pub fn menu_for(&mut self, sel: &[Entry]) -> &MenuCache {
         let key: Vec<PathBuf> = sel.iter().map(|e| e.path.clone()).collect();
         if self.menu.as_ref().is_none_or(|m| m.key != key) {
-            let mime = sel.first().map(|e| e.mime.clone()).unwrap_or_default();
-            let same = !mime.is_empty() && sel.iter().all(|e| e.mime == mime && !e.is_dir);
+            // (a file of no known type is any data: Open with still offered for it (#608))
+            let of = |e: &Entry| if e.mime.is_empty() && !e.is_dir { "application/octet-stream".to_string() } else { e.mime.clone() };
+            let mime = sel.first().map(of).unwrap_or_default();
+            let same = !mime.is_empty() && sel.iter().all(|e| of(e) == mime && !e.is_dir);
             self.menu = Some(MenuCache { key, targets: convert::targets_for(sel), apps: if same { open::apps_for(&mime) } else { Vec::new() }, mime: if same { mime } else { String::new() } });
         }
         self.menu.as_ref().unwrap()
     }
 
     /// what is inside the folders selected (None while it is being looked up)
-    pub fn inside_of(&mut self, folders: &[PathBuf], ctx: &egui::Context) -> Option<&Vec<(Kind, usize, Vec<String>)>> {
-        if self.inside.as_ref().is_none_or(|i| i.key != folders) {
+    pub fn inside_of(&mut self, folders: &[PathBuf], ctx: &egui::Context) -> Option<&(Vec<(Kind, usize, Vec<String>)>, bool)> {
+        // (looked at again after a few seconds, what was found shown meanwhile: a folder empty
+        // when first looked at, with pictures put in since, still offered nothing (#134))
+        let again = self.inside.as_ref().is_some_and(|i| i.key == folders && i.done && i.at.elapsed() > std::time::Duration::from_secs(3));
+        if again || self.inside.as_ref().is_none_or(|i| i.key != folders) {
             let (tx, rx) = channel();
             let (f, ctx) = (folders.to_vec(), ctx.clone());
             std::thread::spawn(move || {
                 let _ = tx.send(convert::scan_inside(&f));
                 ctx.request_repaint();
             });
-            self.inside = Some(Inside { key: folders.to_vec(), rx, found: None });
+            let found = if again { self.inside.take().and_then(|i| i.found) } else { None };
+            self.inside = Some(Inside { key: folders.to_vec(), rx, found, at: std::time::Instant::now(), done: false });
         }
         let i = self.inside.as_mut().unwrap();
-        if i.found.is_none() {
-            if let Ok(v) = i.rx.try_recv() {
-                i.found = Some(v);
-            }
+        if let Ok(v) = i.rx.try_recv() {
+            i.found = Some(v);
+            i.done = true;
+            i.at = std::time::Instant::now();
         }
         i.found.as_ref()
     }
 }
 
 pub struct App {
+    /// a job that, done, goes somewhere: an archive opened like a folder
+    /// (the pane's uid, its `went` when asked, the archive)
+    go_after: HashMap<u64, (u64, u64, PathBuf)>,
     pub tabs: Vec<Tab>,
     pub tab: usize,
     pub sh: Sh,
@@ -639,6 +982,14 @@ pub struct App {
     /// a drive came, went, was mounted or let go (places::watch_drives)
     drives_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     drive_rx: Option<Receiver<DriveDone>>,
+    /// the pane a drive was opened from (its uid, its `went`): gone to there only, if it is still
+    /// there and went nowhere else meanwhile (#306); a server's the same (#307)
+    drive_from: Option<(u64, u64)>,
+    net_from: Option<(u64, u64)>,
+    /// panes moved out of a drive or server being let go, to put back if it isn't (#305, #308)
+    drive_moved: Vec<(u64, u64, Place)>,
+    net_moved: Vec<(u64, u64, Place)>,
+    net_req: u64,
     net_rx: Option<Receiver<NetDone>>,
     servers_rx: Option<Receiver<Vec<net::Server>>>,
     /// servers connected this time (shown while they are, kept or not)
@@ -654,57 +1005,152 @@ pub struct App {
     /// this frame's look: the pane it is for, the default, what was shown (look_in / look_out)
     frame_look: Option<(PaneId, Look, Look)>,
     /// the tabs as last kept (restore_tabs)
-    tabs_kept: Vec<String>,
+    tabs_kept: Option<marks::Kept>,
+    /// kept tabs on a folder not there at the start (a drive not plugged in): kept on (#103)
+    tabs_away: Vec<(usize, String)>,
+    /// picking for another app (the file chooser) (#116)
+    pub pick: Option<Pick>,
+    /// when folders' totals were last asked for, sorting by Size (#201)
+    size_sort_at: f64,
+    /// the last note of another window's moves read (#118)
+    moves_seen: String,
+    /// a drop from another app let go this frame, answered once the frame shows where it landed
+    drop_answer: Option<crate::dragout::Answer>,
+    /// this window keeps its tabs for next time: one opened on folders asked for (Super+E's home,
+    /// a folder from another app) doesn't write over the kept ones (#101), nor one whose kept
+    /// tabs couldn't be read (#645)
+    keeps_tabs: bool,
+    /// a failed save of the tabs: tried again from then (#644)
+    tabs_retry: f64,
     /// files dragged out into other apps (Wayland)
     pub dragout: Option<crate::dragout::DragOut>,
     /// a drag handed to the compositor: its button's release never comes to us
     drag_out_sent: bool,
+    /// that drag was let go over Strata's own window
+    drag_own_dropped: bool,
+    /// that drag was called off (Escape)
+    drag_called_off: bool,
+    /// a drag from outside is over the window (shown as one of Strata's own)
+    drag_in: bool,
     /// the window's background in the shell's style (skin.rs)
     pub skin: crate::skin::Skin,
+    /// text being put on the clipboard: whether it got there, the text, what to say
+    copy_rx: Option<Receiver<(Result<(), Option<String>>, String, String)>>,
+    /// what an Undo or Redo running was taking back: put back in the list when it fails before
+    /// doing anything (#85)
+    undoing: HashMap<u64, Undo>,
+    /// a pasted picture being saved: where, and how it went
+    pub picture_rx: Option<Receiver<(PathBuf, Result<(), String>)>>,
+    /// a job whose new files are shown in a pane when it ends (Copy to the other folder)
+    reveal_jobs: HashMap<u64, PaneId>,
+    /// a thing made from a template: the pane it is named in once made
+    rename_jobs: HashMap<u64, (u64, u64)>,
+    /// fonts being installed: the window's own fonts asked for again once they are (#675)
+    font_jobs: HashSet<u64>,
+    /// Samba asked, away from the window: what for, and its answer with the list after it (#740)
+    shares_rx: Option<Receiver<(ShareDid, Result<Vec<share::Share>, String>)>>,
+    /// the tabs closed, the last one last (this window only; kept in memory)
+    closed: Vec<Closed>,
 }
 
 impl App {
     pub fn new(ctx: &egui::Context, start: Vec<Place>) -> App {
         let settings = Settings::load();
-        let theme = theme::load(settings.colours);
+        let theme = theme::load(settings.colours, settings.corners());
         theme::apply(ctx, &theme);
         theme::install_fonts(ctx, &theme.font);
         let icons = Icons::new(&theme::icon_theme(), &theme);
         let font = theme.font.clone();
-        let sh = Sh { settings, theme, icons, thumbs: Thumbs::new(ctx), clip: Clip::default(), actions: Vec::new(), spots: places::fixed(), bookmarks: places::bookmarks(), drives: Vec::new(), menu: None, inside: None, jobs: Vec::new(), undo: Vec::new(), toast: None, drive_busy: None, udisks: None, pickable: Vec::new(), stars: recent::starred(), servers: Vec::new(), net_busy: None, sizes: Sizes::new(ctx), redo: Vec::new(), marks: Marks::load(), folders: Folders::load(), customs: crate::actions::load(), repos: Repos::new(ctx), shares: Vec::new(), tree: Tree::new(), drop_ask: None, drag_secondary: false, admin: unsafe { libc::geteuid() } == 0, editing: None, recording: None };
-        let mut app = App { tabs: Vec::new(), tab: 0, sh, dialog: None, loader: dir::Loader::new(), watcher: dir::Watcher::new(ctx), watch: theme::Watch::new(), next_gen: 1, handled: HashSet::new(), drives_rx: None, drives_at: -100.0, drives_changed: crate::places::watch_drives(ctx), drive_rx: None, net_rx: None, servers_rx: None, connected: Vec::new(), preview: None, dialog_at: 0.0, dialog_shown: false, font, title: String::new(), first: true, frame_look: None, tabs_kept: Vec::new(), dragout: None, drag_out_sent: false, skin: crate::skin::Skin::default() };
+        let sh = Sh { settings, theme, icons, thumbs: Thumbs::new(ctx), clip: Clip::default(), actions: Vec::new(), spots: places::fixed(), bookmarks: places::bookmarks(), drives: Vec::new(), menu: None, inside: None, jobs: Vec::new(), undo: Vec::new(), toast: None, drive_busy: None, udisks: None, pickable: Vec::new(), stars: recent::starred(), stars_stamp: recent::starred_stamp(), servers: Vec::new(), net_busy: None, sizes: Sizes::new(ctx), redo: Vec::new(), marks: Marks::load(), folders: Folders::load(), customs: crate::actions::load(), repos: Repos::new(ctx), shares: Vec::new(), tree: Tree::new(), drop_ask: None, drag_secondary: false, drop_moving: None, drop_taken: false, admin: unsafe { libc::geteuid() } == 0, editing: None, recording: None, finished: Vec::new(), jobs_open: false, jobs_pop: false, jobs_hid: std::collections::HashSet::new(), other: None, closed: 0, searches: search::saved(), tab_list: false, tab_find: String::new() };
+        let mut app = App { go_after: HashMap::new(), tabs: Vec::new(), tab: 0, sh, dialog: None, loader: dir::Loader::new(), watcher: dir::Watcher::new(ctx), watch: theme::Watch::new(), next_gen: 1, handled: HashSet::new(), drives_rx: None, drives_at: -100.0, drives_changed: crate::places::watch_drives(ctx), drive_rx: None, drive_from: None, net_from: None, drive_moved: Vec::new(), net_moved: Vec::new(), net_req: 0, net_rx: None, servers_rx: None, connected: Vec::new(), preview: None, dialog_at: 0.0, dialog_shown: false, font, title: String::new(), first: true, frame_look: None, tabs_kept: None, tabs_away: Vec::new(), pick: None, size_sort_at: 0.0, moves_seen: String::new(), drop_answer: None, keeps_tabs: true, tabs_retry: 0.0, dragout: None, drag_out_sent: false, drag_own_dropped: false, drag_called_off: false, drag_in: false, skin: crate::skin::Skin::default(), copy_rx: None, undoing: HashMap::new(), picture_rx: None, reveal_jobs: HashMap::new(), rename_jobs: HashMap::new(), font_jobs: HashSet::new(), shares_rx: None, closed: Vec::new() };
         // (nothing asked for: the tabs open at the last close, when Settings says so)
         let mut front = 0;
-        let start = if start.is_empty() && app.sh.settings.restore_tabs {
-            let (kept, f) = marks::load_tabs();
-            front = f;
-            kept.iter().filter_map(|k| match k.as_str() {
-                "trash:" => Some(Place::Trash),
-                "recent:" => Some(Place::Recent),
-                "starred:" => Some(Place::Starred),
-                p => Some(Place::Dir(PathBuf::from(p))).filter(|_| Path::new(p).is_dir()),
-            }).collect()
+        app.keeps_tabs = start.is_empty();
+        let start: Vec<(Vec<Place>, usize, bool)> = if start.is_empty() && app.sh.settings.restore_tabs {
+            let k = marks::load_tabs().unwrap_or_else(|| {
+                app.keeps_tabs = false;
+                marks::Kept::default()
+            });
+            front = k.front;
+            let place_of = |k: &str| -> Option<Place> {
+                match k {
+                    "trash:" => Some(Place::Trash),
+                    "recent:" => Some(Place::Recent),
+                    "starred:" => Some(Place::Starred),
+                    // (an archive's copy: the copy of it as it is now (#642))
+                    p => Some(Place::Dir(crate::inside::fresh(Path::new(p)))).filter(|pl| pl.dir().is_some_and(Path::is_dir)),
+                }
+            };
+            // (the ones away last time put back where they were, after the pinned, to be tried again)
+            let mut all: Vec<(String, Option<(String, String, usize)>, bool)> = k.tabs.iter().enumerate().map(|(i, t)| (t.clone(), k.splits.get(i).cloned().flatten(), i < k.pinned)).collect();
+            let mut away = k.away.clone();
+            away.sort_by_key(|a| a.0);
+            for (i, p) in away {
+                let at = i.max(k.pinned.min(all.len())).min(all.len());
+                all.insert(at, (p, None, false));
+                if at <= front {
+                    front += 1;
+                }
+            }
+            // (a folder gone since: its tab left out (kept for later), and the one in front still
+            // the same tab)
+            let f0 = front;
+            let mut out = Vec::new();
+            for (i, (t, split, pinned)) in all.into_iter().enumerate() {
+                // (split: both sides, the same one in front (#102))
+                let both = split.and_then(|(a, b, n)| Some((vec![place_of(&a)?, place_of(&b)?], n.min(1))));
+                match both.or_else(|| place_of(&t).map(|p| (vec![p], 0))) {
+                    Some((places, active)) => out.push((places, active, pinned)),
+                    None => {
+                        if i < f0 {
+                            front = front.saturating_sub(1);
+                        }
+                        app.tabs_away.push((out.len(), t));
+                    }
+                }
+            }
+            // (not kept on forever: the last few)
+            let extra = app.tabs_away.len().saturating_sub(8);
+            app.tabs_away.drain(..extra);
+            out
         } else {
-            start
+            start.into_iter().map(|p| (vec![p], 0, false)).collect()
         };
-        let start = if start.is_empty() { vec![Place::Dir(util::home())] } else { start };
-        for p in start {
-            let mut pane = Pane::new(p);
-            pane.look = app.folder_look(&pane.place);
-            app.tabs.push(Tab { panes: vec![pane], active: 0 });
+        let start = if start.is_empty() { vec![(vec![Place::Dir(util::home())], 0, false)] } else { start };
+        for (places, active, pinned) in start {
+            let panes: Vec<Pane> = places.into_iter().map(|p| {
+                let mut pane = Pane::new(p);
+                pane.look = app.folder_look(&pane.place);
+                pane
+            }).collect();
+            let mut tab = Tab::new(panes, active);
+            tab.pinned = pinned;
+            app.tabs.push(tab);
         }
         app.tab = front.min(app.tabs.len() - 1);
         // (shared folders: only where Samba is)
+        // (the other windows' moves, heard as they happen (#118))
+        let _ = std::fs::create_dir_all(crate::moves::dir());
+        let _ = crate::moves::heard(&mut app.moves_seen);
+        // (asked away from the window: Samba slow to answer held up the start (#740))
         if share::missing().is_none() {
-            app.sh.shares = share::list();
+            app.ask_shares(ShareDid::Listed, ctx);
         }
         for t in 0..app.tabs.len() {
-            app.load((t, 0), ctx);
+            for p in 0..app.tabs[t].panes.len() {
+                app.load((t, p), ctx);
+            }
+        }
+        // (keys in the settings that can't be read: said at the start, not just quietly unbound (#310))
+        let bad: Vec<&str> = keys::COMMANDS.iter().filter(|(n, _, _)| !keys::unreadable(&app.sh.settings.keys, n).is_empty()).map(|(_, says, _)| *says).collect();
+        if !bad.is_empty() {
+            app.toast(format!("Some keys set for “{}” aren't keys Strata knows: see Settings → Keys", bad.join("”, “")), true, ctx);
         }
         // (the tools are looked for now, not when the first menu opens)
         std::thread::spawn(|| {
             convert::tools();
             open::apps();
+            crate::inside::forget_old();
         });
         app
     }
@@ -745,10 +1191,32 @@ impl App {
 
     /// things moved or renamed (from → to): their stars, marks and folders' ways go along
     fn moved(&mut self, pairs: &[(PathBuf, PathBuf)]) {
+        // (shown where it went at once, here and in the other windows (#118))
+        self.patch_moved(pairs);
+        crate::moves::tell(pairs);
         recent::starred_moved(pairs);
         self.sh.stars = recent::starred();
         self.sh.marks.moved(pairs);
         self.sh.folders.moved(pairs);
+        // (a pane in it, or in a folder in it, goes with it, its Back and Forward too: it said
+        // "This folder is gone" (#635))
+        let follow = |pl: &mut Place| {
+            if let Place::Dir(d) = pl {
+                for (from, to) in pairs {
+                    if let Ok(rest) = d.strip_prefix(from) {
+                        *d = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
+                        break;
+                    }
+                }
+            }
+        };
+        for t in &mut self.tabs {
+            for p in &mut t.panes {
+                follow(&mut p.place);
+                p.back.iter_mut().for_each(follow);
+                p.forward.iter_mut().for_each(follow);
+            }
+        }
     }
 
     /// the active pane's look put in the settings for this frame (the default kept aside, so
@@ -815,12 +1283,18 @@ impl App {
     }
 
     /// a drive plugged in: its photos to copy, or its program to run (`--import`, `--autorun`)
-    pub fn ask_drive(&mut self, import: bool, at: PathBuf) {
+    pub fn ask_drive(&mut self, import: bool, at: PathBuf, ctx: &egui::Context) {
         if import {
             let from = ["DCIM", "dcim"].iter().map(|d| at.join(d)).find(|d| d.is_dir()).unwrap_or_else(|| at.join("DCIM"));
-            let n = count_files(&from, 100_000);
+            let (tx, rx) = channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let (f, st, ctx) = (from.clone(), stop.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(count_files(&f, 100_000, &st));
+                ctx.request_repaint();
+            });
             let to = crate::places::user_dir("PICTURES", "Pictures").join(format!("Imported {}", &util::iso_time(util::now())[..10]));
-            self.dialog = Some(Dialog::Import { from, to, n });
+            self.dialog = Some(Dialog::Import { from, to, n: 0, other: 0, more: false, counting: Some(Counting { rx, stop }) });
         } else if let Some(crate::udisks::On::Program(p)) = crate::udisks::what_is_on(&at) {
             self.dialog = Some(Dialog::Autorun { program: p });
         }
@@ -838,6 +1312,8 @@ impl App {
         p.loading = true;
         p.stale = false;
         let place = p.place.clone();
+        // (an archive's copy shown: held while it is (#643))
+        p.inside_hold = place.dir().and_then(crate::inside::using);
         self.loader.load(generation, place, ctx);
         self.rewatch();
     }
@@ -855,17 +1331,104 @@ impl App {
         }
     }
 
+    /// a pane, to be found again by itself: (uid, went)
+    fn mark_of(&self, id: PaneId) -> Option<(u64, u64)> {
+        self.tabs.get(id.0).and_then(|t| t.panes.get(id.1)).map(|p| (p.uid, p.went))
+    }
+
+    /// that pane, if it is still there and has gone nowhere since
+    fn pane_marked(&self, mark: (u64, u64)) -> Option<PaneId> {
+        self.tabs.iter().enumerate().find_map(|(ti, t)| t.panes.iter().position(|p| p.uid == mark.0 && p.went == mark.1).map(|pi| (ti, pi)))
+    }
+
+    /// the panes inside `at` sent home; what each showed, to put back
+    fn move_out(&mut self, at: &Path, ctx: &egui::Context) -> Vec<(u64, u64, Place)> {
+        let mut moved = Vec::new();
+        for t in 0..self.tabs.len() {
+            for p in 0..self.tabs[t].panes.len() {
+                let was = self.tabs[t].panes[p].place.clone();
+                if was.dir().is_some_and(|d| d.starts_with(at)) {
+                    self.go((t, p), Place::Dir(util::home()), ctx, true);
+                    if let Some((uid, went)) = self.mark_of((t, p)) {
+                        moved.push((uid, went, was));
+                    }
+                }
+            }
+        }
+        self.rewatch();
+        moved
+    }
+
+    /// …and put back, the ones that are still at home since
+    fn move_back(&mut self, moved: Vec<(u64, u64, Place)>, ctx: &egui::Context) {
+        for (uid, went, place) in moved {
+            if let Some(id) = self.pane_marked((uid, went)) {
+                self.go(id, place, ctx, false);
+            }
+        }
+    }
+
     fn rewatch(&mut self) {
         let mut dirs: Vec<PathBuf> = Vec::new();
         for t in &self.tabs {
             for p in &t.panes {
                 let d = p.watched();
                 if !dirs.contains(&d) {
-                    dirs.push(d);
+                    dirs.push(d.clone());
+                }
+                // (searching below: the folders inside where things were found too, a few hundred
+                // at most: a file found there renamed or deleted from another app stayed in the
+                // list (#173))
+                if p.search.is_some() {
+                    let mut below = HashSet::new();
+                    for e in &p.entries {
+                        if below.len() >= 256 {
+                            break;
+                        }
+                        if let Some(parent) = e.path.parent().filter(|x| *x != d && x.starts_with(&d)) {
+                            if below.insert(parent.to_path_buf()) && !dirs.iter().any(|x| x == parent) {
+                                dirs.push(parent.to_path_buf());
+                            }
+                        }
+                    }
                 }
             }
         }
+        dirs.push(crate::moves::dir());
         self.watcher.set(&dirs);
+    }
+
+    /// moved or renamed (was, now): the rows put right where they are shown, at once, before the
+    /// folders are read again (that read, counting what is in each folder, made a move slow to
+    /// show (#118))
+    fn patch_moved(&mut self, pairs: &[(PathBuf, PathBuf)]) {
+        if pairs.is_empty() || pairs.len() > 500 {
+            return;
+        }
+        let s = self.sh.settings.clone();
+        let mut fresh: HashMap<PathBuf, Option<Entry>> = HashMap::new();
+        for t in &mut self.tabs {
+            for p in &mut t.panes {
+                if p.search.is_some() || p.loading {
+                    continue;
+                }
+                let Some(d) = p.place.dir().map(Path::to_path_buf) else { continue };
+                let before = p.entries.len();
+                p.entries.retain(|e| !pairs.iter().any(|(was, _)| e.path == *was));
+                let mut changed = p.entries.len() != before;
+                for (_, now) in pairs {
+                    if now.parent() == Some(d.as_path()) && !p.entries.iter().any(|e| e.path == *now) {
+                        if let Some(e) = fresh.entry(now.clone()).or_insert_with(|| dir::entry_of(now)).clone() {
+                            p.entries.push(e);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    p.refilter(&s);
+                }
+            }
+        }
     }
 
     fn go(&mut self, id: PaneId, place: Place, ctx: &egui::Context, history: bool) {
@@ -880,6 +1443,10 @@ impl App {
             p.forward.clear();
         }
         p.place = place;
+        p.went += 1;
+        // (letters typed to pick a name are of the folder left (#314))
+        p.typed.clear();
+        p.typed_at = 0.0;
         p.entries.clear();
         p.shown.clear();
         p.selected.clear();
@@ -887,6 +1454,7 @@ impl App {
         p.anchor = None;
         p.error = None;
         p.filter.clear();
+        p.filters = search::Filters::default();
         p.filtering = false;
         p.search = None;
         p.search_due = None;
@@ -900,6 +1468,211 @@ impl App {
             p.look = look;
         }
         self.load(id, ctx);
+    }
+
+    /// sorted by Size with folder sizes on: every folder's total asked for (the first 300), not
+    /// only the ones drawn, and the list sorted again as they come in (#201)
+    fn size_sorting(&mut self, ctx: &egui::Context) {
+        let s = &self.sh.settings;
+        if !s.folder_sizes {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        if now < self.size_sort_at {
+            // (totals that come meanwhile are sorted in once the wait is over)
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.size_sort_at - now));
+            return;
+        }
+        self.size_sort_at = now + 0.4;
+        let mut any = false;
+        for t in &self.tabs {
+            for p in &t.panes {
+                if p.place != Place::Trash && p.look_in(s).sort == dir::SortBy::Size {
+                    any = true;
+                    for e in p.entries.iter().filter(|e| e.is_dir).take(300) {
+                        self.sh.sizes.get(&e.path, e.mtime);
+                    }
+                }
+            }
+        }
+        if any && self.sh.sizes.fresh() {
+            let s = self.sh.settings.clone();
+            for t in &mut self.tabs {
+                for p in &mut t.panes {
+                    if p.place != Place::Trash && p.look_in(&s).sort == dir::SortBy::Size {
+                        p.refilter(&s);
+                    }
+                }
+            }
+        }
+    }
+
+    /// the button: what is selected (or, saving, the name typed in the folder shown) picked
+    pub fn pick_accept(&mut self, ctx: &egui::Context) {
+        let id = self.active();
+        let Some(p) = self.pane(id) else { return };
+        let here = p.place.dir().map(Path::to_path_buf);
+        let sel = p.selection();
+        let Some(pk) = &mut self.pick else { return };
+        let Some(here) = here else {
+            pk.said = Some("Go to a folder first".into());
+            return;
+        };
+        if pk.ask.save {
+            let name = pk.name.trim().to_string();
+            if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+                pk.said = Some("Give it a name".into());
+                return;
+            }
+            let to = here.join(&name);
+            if to.is_dir() {
+                pk.said = Some(format!("“{name}” is a folder"));
+                return;
+            }
+            // (one there already: said, and saved over only when asked again)
+            if to.exists() && pk.replace.as_ref() != Some(&to) {
+                pk.said = Some(format!("“{name}” is there already: {} again to put the new one in its place", pk.ask.accept));
+                pk.replace = Some(to);
+                return;
+            }
+            self.pick_give(vec![to], ctx);
+        } else if pk.ask.directory {
+            let dirs: Vec<PathBuf> = sel.iter().filter(|e| e.is_dir).map(|e| e.path.clone()).collect();
+            self.pick_give(if dirs.is_empty() { vec![here] } else { dirs }, ctx);
+        } else {
+            let files: Vec<PathBuf> = sel.iter().filter(|e| !e.is_dir).map(|e| e.path.clone()).collect();
+            if files.is_empty() {
+                pk.said = Some(if pk.ask.multiple { "Pick one or more files".into() } else { "Pick a file".into() });
+                return;
+            }
+            self.pick_give(files, ctx);
+        }
+    }
+
+    /// these picked: told to the app, and the window closes
+    fn pick_give(&mut self, mut paths: Vec<PathBuf>, ctx: &egui::Context) {
+        let Some(pk) = &mut self.pick else { return };
+        if !pk.ask.multiple {
+            paths.truncate(1);
+        }
+        let uris: Vec<String> = paths.iter().map(|p| util::uri_of(p)).collect();
+        match crate::chooser::answer(&pk.ask.answer, &uris, pk.filter) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => pk.said = Some(format!("Couldn't tell the app: {e}")),
+        }
+    }
+
+    /// the filter of the pick, on every pane (new tabs too)
+    fn pick_panes(&mut self) {
+        let Some(pk) = &self.pick else { return };
+        let want = Some((pk.filter.and_then(|i| pk.ask.filters.get(i).cloned()), pk.ask.directory));
+        let s = self.sh.settings.clone();
+        for t in &mut self.tabs {
+            for p in &mut t.panes {
+                if p.pick_rule != want {
+                    p.pick_rule = want.clone();
+                    p.refilter(&s);
+                }
+            }
+        }
+    }
+
+    /// one file's properties open and the file changed (replaced, written to): all read again,
+    /// on the same tab; its dates, size and photo date were from different versions of it (#486)
+    fn props_again(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let Some(Dialog::Properties(p)) = &mut self.dialog else { return };
+        if p.entries.len() != 1 || p.entries[0].is_dir || now - p.checked < 1.0 {
+            if p.entries.len() == 1 && !p.entries[0].is_dir {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+            return;
+        }
+        p.checked = now;
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        let old = &p.entries[0];
+        let Some(e) = crate::dir::entry_of(&old.path) else { return };
+        if e.stamp == old.stamp && e.size == old.size && e.mtime == old.mtime {
+            return;
+        }
+        let tab = p.tab;
+        p.stop.store(true, Ordering::Relaxed);
+        self.perform(Action::Properties(vec![e]), ctx);
+        if let Some(Dialog::Properties(p)) = &mut self.dialog {
+            p.tab = tab;
+        }
+    }
+
+    /// Samba asked on a thread: a change (if any), then the list
+    fn ask_shares(&mut self, did: ShareDid, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let did = match did {
+                ShareDid::Add(s) => match share::add(&s) {
+                    Ok(name) => ShareDid::Added(name),
+                    Err(e) => ShareDid::Failed(e),
+                },
+                ShareDid::Remove(n) => match share::remove(&n) {
+                    Ok(()) => ShareDid::Removed(n),
+                    Err(e) => ShareDid::Failed(e),
+                },
+                d => d,
+            };
+            let _ = tx.send((did, share::list()));
+            ctx2.request_repaint();
+        });
+        self.shares_rx = Some(rx);
+    }
+
+    /// …and its answer
+    fn shares_answered(&mut self, ctx: &egui::Context) {
+        let Some(Ok((did, list))) = self.shares_rx.as_ref().map(|r| r.try_recv()) else { return };
+        self.shares_rx = None;
+        let listed = list.as_ref().err().cloned();
+        if let Ok(v) = list {
+            self.sh.shares = v;
+        }
+        match did {
+            ShareDid::Listed | ShareDid::Add(_) | ShareDid::Remove(_) => {}
+            ShareDid::Asked(path) => {
+                if let Some(Dialog::Share { share, shared, error, busy }) = &mut self.dialog {
+                    if share.path == path {
+                        *busy = false;
+                        match self.sh.shares.iter().find(|s| s.path == path) {
+                            Some(s) if !*shared => {
+                                *share = s.clone();
+                                *shared = true;
+                            }
+                            None if *shared => *shared = false,
+                            _ => {}
+                        }
+                        *error = listed.map(|e| format!("Couldn't ask Samba what is shared: {e}"));
+                    }
+                }
+            }
+            // (said with the name it has: "Family.Photos" is shared as Family_Photos (#741))
+            ShareDid::Added(name) => {
+                if matches!(self.dialog, Some(Dialog::Share { .. })) {
+                    self.dialog = None;
+                }
+                self.toast(format!("“{name}” is shared: smb://{}/{name}", util::hostname()), false, ctx);
+            }
+            ShareDid::Removed(name) => {
+                if matches!(self.dialog, Some(Dialog::Share { .. })) {
+                    self.dialog = None;
+                }
+                self.toast(format!("“{name}” isn't shared any more"), false, ctx);
+            }
+            ShareDid::Failed(e) => {
+                if let Some(Dialog::Share { error, busy, .. }) = &mut self.dialog {
+                    *error = Some(e);
+                    *busy = false;
+                } else {
+                    self.toast(e, true, ctx);
+                }
+            }
+        }
     }
 
     fn toast(&mut self, text: impl Into<String>, error: bool, ctx: &egui::Context) {
@@ -916,6 +1689,79 @@ impl App {
         self.job(j);
     }
 
+    /// a copy or move, with the question first when names are there already; `reveal`: the pane
+    /// that shows what came in, once it's done
+    fn ask_transfer(&mut self, sources: Vec<PathBuf>, dest: PathBuf, moving: bool, reveal: Option<PaneId>, ctx: &egui::Context) {
+        let sources: Vec<PathBuf> = sources.into_iter().filter(|s| !(moving && s.parent() == Some(dest.as_path())) && *s != dest).collect();
+        if sources.is_empty() {
+            return;
+        }
+        let found = ops::clashes(&sources, &dest);
+        if found.is_empty() {
+            let j = ops::transfer(ctx, sources, dest, Conflict::KeepBoth, moving);
+            if let Some(to) = reveal {
+                self.reveal_jobs.insert(j.id, to);
+            }
+            self.job(j);
+        } else {
+            let clashes = found.into_iter().map(|(from, there)| {
+                let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let both_name = util::unique(&dest, &name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                Clash { from: dir::entry_of(&from), there: dir::entry_of(&there), path: from, choice: Conflict::KeepBoth, both_name }
+            }).collect();
+            self.dialog = Some(Dialog::Conflict { sources, dest, moving, clashes, reveal });
+        }
+    }
+
+    /// a tab moved, the one in front staying in front
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() {
+            return;
+        }
+        let pins: Vec<bool> = self.tabs.iter().map(|t| t.pinned).collect();
+        let to = tab_slot(&pins, from, to);
+        if to == from {
+            return;
+        }
+        let front = self.tab;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.tab = if front == from {
+            to
+        } else if from < front && to >= front {
+            front - 1
+        } else if from > front && to <= front {
+            front + 1
+        } else {
+            front
+        };
+    }
+
+    /// a tab's state kept as it closes, to be opened again
+    fn remember_tab(&mut self, t: usize) {
+        let Some(tab) = self.tabs.get(t) else { return };
+        let panes = tab.panes.iter().map(|p| ClosedPane { place: p.place.clone(), selected: p.selection().into_iter().map(|e| e.path).collect(), scroll: p.scroll, back: p.back.clone(), forward: p.forward.clone() }).collect();
+        self.closed.push(Closed { at: t, active: tab.active, pinned: tab.pinned, panes });
+        // (the last 25 are enough)
+        if self.closed.len() > 25 {
+            self.closed.remove(0);
+        }
+        self.sh.closed = self.closed.len();
+    }
+
+    /// text copied with egui's own copy (a field's Ctrl+C, a checksum's Copy) sent to the desktop's
+    /// clipboard too: without it, it stayed inside this window, and another app (or another Strata
+    /// window) pasted something older (#113)
+    pub fn forward_copies(&mut self, ctx: &egui::Context) {
+        let copied: Vec<String> = ctx.output(|o| o.commands.iter().filter_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        }).collect());
+        if let Some(text) = copied.into_iter().last() {
+            self.perform(Action::CopyText(text, String::new()), ctx);
+        }
+    }
+
     /// what the drawing asked for, done
     pub fn perform(&mut self, a: Action, ctx: &egui::Context) {
         match a {
@@ -926,6 +1772,12 @@ impl App {
                         if p.exists() {
                             if let Some(parent) = p.parent() {
                                 let (parent, file) = (parent.to_path_buf(), p.clone());
+                                // (a search or a filter in that folder ended first: the file
+                                // asked for is shown, and selected; the search's result threw
+                                // the selection away (#637))
+                                if let Some(pn) = self.pane(id) {
+                                    pn.show_all();
+                                }
                                 self.go(id, Place::Dir(parent), ctx, true);
                                 if let Some(pn) = self.pane(id) {
                                     pn.select_after = vec![file];
@@ -963,8 +1815,13 @@ impl App {
                 let here = p.place.clone();
                 match &here {
                     Place::Dir(d) => {
-                        if let Some(up) = d.parent() {
-                            let (up, from) = (up.to_path_buf(), d.clone());
+                        // (at the top of an archive opened like a folder: up to where the archive is)
+                        let (d, up) = match crate::inside::source_of(d) {
+                            Some((archive, top)) if top == *d => (archive.clone(), archive.parent().map(Path::to_path_buf)),
+                            _ => (d.clone(), d.parent().map(Path::to_path_buf)),
+                        };
+                        if let Some(up) = up {
+                            let (up, from) = (up, d.clone());
                             self.go(id, Place::Dir(up), ctx, true);
                             if let Some(p) = self.pane(id) {
                                 p.select_after = vec![from];
@@ -974,7 +1831,13 @@ impl App {
                     Place::Trash | Place::Recent | Place::Starred => self.go(id, Place::Dir(util::home()), ctx, true),
                 }
             }
-            Action::Reload => self.reload_all(ctx),
+            // (F5: folder sizes counted again too: a file grown inside one doesn't change its date (#204))
+            Action::Reload => {
+                self.sh.sizes.forget();
+                self.sh.tree.refresh_open(ctx);
+                self.sh.thumbs.retry_failed();
+                self.reload_all(ctx);
+            }
             Action::Focus(id) => {
                 if id.0 < self.tabs.len() && id.1 < self.tabs[id.0].panes.len() {
                     self.tab = id.0;
@@ -982,6 +1845,24 @@ impl App {
                 }
             }
             Action::Open(id, entries) => {
+                // (picking for another app: a file opened is the one picked; a folder is gone
+                // into as always (#116))
+                let entries = match &mut self.pick {
+                    Some(pk) => {
+                        let files: Vec<PathBuf> = entries.iter().filter(|e| !e.is_dir).map(|e| e.path.clone()).collect();
+                        if !files.is_empty() && !pk.ask.directory {
+                            if pk.ask.save {
+                                pk.name = files[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                self.pick_accept(ctx);
+                            } else {
+                                self.pick_give(files, ctx);
+                            }
+                            return;
+                        }
+                        entries.into_iter().filter(|e| e.is_dir).take(1).collect()
+                    }
+                    None => entries,
+                };
                 let trash = self.pane(id).is_some_and(|p| p.place == Place::Trash);
                 if trash {
                     if !entries.is_empty() {
@@ -990,7 +1871,7 @@ impl App {
                     return;
                 }
                 let mut first_dir = true;
-                let mut opened = 0;
+                let (mut opened, mut left) = (0, 0);
                 let files: Vec<PathBuf> = entries.iter().filter(|e| !e.is_dir).take(20).map(|e| e.path.clone()).collect();
                 if !files.is_empty() {
                     std::thread::spawn(move || recent::add(&files));
@@ -1001,24 +1882,50 @@ impl App {
                             first_dir = false;
                             self.go(id, Place::Dir(e.path), ctx, true);
                         } else {
-                            self.tabs.push(Tab { panes: vec![Pane::new(Place::Dir(e.path))], active: 0 });
+                            let mut pane = Pane::new(Place::Dir(e.path));
+                            pane.look = self.folder_look(&pane.place);
+                            self.tabs.push(Tab::new(vec![pane], 0));
                             let t = self.tabs.len() - 1;
                             self.load((t, 0), ctx);
                         }
+                    } else if e.kind == Kind::Archive && self.sh.settings.archives_as_folders && first_dir {
+                        // (an archive opens like a folder, in place of the first folder)
+                        first_dir = false;
+                        self.perform(Action::OpenArchive(id, e.path.clone()), ctx);
                     } else if opened < 20 {
                         opened += 1;
                         if let Err(err) = open::open(&e.path) {
                             self.toast(err, true, ctx);
                         }
+                    } else {
+                        left += 1;
                     }
                 }
+                // (twenty at most at once, so a slip of the keys can't flood the screen: the rest
+                // said, not left unopened without a word (#640))
+                if left > 0 {
+                    self.toast(format!("Opened 20 of the {} files: the other {left} weren't, so as not to open too many at once. Select them and open them next", 20 + left), false, ctx);
+                }
+            }
+            Action::OpenWithAlways(app_id, paths, mime) => {
+                // (a default that couldn't be set is said, and the file still opened: it closed the
+                // chooser and opened nothing (#614); the menu asked again, with the new one first (#613))
+                if let Some(app) = open::apps().iter().find(|a| a.id == app_id) {
+                    if let Err(e) = open::set_default(app, &mime) {
+                        self.toast(e, true, ctx);
+                    }
+                }
+                self.sh.menu = None;
+                self.perform(Action::OpenWith(app_id, paths), ctx);
             }
             Action::OpenWith(app_id, paths) => {
                 if let Some(app) = open::apps().iter().find(|a| a.id == app_id) {
-                    let files = paths.clone();
-                    std::thread::spawn(move || recent::add(&files));
-                    if let Err(e) = open::open_with(app, &paths) {
-                        self.toast(e, true, ctx);
+                    // (in Recent only once opened (#136))
+                    match open::open_with(app, &paths) {
+                        Ok(()) => {
+                            std::thread::spawn(move || recent::add(&paths));
+                        }
+                        Err(e) => self.toast(e, true, ctx),
                     }
                 }
             }
@@ -1031,12 +1938,13 @@ impl App {
             Action::NewTab(place) => {
                 let mut pane = Pane::new(place);
                 pane.look = self.folder_look(&pane.place);
-                self.tabs.push(Tab { panes: vec![pane], active: 0 });
+                self.tabs.push(Tab::new(vec![pane], 0));
                 self.tab = self.tabs.len() - 1;
                 self.load((self.tab, 0), ctx);
             }
             Action::CloseTab(t) => {
                 if self.tabs.len() > 1 && t < self.tabs.len() {
+                    self.remember_tab(t);
                     self.tabs.remove(t);
                     if self.tab >= t && self.tab > 0 {
                         self.tab -= 1;
@@ -1048,18 +1956,47 @@ impl App {
                 }
             }
             Action::SwitchTab(t) => self.tab = t.min(self.tabs.len() - 1),
+            Action::MoveTab(from, to) => self.move_tab(from, to),
+            Action::TrashCopies(groups) => {
+                let j = ops::trash_copies(ctx, groups);
+                self.job(j);
+            }
+            Action::Pin(t, on) => {
+                if let Some(tab) = self.tabs.get_mut(t) {
+                    tab.pinned = on;
+                    // (pinned: to the end of the pinned ones; unpinned: just after them)
+                    let pins = self.tabs.iter().filter(|x| x.pinned).count();
+                    self.move_tab(t, if on { pins - 1 } else { pins });
+                }
+            }
+            Action::TabWindow(t) => {
+                let Some(tab) = self.tabs.get(t) else { return };
+                let Some(Place::Dir(d)) = tab.panes.get(tab.active).map(|p| p.place.clone()) else {
+                    self.toast("Only a folder's tab can go in a window of its own", true, ctx);
+                    return;
+                };
+                let started = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| util::spawn_detached(std::process::Command::new(exe).arg(&d)).map(|_| ()).map_err(|e| e.to_string()));
+                if let Err(e) = started {
+                    self.toast(format!("Couldn't open a window: {e}"), true, ctx);
+                }
+            }
             Action::Split => {
                 let t = self.tab;
                 if self.tabs[t].panes.len() == 1 {
                     let place = self.tabs[t].panes[0].place.clone();
-                    self.tabs[t].panes.push(Pane::new(place));
+                    // (the folder's own look, as a new tab gets it (#211))
+                    let mut pane = Pane::new(place);
+                    pane.look = self.folder_look(&pane.place);
+                    self.tabs[t].panes.push(pane);
                     self.tabs[t].active = 1;
                     self.load((t, 1), ctx);
                 } else {
                     let keep = self.tabs[t].active;
-                    let p = self.tabs[t].panes.remove(keep);
+                    let mut p = self.tabs[t].panes.remove(keep);
+                    p.diffs.clear();
                     self.tabs[t].panes = vec![p];
                     self.tabs[t].active = 0;
+                    self.tabs[t].compare = None;
                     self.rewatch();
                 }
             }
@@ -1076,30 +2013,167 @@ impl App {
             Action::Copy(paths, cut) => {
                 if !paths.is_empty() {
                     let n = paths.len();
-                    self.sh.clip.set(paths, cut);
-                    self.toast(format!("{} {n} {}", if cut { "Cut" } else { "Copied" }, if n == 1 { "thing" } else { "things" }), false, ctx);
+                    let offer = self.sh.clip.set(paths, cut);
+                    let said = format!("{} {n} {}", if cut { "Cut" } else { "Copied" }, if n == 1 { "thing" } else { "things" });
+                    // (said once the desktop has them: other windows and apps paste from there (#114))
+                    let (tx, rx) = channel();
+                    let ctx2 = ctx.clone();
+                    std::thread::spawn(move || {
+                        let r = crate::clip::put("text/uri-list", &offer).map_err(|e| e.map(|why| format!("{why} (they still paste in this window)")));
+                        let _ = tx.send((r, String::new(), said));
+                        ctx2.request_repaint();
+                    });
+                    self.copy_rx = Some(rx);
                 }
             }
             Action::Paste(dest) => {
+                // (a picture copied last, a screenshot say, and no files: saved as a new file here)
+                if let Some(bytes) = crate::clip::image() {
+                    match image::load_from_memory(&bytes) {
+                        Ok(img) => {
+                            let img = Arc::new(img.to_rgba8());
+                            // (the preview at most 1024 across: a big screenshot needn't be whole)
+                            let small = if img.width().max(img.height()) > 1024 { image::imageops::thumbnail(&*img, 1024 * img.width() / img.width().max(img.height()), 1024 * img.height() / img.width().max(img.height())) } else { (*img).clone() };
+                            let tex = ctx.load_texture("pasted-picture", egui::ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], small.as_raw()), egui::TextureOptions::LINEAR);
+                            let name = util::unique(&dest, &format!("Pasted picture {}.png", util::iso_time(util::now()).replace('T', " ").replace(':', "."))).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            self.dialog = Some(Dialog::PastePicture { dest, img, tex, name, webp: false, fresh: true });
+                        }
+                        Err(e) => self.toast(format!("The picture on the clipboard couldn't be read: {e}"), true, ctx),
+                    }
+                    return;
+                }
                 let (paths, cut) = self.sh.clip.get();
                 if paths.is_empty() {
                     return;
                 }
-                if cut {
-                    self.sh.clip.clear();
-                }
+                // (a cut stays cut until the move is done: a paste called off with Cancel can be
+                // tried again as a move (#95))
                 self.perform(Action::Transfer { sources: paths, dest, moving: cut }, ctx);
             }
-            Action::Transfer { sources, dest, moving } => {
-                let sources: Vec<PathBuf> = sources.into_iter().filter(|s| !(moving && s.parent() == Some(dest.as_path())) && *s != dest).collect();
-                if sources.is_empty() {
+            Action::Transfer { sources, dest, moving } => self.ask_transfer(sources, dest, moving, None, ctx),
+            Action::SendOver(from, moving) => {
+                let Some(p) = self.pane(from) else { return };
+                let sources: Vec<PathBuf> = p.selection().into_iter().map(|e| e.path).collect();
+                let here = p.place.clone();
+                if sources.is_empty() || here == Place::Trash {
                     return;
                 }
-                let names = ops::conflicts(&sources, &dest);
-                if names.is_empty() {
-                    self.transfer(sources, dest, moving, Conflict::KeepBoth, ctx);
+                if self.tabs.get(from.0).is_some_and(|t| t.panes.len() < 2) {
+                    let k = keys::hint(&self.sh.settings.keys, "split");
+                    self.toast(if k.is_empty() { "Show two folders side by side first".to_string() } else { format!("Show two folders side by side first ({k})") }, true, ctx);
+                    return;
+                }
+                match over_to(&self.tabs, from, &here, &sources) {
+                    Ok((to, dest)) => self.dialog = Some(Dialog::SendOver { sources, dest, moving, to }),
+                    Err(why) => self.toast(why, true, ctx),
+                }
+            }
+            Action::ShowMade(dest, made) => {
+                let id = self.active();
+                self.go(id, Place::Dir(dest), ctx, true);
+                if let Some(p) = self.pane(id) {
+                    p.select_after = made;
+                }
+            }
+            Action::ReopenTab => {
+                let Some(c) = self.closed.pop() else { return };
+                self.sh.closed = self.closed.len();
+                let at = c.at.min(self.tabs.len());
+                let mut panes = Vec::new();
+                for cp in c.panes {
+                    let mut pane = Pane::new(cp.place);
+                    pane.look = self.folder_look(&pane.place);
+                    // (what was selected and still is there is selected again; scrolled back to where it was)
+                    pane.select_after = cp.selected;
+                    pane.scroll_to = Some(cp.scroll);
+                    pane.back = cp.back;
+                    pane.forward = cp.forward;
+                    panes.push(pane);
+                }
+                let active = c.active.min(panes.len().saturating_sub(1));
+                let mut tab = Tab::new(panes, active);
+                tab.pinned = c.pinned;
+                // (among the pinned if it was one, after them if not)
+                let pins = self.tabs.iter().filter(|t| t.pinned).count();
+                let at = if c.pinned { at.min(pins) } else { at.max(pins) };
+                self.tabs.insert(at, tab);
+                self.tab = at;
+                for p in 0..self.tabs[at].panes.len() {
+                    self.load((at, p), ctx);
+                }
+            }
+            Action::ForgetClosed => {
+                self.closed.clear();
+                self.sh.closed = 0;
+            }
+            Action::SaveSearchAsk(id) => {
+                let Some(p) = self.pane(id) else { return };
+                let Some(dir) = p.place.dir() else { return };
+                let what = search::describe(&p.filter, &p.filters);
+                let name = if what.is_empty() { String::new() } else { format!("{what} in {}", dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())) };
+                self.dialog = Some(Dialog::SaveSearch { id, name, fresh: true });
+            }
+            Action::SaveSearch(id, name) => {
+                let below = self.sh.settings.deep_search;
+                let Some(p) = self.pane(id) else { return };
+                let Some(dir) = p.place.dir().map(Path::to_path_buf) else { return };
+                let s = search::Saved { name: name.trim().to_string(), dir, text: p.filter.trim().to_string(), filters: p.filters, below };
+                // (the same name again: the new one in its place)
+                self.sh.searches.retain(|x| x.name != s.name);
+                self.sh.searches.push(s.clone());
+                match search::keep(&self.sh.searches) {
+                    Ok(()) => self.toast(format!("Kept “{}” in the side bar", s.name), false, ctx),
+                    Err(e) => self.toast(e, true, ctx),
+                }
+            }
+            Action::RunSearch(id, i) => {
+                let Some(s) = self.sh.searches.get(i).cloned() else { return };
+                if !s.dir.is_dir() {
+                    self.toast(format!("“{}” isn't there any more", util::tilde(&s.dir)), true, ctx);
+                    return;
+                }
+                if self.sh.settings.deep_search != s.below {
+                    self.sh.settings.deep_search = s.below;
+                    self.sh.settings.save();
+                }
+                self.go(id, Place::Dir(s.dir.clone()), ctx, true);
+                if let Some(p) = self.pane(id) {
+                    p.filter = s.text.clone();
+                    p.filters = s.filters;
+                    p.filtering = true;
+                    // (searched again, even when it was the folder on show)
+                    p.search = None;
+                    p.search_due = None;
+                }
+            }
+            Action::ForgetSearch(i) => {
+                if i < self.sh.searches.len() {
+                    self.sh.searches.remove(i);
+                    if let Err(e) = search::keep(&self.sh.searches) {
+                        self.toast(e, true, ctx);
+                    }
+                }
+            }
+            Action::Compare(on, inside) => {
+                let t = self.tab;
+                let tab = &mut self.tabs[t];
+                if on && tab.panes.len() == 2 {
+                    // (worked out again in compare_sides)
+                    tab.compare = Some(crate::compare::Comparing { key: Vec::new(), inside, check: None, same: Vec::new() });
                 } else {
-                    self.dialog = Some(Dialog::Conflict { sources, dest, moving, names });
+                    tab.compare = None;
+                    for p in &mut tab.panes {
+                        p.diffs.clear();
+                    }
+                }
+            }
+            Action::ClearSearch(id) => {
+                let s = self.sh.settings.clone();
+                if let Some(p) = self.pane(id) {
+                    p.filter.clear();
+                    p.filters = search::Filters::default();
+                    p.filtering = false;
+                    p.refilter(&s);
                 }
             }
             Action::Trash(paths) => {
@@ -1110,7 +2184,8 @@ impl App {
             }
             Action::DeleteAsk(paths) => {
                 if !paths.is_empty() {
-                    self.dialog = Some(Dialog::Delete(paths));
+                    let same = paths.iter().map(|p| ops::Same::of(p)).collect();
+                    self.dialog = Some(Dialog::Delete(paths, same));
                 }
             }
             Action::Restore(entries) => {
@@ -1122,10 +2197,14 @@ impl App {
             }
             Action::PurgeAsk(entries) => {
                 if !entries.is_empty() {
-                    self.dialog = Some(Dialog::Purge(entries));
+                    let same = entries.iter().map(|e| ops::Same::of(&e.path)).collect();
+                    self.dialog = Some(Dialog::Purge(entries, same));
                 }
             }
-            Action::EmptyTrashAsk => self.dialog = Some(Dialog::EmptyTrash),
+            Action::EmptyTrashAsk => {
+                let items = ops::trash_list().into_iter().filter_map(|e| Some((e.path.clone(), e.info?, ops::Same::of(&e.path)))).collect();
+                self.dialog = Some(Dialog::EmptyTrash(items));
+            }
             Action::Rename(id, path) => {
                 if let Some(p) = self.pane(id) {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1156,17 +2235,54 @@ impl App {
                 let made = if folder { ops::new_folder(&d, "New folder") } else { ops::new_file(&d, "New file.txt") };
                 match made {
                     Ok(p) => {
-                        self.did(Undo::Made(vec![p.clone()]));
+                        self.did(Undo::made(vec![p.clone()]));
                         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         if let Some(pn) = self.pane(id) {
                             pn.select_after = vec![p.clone()];
                             // (named right away: the new thing opens ready to be typed over)
                             pn.rename = Some(Rename { path: p, text: name, fresh: true });
+                            // (a filter or search left on hid it, and its naming was let go (#638))
+                            pn.show_all();
                         }
                         self.load(id, ctx);
                     }
                     Err(e) => self.toast(e, true, ctx),
                 }
+            }
+            Action::FindCopies(dir) => {
+                let hunt = crate::tidy::hunt(dir.clone(), ctx.clone());
+                self.dialog = Some(Dialog::Copies { dir, hunt, ticked: HashSet::new(), ticked_once: false });
+            }
+            Action::WhatFills(pane, dir) => {
+                let survey = crate::tidy::survey(dir.clone(), ctx.clone());
+                self.dialog = Some(Dialog::Fills { pane, dir, survey, into: Vec::new() });
+            }
+            Action::OpenArchive(id, archive) => {
+                if let Some(place) = crate::inside::ready(&archive) {
+                    self.go(id, Place::Dir(place), ctx, true);
+                } else {
+                    let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let a = archive.clone();
+                    let j = ops::spawn(format!("Opening “{name}”"), ctx, move |job| crate::inside::unpack(job, &a).map(|_| ()));
+                    *j.what.lock().unwrap() = Some(ops::What::said(&format!("Opening “{name}”"), None));
+                    if let Some(p) = self.pane(id) {
+                        // (an archive asked for before in this pane: not gone to once this one is (#235))
+                        p.went += 1;
+                        let (uid, went) = (p.uid, p.went);
+                        self.go_after.insert(j.id, (uid, went, archive));
+                    }
+                    self.sh.jobs.push(j);
+                }
+            }
+            Action::TrimAsk(path, target) => {
+                // (measured away from the window: ffprobe on a slow share froze it (#522))
+                let (tx, rx) = channel();
+                let (p, ctx2) = (path.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(convert::length_of(&p));
+                    ctx2.request_repaint();
+                });
+                self.dialog = Some(Dialog::Trim { path, target, from: "0:00".into(), to: String::new(), len: None, measuring: Some(rx) });
             }
             Action::Convert(paths, target, dest) => {
                 let j = convert::start(ctx, paths, target, self.sh.settings.quality, dest);
@@ -1182,6 +2298,7 @@ impl App {
             }
             Action::InstallFonts(paths) => {
                 let j = crate::fonts::install(ctx, paths);
+                self.font_jobs.insert(j.id);
                 self.job(j);
             }
             Action::Bookmark(path, add) => {
@@ -1195,6 +2312,7 @@ impl App {
                 if self.sh.drive_busy.is_some() {
                     return;
                 }
+                self.drive_from = self.mark_of(self.active());
                 self.sh.drive_busy = Some(device.clone());
                 let (tx, rx) = channel();
                 let ctx2 = ctx.clone();
@@ -1205,26 +2323,24 @@ impl App {
                 self.drive_rx = Some(rx);
             }
             Action::Unmount(device) => {
-                // (nothing of ours may stay inside a drive being let go)
-                let at = self.sh.drives.iter().find(|d| d.device == device).and_then(|d| d.mount.clone());
-                if let Some(at) = &at {
-                    for t in 0..self.tabs.len() {
-                        for p in 0..self.tabs[t].panes.len() {
-                            if self.tabs[t].panes[p].place.dir().is_some_and(|d| d.starts_with(at)) {
-                                self.go((t, p), Place::Dir(util::home()), ctx, true);
-                            }
-                        }
-                    }
-                    self.rewatch();
-                }
+                // (busy with another drive: nothing moved, nothing done (#304))
                 if self.sh.drive_busy.is_some() {
+                    self.toast("Wait a moment: another drive is being opened or let go", true, ctx);
                     return;
                 }
+                // (nothing of ours may stay inside a drive being let go; put back if it isn't (#305))
+                let at = self.sh.drives.iter().find(|d| d.device == device).and_then(|d| d.mount.clone());
+                self.drive_moved = match &at {
+                    Some(at) => self.move_out(at, ctx),
+                    None => Vec::new(),
+                };
                 self.sh.drive_busy = Some(device.clone());
                 let (tx, rx) = channel();
                 let ctx2 = ctx.clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send(DriveDone::Unmounted(places::unmount(&device)));
+                    // (let go: whether the rest of the same drive is too, before saying it can go (#320))
+                    let r = places::unmount(&device).map(|()| if places::is_phone(&device) { Some(Vec::new()) } else { places::still_mounted_with(&device) });
+                    let _ = tx.send(DriveDone::Unmounted(r));
                     ctx2.request_repaint();
                 });
                 self.drive_rx = Some(rx);
@@ -1238,17 +2354,32 @@ impl App {
                 let (size, done, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
                 let paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
                 let (s2, d2, st2, ctx2) = (size.clone(), done.clone(), stop.clone(), ctx.clone());
+                let taken = Arc::new(std::sync::OnceLock::new());
+                let (t2, photo) = (taken.clone(), (entries.len() == 1 && entries[0].kind == crate::mime::Kind::Image).then(|| entries[0].path.clone()));
                 std::thread::spawn(move || {
+                    let _ = t2.set(photo.and_then(|p| crate::exif::taken(&p)));
+                    ctx2.request_repaint();
                     s2.store(ops::total_size(&paths, &st2), Ordering::Relaxed);
                     d2.store(true, Ordering::Relaxed);
                     ctx2.request_repaint();
                 });
-                self.dialog = Some(Dialog::Properties(Props { entries, size, done, stop, tab: 0, tags: None, picking: None }));
+                self.dialog = Some(Dialog::Properties(Props { entries, size, done, stop, tab: 0, tags: None, tags_rx: None, tags_was: None, picking: None, sums: None, pasted: String::new(), taken, checked: ctx.input(|i| i.time), rights: Default::default(), rights_asked: false }));
             }
-            Action::CopyText(t) => ctx.copy_text(t),
+            Action::CopyText(text, said) => {
+                // (on a thread: the clipboard tool may take a moment, and it says whether it worked)
+                let (tx, rx) = channel();
+                let ctx2 = ctx.clone();
+                std::thread::spawn(move || {
+                    let r = crate::clip::put_text(&text);
+                    let _ = tx.send((r, text, said));
+                    ctx2.request_repaint();
+                });
+                self.copy_rx = Some(rx);
+            }
             Action::Undo => {
                 if let Some(u) = self.sh.undo.pop() {
-                    let j = ops::undo(ctx, u);
+                    let j = ops::undo(ctx, u.clone());
+                    self.undoing.insert(j.id, u);
                     // (taking something back: what it did goes to Redo)
                     self.handled.insert(j.id | (1 << 63));
                     self.job(j);
@@ -1256,15 +2387,17 @@ impl App {
             }
             Action::Redo => {
                 if let Some(u) = self.sh.redo.pop() {
-                    let j = ops::undo(ctx, u);
+                    let j = ops::undo(ctx, u.clone());
+                    self.undoing.insert(j.id, u);
                     self.handled.insert(j.id | (1 << 62));
                     self.job(j);
                 }
             }
-            Action::MakeLinks(sources, dest) => match ops::make_links(&sources, &dest) {
-                Ok(made) if !made.is_empty() => {
+            Action::MakeLinks(sources, dest) => {
+                let (made, err) = ops::make_links(&sources, &dest);
+                if !made.is_empty() {
                     let n = made.len();
-                    self.did(Undo::Made(made.clone()));
+                    self.did(Undo::made(made.clone()));
                     for t in &mut self.tabs {
                         for p in &mut t.panes {
                             if p.place.dir() == Some(dest.as_path()) {
@@ -1272,29 +2405,26 @@ impl App {
                             }
                         }
                     }
-                    self.toast(if n == 1 { "Made a link".to_string() } else { format!("Made {n} links") }, false, ctx);
-                    if let Some(t) = &mut self.sh.toast {
-                        t.undo = true;
+                    if err.is_none() {
+                        self.toast(if n == 1 { "Made a link".to_string() } else { format!("Made {n} links") }, false, ctx);
+                        if let Some(t) = &mut self.sh.toast {
+                            t.undo = true;
+                        }
                     }
                     self.reload_all(ctx);
                 }
-                Ok(_) => {}
-                Err(e) => self.toast(e, true, ctx),
-            },
+                if let Some(e) = err {
+                    self.toast(if made.is_empty() { e } else { format!("{e} (the {} made before it can be undone)", made.len()) }, true, ctx);
+                }
+            }
             Action::FromTemplate(id, template) => {
                 let Some(Place::Dir(d)) = self.pane(id).map(|p| p.place.clone()) else { return };
-                match ops::from_template(&template, &d) {
-                    Ok(p) => {
-                        self.did(Undo::Made(vec![p.clone()]));
-                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        if let Some(pn) = self.pane(id) {
-                            pn.select_after = vec![p.clone()];
-                            pn.rename = Some(Rename { path: p, text: name, fresh: true });
-                        }
-                        self.load(id, ctx);
-                    }
-                    Err(e) => self.toast(e, true, ctx),
+                // (copied as a job; named once it is there (#452))
+                let j = ops::from_template(ctx, template, d);
+                if let Some(m) = self.mark_of(id) {
+                    self.rename_jobs.insert(j.id, m);
                 }
+                self.job(j);
             }
             Action::Invert(id) => {
                 if let Some(p) = self.pane(id) {
@@ -1341,24 +2471,46 @@ impl App {
             }
             Action::Custom(i, paths, here) => {
                 if let Some(c) = self.sh.customs.get(i).cloned() {
-                    if let Err(e) = c.run(&paths, &here) {
+                    if let Err(e) = c.run(&paths, &here, ctx) {
                         self.toast(e, true, ctx);
                     }
                 }
+            }
+            Action::ChangeRights(changes, seen, things) => {
+                let j = ops::change_each(ctx, changes, move || {
+                    *seen.lock().unwrap() = Some(look_at_rights(&things));
+                });
+                self.job(j);
             }
             Action::SetRights(paths, files, dirs, keep_run) => {
                 let j = ops::set_rights(ctx, paths, files, dirs, keep_run);
                 self.job(j);
             }
-            Action::WriteTags(path, values) => {
-                let j = ops::spawn("Changing the tags", ctx, move |_| crate::tags::write(&path, &values));
+            Action::WriteTags(path, values, was) => {
+                let j = ops::spawn("Changing the tags", ctx, move |job| {
+                    // (only the tags changed here are written: one another app changed meanwhile
+                    // is kept as it is now, not put back to what was read (#347))
+                    let values = match (&was, crate::tags::read(&path)) {
+                        (Some(was), Ok(now)) => values.iter().zip(was).zip(now).map(|((v, w), n)| if v == w { n } else { v.clone() }).collect(),
+                        _ => values,
+                    };
+                    job.check_stop()?;
+                    // (Stop heard before the new file takes the song's place (#348))
+                    crate::tags::write(&path, &values, &|| job.stopped())
+                });
                 self.job(j);
             }
             Action::Git(root, cmd) => {
                 let j = git::start(ctx, root, cmd);
                 self.job(j);
             }
-            Action::GitCommitAsk(root) => self.dialog = Some(Dialog::GitCommit { root, message: String::new(), all: true }),
+            // (the whole repo read afresh from its top: opened in a folder inside it, what was
+            // read was only that folder's (#258))
+            Action::GitCommitAsk(root) => {
+                self.sh.repos.by_dir.remove(&root);
+                self.sh.repos.ask(&root, true);
+                self.dialog = Some(Dialog::GitCommit { root, message: String::new(), all: true });
+            }
             Action::GitRestoreAsk(root, paths) => self.dialog = Some(Dialog::GitRestore { root, paths }),
             Action::GitTerminal(root, args) => {
                 if let Err(e) = git::in_terminal(&root, &args) {
@@ -1368,31 +2520,27 @@ impl App {
             Action::ShareAsk(path) => {
                 let have = self.sh.shares.iter().find(|s| s.path == path).cloned();
                 let shared = have.is_some();
-                let share = have.unwrap_or_else(|| share::Share { name: share::clean_name(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), path, comment: String::new(), writable: false, guests: false });
-                self.dialog = Some(Dialog::Share { share, shared, error: None });
+                let share = have.unwrap_or_else(|| share::Share { name: share::clean_name(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), path: path.clone(), comment: String::new(), writable: false, guests: false });
+                // (the list asked again as it opens: another window may have shared it or stopped (#739))
+                let busy = share::missing().is_none();
+                self.dialog = Some(Dialog::Share { share, shared, error: None, busy });
+                if busy {
+                    self.ask_shares(ShareDid::Asked(path), ctx);
+                }
             }
-            Action::Share(sh) => match share::add(&sh) {
-                Ok(()) => {
-                    self.sh.shares = share::list();
-                    self.dialog = None;
-                    self.toast(format!("“{}” is shared", sh.name), false, ctx);
+            Action::Share(sh) => {
+                if let Some(Dialog::Share { busy, error, .. }) = &mut self.dialog {
+                    *busy = true;
+                    *error = None;
                 }
-                Err(e) => {
-                    if let Some(Dialog::Share { error, .. }) = &mut self.dialog {
-                        *error = Some(e);
-                    } else {
-                        self.toast(e, true, ctx);
-                    }
+                self.ask_shares(ShareDid::Add(sh), ctx);
+            }
+            Action::Unshare(name) => {
+                if let Some(Dialog::Share { busy, .. }) = &mut self.dialog {
+                    *busy = true;
                 }
-            },
-            Action::Unshare(name) => match share::remove(&name) {
-                Ok(()) => {
-                    self.sh.shares = share::list();
-                    self.dialog = None;
-                    self.toast(format!("“{name}” isn't shared any more"), false, ctx);
-                }
-                Err(e) => self.toast(e, true, ctx),
-            },
+                self.ask_shares(ShareDid::Remove(name), ctx);
+            }
             Action::NearbyAsk => {
                 let (tx, rx) = channel();
                 let ctx2 = ctx.clone();
@@ -1442,6 +2590,12 @@ impl App {
                 self.sh.settings.save();
                 self.retheme(ctx);
             }
+            Action::Corners(follow, own) => {
+                self.sh.settings.round_follow = follow;
+                self.sh.settings.roundness = own.clamp(0.0, theme::ROUND_MAX);
+                self.sh.settings.save();
+                self.retheme(ctx);
+            }
             Action::Save => self.sh.settings.save(),
             Action::About => self.dialog = Some(Dialog::About),
             Action::Settings => {
@@ -1451,6 +2605,8 @@ impl App {
                 if self.sh.udisks == Some(true) {
                     self.sh.pickable = crate::udisks::pickable();
                 }
+                // (a key left waiting for when Settings closed last time: not any more (#316))
+                self.sh.recording = None;
                 self.dialog = Some(Dialog::Settings);
             }
             Action::Automount => {
@@ -1492,8 +2648,8 @@ impl App {
                 }
                 self.dialog = Some(Dialog::RenameMany(RenameMany { id, paths, names, rule }));
             }
-            Action::RenameManyDone(id, paths, names) => match rename::apply(&paths, &names) {
-                Ok(done) => {
+            Action::RenameManyDone(id, paths, names) => match rename::apply_partly(&paths, &names) {
+                (done, None) => {
                     if !done.is_empty() {
                         let moved: Vec<(PathBuf, PathBuf)> = done.iter().map(|(now, was)| (was.clone(), now.clone())).collect();
                         self.moved(&moved);
@@ -1509,8 +2665,18 @@ impl App {
                     }
                     self.reload_all(ctx);
                 }
-                Err(e) => {
+                (done, Some(e)) => {
+                    // (what was renamed before it failed can still be taken back (#97))
+                    let some = !done.is_empty();
+                    if some {
+                        let moved: Vec<(PathBuf, PathBuf)> = done.iter().map(|(now, was)| (was.clone(), now.clone())).collect();
+                        self.moved(&moved);
+                        self.did(Undo::Renamed(done));
+                    }
                     self.toast(e, true, ctx);
+                    if let (Some(t), true) = (&mut self.sh.toast, some) {
+                        t.undo = true;
+                    }
                     self.reload_all(ctx);
                 }
             },
@@ -1521,7 +2687,11 @@ impl App {
                 if let Some(i) = at {
                     p.cursor = Some(i);
                     let e = p.entry(i).clone();
-                    self.preview = Some(Preview::new(e, now, ctx));
+                    // (more than one selected: the arrows go through those, the selection kept)
+                    let within: Vec<PathBuf> = if p.selected.len() > 1 { p.selection().into_iter().map(|e| e.path).collect() } else { Vec::new() };
+                    let mut pv = Preview::new(e, now, self.sh.settings.hidden, ctx);
+                    pv.within = within;
+                    self.preview = Some(pv);
                 }
             }
             Action::Reveal(id, path) => {
@@ -1533,7 +2703,7 @@ impl App {
                 }
             }
             Action::ConnectAsk(url) => {
-                self.dialog = Some(Dialog::Connect(Connect { url, password: String::new(), keep: true, error: None, busy: false, fresh: true }));
+                self.dialog = Some(Dialog::Connect(Connect { url, password: String::new(), keep: true, error: None, busy: false, fresh: true, req: None }));
             }
             Action::Connect { url, password, keep } => {
                 if self.sh.net_busy.is_some() {
@@ -1548,16 +2718,20 @@ impl App {
                         return;
                     }
                 };
+                self.net_req += 1;
+                let req = self.net_req;
                 if let Some(Dialog::Connect(c)) = &mut self.dialog {
                     c.busy = true;
                     c.error = None;
+                    c.req = Some(req);
                 }
+                self.net_from = self.mark_of(self.active());
                 self.sh.net_busy = Some(addr.url());
                 let (tx, rx) = channel();
                 let ctx2 = ctx.clone();
                 std::thread::spawn(move || {
                     let r = net::connect(&addr, &password);
-                    let _ = tx.send(NetDone::Connected { url: addr.url(), keep, r });
+                    let _ = tx.send(NetDone::Connected { url: addr.url(), keep, req, r });
                     ctx2.request_repaint();
                 });
                 self.net_rx = Some(rx);
@@ -1567,17 +2741,11 @@ impl App {
                 if self.sh.net_busy.is_some() {
                     return;
                 }
-                // (nothing of ours may stay inside it)
-                if let Some(at) = self.sh.servers.iter().find(|s| s.url == url).and_then(|s| s.mount.clone()) {
-                    for t in 0..self.tabs.len() {
-                        for p in 0..self.tabs[t].panes.len() {
-                            if self.tabs[t].panes[p].place.dir().is_some_and(|d| d.starts_with(&at)) {
-                                self.go((t, p), Place::Dir(util::home()), ctx, true);
-                            }
-                        }
-                    }
-                    self.rewatch();
-                }
+                // (nothing of ours may stay inside it; put back if it isn't let go (#308))
+                self.net_moved = match self.sh.servers.iter().find(|s| s.url == url).and_then(|s| s.mount.clone()) {
+                    Some(at) => self.move_out(&at, ctx),
+                    None => Vec::new(),
+                };
                 self.sh.net_busy = Some(url);
                 let (tx, rx) = channel();
                 let ctx2 = ctx.clone();
@@ -1596,6 +2764,37 @@ impl App {
         }
     }
 
+    /// the tab's two sides compared, when asked: the marks worked out again as what they show
+    /// changes, and the same-size files looked into when that is asked too
+    fn compare_sides(&mut self, ctx: &egui::Context) {
+        let tab = &mut self.tabs[self.tab];
+        let Some(c) = &mut tab.compare else { return };
+        if tab.panes.len() != 2 {
+            tab.compare = None;
+            return;
+        }
+        let key: Vec<u64> = tab.panes.iter().flat_map(|p| [p.generation, p.shown.len() as u64, p.entries.len() as u64, p.loading as u64]).chain([c.inside as u64]).collect();
+        if key != c.key {
+            let (l, r) = (&tab.panes[0], &tab.panes[1]);
+            let left: Vec<&Entry> = l.shown.iter().map(|&i| &l.entries[i]).collect();
+            let right: Vec<&Entry> = r.shown.iter().map(|&i| &r.entries[i]).collect();
+            let (a, b, same) = crate::compare::diffs(&left, &right);
+            tab.panes[0].diffs = a;
+            tab.panes[1].diffs = b;
+            c.key = key;
+            c.check = (c.inside && !same.is_empty()).then(|| crate::compare::check(same.clone(), ctx));
+            c.same = same;
+        }
+        // (what the look inside found so far: marked on both sides)
+        if let Some(ch) = &c.check {
+            for name in ch.differ.lock().unwrap().iter() {
+                for p in &mut tab.panes {
+                    p.diffs.entry(name.clone()).or_insert(crate::compare::Diff::Inside);
+                }
+            }
+        }
+    }
+
     /// the panes showing one of the lists (Recent, Starred) read again
     fn reload_places(&mut self, place: Place, ctx: &egui::Context) {
         for t in 0..self.tabs.len() {
@@ -1609,7 +2808,7 @@ impl App {
 
     /// the colours, the font and the icon set as the desktop has them now
     fn retheme(&mut self, ctx: &egui::Context) {
-        let t = theme::load(self.sh.settings.colours);
+        let t = theme::load(self.sh.settings.colours, self.sh.settings.corners());
         if t != self.sh.theme {
             theme::apply(ctx, &t);
             self.sh.icons.set_colours(&t);
@@ -1633,6 +2832,7 @@ impl App {
             self.retheme(ctx);
         }
         util::DATE_STYLE.store(self.sh.settings.date_style, Ordering::Relaxed);
+        self.sh.icons.set_tint(self.sh.settings.icon_tint);
         self.sh.repos.poll();
         if let Some(Dialog::Nearby { rx, found, error }) = &mut self.dialog {
             if let Some(r) = rx.as_ref().and_then(|r| r.try_recv().ok()) {
@@ -1643,17 +2843,42 @@ impl App {
                 }
             }
         }
+        // (folders' views and places that couldn't be kept: said (#390))
+        if let Some(e) = self.sh.folders.failed.take() {
+            self.toast(e, true, ctx);
+        }
+        // (a menu item of yours that failed: said (#448))
+        for e in crate::actions::failed() {
+            self.toast(e, true, ctx);
+        }
+        // (settings that couldn't be kept: said (#209))
+        if let Some(e) = crate::settings::save_failed() {
+            self.toast(e, true, ctx);
+        }
         // (the tabs, kept as they change, to come back next time)
-        if self.sh.settings.restore_tabs {
-            let now: Vec<String> = self.tabs.iter().map(|t| match &t.panes[t.active].place {
+        if self.sh.settings.restore_tabs && self.keeps_tabs && ctx.input(|i| i.time) >= self.tabs_retry {
+            let key = |p: &Place| match p {
                 Place::Dir(d) => d.to_string_lossy().into_owned(),
                 Place::Trash => "trash:".into(),
                 Place::Recent => "recent:".into(),
                 Place::Starred => "starred:".into(),
-            }).chain(std::iter::once(self.tab.to_string())).collect();
-            if now != self.tabs_kept {
-                marks::save_tabs(&now[..now.len() - 1], self.tab);
-                self.tabs_kept = now;
+            };
+            let now = marks::Kept {
+                tabs: self.tabs.iter().map(|t| key(&t.panes[t.active].place)).collect(),
+                front: self.tab,
+                pinned: self.tabs.iter().filter(|t| t.pinned).count(),
+                splits: self.tabs.iter().map(|t| (t.panes.len() == 2).then(|| (key(&t.panes[0].place), key(&t.panes[1].place), t.active))).collect(),
+                away: self.tabs_away.clone(),
+            };
+            if self.tabs_kept.as_ref() != Some(&now) {
+                // (not written: kept as still to save, tried again in a while (#644))
+                match marks::save_tabs(&now) {
+                    Ok(()) => self.tabs_kept = Some(now),
+                    Err(_) => {
+                        self.tabs_retry = ctx.input(|i| i.time) + 10.0;
+                        ctx.request_repaint_after(std::time::Duration::from_secs(10));
+                    }
+                }
             }
         }
         while let Ok((generation, place, result)) = self.loader.rx.try_recv() {
@@ -1685,13 +2910,20 @@ impl App {
                             p.selected.retain(|x| have.contains(x));
                             if !p.select_after.is_empty() {
                                 let want = std::mem::take(&mut p.select_after);
+                                // (Properties asked for with these: with these only, found or not:
+                                // a folder made later doesn't open them (#317))
+                                let props_too = std::mem::take(&mut p.props_after);
                                 let found: Vec<PathBuf> = want.into_iter().filter(|w| p.index_of(w).is_some()).collect();
                                 if let Some(first) = found.first() {
-                                    p.reveal = p.index_of(first);
-                                    p.cursor = p.reveal;
-                                    p.anchor = p.reveal;
+                                    let at = p.index_of(first);
+                                    // (a tab opened again: scrolled to where it was, not to the selection)
+                                    if p.scroll_to.is_none() {
+                                        p.reveal = at;
+                                    }
+                                    p.cursor = at;
+                                    p.anchor = at;
                                     p.selected = found.into_iter().collect();
-                                    if std::mem::take(&mut p.props_after) {
+                                    if props_too {
                                         props = Some(p.selection());
                                     }
                                 }
@@ -1720,11 +2952,25 @@ impl App {
             }
         }
         for changed in self.watcher.changed() {
+            // (another window moved something: its rows put right here at once (#118))
+            if changed == crate::moves::dir() {
+                if let Some(pairs) = crate::moves::heard(&mut self.moves_seen) {
+                    self.patch_moved(&pairs);
+                    ctx.request_repaint();
+                }
+                continue;
+            }
             self.sh.tree.forget(&changed);
             let mut todo = Vec::new();
             for (ti, t) in self.tabs.iter_mut().enumerate() {
                 for (pi, p) in t.panes.iter_mut().enumerate() {
-                    if p.watched() == changed {
+                    // (searching below: a change in a folder inside, where something was found,
+                    // looks again too; only the folder itself was heeded (#173))
+                    if p.search.is_some() && changed.starts_with(p.watched()) {
+                        if p.search_due.is_none() {
+                            p.search_due = Some(now + 0.5);
+                        }
+                    } else if p.watched() == changed {
                         if p.search.is_some() {
                             p.search_due = Some(now + 0.5);
                         } else if p.loading {
@@ -1740,38 +2986,66 @@ impl App {
             }
         }
         self.searches(ctx, now);
+        self.compare_sides(ctx);
         if let Some(pv) = &mut self.preview {
             pv.poll(ctx);
         }
+        self.shares_answered(ctx);
+        self.pick_panes();
+        self.size_sorting(ctx);
+        self.props_again(ctx);
         // a server connected (go there) or let go
         if let Some(rx) = &self.net_rx {
             if let Ok(done) = rx.try_recv() {
                 self.net_rx = None;
-                self.sh.net_busy = None;
+                let was = self.sh.net_busy.take();
                 self.drives_at = -100.0;
                 match done {
-                    NetDone::Connected { url, keep, r: Ok(at) } => {
-                        if keep {
-                            let _ = net::keep(&url, true);
-                        }
+                    NetDone::Connected { url, keep, req, r: Ok(at) } => {
                         if !self.connected.contains(&url) {
-                            self.connected.push(url);
+                            self.connected.push(url.clone());
                         }
-                        if matches!(self.dialog, Some(Dialog::Connect(_))) {
+                        // (its own dialog still open: done as asked; called off meanwhile: only
+                        // said, nothing saved or opened (#321, #322))
+                        if matches!(&self.dialog, Some(Dialog::Connect(c)) if c.req == Some(req)) {
                             self.dialog = None;
+                            if keep {
+                                // (not kept: said, still connected (#324))
+                                if let Err(e) = net::keep(&url, true) {
+                                    self.toast(e, true, ctx);
+                                }
+                            }
+                            match self.net_from.take().and_then(|m| self.pane_marked(m)) {
+                                Some(id) => self.go(id, Place::Dir(at), ctx, true),
+                                None => self.toast(format!("Connected: {}", util::tilde(&at)), false, ctx),
+                            }
+                        } else {
+                            self.toast(format!("Connected to {url} after all (it is in the side bar)"), false, ctx);
                         }
-                        let id = self.active();
-                        self.go(id, Place::Dir(at), ctx, true);
                     }
-                    NetDone::Connected { r: Err(e), .. } => match &mut self.dialog {
-                        Some(Dialog::Connect(c)) => {
+                    NetDone::Connected { req, r: Err(e), .. } => match &mut self.dialog {
+                        Some(Dialog::Connect(c)) if c.req == Some(req) => {
                             c.busy = false;
                             c.error = Some(e);
                         }
+                        Some(Dialog::Connect(_)) => {}
                         _ => self.toast(e, true, ctx),
                     },
-                    NetDone::Disconnected(Ok(())) => self.toast("Disconnected", false, ctx),
-                    NetDone::Disconnected(Err(e)) => self.toast(e, true, ctx),
+                    NetDone::Disconnected(Ok(())) => {
+                        self.net_moved.clear();
+                        // (one not kept, let go: not looked for again on every side bar refresh (#735))
+                        if let Some(url) = was {
+                            let same = |u: &str| net::Addr::parse(u).map(|a| a.url()).ok();
+                            let gone = same(&url);
+                            self.connected.retain(|u| *u != url && (gone.is_none() || same(u) != gone));
+                        }
+                        self.toast("Disconnected", false, ctx);
+                    }
+                    NetDone::Disconnected(Err(e)) => {
+                        let moved = std::mem::take(&mut self.net_moved);
+                        self.move_back(moved, ctx);
+                        self.toast(e, true, ctx);
+                    }
                 }
             }
         }
@@ -1781,20 +3055,98 @@ impl App {
                 self.servers_rx = None;
             }
         }
+        // text put on the clipboard: said only once it's there
+        if let Some(rx) = &self.copy_rx {
+            if let Ok((r, text, said)) = rx.try_recv() {
+                self.copy_rx = None;
+                match r {
+                    // (text copied in a field says nothing when it worked)
+                    Ok(()) if said.is_empty() => {}
+                    Ok(()) => self.toast(said, false, ctx),
+                    Err(None) => {
+                        // (no wl-copy or xclip: the window's own clipboard (files: Strata's own))
+                        if !said.is_empty() {
+                            if !text.is_empty() {
+                                ctx.copy_text(text);
+                            }
+                            self.toast(said, false, ctx);
+                        }
+                    }
+                    Err(Some(why)) => self.toast(format!("Couldn't copy: {why}"), true, ctx),
+                }
+            }
+        }
+        // a pasted picture saved: said, and selected where it is shown
+        if let Some(rx) = &self.picture_rx {
+            if let Ok((to, r)) = rx.try_recv() {
+                self.picture_rx = None;
+                match r {
+                    Ok(()) => {
+                        let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        self.toast(format!("Saved “{name}”"), false, ctx);
+                        let here = to.parent().map(Path::to_path_buf);
+                        for tab in &mut self.tabs {
+                            for p in &mut tab.panes {
+                                if p.place.dir().map(Path::to_path_buf) == here {
+                                    p.select_after = vec![to.clone()];
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => self.toast(e, true, ctx),
+                }
+            }
+        }
+        // (work on files that has taken more than a second: its progress shown by itself, how
+        // fast it goes looked at as the window draws; a rename within a drive is over before)
+        for j in &self.sh.jobs {
+            j.look();
+        }
+        if self.sh.jobs.iter().any(|j| !j.finished.load(Ordering::SeqCst) && j.started.elapsed().as_secs_f64() >= 1.0 && !self.sh.jobs_hid.contains(&j.id) && j.what.lock().unwrap().is_some()) {
+            self.sh.jobs_pop = true;
+        }
         // jobs that ended
-        let ended: Vec<JobRef> = self.sh.jobs.iter().filter(|j| j.finished.load(Ordering::SeqCst)).cloned().collect();
+        // (split once: one that finished between two looks was taken out unhandled, its error
+        // and its Undo lost (#233))
+        let (ended, going): (Vec<JobRef>, Vec<JobRef>) = std::mem::take(&mut self.sh.jobs).into_iter().partition(|j| j.finished.load(Ordering::SeqCst));
+        self.sh.jobs = going;
+        // (the last of the work done: the progress window goes by itself)
+        if self.sh.jobs.is_empty() {
+            self.sh.jobs_pop = false;
+            self.sh.jobs_hid.clear();
+        }
         if !ended.is_empty() {
-            self.sh.jobs.retain(|j| !j.finished.load(Ordering::SeqCst));
             for j in ended {
+                if let Some((uid, went, archive)) = self.go_after.remove(&j.id) {
+                    if j.error.lock().unwrap().is_none() && !j.stopped() {
+                        // (the pane it was opened from, found by itself (#234); not if it went
+                        // somewhere else meanwhile (#235))
+                        let at = self.tabs.iter().enumerate().find_map(|(ti, t)| t.panes.iter().position(|p| p.uid == uid && p.went == went).map(|pi| (ti, pi)));
+                        if let (Some(id), Some(place)) = (at, crate::inside::ready(&archive)) {
+                            self.go(id, Place::Dir(place), ctx, true);
+                        }
+                        continue;
+                    }
+                }
                 let made = j.made.lock().unwrap().clone();
                 let undoing = self.handled.remove(&(j.id | (1 << 63)));
                 let redoing = self.handled.remove(&(j.id | (1 << 62)));
                 let mut can_undo = false;
                 let u = j.undo.lock().unwrap().take();
+                let was = self.undoing.remove(&j.id);
+                // (an Undo (or Redo) that failed before doing anything: still there to try again (#85))
+                if let (None, Some(was), true) = (&u, was, j.error.lock().unwrap().is_some() || j.stopped()) {
+                    if undoing {
+                        self.sh.undo.push(was);
+                    } else if redoing {
+                        self.sh.redo.push(was);
+                    }
+                }
                 if let Some(u) = u {
                     // (a starred or marked thing moved: its star and marks go with it)
                     if let Undo::Moved(pairs) | Undo::Renamed(pairs) = &u {
-                        self.moved(&pairs.iter().map(|(now, was)| (was.clone(), now.clone())).collect::<Vec<_>>());
+                        let pairs: Vec<(PathBuf, PathBuf)> = pairs.iter().map(|(now, was)| (was.clone(), now.clone())).collect();
+                        self.moved(&pairs);
                     }
                     if undoing {
                         // (what an undo did can be done again)
@@ -1810,13 +3162,48 @@ impl App {
                         can_undo = true;
                     }
                 }
+                let err = j.error.lock().unwrap().clone();
+                // (a copy or move: kept for the list of this time's copies, to show or try again)
+                if let Some(route) = j.route.lock().unwrap().clone() {
+                    // (what was cut, moved: not cut any more (#95))
+                    if route.moving && err.is_none() && !j.stopped() && self.sh.clip.cut && self.sh.clip.paths == route.sources {
+                        self.sh.clip.clear();
+                    }
+                    if route.moving && err.is_none() && !j.stopped() {
+                        crate::clip::moved_away(&route.sources);
+                    }
+                    let error = err.clone().or_else(|| j.stopped().then(|| "Stopped".to_string()));
+                    let left = if error.is_some() { j.left.lock().unwrap().clone() } else { Vec::new() };
+                    self.sh.finished.push(Finished { title: j.title.clone(), route, error, made: made.clone(), left });
+                    if self.sh.finished.len() > 50 {
+                        self.sh.finished.remove(0);
+                    }
+                }
+                // (sent to the other folder: shown there, wherever the keys are)
+                // (the theme's font, missing before, maybe there now: the fallback stayed (#675))
+                if self.font_jobs.remove(&j.id) {
+                    theme::install_fonts(ctx, &self.font.clone());
+                }
+                if let (Some(mark), Some(p), None, false) = (self.rename_jobs.remove(&j.id), made.first().cloned(), &err, j.stopped()) {
+                    if let Some(pn) = self.pane_marked(mark).and_then(|id| self.pane(id)) {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        pn.select_after = vec![p.clone()];
+                        pn.rename = Some(Rename { path: p, text: name, fresh: true });
+                        pn.show_all();
+                    }
+                }
+                if let Some(to) = self.reveal_jobs.remove(&j.id) {
+                    let dest = made.first().and_then(|m| m.parent()).map(Path::to_path_buf);
+                    if let Some(p) = self.pane(to).filter(|p| dest.is_some() && p.place.dir() == dest.as_deref()) {
+                        p.select_after = made.clone();
+                    }
+                }
                 let id = self.active();
                 if let Some(p) = self.pane(id) {
                     if !made.is_empty() && made.iter().any(|m| m.parent() == p.place.dir()) {
                         p.select_after = made;
                     }
                 }
-                let err = j.error.lock().unwrap().clone();
                 match err {
                     Some(e) => self.toast(e, true, ctx),
                     None if j.stopped() => self.toast(format!("Stopped: {}", j.title), false, ctx),
@@ -1835,15 +3222,34 @@ impl App {
         if let Some(rx) = &self.drive_rx {
             if let Ok(done) = rx.try_recv() {
                 self.drive_rx = None;
-                self.sh.drive_busy = None;
+                let device = self.sh.drive_busy.take().unwrap_or_default();
+                if matches!(done, DriveDone::Unmounted(Ok(_))) {
+                    self.drive_moved.clear();
+                }
                 self.drives_at = -100.0;
                 match done {
                     DriveDone::Mounted(Ok(at)) => {
-                        let id = self.active();
-                        self.go(id, Place::Dir(at), ctx, true);
+                        match self.drive_from.take().and_then(|m| self.pane_marked(m)) {
+                            Some(id) => self.go(id, Place::Dir(at.clone()), ctx, true),
+                            None => self.toast(format!("The drive is open at {}", util::tilde(&at)), false, ctx),
+                        }
+                        // (a phone or camera opened from the side bar: its photos offered too, as
+                        // for a card the drive helper mounts (#415))
+                        let s = &self.sh.settings;
+                        if places::is_phone(&device) && s.automount && s.autorun_photos && self.dialog.is_none() {
+                            let has_dcim = |d: &Path| ["DCIM", "dcim"].iter().any(|n| d.join(n).is_dir());
+                            let root = if has_dcim(&at) { Some(at.clone()) } else { std::fs::read_dir(&at).ok().and_then(|rd| rd.flatten().map(|e| e.path()).find(|d| has_dcim(d))) };
+                            if let Some(root) = root {
+                                self.ask_drive(true, root, ctx);
+                            }
+                        }
                     }
-                    DriveDone::Unmounted(Ok(())) => self.toast("The drive can be taken out", false, ctx),
+                    DriveDone::Unmounted(Ok(Some(others))) if others.is_empty() => self.toast("The drive can be taken out", false, ctx),
+                    DriveDone::Unmounted(Ok(Some(others))) => self.toast(format!("Let go, but another part of the same drive is still in use ({}): let go of it too before taking the drive out", others.iter().map(|p| util::tilde(p)).collect::<Vec<_>>().join(", ")), true, ctx),
+                    DriveDone::Unmounted(Ok(None)) => self.toast("Let go. (Whether other parts of the same drive are in use can't be told here)", false, ctx),
                     DriveDone::Mounted(Err(e)) | DriveDone::Unmounted(Err(e)) => {
+                        let moved = std::mem::take(&mut self.drive_moved);
+                        self.move_back(moved, ctx);
                         if e != "Cancelled" {
                             self.toast(e, true, ctx);
                         }
@@ -1893,6 +3299,12 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
         }
+        // (stars put on or taken off in another window (#583))
+        let stamp = recent::starred_stamp();
+        if stamp != self.sh.stars_stamp {
+            self.sh.stars_stamp = stamp;
+            self.sh.stars = recent::starred();
+        }
         // (a second for the theme and drives; faster while something is being worked on)
         ctx.request_repaint_after(std::time::Duration::from_millis(if self.sh.jobs.is_empty() { 1000 } else { 100 }));
     }
@@ -1902,16 +3314,19 @@ impl App {
     fn searches(&mut self, ctx: &egui::Context, now: f64) {
         let s = self.sh.settings.clone();
         let mut reload = Vec::new();
+        let mut watch_again = false;
         for (ti, t) in self.tabs.iter_mut().enumerate() {
             for (pi, p) in t.panes.iter_mut().enumerate() {
-                let deep = s.deep_search && p.place.dir().is_some() && !p.filter.trim().is_empty();
+                let deep = s.deep_search && p.place.dir().is_some() && (!p.filter.trim().is_empty() || p.filters.any());
                 if !deep {
                     if p.end_search() {
                         reload.push((ti, pi));
                     }
                     continue;
                 }
-                if p.search_due.is_none() && p.search.as_ref().is_none_or(|x| x.query != p.filter) {
+                // (hidden things shown or hidden again: looked for again, with or without hidden
+                // folders (#171))
+                if p.search_due.is_none() && p.search.as_ref().is_none_or(|x| x.query != p.filter || x.filters != p.filters || x.hidden != s.hidden) {
                     p.search_due = Some(now + 0.22);
                 }
                 if let Some(due) = p.search_due {
@@ -1919,7 +3334,7 @@ impl App {
                         p.search_due = None;
                         let root = p.place.dir().map(Path::to_path_buf).unwrap_or_default();
                         let fresh_entries = p.search.is_none();
-                        p.search = Some(Search::start(root, p.filter.clone(), s.hidden, ctx));
+                        p.search = Some(Search::start(root, p.filter.clone(), p.filters, s.hidden, ctx));
                         if fresh_entries {
                             p.to_top = true;
                         }
@@ -1928,8 +3343,12 @@ impl App {
                     }
                 }
                 let Some(sr) = p.search.as_mut() else { continue };
+                let was_done = sr.done;
                 let got = sr.take();
-                if got.is_empty() && !(sr.fresh && sr.done) {
+                let done = sr.done;
+                // (looked through: the folders where things were found watched (#173))
+                watch_again |= done && !was_done;
+                if got.is_empty() && !(sr.fresh && sr.done) && !(sr.done && !was_done) {
                     continue;
                 }
                 if sr.fresh {
@@ -1938,13 +3357,34 @@ impl App {
                 } else {
                     p.entries.extend(got);
                 }
-                let have: HashSet<PathBuf> = p.entries.iter().map(|e| e.path.clone()).collect();
-                p.selected.retain(|x| have.contains(x));
+                // (what was selected kept until the search is over: what comes in a later batch
+                // stays selected (#172))
+                if sr.done {
+                    let have: HashSet<PathBuf> = p.entries.iter().map(|e| e.path.clone()).collect();
+                    p.selected.retain(|x| have.contains(x));
+                }
                 p.refilter(&s);
+                // (Enter pressed while it was still looking: the first found, selected then (#639))
+                if p.pick_first.as_ref().is_some_and(|q| *q == p.filter) {
+                    if !p.shown.is_empty() {
+                        p.pick_first = None;
+                        if p.selected.is_empty() {
+                            p.select_only(0);
+                            p.reveal = Some(0);
+                        }
+                    } else if done {
+                        p.pick_first = None;
+                    }
+                } else {
+                    p.pick_first = None;
+                }
             }
         }
         for id in reload {
             self.load(id, ctx);
+        }
+        if watch_again {
+            self.rewatch();
         }
     }
 
@@ -1976,7 +3416,10 @@ impl App {
                 if *name == "look" && (typing || sel.is_empty()) {
                     continue;
                 }
-                if i.consume_key(*m, *k) {
+                // (on a letter, Shift and Alt as set, exactly: Ctrl+Shift+Z isn't Ctrl+Z when Redo
+                // has no key (#315). Not on "+" and such, typed with Shift on many keyboards)
+                let letter = k.name().len() == 1 && k.name().chars().all(|c| c.is_ascii_alphabetic());
+                if (!letter || (i.modifiers.shift == m.shift && i.modifiers.alt == m.alt)) && i.consume_key(*m, *k) {
                     cmd = Some(name);
                     break;
                 }
@@ -1990,16 +3433,15 @@ impl App {
             Some("look") => self.perform(Action::Look(id), ctx),
             Some("duplicate") if !trash => self.perform(Action::Duplicate(paths(&sel)), ctx),
             Some("link") if !trash && !sel.is_empty() => {
-                if let Some(d) = dir.clone().or_else(|| sel[0].path.parent().map(Path::to_path_buf)) {
-                    self.perform(Action::MakeLinks(paths(&sel), d), ctx);
+                for (d, group) in beside_each(&paths(&sel)) {
+                    self.perform(Action::MakeLinks(group, d), ctx);
                 }
             }
             Some("copy_path") => {
                 let text: Vec<String> = if sel.is_empty() { dir.iter().map(|d| d.to_string_lossy().into_owned()).collect() } else { sel.iter().map(|e| e.path.to_string_lossy().into_owned()).collect() };
                 if !text.is_empty() {
                     let n = text.len();
-                    self.perform(Action::CopyText(text.join("\n")), ctx);
-                    self.toast(if n == 1 { "Copied its path".to_string() } else { format!("Copied {n} paths") }, false, ctx);
+                    self.perform(Action::CopyText(text.join("\n"), paths_said(n)), ctx);
                 }
             }
             Some("new_folder") => self.perform(Action::NewFolder(id), ctx),
@@ -2014,6 +3456,13 @@ impl App {
                 t.active = (t.active + 1) % t.panes.len();
             }
             Some("split") => self.perform(Action::Split, ctx),
+            Some("copy_over") if !trash && !sel.is_empty() => self.perform(Action::SendOver(id, false), ctx),
+            Some("move_over") if !trash && !sel.is_empty() => self.perform(Action::SendOver(id, true), ctx),
+            Some("reopen_tab") => self.perform(Action::ReopenTab, ctx),
+            Some("find_tab") => {
+                self.sh.tab_list = !self.sh.tab_list;
+                self.sh.tab_find.clear();
+            }
             Some("terminal") => {
                 if let Some(d) = dir.clone() {
                     self.perform(Action::Terminal(d), ctx);
@@ -2082,11 +3531,14 @@ impl App {
             Some("home") => self.perform(Action::Go(id, Place::Dir(util::home())), ctx),
             Some(_) => {}
             None => {
-                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                if self.sh.jobs_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    self.sh.jobs_open = false;
+                } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                     if let Some(p) = self.pane(id) {
-                        if p.filtering || !p.filter.is_empty() {
+                        if p.filtering || !p.filter.is_empty() || p.filters.any() {
                             p.filtering = false;
                             p.filter.clear();
+                            p.filters = search::Filters::default();
                             let s = self.sh.settings.clone();
                             if let Some(p) = self.pane(id) {
                                 p.refilter(&s);
@@ -2130,7 +3582,33 @@ impl App {
             }
             return;
         }
-        let grid = self.sh.settings.view == View::Icons;
+        // (a picture: 0 fits it in, 1 its own pixels, + and − zoom, B the checks behind it)
+        let picture = self.preview.as_ref().is_some_and(|p| matches!(p.shown, crate::preview::Shown::Picture { .. }));
+        if picture {
+            let plus = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Plus) || i.consume_key(Modifiers::NONE, Key::Equals) || i.consume_key(Modifiers::SHIFT, Key::Equals));
+            let minus = hit(Key::Minus);
+            let (fit, one, checks) = (hit(Key::Num0), hit(Key::Num1), hit(Key::B));
+            if let Some(pv) = &mut self.preview {
+                let scale = pv.zoom.unwrap_or(pv.fit);
+                if fit {
+                    pv.zoom = None;
+                    pv.pan = egui::Vec2::ZERO;
+                } else if one {
+                    pv.zoom = Some(1.0);
+                    pv.pan = egui::Vec2::ZERO;
+                } else if plus || minus {
+                    let by = if plus { 1.25 } else { 1.0 / 1.25 };
+                    pv.zoom = Some((scale * by).clamp(pv.fit.min(0.05), 32.0));
+                    pv.pan *= by;
+                }
+            }
+            if checks {
+                self.sh.settings.look_checker = !self.sh.settings.look_checker;
+                self.sh.settings.save();
+            }
+        }
+        // (going through the ones selected: up and down are back and on too)
+        let grid = self.sh.settings.view == View::Icons && self.preview.as_ref().is_none_or(|p| p.within.len() < 2);
         let step: i64 = if hit(Key::ArrowRight) {
             1
         } else if hit(Key::ArrowLeft) {
@@ -2147,25 +3625,49 @@ impl App {
         }
     }
 
-    /// the quick look moved on by `step` things (the arrows, its side buttons)
+    /// the quick look moved on by `step` things (the arrows, its side buttons): through the things
+    /// shown (the selection follows), or through the ones selected when it opened on several
     pub fn look_step(&mut self, id: PaneId, step: i64, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
+        let keep_zoom = self.sh.settings.look_keep_zoom;
         let want = self.preview.as_ref().map(|p| p.entry.path.clone());
+        let within = self.preview.as_ref().map(|p| p.within.clone()).unwrap_or_default();
         let Some(p) = self.pane(id) else { return };
-        let n = p.shown.len() as i64;
-        if n == 0 {
-            return;
-        }
-        let at = want.and_then(|w| p.index_of(&w)).or(p.cursor).unwrap_or(0) as i64;
-        let to = (at + step).clamp(0, n - 1) as usize;
-        if to as i64 == at {
-            return;
-        }
-        p.select_only(to);
-        p.reveal = Some(to);
-        let e = p.entry(to).clone();
+        let e = if within.len() > 1 {
+            // (only those still shown)
+            let list: Vec<usize> = within.iter().filter_map(|w| p.index_of(w)).collect();
+            let n = list.len() as i64;
+            if n == 0 {
+                return;
+            }
+            let here = want.and_then(|w| p.index_of(&w)).and_then(|i| list.iter().position(|&x| x == i)).unwrap_or(0) as i64;
+            let to = (here + step).clamp(0, n - 1);
+            if to == here {
+                return;
+            }
+            let i = list[to as usize];
+            p.cursor = Some(i);
+            p.reveal = Some(i);
+            p.entry(i).clone()
+        } else {
+            let n = p.shown.len() as i64;
+            if n == 0 {
+                return;
+            }
+            let at = want.and_then(|w| p.index_of(&w)).or(p.cursor).unwrap_or(0) as i64;
+            let to = (at + step).clamp(0, n - 1) as usize;
+            if to as i64 == at {
+                return;
+            }
+            p.select_only(to);
+            p.reveal = Some(to);
+            p.entry(to).clone()
+        };
         if let Some(pv) = &mut self.preview {
             pv.load(e, now, ctx);
+            if !keep_zoom {
+                pv.zoom = None;
+            }
         }
     }
 
@@ -2194,16 +3696,28 @@ impl App {
         ctx.input_mut(|i| {
             let at = p.cursor;
             let mut step = |i: &mut egui::InputState, key: Key, f: &dyn Fn(usize) -> usize| {
-                for m in [Modifiers::NONE, Modifiers::SHIFT] {
+                // (Shift first: the plain key takes Shift+key too, and the selection was replaced,
+                // not made longer (#311))
+                for m in [Modifiers::SHIFT, Modifiers::NONE] {
                     if i.consume_key(m, key) {
                         extend = m == Modifiers::SHIFT;
+                        // (no cursor yet: End goes to the end, all else to the first (#312))
                         to = Some(match at {
                             Some(a) => f(a),
+                            None if key == Key::End => n - 1,
                             None => 0,
                         });
                     }
                 }
             };
+            // (arranged freely: the nearest that way, not the next in the list, which could be
+            // anywhere (#386))
+            let slots = if grid && p.slots.len() == n { p.slots.as_slice() } else { &[] };
+            if !slots.is_empty() {
+                for (key, dir) in [(Key::ArrowDown, egui::vec2(0.0, 1.0)), (Key::ArrowUp, egui::vec2(0.0, -1.0)), (Key::ArrowRight, egui::vec2(1.0, 0.0)), (Key::ArrowLeft, egui::vec2(-1.0, 0.0))] {
+                    step(i, key, &|a| nearest_toward(slots, a, dir));
+                }
+            }
             step(i, Key::ArrowDown, &|a| if a + cols < n { a + cols } else { a });
             step(i, Key::ArrowUp, &|a| if a >= cols { a - cols } else { a });
             if grid {
@@ -2243,12 +3757,83 @@ impl App {
         }
     }
 
+    /// files dragged in from outside (another Strata window, another file manager): carried as a
+    /// drag of Strata's own, so the folder under the pointer lights up and takes them when let go
+    fn drop_in(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.sh.drop_moving = None;
+        let Some(d) = &self.dragout else { return };
+        let z = ctx.zoom_factor().max(0.1);
+        let at = |p: (f64, f64)| egui::pos2(p.0 as f32 / z, p.1 as f32 / z);
+        // (Escape while its own drag is out: called off here, before the window's parts take the
+        // key for themselves. Some compositors go on with the drag till the button's let go:
+        // what still comes of it is passed over)
+        if self.drag_out_sent && d.active() && raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })) {
+            d.cancel();
+            self.drag_called_off = true;
+            egui::DragAndDrop::clear_payload(ctx);
+        }
+        if self.drag_called_off {
+            match d.incoming() {
+                crate::dragout::In::Hover(..) | crate::dragout::In::Waiting => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+                // (let go, gone, or never over the window: that drag is over)
+                _ => self.drag_called_off = false,
+            }
+            return;
+        }
+        // (its own drag, come back over its own window: it goes on as before it was handed over)
+        let own = self.drag_out_sent && d.active();
+        match d.incoming() {
+            crate::dragout::In::None => {}
+            crate::dragout::In::Waiting => ctx.request_repaint_after(std::time::Duration::from_millis(16)),
+            crate::dragout::In::Hover(files, p) => {
+                if !egui::DragAndDrop::payload::<crate::ui::DragFiles>(ctx).is_some_and(|x| x.0 == files) {
+                    egui::DragAndDrop::set_payload(ctx, crate::ui::DragFiles(files));
+                }
+                self.sh.drag_secondary = false;
+                raw.events.push(egui::Event::PointerMoved(at(p)));
+                self.drag_in = true;
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
+            crate::dragout::In::Drop(files, p, moving, answer) => {
+                self.sh.drop_taken = false;
+                self.drop_answer = Some(answer);
+                egui::DragAndDrop::set_payload(ctx, crate::ui::DragFiles(files));
+                self.sh.drag_secondary = false;
+                // (its own: moved, copied or linked by its own keys, not as another app's drop)
+                self.sh.drop_moving = if own { None } else { Some(moving) };
+                self.drag_own_dropped = own;
+                let pos = at(p);
+                raw.events.push(egui::Event::PointerMoved(pos));
+                raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+                self.drag_in = false;
+                ctx.request_repaint();
+            }
+            crate::dragout::In::Left => {
+                if self.drag_in {
+                    egui::DragAndDrop::clear_payload(ctx);
+                    raw.events.push(egui::Event::PointerGone);
+                    self.drag_in = false;
+                }
+            }
+        }
+    }
+
     /// Ctrl+C/X/V while a name or path is being typed are the text's, not the files'
     /// files dragged past the window's edge: on into other apps
     pub fn drag_out(&mut self, ctx: &egui::Context) {
+        // (a drop from another app: taken by a folder this frame, or not (#119))
+        if let Some(a) = self.drop_answer.take() {
+            a.give(std::mem::take(&mut self.sh.drop_taken));
+        }
         let Some(d) = &self.dragout else { return };
         d.pump();
         if self.drag_out_sent {
+            // (The button let go here, as egui saw it: the compositor never took the drag, so no
+            // word of its end would come; called off too, or the next ones were never handed over)
+            let down = ctx.input(|i| i.pointer.primary_down());
+            if d.active() && !down && !self.drag_own_dropped {
+                d.cancel();
+            }
             // (the other app asks for the files while it's out: frames keep coming to answer)
             if d.active() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -2258,21 +3843,71 @@ impl App {
             return;
         }
         let Some(files) = egui::DragAndDrop::payload::<crate::ui::DragFiles>(ctx) else { return };
-        let (pos, down) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
-        let inside = ctx.input(|i| i.content_rect()).shrink(2.0);
-        if down && pos.is_some_and(|p| !inside.contains(p)) && d.start(files.0.clone()) {
-            egui::DragAndDrop::clear_payload(ctx);
+        // (Handed to the compositor as soon as the drag starts, not only past the window's edge:
+        // a menu, a panel or another window lying over Strata's is inside that edge, so files
+        // could never be dragged onto it. Over Strata's own window it comes back as a drag in and
+        // goes on as its own (drop_in), with its own keys and rules)
+        let down = ctx.input(|i| i.pointer.primary_down());
+        if down && !self.sh.drag_secondary && d.start(files.0.clone()) {
             self.drag_out_sent = true;
+            self.drag_own_dropped = false;
         }
     }
 
     pub fn raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.drop_in(ctx, raw);
+        // (files the desktop hands over as dropped (X11): let go where the pointer is, as a drag of
+        // Strata's own, so the pane and folder under it take them (and nothing does outside one);
+        // they all went into the active pane's folder (#689))
+        let dropped: Vec<PathBuf> = std::mem::take(&mut raw.dropped_files).into_iter().map(|f| f.path().to_path_buf()).filter(|p| p.is_absolute()).collect();
+        if !dropped.is_empty() {
+            let pos = raw.events.iter().rev().find_map(|e| if let egui::Event::PointerMoved(p) = e { Some(*p) } else { None }).or_else(|| ctx.input(|i| i.pointer.latest_pos()));
+            if let Some(pos) = pos {
+                egui::DragAndDrop::set_payload(ctx, crate::ui::DragFiles(dropped));
+                self.sh.drag_secondary = false;
+                self.sh.drop_moving = Some(false);
+                raw.events.push(egui::Event::PointerMoved(pos));
+                raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+                ctx.request_repaint();
+            }
+        }
         // (a drag out over: the button let go, as the compositor kept that release)
         if self.drag_out_sent && !self.dragout.as_ref().is_some_and(|d| d.active()) {
             self.drag_out_sent = false;
-            let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
-            raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-            raw.events.push(egui::Event::PointerGone);
+            // (let go over Strata's own window: that release was already given, there)
+            if !std::mem::take(&mut self.drag_own_dropped) {
+                // (nothing of it is left to drop here: the release below is only egui's)
+                egui::DragAndDrop::clear_payload(ctx);
+                self.drag_in = false;
+                let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
+                raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+                raw.events.push(egui::Event::PointerGone);
+            }
+        }
+        // the path being typed: Tab completes a folder, Escape goes back to the steps as they were
+        // (egui would move the focus on with Tab, and Escape cleared the selection too)
+        if let Some(f) = ctx.memory(|m| m.focused()) {
+            for (ti, t) in self.tabs.iter_mut().enumerate() {
+                for (pi, p) in t.panes.iter_mut().enumerate() {
+                    if p.edit_path.is_none() || f != egui::Id::unique(("path", (ti, pi))) {
+                        continue;
+                    }
+                    raw.events.retain(|e| match e {
+                        egui::Event::Key { key: Key::Tab, pressed, modifiers, .. } if !modifiers.any() => {
+                            if *pressed {
+                                p.complete = true;
+                            }
+                            false
+                        }
+                        egui::Event::Key { key: Key::Escape, pressed: true, .. } => {
+                            p.edit_path = None;
+                            p.completions.clear();
+                            false
+                        }
+                        _ => true,
+                    });
+                }
+            }
         }
         if !ctx.text_edit_focused() {
             return;
@@ -2299,37 +3934,82 @@ impl App {
     /// a question answered
     pub fn answer(&mut self, ctx: &egui::Context, yes: Option<Conflict>) {
         match self.dialog.take() {
-            Some(Dialog::Delete(paths)) => {
+            Some(Dialog::Delete(paths, same)) => {
                 if yes.is_some() {
-                    let j = ops::delete(ctx, paths);
+                    let j = ops::delete(ctx, paths.into_iter().zip(same).collect());
                     self.job(j);
                 }
             }
-            Some(Dialog::Purge(entries)) => {
+            Some(Dialog::Purge(entries, same)) => {
                 if yes.is_some() {
-                    let j = ops::purge(ctx, Some(entries.into_iter().filter_map(|e| Some((e.path, e.info?))).collect()));
+                    let j = ops::purge(ctx, entries.into_iter().zip(same).filter_map(|(e, w)| Some((e.path, e.info?, w))).collect(), 0);
                     self.job(j);
                 }
             }
-            Some(Dialog::EmptyTrash) => {
+            Some(Dialog::EmptyTrash(items)) => {
                 if yes.is_some() {
-                    let j = ops::purge(ctx, None);
+                    let j = ops::purge(ctx, items, ops::trash_list_counted().1);
                     self.job(j);
                 }
             }
-            Some(Dialog::Conflict { sources, dest, moving, .. }) => {
-                if let Some(policy) = yes {
-                    self.transfer(sources, dest, moving, policy, ctx);
+            Some(Dialog::Conflict { sources, dest, moving, clashes, reveal }) => {
+                if yes.is_some() {
+                    // (each name its own answer; anything else that turned up meanwhile is kept beside)
+                    let each: HashMap<PathBuf, Conflict> = clashes.into_iter().map(|c| (c.path, c.choice)).collect();
+                    let j = ops::transfer_each(ctx, sources, dest, Conflict::KeepBoth, each, moving);
+                    if let Some(to) = reveal {
+                        self.reveal_jobs.insert(j.id, to);
+                    }
+                    self.job(j);
                 }
             }
-            Some(Dialog::Properties(p)) => p.stop.store(true, Ordering::Relaxed),
+            Some(Dialog::SendOver { sources, dest, moving, to }) => {
+                if yes.is_some() {
+                    self.ask_transfer(sources, dest, moving, Some(to), ctx);
+                }
+            }
+            Some(Dialog::PastePicture { dest, img, name, webp, .. }) => {
+                if yes.is_some() {
+                    let to = dest.join(format!("{}.{}", name.trim(), if webp { "webp" } else { "png" }));
+                    let (tx, rx) = channel();
+                    let ctx = ctx.clone();
+                    // (made and written on a thread: a big screenshot takes a moment)
+                    std::thread::spawn(move || {
+                        let r = crate::clip::write_picture(&img, &to, webp);
+                        let _ = tx.send((to, r));
+                        ctx.request_repaint();
+                    });
+                    self.picture_rx = Some(rx);
+                }
+            }
+            Some(Dialog::Copies { hunt, .. }) => hunt.stop.store(true, Ordering::Relaxed),
+            Some(Dialog::Fills { survey, .. }) => survey.stop.store(true, Ordering::Relaxed),
+            Some(Dialog::Properties(p)) => {
+                p.stop.store(true, Ordering::Relaxed);
+                if let Some(s) = &p.sums {
+                    s.stop.store(true, Ordering::Relaxed);
+                }
+            }
             Some(Dialog::Import { from, to, .. }) => {
                 if yes.is_some() {
+                    // (the card can't be read now (taken out?): said, nothing made, not a "done"
+                    // copy of nothing (#417))
+                    let sources: Result<Vec<PathBuf>, std::io::Error> = std::fs::read_dir(&from).and_then(|rd| rd.map(|e| e.map(|e| e.path())).collect());
+                    let sources = match sources {
+                        Ok(v) if !v.is_empty() => v,
+                        Ok(_) => {
+                            self.toast(format!("{} is empty now: nothing was copied", util::tilde(&from)), true, ctx);
+                            return;
+                        }
+                        Err(e) => {
+                            self.toast(format!("Couldn't read {}: {e}. Nothing was copied", util::tilde(&from)), true, ctx);
+                            return;
+                        }
+                    };
                     if let Err(e) = std::fs::create_dir_all(&to) {
                         self.toast(format!("Couldn't make {}: {e}", util::tilde(&to)), true, ctx);
                         return;
                     }
-                    let sources: Vec<PathBuf> = std::fs::read_dir(&from).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
                     self.transfer(sources, to.clone(), false, Conflict::KeepBoth, ctx);
                     let id = self.active();
                     self.go(id, Place::Dir(to), ctx, true);
@@ -2367,21 +4047,145 @@ impl App {
     }
 }
 
+/// where Copy (or Move) to the other folder goes from this pane: the other pane of its tab, and
+/// its folder; Err says why it can't (one folder shown, the other isn't a folder, the same one)
+pub fn over_to(tabs: &[Tab], from: PaneId, here: &Place, sources: &[PathBuf]) -> Result<(PaneId, PathBuf), String> {
+    let tab = tabs.get(from.0).ok_or("No such tab")?;
+    if tab.panes.len() < 2 {
+        return Err("Show two folders side by side first".into());
+    }
+    let to = (from.0, 1 - from.1.min(1));
+    let Place::Dir(dest) = &tab.panes[to.1].place else { return Err("The other side isn't a folder".into()) };
+    if here.dir() == Some(dest.as_path()) || sources.iter().all(|s| s.parent() == Some(dest.as_path())) {
+        return Err("The other side is this same folder".into());
+    }
+    Ok((to, dest.clone()))
+}
+
 /// how many files are in a folder, all the way down (stops at `most`)
-fn count_files(dir: &Path, most: usize) -> usize {
-    let mut n = 0;
+/// (photos and videos, other files, whether it stopped at `most`)
+fn count_files(dir: &Path, most: usize, stop: &AtomicBool) -> (usize, usize, bool) {
+    let (mut n, mut other) = (0, 0);
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
+        if stop.load(Ordering::Relaxed) {
+            return (n, other, true);
+        }
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             match e.file_type() {
                 Ok(t) if t.is_dir() => todo.push(e.path()),
-                Ok(t) if t.is_file() => n += 1,
+                Ok(t) if t.is_file() => {
+                    let kind = crate::mime::kind_of(crate::mime::db().of_name(&e.file_name().to_string_lossy()));
+                    if matches!(kind, Kind::Image | Kind::Video) {
+                        n += 1;
+                    } else {
+                        other += 1;
+                    }
+                }
                 _ => {}
             }
-            if n >= most {
-                return n;
+            if n + other >= most {
+                return (n, other, true);
             }
         }
     }
-    n
+    (n, other, false)
+}
+
+/// seconds as a clock: "3:07", "1:02:03", "0:04.5" (tenths when there are any)
+pub fn clock(secs: f64) -> String {
+    // (rounded as a whole: 12.98 s was 0:12, its .98 dropped (#521))
+    let tenths = (secs.max(0.0) * 10.0).round() as u64;
+    let (whole, tenth) = (tenths / 10, tenths % 10);
+    let (h, m, sec) = (whole / 3600, whole % 3600 / 60, whole % 60);
+    let base = if h > 0 { format!("{h}:{m:02}:{sec:02}") } else { format!("{m}:{sec:02}") };
+    if tenth > 0 { format!("{base}.{tenth}") } else { base }
+}
+
+/// a clock as typed ("1:05", "65.5", "1:02:03") in seconds
+pub fn unclock(text: &str) -> Option<f64> {
+    let mut total = 0.0;
+    for part in text.trim().split(':') {
+        let v: f64 = part.trim().replace(',', ".").parse().ok()?;
+        if v < 0.0 {
+            return None;
+        }
+        total = total * 60.0 + v;
+    }
+    Some(total)
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::*;
+
+    #[test]
+    fn pinned_tabs_stay_in_front() {
+        let pins = [true, true, false, false, false];
+        assert_eq!(tab_slot(&pins, 0, 4), 1, "a pinned one goes no further than the pinned");
+        assert_eq!(tab_slot(&pins, 4, 0), 2, "an unpinned one no nearer than after them");
+        assert_eq!(tab_slot(&pins, 3, 4), 4);
+        assert_eq!(tab_slot(&pins, 2, 9), 4);
+        assert_eq!(tab_slot(&[false, false], 0, 1), 1);
+        let w = search::words("pic hol");
+        assert!(tab_matches(&w, "Holiday", "~/Pictures/Holiday"));
+        assert!(!tab_matches(&w, "Music", "~/Music"));
+        assert!(tab_matches(&search::words("music"), "Music", "~/Music"));
+    }
+
+    #[test]
+    fn arrows_go_to_the_nearest_that_way() {
+        // (put freely: 0 at the left, 1 far right, 2 just right of 0 but a little lower (#386))
+        let r = |x: f32, y: f32| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(80.0, 90.0));
+        let slots = [r(0.0, 0.0), r(600.0, 0.0), r(100.0, 20.0), r(0.0, 200.0)];
+        assert_eq!(nearest_toward(&slots, 0, egui::vec2(1.0, 0.0)), 2);
+        assert_eq!(nearest_toward(&slots, 2, egui::vec2(-1.0, 0.0)), 0);
+        assert_eq!(nearest_toward(&slots, 0, egui::vec2(0.0, 1.0)), 3);
+        assert_eq!(nearest_toward(&slots, 0, egui::vec2(-1.0, 0.0)), 0, "none that way: stays");
+        let (a, b) = (PathBuf::from("/x/a/1"), PathBuf::from("/x/b/2"));
+        let g = beside_each(&[a.clone(), b.clone(), PathBuf::from("/x/a/3")]);
+        assert_eq!(g.len(), 2, "a link beside each one (#454)");
+        assert_eq!(g[0], (PathBuf::from("/x/a"), vec![a, PathBuf::from("/x/a/3")]));
+        assert_eq!(g[1], (PathBuf::from("/x/b"), vec![b]));
+    }
+}
+
+#[cfg(test)]
+mod over_tests {
+    use super::*;
+
+    #[test]
+    fn the_other_side_is_where_things_go() {
+        let tab = |a: Place, b: Option<Place>| Tab::new(std::iter::once(a).chain(b).map(Pane::new).collect(), 0);
+        let (pics, music) = (PathBuf::from("/x/Pictures"), PathBuf::from("/x/Music"));
+        let sel = vec![pics.join("a.jpg")];
+        // (one folder shown: nowhere to send to)
+        let tabs = vec![tab(Place::Dir(pics.clone()), None)];
+        assert!(over_to(&tabs, (0, 0), &Place::Dir(pics.clone()), &sel).is_err());
+        // (side by side: from the left into the right, and back)
+        let tabs = vec![tab(Place::Dir(pics.clone()), Some(Place::Dir(music.clone())))];
+        assert_eq!(over_to(&tabs, (0, 0), &Place::Dir(pics.clone()), &sel), Ok(((0, 1), music.clone())));
+        assert_eq!(over_to(&tabs, (0, 1), &Place::Dir(music.clone()), &[music.join("s.mp3")]), Ok(((0, 0), pics.clone())));
+        // (the same folder on both sides, or the other side not a folder: refused)
+        let tabs = vec![tab(Place::Dir(pics.clone()), Some(Place::Dir(pics.clone())))];
+        assert!(over_to(&tabs, (0, 0), &Place::Dir(pics.clone()), &sel).is_err());
+        let tabs = vec![tab(Place::Dir(pics.clone()), Some(Place::Trash))];
+        assert!(over_to(&tabs, (0, 0), &Place::Dir(pics.clone()), &sel).is_err());
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    #[test]
+    fn clocks_both_ways() {
+        assert_eq!(super::clock(187.0), "3:07");
+        assert_eq!(super::clock(3723.0), "1:02:03");
+        assert_eq!(super::clock(12.98), "0:13", "the tenths carried into the seconds (#521)");
+        assert_eq!(super::clock(59.96), "1:00");
+        assert_eq!(super::clock(4.5), "0:04.5");
+        assert_eq!(super::unclock("1:05"), Some(65.0));
+        assert_eq!(super::unclock("65,5"), Some(65.5));
+        assert_eq!(super::unclock("1:02:03"), Some(3723.0));
+        assert_eq!(super::unclock("x"), None);
+    }
 }
