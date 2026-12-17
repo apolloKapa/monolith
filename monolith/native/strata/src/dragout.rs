@@ -10,6 +10,9 @@
 //! reads the list as soon as it comes over the window, and the app treats it as a drag of its own
 //! (the folder under the pointer lights up; let go, they're moved or copied there). A thread
 //! reads the socket beside winit (listen), so a drag arriving over an idle window is answered at once.
+//!
+//! And the token an app is started with (xdg-activation): what tells the compositor that your click
+//! here opened it. Without one an app that runs already, given a file, couldn't come forward.
 
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
@@ -23,10 +26,13 @@ use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::{self, XdgActivationTokenV1};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_client::{event_created_child, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 
 const KINDS: [&str; 4] = ["text/uri-list", "text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
@@ -108,6 +114,10 @@ struct Shared {
     held: Arc<Mutex<Option<Incoming>>>,
     /// the seat's pointer, while it has one
     pointer: Arc<Mutex<Option<WlPointer>>>,
+    /// its keyboard
+    keyboard: Arc<Mutex<Option<WlKeyboard>>>,
+    /// the serial of the last click, key or focus here: what a token is asked for with (0: none yet)
+    last: Arc<AtomicU32>,
     /// woken when a drag comes in, moves or is let go
     ctx: Arc<Mutex<Option<egui::Context>>>,
 }
@@ -126,6 +136,9 @@ pub struct DragOut {
     surface: WlSurface,
     manager: WlDataDeviceManager,
     device: WlDataDevice,
+    seat: WlSeat,
+    /// gives out the tokens (None: a compositor without them)
+    activation: Option<XdgActivationV1>,
     queue: Arc<Mutex<EventQueue<Shared>>>,
     sh: Shared,
     /// what offers the files of the drag that's out
@@ -188,6 +201,7 @@ impl DragOut {
         // touch-only one), the compositor cut Strata off and it never opened. One plugged in later
         // is taken then)
         let device = manager.get_data_device(&seat, &qh, ());
+        let activation = globals.bind(&qh, 1..=1, ()).ok();
         let id = unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.cast()) }.ok()?;
         let surface = WlSurface::from_id(&conn, id).ok()?;
         let sh = Shared::default();
@@ -207,7 +221,7 @@ impl DragOut {
             let mut st = st;
             listen(&q, &mut st, &c, &stopped);
         });
-        Some(DragOut { conn, qh, surface, manager, device, queue, sh, source: Mutex::new(None), stop: Some(stop), ended })
+        Some(DragOut { conn, qh, surface, manager, device, seat, activation, queue, sh, source: Mutex::new(None), stop: Some(stop), ended })
     }
 
     /// the app woken when a drag comes in
@@ -311,6 +325,25 @@ impl DragOut {
         true
     }
 
+    /// a token for the app about to be started, for your last click or key here. None: nothing
+    /// gives them out, or it didn't answer at once (the app is started all the same)
+    pub fn token(&self) -> Option<String> {
+        let serial = self.sh.last.load(Ordering::Relaxed);
+        let a = self.activation.as_ref().filter(|_| serial != 0)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = a.get_activation_token(&self.qh, Mutex::new(tx));
+        t.set_serial(serial, &self.seat);
+        t.set_surface(&self.surface);
+        t.set_app_id("strata".into());
+        t.commit();
+        self.conn.flush().ok()?;
+        // (the listening thread hears the answer)
+        let got = rx.recv_timeout(std::time::Duration::from_millis(250)).ok();
+        t.destroy();
+        let _ = self.conn.flush();
+        got.filter(|s| !s.is_empty())
+    }
+
     /// the drag that's out, called off (Escape): the compositor ends it as its files are withdrawn
     pub fn cancel(&self) {
         if let Some(s) = self.source.lock().unwrap().take() {
@@ -356,6 +389,18 @@ impl Dispatch<WlSeat, ()> for Shared {
                 }
                 _ => {}
             }
+            let mut k = st.keyboard.lock().unwrap();
+            match (c.contains(Capability::Keyboard), k.is_some()) {
+                (true, false) => *k = Some(seat.get_keyboard(qh, ())),
+                (false, true) => {
+                    if let Some(old) = k.take() {
+                        if old.version() >= 3 {
+                            old.release();
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -368,6 +413,27 @@ impl Dispatch<WlPointer, ()> for Shared {
     fn event(st: &mut Self, _: &WlPointer, ev: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wl_pointer::Event::Button { serial, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } = ev {
             st.serial.store(serial, Ordering::Relaxed);
+            st.last.store(serial, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Shared {
+    fn event(st: &mut Self, _: &WlKeyboard, ev: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_keyboard::Event::Enter { serial, .. } | wl_keyboard::Event::Key { serial, .. } = ev {
+            st.last.store(serial, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Dispatch<XdgActivationV1, ()> for Shared {
+    fn event(_: &mut Self, _: &XdgActivationV1, _: <XdgActivationV1 as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<XdgActivationTokenV1, Mutex<std::sync::mpsc::Sender<String>>> for Shared {
+    fn event(_: &mut Self, _: &XdgActivationTokenV1, ev: xdg_activation_token_v1::Event, tx: &Mutex<std::sync::mpsc::Sender<String>>, _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_activation_token_v1::Event::Done { token } = ev {
+            let _ = tx.lock().unwrap().send(token);
         }
     }
 }

@@ -38,15 +38,30 @@ pub const HEIGHTS: [u32; 7] = [0, 2160, 1440, 1080, 720, 480, 360];
 /// a new widget's (a song off a video's page is the usual wish)
 pub const DEFAULT: &str = "mp3";
 
-/// the link waiting on each widget (its id, the link)
-static HELD: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// each widget's link, the one that waits (its id, the link), and how many times that was changed or
+/// a paste asked for it
+static HELD: Mutex<Vec<(String, Option<String>, u64)>> = Mutex::new(Vec::new());
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
-fn held(widget: &str) -> Option<String> { lock(&HELD).iter().find(|x| x.0 == widget).map(|x| x.1.clone()) }
-fn hold(widget: &str, link: Option<&str>) {
+fn held(widget: &str) -> Option<String> { lock(&HELD).iter().find(|x| x.0 == widget).and_then(|x| x.1.clone()) }
+/// something done with a widget's link (`change`), and its count after it
+fn touch(widget: &str, change: impl FnOnce(&mut Option<String>)) -> u64 {
     let mut h = lock(&HELD);
-    h.retain(|x| x.0 != widget);
-    if let Some(l) = link { h.push((widget.into(), l.into())); }
+    if !h.iter().any(|x| x.0 == widget) { h.push((widget.into(), None, 0)); }
+    let x = h.iter_mut().find(|x| x.0 == widget).expect("just put there");
+    change(&mut x.1);
+    x.2 += 1;
+    x.2
+}
+fn hold(widget: &str, link: Option<&str>) { touch(widget, |l| *l = link.map(String::from)); }
+/// A paste's link (None: there was none), asked for at count `asked`: taken only if nothing was
+/// done since. The clipboard can be slow to answer, and a link pasted first took the place of one
+/// dropped after it, or came back after × (#768). Whether it counted
+fn pasted(widget: &str, asked: u64, link: Option<String>) -> bool {
+    let mut h = lock(&HELD);
+    let Some(x) = h.iter_mut().find(|x| x.0 == widget && x.2 == asked) else { return false };
+    if link.is_some() { x.1 = link; }
+    true
 }
 
 /// the format a widget makes (its own, else MP3) and whether that's video
@@ -79,18 +94,18 @@ pub fn first_link(text: &str) -> Option<String> { cv::parse(text).1.into_iter().
 pub fn dropped(widget: &str, text: &str) -> bool {
     match first_link(text) {
         Some(l) => { hold(widget, Some(&l)); cv::say(widget, None); true }
-        None => { cv::say(widget, Some("That isn't a link")); false }
+        None => { touch(widget, |_| {}); cv::say(widget, Some("That isn't a link")); false }
     }
 }
 
 /// the clipboard's link taken (on a thread: wl-paste is asked)
 fn paste(widget: String) {
+    let asked = touch(&widget, |_| {});
     std::thread::spawn(move || {
         let text = cv::clipboard();
-        match first_link(&text) {
-            Some(l) => { hold(&widget, Some(&l)); cv::say(&widget, None); }
-            None => cv::say(&widget, Some(if text.trim().is_empty() { "The clipboard is empty" } else { "No link in the clipboard" })),
-        }
+        let link = first_link(&text);
+        let say = if link.is_some() { None } else if text.trim().is_empty() { Some("The clipboard is empty") } else { Some("No link in the clipboard") };
+        if pasted(&widget, asked, link) { cv::say(&widget, say); }
     });
 }
 
@@ -107,6 +122,7 @@ pub fn press(widget: &str, o: &Value, b: u8) -> Option<(&'static str, Value)> {
             Some(l) => { cv::add_link(widget, f, quality_of(o), &l); hold(widget, None); }
             None => paste(widget.into()),
         },
+        cv::BACK | cv::ON | cv::STOP => cv::pager_press(widget, b),
         b if b == TAB || b == TAB + 1 => {
             let to_video = b == TAB + 1;
             if to_video != video { return Some(("format", Value::from(if to_video { VIDEO[0] } else { SOUND[0] }))); }
@@ -281,7 +297,7 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     p.text_k(pm, &label, (gx + 24.0) * s, (gy + gh / 2.0) * s, gpx, ink, 3);
     out.push((pad, gy, fw, gh, GO));
 
-    // what it's saving and has saved, newest first
+    // what it's saving and has saved
     let (ay, ah) = (gy + gh + 8.0, lh - (gy + gh + 8.0) - pad + 6.0);
     if jobs.is_empty() || ah < 40.0 { cv::no_rows(widget); return out; }
     cv::job_rows(p, pm, &jobs, (pad, ay, fw, ah), s, n, widget, &mut out);
@@ -332,6 +348,29 @@ mod tests {
         assert_eq!(site("https://www.tiktok.com/@a/video/1"), "tiktok.com");
         assert_eq!(site("https://m.youtube.com:443/watch?v=1"), "youtube.com");
         assert_eq!(site("https://x.com"), "x.com");
+    }
+
+    #[test]
+    fn a_slow_paste_doesnt_take_a_newer_links_place() {
+        // (pasted, the clipboard slow; another link dropped before it answered (#768))
+        let (old, new) = ("https://a.example/old", "https://a.example/new");
+        let asked = touch("p1", |_| {});
+        assert!(dropped("p1", new));
+        assert!(!pasted("p1", asked, Some(old.into())));
+        assert_eq!(held("p1").as_deref(), Some(new));
+        // (taken off with × while a paste was out: it stays off; the same after Download)
+        let asked = touch("p1", |_| {});
+        press("p1", &json!({}), DROP);
+        assert!(!pasted("p1", asked, Some(old.into())));
+        assert_eq!(held("p1"), None);
+        // (two pastes: the later one's; nothing done since: it's taken)
+        let (first, second) = (touch("p1", |_| {}), touch("p1", |_| {}));
+        assert!(!pasted("p1", first, Some(old.into())) && pasted("p1", second, Some(new.into())));
+        assert_eq!(held("p1").as_deref(), Some(new));
+        // (nothing in the clipboard: the link that waits stays)
+        let asked = touch("p1", |_| {});
+        assert!(pasted("p1", asked, None));
+        assert_eq!(held("p1").as_deref(), Some(new));
     }
 
     #[test]

@@ -400,7 +400,7 @@ pub fn fit_in(r: Rectangle<i32, Logical>, room: Size<i32, Logical>) -> Rectangle
 /// the floating windows (Tiling and Hypr) over the tiles, where they float: a new one in the middle
 fn place_floats(ws: &mut Ws, area: Rectangle<i32, Logical>, out: &mut Vec<Place>) {
     for w in ws.wins.iter_mut().filter(|w| !w.minimized && w.floating) {
-        // (Desktop mode, a new one before it said its size: not sized, in the middle until it does)
+        // (Desktop mode, or a dialog: a new one before it said its size: not sized, in the middle until it does)
         if w.desk_wait && w.float_rect.is_none() {
             let r = Rectangle::new((area.loc.x + area.size.w / 2, area.loc.y + area.size.h / 2).into(), (1, 1).into());
             out.push(Place { id: w.id, rect: r, sized: false, tiled: false, above: true });

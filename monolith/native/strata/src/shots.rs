@@ -902,6 +902,143 @@ fn side_glide() {
     }
 }
 
+/// the collection: put together from three folders, copied, compressed, replaced, a name changed,
+/// one gone, emptied (run: --ignored collection)
+#[test]
+#[ignore]
+fn collection() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    assert!(std::env::var_os("STRATA_RECENT_TEST").is_some(), "run with STRATA_RECENT_TEST=1 (the scratch home's lists are written)");
+    let _ = crate::gathered::clear();
+    let into = home.join("Put together");
+    let _ = std::fs::remove_dir_all(&into);
+    std::fs::write(home.join("Documents/notes.txt"), "from documents").unwrap();
+    std::fs::write(home.join("Downloads/notes.txt"), "from downloads").unwrap();
+    let mut b = Bench::new(1100.0, 720.0, &out);
+    b.wait(200);
+    b.settled();
+    let id = b.app(|a| a.active());
+    b.act(Action::Go(id, Place::Collection));
+    b.settled();
+    b.wait(300);
+    b.shot("g01-nothing");
+
+    // from its menu, then with the key
+    b.go(&home.join("Pictures"));
+    let p = b.at("photo-1.jpg");
+    b.right_click(p);
+    b.wait(250);
+    b.shot("g02-menu");
+    b.h.get_by_label("Put in the collection").click();
+    b.wait(120);
+    b.close_menus();
+    for d in ["Documents", "Downloads"] {
+        b.go(&home.join(d));
+        let p = b.at("notes.txt");
+        b.button(p, PointerButton::Primary, Modifiers::NONE);
+        b.key(Modifiers::COMMAND, Key::G);
+        b.wait(100);
+    }
+    b.act(Action::Collect(vec![home.join("Projects/site"), home.join("Documents/notes.txt")], true));
+    assert_eq!(b.app(|a| a.sh.collected.len()), 4, "one in it already isn't put in twice");
+    b.act(Action::Go(id, Place::Collection));
+    b.settled();
+    b.key(Modifiers::COMMAND, Key::Num2);
+    b.wait(400);
+    b.shot("g03-collection");
+
+    // copied: the second notes.txt gets a number, said beforehand
+    let set = |b: &mut Bench, to: &Path| {
+        let to = to.to_string_lossy().into_owned();
+        b.app(|a| {
+            let Some(Dialog::Collection { dest, .. }) = &mut a.dialog else { panic!("no question") };
+            *dest = to;
+        });
+        b.wait(350);
+    };
+    b.h.get_by_label("Copy to…").click();
+    b.wait(350);
+    b.shot("g04-copy");
+    set(&mut b, &home.join("Projects/site/in"));
+    b.shot("g05-inside-itself");
+    set(&mut b, &into);
+    b.shot("g06-copy-named");
+    b.h.get_by_label("Copy").click();
+    b.until("copied", |a| a.dialog.is_none() && a.sh.jobs.is_empty());
+    let read = |n: &str| std::fs::read_to_string(into.join(n)).unwrap_or_else(|e| format!("{n}: {e}"));
+    assert_eq!((read("notes.txt").as_str(), read("notes (1).txt").as_str()), ("from documents", "from downloads"));
+    assert!(into.join("photo-1.jpg").is_file() && into.join("site/index.html").is_file());
+
+    // again, replacing what is there: both notes are there after it, not only the second
+    std::fs::write(into.join("notes.txt"), "old").unwrap();
+    std::fs::remove_file(into.join("notes (1).txt")).unwrap();
+    b.h.get_by_label("Copy to…").click();
+    b.wait(200);
+    set(&mut b, &into);
+    b.h.get_by_label("Copy").click();
+    b.until("asked", |a| matches!(a.dialog, Some(Dialog::Conflict { .. })));
+    // (it slides into place first)
+    b.wait(500);
+    b.h.get_by_label("Replace all").click();
+    b.wait(300);
+    b.shot("g07-there-already");
+    b.h.get_by_label("Go on").click();
+    b.until("replaced", |a| a.dialog.is_none() && a.sh.jobs.is_empty());
+    assert_eq!((read("notes.txt").as_str(), read("notes (1).txt").as_str()), ("from documents", "from downloads"));
+
+    // into one archive, named
+    b.h.get_by_label("Compress…").click();
+    b.wait(200);
+    set(&mut b, &into);
+    b.app(|a| {
+        let Some(Dialog::Collection { pack: Some((kinds, at, name)), .. }) = &mut a.dialog else { panic!("no archive") };
+        *at = kinds.iter().position(|k| k.ext == "tar.gz").unwrap();
+        *name = "All of it".into();
+    });
+    b.wait(300);
+    b.shot("g08-compress");
+    b.h.get_by_label("Compress").click();
+    b.until("compressed", |a| a.dialog.is_none() && a.sh.jobs.is_empty());
+    let l = std::process::Command::new("tar").arg("-tzf").arg(into.join("All of it.tar.gz")).output().unwrap();
+    let l = String::from_utf8_lossy(&l.stdout).into_owned();
+    for want in ["photo-1.jpg", "notes.txt", "notes (1).txt", "site/index.html"] {
+        assert!(l.lines().any(|x| x.trim_start_matches("./") == want), "{want} in {l}");
+    }
+    assert!(!std::fs::read_dir(&into).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".strata-work")), "nothing left behind");
+
+    // one renamed here goes along; one gone is said, and can be taken out
+    b.act(Action::RenameDone(id, home.join("Documents/notes.txt"), "renamed.txt".into()));
+    b.wait(300);
+    assert!(b.app(|a| a.sh.collected.contains(&home.join("Documents/renamed.txt"))));
+    std::fs::rename(home.join("Documents/renamed.txt"), home.join("Documents/notes.txt")).unwrap();
+    b.act(Action::Reload);
+    b.settled();
+    b.wait(300);
+    b.shot("g09-one-gone");
+    b.h.get_by_label_contains("no longer there").click();
+    b.wait(200);
+    assert_eq!(b.app(|a| a.sh.collected.len()), 3);
+
+    // side by side: the bar takes two rows, and the other folder is where it goes
+    b.act(Action::Split);
+    b.settled();
+    b.wait(400);
+    b.shot("g10-split");
+    b.act(Action::Split);
+    b.settled();
+
+    // taken out again, and emptied: the files stay
+    b.act(Action::Collect(vec![home.join("Projects/site")], false));
+    b.h.get_by_label("Empty…").click();
+    b.wait(300);
+    b.shot("g11-empty");
+    b.h.get_by_label("Empty it").click();
+    b.wait(200);
+    assert!(b.app(|a| a.sh.collected.is_empty()) && crate::gathered::all().is_empty());
+    assert!(home.join("Pictures/photo-1.jpg").is_file() && home.join("Downloads/notes.txt").is_file());
+    let _ = std::fs::remove_dir_all(&into);
+}
+
 /// the newer things, end to end: Recent, Starred, searching below, the quick look, renaming many
 /// at once, Duplicate, the Connect dialog, folder sizes (run: --ignored features)
 #[test]
@@ -1495,11 +1632,14 @@ fn everyday() {
     let big = home.join("Videos/big.bin");
     std::fs::File::create(&big).unwrap().set_len(512 << 20).unwrap();
     let ctx = b.h.ctx.clone();
+    // (held to a speed: on one drive a copy is there at once, with nothing to stop)
+    crate::ops::LIMIT.store(64 << 20, std::sync::atomic::Ordering::Relaxed);
     b.app(|a| {
         let j = crate::ops::transfer(&ctx, vec![big.clone()], home.join("Downloads"), crate::ops::Conflict::KeepBoth, false);
         j.paused.store(true, std::sync::atomic::Ordering::Relaxed);
         a.sh.jobs.push(j);
     });
+    crate::ops::LIMIT.store(0, std::sync::atomic::Ordering::Relaxed);
     b.act(Action::Transfer { sources: vec![pics.join("Sorted")], dest: pics.join("Sorted/inside"), moving: false });
     b.until("the failed copy ended", |a| a.sh.finished.iter().any(|f| f.error.is_some()));
     b.wait(1200);
@@ -1660,10 +1800,10 @@ fn searches_and_sides() {
     let diffs = |b: &Bench, p: usize| b.app(|a| a.tabs[0].panes[p].diffs.clone());
     use crate::compare::Diff;
     let (l, r) = (diffs(&b, 0), diffs(&b, 1));
-    assert_eq!(l.get("photo-3.jpg"), Some(&Diff::Size));
-    assert_eq!(l.get("photo-4.jpg"), Some(&Diff::Only));
-    assert_eq!(r.get("only in the backup.txt"), Some(&Diff::Only));
-    assert!(l.get("photo-1.jpg").is_none() && l.get("photo-2.jpg").is_none(), "same size: not marked without looking inside");
+    assert_eq!(l.get(&pics.join("photo-3.jpg")), Some(&Diff::Size));
+    assert_eq!(l.get(&pics.join("photo-4.jpg")), Some(&Diff::Only));
+    assert_eq!(r.get(&backup.join("only in the backup.txt")), Some(&Diff::Only));
+    assert!(l.get(&pics.join("photo-1.jpg")).is_none() && l.get(&pics.join("photo-2.jpg")).is_none(), "same size: not marked without looking inside");
     b.close_menus();
     b.wait(300);
     b.shot("s05-compared");
@@ -1673,8 +1813,8 @@ fn searches_and_sides() {
     b.until("the same-size files were looked into", |a| a.tabs[0].compare.as_ref().and_then(|c| c.check.as_ref()).is_some_and(|k| k.finished.load(std::sync::atomic::Ordering::Relaxed)));
     b.close_menus();
     b.wait(300);
-    assert_eq!(diffs(&b, 0).get("photo-2.jpg"), Some(&Diff::Inside));
-    assert!(diffs(&b, 0).get("photo-1.jpg").is_none(), "the same inside");
+    assert_eq!(diffs(&b, 0).get(&pics.join("photo-2.jpg")), Some(&Diff::Inside));
+    assert!(diffs(&b, 0).get(&pics.join("photo-1.jpg")).is_none(), "the same inside");
     b.shot("s06-looked-inside");
     // (nothing on either side changed)
     let after: Vec<(String, u64)> = std::fs::read_dir(&backup).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().unwrap().len())).collect();
@@ -1827,7 +1967,7 @@ fn picking() {
     let ask = crate::chooser::Ask { title: "Open photo".into(), accept: "Open".into(), multiple: false, filters: vec![("Pictures".into(), vec![(0, "*.jpg".into()), (1, "image/png".into())])], current: Some(0), answer: answer.clone(), folder: Some(pics.clone()), ..Default::default() };
     let mut b = Bench::new(1000.0, 680.0, &out);
     b.wait(100);
-    b.app(|a| a.pick = Some(crate::app::Pick { filter: ask.current, name: String::new(), ask: ask.clone(), replace: None, said: None }));
+    b.app(|a| a.pick = Some(crate::app::Pick::new(ask.clone())));
     b.go(&pics);
     let shown: Vec<String> = b.app(|a| a.tabs[0].panes[0].shown.iter().map(|&i| a.tabs[0].panes[0].entries[i].name.clone()).collect());
     assert!(shown.contains(&"photo-1.jpg".to_string()) && shown.contains(&"sticker.png".to_string()), "{shown:?}");
@@ -1844,17 +1984,66 @@ fn picking() {
     // saving: a name there already is asked about first
     let _ = std::fs::remove_file(&answer);
     let save = crate::chooser::Ask { title: "Save photo".into(), accept: "Save".into(), save: true, name: "photo-3.jpg".into(), answer: answer.clone(), folder: Some(pics.clone()), ..Default::default() };
-    b.app(|a| a.pick = Some(crate::app::Pick { filter: None, name: save.name.clone(), ask: save.clone(), replace: None, said: None }));
+    b.app(|a| a.pick = Some(crate::app::Pick::new(save.clone())));
     b.wait(150);
     b.h.get_by_label("Save").click();
     b.wait(150);
     b.shot("k02-save-there");
     assert!(!answer.exists(), "asked first");
+    // (the second half of a double click on Save: not an answer to the question)
+    b.h.get_by_label("Replace").click();
+    b.wait(60);
+    assert!(!answer.exists(), "a double click replaces nothing");
+    // (another folder: the question is gone, the button saves again)
+    b.go(&home.join("Documents"));
+    b.wait(100);
+    assert!(b.app(|a| a.pick.as_ref().unwrap().replace.is_none()));
+    b.go(&pics);
     b.h.get_by_label("Save").click();
+    b.wait(100);
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    b.wait(100);
+    b.h.get_by_label("Replace").click();
     b.wait(150);
     let said = b.app(|a| a.pick.as_ref().and_then(|p| p.said.clone()));
     let got = std::fs::read_to_string(&answer).unwrap_or_else(|_| panic!("answered: {said:?}"));
     assert!(got.contains("photo-3.jpg"), "{got}");
+    // a program, from an app known by name: both said; a folder that isn't yours: not saved in
+    let _ = std::fs::remove_file(&answer);
+    let apps = home.join(".local/share/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(apps.join("web.desktop"), "[Desktop Entry]\nName=Web Browser\n").unwrap();
+    let prog = crate::chooser::Ask { name: "invoice.pdf.sh".into(), app: "web".into(), ..save.clone() };
+    b.app(|a| a.pick = Some(crate::app::Pick::new(prog.clone())));
+    b.wait(150);
+    b.shot("k03-program");
+    b.app(|a| a.pick.as_mut().unwrap().name = "a picture from the web, 2026.jpeg".into());
+    b.wait(100);
+    b.shot("k04-save");
+    b.go(std::path::Path::new("/usr"));
+    b.h.get_by_label("Save").click();
+    b.wait(100);
+    assert!(b.app(|a| a.pick.as_ref().unwrap().said.as_deref().is_some_and(|s| s.contains("can't save in this folder"))) && !answer.exists());
+    b.app(|a| a.pick.as_mut().unwrap().name = "a/b".into());
+    b.go(&pics);
+    b.h.get_by_label("Save").click();
+    b.wait(100);
+    assert!(b.app(|a| a.pick.as_ref().unwrap().said.is_some()) && !answer.exists(), "no paths as names");
+    // (a narrow window (a tile): the name over the buttons, nothing on top of anything)
+    let mut n = Bench::new(620.0, 560.0, &out);
+    n.wait(100);
+    let both = crate::chooser::Ask { save: true, name: "photo.jpg".into(), ..ask.clone() };
+    n.app(|a| a.pick = Some(crate::app::Pick::new(both.clone())));
+    n.go(&pics);
+    n.shot("k05-narrow");
+    let spots: Vec<egui::Rect> = ["Name", "New folder", "Cancel", "Open"].iter().map(|l| n.h.get_by_label(l).rect()).collect();
+    for (i, a) in spots.iter().enumerate() {
+        for b in &spots[i + 1..] {
+            assert!(!a.shrink(1.0).intersects(b.shrink(1.0)), "{spots:?}");
+        }
+    }
+    drop(n);
+    std::fs::remove_file(apps.join("web.desktop")).unwrap();
     std::fs::remove_file(pics.join("notes.txt")).unwrap();
 }
 
@@ -2426,4 +2615,84 @@ fn progress() {
     // (the files made for this: gone again)
     let _ = std::fs::remove_dir_all(&work);
     let _ = std::fs::remove_dir_all(other.join("Archive"));
+}
+
+/// what floats, coming and going, a picture per frame (60 a second): the progress window, its
+/// details, a second job, a menu, a dialog. `film-<what>-NN.png`, to be looked at side by side
+#[test]
+#[ignore]
+fn film() {
+    use std::sync::atomic::Ordering;
+    const MB: u64 = 1 << 20;
+    let Some((out, _home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let root = out.parent().unwrap().to_path_buf();
+    let work = root.join("film");
+    assert!(work.starts_with(&root) && root.join(".strata-scratch").is_file());
+    let _ = std::fs::remove_dir_all(&work);
+    for d in ["from/one", "from/two", "to"] {
+        std::fs::create_dir_all(work.join(d)).unwrap();
+    }
+    for k in 0..4 {
+        std::fs::write(work.join(format!("from/one/clip-{k}.mp4")), vec![1u8; (16 * MB) as usize]).unwrap();
+        std::fs::write(work.join(format!("from/two/song-{k}.mp3")), vec![2u8; (16 * MB) as usize]).unwrap();
+    }
+    let mut b = Bench::new_dt(1040.0, 700.0, &out, 1.0 / 60.0);
+    b.wait(300);
+    b.go(&work.join("from"));
+    let reel = |b: &mut Bench, what: &str, n: usize| {
+        for k in 0..n {
+            b.shot(&format!("film-{what}-{k:02}"));
+        }
+    };
+    crate::ops::LIMIT.store(4 * MB, Ordering::Relaxed);
+    b.app(|a| a.sh.settings.job_details = false);
+    b.act(Action::Transfer { sources: vec![work.join("from/one")], dest: work.join("to"), moving: false });
+    let one = b.app(|a| a.sh.jobs[0].clone());
+    while !b.app(|a| a.sh.jobs_pop) {
+        b.h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    reel(&mut b, "open", 14);
+    b.until("a graph to show", |_| one.pace.lock().unwrap().graph.len() >= 6);
+    b.h.get_by_label_contains("More details").click();
+    reel(&mut b, "more", 18);
+    let full = b.app(|a| a.pops.leaving());
+    assert_eq!(full, 0, "nothing closed yet");
+    b.act(Action::Transfer { sources: vec![work.join("from/two")], dest: work.join("to"), moving: false });
+    reel(&mut b, "second", 18);
+    let two = b.app(|a| a.sh.jobs[1].clone());
+    two.cancel.store(true, Ordering::Relaxed);
+    while b.app(|a| a.sh.jobs.len()) > 1 {
+        b.h.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    reel(&mut b, "second-off", 18);
+    b.h.get_by_label_contains("Fewer details").click();
+    reel(&mut b, "fewer", 18);
+    assert!(!b.app(|a| a.sh.settings.job_details), "the message about the stopped one doesn't cover the button");
+    one.cancel.store(true, Ordering::Relaxed);
+    while b.app(|a| !a.sh.jobs.is_empty()) {
+        b.h.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(b.app(|a| a.pops.leaving()), 1, "the progress window is on its way out");
+    reel(&mut b, "close", 10);
+    assert_eq!(b.app(|a| a.pops.leaving()), 0, "and gone");
+    crate::ops::LIMIT.store(0, Ordering::Relaxed);
+    // a menu
+    let at = b.at("one");
+    b.h.event(Event::PointerMoved(at));
+    b.h.step();
+    for pressed in [true, false] {
+        b.h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+    }
+    reel(&mut b, "menu", 14);
+    b.h.key_press(Key::Escape);
+    reel(&mut b, "menu-off", 10);
+    // a dialog
+    b.app(|a| a.dialog = Some(crate::app::Dialog::Settings));
+    reel(&mut b, "dialog", 14);
+    b.h.key_press(Key::Escape);
+    reel(&mut b, "dialog-off", 10);
+    let _ = std::fs::remove_dir_all(&work);
 }

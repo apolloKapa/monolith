@@ -94,13 +94,27 @@ pub fn tick() -> bool {
     shown.is_some()
 }
 
+thread_local! { static AS_IT_IS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// `f` with nothing of what it draws looked up (words that aren't the shell's own: a screenshot
+/// translated into English says "Settings", and the shell in Greek mustn't make it Greek)
+pub fn as_it_is<T>(f: impl FnOnce() -> T) -> T { let was = AS_IT_IS.with(|a| a.replace(true)); let r = f(); AS_IT_IS.with(|a| a.set(was)); r }
+
 /// `s` in the language picked; `s` itself when there's no translation
 pub fn tr<'a>(s: &'a str) -> &'a str {
-    if s.is_empty() { return s; }
+    if s.is_empty() || AS_IT_IS.with(|a| a.get()) { return s; }
     ensure();
     let Ok(c) = CAT.read() else { return s };
     let Some(cat) = c.as_ref().filter(|c| !c.map.is_empty()) else { return s };
-    match cat.map.get(s) { Some(t) => t, None => renamed(cat, s).unwrap_or(s) }
+    match cat.map.get(s) { Some(t) => t, None => renamed(cat, s).or_else(|| numbered(cat, s)).unwrap_or_else(|| { missed(s); s }) }
+}
+
+/// MONOLITH_I18N_MISSES=FILE: every text asked for that this language hasn't, once each, a line
+/// each (what Settings really draws, whichever way the code puts it together)
+fn missed(s: &str) {
+    static TO: std::sync::OnceLock<Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<String>)>>> = std::sync::OnceLock::new();
+    let to = TO.get_or_init(|| std::fs::File::create(std::env::var_os("MONOLITH_I18N_MISSES")?).ok().map(|f| std::sync::Mutex::new((f, Default::default()))));
+    let Some(Ok(mut m)) = to.as_ref().map(|m| m.lock()) else { return };
+    if s.chars().filter(|c| c.is_ascii_lowercase()).count() > 2 && m.1.insert(s.to_string()) { use std::io::Write; let _ = writeln!(m.0, "{}", s.replace('\n', "⏎")); }
 }
 
 /// a text Settings says with the desktop's name in place of niri's ("DriftWM can't mirror screens
@@ -117,6 +131,35 @@ fn renamed(cat: &Cat, s: &str) -> Option<&'static str> {
     let made: &'static str = Box::leak(t.replace("niri", wm).into_boxed_str());
     m.insert(key, made);
     Some(made)
+}
+
+/// a text with its numbers in it ("Workspace 3", as a shortcut's name comes from keys.py; "2 h 5
+/// min"): the translation of "Workspace {}" / "{} h {} min", the numbers put back. Kept once made
+/// (short numbers only, so what's kept stays small)
+fn numbered(cat: &Cat, s: &str) -> Option<&'static str> {
+    static MADE: std::sync::Mutex<Option<std::collections::HashMap<String, &'static str>>> = std::sync::Mutex::new(None);
+    let (key, nums) = numbers_out(s)?;
+    let t = cat.map.get(&key)?;
+    let mut g = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    Some(g.get_or_insert_with(Default::default).entry(format!("{}\u{1}{s}", cat.code)).or_insert_with(|| {
+        Box::leak(nums.iter().fold(t.to_string(), |t, n| t.replacen("{}", n, 1)).into_boxed_str())
+    }))
+}
+
+/// "2 h 5 min" → "{} h {} min" and its numbers; None with none in it, or one of 4 digits or more
+fn numbers_out(s: &str) -> Option<(String, Vec<&str>)> {
+    if s.contains("{}") { return None; }
+    let (mut key, mut nums, mut rest) = (String::with_capacity(s.len() + 4), Vec::new(), s);
+    while let Some(i) = rest.find(|c: char| c.is_ascii_digit()) {
+        let n = rest[i..].bytes().take_while(|b| b.is_ascii_digit()).count();
+        if n > 3 { return None; }
+        key.push_str(&rest[..i]);
+        key.push_str("{}");
+        nums.push(&rest[i..i + n]);
+        rest = &rest[i + n..];
+    }
+    key.push_str(rest);
+    (!nums.is_empty()).then_some((key, nums))
 }
 
 /// `s` translated, then each `{}` in it filled from `args` in turn
@@ -225,5 +268,19 @@ mod test {
     fn fill_ins() {
         assert_eq!(trf("{} of {}", &[&3, &"ten"]), "3 of ten");
         assert_eq!(trf("no blanks", &[]), "no blanks");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn numbers_come_out_of_a_text() {
+        let f = |s| super::numbers_out(s);
+        assert_eq!(f("Workspace 3"), Some(("Workspace {}".into(), vec!["3"])));
+        assert_eq!(f("2 h 5 min"), Some(("{} h {} min".into(), vec!["2", "5"])));
+        assert_eq!(f("Απριλίου 12·"), Some(("Απριλίου {}·".into(), vec!["12"])));
+        assert_eq!(f("no number"), None);
+        assert_eq!(f("2026"), None);
+        assert_eq!(f("{} of 3"), None);
     }
 }

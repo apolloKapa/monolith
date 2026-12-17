@@ -517,6 +517,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
 
             if let Some((window, _)) = self.window_under(location) {
+                // (an X11 app's menu clicked: the click is enough, the keys and "active" stay with the
+                // app's window, as every X11 desktop has it)
+                #[cfg(feature = "xwayland")]
+                if window.0.x11_surface().is_some_and(|x| x.is_override_redirect())
+                    && matches!(keyboard.current_focus(), Some(crate::focus::KeyboardFocusTarget::Window(w)) if w.x11_surface().is_some())
+                {
+                    return;
+                }
                 self.space.raise_element(&window, true);
                 // (in front in the layout's order too: one already focused by hovering kept its
                 // old place there, and the next restack put it behind its neighbour again (#650))
@@ -529,6 +537,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 if let Some(surface) = window.0.x11_surface() {
                     self.xwm.as_mut().unwrap().raise_window(surface).unwrap();
                 }
+                // (the layout's order again: a menu or a tooltip of its own open over it went behind)
+                self.restack();
                 keyboard.set_focus(self, Some(window.into()), serial);
                 return;
             }
@@ -977,6 +987,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             },
         );
         pointer.frame(self);
+        #[cfg(feature = "xwayland")]
+        self.x11_drag_moved();
+        #[cfg(feature = "xwayland")]
+        self.x11_out_moved();
         self.wm_hover();
     }
 
@@ -1344,6 +1358,10 @@ impl AnvilState<UdevData> {
             },
         );
         pointer.frame(self);
+        #[cfg(feature = "xwayland")]
+        self.x11_drag_moved();
+        #[cfg(feature = "xwayland")]
+        self.x11_out_moved();
 
         // If pointer is now in a constraint region, activate it
         // TODO Anywhere else pointer is moved needs to do this
@@ -1396,6 +1414,10 @@ impl AnvilState<UdevData> {
             },
         );
         pointer.frame(self);
+        #[cfg(feature = "xwayland")]
+        self.x11_drag_moved();
+        #[cfg(feature = "xwayland")]
+        self.x11_out_moved();
         self.wm_hover();
     }
 

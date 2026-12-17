@@ -3,6 +3,7 @@
 mod actions;
 mod app;
 mod chooser;
+mod chosen;
 mod clip;
 mod compare;
 mod dragout;
@@ -11,6 +12,7 @@ mod dir;
 mod exif;
 mod fonts;
 mod git;
+mod gz;
 mod icons;
 mod inside;
 mod keys;
@@ -23,8 +25,11 @@ mod open;
 mod phones;
 mod ops;
 mod pace;
+mod parent;
 mod places;
+mod pops;
 mod preview;
+mod gathered;
 mod recent;
 mod rename;
 mod search;
@@ -59,6 +64,7 @@ const HELP: &str = "Strata, a file manager
   strata --autorun DRIVE      ask whether to run a drive's own program
   strata --service     serve org.freedesktop.FileManager1 (started by D-Bus)
   strata --portal      serve the desktop portal's file chooser (started by D-Bus)
+  strata --chooser on|off|status   make Strata the window other apps open and save files in
   strata --automount   mount drives as they are plugged in (Settings → Drives turns it on)
   strata --version
   strata --help
@@ -91,9 +97,12 @@ fn main() {
     // (picking for another app: what it asked, from the portal service (#116))
     let mut pick: Option<chooser::Ask> = None;
     let mut next_pick = false;
+    let mut next_chooser = false;
     for a in std::env::args().skip(1) {
         if std::mem::take(&mut next_pick) {
-            match chooser::Ask::from_json(&a) {
+            // ("-": by its pipe, as the portal service does)
+            let text = if a == "-" { std::io::read_to_string(std::io::stdin()).unwrap_or_default() } else { a.clone() };
+            match chooser::Ask::from_json(&text) {
                 Some(ask) => pick = Some(ask),
                 None => {
                     eprintln!("strata: --pick: that isn't a request");
@@ -102,7 +111,25 @@ fn main() {
             }
             continue;
         }
+        if std::mem::take(&mut next_chooser) {
+            match a.as_str() {
+                "on" | "off" => match chosen::set(a == "on") {
+                    Ok(()) => println!("{}", if a == "on" { "Other apps open and save files in Strata from your next login (browsers: after they are started again)." } else { "Other apps open and save files as they did before, from your next login." }),
+                    Err(e) => {
+                        eprintln!("strata: {e}");
+                        std::process::exit(1);
+                    }
+                },
+                "status" => println!("{}", if chosen::is_on() { "on" } else { "off" }),
+                _ => {
+                    eprintln!("strata: --chooser on, off or status");
+                    std::process::exit(2);
+                }
+            }
+            return;
+        }
         match a.as_str() {
+            "--chooser" => next_chooser = true,
             "-h" | "--help" => {
                 println!("{HELP}");
                 return;
@@ -111,6 +138,8 @@ fn main() {
                 println!("strata {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
+            // (what tar is given to squeeze a .tar.gz with, on every core: gz.rs)
+            g if g == "--gzip" || g.starts_with("--gzip=") => std::process::exit(gz::run(g.strip_prefix("--gzip=").and_then(|n| n.parse().ok()).unwrap_or(6))),
             "--service" => {
                 if let Err(e) = service::run() {
                     eprintln!("strata: {e}");
@@ -163,7 +192,7 @@ fn main() {
         }
     }
     if let Some(ask) = &pick {
-        start = vec![Place::Dir(ask.folder.clone().filter(|d| d.is_dir()).unwrap_or_else(util::home))];
+        start = vec![Place::Dir(ask.folder.clone().filter(|d| d.is_dir()).or_else(|| places::downloads().filter(|_| ask.save)).unwrap_or_else(util::home))];
     }
     let title = pick.as_ref().map(|a| a.title.clone()).unwrap_or_else(|| "Strata".into());
     let options = eframe::NativeOptions {
@@ -178,10 +207,20 @@ fn main() {
         let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) = (cc.display_handle().ok()?.as_raw(), cc.window_handle().ok()?.as_raw()) else { return None };
         dragout::DragOut::new(d.display.as_ptr(), w.surface.as_ptr())
     }
+    /// the window on top of the one that asked
+    fn child_of(cc: &eframe::CreationContext, parent: &str) {
+        use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+        if let (Ok(d), Ok(w)) = (cc.display_handle(), cc.window_handle()) {
+            if let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) = (d.as_raw(), w.as_raw()) {
+                parent::child_of(d.display.as_ptr(), w.surface.as_ptr(), parent);
+            }
+        }
+    }
     let r = eframe::run_native("strata", options, Box::new(move |cc| {
         let mut app = app::App::new(&cc.egui_ctx, start);
         if let Some(ask) = pick {
-            app.pick = Some(app::Pick { filter: ask.current, name: ask.name.clone(), ask, replace: None, said: None });
+            child_of(cc, &ask.parent);
+            app.pick = Some(app::Pick::new(ask));
         }
         app.dragout = dragout_for(cc);
         if let Some(d) = &app.dragout {

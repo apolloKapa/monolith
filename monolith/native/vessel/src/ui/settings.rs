@@ -104,7 +104,8 @@ pub struct SettingsDialog {
     vr_note: String,
     sgdb: String,
     proton_note: String,
-    proton_job: Option<(String, Job<String>)>,
+    /// which Proton is downloading, and the default Proton picked when it was started
+    proton_job: Option<(String, String, Job<String>)>,
     update_note: String,
     update_info: Option<UpdateInfo>,
     update_ready: bool,
@@ -186,12 +187,14 @@ impl SettingsDialog {
             accent_color: Color32::WHITE,
             s,
         };
-        d.fill_runners();
+        let (proton, wine) = (d.s.proton.clone(), runners::default_wine(&d.s));
+        d.fill_runners(proton, wine);
         d.proton_open = d.proton.clone();
         d
     }
 
-    fn fill_runners(&mut self) {
+    /// reads which Protons and Wines there are, with these two picked (if they're there)
+    fn fill_runners(&mut self, proton: String, wine: String) {
         self.protons = runners::proton_versions().into_iter().map(|v| (v.name, v.path)).collect();
         // "" in settings.json: whichever GE-Proton is newest, so new releases take over by themselves
         let ge = net::newest_ge();
@@ -201,14 +204,25 @@ impl SettingsDialog {
         if self.protons.is_empty() {
             self.protons.push(("None installed".into(), String::new()));
         }
-        let dp = self.s.proton.clone();
-        self.proton = if !dp.is_empty() && self.protons.iter().any(|(_, p)| *p == dp) { dp } else { self.protons[0].1.clone() };
+        self.proton = if !proton.is_empty() && self.protons.iter().any(|(_, p)| *p == proton) { proton } else { self.protons[0].1.clone() };
         self.wines = runners::wine_versions().into_iter().map(|v| (v.name, v.path)).collect();
         if self.wines.is_empty() {
             self.wines.push(("None installed".into(), String::new()));
         }
-        let dw = runners::default_wine(&self.s);
-        self.wine = if self.wines.iter().any(|(_, p)| *p == dw) { dw } else { self.wines[0].1.clone() };
+        self.wine = if self.wines.iter().any(|(_, p)| *p == wine) { wine } else { self.wines[0].1.clone() };
+    }
+
+    /// a Proton was downloaded: it's in the list now, and what's picked here but not saved yet stays picked.
+    /// Only a GE-Proton becomes the default, and only if nothing else was picked while it downloaded (`before`)
+    fn got_proton(&mut self, source: &str, before: &str, tag: &str) {
+        let takes_over = source == "ge" && self.proton == before;
+        let proton = if takes_over { String::new() } else { self.proton.clone() };
+        self.fill_runners(proton, self.wine.clone());
+        self.proton_note = if takes_over {
+            format!("{tag} is installed and is now the default.")
+        } else {
+            format!("{tag} is installed: pick it for a game in its Proton version list, or as the default above.")
+        };
     }
 
     /// the theme as it's set up here
@@ -236,7 +250,7 @@ impl SettingsDialog {
     }
 
     fn poll_jobs(&mut self) {
-        if let Some((source, job)) = &mut self.proton_job {
+        if let Some((source, before, job)) = &mut self.proton_job {
             let label = PROTON_SOURCES.iter().find(|p| p.key == source).map(|p| p.label).unwrap_or("Proton");
             match &job.last {
                 Some(Progress::Download(done, total, tag)) if *total > 0 => {
@@ -246,20 +260,11 @@ impl SettingsDialog {
                 _ => {}
             }
             if let Some(r) = job.poll() {
-                let source = source.clone();
+                let (source, before) = (source.clone(), before.clone());
                 self.proton_job = None;
                 match r {
                     Err(e) => self.proton_note = format!("Couldn't get {label}: {e}"),
-                    Ok(tag) if source != "ge" => {
-                        // only GE-Proton becomes the default; others are picked per game (or here)
-                        self.fill_runners();
-                        self.proton_note = format!("{tag} is installed: pick it for a game in its Proton version list, or as the default above.");
-                    }
-                    Ok(tag) => {
-                        self.proton_note = format!("{tag} is installed and is now the default.");
-                        self.s.proton = String::new();
-                        self.fill_runners();
-                    }
+                    Ok(tag) => self.got_proton(&source, &before, &tag),
                 }
             }
         }
@@ -351,7 +356,18 @@ impl SettingsDialog {
         });
     }
 
-    fn save(&self) {
+    /// saves it all; false when it can't (a message says why)
+    fn save(&mut self) -> bool {
+        let root = if self.prefix_root.trim().is_empty() { store::default_prefix_root() } else { self.prefix_root.trim().to_string() };
+        let now = store::settings();
+        if root != now.prefix_root {
+            // (only new prefixes go there: the games that have one in the old folder keep it)
+            if let Err(e) = runners::keep_prefixes(&now) {
+                self.dialogs.push(Dialog::new("Nothing was saved", format!("The folder for new prefixes can't be changed right now: {e}."))
+                    .info("Games without a prefix set in their settings would lose track of theirs, and of the saves in it."));
+                return false;
+            }
+        }
         let mut changes: Vec<(&str, Value)> = vec![];
         if self.proton != self.proton_open {
             changes.push(("proton", self.proton.clone().into()));
@@ -368,7 +384,7 @@ impl SettingsDialog {
             ("windows_runner", self.win_runner.clone().into()),
             ("auto_ge", self.auto_ge.into()),
             ("wine", self.wine.clone().into()),
-            ("prefix_root", Value::String(if self.prefix_root.trim().is_empty() { store::default_prefix_root() } else { self.prefix_root.trim().into() })),
+            ("prefix_root", Value::String(root)),
             ("use_umu", self.use_umu.into()),
             ("show_nsfw", self.show_nsfw.into()),
             ("vr_options", self.vr_options.trim().to_string().into()),
@@ -386,6 +402,7 @@ impl SettingsDialog {
                 eprintln!("vessel: couldn't set up opening .exe files: {e}");
             }
         }
+        true
     }
 
     /// draws it: Some(true) once saved, Some(false) when cancelled
@@ -441,8 +458,7 @@ impl SettingsDialog {
                     self.panels(ui, t);
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
-                    if Btn::new("Save").primary().min_width(80.0).show(ui, t).clicked() {
-                        self.save();
+                    if Btn::new("Save").primary().min_width(80.0).show(ui, t).clicked() && self.save() {
                         out = Some(true);
                     }
                     if Btn::new("Cancel").min_width(80.0).show(ui, t).clicked() {
@@ -462,7 +478,7 @@ impl SettingsDialog {
 
     fn panels(&mut self, ui: &mut egui::Ui, t: &Theme) {
         let ctx = ui.ctx().clone();
-        let lw = 200.0;
+        let lw = if ui.available_width() < 470.0 { 0.0 } else { 200.0 };
         let fullw = f32::INFINITY;
         let combo_w = |ui: &egui::Ui| ui.available_width() - 4.0;
 
@@ -582,10 +598,10 @@ impl SettingsDialog {
                             self.proton_note = "Looking for the newest release…".into();
                             let key = src.key.to_string();
                             let k2 = key.clone();
-                            self.proton_job = Some((key, Job::start(&ctx, move |report| net::install_proton(&k2, report))));
+                            self.proton_job = Some((key, self.proton.clone(), Job::start(&ctx, move |report| net::install_proton(&k2, report))));
                         }
                     }
-                    if let Some((_, job)) = &self.proton_job {
+                    if let Some((_, _, job)) = &self.proton_job {
                         let frac = match &job.last {
                             Some(Progress::Unpack(_)) => None,
                             _ => job.fraction(),
@@ -598,7 +614,7 @@ impl SettingsDialog {
             form_row(ui, t, lw, "", |ui| {
                 check(ui, t, &mut self.auto_ge, "Get new GE-Proton releases by themselves", true).on_hover_text(
                     "Vessel looks a little after it starts and every 6 hours while it runs (in the tray too), and installs \
-                     each GE-Proton newer than yours (up to 5 at a time). Games set to \"Newest GE-Proton\" use it right away. \
+                     each GE-Proton newer than yours, the oldest first (up to 5 at a time, the rest at the next look). Games set to \"Newest GE-Proton\" use it right away. \
                      Only once a GE-Proton is installed.");
             });
             form_row(ui, t, lw, "Default Wine", |ui| {
@@ -759,5 +775,38 @@ impl SettingsDialog {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::{join, scratch};
+
+    #[test]
+    fn a_download_leaves_the_other_choices() {
+        let _h = scratch::home();
+        let dir = runners::proton_install_dir();
+        let nine = scratch::proton(&join(&dir, "GE-Proton11-9"));
+        let wine = |n: &str| scratch::script(&util::joins(&[&store::runners_dir(), "wine", n, "bin", "wine"]), "exit 0");
+        let (_w9, w8) = (wine("wine-9"), wine("wine-8"));
+        let mut d = SettingsDialog::new();
+        assert_eq!(d.proton, "");
+        // picked, not saved yet; a DWProton arrives
+        d.wine = w8.clone();
+        d.proton = nine.clone();
+        let dw = scratch::proton(&join(&dir, "dwproton-11.0-1"));
+        d.got_proton("dw", &nine, "dwproton-11.0-1");
+        assert_eq!((&d.wine, &d.proton), (&w8, &nine));
+        assert!(d.protons.iter().any(|(_, p)| *p == dw));
+        // a GE-Proton, with another one picked while it downloaded: that stays too
+        d.got_proton("ge", "", "GE-Proton11-10");
+        assert_eq!((&d.wine, &d.proton), (&w8, &nine));
+        assert!(!d.proton_note.contains("now the default"));
+        // asked for with this one picked: the new one is the default
+        d.got_proton("ge", &nine, "GE-Proton11-10");
+        assert_eq!((d.wine.as_str(), d.proton.as_str()), (w8.as_str(), ""));
+        assert!(d.save());
+        assert_eq!(store::settings().wine, w8);
     }
 }

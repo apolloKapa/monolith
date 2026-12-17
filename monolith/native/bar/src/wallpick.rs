@@ -959,10 +959,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (what's in the tab: in between, cut to the room)
     {
         let pics = st.of(0).len();
-        let info = if st.online && st.ws { "Wallpaper Engine's video wallpapers on the Steam Workshop   ·   subscribe in Steam and it goes on by itself".to_string() } else if st.online { format!("wallhaven.cc   ·   the download button saves it to {} and puts it on", cx.dir) } else { match st.tab {
-            1 => { let n = st.of(1).len(); format!("{n} {}   ·   hover to preview", if n == 1 { "live wallpaper" } else { "live wallpapers" }) }
-            2 => { let n = st.of(2).len(); format!("{n} {}   ·   S or the star to add or remove", if n == 1 { "favourite" } else { "favourites" }) }
-            _ => format!("{}   ·   {pics} pictures", cx.dir),
+        let info = if st.online && st.ws { "Wallpaper Engine's video wallpapers on the Steam Workshop   ·   subscribe in Steam and it goes on by itself".to_string() } else if st.online { format!("wallhaven.cc   ·   {}", crate::i18n::trf("The download button saves it to {} and puts it on", &[&cx.dir])) } else { match st.tab {
+            1 => { let n = st.of(1).len(); format!("{}   ·   {}", if n == 1 { crate::i18n::tr("1 live wallpaper").to_string() } else { crate::i18n::trf("{} live wallpapers", &[&n]) }, crate::i18n::tr("Hover to preview")) }
+            2 => { let n = st.of(2).len(); format!("{}   ·   {}", if n == 1 { crate::i18n::tr("1 favourite").to_string() } else { crate::i18n::trf("{} favourites", &[&n]) }, crate::i18n::tr("S or the star to add or remove")) }
+            _ => format!("{}   ·   {}", cx.dir, crate::i18n::trf("{} pictures", &[&pics])),
         } };
         let room = (rx - 5.0 - (x + 8.0)) * s;
         let mut info = info;

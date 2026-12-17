@@ -191,6 +191,23 @@ pub struct Version {
     pub path: String,
 }
 
+/// could this folder run a game? An install that broke off can leave Proton's script there without its Wine.
+/// (Old Protons unpack theirs on their first start; a linked script is another tool's, which knows better)
+pub fn proton_usable(dir: &str) -> bool {
+    let script = join(dir, "proton");
+    // (files/bin as a rule, bin-something in builds for more than one CPU)
+    let server = |sub: &str| util::listdir(&join(dir, sub)).iter().any(|b| b.starts_with("bin") && isfile(&joins(&[dir, sub, b, "wineserver"])));
+    isfile(&script) && (util::islink(&script) || server("files") || server("dist")
+        || util::listdir(dir).iter().any(|f| f.starts_with("proton_dist.tar")))
+}
+
+/// is everything in this folder that a finished download has? (else getting it again replaces it)
+pub fn proton_whole(dir: &str) -> bool {
+    let has = |parts: &[&str]| ["files", "dist"].iter().any(|sub| isdir(&join(&join(dir, sub), &joins(parts))));
+    proton_usable(dir) && isfile(&join(dir, "version")) && isfile(&join(dir, "toolmanifest.vdf"))
+        && has(&["share", "default_pfx"]) && (has(&["lib", "wine"]) || has(&["lib64", "wine"]))
+}
+
 /// every Proton on this PC, newest GE-Proton first
 pub fn proton_versions() -> Vec<Version> {
     let h = util::home();
@@ -207,7 +224,7 @@ pub fn proton_versions() -> Vec<Version> {
             let real = realpath(&p);
             let arch = arch_of(&n);
             // an ARM build on an x86 PC can't run (Exec format error)
-            if isfile(&join(&p, "proton")) && !found.iter().any(|(r, _)| *r == real) && (arch.is_empty() || arch == me) {
+            if proton_usable(&p) && !found.iter().any(|(r, _)| *r == real) && (arch.is_empty() || arch == me) {
                 found.push((real, Version { name: proton_label(&n), path: p }));
             }
         }
@@ -283,7 +300,7 @@ pub fn runner_path(e: &Entry, s: &Settings) -> String {
     match e.runner.as_str() {
         "proton" => {
             let arch = arch_of(&basename(&e.version));
-            if !e.version.is_empty() && isfile(&join(&e.version, "proton")) && (arch.is_empty() || arch == machine()) {
+            if !e.version.is_empty() && proton_usable(&e.version) && (arch.is_empty() || arch == machine()) {
                 return e.version.clone();
             }
             default_proton(s)
@@ -320,6 +337,30 @@ pub fn runner_label(e: &Entry, s: &Settings) -> String {
     wine_versions().into_iter().find(|v| v.path == p).map(|v| v.name).unwrap_or_else(|| "Wine".into())
 }
 
+/// what launching the entry runs it with right now, and what's off about that ("" when nothing is)
+pub fn runs_with(e: &Entry, s: &Settings) -> (String, String) {
+    if e.runner == "native" {
+        return ("Native (run it as a Linux program)".into(), String::new());
+    }
+    let kind = runner_name(&e.runner);
+    let path = runner_path(e, s);
+    let gone = if e.version.is_empty() || e.version == path { String::new() } else { version_name(&e.runner, &e.version) };
+    if path.is_empty() {
+        return (format!("{kind}: none installed"), format!("Can't run: {} isn't here", if gone.is_empty() { kind.to_string() } else { gone }));
+    }
+    let note = if gone.is_empty() { String::new() } else { format!("Its own version ({gone}) is gone: this one runs it") };
+    (format!("{kind}: {}", runner_label(e, s)), note)
+}
+
+/// a version's name from its path: the Proton folder's, or the one Wine's bin/wine is in
+fn version_name(runner: &str, path: &str) -> String {
+    if runner != "wine" {
+        return proton_label(&basename(path));
+    }
+    let name = basename(&dirname(&dirname(path)));
+    if ["", "usr", "local"].contains(&name.as_str()) { path.to_string() } else { name }
+}
+
 pub fn proton_bin(proton: &str, name: &str) -> String {
     for sub in ["files", "dist"] {
         let p = joins(&[proton, sub, "bin", name]);
@@ -342,6 +383,51 @@ pub fn prefix_of(e: &Entry, s: &Settings) -> String {
 pub fn wine_prefix(e: &Entry, s: &Settings) -> String {
     let p = prefix_of(e, s);
     if isdir(&join(&p, "drive_c")) && !isdir(&join(&p, "pfx")) { p } else { join(&p, "pfx") }
+}
+
+/// the entry with its prefix and its Proton/Wine written out, as it starts now: stopping it later reaches what
+/// was started, whatever is edited meanwhile
+pub fn pinned(e: &Entry, s: &Settings) -> Entry {
+    let mut e = e.clone();
+    if e.runner != "native" {
+        e.version = runner_path(&e, s);
+        e.prefix = prefix_of(&e, s);
+    }
+    e
+}
+
+/// entries without a prefix of their own get theirs from their name and the prefixes folder: the ones that
+/// have one there get it written down, before either changes (else they'd start on a new one without their saves)
+pub fn keep_prefixes(s: &Settings) -> Result<(), String> {
+    for e in store::read_library().map_err(|e| e.to_string())? {
+        let pfx = prefix_of(&e, s);
+        if e.runner != "native" && e.prefix.is_empty() && isdir(&pfx) {
+            store::update_entry(&e.id, |x| x.prefix = pfx)?;
+        }
+    }
+    Ok(())
+}
+
+/// may this entry's prefix folder be deleted with it? (`lib`: the library, read just now.) Why not, if not
+pub fn prefix_deletable(e: &Entry, lib: &[Entry], s: &Settings) -> Result<(), String> {
+    let pfx = util::resolve(&prefix_of(e, s));
+    if [util::home(), util::expanduser(&s.prefix_root), util::expanduser(&s.games_root)].iter()
+        .any(|keep| util::within(&util::resolve(keep), &pfx)) {
+        return Err("other things are in that folder too".into());
+    }
+    for x in lib.iter().filter(|x| x.id != e.id) {
+        let uses = x.runner != "native" && util::within(&util::resolve(&prefix_of(x, s)), &pfx);
+        let exe = util::expanduser(&x.exe);
+        if uses || (exe.starts_with('/') && util::within(&util::resolve(&exe), &pfx)) {
+            return Err(format!("{} uses it too", shown_name(x, s)));
+        }
+    }
+    Ok(())
+}
+
+/// an entry's name for where it turns up on its own: an NSFW one that's hidden or locked isn't named
+pub fn shown_name(e: &Entry, s: &Settings) -> String {
+    if e.nsfw && (s.nsfw_hidden || s.has_password()) { "another entry".into() } else { e.name.clone() }
 }
 
 pub fn is_windows(path: &str) -> bool {
@@ -884,6 +970,55 @@ pub fn prefix_procs(e: &Entry, s: &Settings) -> Vec<i32> {
     pids().into_iter().filter(|d| *d != me && in_prefix(&environ(d), &root)).filter_map(|d| d.parse().ok()).collect()
 }
 
+/// who has a prefix in use
+#[derive(Default)]
+pub struct PrefixUse {
+    /// other entries that run there (or left something behind)
+    pub others: Vec<Entry>,
+    /// nobody can say whose it is: the other entries with the same prefix
+    pub maybe: Vec<Entry>,
+}
+
+/// what's running in the entry's prefix, if anything is
+pub fn prefix_use(e: &Entry, s: &Settings) -> Option<PrefixUse> {
+    let procs = prefix_procs(e, s);
+    if procs.is_empty() {
+        return None;
+    }
+    let mut ids: Vec<String> = procs.iter().filter_map(|p| log_owner(*p)).collect();
+    ids.sort();
+    ids.dedup();
+    let own = ids.iter().any(|i| *i == e.id || (i == "quick" && e.id.starts_with("quick-")));
+    let lib = store::library();
+    let others: Vec<Entry> = lib.iter().filter(|x| x.id != e.id && ids.contains(&x.id)).cloned().collect();
+    let root = prefix_root(e, s);
+    let maybe = if own || !others.is_empty() { Vec::new() }
+                else { lib.into_iter().filter(|x| x.id != e.id && x.runner != "native" && prefix_root(x, s) == root).collect() };
+    Some(PrefixUse { others, maybe })
+}
+
+/// the entry a process was started for, whichever Vessel did: its output goes into that entry's log
+fn log_owner(pid: i32) -> Option<String> {
+    let logs = format!("{}/", realpath(&store::logs_dir()));
+    ["1", "2"].iter().find_map(|fd| {
+        let to = util::path_str(&fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok()?);
+        let name = to.strip_prefix(&logs)?.strip_suffix(".log")?;
+        Some(name.strip_suffix("-tool").unwrap_or(name).to_string())
+    })
+}
+
+/// waits up to `secs` for the entry's prefix to be free; false: something still runs in it
+pub fn wait_free(e: &Entry, s: &Settings, secs: f64) -> bool {
+    let end = util::now() + secs;
+    while !prefix_procs(e, s).is_empty() {
+        if util::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    true
+}
+
 /// stops everything in the entry's prefix (politely, then for good), waiting up to `wait` seconds
 pub fn stop_prefix(e: &Entry, s: &Settings, wait: f64) {
     kill_prefix(e, s);
@@ -972,5 +1107,107 @@ mod tests {
         let o = parse_launch_options("A=b -windowed -nointro").unwrap();
         assert_eq!(o.env.len(), 1);
         assert_eq!(o.args, vec!["-windowed", "-nointro"]);
+    }
+
+    fn entry(id: &str, prefix: &str) -> Entry {
+        Entry { id: id.into(), name: id.into(), runner: "proton".into(), prefix: prefix.into(), ..Entry::new() }
+    }
+
+    /// something running in a prefix, its output going to `log` as a game's does
+    fn runs(prefix: &str, log: &str) -> Child {
+        fs::create_dir_all(store::logs_dir()).unwrap();
+        let to = if log.is_empty() { Stdio::null() } else { fs::File::create(join(&store::logs_dir(), log)).unwrap().into() };
+        let child = Command::new("sleep").arg("60").env("WINEPREFIX", join(prefix, "pfx")).stdout(to).spawn().unwrap();
+        let pid = child.id().to_string();
+        util::scratch::wait("sleep starts", || in_prefix(&environ(&pid), &format!("{prefix}/")) && fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "sleep"));
+        child
+    }
+
+    #[test]
+    fn who_is_in_the_prefix() {
+        let h = util::scratch::home();
+        let s = store::settings();
+        let (shared, other) = (util::realpath(&h.dir) + "/shared", util::realpath(&h.dir) + "/other");
+        fs::create_dir_all(join(&shared, "pfx")).unwrap();
+        let (a, b, c) = (entry("a", &shared), entry("b", &(h.dir.clone() + "/shared")), entry("c", &other));
+        for e in [&a, &b, &c] {
+            store::put_entry(e).unwrap();
+        }
+        assert!(prefix_use(&b, &s).is_none());
+        let ids = |l: &[Entry]| l.iter().map(|e| e.id.clone()).collect::<Vec<_>>().join(" ");
+        // A runs (from a shortcut or the window, or it's a tool of its): playing B names A
+        for log in ["a.log", "a-tool.log"] {
+            let mut run = runs(&shared, log);
+            let u = prefix_use(&b, &s).unwrap();
+            assert_eq!((ids(&u.others).as_str(), u.maybe.len()), ("a", 0), "{log}");
+            // for A itself it's A's own
+            let u = prefix_use(&a, &s).unwrap();
+            assert!(u.others.is_empty() && u.maybe.is_empty());
+            assert!(prefix_use(&c, &s).is_none() && !wait_free(&b, &s, 0.0));
+            run.kill().unwrap();
+            run.wait().unwrap();
+        }
+        // nobody knows whose it is: the ones that share it are named
+        let mut run = runs(&shared, "");
+        let u = prefix_use(&b, &s).unwrap();
+        assert_eq!((u.others.len(), ids(&u.maybe).as_str()), (0, "a"));
+        run.kill().unwrap();
+        run.wait().unwrap();
+        assert!(wait_free(&b, &s, 0.0));
+    }
+
+    #[test]
+    fn prefixes_that_must_stay() {
+        let h = util::scratch::home();
+        let s = store::settings();
+        let dir = |p: &str| join(&h.dir, p);
+        let e = entry("e", &dir("p/e"));
+        fs::create_dir_all(&e.prefix).unwrap();
+        std::os::unix::fs::symlink(&e.prefix, dir("link")).unwrap();
+        assert!(prefix_deletable(&e, std::slice::from_ref(&e), &s).is_ok());
+        assert!(prefix_deletable(&e, &[e.clone(), entry("x", &dir("p/e2"))], &s).is_ok());
+        // another's: the same folder, the same through a link, one inside it, a program in it
+        let inside = Entry { runner: "native".into(), exe: dir("p/e/pfx/drive_c/x.exe"), ..entry("x", "") };
+        for x in [entry("x", &dir("p/e")), entry("x", &dir("link")), entry("x", &dir("p/e/more")), inside] {
+            assert!(prefix_deletable(&e, &[x.clone()], &s).is_err(), "{x:?}");
+        }
+        // home, all prefixes, the games folder, everything
+        for p in [h.dir.clone(), dir("Games/Vessel/prefixes"), dir("Games"), "/".into()] {
+            assert!(prefix_deletable(&entry("e", &p), &[], &s).is_err(), "{p}");
+        }
+    }
+
+    #[test]
+    fn what_it_really_runs_with() {
+        let h = util::scratch::home();
+        let s = store::settings();
+        let mut e = Entry { runner: "wine".into(), version: join(&h.dir, "lutris/wine-ge-8/bin/wine"), ..entry("e", "") };
+        // its Wine is gone and there's no other: a Proton that's there isn't what it runs with
+        util::scratch::proton(&join(&proton_install_dir(), "GE-Proton11-9"));
+        assert_eq!(runs_with(&e, &s), ("Wine: none installed".into(), "Can't run: wine-ge-8 isn't here".into()));
+        // with another Wine, that one is named, and why
+        let other = util::scratch::script(&join(&store::runners_dir(), "wine/wine-9/bin/wine"), "exit 0");
+        assert_eq!(runs_with(&e, &s), ("Wine: wine-9".into(), "Its own version (wine-ge-8) is gone: this one runs it".into()));
+        assert_eq!(runner_path(&e, &s), other);
+        e.version = String::new();
+        assert_eq!(runs_with(&e, &s), ("Wine: wine-9".into(), String::new()));
+        e.runner = "proton".into();
+        e.version = "/gone/GE-Proton10-1".into();
+        assert_eq!(runs_with(&e, &s), ("Proton: GE-Proton11-9".into(), "Its own version (GE-Proton10-1) is gone: this one runs it".into()));
+    }
+
+    #[test]
+    fn prefixes_are_written_down_before_their_folder_changes() {
+        let h = util::scratch::home();
+        let s = store::settings();
+        let old = join(&s.prefix_root, "old-one");
+        fs::create_dir_all(&old).unwrap();
+        for (id, name) in [("a", "Old one"), ("b", "Never ran")] {
+            store::put_entry(&Entry { name: name.into(), ..entry(id, "") }).unwrap();
+        }
+        keep_prefixes(&s).unwrap();
+        store::save_settings(&[("prefix_root", join(&h.dir, "elsewhere").into())]);
+        let of = |id: &str| prefix_of(&store::get_entry(id).unwrap(), &store::settings());
+        assert_eq!((of("a"), of("b")), (old, join(&h.dir, "elsewhere/never-ran")));
     }
 }

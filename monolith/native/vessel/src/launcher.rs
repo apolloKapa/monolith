@@ -1,7 +1,7 @@
 //! What Vessel started: playtime, stopping, loading (until the window shows), quick crashes.
 
 use crate::runners::{self, LaunchError};
-use crate::store::{self, Entry};
+use crate::store::{self, Entry, Settings};
 use crate::util;
 use std::collections::HashMap;
 use std::process::Child;
@@ -21,6 +21,10 @@ pub enum Event {
 struct Running {
     child: Child,
     start: f64,
+    /// the entry and the settings as it was started: its prefix and its Proton/Wine stay these while it
+    /// runs, whatever is edited meanwhile
+    e: Entry,
+    s: Settings,
 }
 
 #[derive(Default)]
@@ -83,26 +87,27 @@ impl Launcher {
             return Ok(());
         }
         let s = store::settings();
-        let child = runners::start_process(e, &s, None, None, false, None)?;
-        store::update_entry(&e.id, |x| x.last_played = util::now_secs());
+        let run = runners::pinned(e, &s);
+        let child = runners::start_process(&run, &s, None, None, false, None)?;
+        note_started(&run);
         {
             let mut st = self.state.lock().unwrap();
-            st.running.insert(e.id.clone(), Running { child, start: util::now() });
+            st.running.insert(e.id.clone(), Running { child, start: util::now(), e: run, s });
             st.starting.insert(e.id.clone(), util::now());
         }
         self.send(Event::Changed);
         Ok(())
     }
 
-    pub fn stop(&self, e: &Entry) {
-        let pid = match self.state.lock().unwrap().running.get(&e.id) {
-            Some(r) => r.child.id(),
+    pub fn stop(&self, eid: &str) {
+        let (pid, e, s) = match self.state.lock().unwrap().running.get(eid) {
+            Some(r) => (r.child.id(), r.e.clone(), r.s.clone()),
             None => return,
         };
         runners::kill_group(pid, libc::SIGTERM);
-        runners::kill_prefix(e, &store::settings());
+        runners::kill_prefix(&e, &s);
         let me = self.clone();
-        let eid = e.id.clone();
+        let eid = eid.to_string();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(5));
             let mut st = me.state.lock().unwrap();
@@ -118,21 +123,17 @@ impl Launcher {
         let mut changed = false;
         let mut events = Vec::new();
         // loading: done once its window shows (or after 3 minutes, or when the compositor can't tell)
-        let starting: Vec<(String, f64, Option<u32>)> = {
+        let starting: Vec<(String, f64, Option<(u32, Entry, Settings)>)> = {
             let st = self.state.lock().unwrap();
-            st.starting.iter().map(|(k, t)| (k.clone(), *t, st.running.get(k).map(|r| r.child.id()))).collect()
+            st.starting.iter().map(|(k, t)| (k.clone(), *t, st.running.get(k).map(|r| (r.child.id(), r.e.clone(), r.s.clone())))).collect()
         };
-        if !starting.is_empty() {
-            let s = store::settings();
-            for (eid, t0, pid) in starting {
-                let e = store::get_entry(&eid);
-                let shown = e.as_ref().and_then(|e| runners::has_window(e, pid, &s));
-                if e.is_none() || shown != Some(false) || util::now() - t0 > 180.0 || pid.is_none() {
-                    self.state.lock().unwrap().starting.remove(&eid);
-                    changed = true;
-                    if shown == Some(true) {
-                        events.push(Event::Started(eid));
-                    }
+        for (eid, t0, run) in starting {
+            let shown = run.as_ref().and_then(|(pid, e, s)| runners::has_window(e, Some(*pid), s));
+            if shown != Some(false) || util::now() - t0 > 180.0 {
+                self.state.lock().unwrap().starting.remove(&eid);
+                changed = true;
+                if shown == Some(true) {
+                    events.push(Event::Started(eid));
                 }
             }
         }
@@ -172,5 +173,62 @@ impl Launcher {
             store::add_playtime(&eid, util::now() - r.start);
         }
         st.starting.clear();
+    }
+}
+
+/// an entry was started (`run`: pinned): when, and the prefix it runs in if it had none of its own yet, so
+/// renaming it or moving the prefixes folder later keeps its saves
+pub fn note_started(run: &Entry) {
+    let done = store::update_entry(&run.id, |x| {
+        x.last_played = util::now_secs();
+        if x.prefix.is_empty() && run.runner != "native" {
+            x.prefix = run.prefix.clone();
+        }
+    });
+    if let Err(e) = done {
+        eprintln!("vessel: couldn't note that {} was started: {e}", run.name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::{join, scratch};
+
+    #[test]
+    fn stop_reaches_the_prefix_it_was_started_in() {
+        let h = scratch::home();
+        let proton = scratch::proton(&join(&runners::proton_install_dir(), "GE-Proton11-9"));
+        let (a, b) = (join(&h.dir, "a"), join(&h.dir, "b"));
+        for p in [&a, &b] {
+            std::fs::create_dir_all(join(p, "pfx")).unwrap();
+        }
+        let exe = scratch::put(&join(&h.dir, "game/game.exe"), "MZ");
+        let e = Entry { id: "g".into(), name: "Game".into(), runner: "proton".into(), exe, prefix: a.clone(), ..Entry::new() };
+        store::put_entry(&e).unwrap();
+        let (l, _rx) = Launcher::new();
+        l.launch(&e).unwrap();
+        assert!(l.is_running("g"));
+        // its prefix and its Proton are changed while it runs
+        let newer = scratch::proton(&join(&runners::proton_install_dir(), "GE-Proton11-10"));
+        store::update_entry("g", |x| x.prefix = b.clone()).unwrap();
+        l.stop("g");
+        scratch::wait("it stops", || !l.is_running("g"));
+        scratch::wait("its wineserver is asked", || util::exists(&join(&proton, "asked")));
+        assert_eq!(std::fs::read_to_string(join(&proton, "asked")).unwrap(), format!("{}/pfx -k\n", a));
+        assert!(!util::exists(&join(&newer, "asked")));
+    }
+
+    #[test]
+    fn a_first_start_writes_the_prefix_down() {
+        let _h = scratch::home();
+        let s = store::settings();
+        let e = Entry { id: "g".into(), name: "Game".into(), runner: "proton".into(), ..Entry::new() };
+        store::put_entry(&e).unwrap();
+        note_started(&runners::pinned(&e, &s));
+        let now = store::get_entry("g").unwrap();
+        assert_eq!(now.prefix, join(&s.prefix_root, "game"));
+        // (its Proton isn't: it follows the default)
+        assert!(now.version.is_empty() && now.last_played > 0);
     }
 }

@@ -22,6 +22,27 @@ fn usage() {
     }
 }
 
+/// The desktop before the programs on it, for the processor: with every core busy (a big build, a
+/// game loading) each frame and mouse move waited its turn behind them, and everything stuttered.
+/// Only this thread, and only where the system lets it (else as before); the programs started from
+/// here don't have it. BEDROCK_NO_PRIORITY=1 leaves it out
+fn first_in_line() {
+    if std::env::var_os("BEDROCK_NO_PRIORITY").is_some() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let p = libc::sched_param { sched_priority: libc::sched_get_priority_min(libc::SCHED_RR) };
+        if libc::sched_setscheduler(0, libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, &p) != 0 {
+            // (no real-time allowed: a better place among the ordinary ones, if that is)
+            let p = libc::sched_param { sched_priority: 0 };
+            if libc::sched_setscheduler(0, libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK, &p) == 0 {
+                libc::setpriority(libc::PRIO_PROCESS, 0, -10);
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -67,6 +88,10 @@ fn main() {
     };
     match backend.as_str() {
         "--winit" => {
+            // (only to try it out: a test session isn't to get in front of the real one)
+            if std::env::var_os("BEDROCK_FIRST").is_some() {
+                first_in_line();
+            }
             tracing::info!("Bedrock {} in a window", env!("CARGO_PKG_VERSION"));
             // (in a window only when asked: BEDROCK_WATCHDOG=1)
             if std::env::var("BEDROCK_WATCHDOG").is_ok_and(|v| v == "1") {
@@ -77,6 +102,7 @@ fn main() {
         "--tty-udev" => {
             tracing::info!("Bedrock {} on the screens", env!("CARGO_PKG_VERSION"));
             bedrock::watchdog::start();
+            first_in_line();
             bedrock::udev::run_udev();
         }
         other => {

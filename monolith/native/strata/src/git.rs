@@ -3,6 +3,7 @@
 //! on a thread; commands run as jobs, never asking for a password (GIT_TERMINAL_PROMPT=0).
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -55,11 +56,14 @@ pub struct Repo {
     /// the files themselves (no folders), and whether each is added (staged) already: what a
     /// commit takes (#259)
     pub files: Vec<(PathBuf, State, bool)>,
+    /// the renamed ones: (its name now, its old one)
+    pub renamed: Vec<(PathBuf, PathBuf)>,
 }
 
 /// git's settings that make it run a program: never taken from a folder Strata is only showing
-/// (no repo's own fsmonitor, no bare repo found by just being inside it)
-const SAFE: [&str; 6] = ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", "-c", "core.untrackedCache=false"];
+/// (no repo's own fsmonitor, no bare repo found by just being inside it). And names as they are,
+/// never patterns: taking back "take?.txt" took back "take1.txt" too (#802)
+const SAFE: [&str; 7] = ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", "-c", "core.untrackedCache=false", "--literal-pathspecs"];
 
 pub fn git(dir: &Path) -> Command {
     let mut c = Command::new("git");
@@ -105,7 +109,13 @@ fn risky_settings(listed: &str) -> bool {
 /// programs: risky)
 pub fn read(dir: &Path) -> Option<Repo> {
     let out = git(dir).args(["rev-parse", "--show-toplevel"]).stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
-    let root = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    // (its name as it is, only the line's end off: "project " was read as "project", and its
+    // neighbour got the commands (#804))
+    let root = PathBuf::from(bytes(out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout)));
+    let real = std::fs::canonicalize(dir).ok()?;
+    if !std::fs::canonicalize(&root).is_ok_and(|r| real.starts_with(r)) {
+        return None;
+    }
     if risky(&root) {
         return None;
     }
@@ -113,23 +123,30 @@ pub fn read(dir: &Path) -> Option<Repo> {
     Some(parse(&root, &st.stdout))
 }
 
+fn bytes(b: &[u8]) -> std::ffi::OsString {
+    std::os::unix::ffi::OsStringExt::from_vec(b.to_vec())
+}
+
 fn parse(root: &Path, out: &[u8]) -> Repo {
     let mut repo = Repo { root: root.to_path_buf(), ..Default::default() };
     let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty());
     while let Some(p) = parts.next() {
-        let s = String::from_utf8_lossy(p);
-        if let Some(b) = s.strip_prefix("## ") {
+        if let Some(b) = p.strip_prefix(b"## ") {
+            let b = &*String::from_utf8_lossy(b);
             repo.branch = b.split("...").next().unwrap_or(b).trim_start_matches("No commits yet on ").to_string();
             continue;
         }
-        if s.len() < 4 {
+        if p.len() < 4 {
             continue;
         }
-        let (x, y) = (s.as_bytes()[0], s.as_bytes()[1]);
-        let path = root.join(&s[3..]);
+        let (x, y) = (p[0], p[1]);
+        let path = root.join(bytes(&p[3..]));
         // (a rename: its old name comes next)
-        if x == b'R' || x == b'C' {
-            parts.next();
+        if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
+            let old = parts.next();
+            if let Some(old) = old.filter(|_| x != b'C' && y != b'C') {
+                repo.renamed.push((path.clone(), root.join(bytes(old))));
+            }
         }
         let state = match (x, y) {
             (b'?', b'?') => State::New,
@@ -167,6 +184,10 @@ pub struct Repos {
     /// asked for afresh while being read: read again once that is in, so a change isn't lost to
     /// an older reading (#261)
     again: HashSet<PathBuf>,
+    /// how many times each folder was asked for and read: a commit waits for a reading begun after
+    /// its question was asked (#806)
+    begun: HashMap<PathBuf, u64>,
+    read: HashMap<PathBuf, u64>,
     tx: Sender<(PathBuf, Option<Repo>)>,
     rx: Receiver<(PathBuf, Option<Repo>)>,
     ctx: egui::Context,
@@ -175,7 +196,7 @@ pub struct Repos {
 impl Repos {
     pub fn new(ctx: &egui::Context) -> Repos {
         let (tx, rx) = channel();
-        Repos { by_dir: HashMap::new(), asked: HashSet::new(), again: HashSet::new(), tx, rx, ctx: ctx.clone() }
+        Repos { by_dir: HashMap::new(), asked: HashSet::new(), again: HashSet::new(), begun: HashMap::new(), read: HashMap::new(), tx, rx, ctx: ctx.clone() }
     }
 
     /// the folder's repo (read again when `fresh`)
@@ -188,6 +209,7 @@ impl Repos {
             return;
         }
         self.asked.insert(dir.to_path_buf());
+        *self.begun.entry(dir.to_path_buf()).or_default() += 1;
         let (tx, d, ctx) = (self.tx.clone(), dir.to_path_buf(), self.ctx.clone());
         std::thread::spawn(move || {
             let r = read(&d);
@@ -199,11 +221,22 @@ impl Repos {
     pub fn poll(&mut self) {
         while let Ok((d, r)) = self.rx.try_recv() {
             self.asked.remove(&d);
+            self.read.insert(d.clone(), self.begun.get(&d).copied().unwrap_or(0));
             if self.again.remove(&d) {
                 self.ask(&d, true);
             }
             self.by_dir.insert(d, r);
         }
+    }
+
+    /// read afresh from now; the number `read_since` waits for
+    pub fn ask_now(&mut self, dir: &Path) -> u64 {
+        self.ask(dir, true);
+        self.begun.get(dir).copied().unwrap_or(0) + self.again.contains(dir) as u64
+    }
+
+    pub fn read_since(&self, dir: &Path, n: u64) -> bool {
+        self.read.get(dir).is_some_and(|r| *r >= n)
     }
 
     pub fn of(&self, dir: &Path) -> Option<&Repo> {
@@ -213,6 +246,35 @@ impl Repos {
     pub fn state(&self, dir: &Path, path: &Path) -> Option<State> {
         self.of(dir).and_then(|r| r.states.get(path).copied())
     }
+}
+
+/// the paths as git is given them: from the repo's top, as they are
+fn rel(root: &Path, ps: &[PathBuf]) -> Vec<OsString> {
+    ps.iter().map(|p| p.strip_prefix(root).unwrap_or(p).as_os_str().to_owned()).map(|r| if r.is_empty() { ".".into() } else { r }).collect()
+}
+
+/// the files two changes met in and nobody settled yet, under these (none: anywhere)
+fn unsettled(root: &Path, under: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let out = git(root).args(["ls-files", "-u", "-z", "--"]).args(rel(root, under)).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("Couldn't ask git what is still in conflict".into());
+    }
+    let mut v: Vec<PathBuf> = out.stdout.split(|b| *b == 0).filter_map(|l| l.iter().position(|b| *b == b'\t').map(|t| root.join(bytes(&l[t + 1..])))).collect();
+    v.dedup();
+    Ok(v)
+}
+
+/// whether a file still has the marks git leaves where two changes met
+fn has_marks(p: &Path) -> bool {
+    std::fs::read(p).is_ok_and(|t| {
+        let at = |m: &[u8]| t.split(|b| *b == b'\n').any(|l| l.starts_with(m));
+        at(b"<<<<<<< ") && at(b">>>>>>> ")
+    })
+}
+
+fn named(ps: &[PathBuf]) -> String {
+    let n: Vec<String> = ps.iter().take(3).map(|p| format!("“{}”", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).collect();
+    if ps.len() > 3 { format!("{} and {} more", n.join(", "), ps.len() - 3) } else { n.join(", ") }
 }
 
 /// the git commands the menu has
@@ -238,23 +300,22 @@ impl Cmd {
         }
     }
 
-    pub fn argv(&self, root: &Path) -> Vec<Vec<String>> {
-        let rel = |ps: &[PathBuf]| ps.iter().map(|p| p.strip_prefix(root).unwrap_or(p).to_string_lossy().into_owned()).collect::<Vec<_>>();
-        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    pub fn argv(&self, root: &Path) -> Vec<Vec<OsString>> {
+        let v = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
         match self {
-            Cmd::Add(ps) => vec![[v(&["add", "--"]), rel(ps)].concat()],
+            Cmd::Add(ps) => vec![[v(&["add", "--"]), rel(root, ps)].concat()],
             Cmd::Commit { message, all } => {
                 let mut out = Vec::new();
                 if *all {
                     out.push(v(&["add", "--all"]));
                 }
-                out.push(vec!["commit".into(), "-m".into(), message.clone()]);
+                out.push(vec!["commit".into(), "-m".into(), message.into()]);
                 out
             }
             Cmd::Pull => vec![v(&["pull", "--ff-only"])],
             Cmd::Push => vec![v(&["push"])],
             // (run in its own steps: restore_keeping_new)
-            Cmd::Restore(ps) => vec![[v(&["restore", "--staged", "--"]), rel(ps)].concat()],
+            Cmd::Restore(ps) => vec![[v(&["restore", "--staged", "--"]), rel(root, ps)].concat()],
         }
     }
 }
@@ -267,6 +328,23 @@ pub fn start(ctx: &egui::Context, root: PathBuf, cmd: Cmd) -> crate::ops::JobRef
         }
         if let Cmd::Restore(ps) = &cmd {
             return restore_keeping_new(job, &root, ps);
+        }
+        // (adding everything settles a conflict as it stands, git's marks in the text and all:
+        // each one is settled on purpose first (#803))
+        match &cmd {
+            Cmd::Commit { .. } => {
+                let v = unsettled(&root, &[])?;
+                if !v.is_empty() {
+                    return Err(format!("Still in conflict: {}. Settle each one, then Add to the next commit", named(&v)));
+                }
+            }
+            Cmd::Add(ps) => {
+                let v: Vec<PathBuf> = unsettled(&root, ps)?.into_iter().filter(|p| has_marks(p)).collect();
+                if !v.is_empty() {
+                    return Err(format!("The marks git left (<<<<<<<) are still in {}", named(&v)));
+                }
+            }
+            _ => {}
         }
         for args in cmd.argv(&root) {
             let mut c = git(&root);
@@ -288,14 +366,18 @@ pub fn start(ctx: &egui::Context, root: PathBuf, cmd: Cmd) -> crate::ops::JobRef
 /// commit has them. `restore --source=HEAD --worktree` deleted a newly added file, which the
 /// question promises to leave alone (#257)
 fn restore_keeping_new(job: &crate::ops::Job, root: &Path, ps: &[PathBuf]) -> Result<(), String> {
-    let rel: Vec<String> = ps.iter().map(|p| p.strip_prefix(root).unwrap_or(p).to_string_lossy().into_owned()).collect();
+    // (a renamed one: its old name comes back as well, or it stayed "to be deleted" (#805))
+    let st = git(root).args(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all"]).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).ok_or("Couldn't ask git what changed")?;
+    let mut all = ps.to_vec();
+    all.extend(parse(root, &st.stdout).renamed.into_iter().filter(|(now, _)| ps.iter().any(|p| now.starts_with(p))).map(|r| r.1));
+    let rel = rel(root, &all);
     let mut c = git(root);
     c.args(["restore", "--staged", "--"]).args(&rel);
     crate::ops::run(job, &mut c, |l| job.note(l))?;
     // (only what git still knows (tracked) is put back: an untracked one alone matched nothing)
     let out = git(root).args(["ls-files", "-z", "--"]).args(&rel).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
-    let tracked: Vec<String> = out.stdout.split(|b| *b == 0).filter(|x| !x.is_empty()).map(|x| String::from_utf8_lossy(x).into_owned()).collect();
-    let keep: Vec<&String> = rel.iter().filter(|r| tracked.iter().any(|t| t == *r || r.is_empty() || r.as_str() == "." || t.starts_with(&format!("{}/", r.trim_end_matches('/'))))).collect();
+    let tracked: Vec<PathBuf> = out.stdout.split(|b| *b == 0).filter(|x| !x.is_empty()).map(|x| PathBuf::from(bytes(x))).collect();
+    let keep: Vec<&OsString> = rel.iter().filter(|r| r.as_os_str() == "." || tracked.iter().any(|t| t.starts_with(r))).collect();
     if keep.is_empty() {
         return Ok(());
     }
@@ -425,6 +507,114 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.join("dir/old.txt")).unwrap(), "committed");
         assert_eq!(std::fs::read_to_string(d.join("dir/new.txt")).unwrap(), "new work");
         assert_eq!(std::fs::read_to_string(d.join("alone.txt")).unwrap(), "new too");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a repo of its own with one commit of these files
+    fn made(tag: &str, files: &[&str]) -> Option<(PathBuf, impl Fn(&[&str]) -> bool + use<>)> {
+        if !crate::util::has("git") {
+            return None;
+        }
+        let d = std::env::temp_dir().join(format!("strata-git-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let at = d.clone();
+        let g = move |args: &[&str]| Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-C"]).arg(&at).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap().status.success();
+        assert!(g(&["init", "-q", "-b", "main"]));
+        assert!(g(&["config", "user.name", "t"]) && g(&["config", "user.email", "t@t"]) && g(&["config", "commit.gpgsign", "false"]));
+        for f in files {
+            std::fs::write(d.join(f), "committed").unwrap();
+        }
+        assert!(g(&["add", "."]) && g(&["commit", "-q", "-m", "one"]));
+        Some((d, g))
+    }
+
+    fn done(d: &Path, cmd: Cmd) -> Option<String> {
+        let j = start(&egui::Context::default(), d.to_path_buf(), cmd);
+        for _ in 0..1000 {
+            if j.finished.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(j.finished.load(std::sync::atomic::Ordering::SeqCst));
+        let e = j.error.lock().unwrap().clone();
+        e
+    }
+
+    /// a name with ? or * in it is that file only (#802)
+    #[test]
+    fn a_name_is_never_a_pattern() {
+        let Some((d, _)) = made("wild", &["take?.txt", "take1.txt"]) else { return };
+        for f in ["take?.txt", "take1.txt"] {
+            std::fs::write(d.join(f), "my edit").unwrap();
+        }
+        assert_eq!(done(&d, Cmd::Restore(vec![d.join("take?.txt")])), None);
+        assert_eq!(std::fs::read_to_string(d.join("take?.txt")).unwrap(), "committed");
+        assert_eq!(std::fs::read_to_string(d.join("take1.txt")).unwrap(), "my edit");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a file two changes met in isn't committed with git's marks in it (#803)
+    #[test]
+    fn a_conflict_is_never_committed_by_itself() {
+        let Some((d, g)) = made("met", &["a.txt"]) else { return };
+        assert!(g(&["checkout", "-q", "-b", "other"]));
+        std::fs::write(d.join("a.txt"), "theirs\n").unwrap();
+        assert!(g(&["commit", "-qam", "theirs"]) && g(&["checkout", "-q", "main"]));
+        std::fs::write(d.join("a.txt"), "ours\n").unwrap();
+        assert!(g(&["commit", "-qam", "ours"]) && !g(&["merge", "-q", "other"]));
+        let commit = || done(&d, Cmd::Commit { message: "x".into(), all: true });
+        assert!(commit().is_some_and(|e| e.contains("a.txt")));
+        assert!(done(&d, Cmd::Add(vec![d.join("a.txt")])).is_some_and(|e| e.contains("a.txt")), "its marks are still there");
+        assert!(read(&d).unwrap().states.values().any(|s| *s == State::Conflict), "still in conflict");
+        std::fs::write(d.join("a.txt"), "both\n").unwrap();
+        assert_eq!(done(&d, Cmd::Add(vec![d.join("a.txt")])), None);
+        assert_eq!(commit(), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// "project " isn't its neighbour "project" (#804)
+    #[test]
+    fn a_folder_ending_in_a_space_is_itself() {
+        let Some((d, _)) = made("space", &["a.txt"]) else { return };
+        for n in ["project", "project "] {
+            std::fs::create_dir(d.join(n)).unwrap();
+            assert!(git(&d.join(n)).args(["init", "-q"]).status().unwrap().success());
+        }
+        assert_eq!(read(&d.join("project ")).unwrap().root.file_name().unwrap(), "project ");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a staged rename taken back: the old name is there again, nothing left to be deleted (#805)
+    #[test]
+    fn a_rename_taken_back() {
+        let Some((d, g)) = made("ren", &["old.txt"]) else { return };
+        assert!(g(&["mv", "old.txt", "new.txt"]));
+        assert_eq!(done(&d, Cmd::Restore(vec![d.join("new.txt")])), None);
+        assert_eq!(std::fs::read_to_string(d.join("old.txt")).unwrap(), "committed");
+        let r = read(&d).unwrap();
+        assert_eq!(r.files, [(d.join("new.txt"), State::New, false)], "the new one is kept, as any new file");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a commit waits for a reading begun after it was asked for (#806)
+    #[test]
+    fn a_commit_waits_for_its_own_reading() {
+        let Some((d, _)) = made("wait", &["a.txt"]) else { return };
+        let mut r = Repos::new(&egui::Context::default());
+        r.ask(&d, true);
+        let n = r.ask_now(&d);
+        assert_eq!(n, 2);
+        let begun = std::time::Instant::now();
+        while !r.read_since(&d, n) && begun.elapsed().as_secs() < 20 {
+            r.poll();
+            if r.read.get(&d) == Some(&1) {
+                assert!(!r.read_since(&d, n), "the older one isn't it");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(r.read_since(&d, n));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

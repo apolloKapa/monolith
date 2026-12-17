@@ -273,10 +273,13 @@ Pictures and live wallpapers (videos and GIFs) from `~/Pictures/Wallpapers` (liv
 | Ctrl+C | copy |
 | E | edit |
 | P | pin it on screen |
-| T | read the text (tesseract) |
+| T | copy the text in the picture |
+| L | translate it, drawn over the picture |
 | Q | scan a QR code |
 | Tab | switch to video and record the area |
 | Esc | cancel |
+
+**Text and Translate** read Latin letters, Chinese, Japanese, Korean, Cyrillic, Greek, Arabic, Hindi and Thai. The reader is downloaded the first time it's used (31 MB, and about 8 to 13 MB for each further script) and runs on your PC. Translate sends the text it read, never the picture, to Google's translator; with Ollama picked in Settings → Screenshots a model on your PC translates instead and nothing leaves it.
 
 After a shot a **preview card** comes up in a corner (edit, copy, pin, open the folder, delete). **The editor** is Monolith's own (pen, highlighter, line, arrow, box, oval, text, numbered steps, pixelate, crop, undo and redo; saved at full size), or Satty / Swappy if you prefer. **Pinned shots** float over your windows: drag to move, scroll to make them see-through, double-click to let go. Which tools the menu shows, the file type (PNG, JPEG, WebP) and copying on save are in Settings → Screenshots.
 
@@ -548,5 +551,7 @@ Monolith's earlier versions were a fork of [Serpantinum](https://github.com/ilya
 The YAMIS icon pack (`config/icons/YAMIS`, "yet another monochrome icon set") is by [Dirn](https://bitbucket.org/dirn-typo/yet-another-monochrome-icon-set), licensed under the GNU GPL-3.0, and ships unchanged.
 
 The emoji search's short names and tags (`:sob:`, `:thumbsup:`) come from GitHub's [gemoji](https://github.com/github/gemoji) (MIT license); the emoji list itself is generated from Unicode's `emoji-test.txt` (`tools/make_emoji.py`).
+
+The capture menu's text reader uses the [PP-OCR](https://github.com/PaddlePaddle/PaddleOCR) models by the PaddlePaddle authors (Apache License 2.0), downloaded from their Hugging Face pages at first use; their letter lists are in `monolith/native/bar/src/ocr`.
 
 The login screen theme is based on [Qylock](https://github.com/Darkkal44/qylock) by Darkkal44, licensed under the GNU GPL-3.0.

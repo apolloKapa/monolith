@@ -224,10 +224,25 @@ pub fn numbered(name: &std::ffi::OsStr, n: u32) -> std::ffi::OsString {
         Some(a) => (&b[..a], &b[a..]),
         None => (b, &b[b.len()..]),
     };
-    let mut out = stem.to_vec();
+    // (never longer than a name may be: the name itself is cut, its number and ending kept (#774))
+    let tail = format!(" ({n})").len() + ext.len();
+    let mut end = stem.len().min(255usize.saturating_sub(tail));
+    while end < stem.len() && end > 0 && (stem[end] & 0xC0) == 0x80 {
+        end -= 1;
+    }
+    let mut out = stem[..end].to_vec();
     out.extend_from_slice(format!(" ({n})").as_bytes());
     out.extend_from_slice(ext);
     std::ffi::OsString::from_vec(out)
+}
+
+/// text cut to so many bytes, between two letters
+pub fn cut(s: &str, most: usize) -> &str {
+    let mut end = s.len().min(most);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 /// `unique` for a name as its bytes are
@@ -279,7 +294,8 @@ pub fn unique(dir: &Path, name: &str) -> PathBuf {
     }
     let (stem, ext) = split_ext(name);
     for n in 1..100_000 {
-        let cand = if ext.is_empty() { format!("{stem} ({n})") } else { format!("{stem} ({n}).{ext}") };
+        let tail = if ext.is_empty() { format!(" ({n})") } else { format!(" ({n}).{ext}") };
+        let cand = format!("{}{tail}", cut(stem, 255usize.saturating_sub(tail.len())));
         let p = dir.join(cand);
         if std::fs::symlink_metadata(&p).is_err() {
             return p;

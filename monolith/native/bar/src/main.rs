@@ -111,8 +111,12 @@ mod netpage;
 mod mediapage;
 mod notify;
 mod thrown;
+mod reader;
+mod translate;
 mod quick;
 mod quicktools;
+mod board;
+mod boardwin;
 mod quickdraw;
 mod finish;
 mod sound;
@@ -1236,7 +1240,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { SharePick(String), Goodbye(Option<String>), LockFx(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskIconUp, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), CaptureSave, WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings, Search(String),
+enum Ipc { Board(bool), SharePick(String), Goodbye(Option<String>), LockFx(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskIconUp, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), CaptureSave, WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings, Search(String),
     /// Alt+Tab where the desktop has no switcher of its own (`monolith msg alttab`, `… back`): a step
     AltTab(i32) }
 
@@ -1558,6 +1562,8 @@ struct App {
     /// while it's open, and the surface the keyboard is on
     xdg: Option<smithay_client_toolkit::shell::xdg::XdgShell>,
     editor: Option<EditWin>,
+    /// the whiteboard (boardwin.rs), and what was drawn over the apps with it
+    board: Option<boardwin::BoardWin>, board_ink: quickdraw::Sketch,
     kb_on: Option<wl_surface::WlSurface>,
     /// a menu's being opened by a key (the shell's IPC), not by a click on the bar
     by_key: bool,
@@ -1677,7 +1683,11 @@ struct App {
     levels_tx: channel::Sender<Vec<f32>>,
     started: Instant,
     lyrics: lyrics::Lyrics,
-    lyrics_tx: channel::Sender<lyrics::Lyrics>,
+    lyrics_tx: channel::Sender<lyrics::Told>,
+    /// the lookup the lyrics are waited from
+    lyrics_asked: lyrics::Asked,
+    /// how many times lyrics came in (the widgets go by it: another file can have as many lines)
+    lyrics_came: u32,
     /// when the media's position was read (it moves on from there while playing)
     media_at: Instant,
     /// where the player last said it was, and whether the shell counts the time itself (the player
@@ -1863,6 +1873,7 @@ fn main() {
     }
     // (every Settings page's rows as it lays them out: to hold against the old shell's pages)
     if args.get(1).map(String::as_str) == Some("rows") { prefs::dump_rows(); return; }
+    if args.get(1).map(String::as_str) == Some("read") { std::process::exit(reader::main(&args[2..])); }
     if args.get(1).map(String::as_str) == Some("livewall") { std::process::exit(livegpu::main(&args[2..])); }
     if args.get(1).map(String::as_str) == Some("check") { std::process::exit(check::run(args.iter().any(|a| a == "--json"))); }
     // (the screens as Settings → Displays reads them, as JSON: for a look from a terminal)
@@ -1923,7 +1934,7 @@ fn main() {
     let (auth_tx, auth_rx) = channel::channel::<bool>();
     let (thumb_tx, thumb_rx) = channel::channel::<wallpick::ThumbResult>();
     let (media_tx, media_rx) = channel::channel::<widgets::Media>();
-    let (lyrics_tx, lyrics_rx) = channel::channel::<lyrics::Lyrics>();
+    let (lyrics_tx, lyrics_rx) = channel::channel::<lyrics::Told>();
     // (another font for letters the shell's hasn't, read on a thread: draw::find_spares)
     let (spare_tx, spare_rx) = channel::channel::<(Vec<(char, Option<String>)>, Vec<(String, draw::SpareFont)>)>();
     let (levels_tx, levels_rx) = channel::channel::<Vec<f32>>();
@@ -2087,6 +2098,7 @@ fn main() {
         tip_wait: None,
         xdg: smithay_client_toolkit::shell::xdg::XdgShell::bind(&globals, &qh).ok(),
         editor: None,
+        board: None, board_ink: Default::default(),
         kb_on: None,
         by_key: false,
         bar_wheel: 0.0,
@@ -2173,6 +2185,8 @@ fn main() {
         started: Instant::now(),
         lyrics: lyrics::Lyrics::default(),
         lyrics_tx,
+        lyrics_asked: lyrics::Asked::default(),
+        lyrics_came: 0,
         media_at: Instant::now(),
         media_said: 0.0,
         media_own: false,
@@ -2361,6 +2375,9 @@ fn main() {
             app.draw_widgets();
             app.refresh();
             if app.picker.is_some() { app.draw_picker(); }
+            // (the capture menu: a translation waiting for its letters, the list of languages)
+            app.capture_translated();
+            if let Some(c) = &mut app.capture { for s in &mut c.surfs { s.drawn.clear(); } app.capture_tick(); app.draw_capture(); }
             // (and what else is open with text in it: the launchers' lists (a copied line in
             // Japanese came out blank until the list was opened again), the notifications, the hub,
             // Settings)
@@ -2372,11 +2389,18 @@ fn main() {
         }
     }).expect("spare fonts source");
     ev.handle().insert_source(lyrics_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(l) = e { if l.key == app.lyrics.key {
+        if let channel::Event::Msg(lyrics::Told::Picked(m)) = e {
+            // (a file picked: looked for anew, with it, unless another song is playing by now; the
+            // choice is kept for when that one plays again)
+            if lyrics::key_of(&m) == app.lyrics.key { let len = app.media.len; app.lyrics_ask(&widgets::Media { len, ..m }); }
+        } else if let channel::Event::Msg(lyrics::Told::Found(n, l)) = e { if app.lyrics_asked.current(n) && l.key == app.lyrics.key {
+            // (asked once more, for the song's length, and no answer this time: what was found stays)
+            if l.state == lyrics::State::Missing && l.unheard && app.lyrics.state == lyrics::State::Ok { return; }
             // (the fonts for all its words asked for now, on their thread: a line in another
             // script has them by the time it comes)
             let all: String = l.lines.iter().map(|x| x.1.as_str()).chain(std::iter::once(l.plain.as_str())).collect();
             app.painter.want_for(&all);
+            app.lyrics_came += 1;
             app.lyrics = l; app.draw_widgets();
         } }
     }).expect("lyrics source");
@@ -2609,6 +2633,8 @@ fn main() {
                 "widgets" | "widgets desktop" => Ipc::WidEdit(false),
                 "widgets lock" => Ipc::WidEdit(true),
                 "record" => Ipc::Record,
+                // (`monolith whiteboard [over]`: over your apps this time)
+                "whiteboard" => Ipc::Board(false), "whiteboard over" => Ipc::Board(true),
                 "welcome" => Ipc::Welcome,
                 "alttab" => Ipc::AltTab(1), "alttab back" => Ipc::AltTab(-1),
                 "dock edit" | "taskbar edit" => Ipc::DockEdit,
@@ -2657,6 +2683,7 @@ fn main() {
             if let Ipc::Lock = m { app.lock_now(); return; }
             if let Ipc::PinFile(f) = &m { app.pin_file(f); return; }
             if let Ipc::EditFile(f) = &m { if std::path::Path::new(f).is_file() { capture::edit_file(f.clone(), None); } return; }
+            if let Ipc::Board(over) = m { if app.lock.is_none() { app.toggle_board(over); } return; }
             if let Ipc::Record = m { app.toggle_recording(); return; }
             if let Ipc::Goodbye(st) = &m { if app.lock.is_none() { app.goodbye_preview(st.as_deref().map(goodbye::Style::from)); } return; }
             if let Ipc::LockFx(n) = &m { app.lock_preview(n.as_deref()); return; }
@@ -2972,6 +2999,8 @@ fn main() {
             // a core dump each time and a "keeps stopping" warning after three (#2). 75: monolith's
             // keeper starts it again at once while the compositor is there)
             eprintln!("dispatch: {e:?}");
+            // (the screen time since the last save: up to a minute of it was lost here (#797))
+            app.wellbeing.save();
             std::process::exit(75);
         }
         // (letters the shell's font hasn't, wanted in this round's drawing: their fonts found and
@@ -2991,6 +3020,7 @@ fn main() {
         if !app.typing_on && typed::moving() { app.typing_kick(); }
         if let Some(error) = conn.backend().last_error() {
             eprintln!("Monolith lost its Wayland connection: {error}");
+            app.wellbeing.save();
             std::process::exit(1);
         }
     }
@@ -3042,6 +3072,71 @@ fn frame_k(raw: f32, spec: &island::Spec) -> f32 {
     a + (1.0 - a) * raw
 }
 
+/// a drawing's picture on the clipboard, and kept in `dir` too (`save`)
+fn drawing_out(png: Vec<u8>, save: bool, dir: String) {
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let mut copied = false;
+        if let Ok(mut c) = std::process::Command::new("wl-copy").args(["-t", "image/png"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+            if let Some(mut i) = c.stdin.take() { copied = i.write_all(&png).is_ok(); }
+            copied = c.wait().is_ok_and(|s| s.success()) && copied;
+        }
+        let say = |title: &str, body: &str| crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-t", "2500", title, body]).spawn());
+        if save {
+            let home = std::env::var("HOME").unwrap_or_default();
+            let _ = std::fs::create_dir_all(&dir);
+            let when = std::process::Command::new("date").arg("+%Y-%m-%d %H.%M.%S").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            // (a name of its own, made only if it isn't there: two saves in one second wrote the
+            // second over the first (#67))
+            let f = capture::free_name(format!("{dir}/Drawing {when}.png"));
+            let short = f.replacen(&home, "~", 1);
+            let body = if copied { i18n::trf("{} (copied too)", &[&short]) } else { short };
+            let wrote = std::fs::OpenOptions::new().write(true).create_new(true).open(&f).and_then(|mut o| o.write_all(&png)).is_ok();
+            // (the shutter only when it was saved: it played at the click, saved or not (#69))
+            if wrote { sounds::play("shutter"); say(i18n::tr("Drawing saved"), &body); } else { say(i18n::tr("The drawing wasn't saved"), &dir); }
+        } else if copied { sounds::play("click"); say(i18n::tr("Drawing copied"), i18n::tr("Paste it anywhere as a picture")); }
+        else { say(i18n::tr("The drawing wasn't copied"), i18n::tr("Install wl-clipboard to copy pictures")); }
+    });
+}
+
+/// the pictures on the clipboard, each in a file of the drawings' own (on a thread: it waits)
+fn clip_pictures() -> Vec<String> {
+    let dir = quickdraw::pics_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let stamp = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let run = |args: &[&str]| std::process::Command::new("wl-paste").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
+    let types = run(&["--list-types"]).map(|o| String::from_utf8_lossy(&o).to_string()).unwrap_or_default();
+    let has = |t: &str| types.lines().any(|l| l.trim() == t);
+    let mut files: Vec<String> = Vec::new();
+    for t in ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"] {
+        if !has(t) { continue; }
+        if let Some(bytes) = run(&["-n", "-t", t]).filter(|b| !b.is_empty()) {
+            let f = format!("{dir}/{}.{}", stamp(), &t[6..]);
+            if std::fs::write(&f, bytes).is_ok() { files.push(f); }
+        }
+        break;
+    }
+    if files.is_empty() && has("text/uri-list") {
+        let list = run(&["-n", "-t", "text/uri-list"]).map(|o| String::from_utf8_lossy(&o).to_string()).unwrap_or_default();
+        for line in list.lines().filter_map(|l| l.trim().strip_prefix("file://")).take(8) {
+            // (percent signs undone: a file's name as it is)
+            let (mut bytes, raw, mut i) = (Vec::new(), line.as_bytes(), 0);
+            while i < raw.len() {
+                if raw[i] == b'%' && i + 2 < raw.len() && line.is_char_boundary(i + 1) && line.is_char_boundary(i + 3) { if let Ok(v) = u8::from_str_radix(&line[i + 1..i + 3], 16) { bytes.push(v); i += 3; continue; } }
+                bytes.push(raw[i]); i += 1;
+            }
+            let path = String::from_utf8_lossy(&bytes).to_string();
+            let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"].contains(&ext.as_str()) { continue; }
+            let f = format!("{dir}/{}.{ext}", stamp());
+            if std::fs::copy(&path, &f).is_ok() { files.push(f); }
+        }
+    }
+    // (read here, off the shell's own thread: a big photo takes a moment)
+    files.retain(|f| { let ok = quickdraw::pic_readable(f); if !ok { let _ = std::fs::remove_file(f); } ok });
+    files
+}
+
 fn ease_out(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3) }
 
 impl App {
@@ -3050,7 +3145,7 @@ impl App {
         self.hub.as_ref().is_some_and(|h| h.p.closing.is_none()) || self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none())
             || self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.picker.as_ref().is_some_and(|p| p.p.closing.is_none())
             || self.appimg_win.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.dock_pick.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.share_pick.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.menu.is_some() || self.notelist.is_some() || self.sysdrop.is_some() || self.sound.is_some()
-            || self.welcome.is_some() || self.widedit.is_some()
+            || self.welcome.is_some() || self.widedit.is_some() || self.board.as_ref().is_some_and(|w| w.closing.is_none() && !w.b.through)
     }
 
     /// Smooth sailing's part `a`..`b` (of the whole, 0..1) now, eased: 1 when it isn't playing
@@ -3172,8 +3267,8 @@ impl App {
             for (h, _) in &alive { let app = if h.app.is_empty() { "An app".to_string() } else { h.app.clone() }; match per.iter_mut().find(|p| p.0 == app) { Some(p) => p.1 += 1, None => per.push((app, 1)) } }
             let body = per.iter().map(|(a, c)| if *c > 1 { format!("{a} ({c})") } else { a.clone() }).collect::<Vec<_>>().join(", ");
             static SUMMARY_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX - 1000);
-            notify::Note { id: SUMMARY_ID.fetch_add(1, Ordering::Relaxed), app: "Monolith".into(), summary: format!("{} notifications while you were in fullscreen", alive.len()),
-                body: format!("{body}. They're in the notification list."), actions: Vec::new(), critical: false, quiet: true, icon: String::new(),
+            notify::Note { id: SUMMARY_ID.fetch_add(1, Ordering::Relaxed), app: "Monolith".into(), summary: i18n::trf("{} notifications while you were in fullscreen", &[&alive.len()]),
+                body: format!("{body}. {}", i18n::tr("They're in the notification list.")), actions: Vec::new(), critical: false, quiet: true, icon: String::new(),
                 expires: Some(Instant::now() + Duration::from_millis(5000)), born: Instant::now() }
         };
         notify::forget(n.id);
@@ -7111,7 +7206,7 @@ impl App {
             VolIcon => { sound::act(vec!["set-sink-mute".into(), "@DEFAULT_SINK@".into(), "toggle".into()]); }
             Balance => { if let Some(n) = h.mp_sound.sink.clone() { let b = frac as f64 * 2.0 - 1.0; balance::set(&n, if (frac - 0.5).abs() < 0.03 { 0.0 } else { b }); } }
             BalIcon => { if let Some(n) = h.mp_sound.sink.clone() { balance::set(&n, 0.0); } }
-            PickLyrics => { let (m, tx) = (self.media.clone(), self.lyrics_tx.clone()); std::thread::spawn(move || { if lyrics::pick(&m) { lyrics::fetch(&m, &mut |l| { let _ = tx.send(l); }); } }); }
+            PickLyrics => self.lyrics_pick(),
         }
         self.draw_hub();
     }
@@ -7867,9 +7962,26 @@ impl App {
     /// this song's lyrics looked for, unless they already are (or were)
     fn lyrics_look(&mut self, m: &widgets::Media) {
         let key = lyrics::key_of(m);
-        if key == self.lyrics.key { return; }
+        if key == self.lyrics.key {
+            // (its length known only now: looked for once more with it, what's shown staying till
+            // then. Not when they're from a file of yours: that's the one you want)
+            if !m.title.is_empty() && !self.lyrics.file && self.lyrics_asked.other_length(m.len) { self.lyrics_ask(m); }
+            return;
+        }
         self.lyrics = lyrics::Lyrics { key, state: if m.title.is_empty() { lyrics::State::None } else { lyrics::State::Loading }, ..Default::default() };
-        if !m.title.is_empty() { let (mm, tx) = (m.clone(), self.lyrics_tx.clone()); std::thread::spawn(move || { lyrics::fetch(&mm, &mut |l| { let _ = tx.send(l); }); }); }
+        self.lyrics_asked.song();
+        if !m.title.is_empty() { self.lyrics_ask(m); }
+    }
+    /// this song's lyrics looked for on a thread; what an earlier lookup still finds is left
+    fn lyrics_ask(&mut self, m: &widgets::Media) {
+        let n = self.lyrics_asked.ask(m.len);
+        let (m, tx) = (m.clone(), self.lyrics_tx.clone());
+        std::thread::spawn(move || { lyrics::fetch(&m, &mut |l| { let _ = tx.send(lyrics::Told::Found(n, l)); }); });
+    }
+    /// a lyrics file picked for the song playing, then shown
+    fn lyrics_pick(&self) {
+        let (m, tx) = (self.media.clone(), self.lyrics_tx.clone());
+        std::thread::spawn(move || { if lyrics::pick(&m) { let _ = tx.send(lyrics::Told::Picked(m)); } });
     }
 
     /// a screen recording: an area picked (slurp), then wf-recorder to ~/Videos/Recordings; again: stopped
@@ -9588,7 +9700,7 @@ impl App {
             layer.commit();
             surfs.push(CapSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), base: None, drawn: String::new() });
         }
-        let mut cap = capture::Cap { frozen, screen: String::new(), sel: None, kind: if video { capture::Kind::Video } else { capture::Kind::Photo }, mode: if screen { capture::Mode::Screen } else { capture::Mode::Region }, edit, drag: None, hover: None, focused: focused.clone(), tools: prefs::multi_on(&prefs::load(), "capture.tools") };
+        let mut cap = capture::Cap { frozen, screen: String::new(), sel: None, kind: if video { capture::Kind::Video } else { capture::Kind::Photo }, mode: if screen { capture::Mode::Screen } else { capture::Mode::Region }, edit, drag: None, hover: None, focused: focused.clone(), tools: prefs::multi_on(&prefs::load(), "capture.tools"), tr: None, langs: false, ticking: false };
         if screen { cap.screen = focused; }
         self.capture = Some(CapWin { cap, surfs });
     }
@@ -9657,10 +9769,13 @@ impl App {
             return;
         }
         let shot = c.cap.crop();
+        // (Copy text with the translation up: that)
+        let words = c.cap.tr.as_ref().filter(|t| action == capture::Hit::Text && t.state == capture::TrState::Done).map(|t| t.text.clone());
         // (pinned: where it was taken, on that screen)
         let at = c.cap.area().map(|(f, a)| (f.name.clone(), a));
         self.close_capture();
         let Some(shot) = shot else { return };
+        if let Some(t) = words { capture::copy_words(t); return; }
         if action == capture::Hit::Pin {
             if let Some((screen, a)) = at { if let Some(o) = self.bars.iter().find(|b| b.name == screen).map(|b| b.output.clone()) { self.add_pin(shot, &o, Some((a[0], a[1])), a[2], a[3]); } }
             return;
@@ -9668,14 +9783,105 @@ impl App {
         capture::finish(shot, action, at.map(|a| a.0).unwrap_or_default());
     }
 
+    /// the area's text read and translated over it: to the language set, or to another one picked
+    /// from the list (kept; what was read already isn't read again)
+    fn capture_translate(&mut self, to: Option<&str>) {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let Some(c) = &mut self.capture else { return };
+        let live = c.cap.has_sel() || (c.cap.mode == capture::Mode::Screen && !c.cap.screen.is_empty());
+        let Some(shot) = c.cap.crop_plain().filter(|_| live && c.cap.kind == capture::Kind::Photo) else { return };
+        if let Some(t) = to { settings::write("capture.translateTo", serde_json::json!(t)); }
+        let v = prefs::load();
+        let to = to.map(String::from).unwrap_or_else(|| translate::target(&v));
+        let known = c.cap.tr.take().map(|t| t.lines).filter(|l| !l.is_empty());
+        let id = N.fetch_add(1, Ordering::Relaxed);
+        let note = i18n::tr(if known.is_some() { "Translating…" } else { "Reading the text…" }).to_string();
+        c.cap.tr = Some(capture::Tr { id, state: capture::TrState::Busy(note), lines: Vec::new(), waiting: None, from: String::new(), to: to.clone(), text: String::new(), img: None, shown: true, since: Instant::now() });
+        enum Msg { Note(String), Read(Vec<reader::Line>), Failed(String), Done(Vec<translate::Block>, Vec<String>, String) }
+        let (tx, rx) = calloop::channel::channel::<Msg>();
+        let pic = shot;
+        std::thread::spawn(move || {
+            let lines = match known { Some(l) => l, None => {
+                let say = |now: u32, all: u32| { let _ = tx.send(Msg::Note(i18n::trf("Getting the text reader, only this once: {} of {} MB", &[&now, &all]))); };
+                match reader::read(&pic, &say) {
+                    Err(e) => { let _ = tx.send(Msg::Failed(e)); return; }
+                    Ok(l) if l.is_empty() => { let _ = tx.send(Msg::Failed(i18n::tr("No text found").into())); return; }
+                    Ok(l) => l,
+                }
+            } };
+            let _ = tx.send(Msg::Read(lines.clone()));
+            let blocks = translate::blocks(&lines);
+            let texts: Vec<String> = blocks.iter().map(|b| b.text.clone()).collect();
+            let _ = tx.send(match translate::translate(&texts, &to, &v) { Ok((out, from)) => Msg::Done(blocks, out, from), Err(e) => Msg::Failed(e) });
+        });
+        let _ = self.handle.insert_source(rx, move |e, _, app: &mut App| {
+            let calloop::channel::Event::Msg(m) = e else { return };
+            // (another one since, or the menu gone: not wanted any more)
+            let Some(t) = app.capture.as_mut().and_then(|c| c.cap.tr.as_mut()).filter(|t| t.id == id) else { return };
+            match m {
+                Msg::Note(n) => t.state = capture::TrState::Busy(n),
+                Msg::Read(l) => { t.lines = l; t.state = capture::TrState::Busy(i18n::tr("Translating…").into()); }
+                Msg::Failed(e) => t.state = capture::TrState::Failed(crate::secure::cap(e, 120)),
+                Msg::Done(blocks, out, from) => {
+                    t.text = out.join("\n");
+                    t.from = from;
+                    t.waiting = Some((blocks, out));
+                }
+            }
+            app.capture_translated();
+            app.capture_tick();
+            app.draw_capture();
+        });
+        self.capture_tick();
+        self.draw_capture();
+    }
+
+    /// the translation drawn into the picture, once every letter of it has a font
+    fn capture_translated(&mut self) {
+        let Some(c) = &mut self.capture else { return };
+        let Some(shot) = c.cap.tr.as_ref().filter(|t| t.waiting.is_some()).and_then(|_| c.cap.crop_plain()) else { return };
+        let Some(t) = &mut c.cap.tr else { return };
+        let Some((blocks, out)) = &t.waiting else { return };
+        for x in out { self.painter.want_for(x); }
+        if out.iter().any(|x| self.painter.waits_for(x)) { return; }
+        let px = translate::compose(&mut self.painter, &shot, blocks, out);
+        let mut bgr = px.data().to_vec();
+        for p in bgr.chunks_exact_mut(4) { p.swap(0, 2); }
+        t.img = Some((px, bgr));
+        t.waiting = None;
+        t.state = capture::TrState::Done;
+        t.since = Instant::now();
+    }
+
+    /// the capture menu drawn again while its translation is on its way or coming in
+    fn capture_tick(&mut self) {
+        let Some(c) = &mut self.capture else { return };
+        if c.cap.ticking || !c.cap.tr.as_ref().is_some_and(|t| t.moving()) { return; }
+        c.cap.ticking = true;
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(16)), |_, _, app: &mut App| {
+            let Some(c) = &mut app.capture else { return TimeoutAction::Drop };
+            let more = c.cap.tr.as_ref().is_some_and(|t| t.moving());
+            c.cap.ticking = more;
+            // (working: 30 pictures a second are plenty for a band and a spinner)
+            let busy = c.cap.tr.as_ref().is_some_and(|t| matches!(t.state, capture::TrState::Busy(_)));
+            app.draw_capture();
+            if more { TimeoutAction::ToDuration(Duration::from_millis(if busy { 33 } else { 16 })) } else { TimeoutAction::Drop }
+        });
+    }
+
     fn press_capture(&mut self, hit: capture::Hit) {
         use capture::Hit::*;
         let Some(c) = &mut self.capture else { return };
         match hit {
             Photo => c.cap.kind = capture::Kind::Photo,
-            Video => c.cap.kind = capture::Kind::Video,
-            Region => { c.cap.mode = capture::Mode::Region; }
-            Screen => { c.cap.mode = capture::Mode::Screen; if c.cap.screen.is_empty() { c.cap.screen = c.cap.focused.clone(); } }
+            Video => { c.cap.kind = capture::Kind::Video; c.cap.tr = None; c.cap.langs = false; }
+            Translate => { self.capture_translate(None); return; }
+            Flip => if let Some(t) = &mut c.cap.tr { t.shown = !t.shown; t.since = Instant::now(); self.capture_tick(); },
+            Langs => c.cap.langs = !c.cap.langs,
+            To(i) => { c.cap.langs = false; if let Some(l) = translate::TO.get(i) { self.capture_translate(Some(l.0)); } return; }
+            Nothing => return,
+            Region => { c.cap.tr = None; c.cap.mode = capture::Mode::Region; }
+            Screen => { c.cap.tr = None; c.cap.mode = capture::Mode::Screen; if c.cap.screen.is_empty() { c.cap.screen = c.cap.focused.clone(); } }
             Close => { self.close_capture(); return; }
             a => { self.finish_capture(a); return; }
         }
@@ -9690,15 +9896,24 @@ impl App {
         let t = e.utf8.as_deref().unwrap_or("").to_lowercase();
         // (the key where that letter is on a US keyboard, when the layout in use types another:
         // Greek, Cyrillic…)
-        let t = if matches!(t.as_str(), "f" | "c" | "e" | "p" | "t" | "q") { t } else {
-            match e.raw_code { 33 => "f", 46 => "c", 18 => "e", 25 => "p", 20 => "t", 16 => "q", _ => t.as_str() }.to_string()
+        let t = if matches!(t.as_str(), "f" | "c" | "e" | "p" | "t" | "q" | "l" | "o") { t } else {
+            match e.raw_code { 33 => "f", 46 => "c", 18 => "e", 25 => "p", 20 => "t", 16 => "q", 38 => "l", 24 => "o", _ => t.as_str() }.to_string()
         };
         match e.keysym {
+            // (a step back at a time: the list of languages, the translation, the menu)
+            Keysym::Escape if c.cap.langs => c.cap.langs = false,
+            Keysym::Escape if c.cap.tr.is_some() => c.cap.tr = None,
             Keysym::Escape => { self.close_capture(); return; }
             Keysym::Return | Keysym::KP_Enter => { let a = if !photo { Hit::Record } else if c.cap.edit { Hit::Edit } else { Hit::Save }; self.finish_capture(a); return; }
-            Keysym::Tab => { c.cap.kind = if photo { capture::Kind::Video } else { capture::Kind::Photo }; }
+            Keysym::Tab => { c.cap.tr = None; c.cap.langs = false; c.cap.kind = if photo { capture::Kind::Video } else { capture::Kind::Photo }; }
             _ => match t.as_str() {
-                "f" => { c.cap.mode = if c.cap.mode == capture::Mode::Screen { capture::Mode::Region } else { capture::Mode::Screen }; if c.cap.screen.is_empty() { c.cap.screen = c.cap.focused.clone(); } }
+                "l" if photo => {
+                    let done = c.cap.tr.as_ref().is_some_and(|t| t.state == capture::TrState::Done);
+                    if done { self.press_capture(Hit::Langs); } else if c.cap.tools.iter().any(|x| x == "translate") { self.press_capture(Hit::Translate); }
+                    return;
+                }
+                "o" if photo => { if c.cap.tr.as_ref().is_some_and(|t| t.state == capture::TrState::Done) { self.press_capture(Hit::Flip); } return; }
+                "f" => { c.cap.tr = None; c.cap.langs = false; c.cap.mode = if c.cap.mode == capture::Mode::Screen { capture::Mode::Region } else { capture::Mode::Screen }; if c.cap.screen.is_empty() { c.cap.screen = c.cap.focused.clone(); } }
                 // (a tool switched off loses its key too)
                 k @ ("c" | "e" | "p" | "t" | "q") if photo => {
                     let (tool, hit) = match k { "c" => ("copy", Hit::Copy), "e" => ("edit", Hit::Edit), "p" => ("pin", Hit::Pin), "t" => ("text", Hit::Text), _ => ("qr", Hit::Qr) };
@@ -11582,7 +11797,7 @@ impl App {
                     "appimages" => { self.close_settings(); if let Some(o) = out { self.toggle_appimages(&o); } return; }
                     "fastfetch.new" => pages::ff_run(vec!["new".into()]),
                     "ff.reload" => { pages::FF_FRESH.store(true, std::sync::atomic::Ordering::SeqCst); pages::ff_load(); }
-                    "quick.drawKeys.reset" => { settings::unset("quick.drawKeys"); }
+                    "whiteboard" => { self.close_settings(); self.toggle_board(false); return; }
                     "colours.edit" => { let on = pages::EDITING.load(std::sync::atomic::Ordering::Relaxed); pages::EDITING.store(!on, std::sync::atomic::Ordering::Relaxed); if let Some(w) = &mut self.settings_win { w.st.refresh(); } }
                     "colours.resetadjust" => {
                         if let Some((key, _, _)) = makepal::shell_dir().and_then(|d| makepal::editing(&prefs::load(), &d)) {
@@ -12153,7 +12368,7 @@ impl App {
         let (hms, _, _) = stats::clock_parts();
         let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
             // (and the cover, which may come a moment after the song's name: it's behind the words)
-            ("media", "lyrics" | "simpleLyrics" | "karaoke") => format!("{}|{:?}|{:?}|{:?}|{}|{words_in}|{:?}|{:?}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len(), w.spec.opts, self.media_art.as_ref().map(|a| &a.0)),
+            ("media", "lyrics" | "simpleLyrics" | "karaoke") => format!("{}|{:?}|{:?}|{:?}|{}|{words_in}|{:?}|{:?}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics_came, w.spec.opts, self.media_art.as_ref().map(|a| &a.0)),
             ("media", "round") => format!("{:?}|{:?}|{:?}|{:.2}", self.media.title, self.levels, self.media_art.is_some(), self.spin),
             ("visualizer", _) => format!("{:?}", w.vis_levels),
             ("media", "cover") => format!("{:?}|{:?}|{:?}", self.media.title, self.media.artist, self.media_art.as_ref().map(|a| &a.0)),
@@ -12692,8 +12907,8 @@ impl App {
                     let (title, body) = if !f.steam { ("Wallpaper Engine needs Steam", "Install Steam, then Wallpaper Engine in it. The video wallpapers you subscribe to show up in Live by themselves.".to_string()) }
                         else if !f.installed { ("Install Wallpaper Engine in Steam", "It never has to run here: Steam downloads the wallpapers you subscribe to, and the video ones show up in Live by themselves.".to_string()) }
                         else {
-                            let other = if f.other > 0 { format!(" {} of yours are scenes or web pages, which only Wallpaper Engine can play.", f.other) } else { String::new() };
-                            ("Subscribe to a video wallpaper", format!("It shows up in Live by itself once Steam has downloaded it. Only videos play here.{other}"))
+                            let other = if f.other > 0 { format!(" {}", i18n::trf("{} of yours are scenes or web pages, which only Wallpaper Engine can play.", &[&f.other])) } else { String::new() };
+                            ("Subscribe to a video wallpaper", format!("{}{other}", i18n::tr("It shows up in Live by itself once Steam has downloaded it. Only videos play here.")))
                         };
                     let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", "preferences-desktop-wallpaper", title, &body]).status();
                 });
@@ -12739,7 +12954,7 @@ impl App {
                     };
                     if to.exists() && !same(from, &to) { to = std::path::PathBuf::from(capture::free_name(to.to_string_lossy().to_string())); }
                     let ok = to.exists() || std::fs::copy(from, &to).is_ok();
-                    if !ok { wengine::notify("Couldn't add the video", &format!("It couldn't be copied into {d}")); return; }
+                    if !ok { wengine::notify("Couldn't add the video", &i18n::trf("It couldn't be copied into {}", &[&d])); return; }
                     wallpick::set(&to);
                     wallpick::redraw();
                 });
@@ -13519,6 +13734,7 @@ impl App {
         match id {
             1 => self.toggle_picker(&out),
             3 => self.start_widedit(false),
+            menu::BOARD => self.toggle_board(false),
             10 => self.open_settings(&out, "display"),
             4 => { nightlight::NightLight::toggle(); self.redraw_bars(); }
             5 => { self.awake = !self.awake; self.setup_idle(); self.redraw_bars(); }
@@ -13639,6 +13855,7 @@ impl App {
         let on = |l: &LayerSurface| l.wl_surface().id() == *id;
         let hand = CursorShape::Pointer;
         let shape = if self.moving.as_ref().is_some_and(|m| m.5) { CursorShape::Grabbing }
+        else if self.board.as_ref().is_some_and(|w| on(&w.layer)) { self.board_cursor(xf, yf) }
         else if let Some(b) = self.bars.iter().find(|b| on(&b.layer)) { if b.hits.iter().any(|(a, z, _)| x >= *a && x <= *z) { hand } else { CursorShape::Default } }
         else if let Some(d) = self.bars.iter().find_map(|b| b.dock.as_ref().filter(|d| on(&d.layer))) {
             // (a dock along a side: its hits are along it)
@@ -14323,7 +14540,10 @@ impl App {
                     let sk = &mut self.quick_tools.draw;
                     if pad {
                         let snap = sk.snap && sk.grid != "off";
-                        sk.press(x as f32 - hx, y as f32 - hy, if *button == 0x110 { 0 } else { 1 }, quickdraw::ink_name(sk.ink), snap);
+                        // (a tool only the whiteboard has: the pen here)
+                        if !quickdraw::TOOLS.iter().any(|t| t.0 == sk.tool) { sk.tool = "pen"; }
+                        let ink = sk.colour();
+                        sk.press(x as f32 - hx, y as f32 - hy, if *button == 0x110 { 0 } else { 1 }, &ink, snap);
                     } else if *button == 0x110 { sk.sliding = true; sk.size = (1.0 + ((x as f32 - hx) / hw).clamp(0.0, 1.0) * 39.0).round(); }
                 }
                 self.draw_quick(qi);
@@ -14657,6 +14877,7 @@ impl App {
                     let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(2550)), move |_, _, app: &mut App| { app.draw_quick(qi); TimeoutAction::Drop });
                 }
             }
+            Board => { self.toggle_board(false); return; }
             CopyDrawing | SaveDrawing => self.quick_draw_export(hit == SaveDrawing),
             PasteDrawing => self.quick_draw_paste(qi),
             Grid => { let next = match st.draw.grid.as_str() { "off" => "dots", "dots" => "lines", _ => "off" }; st.draw.grid = next.into(); settings::write("quick.drawGrid", next.into()); }
@@ -14679,31 +14900,9 @@ impl App {
     /// too (Save, Ctrl+S)
     fn quick_draw_export(&mut self, save: bool) {
         let (a, t, d, bg) = quicktools::real_tones(&self.painter);
+        self.quick_tools.draw.png_ready(&mut self.painter, (a, t, d));
         let Some(png) = self.quick_tools.draw.png(a, t, d, Some(bg)) else { return };
-        std::thread::spawn(move || {
-            use std::io::Write;
-            let mut copied = false;
-            if let Ok(mut c) = std::process::Command::new("wl-copy").args(["-t", "image/png"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
-                if let Some(mut i) = c.stdin.take() { copied = i.write_all(&png).is_ok(); }
-                copied = c.wait().is_ok_and(|s| s.success()) && copied;
-            }
-            let say = |title: &str, body: &str| crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-t", "2500", title, body]).spawn());
-            if save {
-                let home = std::env::var("HOME").unwrap_or_default();
-                let dir = format!("{home}/Pictures/Drawings");
-                let _ = std::fs::create_dir_all(&dir);
-                let when = std::process::Command::new("date").arg("+%Y-%m-%d %H.%M.%S").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-                // (a name of its own, made only if it isn't there: two saves in one second wrote the
-                // second over the first (#67))
-                let f = capture::free_name(format!("{dir}/Drawing {when}.png"));
-                let short = f.replacen(&home, "~", 1);
-                let body = if copied { i18n::trf("{} (copied too)", &[&short]) } else { short };
-                let wrote = std::fs::OpenOptions::new().write(true).create_new(true).open(&f).and_then(|mut o| o.write_all(&png)).is_ok();
-                // (the shutter only when it was saved: it played at the click, saved or not (#69))
-                if wrote { sounds::play("shutter"); say(i18n::tr("Drawing saved"), &body); } else { say(i18n::tr("The drawing wasn't saved"), &dir); }
-            } else if copied { sounds::play("click"); say(i18n::tr("Drawing copied"), i18n::tr("Paste it anywhere as a picture")); }
-            else { say(i18n::tr("The drawing wasn't copied"), i18n::tr("Install wl-clipboard to copy pictures")); }
-        });
+        drawing_out(png, save, board::opts().folder);
     }
 
     /// a picture on the clipboard (copied in a browser, a screenshot, picture files copied in a
@@ -14711,42 +14910,7 @@ impl App {
     fn quick_draw_paste(&mut self, qi: usize) {
         let Some((pw, ph)) = self.quick.get(qi).and_then(|q| q.bar.as_ref()).and_then(|b| b.tool_hits.iter().find(|h| h.4 == quicktools::Hit::Pad).map(|h| (h.2, h.3))) else { return };
         let (tx, rx) = calloop::channel::channel::<Vec<String>>();
-        std::thread::spawn(move || {
-            let dir = quickdraw::pics_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            let stamp = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-            let run = |args: &[&str]| std::process::Command::new("wl-paste").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
-            let types = run(&["--list-types"]).map(|o| String::from_utf8_lossy(&o).to_string()).unwrap_or_default();
-            let has = |t: &str| types.lines().any(|l| l.trim() == t);
-            let mut files: Vec<String> = Vec::new();
-            for t in ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"] {
-                if !has(t) { continue; }
-                if let Some(bytes) = run(&["-n", "-t", t]).filter(|b| !b.is_empty()) {
-                    let f = format!("{dir}/{}.{}", stamp(), &t[6..]);
-                    if std::fs::write(&f, bytes).is_ok() { files.push(f); }
-                }
-                break;
-            }
-            if files.is_empty() && has("text/uri-list") {
-                let list = run(&["-n", "-t", "text/uri-list"]).map(|o| String::from_utf8_lossy(&o).to_string()).unwrap_or_default();
-                for line in list.lines().filter_map(|l| l.trim().strip_prefix("file://")).take(8) {
-                    // (percent signs undone: a file's name as it is)
-                    let (mut bytes, raw, mut i) = (Vec::new(), line.as_bytes(), 0);
-                    while i < raw.len() {
-                        if raw[i] == b'%' && i + 2 < raw.len() && line.is_char_boundary(i + 1) && line.is_char_boundary(i + 3) { if let Ok(v) = u8::from_str_radix(&line[i + 1..i + 3], 16) { bytes.push(v); i += 3; continue; } }
-                        bytes.push(raw[i]); i += 1;
-                    }
-                    let path = String::from_utf8_lossy(&bytes).to_string();
-                    let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-                    if !["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"].contains(&ext.as_str()) { continue; }
-                    let f = format!("{dir}/{}.{ext}", stamp());
-                    if std::fs::copy(&path, &f).is_ok() { files.push(f); }
-                }
-            }
-            // (read here, off the shell's own thread: a big photo takes a moment)
-            files.retain(|f| { let ok = quickdraw::pic_readable(f); if !ok { let _ = std::fs::remove_file(f); } ok });
-            let _ = tx.send(files);
-        });
+        std::thread::spawn(move || { let _ = tx.send(clip_pictures()); });
         let _ = self.handle.insert_source(rx, move |e, _, app: &mut App| {
             let calloop::channel::Event::Msg(files) = e else { return };
             if files.is_empty() {
@@ -14756,7 +14920,7 @@ impl App {
                 return;
             }
             for f in &files { if let Some((iw, ih)) = quickdraw::pic_size(f) { app.quick_tools.draw.add_picture(f, iw, ih, pw, ph); } }
-            app.quick_tools.draw.tidy_pictures();
+            app.quick_tools.draw.tidy_pictures(&app.board_ink);
             sounds::play("click");
             app.quick_gen += 1;
             app.draw_quick(qi);
@@ -15435,6 +15599,7 @@ impl CompositorHandler for App {
             self.bars[i].drawn.clear();
             self.draw(i);
         }
+        if let Some(w) = self.board.as_mut().filter(|w| w.layer.wl_surface() == surface) { if w.scale != factor.max(1) { w.scale = factor.max(1); self.draw_board(); } }
         if let Some(e) = self.editor.as_mut().filter(|e| e.win.wl_surface() == surface) { if e.scale != factor.max(1) { e.scale = factor.max(1); self.draw_editor(); } }
     }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
@@ -15506,6 +15671,7 @@ impl App {
         else if self.shot_prev.as_ref().is_some_and(|w| w.layer.wl_surface() == surface) { self.draw_shot(); }
         else if self.tip.as_ref().is_some_and(|w| w.layer.wl_surface() == surface) { self.draw_tip(); }
         else if self.editor.as_ref().is_some_and(|w| w.win.wl_surface() == surface) { self.draw_editor(); }
+        else if self.board_is(surface) { self.draw_board(); }
         else if self.widedit.as_ref().is_some_and(|we| we.surfs.iter().any(|sf| sf.layer.wl_surface() == surface)) { self.draw_widedit_on(Some(surface)); }
         else if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface() == surface) {
             // (arranging with nothing sliding: the wiggle alone, 30 frames a second is plenty)
@@ -16008,6 +16174,7 @@ impl LayerShellHandler for App {
         if self.share_pick.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.share_pick = None; }
         if self.shot_prev.as_ref().is_some_and(|w| &w.layer == layer) { self.shot_prev = None; }
         if self.tip.as_ref().is_some_and(|w| &w.layer == layer) { self.tip = None; }
+        if self.board.as_ref().is_some_and(|w| &w.layer == layer) { self.board_gone(); }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
         // (a frame configured again, with nothing changed: nothing done. Some compositors (mango)
@@ -16205,6 +16372,7 @@ impl LayerShellHandler for App {
         if let Some(we) = &mut self.widedit {
             if let Some(d) = we.veil.iter_mut().find(|d| &d.layer == layer) { d.size = c.new_size; d.configured = true; we.veil_a = -1.0; self.widedit_dirty(None); return; }
         }
+        if self.board_size(layer, c.new_size) { return; }
         if let Some(f) = self.frame_parts.iter_mut().find(|f| &f.layer == layer) { f.size = c.new_size; f.configured = true; f.drawn.clear(); self.draw_frame(); return; }
         if let Some(we) = &mut self.widedit {
             if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; sf.dirty = true; self.draw_widedit(); return; }
@@ -16348,6 +16516,7 @@ impl App {
         }
         // (the editor's window has the keyboard: its keys)
         else if self.editor.as_ref().is_some_and(|w| self.kb_on.as_ref() == Some(w.win.wl_surface())) { self.editor_key(&e); }
+        else if self.kb_on.clone().is_some_and(|s| self.board_is(&s)) { self.board_key(&e); }
         else if self.quick.iter().any(|q| q.bar.as_ref().is_some_and(|b| self.kb_on.as_ref() == Some(b.layer.wl_surface()))) { self.quick_key(&e); }
         else if self.welcome.is_some() { self.welcome_key(&e); }
         else if self.widedit.as_ref().is_some_and(|w| !w.closing) { self.widedit_key(&e); }
@@ -16373,6 +16542,8 @@ impl App {
         if self.lock.is_some() { if e.keysym == Keysym::BackSpace { self.lock_key(&e); } }
         else if self.icon_renaming() { if matches!(e.keysym, Keysym::BackSpace | Keysym::Delete | Keysym::Left | Keysym::Right) || e.utf8.is_some() { self.icon_rename_key(&e); } }
         else if self.editor.as_ref().is_some_and(|w| self.kb_on.as_ref() == Some(w.win.wl_surface())) { if e.keysym == Keysym::BackSpace || self.editor.as_ref().is_some_and(|w| w.ed.editing.is_some()) { self.editor_key(&e); } }
+        // (the whiteboard: letters while writing, the arrows moving what's picked up, undo held)
+        else if self.kb_on.clone().is_some_and(|s| self.board_is(&s)) { if texty || matches!(e.keysym, Keysym::Up | Keysym::Down) { self.board_key(&e); } }
         else if self.picker.is_some() { if !matches!(e.keysym, Keysym::Left | Keysym::Right) || self.picker.as_ref().is_some_and(|p| !(p.st.tab == 0 && p.st.flow) || p.st.online) { self.picker_key(&e); } }
         else if self.launcher.is_some() { self.launcher_key(&e); }
         else if self.polkit_win.is_some() { if texty { self.polkit_key(&e); } }
@@ -16725,6 +16896,7 @@ impl App {
             if let Some(i) = self.pins.iter().position(|p| p.layer.wl_surface().id() == id) { self.pin_pointer(i, e); continue; }
             if self.shot_prev.as_ref().is_some_and(|w| w.layer.wl_surface().id() == id) { self.shot_pointer(e); continue; }
             if self.editor.as_ref().is_some_and(|w| w.win.wl_surface().id() == id) { self.editor_pointer(e); continue; }
+            if self.board.as_ref().is_some_and(|w| w.layer.wl_surface().id() == id) { self.board_pointer(e); continue; }
             if let Some(i) = self.widedit.as_ref().and_then(|c| c.surfs.iter().position(|sf| sf.layer.wl_surface().id() == id)) {
                 self.widedit_pointer(i, e);
                 continue;
@@ -17119,10 +17291,7 @@ impl App {
                                 }
                             }
                             Some(faces::LOCK) => self.lock_now(),
-                            Some(faces::PICK) => {
-                                let (m, tx) = (self.media.clone(), self.lyrics_tx.clone());
-                                std::thread::spawn(move || { if lyrics::pick(&m) { lyrics::fetch(&m, &mut |l| { let _ = tx.send(l); }); } });
-                            }
+                            Some(faces::PICK) => self.lyrics_pick(),
                             Some(faces::SETTINGS) => { let out = self.widgets[wi].output.clone(); self.toggle_settings(&out); }
                             Some(id @ (faces::SLEEP | faces::REBOOT | faces::OFF)) => self.whold_start(wi, id),
                             // (the Apps widget: its app started)
@@ -17768,8 +17937,8 @@ pub fn put_into(files: &[std::path::PathBuf], dir: &std::path::Path, copy: bool)
         let to = dir.join(n);
         // (where it already is: nothing to do)
         if f.parent() == Some(dir) { continue; }
-        if dir.starts_with(f) { bad.push(format!("{name}: not into itself")); continue; }
-        if to.exists() || to.is_symlink() { bad.push(format!("{name}: there's one by that name there already")); continue; }
+        if dir.starts_with(f) { bad.push(i18n::trf("{}: not into itself", &[&name])); continue; }
+        if to.exists() || to.is_symlink() { bad.push(i18n::trf("{}: there's one by that name there already", &[&name])); continue; }
         let ok = if copy {
             std::process::Command::new("cp").args(["-a", "-n", "--"]).arg(f).arg(dir).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) && (to.exists() || to.is_symlink())
         } else if std::fs::rename(f, &to).is_ok() {

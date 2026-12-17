@@ -198,6 +198,13 @@ pub fn spec_of(it: &Value, w: f32, h: f32) -> Option<crate::widgets::Spec> {
         x: 0.0, y: 0.0, w: w.round().max(1.0) as u32, h: h.round().max(1.0) as u32, opts: it["opts"].clone(), dh: 0.0 })
 }
 
+/// a number picked from a list, as the settings keep it: a whole one as 120, not 120.0 (what reads
+/// minutes took that for nothing (#795)). None: not a number
+fn number(s: &str) -> Option<Value> {
+    let n = s.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    Some(if n.fract() == 0.0 && n.abs() < 1e15 { json!(n as i64) } else { json!(n) })
+}
+
 fn new_id(kind: &str, n: usize) -> String {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     format!("{}{ms:x}{n}", kind.chars().next().unwrap_or('w'))
@@ -435,7 +442,7 @@ impl Edit {
     pub fn set_opt(&mut self, i: usize, key: &str, v: Value) {
         if let Some(k) = key.strip_prefix("store:") {
             // (numbers kept as numbers: the goal's minutes, cava's)
-            let v = match v.as_str().map(|s| s.parse::<f64>()) { Some(Ok(n)) if k != "cava.source" && !k.ends_with(".user") && !k.ends_with("method") && !k.ends_with("channels") && !k.ends_with("monoOption") => json!(n), _ => v };
+            let v = match v.as_str() { Some(s) if k != "cava.source" && !k.ends_with(".user") && !k.ends_with("method") && !k.ends_with("channels") && !k.ends_with("monoOption") => number(s).unwrap_or(v), _ => v };
             crate::settings::write(k, v);
             self.touch(i);
             return;
@@ -970,6 +977,19 @@ mod edit_test {
         assert_eq!(x, 192.0);
         let (x, y) = e.place("A", None, false, 300.0, 100.0, 199.0, 703.0, true);
         assert_eq!((x, y), (199.0, 703.0));
+    }
+
+    #[test]
+    fn a_goal_picked_in_the_editor_is_a_goal() {
+        // (2 hours, "120" in the list, was written as 120.0 and read as no goal (#795))
+        use crate::settings::whole;
+        assert_eq!(number("120").unwrap().to_string(), "120");
+        assert_eq!(number("120").unwrap().as_u64(), Some(120));
+        assert_eq!(number("1.5"), Some(json!(1.5)));
+        assert_eq!((number("average"), number("nan")), (None, None));
+        // (the ones written that way before are read too)
+        assert_eq!([json!(120.0), json!(120), json!("120"), json!(0.0)].map(|v| whole(&v)), [Some(120), Some(120), Some(120), Some(0)]);
+        assert_eq!([json!(null), json!(-5.0), json!("soon")].map(|v| whole(&v)), [None, None, None]);
     }
 
     #[test]

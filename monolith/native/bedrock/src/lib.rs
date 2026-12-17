@@ -27,6 +27,11 @@ pub mod lock;
 pub mod screencopy;
 pub mod gamma;
 pub mod shell;
+pub mod started;
+#[cfg(feature = "xwayland")]
+pub mod xdrag;
+#[cfg(feature = "xwayland")]
+pub mod xout;
 pub mod state;
 #[cfg(feature = "udev")]
 pub mod udev;

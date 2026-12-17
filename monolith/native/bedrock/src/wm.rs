@@ -296,6 +296,8 @@ pub struct Wm {
     /// surfaces an app asked to bring forward with a token it was given for it (xdg-activation),
     /// not shown yet: they get the keys when they are (Desktop mode)
     pub activated: Vec<(smithay::reexports::wayland_server::backend::ObjectId, Instant)>,
+    /// programs that connected a moment ago (an app that runs only once, started again)
+    pub started: crate::started::Started,
     /// windows that opened without the keys (Desktop mode) and haven't had them since: the
     /// taskbar shows them as asking for you ("urgent")
     pub attention: Vec<u64>,
@@ -398,6 +400,7 @@ impl Wm {
             pointer_on: None,
             user_launch: None,
             activated: Vec::new(),
+            started: Default::default(),
             attention: Vec::new(),
             cycle: None,
             cycle_mods: (false, true, false),
@@ -598,6 +601,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     pub fn fixup_screens(&mut self) {
         let set: std::collections::BTreeMap<String, (i32, i32)> = self.wm.config.output.iter().filter_map(|(n, c)| c.position.map(|[x, y]| (n.clone(), (x, y)))).collect();
         crate::shell::fixup_positions_with(&mut self.space, &set);
+        crate::screencopy::screens_now(&self.outputs());
     }
 
     pub(crate) fn outputs(&self) -> Vec<Output> {
@@ -1052,6 +1056,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             self.wm.places.insert(o.name(), places);
         }
+        #[cfg(feature = "xwayland")]
+        self.menus_over_full();
         for w in self.space.elements().cloned().collect::<Vec<_>>() {
             let id = win_id(&w);
             // (X11's menus and tooltips aren't the layout's: left where they are)
@@ -1460,7 +1466,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
     /// each frame: the keys aren't left with something that's gone. A menu that had them closed
     /// (or hid, or no longer wants them), or they're with nothing at all: back to the focused window
-    fn focus_heal(&mut self) {
+    pub(crate) fn focus_heal(&mut self) {
         if self.is_locked() {
             return;
         }
@@ -1473,10 +1479,23 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let shown = smithay::backend::renderer::utils::with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false);
                 !l.alive() || !l.can_receive_keyboard_focus() || !shown
             }
+            // (an X11 menu that had them and was hidden: Wine keeps its menus, hidden, so it's
+            // still alive. The keys stayed with it until a click)
+            #[cfg(feature = "xwayland")]
+            Some(crate::focus::KeyboardFocusTarget::Window(w)) if w.x11_surface().is_some_and(|x| x.is_override_redirect()) => {
+                !w.alive() || !self.space.elements().any(|e| e.0 == w)
+            }
             Some(t) => !t.alive(),
             None => self.wm.focused.is_some(),
         };
         if !lost {
+            // (the window with the keys is the active one, whatever else was shown meanwhile)
+            #[cfg(feature = "xwayland")]
+            if let Some(w) = self.wm.focused.and_then(|id| self.wm.windows.get(&id)) {
+                if w.0.x11_surface().is_some_and(|x| !x.is_activated()) && matches!(keyboard.current_focus(), Some(crate::focus::KeyboardFocusTarget::Window(f)) if f == w.0) {
+                    w.set_activate(true);
+                }
+            }
             return;
         }
         let f = self.wm.focused.take().filter(|id| self.wm.windows.contains_key(id));
@@ -1838,6 +1857,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 // (where it is now: it slides off from here toward its new workspace, down to a later
                 // one, up to an earlier one (the workspaces are a column), fading as it goes)
                 let was = self.wm.windows.get(&f).cloned().and_then(|w| self.space.element_location(&w).map(|at| (w, at)));
+                // (a fullscreen one goes the whole way, off the screen, as it is: it stopped at two
+                // thirds, not faded (fullscreen pictures aren't), and was gone from there at once)
+                let full = self.wm.win(f).is_some_and(|x| x.fullscreen);
                 let sc = &mut self.wm.screens[s];
                 if let Some(i) = sc.wss[k].wins.iter().position(|w| w.id == f) {
                     let mut w = sc.wss[k].wins.remove(i);
@@ -1853,7 +1875,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     let d = if to > k { 1 } else { -1 };
                     self.wm.leaving.insert(f);
                     self.wm.sending.insert(f);
-                    self.wm.anims.insert(f, Anim { from: at.to_f64(), to: at + Point::from((0, d * h * 2 / 3)), start: Instant::now(), v0: 0.0, ms: self.wm.ws_ms as f64, ease: self.wm.ws_ease });
+                    self.wm.anims.insert(f, Anim { from: at.to_f64(), to: at + Point::from((0, d * if full { h } else { h * 2 / 3 })), start: Instant::now(), v0: 0.0, ms: self.wm.ws_ms as f64, ease: self.wm.ws_ease });
                     self.space.map_element(w, at, true);
                 }
                 self.relayout();
@@ -1976,10 +1998,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 if !self.wm.windows.contains_key(&id) {
                     return Err(format!("no window {arg:?}"));
                 }
-                self.fullscreen_gives_way(id);
-                // (shown as Alt+Tab's own cycle shows it: its workspace, the Canvas view panned
-                // to it (#23: Monolith's Alt+Tab focused one off the view and left it there))
-                self.focus_reveal(id);
+                self.window_forward(id);
             }
             // (Desktop mode's kept window sizes forgotten, its own file too: for Settings' "Forget
             // them", which cleared Monolith's alone (#16))
@@ -3146,7 +3165,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let here = self.space.output_under(pos).next().map(|o| o.name());
         // (nor the windows of a workspace left, still sliding or fading away: a click on one gave
         // it the keys, and its workspace came back (#646))
-        let mine = |e: &WindowElement| (here.is_none() || e.home().is_none_or(|h| Some(h) == here)) && !self.wm.leaving.contains(&win_id(e));
+        // (nor the little picture an X11 app drags along under the pointer)
+        #[cfg(feature = "xwayland")]
+        let drags = self.xout_on.is_some();
+        #[cfg(not(feature = "xwayland"))]
+        let drags = false;
+        let carried = |e: &WindowElement| drags && e.0.x11_surface().is_some_and(|x| x.is_override_redirect());
+        let mine = |e: &WindowElement| !carried(e) && (here.is_none() || e.home().is_none_or(|h| Some(h) == here)) && !self.wm.leaving.contains(&win_id(e));
         if self.canvas_zoom_at(pos).is_some() {
             for e in self.space.elements().filter(|e| mine(e)).collect::<Vec<_>>().into_iter().rev() {
                 let Some(at) = self.space.element_location(e) else { continue };
@@ -3397,6 +3422,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
     }
 
+    /// a window asked for (the taskbar, Alt+Tab, an app that opened a file in it): shown as
+    /// Alt+Tab's own cycle shows it, a fullscreen one over it making way, its workspace, the Canvas
+    /// view panned to it (#23: Monolith's Alt+Tab focused one off the view and left it there)
+    pub fn window_forward(&mut self, id: u64) {
+        self.fullscreen_gives_way(id);
+        self.focus_reveal(id);
+    }
+
     /// a window focused and shown: its workspace slid to, the Canvas view gliding over to it
     fn focus_reveal(&mut self, id: u64) {
         let Some((s, k, _)) = self.wm.find(id) else { return };
@@ -3609,6 +3642,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         }
         self.wm.newcomers.retain(|x| x.0 != id);
+        // (a dialog that floats: its own size, now that it has one)
+        if !self.wm.desk.on {
+            let whole = Size::from((SpaceElement::geometry(w).size.w, SpaceElement::geometry(w).size.h + crate::desk::bar_h(w)));
+            if let Some(x) = self.wm.win_mut(id).filter(|x| x.desk_wait) {
+                x.desk_wait = false;
+                x.natural = if x.natural == whole { Size::default() } else { whole };
+            }
+        }
         if !took {
             // (Desktop mode, not given the keys: it's the dialog of the window that has them after
             // all. Whose it is was said after it was added, so "Save changes?" opened without them)
@@ -3636,6 +3677,44 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.fullscreen_gives_way(id);
         // (whose dialog it is was said after it was added)
         self.relayout();
+    }
+
+    /// a window that hasn't shown yet says whose dialog it is: in the tiling layouts it floats, in
+    /// the middle and at the size it picks itself (wm_newcomer_shown). It was added as a tile
+    /// before it could say so, and every Wayland dialog stayed one
+    pub fn wm_parent_said(&mut self, t: &smithay::wayland::shell::xdg::ToplevelSurface) {
+        if self.wm.desk.on || self.wm.mode == Mode::Drift || t.parent().is_none() {
+            return;
+        }
+        let Some(id) = self.wm.windows.iter().find(|(_, w)| w.0.toplevel() == Some(t)).map(|(i, _)| *i) else { return };
+        if !self.wm.newcomers.iter().any(|x| x.0 == id) {
+            return;
+        }
+        // (told the tile's size already: one that comes in that size never had its own)
+        let told = if t.is_initial_configure_sent() { t.with_pending_state(|st| st.size) } else { None };
+        let Some(x) = self.wm.win_mut(id).filter(|x| !x.floating && !x.fullscreen) else { return };
+        x.natural = told.unwrap_or_default();
+        x.floating = true;
+        x.float_rect = None;
+        x.desk_wait = true;
+        t.with_pending_state(|st| st.size = None);
+        self.relayout();
+    }
+
+    /// an X11 app's own menus and tooltips (not the layout's windows) are drawn over its fullscreen
+    /// window, as its dialogs are: they took the clicks there but weren't drawn. Another app's
+    /// aren't: a game isn't covered by a tooltip left open elsewhere
+    #[cfg(feature = "xwayland")]
+    pub(crate) fn menus_over_full(&self) {
+        let full: Vec<WindowElement> = self
+            .space
+            .outputs()
+            .filter_map(|o| o.user_data().get::<FullscreenSurface>().and_then(|f| f.get()))
+            .collect();
+        for e in self.space.elements() {
+            let Some(x) = e.0.x11_surface().filter(|x| x.is_override_redirect()) else { continue };
+            e.set_over_full(full.iter().filter_map(|f| f.0.x11_surface()).any(|f| same_app((x.pid(), x.class()), (f.pid(), f.class())) || x.is_transient_for() == Some(f.window_id())));
+        }
     }
 
     /// whether a window is a dialog of this one, or a dialog's dialog
@@ -3876,6 +3955,14 @@ fn libc_setsid() {
     }
 }
 
+/// two X11 windows of one app: by its process, or by its class when one doesn't say its process
+fn same_app(a: (Option<u32>, String), b: (Option<u32>, String)) -> bool {
+    match (a.0, b.0) {
+        (Some(p), Some(q)) => p == q,
+        _ => !a.1.is_empty() && a.1 == b.1,
+    }
+}
+
 /// `w` a dialog of `parent`'s (xdg's parent, X11's transient-for)
 fn child_of(w: &WindowElement, parent: &WindowElement) -> bool {
     if let (Some(t), Some(p)) = (w.0.toplevel(), parent.0.toplevel()) {
@@ -4017,6 +4104,16 @@ fn coast_keep(speed: f64) -> f64 {
 #[cfg(test)]
 mod motion_tests {
     use super::*;
+
+    #[test]
+    fn a_games_menu_is_its_own() {
+        let w = |p: Option<u32>, c: &str| (p, c.to_string());
+        assert!(same_app(w(Some(7), ""), w(Some(7), "osu!.exe")));
+        assert!(!same_app(w(Some(8), "steam"), w(Some(7), "osu!.exe")));
+        assert!(same_app(w(None, "osu!.exe"), w(Some(7), "osu!.exe")));
+        // (neither says anything: not taken for the same)
+        assert!(!same_app(w(None, ""), w(None, "")));
+    }
 
     #[test]
     fn bounce_and_curves_reach_bedrock() {

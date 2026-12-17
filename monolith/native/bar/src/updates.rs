@@ -102,7 +102,7 @@ fn check(dir: &std::path::Path) {
     let title = if !ver.is_empty() && !["new", "git"].contains(&ver) && ver != mine { crate::i18n::trf("A new version of Monolith ({})", &[&ver]) } else { "A new version of Monolith".into() };
     // (each change's title: the line up to its tab, the rest of its description after it)
     let log: Vec<&str> = lines[1..].iter().map(|l| l.split('\t').next().unwrap_or(l)).collect();
-    let body = match log.len() { 0 => "Open Settings → About to see it".to_string(), 1 => format!("1 change: {}", log[0]), n => format!("{n} changes, the latest: {}", log[n - 1]) };
+    let body = match log.len() { 0 => "Open Settings → About to see it".to_string(), 1 => crate::i18n::trf("1 change: {}", &[&log[0]]), n => crate::i18n::trf("{} changes, the latest: {}", &[&n, &log[n - 1]]) };
     let answer = Command::new("notify-send").args(["-a", "Monolith", "-i", "system-software-update", "-A", "update=Update", "-A", "later=Later", "--wait", &title, &body]).output();
     let Ok(a) = answer else { return };
     if !a.status.success() { return; }

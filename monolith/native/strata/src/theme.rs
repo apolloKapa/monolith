@@ -39,6 +39,9 @@ pub struct Theme {
     pub frame_colour: Color32,
     /// the style's hard shadow (Concrete, Doodle): how far it falls, solid ink (0: a soft one)
     pub hard_shadow: f32,
+    /// how long movement takes (1: as it is; the shell's Animation speed 2: half; 0: its
+    /// Animations are off)
+    pub pace: f32,
     /// a font family to use ("": the desktop's own sans)
     pub font: String,
     /// where these came from, as the menu says it
@@ -191,6 +194,7 @@ fn derive(bg: Color32, text: Color32, accent: Color32, from: &'static str) -> Th
         frame: 0.0,
         frame_colour: mix(bg, text, 0.15),
         hard_shadow: 0.0,
+        pace: 1.0,
         font: String::new(),
         from,
         skin: None,
@@ -274,6 +278,16 @@ pub fn shape(t: &mut Theme, style: &serde_json::Value, setting: f32, font: &str)
     t.font = if !font.is_empty() { font.to_string() } else { style["font"].as_str().unwrap_or("").to_string() };
 }
 
+/// how long movement takes, from the shell's Animations switch and speed
+fn shell_pace(th: &serde_json::Value) -> f32 {
+    if th["animations"].as_bool() == Some(false) { return 0.0; }
+    1.0 / (th["animSpeed"].as_f64().unwrap_or(1.0) as f32).clamp(0.25, 4.0)
+}
+
+/// egui's own animation time when nothing is sped up (menus open, checkboxes tick and panels
+/// slide a little slower than egui's snap)
+pub const MOVES: f32 = 0.16;
+
 pub fn plain(dark: bool) -> Theme {
     if dark {
         derive(Color32::from_rgb(24, 24, 27), Color32::from_rgb(232, 232, 236), Color32::from_rgb(120, 170, 255), "Plain dark")
@@ -322,6 +336,7 @@ fn monolith_from(data: &serde_json::Value, conf: &serde_json::Value) -> Option<T
     // (the shell's style and Roundness: its corners, frames, shadow and font)
     let style = shell_style(th["style"].as_str().unwrap_or("material"));
     shape(&mut t, &style, th["radius"].as_f64().unwrap_or(12.0) as f32, th["font"].as_str().unwrap_or(""));
+    t.pace = shell_pace(th);
     // (the shell's own fills, as its palette has them: the window is its panels' (frame) colour,
     // at Panel opacity; the cards its cards'; what's raised its high container)
     let sh = &data["shell"];
@@ -675,8 +690,7 @@ pub fn apply(ctx: &egui::Context, t: &Theme) {
     style.spacing.interact_size = vec2(32.0, 26.0);
     style.spacing.menu_margin = egui::Margin::same(6);
     style.spacing.combo_width = 180.0;
-    // (menus open, checkboxes tick and panels slide a little slower than egui's snap)
-    style.animation_time = 0.16;
+    style.animation_time = MOVES * t.pace;
     style.spacing.scroll = egui::style::ScrollStyle::solid();
     style.spacing.scroll.bar_width = 7.0;
     style.spacing.scroll.floating = true;

@@ -3,7 +3,7 @@
 use crate::util::{self, join};
 use serde_json::{Map, Value, json};
 use std::fs;
-use std::sync::Mutex;
+use std::io::Write;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -38,9 +38,14 @@ pub fn menu_dir() -> String {
     join(&util::data_home(), "applications")
 }
 
-/// the library and settings are read, changed and written whole: one at a time (the launcher's thread
-/// counts playtime while the window edits)
-static LOCK: Mutex<()> = Mutex::new(());
+/// the library and settings are read, changed and written whole: one at a time, whoever does it (the
+/// launcher's thread counts playtime while the window edits; a menu shortcut is a Vessel of its own)
+fn lock() -> Result<util::FileLock, String> {
+    let dir = conf_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("{dir}: {e}"))?;
+    let path = join(&dir, ".lock");
+    util::lock_file(&path, 5.0).map_err(|e| format!("{path}: {e}"))
+}
 
 pub fn read_json(path: &str) -> Option<Value> {
     let text = fs::read_to_string(path).ok()?;
@@ -49,9 +54,23 @@ pub fn read_json(path: &str) -> Option<Value> {
 
 pub fn write_json(path: &str, value: &Value) -> std::io::Result<()> {
     fs::create_dir_all(util::dirname(path))?;
-    let tmp = format!("{path}.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(value).unwrap_or_default())?;
-    fs::rename(&tmp, path)
+    let text = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
+    // beside it first, then swapped in: a crash or a full disk leaves the old one as it was. (A name of
+    // its own each time: two Vessels writing at once took each other's away)
+    let tmp = format!("{path}.{}-{}.tmp", std::process::id(), util::random_hex(6));
+    let done = (|| {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        if let Ok(m) = fs::metadata(path) {
+            let _ = f.set_permissions(m.permissions());
+        }
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
 }
 
 // ---- settings --------------------------------------------------------------------------------
@@ -185,14 +204,43 @@ impl Settings {
 
 /// changes some settings in settings.json (the rest stay as they are)
 pub fn save_settings(changes: &[(&str, Value)]) {
-    let _g = LOCK.lock();
-    let mut m = stored_settings();
+    if let Err(e) = change_settings(changes) {
+        eprintln!("vessel: couldn't save the settings: {e}");
+    }
+}
+
+fn change_settings(changes: &[(&str, Value)]) -> Result<(), String> {
+    let _g = lock()?;
+    let path = settings_file();
+    let mut m = match read_file(&path)? {
+        None => Map::new(),
+        Some(data) => match serde_json::from_slice(&data) {
+            Ok(Value::Object(m)) => m,
+            _ => {
+                // (damaged: kept beside the new one, there may be something to get out of it)
+                fs::copy(&path, set_aside(&path)).map_err(|e| e.to_string())?;
+                Map::new()
+            }
+        },
+    };
     for (k, v) in changes {
         m.insert(k.to_string(), v.clone());
     }
-    if let Err(e) = write_json(&settings_file(), &Value::Object(m)) {
-        eprintln!("vessel: couldn't save the settings: {e}");
+    write_json(&path, &Value::Object(m)).map_err(|e| e.to_string())
+}
+
+/// a file's contents; None when there's none yet (a link to a drive that isn't there is an error)
+fn read_file(path: &str) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(d) => Ok(Some(d)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !util::lexists(path) => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
+}
+
+/// the name a damaged file is kept under
+fn set_aside(path: &str) -> String {
+    format!("{path}.damaged-{}-{}", util::now_secs(), util::random_hex(4))
 }
 
 /// Proton games as Wayland windows (GE-Proton's Wayland mode)? Automatic: on niri only, where X11
@@ -342,28 +390,89 @@ impl Entry {
     }
 }
 
-fn read_library() -> Vec<Entry> {
-    match read_json(&library_file()) {
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(|v| v.as_object())
-            .filter(|m| m.get("id").and_then(|i| i.as_str()).is_some_and(|i| !i.is_empty()))
-            .map(Entry::from_json)
-            .collect(),
-        _ => Vec::new(),
+/// why the library can't be used as it is. Nothing is written over it then
+#[derive(Clone, Debug, PartialEq)]
+pub enum LibraryError {
+    /// it's there, but can't be read (not allowed, a drive that's gone)
+    Unreadable(String),
+    /// it isn't a list of games any more (cut short, a slip while editing it by hand)
+    Damaged(String),
+}
+
+impl std::fmt::Display for LibraryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LibraryError::Unreadable(e) => write!(f, "the list of games can't be read ({e})"),
+            LibraryError::Damaged(e) => write!(f, "the file with the list of games is damaged ({e})"),
+        }
     }
 }
 
-fn write_library(lib: &[Entry]) {
-    let v = Value::Array(lib.iter().map(|e| e.to_json()).collect());
-    if let Err(e) = write_json(&library_file(), &v) {
-        eprintln!("vessel: couldn't save the library: {e}");
+/// the list as it's stored (an empty one when nothing was ever added)
+fn read_items(path: &str) -> Result<Vec<Value>, LibraryError> {
+    let Some(data) = read_file(path).map_err(LibraryError::Unreadable)? else { return Ok(Vec::new()) };
+    match serde_json::from_slice(&data) {
+        Ok(Value::Array(items)) => Ok(items),
+        Ok(_) => Err(LibraryError::Damaged("it isn't a list".into())),
+        Err(e) => Err(LibraryError::Damaged(e.to_string())),
     }
 }
 
+fn id_of(item: &Value) -> &str {
+    item.get("id").and_then(|i| i.as_str()).unwrap_or("")
+}
+
+pub fn read_library() -> Result<Vec<Entry>, LibraryError> {
+    let items = read_items(&library_file())?;
+    Ok(items.iter().filter(|v| !id_of(v).is_empty()).filter_map(|v| v.as_object()).map(Entry::from_json).collect())
+}
+
+/// the library to look things up in: empty when it can't be read. What deletes something because no entry
+/// uses it must ask read_library
 pub fn library() -> Vec<Entry> {
-    let _g = LOCK.lock();
-    read_library()
+    read_library().unwrap_or_default()
+}
+
+/// the last list that was saved, for when library.json gets damaged
+fn backup_file() -> String {
+    format!("{}.bak", library_file())
+}
+
+/// reads the list, changes it and writes it back, with no other Vessel in between. Only what `change` touches
+/// is different after: entries this version can't make sense of stay as they are
+fn change_library<T>(change: impl FnOnce(&mut Vec<Value>) -> Result<T, String>) -> Result<T, String> {
+    let _g = lock()?;
+    let mut items = read_items(&library_file()).map_err(|e| e.to_string())?;
+    let out = change(&mut items)?;
+    let v = Value::Array(items);
+    write_json(&library_file(), &v).map_err(|e| e.to_string())?;
+    let (bak, tmp) = (backup_file(), format!("{}.{}.tmp", backup_file(), util::random_hex(6)));
+    if let Err(e) = fs::copy(library_file(), &tmp).and_then(|_| fs::rename(&tmp, &bak)) {
+        let _ = fs::remove_file(&tmp);
+        eprintln!("vessel: couldn't keep a copy of the library: {e}");
+    }
+    Ok(out)
+}
+
+/// how many games the kept copy of the list has (None: there's no good copy)
+pub fn backup_count() -> Option<usize> {
+    read_items(&backup_file()).ok().map(|l| l.len()).filter(|n| *n > 0)
+}
+
+/// puts the kept copy (or an empty list) in the place of a damaged library.json, which stays beside it; where
+pub fn replace_damaged(with_backup: bool) -> Result<String, String> {
+    let _g = lock()?;
+    let path = library_file();
+    match read_items(&path) {
+        Err(LibraryError::Damaged(_)) => {}
+        Err(e) => return Err(e.to_string()),
+        Ok(_) => return Err("it's fine again".into()),
+    }
+    let items = if with_backup { read_items(&backup_file()).map_err(|e| e.to_string())? } else { Vec::new() };
+    let aside = set_aside(&path);
+    fs::copy(&path, &aside).map_err(|e| e.to_string())?;
+    write_json(&path, &Value::Array(items)).map_err(|e| e.to_string())?;
+    Ok(aside)
 }
 
 pub fn get_entry(eid: &str) -> Option<Entry> {
@@ -371,38 +480,65 @@ pub fn get_entry(eid: &str) -> Option<Entry> {
 }
 
 /// adds the entry, or replaces the one with its id
-pub fn put_entry(entry: &Entry) {
-    let _g = LOCK.lock();
-    let mut lib = read_library();
-    match lib.iter_mut().find(|e| e.id == entry.id) {
-        Some(e) => *e = entry.clone(),
-        None => lib.push(entry.clone()),
-    }
-    write_library(&lib);
+pub fn put_entry(entry: &Entry) -> Result<(), String> {
+    change_library(|lib| {
+        match lib.iter_mut().find(|v| id_of(v) == entry.id) {
+            Some(v) => *v = entry.to_json(),
+            None => lib.push(entry.to_json()),
+        }
+        Ok(())
+    })
 }
 
-pub fn update_entry(eid: &str, change: impl FnOnce(&mut Entry)) -> Option<Entry> {
-    let _g = LOCK.lock();
-    let mut lib = read_library();
-    let e = lib.iter_mut().find(|e| e.id == eid)?;
-    change(e);
-    let out = e.clone();
-    write_library(&lib);
-    Some(out)
+pub fn update_entry(eid: &str, change: impl FnOnce(&mut Entry)) -> Result<Entry, String> {
+    change_library(|lib| {
+        let v = lib.iter_mut().find(|v| id_of(v) == eid).ok_or("it isn't in the library any more")?;
+        let mut e = Entry::from_json(v.as_object().ok_or("its entry is damaged")?);
+        change(&mut e);
+        *v = e.to_json();
+        Ok(e)
+    })
 }
 
-pub fn remove_entry(eid: &str) {
-    let _g = LOCK.lock();
-    let lib: Vec<Entry> = read_library().into_iter().filter(|e| e.id != eid).collect();
-    write_library(&lib);
+/// saves what an edit changed (from `before` to `after`) into the entry as it's stored now: a game that ended
+/// while its window was open has newer playtime there. The entry as it was stored and as it is now
+pub fn save_edit(before: &Entry, after: &Entry) -> Result<(Entry, Entry), String> {
+    change_library(|lib| {
+        let Some(v) = lib.iter_mut().find(|v| id_of(v) == after.id) else {
+            lib.push(after.to_json());
+            return Ok((before.clone(), after.clone()));
+        };
+        let old = Entry::from_json(v.as_object().ok_or("its entry is damaged")?);
+        let (was, mut now) = (before.to_json(), old.to_json());
+        if let (Value::Object(new), Some(now)) = (after.to_json(), now.as_object_mut()) {
+            for (k, x) in new {
+                if was.get(&k) != Some(&x) {
+                    now.insert(k, x);
+                }
+            }
+        }
+        *v = now;
+        let new = Entry::from_json(v.as_object().ok_or("its entry is damaged")?);
+        Ok((old, new))
+    })
+}
+
+pub fn remove_entry(eid: &str) -> Result<(), String> {
+    change_library(|lib| {
+        lib.retain(|v| id_of(v) != eid);
+        Ok(())
+    })
 }
 
 pub fn add_playtime(eid: &str, seconds: f64) {
     let secs = seconds.max(0.0) as i64;
-    update_entry(eid, |e| {
+    let done = update_entry(eid, |e| {
         e.playtime += secs;
         e.last_played = util::now_secs();
     });
+    if let Err(e) = done {
+        eprintln!("vessel: couldn't count the playtime of {eid}: {e}");
+    }
 }
 
 pub fn remove_file(folder: &str, name: &str) {
@@ -431,5 +567,122 @@ mod tests {
         assert_eq!(e.playtime, 12);
         assert_eq!(e.runner, "native");
         assert_eq!(e.to_json()["custom"], json!([1, 2]));
+    }
+
+    fn entry(id: &str) -> Entry {
+        Entry { id: id.into(), name: id.to_uppercase(), ..Entry::new() }
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_replaced() {
+        let _h = util::scratch::home();
+        // nothing added yet is fine
+        assert_eq!(read_library().unwrap().len(), 0);
+        put_entry(&entry("a")).unwrap();
+        put_entry(&entry("b")).unwrap();
+        let good = fs::read_to_string(library_file()).unwrap();
+        for bad in ["", &good[..good.len() / 2], "{\"games\": []}"] {
+            fs::write(library_file(), bad).unwrap();
+            assert!(matches!(read_library(), Err(LibraryError::Damaged(_))), "{bad}");
+            assert!(put_entry(&entry("c")).is_err() && remove_entry("a").is_err() && update_entry("a", |e| e.vr = true).is_err());
+            add_playtime("a", 60.0);
+            assert_eq!(fs::read_to_string(library_file()).unwrap(), bad);
+        }
+        // the kept copy comes back, the damaged one stays beside it
+        assert_eq!(backup_count(), Some(2));
+        let aside = replace_damaged(true).unwrap();
+        assert_eq!(fs::read_to_string(aside).unwrap(), "{\"games\": []}");
+        assert_eq!(read_library().unwrap().iter().map(|e| e.id.clone()).collect::<Vec<_>>(), ["a", "b"]);
+        // a list that's fine is never put aside
+        assert!(replace_damaged(false).is_err());
+        assert_eq!(read_library().unwrap().len(), 2);
+        // one that may not be read: the same, and no copy is offered in its place
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(library_file(), fs::Permissions::from_mode(0)).unwrap();
+        assert!(matches!(read_library(), Err(LibraryError::Unreadable(_))));
+        assert!(put_entry(&entry("c")).is_err() && replace_damaged(true).is_err());
+        fs::set_permissions(library_file(), fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_library().unwrap().len(), 2);
+        // (and a file kept private stays so, its copy too)
+        put_entry(&entry("c")).unwrap();
+        for f in [library_file(), backup_file()] {
+            assert_eq!(fs::metadata(f).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn entries_it_cannot_make_sense_of_stay() {
+        let _h = util::scratch::home();
+        let list = json!(["text", {"name": "no id"}, {"id": 7}, {"id": "a", "name": "A", "exe": 5, "later": {"x": 1}}, {"id": "b", "name": "B", "playtime": "odd"}]);
+        fs::create_dir_all(conf_dir()).unwrap();
+        fs::write(library_file(), list.to_string()).unwrap();
+        assert_eq!(read_library().unwrap().len(), 2);
+        update_entry("a", |e| e.favorite = true).unwrap();
+        put_entry(&entry("c")).unwrap();
+        let now = read_items(&library_file()).unwrap();
+        for i in [0, 1, 2, 4] {
+            assert_eq!(now[i], list[i]);
+        }
+        assert_eq!((&now[3]["favorite"], &now[3]["later"]["x"], now.len()), (&json!(true), &json!(1), 6));
+    }
+
+    #[test]
+    fn damaged_settings_are_kept() {
+        let _h = util::scratch::home();
+        fs::create_dir_all(conf_dir()).unwrap();
+        fs::write(settings_file(), "{\"sgdb_key\": \"mine\", ").unwrap();
+        save_settings(&[("view", "list".into())]);
+        assert_eq!(settings().view, "list");
+        let kept = util::listdir(&conf_dir()).into_iter().find(|f| f.starts_with("settings.json.damaged-")).unwrap();
+        assert!(fs::read_to_string(join(&conf_dir(), &kept)).unwrap().contains("mine"));
+    }
+
+    #[test]
+    fn saving_an_edit_keeps_the_play_session() {
+        let _h = util::scratch::home();
+        put_entry(&entry("a")).unwrap();
+        let open = get_entry("a").unwrap();
+        // the game ends while its window is open
+        add_playtime("a", 3600.0);
+        let mut edited = open.clone();
+        edited.name = "New name".into();
+        let (old, new) = save_edit(&open, &edited).unwrap();
+        assert_eq!((old.name.as_str(), new.name.as_str(), new.playtime), ("A", "New name", 3600));
+        assert!(get_entry("a").unwrap().last_played > 0 && get_entry("a").unwrap().playtime == 3600);
+    }
+
+    /// (what `two_vessels_at_once` starts: nothing on its own)
+    #[test]
+    fn another_vessel() {
+        if let Ok(dir) = std::env::var("VESSEL_TEST_HOME") {
+            util::scratch::set(&dir);
+            for _ in 0..40 {
+                add_playtime("shortcut", 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn two_vessels_at_once() {
+        let h = util::scratch::home();
+        put_entry(&entry("shortcut")).unwrap();
+        put_entry(&entry("window")).unwrap();
+        let mut others: Vec<_> = (0..2).map(|_| {
+            std::process::Command::new(std::env::current_exe().unwrap()).args(["store::tests::another_vessel", "--exact"])
+                .env("VESSEL_TEST_HOME", &h.dir).stdout(std::process::Stdio::null()).spawn().unwrap()
+        }).collect();
+        let threads: Vec<_> = (0..2).map(|_| std::thread::spawn(|| {
+            for _ in 0..40 {
+                update_entry("window", |e| e.playtime += 1).unwrap();
+            }
+        })).collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        for o in &mut others {
+            assert!(o.wait().unwrap().success());
+        }
+        assert_eq!((get_entry("window").unwrap().playtime, get_entry("shortcut").unwrap().playtime), (80, 80));
+        assert!(!util::listdir(&conf_dir()).iter().any(|f| f.ends_with(".tmp")));
     }
 }

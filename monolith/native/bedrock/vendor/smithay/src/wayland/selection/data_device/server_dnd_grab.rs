@@ -44,6 +44,11 @@ pub struct ServerDnDGrab<D: SeatHandler> {
     pending_offers: Vec<wl_data_offer::WlDataOffer>,
     offer_data: Option<Arc<Mutex<ServerDndOfferData>>>,
     seat: Seat<D>,
+    // Bedrock: an X11 app's own drag: the pointer stays with its window, which follows it and sees
+    // the button let go
+    keep: Option<(<D as SeatHandler>::PointerFocus, Point<f64, Logical>)>,
+    // Bedrock: set when the drag was given up: nothing is dropped at its end
+    off: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl<D: SeatHandler + 'static> fmt::Debug for ServerDnDGrab<D> {
@@ -77,7 +82,16 @@ impl<D: SeatHandler> ServerDnDGrab<D> {
             pending_offers: Vec::with_capacity(1),
             offer_data: None,
             seat,
+            keep: None,
+            off: Default::default(),
         }
+    }
+
+    /// Bedrock: the pointer stays with the window the drag began on
+    pub(crate) fn keeping(mut self, off: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.keep = self.pointer_start_data.as_ref().and_then(|s| s.focus.clone());
+        self.off = off;
+        self
     }
 
     pub(crate) fn new_touch(
@@ -95,6 +109,8 @@ impl<D: SeatHandler> ServerDnDGrab<D> {
             pending_offers: Vec::with_capacity(1),
             offer_data: None,
             seat,
+            keep: None,
+            off: Default::default(),
         }
     }
 }
@@ -205,7 +221,9 @@ where
             .get::<RefCell<SeatData<D::SelectionUserData>>>()
             .unwrap()
             .borrow_mut();
-        let validated = if let Some(ref data) = self.offer_data {
+        let validated = if self.off.load(std::sync::atomic::Ordering::Relaxed) {
+            false
+        } else if let Some(ref data) = self.offer_data {
             let data = data.lock().unwrap();
             data.accepted && (!data.chosen_action.is_empty())
         } else {
@@ -262,7 +280,8 @@ where
         let time = event.time;
 
         // While the grab is active, no client has pointer focus
-        handle.motion(data, None, event);
+        // (Bedrock: but the X11 app dragging)
+        handle.motion(data, self.keep.clone(), event);
 
         self.update_focus(focus, location, serial, time);
     }
@@ -274,12 +293,17 @@ where
         focus: Option<(<D as SeatHandler>::PointerFocus, Point<f64, Logical>)>,
         event: &RelativeMotionEvent,
     ) {
-        handle.relative_motion(data, focus, event);
+        handle.relative_motion(data, self.keep.clone().or(focus), event);
     }
 
     fn button(&mut self, data: &mut D, handle: &mut PointerInnerHandle<'_, D>, event: &ButtonEvent) {
         let serial = event.serial;
         let time = event.time;
+
+        // (Bedrock: the X11 app dragging sees the button let go)
+        if self.keep.is_some() {
+            handle.button(data, event);
+        }
 
         if handle.current_pressed().is_empty() {
             // the user dropped, proceed to the drop

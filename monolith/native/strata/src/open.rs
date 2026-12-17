@@ -277,6 +277,27 @@ pub fn terminal_here(dir: &Path) -> Result<(), String> {
     util::spawn_detached(&mut c).map_err(|e| format!("Couldn't start {prog}: {e}"))
 }
 
+/// the token the apps started next are given: the desktop's word that your click or key here opened
+/// them, so that one that runs already may come forward with the file
+static TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// `f` starts apps, each given this token
+pub fn with_token<T>(token: Option<String>, f: impl FnOnce() -> T) -> T {
+    *TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = token;
+    let r = f();
+    *TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    r
+}
+
+/// started, with the token. (None: Strata's own, from when it was started, isn't passed on)
+pub fn start(c: &mut Command) -> std::io::Result<()> {
+    match TOKEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some(t) => c.env("XDG_ACTIVATION_TOKEN", t).env("DESKTOP_STARTUP_ID", t),
+        None => c.env_remove("XDG_ACTIVATION_TOKEN").env_remove("DESKTOP_STARTUP_ID"),
+    };
+    util::spawn_detached(c)
+}
+
 /// opened with the app the desktop has for it
 pub fn open(path: &Path) -> Result<(), String> {
     let prog = ["xdg-open", "gio"].into_iter().find(|p| util::has(p)).ok_or("Opening files needs xdg-open")?;
@@ -285,7 +306,7 @@ pub fn open(path: &Path) -> Result<(), String> {
         c.arg("open");
     }
     c.arg(path).current_dir(path.parent().unwrap_or(Path::new("/")));
-    util::spawn_detached(&mut c).map_err(|e| format!("Couldn't open it: {e}"))
+    start(&mut c).map_err(|e| format!("Couldn't open it: {e}"))
 }
 
 /// an Exec line that takes one file at a time (%f, %u and no %F, %U): several files start it once
@@ -325,7 +346,7 @@ fn open_with_one(app: &App, files: &[PathBuf]) -> Result<(), String> {
     if let Some(d) = app.dir.as_deref().filter(|d| d.is_dir()).or_else(|| files.first().and_then(|f| f.parent())) {
         c.current_dir(d);
     }
-    util::spawn_detached(&mut c).map_err(|e| format!("Couldn't start {}: {e}", app.name))
+    start(&mut c).map_err(|e| format!("Couldn't start {}: {e}", app.name))
 }
 
 /// a program run as it is (an AppImage, a script that can run)
@@ -338,7 +359,7 @@ pub fn is_executable(path: &Path) -> bool {
 pub fn run(path: &Path) -> Result<(), String> {
     let mut c = Command::new(path);
     c.current_dir(path.parent().unwrap_or(Path::new("/")));
-    util::spawn_detached(&mut c).map_err(|e| format!("Couldn't run it: {e}"))
+    start(&mut c).map_err(|e| format!("Couldn't run it: {e}"))
 }
 
 /// this app from now on for a type
@@ -370,6 +391,30 @@ mod tests {
     }
 
     /// yours with Hidden=true hides the system's of that id (#612)
+    /// an app is told of your click (the token), and only the one it was asked for
+    #[test]
+    fn started_apps_get_the_token() {
+        let d = std::env::temp_dir().join(format!("strata-token-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        let said = |name: &str, token: Option<&str>| {
+            let f = d.join(name);
+            let mut c = Command::new("sh");
+            // (Strata's own, from when it was started, isn't handed on)
+            c.env("XDG_ACTIVATION_TOKEN", "old").arg("-c").arg("echo \"[$XDG_ACTIVATION_TOKEN$DESKTOP_STARTUP_ID]\" > \"$0.part\"; mv \"$0.part\" \"$0\"").arg(&f);
+            with_token(token.map(String::from), || start(&mut c)).unwrap();
+            for _ in 0..200 {
+                if let Ok(t) = std::fs::read_to_string(&f) {
+                    return t.trim().to_string();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            String::new()
+        };
+        assert_eq!(said("a", Some("t1")), "[t1t1]");
+        assert_eq!(said("b", None), "[]");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_hidden_entry_of_yours_hides_the_systems() {
         let d = std::env::temp_dir().join(format!("strata-apps-{}", std::process::id()));

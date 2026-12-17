@@ -19,6 +19,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("duplicate", "Duplicate", "Ctrl+D"),
     ("link", "Make a link", "Ctrl+M"),
     ("copy_path", "Copy the path", "Ctrl+Shift+C"),
+    ("collect", "Put in the collection, or take out", "Ctrl+G"),
     ("undo", "Undo", "Ctrl+Z"),
     ("redo", "Redo", "Ctrl+Shift+Z, Ctrl+Y"),
     ("select_all", "Select everything", "Ctrl+A"),

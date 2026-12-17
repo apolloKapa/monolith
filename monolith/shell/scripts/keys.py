@@ -271,12 +271,12 @@ def hypr_key(mods, k):
 MENU = {"launcher": "Open the launcher", "system": "Control center", "settings": "Settings", "network": "Network",
         "volume": "Sound", "autohide": "Hide or show the bar", "clipboard": "Clipboard", "cheatsheet": "All the keys",
         "music": "Music", "wallpaper": "Wallpapers", "emoji": "Emoji", "switcher": "Window switcher",
-        "notifications": "Notifications", "sidebar": "Side panel (notifications, calendar, weather, music)", "calendar": "Calendar", "power": "Power menu", "wellbeing": "Wellbeing"}
+        "notifications": "Notifications", "sidebar": "Side panel (notifications, calendar, weather, music)", "calendar": "Calendar", "power": "Power menu", "wellbeing": "Wellbeing", "whiteboard": "Whiteboard"}
 # Monolith's own shortcuts, for Settings' "Monolith shortcut" list (what `monolith` runs after its name)
 MONO = ["msg toggle launcher", "msg toggle system", "msg toggle settings", "msg toggle network", "msg toggle sidebar", "msg toggle volume",
         "msg toggle music", "msg toggle calendar", "msg toggle notifications", "msg toggle clipboard", "msg toggle emoji",
         "msg toggle wallpaper", "msg toggle switcher", "msg toggle cheatsheet", "msg toggle wellbeing", "msg toggle power",
-        "msg toggle autohide", "lock", "screenshot", "screenshot --edit", "screenshot --full", "screenshot --full --edit",
+        "msg toggle autohide", "whiteboard", "whiteboard over", "lock", "screenshot", "screenshot --edit", "screenshot --full", "screenshot --full --edit",
         "zoom in", "zoom out", "zoom toggle", "brightness up", "brightness down", "desk maximize", "desk show", "appimages", "restart"]
 ACTIONS = {"close-window": "Close the window", "fullscreen-window": "Fullscreen", "maximize-column": "Maximise",
            "toggle-window-floating": "Float or tile the window", "toggle-overview": "Overview", "quit": "Log out",
@@ -302,6 +302,8 @@ def describe_cmd(cmd):
         # (Alt+Tab where the desktop has no switcher of its own: Umbriel, sway)
         if sub.split()[:2] == ["msg", "alttab"]:
             return "Switch windows" + (" (backwards)" if sub.split()[2:] == ["back"] else "")
+        if first == "whiteboard":
+            return "Whiteboard" + (" over your apps" if "over" in sub.split() else "")
         if sub.split()[:2] == ["desk", "show"]:
             return "Show the desktop (Desktop mode)"
         return {"lock": "Lock the screen", "restart": "Restart the shell", "appimages": "AppImages", "desk": "Maximise (floating windows too)",

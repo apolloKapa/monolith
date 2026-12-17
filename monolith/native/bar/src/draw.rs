@@ -536,7 +536,7 @@ fn shell_font() -> String {
 /// a font family installed (for a profile's fonts: Settings says which aren't)
 pub fn font_there(family: &str) -> bool { font_installed(family) }
 /// a font family installed (fontconfig knows it by that name)
-fn font_installed(family: &str) -> bool {
+pub fn font_installed(family: &str) -> bool {
     std::process::Command::new("fc-list").arg(format!("{family}:")).arg("family").output().ok()
         .is_some_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.split(',').any(|n| n.trim().eq_ignore_ascii_case(family))))
 }
@@ -1044,6 +1044,33 @@ impl Painter {
             x += m.advance_width;
         }
         x
+    }
+
+    /// a rounded box's edge alone, `bw` thick, what's under it left as it is. Drawn as a box with its
+    /// inside cut out, the cut went through the bar as well: the wallpaper showed in every empty
+    /// workspace's square. (pill and clear_box as before, so each style keeps its own shape; what was
+    /// there is put back by the share that was cut)
+    #[allow(clippy::too_many_arguments)]
+    pub fn edge_only(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, bw: f32, line: Color) {
+        let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+        let (x0, x1) = (((x + bw).floor() as i32 - 1).clamp(0, cw) as usize, ((x + w - bw).ceil() as i32 + 1).clamp(0, cw) as usize);
+        let (y0, y1) = (((y + bw).floor() as i32 - 1).clamp(0, ch) as usize, ((y + h - bw).ceil() as i32 + 1).clamp(0, ch) as usize);
+        let grab = |pm: &mut PixmapMut| -> Vec<u8> { let d = pm.data_mut(); (y0..y1).flat_map(|py| d[(py * cw as usize + x0) * 4..(py * cw as usize + x1.max(x0)) * 4].to_vec()).collect() };
+        let under = grab(pm);
+        Painter::pill(pm, x, y, w, h, r, line);
+        let full = grab(pm);
+        Painter::clear_box(pm, x + bw, y + bw, w - 2.0 * bw, h - 2.0 * bw, (r - bw).max(0.0));
+        let row = x1.saturating_sub(x0) * 4;
+        let d = pm.data_mut();
+        for (k, py) in (y0..y1).enumerate() {
+            let a = (py * cw as usize + x0) * 4;
+            for (i, px) in d[a..a + row].chunks_exact_mut(4).enumerate() {
+                let o = k * row + i * 4;
+                let (was, now) = (full[o + 3] as u32, px[3] as u32);
+                if now >= was { continue; }
+                for c in 0..4 { px[c] = (px[c] as u32 + (under[o + c] as u32 * (was - now) + was / 2) / was).min(255) as u8; }
+            }
+        }
     }
 
     /// a rounded box's inside made see-through (what's under it gone, its edge pixels by their

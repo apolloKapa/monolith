@@ -127,6 +127,8 @@ pub const P_REBOOT: i32 = 12;
 pub const P_OFF: i32 = 13;
 /// the start menu's power menu: sleep (it has the others above too)
 pub const P_SLEEP: i32 = 14;
+/// the whiteboard
+pub const BOARD: i32 = 15;
 pub fn is_power(id: i32) -> bool { matches!(id % TILE_BASE, P_LOGOUT | P_REBOOT | P_OFF) }
 /// a tile's entry: its item's own id and this (any item can be a tile at the top or a row)
 pub const TILE_BASE: i32 = 1000;
@@ -136,7 +138,7 @@ pub const DESK_ITEMS: &[(&str, &str, &str, &str, i32)] = &[
     ("night", "Night light", "nightlight", "Night", NIGHT), ("awake", "Stay awake", "coffee", "Awake", AWAKE), ("lock", "Lock", "lock", "Lock", LOCK),
     ("restart", "Restart Monolith", "restart_alt", "Restart", RESTART), ("logout", "Log out", "logout", "Log out", P_LOGOUT),
     ("reboot", "Restart computer", "restart_alt", "Reboot", P_REBOOT), ("poweroff", "Shut down", "power_settings_new", "Shut down", P_OFF),
-    ("wallpaper", "Change wallpaper", "wallpaper", "Wallpaper", 1), ("widgets", "Edit widgets", "widgets", "Widgets", 3),
+    ("wallpaper", "Change wallpaper", "wallpaper", "Wallpaper", 1), ("widgets", "Edit widgets", "widgets", "Widgets", 3), ("whiteboard", "Whiteboard", "draw", "Whiteboard", BOARD),
     ("displays", "Displays", "desktop_windows", "Displays", 10), ("theme", "Theme", "palette", "Theme", 6), ("settings", "Settings", "settings", "Settings", 7),
 ];
 /// the menu it comes with: these as tiles, these as rows ("sep": a line between rows)
@@ -217,7 +219,7 @@ pub const I_KEEP: i32 = 49;
 
 /// a row's icon
 fn row_icon(id: i32) -> &'static str {
-    match id { NIGHT => "nightlight", AWAKE => "coffee", LOCK => "lock", RESTART | P_REBOOT => "restart_alt", P_SLEEP => "bedtime", P_LOGOUT => "logout", P_OFF => "power_settings_new", 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
+    match id { NIGHT => "nightlight", AWAKE => "coffee", LOCK => "lock", RESTART | P_REBOOT => "restart_alt", P_SLEEP => "bedtime", P_LOGOUT => "logout", BOARD => "draw", P_OFF => "power_settings_new", 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
         I_OPEN => "open_in_new", I_FOLDER => "folder_open", I_RENAME => "edit", I_COPY => "content_copy", I_TRASH | I_EMPTY | I_EMPTY_YES => "delete", I_NEW_FOLDER => "folder", I_SORT => "apps", I_KEEP => "close",
         A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", A_END => "dangerous", A_FAV | A_UNFAV => "star", A_HIDE => "visibility_off", A_UNINSTALL => "delete", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
 }
@@ -461,5 +463,18 @@ mod desk_test {
         paint_desk(&mut p, &mut buf, w, h, s, 1.0, &all, None, held, None);
         let pm = tiny_skia::PixmapRef::from_bytes(&buf, w, h).unwrap();
         pm.to_owned().save_png(out).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod desk_items_tests {
+    /// each thing the desktop's menu can hold has an id of its own (two with one would do each
+    /// other's job) and its own icon as a row
+    #[test]
+    fn no_two_do_the_same() {
+        for (i, a) in super::DESK_ITEMS.iter().enumerate() {
+            assert!(super::DESK_ITEMS[i + 1..].iter().all(|b| a.4 != b.4 && a.0 != b.0), "{}", a.0);
+            assert_eq!(super::row_icon(a.4), a.2, "{}", a.0);
+        }
     }
 }

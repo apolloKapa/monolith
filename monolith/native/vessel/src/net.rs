@@ -151,23 +151,56 @@ pub fn install_proton(source: &str, report: Report) -> Result<String, String> {
 /// one install at a time: the button in Settings and the automatic check could pick the same release
 static PROTON_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// the release's archive for this PC
+fn build_for(src: &ProtonSource, rel: &Value, me: &str) -> Option<Value> {
+    let name = |a: &Value| a["name"].as_str().unwrap_or("").to_string();
+    let archives: Vec<&Value> = rel["assets"].as_array()?.iter().filter(|a| name(a).ends_with(src.suffix)).collect();
+    // releases can carry builds for several CPUs (GE-Proton11-12 lists aarch64 first): take this PC's, or one
+    // that names no CPU (older releases were x86_64 only)
+    archives.iter().find(|a| arch_of(&name(a)) == me)
+        .or_else(|| archives.iter().find(|a| arch_of(&name(a)).is_empty() && me == "x86_64")).map(|a| (*a).clone())
+}
+
+/// unpacks a Proton into `dest`: in `work` first, put in its place once it's all there. An unpacking that broke
+/// off left a folder that looked installed, and games on it didn't start. The name of its folder
+fn unpack_proton(archive: &str, work: &str, dest: &str) -> Result<String, String> {
+    let fresh = join(work, "new");
+    fs::create_dir_all(&fresh).map_err(|e| e.to_string())?;
+    let out = std::process::Command::new("tar").args(["-xf", archive, "-C", &fresh]).env_clear().envs(runners::host_env())
+        .stdout(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("tar: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let folder = util::listdir(&fresh).into_iter().find(|f| runners::proton_usable(&join(&fresh, f)))
+        .ok_or("the download has no working Proton in it")?;
+    let place = join(dest, &folder);
+    // (one that's there is missing something, else it wasn't downloaded again)
+    let old = join(work, "old");
+    if util::lexists(&place) {
+        fs::rename(&place, &old).map_err(|e| e.to_string())?;
+    }
+    if let Err(e) = fs::rename(join(&fresh, &folder), &place) {
+        let _ = fs::rename(&old, &place);
+        return Err(e.to_string());
+    }
+    Ok(folder)
+}
+
+const WORK: &str = ".vessel-unpack-";
+
 /// downloads one release (GitHub/Forgejo release JSON) of a Proton into compatibilitytools.d; returns its name
 fn install_release(src: &ProtonSource, rel: &Value, report: Report) -> Result<String, String> {
     let _one = PROTON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let assets = rel["assets"].as_array().cloned().unwrap_or_default();
     let name = |a: &Value| a["name"].as_str().unwrap_or("").to_string();
-    let archives: Vec<&Value> = assets.iter().filter(|a| name(a).ends_with(src.suffix)).collect();
-    // releases can carry builds for several CPUs (GE-Proton11-12 lists aarch64 first): take this PC's, or one
-    // that names no CPU (older releases were x86_64 only)
     let me = machine();
-    let asset = archives.iter().find(|a| arch_of(&name(a)) == me)
-        .or_else(|| archives.iter().find(|a| arch_of(&name(a)).is_empty() && me == "x86_64"))
-        .ok_or_else(|| format!("the release has no {} for {me}", src.suffix))?;
+    let asset = &build_for(src, rel, &me).ok_or_else(|| format!("the release has no {} for {me}", src.suffix))?;
     let aname = name(asset);
     let folder = aname[..aname.len() - src.suffix.len()].to_string();
     let tag = proton_label(&folder);
     let dest = runners::proton_install_dir();
-    if util::isfile(&util::joins(&[&dest, &folder, "proton"])) {
+    // (one that's there but missing parts is downloaded again)
+    if runners::proton_whole(&join(&dest, &folder)) {
         return Ok(tag);
     }
     let sums = assets.iter().find(|a| name(a) == format!("{folder}.sha512sum"))
@@ -177,8 +210,15 @@ fn install_release(src: &ProtonSource, rel: &Value, report: Report) -> Result<St
         let data = http_get(s["browser_download_url"].as_str().unwrap_or(""), &[], 20)?;
         expected = String::from_utf8_lossy(&data).split_whitespace().next().unwrap_or("").to_lowercase();
     }
-    fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    let part = join(&dest, &format!(".{aname}.part"));
+    // what a Vessel that isn't running any more left half done (about 2 GB)
+    for left in util::listdir(&dest) {
+        if left.strip_prefix(WORK).is_some_and(|pid| !util::exists(&format!("/proc/{pid}")) || pid == std::process::id().to_string()) {
+            let _ = fs::remove_dir_all(join(&dest, &left));
+        }
+    }
+    let work = join(&dest, &format!("{WORK}{}", std::process::id()));
+    fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let part = join(&work, &aname);
     let result = (|| {
         let url = asset["browser_download_url"].as_str().unwrap_or("");
         let (_, sha) = download(url, &part, asset["size"].as_u64().unwrap_or(0), &tag, report)?;
@@ -186,19 +226,15 @@ fn install_release(src: &ProtonSource, rel: &Value, report: Report) -> Result<St
             return Err("the download is damaged (checksum mismatch); try again".to_string());
         }
         report(Progress::Unpack(tag.clone()));
-        let out = std::process::Command::new("tar").args(["-xf", &part, "-C", &dest]).env_clear().envs(runners::host_env())
-            .stdout(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(format!("tar: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
+        unpack_proton(&part, &work, &dest)?;
         Ok(tag.clone())
     })();
-    let _ = fs::remove_file(&part);
+    let _ = fs::remove_dir_all(&work);
     result
 }
 
-pub const GE_LIST: &str = "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases?per_page=20";
-/// the most releases one check downloads (each is about 500 MB, 1.6 GB unpacked)
+pub const GE_LIST: &str = "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases?per_page=100";
+/// the most releases one check downloads (each is about 500 MB, 1.6 GB unpacked); the rest wait for the next
 const GE_CATCH_UP: usize = 5;
 
 /// the newest GE-Proton on this PC ("" if there's none)
@@ -208,6 +244,17 @@ pub fn newest_ge() -> String {
 
 fn is_ge(name: &str) -> bool {
     name.to_lowercase().starts_with("ge-proton")
+}
+
+/// the GE-Proton releases one check installs: the oldest of the ones newer than `newest`, oldest first. The
+/// newest one on this PC is where the next check goes on from, so nothing between is passed over
+fn next_ge<'a>(list: &'a Value, newest: &str, src: &ProtonSource, me: &str) -> Vec<&'a Value> {
+    let rels = || list.as_array().into_iter().flatten();
+    newer_ge_tags(list, newest).iter().rev()
+        .filter_map(|tag| rels().find(|r| r["tag_name"].as_str() == Some(tag)))
+        // (one without a build for this PC would hold up all the later ones)
+        .filter(|r| build_for(src, r, me).is_some())
+        .take(GE_CATCH_UP).collect()
 }
 
 /// the GE-Proton release tags (newest first) newer than `newest`, from a GitHub release list; drafts and
@@ -223,7 +270,7 @@ fn newer_ge_tags(list: &Value, newest: &str) -> Vec<String> {
     tags
 }
 
-/// every GE-Proton release newer than the newest one on this PC (at most GE_CATCH_UP, oldest first);
+/// the GE-Proton releases newer than the newest one on this PC (the oldest GE_CATCH_UP of them);
 /// nothing when there's no GE-Proton yet (that's the button in Settings). Returns the names installed and
 /// the error that stopped it, if one did
 pub fn install_new_ge(report: Report) -> (Vec<String>, Option<String>) {
@@ -236,15 +283,11 @@ pub fn install_new_ge(report: Report) -> (Vec<String>, Option<String>) {
         Err(e) => return (vec![], Some(e)),
     };
     let src = PROTON_SOURCES.iter().find(|p| p.key == "ge").expect("GE-Proton source");
-    let mut tags = newer_ge_tags(&list, &newest);
-    tags.truncate(GE_CATCH_UP);
     let mut done = vec![];
-    for tag in tags.iter().rev() {
-        let rel = list.as_array().and_then(|a| a.iter().find(|r| r["tag_name"].as_str() == Some(tag)));
-        match rel.map(|r| install_release(src, r, report)) {
-            Some(Ok(name)) => done.push(name),
-            Some(Err(e)) => return (done, Some(format!("{tag}: {e}"))),
-            None => {}
+    for rel in next_ge(&list, &newest, src, &machine()) {
+        match install_release(src, rel, report) {
+            Ok(name) => done.push(name),
+            Err(e) => return (done, Some(format!("{}: {e}", rel["tag_name"].as_str().unwrap_or("")))),
         }
     }
     (done, None)
@@ -258,8 +301,8 @@ pub static GE_INSTALLED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(V
 const GE_EVERY: Duration = Duration::from_secs(6 * 3600);
 
 /// a thread for the life of Vessel: a little after start and every few hours, installs new GE-Proton
-/// releases (Settings → "Get new GE-Proton releases by itself"). A default Proton that was the newest
-/// GE-Proton becomes "newest GE-Proton", so games move on to the new one
+/// releases (Settings → "Get new GE-Proton releases by themselves"). Games on "newest GE-Proton" move on to the
+/// new one; a version picked by name stays picked, the newest one too
 pub fn watch_ge(wake: std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(8));
@@ -278,7 +321,6 @@ fn check_ge_once(wake: &std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>)
             c.request_repaint();
         }
     };
-    let before = newest_ge();
     let report = |p: Progress| {
         let s = match p {
             Progress::Download(done, total, tag) if total > 0 => {
@@ -297,23 +339,9 @@ fn check_ge_once(wake: &std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>)
         eprintln!("vessel: getting the new GE-Proton failed: {e}");
     }
     if !done.is_empty() {
-        follow_newest_ge(&before);
         GE_INSTALLED.lock().unwrap_or_else(|e| e.into_inner()).extend(done);
     }
     repaint();
-}
-
-/// a default Proton that's the GE-Proton `old_newest` (picked when it was the newest) turns into
-/// "newest GE-Proton" ("" in settings.json); one picked on purpose (older, or not GE) stays
-pub fn follow_newest_ge(old_newest: &str) {
-    let s = store::settings();
-    if s.proton.is_empty() || old_newest.is_empty() {
-        return;
-    }
-    let cur = runners::proton_label(&util::basename(&s.proton));
-    if cur == old_newest {
-        store::save_settings(&[("proton", Value::String(String::new()))]);
-    }
 }
 
 fn version_tuple(v: &str) -> Vec<u64> {
@@ -408,6 +436,57 @@ mod tests {
         assert_eq!(newer_ge_tags(&list, "GE-Proton10-34"), vec!["GE-Proton11-16", "GE-Proton11-13", "GE-Proton11-12", "GE-Proton11-9"]);
         assert!(newer_ge_tags(&list, "GE-Proton11-16").is_empty());
         assert!(newer_ge_tags(&json!({"message": "API rate limit exceeded"}), "GE-Proton11-12").is_empty());
+    }
+
+    #[test]
+    fn catching_up_passes_none_over() {
+        let src = &PROTON_SOURCES[0];
+        let rel = |n: u32, arch: &str| json!({"tag_name": format!("GE-Proton11-{n}"), "assets": [{"name": format!("GE-Proton11-{n}{arch}.tar.gz")}]});
+        // seven newer ones (and one with nothing for this PC): the oldest five, then the other two
+        let list = Value::Array((1..=9).rev().map(|n| rel(n, if n == 4 { "-aarch64" } else { "-x86_64" })).collect());
+        let tags = |newest: &str| next_ge(&list, newest, src, "x86_64").iter().map(|r| r["tag_name"].as_str().unwrap()[12..].to_string()).collect::<Vec<_>>().join(" ");
+        assert_eq!(tags("GE-Proton11-1"), "2 3 5 6 7");
+        assert_eq!(tags("GE-Proton11-7"), "8 9");
+        assert_eq!(tags("GE-Proton11-9"), "");
+    }
+
+    #[test]
+    fn a_proton_is_there_whole_or_not_at_all() {
+        let h = util::scratch::home();
+        let dest = runners::proton_install_dir();
+        let build = util::scratch::proton(&join(&h.dir, "make/GE-Proton11-9-x86_64"));
+        // (enough in it that half the archive has the launcher but not the rest)
+        let noise: String = (0..200_000).map(|_| util::random_hex(2)).collect();
+        fs::write(join(&build, "files/share/zzz"), noise).unwrap();
+        let tar = join(&h.dir, "ge.tar.gz");
+        let names = ["GE-Proton11-9-x86_64/proton", "GE-Proton11-9-x86_64/files", "GE-Proton11-9-x86_64/version", "GE-Proton11-9-x86_64/toolmanifest.vdf"];
+        assert!(std::process::Command::new("tar").args(["-czf", &tar, "-C", &join(&h.dir, "make")]).args(names).status().unwrap().success());
+        let half = join(&h.dir, "half.tar.gz");
+        let data = fs::read(&tar).unwrap();
+        fs::write(&half, &data[..data.len() / 2]).unwrap();
+        let (work, place) = (join(&dest, ".vessel-unpack-1"), join(&dest, "GE-Proton11-9-x86_64"));
+        assert!(unpack_proton(&half, &work, &dest).is_err());
+        assert!(util::isfile(&util::joins(&[&work, "new", "GE-Proton11-9-x86_64", "proton"])), "half of it was unpacked");
+        assert!(!util::lexists(&place) && runners::proton_versions().is_empty());
+        fs::remove_dir_all(&work).unwrap();
+        // what an older Vessel left like that: not offered for games, and replaced
+        util::scratch::script(&join(&place, "proton"), "exit 1");
+        assert!(runners::proton_versions().is_empty() && !runners::proton_whole(&place));
+        assert_eq!(unpack_proton(&tar, &work, &dest).unwrap(), "GE-Proton11-9-x86_64");
+        assert!(runners::proton_whole(&place) && newest_ge() == "GE-Proton11-9");
+    }
+
+    #[test]
+    fn a_proton_picked_by_name_stays() {
+        let _h = util::scratch::home();
+        let dir = runners::proton_install_dir();
+        let nine = util::scratch::proton(&join(&dir, "GE-Proton11-9"));
+        store::save_settings(&[("proton", nine.clone().into())]);
+        let ten = util::scratch::proton(&join(&dir, "GE-Proton11-10"));
+        assert_eq!(newest_ge(), "GE-Proton11-10");
+        assert_eq!(runners::default_proton(&store::settings()), nine);
+        store::save_settings(&[("proton", "".into())]);
+        assert_eq!(runners::default_proton(&store::settings()), ten);
     }
 
     /// the real automatic check, once: `cargo test ge_live -- --ignored --nocapture` (downloads!)

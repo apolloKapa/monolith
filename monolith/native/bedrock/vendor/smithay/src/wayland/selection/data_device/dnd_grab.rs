@@ -256,7 +256,7 @@ where
             }
         }
         if let Some(ref source) = self.data_source {
-            if !validated {
+            if !validated && !ClientDndGrabHandler::takes_over(data, source) {
                 source.cancelled();
             } else if source.version() >= wl_data_source::EVT_DND_DROP_PERFORMED_SINCE {
                 source.dnd_drop_performed();

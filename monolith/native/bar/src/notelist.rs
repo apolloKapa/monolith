@@ -126,7 +126,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     // the head: how many, Do not disturb, Clear
     let mid = pad() + HEAD / 2.0;
-    let title = if notes.is_empty() { "Notifications".to_string() } else { format!("{} notification{}", notes.len(), if notes.len() == 1 { "" } else { "s" }) };
+    let title = if notes.is_empty() { "Notifications".to_string() } else { if notes.len() == 1 { crate::i18n::tr("1 notification").to_string() } else { crate::i18n::trf("{} notifications", &[&notes.len()]) } };
     p.text_k(&mut pm, &title, (pad() + 4.0) * s, mid * s, 13.0 * s, text, 5);
     let mut x = wf - pad();
     if !notes.is_empty() {

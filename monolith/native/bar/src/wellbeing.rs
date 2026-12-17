@@ -1,11 +1,12 @@
 //! Screen time, counted as the shell counts it (core/Wellbeing.qml): every 10 s the app in front gets
 //! 10 s (not while idle for 2 minutes, not when Settings → Wellbeing has it off), by day, by hour
 //! and by app and hour; kept in ~/.local/state/monolith/next-wellbeing.json (written each minute,
-//! 6 weeks of days, 2 of app hours). A limit an app reached, the day's goal reached: said once.
+//! 6 weeks of days, 2 of app hours). A limit an app reached, the day's goal reached: said once a
+//! day, kept in the file too ("said").
 
 use serde_json::{json, Map, Value};
 
-pub struct Wellbeing { data: Value, loaded: bool, warned: Vec<String>, dirty: bool }
+pub struct Wellbeing { data: Value, loaded: bool, dirty: bool }
 
 fn file() -> String { format!("{}/.local/state/monolith/next-wellbeing.json", std::env::var("HOME").unwrap_or_default()) }
 
@@ -28,6 +29,17 @@ fn keep_last(m: &mut Map<String, Value>, n: usize) {
 }
 
 fn fmt(s: u64) -> String { let (h, m) = (s / 3600, s % 3600 / 60); if h > 0 { format!("{h} h {m} min") } else { format!("{m} min") } }
+
+/// Whether the limit of `limit` minutes on `what` (an app's "app <id>", or "goal") is to be said now,
+/// `secs` counted `today`: it's reached, and neither it nor a higher one was said today. What was
+/// said is kept in the history's file: a shell started again said it all once more (#798)
+fn say_now(data: &mut Value, today: &str, what: &str, limit: u64, secs: u64) -> bool {
+    if limit == 0 || secs < limit * 60 { return false; }
+    if data["said"]["day"].as_str() != Some(today) { data["said"] = json!({ "day": today }); }
+    if data["said"][what].as_u64().is_some_and(|l| l >= limit) { return false; }
+    data["said"][what] = limit.into();
+    true
+}
 
 impl Wellbeing {
     /// what's been counted (days, hours, apps' hours), up to now
@@ -53,7 +65,7 @@ impl Wellbeing {
                 }
             },
         };
-        Wellbeing { data, loaded, warned: Vec::new(), dirty: false }
+        Wellbeing { data, loaded, dirty: false }
     }
 
     /// 10 s more for the app in front (its app id), unless idle; `name` for what's said about limits
@@ -81,19 +93,20 @@ impl Wellbeing {
         if let Some(m) = d["appHours"].as_object_mut() { keep_last(m, 14); }
         self.dirty = true;
         // a limit reached, the day's goal reached: once each
-        let limit = settings["wellbeing"]["limits"][app.replace('.', "_")].as_u64().unwrap_or(0);
-        let k1 = format!("{today}{app}");
-        if limit > 0 && day >= limit * 60 && !self.warned.contains(&k1) {
-            self.warned.push(k1);
+        let mut said = false;
+        let limit = crate::settings::whole(&settings["wellbeing"]["limits"][app.replace('.', "_")]).unwrap_or(0);
+        if say_now(&mut self.data, &today, &format!("app {app}"), limit, day) {
+            said = true;
             crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "Time limit reached", &format!("You've used {} for {} today", name(app), fmt(limit * 60))]).spawn());
         }
-        let goal = settings["wellbeing"]["goal"].as_u64().unwrap_or(0);
+        let goal = crate::settings::whole(&settings["wellbeing"]["goal"]).unwrap_or(0);
         let total: u64 = self.data["days"][&today].as_object().map(|o| o.values().filter_map(|x| x.as_u64()).sum()).unwrap_or(0);
-        let k2 = format!("{today} goal");
-        if goal > 0 && total >= goal * 60 && !self.warned.contains(&k2) {
-            self.warned.push(k2);
+        if say_now(&mut self.data, &today, "goal", goal, total) {
+            said = true;
             crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Daily screen time reached", &format!("You've been at the screen for {} today. Time for a break?", fmt(goal * 60))]).spawn());
         }
+        // (kept at once: the minute till the next save may not come)
+        if said { self.save(); }
     }
 
     /// written (atomically) when something was counted since the last time
@@ -106,5 +119,31 @@ impl Wellbeing {
         if let Some(dir) = std::path::Path::new(&f).parent() { crate::secure::private_dir(dir); }
         // (still to save till it has been: a failed write tried again at the next save (#77))
         if crate::secure::write_private(std::path::Path::new(&f), out.to_string().as_bytes()) { self.dirty = false; }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_limit_is_said_once_a_day_across_restarts() {
+        // (a history from before: no "said" in it)
+        let mut d = json!({ "v": 2, "days": { "2026-12-17": { "game": 3600 } } });
+        assert!(!say_now(&mut d, "2026-12-17", "app game", 0, 3600));
+        assert!(!say_now(&mut d, "2026-12-17", "app game", 61, 3600));
+        assert!(say_now(&mut d, "2026-12-17", "app game", 60, 3600));
+        assert!(say_now(&mut d, "2026-12-17", "goal", 60, 3600));
+        // (the shell started again: what's in the file is all it knows (#798))
+        let mut d: Value = serde_json::from_str(&d.to_string()).unwrap();
+        assert!(!say_now(&mut d, "2026-12-17", "app game", 60, 3610));
+        assert!(!say_now(&mut d, "2026-12-17", "goal", 60, 3610));
+        // (a longer limit set: said when that one's reached; a shorter one was passed already)
+        assert!(!say_now(&mut d, "2026-12-17", "goal", 120, 7190));
+        assert!(say_now(&mut d, "2026-12-17", "goal", 120, 7200));
+        assert!(!say_now(&mut d, "2026-12-17", "goal", 30, 7210));
+        // (the next day: from the start; the time counted is as it was)
+        assert!(say_now(&mut d, "2026-12-18", "app game", 60, 3600));
+        assert_eq!(d["days"]["2026-12-17"]["game"], 3600);
     }
 }

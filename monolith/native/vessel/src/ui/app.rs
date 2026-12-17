@@ -7,14 +7,16 @@ use super::settings::{SIZES, SettingsDialog, parse_shortcut};
 use super::{Btn, Kind, Theme, badge_accent, badge_nsfw, badge_plain, badge_run, bold, body, elided_label, field, h2, menu, muted,
             panel_frame, progress};
 use crate::files;
+use crate::instance::Install;
 use crate::launcher::{self, Launcher};
 use crate::net::{self, UpdateInfo};
 use crate::runners::{self, is_windows};
 use crate::shortcuts;
-use crate::store::{self, Entry, Settings, VERSION};
+use crate::store::{self, Entry, LibraryError, Settings, VERSION};
 use crate::task::Job;
 use crate::util::{self, basename, dirname, isdir, isfile, join};
 use egui::{Align, Color32, Id, Key, Layout, Rect, Sense, Stroke, StrokeKind, TextureHandle, UiBuilder, pos2, vec2};
+use std::collections::VecDeque;
 use std::process::Child;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -26,6 +28,8 @@ const TIP: &str = "Tip: drop a program, folder or archive (.zip/.rar/.7z) on thi
 /// what reaches the window from outside: another Vessel start, the tray
 pub enum AppEvent {
     Show(Vec<String>),
+    /// an installer, as it was set up in the run window
+    Install(Install),
     TrayActivate,
     TrayOpen,
     TrayQuit,
@@ -35,8 +39,48 @@ pub enum AppEvent {
 enum Purpose {
     Add,
     Edit,
-    Installer { prefix: String },
+    /// what an installer put in this entry's prefix
+    Installer(Box<Entry>),
 }
+
+/// what was dropped on the window or opened with Vessel, by what is done with it
+#[derive(Debug, Default, PartialEq)]
+struct Sorted {
+    archives: Vec<String>,
+    folders: Vec<String>,
+    installers: Vec<String>,
+    programs: Vec<String>,
+    images: Vec<String>,
+    /// nothing Vessel can add
+    others: Vec<String>,
+}
+
+fn sort_paths(paths: &[String]) -> Sorted {
+    let mut out = Sorted::default();
+    for p in paths {
+        let to = if isdir(p) {
+            &mut out.folders
+        } else if !isfile(p) || files::is_later_part(p) {
+            continue;
+        } else if files::is_archive(p) {
+            &mut out.archives
+        } else if files::is_image(p) {
+            &mut out.images
+        } else if is_windows(p) {
+            if files::is_installer(p) { &mut out.installers } else { &mut out.programs }
+        } else if files::is_native_program(p) || util::is_executable(p) || paths.len() == 1 {
+            // (one file on its own is taken for a program whatever it looks like: it was picked for that)
+            &mut out.programs
+        } else {
+            &mut out.others
+        };
+        to.push(p.clone());
+    }
+    out
+}
+
+/// archives unpacked at the same time (the others wait)
+const UNPACK_AT_ONCE: usize = 2;
 
 struct BgTask {
     text: String,
@@ -54,6 +98,8 @@ struct PendingDrop {
     paths: Vec<String>,
     at: f64,
     pos: Option<egui::Pos2>,
+    /// `pos` is where they were let go, not just where the pointer was seen next
+    sure: bool,
 }
 
 struct LogView {
@@ -79,6 +125,13 @@ pub struct VesselApp {
     dialogs: Vec<Dialog<VesselApp>>,
     edit: Option<(EditDialog, Purpose)>,
     edit_queue: Vec<(EditDialog, Purpose)>,
+    /// programs to add once the ones before them are (with the picture dropped along for a cover)
+    add_queue: VecDeque<(String, Option<String>)>,
+    /// archives to unpack, and how many are being unpacked
+    archive_queue: VecDeque<String>,
+    unpacking: usize,
+    /// why the library can't be read (None when it can): nothing is saved then
+    library_error: Option<LibraryError>,
     settings: Option<SettingsDialog>,
     log: Option<LogView>,
     pics: Pictures,
@@ -99,8 +152,8 @@ pub struct VesselApp {
     stopping: Option<(Job<String>, Entry)>,
     /// files to take in once the window is up
     pub pending_paths: Vec<String>,
-    /// an installer to run once the window is up (from the run window)
-    pub pending_installer: Option<String>,
+    /// installers to run once the window is up (from the run window)
+    pub pending_installers: Vec<Install>,
     /// the window is opening (again): textures, fonts and the theme are new
     pub new_window: bool,
     /// closing the window ends Vessel
@@ -132,7 +185,7 @@ impl VesselApp {
                wake: Arc<Mutex<Option<egui::Context>>>) -> Self {
         let s = store::settings();
         let look = super::current_look(&s);
-        VesselApp {
+        let mut app = VesselApp {
             t: look.theme,
             font: look.font.clone(),
             look,
@@ -140,7 +193,7 @@ impl VesselApp {
             watch: super::shell::Watch::new(),
             skin: Default::default(),
             clear: false,
-            entries: store::library(),
+            entries: vec![],
             s,
             launcher,
             launcher_rx,
@@ -154,6 +207,10 @@ impl VesselApp {
             dialogs: vec![],
             edit: None,
             edit_queue: vec![],
+            add_queue: VecDeque::new(),
+            archive_queue: VecDeque::new(),
+            unpacking: 0,
+            library_error: None,
             settings: None,
             log: None,
             pics: Pictures::new(),
@@ -173,7 +230,7 @@ impl VesselApp {
             pick: None,
             stopping: None,
             pending_paths: vec![],
-            pending_installer: None,
+            pending_installers: vec![],
             new_window: true,
             quit: false,
             hidden: false,
@@ -182,7 +239,9 @@ impl VesselApp {
             tray: None,
             applied_theme: None,
             was_minimized: false,
-        }
+        };
+        app.reload();
+        app
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
@@ -198,11 +257,83 @@ impl VesselApp {
 
     fn reload(&mut self) {
         self.s = store::settings();
-        self.entries = store::library();
+        match store::read_library() {
+            Ok(l) => {
+                self.entries = l;
+                self.library_error = None;
+            }
+            Err(e) => {
+                // (what it last had stays on screen; said once, not at every look)
+                if self.library_error.as_ref() != Some(&e) {
+                    self.library_error = Some(e);
+                    self.ask_library();
+                }
+            }
+        }
         if self.s.tab == "nsfw" && !self.nsfw_tab_visible() {
             store::save_settings(&[("tab", "library".into())]);
             self.s = store::settings();
         }
+    }
+
+    /// the list of games can't be used: says so, and what can be done about it
+    fn ask_library(&mut self) {
+        let Some(err) = self.library_error.clone() else { return };
+        const TITLE: &str = "Vessel can't read your library";
+        self.dialogs.retain(|d| d.title != TITLE);
+        let d = Dialog::new(TITLE, format!("{}.", util::cap_first(&err.to_string())));
+        let keeps = "Your games and their saves are still where they were. Nothing can be added or changed until the list can be read again, so nothing in it gets lost.";
+        let file = store::library_file();
+        self.dialogs.push(match err {
+            LibraryError::Unreadable(_) => d.info(format!("{keeps}\n\n{file}"))
+                .buttons(&[("Close", Kind::Normal), ("Open its folder", Kind::Normal), ("Try again", Kind::Primary)], Some(2))
+                .then(|app: &mut VesselApp, ans| match ans.button {
+                    Some(1) => runners::open_path(&store::conf_dir()),
+                    Some(2) => {
+                        app.library_error = None;
+                        app.reload();
+                    }
+                    _ => {}
+                }),
+            LibraryError::Damaged(_) => {
+                let copy = store::backup_count();
+                let (what, button) = match copy {
+                    Some(n) => (format!("Vessel kept a copy of the list from the last time it was saved, with {n} in it."), "Use the copy"),
+                    None => ("There is no copy of it. You can repair the file yourself, or start with an empty list.".to_string(), "Start an empty list"),
+                };
+                d.info(format!("{keeps}\n\n{what} The damaged file is kept beside it.\n\n{file}"))
+                    .buttons(&[("Close", Kind::Normal), ("Open its folder", Kind::Normal), (button, if copy.is_some() { Kind::Primary } else { Kind::Stop })],
+                             if copy.is_some() { Some(2) } else { Some(0) })
+                    .then(move |app: &mut VesselApp, ans| match ans.button {
+                        Some(1) => runners::open_path(&store::conf_dir()),
+                        Some(2) => {
+                            match store::replace_damaged(copy.is_some()) {
+                                Ok(aside) => app.say(format!("The damaged list is now {aside}"), 15.0),
+                                Err(e) => app.warn("Couldn't put it right", format!("{}.", util::cap_first(&e))),
+                            }
+                            app.reload();
+                        }
+                        _ => {}
+                    })
+            }
+        });
+    }
+
+    /// an entry as it's stored now; when the library can't be read, that's said instead
+    fn entry(&mut self, eid: &str) -> Option<Entry> {
+        match store::read_library() {
+            Ok(l) => l.into_iter().find(|e| e.id == eid),
+            Err(_) => {
+                self.library_error = None;
+                self.reload();
+                None
+            }
+        }
+    }
+
+    /// something wasn't saved: says so
+    fn not_saved(&mut self, e: &str) {
+        self.warn("Couldn't save that", format!("{}.\n\nNothing was changed.", util::cap_first(e)));
     }
 
     fn set(&mut self, key: &str, value: &str) {
@@ -419,6 +550,10 @@ impl VesselApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     self.pending_paths.extend(paths);
                 }
+                AppEvent::Install(i) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.pending_installers.push(i);
+                }
                 AppEvent::TrayActivate => self.hide_to_tray(ctx),
                 AppEvent::TrayOpen => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
                 AppEvent::TrayQuit => self.quit_vessel(ctx),
@@ -428,9 +563,8 @@ impl VesselApp {
             let paths = std::mem::take(&mut self.pending_paths);
             self.import_paths(ctx, paths);
         }
-        if let Some(inst) = self.pending_installer.take() {
-            let name = util::guess_name(&inst);
-            self.run_installer(&inst, &name);
+        for i in std::mem::take(&mut self.pending_installers) {
+            self.run_installer(&i);
         }
         // background work
         let mut i = 0;
@@ -444,6 +578,7 @@ impl VesselApp {
                 i += 1;
             }
         }
+        self.next_archives(ctx);
         if let Some((job, e)) = &mut self.stopping {
             if job.poll().is_some() {
                 let e = e.clone();
@@ -516,6 +651,7 @@ impl VesselApp {
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F5)) {
             self.pics.reset(ctx);
+            self.library_error = None;
             self.reload();
         }
     }
@@ -575,57 +711,79 @@ impl VesselApp {
     }
 
     fn bar(&mut self, ui: &mut egui::Ui) {
-        let t = self.t;
-        ui.horizontal(|ui| {
-            let opts: Vec<(&str, String)> = TABS.iter().filter(|(k, _)| *k != "nsfw" || self.nsfw_tab_visible()).map(|(k, label)| {
-                if *k == "nsfw" {
-                    // never says how many there are
-                    return (*k, format!("{}{label}", if self.nsfw_locked() { "🔒  " } else { "" }));
-                }
-                let n = self.entries.iter().filter(|e| e.kind == self.s.kind && self.in_tab(e, k)).count();
-                (*k, if n > 0 && *k != "library" { format!("{label}  {n}") } else { label.to_string() })
-            }).collect();
-            if let Some(k) = super::segments(ui, &t, &opts, &self.s.tab) {
-                if k != "nsfw" {
-                    self.nsfw_unlocked = false;
-                }
-                self.unlock_focus = true;
-                self.set("tab", &k);
+        let opts = self.tab_names();
+        let tools = segments_width(ui, &view_names()) + 130.0 + 160.0 + 40.0;
+        if segments_width(ui, &opts) + tools <= ui.available_width() {
+            ui.horizontal(|ui| {
+                self.tabs(ui, &opts);
+                self.tools(ui);
+            });
+        } else {
+            // (a narrow window: the search, the order and the view on a row of their own. They lay
+            // over the tabs)
+            ui.horizontal(|ui| self.tabs(ui, &opts));
+            ui.horizontal(|ui| self.tools(ui));
+        }
+    }
+
+    fn tab_names(&self) -> Vec<(&'static str, String)> {
+        TABS.iter().filter(|(k, _)| *k != "nsfw" || self.nsfw_tab_visible()).map(|(k, label)| {
+            if *k == "nsfw" {
+                // never says how many there are
+                return (*k, format!("{}{label}", if self.nsfw_locked() { "🔒  " } else { "" }));
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let vopts: Vec<(&str, String)> = vec![("list", "☰  List".to_string()), ("grid", "▦  Grid".to_string())];
-                let sw = segments_width(ui, &vopts);
-                ui.allocate_ui_with_layout(vec2(sw, 38.0), Layout::left_to_right(Align::Center), |ui| {
-                    if let Some(k) = super::segments(ui, &t, &vopts, &self.s.view) {
-                        self.set("view", &k);
-                    }
-                });
-                let cur = SORTS.iter().find(|(k, _)| *k == self.s.sort).map(|(_, v)| *v).unwrap_or("Name");
-                let mut sort = self.s.sort.clone();
-                egui::ComboBox::from_id_salt("sort").selected_text(cur).width(130.0).show_ui(ui, |ui| {
-                    for (k, v) in SORTS {
-                        ui.selectable_value(&mut sort, k.to_string(), *v);
-                    }
-                });
-                if sort != self.s.sort {
-                    self.set("sort", &sort);
-                }
-                if !self.search.is_empty() && Btn::new("✕").kind(Kind::Tool).size(13.0).tip("Clear the search").show(ui, &t).clicked() {
-                    self.search.clear();
-                }
-                // (a glass at its left, lit with the accent while it's typed in)
-                let r = ui.add(field(&mut self.search, "Search").margin(egui::Margin { left: 34, right: 10, top: 7, bottom: 7 })
-                    .desired_width(ui.available_width()));
-                let ink = if r.has_focus() { t.accent } else { t.muted };
-                super::search_glyph(ui.painter(), pos2(r.rect.left() + 18.0, r.rect.center().y), 15.0, ink);
-                if self.focus_search {
-                    r.request_focus();
-                    self.focus_search = false;
-                }
-                if r.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                    self.search.clear();
+            let n = self.entries.iter().filter(|e| e.kind == self.s.kind && self.in_tab(e, k)).count();
+            (*k, if n > 0 && *k != "library" { format!("{label}  {n}") } else { label.to_string() })
+        }).collect()
+    }
+
+    fn tabs(&mut self, ui: &mut egui::Ui, opts: &[(&'static str, String)]) {
+        let t = self.t;
+        if let Some(k) = super::segments(ui, &t, opts, &self.s.tab) {
+            if k != "nsfw" {
+                self.nsfw_unlocked = false;
+            }
+            self.unlock_focus = true;
+            self.set("tab", &k);
+        }
+    }
+
+    /// the search, the order and the view, from the right
+    fn tools(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let vopts = view_names();
+            let sw = segments_width(ui, &vopts);
+            ui.allocate_ui_with_layout(vec2(sw, 38.0), Layout::left_to_right(Align::Center), |ui| {
+                if let Some(k) = super::segments(ui, &t, &vopts, &self.s.view) {
+                    self.set("view", &k);
                 }
             });
+            let cur = SORTS.iter().find(|(k, _)| *k == self.s.sort).map(|(_, v)| *v).unwrap_or("Name");
+            let mut sort = self.s.sort.clone();
+            egui::ComboBox::from_id_salt("sort").selected_text(cur).width(130.0).show_ui(ui, |ui| {
+                for (k, v) in SORTS {
+                    ui.selectable_value(&mut sort, k.to_string(), *v);
+                }
+            });
+            if sort != self.s.sort {
+                self.set("sort", &sort);
+            }
+            if !self.search.is_empty() && Btn::new("✕").kind(Kind::Tool).size(13.0).tip("Clear the search").show(ui, &t).clicked() {
+                self.search.clear();
+            }
+            // (a glass at its left, lit with the accent while it's typed in)
+            let r = ui.add(field(&mut self.search, "Search").margin(egui::Margin { left: 34, right: 10, top: 7, bottom: 7 })
+                .desired_width(ui.available_width()));
+            let ink = if r.has_focus() { t.accent } else { t.muted };
+            super::search_glyph(ui.painter(), pos2(r.rect.left() + 18.0, r.rect.center().y), 15.0, ink);
+            if self.focus_search {
+                r.request_focus();
+                self.focus_search = false;
+            }
+            if r.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.search.clear();
+            }
         });
     }
 
@@ -917,7 +1075,7 @@ impl VesselApp {
         if menu::item(ui, &t, &format!("Move to {}", if other == "game" { "Games" } else { "Apps" })).clicked() {
             self.mark(&eid, move |x| x.kind = other.into());
             if let Some(e) = store::get_entry(&eid) {
-                shortcuts::refresh_shortcuts(&e);
+                let _ = shortcuts::refresh_shortcuts(&e);
             }
         }
         let has = shortcuts::has_shortcut(e, false);
@@ -971,7 +1129,10 @@ impl VesselApp {
         let t = self.t;
         let ctx = ui.ctx().clone();
         let what = if self.s.kind == "game" { "games" } else { "apps" };
-        let (title, text) = if !self.search.trim().is_empty() {
+        let (title, text) = if let Some(e) = &self.library_error {
+            ("Vessel can't read your library".to_string(),
+             format!("{}. Your games are still where they were. Press F5 to try again.", util::cap_first(&e.to_string())))
+        } else if !self.search.trim().is_empty() {
             ("Nothing matches".to_string(), "Try another search.".to_string())
         } else {
             match self.s.tab.as_str() {
@@ -1013,7 +1174,12 @@ impl VesselApp {
                 ui.painter().galley(pos2(r.center().x, r.top()), g, t.muted);
             });
             {
-                if self.s.tab == "library" && self.search.trim().is_empty() {
+                if self.library_error.is_some() {
+                    ui.add_space(6.0);
+                    if Btn::new("What can I do?").primary().show(ui, &t).clicked() {
+                        self.ask_library();
+                    }
+                } else if self.s.tab == "library" && self.search.trim().is_empty() {
                     ui.add_space(6.0);
                     let add = if self.s.kind == "game" { "+  Add a game" } else { "+  Add an app" };
                     let no_proton = runners::proton_versions().is_empty();
@@ -1060,7 +1226,7 @@ impl VesselApp {
     fn poll_drop(&mut self, ctx: &egui::Context) {
         let (dropped, moved, now) = ctx.input(|i| {
             let dropped: Vec<String> = i.raw.dropped_files.iter().map(|f| util::path_str(f.path())).collect();
-            let moved = i.events.iter().rev().find_map(|e| match e {
+            let moved = i.events.iter().find_map(|e| match e {
                 egui::Event::PointerMoved(p) => Some(*p),
                 _ => None,
             });
@@ -1069,13 +1235,14 @@ impl VesselApp {
         if !dropped.is_empty() {
             match &mut self.pending_drop {
                 Some(p) => p.paths.extend(dropped),
-                None => self.pending_drop = Some(PendingDrop { paths: dropped, at: now, pos: None }),
+                None => self.pending_drop = Some(PendingDrop { paths: dropped, at: now, pos: moved, sure: moved.is_some() }),
             }
         }
         let Some(p) = &mut self.pending_drop else { return };
-        // X11 says where the pointer is only once it moves again after the drop: wait a moment for that
-        if let Some(m) = moved {
-            p.pos = Some(m);
+        // X11 says where the pointer is only once it moves again after the drop: wait a moment for that. (The
+        // first place it's seen at: the nearest to where they were let go, though it may be the next game's)
+        if p.pos.is_none() {
+            p.pos = moved;
         }
         if p.pos.is_none() && now - p.at < 0.35 {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
@@ -1088,11 +1255,39 @@ impl VesselApp {
         }
         let target = p.pos.and_then(|pos| self.hit.iter().find(|(_, r)| r.contains(pos)).map(|(id, _)| id.clone()));
         match target {
-            Some(eid) if paths.len() == 1 && files::is_image(&paths[0]) => self.set_cover_file(&eid, &paths[0]),
+            Some(eid) if paths.len() == 1 && files::is_image(&paths[0]) => {
+                if p.sure { self.set_cover_file(&eid, &paths[0]) } else { self.ask_cover(&paths[0], Some(&eid)) }
+            }
+            // (asks, with the game's name, before anything goes in)
             Some(eid) => self.add_to_game_folder(&eid, paths),
-            None if files::is_image(&paths[0]) => {}
             None => self.import_paths(ctx, paths),
         }
+    }
+
+    /// whose cover is this picture? (`guess`: the game it may have been dropped on)
+    fn ask_cover(&mut self, path: &str, guess: Option<&str>) {
+        let shown: Vec<(String, String)> = if self.s.tab == "nsfw" && self.nsfw_locked() { vec![] }
+            else { self.visible_entries().into_iter().map(|e| (e.id, e.name)).collect() };
+        if shown.is_empty() {
+            self.say("No game is shown here to put that picture on.", 10.0);
+            return;
+        }
+        let picked = guess.and_then(|g| shown.iter().position(|(id, _)| id == g)).map(|i| i + 1).unwrap_or(0);
+        let mut items = vec!["Pick a game…".to_string()];
+        items.extend(shown.iter().map(|(_, n)| n.clone()));
+        let path = path.to_string();
+        self.dialogs.push(Dialog::new("Use it as a cover?", format!("{} becomes the cover of:", basename(&path)))
+            .choice(items, picked)
+            .buttons(&[("Cancel", Kind::Normal), ("Use as cover", Kind::Primary)], Some(1))
+            .then(move |app: &mut VesselApp, ans| {
+                if ans.button != Some(1) {
+                    return;
+                }
+                match ans.choice.checked_sub(1).and_then(|i| shown.get(i)) {
+                    Some((id, _)) => app.set_cover_file(id, &path),
+                    None => app.say("No game was picked, so no cover was changed.", 7.0),
+                }
+            }));
     }
 
     fn drop_overlay(&self, ctx: &egui::Context) {
@@ -1105,23 +1300,42 @@ impl VesselApp {
         let rect = ctx.content_rect().shrink(10.0);
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("drop")));
         p.rect(rect, t.panel(18.0), super::alpha(t.accent, 0.10), Stroke::new(2.0, t.accent), StrokeKind::Inside);
-        p.rect_filled(rect.shrink(2.0), (t.panel(18.0) - 2.0).max(0.0), super::alpha(t.bg, 0.75));
-        p.text(rect.center() - vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, "Drop to add it", bold(22.0), t.text);
-        p.text(rect.center() + vec2(0.0, 18.0), egui::Align2::CENTER_CENTER,
-               "or drop files on a game to put them in its folder (an image becomes its cover)", body(13.0), t.muted);
+        p.rect_filled(rect.shrink(2.0), (t.panel(18.0) - 2.0).max(0.0), super::alpha(t.bg, 0.94));
+        // (on as many lines as the window needs: in a narrow one they ran out past its sides)
+        let wide = (rect.width() - 32.0).max(80.0);
+        let lines = |text: &str, font, color| {
+            let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, wide);
+            job.halign = egui::Align::Center;
+            p.layout_job(job)
+        };
+        let head = lines("Drop to add it", bold(22.0), t.text);
+        let more = lines("or drop files on a game to put them in its folder (an image becomes its cover)", body(13.0), t.muted);
+        let top = rect.center().y - (head.size().y + 8.0 + more.size().y) / 2.0;
+        let under = top + head.size().y + 8.0;
+        p.galley(egui::pos2(rect.center().x, top), head, t.text);
+        p.galley(egui::pos2(rect.center().x, under), more, t.muted);
     }
 
     // ---- modal windows -----------------------------------------------------------------------------
 
     fn modals(&mut self, ctx: &egui::Context) {
         let t = self.t;
+        if self.edit.is_none() {
+            self.next_edit();
+        }
+        let waiting = self.add_queue.len() + self.edit_queue.iter().filter(|(_, p)| matches!(p, Purpose::Add)).count();
         if let Some((d, _)) = &mut self.edit {
+            d.waiting = waiting;
             if let Some(saved) = d.show(ctx, &t) {
                 let (d, purpose) = self.edit.take().unwrap();
                 self.edit_closed(d, purpose, saved);
-                if self.edit.is_none() && !self.edit_queue.is_empty() {
-                    self.edit = Some(self.edit_queue.remove(0));
+                if self.edit.is_none() {
+                    self.next_edit();
                 }
+            } else if d.skip_rest {
+                d.skip_rest = false;
+                self.add_queue.clear();
+                self.edit_queue.retain(|(_, p)| !matches!(p, Purpose::Add));
             }
         }
         if let Some(d) = &mut self.settings {
@@ -1137,6 +1351,8 @@ impl VesselApp {
                 self.reload();
             }
         }
+        // (a question waits under an open log: it's about what the log says)
+        let reading = self.log.is_some();
         if let Some(log) = &self.log {
             let mut close = false;
             let size = ctx.content_rect().size();
@@ -1162,7 +1378,22 @@ impl VesselApp {
                 self.log = None;
             }
         }
-        show_stack(self, |a| &mut a.dialogs, ctx, &t);
+        if !reading {
+            show_stack(self, |a| &mut a.dialogs, ctx, &t);
+        }
+    }
+
+    /// the next of what waits to be added, if anything does
+    fn next_edit(&mut self) {
+        if !self.edit_queue.is_empty() {
+            self.edit = Some(self.edit_queue.remove(0));
+        } else if let Some((exe, cover)) = self.add_queue.pop_front() {
+            let mut d = EditDialog::new(None, &self.s.kind, &exe, None, "");
+            if let Some(data) = cover.and_then(|c| std::fs::read(c).ok()) {
+                d.set_cover(data);
+            }
+            self.edit = Some((d, Purpose::Add));
+        }
     }
 
     fn open_edit(&mut self, d: EditDialog, purpose: Purpose) {
@@ -1188,17 +1419,46 @@ impl VesselApp {
             self.reload();
             return;
         }
-        if let Purpose::Installer { prefix } = purpose {
-            if isdir(&prefix) {
-                let p = prefix.clone();
-                self.dialogs.push(Dialog::new("Delete the prefix?", format!("Not added. Delete the prefix the installer used?\n{prefix}"))
-                    .yes_no().then(move |_a: &mut VesselApp, ans| {
-                        if ans.button == Some(1) {
-                            let _ = std::fs::remove_dir_all(&p);
-                        }
-                    }));
-            }
+        if let Purpose::Installer(e) = purpose {
+            self.ask_installer_prefix(*e);
         }
+    }
+
+    /// nothing of an installer was added: its prefix can go
+    fn ask_installer_prefix(&mut self, e: Entry) {
+        if isdir(&e.prefix) {
+            self.dialogs.push(Dialog::new("Delete the prefix?", format!("Not added. Delete the prefix the installer used?\n{}", e.prefix))
+                .yes_no().then(move |a: &mut VesselApp, ans| {
+                    if ans.button == Some(1) {
+                        a.delete_prefix(e);
+                    }
+                }));
+        }
+    }
+
+    /// deletes the prefix of an entry that isn't in the library (any more), once nothing runs in it
+    fn delete_prefix(&mut self, e: Entry) {
+        let pfx = runners::prefix_of(&e, &self.s);
+        let kept = format!("{}'s prefix wasn't deleted", e.name);
+        // (read now: an entry added since may use it. Unreadable, nobody knows)
+        let free = store::read_library().map_err(|x| x.to_string()).and_then(|lib| runners::prefix_deletable(&e, &lib, &self.s));
+        if let Err(why) = free {
+            self.warn(kept, format!("{}.\n\n{pfx}", util::cap_first(&why)));
+            return;
+        }
+        let Some(ctx) = self.wake.lock().unwrap().clone() else { return };
+        let (s, p) = (self.s.clone(), pfx.clone());
+        self.run_task(&ctx, format!("Deleting {}'s prefix…", e.name), move |_| {
+            if !runners::wait_free(&e, &s, 10.0) {
+                return Err("something still runs in it".into());
+            }
+            std::fs::remove_dir_all(&p).map_err(|x| x.to_string())?;
+            Ok(String::new())
+        }, move |app, r| {
+            if let Err(why) = r {
+                app.warn(kept, format!("Not all of it could be deleted: {why}.\n\n{pfx}"));
+            }
+        });
     }
 
     fn open_settings(&mut self, ctx: &egui::Context, check_updates: bool) {
@@ -1218,7 +1478,7 @@ impl VesselApp {
     }
 
     fn edit(&mut self, eid: &str) {
-        if let Some(e) = store::get_entry(eid) {
+        if let Some(e) = self.entry(eid) {
             self.open_edit(EditDialog::new(Some(e), "", "", None, ""), Purpose::Edit);
         }
     }
@@ -1230,54 +1490,87 @@ impl VesselApp {
 
     /// what dropping on the window (or opening files with Vessel) does
     pub fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<String>) {
-        let archives: Vec<String> = paths.iter().filter(|p| isfile(p) && files::is_archive(p)).cloned().collect();
-        let folders: Vec<String> = paths.iter().filter(|p| isdir(p)).cloned().collect();
-        let programs: Vec<String> = paths.iter()
-            .filter(|p| isfile(p) && !archives.contains(p) && !files::is_later_part(p)).cloned().collect();
-        for a in archives.iter().take(5) {
-            self.import_archive(ctx, a);
+        let mut new = sort_paths(&paths);
+        // a picture on its own is for a game that's there already; along with one program it's that one's
+        let alone = new.archives.is_empty() && new.folders.is_empty() && new.installers.is_empty() && new.programs.is_empty();
+        let mut cover = None;
+        if new.images.len() == 1 && new.others.is_empty() && alone {
+            self.ask_cover(&new.images[0], None);
+            return;
         }
-        for f in folders.iter().take(5) {
+        if new.images.len() == 1 && new.programs.len() == 1 && new.archives.is_empty() && new.folders.is_empty() && new.installers.is_empty() {
+            cover = new.images.pop();
+        }
+        let left: Vec<String> = new.images.iter().chain(&new.others).map(|p| basename(p)).collect();
+        if !left.is_empty() {
+            // (under the questions about the others: the last of them to be asked is on top)
+            let more = left.len().saturating_sub(12);
+            let names = left[..left.len() - more].join("\n") + &if more > 0 { format!("\nand {more} more") } else { String::new() };
+            let mut d = Dialog::new(if alone { "Nothing to add" } else { "Not added" }, names);
+            if !new.images.is_empty() {
+                d = d.info("To use a picture as a cover, drop it on its own on the game.");
+            }
+            self.dialogs.push(d);
+        }
+        self.archive_queue.extend(new.archives);
+        self.next_archives(ctx);
+        // (the last one pushed is asked about first)
+        for f in new.folders.iter().rev() {
             self.import_folder(f);
         }
-        for p in programs.iter().take(5) {
-            if is_windows(p) && files::is_installer(p) {
-                let p2 = p.clone();
-                self.dialogs.push(Dialog::new("Run the installer?", format!("{} looks like an installer.", basename(p)))
-                    .info("Run it in a new prefix now? When it finishes, Vessel finds the installed game and adds it.\n\nNo adds the file itself as the program.")
-                    .yes_no().then(move |a: &mut VesselApp, ans| {
-                        if ans.button == Some(1) {
-                            a.run_installer(&p2, &util::guess_name(&p2));
-                        } else if ans.button == Some(0) {
-                            let d = EditDialog::new(None, &a.s.kind, &p2, None, "");
-                            a.open_edit(d, Purpose::Add);
-                        }
-                    }));
-                continue;
-            }
-            self.add(ctx, p);
+        for p in new.installers.into_iter().rev() {
+            self.dialogs.push(Dialog::new("Run the installer?", format!("{} looks like an installer.", basename(&p)))
+                .info("Run it in a new prefix now? When it finishes, Vessel finds the installed game and adds it.\n\nNo adds the file itself as the program.")
+                .yes_no().then(move |a: &mut VesselApp, ans| {
+                    if ans.button == Some(1) {
+                        a.run_installer(&Install::new(&p, &util::guess_name(&p), &a.s));
+                    } else if ans.button == Some(0) {
+                        a.add_queue.push_back((p, None));
+                    }
+                }));
+        }
+        // one window after the other, each made when its turn comes
+        self.add_queue.extend(new.programs.into_iter().map(|p| (p, cover.take())));
+    }
+
+    /// unpacks the next archives that wait, a few at a time
+    fn next_archives(&mut self, ctx: &egui::Context) {
+        while self.unpacking < UNPACK_AT_ONCE {
+            let Some(a) = self.archive_queue.pop_front() else { return };
+            self.import_archive(ctx, &a);
         }
     }
 
     fn import_archive(&mut self, ctx: &egui::Context, archive: &str) {
         let name = util::archive_name(archive);
         let root = util::expanduser(&self.s.games_root);
-        let dest = util::unique_dir(&root, &name);
+        let dest = match files::claim_dir(&root, &name) {
+            Ok(d) => d,
+            Err(e) => {
+                self.warn("Couldn't unpack it", format!("{}:\n\n{e}", basename(archive)));
+                return;
+            }
+        };
+        self.unpacking += 1;
         let (a, d) = (archive.to_string(), dest.clone());
-        let text = format!("Unpacking {} into {dest}…", basename(archive));
+        let wait = self.archive_queue.len();
+        let text = format!("Unpacking {} into {dest}…{}", basename(archive), if wait > 0 { format!(" ({wait} more after it)") } else { String::new() });
         let a2 = archive.to_string();
         self.run_task(ctx, text, move |report| {
             files::extract(&a, &d, report)?;
             files::flatten(&d).map_err(|e| e.to_string())?;
             Ok(d)
-        }, move |app, r| match r {
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&dest);
-                app.warn("Couldn't unpack it", format!("{}:\n\n{e}", basename(&a2)));
-            }
-            Ok(folder) => {
-                app.say(format!("Unpacked into {folder}"), 7.0);
-                app.add_from_folder(&folder, &name);
+        }, move |app, r| {
+            app.unpacking -= 1;
+            match r {
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&dest);
+                    app.warn("Couldn't unpack it", format!("{}:\n\n{e}", basename(&a2)));
+                }
+                Ok(folder) => {
+                    app.say(format!("Unpacked into {folder}"), 7.0);
+                    app.add_from_folder(&folder, &name);
+                }
             }
         });
     }
@@ -1285,6 +1578,18 @@ impl VesselApp {
     fn import_folder(&mut self, folder: &str) {
         let root = util::expanduser(&self.s.games_root);
         let f = folder.trim_end_matches('/').to_string();
+        if util::within(&util::resolve(&root), &util::resolve(&f)) {
+            // (the games folder itself, or one it's in: it can't be put inside itself)
+            self.dialogs.push(Dialog::new("Add a folder", format!("Add the game in {}?", basename(&f)))
+                .info(format!("Your games folder ({root}) is in it, so it can only be used where it is. For one of the games in there, drop that game's own folder."))
+                .buttons(&[("Cancel", Kind::Primary), ("Use where it is", Kind::Normal)], Some(0))
+                .then(move |app: &mut VesselApp, ans| {
+                    if ans.button == Some(1) {
+                        app.add_from_folder(&f, &util::guess_name(&join(&f, "game.exe")));
+                    }
+                }));
+            return;
+        }
         self.dialogs.push(Dialog::new("Add a folder", format!("Add the game in {}?", basename(&f)))
             .info(format!("Copy or move it into your games folder ({root}), or use it where it is."))
             .buttons(&[("Cancel", Kind::Normal), ("Copy there", Kind::Normal), ("Move there", Kind::Normal), ("Use where it is", Kind::Primary)], Some(3))
@@ -1299,23 +1604,27 @@ impl VesselApp {
                     return;
                 }
                 let mv = choice == 2;
-                if util::realpath(&f).starts_with(&format!("{}/", util::realpath(&root))) {
+                if util::within(&util::resolve(&f), &util::resolve(&root)) {
                     app.add_from_folder(&f, &name);
                     return;
                 }
-                let dest = util::unique_dir(&root, &basename(&f));
-                let text = format!("{} {} to {dest}…", if mv { "Moving" } else { "Copying" }, basename(&f));
-                let (src, d, r) = (f.clone(), dest.clone(), root.clone());
                 let Some(ctx) = app.wake.lock().unwrap().clone() else { return };
+                let dest = match files::claim_dir(&root, &basename(&f)) {
+                    Ok(d) => d,
+                    Err(e) => return app.warn("Couldn't copy it", e),
+                };
+                let text = format!("{} {} to {dest}…", if mv { "Moving" } else { "Copying" }, basename(&f));
+                let (src, d) = (f.clone(), dest.clone());
                 app.run_task(&ctx, text, move |_| {
-                    if mv {
-                        let _ = std::fs::create_dir_all(&r);
-                        // instant on the same drive
-                        if std::fs::rename(&src, &d).is_ok() {
-                            return Ok(d);
-                        }
+                    // instant on the same drive
+                    if mv && std::fs::rename(&src, &d).is_ok() {
+                        return Ok(d);
                     }
-                    files::copy_tree(&src, &d).map_err(|e| e.to_string())?;
+                    if let Err(e) = files::copy_tree(&src, &d) {
+                        // (the half that was copied goes; the folder itself is still all there)
+                        let _ = std::fs::remove_dir_all(&d);
+                        return Err(e.to_string());
+                    }
                     if mv {
                         std::fs::remove_dir_all(&src).map_err(|e| e.to_string())?;
                     }
@@ -1336,7 +1645,7 @@ impl VesselApp {
                 .info("Run it in a new prefix now? When it finishes, Vessel finds the installed game and adds it.")
                 .yes_no().then(move |app: &mut VesselApp, ans| {
                     if ans.button == Some(1) {
-                        app.run_installer(&b, &n);
+                        app.run_installer(&Install::new(&b, &n, &app.s));
                     } else if ans.button == Some(0) {
                         app.edit_from_folder(&f, &n, &b);
                     }
@@ -1362,21 +1671,26 @@ impl VesselApp {
         self.open_edit(d, Purpose::Add);
     }
 
-    fn run_installer(&mut self, installer: &str, name: &str) {
+    fn run_installer(&mut self, i: &Install) {
+        let name = &i.name;
         let mut e = Entry::new();
         e.id = util::new_id();
-        e.name = name.to_string();
+        e.name = name.clone();
         e.kind = self.s.kind.clone();
-        e.runner = self.s.windows_runner.clone();
+        e.runner = i.runner.clone();
+        e.version = i.version.clone();
         e.added = util::now_secs();
         e.prefix = runners::prefix_of(&e, &self.s);
         if util::lexists(&e.prefix) {
             e.prefix = util::unique_dir(&dirname(&e.prefix), &basename(&e.prefix));
         }
         let started = util::now();
-        match runners::start_process(&e, &self.s, Some(installer), Some(&[]), false, Some(&format!("{}-install", e.id))) {
+        match runners::start_process(&e, &self.s, Some(&i.path), Some(&[]), false, Some(&format!("{}-install", e.id))) {
             Ok(child) => {
                 self.say(format!("Installing {name}: finish the installer, then Vessel asks what to add. (A new prefix takes a minute to set up first.)"), 30.0);
+                // (these are for the game, not for its installer)
+                e.mangohud = i.mangohud;
+                e.gamemode = i.gamemode;
                 self.installers.push(Installer { child, e, started });
             }
             Err(ex) => self.warn("Can't run the installer", ex.0),
@@ -1386,33 +1700,58 @@ impl VesselApp {
     fn poll_installers(&mut self) {
         let mut i = 0;
         while i < self.installers.len() {
-            if !matches!(self.installers[i].child.try_wait(), Ok(None)) {
-                let inst = self.installers.remove(i);
-                let drive = join(&runners::wine_prefix(&inst.e, &self.s), "drive_c");
-                let programs: Vec<String> = files::find_programs(&drive, inst.started - 5.0, 7).into_iter()
-                    .filter(|x| !files::is_installer(x)).collect();
-                if programs.is_empty() {
-                    self.say("The installer finished, but Vessel couldn't tell what it installed: pick the program with Browse (it starts in the prefix's C: drive).", 15.0);
-                }
-                let e = inst.e.clone();
-                let exe = programs.first().cloned().unwrap_or_default();
-                let preset = move |x: &mut Entry| {
-                    let (id, added) = (x.id.clone(), x.added);
-                    *x = e.clone();
-                    x.id = id;
-                    x.added = added;
-                    x.exe = exe.clone();
-                };
-                let d = EditDialog::new(None, &inst.e.kind, "", Some(&preset), &drive);
-                self.open_edit(d, Purpose::Installer { prefix: inst.e.prefix.clone() });
-            } else {
+            let ended = self.installers[i].child.try_wait();
+            if matches!(ended, Ok(None)) {
                 i += 1;
+                continue;
+            }
+            let inst = self.installers.remove(i);
+            match installer_failed(&ended) {
+                None => self.add_installed(inst.e, inst.started),
+                Some(why) => self.ask_installer_failed(inst.e, inst.started, why),
             }
         }
     }
 
+    /// looks for what an installer put into its prefix and opens the window to add it
+    fn add_installed(&mut self, e: Entry, started: f64) {
+        let drive = join(&runners::wine_prefix(&e, &self.s), "drive_c");
+        let programs: Vec<String> = files::find_programs(&drive, started - 5.0, 7).into_iter()
+            .filter(|x| !files::is_installer(x)).collect();
+        if programs.is_empty() {
+            self.say("Vessel couldn't tell what the installer installed: pick the program with Browse (it starts in the prefix's C: drive).", 15.0);
+        }
+        let e2 = e.clone();
+        let exe = programs.first().cloned().unwrap_or_default();
+        let preset = move |x: &mut Entry| {
+            let (id, added) = (x.id.clone(), x.added);
+            *x = e2.clone();
+            x.id = id;
+            x.added = added;
+            x.exe = exe.clone();
+        };
+        let d = EditDialog::new(None, &e.kind, "", Some(&preset), &drive);
+        self.open_edit(d, Purpose::Installer(Box::new(e)));
+    }
+
+    /// an installer that failed or was cancelled: there may be a part of the game, but nobody should take that
+    /// for a finished one
+    fn ask_installer_failed(&mut self, e: Entry, started: f64, why: String) {
+        self.dialogs.push(Dialog::new(format!("{} wasn't installed", e.name), format!("Its installer {why}."))
+            .info("It may have been cancelled, or something went wrong: its log can say what. If it did finish, Vessel can still look for the game. A part of one may not start.")
+            .buttons(&[("Close", Kind::Primary), ("Show the log", Kind::Normal), ("Look for the game", Kind::Normal)], Some(0))
+            .then(move |app: &mut VesselApp, ans| match ans.button {
+                Some(1) => {
+                    app.open_log(&e.name, &format!("{}-install", e.id));
+                    app.ask_installer_failed(e, started, why);
+                }
+                Some(2) => app.add_installed(e, started),
+                _ => app.ask_installer_prefix(e),
+            }));
+    }
+
     pub fn add_to_game_folder(&mut self, eid: &str, paths: Vec<String>) {
-        let Some(e) = store::get_entry(eid) else { return };
+        let Some(e) = self.entry(eid) else { return };
         let folder = files::game_folder(&e);
         if folder.is_empty() {
             self.say(format!("{} has no folder to put files in (it runs a command).", e.name), 7.0);
@@ -1435,19 +1774,22 @@ impl VesselApp {
                 let Some(b) = ans.button.filter(|b| *b > 0) else { return };
                 let unpack = archives && b == 2;
                 let (f, p) = (folder.clone(), paths.clone());
+                let all = paths.iter().map(|p| basename(p.trim_end_matches('/'))).collect::<Vec<_>>().join(", ");
                 let Some(ctx) = app.wake.lock().unwrap().clone() else { return };
-                app.run_task(&ctx, format!("Adding files to {ename}…"), move |report| files::copy_into(&p, &f, false, unpack, report),
+                app.run_task(&ctx, format!("Adding files to {ename}…"), move |report| files::copy_into(&p, &f, false, unpack, report).map(|there| there.join(", ")),
                              move |app, r| match r {
                                  Err(e) => app.warn("Couldn't add the files", e),
-                                 Ok(_) => app.say(format!("Added {names} to {folder}"), 7.0),
+                                 Ok(there) if there.is_empty() => app.say(format!("Added {names} to {folder}"), 7.0),
+                                 Ok(there) if there == all => app.say(format!("{there} is in {folder} already: nothing was copied"), 10.0),
+                                 Ok(there) => app.say(format!("Added the files to {folder}. Already there, so left as it was: {there}"), 12.0),
                              });
             }));
     }
 
     pub fn play(&mut self, _ctx: &egui::Context, eid: &str) {
-        let Some(e) = store::get_entry(eid) else { return };
+        let Some(e) = self.entry(eid) else { return };
         if self.launcher.is_running(eid) {
-            self.launcher.stop(&e);
+            self.launcher.stop(eid);
             self.say(format!("Stopping {}…", e.name), 7.0);
             return;
         }
@@ -1456,18 +1798,15 @@ impl VesselApp {
         }
         // anything still running in its prefix (it's open already, or its last run crashed or hung) would keep
         // it from starting (Proton waits for it to end): ask to stop that first
-        if !runners::prefix_procs(&e, &self.s).is_empty() {
-            let name = e.name.clone();
-            self.dialogs.push(Dialog::new(format!("{name} is still running"), format!("{name} is still running, or what's left of its last run is stuck."))
-                .info("It can't start again until that ends: Proton waits for it, so it would never load. Stop it and start again?")
-                .buttons(&[("Cancel", Kind::Normal), ("Stop it and start", Kind::Primary)], Some(1))
+        if let Some(u) = runners::prefix_use(&e, &self.s) {
+            self.dialogs.push(super::dialogs::in_use(&e, &u, &self.s)
                 .then(move |app: &mut VesselApp, ans| {
                     if ans.button != Some(1) {
                         return;
                     }
                     let Some(ctx) = app.wake.lock().unwrap().clone() else { return };
                     let (e2, s) = (e.clone(), app.s.clone());
-                    app.say(format!("Stopping what's left of {name}…"), 7.0);
+                    app.say(format!("Stopping what's running in {}'s prefix…", e.name), 7.0);
                     app.stopping = Some((Job::start(&ctx, move |_| {
                         runners::stop_prefix(&e2, &s, 4.0);
                         Ok(String::new())
@@ -1502,43 +1841,98 @@ impl VesselApp {
     }
 
     fn mark(&mut self, eid: &str, change: impl FnOnce(&mut Entry)) {
-        store::update_entry(eid, change);
+        if let Err(e) = store::update_entry(eid, change) {
+            self.not_saved(&e);
+        }
         self.reload();
     }
 
     fn remove(&mut self, eid: &str) {
-        let Some(e) = store::get_entry(eid) else { return };
+        let Some(e) = self.entry(eid) else { return };
         let pfx = runners::prefix_of(&e, &self.s);
-        let mut d = Dialog::new("Remove", format!("Remove {} from Vessel?", e.name)).info("The program's own files stay where they are.")
+        let mut d = Dialog::new("Remove", format!("Remove {} from Vessel?", e.name))
             .buttons(&[("Cancel", Kind::Normal), ("Remove", Kind::Stop)], None);
-        let can_delete = e.runner != "native" && isdir(&pfx);
-        if can_delete {
-            d = d.check(format!("Also delete its prefix (saves inside it are lost):\n{pfx}"));
+        let mut info = "The program's own files stay where they are.".to_string();
+        if e.runner != "native" && isdir(&pfx) {
+            match runners::prefix_deletable(&e, &self.entries, &self.s) {
+                Ok(()) => d = d.check(format!("Also delete its prefix (saves inside it are lost):\n{pfx}")),
+                Err(why) => info += &format!(" Its prefix stays too: {why}."),
+            }
         }
-        let eid = eid.to_string();
+        d = d.info(info);
         self.dialogs.push(d.then(move |app: &mut VesselApp, ans| {
             if ans.button != Some(1) {
                 return;
             }
-            if app.launcher.is_running(&eid) {
-                app.launcher.stop(&e);
+            if ans.checked {
+                app.remove_with_prefix(e);
+            } else if app.forget(&e) {
+                app.launcher.stop(&e.id);
             }
-            store::remove_entry(&eid);
-            shortcuts::remove_shortcut(&e, false);
-            shortcuts::remove_shortcut(&e, true);
-            store::remove_file(&store::covers_dir(), &e.cover);
-            store::remove_file(&store::icons_dir(), &e.icon);
-            if can_delete && ans.checked && isdir(&pfx) && pfx != util::home() && pfx != "/"
-                && !store::library().iter().any(|x| x.id != eid && runners::prefix_of(x, &app.s) == pfx) {
-                let _ = std::fs::remove_dir_all(&pfx);
-            }
-            app.reload();
-            app.say(format!("Removed {}.", e.name), 7.0);
         }));
     }
 
+    /// removes an entry and its prefix. Nothing goes while a game may still write its saves there: what this
+    /// window started is stopped first, and something else in the prefix (a menu shortcut's) leaves it all
+    fn remove_with_prefix(&mut self, e: Entry) {
+        let Some(ctx) = self.wake.lock().unwrap().clone() else { return };
+        let (l, s, e2) = (self.launcher.clone(), self.s.clone(), e.clone());
+        let text = if l.is_running(&e.id) { format!("Stopping {} to remove it…", e.name) } else { format!("Removing {}…", e.name) };
+        self.run_task(&ctx, text, move |_| {
+            if l.is_running(&e2.id) {
+                l.stop(&e2.id);
+                runners::stop_prefix(&e2, &s, 6.0);
+                let end = util::now() + 8.0;
+                while l.is_running(&e2.id) && util::now() < end {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            }
+            if l.is_running(&e2.id) || !runners::wait_free(&e2, &s, 2.0) {
+                return Err(String::new());
+            }
+            Ok(String::new())
+        }, move |app, r| {
+            // (or it was started again meanwhile)
+            if r.is_err() || app.launcher.is_running(&e.id) {
+                app.warn(format!("{} wasn't removed", e.name), "Something still runs in its prefix, so nothing was deleted.");
+                if let Some(d) = app.dialogs.last_mut() {
+                    d.info = "Close the game (⋯ → Wine / Proton → Stop everything in this prefix ends what hangs), then remove it again.".into();
+                }
+            } else if app.forget(&e) {
+                app.delete_prefix(e);
+            }
+        });
+    }
+
+    /// takes an entry out of the library, then its shortcuts and pictures; false when the library couldn't be
+    /// saved: then all of it stays
+    fn forget(&mut self, e: &Entry) -> bool {
+        if let Err(ex) = store::remove_entry(&e.id) {
+            self.warn(format!("{} wasn't removed", e.name), format!("{}.\n\nNothing was deleted.", util::cap_first(&ex)));
+            self.reload();
+            return false;
+        }
+        let mut files = vec![shortcuts::shortcut_path(e, false), shortcuts::shortcut_path(e, true)];
+        for (folder, name) in [(store::covers_dir(), &e.cover), (store::icons_dir(), &e.icon)] {
+            store::remove_file(&folder, name);
+            if !name.is_empty() {
+                files.push(join(&folder, name));
+            }
+        }
+        shortcuts::remove_shortcut(e, false);
+        shortcuts::remove_shortcut(e, true);
+        self.reload();
+        let left: Vec<String> = files.into_iter().filter(|f| util::lexists(f)).collect();
+        if left.is_empty() {
+            self.say(format!("Removed {}.", e.name), 7.0);
+        } else {
+            self.warn(format!("{} was removed, but not all of its files", e.name), format!("These couldn't be deleted:\n{}", left.join("\n")));
+        }
+        true
+    }
+
     fn toggle_shortcut(&mut self, eid: &str, desktop: bool) {
-        let Some(e) = store::get_entry(eid) else { return };
+        let Some(e) = self.entry(eid) else { return };
         let place = if desktop { "the desktop" } else { "the app menu" };
         if shortcuts::has_shortcut(&e, desktop) {
             shortcuts::remove_shortcut(&e, desktop);
@@ -1559,9 +1953,21 @@ impl VesselApp {
                 return;
             }
         };
-        if let Some(e) = store::get_entry(eid) {
-            store::remove_file(&store::covers_dir(), &e.cover);
-            store::update_entry(eid, |x| x.cover = name);
+        let mut old = None;
+        match store::update_entry(eid, |x| {
+            old = Some(x.clone());
+            x.cover = name.clone();
+        }) {
+            Ok(new) => {
+                if let Some(old) = old {
+                    shortcuts::pictures_changed(&old, &new);
+                }
+                self.say(format!("{} is the new cover of {}.", basename(path), new.name), 7.0);
+            }
+            Err(ex) => {
+                store::remove_file(&store::covers_dir(), &name);
+                self.not_saved(&ex);
+            }
         }
         self.pics.forget(eid);
         self.reload();
@@ -1601,7 +2007,11 @@ impl VesselApp {
     }
 
     fn show_log(&mut self, e: &Entry) {
-        let path = join(&store::logs_dir(), &format!("{}.log", e.id));
+        self.open_log(&e.name, &e.id);
+    }
+
+    fn open_log(&mut self, name: &str, log: &str) {
+        let path = join(&store::logs_dir(), &format!("{log}.log"));
         if !util::exists(&path) {
             self.say("No log yet: it's written when the game starts.", 7.0);
             return;
@@ -1610,7 +2020,7 @@ impl VesselApp {
             Ok(b) => String::from_utf8_lossy(&b[b.len().saturating_sub(400_000)..]).into_owned(),
             Err(ex) => ex.to_string(),
         };
-        self.log = Some(LogView { title: format!("Log: {}", e.name), path, text });
+        self.log = Some(LogView { title: format!("Log: {name}"), path, text });
     }
 
     // ---- closing, the tray -------------------------------------------------------------------------
@@ -1690,9 +2100,27 @@ impl VesselApp {
     }
 }
 
+/// what went wrong with an installer that ended, in words (None: nothing did)
+fn installer_failed(ended: &std::io::Result<Option<std::process::ExitStatus>>) -> Option<String> {
+    use std::os::unix::process::ExitStatusExt;
+    match ended {
+        Ok(Some(st)) if st.success() => None,
+        Ok(Some(st)) => Some(match st.code() {
+            Some(c) => format!("ended with an error (exit code {c})"),
+            None => format!("was stopped (signal {})", st.signal().unwrap_or(0)),
+        }),
+        Ok(None) => None,
+        Err(e) => Some(format!("can't be followed any more ({e})")),
+    }
+}
+
 /// the settings the look is made from
 fn look_key(s: &Settings) -> (String, String, String, bool, f32) {
     (s.look.clone(), s.theme.clone(), s.accent.clone(), s.round_follow, s.roundness)
+}
+
+fn view_names() -> Vec<(&'static str, String)> {
+    vec![("list", "☰  List".to_string()), ("grid", "▦  Grid".to_string())]
 }
 
 fn segments_width(ui: &egui::Ui, opts: &[(&str, String)]) -> f32 {
@@ -1717,6 +2145,301 @@ impl eframe::App for Wrapper {
             return [0.0; 4];
         }
         a.t.bg.to_normalized_gamma_f32()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::scratch;
+
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+
+    fn app() -> (VesselApp, egui::Context) {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let (launcher, lrx) = Launcher::new();
+        let mut a = VesselApp::new(launcher, lrx, rx, Default::default());
+        let ctx = egui::Context::default();
+        *a.wake.lock().unwrap() = Some(ctx.clone());
+        a.checked_update = true;
+        (a, ctx)
+    }
+
+    fn answer(a: &mut VesselApp, button: usize, checked: bool, choice: usize) {
+        a.dialogs.pop().expect("a question").answer(a, button, checked, choice);
+    }
+
+    /// the window's background work, until it's done
+    fn settle(a: &mut VesselApp, ctx: &egui::Context) {
+        scratch::wait("the work ends", || {
+            a.poll(ctx);
+            a.tasks.is_empty() && a.archive_queue.is_empty()
+        });
+    }
+
+    /// a frame in which files are let go and the pointer moves
+    fn let_go(a: &mut VesselApp, ctx: &egui::Context, time: f64, files: &[&str], at: Option<egui::Pos2>) {
+        let mut raw = egui::RawInput { time: Some(time), ..Default::default() };
+        raw.dropped_files = files.iter().map(|f| Arc::new(Dropped(f.into())) as _).collect();
+        raw.events.extend(at.map(egui::Event::PointerMoved));
+        let _ = ctx.run_ui(raw, |_| a.poll_drop(ctx));
+    }
+
+    fn picture(path: &str) -> String {
+        std::fs::create_dir_all(dirname(path)).unwrap();
+        image::RgbaImage::new(4, 6).save(path).unwrap();
+        path.to_string()
+    }
+
+    fn game(id: &str, name: &str) -> Entry {
+        let e = Entry { id: id.into(), name: name.into(), exe: "sh".into(), ..Entry::new() };
+        store::put_entry(&e).unwrap();
+        e
+    }
+
+    #[test]
+    fn a_dropped_picture_asks_unless_it_is_sure() {
+        let h = scratch::home();
+        let pic = picture(&join(&h.dir, "new.png"));
+        game("a", "A");
+        game("b", "B");
+        let (mut a, ctx) = app();
+        a.hit = vec![("a".into(), Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0))), ("b".into(), Rect::from_min_size(pos2(100.0, 0.0), vec2(100.0, 100.0)))];
+        let cover = |id: &str| store::get_entry(id).unwrap().cover;
+        // the pointer is only seen afterwards, over B: nothing changes before it's asked
+        let_go(&mut a, &ctx, 1.0, &[&pic], None);
+        assert!(a.dialogs.is_empty());
+        let_go(&mut a, &ctx, 1.1, &[], Some(pos2(150.0, 50.0)));
+        assert_eq!((cover("a"), cover("b")), (String::new(), String::new()));
+        let (items, picked) = a.dialogs[0].choice.clone().unwrap();
+        assert_eq!(items[picked], "B");
+        // it was A's
+        answer(&mut a, 1, false, items.iter().position(|i| i == "A").unwrap());
+        assert!(!cover("a").is_empty() && cover("b").is_empty());
+        // never seen again: asked too, with none picked
+        let_go(&mut a, &ctx, 2.0, &[&pic], None);
+        let_go(&mut a, &ctx, 2.5, &[], None);
+        assert_eq!(a.dialogs[0].choice.as_ref().unwrap().1, 0);
+        answer(&mut a, 1, false, 0);
+        assert!(cover("b").is_empty());
+        // let go where it's seen: as it always was
+        let_go(&mut a, &ctx, 3.0, &[&pic], Some(pos2(150.0, 50.0)));
+        assert!(a.dialogs.is_empty() && !cover("b").is_empty());
+    }
+
+    #[test]
+    fn a_new_cover_reaches_the_shortcuts() {
+        let h = scratch::home();
+        let e = game("a", "A");
+        let (mut a, _ctx) = app();
+        a.set_cover_file("a", &picture(&join(&h.dir, "one.png")));
+        let old = store::get_entry("a").unwrap();
+        shortcuts::make_shortcut(&old, false).unwrap();
+        shortcuts::make_shortcut(&old, true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        a.set_cover_file("a", &picture(&join(&h.dir, "two.png")));
+        let new = store::get_entry("a").unwrap().cover;
+        assert!(new != old.cover && util::listdir(&store::covers_dir()) == [new.clone()]);
+        for desktop in [false, true] {
+            let text = std::fs::read_to_string(shortcuts::shortcut_path(&e, desktop)).unwrap();
+            assert!(text.contains(&format!("Icon={}\n", join(&store::covers_dir(), &new))), "{text}");
+        }
+    }
+
+    #[test]
+    fn everything_dropped_is_taken_in_or_named() {
+        let h = scratch::home();
+        let f = |n: &str| scratch::put(&join(&h.dir, n), "x");
+        let pic = picture(&join(&h.dir, "cover.png"));
+        // the picture first: the program still comes in, with it as its cover
+        let (mut a, ctx) = app();
+        a.import_paths(&ctx, vec![pic.clone(), f("one.exe")]);
+        assert!(a.dialogs.is_empty());
+        assert_eq!(a.add_queue, [(join(&h.dir, "one.exe"), Some(pic.clone()))]);
+        a.next_edit();
+        assert_eq!(a.edit.take().unwrap().0.e.exe, join(&h.dir, "one.exe"));
+        // six of each, and what can't be used is named
+        let programs: Vec<String> = (0..6).map(|i| f(&format!("p{i}.exe"))).collect();
+        let folders: Vec<String> = (0..6).map(|i| dirname(&f(&format!("d{i}/x")))).collect();
+        let tar = join(&h.dir, "a0.tar.gz");
+        assert!(std::process::Command::new("tar").args(["-czf", &tar, "-C", &h.dir, "d0"]).status().unwrap().success());
+        let archives: Vec<String> = (0..6).map(|i| {
+            let to = join(&h.dir, &format!("a{i}.tar.gz"));
+            if to != tar {
+                std::fs::copy(&tar, &to).unwrap();
+            }
+            to
+        }).collect();
+        let all: Vec<String> = [&[pic.clone(), f("readme.txt")][..], &programs, &folders, &archives].concat();
+        a.import_paths(&ctx, all);
+        assert_eq!(a.add_queue.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), programs);
+        assert_eq!(a.dialogs.iter().filter(|d| d.title == "Add a folder").count(), 6);
+        assert_eq!(a.dialogs[0].text, "cover.png\nreadme.txt");
+        assert!(a.tasks.len() <= UNPACK_AT_ONCE && a.archive_queue.len() == 6 - a.tasks.len());
+        settle(&mut a, &ctx);
+        assert_eq!(util::listdir(&a.s.games_root).len(), 6);
+        assert_eq!(a.edit_queue.len() + a.edit.iter().count(), 6);
+    }
+
+    #[test]
+    fn the_games_folder_is_not_put_into_itself() {
+        let h = scratch::home();
+        let (mut a, _ctx) = app();
+        let games = a.s.games_root.clone();
+        scratch::put(&join(&games, "One/one.exe"), "MZ");
+        for f in [games.clone(), h.dir.clone()] {
+            a.import_folder(&f);
+            let d = a.dialogs.pop().unwrap();
+            assert_eq!(d.buttons.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["Cancel", "Use where it is"]);
+        }
+        // a folder from elsewhere is still copied
+        let other = dirname(&scratch::put(&join(&h.dir, "Two/two.exe"), "MZ"));
+        let ctx = a.wake.lock().unwrap().clone().unwrap();
+        a.import_folder(&other);
+        answer(&mut a, 1, false, 0);
+        settle(&mut a, &ctx);
+        assert!(isfile(&join(&games, "Two/two.exe")) && isfile(&join(&other, "two.exe")));
+        a.import_folder(&dirname(&scratch::put(&join(&h.dir, "Three/three.exe"), "MZ")));
+        answer(&mut a, 2, false, 0);
+        settle(&mut a, &ctx);
+        assert!(isfile(&join(&games, "Three/three.exe")) && !util::lexists(&join(&h.dir, "Three")));
+    }
+
+    #[test]
+    fn a_removal_that_cannot_be_saved_deletes_nothing() {
+        let h = scratch::home();
+        game("a", "A");
+        let (mut a, ctx) = app();
+        a.set_cover_file("a", &picture(&join(&h.dir, "one.png")));
+        let pfx = join(&h.dir, "pfx-a");
+        store::update_entry("a", |e| {
+            e.runner = "proton".into();
+            e.prefix = pfx.clone();
+        }).unwrap();
+        scratch::put(&join(&pfx, "pfx/save"), "progress");
+        a.reload();
+        let e = store::get_entry("a").unwrap();
+        shortcuts::make_shortcut(&e, false).unwrap();
+        // (the folder can't be written in)
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m| std::fs::set_permissions(store::conf_dir(), std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        a.remove("a");
+        answer(&mut a, 1, true, 0);
+        settle(&mut a, &ctx);
+        mode(0o700);
+        assert!(a.dialogs.pop().unwrap().title.contains("wasn't removed"));
+        assert!(store::get_entry("a").is_some() && shortcuts::has_shortcut(&e, false) && isfile(&join(&store::covers_dir(), &e.cover)) && isfile(&join(&pfx, "pfx/save")));
+        // and with a folder that can: all of it goes
+        a.remove("a");
+        answer(&mut a, 1, true, 0);
+        settle(&mut a, &ctx);
+        settle(&mut a, &ctx);
+        assert!(a.dialogs.is_empty(), "{:?}", a.dialogs.last().map(|d| &d.text));
+        assert!(store::get_entry("a").is_none() && !shortcuts::has_shortcut(&e, false) && !util::lexists(&pfx) && util::listdir(&store::covers_dir()).is_empty());
+    }
+
+    #[test]
+    fn a_prefix_in_use_is_not_deleted() {
+        let h = scratch::home();
+        let pfx = join(&h.dir, "pfx-a");
+        let save = scratch::put(&join(&pfx, "pfx/save"), "progress");
+        let exe = scratch::put(&join(&h.dir, "g/g.exe"), "MZ");
+        scratch::proton(&join(&runners::proton_install_dir(), "GE-Proton11-9"));
+        store::put_entry(&Entry { id: "a".into(), name: "A".into(), runner: "proton".into(), exe, prefix: pfx.clone(), ..Entry::new() }).unwrap();
+        let (mut a, ctx) = app();
+        // a menu shortcut runs it: this window knows nothing of that
+        let mut run = std::process::Command::new("sleep").arg("60").env("WINEPREFIX", join(&pfx, "pfx")).spawn().unwrap();
+        a.remove("a");
+        answer(&mut a, 1, true, 0);
+        settle(&mut a, &ctx);
+        assert!(a.dialogs.pop().unwrap().title.contains("wasn't removed"));
+        assert!(isfile(&save) && store::get_entry("a").is_some());
+        run.kill().unwrap();
+        run.wait().unwrap();
+        // this window runs it: it's stopped, and only then deleted
+        a.play(&ctx, "a");
+        assert!(a.launcher.is_running("a"));
+        a.remove("a");
+        answer(&mut a, 1, true, 0);
+        assert!(isfile(&save));
+        settle(&mut a, &ctx);
+        settle(&mut a, &ctx);
+        assert!(!a.launcher.is_running("a") && !util::lexists(&pfx) && store::get_entry("a").is_none());
+    }
+
+    #[test]
+    fn a_shared_prefix_names_the_game_that_runs() {
+        let h = scratch::home();
+        let exe = scratch::put(&join(&h.dir, "g/g.exe"), "MZ");
+        scratch::proton(&join(&runners::proton_install_dir(), "GE-Proton11-9"));
+        for id in ["a", "b"] {
+            store::put_entry(&Entry { id: id.into(), name: format!("Game {}", id.to_uppercase()), runner: "proton".into(), exe: exe.clone(), prefix: join(&h.dir, "pfx"), ..Entry::new() }).unwrap();
+        }
+        let (mut a, ctx) = app();
+        a.play(&ctx, "a");
+        scratch::wait("A runs", || runners::prefix_use(&store::get_entry("b").unwrap(), &a.s).is_some_and(|u| !u.others.is_empty()));
+        a.play(&ctx, "b");
+        let d = a.dialogs.pop().unwrap();
+        assert!(d.text.starts_with("Game A is still running") && d.default == Some(0) && d.buttons[0].0 == "Cancel", "{}", d.text);
+        // Enter: nothing happens to A
+        d.answer(&mut a, 0, false, 0);
+        assert!(a.launcher.is_running("a") && !a.launcher.is_running("b"));
+        a.launcher.stop("a");
+        scratch::wait("A ends", || !a.launcher.is_running("a"));
+    }
+
+    #[test]
+    fn an_installer_that_fails_is_not_taken_for_a_game() {
+        let h = scratch::home();
+        let exe = scratch::put(&join(&h.dir, "g/setup.exe"), "MZ");
+        let proton = join(&runners::proton_install_dir(), "GE-Proton11-9");
+        let (mut a, ctx) = app();
+        for (code, says) in [(3, true), (0, false)] {
+            scratch::proton(&proton);
+            // (it leaves a program behind either way)
+            scratch::script(&join(&proton, "proton"), &format!("d=\"$STEAM_COMPAT_DATA_PATH/pfx/drive_c/Game\"; /bin/mkdir -p \"$d\"; echo > \"$d/game.exe\"; exit {code}"));
+            a.run_installer(&Install::new(&exe, "Thing", &a.s));
+            scratch::wait("the installer ends", || {
+                a.poll_installers();
+                a.installers.is_empty()
+            });
+            assert_eq!((a.dialogs.len() == 1, a.edit.is_none()), (says, says), "exit code {code}");
+            if says {
+                assert!(a.dialogs[0].text.contains("exit code 3") && a.dialogs[0].title == "Thing wasn't installed");
+                // its log, with the question still there after it
+                answer(&mut a, 1, false, 0);
+                assert!(a.log.take().is_some() && a.dialogs.len() == 1);
+                // asked to look all the same
+                answer(&mut a, 2, false, 0);
+            }
+            let e = a.edit.take().unwrap().0.e;
+            assert!(e.exe.ends_with("Game/game.exe"), "{e:?}");
+        }
+        let _ = ctx;
+    }
+
+    #[test]
+    fn a_damaged_library_says_so_and_comes_back() {
+        let _h = scratch::home();
+        game("a", "A");
+        std::fs::write(store::library_file(), "[{\"id\"").unwrap();
+        let (mut a, _ctx) = app();
+        assert!(a.entries.is_empty() && a.dialogs.len() == 1 && a.dialogs[0].buttons[2].0 == "Use the copy");
+        a.reload();
+        assert_eq!(a.dialogs.len(), 1);
+        answer(&mut a, 2, false, 0);
+        assert!(a.library_error.is_none() && a.entries.len() == 1);
     }
 }
 
@@ -1781,6 +2504,31 @@ mod screens {
         app.borrow_mut().set("kind", "app");
         shot(&mut h, &dir, "9-empty");
         app.borrow_mut().set("kind", "game");
+        // the questions: whose cover, a prefix in use, a failed installer, several programs in a row, a damaged library
+        let dialog = |h: &mut egui_kittest::Harness, name: &str| {
+            shot(h, &dir, name);
+            app.borrow_mut().dialogs.clear();
+        };
+        app.borrow_mut().ask_cover("/x/picture.png", Some(&first));
+        dialog(&mut h, "10-cover");
+        let e = store::get_entry(&first).unwrap();
+        let u = runners::PrefixUse { others: vec![Entry { name: "Tidewater".into(), ..Entry::new() }], maybe: vec![] };
+        let d = super::super::dialogs::in_use(&e, &u, &app.borrow().s);
+        app.borrow_mut().dialogs.push(d);
+        dialog(&mut h, "11-prefix");
+        app.borrow_mut().ask_installer_failed(e, 0.0, "ended with an error (exit code 3)".into());
+        dialog(&mut h, "12-installer");
+        app.borrow_mut().add_queue.extend((0..6).map(|i| (format!("/x/program {i}.exe"), None)));
+        shot(&mut h, &dir, "13-queue");
+        app.borrow_mut().add_queue.clear();
+        app.borrow_mut().edit = None;
+        let good = std::fs::read(store::library_file()).unwrap();
+        std::fs::write(store::library_file(), "[{").unwrap();
+        app.borrow_mut().entries.clear();
+        app.borrow_mut().reload();
+        dialog(&mut h, "14-library");
+        shot(&mut h, &dir, "15-library-closed");
+        std::fs::write(store::library_file(), good).unwrap();
     }
 }
 

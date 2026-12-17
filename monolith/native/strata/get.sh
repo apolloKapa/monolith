@@ -30,6 +30,8 @@ say() { printf '%s\n' "$*"; }
 
 # ---- taking it out ---------------------------------------------------------------------------
 if [ "$REMOVE" = true ]; then
+    # (apps ask where to save in the window they had before; an older Strata doesn't know this)
+    if [ -x "$BIN" ] && "$BIN" --help 2>/dev/null | grep -q -- --chooser; then "$BIN" --chooser off >/dev/null 2>&1 || true; fi
     rm -f "$BIN" "$DATA/applications/strata.desktop" "$DATA/icons/hicolor/scalable/apps/strata.svg"
     f="$DATA/dbus-1/services/org.freedesktop.FileManager1.service"
     grep -qs "strata --service" "$f" && rm -f "$f"
@@ -125,7 +127,7 @@ cat > "$DATA/icons/hicolor/scalable/apps/strata.svg" <<'EOF'
 </svg>
 EOF
 # (the file chooser apps get through the desktop portal: used only where the portal's settings
-# pick it, e.g. "org.freedesktop.impl.portal.FileChooser=strata" in portals.conf)
+# pick it: Settings → Files → Other apps, or `strata --chooser on`)
 printf '[D-BUS Service]\nName=org.freedesktop.impl.portal.desktop.strata\nExec=%s --portal\n' "$BIN" > "$DATA/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service"
 mkdir -p "$DATA/xdg-desktop-portal/portals"
 printf '[portal]\nDBusName=org.freedesktop.impl.portal.desktop.strata\nInterfaces=org.freedesktop.impl.portal.FileChooser\n' > "$DATA/xdg-desktop-portal/portals/strata.portal"

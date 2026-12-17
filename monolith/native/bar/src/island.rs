@@ -439,6 +439,8 @@ fn ws_look(st: &str, active: bool, busy: bool, accent: Color, mid: Color, text: 
         "bubbles" => l(22.0, 22.0, 1.0, if active { accent } else if busy { high } else { alpha(text, 0.04) }, 0.0, true),
         // (a Christmas stocking hanging from its hook: the one you're on full and in the accent)
         "stockings" => l(if active { 17.0 } else { 14.0 }, if active { 24.0 } else { 21.0 }, 0.0, if active { accent } else if busy { mid } else { alpha(text, 0.2) }, 0.0, false),
+        // (four-pointed stars: the one you're on big, in the text's colour, white on a dark bar)
+        "stars" => { let z = if active { 19.0 } else if busy { 12.0 } else { 10.0 }; l(z, z, 0.0, if active { text } else if busy { mid } else { alpha(text, 0.28) }, 0.0, false) }
         _ => l(if active { 26.0 } else { 9.0 }, 9.0, 1.0, if active { accent } else if busy { mid } else { faint }, 0.0, false),
     }
 }
@@ -539,6 +541,53 @@ fn stocking(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, deg: f32, fill: 
     let mut l = PathBuilder::new();
     l.move_to(px, cy0); l.line_to(px, y - h * 0.06);
     if let Some(path) = l.finish() { pm.stroke_path(&path, &paint(hook), &Stroke { width: (1.2 * s).max(1.0), line_cap: tiny_skia::LineCap::Round, ..Default::default() }, tf, None); }
+}
+
+/// a four-pointed star in the box around (cx, cy), its sides drawn in, turned `deg`
+fn star4(pm: &mut PixmapMut, cx: f32, cy: f32, w: f32, h: f32, deg: f32, fill: Color) {
+    use tiny_skia::{FillRule, Paint, PathBuilder, Transform};
+    if fill.alpha() <= 0.003 || w < 0.5 || h < 0.5 { return; }
+    let (a, b) = (w / 2.0, h / 2.0);
+    // (how far from the middle the sides bend to: a small round body, long points)
+    const IN: f32 = 0.13;
+    let mut p = PathBuilder::new();
+    p.move_to(cx, cy - b);
+    for (tx, ty, qx, qy) in [(a, 0.0, 1.0, -1.0), (0.0, b, 1.0, 1.0), (-a, 0.0, -1.0, 1.0), (0.0, -b, -1.0, -1.0)] { p.quad_to(cx + qx * a * IN, cy + qy * b * IN, cx + tx, cy + ty); }
+    p.close();
+    let mut paint = Paint { anti_alias: true, ..Default::default() };
+    paint.set_color(fill);
+    let tf = if deg.abs() > 0.01 { Transform::from_rotate_at(deg, cx, cy) } else { Transform::identity() };
+    if let Some(path) = p.finish() { pm.fill_path(&path, &paint, FillRule::Winding, tf, None); }
+}
+
+/// the lit star on its way from one workspace to another, `k` of the way there (each from its left
+/// edge and width): it gives a quarter turn as it goes, which leaves it as it was
+#[allow(clippy::too_many_arguments)]
+fn star_moving(pm: &mut PixmapMut, anim: &str, (fx, fw): (f32, f32), (tx, tw): (f32, f32), mid: f32, size: f32, k: f32, fill: Color) {
+    let ease = |t: f32| 1.0 - (1.0 - t).powi(3);
+    let e = ease(k);
+    let (a, b) = (fx + fw / 2.0, tx + tw / 2.0);
+    let turn = 90.0 * if b < a { -1.0 } else { 1.0 };
+    let faded = |t: f32| { let mut c = fill; c.set_alpha(fill.alpha() * t); c };
+    match anim {
+        "slide" => star4(pm, a + (b - a) * e, mid, size, size, turn * e, fill),
+        "bouncy" => {
+            let c = 1.70158 * 1.3;
+            let t = 1.0 + (c + 1.0) * (k - 1.0).powi(3) + c * (k - 1.0).powi(2);
+            star4(pm, a + (b - a) * t, mid, size, size, turn * t, fill);
+        }
+        "hop" => star4(pm, a + (b - a) * e, mid - (k * std::f32::consts::PI).sin() * size * 0.28, size, size, turn * e, fill),
+        "fade" => { star4(pm, a, mid, size, size, 0.0, faded(1.0 - e)); star4(pm, b, mid, size, size, 0.0, faded(e)); }
+        // (a shooting star: its front goes first, its back follows, long and thin in between)
+        "worm" => {
+            let (f, r) = (ease((k * 1.6).min(1.0)), ease(((k - 0.25) / 0.75).clamp(0.0, 1.0)));
+            let (f, r) = (a + (b - a) * f, a + (b - a) * r);
+            let len = size + (f - r).abs();
+            star4(pm, (f + r) / 2.0, mid, len, (size * (size / len).sqrt()).max(size * 0.45), 0.0, fill);
+        }
+        // (the new one, twinkling on)
+        _ => star4(pm, b, mid, size * e, size * e, turn * (1.0 - e), fill),
+    }
 }
 
 /// a workspace's mark clicked: it gives and bounces back
@@ -644,12 +693,19 @@ fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool,
         stocking(pm, x, y + h * 0.04, w, h * 0.94, swing, fill, cuff, alpha(text, 0.45 * m.there), s);
         return;
     }
+    if st == "stars" {
+        // (one not lit stays small: the place the lit one is on its way to was big already, a dim
+        // star under the bright one)
+        let k = if lit { 1.0 } else { (12.0 * s * sc / w.max(h)).min(1.0) };
+        star4(pm, cx, cy, w * k, h * k, 0.0, fill);
+        return;
+    }
     let r = if lb.round >= 1.0 { w.min(h) / 2.0 } else { (w.min(h) / 2.0).min(10.0 * s * lb.round) };
     if edge > 0.05 {
         let line = alpha(blend(alpha(text, 0.3), dim, m.kb), m.there);
-        // (filled: line and fill in one go, as everywhere; empty: its inside cut out as before)
+        // (filled: line and fill in one go, as everywhere; empty: the line alone, the bar inside it)
         if fill.alpha() > 0.003 { Painter::outlined(pm, x, y, w, h, r, fill, edge, line); }
-        else { Painter::pill(pm, x, y, w, h, r, line); Painter::clear_box(pm, x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge, (r - edge).max(0.0)); }
+        else { Painter::edge_only(pm, x, y, w, h, r, edge, line); }
     } else if fill.alpha() > 0.003 { Painter::pill(pm, x, y, w, h, r, fill); }
     if lb.num && m.there > 0.3 {
         let (kind, font) = WS_LABEL.with(|l| l.borrow().clone());
@@ -1114,7 +1170,8 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                 let ease = |t: f32| 1.0 - (1.0 - t).powi(3);
                 let e = ease(k);
                 let r = |w: f32| if lit.round >= 1.0 { w.min(lh) / 2.0 } else { (w.min(lh) / 2.0).min(10.0 * s * lit.round) };
-                match anim.as_str() {
+                if st == "stars" { star_moving(pm, &anim, (fx, fw), (tx, tw), mid, lh, k, lit.fill); }
+                else { match anim.as_str() {
                     // a worm: its front goes first, its back follows
                     "worm" => {
                         let (a, b) = (ease((k * 1.6).min(1.0)), ease(((k - 0.25) / 0.75).clamp(0.0, 1.0)));
@@ -1155,7 +1212,7 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                         let (ww, hh) = (tw * e, lh * (0.4 + 0.6 * e));
                         Painter::pill(pm, tx + (tw - ww) / 2.0, mid - hh / 2.0, ww.max(1.0), hh, r(ww).min(hh / 2.0), lit.fill);
                     }
-                }
+                } }
             }
             cx + 7.0 * s - x
         }
@@ -1290,8 +1347,7 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                 "cell" => {
                     let (cw, ch) = (if inside { 32.0 } else { 23.0 } * s, if inside { 17.0 } else { 14.0 } * s);
                     if let Some(pm) = pm.as_deref_mut() {
-                        Painter::pill(pm, cx, mid - ch / 2.0, cw, ch, 4.0 * s, alpha(tone, 0.85));
-                        Painter::clear_box(pm, cx + 1.6 * s, mid - ch / 2.0 + 1.6 * s, cw - 3.2 * s, ch - 3.2 * s, 2.4 * s);
+                        Painter::edge_only(pm, cx, mid - ch / 2.0, cw, ch, 4.0 * s, 1.6 * s, alpha(tone, 0.85));
                         let fw = ((cw - 5.0 * s) * lv.clamp(0.0, 1.0)).max(2.0 * s);
                         Painter::pill(pm, cx + 2.5 * s, mid - ch / 2.0 + 2.5 * s, fw, ch - 5.0 * s, 2.0 * s, tone);
                         Painter::pill(pm, cx + cw + 1.0 * s, mid - 3.0 * s, 2.0 * s, 6.0 * s, 1.0 * s, alpha(tone, 0.85));
@@ -2228,4 +2284,46 @@ mod apart_test {
         assert!(differ(&c, &last) < 8, "{} bytes differ with new levels", differ(&c, &last));
         assert!(differ(&a, &c) > 20, "the levels did change the picture");
     }
+}
+
+#[cfg(test)]
+mod star_test {
+    use super::*;
+    /// the stars: from the first workspace to the third, in each switching animation. The lit one
+    /// ends where it belongs and all of it is inside the bar ($STARS_PNG: the pictures, one
+    /// animation a row)
+    #[test]
+    fn the_star_travels() {
+        let (w, h) = (150u32, 38u32);
+        let s = 2.0f32;
+        let anims = ["worm", "slide", "bouncy", "hop", "fade", "grow", "none"];
+        let (cw, ch) = ((w as f32 * s) as u32, (h as f32 * s) as u32);
+        let mut sheet = Pixmap::new(cw * 8, ch * anims.len() as u32).unwrap();
+        sheet.fill(Color::from_rgba8(0x5a, 0x3d, 0x30, 255));
+        let mut off = Vec::new();
+        let mut p = Painter::new();
+        for (row, anim) in anims.iter().enumerate() {
+            let spec = Spec::of(&serde_json::json!({"bar": {"style": "island", "workspaces": "stars", "ws": {"anim": anim}}}));
+            let data = |lit: u64| Data { ws: (1..=4u64).map(|i| crate::niri::Workspace { id: 70 + i, idx: i, output: None, active: i == lit, focused: i == lit, has_windows: i <= 3 }).collect(), bar_id: 900 + row, ..Data::sample() };
+            let at = |p: &mut Painter, lit: u64| { let mut pm = Pixmap::new(cw, ch).unwrap(); sample_of(p, &mut pm.as_mut(), ch as f32 / 2.0, s, &spec, &data(lit)); pm };
+            let mut last = at(&mut p, 1);
+            for f in 0..8 {
+                let lit = if f == 0 { 1 } else { 3 };
+                last = at(&mut p, lit);
+                sheet.draw_pixmap((cw * f) as i32, (ch * row as u32) as i32, last.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                assert!((0..cw).all(|x| last.pixel(x, 0).unwrap().alpha() == 0 && last.pixel(x, ch - 1).unwrap().alpha() == 0), "{anim}: inside the bar");
+                if f > 0 { std::thread::sleep(std::time::Duration::from_millis(if f == 7 { 0 } else { 55 })); }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            last = { let _ = last; at(&mut p, 3) };
+            // (how tall the drawing is in each column: tallest in the third star's)
+            let tall = |x: u32| (0..ch).filter(|y| last.pixel(x, *y).unwrap().alpha() > 120).count();
+            let best = (0..cw).max_by_key(|x| tall(*x)).unwrap() as f32 / s;
+            // (7 in, then two small ones of 12 and their gaps of 5, then half of the big one)
+            off.push((*anim, best - (7.0 + 2.0 * 17.0 + 9.5)));
+        }
+        if let Ok(out) = std::env::var("STARS_PNG") { sheet.save_png(out).unwrap(); }
+        assert!(off.iter().all(|o| o.1.abs() < 1.6), "the lit star's place, off by: {off:?}");
+    }
+    fn sample_of(p: &mut Painter, pm: &mut PixmapMut, mid: f32, s: f32, spec: &Spec, d: &Data) { module(p, Some(pm), "workspaces", 0.0, mid, s, (spec.height as f32 - 10.0) * s, spec, d, &[], &[], &mut Vec::new()); }
 }

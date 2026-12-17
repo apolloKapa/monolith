@@ -88,6 +88,7 @@ pub mod ic {
     pub const MAIL: I = &["mail-send-symbolic", "mail-message-new-symbolic"];
     pub const BLUETOOTH: I = &["bluetooth-symbolic", "bluetooth-active-symbolic"];
     pub const ADD: I = &["list-add-symbolic"];
+    pub const UNCOLLECT: I = &["list-remove-symbolic"];
     pub const COMMIT: I = &["object-select-symbolic", "emblem-ok-symbolic"];
     pub const DOWN: I = &["go-down-symbolic"];
     pub const UP: I = &["go-up-symbolic"];

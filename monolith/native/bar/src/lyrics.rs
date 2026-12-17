@@ -12,6 +12,10 @@ pub struct Lyrics {
     /// each line's words with when they're sung, from a file that says (enhanced LRC's
     /// <mm:ss.xx> stamps): empty for a line without (`words_of` works them out then)
     pub words: Vec<Vec<Word>>,
+    /// out of a file of yours (the one picked, or the .lrc beside the song), not from lrclib
+    pub file: bool,
+    /// lrclib couldn't be asked (no connection): nothing known about the song, not "it has none"
+    pub unheard: bool,
 }
 
 /// a word of a line: when it's sung, its text, a space after it
@@ -21,6 +25,27 @@ pub struct Word { pub t: f32, pub text: String, pub space: bool }
 /// a recording's lyrics key: artist, title and where it plays from. Two recordings of one song
 /// (the album's, a live one) shared one key, and the first one's timings stayed (#155)
 pub fn key_of(m: &crate::widgets::Media) -> String { format!("{}\u{1}{}\u{1}{}", m.artist, m.title, m.url) }
+
+/// Which lookup the lyrics shown may come from: the last one asked for. Two could be out at once for
+/// one song (its own, and the file you had just picked), and the slower, older one's words took
+/// the place of the newer one's (#812). And how long the song was said to be when it was asked
+#[derive(Default)]
+pub struct Asked { n: u64, len: f64, times: u32 }
+impl Asked {
+    /// a new lookup, the only one listened to from now on: its number
+    pub fn ask(&mut self, len: f64) -> u64 { self.n += 1; self.len = len; self.times += 1; self.n }
+    /// another song: its lookups counted from none
+    pub fn song(&mut self) { self.times = 0; }
+    /// what lookup `n` found still counts
+    pub fn current(&self, n: u64) -> bool { n == self.n }
+    /// the song's length came after its lyrics were looked for, or turned out another one: without
+    /// it any recording of the song was taken, a shorter cut's words under a long live one (#813).
+    /// (A few times at most: a live stream grows all the while.)
+    pub fn other_length(&self, len: f64) -> bool { len > 0.0 && (self.len - len).abs() > 2.0 && self.times < 4 }
+}
+
+/// what a lookup's thread tells the shell: what lookup `.0` found, or that a file was picked for a song
+pub enum Told { Found(u64, Lyrics), Picked(crate::widgets::Media) }
 
 /// the shell's key for a song's picked file: djb2-xor over the UTF-16 of "artist\u{1}title"
 fn hash(t: &str) -> String {
@@ -35,10 +60,35 @@ fn stamp(t: &str) -> Option<f32> {
     Some(m.trim().parse::<f32>().ok()? * 60.0 + sec.trim().replacen(':', ".", 1).parse::<f32>().ok()?)
 }
 
+/// a text without the invisible mark some editors start a file with (a byte order mark): it stood
+/// before the first line's "[", and that line had no time (#814)
+fn unmarked(t: &str) -> &str { t.strip_prefix('\u{feff}').unwrap_or(t) }
+
+/// a word's text ended (`cur`: its time and what came after its stamp), put with the line's words.
+/// A space before it belongs to the word before
+fn word_end(words: &mut Vec<Word>, cur: Option<(f32, String)>) {
+    let Some((t, w)) = cur else { return };
+    if w.starts_with(char::is_whitespace) { if let Some(p) = words.last_mut() { p.space = true; } }
+    if !w.trim().is_empty() { words.push(Word { t, text: w.trim().to_string(), space: w.ends_with(char::is_whitespace) }); }
+}
+
+/// the words before a line's first word stamp: from the line's own time, spread up to that stamp.
+/// They were left out, and word by word the line began in its middle (#811)
+fn lead_in(text: &str, at: f32, first: f32) -> Vec<Word> {
+    let mut out = chunks(text);
+    let all: f32 = out.iter().map(|w| weight(&w.text)).sum::<f32>().max(1.0);
+    let (at, mut before) = (at.min(first), 0.0);
+    // (no slower than anyone sings: a stamp long after them comes after a rest)
+    let span = (first - at).min(all * 0.3);
+    for w in &mut out { w.t = at + span * before / all; before += weight(&w.text); }
+    if let Some(l) = out.last_mut() { l.space = text.ends_with(char::is_whitespace); }
+    out
+}
+
 /// timed lines out of LRC, and each line's word times when it has them ("<00:01.23>word")
 pub fn parse_full(lrc: &str) -> (Vec<(f32, String)>, Vec<Vec<Word>>) {
     let mut out: Vec<(f32, String, Vec<Word>)> = Vec::new();
-    for l in lrc.lines() {
+    for l in unmarked(lrc).lines() {
         let mut rest = l.trim();
         let mut times = Vec::new();
         while let Some(r) = rest.strip_prefix('[') {
@@ -65,7 +115,9 @@ pub fn parse_full(lrc: &str) -> (Vec<(f32, String)>, Vec<Vec<Word>>) {
                         continue;
                     };
                     tag = None;
-                    if let Some((wt, wtext)) = cur.take() { if !wtext.trim().is_empty() { words.push(Word { t: wt, text: wtext.trim().to_string(), space: wtext.ends_with(char::is_whitespace) }); } }
+                    // (the first stamp, with words before it: they're the line's beginning)
+                    if cur.is_none() { if let [at] = times[..] { words = lead_in(&text, at, t); } }
+                    word_end(&mut words, cur.take());
                     cur = Some((t, String::new()));
                 }
                 // (a "<" inside what looked like a stamp: the first one was a letter)
@@ -76,7 +128,8 @@ pub fn parse_full(lrc: &str) -> (Vec<(f32, String)>, Vec<Vec<Word>>) {
         }
         // (a "<" never closed: kept as typed, with what followed)
         if let Some(tg) = tag.take() { let lit = format!("<{tg}"); text.push_str(&lit); if let Some((_, w)) = &mut cur { w.push_str(&lit); } }
-        if let Some((wt, wtext)) = cur.take() { if !wtext.trim().is_empty() { words.push(Word { t: wt, text: wtext.trim().to_string(), space: true }); } }
+        word_end(&mut words, cur.take());
+        if let Some(w) = words.last_mut() { w.space = true; }
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         // (word times belong to one stamp's line: a line sung several times has none)
         let words = if times.len() == 1 { words } else { Vec::new() };
@@ -591,16 +644,18 @@ pub fn fetch(m: &crate::widgets::Media, tell: &mut dyn FnMut(Lyrics)) {
     let mine = (!m.url.is_empty()).then(|| picked(&format!("{key}\u{1}{}", m.url))).flatten();
     for f in [mine.or_else(|| picked(&key)).map(std::path::PathBuf::from), (!song.is_empty()).then_some(beside)].into_iter().flatten() {
         if let Ok(t) = std::fs::read_to_string(&f) {
+            let t = unmarked(&t);
             if t.trim().is_empty() { continue; }
-            (out.lines, out.words) = parse_full(&t);
+            (out.lines, out.words) = parse_full(t);
             if out.lines.is_empty() { out.plain = t.trim().to_string(); }
             out.state = State::Ok;
+            out.file = true;
             break;
         }
     }
     let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
     let mut uploads: Vec<Vec<Timed>> = Vec::new();
-    let file = out.state == State::Ok;
+    let file = out.file;
     if !file {
         if !online { tell(out); return; }
         let mut u = format!("get?artist_name={}&track_name={}", enc(&m.artist), enc(&m.title));
@@ -633,8 +688,11 @@ pub fn fetch(m: &crate::widgets::Media, tell: &mut dyn FnMut(Lyrics)) {
     let bare = plain_title(&m.title, "");
     if !names.contains(&bare) { names.push(bare); }
     let mut found: Vec<serde_json::Value> = Vec::new();
+    out.unheard = true;
     for n in &names {
-        found = lrclib(&format!("search?track_name={}&artist_name={}", enc(n), enc(artist))).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        let said = lrclib(&format!("search?track_name={}&artist_name={}", enc(n), enc(artist))).and_then(|v| v.as_array().cloned());
+        out.unheard &= said.is_none();
+        found = said.unwrap_or_default();
         if !found.is_empty() { break; }
     }
     // (a player that doesn't say the length yet: its first upload with times, one with word
@@ -754,6 +812,69 @@ mod word_tests {
         assert_eq!(words[0].iter().map(|w| (w.t, w.text.as_str())).collect::<Vec<_>>(), vec![(10.0, "Hello"), (10.5, "big"), (11.2, "world")]);
         assert!(words[1].is_empty());
     }
+    /// a line's words put together again
+    fn joined(w: &[Word]) -> String { w.iter().map(|w| format!("{}{}", w.text, if w.space { " " } else { "" })).collect::<String>().trim().to_string() }
+
+    #[test]
+    fn words_before_the_first_stamp_are_kept() {
+        // (#811: "First" was left out)
+        let (lines, words) = parse_full("[00:02.00]First <00:02.50>second");
+        assert_eq!(lines, vec![(2.0, "First second".to_string())]);
+        assert_eq!(words[0].iter().map(|w| (w.t, w.text.as_str())).collect::<Vec<_>>(), vec![(2.0, "First"), (2.5, "second")]);
+        // (several of them: in order, up to the stamp; a word cut by a stamp; a space after one; a
+        // stamp before its line's own time)
+        for (lrc, line, n) in [("[00:02.00]one two six<00:03.00>teen <00:03.50>men", "one two sixteen men", 5), ("[00:02.00]First<00:02.50> second<00:03.00> third", "First second third", 3),
+            ("[00:02.00]early <00:01.50>bird", "early bird", 2), ("[00:02.00]I <3 <00:02.50>you", "I <3 you", 3), ("[00:02.00]<00:02.00>as <00:02.50>ever", "as ever", 2), ("[00:02.00]夜の匂いに<00:03.00>君", "夜の匂いに君", 4)] {
+            let (lines, words) = parse_full(lrc);
+            assert_eq!(lines[0].1, line);
+            assert_eq!(joined(&words[0]), line, "{:?}", words[0]);
+            assert_eq!(words[0].len(), n, "{:?}", words[0]);
+            assert!(words[0].windows(2).all(|w| w[0].t <= w[1].t), "{:?}", words[0]);
+        }
+    }
+
+    #[test]
+    fn a_marked_file_keeps_its_first_line() {
+        // (#814: the invisible mark before the first "[")
+        for lrc in ["[00:01.00]one", "[00:01.00]one\n[00:02.00]two\n"] {
+            let plain = parse_full(lrc);
+            assert_eq!(plain.0[0], (1.0, "one".to_string()));
+            assert_eq!(parse_full(&format!("\u{feff}{lrc}")), plain);
+        }
+        assert_eq!(unmarked("\u{feff}just words"), "just words");
+    }
+
+    #[test]
+    fn only_the_last_lookup_counts() {
+        // (the song's own lookup is out, a file is picked: what the first one finds late is
+        // left (#812))
+        let mut a = Asked::default();
+        a.song();
+        let auto = a.ask(200.0);
+        let picked = a.ask(200.0);
+        assert!(!a.current(auto) && a.current(picked));
+    }
+
+    #[test]
+    fn a_length_said_late_is_looked_up_with() {
+        // (#813: no length at first, then 412 s)
+        let mut a = Asked::default();
+        a.song();
+        a.ask(0.0);
+        assert!(!a.other_length(0.0));
+        assert!(a.other_length(412.0));
+        a.ask(412.0);
+        assert!(!a.other_length(412.4) && !a.other_length(0.0));
+        // (the last song's length under this one's name at first)
+        assert!(a.other_length(180.0));
+        // (a live stream, longer each time it's asked: not forever)
+        for k in 0..9 { if a.other_length(500.0 + 10.0 * k as f64) { a.ask(500.0 + 10.0 * k as f64); } }
+        assert_eq!(a.n, 4);
+        a.song();
+        a.ask(0.0);
+        assert!(a.other_length(99.0));
+    }
+
     #[test]
     fn estimated_words_in_order_and_before_next_line() {
         let l = Lyrics { lines: vec![(10.0, "one two three".into()), (12.0, "我让这口味陶醉".into()), (20.0, "x".into())], words: vec![vec![], vec![], vec![]], ..Default::default() };

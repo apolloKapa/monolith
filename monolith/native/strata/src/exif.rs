@@ -42,6 +42,18 @@ fn jpeg_exif(b: &[u8]) -> Option<&[u8]> {
     None
 }
 
+/// a day and a time there can be (the 30th of February was taken for one (#793))
+fn real(d: Taken) -> Option<Taken> {
+    let leap = d.0 % 4 == 0 && (d.0 % 100 != 0 || d.0 % 400 == 0);
+    let days = match d.1 {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + leap as u32,
+        _ => return None,
+    };
+    (d.0 > 1900 && (1..=days).contains(&d.2) && d.3 < 24 && d.4 < 60 && d.5 <= 60).then_some(d)
+}
+
 fn date_in(t: &[u8]) -> Option<(Taken, bool)> {
     let le = t.get(0..2)? == b"II";
     let u16_at = |o: usize| -> Option<u16> { let s = t.get(o..o + 2)?; Some(if le { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) }) };
@@ -58,9 +70,9 @@ fn date_in(t: &[u8]) -> Option<(Taken, bool)> {
     let text_at = |value: usize| -> Option<Taken> {
         let off = u32_at(value)? as usize;
         let s = std::str::from_utf8(t.get(off..off + 19)?).ok()?;
-        let num = |a: usize, b: usize| s.get(a..b)?.parse::<u32>().ok();
+        let num = |a: usize, b: usize| s.get(a..b).filter(|x| x.bytes().all(|c| c.is_ascii_digit()))?.parse::<u32>().ok();
         let y = num(0, 4)? as i32;
-        (y > 1900).then_some((y, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?))
+        real((y, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?))
     };
     // DateTimeOriginal (0x9003) in the Exif directory (0x8769), else DateTime (0x0132)
     if let Some(v) = find(ifd0, 0x8769) {
@@ -132,5 +144,13 @@ mod tests {
         std::fs::write(d.join("x.jpg"), [0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
         assert!(taken(&d.join("x.jpg")).is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_days_there_are() {
+        assert!(real((2026, 2, 28, 12, 0, 0)).is_some() && real((2024, 2, 29, 23, 59, 60)).is_some());
+        for bad in [(2026, 2, 30, 12, 0, 0), (2026, 2, 29, 12, 0, 0), (2100, 2, 29, 1, 1, 1), (2026, 13, 1, 0, 0, 0), (2026, 4, 31, 0, 0, 0), (2026, 1, 0, 0, 0, 0), (2026, 1, 1, 24, 0, 0), (0, 1, 1, 0, 0, 0)] {
+            assert!(real(bad).is_none(), "{bad:?}");
+        }
     }
 }

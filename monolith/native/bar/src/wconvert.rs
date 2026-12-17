@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -47,6 +48,10 @@ pub const FOLDER: u8 = 201;
 pub const CLEAR: u8 = 202;
 /// a group's tab: TAB + its group
 pub const TAB: u8 = 204;
+/// more jobs than rows: the page before, the next one, and all of them cancelled
+pub const BACK: u8 = 207;
+pub const ON: u8 = 208;
+pub const STOP: u8 = 209;
 /// a format's chip: CHIP + its place in FORMATS
 pub const CHIP: u8 = 210;
 /// a job's button (Cancel, its folder, gone): ROW + its row
@@ -78,14 +83,19 @@ static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static GEN: AtomicU64 = AtomicU64::new(0);
 static WORKING: AtomicBool = AtomicBool::new(false);
-/// the job running now and its program's process group (Cancel stops all it started)
-static RUNNING: Mutex<Option<(u64, i32)>> = Mutex::new(None);
+/// the programs running, each with its job and its process group (Cancel stops all it started)
+static RUNNING: Mutex<Vec<(u64, i32)>> = Mutex::new(Vec::new());
+/// the jobs cancelled while they ran, until what they ran has ended. Kept apart from their rows:
+/// with the row cleared away, its job went on and saved its file after all (#784)
+static CANCELLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// the widget files are held over (dragged, not dropped yet)
 static HOVER: Mutex<Option<String>> = Mutex::new(None);
 /// a widget's note: the clipboard had nothing to take
 static NOTE: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// each widget's rows as last drawn: their jobs
 static ROWS: Mutex<Vec<(String, Vec<u64>)>> = Mutex::new(Vec::new());
+/// the page of its jobs each widget shows (none: the first)
+static PAGE: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
 /// asks the Convert widgets to be drawn again (a job moved on, from its thread)
 pub static REDRAW: OnceLock<calloop::channel::Sender<()>> = OnceLock::new();
 
@@ -131,48 +141,72 @@ pub fn add(widget: &str, to: &'static Fmt, text: &str) -> usize {
     for l in links {
         j.push(Job { id: NEXT.fetch_add(1, Ordering::SeqCst), widget: widget.into(), name: link_name(&l), src: Src::Link(l), fmt: link_to.id, state: State::Waiting, quality: None });
     }
-    // (the oldest finished ones let go: a few dozen kept)
-    while j.len() > 60 { let Some(k) = j.iter().position(|x| x.state.finished()) else { break }; j.remove(k); }
+    let_go(&mut j);
     drop(j);
+    set_page(widget, 0);
     note(widget, None);
     changed();
     kick();
     n
 }
 
+/// the oldest finished jobs let go: a few dozen kept
+fn let_go(j: &mut Vec<Job>) {
+    let mut over = j.iter().filter(|x| x.state.finished()).count().saturating_sub(60);
+    j.retain(|x| { let go = over > 0 && x.state.finished(); if go { over -= 1; } !go });
+}
+
 /// one link saved as `to` at `quality` (the Download widget's button)
 pub fn add_link(widget: &str, to: &'static Fmt, quality: u32, url: &str) {
     let mut j = lock(&JOBS);
     j.push(Job { id: NEXT.fetch_add(1, Ordering::SeqCst), widget: widget.into(), name: link_name(url), src: Src::Link(url.into()), fmt: to.id, state: State::Waiting, quality: Some(quality) });
-    while j.len() > 60 { let Some(k) = j.iter().position(|x| x.state.finished()) else { break }; j.remove(k); }
+    let_go(&mut j);
     drop(j);
+    set_page(widget, 0);
     note(widget, None);
     changed();
     kick();
 }
 
-/// the files (local, existing) and links (http, https) in what was dropped or pasted
+/// the files (local, existing) and links (http, https) in what was dropped or pasted, each once. All
+/// of them: past 100 files or 20 links the rest were left out without a word (#766)
 pub fn parse(text: &str) -> (Vec<PathBuf>, Vec<String>) {
     let (mut files, mut links) = (Vec::new(), Vec::new());
-    for l in text.lines().map(|l| l.trim().trim_matches('\0')) {
-        if l.is_empty() || l.starts_with('#') { continue; }
+    let mut seen = std::collections::HashSet::new();
+    let said: Vec<&str> = text.lines().map(|l| l.trim().trim_matches('\0')).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    let alone = said.len() == 1;
+    for l in said {
         if let Some(p) = l.strip_prefix("file://") {
             let p = p.strip_prefix("localhost").unwrap_or(p);
             let f = PathBuf::from(crate::pct_decode(p));
-            if f.is_absolute() && f.is_file() && !files.contains(&f) { files.push(f); }
+            if f.is_absolute() && f.is_file() && seen.insert(f.clone()) { files.push(f); }
             continue;
         }
-        if l.starts_with('/') && Path::new(l).is_file() { let f = PathBuf::from(l); if !files.contains(&f) { files.push(f); } continue; }
-        for w in l.split_whitespace() { if let Some(u) = link(w) { if !links.contains(&u) { links.push(u); } } }
+        if l.starts_with('/') && Path::new(l).is_file() { let f = PathBuf::from(l); if seen.insert(f.clone()) { files.push(f); } continue; }
+        // (an address and nothing else: just as it is, whatever it ends with)
+        let whole = if alone && !l.contains(['"', '<', '>']) { address(l) } else { None };
+        let found: Vec<String> = match whole { Some(u) => vec![u], None => l.split_whitespace().filter_map(link).collect() };
+        for u in found { if seen.insert(PathBuf::from(&u)) { links.push(u); } }
     }
-    files.truncate(100);
-    links.truncate(20);
     (files, links)
 }
 
-/// a word that's a web address (http or https, with a host), the punctuation round it left off
+/// A word that's a web address, the punctuation round it left off. A closing bracket that was
+/// opened inside the address is the address's own: ".../clip_(live)" lost it, and was another
+/// page (#767)
 pub fn link(word: &str) -> Option<String> {
-    let w = word.trim_start_matches(['<', '(', '[', '"', '\'']).trim_end_matches(['>', ')', ']', '"', '\'', ',', '.', ';', '!', '?']);
+    let mut w = word.trim_start_matches(['<', '(', '[', '"', '\'']);
+    let more = |w: &str, open: char, close: char| w.matches(close).count() > w.matches(open).count();
+    while let Some(c) = w.chars().last() {
+        let outside = match c { '>' | '"' | '\'' | ',' | '.' | ';' | '!' | '?' => true, ')' => more(w, '(', ')'), ']' => more(w, '[', ']'), _ => false };
+        if !outside { break; }
+        w = &w[..w.len() - c.len_utf8()];
+    }
+    address(w)
+}
+
+/// a web address (http or https, with a host)
+fn address(w: &str) -> Option<String> {
     if w.len() > 2048 || w.chars().any(|c| c.is_whitespace() || c.is_control()) { return None; }
     let low = w.to_ascii_lowercase();
     let rest = low.strip_prefix("https://").or_else(|| low.strip_prefix("http://"))?;
@@ -215,17 +249,56 @@ fn rename(id: u64, name: &str) {
     changed();
 }
 
-fn stopped(id: u64) -> bool { lock(&JOBS).iter().any(|x| x.id == id && x.state == State::Stopped) }
+fn stopped(id: u64) -> bool { lock(&CANCELLED).contains(&id) }
+/// a signal to every program of job `id`, and to what they started
+fn signal(id: u64, sig: libc::c_int) { for (_, pid) in lock(&RUNNING).iter().filter(|r| r.0 == id && r.1 > 0) { unsafe { libc::kill(-pid, sig); } } }
 
 /// a job stopped: taken off the list before it starts, or its program ended
 pub fn stop(id: u64) {
     let mut j = lock(&JOBS);
     let Some(x) = j.iter_mut().find(|x| x.id == id) else { return };
     if !matches!(x.state, State::Waiting | State::Working(..)) { return; }
+    if matches!(x.state, State::Working(..)) { lock(&CANCELLED).push(id); }
     x.state = State::Stopped;
     drop(j);
-    if let Some((rid, pid)) = *lock(&RUNNING) { if rid == id && pid > 0 { unsafe { libc::kill(-pid, libc::SIGTERM); } } }
+    signal(id, libc::SIGTERM);
     changed();
+}
+
+/// every job of a widget that's not done yet stopped (the waiting ones first: none of them starts
+/// as the one running ends)
+fn stop_all(widget: &str) {
+    let mut j = lock(&JOBS);
+    for x in j.iter_mut().filter(|x| x.widget == widget && x.state == State::Waiting) { x.state = State::Stopped; }
+    let on: Vec<u64> = j.iter().filter(|x| x.widget == widget && !x.state.finished()).map(|x| x.id).collect();
+    drop(j);
+    for id in on { stop(id); }
+    changed();
+}
+
+/// A job's work, on a thread of its own the worker waits for. Cancelled and not ended in 2 s: its
+/// programs killed; in 4: left behind. Nothing ends a program that waits for a drive that doesn't
+/// answer, and every job after it waited too (#783)
+fn work(job: &Job) -> Result<PathBuf, String> {
+    let (tx, rx) = mpsc::channel();
+    let j = job.clone();
+    std::thread::spawn(move || {
+        let out = match &j.src { Src::File(f) => convert_file(&j, f), Src::Link(u) => fetch_link(&j, u) };
+        lock(&CANCELLED).retain(|x| *x != j.id);
+        let _ = tx.send(out);
+    });
+    let mut since: Option<Instant> = None;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(out) => return out,
+            Err(RecvTimeoutError::Disconnected) => return Err("Nothing came out".into()),
+            Err(RecvTimeoutError::Timeout) => if stopped(job.id) {
+                let t = since.get_or_insert_with(Instant::now).elapsed();
+                if t >= Duration::from_secs(4) { return Err("Stopped".into()); }
+                if t >= Duration::from_secs(2) { signal(job.id, libc::SIGKILL); }
+            }
+        }
+    }
 }
 
 /// the worker started, unless it's going already (one job at a time: a dozen videos at once
@@ -244,7 +317,7 @@ fn kick() {
             return;
         };
         changed();
-        let out = match &job.src { Src::File(f) => convert_file(&job, f), Src::Link(u) => fetch_link(&job, u) };
+        let out = work(&job);
         // (saved, even when Cancel came too late to stop it: what's there is shown)
         let mut j = lock(&JOBS);
         if let Some(x) = j.iter_mut().find(|x| x.id == job.id) {
@@ -373,6 +446,12 @@ pub fn place(tmp: &Path, dir: &Path, stem: &str, ext: &str) -> Result<PathBuf, S
     Err("Couldn't save it there".into())
 }
 
+/// job `id`'s result put where it belongs, unless it was cancelled meanwhile (nothing is left then)
+fn save(id: u64, tmp: &Path, dir: &Path, stem: &str, ext: &str) -> Result<PathBuf, String> {
+    if stopped(id) { let _ = std::fs::remove_file(tmp); return Err("Stopped".into()); }
+    place(tmp, dir, stem, ext)
+}
+
 /// a folder this user can write in
 fn writable(dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
@@ -397,13 +476,14 @@ fn download_dir_from(dirs: &str, home: &str) -> Option<PathBuf> {
 /// output's lines to `line` as they come. Err: why it failed (its last words, shortened)
 fn run(id: u64, cmd: &mut Command, mut line: impl FnMut(&str)) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
+    if stopped(id) { return Err("Stopped".into()); }
     let prog = cmd.get_program().to_string_lossy().into_owned();
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut child = cmd.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound {
         crate::i18n::trf("Needs {}", &[&match prog.as_str() { "magick" => "ImageMagick", p => p }])
     } else { e.to_string() })?;
     let pid = child.id() as i32;
-    *lock(&RUNNING) = Some((id, pid));
+    lock(&RUNNING).push((id, pid));
     // (Cancel pressed while it started)
     if stopped(id) { unsafe { libc::kill(-pid, libc::SIGTERM); } }
     // (what it says on stderr: kept for the reason it failed; yt-dlp's converting step told)
@@ -418,7 +498,7 @@ fn run(id: u64, cmd: &mut Command, mut line: impl FnMut(&str)) -> Result<(), Str
     }));
     if let Some(out) = child.stdout.take() { for l in BufReader::new(out).lines().map_while(Result::ok) { line(&l); } }
     let st = child.wait();
-    *lock(&RUNNING) = None;
+    lock(&RUNNING).retain(|r| r.1 != pid);
     let said = err.and_then(|t| t.join().ok()).unwrap_or_default();
     if stopped(id) { return Err("Stopped".into()); }
     match st {
@@ -454,15 +534,36 @@ pub fn short_error(said: &str) -> String {
     out
 }
 
-/// how long a song or video is, seconds
-fn length_of(f: &Path) -> Option<f64> {
-    let o = Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"]).arg(f).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    String::from_utf8_lossy(&o.stdout).trim().parse().ok().filter(|d: &f64| *d > 0.0)
+/// how long a song or video is, seconds. Only for showing how far it is: not told in 15 s, it's
+/// made without (a bar that shows no percent)
+fn length_of(id: u64, f: &Path) -> Option<f64> {
+    let mut c = Command::new("ffprobe");
+    c.args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"]).arg(f);
+    number_from(id, c, Duration::from_secs(15))
+}
+
+/// the number a program prints, run for job `id` as its others are (Cancel ends it too: this one
+/// couldn't be, and held up every job behind it (#783)), and ended when it takes longer than `most`
+fn number_from(id: u64, mut c: Command, most: Duration) -> Option<f64> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut n: Option<f64> = None;
+        let _ = run(id, &mut c, |l| n = n.or(l.trim().parse().ok()));
+        let _ = tx.send(n);
+    });
+    let t = Instant::now();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(n) => return n.filter(|n| *n > 0.0),
+            Err(RecvTimeoutError::Timeout) if t.elapsed() < most && !stopped(id) => {}
+            Err(_) => { signal(id, libc::SIGKILL); return None; }
+        }
+    }
 }
 
 /// ffmpeg run for job `id`: `src` into `out` as `to`, its progress shown
 fn ffmpeg(id: u64, src: &Path, out: &Path, to: &str) -> Result<(), String> {
-    let len = length_of(src);
+    let len = length_of(id, src);
     progress(id, len.map(|_| 0.0), "Converting");
     run(id, Command::new("ffmpeg").args(ffmpeg_args(src, out, to)), |l| {
         let us = l.strip_prefix("out_time_us=").or_else(|| l.strip_prefix("out_time_ms=")).and_then(|v| v.trim().parse::<f64>().ok());
@@ -487,7 +588,7 @@ fn convert_file(job: &Job, src: &Path) -> Result<PathBuf, String> {
         Tool::Ffmpeg => ffmpeg(job.id, src, &tmp, to.id),
     };
     match done {
-        Ok(()) if std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0) => place(&tmp, &dir, &stem, to.id),
+        Ok(()) if std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0) => save(job.id, &tmp, &dir, &stem, to.id),
         Ok(()) => { let _ = std::fs::remove_file(&tmp); Err("Nothing came out".into()) }
         Err(e) => { let _ = std::fs::remove_file(&tmp); Err(e) }
     }
@@ -562,10 +663,10 @@ fn fetch_link(job: &Job, url: &str) -> Result<PathBuf, String> {
         if to.id == "gif" {
             let tmp = part_in(&work, job.id, "gif");
             ffmpeg(job.id, &f, &tmp, "gif")?;
-            return place(&tmp, &dl, &stem, "gif");
+            return save(job.id, &tmp, &dl, &stem, "gif");
         }
         let ext = f.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| to.id.into());
-        place(&f, &dl, &stem, &ext)
+        save(job.id, &f, &dl, &stem, &ext)
     });
     let _ = std::fs::remove_dir_all(&work);
     out
@@ -576,13 +677,7 @@ fn fetch_link(job: &Job, url: &str) -> Result<PathBuf, String> {
 /// the clipboard's text (wl-paste) taken as if dropped; a note when there's nothing in it to take
 fn paste(widget: String, to: &'static Fmt) {
     std::thread::spawn(move || {
-        let text = Command::new("wl-paste").arg("-n").stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok().map(|mut c| {
-            let mut t = String::new();
-            if let Some(o) = c.stdout.take() { let _ = o.take(256 * 1024).read_to_string(&mut t); }
-            let _ = c.kill();
-            let _ = c.wait();
-            t
-        }).unwrap_or_default();
+        let text = clipboard();
         if add(&widget, to, &text) == 0 {
             note(&widget, Some(if text.trim().is_empty() { "The clipboard is empty" } else { "No link or file in the clipboard" }));
             changed();
@@ -609,21 +704,14 @@ pub fn press(widget: &str, o: &Value, b: u8) -> Option<&'static str> {
     match b {
         PASTE => paste(widget.into(), format_of(o)),
         FOLDER => open(&last_dir(widget)),
-        CLEAR => { lock(&JOBS).retain(|j| j.widget != widget || !j.state.finished()); note(widget, None); changed(); }
+        CLEAR => clear(widget),
+        BACK | ON | STOP => pager_press(widget, b),
         b if (TAB..TAB + 3).contains(&b) => {
             let g = b - TAB;
             return (format_of(o).group != g).then(|| FORMATS.iter().find(|f| f.group == g).map(|f| f.id)).flatten();
         }
         b if b >= CHIP && ((b - CHIP) as usize) < FORMATS.len() && b < ROW => return Some(FORMATS[(b - CHIP) as usize].id),
-        b if b >= ROW => {
-            let id = lock(&ROWS).iter().find(|r| r.0 == widget).and_then(|r| r.1.get((b - ROW) as usize).copied());
-            let Some(job) = id.and_then(|id| lock(&JOBS).iter().find(|j| j.id == id).cloned()) else { return None };
-            match job.state {
-                State::Waiting | State::Working(..) => stop(job.id),
-                State::Done(p) => if let Some(d) = p.parent() { open(d) },
-                _ => { lock(&JOBS).retain(|j| j.id != job.id); changed(); }
-            }
-        }
+        b if b >= ROW => row_press(widget, b),
         _ => {}
     }
     None
@@ -692,7 +780,7 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
         cx += cw + 6.0;
     }
 
-    // what was dropped (newest first), or where to drop
+    // what was dropped, or where to drop
     let (ax, ay) = (pad, cy + ch + 10.0);
     let (aw, ah) = (lw - 2.0 * pad, lh - ay - pad);
     let over = hovered(widget);
@@ -735,18 +823,85 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     out
 }
 
-/// a widget's jobs, newest first, in the box `at` (left, top, wide, high): each with its name,
-/// what's happening, how far, and its button (Cancel, its folder, gone). The Convert widget's
-/// and the Download widget's
+/// Which of a widget's jobs (their places in `jobs`) its `fit` rows show on page `page`; that page,
+/// and how many there are. The one running comes first, on every page when there's a second row:
+/// the oldest runs first, the newest is listed first, and with more jobs than rows what was
+/// running, its Cancel too, was below the edge (#782)
+fn on_page(jobs: &[Job], fit: usize, page: usize) -> (Vec<usize>, usize, usize) {
+    let busy = |k: &usize| matches!(jobs[*k].state, State::Working(..));
+    let mut order: Vec<usize> = (0..jobs.len()).filter(busy).collect();
+    let on = order.len();
+    order.extend((0..jobs.len()).filter(|k| !busy(k)));
+    if order.len() <= fit || fit == 0 { order.truncate(fit); return (order, 0, 1); }
+    let kept = on.min(fit - 1);
+    let each = fit - kept;
+    let pages = (order.len() - kept).div_ceil(each);
+    let page = page.min(pages - 1);
+    let rest: Vec<usize> = order[kept..].iter().skip(page * each).take(each).copied().collect();
+    order.truncate(kept);
+    order.extend(rest);
+    (order, page, pages)
+}
+fn page_of(widget: &str) -> usize { lock(&PAGE).iter().find(|x| x.0 == widget).map_or(0, |x| x.1) }
+fn set_page(widget: &str, page: usize) {
+    let mut p = lock(&PAGE);
+    p.retain(|x| x.0 != widget);
+    if page > 0 { p.push((widget.into(), page)); }
+}
+/// the buttons under a widget's jobs: a page back or on, or all of them cancelled
+pub(crate) fn pager_press(widget: &str, b: u8) {
+    match b {
+        BACK => set_page(widget, page_of(widget).saturating_sub(1)),
+        ON => set_page(widget, page_of(widget) + 1),
+        _ => { stop_all(widget); return; }
+    }
+    changed();
+}
+
+/// a widget's jobs, the one running first, then the newest first, in the box `at` (left, top,
+/// wide, high): each with its name, what's happening, how far, and its button (Cancel, its folder,
+/// gone); under them, when there are more than fit, the page and its arrows, and Cancel all. The
+/// Convert widget's and the Download widget's
 pub(crate) fn job_rows(p: &mut Painter, pm: &mut PixmapMut, jobs: &[Job], at: (f32, f32, f32, f32), s: f32, n: &Now, widget: &str, out: &mut Buttons) {
-    let (ax, ay, aw, ah) = at;
+    let (ax, ay, mut aw, ah) = at;
     let (text, subc, accent) = (p.colors.text, sub(p), p.colors.accent);
     let hov = |id: u8| n.hover == Some(id);
     let rh = 40.0;
+    let fits = |h: f32| (((h + 0.5) / rh).max(0.0) as usize).min(15);
+    // (more than fit: a line under them for the pages; with room for one row only, its arrows
+    // beside that row)
+    let (mut fit, line) = (fits(ah), 28.0);
+    let more = jobs.len() > fit && fit > 0;
+    let under = more && fits(ah - line) > 0;
+    if under { fit = fits(ah - line); }
+    if more && !under { aw -= 48.0; }
+    let (which, page, pages) = on_page(jobs, fit, page_of(widget));
+    set_page(widget, page);
+    if more {
+        let bh = 24.0;
+        let (bx, by, bw) = if under { (ax, ay + ah - bh, 28.0) } else { (ax + aw + 4.0, ay + 8.0, 22.0) };
+        for (g, id, x, can) in [("chevron_left", BACK, bx, page > 0), ("chevron_right", ON, bx + bw, page + 1 < pages)] {
+            if can && hov(id) { Painter::pill(pm, x * s, by * s, bw * s, bh * s, round(bh / 2.0) * s, alpha(text, 0.12)); }
+            icon(p, pm, g, (x + bw / 2.0) * s, (by + bh / 2.0) * s, 18.0 * s, alpha(text, if can { 0.85 } else { 0.3 }), false);
+            if can { out.push((x, by, bw, bh, id)); }
+        }
+        if under {
+            let t = crate::i18n::trf("{} of {}", &[&(page + 1), &pages]);
+            p.text_k(pm, &t, (bx + 62.0) * s, (by + bh / 2.0) * s, 11.0 * s, subc, 0);
+            let used = 62.0 + p.width_k(&t, 11.0 * s, 0) / s + 10.0;
+            if jobs.iter().filter(|j| !j.state.finished()).count() > 1 && aw - used > 40.0 {
+                let t = elide(p, crate::i18n::tr("Cancel all"), 11.0 * s, 3, (aw - used - 18.0) * s);
+                let w = p.width_k(&t, 11.0 * s, 3) / s + 18.0;
+                let x = ax + aw - w;
+                Painter::outlined(pm, x * s, by * s, w * s, bh * s, round(bh / 2.0) * s, alpha(text, if hov(STOP) { 0.14 } else { 0.04 }), s, alpha(text, 0.22));
+                p.text_k(pm, &t, (x + 9.0) * s, (by + bh / 2.0) * s, 11.0 * s, text, 3);
+                out.push((x, by, w, bh, STOP));
+            }
+        }
+    }
     let mut ids = Vec::new();
     let mut y = ay;
-    for (k, j) in jobs.iter().enumerate() {
-        if y + rh > ay + ah + 0.5 || k >= 15 { break; }
+    for (k, j) in which.iter().map(|k| &jobs[*k]).enumerate() {
         let mid = y + rh / 2.0;
         let (g, gc) = match &j.state {
             State::Waiting => ("schedule", subc),
@@ -805,14 +960,18 @@ pub(crate) fn say(widget: &str, text: Option<&str>) { note(widget, text); change
 pub(crate) fn is_over(widget: &str) -> bool { hovered(widget) }
 pub(crate) fn rounded(r: f32) -> f32 { round(r) }
 pub(crate) fn red(p: &Painter) -> Color { danger(p) }
-/// the clipboard's text (wl-paste), on the thread that asks
+/// the clipboard's text (wl-paste), on the thread that asks: 4 MB of it at most, tens of thousands
+/// of files
 pub(crate) fn clipboard() -> String {
+    const MOST: usize = 4 << 20;
     Command::new("wl-paste").arg("-n").stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok().map(|mut c| {
-        let mut t = String::new();
-        if let Some(o) = c.stdout.take() { let _ = o.take(256 * 1024).read_to_string(&mut t); }
+        let mut t = Vec::new();
+        if let Some(o) = c.stdout.take() { let _ = o.take(MOST as u64 + 1).read_to_end(&mut t); }
         let _ = c.kill();
         let _ = c.wait();
-        t
+        // (cut short: at a space or a line's end, not in the middle of an address)
+        if t.len() > MOST { let end = t.iter().rposition(|b| b.is_ascii_whitespace()).unwrap_or(0); t.truncate(end); }
+        String::from_utf8_lossy(&t).into_owned()
     }).unwrap_or_default()
 }
 /// a job's button pressed (`b`: ROW + its row): Cancel, its folder, or gone
@@ -881,6 +1040,139 @@ mod tests {
         assert_eq!(l, vec!["https://vm.tiktok.com/ZM123/".to_string(), "https://x.com/a/status/1".to_string()]);
         for bad in ["ftp://a.com/x", "https://", "https://nohost/x", "javascript:alert(1)", "http://a..b/", "https://-x.com\u{7}"] { assert_eq!(link(bad), None, "{bad}"); }
         assert!(link("HTTP://Example.com:8080/v").is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn everything_dropped_is_taken() {
+        // (#766: the 101st file and the 21st link were left out)
+        let d = scratch("many");
+        let mut text = String::new();
+        for k in 0..101 { let f = d.join(format!("{k}.png")); std::fs::write(&f, "x").unwrap(); text += &format!("file://{}\n", f.display()); }
+        assert_eq!(parse(&format!("{text}{text}")).0.len(), 101);
+        let links: String = (0..21).map(|k| format!("https://a.example/{k}\n")).collect();
+        let (_, l) = parse(&links);
+        assert_eq!((l.len(), l[20].as_str()), (21, "https://a.example/20"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_link_keeps_its_own_brackets() {
+        let one = |t: &str| parse(t).1;
+        // (#767: an address by itself, as it is)
+        for u in ["https://example.org/clip_(live)", "https://example.org/Yahoo!", "https://example.org/a_(b)_(c).", "https://example.org/x[1]"] {
+            assert_eq!(one(u), vec![u.to_string()]);
+            assert_eq!(one(&format!("# a comment\r\n {u}\r\n")), vec![u.to_string()]);
+        }
+        // (in a sentence: its own brackets kept, the ones round it and the full stop left off)
+        for t in ["see https://example.org/clip_(live), it's good", "see (https://example.org/clip_(live)).", "<https://example.org/clip_(live)>", "\"https://example.org/clip_(live)\"", "listen: [https://example.org/clip_(live)]"] {
+            assert_eq!(one(t), vec!["https://example.org/clip_(live)".to_string()], "{t}");
+        }
+    }
+
+    #[test]
+    fn the_running_job_is_always_in_sight() {
+        // (16 files: the first one runs, and was 16th in the list, under 15 rows at most (#782))
+        let job = |id: u64, state: State| Job { id, widget: "p".into(), name: String::new(), src: Src::Link(String::new()), fmt: "mp3", state, quality: None };
+        let mut jobs: Vec<Job> = (2..=16).rev().map(|id| job(id, State::Waiting)).collect();
+        jobs.push(job(1, State::Working(None, "Starting")));
+        for fit in 1..=15 {
+            let (first, _, pages) = on_page(&jobs, fit, 0);
+            assert_eq!(jobs[first[0]].id, 1);
+            assert!(pages > 1);
+            // (every job on some page, what's running on each of them from two rows on)
+            let mut seen: Vec<u64> = Vec::new();
+            for page in 0..pages {
+                let (w, at, _) = on_page(&jobs, fit, page);
+                assert!(at == page && !w.is_empty() && w.len() <= fit);
+                assert!(fit == 1 || jobs[w[0]].id == 1);
+                seen.extend(w.iter().map(|k| jobs[*k].id));
+            }
+            seen.sort();
+            seen.dedup();
+            assert_eq!(seen, (1..=16).collect::<Vec<_>>());
+        }
+        // (a page past the last, the jobs gone meanwhile: the last one; all in sight: one page)
+        assert_eq!(on_page(&jobs, 4, 99).1, 4);
+        assert_eq!(on_page(&jobs[13..], 3, 2), (vec![2, 0, 1], 0, 1));
+        assert_eq!(on_page(&jobs, 0, 0), (vec![], 0, 1));
+    }
+
+    /// both widgets with 16 files in them, at their own size and smaller: what runs is the first
+    /// row with its Cancel, and the pages are gone through by their arrows. ($CONVERT_SHOTS: a
+    /// folder the pictures are kept in)
+    #[test]
+    fn the_rows_and_their_pages_as_drawn() {
+        let media = crate::widgets::Media::default();
+        let c = crate::widgets::Ctx { sys: Default::default(), weather: None, feed: &[], editing: false, frost: false, media: &media, art: None, hover: None, notes: 0, volume: 0.5, avatar: None, lyrics: None, levels: &[], hold: None, fp: Default::default() };
+        let mut p = Painter::new();
+        for (kind, w, h, under) in [("convert", 340u32, 280u32, true), ("convert", 340, 190, false), ("convert", 250, 240, false), ("convert", 250, 290, true), ("download", 340, 380, false), ("download", 340, 470, true)] {
+            let me = format!("shot-{kind}-{w}x{h}");
+            let job = |k: u64| Job { id: 9300 + k, widget: me.clone(), name: format!("Holiday clip {k}.mov"), src: Src::File(PathBuf::from("/x")), fmt: "mp4", state: if k == 1 { State::Working(Some(0.42), "Converting") } else if k == 2 && under { State::Working(None, "Starting") } else { State::Failed("It's gone".into()) }, quality: None };
+            lock(&JOBS).extend((1..=16).map(job));
+            let spec = crate::widgets::Spec { id: me.clone(), kind: kind.into(), face: "default".into(), screen: String::new(), x: 0.0, y: 0.0, w, h, opts: serde_json::json!({ "background": "normal", "format": "mp4" }), dh: 0.0 };
+            let mut draw = |name: &str| {
+                let mut buf = vec![0u8; (w * h * 4 * 4) as usize];
+                let b = crate::widgets::paint(&mut p, &mut buf, w * 2, h * 2, 2.0, &spec, &c);
+                if let Ok(dir) = std::env::var("CONVERT_SHOTS") { let _ = tiny_skia::PixmapRef::from_bytes(&buf, w * 2, h * 2).unwrap().to_owned().save_png(format!("{dir}/{me}{name}.png")); }
+                b
+            };
+            let rows = || lock(&ROWS).iter().find(|r| r.0 == me).map(|r| r.1.clone()).unwrap_or_default();
+            let b = draw("-1");
+            let has = |b: &Buttons, id: u8| b.iter().any(|x| x.4 == id);
+            assert!(has(&b, ROW) && has(&b, ON) && !has(&b, BACK), "{me}: {b:?}");
+            assert!(rows()[..rows().len().min(2)].contains(&9301), "{me}: {:?}", rows());
+            // (two of them not done: all can be cancelled at once, when there's the line for it)
+            assert_eq!(has(&b, STOP), under, "{me}");
+            assert!(b.iter().all(|x| x.0 >= 0.0 && x.0 + x.2 <= w as f32 && x.1 + x.3 <= h as f32), "{me}: {b:?}");
+            // (none over another)
+            for (k, x) in b.iter().enumerate() { for y in &b[k + 1..] { assert!(x.0 + x.2 <= y.0 + 0.5 || y.0 + y.2 <= x.0 + 0.5 || x.1 + x.3 <= y.1 + 0.5 || y.1 + y.3 <= x.1 + 0.5, "{me}: {x:?} {y:?}"); } }
+            let first = rows();
+            row_or_page(kind, &me, ON);
+            let b = draw("-2");
+            assert!(has(&b, BACK), "{me}");
+            assert!(rows() != first && (!under || rows()[0] >= 9301 && rows()[0] <= 9302), "{me}: {:?}", rows());
+            row_or_page(kind, &me, BACK);
+            draw("-1");
+            assert_eq!(rows(), first, "{me}");
+            lock(&JOBS).retain(|j| j.widget != me);
+        }
+    }
+    fn row_or_page(kind: &str, widget: &str, b: u8) {
+        if kind == "convert" { press(widget, &Value::Null, b); } else { crate::wdownload::press(widget, &Value::Null, b); }
+    }
+
+    #[test]
+    fn a_slow_probe_is_ended() {
+        let sh = |t: &str| { let mut c = Command::new("sh"); c.args(["-c", t]); c };
+        assert_eq!(number_from(9101, sh("echo 12.5"), Duration::from_secs(5)), Some(12.5));
+        // (no answer in time: made without)
+        let t = Instant::now();
+        assert_eq!(number_from(9102, sh("sleep 20; echo 3"), Duration::from_millis(300)), None);
+        assert!(t.elapsed() < Duration::from_secs(5));
+        // (Cancel while it's asked (#783))
+        lock(&JOBS).push(Job { id: 9103, widget: "probe".into(), name: String::new(), src: Src::Link(String::new()), fmt: "mp3", state: State::Working(None, "Starting"), quality: None });
+        let t = Instant::now();
+        std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(300)); stop(9103); });
+        assert_eq!(number_from(9103, sh("sleep 20; echo 3"), Duration::from_secs(15)), None);
+        assert!(t.elapsed() < Duration::from_secs(5));
+        let t = Instant::now();
+        while lock(&RUNNING).iter().any(|r| (9101..=9103).contains(&r.0)) { assert!(t.elapsed() < Duration::from_secs(5), "left running"); std::thread::sleep(Duration::from_millis(20)); }
+    }
+
+    #[test]
+    fn a_cancelled_job_stays_cancelled_with_its_row_gone() {
+        // (#784: cancelled, then the row cleared, while its length was still being asked)
+        let d = scratch("gone");
+        lock(&JOBS).push(Job { id: 9201, widget: "gone".into(), name: String::new(), src: Src::Link(String::new()), fmt: "mp3", state: State::Working(None, "Starting"), quality: None });
+        stop(9201);
+        clear("gone");
+        assert!(list("gone").is_empty() && stopped(9201));
+        // (nothing more is started, and nothing saved)
+        assert_eq!(run(9201, Command::new("touch").arg(d.join("started")), |_| {}), Err("Stopped".into()));
+        std::fs::write(d.join(".part.mp3"), "x").unwrap();
+        assert!(save(9201, &d.join(".part.mp3"), &d, "song", "mp3").is_err());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -991,9 +1283,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(seen.is_some(), "no progress: {:?}", id().1);
-        stop(id().0);
+        // (two more behind it, then Cancel all: none of them starts)
+        for n in ["b", "c"] { std::fs::copy(d.join("clip.mp4"), d.join(format!("{n}.mp4"))).unwrap(); }
+        assert_eq!(add("cancel-test", fmt("webm"), &format!("{}/b.mp4\n{}/c.mp4", d.display(), d.display())), 2);
+        press("cancel-test", &Value::Null, STOP);
+        assert!(list("cancel-test").iter().all(|j| j.state == State::Stopped));
+        for n in ["b", "c"] { std::fs::remove_file(d.join(format!("{n}.mp4"))).unwrap(); }
         let t = Instant::now();
-        while lock(&RUNNING).is_some() && t.elapsed() < Duration::from_secs(10) { std::thread::sleep(Duration::from_millis(50)); }
+        while lock(&RUNNING).iter().any(|r| r.0 == id().0) && t.elapsed() < Duration::from_secs(10) { std::thread::sleep(Duration::from_millis(50)); }
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(id().1, State::Stopped);
         let left: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();

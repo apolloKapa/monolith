@@ -82,7 +82,7 @@ pub enum Ctl {
     Info,
     /// the screens drawn where they sit (niri's layout), to drag about; Apply puts them there
     Arrange,
-    /// several picked at once, as chips under the row ("stats", "captools", "ocr": multi_opts)
+    /// several picked at once, as chips under the row ("stats", "captools", "scripts": multi_opts)
     Multi(&'static str),
     /// a keyboard shortcut: its keys (click, then press new ones), × takes it away; the row's key
     /// is "bind:<keys>" (or "bind-add": a new one, its command from the row before)
@@ -277,7 +277,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Animations", key: "niri-speed:animations", def: Lit::N(1.0), icon: "speed", title: "Overall speed", desc: "Every window animation at once (niri's slowdown is 1 ÷ this). Each one's own speed is below", ctl: Ctl::Number { from: 0.1, to: 10.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriLacks("animations|off")]) },
     Row { page: "Capture", key: "capture.quality", def: Lit::N(92.0), icon: "high_quality", title: "Quality", desc: "", ctl: Ctl::Number { from: 40.0, to: 100.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Not("capture.format", Lit::S("png"), Lit::S("png")) },
     Row { page: "Capture", key: "capture.editor", def: Lit::S("builtin"), icon: "edit", title: "Editor", desc: "What edits a screenshot", ctl: Ctl::Choice(&[(Lit::S("builtin"), "Monolith"), (Lit::S("satty"), "Satty"), (Lit::S("swappy"), "Swappy")]), show: Show::Always },
-    Row { page: "Capture", key: "capture.delay", def: Lit::N(0.0), icon: "timer_3", title: "Delay in the Capture page", desc: "Region and Screen there wait this long first (a menu that has to be open). Also: monolith capture-in <seconds>", ctl: Ctl::Choice(&[(Lit::N(0.0), "None"), (Lit::N(3.0), "3 s"), (Lit::N(5.0), "5 s"), (Lit::N(10.0), "10 s")]), show: Show::Always },
+    Row { page: "Capture", key: "capture.delay", def: Lit::N(0.0), icon: "timer_3", title: "Delay in the Capture page", desc: "Area and Screen there wait this long first (a menu that has to be open). Also: monolith capture-in <seconds>", ctl: Ctl::Choice(&[(Lit::N(0.0), "None"), (Lit::N(3.0), "3 s"), (Lit::N(5.0), "5 s"), (Lit::N(10.0), "10 s")]), show: Show::Always },
     Row { page: "Search", key: "", def: Lit::Null, icon: "delete_sweep", title: "Forget what it learned", desc: "Start the ranking over", ctl: Ctl::Button { label: "Forget", act: "launches.reset" }, show: Show::Always },
     Row { page: "Search", key: "search.height", def: Lit::N(0.0), icon: "height", title: "Height", desc: "How tall the launcher is", ctl: Ctl::Number { from: 0.0, to: 1400.0, step: 10.0, scale: 1.0, unit: "px", zero: "Auto" }, show: Show::Always },
     Row { page: "Search", key: "search.favColumns", def: Lit::N(6.0), icon: "grid_view", title: "Favourites per row", desc: "", ctl: Ctl::Number { from: 2.0, to: 12.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::When(fav_above) },
@@ -299,7 +299,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Menus", key: "menus.scrollSpeed", def: Lit::N(1.0), icon: "menu_open", title: "Menu scroll speed", desc: "How far one notch scrolls Monolith's menus, Settings and lists, on top of the mouse scroll speed. 1× is normal", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Always },
     Row { page: "Menus", key: "menus.clickAway", def: Lit::B(false), icon: "ads_click", title: "Close on a click outside", desc: "A click outside the hub, Settings, AppImages or the sidebar closes it. Off: they stay open while you use other apps, so you can drag files out of them; close them with their key, Escape or their button", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "QuickAccess", key: "quick.edgeSize", def: Lit::N(2.0), icon: "line_weight", title: "Edge thickness", desc: "How wide the strip along the edge is that brings it out", ctl: Ctl::Choice(&[(Lit::N(1.0), "1 px"), (Lit::N(2.0), "2 px"), (Lit::N(3.0), "3 px"), (Lit::N(4.0), "4 px"), (Lit::N(6.0), "6 px"), (Lit::N(8.0), "8 px")]), show: Show::Always },
-    Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "catching_pokemon", title: "Pokes", desc: "", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "sports_baseball", title: "Pokes", desc: "", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Fastfetch", key: "fastfetch.pokes", def: Lit::S(""), icon: "favorite", title: "Your favourite", desc: "A Pokémon's name, like pikachu. Empty: a random one in each new terminal", ctl: Ctl::Field { placeholder: "Random" }, show: Show::Always },
     Row { page: "Fastfetch", key: "fastfetch.pokesShiny", def: Lit::B(false), icon: "auto_awesome", title: "Shiny", desc: "Your favourite in its shiny colours", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "download", title: "Get the Pokémon", desc: "Installs krabby, a sprite tool, with Rust's cargo (in a terminal, for you only: no password)", ctl: Ctl::Button { label: "Get", act: "pokes.get" }, show: Show::When(crate::pages::pokes_missing) },
@@ -357,7 +357,21 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Dock", key: "dock:radiuspx", def: Lit::N(24.0), icon: "", title: "", desc: "", ctl: Ctl::Number { from: 0.0, to: 80.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::When(dock_own_radius) },
     Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "terminal", title: "Fastfetchlings", desc: "The system info a new terminal shows (fastfetch). Pick a preset below; New makes your own. It takes the wallpaper's colours unless you keep fastfetch's own", ctl: Ctl::Buttons(&[Btn { label: "New", icon: "add", act: "fastfetch.new", primary: false, danger: false }, Btn { label: "Reload", icon: "refresh", act: "ff.reload", primary: false, danger: false }]), show: Show::Always },
     Row { page: "Osd", key: "osd.enabled", def: Lit::B(true), icon: "featured_video", title: "Show a pop-up", desc: "A small pill when you change the volume, keyboard layout, Caps Lock or Num Lock", ctl: Ctl::Toggle, show: Show::Always },
-    Row { page: "QuickAccess", key: "", def: Lit::Null, icon: "keyboard", title: "All whiteboard keys", desc: "Put every key back to its default", ctl: Ctl::Button { label: "Reset", act: "quick.drawKeys.reset" }, show: Show::Always },
+    Row { page: "QuickAccess", key: "", def: Lit::Null, icon: "draw", title: "Whiteboard", desc: "The Draw tool's drawing on the whole screen: its own page of settings", ctl: Ctl::Button { label: "Open", act: "go:whiteboard" }, show: Show::Always },
+    Row { page: "Board", key: "", def: Lit::Null, icon: "draw", title: "Whiteboard", desc: "Draw, write and point things out on the whole screen: on paper, or over the apps you have open. The same drawing as Quick access's Draw tool", ctl: Ctl::Button { label: "Open", act: "whiteboard" }, show: Show::Always },
+    Row { page: "Board", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith whiteboard  ·  monolith whiteboard over", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Board", key: "board.paper", def: Lit::S("theme"), icon: "wallpaper", title: "Background", desc: "Over your apps: no paper, you draw on top of what's open and can still use it", ctl: Ctl::Choice(&[(Lit::S("theme"), "Theme"), (Lit::S("white"), "White"), (Lit::S("black"), "Black"), (Lit::S("glass"), "Over your apps")]), show: Show::Always },
+    Row { page: "Board", key: "board.size", def: Lit::S("full"), icon: "open_in_full", title: "Size", desc: "The whole screen, or a board in the middle of it (a click beside it closes it)", ctl: Ctl::Choice(&[(Lit::S("full"), "Whole screen"), (Lit::S("card"), "In the middle")]), show: Show::Not("board.paper", Lit::S("theme"), Lit::S("glass")) },
+    Row { page: "Board", key: "board.bar", def: Lit::S("bottom"), icon: "toolbar", title: "Where the tools are", desc: "The bar of tools, with what the one in hand can be set to beside it", ctl: Ctl::Choice(&[(Lit::S("bottom"), "Bottom"), (Lit::S("top"), "Top"), (Lit::S("left"), "Left"), (Lit::S("right"), "Right")]), show: Show::Always },
+    Row { page: "Board", key: "board.tips", def: Lit::B(true), icon: "label_outline", title: "Names of the tools", desc: "A button's name and key when you point at it", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Board", key: "board.start", def: Lit::S("last"), icon: "edit", title: "Starts with", desc: "The tool in hand when it opens; its colour and thickness are always the last ones", ctl: Ctl::Choice(&[(Lit::S("last"), "The last tool"), (Lit::S("pen"), "Pen"), (Lit::S("select"), "Select")]), show: Show::Always },
+    Row { page: "Board", key: "board.smooth", def: Lit::S("some"), icon: "line_curve", title: "Smooth pen lines", desc: "Evens out a shaky hand or a mouse once you let go", ctl: Ctl::Choice(&[(Lit::S("off"), "Off"), (Lit::S("some"), "A little"), (Lit::S("lots"), "A lot")]), show: Show::Always },
+    Row { page: "Board", key: "quick.drawGrid", def: Lit::S("dots"), icon: "grid_on", title: "Grid", desc: "Moves and zooms with the drawing; it's never in a saved picture", ctl: Ctl::Choice(&[(Lit::S("off"), "Off"), (Lit::S("dots"), "Dots"), (Lit::S("lines"), "Lines")]), show: Show::Always },
+    Row { page: "Board", key: "quick.drawSnap", def: Lit::B(false), icon: "grid_guides", title: "Snap to the grid", desc: "Lines, shapes and what you move land on it", ctl: Ctl::Toggle, show: Show::Not("quick.drawGrid", Lit::S("dots"), Lit::S("off")) },
+    Row { page: "Board", key: "board.folder", def: Lit::S(""), icon: "folder", title: "Folder", desc: "Where saved drawings go", ctl: Ctl::Field { placeholder: "~/Pictures/Drawings" }, show: Show::Always },
+    Row { page: "Board", key: "board.savePaper", def: Lit::B(true), icon: "image", title: "Background in saved pictures", desc: "Off: only the drawing, see-through round it", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Board", key: "board.keepInk", def: Lit::B(false), icon: "layers", title: "Keep what's drawn over your apps", desc: "For the next time, until you clear it or Monolith restarts. Off: it's gone when you close it. Drawings on paper are always kept", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Board", key: "", def: Lit::Null, icon: "keyboard_command_key", title: "Keys", desc: "1 to 9 and 0, or V P H L A R O T N E M: the tools  ·  B: background and grid  ·  Shift: straight lines, even shapes, more than one thing  ·  Tab: hide the tools  ·  F: show all of it  ·  F11: its size  ·  [ and ]: to the back, to the front", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Search", key: "", def: Lit::Null, icon: "visibility_off", title: "Hide apps from the launcher", desc: "In Apps in the launcher", ctl: Ctl::Button { label: "Open", act: "go:apps" }, show: Show::Always },
     Row { page: "Software", key: "software.appimages", def: Lit::S(""), icon: "folder", title: "AppImage folder", desc: "Where dropped AppImages go", ctl: Ctl::Field { placeholder: "~/Appimages" }, show: Show::Always },
     Row { page: "Software", key: "", def: Lit::Null, icon: "upload_file", title: "The AppImages window", desc: "Drop an AppImage on it and it's set up like an installed app (Mod+I, or AppImages in the launcher)", ctl: Ctl::Button { label: "Open", act: "appimages" }, show: Show::Always },
@@ -413,9 +427,12 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "bar.clock.date", def: Lit::B(true), icon: "calendar_today", title: "Date", desc: "The date beside the time", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "BarLayout", key: "bar.stats", def: Lit::Null, icon: "memory", title: "System stats", desc: "Which ones show", ctl: Ctl::Multi("stats"), show: Show::Always },
     Row { page: "Capture", key: "capture.tools", def: Lit::Null, icon: "handyman", title: "Tools in the capture menu", desc: "Save is always there; the ones switched off lose their key too", ctl: Ctl::Multi("captools"), show: Show::Always },
-    Row { page: "Capture", key: "capture.ocr", def: Lit::S("eng"), icon: "translate", title: "Text languages", desc: "What reading text looks for (more is slower). Others come with tesseract's language packs", ctl: Ctl::Multi("ocr"), show: Show::Always },
+    Row { page: "Capture", key: "capture.translateTo", def: Lit::S("auto"), icon: "translate", title: "Translate to", desc: "What Translate in the capture menu turns text into. Its Language button changes this too", ctl: Ctl::DynChoice("translate-to"), show: Show::Always },
+    Row { page: "Capture", key: "capture.translator", def: Lit::S("google"), icon: "language", title: "Translate with", desc: "Google: the text read (never the picture) goes to Google's translator. Ollama: a model on this PC, nothing leaves it", ctl: Ctl::Choice(&[(Lit::S("google"), "Google"), (Lit::S("ollama"), "Ollama, on this PC")]), show: Show::Always },
+    Row { page: "Capture", key: "capture.translateModel", def: Lit::S(""), icon: "memory", title: "Ollama model", desc: "Which of its models translates", ctl: Ctl::DynChoice("ollama-models"), show: Show::Is("capture.translator", Lit::S("google"), Lit::S("ollama")) },
+    Row { page: "Capture", key: "capture.scripts", def: Lit::Null, icon: "abc", title: "Text to look for", desc: "Latin letters, Chinese and Japanese are always read. Each of these is fetched once, when it's first needed (about 8 MB)", ctl: Ctl::Multi("scripts"), show: Show::Always },
     Row { page: "Capture", key: "", def: Lit::Null, icon: "videocam", title: "Recordings", desc: "Screen recordings go to ~/Videos/Recordings. The capture menu's Video, or the Record tile, starts one; the tile stops it", ctl: Ctl::Info, show: Show::Always },
-    Row { page: "Capture", key: "", def: Lit::Null, icon: "ads_click", title: "In the capture menu", desc: "Drag: an area  ·  drag inside it: move  ·  corners: resize  ·  F: whole screen  ·  Tab: photo / video  ·  Enter: save (or record)  ·  Ctrl+C: copy  ·  E: edit  ·  P: pin  ·  T: text  ·  Q: QR code  ·  Esc: cancel", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Capture", key: "", def: Lit::Null, icon: "ads_click", title: "In the capture menu", desc: "Drag: an area  ·  drag inside it: move  ·  corners: resize  ·  F: whole screen  ·  Tab: photo / video  ·  Enter: save (or record)  ·  Ctrl+C: copy  ·  E: edit  ·  P: pin  ·  T: text  ·  L: translate  ·  Q: QR code  ·  Esc: cancel", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Night", key: "nightlight.from", def: Lit::S("21:00"), icon: "more_time", title: "Custom hours", desc: "24-hour times, like 21:00 and 07:00", ctl: Ctl::Field { placeholder: "21:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
     Row { page: "Night", key: "nightlight.to", def: Lit::S("07:00"), icon: "more_time", title: "Custom hours", desc: "24-hour times, like 21:00 and 07:00", ctl: Ctl::Field { placeholder: "07:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "edit", title: "Edit the dock", desc: "Reorder (drag), unpin (×) and add apps (+). Or hold an app in the dock for a moment", ctl: Ctl::Button { label: "Edit", act: "dock.edit" }, show: Show::Always },
@@ -475,6 +492,14 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
                 for n in names { let n: &'static str = Box::leak(n.into_boxed_str()); v.push((Lit::S(n), n)); }
                 v
             })
+        }
+        "translate-to" => {
+            static TO: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
+            TO.get_or_init(|| std::iter::once((Lit::S("auto"), "The shell's language")).chain(crate::translate::TO.iter().map(|l| (Lit::S(l.0), l.1))).collect())
+        }
+        "ollama-models" => {
+            static M: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
+            M.get_or_init(|| std::iter::once((Lit::S(""), "The first one it has")).chain(crate::translate::models().into_iter().map(|m| { let m = leak(m); (Lit::S(m), m) })).collect())
         }
         // (a font for one part of the shell: the list above, its first the shell's own font)
         "fonts-own" => {
@@ -1303,24 +1328,15 @@ pub fn defapp_write(key: &str, val: &Value) -> bool {
 pub fn multi_opts(src: &str) -> Vec<(String, String)> {
     match src {
         "stats" => [("cpu", "CPU"), ("mem", "Memory"), ("temp", "CPU °"), ("gpu", "GPU"), ("vram", "VRAM"), ("gtemp", "GPU °")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
-        "captools" => [("copy", "Copy  (Ctrl+C)"), ("edit", "Edit  (E)"), ("pin", "Pin on screen  (P)"), ("text", "Read text  (T)"), ("qr", "QR code  (Q)")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        "captools" => [("copy", "Copy  (Ctrl+C)"), ("edit", "Edit  (E)"), ("pin", "Pin on screen  (P)"), ("text", "Read text  (T)"), ("translate", "Translate  (L)"), ("qr", "QR code  (Q)")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         m if m.starts_with("minimods") => ["workspaces", "clock", "weather", "media", "visualizer", "stats", "gaming", "tray", "notifications", "network", "sound", "power", "title", "keyboard", "battery", "search", "nightlight", "awake", "shuffle"]
             .iter().map(|x| (x.to_string(), { let mut c = x.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() })).collect(),
-        "ocr" => {
-            // (tesseract's language packs, read once)
-            static L: OnceLock<Vec<(String, String)>> = OnceLock::new();
-            L.get_or_init(|| {
-                let o = std::process::Command::new("tesseract").arg("--list-langs").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-                let mut l: Vec<(String, String)> = o.lines().skip(1).map(|x| x.trim()).filter(|x| !x.is_empty() && *x != "osd").map(|x| (x.to_string(), x.to_string())).collect();
-                if l.is_empty() { l.push(("eng".into(), "eng".into())); }
-                l
-            }).clone()
-        }
+        "scripts" => crate::reader::SCRIPTS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         _ => Vec::new(),
     }
 }
 
-/// the ones picked (bar.stats: a list; capture.tools: each on unless false; capture.ocr: "eng+deu")
+/// the ones picked (bar.stats: a list; capture.tools: and capture.scripts: each on unless false)
 pub fn multi_on(v: &Value, key: &str) -> Vec<String> {
     if let Some(i) = key.strip_prefix("mini:").and_then(|r| r.strip_suffix(":modules")).and_then(|n| n.parse::<usize>().ok()) {
         return v["bar"]["minis"][i]["modules"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -1328,7 +1344,7 @@ pub fn multi_on(v: &Value, key: &str) -> Vec<String> {
     let x = get(v, key);
     match key {
         "capture.tools" => multi_opts("captools").into_iter().filter(|(id, _)| x[id.as_str()].as_bool() != Some(false)).map(|(id, _)| id).collect(),
-        "capture.ocr" => x.as_str().unwrap_or("eng").split('+').filter(|t| !t.is_empty()).map(String::from).collect(),
+        "capture.scripts" => crate::reader::scripts_on(v),
         _ => x.as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_else(|| vec!["cpu".into(), "temp".into()]),
     }
 }
@@ -1339,7 +1355,7 @@ pub fn multi_toggle(v: &Value, key: &str, id: &str) -> Value {
     if let Some(i) = on.iter().position(|x| x == id) { on.remove(i); } else { on.push(id.to_string()); }
     match key {
         "capture.tools" => { let mut m = serde_json::Map::new(); for (t, _) in multi_opts("captools") { m.insert(t.clone(), on.contains(&t).into()); } Value::Object(m) }
-        "capture.ocr" => Value::String(if on.is_empty() { "eng".into() } else { on.join("+") }),
+        "capture.scripts" => Value::Object(multi_opts("scripts").into_iter().map(|(s, _)| (s.clone(), on.contains(&s).into())).collect()),
         k if k.starts_with("mini:") => Value::Array(on.into_iter().map(Value::String).collect()),
         _ => Value::Array(on.into_iter().map(Value::String).collect()),
     }
@@ -3265,13 +3281,16 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 boxed(&mut pm, px0, yy, pw.max(40.0), 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
                 let shown_t = editing.clone().unwrap_or_else(|| val.as_str().unwrap_or("").to_string());
                 let empty = shown_t.is_empty();
-                let ph = if r.key == "look:themefilter" { format!("{placeholder} ({})", crate::pages::theme_count()) } else { placeholder.to_string() };
+                let ph = if r.key == "look:themefilter" { format!("{} ({})", crate::i18n::tr(placeholder), crate::pages::theme_count()) } else { placeholder.to_string() };
                 // (Apps: All apps / Hidden beside the box)
                 let pw = if r.key == "apps:find" {
                     let only = crate::pages::APPS_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
-                    let sx = px0 + pw - 220.0;
-                    boxed(&mut pm, sx, yy, 220.0, 40.0, 10.0, container, ow, oc, s);
-                    let cell = (220.0 - 8.0) / 2.0;
+                    // (as wide as its words are in this language: Greek's ran out of the lit one)
+                    let words = ["All apps", "Hidden"].iter().map(|t| p.width_k(t, 11.0 * s, 5) / s).fold(0.0, f32::max);
+                    let wide = ((words + 24.0) * 2.0 + 8.0).clamp(220.0, (pw - 120.0).max(220.0));
+                    let sx = px0 + pw - wide;
+                    boxed(&mut pm, sx, yy, wide, 40.0, 10.0, container, ow, oc, s);
+                    let cell = (wide - 8.0) / 2.0;
                     for (k, (label, hit)) in [("All apps", Hit::Set("apps:only", "0")), ("Hidden", Hit::Set("apps:only", "1"))].into_iter().enumerate() {
                         let cx = sx + 4.0 + k as f32 * cell;
                         if (k == 1) == only { Painter::pill(&mut pm, cx * s, (yy + 4.0) * s, cell * s, 32.0 * s, 8.0 * s, sel); }
@@ -3279,7 +3298,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         p.text_k(&mut pm, label, (cx + (cell - tw) / 2.0) * s, (yy + 20.0) * s, 11.0 * s, text, if (k == 1) == only { 5 } else { 0 });
                         hits.push((cx, y, cell, 40.0, hit));
                     }
-                    pw - 228.0
+                    pw - wide - 8.0
                 } else { pw };
                 let tid = id("typed-box", i);
                 let end = p.typed(&mut pm, tid, &shown_t, (px0 + 14.0) * s, (yy + 20.0) * s, 12.0 * s, text, 0) / s;

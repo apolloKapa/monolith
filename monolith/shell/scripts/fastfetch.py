@@ -860,7 +860,9 @@ def to_html(out):
     lines = []
     for row in rows[:40]:
         parts, cur, buf = [], None, ""
-        for ch, fg, bold in row[:110]:
+        # (wide enough for six systems' logos side by side: Settings writes those smaller. At 110
+        # the fourth logo never reached it)
+        for ch, fg, bold in row[:360]:
             key = (fg, bold)
             if key != cur:
                 if buf:

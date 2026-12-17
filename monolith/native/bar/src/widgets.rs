@@ -562,7 +562,7 @@ pub fn well() -> crate::faces::Well {
     let week = (0..7).map(|i| { let (k, _) = day_of(i - back); crate::faces::Day { label: labels[i as usize], secs: total(&k), today: i == back, future: i > back } }).collect();
     let goal = {
         let n: serde_json::Value = std::fs::read_to_string(format!("{home}/.config/monolith/next.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        n["wellbeing"]["goal"].as_u64().unwrap_or(0) * 60
+        crate::settings::whole(&n["wellbeing"]["goal"]).unwrap_or(0) * 60
     };
     crate::faces::Well { total: total(&today), yesterday: total(&day_of(-1).0), top, week, goal }
 }

@@ -244,6 +244,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.check_screens(&changes)?;
         let read = crate::config::saved_outputs_checked();
         let mut saved = read.clone().unwrap_or_default();
+        let before = B::screens(self);
         let mut done: Vec<(String, OutputConf, OutputConf)> = Vec::new();
         for (name, c) in &changes {
             let old = self.wm.config.output.get(name).cloned().unwrap_or_default();
@@ -269,10 +270,14 @@ impl<B: Backend + 'static> AnvilState<B> {
                 // (this one and the ones done before it: back as they were, nothing saved)
                 done.push((name.clone(), old, new));
                 for (n, old, new) in done.into_iter().rev() {
-                    self.wm.config.output.insert(n.clone(), old.clone());
-                    if let Err(e2) = B::reconfigure(self, &n, &new, &old) {
+                    // (as it really was, all of it said: what its settings left out, no scale or
+                    // turn of its own, was left as the failed change had made it (#799))
+                    let was = before.iter().find(|s| s.name == n).map_or_else(|| old.clone(), |s| as_it_is(s, &old));
+                    self.wm.config.output.insert(n.clone(), was.clone());
+                    if let Err(e2) = B::reconfigure(self, &n, &new, &was) {
                         tracing::warn!("screens: {n} couldn't be put back: {e2}");
                     }
+                    self.wm.config.output.insert(n, old);
                 }
                 self.fixup_screens();
                 self.relayout();
@@ -289,6 +294,21 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.outman_changed();
         kept.map_err(|e| format!("changed for now, but not kept: {e}"))
     }
+}
+
+/// a screen as it is now, in settings that say all of it
+fn as_it_is(s: &ScreenInfo, set: &OutputConf) -> OutputConf {
+    let mut c = set.clone();
+    c.enabled = Some(s.enabled);
+    if s.enabled {
+        if let Some(m) = s.current.and_then(|i| s.modes.get(i)) {
+            c.mode = Some(format!("{}x{}@{:.3}", m.w, m.h, m.refresh as f64 / 1000.0));
+        }
+        c.position = Some([s.pos.x, s.pos.y]);
+        c.scale = Some(s.scale);
+        c.transform = Some(transform_name(s.transform).to_string());
+    }
+    c
 }
 
 /// a screen's place, scale and turn changed as it is (no new mode needed)

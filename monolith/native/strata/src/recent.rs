@@ -3,6 +3,7 @@
 //! into it, and what other apps opened shows here. Starred: the things you starred, a list of
 //! Strata's own (~/.config/strata/starred, one path a line).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::dir::{Entry, entry_of};
@@ -376,7 +377,7 @@ fn star_path(line: &str) -> PathBuf {
 
 /// the list's text read: names kept as they are, a space at the end too ("notes " is not
 /// "notes" (#584))
-fn parse_stars(text: &str) -> Vec<PathBuf> {
+pub(crate) fn parse_stars(text: &str) -> Vec<PathBuf> {
     let mut lines = text.lines();
     let v2 = text.starts_with(STARS_V2);
     if v2 {
@@ -385,7 +386,7 @@ fn parse_stars(text: &str) -> Vec<PathBuf> {
     lines.filter(|l| l.starts_with('/')).map(|l| if v2 { star_path(l) } else { PathBuf::from(l.trim_end_matches('\r')) }).collect()
 }
 
-fn stars_text(v: &[PathBuf]) -> String {
+pub(crate) fn stars_text(v: &[PathBuf]) -> String {
     let mut t = format!("{STARS_V2}\n");
     for p in v {
         t.push_str(&star_line(p));
@@ -440,6 +441,18 @@ fn change_stars(f: impl FnOnce(&mut Vec<PathBuf>)) -> Result<Vec<PathBuf>, Strin
     Ok(out)
 }
 
+/// the paths in a list that went somewhere else, changed to where they are now. One put in another's
+/// place: in the list once, not twice (#772)
+pub(crate) fn follow(v: &mut Vec<PathBuf>, pairs: &[(PathBuf, PathBuf)]) {
+    for s in v.iter_mut() {
+        if let Some((rest, to)) = pairs.iter().find_map(|(from, to)| s.strip_prefix(from).ok().map(|r| (r.to_path_buf(), to))) {
+            *s = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
+        }
+    }
+    let mut had = HashSet::new();
+    v.retain(|p| had.insert(p.clone()));
+}
+
 /// a starred thing moved or renamed: its star goes with it
 pub fn starred_moved(pairs: &[(PathBuf, PathBuf)]) {
     if !pairs.iter().any(|(from, _)| starred().iter().any(|s| s == from || s.starts_with(from))) {
@@ -447,16 +460,7 @@ pub fn starred_moved(pairs: &[(PathBuf, PathBuf)]) {
     }
     // (one write of the whole list: taking all out, then putting them back, lost them all when
     // the second write failed (#140))
-    let _ = change_stars(|v| {
-        for s in v.iter_mut() {
-            for (from, to) in pairs {
-                if let Ok(rest) = s.strip_prefix(&*from) {
-                    *s = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
-                    break;
-                }
-            }
-        }
-    });
+    let _ = change_stars(|v| follow(v, pairs));
 }
 
 pub fn is_starred(stars: &[PathBuf], p: &Path) -> bool {
@@ -523,5 +527,14 @@ mod tests {
         let selfclosed = reopened("<bookmark href='file:///b' added='2020-01-01T00:00:00Z'/>", now);
         assert_eq!(attr(&selfclosed, "visited"), Some(now));
         assert!(selfclosed.ends_with("/>"), "{selfclosed}");
+    }
+
+    /// a listed file put in the place of another listed one: one line, where the first was (#772)
+    #[test]
+    fn a_list_follows_and_has_each_once() {
+        let p = |s: &str| PathBuf::from(s);
+        let mut v = vec![p("/A/song.ogg"), p("/c"), p("/B/song.ogg"), p("/A/in/x")];
+        follow(&mut v, &[(p("/A/song.ogg"), p("/B/song.ogg")), (p("/A/in"), p("/D"))]);
+        assert_eq!(v, [p("/B/song.ogg"), p("/c"), p("/D/x")]);
     }
 }

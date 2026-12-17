@@ -551,6 +551,37 @@ impl X11Surface {
         Ok(())
     }
 
+    /// (Bedrock) X's own input focus on this window again, the way it asks for it. Another window
+    /// of the same app may have taken it (a menu), and X gives it to nobody when that one goes
+    pub fn take_input_focus(&self) {
+        let (set_input_focus, send_take_focus) = match self.input_mode() {
+            InputMode::None => return,
+            InputMode::Passive => (true, false),
+            InputMode::LocallyActive => (true, true),
+            InputMode::GloballyActive => (false, true),
+        };
+        let Some(conn) = self.conn.upgrade() else { return };
+        // (it has it: nothing to do, and the app isn't told to take it once more)
+        if let Ok(r) = conn.get_input_focus().map(|c| c.reply_unchecked()) {
+            if r.ok().flatten().is_some_and(|r| r.focus == self.window) {
+                return;
+            }
+        }
+        if set_input_focus {
+            let _ = conn.set_input_focus(InputFocus::NONE, self.window, x11rb::CURRENT_TIME);
+        }
+        if send_take_focus {
+            let event = ClientMessageEvent::new(
+                32,
+                self.window,
+                self.atoms.WM_PROTOCOLS,
+                [self.atoms.WM_TAKE_FOCUS, x11rb::CURRENT_TIME, 0, 0, 0],
+            );
+            let _ = conn.send_event(false, self.window, EventMask::NO_EVENT, event);
+        }
+        let _ = conn.flush();
+    }
+
     /// Returns the reported window type of the underlying X11 window if set.
     ///
     /// Windows without a window type set should be considered to be of type `Normal` for

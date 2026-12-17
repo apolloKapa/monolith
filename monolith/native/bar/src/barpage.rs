@@ -543,7 +543,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             // each theme or style on a little bar, as the module would draw it
             let clock = kind == "samples:clock";
             let opts: &[(&'static str, &str)] = if clock { &[("digital", "Digital"), ("pill", "Pill"), ("segment", "Segment"), ("flip", "Flip"), ("dots", "Dots"), ("analog", "Analog"), ("words", "Words"), ("binary", "Binary")] }
-                else { &[("pills", "Pills"), ("dots", "Dots"), ("lines", "Lines"), ("rings", "Rings"), ("squares", "Squares"), ("numbers", "Numbers"), ("letters", "Letters"), ("roman", "Roman numerals"), ("numberPills", "Numbered pill"), ("bubbles", "Bubbles"), ("stockings", "Stockings")] };
+                else { &[("pills", "Pills"), ("dots", "Dots"), ("lines", "Lines"), ("rings", "Rings"), ("squares", "Squares"), ("numbers", "Numbers"), ("letters", "Letters"), ("roman", "Roman numerals"), ("numberPills", "Numbered pill"), ("bubbles", "Bubbles"), ("stars", "Stars"), ("stockings", "Stockings")] };
             let cur = if clock { bar["clock"]["theme"].as_str().unwrap_or("digital").to_string() } else { ws_tile(&bar).to_string() };
             let d = crate::island::Data::sample();
             let specs: Vec<crate::island::Spec> = opts.iter().map(|o| { let mut sp = spec.clone(); if clock { sp.opts["clock"]["theme"] = o.0.into(); } else { ws_tile_spec(&mut sp.opts, o.0); } sp }).collect();

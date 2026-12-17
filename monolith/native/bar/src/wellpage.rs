@@ -56,6 +56,16 @@ pub fn fmt(s: u64) -> String {
 
 fn total(d: &Value, key: &str) -> u64 { d["days"][key].as_object().map_or(0, |o| o.values().filter_map(|x| x.as_u64()).sum()) }
 
+/// a day's screen time on average over `days` (their dates): the days it wasn't used count too.
+/// They were left out, and 7 h on one day of seven came to 7 h a day (#796). Only the days before
+/// the first one ever counted don't: a computer two days old has no week yet
+fn average(d: &Value, days: &[String]) -> u64 {
+    let first = d["days"].as_object().and_then(|o| o.iter().filter(|(_, v)| v.as_object().is_some_and(|a| !a.is_empty())).map(|(k, _)| k.as_str()).min());
+    let Some(first) = first else { return 0 };
+    let n = days.iter().filter(|k| k.as_str() >= first).count() as u64;
+    days.iter().map(|k| total(d, k)).sum::<u64>() / n.max(1)
+}
+
 fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
 /// the page, from `top` down, in a panel `wf` wide (logical); its controls
@@ -96,9 +106,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, d: &
     let prev = total(d, &day(back + 1).0);
     let hours: Vec<u64> = (0..24).map(|h| d["hours"][&key][h].as_u64().unwrap_or(0)).collect();
     let peak = hours.iter().enumerate().max_by_key(|x| x.1).filter(|x| *x.1 > 0).map(|x| x.0);
-    let week: Vec<u64> = (back..back + 7).map(|b| total(d, &day(b).0)).collect();
-    let used: Vec<u64> = week.iter().copied().filter(|t| *t > 0).collect();
-    let avg = if used.is_empty() { 0 } else { used.iter().sum::<u64>() / used.len() as u64 };
+    let avg = average(d, &(back..back + 7).map(|b| day(b).0).collect::<Vec<_>>());
     let cmp = if prev == 0 { "Nothing the day before to compare with".to_string() } else if tot >= prev { format!("{} more than the day before", fmt(tot - prev)) } else { format!("{} less than the day before", fmt(prev - tot)) };
     for (i, (icon, label, big, small)) in [("hourglass_bottom", "Screen time", fmt(tot), cmp), ("schedule", "Busiest hour", peak.map_or("—".into(), |h| format!("{h:02}:00")), "When you were at the screen most".into()), ("avg_pace", "Daily average", fmt(avg), "Over the last 7 days".into())].into_iter().enumerate() {
         let cx = x0 + i as f32 * (cw + 10.0);
@@ -161,4 +169,24 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, d: &
         ry += 34.0;
     }
     hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_average_counts_days_without_use() {
+        let days: Vec<String> = (11..18).rev().map(|n| format!("2026-12-{n}")).collect();
+        // (7 h on one day, nothing on the six others: an hour a day (#796))
+        let d = json!({ "days": { "2026-12-01": { "x": 60 }, "2026-12-15": { "a": 7 * 3600 - 600, "b": 600 } } });
+        assert_eq!(average(&d, &days), 3600);
+        // (counted since yesterday only: over two days, not seven)
+        let d = json!({ "days": { "2026-12-16": { "a": 7200 }, "2026-12-17": { "a": 3600 } } });
+        assert_eq!(average(&d, &days), 5400);
+        assert_eq!(average(&json!({ "days": {} }), &days), 0);
+        // (a week before anything was counted)
+        assert_eq!(average(&json!({ "days": { "2026-12-30": { "a": 60 } } }), &days), 0);
+    }
 }

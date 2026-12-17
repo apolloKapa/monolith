@@ -197,12 +197,32 @@ pub fn remove_shortcut(e: &Entry, desktop: bool) {
     }
 }
 
-/// rewrite whichever shortcuts this entry already has (after a rename, new icon, kind change)
-pub fn refresh_shortcuts(e: &Entry) {
+/// rewrite whichever shortcuts this entry already has (after a rename, new icon, kind change); false when one
+/// couldn't be: it still shows the old picture then
+pub fn refresh_shortcuts(e: &Entry) -> bool {
+    let mut all = true;
     for desktop in [false, true] {
         if has_shortcut(e, desktop) {
-            let _ = make_shortcut(e, desktop);
+            if let Err(x) = make_shortcut(e, desktop) {
+                eprintln!("vessel: couldn't update a shortcut of {}: {x}", e.name);
+                all = false;
+            }
         }
+    }
+    all
+}
+
+/// an entry's pictures changed from `old`'s to `new`'s, and that's saved: its shortcuts get the new ones, then
+/// the old files go (a shortcut without an icon of its own shows the cover's file)
+pub fn pictures_changed(old: &Entry, new: &Entry) {
+    if !refresh_shortcuts(new) {
+        return;
+    }
+    if old.cover != new.cover {
+        store::remove_file(&store::covers_dir(), &old.cover);
+    }
+    if old.icon != new.icon {
+        store::remove_file(&store::icons_dir(), &old.icon);
     }
 }
 

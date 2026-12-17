@@ -63,7 +63,10 @@ debug = 1
 lto = "thin"
 codegen-units = 1
 
-# (smithay 0.7.0 with one fix: shm damage clipped to the texture, vendor/smithay/src/backend/
-# renderer/gles/mod.rs, "Bedrock:")
+# (smithay 0.7.0 with local changes, most marked "Bedrock:" where they are: shm damage clipped to the
+# texture (src/backend/renderer/gles/mod.rs), a drop the compositor hands over itself,
+# and a drag it starts that leaves the pointer with the X11 window it came from
+# (src/wayland/selection/data_device/: mod.rs, dnd_grab.rs, server_dnd_grab.rs), an X11 window's first state read (read_initial_net_state),
+# and in src/backend/libinput/mod.rs)
 [patch.crates-io]
 smithay = { path = "vendor/smithay" }

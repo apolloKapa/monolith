@@ -110,6 +110,68 @@ pub fn realpath(p: &str) -> String {
     }
 }
 
+/// where a path that may not be there yet really is: the part that is there resolved, the rest as it is
+pub fn resolve(p: &str) -> String {
+    let full = abspath(p);
+    let mut there = full.clone();
+    let mut rest: Vec<String> = Vec::new();
+    loop {
+        if let Ok(r) = fs::canonicalize(&there) {
+            return rest.iter().rev().fold(path_str(&r), |at, part| join(&at, part));
+        }
+        if there == "/" || there.is_empty() {
+            return full;
+        }
+        rest.push(basename(&there));
+        there = dirname(&there);
+    }
+}
+
+/// is `p` the folder `root`, or something inside it? (both resolved)
+pub fn within(p: &str, root: &str) -> bool {
+    let root = root.trim_end_matches('/');
+    p.trim_end_matches('/') == root || p.starts_with(&format!("{root}/"))
+}
+
+/// the same file or folder on the disk, whatever paths lead to it (a link, a hard link, ~/x/../x)
+pub fn same_file(a: &str, b: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// a lock other Vessels see too (a window and a menu shortcut are two of them); let go when it's dropped
+pub struct FileLock(fs::File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+/// waits up to `secs` for the lock on this file (made if it isn't there)
+pub fn lock_file(path: &str, secs: f64) -> std::io::Result<FileLock> {
+    use std::os::fd::AsRawFd;
+    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs);
+    loop {
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(FileLock(f));
+        }
+        let e = std::io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::EINTR) => {}
+            Some(libc::EWOULDBLOCK) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(5)),
+            Some(libc::EWOULDBLOCK) => return Err(e),
+            // (a drive that has no locks: without one, as it was before)
+            _ => return Ok(FileLock(f)),
+        }
+    }
+}
+
 pub fn abspath(p: &str) -> String {
     let full = if p.starts_with('/') {
         p.to_string()
@@ -361,7 +423,7 @@ fn is_lower(s: &str) -> bool {
     s.chars().any(|c| c.is_lowercase()) && !s.chars().any(|c| c.is_uppercase())
 }
 
-fn cap_first(s: &str) -> String {
+pub fn cap_first(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
@@ -506,6 +568,100 @@ pub fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+/// a home of their own for the tests that read and write files: never the user's
+#[cfg(test)]
+pub mod scratch {
+    use super::*;
+    use std::sync::{Mutex, MutexGuard, Once};
+
+    static ONE: Mutex<()> = Mutex::new(());
+    static ENV: Once = Once::new();
+
+    pub struct Home {
+        pub dir: String,
+        _one: MutexGuard<'static, ()>,
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// an empty home, for one test at a time
+    pub fn home() -> Home {
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = join(&path_str(&std::env::temp_dir()), &format!("vessel-test-{}", std::process::id()));
+        set(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        for d in [".config", ".local/share", "run", "bin"] {
+            fs::create_dir_all(join(&dir, d)).unwrap();
+        }
+        // (only these from the system: no Wine, no notifications, nothing that opens a window)
+        for tool in ["sh", "sleep", "tar", "gzip", "unzip", "bsdtar"] {
+            if let Some(p) = which_in(tool, "/usr/bin:/bin") {
+                std::os::unix::fs::symlink(p, join(&join(&dir, "bin"), tool)).unwrap();
+            }
+        }
+        Home { dir, _one: one }
+    }
+
+    /// uses the home at `dir` (a test's, in a process that test started)
+    pub fn set(dir: &str) {
+        ENV.call_once(|| unsafe {
+            for (k, v) in [("HOME", ""), ("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share"), ("XDG_STATE_HOME", ".local/state"),
+                           ("XDG_CACHE_HOME", ".cache"), ("XDG_RUNTIME_DIR", "run"), ("PATH", "bin")] {
+                std::env::set_var(k, join(dir, v).trim_end_matches('/'));
+            }
+            for k in ["WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "APPIMAGE", "VESSEL_BSDTAR"] {
+                std::env::remove_var(k);
+            }
+        });
+        assert_eq!(home_dir(), dir, "the tests' home");
+    }
+
+    fn home_dir() -> String {
+        super::home()
+    }
+
+    /// a file with its folders
+    pub fn put(path: &str, text: &str) -> String {
+        fs::create_dir_all(dirname(path)).unwrap();
+        fs::write(path, text).unwrap();
+        path.to_string()
+    }
+
+    /// a program (a shell script)
+    pub fn script(path: &str, text: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        put(path, &format!("#!/bin/sh\n{text}\n"));
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string()
+    }
+
+    /// a Proton that isn't one: it sleeps, and its wineserver writes down which prefix it was asked to end
+    pub fn proton(dir: &str) -> String {
+        script(&join(dir, "proton"), "exec sleep 60");
+        script(&join(dir, "files/bin/wineserver"), &format!("echo \"$WINEPREFIX $@\" >> {}", join(dir, "asked")));
+        script(&join(dir, "files/bin/wine"), "exit 0");
+        put(&join(dir, "version"), "1");
+        put(&join(dir, "toolmanifest.vdf"), "x");
+        put(&join(dir, "files/lib/wine/ntdll"), "x");
+        put(&join(dir, "files/share/default_pfx/system.reg"), "x");
+        dir.to_string()
+    }
+
+    pub fn wait(what: &str, mut until: impl FnMut() -> bool) {
+        for _ in 0..1000 {
+            if until() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("never happened: {what}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,6 +698,20 @@ mod tests {
         assert_eq!(basename("/a/b/c.exe"), "c.exe");
         assert_eq!(stem("/a/b/c.tar.gz"), "c.tar");
         assert_eq!(join("/a", "/b"), "/b");
+    }
+
+    #[test]
+    fn real_places() {
+        let h = scratch::home();
+        let real = join(&h.dir, "real");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, join(&h.dir, "link")).unwrap();
+        // through a link, and to something that isn't there yet
+        assert_eq!(resolve(&join(&h.dir, "link/new/deep")), resolve(&join(&real, "new/deep")));
+        assert!(within("/g/Games", "/g/Games/") && within("/g/Games/x", "/g/Games"));
+        assert!(!within("/g/Games2", "/g/Games") && !within("/g", "/g/Games") && within("/x", "/"));
+        assert!(same_file(&real, &join(&h.dir, "link")));
+        assert!(!same_file("/nothing", "/nothing"));
     }
 }
 

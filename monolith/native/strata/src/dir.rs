@@ -18,13 +18,15 @@ pub enum Place {
     Recent,
     /// the files and folders starred
     Starred,
+    /// the ones put together to copy or compress in one go (gathered.rs)
+    Collection,
 }
 
 impl Place {
     pub fn dir(&self) -> Option<&Path> {
         match self {
             Place::Dir(p) => Some(p),
-            Place::Trash | Place::Recent | Place::Starred => None,
+            Place::Trash | Place::Recent | Place::Starred | Place::Collection => None,
         }
     }
     pub fn title(&self) -> String {
@@ -32,6 +34,7 @@ impl Place {
             Place::Trash => "Trash".into(),
             Place::Recent => "Recent".into(),
             Place::Starred => "Starred".into(),
+            Place::Collection => "Collection".into(),
             Place::Dir(p) if *p == util::home() => "Home".into(),
             Place::Dir(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
         }
@@ -146,6 +149,7 @@ pub fn list(place: &Place) -> Result<Vec<Entry>, String> {
         Place::Trash => Ok(crate::ops::trash_list()),
         Place::Recent => Ok(crate::recent::list()),
         Place::Starred => Ok(crate::recent::starred_list()),
+        Place::Collection => Ok(crate::gathered::list()),
         Place::Dir(dir) => {
             let rd = std::fs::read_dir(dir).map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => "This folder is gone".to_string(),

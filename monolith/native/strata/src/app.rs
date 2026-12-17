@@ -191,8 +191,11 @@ pub struct Pane {
     pub look: Option<Look>,
     /// the compact view: how many go down a column (the arrows across move by that)
     pub rows: usize,
-    /// side by side and compared: what differs here from the other side, by name
-    pub diffs: HashMap<String, crate::compare::Diff>,
+    /// side by side and compared: what differs here from the other side, by path
+    pub diffs: HashMap<PathBuf, crate::compare::Diff>,
+    /// counted up each time what is shown is worked out again (the same number of things can be
+    /// other ones (#760))
+    pub shown_rev: u64,
     /// how far it is scrolled (kept for a closed tab), and where to scroll once it is read
     pub scroll: egui::Vec2,
     pub scroll_to: Option<egui::Vec2>,
@@ -245,6 +248,7 @@ impl Pane {
             look: None,
             rows: 1,
             diffs: HashMap::new(),
+            shown_rev: 0,
             scroll: egui::Vec2::ZERO,
             scroll_to: None,
         }
@@ -291,8 +295,10 @@ impl Pane {
             self.entries.sort_by_cached_key(|e| (search::rank(&e.name, &q), e.path.components().count().saturating_sub(root_depth), !e.is_dir, e.name.to_lowercase()));
         }
         let words = search::words(&self.filter);
-        let trash = self.place == Place::Trash;
+        // (picked by hand one by one: a hidden one is shown too, else it would be copied unseen)
+        let trash = matches!(self.place, Place::Trash | Place::Collection);
         let (filters, now) = (self.filters, util::now());
+        self.shown_rev += 1;
         self.shown = (0..self.entries.len()).filter(|&i| {
             let e = &self.entries[i];
             (s.hidden || trash || !e.hidden) && (words.is_empty() || search::matches(&e.name, &words)) && filters.keep(e, now) && self.pick_rule.as_ref().is_none_or(|(f, dirs)| e.is_dir || (!dirs && f.as_ref().is_none_or(|f| crate::chooser::allows(f, &e.name, &e.mime))))
@@ -374,9 +380,9 @@ impl Pane {
         self.selected = self.shown.iter().map(|&i| self.entries[i].path.clone()).collect();
     }
 
-    /// things from all over (Recent, Starred, a search below): each says where it is
+    /// things from all over (Recent, Starred, the collection, a search below): each says where it is
     pub fn mixed(&self) -> bool {
-        matches!(self.place, Place::Recent | Place::Starred) || self.search.is_some()
+        matches!(self.place, Place::Recent | Place::Starred | Place::Collection) || self.search.is_some()
     }
 
     /// no search, no filter: all the folder holds in sight (something just made, or asked for)
@@ -399,7 +405,7 @@ impl Pane {
             Place::Dir(p) => p.clone(),
             Place::Trash => util::data_dir().join("Trash/info"),
             Place::Recent => util::data_dir(),
-            Place::Starred => util::config_dir().join("strata"),
+            Place::Starred | Place::Collection => util::config_dir().join("strata"),
         }
     }
 }
@@ -504,6 +510,13 @@ pub enum Action {
     Toast(String),
     Duplicate(Vec<PathBuf>),
     Star(Vec<PathBuf>, bool),
+    /// put in the collection (or taken out)
+    Collect(Vec<PathBuf>, bool),
+    /// the ones in it that aren't there any more taken out
+    CollectionTidy,
+    EmptyCollectionAsk,
+    /// where the collection goes: copied into a folder, or (true) made into one archive
+    CollectionAsk(bool),
     /// taken out of Recent (None: all of it, after asking)
     ForgetRecent(Vec<PathBuf>),
     ClearRecentAsk,
@@ -597,9 +610,38 @@ pub struct Pick {
     pub ask: crate::chooser::Ask,
     pub filter: Option<usize>,
     pub name: String,
-    /// saving over this one was asked once: asked again, it is
-    pub replace: Option<PathBuf>,
+    /// this one is there already, and since when that is asked: the button says Replace
+    pub replace: Option<(PathBuf, std::time::Instant)>,
     pub said: Option<String>,
+    /// the app that asks, by the name people know it by
+    pub by: Option<String>,
+    /// the name's field given the keyboard, its name without the ending picked
+    pub fresh: bool,
+    /// the service was told that the window is there
+    pub told: bool,
+}
+
+impl Pick {
+    pub fn new(ask: crate::chooser::Ask) -> Pick {
+        Pick { filter: ask.current, name: ask.name.clone(), by: crate::chooser::app_name(&ask.app), fresh: ask.save, ask, replace: None, said: None, told: false }
+    }
+
+    /// what keeps a file from being saved as `name` in `here`
+    fn trouble(here: &Path, name: &str) -> Option<String> {
+        use std::os::unix::ffi::OsStrExt;
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+            return Some(if name.contains('/') { "A name can't have a / in it".into() } else { "Give it a name".into() });
+        }
+        if name.len() > 255 {
+            return Some("That name is too long".into());
+        }
+        let to = here.join(name);
+        if to.is_dir() {
+            return Some(format!("“{name}” is a folder"));
+        }
+        let open = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0);
+        (!open(here)).then(|| "You can't save in this folder: pick another".into())
+    }
 }
 
 /// one thing's rights, as looked at away from the window: every one of a big selection looked at
@@ -748,8 +790,13 @@ pub enum Dialog {
     RenameMany(RenameMany),
     Connect(Connect),
     ClearRecent,
+    EmptyCollection,
+    /// the collection copied into a folder, or (`pack`: the kinds, the one picked, the name) made
+    /// into an archive there. `bytes`: its files together, `folders`: how many folders are in it;
+    /// `same`: the ones that get another name, worked out for `same_for` (the folder typed)
+    Collection { items: Vec<PathBuf>, bytes: u64, folders: usize, dest: String, near: Vec<(String, PathBuf)>, pack: Option<(Vec<Target>, usize, String)>, same: Vec<(PathBuf, std::ffi::OsString)>, same_for: Option<PathBuf>, fresh: bool },
     SelectPattern { id: PaneId, pattern: String, case: bool, fresh: bool },
-    GitCommit { root: PathBuf, message: String, all: bool },
+    GitCommit { root: PathBuf, message: String, all: bool, since: u64 },
     GitRestore { root: PathBuf, paths: Vec<PathBuf> },
     /// `busy`: Samba being asked (the list, or a change), away from the window
     Share { share: share::Share, shared: bool, error: Option<String>, busy: bool },
@@ -875,6 +922,9 @@ pub struct Sh {
     pub stars: Vec<PathBuf>,
     /// when the stars' list was last seen changed: another window's star shows here too (#583)
     pub stars_stamp: Option<std::time::SystemTime>,
+    /// what is in the collection, and when its list was last seen changed
+    pub collected: Vec<PathBuf>,
+    pub collected_stamp: Option<std::time::SystemTime>,
     /// the servers kept and connected
     pub servers: Vec<net::Server>,
     /// the server being connected or let go
@@ -910,6 +960,8 @@ pub struct Sh {
     /// jobs it was closed away on (not shown again by itself for those)
     pub jobs_pop: bool,
     pub jobs_hid: std::collections::HashSet<u64>,
+    /// the jobs it has a card for: the ones going on, and any just done whose card is closing
+    pub jobs_cards: Vec<JobRef>,
     /// side by side: the other folder of the pane being drawn (where Copy to the other folder goes)
     pub other: Option<(PaneId, Place)>,
     /// how many closed tabs can be opened again
@@ -1033,6 +1085,8 @@ pub struct App {
     /// a drag from outside is over the window (shown as one of Strata's own)
     drag_in: bool,
     /// the window's background in the shell's style (skin.rs)
+    /// what floats over the window, coming and going
+    pub pops: crate::pops::Pops,
     pub skin: crate::skin::Skin,
     /// text being put on the clipboard: whether it got there, the text, what to say
     copy_rx: Option<Receiver<(Result<(), Option<String>>, String, String)>>,
@@ -1061,8 +1115,8 @@ impl App {
         theme::install_fonts(ctx, &theme.font);
         let icons = Icons::new(&theme::icon_theme(), &theme);
         let font = theme.font.clone();
-        let sh = Sh { settings, theme, icons, thumbs: Thumbs::new(ctx), clip: Clip::default(), actions: Vec::new(), spots: places::fixed(), bookmarks: places::bookmarks(), drives: Vec::new(), menu: None, inside: None, jobs: Vec::new(), undo: Vec::new(), toast: None, drive_busy: None, udisks: None, pickable: Vec::new(), stars: recent::starred(), stars_stamp: recent::starred_stamp(), servers: Vec::new(), net_busy: None, sizes: Sizes::new(ctx), redo: Vec::new(), marks: Marks::load(), folders: Folders::load(), customs: crate::actions::load(), repos: Repos::new(ctx), shares: Vec::new(), tree: Tree::new(), drop_ask: None, drag_secondary: false, drop_moving: None, drop_taken: false, admin: unsafe { libc::geteuid() } == 0, editing: None, recording: None, finished: Vec::new(), jobs_open: false, jobs_pop: false, jobs_hid: std::collections::HashSet::new(), other: None, closed: 0, searches: search::saved(), tab_list: false, tab_find: String::new() };
-        let mut app = App { go_after: HashMap::new(), tabs: Vec::new(), tab: 0, sh, dialog: None, loader: dir::Loader::new(), watcher: dir::Watcher::new(ctx), watch: theme::Watch::new(), next_gen: 1, handled: HashSet::new(), drives_rx: None, drives_at: -100.0, drives_changed: crate::places::watch_drives(ctx), drive_rx: None, drive_from: None, net_from: None, drive_moved: Vec::new(), net_moved: Vec::new(), net_req: 0, net_rx: None, servers_rx: None, connected: Vec::new(), preview: None, dialog_at: 0.0, dialog_shown: false, font, title: String::new(), first: true, frame_look: None, tabs_kept: None, tabs_away: Vec::new(), pick: None, size_sort_at: 0.0, moves_seen: String::new(), drop_answer: None, keeps_tabs: true, tabs_retry: 0.0, dragout: None, drag_out_sent: false, drag_own_dropped: false, drag_called_off: false, drag_in: false, skin: crate::skin::Skin::default(), copy_rx: None, undoing: HashMap::new(), picture_rx: None, reveal_jobs: HashMap::new(), rename_jobs: HashMap::new(), font_jobs: HashSet::new(), shares_rx: None, closed: Vec::new() };
+        let sh = Sh { settings, theme, icons, thumbs: Thumbs::new(ctx), clip: Clip::default(), actions: Vec::new(), spots: places::fixed(), bookmarks: places::bookmarks(), drives: Vec::new(), menu: None, inside: None, jobs: Vec::new(), undo: Vec::new(), toast: None, drive_busy: None, udisks: None, pickable: Vec::new(), stars: recent::starred(), stars_stamp: recent::starred_stamp(), collected: crate::gathered::all(), collected_stamp: crate::gathered::stamp(), servers: Vec::new(), net_busy: None, sizes: Sizes::new(ctx), redo: Vec::new(), marks: Marks::load(), folders: Folders::load(), customs: crate::actions::load(), repos: Repos::new(ctx), shares: Vec::new(), tree: Tree::new(), drop_ask: None, drag_secondary: false, drop_moving: None, drop_taken: false, admin: unsafe { libc::geteuid() } == 0, editing: None, recording: None, finished: Vec::new(), jobs_open: false, jobs_pop: false, jobs_hid: std::collections::HashSet::new(), jobs_cards: Vec::new(), other: None, closed: 0, searches: search::saved(), tab_list: false, tab_find: String::new() };
+        let mut app = App { go_after: HashMap::new(), tabs: Vec::new(), tab: 0, sh, dialog: None, loader: dir::Loader::new(), watcher: dir::Watcher::new(ctx), watch: theme::Watch::new(), next_gen: 1, handled: HashSet::new(), drives_rx: None, drives_at: -100.0, drives_changed: crate::places::watch_drives(ctx), drive_rx: None, drive_from: None, net_from: None, drive_moved: Vec::new(), net_moved: Vec::new(), net_req: 0, net_rx: None, servers_rx: None, connected: Vec::new(), preview: None, dialog_at: 0.0, dialog_shown: false, font, title: String::new(), first: true, frame_look: None, tabs_kept: None, tabs_away: Vec::new(), pick: None, size_sort_at: 0.0, moves_seen: String::new(), drop_answer: None, keeps_tabs: true, tabs_retry: 0.0, dragout: None, drag_out_sent: false, drag_own_dropped: false, drag_called_off: false, drag_in: false, pops: Default::default(), skin: crate::skin::Skin::default(), copy_rx: None, undoing: HashMap::new(), picture_rx: None, reveal_jobs: HashMap::new(), rename_jobs: HashMap::new(), font_jobs: HashSet::new(), shares_rx: None, closed: Vec::new() };
         // (nothing asked for: the tabs open at the last close, when Settings says so)
         let mut front = 0;
         app.keeps_tabs = start.is_empty();
@@ -1077,6 +1131,7 @@ impl App {
                     "trash:" => Some(Place::Trash),
                     "recent:" => Some(Place::Recent),
                     "starred:" => Some(Place::Starred),
+                    "collection:" => Some(Place::Collection),
                     // (an archive's copy: the copy of it as it is now (#642))
                     p => Some(Place::Dir(crate::inside::fresh(Path::new(p)))).filter(|pl| pl.dir().is_some_and(Path::is_dir)),
                 }
@@ -1196,6 +1251,8 @@ impl App {
         crate::moves::tell(pairs);
         recent::starred_moved(pairs);
         self.sh.stars = recent::starred();
+        crate::gathered::moved(pairs);
+        self.sh.collected = crate::gathered::all();
         self.sh.marks.moved(pairs);
         self.sh.folders.moved(pairs);
         // (a pane in it, or in a folder in it, goes with it, its Back and Forward too: it said
@@ -1512,28 +1569,42 @@ impl App {
         let id = self.active();
         let Some(p) = self.pane(id) else { return };
         let here = p.place.dir().map(Path::to_path_buf);
+        let trash = p.place == Place::Trash;
         let sel = p.selection();
         let Some(pk) = &mut self.pick else { return };
-        let Some(here) = here else {
-            pk.said = Some("Go to a folder first".into());
-            return;
+        // (files can be picked from Recent, Starred and the Collection too; a place to save in, or a
+        // folder, can't)
+        let here = match here {
+            Some(h) => h,
+            None if !pk.ask.save && !pk.ask.directory && !trash => PathBuf::new(),
+            None => {
+                pk.said = Some("Go to a folder first".into());
+                return;
+            }
         };
         if pk.ask.save {
             let name = pk.name.trim().to_string();
-            if name.is_empty() || name.contains('/') || name == "." || name == ".." {
-                pk.said = Some("Give it a name".into());
+            if let Some(t) = Pick::trouble(&here, &name) {
+                pk.said = Some(t);
+                pk.replace = None;
                 return;
             }
             let to = here.join(&name);
-            if to.is_dir() {
-                pk.said = Some(format!("“{name}” is a folder"));
-                return;
-            }
-            // (one there already: said, and saved over only when asked again)
-            if to.exists() && pk.replace.as_ref() != Some(&to) {
-                pk.said = Some(format!("“{name}” is there already: {} again to put the new one in its place", pk.ask.accept));
-                pk.replace = Some(to);
-                return;
+            // (one there already (a link that leads nowhere too): asked, and saved over only with
+            // the Replace button, which a double click on Save can't hit)
+            if std::fs::symlink_metadata(&to).is_ok() {
+                match &pk.replace {
+                    Some((was, at)) if *was == to => {
+                        if at.elapsed() < std::time::Duration::from_millis(700) {
+                            return;
+                        }
+                    }
+                    _ => {
+                        pk.said = Some(format!("“{name}” is there already. Replace it with the new one?"));
+                        pk.replace = Some((to, std::time::Instant::now()));
+                        return;
+                    }
+                }
             }
             self.pick_give(vec![to], ctx);
         } else if pk.ask.directory {
@@ -1704,9 +1775,17 @@ impl App {
             }
             self.job(j);
         } else {
+            let mut given = HashSet::new();
             let clashes = found.into_iter().map(|(from, there)| {
                 let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let both_name = util::unique(&dest, &name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                // (two coming with one name, from different folders: each its own number)
+                let mut both = util::unique(&dest, &name);
+                let mut n = 1;
+                while !given.insert(both.clone()) {
+                    n += 1;
+                    both = Some(dest.join(util::numbered(name.as_ref(), n))).filter(|p| std::fs::symlink_metadata(p).is_err()).unwrap_or(both);
+                }
+                let both_name = both.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 Clash { from: dir::entry_of(&from), there: dir::entry_of(&there), path: from, choice: Conflict::KeepBoth, both_name }
             }).collect();
             self.dialog = Some(Dialog::Conflict { sources, dest, moving, clashes, reveal });
@@ -1828,7 +1907,7 @@ impl App {
                             }
                         }
                     }
-                    Place::Trash | Place::Recent | Place::Starred => self.go(id, Place::Dir(util::home()), ctx, true),
+                    Place::Trash | Place::Recent | Place::Starred | Place::Collection => self.go(id, Place::Dir(util::home()), ctx, true),
                 }
             }
             // (F5: folder sizes counted again too: a file grown inside one doesn't change its date (#204))
@@ -1872,6 +1951,7 @@ impl App {
                 }
                 let mut first_dir = true;
                 let (mut opened, mut left) = (0, 0);
+                let token = if entries.iter().any(|e| !e.is_dir) { self.token() } else { None };
                 let files: Vec<PathBuf> = entries.iter().filter(|e| !e.is_dir).take(20).map(|e| e.path.clone()).collect();
                 if !files.is_empty() {
                     std::thread::spawn(move || recent::add(&files));
@@ -1894,7 +1974,7 @@ impl App {
                         self.perform(Action::OpenArchive(id, e.path.clone()), ctx);
                     } else if opened < 20 {
                         opened += 1;
-                        if let Err(err) = open::open(&e.path) {
+                        if let Err(err) = open::with_token(token.clone(), || open::open(&e.path)) {
                             self.toast(err, true, ctx);
                         }
                     } else {
@@ -1921,7 +2001,7 @@ impl App {
             Action::OpenWith(app_id, paths) => {
                 if let Some(app) = open::apps().iter().find(|a| a.id == app_id) {
                     // (in Recent only once opened (#136))
-                    match open::open_with(app, &paths) {
+                    match open::with_token(self.token(), || open::open_with(app, &paths)) {
                         Ok(()) => {
                             std::thread::spawn(move || recent::add(&paths));
                         }
@@ -1931,7 +2011,7 @@ impl App {
             }
             Action::OpenWithAsk(paths, mime) => self.dialog = Some(Dialog::OpenWith { paths, mime, filter: String::new(), always: false }),
             Action::Run(path) => {
-                if let Err(e) = open::run(&path) {
+                if let Err(e) = open::with_token(self.token(), || open::run(&path)) {
                     self.toast(e, true, ctx);
                 }
             }
@@ -2159,7 +2239,7 @@ impl App {
                 let tab = &mut self.tabs[t];
                 if on && tab.panes.len() == 2 {
                     // (worked out again in compare_sides)
-                    tab.compare = Some(crate::compare::Comparing { key: Vec::new(), inside, check: None, same: Vec::new() });
+                    tab.compare = Some(crate::compare::Comparing { key: Vec::new(), inside, check: None });
                 } else {
                     tab.compare = None;
                     for p in &mut tab.panes {
@@ -2454,7 +2534,7 @@ impl App {
                 for p in &paths {
                     c.arg("--attach").arg(p);
                 }
-                if let Err(e) = util::spawn_detached(&mut c) {
+                if let Err(e) = open::with_token(self.token(), || open::start(&mut c)) {
                     self.toast(format!("Couldn't start the mail app: {e}"), true, ctx);
                 }
             }
@@ -2507,9 +2587,8 @@ impl App {
             // (the whole repo read afresh from its top: opened in a folder inside it, what was
             // read was only that folder's (#258))
             Action::GitCommitAsk(root) => {
-                self.sh.repos.by_dir.remove(&root);
-                self.sh.repos.ask(&root, true);
-                self.dialog = Some(Dialog::GitCommit { root, message: String::new(), all: true });
+                let since = self.sh.repos.ask_now(&root);
+                self.dialog = Some(Dialog::GitCommit { root, message: String::new(), all: true, since });
             }
             Action::GitRestoreAsk(root, paths) => self.dialog = Some(Dialog::GitRestore { root, paths }),
             Action::GitTerminal(root, args) => {
@@ -2629,6 +2708,35 @@ impl App {
                 }
                 Err(e) => self.toast(e, true, ctx),
             },
+            Action::Collect(paths, on) => {
+                let had = self.sh.collected.len();
+                match crate::gathered::put(&paths, on) {
+                    Ok(v) => {
+                        let n = had.abs_diff(v.len());
+                        self.sh.collected = v;
+                        self.sh.collected_stamp = crate::gathered::stamp();
+                        let what = if n == 1 && paths.len() == 1 { format!("“{}”", paths[0].file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()) } else { format!("{n} thing{}", if n == 1 { "" } else { "s" }) };
+                        self.toast(match (n, on) {
+                            (0, true) => "In the collection already".to_string(),
+                            (_, true) => format!("{what} put in the collection ({} in it)", self.sh.collected.len()),
+                            (_, false) => format!("{what} taken out of the collection"),
+                        }, false, ctx);
+                        self.reload_places(Place::Collection, ctx);
+                    }
+                    Err(e) => self.toast(e, true, ctx),
+                }
+            }
+            Action::CollectionTidy => {
+                let gone: Vec<PathBuf> = self.sh.collected.iter().filter(|p| crate::gathered::gone(p)).cloned().collect();
+                // (out of reach, not gone: kept, and looked for again)
+                if gone.is_empty() {
+                    self.reload_places(Place::Collection, ctx);
+                    return;
+                }
+                self.perform(Action::Collect(gone, false), ctx);
+            }
+            Action::EmptyCollectionAsk => self.dialog = Some(Dialog::EmptyCollection),
+            Action::CollectionAsk(pack) => self.collection_ask(pack, ctx),
             Action::ForgetRecent(paths) => {
                 if let Err(e) = recent::forget(Some(&paths)) {
                     self.toast(e, true, ctx);
@@ -2773,29 +2881,73 @@ impl App {
             tab.compare = None;
             return;
         }
-        let key: Vec<u64> = tab.panes.iter().flat_map(|p| [p.generation, p.shown.len() as u64, p.entries.len() as u64, p.loading as u64]).chain([c.inside as u64]).collect();
+        let key: Vec<u64> = tab.panes.iter().flat_map(|p| [p.generation, p.shown_rev, p.shown.len() as u64, p.entries.len() as u64, p.loading as u64]).chain([c.inside as u64]).collect();
         if key != c.key {
             let (l, r) = (&tab.panes[0], &tab.panes[1]);
             let left: Vec<&Entry> = l.shown.iter().map(|&i| &l.entries[i]).collect();
             let right: Vec<&Entry> = r.shown.iter().map(|&i| &r.entries[i]).collect();
-            let (a, b, same) = crate::compare::diffs(&left, &right);
+            let roots = l.place.dir().zip(r.place.dir());
+            let (a, b, same) = crate::compare::diffs(&left, &right, roots);
             tab.panes[0].diffs = a;
             tab.panes[1].diffs = b;
             c.key = key;
-            c.check = (c.inside && !same.is_empty()).then(|| crate::compare::check(same.clone(), ctx));
-            c.same = same;
+            c.stop();
+            c.check = (c.inside && !same.is_empty()).then(|| crate::compare::check(same, ctx));
         }
         // (what the look inside found so far: marked on both sides)
         if let Some(ch) = &c.check {
-            for name in ch.differ.lock().unwrap().iter() {
-                for p in &mut tab.panes {
-                    p.diffs.entry(name.clone()).or_insert(crate::compare::Diff::Inside);
+            for (a, b, why) in ch.differ.lock().unwrap().iter() {
+                let d = if why.is_some() { crate::compare::Diff::Unsure } else { crate::compare::Diff::Inside };
+                for (p, path) in tab.panes.iter_mut().zip([a, b]) {
+                    if !p.diffs.contains_key(path) {
+                        p.diffs.insert(path.clone(), d);
+                    }
                 }
             }
         }
     }
 
     /// the panes showing one of the lists (Recent, Starred) read again
+    /// the question of where the collection goes (only what is still there)
+    fn collection_ask(&mut self, pack: bool, ctx: &egui::Context) {
+        let here = crate::gathered::list();
+        if here.is_empty() {
+            self.toast("Nothing in the collection is there any more", true, ctx);
+            return;
+        }
+        let kinds: Vec<Target> = convert::archives();
+        let Some(at) = kinds.iter().position(|k| k.missing.is_none()).or((!pack).then_some(0)) else {
+            self.toast("Nothing to make an archive with: install 7z, zip or tar", true, ctx);
+            return;
+        };
+        // (into the folder looked at before it, side by side the one beside it)
+        let id = self.active();
+        let beside = self.tabs[id.0].panes.iter().find_map(|p| p.place.dir().map(Path::to_path_buf));
+        let before = self.pane(id).and_then(|p| p.back.iter().rev().find_map(|b| b.dir().map(Path::to_path_buf)));
+        let dest = beside.or(before).filter(|d| d.is_dir()).unwrap_or_else(util::home);
+        // (places to pick with a click: the folders open, then the side bar's)
+        let mut near: Vec<(String, PathBuf)> = Vec::new();
+        let open = self.tabs.iter().flat_map(|t| t.panes.iter()).filter_map(|p| p.place.dir().map(|_| p.place.clone()));
+        for pl in std::iter::once(Place::Dir(dest.clone())).chain(open).chain(self.sh.spots.iter().chain(self.sh.bookmarks.iter()).map(|s| s.place.clone())) {
+            if let Place::Dir(d) = &pl {
+                if near.len() < 12 && !near.iter().any(|(_, x)| x == d) {
+                    near.push((pl.title(), d.clone()));
+                }
+            }
+        }
+        self.dialog = Some(Dialog::Collection {
+            bytes: here.iter().filter(|e| !e.is_dir).map(|e| e.size).sum(),
+            folders: here.iter().filter(|e| e.is_dir).count(),
+            items: here.into_iter().map(|e| e.path).collect(),
+            dest: util::tilde(&dest),
+            near,
+            pack: pack.then(|| (kinds, at, "Collection".to_string())),
+            same: Vec::new(),
+            same_for: None,
+            fresh: true,
+        });
+    }
+
     fn reload_places(&mut self, place: Place, ctx: &egui::Context) {
         for t in 0..self.tabs.len() {
             for p in 0..self.tabs[t].panes.len() {
@@ -2862,6 +3014,7 @@ impl App {
                 Place::Trash => "trash:".into(),
                 Place::Recent => "recent:".into(),
                 Place::Starred => "starred:".into(),
+                Place::Collection => "collection:".into(),
             };
             let now = marks::Kept {
                 tabs: self.tabs.iter().map(|t| key(&t.panes[t.active].place)).collect(),
@@ -3129,6 +3282,10 @@ impl App {
                     }
                 }
                 let made = j.made.lock().unwrap().clone();
+                let joined = std::mem::take(&mut *j.joined.lock().unwrap());
+                if !joined.is_empty() {
+                    self.moved(&joined);
+                }
                 let undoing = self.handled.remove(&(j.id | (1 << 63)));
                 let redoing = self.handled.remove(&(j.id | (1 << 62)));
                 let mut can_undo = false;
@@ -3294,7 +3451,11 @@ impl App {
         if self.sh.toast.as_ref().is_some_and(|t| now > t.until) {
             self.sh.toast = None;
         }
-        let title = format!("{} — Strata", self.tabs[self.tab].panes[self.tabs[self.tab].active].place.title());
+        // (picking for another app: what that app calls it)
+        let title = match &self.pick {
+            Some(pk) => pk.by.as_ref().map_or_else(|| pk.ask.title.clone(), |by| format!("{} — {by}", pk.ask.title)),
+            None => format!("{} — Strata", self.tabs[self.tab].panes[self.tabs[self.tab].active].place.title()),
+        };
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
@@ -3304,6 +3465,12 @@ impl App {
         if stamp != self.sh.stars_stamp {
             self.sh.stars_stamp = stamp;
             self.sh.stars = recent::starred();
+        }
+        let stamp = crate::gathered::stamp();
+        if stamp != self.sh.collected_stamp {
+            self.sh.collected_stamp = stamp;
+            self.sh.collected = crate::gathered::all();
+            self.reload_places(Place::Collection, ctx);
         }
         // (a second for the theme and drives; faster while something is being worked on)
         ctx.request_repaint_after(std::time::Duration::from_millis(if self.sh.jobs.is_empty() { 1000 } else { 100 }));
@@ -3432,6 +3599,13 @@ impl App {
         match cmd {
             Some("look") => self.perform(Action::Look(id), ctx),
             Some("duplicate") if !trash => self.perform(Action::Duplicate(paths(&sel)), ctx),
+            // (all of them in it: taken out; else put in)
+            Some("collect") if !trash && !sel.is_empty() => {
+                let p = paths(&sel);
+                let inside: HashSet<&PathBuf> = self.sh.collected.iter().collect();
+                let all = p.iter().all(|x| inside.contains(x));
+                self.perform(Action::Collect(p, !all), ctx);
+            }
             Some("link") if !trash && !sel.is_empty() => {
                 for (d, group) in beside_each(&paths(&sel)) {
                     self.perform(Action::MakeLinks(group, d), ctx);
@@ -3534,6 +3708,7 @@ impl App {
                 if self.sh.jobs_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                     self.sh.jobs_open = false;
                 } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    let picking = self.pick.is_some();
                     if let Some(p) = self.pane(id) {
                         if p.filtering || !p.filter.is_empty() || p.filters.any() {
                             p.filtering = false;
@@ -3543,6 +3718,9 @@ impl App {
                             if let Some(p) = self.pane(id) {
                                 p.refilter(&s);
                             }
+                        } else if p.selected.is_empty() && picking {
+                            // (nothing left to let go of: the picker is called off)
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         } else {
                             p.selected.clear();
                         }
@@ -3755,6 +3933,11 @@ impl App {
                 p.reveal = Some(i);
             }
         }
+    }
+
+    /// a token for the apps about to be started (dragout.rs: for your last click or key here)
+    fn token(&self) -> Option<String> {
+        self.dragout.as_ref().and_then(|d| d.token())
     }
 
     /// files dragged in from outside (another Strata window, another file manager): carried as a
@@ -4032,6 +4215,31 @@ impl App {
             Some(Dialog::GitRestore { root, paths }) => {
                 if yes.is_some() {
                     self.perform(Action::Git(root, git::Cmd::Restore(paths)), ctx);
+                }
+            }
+            Some(Dialog::EmptyCollection) => {
+                if yes.is_some() {
+                    match crate::gathered::clear() {
+                        Ok(v) => self.sh.collected = v,
+                        Err(e) => self.toast(e, true, ctx),
+                    }
+                    self.reload_places(Place::Collection, ctx);
+                }
+            }
+            Some(Dialog::Collection { items, dest, pack, .. }) => {
+                if yes.is_some() {
+                    let to = util::absolute_in(&util::home(), &util::expand(dest.trim()));
+                    if let Err(e) = std::fs::create_dir_all(&to) {
+                        self.toast(format!("Couldn't make {}: {e}", util::tilde(&to)), true, ctx);
+                        return;
+                    }
+                    match pack {
+                        Some((kinds, at, name)) => {
+                            let j = convert::start_named(ctx, items, kinds[at].clone(), self.sh.settings.quality, to, Some(name.trim().to_string()));
+                            self.job(j);
+                        }
+                        None => self.ask_transfer(items, to, false, None, ctx),
+                    }
                 }
             }
             Some(Dialog::ClearRecent) => {

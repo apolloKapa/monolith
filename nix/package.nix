@@ -5,6 +5,7 @@
 {
   lib,
   rustPlatform,
+  rustc,
   pkg-config,
   pam,
   libxkbcommon,
@@ -37,6 +38,9 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [ pkg-config niri python3 ];
   buildInputs = [ pam libxkbcommon ];
+
+  # (the capture menu's text reader needs Rust 1.94: with an older one, tesseract reads the text)
+  buildNoDefaultFeatures = lib.versionOlder rustc.version "1.94";
 
   # (its tests draw whole pages and want the fonts and a home of their own: run in the repository)
   doCheck = false;

@@ -83,8 +83,27 @@ fn buffer_rect(output: &Output, region: Option<Rectangle<i32, Logical>>) -> Opti
         None => return Some((full, Rectangle::from_size(full))),
         Some(r) => r.to_physical_precise_round(scale).intersection(Rectangle::from_size(seen))?,
     };
+    Some((full, in_buffer(transform, seen, rect)))
+}
+
+/// a box of the screen as it's seen (`seen` its size), where it lies in the screen's buffer
+fn in_buffer(transform: Transform, seen: Size<i32, Physical>, rect: Rectangle<i32, Physical>) -> Rectangle<i32, BufferCoords> {
     let r = transform.invert().transform_rect_in(rect, &seen);
-    Some((full, Rectangle::new((r.loc.x, r.loc.y).into(), (r.size.w, r.size.h).into())))
+    Rectangle::new((r.loc.x, r.loc.y).into(), (r.size.w, r.size.h).into())
+}
+
+/// what changed, as it's seen, in the pixels of the part asked for: a turned screen's were said as
+/// they're seen, and the app took the wrong ones for new (#815)
+fn changed_in(output: &Output, part: Rectangle<i32, BufferCoords>, changed: Vec<Rectangle<i32, Physical>>) -> Vec<Rectangle<i32, BufferCoords>> {
+    let Some(mode) = output.current_mode() else { return Vec::new() };
+    let transform = output.current_transform();
+    let seen = transform.transform_size(mode.size);
+    changed
+        .into_iter()
+        .filter_map(|c| in_buffer(transform, seen, c).intersection(part))
+        .filter(|c| !c.is_empty())
+        .map(|c| Rectangle::new(c.loc - part.loc, c.size))
+        .collect()
 }
 
 impl<B: Backend + 'static> Dispatch<ZwlrScreencopyManagerV1, ()> for AnvilState<B> {
@@ -150,13 +169,18 @@ impl<B: Backend + 'static> Dispatch<ZwlrScreencopyFrameV1, FrameData> for AnvilS
         // changed. Each ask drew and read back the whole screen at once, idle or not (#187))
         if damage {
             if let Some(output) = data.output.as_ref() {
-                let key = (frame.client().map(|c| format!("{:?}", c.id())).unwrap_or_default(), output.name());
-                let first = TRACKERS.with(|t| !t.borrow().contains_key(&key));
+                let key = Key {
+                    client: frame.client().map(|c| format!("{:?}", c.id())).unwrap_or_default(),
+                    output: output.name(),
+                    part: (data.rect.loc.x, data.rect.loc.y, data.rect.size.w, data.rect.size.h),
+                    cursor: data.cursor,
+                };
+                let first = TRACKERS.with(|t| t.borrow().get(&key).is_none_or(|s| s.output != *output));
                 if first {
                     let mut tr = OutputDamageTracker::from_output(output);
                     let p = if data.cursor { pointer_shot(state, output) } else { None };
                     let _ = B::capture_changed(state, output, p, &mut tr);
-                    TRACKERS.with(|t| t.borrow_mut().insert(key, tr));
+                    keep(key, output, tr);
                     serve(state, frame, &buffer, data, Some(Vec::new()));
                     return;
                 }
@@ -165,12 +189,10 @@ impl<B: Backend + 'static> Dispatch<ZwlrScreencopyFrameV1, FrameData> for AnvilS
                     if !frame.is_alive() { return true; }
                     let Some(data) = frame.data::<FrameData>() else { return true };
                     let p = if data.cursor { pointer_shot(state, &out) } else { None };
-                    let mut tr = TRACKERS.with(|t| t.borrow_mut().remove(&key)).unwrap_or_else(|| OutputDamageTracker::from_output(&out));
+                    let mut tr = TRACKERS.with(|t| t.borrow_mut().remove(&key)).map(|s| s.tracker).unwrap_or_else(|| OutputDamageTracker::from_output(&out));
                     // (only what's in the part it asked for)
-                    let r = data.rect;
-                    let changed: Vec<_> = B::capture_changed(state, &out, p, &mut tr).unwrap_or_default().into_iter()
-                        .filter(|c| c.loc.x < r.loc.x + r.size.w && c.loc.x + c.size.w > r.loc.x && c.loc.y < r.loc.y + r.size.h && c.loc.y + c.size.h > r.loc.y).collect();
-                    TRACKERS.with(|t| t.borrow_mut().insert(key.clone(), tr));
+                    let changed = changed_in(&out, data.rect, B::capture_changed(state, &out, p, &mut tr).unwrap_or_default());
+                    keep(key.clone(), &out, tr);
                     if changed.is_empty() && start.elapsed() < std::time::Duration::from_secs(1) { return false; }
                     serve(state, &frame, &buffer, data, Some(changed));
                     true
@@ -187,8 +209,50 @@ impl<B: Backend + 'static> Dispatch<ZwlrScreencopyFrameV1, FrameData> for AnvilS
 }
 
 thread_local! {
-    /// each change-only capture's own view of its screen: (client, screen) → what it saw last
-    static TRACKERS: std::cell::RefCell<std::collections::HashMap<(String, String), OutputDamageTracker>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    /// each change-only capture's own view of its screen: what it saw last
+    static TRACKERS: std::cell::RefCell<std::collections::HashMap<Key, Seen>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// whose view it is. Each part of a screen has its own: two parts of one screen shared one, and
+/// what changed in the second was used up by the first's (#816)
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    client: String,
+    output: String,
+    part: (i32, i32, i32, i32),
+    cursor: bool,
+}
+
+struct Seen {
+    tracker: OutputDamageTracker,
+    output: Output,
+    used: std::time::Instant,
+}
+
+/// the views one app may have at once (one that asks for ever new parts keeps only the newest)
+const VIEWS: usize = 16;
+
+fn keep(key: Key, output: &Output, tracker: OutputDamageTracker) {
+    TRACKERS.with(|t| {
+        let mut t = t.borrow_mut();
+        let client = key.client.clone();
+        t.insert(key, Seen { tracker, output: output.clone(), used: std::time::Instant::now() });
+        while t.keys().filter(|k| k.client == client).count() > VIEWS {
+            let Some(old) = t.iter().filter(|(k, _)| k.client == client).min_by_key(|(_, s)| s.used).map(|(k, _)| k.clone()) else { break };
+            t.remove(&old);
+        }
+    });
+}
+
+/// an app is gone, and its views with it: they stayed till Bedrock ended (#817)
+pub fn client_gone(client: &smithay::reexports::wayland_server::backend::ClientId) {
+    let client = format!("{client:?}");
+    let _ = TRACKERS.try_with(|t| t.try_borrow_mut().map(|mut t| t.retain(|k, _| k.client != client)));
+}
+
+/// the screens there are now: the views of any other go
+pub fn screens_now(outputs: &[Output]) {
+    TRACKERS.with(|t| t.borrow_mut().retain(|_, s| outputs.contains(&s.output)));
 }
 
 /// what changed on `output` since `tracker` last looked (physical, whole-screen boxes): the screen
@@ -201,7 +265,7 @@ pub fn changed_gles(renderer: &mut GlesRenderer, space: &Space<WindowElement>, o
 }
 
 /// the frame drawn and copied into its buffer, and said ready (or failed)
-fn serve<B: Backend + 'static>(state: &mut AnvilState<B>, frame: &ZwlrScreencopyFrameV1, buffer: &WlBuffer, data: &FrameData, damage: Option<Vec<Rectangle<i32, Physical>>>) {
+fn serve<B: Backend + 'static>(state: &mut AnvilState<B>, frame: &ZwlrScreencopyFrameV1, buffer: &WlBuffer, data: &FrameData, damage: Option<Vec<Rectangle<i32, BufferCoords>>>) {
     {
         let Some(output) = data.output.as_ref() else {
             frame.failed();
@@ -218,16 +282,10 @@ fn serve<B: Backend + 'static>(state: &mut AnvilState<B>, frame: &ZwlrScreencopy
                     frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
                     // (what changed, in the part asked for (its own pixels); unknown: all of it)
                     if let Some(d) = &damage {
-                        let r = data.rect;
-                        let mut told = false;
                         for c in d {
-                            let x0 = (c.loc.x - r.loc.x).max(0);
-                            let y0 = (c.loc.y - r.loc.y).max(0);
-                            let x1 = (c.loc.x + c.size.w - r.loc.x).min(r.size.w);
-                            let y1 = (c.loc.y + c.size.h - r.loc.y).min(r.size.h);
-                            if x1 > x0 && y1 > y0 { frame.damage(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32); told = true; }
+                            frame.damage(c.loc.x as u32, c.loc.y as u32, c.size.w as u32, c.size.h as u32);
                         }
-                        if !told { frame.damage(0, 0, r.size.w as u32, r.size.h as u32); }
+                        if d.is_empty() { frame.damage(0, 0, data.rect.size.w as u32, data.rect.size.h as u32); }
                     }
                     let t = std::time::Duration::from(state.clock.now());
                     let secs = t.as_secs();
@@ -435,4 +493,50 @@ pub fn capture_window_gles(renderer: &mut GlesRenderer, w: &WindowElement, max: 
     let map = renderer.copy_framebuffer(&fb, Rectangle::from_size(bsize), Fourcc::Abgr8888).map_err(|e| e.to_string())?;
     let bytes = renderer.map_texture(&map).map_err(|e| e.to_string())?.to_vec();
     Ok((bytes, bsize))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// what changed is told in the buffer's own pixels, whichever way the screen is turned (#815)
+    #[test]
+    fn changes_on_a_turned_screen() {
+        use smithay::output::{Mode, PhysicalProperties, Subpixel};
+        let o = Output::new("T".into(), PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "t".into(), model: "t".into() });
+        for t in [Transform::Normal, Transform::_90, Transform::_180, Transform::_270, Transform::Flipped, Transform::Flipped90, Transform::Flipped180, Transform::Flipped270] {
+            o.change_current_state(Some(Mode { size: (200, 100).into(), refresh: 60_000 }), Some(t), None, None);
+            let seen = t.transform_size(Size::<i32, Physical>::from((200, 100)));
+            // (a part asked for and the same box changed: all of the part, from its own corner)
+            let r = Rectangle::<i32, Logical>::new((10, 20).into(), (30, 40).into());
+            let (_, part) = buffer_rect(&o, Some(r)).unwrap();
+            let c = Rectangle::<i32, Physical>::new((10, 20).into(), (30, 40).into());
+            assert_eq!(changed_in(&o, part, vec![c]), [Rectangle::from_size(part.size)], "{t:?}");
+            // (beside it: nothing. All of the screen: all of it)
+            assert!(changed_in(&o, part, vec![Rectangle::new((40, 20).into(), (10, 40).into())]).is_empty(), "{t:?}");
+            let (full, all) = buffer_rect(&o, None).unwrap();
+            assert_eq!(changed_in(&o, all, vec![Rectangle::from_size(seen)]), [Rectangle::from_size(full)], "{t:?}");
+        }
+    }
+
+    /// each part its own view; they go with the app, with the screen, and the oldest when there
+    /// are too many (#816, #817)
+    #[test]
+    fn views_come_and_go() {
+        use smithay::output::{PhysicalProperties, Subpixel};
+        let screen = |n: &str| Output::new(n.into(), PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "t".into(), model: "t".into() });
+        let (a, b) = (screen("A"), screen("B"));
+        let add = |c: &str, o: &Output, x: i32| keep(Key { client: c.into(), output: o.name(), part: (x, 0, 5, 5), cursor: false }, o, OutputDamageTracker::from_output(o));
+        let count = |c: &str| TRACKERS.with(|t| t.borrow().keys().filter(|k| k.client == c).count());
+        for x in 0..40 {
+            add("one", &a, x);
+        }
+        add("two", &a, 0);
+        add("two", &b, 0);
+        assert_eq!((count("one"), count("two")), (VIEWS, 2));
+        assert!(TRACKERS.with(|t| t.borrow().keys().any(|k| k.part.0 == 39)));
+        // (the same name plugged in again is another screen)
+        screens_now(&[b.clone(), screen("A")]);
+        assert_eq!((count("one"), count("two")), (0, 1));
+    }
 }

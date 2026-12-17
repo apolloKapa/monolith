@@ -1,6 +1,8 @@
 //! Message boxes, questions, a line of text to type, and the desktop's file pickers.
 
 use super::{Btn, Kind, Theme, body, h2};
+use crate::runners::{self, PrefixUse};
+use crate::store::{Entry, Settings};
 use egui::{Id, Key};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -10,6 +12,8 @@ pub struct Answer {
     pub button: Option<usize>,
     pub checked: bool,
     pub text: String,
+    /// which of `choice` was picked
+    pub choice: usize,
 }
 
 type Then<A> = Box<dyn FnOnce(&mut A, Answer)>;
@@ -25,6 +29,8 @@ pub struct Dialog<A> {
     pub check: Option<(String, bool)>,
     /// (placeholder, password?, the text so far)
     pub input: Option<(String, bool, String)>,
+    /// things to pick one of, and which is picked
+    pub choice: Option<(Vec<String>, usize)>,
     pub error: String,
     focused: bool,
     then: Option<Then<A>>,
@@ -43,6 +49,7 @@ impl<A> Dialog<A> {
             default: Some(0),
             check: None,
             input: None,
+            choice: None,
             error: String::new(),
             focused: false,
             then: None,
@@ -78,6 +85,12 @@ impl<A> Dialog<A> {
         self
     }
 
+    /// a list to pick one of, `picked` to begin with
+    pub fn choice(mut self, items: Vec<String>, picked: usize) -> Self {
+        self.choice = Some((items, picked));
+        self
+    }
+
     pub fn then(mut self, f: impl FnOnce(&mut A, Answer) + 'static) -> Self {
         self.then = Some(Box::new(f));
         self
@@ -102,6 +115,16 @@ impl<A> Dialog<A> {
                 if let Some((text, value)) = &mut self.check {
                     ui.add_space(4.0);
                     super::check(ui, t, value, text, true);
+                }
+                if let Some((items, picked)) = &mut self.choice {
+                    ui.add_space(4.0);
+                    let cur = items.get(*picked).cloned().unwrap_or_default();
+                    let w = ui.available_width() - 4.0;
+                    egui::ComboBox::from_id_salt("dialog-choice").selected_text(cur).width(w).show_ui(ui, |ui| {
+                        for (i, text) in items.iter().enumerate() {
+                            ui.selectable_value(picked, i, text);
+                        }
+                    });
                 }
                 if let Some((hint, password, value)) = &mut self.input {
                     ui.add_space(4.0);
@@ -140,8 +163,39 @@ impl<A> Dialog<A> {
             button,
             checked: self.check.as_ref().is_some_and(|c| c.1),
             text: self.input.as_ref().map(|i| i.2.clone()).unwrap_or_default(),
+            choice: self.choice.as_ref().map(|c| c.1).unwrap_or(0),
         }, self.then.take()))
     }
+
+    /// answers it as a click would
+    #[cfg(test)]
+    pub fn answer(mut self, app: &mut A, button: usize, checked: bool, choice: usize) {
+        if let Some(f) = self.then.take() {
+            f(app, Answer { button: Some(button), checked, text: String::new(), choice });
+        }
+    }
+}
+
+/// something runs in the prefix `e` is about to start in: button 1 stops that and starts it. Other games in the
+/// same prefix would be closed with it, so those are named, and Enter doesn't do it
+pub fn in_use<A>(e: &Entry, u: &PrefixUse, s: &Settings) -> Dialog<A> {
+    let names = |l: &[Entry]| l.iter().map(|x| runners::shown_name(x, s)).collect::<Vec<_>>().join(", ");
+    let name = &e.name;
+    if !u.others.is_empty() {
+        let who = names(&u.others);
+        let (are, close) = if u.others.len() == 1 { ("is", "closes") } else { ("are", "close") };
+        return Dialog::new("The prefix is in use", format!("{who} {are} still running in the same prefix as {name}."))
+            .info(format!("{name} can't start until that ends. Stopping ends everything in the prefix: {who} {close} too, and what isn't saved there is lost."))
+            .buttons(&[("Cancel", Kind::Primary), (if u.others.len() == 1 { "Stop that and start" } else { "Stop them and start" }, Kind::Stop)], Some(0));
+    }
+    if !u.maybe.is_empty() {
+        return Dialog::new("The prefix is in use", format!("Something is still running in the prefix {name} shares with {}.", names(&u.maybe)))
+            .info("Vessel can't tell which of them it belongs to. Stopping ends everything in the prefix: if one of them is open, what isn't saved there is lost.")
+            .buttons(&[("Cancel", Kind::Primary), ("Stop it all and start", Kind::Stop)], Some(0));
+    }
+    Dialog::new(format!("{name} is still running"), format!("{name} is still running, or what's left of its last run is stuck."))
+        .info("It can't start again until that ends: Proton waits for it, so it would never load. Stop it and start again?")
+        .buttons(&[("Cancel", Kind::Normal), ("Stop it and start", Kind::Primary)], Some(1))
 }
 
 /// shows the top dialog of a stack; runs what it says once it's answered

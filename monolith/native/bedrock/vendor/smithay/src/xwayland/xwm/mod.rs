@@ -2234,23 +2234,26 @@ where
                 }
             }
         }
-        Event::FocusIn(n) => {
-            conn.change_property32(
-                PropMode::REPLACE,
-                xwm.screen.root,
-                xwm.atoms._NET_ACTIVE_WINDOW,
-                AtomEnum::WINDOW,
-                &[n.event],
-            )?;
-        }
-        Event::FocusOut(n) => {
-            conn.change_property32(
-                PropMode::REPLACE,
-                xwm.screen.root,
-                xwm.atoms._NET_ACTIVE_WINDOW,
-                AtomEnum::WINDOW,
-                &[n.event],
-            )?;
+        Event::FocusIn(_) | Event::FocusOut(_) => {
+            // (Bedrock: the window that has the focus now, the app's own, or none. It was whichever
+            // the event came for: the one that had just lost it, or the frame round it, which no
+            // app knows as its own. An app's menu with the focus: the app's window stays)
+            let focus = conn.get_input_focus()?.reply_unchecked()?.map_or(0, |r| r.focus);
+            let owner = xwm.windows.iter().find(|x| x.window_id() == focus || x.mapped_window_id() == Some(focus));
+            let active = match owner {
+                Some(x) if x.is_override_redirect() => None,
+                Some(x) => Some(x.window_id()),
+                None => Some(0),
+            };
+            if let Some(active) = active {
+                conn.change_property32(
+                    PropMode::REPLACE,
+                    xwm.screen.root,
+                    xwm.atoms._NET_ACTIVE_WINDOW,
+                    AtomEnum::WINDOW,
+                    &[active],
+                )?;
+            }
         }
         Event::ClientMessage(msg) => {
             if let Some(reply) = conn.get_atom_name(msg.type_)?.reply_unchecked()? {

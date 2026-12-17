@@ -1,9 +1,11 @@
 //! The capture menu (Print), as the shell's capture/CaptureOverlay.qml and core/Capture.qml: every
 //! screen frozen first (grim), then shown dimmed with the area you drag lit; a bar at the bottom:
-//! photo or video, an area or a whole screen, then Save, Copy, Edit, Text (tesseract), QR code
-//! (zbarimg) or Record. Keys: Enter saves (or records, or edits when it was opened to edit), Ctrl+C
-//! copies, E edits, T reads the text, Q a QR code, Tab photo/video, F the whole screen, Esc
-//! cancels. The picture is cut from what was frozen, so it's what you saw when you pressed Print.
+//! photo or video, an area or a whole screen, then Save, Copy, Edit, Text (reader.rs), Translate
+//! (translate.rs), QR code (zbarimg) or Record. Keys: Enter saves (or records, or edits when it was
+//! opened to edit), Ctrl+C copies, E edits, T reads the text, L translates it, Q a QR code, Tab
+//! photo/video, F the whole screen, Esc cancels. The picture is cut from what was frozen, so it's
+//! what you saw when you pressed Print. Translate stays: the translation over the picture, which
+//! Save, Copy, Edit and Pin then take as it's shown.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -70,7 +72,40 @@ pub enum Kind { Photo, Video }
 pub enum Mode { Region, Screen }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Photo, Video, Region, Screen, Save, Copy, Edit, Pin, Text, Qr, Record, Close }
+pub enum Hit { Photo, Video, Region, Screen, Save, Copy, Edit, Pin, Text, Qr, Record, Close,
+    /// the text translated over the picture; that and the picture as it was, in turn; the list of
+    /// languages, and one of them; the list's own box
+    Translate, Flip, Langs, To(usize), Nothing }
+
+/// the area's text translated
+pub struct Tr {
+    /// which one (an answer to another is dropped)
+    pub id: u64,
+    pub state: TrState,
+    pub lines: Vec<crate::reader::Line>,
+    /// translated, and waiting for a font with its letters (Japanese, say) before it's drawn in
+    pub waiting: Option<(Vec<crate::translate::Block>, Vec<String>)>,
+    pub from: String, pub to: String,
+    /// the translation as text, a line for each block
+    pub text: String,
+    /// the picture with it drawn in (red first), and blue first as the screen takes it
+    pub img: Option<(Pixmap, Vec<u8>)>,
+    /// the translation shown, not the picture as it was
+    pub shown: bool,
+    pub since: std::time::Instant,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum TrState { Busy(String), Failed(String), Done }
+
+impl Tr {
+    /// how far the translation has come in (0 to 1)
+    fn k(&self) -> f32 {
+        if !crate::draw::animations_on() { return 1.0; }
+        let d = crate::draw::ms(260.0);
+        if d <= 0.0 { 1.0 } else { let x = (self.since.elapsed().as_secs_f32() / d).min(1.0); 1.0 - (1.0 - x).powi(3) }
+    }
+    pub fn moving(&self) -> bool { matches!(self.state, TrState::Busy(_)) || self.k() < 1.0 }
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Drag { New(f32, f32), Move(f32, f32) }
@@ -90,6 +125,11 @@ pub struct Cap {
     pub focused: String,
     /// the tools switched on (Settings → Screenshots; Save is always there)
     pub tools: Vec<String>,
+    /// the area's text translated (Translate pressed), and its list of languages open
+    pub tr: Option<Tr>,
+    pub langs: bool,
+    /// drawn again and again by a timer just now (working, or coming in)
+    pub ticking: bool,
 }
 
 impl Cap {
@@ -103,6 +143,9 @@ impl Cap {
 
     /// a press on `screen` at (x, y) logical, not on the bar
     pub fn press(&mut self, screen: &str, x: f32, y: f32) {
+        // (the list of languages open: it closes, nothing else. Else another area: the translation goes)
+        if std::mem::take(&mut self.langs) { return; }
+        self.tr = None;
         if self.mode == Mode::Screen { self.screen = screen.into(); self.sel = None; return; }
         if self.screen == screen {
             if let Some(s) = self.sel {
@@ -139,8 +182,14 @@ impl Cap {
 
     pub fn release(&mut self) { self.drag = None; }
 
-    /// the area cut out of the frozen screen (its pixels: a screen scaled 2× gives twice as many)
+    /// the area's picture as it's shown: with its translation while that's on it
     pub fn crop(&self) -> Option<Pixmap> {
+        if let Some((px, _)) = self.tr.as_ref().filter(|t| t.shown).and_then(|t| t.img.as_ref()) { return Some(px.clone()); }
+        self.crop_plain()
+    }
+
+    /// the area cut out of the frozen screen (its pixels: a screen scaled 2× gives twice as many)
+    pub fn crop_plain(&self) -> Option<Pixmap> {
         let (f, a) = self.area()?;
         let k = f.px.width() as f32 / f.logical.0.max(1) as f32;
         let (x, y) = ((a[0] * k).round() as i32, (a[1] * k).round() as i32);
@@ -166,7 +215,7 @@ fn alpha_to(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.
 /// to the pill's shape. Its fill is a few per cent there (the glass carries it), and the overlay
 /// has none of the menus' glass: the bar was see-through, the dock's icons sharp under its buttons.
 /// (shrunk 8 times, blurred, drawn back: cheap enough for every frame of a drag)
-fn frost(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
+fn frost(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, tint: tiny_skia::Color) {
     use tiny_skia::{FilterQuality, Mask};
     let (pw, ph) = (pm.width() as i32, pm.height() as i32);
     let (x0, y0) = ((x.floor() as i32).clamp(0, pw), (y.floor() as i32).clamp(0, ph));
@@ -188,6 +237,9 @@ fn frost(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
     let Some(mut small) = Pixmap::new(sw, sh) else { return };
     small.draw_pixmap(0, 0, region.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(1.0 / k, 1.0 / k), None);
     crate::lock::blur(small.data_mut(), sw as usize, sh as usize, 2, 2);
+    // (and toned towards the panels' colour: over a white page the glass was white, and so were the
+    // words on it)
+    if let Some(all) = tiny_skia::Rect::from_xywh(0.0, 0.0, sw as f32, sh as f32) { let mut p = tiny_skia::Paint::default(); p.set_color(alpha_to(tint, 0.58)); small.fill_rect(all, &p, Transform::identity(), None); }
     let Some(mut mask) = Mask::new(pw as u32, ph as u32) else { return };
     crate::draw::pill_mask(&mut mask, x, y, w, h, r);
     pm.draw_pixmap(0, 0, small.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, x0 as f32, y0 as f32), Some(&mask));
@@ -224,7 +276,30 @@ impl Cap {
         let here = self.screen == name;
         let bar_here = if self.screen.is_empty() { self.focused == name } else { here };
         if !here && !bar_here { return "idle".into(); }
-        format!("{here} {bar_here} {:?} {:?} {:?} {:?} {:?} {} {}", self.sel, self.mode, self.kind, self.hover, self.drag.is_some(), self.edit, self.screen)
+        let tr = self.tr.as_ref().map(|t| format!("{} {:?} {} {} {}", t.id, t.state, t.shown, t.to, if t.moving() { t.since.elapsed().as_millis() } else { 0 }));
+        format!("{here} {bar_here} {:?} {:?} {:?} {:?} {:?} {} {} {tr:?} {}", self.sel, self.mode, self.kind, self.hover, self.drag.is_some(), self.edit, self.screen, self.langs)
+    }
+}
+
+/// a picture (blue first) laid on the screen's buffer at `at`, `z` times its size, as strong as `k`
+#[allow(clippy::too_many_arguments)]
+fn lay(canvas: &mut [u8], w: u32, h: u32, at: (f32, f32), z: f32, px: &[u8], pw: u32, ph: u32, k: f32) {
+    let (x0, y0) = (at.0.round() as i32, at.1.round() as i32);
+    let (dw, dh) = ((pw as f32 * z).round() as i32, (ph as f32 * z).round() as i32);
+    let k = (k.clamp(0.0, 1.0) * 256.0) as u32;
+    for y in y0.max(0)..(y0 + dh).min(h as i32) {
+        let sy = (((y - y0) as f32 + 0.5) / z) as u32;
+        let from = (sy.min(ph - 1) * pw * 4) as usize;
+        let row = &px[from..from + (pw * 4) as usize];
+        let (a, b) = (x0.max(0), (x0 + dw).min(w as i32));
+        if a >= b { continue; }
+        let o = ((y as u32 * w + a as u32) * 4) as usize;
+        let out = &mut canvas[o..o + ((b - a) * 4) as usize];
+        if k >= 256 && (z - 1.0).abs() < 0.001 { let i = ((a - x0) * 4) as usize; let n = out.len().min(row.len() - i); out[..n].copy_from_slice(&row[i..i + n]); continue; }
+        for (n, d) in out.chunks_exact_mut(4).enumerate() {
+            let sx = ((((a - x0) as f32 + n as f32 + 0.5) / z) as u32).min(pw - 1) as usize * 4;
+            for c in 0..3 { d[c] = ((row[sx + c] as u32 * k + d[c] as u32 * (256 - k)) >> 8) as u8; }
+        }
     }
 }
 
@@ -244,6 +319,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
             }
         }
         _ => canvas.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[0, 0, 0, 255])),
+    }
+    // its translation over it, coming in (and the other way when the picture as it was is asked for)
+    if let Some((tr, (img, bgr))) = cap.tr.as_ref().filter(|_| here).and_then(|t| Some((t, t.img.as_ref()?))) {
+        let k = if tr.shown { tr.k() } else { 1.0 - tr.k() };
+        let ks = cap.frozen.iter().find(|f| f.name == name).map_or(s, |f| f.px.width() as f32 / f.logical.0.max(1) as f32);
+        if let Some(a) = hole.filter(|_| k > 0.0) { lay(canvas, w, h, (a[0] * s, a[1] * s), s / ks, bgr, img.width(), img.height(), k); }
     }
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
     let c = &p.colors;
@@ -267,7 +348,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
                 let t = format!("{} × {}", r[2].round(), r[3].round());
                 let tw = p.width(&t, 11.0 * s) / s + 16.0;
                 let ty = if r[1] > 34.0 { r[1] - 30.0 } else { r[1] + r[3] + 6.0 };
-                if crate::draw::look().liquid { frost(&mut pm, r[0] * s, ty * s, tw * s, 24.0 * s, 12.0 * s); }
+                if crate::draw::look().liquid { frost(&mut pm, r[0] * s, ty * s, tw * s, 24.0 * s, 12.0 * s, frame); }
                 Painter::pill(&mut pm, r[0] * s, ty * s, tw * s, 24.0 * s, 12.0 * s, frame);
                 p.text_k(&mut pm, &t, (r[0] + 8.0) * s, (ty + 12.0) * s, 11.0 * s, text, 5);
             } else {
@@ -276,6 +357,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
             }
         }
         _ => {}
+    }
+    // (being read: a band of light going down it)
+    if let (Some(r), Some(t)) = (hole, cap.tr.as_ref().filter(|t| matches!(t.state, TrState::Busy(_)) && crate::draw::animations_on())) {
+        let turn = (t.since.elapsed().as_secs_f32() / 1.5).fract();
+        let band = (r[3] * 0.3).clamp(12.0, 90.0);
+        let top = r[1] - band + (r[3] + band) * turn;
+        let n = 24;
+        for i in 0..n {
+            let (a, b) = (top + band * i as f32 / n as f32, top + band * (i + 1) as f32 / n as f32);
+            let (a, b) = (a.max(r[1]), b.min(r[1] + r[3]));
+            if b > a { let k = (i as f32 + 0.5) / n as f32; Painter::pill_plain(&mut pm, r[0] * s, (a * s).round(), r[2] * s, (b * s).round() - (a * s).round(), 0.0, alpha(accent, 0.34 * k * k)); }
+        }
     }
     // the bar: on the area's screen, else the focused one
     let bar_here = if cap.screen.is_empty() { cap.focused == name } else { here };
@@ -288,8 +381,16 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
         // (opened to edit: Edit is there, whatever the setting)
         if on("edit") || cap.edit { t.push((Hit::Edit, "edit", "Edit", if cap.edit { "Enter" } else { "E" }, cap.edit)); }
         if on("pin") { t.push((Hit::Pin, "push_pin", "Pin", "P", false)); }
-        if on("text") && which("tesseract") { t.push((Hit::Text, "document_scanner", "Text", "T", false)); }
-        if on("qr") && which("zbarimg") { t.push((Hit::Qr, "qr_code_scanner", "QR code", "Q", false)); }
+        let reads = cfg!(feature = "reader") || which("tesseract");
+        let done = cap.tr.as_ref().is_some_and(|t| t.state == TrState::Done);
+        if done {
+            t.push((Hit::Text, "content_paste", "Copy text", "T", false));
+            t.push(if cap.tr.as_ref().is_some_and(|t| t.shown) { (Hit::Flip, "image", "Original", "O", false) } else { (Hit::Flip, "translate", "Translation", "O", false) });
+            t.push((Hit::Langs, "language", "Language", "L", false));
+        }
+        if !done && on("text") && reads { t.push((Hit::Text, "document_scanner", "Text", "T", false)); }
+        if !done && on("translate") && reads { t.push((Hit::Translate, "translate", "Translate", "L", false)); }
+        if !done && on("qr") && which("zbarimg") { t.push((Hit::Qr, "qr_code_scanner", "QR code", "Q", false)); }
         t
     } else { vec![(Hit::Record, "radio_button_checked", "Record", "Enter", true)] };
     let seg_w = 200.0;
@@ -298,14 +399,33 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
     let bh = 78.0;
     let (bx, by) = ((lw - bw) / 2.0, lh - 36.0 - bh);
     let glassy = crate::draw::look().liquid;
-    if glassy { frost(&mut pm, bx * s, by * s, bw * s, bh * s, 20.0 * s); }
+    if glassy { frost(&mut pm, bx * s, by * s, bw * s, bh * s, 20.0 * s, frame); }
     Painter::pill(&mut pm, bx * s, by * s, bw * s, bh * s, 20.0 * s, frame);
     // the hint over it
-    let hint = if cap.mode == Mode::Screen { "Click a screen" } else { "Drag to pick an area   ·   F for the whole screen   ·   Esc to cancel" };
-    let hw = p.width(hint, 11.5 * s) / s + 24.0;
-    if glassy { frost(&mut pm, ((lw - hw) / 2.0) * s, (by - 40.0) * s, hw * s, 30.0 * s, 15.0 * s); }
+    // (while it's translated: how that goes, or from what to what)
+    let said = cap.tr.as_ref().map(|t| match &t.state {
+        TrState::Busy(n) => n.clone(),
+        TrState::Failed(n) => format!("{n}   ·   {}", crate::i18n::tr("Esc to go back")),
+        TrState::Done if t.from == t.to => format!("{}   ·   {}", crate::i18n::trf("Already in {}", &[&crate::translate::name(&t.to)]), crate::i18n::tr("Esc to go back")),
+        TrState::Done => format!("{} → {}   ·   {}", if t.from.is_empty() { "?".into() } else { crate::translate::name(&t.from) }, crate::translate::name(&t.to), crate::i18n::tr("Esc to go back")),
+    });
+    let busy = cap.tr.as_ref().is_some_and(|t| matches!(t.state, TrState::Busy(_)));
+    let hint = said.as_deref().unwrap_or(if cap.mode == Mode::Screen { "Click a screen" } else { "Drag to pick an area   ·   F for the whole screen   ·   Esc to cancel" });
+    let turn = if busy { 20.0 } else { 0.0 };
+    let hw = p.width(hint, 11.5 * s) / s + 24.0 + turn;
+    if glassy { frost(&mut pm, ((lw - hw) / 2.0) * s, (by - 40.0) * s, hw * s, 30.0 * s, 15.0 * s, frame); }
     Painter::pill(&mut pm, ((lw - hw) / 2.0) * s, (by - 40.0) * s, hw * s, 30.0 * s, 15.0 * s, frame);
-    p.text_k(&mut pm, hint, ((lw - hw) / 2.0 + 12.0) * s, (by - 25.0) * s, 11.5 * s, text, 0);
+    p.text_k(&mut pm, hint, ((lw - hw) / 2.0 + 12.0 + turn) * s, (by - 25.0) * s, 11.5 * s, text, 0);
+    if busy {
+        // (a dot of light going round)
+        let at = cap.tr.as_ref().map_or(0.0, |t| t.since.elapsed().as_secs_f32() * 1.1);
+        for i in 0..8 {
+            let a = i as f32 / 8.0 * std::f32::consts::TAU;
+            let k = 1.0 - (at - i as f32 / 8.0).rem_euclid(1.0);
+            let (cx, cy) = ((lw - hw) / 2.0 + 18.0 + a.sin() * 5.5, by - 25.0 - a.cos() * 5.5);
+            Painter::pill_plain(&mut pm, (cx - 1.4) * s, (cy - 1.4) * s, 2.8 * s, 2.8 * s, 1.4 * s, alpha(accent, 0.2 + 0.8 * k * k));
+        }
+    }
     // photo / video, an area / a screen
     let mut x = bx + 10.0;
     for (row, opts) in [(0usize, [(Hit::Photo, "Photo", photo), (Hit::Video, "Video", !photo)]), (1, [(Hit::Region, "Area", cap.mode == Mode::Region), (Hit::Screen, "Screen", cap.mode == Mode::Screen)])] {
@@ -347,7 +467,36 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
     Painter::pill(&mut pm, x * s, (by + 16.0) * s, 46.0 * s, 46.0 * s, 23.0 * s, if cap.hover == Some(Hit::Close) { high } else { tiny_skia::Color::TRANSPARENT });
     glyph_f(p, &mut pm, "close", x + 23.0, by + 39.0, 22.0, text, s, false);
     hits.push((x, by + 16.0, 46.0, 46.0, Hit::Close));
+    if cap.langs { lang_list(p, &mut pm, s, (lw, by), cap, &mut hits); }
     hits
+}
+
+/// the languages to translate to, over the bar: four columns, the one in use filled
+fn lang_list(p: &mut Painter, pm: &mut PixmapMut, s: f32, (lw, by): (f32, f32), cap: &Cap, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    let c = &p.colors;
+    let (accent, text, frame) = (c.accent, c.text, c.frame());
+    let on_accent = c.m("on_primary", (0, 0, 0), 1.0);
+    let cols = ((lw - 60.0) / 160.0).floor().clamp(2.0, 5.0) as usize;
+    let n = crate::translate::TO.len();
+    let per = n.div_ceil(cols);
+    let (cw, ch) = (152.0, if by > per as f32 * 32.0 + 90.0 { 32.0 } else { 26.0 });
+    let (w, h) = (cols as f32 * cw + 20.0, per as f32 * ch + 20.0);
+    let (x0, y0) = ((lw - w) / 2.0, (by - 52.0 - h).max(8.0));
+    if crate::draw::look().liquid { frost(pm, x0 * s, y0 * s, w * s, h * s, 18.0 * s, frame); }
+    Painter::pill(pm, x0 * s, y0 * s, w * s, h * s, 18.0 * s, frame);
+    let now = cap.tr.as_ref().map(|t| t.to.clone()).unwrap_or_default();
+    // (put first: found before the area and the bar under it, the gaps between its rows too)
+    let mut mine = Vec::new();
+    for (i, l) in crate::translate::TO.iter().enumerate() {
+        let (x, y) = (x0 + 10.0 + (i / per) as f32 * cw, y0 + 10.0 + (i % per) as f32 * ch);
+        let on = l.0 == now;
+        if on { Painter::pill(pm, (x + 1.0) * s, (y + 1.0) * s, (cw - 2.0) * s, (ch - 2.0) * s, 9.0 * s, accent); }
+        else if cap.hover == Some(Hit::To(i)) { Painter::pill(pm, (x + 1.0) * s, (y + 1.0) * s, (cw - 2.0) * s, (ch - 2.0) * s, 9.0 * s, alpha(text, 0.12)); }
+        crate::i18n::as_it_is(|| p.text_k(pm, l.1, (x + 12.0) * s, (y + ch / 2.0) * s, 12.0 * s, if on { on_accent } else { text }, if on { 5 } else { 0 }));
+        mine.push((x, y, cw, ch, Hit::To(i)));
+    }
+    mine.push((x0, y0, w, h, Hit::Nothing));
+    hits.splice(0..0, mine);
 }
 
 fn which(cmd: &str) -> bool {
@@ -356,6 +505,15 @@ fn which(cmd: &str) -> bool {
     static ZBAR: OnceLock<bool> = OnceLock::new();
     let look = || Command::new("sh").args(["-c", &format!("command -v {cmd}")]).stdout(Stdio::null()).status().is_ok_and(|s| s.success());
     match cmd { "tesseract" => *TESS.get_or_init(look), "zbarimg" => *ZBAR.get_or_init(look), _ => look() }
+}
+
+/// words copied (the translation), said by a notification
+pub fn copy_words(t: String) {
+    std::thread::spawn(move || {
+        let ok = Command::new("sh").args(["-c", "printf '%s' \"$1\" | wl-copy", "_", &t]).status().is_ok_and(|s| s.success());
+        let (title, icon) = if ok { ("Text copied", "document-scanner") } else { ("Couldn't copy the text", "dialog-error") };
+        crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", icon, title, &crate::secure::cap(t, 160)]).spawn());
+    });
 }
 
 /// where screenshots go (niri's screenshot-path's folder, else ~/Pictures/Screenshots), and the format
@@ -508,7 +666,7 @@ fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<String>, te
                     let copied = copy_on_save && copy(&t);
                     let home = std::env::var("HOME").unwrap_or_default();
                     if preview { card(&out, true, &shot); }
-                    else { notify("Screenshot saved", &format!("{}In {}", if copied { "Copied too. " } else if copy_on_save { "Not copied: the clipboard didn't take it. " } else { "" }, dir.replacen(&home, "~", 1)), &out); }
+                    else { notify("Screenshot saved", &format!("{}{}", if copied { crate::i18n::tr("Copied too.").to_string() + " " } else if copy_on_save { crate::i18n::tr("Not copied: the clipboard didn't take it.").to_string() + " " } else { String::new() }, crate::i18n::trf("In {}", &[&dir.replacen(&home, "~", 1)])), &out); }
                 } else { notify("Couldn't save the screenshot", &dir, "dialog-error"); }
                 if tell { tell_saved(ok); }
             }
@@ -528,16 +686,18 @@ fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<String>, te
                     else { Command::new("swappy").args(["-f", &t, "-o", &out]).status() };
             }
             Hit::Text => {
-                let lang = v["capture"]["ocr"].as_str().unwrap_or("eng").to_string();
-                // (a reader that couldn't start or failed (a language pack missing) says why: it
-                // looked like a picture with no text in it (#74))
-                let r = Command::new("tesseract").args([&t, "-", "-l", &lang]).stderr(Stdio::piped()).output();
-                let why = match &r { Err(_) => Some("tesseract isn't installed".to_string()), Ok(o) if !o.status.success() => Some(String::from_utf8_lossy(&o.stderr).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it failed").trim().to_string()), _ => None };
-                let o = r.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-                if let Some(why) = why { notify("Couldn't read the text", &crate::secure::cap(why, 160), "dialog-error"); }
-                else if o.trim().is_empty() { notify("No text found", "", "document-scanner"); }
-                else if text_copy(&o) { notify("Text copied", &crate::secure::cap(o.trim().to_string(), 160), "document-scanner"); }
-                else { notify("Couldn't copy the text", &crate::secure::cap(o.trim().to_string(), 160), "dialog-error"); }
+                // (the first time, the reader is fetched: said, as it takes a moment)
+                let told = std::cell::Cell::new(false);
+                let say = |_: u32, all: u32| if !told.replace(true) { notify("Getting the text reader", &crate::i18n::trf("{} MB, only this once. The text is copied when it's read", &[&all]), "document-scanner"); };
+                match crate::reader::read(&shot, &say) {
+                    Err(why) => notify("Couldn't read the text", &crate::secure::cap(why, 160), "dialog-error"),
+                    Ok(l) if l.is_empty() => notify("No text found", "", "document-scanner"),
+                    Ok(l) => {
+                        let o = crate::translate::plain(&l);
+                        if text_copy(&o) { notify("Text copied", &crate::secure::cap(o, 160), "document-scanner"); }
+                        else { notify("Couldn't copy the text", &crate::secure::cap(o, 160), "dialog-error"); }
+                    }
+                }
             }
             Hit::Qr => {
                 // (zbarimg: 4 is "none found"; any other failure is said (#74))

@@ -90,9 +90,18 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
     }
 
     fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        // (the one X11 apps find when they drag over a Wayland window (crate::xout): nothing to see)
+        if window.window_id() == crate::xout::WINDOW.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let location = window.geometry().loc;
         let window = WindowElement(Window::new_x11_window(window));
-        self.space.map_element(window, location, true);
+        // (shown, not made the active one: a menu or a tooltip of a game took "active" from the game
+        // itself, and nothing gave it back when it went. Wine games go by it: osu! took itself for
+        // in the background, 30 frames a second, until it was clicked)
+        self.space.map_element(window, location, false);
+        self.menus_over_full();
+        self.restack();
     }
 
     fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
@@ -109,6 +118,14 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         }
         if !window.is_override_redirect() {
             window.set_mapped(false).unwrap();
+        }
+        // (a menu that had the keys, or took X's own focus, is hidden, not destroyed: they go back
+        // to the app's window now, not at the next click)
+        self.focus_heal();
+        if let Some(KeyboardFocusTarget::Window(w)) = self.seat.get_keyboard().and_then(|k| k.current_focus()) {
+            if let Some(x) = w.x11_surface().filter(|x| **x != window) {
+                x.take_input_focus();
+            }
         }
     }
 

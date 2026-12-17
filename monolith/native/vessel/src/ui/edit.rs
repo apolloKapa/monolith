@@ -64,6 +64,10 @@ pub struct EditDialog {
     dialogs: Vec<Dialog<EditDialog>>,
     covers: Option<CoverSearch>,
     focus_name: bool,
+    /// how many more are waiting to be added after this one
+    pub waiting: usize,
+    /// "Skip the others" was clicked
+    pub skip_rest: bool,
 }
 
 impl EditDialog {
@@ -148,6 +152,8 @@ impl EditDialog {
             dialogs: vec![],
             covers: None,
             focus_name: new,
+            waiting: 0,
+            skip_rest: false,
             s,
             e,
         };
@@ -204,11 +210,19 @@ impl EditDialog {
         }
     }
 
-    fn prefix_hint(&self) -> String {
+    /// the prefix with nothing in the field: the one it runs in so far if that's there (renaming it must not
+    /// take its saves away), else the one its name gets
+    fn default_prefix(&self) -> String {
+        if !self.new && self.e.prefix.is_empty() && self.e.runner != "native" {
+            let so_far = runners::prefix_of(&self.e, &self.s);
+            if util::isdir(&so_far) {
+                return so_far;
+            }
+        }
         let mut tmp = self.e.clone();
         tmp.name = if self.name.trim().is_empty() { "game".into() } else { self.name.trim().to_string() };
         tmp.prefix = String::new();
-        format!("{}  (default)", runners::prefix_of(&tmp, &self.s))
+        runners::prefix_of(&tmp, &self.s)
     }
 
     fn exe_changed(&mut self) {
@@ -288,7 +302,7 @@ impl EditDialog {
         }));
     }
 
-    fn set_cover(&mut self, data: Vec<u8>) {
+    pub fn set_cover(&mut self, data: Vec<u8>) {
         if let Some(img) = imaging::decode(&data) {
             self.cover_img = Some(img);
             self.cover_data = Some(data);
@@ -352,7 +366,8 @@ impl EditDialog {
             self.warn("Launch options", &ex.0);
             return false;
         }
-        let e = &mut self.e;
+        // (on a copy: nothing of it counts until it's in the library)
+        let mut e = self.e.clone();
         e.name = name;
         e.exe = exe.clone();
         e.args = self.args.trim().to_string();
@@ -373,24 +388,17 @@ impl EditDialog {
         e.hidden = self.hidden;
         if self.runner != "native" && e.prefix.is_empty() {
             // fixed at creation, so renaming it or changing the prefixes folder later keeps its saves
-            let mut tmp = e.clone();
-            tmp.prefix = String::new();
-            e.prefix = runners::prefix_of(&tmp, &self.s);
+            e.prefix = self.default_prefix();
         }
         let mut cover_err = None;
         if let Some(data) = &self.cover_data {
             match imaging::save_cover(&e.id, data) {
-                Ok(n) => {
-                    let old = std::mem::replace(&mut e.cover, n);
-                    store::remove_file(&store::covers_dir(), &old);
-                }
+                Ok(n) => e.cover = n,
                 Err(x) => cover_err = Some(x),
             }
         } else if self.cover_cleared {
-            store::remove_file(&store::covers_dir(), &e.cover);
             e.cover = String::new();
         }
-        let old_icon = e.icon.clone();
         if self.icon_cleared {
             e.icon = String::new();
         } else if let Some(src) = &self.icon_src {
@@ -404,20 +412,30 @@ impl EditDialog {
         } else if self.new && is_windows(&exe) {
             e.icon = imaging::save_exe_icon(&e.id, &exe);
         }
-        if e.icon != old_icon {
-            store::remove_file(&store::icons_dir(), &old_icon);
-        }
-        store::put_entry(e);
-        shortcuts::refresh_shortcuts(e);
-        if self.desktop != shortcuts::has_shortcut(e, true) {
+        let (old, e) = match store::save_edit(&self.e, &e) {
+            Ok(x) => x,
+            Err(ex) => {
+                // the pictures it has stay, the ones just made for it go
+                for (folder, new, old) in [(store::covers_dir(), &e.cover, &self.e.cover), (store::icons_dir(), &e.icon, &self.e.icon)] {
+                    if new != old {
+                        store::remove_file(&folder, new);
+                    }
+                }
+                self.warn("Couldn't save it", &format!("{}.\n\nNothing was changed.", util::cap_first(&ex)));
+                return false;
+            }
+        };
+        shortcuts::pictures_changed(&old, &e);
+        if self.desktop != shortcuts::has_shortcut(&e, true) {
             if self.desktop {
-                if let Err(x) = shortcuts::make_shortcut(e, true) {
+                if let Err(x) = shortcuts::make_shortcut(&e, true) {
                     eprintln!("vessel: couldn't make the desktop shortcut: {x}");
                 }
             } else {
-                shortcuts::remove_shortcut(e, true);
+                shortcuts::remove_shortcut(&e, true);
             }
         }
+        self.e = e;
         if let Some(x) = cover_err {
             eprintln!("vessel: the cover couldn't be saved: {x}");
         }
@@ -461,6 +479,13 @@ impl EditDialog {
                     }
                     if Btn::new("Cancel").min_width(80.0).show(ui, t).clicked() {
                         out = Some(false);
+                    }
+                    if self.waiting > 0 {
+                        let text = if self.waiting == 1 { "Skip the other one".to_string() } else { format!("Skip the other {}", self.waiting) };
+                        if Btn::new(text).tip("They come after this one; this leaves them out").show(ui, t).clicked() {
+                            self.skip_rest = true;
+                            self.waiting = 0;
+                        }
                     }
                 });
             });
@@ -537,7 +562,7 @@ impl EditDialog {
 
     fn form(&mut self, ui: &mut egui::Ui, t: &Theme) {
         let ctx = ui.ctx().clone();
-        let lw = 118.0;
+        let lw = if ui.available_width() < 420.0 { 0.0 } else { 118.0 };
         let full = f32::INFINITY;
         form_row(ui, t, lw, "Name", |ui| {
             let r = ui.add(field(&mut self.name, "Name").desired_width(full));
@@ -598,7 +623,7 @@ impl EditDialog {
                         }
                     });
             });
-            let hint = self.prefix_hint();
+            let hint = format!("{}  (default)", self.default_prefix());
             let mut browse = false;
             form_row(ui, t, lw, "Prefix", |ui| {
                 ui.horizontal(|ui| {
@@ -661,5 +686,68 @@ impl EditDialog {
                 ui.end_row();
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::scratch;
+
+    #[test]
+    fn renaming_keeps_the_saves() {
+        let h = scratch::home();
+        let exe = scratch::put(&join(&h.dir, "g/g.exe"), "MZ");
+        let root = store::settings().prefix_root;
+        // a game from an older Run window: no prefix written down, its saves under its old name
+        let e = Entry { id: "a".into(), name: "Old name".into(), exe, runner: "proton".into(), ..Entry::new() };
+        store::put_entry(&e).unwrap();
+        std::fs::create_dir_all(join(&root, "old-name")).unwrap();
+        let mut d = EditDialog::new(Some(e.clone()), "", "", None, "");
+        d.name = "New name".into();
+        assert!(d.save());
+        let now = store::get_entry("a").unwrap();
+        assert_eq!((now.name.as_str(), now.prefix), ("New name", join(&root, "old-name")));
+        // one that never ran has nothing to keep: its new name's
+        store::put_entry(&Entry { id: "b".into(), name: "Fresh".into(), ..e.clone() }).unwrap();
+        let mut d = EditDialog::new(store::get_entry("b"), "", "", None, "");
+        d.name = "Fresher".into();
+        assert!(d.save());
+        assert_eq!(store::get_entry("b").unwrap().prefix, join(&root, "fresher"));
+    }
+
+    #[test]
+    fn saving_keeps_what_happened_meanwhile() {
+        let _h = scratch::home();
+        let e = Entry { id: "a".into(), name: "A".into(), exe: "sh".into(), ..Entry::new() };
+        store::put_entry(&e).unwrap();
+        let mut d = EditDialog::new(store::get_entry("a"), "", "", None, "");
+        store::add_playtime("a", 600.0);
+        d.name = "B".into();
+        assert!(d.save());
+        let now = store::get_entry("a").unwrap();
+        assert_eq!((now.name.as_str(), now.playtime, now.last_played > 0), ("B", 600, true));
+    }
+
+    #[test]
+    fn a_save_that_fails_keeps_the_pictures() {
+        let _h = scratch::home();
+        let mut png = std::io::Cursor::new(Vec::new());
+        RgbaImage::new(4, 6).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        let cover = imaging::save_cover("a", &png).unwrap();
+        let e = Entry { id: "a".into(), name: "A".into(), exe: "sh".into(), cover: cover.clone(), ..Entry::new() };
+        store::put_entry(&e).unwrap();
+        let good = std::fs::read(store::library_file()).unwrap();
+        std::fs::write(store::library_file(), "[{").unwrap();
+        let mut d = EditDialog::new(Some(e), "", "", None, "");
+        d.set_cover(png);
+        assert!(!d.save() && d.dialogs.len() == 1);
+        assert_eq!(util::listdir(&store::covers_dir()), [cover.clone()]);
+        // and once it can be saved, the new one takes its place
+        std::fs::write(store::library_file(), good).unwrap();
+        assert!(d.save());
+        let now = store::get_entry("a").unwrap();
+        assert!(now.cover != cover && util::listdir(&store::covers_dir()) == [now.cover]);
     }
 }

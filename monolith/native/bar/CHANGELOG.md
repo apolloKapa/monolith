@@ -3,6 +3,46 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.0.5 (17 December 2026)
+- Wine games on Bedrock (osu! and others) stay the active app when one of their menus closes. Bedrock told X11 apps the wrong active window and lost it when a menu opened, so a game could take itself for in the background, run at a low frame rate and ignore keys until it was clicked.
+- A fullscreen X11 game's own menus and tooltips are drawn over it on Bedrock. They took the clicks but couldn't be seen.
+- Bedrock goes before other programs for the processor, where the system allows it, so a big build or a loading game doesn't make the desktop stutter. `BEDROCK_NO_PRIORITY=1` turns it off.
+- A whiteboard, on the whole screen or as a board in the middle: `monolith whiteboard` (for a key of yours), the big button on Quick access's Draw, the desktop's right-click menu once you add it there, or Settings → Desktop → Whiteboard. Pen, highlighter, line, arrow, rectangle, ellipse, text, numbered marks, eraser; colours and one of your own, thickness, fills, dashed and dotted lines, round corners. Select things to move, resize, recolour, copy, put in front or behind. On your theme's colours, white or black paper, or over the apps you have open (`monolith whiteboard over`), which can be used meanwhile with the drawing on top. Zoom, grid, snapping, undo, pictures pasted in, copy and save as a picture.
+- Quick access's Draw: pen lines are smooth curves now, and a line is as thick as set however far you zoomed in.
+- The capture menu (Print) has a Translate button (L): the text in the picked area is read, translated and drawn over the picture, in its own place, size and colours. O shows the original, Language (L again) picks another of 35 languages, Copy text (T) copies the translation, and Save, Copy, Edit and Pin take the translated picture. The text goes to Google's translator, never the picture; Settings → Screenshots can use an Ollama model on this PC instead, and picks the language (the shell's own unless you choose).
+- Text in the capture menu reads games, coloured and outlined letters, and far more languages: Latin letters, Chinese, Japanese, Korean, Cyrillic, Greek, Arabic, Hindi and Thai, mixed too, without a language to pick. The reader is fetched the first time (31 MB, and 8 to 13 MB for each further script, which can be switched off); until now it was tesseract with the languages you had installed.
+- Empty workspace squares and the battery's cell look no longer show the wallpaper through the bar.
+- Opening a file whose app is already running (FeatherPad and other apps that run only once) goes to that app's window, on whichever workspace or screen it is. It opened there out of sight, so a double-click in Strata, or Open with, seemed to do nothing. Strata now tells the app that your click opened it, and Bedrock goes to a window that asks with that; links clicked in one app go to your browser's window the same way. An app still can't come forward by itself.
+- Files dragged from Strata or any other Wayland app can be dropped on X11 apps on Bedrock: a game or folder onto Vessel, say. Nothing happened before.
+- The other way round as well: files and text dragged from an X11 app can be dropped on Strata and any other Wayland app on Bedrock.
+- Every language was read through again. Greek, Czech, Romanian and Ukrainian had many broken or wrong words, and some labels meant something else. Descriptions, headings and shortcut names that stayed in English are translated now.
+- Strata has a Collection: put files and folders from different places in it (right-click → Put in the collection, Ctrl+G, or drop them on it in the side bar), then copy or compress all of it in one go. They stay where they are. Names that come twice are said before it starts, and each gets its own number. It stays until you empty it.
+- Strata: copying two files of the same name from different folders with "Replace" keeps both. The second replaced the first one just copied.
+- Strata: the time left is right from the start of a short copy. It read far too high.
+- Strata's progress window, menus and dialogs open and close with an animation, "More details" unfolds, and a second job slides in. They follow the shell's animation speed, and stay still with animations off.
+- Strata: copying on the same Btrfs or XFS drive is instant and takes no extra space, however big the file. Making a .tar.gz uses every core (a 217 MB folder: 0.6 s, it took 4.8).
+- Strata: messages at the bottom step aside for the progress window. They lay over its buttons.
+- Settings → Fastfetch: the preview shows every logo you picked. The fourth was cut off.
+- Vessel fits a narrow window: its tabs and buttons go on two rows, and Add and Settings put each name above its box.
+- Bar → Layout & modules → Workspaces has a new style, Stars: four-pointed stars, a big bright one for the workspace you're on. It follows the switching animation you picked: a shooting star with Worm, a spin with Slide, Bouncy and Hop, a twinkle with Grow.
+- Strata can be the "open" and "save" window of your other apps, browsers too, in place of the GTK one: Strata's Settings → Files → "Apps open and save files in Strata". It asks before it replaces a file, never runs anything, shows folders you can't write to as such, and the old window steps in if Strata can't start. It counts from the next login.
+- Bedrock: a fullscreen window sent to another workspace slides all the way off the screen. It stopped two thirds along and vanished.
+- Bedrock: dialogs that say which window they belong to float over it in the tiling layouts, at their own size.
+- Bedrock, dragging between Wayland and X11 apps: big data goes through whole, a slow app no longer holds up or loses a drop, and the copy pointer goes away over a window that doesn't take it.
+- Bedrock, screen recording: on a turned screen the right part of the picture is refreshed, two captured areas no longer slow each other down, and a display change that is refused puts every screen back as it was.
+- Strata, Git: files with conflict marks can't be staged or committed by accident, names with * or ? in them only mean themselves, and restoring a rename restores both names.
+- Strata: a file being moved over another can't be lost when the last step fails, files that couldn't be copied are named, and very long names can be copied and replaced.
+- Strata: stars and the Collection follow files into a folder that is merged, and files that only can't be reached for now stay in the Collection.
+- Strata: Compare says "not compared" for a file it couldn't read, and follows the filter. Renaming many files leaves unchanged names alone and skips camera dates that can't exist.
+- Vessel never replaces your game list when it can't read it: it says what's wrong, keeps the damaged file and can bring back the last good copy.
+- Vessel: adding files to a game can't empty the ones already there, and removing a game deletes its cover, shortcuts and saves only once it is off the list and nothing else uses them.
+- Vessel: renaming a game or moving the prefixes folder keeps its saves. The Proton you pick stays picked, and a download that breaks off leaves no broken version behind.
+- Vessel: drop as many games, folders and archives as you like. It goes through all of them, and asks which game a picture is for when it isn't sure.
+- Convert widget: takes any number of files or links, keeps the running one at the top with its Cancel button, and has pages and Cancel all. A cancelled file no longer turns up later.
+- Screen time: a daily goal picked in the widget editor counts again, the average counts days without use, and a warning comes once a day even after a restart.
+- Lyrics: ones you pick yourself stay, the live or long version of a song gets its own, and the start of a line is no longer missing.
+- Arrows pointing up, and a dozen icons in Settings, were drawn as an "i".
+
 ## 8.0.4 (17 December 2026)
 - New widget, Download: paste a link (or drop one from your browser) from YouTube, TikTok, X, Instagram or any other site yt-dlp knows, pick Sound or Video, the format (MP3, M4A, Opus, OGG, FLAC, WAV; MP4, WebM, MKV, MOV) and how good (96 to 320 kbps; 360p to 4K, or the best there is), and press Download. It's saved in Downloads, with how far it is and a Cancel on the widget; nothing is ever written over. In Settings → Widgets under Media.
 - Vessel, the launcher for games and apps outside Steam, is part of Monolith: Settings → Extras → Software installs, updates, opens and removes it (`monolith vessel install`), and it follows your theme's colours, style and roundness as Strata does. A library you already had is kept.

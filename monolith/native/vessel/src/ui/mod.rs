@@ -897,8 +897,18 @@ pub fn search_glyph(p: &egui::Painter, c: egui::Pos2, size: f32, color: Color32)
 }
 
 /// a form row: the label right-aligned in a column `label_w` wide, then the contents (the label is centred
-/// on the row's height, measured the frame before)
+/// on the row's height, measured the frame before); with `label_w` 0 the label goes above them
 pub fn form_row<R>(ui: &mut Ui, t: &Theme, label_w: f32, text: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if label_w <= 0.0 {
+        // (a narrow window: the label above, so the row has all the width there is)
+        return ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            if !text.is_empty() {
+                label(ui, text, body(12.5), t.muted);
+            }
+            add(ui)
+        }).inner;
+    }
     let id = ui.next_auto_id().with("form-row");
     let h: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(30.0);
     let (out, used) = ui.horizontal_top(|ui| {

@@ -30,6 +30,10 @@ zune-jpeg = "0.5.15"
 # (wallpapers decoded at the size they're shown: its decoder scales by 1/2, 1/4 or 1/8 while it reads,
 # so a 24-megapixel photo for a full-HD screen never exists whole in memory)
 jpeg-decoder = { version = "0.3.2", default-features = false }
+# (the capture menu's text reader: runs PaddleOCR's models. It needs Rust 1.94, the rest of the shell
+# an older one: the installer leaves this feature out there, and tesseract reads instead)
+rten = { version = "0.28", optional = true }
+rten-tensor = { version = "0.28", optional = true }
 
 [profile.release]
 opt-level = 3
@@ -39,6 +43,8 @@ panic = "abort"
 strip = true
 
 [features]
+default = ["reader"]
+reader = ["dep:rten", "dep:rten-tensor"]
 # test builds only: the lock screen checks what's typed against a fixed word instead of PAM
 # (a wrong password in a test would count towards the account's lockout)
 locktest = []

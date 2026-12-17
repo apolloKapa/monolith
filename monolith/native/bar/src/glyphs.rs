@@ -97,6 +97,7 @@ static ICONS: &[(&str, u32)] = &[
     ("brightness_high", 0xe1ac),
     ("brightness_low", 0xe1ad),
     ("brightness_medium", 0xe1ae),
+    ("broken_image", 0xe3ad),
     ("browser_not_supported", 0xe4f7),
     ("bubble", 0xef83),
     ("bubble_chart", 0xe6dd),
@@ -141,6 +142,7 @@ static ICONS: &[(&str, u32)] = &[
     ("code", 0xe86f),
     ("coffee", 0xefef),
     ("color_lens", 0xe3b7),
+    ("colorize", 0xe3b8),
     ("colors", 0xe997),
     ("comment", 0xe0b9),
     ("commit", 0xeaf5),
@@ -199,6 +201,7 @@ static ICONS: &[(&str, u32)] = &[
     ("drag_pan", 0xf71e),
     ("draw", 0xe746),
     ("dropdown", 0xe9a4),
+    ("east", 0xf1df),
     ("edit", 0xe150),
     ("edit_note", 0xe745),
     ("egg", 0xeacc),
@@ -215,10 +218,12 @@ static ICONS: &[(&str, u32)] = &[
     ("euro", 0xea15),
     ("event", 0xe24f),
     ("expand", 0xe94f),
+    ("expand_less", 0xe5ce),
     ("expand_more", 0xe5cf),
     ("eyeglasses", 0xf6ee),
     ("factory", 0xebbc),
     ("fast_forward", 0xe01f),
+    ("favorite", 0xe87d),
     ("fax", 0xead8),
     ("featured_video", 0xe06e),
     ("feedback", 0xe626),
@@ -231,6 +236,7 @@ static ICONS: &[(&str, u32)] = &[
     ("fit_screen", 0xea10),
     ("flag", 0xe153),
     ("flag_filled", 0xe153),
+    ("flare", 0xe3e4),
     ("flight", 0xe539),
     ("flightsmode", 0xe6ca),
     ("flip", 0xe3e8),
@@ -244,6 +250,7 @@ static ICONS: &[(&str, u32)] = &[
     ("format_align_center", 0xe234),
     ("format_color_fill", 0xe23a),
     ("format_color_reset", 0xe23b),
+    ("format_color_text", 0xe23c),
     ("format_list_numbered", 0xe242),
     ("fullscreen", 0xe5d0),
     ("fullscreen_exit", 0xe5d1),
@@ -298,6 +305,7 @@ static ICONS: &[(&str, u32)] = &[
     ("interests", 0xe7c8),
     ("inventory_2", 0xe1a1),
     ("ios_share", 0xe6b8),
+    ("join", 0xeaeb),
     ("joystick", 0xf5ee),
     ("keep", 0xe6aa),
     ("keep_off", 0xe017),
@@ -336,6 +344,7 @@ static ICONS: &[(&str, u32)] = &[
     ("lock_clock", 0xef57),
     ("lock_open", 0xe898),
     ("lock_outline", 0xe88d),
+    ("login", 0xea77),
     ("logout", 0xe9ba),
     ("loop", 0xe028),
     ("luggage", 0xf235),
@@ -489,6 +498,7 @@ static ICONS: &[(&str, u32)] = &[
     ("save", 0xe161),
     ("save_alt", 0xe171),
     ("scale", 0xeb5f),
+    ("scatter_plot", 0xe268),
     ("schedule", 0xe192),
     ("school", 0xe80c),
     ("science", 0xea4b),
@@ -628,6 +638,7 @@ static ICONS: &[(&str, u32)] = &[
     ("view_agenda", 0xe8e9),
     ("view_carousel", 0xe8eb),
     ("view_column", 0xe8ec),
+    ("view_quilt", 0xe8f1),
     ("view_week", 0xe8f3),
     ("visibility", 0xe417),
     ("visibility_off", 0xe8f5),
@@ -645,6 +656,7 @@ static ICONS: &[(&str, u32)] = &[
     ("waves", 0xe176),
     ("waving_hand", 0xe766),
     ("wb_cloudy", 0xe2bd),
+    ("wb_sunny", 0xe430),
     ("wc", 0xe63d),
     ("weather_snowy", 0xe2cd),
     ("web_asset", 0xe069),
@@ -666,4 +678,16 @@ static ICONS: &[(&str, u32)] = &[
 /// an icon by its name (Material Symbols' names: "notifications", "rainy" …)
 pub fn icon(name: &str) -> char {
     ICONS.binary_search_by(|(k, _)| (*k).cmp(name)).ok().and_then(|i| char::from_u32(ICONS[i].1)).unwrap_or('\u{e88e}')
+}
+
+#[cfg(test)]
+mod tests {
+    /// every icon named in the settings is one there is: an unknown one shows as an "i"
+    #[test]
+    fn the_settings_icons_are_known() {
+        assert!(super::ICONS.windows(2).all(|w| w[0].0 < w[1].0), "in order, for the search");
+        let rows = crate::prefs_data::ROWS.iter().chain(crate::prefs::CUSTOM.iter());
+        let missing: Vec<&str> = rows.map(|r| r.icon).filter(|i| !i.is_empty() && super::ICONS.binary_search_by(|(k, _)| (*k).cmp(i)).is_err()).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
 }

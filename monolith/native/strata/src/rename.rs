@@ -3,6 +3,7 @@
 //! before anything happens, with what is wrong with any; done as one step that can be undone.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,6 +106,8 @@ pub enum DateSaid {
     Today,
     /// no capture date, and those are skipped: the name is kept
     Skipped,
+    /// nothing says when: the name is kept (it got today's date (#792))
+    Unknown,
 }
 
 impl DateSaid {
@@ -115,6 +118,7 @@ impl DateSaid {
             DateSaid::FileTime => "file time",
             DateSaid::Today => "today",
             DateSaid::Skipped => "kept: no capture date",
+            DateSaid::Unknown => "kept: no date to read",
         }
     }
 }
@@ -128,7 +132,9 @@ impl Default for Rule {
 fn replace_any_case(s: &str, find: &str, with: &str) -> String {
     // (letter by letter, each lowered on its own: places in the name kept even where lowering
     // changes a letter's length ("İ_PHOTO": "photo" was missed) (#342))
-    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    // (Σ is σ, and ς at a word's end: one letter (#794))
+    let low = |c: char| c.to_lowercase().map(|c| if c == 'ς' { 'σ' } else { c });
+    let same = |a: char, b: char| a == b || low(a).eq(low(b));
     let f: Vec<char> = find.chars().collect();
     if f.is_empty() {
         return s.to_string();
@@ -224,15 +230,23 @@ pub fn new_names_said(paths: &[PathBuf], names: &[String], r: &Rule) -> (Vec<Str
         .map(|p| {
             // (the time as it is, before 1970 too: it went to today (#345))
             let meta = std::fs::metadata(p).ok();
-            let modified = meta.as_ref().map(|m| m.mtime()).unwrap_or(today);
+            // (a link that leads nowhere: the link's own time (#792))
+            let modified = meta.as_ref().map(|m| m.mtime()).or_else(|| std::fs::symlink_metadata(p).ok().map(|m| m.mtime()));
+            let unknown = (String::new(), DateSaid::Unknown);
             let (d, said) = match r.date {
                 DateFrom::Today => (crate::exif::of_secs(today), DateSaid::Today),
-                DateFrom::Modified => (crate::exif::of_secs(modified), DateSaid::FileTime),
+                DateFrom::Modified => match modified {
+                    Some(m) => (crate::exif::of_secs(m), DateSaid::FileTime),
+                    None => return unknown,
+                },
                 DateFrom::Taken => match taken_kept(p, meta.as_ref()) {
                     Some((d, true)) => (d, DateSaid::Taken),
                     _ if r.skip_undated => return (String::new(), DateSaid::Skipped),
                     Some((d, false)) => (d, DateSaid::Written),
-                    None => (crate::exif::of_secs(modified), DateSaid::FileTime),
+                    None => match modified {
+                        Some(m) => (crate::exif::of_secs(m), DateSaid::FileTime),
+                        None => return unknown,
+                    },
                 },
             };
             (crate::exif::format(d, &r.date_format), said)
@@ -243,7 +257,7 @@ pub fn new_names_said(paths: &[PathBuf], names: &[String], r: &Rule) -> (Vec<Str
         .iter()
         .zip(dates.iter().chain(std::iter::repeat(&blank)))
         .map(|(name, (date, said))| {
-            if *said == DateSaid::Skipped {
+            if matches!(said, DateSaid::Skipped | DateSaid::Unknown) {
                 return (name.clone(), Some(*said));
             }
             let (stem, ext) = if r.ext_too { (name.as_str(), "") } else { crate::util::split_ext(name) };
@@ -289,8 +303,21 @@ pub fn new_names(names: &[String], r: &Rule) -> Vec<String> {
         .collect()
 }
 
+/// the new names as the disk has them: one left as it was keeps its own bytes (a name that isn't
+/// text is shown with � in it: renamed to that, and Undo couldn't give it back (#790))
+fn on_disk(paths: &[PathBuf], new: &[String]) -> Vec<OsString> {
+    paths.iter().zip(new).map(|(p, n)| match p.file_name() {
+        Some(old) if old.to_string_lossy() == n.as_str() => old.to_owned(),
+        _ => n.into(),
+    }).collect()
+}
+
 /// what is wrong with each new name (None: fine). `paths` are the things' paths now.
 pub fn problems(paths: &[PathBuf], new: &[String]) -> Vec<Option<String>> {
+    problems_os(paths, &on_disk(paths, new))
+}
+
+fn problems_os(paths: &[PathBuf], new: &[OsString]) -> Vec<Option<String>> {
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut twice: HashSet<PathBuf> = HashSet::new();
     // (the names exactly as shown: a space at an end is part of the name. Trimmed here only,
@@ -303,21 +330,31 @@ pub fn problems(paths: &[PathBuf], new: &[String]) -> Vec<Option<String>> {
         }
     }
     let renamed: HashSet<&PathBuf> = paths.iter().collect();
+    // (the ones that really get another name)
+    let moving: HashSet<&Path> = paths.iter().zip(&targets).filter(|(p, t)| t.as_ref().is_some_and(|t| t != *p)).map(|(p, _)| p.as_path()).collect();
     paths
         .iter()
         .zip(new)
         .zip(&targets)
         .map(|((p, n), t)| {
-            if n.trim().is_empty() {
+            let text = n.to_string_lossy();
+            if text.trim().is_empty() {
                 return Some("no name".into());
             }
-            if n.contains('/') || n == "." || n == ".." {
+            if text.contains('/') || n == "." || n == ".." {
                 return Some("can't have /".into());
             }
             if n.len() > 255 {
                 return Some("too long".into());
             }
             let t = t.as_ref()?;
+            if t != p && n.to_str().is_some_and(|n| n.contains('\u{fffd}')) && p.file_name().is_some_and(|o| o.to_str().is_none()) {
+                return Some("its name has letters that can't be read: rename it on its own".into());
+            }
+            // (its folder goes by another name first, and it wasn't found after that (#791))
+            if t != p && p.ancestors().skip(1).any(|a| moving.contains(a)) {
+                return Some("its folder is renamed too: do that one first".into());
+            }
             if twice.contains(t) {
                 return Some("two get this name".into());
             }
@@ -372,7 +409,12 @@ thread_local! {
 /// …as far as it gets: what was renamed (now, was), even when it then fails, so it can be taken
 /// back (#97)
 pub fn apply_partly(paths: &[PathBuf], new: &[String]) -> (Vec<(PathBuf, PathBuf)>, Option<String>) {
-    if problems(paths, new).iter().any(|p| p.is_some()) {
+    apply_names(paths, &on_disk(paths, new))
+}
+
+/// …given the names themselves (Undo: whatever they were)
+pub fn apply_names(paths: &[PathBuf], new: &[OsString]) -> (Vec<(PathBuf, PathBuf)>, Option<String>) {
+    if problems_os(paths, new).iter().any(|p| p.is_some()) {
         return (Vec::new(), Some("Some of the new names won't do".into()));
     }
     let todo: Vec<(PathBuf, PathBuf)> = paths.iter().zip(new).filter_map(|(p, n)| {
@@ -553,5 +595,70 @@ mod tests {
         apply(&now, &was).unwrap();
         assert_eq!((read("a"), read("b")), ("A".into(), "B".into()));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a name that isn't text: left alone when the rule doesn't change it, and Undo gives the very
+    /// same bytes back (#790)
+    #[test]
+    fn a_name_that_isnt_text_is_kept() {
+        use std::os::unix::ffi::OsStringExt;
+        let d = scratch_dir("bytes");
+        let odd = d.join(OsString::from_vec(b"caf\xe9.txt".to_vec()));
+        std::fs::write(&odd, "x").unwrap();
+        std::fs::write(d.join("a.txt"), "a").unwrap();
+        let paths = vec![odd.clone(), d.join("a.txt")];
+        let names: Vec<String> = paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let (done, err) = apply_partly(&paths, &[names[0].clone(), "b.txt".into()]);
+        assert!(err.is_none() && done.len() == 1 && odd.exists(), "{err:?}");
+        assert!(problems(&paths, &[format!("x{}", names[0]), "c.txt".into()])[0].is_some());
+        // (numbered, then taken back)
+        let now = vec![odd.clone()];
+        let (done, err) = apply_partly(&now, &["photo 1.txt".into()]);
+        assert!(err.is_none() && !odd.exists());
+        let (_, err) = apply_names(&[done[0].0.clone()], &[done[0].1.file_name().unwrap().to_owned()]);
+        assert!(err.is_none() && odd.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a folder and a thing in it, both renamed: said before, not found out on the way (#791)
+    #[test]
+    fn a_folder_and_what_is_in_it() {
+        let d = scratch_dir("nest");
+        std::fs::create_dir(d.join("f")).unwrap();
+        std::fs::write(d.join("f/a.txt"), "a").unwrap();
+        let paths = [d.join("f"), d.join("f/a.txt")];
+        let p = problems(&paths, &["x f".into(), "x a.txt".into()]);
+        assert!(p[0].is_none() && p[1].is_some());
+        assert_eq!(problems(&paths, &["f".into(), "x a.txt".into()]), [None, None], "only the file");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a link that leads nowhere has its own time; nothing there at all keeps its name (#792)
+    #[test]
+    fn no_made_up_dates() {
+        let d = scratch_dir("dates");
+        let l = d.join("gone.jpg");
+        std::os::unix::fs::symlink("/nowhere/at/all", &l).unwrap();
+        let c = std::ffi::CString::new(l.to_str().unwrap()).unwrap();
+        let t = [libc::timespec { tv_sec: 86_400 * 400, tv_nsec: 0 }; 2];
+        assert_eq!(unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) }, 0);
+        let r = Rule { mode: Mode::Date, date: DateFrom::Modified, date_format: "%Y ".into(), ..Default::default() };
+        let (n, said) = new_names_said(&[l, d.join("not there.jpg")], &["gone.jpg".into(), "not there.jpg".into()], &r);
+        assert_eq!(n, ["1971 gone.jpg", "not there.jpg"]);
+        assert_eq!(said, [Some(DateSaid::FileTime), Some(DateSaid::Unknown)]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn greek_final_sigma_is_a_sigma() {
+        let r = Rule { find: "ος".into(), with: "-".into(), ..Default::default() };
+        assert_eq!(new_names(&["ΔΡΟΜΟΣ.jpg".into(), "δρομος.jpg".into(), "οσα.jpg".into()], &r), ["ΔΡΟΜ-.jpg", "δρομ-.jpg", "-α.jpg"]);
+    }
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("strata-rename-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
     }
 }

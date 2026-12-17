@@ -127,6 +127,12 @@ pub fn get(path: &str) -> serde_json::Value {
     path.split('.').fold(&*v, |at, k| &at[k]).clone()
 }
 
+/// a whole number out of the settings, however it's written there: 120, 120.0 or "120". The widget
+/// editor kept a goal of 2 hours as 120.0, read as no goal at all (#795)
+pub fn whole(v: &serde_json::Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()).filter(|n| n.is_finite() && *n >= 0.0).map(|n| n.round() as u64))
+}
+
 pub fn read() -> Vals {
     let v: serde_json::Value = std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let i = &v["idle"];

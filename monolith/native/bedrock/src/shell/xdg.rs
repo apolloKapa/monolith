@@ -66,6 +66,10 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
         });
     }
 
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        self.wm_parent_said(&surface);
+    }
+
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
         // Do not send a configure here, the initial configure
         // of a xdg_surface has to be sent during the commit if

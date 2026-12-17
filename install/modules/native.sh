@@ -145,9 +145,17 @@ native_build() {
     else mem_kb=$(( $(sysctl -n hw.physmem 2>/dev/null || echo 0) / 1024 )); fi
     [ "${mem_kb:-0}" -gt 0 ] && [ "$mem_kb" -lt 6291456 ] && lowmem=true
     [ "$lowmem" = true ] && echo "  (a lighter build for this PC's memory; on an older processor it can still take 15 minutes or more)"
+    # (the capture menu's text reader needs Rust 1.94; with an older one the shell is built without it,
+    # and tesseract reads the text)
+    local plain="" minor
+    minor="$(cargo --version 2>/dev/null | sed -n 's/^cargo 1\.\([0-9]*\).*/\1/p')"
+    if [ -n "$minor" ] && [ "$minor" -lt 94 ]; then
+        plain="--no-default-features"
+        echo "  (Rust 1.$minor: built without the new text reader, which needs 1.94; tesseract reads text instead)"
+    fi
     if (cd "$src" && set -o pipefail \
         && if [ "$lowmem" = true ]; then export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16; fi \
-        && CARGO_TARGET_DIR="$target" cargo build --release --locked 2>&1 | tail -n 3); then
+        && CARGO_TARGET_DIR="$target" cargo build --release --locked $plain 2>&1 | tail -n 3); then
         [ -x "$target/release/monolith-bar" ] && native_put "$target/release/monolith-bar" && return 0
     fi
     return 1

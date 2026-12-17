@@ -113,6 +113,13 @@ impl Backend for WinitData {
     ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String> {
         crate::screencopy::capture_window_gles(state.backend_data.backend.renderer(), w, max)
     }
+    fn reconfigure(state: &mut AnvilState<WinitData>, name: &str, _old: &crate::config::OutputConf, new: &crate::config::OutputConf) -> Result<(), String> {
+        // (test: a screen that can't be set to half its scale, after others were changed)
+        if new.scale == Some(0.5) && std::env::var("BEDROCK_TEST_REFUSES").is_ok_and(|n| n == name) {
+            return Err(format!("{name}: refused (test)"));
+        }
+        crate::outman::place_live(state, name, new)
+    }
     fn seat_name(&self) -> String {
         String::from("winit")
     }
@@ -300,7 +307,16 @@ pub fn run_winit() {
                 };
                 output.change_current_state(Some(mode), None, None, None);
                 output.set_preferred(mode);
+                // (its size is the host window's: the sizes it had before aren't ones it can be
+                // set to, and were offered as if they were (#801))
+                for m in output.modes() {
+                    if m != mode {
+                        output.delete_mode(m);
+                    }
+                }
                 state.fixup_screens();
+                // (display tools are told the new size (#800))
+                state.outman_changed();
             }
             WinitEvent::Input(event) => {
                 crate::redraw::dirty();

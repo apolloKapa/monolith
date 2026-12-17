@@ -26,6 +26,9 @@ pub struct Job {
     pub error: Mutex<Option<String>>,
     /// what it made: selected when it is done
     pub made: Mutex<Vec<PathBuf>>,
+    /// folders moved into one there already, (was, now): no Undo for those, but what is in them has
+    /// a new place (#771)
+    pub joined: Mutex<Vec<(PathBuf, PathBuf)>>,
     pub undo: Mutex<Option<Undo>>,
     /// files changed in place: (where it is, the old one in the trash, its trash record)
     pub replaced: Mutex<Vec<(PathBuf, PathBuf, PathBuf)>>,
@@ -309,6 +312,7 @@ pub fn spawn(title: impl Into<String>, ctx: &egui::Context, work: impl FnOnce(&J
         note: Mutex::new(String::new()),
         error: Mutex::new(None),
         made: Mutex::new(Vec::new()),
+        joined: Mutex::new(Vec::new()),
         undo: Mutex::new(None),
         replaced: Mutex::new(Vec::new()),
         started: std::time::Instant::now(),
@@ -442,8 +446,16 @@ fn copy_file(src: &Path, dst: &Path, job: &Job) -> Result<(), String> {
     let mut to = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(dst).map_err(|e| say(e, "write", dst))?;
     // (in pieces, each counted as it is written: a big file's bar moves all the way through it,
     // and Pause and Stop are heard within a piece)
-    let mut buf = vec![0u8; CHUNK];
+    let mut buf = Vec::new();
     let r = (|| -> Result<(), String> {
+        job.check_stop()?;
+        // (on one drive that can (Btrfs, XFS, bcachefs): the new file shares the old one's data
+        // until either is changed. At once however big, and no room taken)
+        if job.limit.load(Ordering::Relaxed) == 0 && clone_file(&from, &to) {
+            job.done.fetch_add(meta.len(), Ordering::Relaxed);
+            return Ok(());
+        }
+        buf.resize(CHUNK, 0u8);
         loop {
             job.check_stop()?;
             let n = from.read(&mut buf).map_err(|e| say(e, "read", src))?;
@@ -483,35 +495,68 @@ fn copy_file(src: &Path, dst: &Path, job: &Job) -> Result<(), String> {
     Ok(())
 }
 
+/// the whole of `from` shared into `to` (empty, just made) by the file system, if it can
+#[cfg(target_os = "linux")]
+fn clone_file(from: &std::fs::File, to: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // (FICLONE: _IOW(0x94, 9, int), which libc has for some kinds of computer only)
+    const FICLONE: libc::c_ulong = if cfg!(any(target_arch = "mips", target_arch = "mips64", target_arch = "powerpc", target_arch = "powerpc64", target_arch = "sparc64")) { 0x8004_9409 } else { 0x4004_9409 };
+    unsafe { libc::ioctl(to.as_raw_fd(), FICLONE as _, from.as_raw_fd()) == 0 }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn clone_file(_: &std::fs::File, _: &std::fs::File) -> bool {
+    false
+}
+
 /// a free hidden name beside `p` for what is being made to take its place
 fn part_name(p: &Path) -> PathBuf {
     let dir = p.parent().unwrap_or(Path::new("."));
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    util::unique(dir, &format!(".{name}.strata-part"))
+    // (short: its own name made it longer than a name may be (#774))
+    util::unique(dir, &format!(".{}.strata-part", util::cut(&name, 100)))
 }
 
 /// `new` (whole, beside it) put in the place of `at`: the old one to the trash, where it can be
 /// got back; on a drive without a trash it is put aside and removed only once the new one is in
-/// (#81)
-fn swap_in(new: &Path, at: &Path) -> Result<(), String> {
+/// (#81). When it can't be, `new` is left where it is: what becomes of it is for whoever knows
+/// whether it's a copy or the only one (#769); and whether the old one is back in its place
+fn swap_in(new: &Path, at: &Path) -> Result<(), (String, bool)> {
     if trash_one(at).is_err() {
         let aside = part_name(at);
-        std::fs::rename(at, &aside).map_err(|e| say(e, "replace", at))?;
-        if let Err(e) = std::fs::rename(new, at) {
-            let _ = std::fs::rename(&aside, at);
-            let _ = remove_any(new);
-            return Err(say(e, "replace", at));
+        std::fs::rename(at, &aside).map_err(|e| (say(e, "replace", at), true))?;
+        if let Err(e) = put_in(new, at) {
+            return Err(match std::fs::rename(&aside, at) {
+                Ok(()) => (say(e, "replace", at), true),
+                Err(_) => (format!("{} (the old one is at “{}” now)", say(e, "replace", at), aside.display()), false),
+            });
         }
         let _ = remove_any(&aside);
         return Ok(());
     }
-    std::fs::rename(new, at).map_err(|e| format!("{} (the old one is in the trash; the new one is at “{}”)", say(e, "replace", at), new.display()))
+    put_in(new, at).map_err(|e| (format!("{} (the old one is in the trash)", say(e, "replace", at)), false))
+}
+
+// (tests: the last step that fails, as if the drive went)
+#[cfg(test)]
+static SWAP_FAILS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn put_in(new: &Path, at: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if SWAP_FAILS.lock().unwrap().as_deref() == Some(at) {
+        return Err(std::io::Error::other("made to fail"));
+    }
+    std::fs::rename(new, at)
 }
 
 /// one thing copied, whatever it is (a link stays a link; a folder is gone through)
 fn copy_tree(src: &Path, dst: &Path, job: &Job) -> Result<(), String> {
     let mut skipped = 0;
-    copy_counting(src, dst, job, &mut skipped)
+    copy_counting(src, dst, job, &mut skipped)?;
+    if skipped > 0 && std::fs::symlink_metadata(dst).is_ok() {
+        return Err(format!("All of “{}” was copied but {skipped} thing{} that can't be (pipes, sockets, devices)", src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), if skipped == 1 { "" } else { "s" }));
+    }
+    Ok(())
 }
 
 /// …counting what can't be copied (pipes, sockets, devices): a move must not remove those (#82)
@@ -657,8 +702,12 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
         job.items.store(files + (sources.len() - need.len()) as u64, Ordering::Relaxed);
         job.total.store(bytes, Ordering::Relaxed);
         let mut moved = Vec::new();
+        let mut joined = Vec::new();
         let mut made = Vec::new();
         let mut new_ones = Vec::new();
+        // (what can't be copied, by name, said at the end: it was passed over without a word)
+        let mut uncopied: Vec<String> = Vec::new();
+        let mut put: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
         // (the one it is on: what it didn't get to starts there, when it fails or is stopped)
         let mut at = 0;
         let r = (|| -> Result<(), String> {
@@ -681,6 +730,9 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                 }
                 let mut target = dest.join(name_os);
                 let exists = std::fs::symlink_metadata(&target).is_ok();
+                // (two of the same name from different folders: the answer was about the one there
+                // before. The second replaced the first one copied, and only one was left)
+                let policy = if put.contains(&target) { Conflict::KeepBoth } else { policy };
                 // (replacing a folder that holds what's going there: it went with it)
                 if exists && policy == Conflict::Replace && !same_folder && real(src).starts_with(real(&target)) {
                     return Err(format!("“{name}” there holds what you're putting there: not replaced"));
@@ -705,14 +757,16 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                 job.note(&name);
                 if moving && !merge && std::fs::rename(src, &target).is_ok() {
                     if let Some(at) = &replace_at {
-                        if let Err(e) = swap_in(&target, at) {
-                            // (the old one kept: what was moved goes back where it was)
-                            let _ = std::fs::rename(&target, src);
-                            return Err(e);
+                        if let Err((e, _)) = swap_in(&target, at) {
+                            // (what was moved goes back where it was; it can't: it's the only
+                            // one there is, so it stays, and where is said (#769))
+                            let free = std::fs::symlink_metadata(src).is_err();
+                            return Err(if free && std::fs::rename(&target, src).is_ok() { e } else { format!("{e}. “{name}” itself is at “{}”", target.display()) });
                         }
                         target = at.clone();
                     }
                     moved.push((target.clone(), src.clone()));
+                    put.insert(target.clone());
                     made.push(target);
                     job.items_done.fetch_add(1, Ordering::Relaxed);
                     continue;
@@ -737,8 +791,28 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                     return Err(e);
                 }
                 if let Some(at) = &replace_at {
-                    swap_in(&target, at)?;
+                    // (nothing to put there: it can't be copied (#770))
+                    if std::fs::symlink_metadata(&target).is_err() {
+                        uncopied.push(name);
+                        continue;
+                    }
+                    if let Err((e, back)) = swap_in(&target, at) {
+                        // (a copy: what it was made of is still there)
+                        if back {
+                            let _ = remove_any(&target);
+                            return Err(e);
+                        }
+                        return Err(format!("{e}. The new one is at “{}”", target.display()));
+                    }
                     target = at.clone();
+                }
+                // (a pipe, a socket or a device by itself: nothing was made (#770))
+                if std::fs::symlink_metadata(&target).is_err() {
+                    uncopied.push(name);
+                    continue;
+                }
+                if skipped > 0 && !moving {
+                    uncopied.push(if skipped == 1 { format!("one in “{name}”") } else { format!("{skipped} in “{name}”") });
                 }
                 if moving {
                     // (something in it that can't be copied: the original is kept whole (#82))
@@ -751,15 +825,26 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                     // joined with a folder there (#83))
                     if !merge {
                         moved.push((target.clone(), src.clone()));
+                    } else {
+                        // (no Undo, but stars and the collection go along (#771))
+                        joined.push((src.clone(), target.clone()));
                     }
                 } else if fresh {
                     new_ones.push(target.clone());
                 }
+                put.insert(target.clone());
                 made.push(target);
             }
             at = sources.len();
+            if !uncopied.is_empty() {
+                let more = uncopied.len().saturating_sub(4);
+                uncopied.truncate(4);
+                let n = uncopied.iter().map(|u| if u.ends_with('”') { u.clone() } else { format!("“{u}”") }).collect::<Vec<_>>().join(", ");
+                return Err(format!("Pipes, sockets and devices can't be {}: {n}{}. The rest was {}", if moving { "moved to another drive" } else { "copied" }, if more > 0 { format!(" and {more} more") } else { String::new() }, if moving { "moved" } else { "copied" }));
+            }
             Ok(())
         })();
+        *job.joined.lock().unwrap() = joined;
         if moving {
             if !moved.is_empty() {
                 *job.undo.lock().unwrap() = Some(Undo::Moved(moved));
@@ -802,7 +887,11 @@ pub fn duplicate(ctx: &egui::Context, paths: Vec<PathBuf>) -> JobRef {
                     }
                     return Err(e);
                 }
-                made.push(target);
+                if std::fs::symlink_metadata(&target).is_ok() {
+                    made.push(target);
+                } else {
+                    return Err(format!("“{}” can't be copied (a pipe, a socket or a device)", name.to_string_lossy()));
+                }
             }
             Ok(())
         })();
@@ -981,7 +1070,8 @@ pub fn copy_name(dir: &Path, name: &str) -> PathBuf {
     let (stem, ext) = util::split_ext(name);
     let dot = if ext.is_empty() { String::new() } else { format!(".{ext}") };
     for n in 1..10_000 {
-        let cand = if n == 1 { format!("{stem} (copy){dot}") } else { format!("{stem} (copy {n}){dot}") };
+        let tail = if n == 1 { format!(" (copy){dot}") } else { format!(" (copy {n}){dot}") };
+        let cand = format!("{}{tail}", util::cut(stem, 255usize.saturating_sub(tail.len())));
         let p = dir.join(cand);
         if std::fs::symlink_metadata(&p).is_err() {
             return p;
@@ -1530,9 +1620,9 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
         }),
         Undo::Renamed(pairs) => spawn("Undoing", ctx, move |job| {
             let now: Vec<PathBuf> = pairs.iter().map(|p| p.0.clone()).collect();
-            let was: Vec<String> = pairs.iter().map(|p| p.1.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+            let was: Vec<std::ffi::OsString> = pairs.iter().map(|p| p.1.file_name().unwrap_or_default().to_owned()).collect();
             // (Redo made of what was really done, also when it stopped part way (#341))
-            let (done, err) = crate::rename::apply_partly(&now, &was);
+            let (done, err) = crate::rename::apply_names(&now, &was);
             *job.made.lock().unwrap() = done.iter().map(|p| p.0.clone()).collect();
             if !done.is_empty() {
                 *job.undo.lock().unwrap() = Some(Undo::Renamed(done));
@@ -1664,6 +1754,7 @@ pub fn run_gauged(job: &Job, cmd: &mut std::process::Command, gauge: Gauge, mut 
         };
         s.spawn(move || {
             let (mut held, mut k, mut last) = (false, 0u32, 0u64);
+            let (mut counted, mut rest) = (std::time::Instant::now(), std::time::Duration::ZERO);
             while !over2.load(Ordering::Relaxed) {
                 if job.stopped() {
                     // (held: let go first, or it never hears it)
@@ -1708,9 +1799,13 @@ pub fn run_gauged(job: &Job, cmd: &mut std::process::Command, gauge: Gauge, mut 
                     }
                 }
                 // (about once a second: the files it has made so far)
-                if !held && k % 12 == 0 {
+                // (a big unpacking has tens of thousands: counted less often the longer it takes, so
+                // the drive isn't kept busy with it)
+                if !held && k % 12 == 0 && counted.elapsed() >= rest {
                     if let Some(d) = &fills {
+                        let at = std::time::Instant::now();
                         job.items_done.store(count_files(d, &mut 200_000), Ordering::Relaxed);
+                        (rest, counted) = (at.elapsed() * 30, std::time::Instant::now());
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(80));
@@ -1891,9 +1986,79 @@ mod tests {
         let fifo = std::ffi::CString::new(d.join("src/pipes/p").to_string_lossy().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
         let mut skipped = 0;
-        let job = Job { id: 0, title: String::new(), done: AtomicU64::new(0), total: AtomicU64::new(0), cancel: AtomicBool::new(false), paused: AtomicBool::new(false), finished: AtomicBool::new(false), note: Mutex::new(String::new()), error: Mutex::new(None), made: Mutex::new(Vec::new()), undo: Mutex::new(None), replaced: Mutex::new(Vec::new()), started: std::time::Instant::now(), held_ms: AtomicU64::new(0), route: Mutex::new(None), left: Mutex::new(Vec::new()), what: Mutex::new(None), unit: AtomicU8::new(0), items: AtomicU64::new(0), items_done: AtomicU64::new(0), pace: Mutex::new(crate::pace::Pace::default()), limit: AtomicU64::new(0) };
+        let job = Job { id: 0, title: String::new(), done: AtomicU64::new(0), total: AtomicU64::new(0), cancel: AtomicBool::new(false), paused: AtomicBool::new(false), finished: AtomicBool::new(false), note: Mutex::new(String::new()), error: Mutex::new(None), made: Mutex::new(Vec::new()), joined: Mutex::new(Vec::new()), undo: Mutex::new(None), replaced: Mutex::new(Vec::new()), started: std::time::Instant::now(), held_ms: AtomicU64::new(0), route: Mutex::new(None), left: Mutex::new(Vec::new()), what: Mutex::new(None), unit: AtomicU8::new(0), items: AtomicU64::new(0), items_done: AtomicU64::new(0), pace: Mutex::new(crate::pace::Pace::default()), limit: AtomicU64::new(0) };
         copy_counting(&d.join("src/pipes"), &d.join("dst/pipes"), &job, &mut skipped).unwrap();
         assert_eq!(skipped, 1, "the pipe is counted, not quietly dropped");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// the last step of a move over another file fails: the thing moved is never deleted (#769)
+    #[test]
+    fn a_failed_replace_keeps_what_was_moved() {
+        let d = scratch("swap");
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        std::fs::create_dir_all(d.join("b")).unwrap();
+        std::fs::write(d.join("a/x.txt"), "the only one").unwrap();
+        std::fs::write(d.join("b/x.txt"), "the old one").unwrap();
+        *SWAP_FAILS.lock().unwrap() = Some(d.join("b/x.txt"));
+        let e = wait(&transfer(&egui::Context::default(), vec![d.join("a/x.txt")], d.join("b"), Conflict::Replace, true));
+        assert!(e.is_some());
+        assert_eq!(std::fs::read_to_string(d.join("a/x.txt")).unwrap(), "the only one");
+        *SWAP_FAILS.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// what can't be copied is said, and nothing that isn't there is listed as made (#770)
+    #[test]
+    fn a_pipe_left_out_is_said() {
+        let d = scratch("pipes");
+        std::fs::create_dir_all(d.join("a/in")).unwrap();
+        std::fs::create_dir_all(d.join("b")).unwrap();
+        for p in ["a/pipe", "a/in/pipe"] {
+            let c = std::ffi::CString::new(d.join(p).to_string_lossy().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+        }
+        std::fs::write(d.join("a/in/f.txt"), "f").unwrap();
+        std::fs::write(d.join("a/z.txt"), "z").unwrap();
+        let j = transfer(&egui::Context::default(), vec![d.join("a/pipe"), d.join("a/in"), d.join("a/z.txt")], d.join("b"), Conflict::KeepBoth, false);
+        let e = wait(&j).expect("said");
+        assert!(e.contains("“pipe”") && e.contains("one in “in”"), "{e}");
+        assert!(d.join("b/in/f.txt").exists() && d.join("b/z.txt").exists(), "the rest is copied");
+        assert_eq!(*j.made.lock().unwrap(), [d.join("b/in"), d.join("b/z.txt")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a folder moved into one of the same name: what was in it is known to have moved (#771)
+    #[test]
+    fn a_joined_folder_tells_where_it_went() {
+        let d = scratch("joined");
+        std::fs::create_dir_all(d.join("a/album")).unwrap();
+        std::fs::create_dir_all(d.join("b/album")).unwrap();
+        std::fs::write(d.join("a/album/1.txt"), "1").unwrap();
+        let j = transfer(&egui::Context::default(), vec![d.join("a/album")], d.join("b"), Conflict::Replace, true);
+        assert_eq!(wait(&j), None);
+        assert!(d.join("b/album/1.txt").exists() && !d.join("a/album").exists() && j.undo.lock().unwrap().is_none());
+        assert_eq!(*j.joined.lock().unwrap(), [(d.join("a/album"), d.join("b/album"))]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// names nearly as long as they may be: replaced and kept beside each other all the same (#774)
+    #[test]
+    fn the_longest_names() {
+        let d = scratch("long");
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        std::fs::create_dir_all(d.join("b")).unwrap();
+        let name = format!("{}é.jpg", "n".repeat(248));
+        assert_eq!(name.len(), 254);
+        for s in ["a", "b"] {
+            std::fs::write(d.join(s).join(&name), s).unwrap();
+        }
+        let ctx = egui::Context::default();
+        assert_eq!(wait(&transfer(&ctx, vec![d.join("a").join(&name)], d.join("b"), Conflict::KeepBoth, false)), None);
+        assert_eq!(wait(&transfer(&ctx, vec![d.join("a").join(&name)], d.join("b"), Conflict::Replace, false)), None);
+        assert_eq!(wait(&duplicate(&ctx, vec![d.join("a").join(&name)])), None);
+        let n: Vec<String> = std::fs::read_dir(d.join("b")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(n.len() == 2 && n.iter().all(|n| n.len() <= 255 && n.ends_with(".jpg")) && n.iter().any(|n| n.contains(" (1).jpg")), "{n:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2141,6 +2306,32 @@ mod tests {
             v.extend(std::iter::repeat_n(k as u8 + 1, 1 << 20));
         }
         std::fs::write(p, v).unwrap();
+    }
+
+    #[test]
+    fn a_copy_shared_on_the_drive_is_whole_and_its_own() {
+        let d = scratch("clone");
+        let ctx = egui::Context::default();
+        big(&d.join("a.bin"), 5);
+        {
+            use std::io::Write;
+            std::fs::OpenOptions::new().append(true).open(d.join("a.bin")).unwrap().write_all(b"odd end").unwrap();
+        }
+        let whole = std::fs::read(d.join("a.bin")).unwrap();
+        let j = spawn("t", &ctx, {
+            let d = d.clone();
+            move |job| copy_file(&d.join("a.bin"), &d.join("b.bin"), job)
+        });
+        assert_eq!(wait(&j), None);
+        assert!(std::fs::read(d.join("b.bin")).unwrap() == whole);
+        // (shared or read and written: all of it counted)
+        assert_eq!(j.done.load(Ordering::Relaxed), whole.len() as u64);
+        // (changing one leaves the other as it was)
+        std::fs::write(d.join("a.bin"), b"changed").unwrap();
+        assert!(std::fs::read(d.join("b.bin")).unwrap() == whole);
+        let (f, g) = (std::fs::File::open(d.join("b.bin")).unwrap(), std::fs::File::create(d.join("c.bin")).unwrap());
+        eprintln!("this drive shares data between copies: {}", clone_file(&f, &g));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// a copy of `from` into `to`, held to `limit` bytes a second so it can be looked at on its way

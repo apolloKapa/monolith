@@ -74,17 +74,30 @@ fn wait_child(mut child: std::process::Child) -> i32 {
 /// a menu shortcut / --run for something whose prefix is busy: it's open already, or its last run is stuck (and
 /// Proton would wait for that forever). Says so instead of starting nothing; true: busy
 fn cli_busy(e: &store::Entry) -> bool {
-    if runners::prefix_procs(e, &store::settings()).is_empty() {
-        return false;
-    }
-    let msg = "It's open already, or its last run is stuck. Open it from Vessel to stop that and start again.";
-    eprintln!("vessel: {} is still running. {msg}", e.name);
-    runners::notify(&format!("{} is still running", e.name), msg);
+    let s = store::settings();
+    let Some(u) = runners::prefix_use(e, &s) else { return false };
+    let (title, msg) = match u.others.first() {
+        // (another game has the prefix: starting this one from Vessel would close that, so say whose it is)
+        Some(x) => (format!("Can't start {}", e.name),
+                    format!("{} is still running in the same prefix. Close that first.", runners::shown_name(x, &s))),
+        None => (format!("{} is still running", e.name),
+                 "It's open already, or its last run is stuck. Open it from Vessel to stop that and start again.".to_string()),
+    };
+    eprintln!("vessel: {title}. {msg}");
+    runners::notify(&title, &msg);
     true
 }
 
 fn cli_launch(eid: &str) -> i32 {
-    let Some(e) = store::get_entry(eid) else {
+    let lib = match store::read_library() {
+        Ok(l) => l,
+        Err(ex) => {
+            eprintln!("vessel: {ex}");
+            runners::notify("Can't start it", &format!("{ex}. Open Vessel to put that right."));
+            return 1;
+        }
+    };
+    let Some(e) = lib.into_iter().find(|e| e.id == eid) else {
         eprintln!("vessel: no entry {eid}");
         return 1;
     };
@@ -95,6 +108,7 @@ fn cli_launch(eid: &str) -> i32 {
     if e.vr && s.start_wivrn {
         runners::start_wivrn();
     }
+    let e = runners::pinned(&e, &s);
     let child = match runners::start_process(&e, &s, None, None, false, None) {
         Ok(c) => c,
         Err(ex) => {
@@ -104,7 +118,7 @@ fn cli_launch(eid: &str) -> i32 {
         }
     };
     let start = util::now();
-    store::update_entry(eid, |x| x.last_played = start as i64);
+    launcher::note_started(&e);
     let code = wait_child(child);
     store::add_playtime(eid, util::now() - start);
     code
@@ -194,17 +208,19 @@ fn native_options(title: &str, size: [f32; 2], min: [f32; 2], fixed: bool, clear
     o
 }
 
-fn run_window(paths: Vec<String>, installer: Option<String>) {
+fn run_window(paths: Vec<String>, installer: Option<instance::Install>, listener: Option<std::os::unix::net::UnixListener>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let wake: Arc<Mutex<Option<egui::Context>>> = Default::default();
     let _ = tray::TARGET.set((tx.clone(), wake.clone()));
-    instance::listen(tx, wake.clone());
+    if let Some(l) = listener {
+        instance::listen(l, tx, wake.clone());
+    }
     // new GE-Proton releases, a little after start and every few hours (if Settings say so)
     net::watch_ge(wake.clone());
     let (launcher, lrx) = launcher::Launcher::new();
     let app = Rc::new(RefCell::new(ui::app::VesselApp::new(launcher, lrx, rx, wake.clone())));
     app.borrow_mut().pending_paths = paths;
-    app.borrow_mut().pending_installer = installer;
+    app.borrow_mut().pending_installers.extend(installer);
     loop {
         app.borrow_mut().new_window = true;
         let clear = app.borrow().sees_through();
@@ -226,6 +242,10 @@ fn run_window(paths: Vec<String>, installer: Option<String>) {
         let quit = match a.events.recv() {
             Ok(ui::app::AppEvent::Show(p)) => {
                 a.pending_paths.extend(p);
+                false
+            }
+            Ok(ui::app::AppEvent::Install(i)) => {
+                a.pending_installers.push(i);
                 false
             }
             Ok(ui::app::AppEvent::TrayActivate) | Ok(ui::app::AppEvent::TrayOpen) => false,
@@ -272,7 +292,8 @@ fn main() {
         let _ = shortcuts::register_opener(true);
     }
     let open = args.iter().any(|a| a == "--open");
-    let paths: Vec<String> = args.iter().filter(|a| *a != "--open" && util::exists(a)).map(|a| util::abspath(a)).collect();
+    let mut paths: Vec<String> = args.iter().filter(|a| *a != "--open" && util::exists(a)).map(|a| util::abspath(a)).collect();
+    let mut installer = None;
     // one program opened from the file manager (or `vessel FILE.exe`): the small run window, PortProton-style
     if paths.len() == 1 && util::isfile(&paths[0]) && !files::is_archive(&paths[0]) && (runners::is_windows(&paths[0]) || open) {
         let q = Rc::new(RefCell::new(ui::quickrun::QuickRun::new(&paths[0])));
@@ -285,18 +306,19 @@ fn main() {
             eprintln!("vessel: the window couldn't open: {e}");
             std::process::exit(1);
         }
-        if q.borrow().install {
-            // the installer goes through the main window, which finds the installed game and adds it
-            run_window(vec![], Some(paths[0].clone()));
+        // the installer goes through the main window, which finds the installed game and adds it
+        installer = q.borrow_mut().install.take();
+        if installer.is_none() {
+            return;
         }
-        return;
+        paths.clear();
     }
     // one Vessel at a time: starting it again brings back the running one, which may be hidden in the tray,
     // and hands it the files
-    if instance::hand_over(&paths) {
-        return;
+    match instance::start(&paths, installer.as_ref()) {
+        instance::Start::HandedOver => {}
+        instance::Start::First(listener) => run_window(paths, installer, listener),
     }
-    run_window(paths, None);
 }
 
 #[cfg(test)]

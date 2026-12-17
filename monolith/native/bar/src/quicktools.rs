@@ -33,6 +33,8 @@ pub enum Hit {
     Graph(usize), CopyReport,
     // the drawing pad
     DTool(&'static str), Ink(usize), Size, Undo, Redo, Clear, CopyDrawing, PasteDrawing, SaveDrawing, Grid, Snap, ZoomOut, Zoom100, ZoomIn, Fit, Pad,
+    /// the whiteboard: this drawing on the whole screen
+    Board,
 }
 
 /// each tool's own state, kept while the shell runs (what's typed, what's picked)
@@ -1005,6 +1007,7 @@ fn draw(p: &mut Painter, pm: &mut PixmapMut, s: f32, room: (f32, f32, f32, f32),
         hits.push((bx, y, 32.0, 32.0, hh));
     };
     let mut bx = x + w - 32.0;
+    tb(p, pm, bx, "open_in_full", Hit::Board, false, hits); bx -= 34.0;
     tb(p, pm, bx, "fit_screen", Hit::Fit, false, hits); bx -= 34.0;
     tb(p, pm, bx, "zoom_in", Hit::ZoomIn, false, hits);
     let zl = if sk.z >= 10.0 { format!("{} %", (sk.z * 100.0).round()) } else { format!("{} %", (sk.z * 1000.0).round() / 10.0) };
@@ -1039,6 +1042,7 @@ fn draw(p: &mut Painter, pm: &mut PixmapMut, s: f32, room: (f32, f32, f32, f32),
     rbox(pm, pb.0, pb.1, pb.2, pb.3, 4.0, ik.container, s);
     let (accent, text, danger, _) = real_tones(p);
     let (pw, ph) = ((pb.2 * s).round() as u32, (pb.3 * s).round() as u32);
+    qd::ready_now(p, sk, s, (accent, text, danger));
     {
         // (the pad's rounded box as a mask: made once for its size and place, not every frame)
         let r = crate::draw::theme_corner(pb.3.min(pb.2), 4.0);
@@ -1063,7 +1067,7 @@ fn draw(p: &mut Painter, pm: &mut PixmapMut, s: f32, room: (f32, f32, f32, f32),
                 *cell = mask.map(|m| (mkey, m));
             }
             let mask = cell.as_ref().map(|(_, m)| m);
-            qd::paint_pad_into(pm, (pb.0 * s).round() as i32, (pb.1 * s).round() as i32, mask, sk, pw, ph, s, &grid, alpha(ik.text, 0.22), accent, text, danger);
+            qd::paint_pad_into(pm, (pb.0 * s).round() as i32, (pb.1 * s).round() as i32, mask, sk, pw, ph, s, &grid, alpha(ik.text, 0.22), accent, text, danger, true);
         });
     }
     if sk.lines.is_empty() && !sk.busy() {

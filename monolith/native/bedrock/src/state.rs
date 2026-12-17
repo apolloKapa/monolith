@@ -120,7 +120,9 @@ impl ClientData for ClientState {
     /// Notification that a client was initialized
     fn initialized(&self, _client_id: ClientId) {}
     /// Notification that a client is disconnected
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn disconnected(&self, client_id: ClientId, _reason: DisconnectReason) {
+        crate::screencopy::client_gone(&client_id);
+    }
 }
 
 #[derive(Debug)]
@@ -163,6 +165,21 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub gamma: crate::gamma::GammaState,
 
     pub dnd_icon: Option<DndIcon>,
+    /// what is dragged from a Wayland app right now
+    pub dnd_source: Option<WlDataSource>,
+    /// carries it on to X11 windows (started by the first drag over one)
+    #[cfg(feature = "xwayland")]
+    pub xdrag: Option<crate::xdrag::XDrag>,
+    /// let go of over an X11 window, which is fetching it (the bridge, the drag: their numbers)
+    #[cfg(feature = "xwayland")]
+    pub xdrag_given: Vec<(u64, u64, WlDataSource)>,
+
+    /// tells of X11 apps' own drags, and carries them to Wayland ones
+    #[cfg(feature = "xwayland")]
+    pub xout: Option<crate::xout::XOut>,
+    /// an X11 app drags something right now
+    #[cfg(feature = "xwayland")]
+    pub xout_on: Option<XOutDrag>,
 
     // input-related fields
     /// keys whose press was a shortcut: their release held back from the app too (by key code)
@@ -191,6 +208,22 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub wm: crate::wm::Wm,
 }
 
+/// an X11 app's drag, as Wayland apps see it
+#[derive(Debug, Default)]
+pub struct XOutDrag {
+    /// what it drags (known once it was over a Wayland window)
+    pub kinds: Vec<String>,
+    /// offered to the Wayland apps under the pointer
+    pub offered: bool,
+    /// the surface it's over
+    pub on: Option<WlSurface>,
+    /// the app there takes one of the kinds; how
+    pub kind: bool,
+    pub how: bool,
+    /// set when it was given up
+    pub off: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
 #[derive(Debug)]
 pub struct DndIcon {
     pub surface: WlSurface,
@@ -206,7 +239,7 @@ impl<BackendData: Backend> DataDeviceHandler for AnvilState<BackendData> {
 }
 
 impl<BackendData: Backend> ClientDndGrabHandler for AnvilState<BackendData> {
-    fn started(&mut self, _source: Option<WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
+    fn started(&mut self, source: Option<WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
         let offset = if let CursorImageStatus::Surface(ref surface) = self.cursor_status {
             with_states(surface, |states| {
                 let hotspot = states
@@ -222,14 +255,72 @@ impl<BackendData: Backend> ClientDndGrabHandler for AnvilState<BackendData> {
             (0, 0).into()
         };
         self.dnd_icon = icon.map(|surface| DndIcon { surface, offset });
+        self.dnd_source = source;
+    }
+    #[cfg(feature = "xwayland")]
+    fn takes_over(&mut self, source: &WlDataSource) -> bool {
+        let time = self.clock.now().as_millis();
+        let Some(x) = self.xdrag.as_mut() else { return false };
+        if !source.is_alive() {
+            x.leave();
+            return false;
+        }
+        x.takes = false;
+        let taken = x.dropped(time);
+        if let Some(n) = taken {
+            self.xdrag_given.push((x.id, n, source.clone()));
+        }
+        taken.is_some()
     }
     fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
         self.dnd_icon = None;
+        self.dnd_source = None;
+        #[cfg(feature = "xwayland")]
+        if let Some(x) = self.xdrag.as_mut() {
+            x.leave();
+        }
     }
 }
 impl<BackendData: Backend> ServerDndGrabHandler for AnvilState<BackendData> {
-    fn send(&mut self, _mime_type: String, _fd: OwnedFd, _seat: Seat<Self>) {
-        unreachable!("Anvil doesn't do server-side grabs");
+    // (the only drags Bedrock itself offers are X11 apps' (crate::xout))
+    #[cfg(feature = "xwayland")]
+    fn accept(&mut self, mime_type: Option<String>, _seat: Seat<Self>) {
+        if let Some(d) = self.xout_on.as_mut() {
+            d.kind = mime_type.is_some();
+        }
+        self.x11_out_takes();
+    }
+    #[cfg(feature = "xwayland")]
+    fn action(&mut self, action: smithay::reexports::wayland_server::protocol::wl_data_device_manager::DndAction, _seat: Seat<Self>) {
+        if let Some(d) = self.xout_on.as_mut() {
+            d.how = !action.is_empty();
+        }
+        self.x11_out_takes();
+    }
+    #[cfg(feature = "xwayland")]
+    fn dropped(&mut self, _seat: Seat<Self>) {
+        self.xout_on = None;
+        if let Some(x) = self.xout.as_mut() {
+            x.let_go();
+        }
+    }
+    #[cfg(feature = "xwayland")]
+    fn cancelled(&mut self, _seat: Seat<Self>) {
+        if let Some(x) = self.xout.as_mut() {
+            x.done(false);
+        }
+    }
+    #[cfg(feature = "xwayland")]
+    fn finished(&mut self, _seat: Seat<Self>) {
+        if let Some(x) = self.xout.as_mut() {
+            x.done(true);
+        }
+    }
+    #[cfg(feature = "xwayland")]
+    fn send(&mut self, mime_type: String, fd: OwnedFd, _seat: Seat<Self>) {
+        if let Some(x) = self.xout.as_mut() {
+            x.give(mime_type, fd);
+        }
     }
 }
 delegate_data_device!(@<BackendData: Backend + 'static> AnvilState<BackendData>);
@@ -454,19 +545,30 @@ impl<BackendData: Backend> XdgActivationHandler for AnvilState<BackendData> {
         &mut self.xdg_activation_state
     }
 
+    /// A token is good when the app that asks has the keys (a click or key in it), or when another
+    /// copy of it was started a moment ago (crate::started: an app that runs only once, given
+    /// another file to open)
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
-        if let Some((serial, seat)) = data.serial {
+        let yours = data.serial.as_ref().is_some_and(|(serial, seat)| {
             let keyboard = self.seat.get_keyboard().unwrap();
-            Seat::from_resource(&seat) == Some(self.seat.clone())
+            Seat::from_resource(seat) == Some(self.seat.clone())
                 && keyboard
                     .last_enter()
                     .map(|last_enter| serial.is_no_older_than(&last_enter))
                     .unwrap_or(false)
-        } else {
-            false
+        });
+        let who = data.client_id.and_then(|c| self.display_handle.backend_handle().get_client_credentials(c).ok());
+        let good = yours || who.as_ref().is_some_and(|w| self.wm.started.again(w.pid));
+        if !good {
+            tracing::debug!("{} (pid {}) asked to come forward by itself: not let", data.app_id.as_deref().unwrap_or("an app"), who.map_or(0, |w| w.pid));
         }
+        good
     }
 
+    /// An app asks for a window of its to be brought forward, with a token it was given for it: a
+    /// file opened in an editor that runs already, a link in the browser. It's gone to, wherever it
+    /// is: it was only raised where it stood, so one on another workspace (or scrolled off the
+    /// screen) opened the file out of sight
     fn request_activation(
         &mut self,
         _token: XdgActivationToken,
@@ -474,22 +576,15 @@ impl<BackendData: Backend> XdgActivationHandler for AnvilState<BackendData> {
         surface: WlSurface,
     ) {
         if token_data.timestamp.elapsed().as_secs() < 10 {
-            // Just grant the wish
             let w = self
-                .space
-                .elements()
-                .find(|window| window.wl_surface().map(|s| *s == surface).unwrap_or(false))
-                .cloned();
-            if let Some(window) = w {
-                self.space.raise_element(&window, true);
-                // (Desktop mode: the keys too. The token is only good when the app that made it
-                // had the keys itself (token_created): a window you asked for with a click or a
-                // key in it, a link opened in the browser)
-                if self.wm.desk.on && !self.wm.desk.new_focus_always {
-                    let id = crate::wm::win_id(&window);
-                    if self.wm.windows.contains_key(&id) && self.wm.focused != Some(id) {
-                        self.wm_focus(Some(id));
-                    }
+                .wm
+                .windows
+                .iter()
+                .find(|(_, window)| window.wl_surface().map(|s| *s == surface).unwrap_or(false))
+                .map(|(id, _)| *id);
+            if let Some(id) = w {
+                if self.wm.focused != Some(id) {
+                    self.window_forward(id);
                 }
             } else if self.wm.desk.on {
                 // (not shown yet: remembered for when it is)
@@ -698,11 +793,16 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             let socket_name = source.socket_name().to_string_lossy().into_owned();
             handle
                 .insert_source(source, |client_stream, _, data| {
-                    if let Err(err) = data
+                    match data
                         .display_handle
                         .insert_client(client_stream, Arc::new(ClientState::default()))
                     {
-                        warn!("Error adding wayland client: {}", err);
+                        Ok(c) => {
+                            if let Ok(who) = c.get_credentials(&data.display_handle) {
+                                data.wm.started.note(who.pid);
+                            }
+                        }
+                        Err(err) => warn!("Error adding wayland client: {}", err),
                     };
                 })
                 .expect("Failed to init wayland socket source");
@@ -829,6 +929,15 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             extras,
             gamma: Default::default(),
             dnd_icon: None,
+            dnd_source: None,
+            #[cfg(feature = "xwayland")]
+            xdrag: None,
+            #[cfg(feature = "xwayland")]
+            xout: None,
+            #[cfg(feature = "xwayland")]
+            xout_on: None,
+            #[cfg(feature = "xwayland")]
+            xdrag_given: Default::default(),
             suppressed_keys: Vec::new(),
             super_tap: None,
             super_tap_fire: false,
@@ -894,6 +1003,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                     .expect("Failed to set xwayland default cursor");
                     data.xwm = Some(wm);
                     data.xdisplay = Some(display_number);
+                    data.x11_out_start(display_number);
                     data.maybe_autostart();
                 }
                 XWaylandEvent::Error => {
@@ -902,6 +1012,225 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             });
         if let Err(e) = ret {
             tracing::error!("Failed to insert the XWaylandSource into the event loop: {}", e);
+        }
+    }
+}
+
+#[cfg(feature = "xwayland")]
+impl<BackendData: Backend + 'static> AnvilState<BackendData> {
+    /// the pointer moved while something is dragged from a Wayland app: an X11 window under it is
+    /// told (crate::xdrag), as it can't see the drag itself
+    pub fn x11_drag_moved(&mut self) {
+        let Some(source) = self.dnd_source.clone() else { return };
+        let pos = self.pointer.current_location();
+        let under = if source.is_alive() { self.surface_under(pos) } else { None };
+        let win = under.and_then(|(f, loc)| {
+            let s = f.wl_surface()?.into_owned();
+            let x = self.space.elements().find_map(|w| w.0.x11_surface().filter(|x| x.wl_surface().as_ref() == Some(&s)).cloned())?;
+            Some((x, loc))
+        });
+        let was = self.xdrag.as_ref().and_then(|d| d.number());
+        let Some((x, loc)) = win else {
+            if let Some(d) = self.xdrag.as_mut() {
+                d.leave();
+            }
+            self.x11_drag_untaken(was);
+            return;
+        };
+        if self.xdrag.is_none() {
+            let Some(display) = self.xdisplay else { return };
+            let (tx, rx) = smithay::reexports::calloop::channel::channel();
+            let got = self.handle.insert_source(rx, |e, _, data| {
+                if let smithay::reexports::calloop::channel::Event::Msg(t) = e {
+                    data.x11_drag_told(t);
+                }
+            });
+            if got.is_err() {
+                return;
+            }
+            self.xdrag = crate::xdrag::XDrag::start(display, tx);
+        }
+        // (its place on the X11 screen: where the window is there, and where in it the pointer is)
+        let scale = x.wl_surface().and_then(|s| s.client()).map_or(1.0, |c| self.client_compositor_state(&c).client_scale());
+        let at = (x.geometry().loc.to_f64() + (pos - loc)).to_physical(scale);
+        let time = self.clock.now().as_millis();
+        let kinds = || smithay::wayland::selection::data_device::with_source_metadata(&source, |m| m.mime_types.clone()).unwrap_or_default();
+        if let Some(d) = self.xdrag.as_mut() {
+            if !d.over(x.window_id(), kinds, at.x as i32, at.y as i32, time) {
+                // (Xwayland ended and started again: a new one, with the next move)
+                self.xdrag = None;
+            }
+        }
+        self.x11_drag_untaken(was);
+    }
+
+    /// off the window that said it takes what is dragged: the pointer says "copy" no longer, till
+    /// the next one has answered (#781)
+    fn x11_drag_untaken(&mut self, was: Option<u64>) {
+        let Some(d) = self.xdrag.as_mut().filter(|d| d.takes && d.number() != was) else { return };
+        d.takes = false;
+        self.x11_drag_shows(false);
+    }
+
+    fn x11_drag_shows(&mut self, yes: bool) {
+        use smithay::reexports::wayland_server::protocol::wl_data_device_manager::DndAction;
+        // (the app it comes from shows the pointer for it: it'll be copied, or can't go here)
+        let Some(s) = self.dnd_source.as_ref().filter(|s| s.is_alive()) else { return };
+        let kind = smithay::wayland::selection::data_device::with_source_metadata(s, |m| m.mime_types.first().cloned()).ok().flatten();
+        s.target(if yes { kind } else { None });
+        if s.version() >= 3 {
+            s.action(if yes { DndAction::Copy } else { DndAction::empty() });
+        }
+    }
+
+    /// X11 apps' own drags listened for
+    fn x11_out_start(&mut self, display: u32) {
+        let (tx, rx) = smithay::reexports::calloop::channel::channel();
+        let got = self.handle.insert_source(rx, |e, _, data| {
+            if let smithay::reexports::calloop::channel::Event::Msg(t) = e {
+                data.x11_out_told(t);
+            }
+        });
+        if got.is_ok() {
+            self.xout = crate::xout::XOut::start(display, tx);
+        }
+    }
+
+    /// whether the window this grab began on is an X11 app's
+    fn x11_grab(&self) -> Option<smithay::input::pointer::GrabStartData<Self>> {
+        let start = self.pointer.grab_start_data()?;
+        let s = start.focus.as_ref()?.0.wl_surface()?.into_owned();
+        let x11 = s.client().is_some_and(|c| c.get_data::<smithay::xwayland::XWaylandClientData>().is_some());
+        x11.then_some(start)
+    }
+
+    fn x11_out_told(&mut self, t: crate::xout::Tell) {
+        use crate::xout::Tell;
+        match t {
+            Tell::Began => {
+                // (an app may claim it without dragging: only with a button held on its window)
+                self.xout_on = self.x11_grab().map(|_| XOutDrag::default());
+                self.x11_out_moved();
+            }
+            Tell::Kinds(k) => {
+                if let Some(d) = self.xout_on.as_mut() {
+                    d.kinds = k;
+                }
+                self.x11_out_moved();
+            }
+            Tell::Ended => {
+                let Some(d) = self.xout_on.take() else { return };
+                if d.offered {
+                    d.off.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let pointer = self.pointer.clone();
+                    let time = self.clock.now().as_millis();
+                    pointer.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), time);
+                }
+                if let Some(x) = self.xout.as_mut() {
+                    x.over(false);
+                }
+            }
+        }
+    }
+
+    /// the app dragging shown whether it can be dropped where it is
+    fn x11_out_takes(&mut self) {
+        let yes = self.xout_on.as_ref().is_some_and(|d| d.on.is_some() && d.kind && d.how);
+        if let Some(x) = self.xout.as_mut() {
+            x.takes(yes);
+        }
+    }
+
+    /// the pointer moved while an X11 app drags something: over a Wayland window our own X11 one
+    /// is put under it, and what is dragged offered there
+    pub fn x11_out_moved(&mut self) {
+        if self.xout_on.is_none() {
+            return;
+        }
+        let offered = self.xout_on.as_ref().is_some_and(|d| d.offered);
+        let Some(start) = self.x11_grab().or_else(|| if offered { self.pointer.grab_start_data() } else { None }) else {
+            // (let go of before it got anywhere: over)
+            self.xout_on = None;
+            if let Some(x) = self.xout.as_mut() {
+                x.over(false);
+            }
+            return;
+        };
+        let pos = self.pointer.current_location();
+        let under = self.surface_under(pos);
+        let on = under.as_ref().and_then(|(f, _)| f.wl_surface().map(|s| s.into_owned()));
+        let x11 = on.as_ref().and_then(|s| s.client()).is_some_and(|c| c.get_data::<smithay::xwayland::XWaylandClientData>().is_some());
+        if let Some(x) = self.xout.as_mut() {
+            x.over(!x11);
+        }
+        let wl = on.filter(|_| !x11);
+        let Some(d) = self.xout_on.as_mut() else { return };
+        if !d.offered && !d.kinds.is_empty() && !x11 {
+            d.offered = true;
+            let meta = smithay::wayland::selection::data_device::SourceMetadata {
+                mime_types: d.kinds.clone(),
+                // (a copy always: a move would have the app it came from delete its own)
+                dnd_action: smithay::reexports::wayland_server::protocol::wl_data_device_manager::DndAction::Copy,
+            };
+            let (dh, seat, off) = (self.display_handle.clone(), self.seat.clone(), d.off.clone());
+            let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+            smithay::wayland::selection::data_device::start_dnd_keeping(&dh, &seat, self, serial, start, meta, off);
+            // (the app under the pointer hears of it now, not with the next move)
+            let time = self.clock.now().as_millis();
+            let pointer = self.pointer.clone();
+            pointer.motion(self, under, &smithay::input::pointer::MotionEvent { location: pos, serial, time });
+            pointer.frame(self);
+        }
+        let Some(d) = self.xout_on.as_mut() else { return };
+        if d.on != wl {
+            // (another window: it hasn't said yet)
+            d.on = wl;
+            d.kind = false;
+            d.how = false;
+            self.x11_out_takes();
+        }
+    }
+
+    fn x11_drag_told(&mut self, t: crate::xdrag::Tell) {
+        use crate::xdrag::Tell;
+        use std::os::fd::AsFd;
+        let now = self.xdrag.as_ref().and_then(|d| d.number());
+        match t {
+            Tell::Takes(n, yes) => {
+                // (an answer from a window it has left by now says nothing)
+                let Some(d) = self.xdrag.as_mut().filter(|_| now == Some(n)) else { return };
+                d.takes = yes;
+                self.x11_drag_shows(yes);
+            }
+            Tell::Give(n, kind, fd) => {
+                let s = self.xdrag_given.iter().find(|g| g.1 == n).map(|g| &g.2).or(self.dnd_source.as_ref().filter(|_| now == Some(n)));
+                if let Some(s) = s.filter(|s| s.is_alive()) {
+                    s.send(kind, fd.as_fd());
+                }
+            }
+            Tell::Done(n, taken) => {
+                let Some(i) = self.xdrag_given.iter().position(|g| g.1 == n) else { return };
+                let (_, _, s) = self.xdrag_given.remove(i);
+                if !s.is_alive() {
+                } else if !taken {
+                    s.cancelled();
+                } else if s.version() >= 3 {
+                    s.dnd_finished();
+                }
+            }
+            // (the bridge is gone: what was dropped through it never gets there, and the app it
+            // came from is told. It stayed first in line, and later drops got its answers (#780))
+            Tell::Gone(id) => {
+                for (_, _, s) in self.xdrag_given.extract_if(.., |g| g.0 == id) {
+                    if s.is_alive() {
+                        s.cancelled();
+                    }
+                }
+                if self.xdrag.as_ref().is_some_and(|d| d.id == id) {
+                    self.xdrag = None;
+                    self.x11_drag_shows(false);
+                }
+            }
         }
     }
 }

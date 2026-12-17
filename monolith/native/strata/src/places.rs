@@ -70,6 +70,11 @@ fn user_dirs() -> Vec<(PathBuf, Vec<String>)> {
     .clone()
 }
 
+/// where things saved go when the app doesn't say
+pub fn downloads() -> Option<PathBuf> {
+    user_dirs().into_iter().find(|(_, i)| i.iter().any(|n| n == "folder-download")).map(|(p, _)| p).filter(|p| p.is_dir())
+}
+
 pub fn fixed() -> Vec<Spot> {
     let home = util::home();
     let mut v = vec![Spot { name: "Home".into(), place: Place::Dir(home.clone()), icons: names(&["user-home", "folder-home", "folder"]), bookmark: false }];

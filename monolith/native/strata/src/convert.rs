@@ -2157,7 +2157,9 @@ fn pack(job: &Job, cwd: &Path, names: &[std::ffi::OsString], out: &Path, ext: &s
                 "tar.bz2" => "--bzip2",
                 _ => "--no-auto-compress",
             };
-            c.arg(flag).arg("-cf").arg(out).args(&args);
+            // (gzip uses one core; Strata's own all of them, at the quality asked for)
+            let own = (ext == "tar.gz").then(|| crate::gz::for_tar(t.tar.unwrap_or("tar"), pick(quality, ["1", "6", "9"]))).flatten();
+            c.arg(own.as_deref().unwrap_or(flag)).arg("-cf").arg(out).args(&args);
         }
     }
     c.current_dir(cwd);
@@ -2304,6 +2306,16 @@ fn pack_name(sources: &[PathBuf], dest: &Path, ext: &str) -> String {
 
 /// The things chosen turned into `target`; the results go in `dest`.
 pub fn start(ctx: &egui::Context, sources: Vec<PathBuf>, target: Target, quality: u8, dest: PathBuf) -> JobRef {
+    start_named(ctx, sources, target, quality, dest, None)
+}
+
+/// the archives that can be made of anything
+pub fn archives() -> Vec<Target> {
+    archive_targets(tools(), How::Pack)
+}
+
+/// `start`, the archive made called `name` (without its ending)
+pub fn start_named(ctx: &egui::Context, sources: Vec<PathBuf>, target: Target, quality: u8, dest: PathBuf, name: Option<String>) -> JobRef {
     let n = sources.len();
     let one = sources.first().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let title = match &target.how {
@@ -2331,7 +2343,7 @@ pub fn start(ctx: &egui::Context, sources: Vec<PathBuf>, target: Target, quality
         let r = (|| -> Result<(), String> {
             match &target.how {
                 How::Pack => {
-                    let name = pack_name(&sources, &dest, &target.ext);
+                    let name = name.as_ref().map_or_else(|| pack_name(&sources, &dest, &target.ext), |n| format!("{n}.{}", target.ext));
                     let work = WorkDir::new(&dest)?;
                     let out = work.0.join(format!("out.{}", target.ext));
                     let (cwd, names) = pack_inputs(job, &sources, &work.0)?;

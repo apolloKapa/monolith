@@ -24,6 +24,8 @@ pub struct Pace {
     at: f64,
     done: u64,
     looks: u32,
+    /// how long it was looked at (from where the bar last began)
+    since: f64,
     quick: f64,
     slow: f64,
     /// the time left as it is counted down, and as it is said (kept until it has really moved on)
@@ -50,6 +52,7 @@ impl Pace {
             self.done = done;
             self.left = None;
             self.said = None;
+            self.since = 0.0;
             self.graph.clear();
             return;
         }
@@ -61,12 +64,18 @@ impl Pace {
         self.at = ran;
         self.done = done;
         self.looks += 1;
+        self.since += dt;
         if self.looks == 1 {
             self.quick = v;
             self.slow = v;
         } else {
-            self.quick += (v - self.quick) * (1.0 - (-dt / QUICK).exp());
-            self.slow += (v - self.slow) * (1.0 - (-dt / SLOW).exp());
+            // (the first seconds count by how long each was: a job begins slowly (files opened, a
+            // drive waking), and that first look held the speed down for SLOW seconds, so a short
+            // copy said twice the time it had left until it was nearly done)
+            let part = |over: f64| (1.0 - (-dt / over).exp()).max((dt / self.since).min(1.0));
+            let (q, s) = (part(QUICK), part(SLOW));
+            self.quick += (v - self.quick) * q;
+            self.slow += (v - self.slow) * s;
         }
         let x = if total > 0 { (done as f64 / total as f64).min(1.0) } else { ran };
         self.graph.push((x as f32, self.quick as f32));
@@ -214,6 +223,22 @@ mod tests {
         });
         // (minutes above a minute, 5 seconds below: about 4 + 12 steps, not one a look)
         assert!((10..=22).contains(&changes), "{changes} changes");
+    }
+
+    #[test]
+    fn a_slow_start_is_soon_forgotten() {
+        // (the first half second at a tenth of the speed: files opened, a drive waking up)
+        for total in [400 * MB, 800 * MB, 1600 * MB] {
+            let mut p = Pace::default();
+            let mut done = 0.0;
+            run(&mut p, total, 0.0, 600.0, 0.3, &mut done, |t| if t < 0.6 { 4.0 } else { 40.0 } * MB as f64, |t, p| {
+                let Some(l) = p.left() else { return };
+                let real = total as f64 / (40.0 * MB as f64) + 0.54 - t;
+                // (right to a step, or a quarter of it while it's still new)
+                let off = (l.as_secs() as f64 - real).abs();
+                assert!(off <= (step(l.as_secs()) as f64).max(real * 0.25), "{} MB at {t:.1}: said {}, really {real:.1}", total / MB, l.as_secs());
+            });
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use super::dialogs::{Dialog, show_stack};
 use super::pics::Still;
-use super::{Btn, Theme, check, muted, muted_wrap};
+use super::{Btn, Theme, check, muted_wrap};
 use crate::files;
 use crate::imaging::{self, Overlay};
 use crate::runners::{self, is_windows};
@@ -36,8 +36,12 @@ pub struct QuickRun {
     e: Entry,
     known: bool,
     name: String,
+    /// what an entry of the library runs with, and what's off about it
+    runs_with: (String, String),
     runners: Vec<(String, String, String)>,
     choice: usize,
+    /// what `choice` was when it opened: the default runner
+    default_choice: usize,
     mangohud: bool,
     gamemode: bool,
     keep: bool,
@@ -57,8 +61,8 @@ pub struct QuickRun {
     pub clear: bool,
     started: bool,
     ctx: Option<egui::Context>,
-    /// Install was clicked: the main window runs the installer
-    pub install: bool,
+    /// Install was clicked: the main window runs the installer, as it's set up here
+    pub install: Option<crate::instance::Install>,
 }
 
 impl QuickRun {
@@ -95,6 +99,7 @@ impl QuickRun {
         QuickRun {
             path: path.to_string(),
             name: e.name.clone(),
+            runs_with: if known { runners::runs_with(&e, &s) } else { Default::default() },
             mangohud: e.mangohud,
             gamemode: e.gamemode,
             t: look.theme,
@@ -107,6 +112,7 @@ impl QuickRun {
             known,
             runners: runners_list,
             choice,
+            default_choice: choice,
             keep: false,
             installer,
             icon_img,
@@ -116,7 +122,7 @@ impl QuickRun {
             stopping: None,
             started: false,
             ctx: None,
-            install: false,
+            install: None,
         }
     }
 
@@ -150,17 +156,33 @@ impl QuickRun {
             e.version = v.clone();
             e.mangohud = self.mangohud;
             e.gamemode = self.gamemode;
+            if e.runner != "native" {
+                // written down, so it keeps its saves in the library when it's renamed there or the prefixes
+                // folder changes. (It ran before under the name Vessel gave it: that prefix has its saves)
+                let before = runners::prefix_of(&self.e, &self.s);
+                e.prefix = if util::isdir(&before) { before } else { runners::prefix_of(&e, &self.s) };
+            }
         }
         e
     }
 
+    /// the installer as it's set up here. (The default runner stays the default: the game moves on with it)
+    fn to_install(&self) -> crate::instance::Install {
+        let e = self.chosen();
+        crate::instance::Install {
+            path: self.path.clone(),
+            name: e.name,
+            runner: e.runner,
+            version: if self.choice == self.default_choice { String::new() } else { e.version },
+            mangohud: e.mangohud,
+            gamemode: e.gamemode,
+        }
+    }
+
     fn run(&mut self, ctx: &egui::Context) {
         let e = self.chosen();
-        if !runners::prefix_procs(&e, &self.s).is_empty() {
-            let name = e.name.clone();
-            self.dialogs.push(Dialog::new(format!("{name} is still running"), format!("{name} is still running, or what's left of its last run is stuck."))
-                .info("It can't start again until that ends: Proton waits for it, so it would never load. Stop it and start again?")
-                .buttons(&[("Cancel", super::Kind::Normal), ("Stop it and start", super::Kind::Primary)], Some(1))
+        if let Some(u) = runners::prefix_use(&e, &self.s) {
+            self.dialogs.push(super::dialogs::in_use(&e, &u, &self.s)
                 .then(move |q: &mut QuickRun, ans| {
                     if ans.button == Some(1) {
                         let (e2, s) = (e.clone(), q.s.clone());
@@ -184,7 +206,12 @@ impl QuickRun {
             if !self.known {
                 e.id = util::new_id();
                 e.icon = if is_windows(&self.path) { imaging::save_exe_icon(&e.id, &self.path) } else { String::new() };
-                store::put_entry(&e);
+                if let Err(ex) = store::put_entry(&e) {
+                    store::remove_file(&store::icons_dir(), &e.icon);
+                    self.dialogs.push(Dialog::new("Can't add it to the library", format!("{}.", util::cap_first(&ex)))
+                        .info("It wasn't started. Without “Add it to my library” it runs all the same."));
+                    return;
+                }
             }
             // through --launch: it keeps the playtime, like a menu shortcut
             let mut cmd = shortcuts::self_command();
@@ -365,13 +392,17 @@ impl QuickRun {
                     .interactive(!self.known).desired_width(f32::INFINITY));
                 muted_wrap(ui, &t, &shortcuts::display_path(&self.path));
                 if self.known {
-                    muted(ui, &t, "In your library: runs with its own settings");
+                    let note = if self.runs_with.1.is_empty() { "In your library: runs with its own settings" } else { self.runs_with.1.as_str() };
+                    let w = ui.available_width();
+                    super::elided_label(ui, note, super::body(13.0), t.muted, w).on_hover_text(note);
                 }
             });
         });
         super::form_row(ui, &t, 70.0, "Run with", |ui| {
             ui.add_enabled_ui(!self.known, |ui| {
-                egui::ComboBox::from_id_salt("quick-runner").selected_text(&self.runners[self.choice].0)
+                // (one in the library: what launching it picks, which isn't in the list when its version is gone)
+                let current = if self.known { &self.runs_with.0 } else { &self.runners[self.choice].0 };
+                egui::ComboBox::from_id_salt("quick-runner").selected_text(current)
                     .width(ui.available_width() - 4.0).show_ui(ui, |ui| {
                         for (i, (label, _, _)) in self.runners.iter().enumerate() {
                             ui.selectable_value(&mut self.choice, i, label);
@@ -385,11 +416,12 @@ impl QuickRun {
                 check(ui, &t, &mut self.gamemode, "GameMode", !self.known);
             });
             if !self.known {
-                check(ui, &t, &mut self.keep, "Add it to my library", true);
+                // (Install always adds what it installed, so this is about the file itself)
+                check(ui, &t, &mut self.keep, if self.installer { "Run adds this file to my library" } else { "Add it to my library" }, true);
             }
         });
         if self.installer {
-            muted_wrap(ui, &t, "This looks like an installer: Install runs it in a new prefix and adds the game it installs to your library.");
+            muted_wrap(ui, &t, "This looks like an installer: Install runs it in a new prefix with what's picked here, then adds the game.");
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.horizontal(|ui| {
@@ -401,8 +433,13 @@ impl QuickRun {
                     if Btn::new("Run").primary().min_width(80.0).show(ui, &t).clicked() || enter {
                         self.run(&ctx);
                     }
-                    if self.installer && Btn::new("Install").show(ui, &t).clicked() {
-                        self.install = true;
+                    let native = self.runners[self.choice].1 == "native";
+                    let mut install = Btn::new("Install").enabled(!native);
+                    if native {
+                        install = install.tip("Installing needs a Proton or Wine: pick one above (Vessel's settings can get one)");
+                    }
+                    if self.installer && install.show(ui, &t).clicked() && !native {
+                        self.install = Some(self.to_install());
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     if Btn::new("Cancel").show(ui, &t).clicked() || (self.dialogs.is_empty() && ui.input(|i| i.key_pressed(Key::Escape))) {
@@ -475,6 +512,61 @@ impl eframe::App for Wrapper {
             return [0.0; 4];
         }
         q.t.bg.to_normalized_gamma_f32()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::scratch;
+
+    #[test]
+    fn what_is_picked_is_what_is_used() {
+        let h = scratch::home();
+        let nine = scratch::proton(&join(&runners::proton_install_dir(), "GE-Proton11-9"));
+        scratch::proton(&join(&runners::proton_install_dir(), "GE-Proton11-10"));
+        let exe = scratch::put(&join(&h.dir, "Cool/setup.exe"), "MZ");
+        let mut q = QuickRun::new(&exe);
+        assert!(q.installer);
+        // Install as it is: the default runner stays the default
+        let i = q.to_install();
+        assert_eq!((i.name.as_str(), i.runner.as_str(), i.version.as_str()), ("Cool", "proton", ""));
+        // another name and another version go along
+        q.name = " Cooler ".into();
+        q.choice = q.runners.iter().position(|r| r.2 == nine).unwrap();
+        q.mangohud = true;
+        let i = q.to_install();
+        assert_eq!((i.name.as_str(), i.version.as_str(), i.mangohud), ("Cooler", nine.as_str(), true));
+    }
+
+    #[test]
+    fn a_kept_game_keeps_its_prefix() {
+        let h = scratch::home();
+        scratch::proton(&join(&runners::proton_install_dir(), "GE-Proton11-9"));
+        let exe = scratch::put(&join(&h.dir, "Cool/cool.exe"), "MZ");
+        let mut q = QuickRun::new(&exe);
+        let root = store::settings().prefix_root;
+        assert_eq!(q.chosen().prefix, join(&root, "cool"));
+        q.name = "Cooler".into();
+        assert_eq!(q.chosen().prefix, join(&root, "cooler"));
+        // it ran once under the name Vessel gave it: its saves are there
+        std::fs::create_dir_all(join(&root, "cool")).unwrap();
+        assert_eq!(q.chosen().prefix, join(&root, "cool"));
+        q.choice = q.runners.iter().position(|r| r.1 == "native").unwrap();
+        assert_eq!(q.chosen().prefix, "");
+    }
+
+    #[test]
+    fn a_game_from_the_library_shows_what_runs_it() {
+        let h = scratch::home();
+        scratch::proton(&join(&runners::proton_install_dir(), "GE-Proton11-9"));
+        scratch::script(&join(&store::runners_dir(), "wine/wine-9/bin/wine"), "exit 0");
+        let exe = scratch::put(&join(&h.dir, "Cool/cool.exe"), "MZ");
+        store::put_entry(&Entry { id: "a".into(), name: "Cool".into(), exe: exe.clone(), runner: "wine".into(), version: "/gone/wine-ge-8/bin/wine".into(), ..Entry::new() }).unwrap();
+        let q = QuickRun::new(&exe);
+        assert!(q.known);
+        assert_eq!(q.runs_with.0, "Wine: wine-9");
+        assert!(q.runs_with.1.contains("wine-ge-8"));
     }
 }
 

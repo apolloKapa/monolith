@@ -14,6 +14,7 @@
 #   monolith brightness up | down | <0-100>      screen brightness (backlight or DDC/CI monitors)
 #   monolith welcome                             the welcome tour
 #   monolith dock                                the dock editor (or hold an app in the dock)
+#   monolith whiteboard [over]                   draw on the whole screen (over: on top of your apps)
 #   monolith widgets [lock]                      arrange the desktop's (or lock screen's) widgets
 #   monolith timer <minutes> | record [region]
 #   monolith sound-check                         sound without systemd: check it as at login, fix it if broken
@@ -275,6 +276,7 @@ native_msg() {
         network|wifi) "$(native_bin)" msg network ;;
         music|media) "$(native_bin)" msg media ;;
         wellbeing|screentime) "$(native_bin)" msg wellbeing ;;
+        whiteboard|board) "$(native_bin)" msg whiteboard ;;
         autohide) "$(native_bin)" msg autohide ;;
         autostart) "$(native_bin)" msg settings software ;;
         *) "$(native_bin)" msg page "$(page_for "$1")" ;;
@@ -1012,6 +1014,7 @@ case "$1" in
         exec wooz --zoom-in "$pct%" --mouse-track --invert-scroll 9>&-
         ;;
     dock) ipc dock edit ;;
+    whiteboard|board) if [ "${2:-}" = over ]; then "$(native_bin)" msg whiteboard over; else "$(native_bin)" msg whiteboard; fi ;;
     widgets) ipc widgets edit "${2:-desktop}" ;;
     timer) case "${2:-0}" in *[!0-9]*) echo "monolith timer: minutes as a whole number, like 25" >&2; exit 1 ;; esac; ipc tasks timer "${2:-0}" ;;
     record-menu) ipc capture start video region false ;;

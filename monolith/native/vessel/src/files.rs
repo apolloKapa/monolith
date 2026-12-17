@@ -537,6 +537,10 @@ pub fn find_programs(folder: &str, newer_than: f64, max_depth: usize) -> Vec<Str
 
 /// shutil.copy2: the file, its permissions and times
 fn copy_file(src: &str, dst: &str) -> std::io::Result<()> {
+    // (onto itself, by whatever path: opening it to write would empty it first)
+    if util::same_file(src, dst) {
+        return Ok(());
+    }
     fs::copy(src, dst)?;
     if let Ok(m) = fs::metadata(src) {
         let times = fs::FileTimes::new().set_modified(m.modified()?).set_accessed(m.accessed()?);
@@ -549,6 +553,14 @@ fn copy_file(src: &str, dst: &str) -> std::io::Result<()> {
 
 /// shutil.copytree(symlinks=True, dirs_exist_ok=True)
 pub fn copy_tree(src: &str, dst: &str) -> std::io::Result<()> {
+    // (a copy inside itself would find itself there and be copied too, until the disk is full)
+    if util::within(&util::resolve(dst), &util::resolve(src)) {
+        return Err(std::io::Error::other(format!("{} can't be copied into itself", basename(src.trim_end_matches('/')))));
+    }
+    copy_dir(src, dst)
+}
+
+fn copy_dir(src: &str, dst: &str) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
     for ent in fs::read_dir(src)? {
         let ent = ent?;
@@ -562,7 +574,7 @@ pub fn copy_tree(src: &str, dst: &str) -> std::io::Result<()> {
             }
             std::os::unix::fs::symlink(target, &d)?;
         } else if ft.is_dir() {
-            copy_tree(&s, &d)?;
+            copy_dir(&s, &d)?;
         } else {
             copy_file(&s, &d)?;
         }
@@ -588,18 +600,47 @@ pub fn move_path(src: &str, dst: &str) -> std::io::Result<()> {
     }
 }
 
-/// copies (or moves) files and folders into dest, unpacking archives there if `unpack`
-pub fn copy_into(paths: &[String], dest: &str, mv: bool, unpack: bool, report: Report) -> Result<String, String> {
+/// a new folder for `name` in `parent` (another name when it's taken), made at once: two things unpacked or
+/// copied at the same time never get the same one
+pub fn claim_dir(parent: &str, name: &str) -> Result<String, String> {
+    fs::create_dir_all(parent).map_err(|e| format!("{parent}: {e}"))?;
+    for _ in 0..100 {
+        let dir = util::unique_dir(parent, name);
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{dir}: {e}")),
+        }
+    }
+    Err(format!("{parent} has no room for another {name}"))
+}
+
+/// copies (or moves) files and folders into dest, unpacking archives there if `unpack`. The names of the ones
+/// that were there already (nothing happens to those)
+pub fn copy_into(paths: &[String], dest: &str, mv: bool, unpack: bool, report: Report) -> Result<Vec<String>, String> {
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    let mut there = Vec::new();
     for (i, src) in paths.iter().enumerate() {
         report(Progress::Count("copy", i as u64, paths.len() as u64));
         if unpack && isfile(src) && is_archive(src) {
-            extract(src, dest, report)?;
+            // (into a folder of its own first: a tool that fails has its half of it cleared away, and that
+            // must never be what was in dest before)
+            let tmp = join(dest, &format!(".vessel-{}", util::random_hex(6)));
+            let done = extract(src, &tmp, report).and_then(|_| {
+                let items: Vec<String> = util::listdir(&tmp).iter().map(|i| join(&tmp, i)).collect();
+                copy_into(&items, dest, true, false, &|_| {})
+            });
+            let _ = fs::remove_dir_all(&tmp);
+            done?;
             continue;
         }
         let target = join(dest, &basename(src.trim_end_matches('/')));
+        if util::same_file(src, &target) {
+            there.push(basename(&target));
+            continue;
+        }
         let r = if mv {
-            if isdir(&target) && isdir(src) {
+            if isdir(&target) && isdir(src) && !util::islink(src) {
                 copy_tree(src, &target).and_then(|_| fs::remove_dir_all(src))
             } else {
                 move_path(src, &target)
@@ -611,7 +652,7 @@ pub fn copy_into(paths: &[String], dest: &str, mv: bool, unpack: bool, report: R
         };
         r.map_err(|e| format!("{}: {e}", basename(src)))?;
     }
-    Ok(dest.to_string())
+    Ok(there)
 }
 
 pub fn game_folder(e: &Entry) -> String {
@@ -637,5 +678,73 @@ mod tests {
         assert!(INSTALLER_RE.is_match("setup.exe"));
         assert!(INSTALLER_RE.is_match("Game-Setup.exe"));
         assert!(!INSTALLER_RE.is_match("game.exe"));
+    }
+
+    #[test]
+    fn a_file_copied_onto_itself_stays() {
+        let h = util::scratch::home();
+        let game = join(&h.dir, "game");
+        let exe = util::scratch::put(&join(&game, "game.exe"), "the game");
+        std::os::unix::fs::symlink(&game, join(&h.dir, "link")).unwrap();
+        fs::hard_link(&exe, join(&h.dir, "game.exe")).unwrap();
+        let new = util::scratch::put(&join(&h.dir, "mod.pak"), "a mod");
+        // as it is, through a link to its folder, as another name of the same file; with a new one
+        for (paths, there) in [(vec![exe.clone()], 1), (vec![join(&h.dir, "link/game.exe")], 1), (vec![join(&h.dir, "game.exe"), new], 1)] {
+            assert_eq!(copy_into(&paths, &game, false, false, &|_| {}).unwrap().len(), there);
+            assert_eq!(fs::read_to_string(&exe).unwrap(), "the game");
+        }
+        assert_eq!(fs::read_to_string(join(&game, "mod.pak")).unwrap(), "a mod");
+        // (moved onto itself too, and a folder that's there already)
+        util::scratch::put(&join(&game, "data/a"), "x");
+        assert_eq!(copy_into(&[exe.clone(), join(&game, "data")], &game, true, false, &|_| {}).unwrap(), ["game.exe", "data"]);
+        assert!(isfile(&exe) && isfile(&join(&game, "data/a")));
+        copy_file(&exe, &join(&h.dir, "link/game.exe")).unwrap();
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "the game");
+    }
+
+    #[test]
+    fn a_folder_is_not_copied_into_itself() {
+        let h = util::scratch::home();
+        let games = join(&h.dir, "Games");
+        util::scratch::put(&join(&games, "One/one.exe"), "1");
+        std::os::unix::fs::symlink(&games, join(&h.dir, "link")).unwrap();
+        for to in [join(&games, "Games"), games.clone(), join(&h.dir, "link/Games"), join(&games, "One/deep/er")] {
+            assert!(copy_tree(&games, &to).is_err(), "{to}");
+            assert!(move_path(&games, &join(&to, "x")).is_err(), "{to}");
+        }
+        assert_eq!(util::listdir(&games), ["One"]);
+        assert_eq!(util::listdir(&join(&games, "One")), ["one.exe"]);
+        // beside it is fine, and so is a name that only starts the same
+        copy_tree(&games, &join(&h.dir, "Games2")).unwrap();
+        assert!(isfile(&join(&h.dir, "Games2/One/one.exe")));
+    }
+
+    #[test]
+    fn two_at_once_get_folders_of_their_own() {
+        let h = util::scratch::home();
+        let (a, b) = (claim_dir(&h.dir, "Game").unwrap(), claim_dir(&h.dir, "Game").unwrap());
+        assert!(a != b && isdir(&a) && isdir(&b));
+    }
+
+    #[test]
+    fn unpacking_into_a_game_that_fails_leaves_the_game() {
+        let h = util::scratch::home();
+        let game = join(&h.dir, "game");
+        let exe = util::scratch::put(&join(&game, "game.exe"), "the game");
+        let bad = util::scratch::put(&join(&h.dir, "bad.zip"), "not a zip");
+        assert!(copy_into(&[bad], &game, false, true, &|_| {}).is_err());
+        assert_eq!(util::listdir(&game), ["game.exe"]);
+        // one that works goes in, over what has the same name
+        util::scratch::put(&join(&h.dir, "in/game.exe"), "patched");
+        util::scratch::put(&join(&h.dir, "in/data/new"), "n");
+        util::scratch::put(&join(&game, "data/old"), "o");
+        let tar = join(&h.dir, "mod.tar.gz");
+        assert!(Command::new("tar").args(["-czf", &tar, "-C", &join(&h.dir, "in"), "."]).status().unwrap().success());
+        copy_into(&[tar], &game, false, true, &|_| {}).unwrap();
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "patched");
+        let mut data = util::listdir(&join(&game, "data"));
+        data.sort();
+        assert_eq!(data, ["new", "old"]);
+        assert_eq!(util::listdir(&game).len(), 2);
     }
 }
