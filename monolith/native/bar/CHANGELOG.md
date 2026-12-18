@@ -3,6 +3,22 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.0.7 (18 December 2026)
+- FreeBSD:
+  - The shell builds on FreeBSD again: 8.0.6 used a call only Linux's C library has, so installing on FreeBSD stopped at "Its new shell could not be downloaded or built".
+  - Bedrock runs on FreeBSD (with drm-kmod's graphics driver and seatd, which the installer sets up). Its screens are named from their EDID there, and without a graphics driver it says to add amdgpu (or i915kms) to kld_list instead of crashing.
+  - Strata is skipped there for now (it is Linux-only); Thunar is used instead.
+- `monolith session` on a text console lists the desktops installed (Bedrock, niri, Hyprland, sway, mango, DriftWM, Umbriel) to pick one with a number; Enter starts the one used last, and `monolith session pick` always asks.
+- Bedrock started from a text console prints the end of its log there when it stops with an error, instead of leaving you at the prompt with nothing said, and makes its runtime folder itself when the login made none.
+- Keybinds: picking an app (or a command, or one of Monolith's) for a new shortcut starts "press the keys now" at once, with the row ringed and scrolled into view. Esc cancels, Backspace takes the keys away, keys already used say where and let you press others or Replace, and a click elsewhere stops recording.
+- Menus joined to the Frame no longer stick their corners into the air over a fullscreen window: they stand free there and join again when the frame shows.
+- Strata under Liquid Glass: the side bar and bars are frosted and readable instead of clear (Bedrock has no blur behind windows yet).
+- Settings → Apps & startup → Default apps has a Refresh button: an app installed or removed since the page opened shows in (or leaves) the lists.
+- The launcher's right-click menu says "Uninstall", without the "…" (#60).
+- Login screen moved to Settings → Lock & idle. With SDDM installed but Monolith's theme not set up, it no longer sends you to `monolith install`: Set it up opens a terminal running the new `monolith login-theme`, which asks first and puts only the theme in place (no other display manager or service is touched; a file that picks another theme is changed only if you say so, with a copy kept). Without SDDM it says so plainly. A Refresh button looks again.
+- Screen sharing writes each step of picking what to share to ~/.local/state/monolith/share-pick.log, so a share that never shows its picker can be followed.
+- Settings → General starts with you: your picture big in a ring (a click on it changes it), your name, and Change picture / Remove buttons. It was a small row under Language.
+
 ## 8.0.6
 - From the bug report (#914–#1008):
   - Strata:
@@ -331,23 +347,3 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 - In a virtual machine the login screen's background stays still. Its slow drift redraws the whole screen all the time, which is the likely reason a VM's display (GNOME Boxes) kept closing at the login screen (#38, #47).
 - The Island bar's outline: no grey wedge at the top of each end, where its curve meets the screen's edge.
 - Style cards (Bar → Style and place): the one picked has its outline only, without the tick over its corner.
-
-## 8.0.2 (12 December 2026)
-- Screen sharing on systemd distros (Arch, Fedora, …): after logging out of Bedrock, the next session (Bedrock's or KDE Plasma's) found no screens to share, or sent one frozen picture, until a restart. The sharing portal outlived the session, still set up for Bedrock and its display that was gone. Bedrock now hands its session to systemd when it starts, restarts the portals then, and stops them as it ends.
-- `monolith remove` leaves your other desktops (KDE Plasma, GNOME, …) as they were before Monolith: your icon pack comes back in KDE Plasma's settings, GTK and Qt (Plasma kept Monolith's pack, which the remover deletes: no icons), your GTK theme and dark or light setting too (they went to plain Adwaita), qt6ct its own palette, Dolphin (or whichever you had) opens folders again instead of nothing, and the autostart copies Monolith made (KDE's Xwayland video bridge, other shells' entries) are undone. Files and folders Monolith made only for itself go too. Something you changed since in Plasma stays as you set it.
-- Switching Monolith's app colours, or Apps follow dark or light, off in Settings puts back your GTK theme, dark or light setting and qt6ct palette from before too.
-- Alt+Tab on Bedrock shows Monolith's card, with a picture of each window (Bedrock draws them), its icon and title; a quick Alt+Tab still goes straight back to the last window. It only cycled the windows, with no card.
-- Bedrock: Settings → Keyboard & mouse has Mouse speed, No acceleration and Touchpad speed again, applied at once. A mouse has no acceleration unless you turn it on.
-- Bedrock: the Super key alone opens the start menu only in Desktop mode.
-- Bedrock: an X11 game is no longer told its size again at every focus change or move of the bar (some took each one for a resize), and one that asks for fullscreen before it shows starts fullscreen.
-- Bedrock: Electron apps get the Wayland hint in its sessions, and each pass of its main loop does less work.
-- The start menu's power button opens a small menu (Lock, Sleep, Log out, Restart, Shut down), as on Windows and KDE Plasma. Its choices, and those in the power list, play the shutting-down animation.
-- The Frame style's bar no longer shows cut off at the screen's edge while it slides away (Super+A).
-- Transparency shows on only when the panels really are see-through. It was on by default with the panels at full opacity, so it seemed to do nothing either way; turning it on now makes them see-through (75 %).
-- The taskbar's first apps are only ones you have: LibreWolf, Thunar and kitty were pinned whenever the installer hadn't put your picks there.
-- Wallpapers install much faster: the pictures are fetched six at a time, straight from GitHub, without downloading the whole pack's history first.
-- The login screen's intro slides in once the screen shows it; it had already played before the first picture appeared.
-
-## 8.0.1 (12 December 2026)
-- Bedrock: a window with Bedrock's title bar took every click higher than its bar's bottom edge, across the whole screen: pressing on the desktop or another window above that line picked it up and moved it. The bar now only takes its own strip.
-- Bedrock, Desktop mode: dragging a maximised window by the app's own title bar (Discord, Chrome, VS Code, Obsidian) brings it back to its size under the pointer, where you held it. It kept its full size and jumped so its top-left corner was at the pointer.

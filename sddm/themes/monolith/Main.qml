@@ -27,7 +27,7 @@ Rectangle {
     // black (a dim glow of your accent); moving (slowly drifting and zooming) or still
     readonly property string look: { const v = cfg("look", "wallpaper"); return ["wallpaper", "mono", "colours", "black"].indexOf(v) !== -1 ? v : "wallpaper"; }
     readonly property bool moving: cfg("animated", "true") !== "false"
-    // ── how it's laid out (Settings → Appearance → Login screen) ──
+    // ── how it's laid out (Settings → Lock & idle → Login screen) ──
     // where the clock and the password sit across the screen: the middle, a third in from a side
     readonly property string layout: { const v = cfg("layout", "center"); return ["center", "left", "right"].indexOf(v) !== -1 ? v : "center"; }
     function across(w) { return layout === "left" ? width * 0.27 - w / 2 : layout === "right" ? width * 0.73 - w / 2 : (width - w) / 2; }

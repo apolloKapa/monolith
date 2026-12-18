@@ -495,7 +495,9 @@ fn names_work() {
             // (nothing left: done, unless one was asked for just now)
             NAMES_BUSY.store(false, Ordering::SeqCst);
             if NAMES_WANT.lock().map_or(true, |w| w.is_empty()) || NAMES_BUSY.swap(true, Ordering::SeqCst) {
-                // (the font files read on the way given back: a CJK one is tens of megabytes)
+                // (the font files read on the way given back: a CJK one is tens of megabytes;
+                // glibc only: FreeBSD, OpenBSD and musl have no malloc_trim)
+                #[cfg(target_env = "gnu")]
                 unsafe { libc::malloc_trim(0); }
                 break;
             }

@@ -131,13 +131,28 @@ pub fn socket_path(display: &str) -> Option<String> {
 const MAX_REQUEST: usize = 1 << 20;
 
 /// whether the program at the other end runs as you (or as root): asked of the kernel
-/// (SO_PEERCRED), so it holds even where the socket's folder isn't private
+/// (SO_PEERCRED; the BSDs: getpeereid), so it holds even where the socket's folder isn't private
 fn mine(s: &UnixStream) -> bool {
     use std::os::fd::AsRawFd;
-    let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len) };
-    r == 0 && (cred.uid == unsafe { libc::getuid() } || cred.uid == 0)
+    #[cfg(target_os = "linux")]
+    let uid = {
+        let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len) };
+        if r != 0 {
+            return false;
+        }
+        cred.uid
+    };
+    #[cfg(not(target_os = "linux"))]
+    let uid = {
+        let (mut uid, mut gid) = (libc::uid_t::MAX, libc::gid_t::MAX);
+        if unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+            return false;
+        }
+        uid
+    };
+    uid == unsafe { libc::getuid() } || uid == 0
 }
 
 /// the socket opened and listened on

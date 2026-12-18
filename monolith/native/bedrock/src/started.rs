@@ -37,10 +37,10 @@ fn runs_others(name: &str) -> bool {
 }
 
 fn program(pid: i32) -> Option<Program> {
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let exe = crate::procinfo::exe(pid as u32)?;
     let name = exe.file_name()?.to_string_lossy().into_owned();
     let inside = if runs_others(&name) {
-        let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let cmd = crate::procinfo::cmdline(pid as u32)?;
         // (its first word that isn't a switch; none: can't be told apart from others)
         Some(cmd.split(|b| *b == 0).skip(1).map(|a| String::from_utf8_lossy(a).into_owned()).find(|a| !a.is_empty() && !a.starts_with('-'))?)
     } else {
@@ -50,9 +50,7 @@ fn program(pid: i32) -> Option<Program> {
 }
 
 fn parent(pid: i32) -> Option<i32> {
-    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // (the name is in brackets and may hold anything: the fields after the last one)
-    s.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+    crate::procinfo::parent(pid as u32).map(|p| p as i32)
 }
 
 impl Started {

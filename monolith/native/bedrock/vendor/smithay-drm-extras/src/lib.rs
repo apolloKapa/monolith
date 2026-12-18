@@ -11,6 +11,6 @@
 
 #![warn(missing_docs, missing_debug_implementations)]
 
-#[cfg(feature = "display-info")]
+// (Bedrock: always there; without the feature, its own EDID reading)
 pub mod display_info;
 pub mod drm_scanner;

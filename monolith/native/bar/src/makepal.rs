@@ -517,6 +517,11 @@ pub fn own_palette((hue, s): (f64, f64), mode: &str) -> Value {
 
 /// Reapply asked: the next run sends everything to the apps again
 static FORCE: AtomicBool = AtomicBool::new(false);
+/// the login screen's pictures and words sent again on the next run (its folder just made by
+/// `monolith login-theme`: nothing else changed, so it was never sent)
+static LOGIN_AGAIN: AtomicBool = AtomicBool::new(false);
+pub fn login_again() { LOGIN_AGAIN.store(true, Ordering::SeqCst); }
+pub fn login_wanted() -> bool { LOGIN_AGAIN.load(Ordering::SeqCst) }
 
 #[derive(Default)]
 struct Last { wall: String, written: String, apps_mode: String, login: String, targets: String, first: bool }
@@ -556,6 +561,7 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
     if !v.is_object() { return; }
     let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
     if FORCE.swap(false, Ordering::SeqCst) { l.apps_mode.clear(); l.written.clear(); }
+    if LOGIN_AGAIN.swap(false, Ordering::SeqCst) { l.login.clear(); }
     let path = v["wallpaper"]["path"].as_str().unwrap_or("").to_string();
     let mode = v["theme"]["mode"].as_str().unwrap_or("dark").to_string();
     // the wallpaper's colours: a new picture or dark/light (at the start, only if there are none)
@@ -682,7 +688,7 @@ mod own_colours {
     }
 }
 
-/// the login screen's layout (Settings → Appearance → Login screen) added to what login_sync.py
+/// the login screen's layout (Settings → Lock & idle → Login screen) added to what login_sync.py
 /// is told, and the colour of its buttons when one of your own is picked
 pub fn login_layout(v: &Value, mut login: Vec<String>) -> Vec<String> {
     let w = |k: &str, d: &str| v["login"][k].as_str().filter(|x| !x.is_empty()).unwrap_or(d).to_string();

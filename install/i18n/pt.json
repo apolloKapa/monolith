@@ -160,6 +160,7 @@
  "What went wrong is in {}": "O que correu mal está em {}",
  "Try again later with: monolith install --update": "Tente mais tarde com: monolith install --update",
  "Log out, log in again on the text console and run `monolith session` to start the desktop.": "Termine a sessão, entre de novo na consola de texto e execute `monolith session` para iniciar o ambiente de trabalho.",
+ "From the text console: log in and run `monolith session`. It lists the desktops installed here to pick from (Enter starts the one you used last).": "Na consola de texto: inicie sessão e execute `monolith session`. Mostra os ambientes de trabalho instalados aqui para escolher (Enter inicia o que usou da última vez).",
  "An endless canvas you pan and zoom around, made for touchpads. Monolith runs as its shell.": "Uma tela sem fim que se arrasta e amplia, feita para touchpads. O Monolith funciona como a sua shell.",
  "Install it first": "Instale-o primeiro",
  "DriftWM's": "Os do DriftWM",

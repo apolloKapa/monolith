@@ -872,7 +872,9 @@ struct HubWin {
 struct CapWin { cap: capture::Cap, surfs: Vec<CapSurf> }
 struct CapSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, capture::Hit)>,
     /// the frozen picture at the buffer's size, plain and dimmed (made once), and what was drawn last
-    base: Option<capture::Base>, drawn: String }
+    base: Option<capture::Base>, drawn: String,
+    /// what was drawn over the frozen picture last time (only what changed since is sent)
+    marks: Option<capture::Marks> }
 
 /// arranging the widgets: a full-screen surface on every monitor
 /// (last: the screen the pointer was last on, drawn again with the one it's on now: a widget
@@ -2347,6 +2349,8 @@ fn main() {
             // (your picture changed: the lock screen's and the user card's too)
             let src = settings::get("general.avatar").as_str().unwrap_or("").to_string();
             if src != app.avatar_src { app.avatar_src = src; app.avatar = avatar(); for w in &mut app.widgets { w.drawn.clear(); } app.draw_widgets(); }
+            // (the login theme just set up: your look sent to it)
+            if makepal::login_wanted() { app.makepal.request(); }
             if let Some(w) = &mut app.settings_win { w.st.refresh(); }
             app.draw_settings();
             // (the clipboard's pictures read small on their thread: the list shows them)
@@ -3358,6 +3362,9 @@ impl App {
 
     fn refresh(&mut self) {
         self.release_held();
+        // (a window went fullscreen or back with a big menu open: the frame under it or out again,
+        // the menu free-standing or joined to it again)
+        if self.frame_turned() { self.joins_again(); }
         // (the lumen clock moving: this second's redraw of the bar and the rest waits for its next
         // frame and comes right after it. Run at any moment, its 1.5 ms of drawing could hold the
         // clock's frame past the screen's deadline: a dropped frame every second. Not when the
@@ -6223,9 +6230,18 @@ impl App {
         }
     }
     fn framed_of(&mut self, which: u8) -> bool { self.menu_panel(which).is_some_and(|p| p.framed) }
-    /// the Frame style's frame is round this screen
+    /// an open big menu whose frame came or went since it was placed (a fullscreen window)
+    fn frame_turned(&mut self) -> bool {
+        // (not the start menu: joins_again leaves it where it is)
+        let start = self.launcher.as_ref().is_some_and(|l| l.start.is_some());
+        (0..4u8).filter(|k| !(*k == 2 && start)).any(|k| {
+            let open = self.menu_panel(k).filter(|p| p.closing.is_none() && p.configured).map(|p| (p.output.clone(), p.framed));
+            open.is_some_and(|(o, was)| self.framed(&o) != was)
+        })
+    }
+    /// the Frame style's frame is round this screen, and to be seen there (a menu joins it only then)
     fn framed(&self, output: &wl_output::WlOutput) -> bool {
-        self.island.as_ref().is_some_and(|s| s.style == "frame" && self.bars.iter().any(|b| &b.output == output && !s.hidden.contains(&b.name)))
+        self.bars.iter().any(|b| &b.output == output && frame_seen(self.island.as_ref(), &b.name, self.quick_fullscreen(&b.name)))
     }
 
     /// a panel and the cover under it (see Panel)
@@ -9934,18 +9950,23 @@ impl App {
         }).collect();
         // (the screens read on a thread: waited for here, one slow screen held the bar, the menus and
         // the keys for up to 4 s (#192))
-        let (tx, rx) = calloop::channel::channel::<Vec<capture::Frozen>>();
+        let (tx, rx) = calloop::channel::channel::<(Vec<capture::Frozen>, Vec<Option<capture::Base>>)>();
         let asked = screens.clone();
-        std::thread::spawn(move || { let _ = tx.send(capture::freeze(&asked)); });
+        // (each screen's plain and dimmed picture made there too, at the size it was read)
+        std::thread::spawn(move || {
+            let frozen = capture::freeze(&asked);
+            let bases = frozen.iter().map(|f| capture::Base::of(f, f.px.width(), f.px.height())).collect();
+            let _ = tx.send((frozen, bases));
+        });
         let _ = self.handle.insert_source(rx, move |e, _, app: &mut App| {
-            let calloop::channel::Event::Msg(frozen) = e else { return };
+            let calloop::channel::Event::Msg((frozen, bases)) = e else { return };
             CAPTURE_READING.store(false, Ordering::Relaxed);
-            app.capture_open(frozen, &screens, video, screen, edit);
+            app.capture_open(frozen, bases, &screens, video, screen, edit);
         });
     }
 
     /// the capture menu over the screens that were read
-    fn capture_open(&mut self, frozen: Vec<capture::Frozen>, screens: &[(String, (u32, u32), (i32, i32))], video: bool, screen: bool, edit: bool) {
+    fn capture_open(&mut self, frozen: Vec<capture::Frozen>, bases: Vec<Option<capture::Base>>, screens: &[(String, (u32, u32), (i32, i32))], video: bool, screen: bool, edit: bool) {
         if self.capture.is_some() { return; }
         // (open menus stay open and are in the picture, as the shell did it: a screenshot of a menu
         // is often the point. They let the keyboard go while the capture's over them)
@@ -9957,7 +9978,9 @@ impl App {
         self.menus_keys(false);
         let focused = self.focused_output().and_then(|o| self.bars.iter().find(|b| b.output == o).map(|b| b.name.clone())).filter(|n| frozen.iter().any(|f| f.name == *n)).unwrap_or_else(|| frozen[0].name.clone());
         let mut surfs = Vec::new();
+        let mut bases: Vec<(String, Option<capture::Base>)> = frozen.iter().map(|f| f.name.clone()).zip(bases).collect();
         for b in self.bars.iter().filter(|b| frozen.iter().any(|f| f.name == b.name)) {
+            let base = bases.iter_mut().find(|x| x.0 == b.name).and_then(|x| x.1.take());
             let surface = self.compositor.create_surface(&self.qh);
             let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-native-capture"), Some(&b.output));
             layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
@@ -9967,7 +9990,7 @@ impl App {
             // the focused screen's alone)
             layer.set_keyboard_interactivity(if b.name == focused || !hypr::here() { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
             layer.commit();
-            surfs.push(CapSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), base: None, drawn: String::new() });
+            surfs.push(CapSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), base, drawn: String::new(), marks: None });
         }
         let mut cap = capture::Cap { frozen, screen: String::new(), sel: None, kind: if video { capture::Kind::Video } else { capture::Kind::Photo }, mode: if screen { capture::Mode::Screen } else { capture::Mode::Region }, edit, drag: None, hover: None, focused: focused.clone(), tools: prefs::multi_on(&prefs::load(), "capture.tools"), tr: None, langs: false, tr_after: false, ticking: false };
         if screen { cap.screen = focused; }
@@ -10005,14 +10028,26 @@ impl App {
             let sf = &mut c.surfs[i];
             let (w, h) = (sf.size.0 as i32 * sf.scale, sf.size.1 as i32 * sf.scale);
             if sf.pool.is_none() { sf.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
-            if sf.base.as_ref().is_none_or(|b| b.w != w as u32 || b.h != h as u32) { sf.base = capture::Base::new(&c.cap, &sf.name, w as u32, h as u32); }
+            if sf.base.as_ref().is_none_or(|b| b.w != w as u32 || b.h != h as u32) { sf.base = capture::Base::new(&c.cap, &sf.name, w as u32, h as u32); sf.marks = None; }
             let Some(pool) = &mut sf.pool else { continue };
-            let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
-            sf.hits = capture::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &c.cap, &sf.name, sf.base.as_ref());
+            // (opaque, as the frozen screen is: the compositor then draws nothing under it, and a
+            // video or game going on beneath isn't drawn again for every frame of it)
+            let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Xrgb8888) else { continue };
+            let mut marks = capture::Marks { all: true, over: Vec::new(), bar: None, bar_key: String::new() };
+            sf.hits = capture::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &c.cap, &sf.name, sf.base.as_ref(), &mut marks);
+            // (only what changed since the last picture is said to have: the area's old and new
+            // place, the bar when it changed. The whole screen was, for every step of a drag, and
+            // the compositor took the whole 15 MB in again each frame (and once more for each
+            // screen share going on): the screenshot lagged)
+            let changed = if sf.drawn.is_empty() { None } else { capture::Marks::changed(sf.marks.as_ref(), &marks, sf.scale as f32, w as u32, h as u32) };
+            sf.marks = Some(marks);
             sf.drawn = key;
             let s = sf.layer.wl_surface();
             s.set_buffer_scale(sf.scale);
-            s.damage_buffer(0, 0, w, h);
+            match changed {
+                Some(boxes) => for b in boxes { s.damage_buffer(b[0], b[1], b[2], b[3]); },
+                None => s.damage_buffer(0, 0, w, h),
+            }
             if buffer.attach_to(s).is_ok() { sf.layer.commit(); }
         }
     }
@@ -10809,7 +10844,11 @@ impl App {
 
     fn bind_said(&mut self, key: &str, keys: &str, msg: String, can_replace: bool) {
         if let Some(w) = &mut self.settings_win {
-            if let Some(i) = w.st.rows.iter().position(|r| r.key == key) { w.st.bind_msg = Some((i, keys.to_string(), msg, can_replace)); }
+            if let Some(i) = w.st.rows.iter().position(|r| r.key == key) {
+                // (keys another shortcut has: still recording, so other keys can be pressed at once)
+                if msg.contains("is already used in") { w.st.recording = Some(i); }
+                w.st.bind_msg = Some((i, keys.to_string(), msg, can_replace));
+            }
         }
         self.draw_settings();
     }
@@ -11532,18 +11571,32 @@ impl App {
             prefs::Do::Write("bind:app", value) => {
                 if let Some(c) = value.as_str().and_then(pages::app_command) { *prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()) = c; prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clear(); }
                 prefs::BIND_ALL.store(false, std::sync::atomic::Ordering::Relaxed);
-                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                // (its keys recorded at once: a click on "Set the keys" was needed first)
+                let picked = !prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); if picked { w.st.record_new(); } }
                 self.draw_settings();
                 return;
             }
             prefs::Do::Write("bind-mono", value) => {
                 let v = value.as_str().unwrap_or("").to_string();
                 if !v.is_empty() { prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+                let picked = !v.is_empty();
                 *prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()) = v;
+                if picked { if let Some(w) = &mut self.settings_win { w.st.record_new(); } }
                 self.draw_settings();
                 return;
             }
-            prefs::Do::Write(key, value) if key == "bind-cmd" => { if value.as_str().is_some_and(|v| !v.trim().is_empty()) { prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clear(); } *prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()) = value.as_str().unwrap_or("").trim().to_string(); self.draw_settings(); return; }
+            prefs::Do::Write(key, value) if key == "bind-cmd" => {
+                let typed = value.as_str().unwrap_or("").trim().to_string();
+                if !typed.is_empty() { prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+                // (an app's name typed and Enter: that app, as if picked from the list; else a command)
+                let cmd = pages::bind_pick(&typed).and_then(|id| pages::app_command(&id)).unwrap_or(typed);
+                let picked = !cmd.is_empty();
+                *prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()) = cmd;
+                if picked { if let Some(w) = &mut self.settings_win { w.st.record_new(); } }
+                self.draw_settings();
+                return;
+            }
             prefs::Do::Write(key, value) if key.starts_with("bind") => {
                 if value["clear"].as_bool() == Some(true) { self.keys_py(key, &["clear", &key[5..]]); return; }
                 let keys = value["keys"].as_str().unwrap_or("").to_string();
@@ -11705,6 +11758,43 @@ impl App {
                 // (Updates & about: the version's card, the warning before Experimental features, cleaning up)
                 // (What's new: a change opened or closed, all of them shown or the newest few)
                 // (General → Your picture's +: an image chosen in the file dialog, on a thread)
+                // (Default apps' Refresh: the apps' list of what they open brought up to date, then
+                // the page read again)
+                if key == "defapps:refresh" {
+                    let apps = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share/applications");
+                    if apps.is_dir() { let _ = std::process::Command::new("update-desktop-database").arg(&apps).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); }
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
+                // (Lock & idle → Login screen: Set it up runs `monolith login-theme` in a terminal (it
+                // asks first, then sudo); once it closes, or on Refresh, the page looks again and the
+                // login screen gets your look)
+                if key == "login:do" {
+                    if value.as_str() == Some("setup") {
+                        let mut argv = launcher::terminal_argv();
+                        argv.extend(["sh".into(), "-c".into(), "monolith login-theme; echo; printf 'Done: press Enter to close'; read _".into()]);
+                        if let Some((c, rest)) = argv.split_first() {
+                            if let Ok(mut child) = std::process::Command::new(c).args(rest).spawn() {
+                                std::thread::spawn(move || { let _ = child.wait(); prefs::login_recheck(); makepal::login_again(); pages::redraw(); });
+                            }
+                        }
+                    } else {
+                        prefs::login_recheck();
+                        makepal::login_again();
+                        self.makepal.request();
+                    }
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
+                // (General's card: Remove puts the picture back to none)
+                if key == "avatar:clear" {
+                    settings::write("general.avatar", "".into());
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
                 if key == "avatar:pick" {
                     std::thread::spawn(|| {
                         let home = std::env::var("HOME").unwrap_or_default();
@@ -13781,7 +13871,7 @@ impl App {
         entries.push(if pinned { e(menu::A_UNPIN, "Unpin from dock") } else { e(menu::A_PIN, "Pin to dock") });
         entries.push(if fav { e(menu::A_UNFAV, "Remove from favourites") } else { e(menu::A_FAV, "Add to favourites") });
         entries.push(e(menu::A_HIDE, "Hide from the launcher"));
-        if file.is_some() { entries.push(e(menu::A_UNINSTALL, "Uninstall…")); }
+        if file.is_some() { entries.push(e(menu::A_UNINSTALL, "Uninstall")); }
         if !wins.is_empty() {
             entries.push(sep());
             entries.push(e(menu::A_CLOSE, &if wins.len() > 1 { format!("Close {} windows", wins.len()) } else { "Close window".to_string() }));
@@ -14710,7 +14800,7 @@ impl App {
     /// a window covers this whole screen (fullscreen) on its workspace now
     fn quick_fullscreen(&self, name: &str) -> bool {
         let Some(size) = self.bars.iter().find(|b| b.name == name).map(|b| b.wall.size) else { return false };
-        self.niri.covers(name, size.0 as f64, size.1 as f64)
+        self.niri.covers(name, size.0 as f64, size.1 as f64) || umbriel::fullscreen_on(name)
     }
 
     /// each screen's strips as the settings say (made, or let go of)
@@ -15264,6 +15354,7 @@ impl App {
             }
             _ => finish::GlassCtx,
         };
+        let covered = self.quick.get(qi).is_some_and(|q| self.quick_fullscreen(&q.name));
         let Some(q) = self.quick.get_mut(qi) else { return };
         let Some(b) = q.bar.as_mut() else { return };
         if !b.configured { return; }
@@ -15338,7 +15429,8 @@ impl App {
         let clear = if self.island.as_ref().is_some_and(|sp| sp.style == "frame") { 40.0 } else { 8.0 };
         let (lo, hi) = if vertical { (top_room + clear, long_s - bottom_room - clear) } else { (clear, long_s - clear) };
         let mid = b.pos.clamp(lo + long / 2.0 + e, (hi - long / 2.0 - e).max(lo + long / 2.0 + e));
-        let inset = self.island.as_ref().filter(|sp| sp.style == "frame" && sp.edge() != b.edge && !sp.hidden.contains(&q.name)).map_or(0.0, |sp| sp.frame_wr().0);
+        // (not over a fullscreen window: the frame is under it, so it comes out of the screen's edge)
+        let inset = self.island.as_ref().filter(|sp| sp.edge() != b.edge && frame_seen(Some(sp), &q.name, covered)).map_or(0.0, |sp| sp.frame_wr().0);
         // (how far it goes in: out of a Frame just its own depth, as the dock does, so all of its
         // slide shows, the easing at its end too. Going its depth and 50 more, it was out of
         // sight half way, still at speed: it seemed to stop dead)
@@ -18826,6 +18918,28 @@ fn settings_last() -> Option<(String, f32)> {
     let tab = l.next()?.trim().to_string();
     if tab.is_empty() { return None; }
     Some((tab, l.next().and_then(|x| x.trim().parse().ok()).unwrap_or(0.0)))
+}
+
+/// the Frame's frame is seen on screen `name`: the bar is a Frame, not off there (bar.hiddenScreens),
+/// and no fullscreen window covers it (the frame lies under it: a menu joined to it had its curves
+/// in the air, its outline open on that side)
+fn frame_seen(spec: Option<&island::Spec>, name: &str, fullscreen: bool) -> bool {
+    spec.is_some_and(|s| s.style == "frame" && !s.hidden.iter().any(|h| h == name)) && !fullscreen
+}
+
+#[cfg(test)]
+mod frame_seen_test {
+    use super::*;
+    #[test]
+    fn menus_join_only_a_frame_that_shows() {
+        let frame = island::Spec::of(&serde_json::json!({"bar": {"style": "frame", "hiddenScreens": ["HDMI-A-1"]}}));
+        let other = island::Spec::of(&serde_json::json!({"bar": {"style": "island"}}));
+        assert!(frame_seen(Some(&frame), "DP-1", false));
+        assert!(!frame_seen(Some(&frame), "DP-1", true), "a fullscreen window covers the frame");
+        assert!(!frame_seen(Some(&frame), "HDMI-A-1", false), "no frame on that screen");
+        assert!(!frame_seen(Some(&other), "DP-1", false), "not a Frame");
+        assert!(!frame_seen(None, "DP-1", false));
+    }
 }
 
 /// the frame's edge a menu is part of (joined.rs): None when it floats, the bar isn't a Frame, or

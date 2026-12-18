@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # (FreeBSD keeps sddm's settings and themes under /usr/local)
 if [ "$(uname -s)" = FreeBSD ]; then SDDM_ETC=/usr/local/etc; SDDM_SHARE=/usr/local/share/sddm; else SDDM_ETC=/etc; SDDM_SHARE=/usr/share/sddm; fi
+# (other places for tests only: a scratch folder in place of /etc, /usr/share/sddm, the fonts and
+# /var/lib/monolith/login)
+SDDM_ETC="${MONOLITH_SDDM_ETC:-$SDDM_ETC}"; SDDM_SHARE="${MONOLITH_SDDM_SHARE:-$SDDM_SHARE}"
+SDDM_FONTS="${MONOLITH_SDDM_FONTS:-/usr/share/fonts/TTF}"; SDDM_LOOK_DIR="${MONOLITH_SDDM_LOOK_DIR:-/var/lib/monolith/login}"
 # SDDM login screen: theme + display manager setup.
 
 resolve_sddm_backend() {
@@ -89,6 +93,72 @@ sddm_refresh_theme() {
     return 0
 }
 
+# Monolith's login theme put in place: the theme's files, its fonts, and the folder your look is
+# handed to (yours, SDDM reads it) with the theme's link to it. setup_sddm's theme part, and what
+# `monolith login-theme` does (install/login-theme.sh). PROJECT_ROOT: a checkout, or the installed
+# copy (its icon font is under shell/ there)
+sddm_put_theme() {
+    local project_root="$1" f
+    local src="$project_root/sddm/themes/monolith" dest="$SDDM_SHARE/themes/monolith"
+    [ -d "$src" ] || return 1
+    sudo mkdir -p "$dest"
+    sudo cp -r "$src/." "$dest/"
+    sudo chmod -R 755 "$dest"
+    if [ -d "$src/font" ]; then
+        sudo mkdir -p "$SDDM_FONTS"
+        sudo cp -r "$src/font/"*.ttf "$SDDM_FONTS/" 2>/dev/null || true
+        fc-cache -f "$(dirname "$SDDM_FONTS")" >/dev/null 2>&1 || true
+    fi
+    # the shell's icon font, for the theme's own buttons (loaded by the theme, not installed)
+    for f in "$project_root/monolith/shell/fonts/MonolithSymbols-Rounded.ttf" "$project_root/shell/fonts/MonolithSymbols-Rounded.ttf"; do
+        [ -f "$f" ] && { sudo cp "$f" "$dest/font/" 2>/dev/null || true; break; }
+    done
+    # your look, kept up to date by the shell (makepal.rs, scripts/login_sync.py): a folder you
+    # own that SDDM can read; the theme reads its settings through the link
+    sudo install -d -m 755 -o "$(id -un)" -g "$(id -gn)" "$SDDM_LOOK_DIR"
+    sudo chmod 755 "$(dirname "$SDDM_LOOK_DIR")" 2>/dev/null || true
+    sudo ln -sfn "$SDDM_LOOK_DIR/theme.conf.user" "$dest/theme.conf.user"
+}
+
+# SDDM told to show Monolith's theme, and nothing else (`monolith login-theme`: the display
+# server, its compositor and the rest stay as they are; a full install's setup_sddm writes those
+# too). An 10-monolith.conf that's there already is kept as it is
+sddm_theme_conf() {
+    local conf="$SDDM_ETC/sddm.conf.d/10-monolith.conf" out cursor_theme cursor_size
+    [ -e "$conf" ] && return 0
+    sudo mkdir -p "$SDDM_ETC/sddm.conf.d"
+    {
+        printf '[Theme]\nCurrent=monolith\nThemeDir=%s\n' "$SDDM_SHARE/themes"
+        if out=$(sddm_cursor_theme); then
+            { read -r cursor_theme; read -r cursor_size; } <<< "$out"
+            printf 'CursorTheme=%s\nCursorSize=%s\n' "$cursor_theme" "$cursor_size"
+        fi
+    } | sudo tee "$conf" > /dev/null
+}
+
+# the theme SDDM will show and the file that picks it: the last Current= under [Theme] it reads,
+# sddm.conf.d's files in name order and then sddm.conf, which wins over them all.
+# "FILE<tab>THEME", or nothing when no file picks one
+sddm_theme_winner() {
+    local f t last=""
+    for f in "$SDDM_ETC"/sddm.conf.d/* "$SDDM_ETC/sddm.conf"; do
+        [ -f "$f" ] || continue
+        t=$(awk '/^[[:space:]]*\[/ { s = ($0 ~ /^[[:space:]]*\[Theme\]/) }
+                 s && /^[[:space:]]*Current[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); v = $0; got = 1 }
+                 END { if (got) print v }' "$f")
+        [ -n "$t" ] && last="$f	$t"
+    done
+    printf '%s\n' "$last"
+}
+
+# Current= under [Theme] set to monolith in FILE (another file that SDDM reads after Monolith's),
+# a copy of it kept first beside sddm.conf.d, not in it (SDDM reads every file in there)
+sddm_theme_take_over() {
+    local f="$1" keep="$SDDM_ETC/$(basename "$1").before-monolith"
+    [ -e "$keep" ] || sudo cp -a "$f" "$keep" || return 1
+    sudo sed -i '/^[[:space:]]*\[Theme\]/,/^[[:space:]]*\[/ s/^\([[:space:]]*Current[[:space:]]*=\).*/\1monolith/' "$f" && printf '%s\n' "$keep"
+}
+
 setup_sddm() {
     local project_root="$1"
     local install_state="${2:-$INSTALL_STATE}"
@@ -146,26 +216,8 @@ setup_sddm() {
         sudo rm -f $SDDM_ETC/sddm.conf
     fi
 
-    local sddm_theme_src="$project_root/sddm/themes/monolith"
     local sddm_theme_dest="$SDDM_SHARE/themes/monolith"
-
-    if [ -d "$sddm_theme_src" ]; then
-        sudo mkdir -p "$sddm_theme_dest"
-        sudo cp -r "$sddm_theme_src/." "$sddm_theme_dest/"
-        sudo chmod -R 755 "$sddm_theme_dest"
-        if [ -d "$sddm_theme_src/font" ]; then
-            sudo mkdir -p /usr/share/fonts/TTF
-            sudo cp -r "$sddm_theme_src/font/"*.ttf /usr/share/fonts/TTF/ 2>/dev/null || true
-            fc-cache -f /usr/share/fonts >/dev/null 2>&1 || true
-        fi
-        # the shell's icon font, for the theme's own buttons (loaded by the theme, not installed)
-        sudo cp "$project_root/monolith/shell/fonts/MonolithSymbols-Rounded.ttf" "$sddm_theme_dest/font/" 2>/dev/null || true
-        # your look, kept up to date by the shell (core/LoginSync.qml, scripts/login_sync.py):
-        # a folder you own that SDDM can read; the theme reads its settings through the link
-        sudo install -d -m 755 -o "$(id -un)" -g "$(id -gn)" /var/lib/monolith/login
-        sudo chmod 755 /var/lib/monolith 2>/dev/null || true
-        sudo ln -sfn /var/lib/monolith/login/theme.conf.user "$sddm_theme_dest/theme.conf.user"
-    fi
+    sddm_put_theme "$project_root" || true
 
     sudo mkdir -p $SDDM_ETC/sddm.conf.d
 

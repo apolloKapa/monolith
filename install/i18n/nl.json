@@ -160,6 +160,7 @@
  "What went wrong is in {}": "Wat er misging staat in {}",
  "Try again later with: monolith install --update": "Probeer het later opnieuw met: monolith install --update",
  "Log out, log in again on the text console and run `monolith session` to start the desktop.": "Log uit, log opnieuw in op de tekstconsole en voer `monolith session` uit om het bureaublad te starten.",
+ "From the text console: log in and run `monolith session`. It lists the desktops installed here to pick from (Enter starts the one you used last).": "Vanaf de tekstconsole: log in en voer `monolith session` uit. Het toont de hier geïnstalleerde bureaubladen om uit te kiezen (Enter start degene die je het laatst gebruikte).",
  "An endless canvas you pan and zoom around, made for touchpads. Monolith runs as its shell.": "Een eindeloos canvas dat je verschuift en zoomt, gemaakt voor touchpads. Monolith draait als de shell ervan.",
  "Install it first": "Eerst installeren",
  "DriftWM's": "Die van DriftWM",

@@ -8,8 +8,36 @@ if [ "${BEDROCK_LOGIN_REENTRY:-}" != 1 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -
     esac
 fi
 unset BEDROCK_LOGIN_REENTRY
+# (Wayland's runtime folder: made by the login on Linux (logind, elogind, pam_rundir); FreeBSD's
+# login screen and console may make none, and Bedrock can't open its display without it)
+if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ]; then
+    XDG_RUNTIME_DIR="/tmp/run-$(id -u)"
+    mkdir -p -m 700 "$XDG_RUNTIME_DIR" 2>/dev/null
+    # (a folder of yours, not a link someone left there to one)
+    if [ ! -d "$XDG_RUNTIME_DIR" ] || [ -L "$XDG_RUNTIME_DIR" ] || [ ! -O "$XDG_RUNTIME_DIR" ]; then
+        echo "$XDG_RUNTIME_DIR isn't yours: can't start Bedrock" >&2
+        exit 1
+    fi
+    chmod 700 "$XDG_RUNTIME_DIR"
+    export XDG_RUNTIME_DIR
+fi
 # (its log kept: ~/.local/state/bedrock/bedrock.log, the one before as bedrock.old.log)
 logs="${XDG_STATE_HOME:-$HOME/.local/state}/bedrock"
+# (from a text console: the console kept as fd 3, for Bedrock's last words if it stops with an
+# error; else the console just came back, nothing said, its reason in the log)
+console=
+if [ -t 2 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+    exec 3>&2
+    console=1
+fi
+tell() {
+    [ "$1" = 0 ] || [ -z "$console" ] && return 0
+    esc=$(printf '\033')
+    {
+        echo "Bedrock stopped (code $1). The end of its log, $logs/bedrock.log:"
+        tail -n 15 "$logs/bedrock.log" 2>/dev/null | sed "s/${esc}\[[0-9;]*m//g"
+    } >&3
+}
 if mkdir -p "$logs" 2>/dev/null; then
     [ -f "$logs/bedrock.log" ] && mv -f "$logs/bedrock.log" "$logs/bedrock.old.log"
     exec >>"$logs/bedrock.log" 2>&1
@@ -19,7 +47,11 @@ fi
 export XCURSOR_THEME="${XCURSOR_THEME:-Breeze_Light}" XCURSOR_SIZE="${XCURSOR_SIZE:-22}"
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Bedrock XDG_SESSION_DESKTOP=Bedrock
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-    exec dbus-run-session -- "$HOME/.local/bin/bedrock" "$@"
+    [ -n "$console" ] || exec dbus-run-session -- "$HOME/.local/bin/bedrock" "$@"
+    dbus-run-session -- "$HOME/.local/bin/bedrock" "$@" 3>&-
+    code=$?
+    tell "$code"
+    exit "$code"
 fi
 # (systemd: the session's end told to the user manager, as Plasma and GNOME do through
 # graphical-session.target. The screen-sharing portals are its services and outlive a logout
@@ -35,13 +67,18 @@ if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
                 XDG_SESSION_TYPE BEDROCK_SOCKET ELECTRON_OZONE_PLATFORM_HINT XCURSOR_THEME XCURSOR_SIZE >/dev/null 2>&1
         fi
     }
-    "$HOME/.local/bin/bedrock" "$@" &
+    "$HOME/.local/bin/bedrock" "$@" 3>&- &
     pid=$!
     # (a signal to end the session: passed on, and Bedrock waited for again before the tidy-up)
     trap 'kill -TERM "$pid" 2>/dev/null' HUP TERM INT
     wait "$pid"; code=$?
     while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
     bye
+    tell "$code"
     exit "$code"
 fi
-exec "$HOME/.local/bin/bedrock" "$@"
+[ -n "$console" ] || exec "$HOME/.local/bin/bedrock" "$@"
+"$HOME/.local/bin/bedrock" "$@" 3>&-
+code=$?
+tell "$code"
+exit "$code"

@@ -58,6 +58,12 @@ strata_download() {
 strata_build() {
     local src="$1/monolith/native/strata" target
     [ -f "$src/Cargo.toml" ] || return 1
+    # (Linux only for now: its drives, phones and mounts come from /proc, lsblk and udisks, and it
+    # doesn't build on the BSDs; skipped there rather than minutes of building that fails)
+    if [ "$(uname -s)" != Linux ]; then
+        echo "  Strata: Linux only for now"
+        return 1
+    fi
     if ! command -v cargo >/dev/null 2>&1; then
         [ -x "$HOME/.cargo/bin/cargo" ] && PATH="$HOME/.cargo/bin:$PATH"
     fi

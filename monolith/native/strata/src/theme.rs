@@ -348,8 +348,25 @@ fn monolith_from(data: &serde_json::Value, conf: &serde_json::Value) -> Option<T
     if let Some(c) = fill("containerHigh") { t.raised = c; }
     let see = sh["see"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) as f32;
     let accent = t.accent;
-    t.skin = Some(crate::skin::Source { conf: std::sync::Arc::new(conf.clone()), style: std::sync::Arc::new(style.clone()), fill: t.panel.gamma_multiply(see), accent });
+    // (Liquid glass: the shell's panels are ~8 % tint over the wallpaper it bends and frosts
+    // itself. Strata can't see behind its window and Bedrock blurs nothing behind windows, so that
+    // tint alone left the side bar clear and its words unreadable: frosted glass of its own
+    // colour instead, lifted a little toward the text as frost is)
+    let liquid = style["liquid"].as_bool() == Some(true);
+    let (fill, see) = if liquid { (mix(t.panel, t.text, if t.dark { 0.06 } else { 0.04 }), glass_see(th)) } else { (t.panel, see) };
+    t.skin = Some(crate::skin::Source { conf: std::sync::Arc::new(conf.clone()), style: std::sync::Arc::new(style.clone()), fill: fill.gamma_multiply(see), accent });
     Some(t)
+}
+
+/// how opaque Strata's frosted Liquid glass is: from Panel opacity (and Glass frost a little),
+/// never so clear that words over a busy wallpaper stop reading; nearly solid with Reduce
+/// transparency, Increase contrast or the Tinted glass (the shell's "words always read" glass)
+pub fn glass_see(th: &serde_json::Value) -> f32 {
+    let opacity = th["panelOpacity"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) as f32;
+    let frost = th["glass"]["frost"].as_f64().unwrap_or(0.1).clamp(0.0, 1.0) as f32;
+    let a = 0.6 + 0.3 * opacity + 0.08 * frost;
+    let sure = th["a11y"]["solid"].as_bool() == Some(true) || th["a11y"]["contrast"].as_bool() == Some(true) || th["glass"]["material"].as_str() == Some("tinted");
+    if sure { a.max(0.95) } else { a.min(1.0) }
 }
 
 /// "r,g,b" as KDE writes colours

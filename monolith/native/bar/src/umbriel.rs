@@ -328,6 +328,12 @@ pub fn focused_pid() -> Option<u64> {
     ask(&json!({ "cmd": "focused-window" }))?["pid"].as_i64().filter(|p| *p > 1).map(|p| p as u64)
 }
 
+/// whether a window shows fullscreen now on that screen (Bedrock and Umbriel say it of each window;
+/// the tiles alone missed it, and menus joined a frame the window covered)
+pub fn fullscreen_on(output: &str) -> bool {
+    now().windows.as_array().is_some_and(|l| l.iter().any(|w| w["fullscreen"].as_bool() == Some(true) && w["visible"].as_bool() == Some(true) && w["output"].as_str() == Some(output)))
+}
+
 /// whether a window shows fullscreen now
 pub fn fullscreen_now() -> bool {
     now().windows.as_array().is_some_and(|l| l.iter().any(|w| w["fullscreen"].as_bool() == Some(true) && w["visible"].as_bool() == Some(true)))

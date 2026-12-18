@@ -260,21 +260,66 @@ pub struct Base { pub w: u32, pub h: u32, lit: Vec<u8>, dim: Vec<u8> }
 
 impl Base {
     pub fn new(cap: &Cap, name: &str, w: u32, h: u32) -> Option<Base> {
-        let f = cap.frozen.iter().find(|f| f.name == name)?;
-        let mut px = Pixmap::new(w, h)?;
-        if f.px.width() == w && f.px.height() == h { px.data_mut().copy_from_slice(f.px.data()); }
-        else {
+        Base::of(cap.frozen.iter().find(|f| f.name == name)?, w, h)
+    }
+
+    /// from one frozen screen (made on the thread that read the screens: made at the first
+    /// draw, it held the shell some 20 ms for a 1440p screen as the menu opened)
+    pub fn of(f: &Frozen, w: u32, h: u32) -> Option<Base> {
+        // (the frozen picture is red, green, blue; the screen's buffer blue, green, red: shown as
+        // it was, red and blue were the wrong way round under the capture)
+        let mut lit = if f.px.width() == w && f.px.height() == h { f.px.data().to_vec() } else {
+            let mut px = Pixmap::new(w, h)?;
             px.fill(tiny_skia::Color::BLACK);
             let k = w as f32 / f.px.width() as f32;
             px.draw_pixmap(0, 0, f.px.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, k), None);
-        }
-        // (the frozen picture is red, green, blue; the screen's buffer blue, green, red: shown as
-        // it was, red and blue were the wrong way round under the capture)
-        let mut lit = px.take();
+            px.take()
+        };
         for p in lit.chunks_exact_mut(4) { p.swap(0, 2); }
         // (black at half over it: every channel halved, the picture being opaque)
-        let dim = lit.chunks_exact(4).flat_map(|p| [p[0] / 2, p[1] / 2, p[2] / 2, p[3]]).collect();
+        let mut dim = lit.clone();
+        for p in dim.chunks_exact_mut(4) { p[0] /= 2; p[1] /= 2; p[2] /= 2; }
         Some(Base { w, h, lit, dim })
+    }
+}
+
+/// what a picture of the overlay drew over the frozen screen (logical boxes): the area with its
+/// edge, corners and size; the bar with its hint. Between two pictures only these change, so only
+/// they are sent as changed: each move of the area sent the whole screen (15 MB at 1440p), and
+/// the compositor took all of it in again on every frame of the drag
+#[derive(Clone, Debug, PartialEq)]
+pub struct Marks {
+    /// the whole screen changed (the whole screen picked, a translation over the area, the
+    /// list of languages): no boxes
+    pub all: bool,
+    pub over: Vec<[f32; 4]>,
+    pub bar: Option<[f32; 4]>,
+    /// what the bar shows (its buttons lit, which is picked): another, and the bar is sent again
+    pub bar_key: String,
+}
+
+impl Marks {
+    /// the boxes (buffer pixels, x y w h) that differ between the picture marked `was` and this
+    /// one; None: all of it
+    pub fn changed(was: Option<&Marks>, now: &Marks, s: f32, w: u32, h: u32) -> Option<Vec<[i32; 4]>> {
+        let was = was?;
+        if was.all || now.all { return None; }
+        let meets = |a: &[f32; 4], b: &[f32; 4]| a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+        let mut boxes: Vec<[f32; 4]> = was.over.iter().chain(now.over.iter()).copied().collect();
+        // (the bar again when it shows something else, moved screens, or the area is under it:
+        // its glass is the picture under it, blurred)
+        let under = |b: &Option<[f32; 4]>| b.is_some_and(|b| boxes.iter().any(|o| meets(o, &b)));
+        if was.bar != now.bar || was.bar_key != now.bar_key || under(&was.bar) || under(&now.bar) {
+            boxes.extend(was.bar.iter().chain(now.bar.iter()).copied());
+        }
+        // (one place for a box that's in both)
+        let mut seen: Vec<[f32; 4]> = Vec::new();
+        boxes.retain(|b| { let new = !seen.contains(b); if new { seen.push(*b); } new });
+        Some(boxes.iter().filter_map(|b| {
+            let (x0, y0) = (((b[0] * s).floor() as i32).clamp(0, w as i32), ((b[1] * s).floor() as i32).clamp(0, h as i32));
+            let (x1, y1) = ((((b[0] + b[2]) * s).ceil() as i32).clamp(0, w as i32), (((b[1] + b[3]) * s).ceil() as i32).clamp(0, h as i32));
+            (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+        }).collect())
     }
 }
 
@@ -311,11 +356,15 @@ fn lay(canvas: &mut [u8], w: u32, h: u32, at: (f32, f32), z: f32, px: &[u8], pw:
     }
 }
 
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &Cap, name: &str, base: Option<&Base>) -> Vec<(f32, f32, f32, f32, Hit)> {
+#[allow(clippy::too_many_arguments)]
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &Cap, name: &str, base: Option<&Base>, marks: &mut Marks) -> Vec<(f32, f32, f32, f32, Hit)> {
     let mut hits = Vec::new();
     let (lw, lh) = (w as f32 / s, h as f32 / s);
     let here = cap.screen == name;
     let hole = if here { match cap.mode { Mode::Screen => Some([0.0, 0.0, lw, lh]), Mode::Region => cap.sel } } else { None };
+    *marks = Marks { all: base.is_none_or(|b| b.dim.len() != canvas.len()) || cap.langs || (here && (cap.mode == Mode::Screen || cap.tr.is_some())), over: Vec::new(), bar: None, bar_key: String::new() };
+    // (the area with its edge, its corners (7 px round them) and its waves)
+    if let Some(r) = hole.filter(|r| r[2] > 0.0 && r[3] > 0.0) { marks.over.push([r[0] - 12.0, r[1] - 12.0, r[2] + 24.0, r[3] + 24.0]); }
     // the frozen picture dimmed, and the area as it was (rows copied: no blending)
     match base {
         Some(b) if b.dim.len() == canvas.len() => {
@@ -356,6 +405,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
                 let t = format!("{} × {}", r[2].round(), r[3].round());
                 let tw = p.width(&t, 11.0 * s) / s + 16.0;
                 let ty = if r[1] > 34.0 { r[1] - 30.0 } else { r[1] + r[3] + 6.0 };
+                marks.over.push([r[0] - 2.0, ty - 2.0, tw + 4.0, 28.0]);
                 if crate::draw::look().liquid { frost(&mut pm, r[0] * s, ty * s, tw * s, 24.0 * s, 12.0 * s, frame); }
                 Painter::pill(&mut pm, r[0] * s, ty * s, tw * s, 24.0 * s, 12.0 * s, frame);
                 p.text_k(&mut pm, &t, (r[0] + 8.0) * s, (ty + 12.0) * s, 11.0 * s, text, 5);
@@ -406,6 +456,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
     let bw = 10.0 + seg_w + 14.0 + 1.0 + 10.0 + tool_ws.iter().sum::<f32>() + 6.0 * tools.len() as f32 + 10.0 + 1.0 + 10.0 + 46.0 + 10.0;
     let bh = 78.0;
     let (bx, by) = ((lw - bw) / 2.0, lh - 36.0 - bh);
+    // (the bar and the hint over it, across the screen: the hint's width goes with what it says)
+    marks.bar = Some([0.0, by - 44.0, lw, bh + 48.0]);
+    marks.bar_key = format!("{:?} {:?} {:?} {} {} {} {}", cap.hover, cap.kind, cap.mode, cap.has_sel(), cap.screen, cap.edit, cap.tools.join(","));
     let glassy = crate::draw::look().liquid;
     if glassy { frost(&mut pm, bx * s, by * s, bw * s, bh * s, 20.0 * s, frame); }
     Painter::pill(&mut pm, bx * s, by * s, bw * s, bh * s, 20.0 * s, frame);
@@ -785,5 +838,78 @@ mod save_tests {
         assert_eq!(std::fs::read_to_string(&one).unwrap(), "second");
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4);
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod damage_tests {
+    use super::*;
+
+    fn screen(w: u32, h: u32, s: u32) -> Frozen {
+        let mut px = Pixmap::new(w * s, h * s).unwrap();
+        for (i, p) in px.data_mut().chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i as u32 % (w * s), i as u32 / (w * s));
+            p.copy_from_slice(&[(x * 7 % 251) as u8, (y * 5 % 241) as u8, ((x + y) % 256) as u8, 255]);
+        }
+        Frozen { name: "A".into(), px, logical: (w, h), at: (0, 0) }
+    }
+
+    /// every pixel that differs between two pictures is inside what was said to have changed
+    #[test]
+    fn only_what_changed_is_sent_and_all_of_it() {
+        for s in [1u32, 2] {
+            let (lw, lh) = (900u32, 600u32);
+            let (w, h) = (lw * s, lh * s);
+            let mut cap = Cap { frozen: vec![screen(lw, lh, s)], screen: String::new(), sel: None, kind: Kind::Photo, mode: Mode::Region, edit: false, drag: None, hover: None, focused: "A".into(), tools: vec!["copy".into(), "edit".into(), "pin".into()], tr: None, langs: false, tr_after: false, ticking: false };
+            let base = Base::of(&cap.frozen[0], w, h).unwrap();
+            // (as it was: a whole copy, then the swap and halving one pixel at a time)
+            let mut lit = cap.frozen[0].px.data().to_vec();
+            for p in lit.chunks_exact_mut(4) { p.swap(0, 2); }
+            let dim: Vec<u8> = lit.chunks_exact(4).flat_map(|p| [p[0] / 2, p[1] / 2, p[2] / 2, p[3]]).collect();
+            assert!(base.lit == lit && base.dim == dim);
+            let mut p = Painter::new();
+            let steps: Vec<Box<dyn Fn(&mut Cap)>> = vec![
+                Box::new(|c| { c.press("A", 100.0, 80.0); }),
+                Box::new(|c| { c.motion("A", 300.0, 200.0); }),
+                Box::new(|c| { c.motion("A", 420.0, 330.0); }),
+                Box::new(|c| { c.release(); }),
+                Box::new(|c| { c.hover = Some(Hit::Save); }),
+                Box::new(|c| { c.hover = None; c.press("A", 200.0, 150.0); }),
+                // (the area moved under the bar and out again)
+                Box::new(|c| { c.motion("A", 400.0, 560.0); }),
+                Box::new(|c| { c.motion("A", 250.0, 120.0); }),
+                Box::new(|c| { c.release(); }),
+                Box::new(|c| { c.press("A", 10.0, 10.0); c.motion("A", 40.0, 30.0); c.release(); }),
+                Box::new(|c| { c.mode = Mode::Screen; }),
+                Box::new(|c| { c.mode = Mode::Region; c.press("A", 500.0, 100.0); c.motion("A", 600.0, 180.0); }),
+            ];
+            let mut was_px = vec![0u8; (w * h * 4) as usize];
+            let mut was_marks = Marks { all: true, over: Vec::new(), bar: None, bar_key: String::new() };
+            paint(&mut p, &mut was_px, w, h, s as f32, &cap, "A", Some(&base), &mut was_marks);
+            let mut sent: Vec<usize> = Vec::new();
+            for (n, step) in steps.iter().enumerate() {
+                step(&mut cap);
+                let mut now_px = vec![0u8; (w * h * 4) as usize];
+                let mut now_marks = Marks { all: true, over: Vec::new(), bar: None, bar_key: String::new() };
+                paint(&mut p, &mut now_px, w, h, s as f32, &cap, "A", Some(&base), &mut now_marks);
+                if let Some(boxes) = Marks::changed(Some(&was_marks), &now_marks, s as f32, w, h) {
+                    let inside = |x: i32, y: i32| boxes.iter().any(|b| x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3]);
+                    for (i, (a, b)) in was_px.chunks_exact(4).zip(now_px.chunks_exact(4)).enumerate() {
+                        let (x, y) = ((i as u32 % w) as i32, (i as u32 / w) as i32);
+                        assert!(a == b || inside(x, y), "scale {s}, step {n}: ({x}, {y}) changed outside {boxes:?}");
+                    }
+                    sent.push(boxes.iter().map(|b| (b[2] * b[3]) as usize).sum::<usize>());
+                } else {
+                    sent.push((w * h) as usize);
+                }
+                was_px = now_px;
+                was_marks = now_marks;
+            }
+            // (a step of the drag away from the bar: the area's old and new place only, not the
+            // bar, nor the whole screen)
+            assert!(sent[2] < (w * h) as usize / 4, "scale {s}: {sent:?}");
+            // (the whole screen picked: all of it)
+            assert_eq!(sent[10], (w * h) as usize);
+        }
     }
 }

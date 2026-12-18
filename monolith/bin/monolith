@@ -22,12 +22,13 @@
 #   monolith install [--update]                   update Monolith, or change the install's choices
 #   monolith remove [--yes]                       take Monolith off this computer (asks first)
 #   monolith new wm                               Monolith on this PC's other desktops too (a menu; their shells removed or kept)
+#   monolith login-theme                          Monolith's login screen theme for the SDDM you have (asks first; only the theme)
 #   monolith strata install | remove              Strata, the file manager: installed (folders open in it) or taken out
 #   monolith vessel install | remove | open       Vessel, the launcher for games and apps outside Steam: installed, taken out, opened
 #   monolith pokes [tool | get]                   the Pokes Fastfetch preset's picture (a Pokémon); its sprite tool
 #   monolith migrate                              point an older niri config at this shell
 #   monolith niri-config                          Monolith's niri config into ~/.config/niri (yours backed up)
-#   monolith session [niri | mango | driftwm | sway | umbriel | bedrock]  the desktop, from the text console (OpenBSD: no login screen)
+#   monolith session [pick | bedrock | niri | hyprland | sway | mango | driftwm | umbriel]  a desktop, from the text console (a list to pick from when more than one is here; Enter: the last one)
 #   monolith driftwm on|off|keys monolith|own    Monolith as the shell on DriftWM (its config made from yours)
 #   monolith umbriel on|off|keys monolith|own    Monolith as the shell on Umbriel (its config made from yours)
 #   monolith sway on|off|keys monolith|own       Monolith as the shell on sway (one line added to your config)
@@ -840,18 +841,25 @@ case "$1" in
     # share comes in one per line ("Monitor: DP-1 …", "Window: title (app)"), the line picked goes
     # out; nothing out: nothing shared. Each screen pictured small (grim) for its card
     share-pick)
-        d=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/monolith-share.XXXXXX") || exit 1
+        # (each step written down: a share whose picker never showed can be followed)
+        slog="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/share-pick.log"
+        say() { printf '%s %s\n' "$(date +%T)" "$*" >> "$slog" 2>/dev/null; }
+        d=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/monolith-share.XXXXXX") || { say "no folder for the picker"; exit 1; }
         trap 'rm -rf "$d"' EXIT
         cat > "$d/list"
+        say "asked: $(tr '\n' '|' < "$d/list")"
         k=0
         while IFS= read -r l; do
             case "$l" in "Monitor: "*) n=${l#Monitor: }; n=${n%% *}; command -v grim >/dev/null 2>&1 && timeout 3 grim -s 0.25 -o "$n" "$d/$k.png" 2>/dev/null ;; esac
             k=$((k + 1))
         done < "$d/list"
         # (the shell not running: nothing shared, rather than a screen no one picked)
-        native_up && "$(native_bin)" msg "sharepick $d" >/dev/null 2>&1 || exit 0
+        native_up || { say "the shell isn't running"; exit 0; }
+        "$(native_bin)" msg "sharepick $d" >/dev/null 2>&1 || { say "the shell didn't take the request ($?)"; exit 0; }
+        say "picker asked for"
         i=0
         while [ ! -f "$d/answer" ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i + 1)); done
+        [ -f "$d/answer" ] && say "answer: $(head -n 1 "$d/answer")" || say "no answer in 2 minutes"
         [ -f "$d/answer" ] && head -n 1 "$d/answer" | grep -v '^$'
         exit 0 ;;
     settings) ipc settings open "${2:-}" ;;
@@ -1158,6 +1166,16 @@ case "$1" in
         done
         echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1
         ;;
+    # Monolith's login screen theme for the SDDM that's here already, and nothing else of the
+    # installer (Settings → Lock & idle → Login screen → Set it up; install/login-theme.sh asks first)
+    login-theme)
+        if packaged; then echo "Monolith is part of this system's configuration here (NixOS): its login screen is programs.monolith.loginScreen there."; exit 0; fi
+        shift
+        for i in "$HOME/.local/share/monolith/install/login-theme.sh" "$here/../install/login-theme.sh"; do
+            [ -f "$i" ] && exec bash "$i" "$@"
+        done
+        echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1
+        ;;
     # Monolith off this computer (install/uninstall.sh asks first and says what goes)
     # (uninstall: its name before 0.6.6, still answered)
     remove|uninstall)
@@ -1190,9 +1208,9 @@ case "$1" in
         esac
         ;;
     # Monolith as the shell on mango (mangowm) too (or not): changes ~/.config/mango, with a backup
-    # the desktop started from the text console, where there's no login screen (OpenBSD): the
-    # runtime folder Wayland needs (OpenBSD makes none), a D-Bus session, then niri, or mango when
-    # Monolith is set up there (or named: monolith session niri|mango)
+    # the desktop started from the text console, where there's no login screen (OpenBSD, or a
+    # FreeBSD without a working one): the runtime folder Wayland needs (the BSDs make none), a
+    # D-Bus session, then the desktop named, or one picked from those installed (pick: always asked)
     session)
         if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ]; then
             XDG_RUNTIME_DIR="/tmp/run-$(id -u)"
@@ -1211,16 +1229,73 @@ case "$1" in
                     *) [ -z "${LC_ALL:-}" ] && { LC_CTYPE=C.UTF-8; export LC_CTYPE; } ;;
                 esac ;;
         esac
+        # (which desktops are here. Bedrock is looked for in ~/.local/bin too: a console's PATH
+        # often doesn't have it, and the desktop started was then another one, without a word)
+        sess_has() {
+            case "$1" in
+                bedrock) [ -x "$HOME/.local/bin/bedrock" ] || command -v bedrock >/dev/null 2>&1 ;;
+                hyprland) command -v Hyprland >/dev/null 2>&1 || command -v hyprland >/dev/null 2>&1 ;;
+                *) command -v "$1" >/dev/null 2>&1 ;;
+            esac
+        }
+        sess_name() {
+            case "$1" in bedrock) echo Bedrock ;; hyprland) echo Hyprland ;; driftwm) echo DriftWM ;; umbriel) echo Umbriel ;; *) echo "$1" ;; esac
+        }
+        sess_last="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/session"
         what="${2:-}"
-        if [ -z "$what" ]; then
-            # (the desktop the installer set Monolith up on, from its record)
-            what=$(sed -n 's/^SELECTED_COMPOSITORS="\{0,1\}\([a-z]*\).*/\1/p' "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/version" 2>/dev/null | head -n 1)
-            case "$what" in niri | mango | driftwm | sway | umbriel | bedrock) ;; *) what=niri ;; esac
-            command -v "$what" >/dev/null 2>&1 || { command -v niri >/dev/null 2>&1 && what=niri || what=mango; }
+        ask=false
+        [ "$what" = pick ] && { what=""; ask=true; }
+        # (inside a desktop already: another one would start in a window of it, or not at all)
+        if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${MONOLITH_SESSION_NESTED:-}" ]; then
+            echo "You're in a desktop already. Log out to the text console, then run monolith session." >&2
+            exit 1
         fi
+        if [ -z "$what" ]; then
+            here=""
+            for d in bedrock niri hyprland sway mango driftwm umbriel; do sess_has "$d" && here="$here $d"; done
+            here="${here# }"
+            [ -n "$here" ] || { echo "None of the desktops Monolith runs on is installed here. Run: monolith install" >&2; exit 1; }
+            # (the one picked last time; else the one the installer set Monolith up on; else the first)
+            def=$(head -n 1 "$sess_last" 2>/dev/null)
+            [ -n "$def" ] || def=$(sed -n 's/^SELECTED_COMPOSITORS="\{0,1\}\([a-z]*\).*/\1/p' "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/version" 2>/dev/null | head -n 1)
+            case " $here " in *" $def "*) ;; *) def="${here%% *}" ;; esac
+            # (a choice when there's more than one and someone is at the console: a number, or Enter
+            # for the one picked last. MONOLITH_SESSION_ASK=0: never asked, the last one starts)
+            if [ "$ask" = true ] || { [ "$here" != "$def" ] && [ -t 0 ] && [ -t 1 ] && [ "${MONOLITH_SESSION_ASK:-1}" != 0 ]; }; then
+                while :; do
+                    printf '\nWhich desktop?\n\n'
+                    n=0
+                    for d in $here; do
+                        n=$((n + 1))
+                        if [ "$d" = "$def" ]; then printf '  %s  %s   (Enter)\n' "$n" "$(sess_name "$d")"
+                        else printf '  %s  %s\n' "$n" "$(sess_name "$d")"; fi
+                    done
+                    printf '  0  none: stay in the text console\n\n> '
+                    IFS= read -r answer || exit 0
+                    case "$answer" in
+                        "") what=$def; break ;;
+                        0 | q | Q) exit 0 ;;
+                        *[!0-9]*) printf 'A number from the list, please.\n' ;;
+                        *)
+                            n=0; what=""
+                            for d in $here; do n=$((n + 1)); [ "$n" -eq "$answer" ] && what=$d; done
+                            [ -n "$what" ] && break
+                            printf 'A number from the list, please.\n' ;;
+                    esac
+                done
+            else
+                what=$def
+            fi
+        fi
+        sess_has "$what" || { case "$what" in bedrock | niri | hyprland | sway | mango | driftwm | umbriel) echo "$(sess_name "$what") isn't installed here." >&2 ;; *) echo "monolith session [pick | bedrock | niri | hyprland | sway | mango | driftwm | umbriel]" >&2 ;; esac; exit 1; }
+        # (remembered: Enter picks it next time)
+        mkdir -p "${sess_last%/*}" 2>/dev/null && printf '%s\n' "$what" > "$sess_last" 2>/dev/null
         case "$what" in
             niri) if command -v niri-session >/dev/null 2>&1 && [ "$(uname -s)" = OpenBSD ]; then exec niri-session
                   else exec dbus-run-session -- niri --session; fi ;;
+            hyprland) if command -v start-hyprland >/dev/null 2>&1; then exec start-hyprland
+                      elif command -v Hyprland >/dev/null 2>&1; then exec dbus-run-session -- Hyprland
+                      else exec dbus-run-session -- hyprland; fi ;;
             mango) exec dbus-run-session -- mango ;;
             # (its own session script where there's one: the login environment, systemd's user
             # session; else itself on a D-Bus of its own)
@@ -1229,9 +1304,11 @@ case "$1" in
             sway) exec dbus-run-session -- sway ;;
             # (its own launcher: the login shell's environment, and a D-Bus session when there's none)
             umbriel) if command -v start-umbriel >/dev/null 2>&1; then exec start-umbriel; else exec dbus-run-session -- umbriel; fi ;;
-            # (Bedrock, Monolith's own: it starts Monolith itself when it's there)
-            bedrock) exec dbus-run-session -- bedrock ;;
-            *) echo "monolith session [niri | mango | driftwm | sway | umbriel | bedrock]" >&2; exit 1 ;;
+            # (Bedrock, Monolith's own: its start script (its log, the runtime folder, a session bus;
+            # the profile was read at this login already), and it starts Monolith itself)
+            bedrock) if [ -x "$HOME/.local/bin/start-bedrock" ]; then BEDROCK_LOGIN_REENTRY=1 exec "$HOME/.local/bin/start-bedrock"
+                     elif [ -x "$HOME/.local/bin/bedrock" ]; then exec dbus-run-session -- "$HOME/.local/bin/bedrock"
+                     else exec dbus-run-session -- bedrock; fi ;;
         esac
         ;;
     mango)

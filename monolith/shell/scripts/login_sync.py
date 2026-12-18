@@ -171,7 +171,7 @@ lines.append(f'animated={"false" if colors.get("animated") == "false" else "true
 lines.append(f'hour12={"true" if colors.get("hour12") == "true" else "false"}')
 if have_face:
     lines.append(f'face={D}/face.png')
-# how it's laid out (Settings → Appearance → Login screen): only the words the theme knows
+# how it's laid out (Settings → Lock & idle → Login screen): only the words the theme knows
 for name, allowed in (('layout', ('center', 'left', 'right')), ('clock', ('big', 'small', 'off')), ('shape', ('pill', 'rounded', 'square')),
                       ('date', ('true', 'false')), ('showface', ('true', 'false')), ('power', ('true', 'false')), ('session', ('true', 'false'))):
     v = colors.get(name, '')

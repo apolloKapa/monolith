@@ -28,6 +28,7 @@ pub mod outman;
 pub mod lock;
 pub mod mem;
 pub mod onefont;
+pub mod procinfo;
 #[cfg(feature = "memprof")]
 pub mod memprof;
 pub mod screencopy;

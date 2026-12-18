@@ -1719,6 +1719,23 @@ pub fn app_command(id: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" "))
 }
 
+/// what's typed in "Add a shortcut" and Enter: the app it names (its id), when it names one: an
+/// app's whole name, or the only app the list shows for it. None: it's a command
+pub fn bind_pick(typed: &str) -> Option<String> {
+    let apps: Vec<(String, String, String)> = all_apps().into_iter().map(|a| (a.id, a.name, a.keywords)).collect();
+    bind_pick_in(typed, &apps)
+}
+
+/// bind_pick among (id, name, keywords)
+fn bind_pick_in(typed: &str, apps: &[(String, String, String)]) -> Option<String> {
+    let q = typed.trim().to_lowercase();
+    // (a command with its words: never an app's name)
+    if q.is_empty() || q.contains(char::is_whitespace) && !apps.iter().any(|a| a.1.to_lowercase() == q) { return None; }
+    if let Some(a) = apps.iter().find(|a| a.1.to_lowercase() == q) { return Some(a.0.clone()); }
+    let mut found = apps.iter().filter(|a| a.1.to_lowercase().contains(&q) || a.2.to_lowercase().contains(&q) || a.0.to_lowercase().contains(&q));
+    match (found.next(), found.next()) { (Some(a), None) => Some(a.0.clone()), _ => None }
+}
+
 /// under "Add a shortcut": the apps matching what's typed (or all of them), each a row to pick
 fn bind_apps(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
     let typed = st.rows.iter().position(|r| r.key == "bind-cmd").and_then(|i| st.editing.as_ref().filter(|e| e.0 == i).map(|e| e.1.clone()));
@@ -2896,10 +2913,83 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let t = crate::i18n::trf("How workspaces move when you switch between them. Point at the preview to play it.{} The effects (Ripples, Frost, Pencil, Phosphor line, Fold, Dust, Shutter, Sheen, Glitch) slide the workspaces up and down with light over them going the same way; any of them goes with any style.", &[&(if crate::hypr::here() || std::env::var_os("NIRI_SOCKET").is_none() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." })]);
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
         }
+        // (Default apps: the lists read again, for an app installed or removed since they were)
+        "defapps:refresh" => {
+            let sub = tones(p).4;
+            let mid = y + 24.0;
+            let hit = Hit::Set("defapps:refresh", "go");
+            let bw = crate::prefs::button_w(p, "Refresh", "refresh", s);
+            let mut pm = pm;
+            if let Some(pm) = pm.as_deref_mut() {
+                let t = p.fit(&crate::i18n::tr("Installed or removed an app? Refresh the lists"), 12.0 * s, 0, (w - bw - 24.0).max(40.0) * s);
+                p.text_k(pm, &t, (x + 6.0) * s, mid * s, 12.0 * s, sub, 0);
+            }
+            press(p, pm.as_deref_mut(), x + w - bw, mid, "Refresh", "refresh", false, hit, st, hits, s);
+            return Some(48.0);
+        }
+        // (General: you, at the top: your picture big in a ring, your name, and the picture's
+        // buttons. It was a small row under Language)
+        "general:me" => {
+            let h = 152.0;
+            let set = st.v["general"]["avatar"].as_str().is_some_and(|a| !a.trim().is_empty());
+            let (container, _, _, text, sub, accent) = tones(p);
+            let pick = Hit::Set("avatar:pick", "pick");
+            let d = 104.0;
+            let (ax, ay) = (x + 24.0 + d / 2.0, y + h / 2.0);
+            let hov = st.hover.as_ref() == Some(&pick);
+            let tx = x + 24.0 + d + 28.0;
+            let name = crate::lock::user();
+            let mut pm = pm;
+            if let Some(pm) = pm.as_deref_mut() {
+                let (ow, oc) = crate::draw::outline(text, accent);
+                crate::prefs::boxed(pm, x, y, w, h, 16.0, container, ow, oc, s);
+                // (a soft glow of the accent behind, the ring, then the picture)
+                for (grow, a) in [(26.0, 0.06), (16.0, 0.10)] {
+                    let g = d + grow;
+                    Painter::pill(pm, (ax - g / 2.0) * s, (ay - g / 2.0) * s, g * s, g * s, g / 2.0 * s, fade(accent, a));
+                }
+                let ring = d + if hov { 10.0 } else { 8.0 };
+                Painter::pill(pm, (ax - ring / 2.0) * s, (ay - ring / 2.0) * s, ring * s, ring * s, ring / 2.0 * s, accent);
+                let gap = d + 3.0;
+                Painter::pill(pm, (ax - gap / 2.0) * s, (ay - gap / 2.0) * s, gap * s, gap * s, gap / 2.0 * s, container);
+                avatar(p, pm, ax, ay, d, s);
+                // (a click on the picture changes it too: a small pencil on it says so)
+                let (ex, ey, ed) = (ax + d * 0.34, ay + d * 0.34, 30.0);
+                Painter::pill(pm, (ex - ed / 2.0 - 2.0) * s, (ey - ed / 2.0 - 2.0) * s, (ed + 4.0) * s, (ed + 4.0) * s, (ed / 2.0 + 2.0) * s, container);
+                Painter::pill(pm, (ex - ed / 2.0) * s, (ey - ed / 2.0) * s, ed * s, ed * s, ed / 2.0 * s, accent);
+                crate::cc::glyph_f(p, pm, "edit", ex, ey, 16.0, p.colors.m("on_primary", (0, 0, 0), 1.0), s, false);
+                let shown = p.fit(&name, 24.0 * s, 5, (w - (tx - x) - 20.0).max(40.0) * s);
+                p.text_k(pm, &shown, tx * s, (y + 44.0) * s, 24.0 * s, text, 5);
+                let line = p.fit(&crate::i18n::tr("On the lock screen and the login screen"), 12.0 * s, 0, (w - (tx - x) - 20.0).max(40.0) * s);
+                p.text_k(pm, &line, tx * s, (y + 68.0) * s, 12.0 * s, sub, 0);
+            }
+            hits.push((ax - d / 2.0, ay - d / 2.0, d, d, pick.clone()));
+            let mid = y + 108.0;
+            let mut bx = tx;
+            bx += press(p, pm.as_deref_mut(), bx, mid, "Change picture", "image", true, pick, st, hits, s) + 8.0;
+            if set { let _ = press(p, pm.as_deref_mut(), bx, mid, "Remove", "delete", false, Hit::Set("avatar:clear", "clear"), st, hits, s); }
+            return Some(h);
+        }
+        // (what's there: SDDM missing, SDDM without Monolith's theme (a button that sets it up in a
+        // terminal, not the whole installer), or set up)
         "login:intro" => {
-            let t = if crate::prefs::login_theme(&st.v) { "The screen where you type your password after the computer starts (SDDM, with Monolith's theme). It follows your desktop by itself: your wallpaper, colours, font, picture and clock. Changes here show the next time you log in." }
-                else { "Monolith's login screen isn't set up on this computer. `monolith install` offers it (it needs SDDM, and your password once to put the theme in place). Another login theme you installed yourself is left alone." };
-            return part(p, pm, &format!("text:{}", crate::i18n::trf(t, &[])), x, y, w, s, st, hits);
+            use crate::prefs::LoginState;
+            let state = crate::prefs::login_state();
+            let nixos = std::path::Path::new("/etc/NIXOS").exists();
+            let t = match state {
+                LoginState::Ready => "The screen where you type your password after the computer starts (SDDM, with Monolith's theme). It follows your desktop by itself: your wallpaper, colours, font, picture and clock. Changes here show the next time you log in.",
+                LoginState::NotSetUp if nixos => "On NixOS, Monolith's login screen is set in your system's configuration: programs.monolith.loginScreen.",
+                LoginState::NotSetUp => "SDDM is on this computer, but Monolith's login theme isn't set up yet. Set it up opens a terminal that puts the theme in place: it asks first, then your password once. Your other login screen settings stay as they are.",
+                LoginState::NoSddm => "Monolith's login screen is a theme for SDDM, which isn't installed on this computer. Install SDDM from your distribution, then press Refresh. The login screen you have now is left alone.",
+            };
+            let mut pm = pm;
+            let th = part(p, pm.as_deref_mut(), &format!("text:{}", crate::i18n::tr(t)), x, y, w, s, st, hits).unwrap_or(0.0);
+            if state == LoginState::Ready { return Some(th); }
+            let mid = y + th + 30.0;
+            let mut bx = x;
+            if state == LoginState::NotSetUp && !nixos { bx += press(p, pm.as_deref_mut(), bx, mid, "Set it up", "login", true, Hit::Set("login:do", "setup"), st, hits, s) + 8.0; }
+            press(p, pm.as_deref_mut(), bx, mid, "Refresh", "refresh", false, Hit::Set("login:do", "refresh"), st, hits, s);
+            return Some(th + 56.0);
         }
         // the background picked, as the login screen has it (the pictures login_sync.py makes)
         "login:stage" => {
@@ -4024,4 +4114,31 @@ fn start_logos(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, 
         hits.push((cx, cy, cw, ch, hit));
     }
     24.0 + all.len().div_ceil(cols) as f32 * (ch + 8.0) - 8.0
+}
+
+#[cfg(test)]
+mod bind_pick_tests {
+    use super::bind_pick_in;
+    fn apps() -> Vec<(String, String, String)> {
+        [("firefox", "Firefox", "browser web"), ("org.gnome.Nautilus", "Files", "folder manager"), ("kitty", "kitty", "terminal"), ("foot", "Foot", "terminal"), ("code", "Visual Studio Code", "editor")]
+            .iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect()
+    }
+    #[test]
+    fn enter_picks_the_app_it_names() {
+        let a = apps();
+        assert_eq!(bind_pick_in("firefox", &a).as_deref(), Some("firefox"));
+        assert_eq!(bind_pick_in("  FILES ", &a).as_deref(), Some("org.gnome.Nautilus"));
+        // (the only one the list shows)
+        assert_eq!(bind_pick_in("fire", &a).as_deref(), Some("firefox"));
+        assert_eq!(bind_pick_in("studio", &a).as_deref(), Some("code"));
+        // (two shown: none picked, it's run as typed)
+        assert_eq!(bind_pick_in("terminal", &a), None);
+        // (a command with its words, or nothing like an app)
+        assert_eq!(bind_pick_in("kitty -e htop", &a), None);
+        assert_eq!(bind_pick_in("notify-send hi", &a), None);
+        assert_eq!(bind_pick_in("zzz", &a), None);
+        assert_eq!(bind_pick_in("", &a), None);
+        // (a whole name with a space in it is still that app)
+        assert_eq!(bind_pick_in("visual studio code", &a).as_deref(), Some("code"));
+    }
 }

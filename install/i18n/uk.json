@@ -160,6 +160,7 @@
  "What went wrong is in {}": "Що пішло не так, записано в {}",
  "Try again later with: monolith install --update": "Спробуйте пізніше командою: monolith install --update",
  "Log out, log in again on the text console and run `monolith session` to start the desktop.": "Вийдіть, увійдіть знову в текстовій консолі й виконайте `monolith session`, щоб запустити робочий стіл.",
+ "From the text console: log in and run `monolith session`. It lists the desktops installed here to pick from (Enter starts the one you used last).": "З текстової консолі: увійдіть і виконайте `monolith session`. Він покаже встановлені тут робочі столи на вибір (Enter запускає той, що був минулого разу).",
  "An endless canvas you pan and zoom around, made for touchpads. Monolith runs as its shell.": "Безмежне полотно, яке ви пересуваєте й масштабуєте, створене для тачпадів. Monolith працює як його оболонка.",
  "Install it first": "Спершу встановіть",
  "DriftWM's": "Клавіші DriftWM",

@@ -223,7 +223,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "General", key: "general.language", def: Lit::S("auto"), icon: "language", title: "Language", desc: "Monolith's words. System language follows your login's (LANG)", ctl: Ctl::Choice(LANGUAGES), show: Show::Always },
     Row { page: "General", key: "weather.unit", def: Lit::S("metric"), icon: "thermostat", title: "Temperature units", desc: "", ctl: Ctl::Choice(&[(Lit::S("metric"), "°C, km/h"), (Lit::S("imperial"), "°F, mph")]), show: Show::Always },
     Row { page: "General", key: "weather.interval", def: Lit::N(20.0), icon: "update", title: "Weather refresh", desc: "How often the weather is fetched", ctl: Ctl::Number { from: 1.0, to: 60.0, step: 1.0, scale: 1.0, unit: "min", zero: "" }, show: Show::Always },
-    Row { page: "General", key: "general.avatar", def: Lit::S(""), icon: "account_circle", title: "Your picture", desc: "On the lock screen. An image file", ctl: Ctl::Field { placeholder: "~/.face" }, show: Show::Always },
+    Row { page: "General", key: "general.avatar", def: Lit::S(""), icon: "account_circle", title: "Your picture", desc: "On the lock screen. An image file", ctl: Ctl::Field { placeholder: "~/.face" }, show: Show::When(|_| false) },
     Row { page: "Desktop", key: "widgets.github.user", def: Lit::S(""), icon: "commit", title: "GitHub widget", desc: "Whose contributions it shows (a GitHub username)", ctl: Ctl::Field { placeholder: "your GitHub name" }, show: Show::Always },
     Row { page: "Desktop", key: "widgets.shadow", def: Lit::S("off"), icon: "shadow", title: "Widget shadows", desc: "", ctl: Ctl::Choice(&[(Lit::S("off"), "Off"), (Lit::S("soft"), "Soft"), (Lit::S("strong"), "Strong")]), show: Show::Always },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "aspect_ratio", title: "Remembered window sizes", desc: "Each app opens at the size you last gave it", ctl: Ctl::Button { label: "Forget them", act: "desktop.sizes.reset" }, show: Show::Always },
@@ -397,7 +397,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Idle", key: "", def: Lit::Null, icon: "play_circle", title: "Try the lock animation", desc: "Plays the way in and out over your desktop; nothing is locked", ctl: Ctl::Button { label: "Preview", act: "lock.preview" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "Idle", key: "lock.passwordScreen", def: Lit::S(""), icon: "password", title: "Password box on", desc: "You can type on any screen: the others show the dots and point you to it", ctl: Ctl::DynChoice("screens"), show: Show::When(many_screens) },
     Row { page: "General", key: "weather:city", def: Lit::S(""), icon: "location_on", title: "Location", desc: "", ctl: Ctl::FieldBtn { placeholder: "Find a city", label: "From my connection", icon: "my_location" }, show: Show::Always },
-    Row { page: "General", key: "", def: Lit::Null, icon: "visibility", title: "Show my location", desc: "Your city and where it is, shown for 3 seconds, then hidden again (also from someone looking over your shoulder or a screen share)", ctl: Ctl::Button { label: "Show", act: "location.reveal" }, show: Show::When(crate::pages::place_set) },
+    Row { page: "General", key: "", def: Lit::Null, icon: "visibility", title: "Show my location", desc: "Shows it for 3 seconds", ctl: Ctl::Button { label: "Show", act: "location.reveal" }, show: Show::When(crate::pages::place_set) },
     Row { page: "BarLayout", key: "bar.vis.roundness", def: Lit::N(1.0), icon: "rounded_corner", title: "Bar ends", desc: "", ctl: Ctl::Choice(&[(Lit::N(0.0), "Square"), (Lit::N(0.35), "Slightly round"), (Lit::N(0.7), "Round"), (Lit::N(1.0), "Fully round")]), show: Show::Always },
     Row { page: "BarLayout", key: "bar.vis.scale", def: Lit::N(1.0), icon: "expand", title: "How tall loud parts get", desc: "", ctl: Ctl::Choice(&[(Lit::N(0.5), "50 %"), (Lit::N(0.75), "75 %"), (Lit::N(1.0), "100 %"), (Lit::N(1.25), "125 %"), (Lit::N(1.5), "150 %")]), show: Show::Always },
     Row { page: "BarLayout", key: "bar.vis.rest", def: Lit::N(2.0), icon: "horizontal_rule", title: "Height when silent", desc: "", ctl: Ctl::Choice(&[(Lit::N(0.0), "0 px"), (Lit::N(1.0), "1 px"), (Lit::N(2.0), "2 px"), (Lit::N(3.0), "3 px"), (Lit::N(4.0), "4 px"), (Lit::N(6.0), "6 px")]), show: Show::Always },
@@ -1970,6 +1970,42 @@ pub fn login_dir() -> std::path::PathBuf { std::env::var_os("MONOLITH_LOGIN_DIR"
 static LOGIN_PIC: &[Btn] = &[Btn { label: "Choose…", icon: "folder_open", act: "login.pickpicture", primary: true, danger: false }, Btn { label: "Back to the wallpaper", icon: "undo", act: "login.clearpicture", primary: false, danger: false }];
 /// Monolith's login screen is set up here (its folder is there)
 pub fn login_theme(_: &Value) -> bool { login_dir().is_dir() }
+/// what this computer has of Monolith's login screen (Lock & idle → Login screen)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoginState { NoSddm, NotSetUp, Ready }
+/// (its folder there: set up; else SDDM there or not)
+pub fn login_state_of(folder: bool, sddm: bool) -> LoginState {
+    if folder { LoginState::Ready } else if sddm { LoginState::NotSetUp } else { LoginState::NoSddm }
+}
+pub fn login_state() -> LoginState { login_state_of(login_dir().is_dir(), sddm_here()) }
+/// (SDDM's program looked for at most every few seconds, not each frame; Refresh looks at once)
+static SDDM_SEEN: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
+pub fn sddm_here() -> bool {
+    // (MONOLITH_SDDM=yes|no: for tests)
+    if let Some(v) = std::env::var_os("MONOLITH_SDDM") { return v == "yes"; }
+    let mut g = SDDM_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, yes)) = *g { if at.elapsed() < std::time::Duration::from_secs(5) { return yes; } }
+    let path = std::env::var("PATH").unwrap_or_default();
+    let dirs: Vec<&str> = path.split(':').filter(|d| !d.is_empty()).chain(["/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin", "/run/current-system/sw/bin"]).collect();
+    let yes = ["sddm", "sddm-greeter-qt6", "sddm-greeter"].iter().any(|b| dirs.iter().any(|d| std::path::Path::new(d).join(b).is_file()));
+    *g = Some((std::time::Instant::now(), yes));
+    yes
+}
+/// looked for again at the next ask (Refresh, the terminal closed)
+pub fn login_recheck() { *SDDM_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+#[cfg(test)]
+mod login_state_tests {
+    use super::{login_state_of, LoginState};
+    #[test]
+    fn three_states() {
+        // (the folder is what counts: set up, whether SDDM's program is found or not)
+        assert_eq!(login_state_of(true, true), LoginState::Ready);
+        assert_eq!(login_state_of(true, false), LoginState::Ready);
+        // (SDDM there without Monolith's theme: offered, not "run the installer")
+        assert_eq!(login_state_of(false, true), LoginState::NotSetUp);
+        assert_eq!(login_state_of(false, false), LoginState::NoSddm);
+    }
+}
 fn many_screens(_: &Value) -> bool { SCREENS.load(std::sync::atomic::Ordering::Relaxed) > 1 }
 /// (Theme.material: the one picked, else the style's own)
 fn has_material(v: &Value) -> bool {
@@ -2242,6 +2278,8 @@ pub struct Prefs {
     pub editing: Option<(usize, String)>,
     /// a shortcut row waiting for its new keys
     pub recording: Option<usize>,
+    /// a row to scroll into view on the next drawing (a new shortcut's keys being recorded)
+    pub reveal: Option<usize>,
     /// what keys.py said of a change on a row: (row, the keys asked for, its words, whether
     /// another shortcut has them and could give them up)
     pub bind_msg: Option<(usize, String, String, bool)>,
@@ -2356,7 +2394,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_shown: POP_ROWS, pop_track: [0.0; 3], pop_bar: None, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cp_shown: Default::default(), cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
+        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, reveal: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_shown: POP_ROWS, pop_track: [0.0; 3], pop_bar: None, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cp_shown: Default::default(), cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
         p.refresh();
         p
     }
@@ -2561,6 +2599,11 @@ impl Prefs {
             Hit::CpPart(_) => return Do::Nothing,
             _ => { self.cpick = None; }
         }
+        // (keys being recorded, a press anywhere but on that row: no longer recording. Left on, what
+        // was typed in a box next went into the shortcut)
+        if let Some(j) = self.recording {
+            if !matches!(hit, Hit::Row(k) | Hit::Open(k) | Hit::Over(k) | Hit::Replace(k) if k == j) { self.recording = None; }
+        }
         // (one of the places found, picked while typing the city: that's the place, and what was
         // typed goes; looked up again, the pick was lost)
         if matches!(hit, Hit::Set("weather:pick" | "bind:app", _)) { self.editing = None; }
@@ -2667,7 +2710,7 @@ impl Prefs {
             // (its keys taken away, the shortcut kept: "No keys", to be given keys again later)
             Hit::Unkey(i) => { self.recording = None; self.bind_msg = None; self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "clear": true }))) }
             // (the keys another shortcut has: it gives them up)
-            Hit::Replace(i) => match self.bind_msg.take() { Some((j, keys, _, true)) if j == i => self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": true }))), _ => Do::Nothing },
+            Hit::Replace(i) => match { self.recording = None; self.bind_msg.take() } { Some((j, keys, _, true)) if j == i => self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": true }))), _ => Do::Nothing },
             Hit::Search => {
                 // (a double click: all of it selected, to type over, delete, copy)
                 let double = self.search_click.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400));
@@ -2713,13 +2756,32 @@ impl Prefs {
     pub fn record(&mut self, code: u32, sym: smithay_client_toolkit::seat::keyboard::Keysym, mods: [bool; 4]) -> Do {
         use smithay_client_toolkit::seat::keyboard::Keysym;
         let Some(i) = self.recording else { return Do::Nothing };
-        if sym == Keysym::Escape && mods == [false; 4] { self.recording = None; return Do::Nothing; }
-        let Some(k) = key_name(code, sym) else { return Do::Nothing };
-        let mut parts: Vec<&str> = ["Super", "Ctrl", "Alt", "Shift"].iter().zip(mods).filter(|(_, on)| *on).map(|(n, _)| *n).collect();
-        parts.push(&k);
-        let keys = parts.join("+");
-        self.recording = None;
-        self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": false })))
+        let name = if sym == Keysym::Escape { Some("Escape".to_string()) } else { key_name(code, sym) };
+        match rec_key(name.as_deref(), mods) {
+            RecKey::Wait => Do::Nothing,
+            // (Esc: nothing changes; a note of keys already used goes too)
+            RecKey::Cancel => { self.recording = None; self.bind_msg = None; Do::Nothing }
+            // (Backspace or Delete alone: its keys taken away, the shortcut kept; a new one: nothing yet)
+            RecKey::Clear => {
+                self.recording = None; self.bind_msg = None;
+                match self.rows.get(i) { Some(r) if r.key.starts_with("bind:") && !r.key.starts_with("bind:off:") => Do::Write(r.key, serde_json::json!({ "clear": true })), _ => Do::Nothing }
+            }
+            RecKey::Keys(keys) => {
+                self.recording = None; self.bind_msg = None;
+                self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": false })))
+            }
+        }
+    }
+
+    /// a new shortcut's app, command or Monolith's own just picked: its keys recorded at once (no
+    /// click on "Set the keys" first), its row scrolled into view
+    pub fn record_new(&mut self) {
+        let Some(i) = self.rows.iter().position(|r| r.key == "bind-add") else { return };
+        self.editing = None;
+        self.popup = None;
+        self.bind_msg = None;
+        self.recording = Some(i);
+        self.reveal = Some(i);
     }
 
     /// a key: typing in a text box or the search; Escape closes what's open, then the window
@@ -3377,7 +3439,17 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // (what keys.py said of a change here, in place of the description)
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
         let desc_t = said.clone().or_else(|| crate::pages::desc_of(r.key, &val)).or_else(|| crate::pages::desc(r.page, r.title, &st.v)).unwrap_or_else(|| r.desc.to_string());
-        let lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.0 * s, text_room * s, 6) };
+        let mut lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.0 * s, text_room * s, 6) };
+        // (a shortcut's keys being recorded, or its buttons under the pointer: what to do, in place
+        // of its words, only when it takes no more lines than they did (the row never changes height))
+        let mut hinted = false;
+        if matches!(r.ctl, Ctl::Keybind) {
+            let most = lines.len().max(if st.recording == Some(i) { 1 } else { 0 });
+            for h in key_hints(st, i, r.key, said.as_deref()) {
+                let l = wrap(p, &h, 11.0 * s, text_room * s, 6);
+                if l.len() <= most { lines = l; hinted = true; break; }
+            }
+        }
         let texts_h = 17.0 + if lines.is_empty() { 0.0 } else { 2.0 + lines.len() as f32 * 15.0 };
         let rh = (texts_h + 24.0).max(64.0);
         // (a multi-pick: its chips in rows under the words, as many rows as they take)
@@ -3394,6 +3466,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let pre = if matches!(r.ctl, Ctl::Arrange) { 230.0 } else if chip_rows > 0 && boxed_chips { 8.0 + chip_rows as f32 * 42.0 - 6.0 + 20.0 } else if chip_rows > 0 { chip_rows as f32 * 38.0 + 6.0 } else if let Ctl::Gallery(src) = r.ctl { gallery_height(src) } else { 0.0 };
         let (rh, ctl_mid) = match &place { Some(pl) => (pl.top + pl.h, pl.top + pl.h / 2.0), None => (rh + pre, rh / 2.0) };
         let row_y = y + place.as_ref().map_or(0.0, |pl| pl.dy);
+        // (a row to bring into view: the page scrolled just far enough to show it whole)
+        if st.reveal == Some(i) {
+            st.reveal = None;
+            let want = reveal_to(row_y + page_now - ptop, rh, st.scroll, page_bottom - ptop);
+            if (want - st.scroll).abs() > 0.5 { st.scroll = want; st.motion.moving = true; }
+        }
         if in_view(row_y - 30.0, rh + 60.0) {
             // (rising in: 16 px up into place as it fades in, later the further down the page it is)
             let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((row_y + page_now - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
@@ -3411,6 +3489,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     p.text_k(&mut pm, r.desc, (px0 + 16.0) * s, (y + pl.top + 29.0) * s, 11.0 * s, sub, 0);
                 } else { p.text_k(&mut pm, pl.label, (slot_left - 72.0) * s, (y + ctl_mid) * s, 11.0 * s, sub, 0); }
             } else {
+            // (a shortcut whose keys are being recorded: ringed in the accent)
+            let (ow, oc) = if st.recording == Some(i) { (ow.max(1.5), accent) } else { (ow, oc) };
             boxed(&mut pm, px0, y, pw, if boxed_chips { rh - pre } else { rh }, 12.0, lerp(high, highest, 0.55 * hk), ow, oc, s);
             let bk = st.motion.to(id("rowb", rid), hov as u8 as f32, 260.0, OUT_BACK);
             bubble(p, &mut pm, crate::pages::icon(r.page, r.title, &st.v).unwrap_or(r.icon), px0 + 31.0, y + ctl_mid, 38.0, 14.0, highest, text, s, -6.0 * bk, 1.0 + 0.1 * bk);
@@ -3453,7 +3533,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 if seen > 0.01 { glyph_turn(p, &mut pm, "settings_backup_restore", bx + 16.0, by + 16.0, 19.0, alpha(lerp(sub, accent, rk), chk.min(1.0) * seen), s, false, 0.0, sc); }
                 if changed { hits.push((bx, by, 32.0, 32.0, Hit::Revert(i))); if rh_ { tip = Some((bx + 16.0, by - 6.0)); } }
             }
-            for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (t0 + 17.0 + 2.0 + 7.5 + k as f32 * 15.0) * s, 11.0 * s, if said.is_some() { danger } else { sub }, 0); }
+            for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (t0 + 17.0 + 2.0 + 7.5 + k as f32 * 15.0) * s, 11.0 * s, if said.is_some() { danger } else if hinted && st.recording == Some(i) { accent } else { sub }, 0); }
             }
             let mid = y + ctl_mid;
             // (a colour picker's button beside the control: before it, or after)
@@ -3807,7 +3887,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     // (one whose keys were taken away: "No keys", and no button to take them away)
                     let off = val.as_str().is_some_and(|v| v.starts_with("off:"));
                     let chip_w = if adding { ctl_w } else if off { ctl_w - 40.0 } else { ctl_w - 80.0 };
-                    let label = if rec { "Press the keys…".to_string() } else if conflict.is_some() { "Replace".to_string() }
+                    // (keys another shortcut has, still recording: Replace, or other keys pressed)
+                    let label = if conflict.is_some() { "Replace".to_string() } else if rec { "Press the keys…".to_string() }
                         else if adding { "Set the keys".to_string() } else if off { "No keys".to_string() } else { val.as_str().unwrap_or("").replace('+', " + ") };
                     let bg = if rec || conflict.is_some() { accent } else if st.hover == Some(Hit::Open(i)) || st.hover == Some(Hit::Replace(i)) { crate::draw::lerp(container, text, 0.08) } else { container };
                     Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, chip_w * s, 36.0 * s, 10.0 * s, bg);
@@ -3822,7 +3903,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         t.push('…');
                     }
                     let tw = p.width(&t, 12.5 * s) / s;
-                    p.text_k(&mut pm, &t, (cx + (chip_w - tw) / 2.0) * s, mid * s, 12.5 * s, fg, if rec { 5 } else { 0 });
+                    p.text_k(&mut pm, &t, (cx + (chip_w - tw) / 2.0) * s, mid * s, 12.5 * s, fg, if rec || conflict.is_some() { 5 } else { 0 });
                     hits.push((cx, mid - 18.0, chip_w, 36.0, if conflict.is_some() { Hit::Replace(i) } else { Hit::Open(i) }));
                     if !adding && !off {
                         // (take the keys away, keep the shortcut)
@@ -4093,6 +4174,58 @@ fn finish(pm: &mut PixmapMut, progress: f32) {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
     }
+}
+
+/// what a shortcut's row says in place of its words while its keys are recorded, or while one of
+/// its buttons is under the pointer: the first of these that fits is shown (none: its own words)
+fn key_hints(st: &Prefs, i: usize, key: &str, said: Option<&str>) -> Vec<String> {
+    let rec = st.recording == Some(i);
+    let fresh = key == "bind-add" || key.starts_with("bind-new:") || key.starts_with("bind:off:");
+    if let Some(m) = said {
+        // (keys another shortcut has: other keys can be pressed at once, or Replace takes them)
+        let can = st.bind_msg.as_ref().is_some_and(|b| b.0 == i && b.3);
+        return if rec && can { vec![crate::i18n::trf("{}. Press other keys, or Replace", &[&m])] } else { Vec::new() };
+    }
+    if rec {
+        let l: &[&str] = if fresh { &["Press the keys now, with Super, Ctrl, Alt or Shift. Esc cancels", "Press the keys now. Esc cancels", "Press the keys now"] }
+            else { &["Press the new keys. Backspace takes the keys away, Esc cancels", "Press the new keys. Esc cancels", "Press the new keys"] };
+        return l.iter().map(|t| t.to_string()).collect();
+    }
+    match &st.hover {
+        Some(Hit::Unkey(j)) if *j == i => vec!["Takes its keys away: the shortcut stays, with no keys".into(), "Takes its keys away".into()],
+        Some(Hit::Unbind(j)) if *j == i => vec!["Removes this shortcut".into()],
+        _ => Vec::new(),
+    }
+}
+
+/// the scroll that shows a row (its top `top` on the page, `h` tall) whole in a view `view` tall
+/// now scrolled to `scroll`: as it is when it's already seen, else just far enough (12 to spare)
+fn reveal_to(top: f32, h: f32, scroll: f32, view: f32) -> f32 {
+    if top < scroll { (top - 12.0).max(0.0) }
+    else if top + h > scroll + view { (top + h - view + 12.0).min(top.max(0.0)) }
+    else { scroll }
+}
+
+/// what a key does while a shortcut is being recorded
+#[derive(Debug, PartialEq)]
+enum RecKey { Wait, Cancel, Clear, Keys(String) }
+
+/// a key pressed while recording (its name from key_name; None: a modifier alone, wait for the
+/// rest). Esc alone cancels, Backspace or Delete alone clears; with Super, Ctrl, Alt or Shift held
+/// they are keys like any other
+fn rec_key(name: Option<&str>, mods: [bool; 4]) -> RecKey {
+    let Some(k) = name.filter(|k| !k.is_empty()) else { return RecKey::Wait };
+    if mods == [false; 4] {
+        match k { "Escape" => return RecKey::Cancel, "BackSpace" | "Delete" => return RecKey::Clear, _ => {} }
+    }
+    RecKey::Keys(combo(mods, k))
+}
+
+/// the keys as keys.py takes them: "Super+Shift+B"
+fn combo(mods: [bool; 4], key: &str) -> String {
+    let mut parts: Vec<&str> = ["Super", "Ctrl", "Alt", "Shift"].iter().zip(mods).filter(|(_, on)| *on).map(|(n, _)| *n).collect();
+    parts.push(key);
+    parts.join("+")
 }
 
 /// a key in niri's (and keys.py's) words, by where it is on the keyboard (so Shift+1 is 1, not !),
@@ -5815,5 +5948,120 @@ mod bedrock_feel_tests {
         assert_eq!(e("{ duration-ms 180; curve \"linear\"; }").as_deref(), Some("linear"));
         assert_eq!(e("{ duration-ms 250; curve \"cubic-bezier\" 0.05 0.7 0.1 1; }").as_deref(), Some("bezier 0.05 0.7 0.1 1"));
         assert_eq!(e("{ off; }"), None);
+    }
+}
+
+#[cfg(test)]
+mod key_record_tests {
+    use super::*;
+    use smithay_client_toolkit::seat::keyboard::Keysym;
+
+    fn rows() -> Vec<&'static Row> {
+        let row = |key: &'static str, ctl: Ctl| intern_row(Row { page: "Keybinds", key, def: Lit::S(""), icon: "", title: "t", desc: "d", ctl, show: Show::Always });
+        vec![row("bind-cmd", Ctl::FieldBtn { placeholder: "", label: "All apps", icon: "apps" }), row("bind-add", Ctl::Keybind), row("bind:Super+B", Ctl::Keybind), row("bind:off:Super+C", Ctl::Keybind)]
+    }
+    fn st() -> Prefs { let mut st = Prefs::new("menus"); st.rows = rows(); st }
+
+    #[test]
+    fn keys_while_recording() {
+        assert_eq!(rec_key(None, [true, false, false, false]), RecKey::Wait);
+        assert_eq!(rec_key(Some("Escape"), [false; 4]), RecKey::Cancel);
+        assert_eq!(rec_key(Some("BackSpace"), [false; 4]), RecKey::Clear);
+        assert_eq!(rec_key(Some("Delete"), [false; 4]), RecKey::Clear);
+        // (with a modifier held they are keys like any other)
+        assert_eq!(rec_key(Some("BackSpace"), [true, false, false, false]), RecKey::Keys("Super+BackSpace".into()));
+        assert_eq!(rec_key(Some("Escape"), [false, true, false, true]), RecKey::Keys("Ctrl+Shift+Escape".into()));
+        assert_eq!(rec_key(Some("B"), [true, false, false, true]), RecKey::Keys("Super+Shift+B".into()));
+        assert_eq!(rec_key(Some("F5"), [false; 4]), RecKey::Keys("F5".into()));
+        assert_eq!(combo([true, true, true, true], "Return"), "Super+Ctrl+Alt+Shift+Return");
+    }
+
+    #[test]
+    fn reveal_scrolls_just_enough() {
+        // (in view: stays)
+        assert_eq!(reveal_to(100.0, 64.0, 0.0, 500.0), 0.0);
+        // (below the view: its bottom 12 over the view's)
+        assert_eq!(reveal_to(900.0, 64.0, 0.0, 500.0), 476.0);
+        // (above it: its top 12 under the view's top)
+        assert_eq!(reveal_to(300.0, 64.0, 2000.0, 500.0), 288.0);
+        assert_eq!(reveal_to(4.0, 64.0, 2000.0, 500.0), 0.0);
+        // (taller than the view: its top shown)
+        assert_eq!(reveal_to(900.0, 800.0, 0.0, 500.0), 900.0);
+    }
+
+    #[test]
+    fn a_new_shortcut_records_at_once() {
+        let mut st = st();
+        st.editing = Some((0, "fire".into()));
+        st.record_new();
+        assert_eq!(st.recording, Some(1));
+        assert_eq!(st.reveal, Some(1));
+        assert!(st.editing.is_none());
+        // (Esc: nothing written, no longer recording)
+        assert!(matches!(st.record(1, Keysym::Escape, [false; 4]), Do::Nothing));
+        assert_eq!(st.recording, None);
+        // (keys pressed: the new shortcut written with them)
+        st.record_new();
+        match st.record(48, Keysym::from(0x62u32), [true, false, false, false]) { Do::Write("bind-add", v) => assert_eq!(v["keys"], "Super+B"), _ => panic!("no write") }
+        assert_eq!(st.recording, None);
+        // (Backspace on the new one: nothing to take away, just stops)
+        st.record_new();
+        assert!(matches!(st.record(14, Keysym::BackSpace, [false; 4]), Do::Nothing));
+        assert_eq!(st.recording, None);
+    }
+
+    #[test]
+    fn backspace_takes_the_keys_away() {
+        let mut st = st();
+        st.recording = Some(2);
+        match st.record(14, Keysym::BackSpace, [false; 4]) { Do::Write("bind:Super+B", v) => assert_eq!(v["clear"], true), _ => panic!("no clear") }
+        // (one with no keys already: nothing)
+        st.recording = Some(3);
+        assert!(matches!(st.record(111, Keysym::Delete, [false; 4]), Do::Nothing));
+    }
+
+    #[test]
+    fn a_press_elsewhere_stops_recording() {
+        let mut st = st();
+        st.recording = Some(2);
+        // (on its own row's background: still recording)
+        st.press(Hit::Over(2));
+        assert_eq!(st.recording, Some(2));
+        // (in the box above: typing goes there, not into the shortcut)
+        st.press(Hit::Field(0));
+        assert_eq!(st.recording, None);
+        assert!(st.editing.is_some());
+        // (another shortcut's keys: that one records)
+        st.press(Hit::Open(1));
+        st.press(Hit::Open(2));
+        assert_eq!(st.recording, Some(2));
+        // (its own again: stops)
+        st.press(Hit::Open(2));
+        assert_eq!(st.recording, None);
+    }
+
+    #[test]
+    fn what_the_row_says() {
+        let mut st = st();
+        st.recording = Some(1);
+        assert!(key_hints(&st, 1, "bind-add", None)[0].starts_with("Press the keys now"));
+        st.recording = Some(2);
+        assert!(key_hints(&st, 2, "bind:Super+B", None)[0].contains("Backspace"));
+        // (keys another shortcut has, still recording: which one, and what can be done)
+        let said = "Super + B is already used in \u{201c}Browser\u{201d}".to_string();
+        st.bind_msg = Some((2, "Super+B".into(), said.clone(), true));
+        let h = key_hints(&st, 2, "bind:Super+B", Some(&said));
+        assert!(h[0].contains("Browser") && h[0].contains("Replace"));
+        // (in your own config: its words as keys.py said them)
+        st.bind_msg = Some((2, "Super+B".into(), said.clone(), false));
+        assert!(key_hints(&st, 2, "bind:Super+B", Some(&said)).is_empty());
+        // (not recording: the buttons under the pointer)
+        st.recording = None; st.bind_msg = None;
+        st.hover = Some(Hit::Unbind(2));
+        assert_eq!(key_hints(&st, 2, "bind:Super+B", None), vec!["Removes this shortcut".to_string()]);
+        st.hover = Some(Hit::Unkey(2));
+        assert!(key_hints(&st, 2, "bind:Super+B", None)[0].starts_with("Takes its keys away"));
+        st.hover = None;
+        assert!(key_hints(&st, 2, "bind:Super+B", None).is_empty());
     }
 }

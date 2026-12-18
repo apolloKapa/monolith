@@ -160,6 +160,7 @@
  "What went wrong is in {}": "Τι πήγε στραβά, θα το βρεις στο {}",
  "Try again later with: monolith install --update": "Δοκίμασε αργότερα με: monolith install --update",
  "Log out, log in again on the text console and run `monolith session` to start the desktop.": "Αποσυνδεθείτε, συνδεθείτε ξανά στην κονσόλα κειμένου και εκτελέστε `monolith session` για να ξεκινήσει η επιφάνεια εργασίας.",
+ "From the text console: log in and run `monolith session`. It lists the desktops installed here to pick from (Enter starts the one you used last).": "Από την κονσόλα κειμένου: συνδεθείτε και εκτελέστε `monolith session`. Εμφανίζει τις επιφάνειες εργασίας που είναι εγκατεστημένες εδώ για να διαλέξετε (το Enter ξεκινά αυτή που χρησιμοποιήσατε τελευταία).",
  "An endless canvas you pan and zoom around, made for touchpads. Monolith runs as its shell.": "Ένας ατελείωτος καμβάς που μετακινείς και μεγεθύνεις, φτιαγμένος για touchpad. Το Monolith τρέχει ως το περιβάλλον του.",
  "Install it first": "Εγκατάστησέ το πρώτα",
  "DriftWM's": "Του DriftWM",

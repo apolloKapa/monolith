@@ -148,3 +148,15 @@ pcmanfm-qt                pcmanfm-qt
 gnome-system-monitor      gnome-system-monitor
 plasma-systemmonitor      plasma6-plasma-systemmonitor
 btop                      btop
+
+# Bedrock (bedrock.sh): the screen, input and Xwayland libraries, and libudev's stand-in, which
+# smithay's input and screen lookup use (FreeBSD has no udev)
+libinput                  libinput
+libdisplay-info           libdisplay-info
+mesa                      mesa-libs mesa-dri
+pixman                    pixman
+libxkbcommon              libxkbcommon
+libdrm                    libdrm
+wayland                   wayland
+xorg-xwayland             xwayland
+libudev-devd              libudev-devd

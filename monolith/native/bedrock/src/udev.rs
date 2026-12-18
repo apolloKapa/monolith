@@ -451,12 +451,23 @@ pub fn run_udev() {
         primary_gpu(session.seat())
             .unwrap()
             .and_then(|x| DrmNode::from_path(x).ok()?.node_with_type(NodeType::Render)?.ok())
-            .unwrap_or_else(|| {
+            .or_else(|| {
                 all_gpus(session.seat())
                     .unwrap()
                     .into_iter()
                     .find_map(|x| DrmNode::from_path(x).ok())
-                    .expect("No GPU!")
+            })
+            .unwrap_or_else(|| {
+                // (no /dev/dri card: the kernel's graphics driver isn't loaded. Said in words, not a panic)
+                let hint = if cfg!(target_os = "freebsd") {
+                    "FreeBSD: install drm-kmod, add the driver to kld_list (sudo sysrc kld_list+=amdgpu, \
+                     or i915kms for Intel) and reboot"
+                } else {
+                    "is the graphics driver loaded? (ls /dev/dri)"
+                };
+                error!("No graphics card found (/dev/dri is empty). {hint}");
+                eprintln!("bedrock: no graphics card found (/dev/dri is empty). {hint}");
+                std::process::exit(1);
             })
     };
     info!("Using {} as primary gpu.", primary_gpu);

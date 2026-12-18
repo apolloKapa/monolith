@@ -18,21 +18,19 @@ struct Whose {
 }
 
 fn parent(pid: u32) -> Option<u32> {
-    let t = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // (the name, in brackets, may hold anything: what comes after the last one)
-    t.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok().filter(|p| *p > 1)
+    crate::procinfo::parent(pid).filter(|p| *p > 1)
 }
 
 /// the Wine prefix a program runs in (None: not a Wine one)
 fn prefix(pid: u32) -> Option<String> {
-    let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let env = crate::procinfo::environ(pid)?;
     let var = |k: &str| env.split(|b| *b == 0).find_map(|l| l.strip_prefix(k.as_bytes())).map(|v| String::from_utf8_lossy(v).trim_end_matches('/').to_string());
     if let Some(p) = var("WINEPREFIX=").filter(|p| !p.is_empty()) {
         // (set for native programs too, by some launchers: only one that really is Wine)
-        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        let exe = crate::procinfo::exe(pid)?;
         return exe.to_string_lossy().contains("wine").then_some(p);
     }
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let exe = crate::procinfo::exe(pid)?;
     exe.file_name()?.to_string_lossy().starts_with("wine").then(|| format!("{}/.wine", var("HOME=").unwrap_or_default()))
 }
 

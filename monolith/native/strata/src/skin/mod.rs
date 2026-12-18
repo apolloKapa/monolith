@@ -117,6 +117,21 @@ fn moving_now(src: &Source) -> bool {
     look.animations && (lava || look.chamfer || finish::snow_on() || aqua::keeps())
 }
 
+/// frosted glass's soft light from above (Liquid glass on a window: nothing behind it to frost,
+/// theme.rs gives it a frosted fill of its own): a white veil fading out by ~45 % down
+fn frost_sheen(pm: &mut tiny_skia::PixmapMut, w: f32, h: f32) {
+    use tiny_skia::{GradientStop, LinearGradient, Paint, Point, Rect, SpreadMode, Transform};
+    let Some(rect) = Rect::from_xywh(0.0, 0.0, w, h) else { return };
+    let top = Color::from_rgba8(255, 255, 255, 18);
+    let clear = Color::from_rgba8(255, 255, 255, 0);
+    let Some(shader) = LinearGradient::new(Point::from_xy(0.0, 0.0), Point::from_xy(0.0, (h * 0.45).max(1.0)), vec![GradientStop::new(0.0, top), GradientStop::new(1.0, clear)], SpreadMode::Pad, Transform::identity()) else { return };
+    let mut paint = Paint::default();
+    paint.shader = shader;
+    // (only over the fill, never past it)
+    paint.blend_mode = tiny_skia::BlendMode::SourceAtop;
+    pm.fill_rect(rect, &paint, Transform::identity(), None);
+}
+
 /// one picture of the background (on the thread that makes them: its look and settings set there,
 /// its still part kept in `still` for the next)
 fn make(job: &Job, still: &mut Option<(String, Pixmap)>) -> Option<ColorImage> {
@@ -141,6 +156,7 @@ fn make(job: &Job, still: &mut Option<(String, Pixmap)>) -> Option<ColorImage> {
             draw::Painter::pill_plain(&mut m, 0.0, 0.0, fw, fh, 0.0, canvas(src.fill));
             finish::panel(&mut m, 0.0, 0.0, fw, fh, 0.0, s, accent);
             if look.liquid {
+                frost_sheen(&mut m, fw, fh);
                 finish::glass(&mut m, 0.0, 0.0, fw, fh, 0.0, 0.5);
             }
             finish::waves(&mut m, 0.0, 0.0, fw, fh, accent, 0.0, 0.5);
@@ -246,6 +262,31 @@ impl Skin {
 
 #[cfg(test)]
 mod tests {
+    /// Liquid glass on Strata's window: frosted enough for words to read whatever Panel opacity
+    /// is, still following it, and lit from above (it was an 8 % tint: the side bar clear)
+    #[test]
+    fn liquid_glass_skin_is_frosted() {
+        let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let see = |th: &str| crate::theme::glass_see(&j(th));
+        assert!(see("{}") > 0.85 && see("{}") <= 1.0, "{}", see("{}"));
+        assert!(see(r#"{"panelOpacity":0}"#) >= 0.6);
+        assert!(see(r#"{"panelOpacity":0.5}"#) < see(r#"{"panelOpacity":1}"#), "follows Panel opacity");
+        assert!(see(r#"{"panelOpacity":0,"a11y":{"solid":true}}"#) >= 0.95);
+        let a = (see("{}") * 255.0).round() as u8;
+        let src = super::Source {
+            conf: std::sync::Arc::new(j(r#"{"theme":{"radius":12}}"#)),
+            style: std::sync::Arc::new(j(r#"{"liquid":true,"radiusScale":1.4}"#)),
+            fill: egui::Color32::from_rgb(30, 28, 36).gamma_multiply(see("{}")),
+            accent: egui::Color32::from_rgb(200, 190, 255),
+        };
+        let job = super::Job { src, pw: 400, ph: 600, scale: 1.0, key: "a".into() };
+        let img = super::make(&job, &mut None).expect("a picture");
+        let px = |x: usize, y: usize| img.pixels[y * 400 + x];
+        // (the middle: the frosted fill as it is; near the top: the sheen's light over it)
+        assert!(px(200, 400).a().abs_diff(a) <= 2, "middle alpha {} want {a}", px(200, 400).a());
+        assert!(px(200, 60).r() > px(200, 400).r(), "lit from above");
+    }
+
     /// a moving style's picture at a big window's size: how long one takes (it's made ~30 times a
     /// second while the style moves). Printed; fails only past 25 ms in a release build
     #[test]

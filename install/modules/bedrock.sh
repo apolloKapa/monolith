@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Bedrock, Monolith's own Wayland compositor (monolith/native/bedrock): the desktop picked first in
 # the installer. Tiling, Hyprland-style and Drift layouts in one (Super+Alt+P), and it starts
-# Monolith by itself. Linux only.
+# Monolith by itself. Linux and FreeBSD (built there: there's no release build for it).
 #
 # Installed as Strata is (files.sh): the release's build (bedrock-x86_64-linux, checked against its
 # .sha256, built on Arch so it runs where the libraries are as new), else built here with cargo.
@@ -17,20 +17,28 @@ BEDROCK_ASSET="bedrock-x86_64-linux"
 BEDROCK_SESSION_MARK="# Made by Monolith's installer (Bedrock). monolith remove takes it out."
 
 bedrock_present() { [ -x "$BEDROCK_BIN" ] || command -v bedrock >/dev/null 2>&1; }
-# (Linux: it needs udev, libinput and a seat; the BSDs have their own desktops in the list)
-bedrock_installable() { [ "$(uname -s)" = Linux ]; }
+# (it needs libinput, a seat and the kernel's graphics (DRM): Linux, and FreeBSD with drm-kmod,
+# libudev-devd standing in for udev. OpenBSD has no libinput)
+bedrock_installable() { case "$(uname -s)" in Linux | FreeBSD) return 0 ;; *) return 1 ;; esac; }
 bedrock_session_file() {
     local f
     for f in /usr/local/share/wayland-sessions/bedrock.desktop /usr/share/wayland-sessions/bedrock.desktop; do
         [ -f "$f" ] && { echo "$f"; return; }
     done
-    echo /usr/share/wayland-sessions/bedrock.desktop
+    # (FreeBSD: the login screen reads /usr/local; /usr/share is the base system's)
+    if [ "$(uname -s)" = FreeBSD ]; then echo /usr/local/share/wayland-sessions/bedrock.desktop
+    else echo /usr/share/wayland-sessions/bedrock.desktop; fi
 }
 
 # what it needs on the system, Arch's names (the package maps turn them into the distro's; elsewhere
 # the headers come with them, as it's usually built there): the seat, input, screens, Xwayland for
 # X11 apps, the wlroots portal for screen sharing
-bedrock_packages() { echo "seatd libinput libdisplay-info mesa pixman libxkbcommon libdrm wayland xorg-xwayland xdg-desktop-portal-wlr "; }
+bedrock_packages() {
+    echo "seatd libinput libdisplay-info mesa pixman libxkbcommon libdrm wayland xorg-xwayland xdg-desktop-portal-wlr "
+    # (FreeBSD: libudev's stand-in, for input and finding the screens)
+    [ "${PM_NAME:-}" = fbsd ] && echo "libudev-devd "
+    return 0
+}
 
 # (a running Bedrock keeps going on the old file: the new one goes next to it and is renamed over)
 bedrock_put() {
@@ -102,11 +110,14 @@ bedrock_build() {
         dnf) dnf_install gcc pkgconf-pkg-config >/dev/null || return 1 ;;
         xbps) xbps_install gcc pkg-config >/dev/null || return 1 ;;
         apk) if [ "${APK_CHIMERA:-false}" = true ]; then apk_install clang pkgconf >/dev/null || return 1; else apk_install build-base pkgconf >/dev/null || return 1; fi ;;
+        # (FreeBSD: cc is the base system's; the libraries and their .pc files come in one package each)
+        fbsd) fbsd_install pkgconf libudev-devd libinput libdisplay-info mesa-libs pixman libxkbcommon libdrm wayland seatd >/dev/null || return 1 ;;
     esac
     target="${XDG_CACHE_HOME:-$HOME/.cache}/monolith-bedrock-build"
     echo "  Bedrock: building it (a few minutes)..."
     local mem_kb=0 lowmem=false
-    [ -r /proc/meminfo ] && mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+    if [ -r /proc/meminfo ]; then mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+    else mem_kb=$(( $(sysctl -n hw.physmem 2>/dev/null || echo 0) / 1024 )); fi
     [ "${mem_kb:-0}" -gt 0 ] && [ "$mem_kb" -lt 6291456 ] && lowmem=true
     if (cd "$src" && set -o pipefail \
         && if [ "$lowmem" = true ]; then export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16; fi \
@@ -134,7 +145,8 @@ bedrock_session() {
         sed "s|^Exec=.*|Exec=$BEDROCK_START|" "$src/bedrock.desktop"
     } > "$tmp"
     if cmp -s "$tmp" "$f" 2>/dev/null; then rm -f "$tmp"; return 0; fi
-    if sudo install -Dm644 "$tmp" "$f"; then
+    # (no install -D: FreeBSD's install has none)
+    if sudo mkdir -p "$(dirname "$f")" && sudo install -m 644 "$tmp" "$f"; then
         echo -e "  ${C_GREEN:-}Bedrock:${RESET:-} on the login screen ($f)"
     else
         echo -e "  ${C_RED:-}Bedrock:${RESET:-} couldn't add it to the login screen ($f); \`monolith session bedrock\` starts it from a text console"
@@ -146,7 +158,7 @@ bedrock_session() {
 # the step: Bedrock installed (downloaded, else built), its login entry, Monolith's keys for it
 bedrock_install() {
     local root="$1" version="${2:-}"
-    bedrock_installable || { echo -e "  ${C_YELLOW:-}Bedrock:${RESET:-} Linux only; nothing changed"; return 1; }
+    bedrock_installable || { echo -e "  ${C_YELLOW:-}Bedrock:${RESET:-} Linux and FreeBSD only; nothing changed"; return 1; }
     if bedrock_download "$version"; then
         echo -e "  ${C_GREEN:-}Bedrock:${RESET:-} installed ($version)"
     elif bedrock_build "$root"; then

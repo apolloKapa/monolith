@@ -675,6 +675,11 @@ completion_msgs() {
         msg text "Log in to niri and Monolith starts by itself."
         msg text "Super+Space opens the hub: search, settings and everything else."
     fi
+    # (FreeBSD: the login screen is X11's, and may not come up on a new graphics card; the text
+    # console always does)
+    if [ "${PM_NAME:-}" = fbsd ]; then
+        msg text "From the text console: log in and run \`monolith session\`. It lists the desktops installed here to pick from (Enter starts the one you used last)."
+    fi
     # niri chosen, Hyprland here too: Hyprland is left as it was (its own default config)
     if [ "$UPDATE_ONLY" != true ] && [ "$DESKTOP" = niri ] && hypr_present && ! hypr_switched; then
         msg text "Monolith is set up on niri only. Hyprland is left as it was, so logging in to it shows Hyprland's own default config. To use Monolith there too: \`monolith hyprland on\` (it backs up ~/.config/hypr first)."

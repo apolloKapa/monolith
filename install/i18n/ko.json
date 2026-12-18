@@ -160,6 +160,7 @@
  "What went wrong is in {}": "문제 내용은 여기에 있습니다: {}",
  "Try again later with: monolith install --update": "나중에 다시 시도하세요: monolith install --update",
  "Log out, log in again on the text console and run `monolith session` to start the desktop.": "로그아웃한 뒤 텍스트 콘솔에서 다시 로그인하고 `monolith session`을 실행하면 데스크톱이 시작됩니다.",
+ "From the text console: log in and run `monolith session`. It lists the desktops installed here to pick from (Enter starts the one you used last).": "텍스트 콘솔에서: 로그인한 뒤 `monolith session`을 실행하세요. 여기에 설치된 데스크톱 목록이 나와 고를 수 있습니다 (Enter를 누르면 마지막으로 쓴 것이 시작됩니다).",
  "An endless canvas you pan and zoom around, made for touchpads. Monolith runs as its shell.": "이동하고 확대하며 돌아다니는, 터치패드용 끝없는 캔버스. Monolith가 그 셸로 실행됩니다.",
  "Install it first": "먼저 설치하세요",
  "DriftWM's": "DriftWM의 키",
