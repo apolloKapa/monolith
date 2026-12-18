@@ -8,6 +8,14 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPa
 
 pub const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DAYS3: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS3: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/// the weekday and the month by name in the language picked, whole and short (dates were put
+/// together from the English names, and the short ones cut from those: #56)
+pub fn day(i: usize) -> &'static str { crate::i18n::tr(DAYS[i % 7]) }
+pub fn month(i: usize) -> &'static str { crate::i18n::tr(MONTHS[i % 12]) }
+pub fn day3(i: usize) -> &'static str { crate::i18n::tr(DAYS3[i % 7]) }
+pub fn month3(i: usize) -> &'static str { crate::i18n::tr(MONTHS3[i % 12]) }
 
 /// today: the weekday (0 Sunday), the day of the month, the month (0 January), the year
 pub struct Day { pub wday: usize, pub mday: u32, pub mon: usize, pub year: i32 }
@@ -146,6 +154,20 @@ pub(crate) fn fit_px(p: &mut Painter, t: &str, k: u8, bw: f32, bh: f32) -> f32 {
 
 /// one line filling the widget less an edge (FillText), centred
 #[allow(clippy::too_many_arguments)]
+/// as fill_text, the text in parts of their own colours. Each part's `first`: how many digits
+/// come before it (Colouring "Each digit" counts on from it), and its own place for the digits'
+/// fades (a part with no digits: one of its own, past the others)
+#[allow(clippy::too_many_arguments)]
+fn fill_parts(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now, parts: &[(String, Color, usize)], k: u8, edge: f32, dy: f32, strength: f32) {
+    let t: String = parts.iter().map(|x| x.0.as_str()).collect();
+    let m = w.min(h) * edge;
+    let px = fit_px(p, &t, k, w - 2.0 * m, h - 2.0 * m);
+    let (a, d) = p.metrics(px, k);
+    let tw = p.width_k(&t, px, k);
+    let mut x = (w - tw) / 2.0;
+    for (s, col, first) in parts { x = inked(p, pm, n, s, x, h / 2.0 + (a + d) / 2.0, px, k, *col, *first, dy, strength); }
+    tint(p, pm, n);
+}
 fn fill_text(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now, t: &str, k: u8, edge: f32, col: Color, dy: f32, strength: f32) {
     let m = w.min(h) * edge;
     let (bw, bh) = (w - 2.0 * m, h - 2.0 * m);
@@ -162,13 +184,17 @@ pub fn clock_digital(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32
     let k = font(p, n, 3);
     let (main, accent, _) = crate::faces::inks(p, n);
     let ink = if opt_str(n.o, "mainColor", "").is_empty() { crate::draw::lerp(p.colors.text, accent, 0.14) } else { main };
-    fill_text(p, pm, w, h, n, &format!("{:02}{:02}", n.hms.0, n.hms.1), k, 0.06, ink, 3.0 * s, 0.5);
+    // (an Accent colour picked: the minutes in it, as the Stacked clock has them)
+    let mins = if opt_str(n.o, "accentColor", "").is_empty() { ink } else { accent };
+    fill_parts(p, pm, w, h, n, &[(format!("{:02}", n.hms.0), ink, 0), (format!("{:02}", n.hms.1), mins, 2)], k, 0.06, 3.0 * s, 0.5);
 }
 
 pub fn clock_minimal(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
     let k = font(p, n, 3);
-    let (main, _, _) = crate::faces::inks(p, n);
-    fill_text(p, pm, w, h, n, &format!("{:02}:{:02}", n.hms.0, n.hms.1), k, 0.05, main, 1.5 * s, 0.55);
+    let (main, accent, _) = crate::faces::inks(p, n);
+    // (an Accent colour picked: the colon in it)
+    let colon = if opt_str(n.o, "accentColor", "").is_empty() { main } else { accent };
+    fill_parts(p, pm, w, h, n, &[(format!("{:02}", n.hms.0), main, 0), (":".into(), colon, 100), (format!("{:02}", n.hms.1), main, 2)], k, 0.05, 1.5 * s, 0.55);
 }
 
 pub fn clock_stacked(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
@@ -196,7 +222,7 @@ pub fn clock_lockscreen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s:
     let dpx = if tall { 150.0 } else { 120.0 };
     let (hh, mm) = (format!("{:02}", n.hms.0), format!("{:02}", n.hms.1));
     let d = today();
-    let date = format!("{}, {} {}", DAYS[d.wday], d.mday, MONTHS[d.mon]).to_uppercase();
+    let date = format!("{}, {} {}", day(d.wday), d.mday, month(d.mon)).to_uppercase();
     // (laid out at its design size, then scaled to the widget)
     let date_w = |p: &mut Painter, px: f32, sp: f32| p.width_k(&date, px, km) + sp * date.chars().count().saturating_sub(1) as f32;
     let (lhd, lh16) = (lh(p, dpx, k), lh(p, 16.0, km));
@@ -260,7 +286,8 @@ pub fn clock_analog(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
 pub fn clock_material(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f32, n: &Now) {
     let own = opt_str(n.o, "font", "");
     let k = p.font_k(if own.is_empty() { "Google Sans Flex" } else { own }, 3);
-    let (main, _, _) = crate::faces::inks(p, n);
+    let (main, accent, _) = crate::faces::inks(p, n);
+    let accent_on = !opt_str(n.o, "accentColor", "").is_empty();
     let mode = opt_str(n.o, "colorMode", "solid");
     // (the digits' own boxes, at a size to measure them by)
     let probe = 100.0;
@@ -274,9 +301,9 @@ pub fn clock_material(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f
         let bx = boxes[d.to_digit(10).unwrap_or(0) as usize];
         let x = x0 + (i % 2) as f32 * cw + (cw - bx.1 * px / probe) / 2.0 - bx.0 * px / probe;
         let base = y0 + (i / 2) as f32 * ch + ch;
-        // (every digit the Main colour: two of them were the accent, so the Main colour coloured
-        // half the clock, and an accent like black hid those two)
-        let mine = main;
+        // (every digit the Main colour, the minutes the Accent colour only once one is picked: the
+        // theme's accent on two of them made the Main colour colour half the clock)
+        let mine = if accent_on && i >= 2 { accent } else { main };
         let col = if mode == "gradient" { Color::WHITE } else if mode == "digits" { opt_col(p, n.o, &format!("digit{}", i + 1), mine) } else { mine };
         let t = d.to_string();
         // (changing: the old digit fades out rising, the new one in, each over its own shadow)
@@ -334,26 +361,30 @@ pub fn clock_material_analog(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32
 
 // ── the date ──
 
-pub fn date_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, _n: &Now) {
+pub fn date_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
     let d = today();
-    let (t1, t2) = (DAYS[d.wday].to_string(), format!("{} {} {}", d.mday, MONTHS[d.mon], d.year));
-    let (px1, px2) = (fit_px(p, &t1, 3, w, h * 0.6), fit_px(p, &t2, 3, w, h * 0.32));
-    let (_, d1) = p.metrics(px1, 3);
-    let (a2, _) = p.metrics(px2, 3);
+    // (its own font and colours when set)
+    let k = font(p, n, 3);
+    let (t1, t2) = (day(d.wday).to_string(), format!("{} {} {}", d.mday, month(d.mon), d.year));
+    let (px1, px2) = (fit_px(p, &t1, k, w, h * 0.6), fit_px(p, &t2, k, w, h * 0.32));
+    let (_, d1) = p.metrics(px1, k);
+    let (a2, _) = p.metrics(px2, k);
     let y0 = h * 0.04;
-    let (text, subc) = (p.colors.text, sub(p));
-    p.text_shadow(pm, &t1, 0.0, y0 + h * 0.6 + d1, px1, text, 3, 0.55, 2.0 * s, (px1 * 0.18).clamp(3.0, 40.0));
-    p.text_shadow(pm, &t2, 0.0, y0 + h * 0.6 + a2, px2, subc, 3, 0.55, 2.0 * s, (px2 * 0.18).clamp(3.0, 40.0));
+    let (text, sub0, _) = crate::faces::inks(p, n);
+    let subc = crate::faces::opt_col(p, n.o, "accentColor", if n.o["mainColor"].as_str().is_some_and(|v| !v.is_empty()) { sub0 } else { sub(p) });
+    p.text_shadow(pm, &t1, 0.0, y0 + h * 0.6 + d1, px1, text, k, 0.55, 2.0 * s, (px1 * 0.18).clamp(3.0, 40.0));
+    p.text_shadow(pm, &t2, 0.0, y0 + h * 0.6 + a2, px2, subc, k, 0.55, 2.0 * s, (px2 * 0.18).clamp(3.0, 40.0));
 }
 
-pub fn date_compact(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, _n: &Now) {
+pub fn date_compact(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
     let d = today();
-    let t = format!("{} {} {}", &DAYS[d.wday][..3], d.mday, &MONTHS[d.mon][..3]);
-    let px = fit_px(p, &t, 3, w, h);
-    let (a, de) = p.metrics(px, 3);
-    let tw = p.width_k(&t, px, 3);
-    let text = p.colors.text;
-    p.text_shadow(pm, &t, (w - tw) / 2.0, h / 2.0 + (a + de) / 2.0, px, text, 3, 0.55, 2.0 * s, (px * 0.18).clamp(3.0, 40.0));
+    let k = font(p, n, 3);
+    let t = format!("{} {} {}", day3(d.wday), d.mday, month3(d.mon));
+    let px = fit_px(p, &t, k, w, h);
+    let (a, de) = p.metrics(px, k);
+    let tw = p.width_k(&t, px, k);
+    let (text, _, _) = crate::faces::inks(p, n);
+    p.text_shadow(pm, &t, (w - tw) / 2.0, h / 2.0 + (a + de) / 2.0, px, text, k, 0.55, 2.0 * s, (px * 0.18).clamp(3.0, 40.0));
 }
 
 // ── the computer's use ──
@@ -890,7 +921,7 @@ pub fn calendar_month(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f3
     let first = ((d.wday + 7 - ((d.mday as usize - 1) % 7)) % 7 + 6) % 7;
     let days = month_days(d.year, d.mon);
     let (text, subc, accent, on) = (p.colors.text, sub(p), p.colors.accent, p.colors.ink);
-    p.text_k(pm, MONTHS[d.mon], 18.0 * z, 14.0 * z + lh(p, 18.0 * z, 3) / 2.0, 18.0 * z, text, 3);
+    p.text_k(pm, month(d.mon), 18.0 * z, 14.0 * z + lh(p, 18.0 * z, 3) / 2.0, 18.0 * z, text, 3);
     let yr = d.year.to_string();
     let yw = p.width_k(&yr, 14.0 * z, 3);
     p.text_k(pm, &yr, (lw - 18.0) * z - yw, 17.0 * z + lh(p, 14.0 * z, 3) / 2.0, 14.0 * z, subc, 3);
@@ -963,22 +994,24 @@ pub(crate) fn notes_board(p: &mut Painter, pm: &mut PixmapMut, x: f32, top: f32,
 pub fn text_plain(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
     let own = opt_str(n.o, "textContent", "");
     let (t, a) = if own.trim().is_empty() { ("Your text", 0.4) } else { (own, 1.0) };
+    // (its own font and colour when set)
+    let k = font(p, n, 3);
     let m = w.min(h) * 0.05;
     let (bw, bh) = (w - 2.0 * m, h - 2.0 * m);
     // (as big as it fits, wrapped: the biggest size whose lines fit the box)
-    let lay = |p: &mut Painter, px: f32| -> Vec<String> { t.lines().flat_map(|para| crate::faces::wrap_pub(p, para, px, bw, 3)).collect() };
-    let fits = |p: &mut Painter, px: f32| { let ls = lay(p, px); ls.len() as f32 * lh(p, px, 3) <= bh && ls.iter().all(|l| p.width_k(l, px, 3) <= bw + 0.5) };
-    let (mut lo, mut hi) = (8.0 * s, (bh / (lh(p, 100.0, 3) / 100.0)).max(8.0 * s));
+    let lay = |p: &mut Painter, px: f32| -> Vec<String> { t.lines().flat_map(|para| crate::faces::wrap_pub(p, para, px, bw, k)).collect() };
+    let fits = |p: &mut Painter, px: f32| { let ls = lay(p, px); ls.len() as f32 * lh(p, px, k) <= bh && ls.iter().all(|l| p.width_k(l, px, k) <= bw + 0.5) };
+    let (mut lo, mut hi) = (8.0 * s, (bh / (lh(p, 100.0, k) / 100.0)).max(8.0 * s));
     if fits(p, hi) { lo = hi; } else { for _ in 0..12 { let mid = (lo + hi) / 2.0; if fits(p, mid) { lo = mid; } else { hi = mid; } } }
     let px = lo;
     let lines = lay(p, px);
-    let l = lh(p, px, 3);
-    let (asc, _) = p.metrics(px, 3);
-    let col = alpha(p.colors.text, a);
+    let l = lh(p, px, k);
+    let (asc, _) = p.metrics(px, k);
+    let col = alpha(crate::faces::inks(p, n).0, a);
     let top = h / 2.0 - lines.len() as f32 * l / 2.0;
     for (i, ln) in lines.iter().enumerate() {
-        let tw = p.width_k(ln, px, 3);
-        p.text_shadow(pm, ln, (w - tw) / 2.0, top + i as f32 * l + asc, px, col, 3, 0.55 * a, 1.5 * s, (px * 0.18).clamp(3.0, 40.0));
+        let tw = p.width_k(ln, px, k);
+        p.text_shadow(pm, ln, (w - tw) / 2.0, top + i as f32 * l + asc, px, col, k, 0.55 * a, 1.5 * s, (px * 0.18).clamp(3.0, 40.0));
     }
 }
 

@@ -328,7 +328,7 @@ pub fn lava_on() -> bool { super::settings::current()["theme"]["lava"]["on"].as_
 fn lava_colours(l: &serde_json::Value, accent: Color) -> Vec<[f32; 3]> {
     let hex = |t: &str| -> Option<[f32; 3]> {
         let t = t.trim().strip_prefix('#')?;
-        if t.len() != 6 { return None; }
+        if t.len() != 6 || !t.is_ascii() { return None; }
         let n = |i: usize| u8::from_str_radix(&t[i..i + 2], 16).ok().map(|v| v as f32);
         // (in the canvas's order: blue first)
         Some([n(4)?, n(2)?, n(0)?])
@@ -1168,5 +1168,17 @@ pub fn festive(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod colour_tests {
+    /// a colour typed with a letter of more than one byte is passed over, not cut in the middle
+    /// of that letter (six bytes, as a real colour has: the shell and Strata stopped there, #58)
+    #[test]
+    fn a_colour_with_a_strange_letter_is_passed_over() {
+        let l = serde_json::json!({ "colours": "custom", "custom": "#\u{20ac}abc #ff0000, #\u{e9}\u{e9}\u{e9}" });
+        let got = super::lava_colours(&l, tiny_skia::Color::from_rgba8(1, 2, 3, 255));
+        assert_eq!(got, vec![[0.0, 0.0, 255.0]]);
     }
 }

@@ -104,6 +104,8 @@ impl Tr {
         let d = crate::draw::ms(260.0);
         if d <= 0.0 { 1.0 } else { let x = (self.since.elapsed().as_secs_f32() / d).min(1.0); 1.0 - (1.0 - x).powi(3) }
     }
+    /// what Copy copies: the words that show
+    pub fn words(&self) -> String { if self.shown { self.text.clone() } else { crate::translate::plain(&self.lines) } }
     pub fn moving(&self) -> bool { matches!(self.state, TrState::Busy(_)) || self.k() < 1.0 }
 }
 
@@ -128,6 +130,8 @@ pub struct Cap {
     /// the area's text translated (Translate pressed), and its list of languages open
     pub tr: Option<Tr>,
     pub langs: bool,
+    /// Translate pressed with the area still in hand: done once it's let go
+    pub tr_after: bool,
     /// drawn again and again by a timer just now (working, or coming in)
     pub ticking: bool,
 }
@@ -146,6 +150,7 @@ impl Cap {
         // (the list of languages open: it closes, nothing else. Else another area: the translation goes)
         if std::mem::take(&mut self.langs) { return; }
         self.tr = None;
+        self.tr_after = false;
         if self.mode == Mode::Screen { self.screen = screen.into(); self.sel = None; return; }
         if self.screen == screen {
             if let Some(s) = self.sel {
@@ -173,11 +178,14 @@ impl Cap {
         let Some(f) = self.frozen.iter().find(|f| f.name == screen) else { return };
         let (w, h) = (f.logical.0 as f32, f.logical.1 as f32);
         let (x, y) = (x.clamp(0.0, w), y.clamp(0.0, h));
+        let was = self.sel;
         match (self.drag, self.sel) {
             (Some(Drag::New(x0, y0)), _) => self.sel = Some([x0.min(x), y0.min(y), (x - x0).abs(), (y - y0).abs()]),
             (Some(Drag::Move(dx, dy)), Some(s)) => self.sel = Some([(x - dx).clamp(0.0, w - s[2]), (y - dy).clamp(0.0, h - s[3]), s[2], s[3]]),
             _ => {}
         }
+        // (another area: a translation is of the one it was made for)
+        if self.sel != was { self.tr = None; self.langs = false; }
     }
 
     pub fn release(&mut self) { self.drag = None; }
@@ -384,7 +392,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
         let reads = cfg!(feature = "reader") || which("tesseract");
         let done = cap.tr.as_ref().is_some_and(|t| t.state == TrState::Done);
         if done {
-            t.push((Hit::Text, "content_paste", "Copy text", "T", false));
+            t.push((Hit::Text, "content_paste", if cap.tr.as_ref().is_some_and(|t| t.shown) { "Copy translation" } else { "Copy text" }, "T", false));
             t.push(if cap.tr.as_ref().is_some_and(|t| t.shown) { (Hit::Flip, "image", "Original", "O", false) } else { (Hit::Flip, "translate", "Translation", "O", false) });
             t.push((Hit::Langs, "language", "Language", "L", false));
         }
@@ -615,15 +623,46 @@ pub fn edit_external(path: String, out: Option<String>) {
 pub fn finish(shot: Pixmap, action: Hit, screen: String) { finish_to(shot, action, screen, None) }
 
 /// the same, saved to `to` when it's given (an edited shot goes where it was to go)
-pub fn finish_to(shot: Pixmap, action: Hit, screen: String, to: Option<String>) { finish_with(shot, action, screen, to, false) }
+pub fn finish_to(shot: Pixmap, action: Hit, screen: String, to: Option<String>) { finish_with(shot, action, screen, to.map(|t| (t, false)), None) }
 
 /// the editor's Save, told back how it went: the editor stays open till its picture is saved, and
 /// stays for another try when it couldn't be (#71: it closed first, and a failed save lost the work)
-pub static SAVED: std::sync::OnceLock<std::sync::Mutex<calloop::channel::Sender<bool>>> = std::sync::OnceLock::new();
-fn tell_saved(ok: bool) { if let Some(tx) = SAVED.get() { if let Ok(tx) = tx.lock() { let _ = tx.send(ok); } } }
-pub fn finish_edited(shot: Pixmap, screen: String, out: String) { finish_with(shot, Hit::Save, screen, Some(out), true) }
+/// Which editor asked goes with it, and the file it went to (None: not saved): a save that took a
+/// while closed the next screenshot's editor, with its drawing (#842)
+pub type Saved = (u64, Option<String>);
+pub static SAVED: std::sync::OnceLock<std::sync::Mutex<calloop::channel::Sender<Saved>>> = std::sync::OnceLock::new();
+fn tell_saved(s: Saved) { if let Some(tx) = SAVED.get() { if let Ok(tx) = tx.lock() { let _ = tx.send(s); } } }
+/// `over`: `out` is the picture that was edited, written over
+pub fn finish_edited(shot: Pixmap, screen: String, out: String, over: bool, id: u64) { finish_with(shot, Hit::Save, screen, Some((out, over)), Some(id)) }
 
-fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<String>, tell: bool) {
+/// a file of its own for a new picture: the name given, or the next free one, taken as it's
+/// written. Looked for earlier (the editor opened), two shots of one second got the same name, and
+/// the one saved last went over the other (#844)
+fn own_file(path: &str) -> Option<String> {
+    for _ in 0..50 {
+        let p = free_name(path.to_string());
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(_) => return Some(p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// the picture at `png` written to `out` (made what its ending says): whole or not at all, the
+/// file that was there kept when it can't be
+fn put_picture(png: &str, out: &str, quality: u64) -> bool {
+    let out = std::fs::canonicalize(out).unwrap_or_else(|_| out.into());
+    let ext = out.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = out.with_file_name(format!(".{}.part.{ext}", out.file_stem().unwrap_or_default().to_string_lossy()));
+    let ok = if ext == "png" { std::fs::copy(png, &tmp).is_ok() } else { Command::new("magick").arg(png).args(["-quality", &quality.to_string()]).arg(&tmp).status().is_ok_and(|s| s.success()) };
+    if ok && std::fs::rename(&tmp, &out).is_ok() { return true; }
+    let _ = std::fs::remove_file(&tmp);
+    false
+}
+
+fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<(String, bool)>, tell: Option<u64>) {
     std::thread::spawn(move || {
         let run_dir = crate::secure::runtime_dir();
         // (yesterday's shots go: a copied one is kept a day for its card and for pins)
@@ -632,7 +671,9 @@ fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<String>, te
                 if { let n = e.file_name().to_string_lossy().to_string(); n.starts_with("monolith-shot-") || n.starts_with("monolith-pin-") } && e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86400) { let _ = std::fs::remove_file(e.path()); }
             }
         }
-        let preview = crate::shotprev::on();
+        // (presenting: no card with the picture, and nothing on the clipboard that wasn't asked for)
+        let presenting = crate::notify::presenting();
+        let preview = crate::shotprev::on() && !presenting;
         // the card in the corner (Settings → Screenshots → Preview), or a notification
         let card = |file: &str, saved: bool, shot: &Pixmap| {
             if let Some(tx) = DONE.get() { if let Ok(tx) = tx.lock() { let _ = tx.send(Done { file: file.to_string(), screen: screen.clone(), saved, thumb: thumb(shot) }); } }
@@ -641,7 +682,7 @@ fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<String>, te
         let tmp = run_dir.join(format!("monolith-shot-{stamp}.png"));
         let failed = |what: &str| {
             crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-error", "Couldn't save the screenshot", what]).spawn());
-            if tell { tell_saved(false); }
+            if let Some(id) = tell { tell_saved((id, None)); }
         };
         let Ok(png) = shot.encode_png() else { failed("It couldn't be made into a PNG"); return };
         if !crate::secure::write_private(&tmp, &png) { failed("No room for it in the runtime folder"); return; }
@@ -649,11 +690,11 @@ fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<String>, te
         let v = crate::prefs::load();
         let format = v["capture"]["format"].as_str().unwrap_or("png").to_string();
         let quality = v["capture"]["quality"].as_u64().unwrap_or(92);
-        let copy_on_save = v["capture"]["copyOnSave"].as_bool() != Some(false);
+        let copy_on_save = v["capture"]["copyOnSave"].as_bool() != Some(false) && !presenting;
         let dir = folder();
         let date = Command::new("date").arg("+%Y%m%d_%H%M%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-        let out = to.unwrap_or_else(|| free_name(format!("{dir}/Screenshot_{date}.{format}")));
-        let (dir, format) = (std::path::Path::new(&out).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or(dir), std::path::Path::new(&out).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or(format));
+        let (out, over) = to.unwrap_or_else(|| (free_name(format!("{dir}/Screenshot_{date}.{format}")), false));
+        let dir = std::path::Path::new(&out).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or(dir);
         let notify = |title: &str, body: &str, icon: &str| { crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", icon, title, body]).spawn()); };
         // (whether the clipboard took it: copies are said only when they happened (#73))
         let copy = |f: &str| Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\"", "_", f]).status().is_ok_and(|s| s.success());
@@ -661,14 +702,18 @@ fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<String>, te
         match action {
             Hit::Save => {
                 let _ = std::fs::create_dir_all(&dir);
-                let ok = if format == "png" { std::fs::copy(&t, &out).is_ok() } else { Command::new("magick").arg(&t).args(["-quality", &quality.to_string()]).arg(&out).status().is_ok_and(|s| s.success()) };
+                let mine = if over { Some(out.clone()) } else { own_file(&out) };
+                let ok = mine.as_ref().is_some_and(|o| put_picture(&t, o, quality));
+                // (the name taken for it, given back)
+                if let (false, false, Some(o)) = (ok, over, &mine) { let _ = std::fs::remove_file(o); }
+                let out = mine.unwrap_or(out);
                 if ok {
                     let copied = copy_on_save && copy(&t);
                     let home = std::env::var("HOME").unwrap_or_default();
                     if preview { card(&out, true, &shot); }
                     else { notify("Screenshot saved", &format!("{}{}", if copied { crate::i18n::tr("Copied too.").to_string() + " " } else if copy_on_save { crate::i18n::tr("Not copied: the clipboard didn't take it.").to_string() + " " } else { String::new() }, crate::i18n::trf("In {}", &[&dir.replacen(&home, "~", 1)])), &out); }
                 } else { notify("Couldn't save the screenshot", &dir, "dialog-error"); }
-                if tell { tell_saved(ok); }
+                if let Some(id) = tell { tell_saved((id, ok.then_some(out))); }
             }
             // (its file's kept: the card edits, pins and copies it)
             Hit::Copy => {
@@ -689,12 +734,14 @@ fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<String>, te
                 // (the first time, the reader is fetched: said, as it takes a moment)
                 let told = std::cell::Cell::new(false);
                 let say = |_: u32, all: u32| if !told.replace(true) { notify("Getting the text reader", &crate::i18n::trf("{} MB, only this once. The text is copied when it's read", &[&all]), "document-scanner"); };
-                match crate::reader::read(&shot, &say) {
+                match crate::reader::read_more(&shot, &say) {
                     Err(why) => notify("Couldn't read the text", &crate::secure::cap(why, 160), "dialog-error"),
-                    Ok(l) if l.is_empty() => notify("No text found", "", "document-scanner"),
-                    Ok(l) => {
+                    Ok((l, _)) if l.is_empty() => notify("No text found", "", "document-scanner"),
+                    Ok((l, left)) => {
                         let o = crate::translate::plain(&l);
-                        if text_copy(&o) { notify("Text copied", &crate::secure::cap(o, 160), "document-scanner"); }
+                        // (the languages it wasn't sure of and couldn't fetch a reader for are said (#960))
+                        let title = if left.is_empty() { "Text copied".to_string() } else { crate::i18n::trf("Text copied. Couldn't fetch the reader for {}", &[&left.iter().map(|n| crate::i18n::tr(n)).collect::<Vec<_>>().join(", ")]) };
+                        if text_copy(&o) { notify(&title, &crate::secure::cap(o, 160), "document-scanner"); }
                         else { notify("Couldn't copy the text", &crate::secure::cap(o, 160), "dialog-error"); }
                     }
                 }
@@ -713,4 +760,30 @@ fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<String>, te
         }
         let _ = std::fs::remove_file(&tmp);
     });
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    #[test]
+    fn two_shots_of_one_second_are_two_files() {
+        let d = std::env::temp_dir().join(format!("monolith-shots-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let at = |n: &str| d.join(n).to_string_lossy().to_string();
+        let (a, b, out) = (at("a"), at("b"), at("Screenshot_1.png"));
+        std::fs::write(&a, "first").unwrap();
+        std::fs::write(&b, "second").unwrap();
+        // (both given the same name when they were opened)
+        let (one, two) = (own_file(&out).unwrap(), own_file(&out).unwrap());
+        assert!(put_picture(&b, &two, 92) && put_picture(&a, &one, 92));
+        assert_ne!(one, two);
+        assert_eq!(std::fs::read_to_string(&one).unwrap() + &std::fs::read_to_string(&two).unwrap(), "firstsecond");
+        // (a saved one edited: over itself; not written when that fails)
+        assert!(put_picture(&b, &one, 92));
+        assert_eq!(std::fs::read_to_string(&one).unwrap(), "second");
+        assert!(!put_picture(&at("gone"), &one, 92));
+        assert_eq!(std::fs::read_to_string(&one).unwrap(), "second");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

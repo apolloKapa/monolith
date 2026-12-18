@@ -237,11 +237,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let edge = { let (ow, oc) = crate::draw::outline(text, accent); if ow > 0.0 { oc } else { tiny_skia::Color::TRANSPARENT } };
     let dy = (1.0 - progress) * 14.0;
     // the panel
-    edged(pm, 0.0, dy, wf, hf - dy, 16.0, s, p.colors.card(), edge);
-    crate::finish::panel(pm, s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, 15.0 * s, s, accent);
-    crate::finish::glass_pane(pm, s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, 15.0 * s);
-    crate::finish::lava(pm, s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, accent, crate::draw::clock_s());
-    crate::finish::waves(pm, s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, accent, crate::draw::clock_s(), 1.0);
+    // (out of the Frame's frame: in its colour, square and with no rim where they meet)
+    if !crate::joined::lay(pm) { edged(pm, 0.0, dy, wf, hf - dy, 16.0, s, p.colors.card(), edge); }
+    let (bx, by, bw, bh) = crate::joined::boxed(s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, 15.0 * s);
+    crate::finish::panel(pm, bx, by, bw, bh, 15.0 * s, s, accent);
+    crate::finish::glass_pane(pm, bx, by, bw, bh, 15.0 * s);
+    crate::finish::lava(pm, bx, by, bw, bh, accent, crate::draw::clock_s());
+    crate::finish::waves(pm, bx, by, bw, bh, accent, crate::draw::clock_s(), 1.0);
     let y0 = dy;
     // the header: the page's icon on the accent, its name
     let gaming_page = v.tab == 3;

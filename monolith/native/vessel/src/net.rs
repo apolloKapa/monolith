@@ -80,29 +80,54 @@ pub struct CoverCandidate {
     pub fallback: String,
 }
 
-/// possible covers for a name, from SteamGridDB (with a key) and the Steam store
-pub fn cover_candidates(term: &str, key: &str) -> Result<Vec<CoverCandidate>, String> {
-    let mut out = Vec::new();
+/// possible covers for a name, from SteamGridDB (with a key) and the Steam store; and what to say about a place
+/// that couldn't be asked ("" when all were)
+pub fn cover_candidates(term: &str, key: &str) -> Result<(Vec<CoverCandidate>, String), String> {
+    let mut asked = Vec::new();
     if !key.is_empty() {
-        let auth = format!("Bearer {key}");
-        let h = [("Authorization", auth.as_str())];
-        let sgdb = (|| -> Result<(), String> {
-            let games = http_json(&format!("https://www.steamgriddb.com/api/v2/search/autocomplete/{}", quote(term, false)), &h)?;
-            for g in games["data"].as_array().cloned().unwrap_or_default().iter().take(3) {
-                let grids = http_json(&format!("https://www.steamgriddb.com/api/v2/grids/game/{}?dimensions=600x900,342x482,660x930&types=static",
-                                               g["id"]), &h)?;
-                for gr in grids["data"].as_array().cloned().unwrap_or_default().iter().take(8) {
-                    let url = gr["url"].as_str().unwrap_or("").to_string();
-                    let thumb = gr["thumb"].as_str().filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| url.clone());
-                    out.push(CoverCandidate { label: g["name"].as_str().unwrap_or("").into(), url, thumb, fallback: String::new() });
-                }
-            }
-            Ok(())
-        })();
-        if let Err(e) = sgdb {
-            eprintln!("vessel: SteamGridDB search failed: {e}");
+        let mut out = Vec::new();
+        let r = ask_sgdb(term, key, &mut out);
+        asked.push(("SteamGridDB", out, r));
+    }
+    let mut out = Vec::new();
+    let r = ask_steam(term, &mut out);
+    asked.push(("The Steam store", out, r));
+    all_covers(asked)
+}
+
+/// what each place found, together. An error only when none of them could be asked: one that's down doesn't take
+/// the others' covers away
+fn all_covers(asked: Vec<(&str, Vec<CoverCandidate>, Result<(), String>)>) -> Result<(Vec<CoverCandidate>, String), String> {
+    let (mut out, mut down, mut up) = (Vec::new(), Vec::new(), false);
+    for (who, found, r) in asked {
+        up |= r.is_ok() || !found.is_empty();
+        out.extend(found);
+        if let Err(e) = r {
+            down.push(format!("{who} couldn't be asked ({e})."));
         }
     }
+    if up { Ok((out, down.join(" "))) } else { Err(down.join(" ")) }
+}
+
+fn ask_sgdb(term: &str, key: &str, out: &mut Vec<CoverCandidate>) -> Result<(), String> {
+    let auth = format!("Bearer {key}");
+    let h = [("Authorization", auth.as_str())];
+    let games = http_json(&format!("https://www.steamgriddb.com/api/v2/search/autocomplete/{}", quote(term, false)), &h)?;
+    for g in games["data"].as_array().cloned().unwrap_or_default().iter().take(3) {
+        let grids = http_json(&format!("https://www.steamgriddb.com/api/v2/grids/game/{}?dimensions=600x900,342x482,660x930&types=static",
+                                       g["id"]), &h)?;
+        for gr in grids["data"].as_array().cloned().unwrap_or_default().iter().take(8) {
+            let url = gr["url"].as_str().unwrap_or("").to_string();
+            let thumb = gr["thumb"].as_str().filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| url.clone());
+            // (the full picture when the small one can't be used)
+            let fallback = if thumb == url { String::new() } else { url.clone() };
+            out.push(CoverCandidate { label: g["name"].as_str().unwrap_or("").into(), url, thumb, fallback });
+        }
+    }
+    Ok(())
+}
+
+fn ask_steam(term: &str, out: &mut Vec<CoverCandidate>) -> Result<(), String> {
     let q = format!("term={}&l=english&cc=US", quote(term, true));
     let items = http_json(&format!("https://store.steampowered.com/api/storesearch/?{q}"), &[])?;
     for it in items["items"].as_array().cloned().unwrap_or_default().iter().take(10) {
@@ -115,7 +140,7 @@ pub fn cover_candidates(term: &str, key: &str) -> Result<Vec<CoverCandidate>, St
             fallback: format!("https://shared.steamstatic.com/store_item_assets/steam/apps/{id}/header.jpg"),
         });
     }
-    Ok(out)
+    Ok(())
 }
 
 /// streams a download into `part`, reporting progress; its size and SHA-512
@@ -439,6 +464,21 @@ mod tests {
     }
 
     #[test]
+    fn a_place_that_is_down_keeps_the_others_covers() {
+        let c = |l: &str| CoverCandidate { label: l.into(), url: "u".into(), thumb: "t".into(), fallback: String::new() };
+        let down = || Err("HTTP Error 503".to_string());
+        let labels = |l: Vec<CoverCandidate>| l.into_iter().map(|c| c.label).collect::<Vec<_>>().join(" ");
+        let (l, note) = all_covers(vec![("SteamGridDB", vec![c("a"), c("b")], Ok(())), ("The Steam store", vec![], down())]).unwrap();
+        assert_eq!((labels(l).as_str(), note.as_str()), ("a b", "The Steam store couldn't be asked (HTTP Error 503)."));
+        // (one that broke off halfway: what it had found)
+        let (l, note) = all_covers(vec![("SteamGridDB", vec![c("a")], down()), ("The Steam store", vec![c("b")], Ok(()))]).unwrap();
+        assert!(labels(l) == "a b" && note.starts_with("SteamGridDB"));
+        // nothing found is an answer, nobody there isn't
+        assert!(all_covers(vec![("The Steam store", vec![], Ok(()))]).unwrap().1.is_empty());
+        assert!(all_covers(vec![("SteamGridDB", vec![], down()), ("The Steam store", vec![], down())]).is_err());
+    }
+
+    #[test]
     fn catching_up_passes_none_over() {
         let src = &PROTON_SOURCES[0];
         let rel = |n: u32, arch: &str| json!({"tag_name": format!("GE-Proton11-{n}"), "assets": [{"name": format!("GE-Proton11-{n}{arch}.tar.gz")}]});
@@ -481,11 +521,11 @@ mod tests {
         let _h = util::scratch::home();
         let dir = runners::proton_install_dir();
         let nine = util::scratch::proton(&join(&dir, "GE-Proton11-9"));
-        store::save_settings(&[("proton", nine.clone().into())]);
+        store::save_settings(&[("proton", nine.clone().into())]).unwrap();
         let ten = util::scratch::proton(&join(&dir, "GE-Proton11-10"));
         assert_eq!(newest_ge(), "GE-Proton11-10");
         assert_eq!(runners::default_proton(&store::settings()), nine);
-        store::save_settings(&[("proton", "".into())]);
+        store::save_settings(&[("proton", "".into())]).unwrap();
         assert_eq!(runners::default_proton(&store::settings()), ten);
     }
 

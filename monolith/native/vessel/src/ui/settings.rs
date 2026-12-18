@@ -117,6 +117,10 @@ pub struct SettingsDialog {
     pub scroll_at: Option<f32>,
     /// Restart Vessel was clicked
     pub restart: bool,
+    /// it's saved (from a question's button): the window can close
+    saved: bool,
+    /// why .exe files don't open with Vessel although that's on ("" when they do, or it's off)
+    opener_note: String,
     pick: Option<Pick<SettingsDialog>>,
     dialogs: Vec<Dialog<SettingsDialog>>,
     accent_color: Color32,
@@ -182,6 +186,8 @@ impl SettingsDialog {
             #[cfg(test)]
             scroll_at: None,
             restart: false,
+            saved: false,
+            opener_note: if s.exe_opener { shortcuts::opener_works().err().unwrap_or_default() } else { String::new() },
             pick: None,
             dialogs: vec![],
             accent_color: Color32::WHITE,
@@ -334,6 +340,12 @@ impl SettingsDialog {
         }));
     }
 
+    fn save_password(&mut self, record: Value) {
+        if let Err(e) = store::save_settings(&[("nsfw_pass", record)]) {
+            self.dialogs.push(Dialog::new("NSFW password", format!("It couldn't be saved, so it's still as it was: {e}.")));
+        }
+    }
+
     fn set_password(&mut self) {
         self.ask_old_password(|d| {
             d.dialogs.push(Dialog::new("NSFW password", "New password:").input("Password", true).then(|d: &mut SettingsDialog, a| {
@@ -350,7 +362,7 @@ impl SettingsDialog {
                             d.dialogs.push(Dialog::new("NSFW password", "The two didn't match, so the password wasn't changed."));
                             return;
                         }
-                        store::save_settings(&[("nsfw_pass", store::hash_password(&pw))]);
+                        d.save_password(store::hash_password(&pw));
                     }));
             }));
         });
@@ -358,6 +370,12 @@ impl SettingsDialog {
 
     /// saves it all; false when it can't (a message says why)
     fn save(&mut self) -> bool {
+        // (quotes that don't match were saved, and no VR game started any more, #996)
+        if let Err(e) = runners::parse_vr_options(&self.vr_options) {
+            self.dialogs.push(Dialog::new("VR launch options", format!("{}.", e.0.replace(" in Settings", "")))
+                .info("Nothing was saved yet. Put the missing quote right under VR (WiVRn), then save again."));
+            return false;
+        }
         let root = if self.prefix_root.trim().is_empty() { store::default_prefix_root() } else { self.prefix_root.trim().to_string() };
         let now = store::settings();
         if root != now.prefix_root {
@@ -396,13 +414,58 @@ impl SettingsDialog {
             ("sgdb_key", self.sgdb.trim().to_string().into()),
             ("games_root", Value::String(if self.games_root.trim().is_empty() { store::default_games_root() } else { self.games_root.trim().into() })),
         ]);
-        store::save_settings(&changes);
-        if self.exe_opener != self.s.exe_opener {
-            if let Err(e) = shortcuts::register_opener(self.exe_opener) {
-                eprintln!("vessel: couldn't set up opening .exe files: {e}");
+        if let Err(e) = store::save_settings(&changes) {
+            self.dialogs.push(Dialog::new("Your settings weren't saved", format!("{}.", util::cap_first(&e)))
+                .info("What you changed is still here.")
+                .buttons(&[("Close", Kind::Normal), ("Try again", Kind::Primary)], Some(1))
+                .then(|d: &mut SettingsDialog, a| {
+                    if a.button == Some(1) && d.save() {
+                        d.saved = true;
+                    }
+                }));
+            return false;
+        }
+        // (on already but another app opens them: asked for again by saving it)
+        let was_on = self.s.exe_opener;
+        self.s = store::settings();
+        self.proton_open = self.proton.clone();
+        if self.exe_opener != was_on || (self.exe_opener && shortcuts::opener_works().is_err()) {
+            let done = shortcuts::register_opener(self.exe_opener);
+            self.opener_note = done.clone().err().unwrap_or_default();
+            if let Err(e) = done {
+                let what = if self.exe_opener { "but .exe files don't open with Vessel" } else { "but Vessel may still open .exe files" };
+                self.dialogs.push(Dialog::new("Not all of it worked", format!("Your settings are saved, {what}: {e}."))
+                    .buttons(&[("Leave it", Kind::Normal), ("Try again", Kind::Primary)], Some(1))
+                    .then(|d: &mut SettingsDialog, a| {
+                        if a.button == Some(0) || (a.button == Some(1) && d.save()) {
+                            d.saved = true;
+                        }
+                    }));
+                return false;
             }
         }
         true
+    }
+
+    /// which Proton a game without a version of its own starts with next, where it is from, and the one before it
+    /// (to go back to when a new one breaks a game)
+    fn next_proton(&self) -> String {
+        let list: Vec<&(String, String)> = self.protons.iter().filter(|(_, p)| !p.is_empty()).collect();
+        let Some(at) = (if self.proton.is_empty() { (!list.is_empty()).then_some(0) } else { list.iter().position(|(_, p)| *p == self.proton) }) else {
+            return String::new();
+        };
+        let (name, path) = list[at];
+        let from = shortcuts::display_path(&util::dirname(path));
+        let mut said = format!("The next start uses {name}, from {from}.");
+        // (only the newest moves on by itself)
+        if self.proton.is_empty() {
+            if let Some((before, _)) = list.get(at + 1).filter(|(n, _)| n.to_lowercase().starts_with("ge-proton")) {
+                said += &format!(" The one before it, {before}, is still here: pick it to go back. Games with a version of their own keep theirs.");
+            }
+        } else {
+            said += " It stays this one when newer ones are installed.";
+        }
+        said
     }
 
     /// draws it: Some(true) once saved, Some(false) when cancelled
@@ -472,6 +535,9 @@ impl SettingsDialog {
         }
         if self.restart {
             out = Some(false);
+        }
+        if std::mem::take(&mut self.saved) {
+            out = Some(true);
         }
         out
     }
@@ -585,6 +651,10 @@ impl SettingsDialog {
                         ui.selectable_value(&mut self.proton, p.clone(), n);
                     }
                 });
+                let next = self.next_proton();
+                if !next.is_empty() {
+                    muted_wrap(ui, t, &next);
+                }
             });
             form_row(ui, t, lw, "", |ui| {
                 super::flow(ui, t, |ui| {
@@ -653,6 +723,9 @@ impl SettingsDialog {
                 check(ui, t, &mut self.exe_opener, "Open .exe files with Vessel (double-click one to run it)", true).on_hover_text(
                     "Vessel becomes the app for Windows programs: opening one from your file manager shows a small window \
                      to run it with Proton or Wine, and add it to the library if you like.");
+                if self.exe_opener && !self.opener_note.is_empty() {
+                    muted_wrap(ui, t, &format!("Not working right now: {}. Save to set it up again.", self.opener_note));
+                }
                 let umu = format!("Use umu-launcher for Proton{}", if self.has_umu { "" } else { " (not installed)" });
                 check(ui, t, &mut self.use_umu, &umu, true).on_hover_text(
                     "umu runs Proton inside Steam's runtime, like Steam does. Without it, Proton runs directly, which works \
@@ -697,7 +770,7 @@ impl SettingsDialog {
                         self.set_password();
                     }
                     if on && Btn::new("Remove").show(ui, t).clicked() {
-                        self.ask_old_password(|_| store::save_settings(&[("nsfw_pass", Value::Object(Default::default()))]));
+                        self.ask_old_password(|d| d.save_password(Value::Object(Default::default())));
                     }
                 });
             });
@@ -784,6 +857,19 @@ mod tests {
     use crate::util::{join, scratch};
 
     #[test]
+    fn vr_options_with_a_quote_left_open_are_not_saved() {
+        let _h = scratch::home();
+        let mut d = SettingsDialog::new();
+        d.vr_options = "A='1 %command%".into();
+        assert!(!d.save() && d.dialogs.len() == 1 && d.dialogs[0].text.starts_with("The VR launch options don't parse"));
+        assert_eq!(store::settings().vr_options, "");
+        d.dialogs.clear();
+        d.vr_options = "A='1 2' %command%".into();
+        assert!(d.save());
+        assert_eq!(store::settings().vr_options, "A='1 2' %command%");
+    }
+
+    #[test]
     fn a_download_leaves_the_other_choices() {
         let _h = scratch::home();
         let dir = runners::proton_install_dir();
@@ -808,5 +894,70 @@ mod tests {
         assert_eq!((d.wine.as_str(), d.proton.as_str()), (w8.as_str(), ""));
         assert!(d.save());
         assert_eq!(store::settings().wine, w8);
+    }
+
+    #[test]
+    fn settings_that_cannot_be_saved_stay_in_the_window() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = scratch::home();
+        let games = join(&h.dir, "Elsewhere");
+        store::save_settings(&[("view", "list".into())]).unwrap();
+        let mut d = SettingsDialog::new();
+        d.games_root = games.clone();
+        d.exe_opener = true;
+        let mode = |m| std::fs::set_permissions(store::conf_dir(), std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        assert!(!d.save());
+        mode(0o700);
+        // nothing was done, and what was typed is still there
+        assert!(!util::lexists(&shortcuts::opener()) && store::settings().games_root != games);
+        assert_eq!((d.games_root.as_str(), d.dialogs.len(), d.saved), (games.as_str(), 1, false));
+        // Try again
+        let q = d.dialogs.pop().unwrap();
+        q.answer(&mut d, 1, false, 0);
+        assert!(d.saved && d.dialogs.is_empty() && store::settings().games_root == games && shortcuts::opener_works().is_ok());
+        // a password that wasn't saved is said
+        mode(0o500);
+        d.save_password(store::hash_password("x"));
+        mode(0o700);
+        assert!(d.dialogs.pop().unwrap().text.contains("still as it was") && !store::settings().has_password());
+    }
+
+    #[test]
+    fn an_opener_that_fails_can_be_tried_again() {
+        let _h = scratch::home();
+        // (something in the way of the list of what opens what)
+        let list = join(&util::config_home(), "mimeapps.list");
+        std::fs::create_dir(&list).unwrap();
+        let mut d = SettingsDialog::new();
+        d.exe_opener = true;
+        assert!(!d.save() && store::settings().exe_opener);
+        assert!(d.dialogs[0].text.contains("don't open with Vessel") && !d.opener_note.is_empty());
+        let q = d.dialogs.pop().unwrap();
+        q.answer(&mut d, 1, false, 0);
+        assert!(!d.saved && d.dialogs.len() == 1, "still in the way");
+        // opened again later: it says so, and saving with it on as before sets it up
+        let mut d = SettingsDialog::new();
+        assert!(d.exe_opener && !d.opener_note.is_empty());
+        std::fs::remove_dir(&list).unwrap();
+        assert!(d.save() && d.opener_note.is_empty() && shortcuts::opener_works().is_ok());
+    }
+
+    #[test]
+    fn the_next_proton_is_named() {
+        let _h = scratch::home();
+        let dir = runners::proton_install_dir();
+        assert_eq!(SettingsDialog::new().next_proton(), "");
+        let nine = scratch::proton(&join(&dir, "GE-Proton11-9"));
+        assert!(!SettingsDialog::new().next_proton().contains("before it"));
+        // a game that has its own, and a new release that installs itself
+        let e = store::Entry { id: "a".into(), runner: "proton".into(), version: nine.clone(), ..store::Entry::new() };
+        scratch::proton(&join(&dir, "GE-Proton11-10"));
+        let mut d = SettingsDialog::new();
+        let said = d.next_proton();
+        assert!(said.starts_with("The next start uses GE-Proton11-10, from ~/.local/share/vessel/runners/proton.") && said.contains("before it, GE-Proton11-9,"), "{said}");
+        assert_eq!(runners::runner_path(&e, &store::settings()), nine);
+        d.proton = nine;
+        assert!(d.next_proton().starts_with("The next start uses GE-Proton11-9,") && d.next_proton().contains("stays this one"));
     }
 }

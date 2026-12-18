@@ -40,6 +40,16 @@ pub enum LockState {
 #[derive(Debug, Default)]
 pub struct LockView(pub std::cell::RefCell<Option<Option<WlSurface>>>);
 
+/// the screens show the lock (or black) alone now
+static SHUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// what this screen shows while locked. One plugged in meanwhile is black from its first picture,
+/// before it's been told anything of its own (it could have shown the desktop for that one)
+pub fn view_of(o: &Output) -> Option<Option<WlSurface>> {
+    let own = o.user_data().get::<LockView>().and_then(|v| v.get());
+    own.or_else(|| SHUT.load(std::sync::atomic::Ordering::Relaxed).then_some(None))
+}
+
 impl LockView {
     /// None: not locked; Some(None): locked, black; Some(Some(s)): the lock surface
     pub fn get(&self) -> Option<Option<WlSurface>> {
@@ -161,6 +171,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             }
         }
         let shown = matches!(self.extras.lock, LockState::Locked);
+        SHUT.store(shown, std::sync::atomic::Ordering::Relaxed);
         for o in outputs {
             o.user_data().insert_if_missing(LockView::default);
             let want = shown.then(|| self.extras.lock_surfaces.get(&o.name()).map(|s| s.wl_surface().clone()));
@@ -270,3 +281,22 @@ impl<B: Backend + 'static> IdleInhibitHandler for AnvilState<B> {
     }
 }
 delegate_idle_inhibit!(@<B: Backend + 'static> AnvilState<B>);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// a screen plugged in while locked shows black, never the desktop
+    #[test]
+    fn a_new_screen_is_black_while_locked() {
+        let o = Output::new(
+            "new".into(),
+            smithay::output::PhysicalProperties { size: (0, 0).into(), subpixel: smithay::output::Subpixel::Unknown, make: "t".into(), model: "t".into() },
+        );
+        assert!(view_of(&o).is_none());
+        SHUT.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(matches!(view_of(&o), Some(None)));
+        SHUT.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(view_of(&o).is_none());
+    }
+}

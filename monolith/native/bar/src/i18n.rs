@@ -30,6 +30,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
     ("nl", "Dutch", "Nederlands"),
     ("ro", "Romanian", "Română"),
     ("uk", "Ukrainian", "Українська"),
+    ("ru", "Russian", "Русский"),
     ("ja", "Japanese", "日本語"),
     ("ko", "Korean", "한국어"),
     ("zh-CN", "Chinese (Simplified)", "简体中文"),
@@ -251,6 +252,24 @@ mod test {
             }
             eprintln!("i18n {code}: {done}/{} ({:.0} %)", keys.len(), done as f32 * 100.0 / keys.len() as f32);
         }
+    }
+
+    /// dates are put together from these names, whole and short: every language has them all.
+    /// (The side panel and the widget clocks wrote the English ones, or cut the short ones out
+    /// of them: #56)
+    #[test]
+    fn every_language_names_the_days_and_the_months() {
+        let names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+            "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+            "Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        for (code, _, _) in LANGS {
+            let c = load(code);
+            for n in names {
+                assert!(c[n].as_str().is_some_and(|v| !v.trim().is_empty()), "{code}: no \"{n}\"");
+            }
+        }
+        // (and the helpers the dates use give them, by number)
+        assert_eq!((crate::wfaces::DAYS[1], crate::wfaces::MONTHS[11]), ("Monday", "December"));
     }
 
     #[test]

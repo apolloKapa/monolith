@@ -61,12 +61,12 @@ made of (`"minutes"`) are translated when they're in the catalogue.
 
 The 15 catalogues besides English were first written by machine translation on this computer
 (a local model, nothing sent anywhere). They were then spot-checked and corrected where it showed.
-They are **not** checked by native speakers yet. Corrections from people who speak a language are
+Russian (added in 8.0.6, asked for in #59) was machine translated too. None of them is checked by native speakers yet. Corrections from people who speak a language are
 very welcome: a pull request changing `shell/i18n/<code>.json` is all it takes.
 
 Known limits:
 
-* **Plurals** are English-style (one/other). Languages with more forms (Polish, Czech, Ukrainian,
+* **Plurals** are English-style (one/other). Languages with more forms (Polish, Czech, Ukrainian, Russian,
   Romanian) read "5 minut"/"2 minuty" one way for all numbers. Per-language plural rules are the
   next step.
 * **Dates and numbers** come from the shell's own formats. Weekday and month names are

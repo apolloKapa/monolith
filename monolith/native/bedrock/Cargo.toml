@@ -27,6 +27,9 @@ serde_json = "1"
 toml = "0.8"
 # (Desktop mode's title bars: drawn on the CPU, the text with Monolith's font)
 fontdue = "0.9.5"
+# (a font read a letter at a time, src/onefont.rs; the features fontdue asks of it and no others,
+# so fontdue draws as it did)
+ttf-parser = { version = "0.25", default-features = false, features = ["opentype-layout", "no-std-float"] }
 swash = "0.2"
 unicode-bidi = "0.3"
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
@@ -51,6 +54,8 @@ winit = []
 udev = []
 xwayland = []
 debug = []
+# (a test build's allocation tracker: src/memprof.rs)
+memprof = []
 renderer_sync = []
 profile-with-puffin = []
 profile-with-tracy = []

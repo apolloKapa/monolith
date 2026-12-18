@@ -66,7 +66,7 @@ pub fn tools() -> &'static Tools {
                 for l in String::from_utf8_lossy(&o.stdout).lines() {
                     let mut it = l.split_whitespace();
                     if let (Some(flags), Some(name)) = (it.next(), it.next()) {
-                        if flags.len() == 6 && "VAS".contains(&flags[..1]) {
+                        if flags.len() == 6 && flags.starts_with(['V', 'A', 'S']) {
                             encoders.insert(name.to_string());
                         }
                     }
@@ -705,7 +705,9 @@ fn duration(path: &Path) -> Option<f64> {
     if !tools().ffprobe {
         return None;
     }
-    let o = Command::new("ffprobe").args(["-v", "error", "-protocol_whitelist", "file", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(path).stderr(std::process::Stdio::null()).output().ok()?;
+    let mut c = Command::new("ffprobe");
+    c.args(["-v", "error", "-protocol_whitelist", "file", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(path).stderr(std::process::Stdio::null());
+    let o = util::output_within(&mut c, std::time::Duration::from_secs(20))?;
     String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok().filter(|d| *d > 0.0)
 }
 
@@ -933,7 +935,13 @@ impl WorkDir {
 
 impl Drop for WorkDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // (an archive's own folders can be read-only: those stayed behind, hidden, for good)
+        if std::fs::remove_dir_all(&self.0).is_err() && self.0.exists() {
+            crate::inside::writable(&self.0);
+            if let Err(e) = std::fs::remove_dir_all(&self.0) {
+                eprintln!("strata: couldn't take away {}: {e}", self.0.display());
+            }
+        }
     }
 }
 
@@ -1196,44 +1204,109 @@ fn text_art(input: &Path, out: &Path, quality: u8) -> Result<(), String> {
     std::fs::write(out, text).map_err(|e| e.to_string())
 }
 
-/// JSON, YAML, TOML and CSV into each other, by Python
+/// JSON, YAML, TOML and CSV into each other, by Python. Nothing of the file is left out or
+/// changed without a word: numbers keep every digit they were written with (#903), two columns of
+/// one name both stay (#899), what is beside a list of records goes in each row (#902)
 const DATA_PY: &str = r#"
-import sys, json, csv
+import sys, json, csv, re, math
 src, out, a, b = sys.argv[1:5]
+
+# (a number with a point, as it was written)
+class Num(str):
+    pass
+def num(t):
+    c = t.replace('_', '').lstrip('+')
+    return Num(c) if re.fullmatch(r'-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?', c) else float(c)
+
+# (utf-8-sig: the mark some programs put first isn't part of the first name)
+def text_of():
+    return open(src, encoding='utf-8-sig', newline='').read()
+
+def table():
+    rows = [r for r in csv.reader(open(src, encoding='utf-8-sig', newline='')) if r]
+    if not rows:
+        return []
+    names, given = [], set(rows[0])
+    for n in rows[0] + [f'Column {i + 1}' for i in range(len(rows[0]), max(map(len, rows)))]:
+        new, k = n, 2
+        while new in names or (new != n and new in given):
+            new, k = f'{n} ({k})'.strip(), k + 1
+        names.append(new)
+    return [dict(zip(names, r + [None] * (len(rows[0]) - len(r)))) for r in rows[1:]]
+
 def load():
     if a == 'json':
-        return json.load(open(src, encoding='utf-8'))
+        return json.loads(text_of(), parse_float=num)
     if a == 'yaml':
         import yaml
-        return yaml.safe_load(open(src, encoding='utf-8'))
+        class Loader(yaml.SafeLoader):
+            pass
+        def point(l, node):
+            v = num(node.value) if re.fullmatch(r'[-+]?[0-9][0-9_]*(\.[0-9_]*)?([eE][-+]?[0-9]+)?', node.value) else None
+            return v if v is not None else l.construct_yaml_float(node)
+        Loader.add_constructor('tag:yaml.org,2002:float', point)
+        return yaml.load(text_of(), Loader)
     if a == 'toml':
         import tomllib
-        return tomllib.load(open(src, 'rb'))
+        return tomllib.loads(text_of(), parse_float=lambda t: float(t) if t.lstrip('+-') in ('inf', 'nan') else num(t))
     if a == 'csv':
-        return list(csv.DictReader(open(src, encoding='utf-8', newline='')))
+        return table()
     sys.exit('Not a data file this reads')
+
+def key(k):
+    return k if isinstance(k, str) else 'null' if k is None else str(k).lower() if isinstance(k, bool) else str(k)
+
+# (as JSON; `pad`: each thing on a line of its own, this far in)
+def jtext(v, pad=None, at=''):
+    if isinstance(v, (dict, list, tuple)):
+        o, c = ('{', '}') if isinstance(v, dict) else ('[', ']')
+        if not v:
+            return o + c
+        if isinstance(v, dict):
+            kids = [json.dumps(key(k), ensure_ascii=False) + ': ' + jtext(x, None if pad is None else pad + 2, f'{at}.{key(k)}' if at else key(k)) for k, x in v.items()]
+        else:
+            kids = [jtext(x, None if pad is None else pad + 2, f'{at}[{i}]') for i, x in enumerate(v)]
+        if pad is None:
+            return o + ', '.join(kids) + c
+        line = '\n' + ' ' * (pad + 2)
+        return o + line + (',' + line).join(kids) + '\n' + ' ' * pad + c
+    if isinstance(v, Num):
+        return str(v)
+    if isinstance(v, float) and not math.isfinite(v):
+        sys.exit(f'“{at}” is {v}, which isn\'t a number JSON can hold')
+    return json.dumps(v, ensure_ascii=False, default=str)
+
 d = load()
 if b == 'json':
-    json.dump(d, open(out, 'w', encoding='utf-8'), ensure_ascii=False, indent=2, default=str)
+    t = jtext(d, 0)
+    open(out, 'w', encoding='utf-8').write(t)
 elif b == 'yaml':
     import yaml
+    yaml.SafeDumper.add_representer(Num, lambda w, v: w.represent_scalar('tag:yaml.org,2002:float', str(v)))
     yaml.safe_dump(d, open(out, 'w', encoding='utf-8'), allow_unicode=True, sort_keys=False)
 elif b == 'csv':
-    rows = d
+    rows, beside = d, {}
     if isinstance(d, dict):
-        lists = [v for v in d.values() if isinstance(v, list)]
-        rows = lists[0] if len(lists) == 1 else None
+        lists = [k for k, v in d.items() if isinstance(v, list)]
+        rows = d[lists[0]] if len(lists) == 1 else None
+        beside = {key(k): v for k, v in d.items() if k != (lists or [None])[0]}
     if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
         sys.exit('Only a list of records (each with the same kind of fields) can become a table')
-    keys = []
-    for r in rows:
-        for k in r:
-            if k not in keys:
-                keys.append(k)
-    w = csv.DictWriter(open(out, 'w', encoding='utf-8', newline=''), fieldnames=keys)
+    def cell(v, at):
+        return jtext(v, None, at) if isinstance(v, (dict, list)) else v
+    # (a dict: one look, however many fields there are)
+    keys = dict.fromkeys(k for r in rows for k in r)
+    more = {}
+    for k, v in beside.items():
+        while k in keys or k in more:
+            k += ' (of all)'
+        more[k] = cell(v, k)
+        if len(str(more[k])) * len(rows) > 50_000_000:
+            sys.exit(f'“{k}” is beside the list and too big to be put in each of its {len(rows)} rows')
+    w = csv.DictWriter(open(out, 'w', encoding='utf-8', newline=''), fieldnames=[*keys, *more])
     w.writeheader()
-    for r in rows:
-        w.writerow({k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v for k, v in r.items()})
+    for i, r in enumerate(rows):
+        w.writerow({k: cell(v, f'[{i}].{key(k)}') for k, v in r.items()} | more)
 "#;
 
 /// a font into another of its formats, by fontTools
@@ -1508,16 +1581,47 @@ fn exif_after_turn(b: &mut [u8]) {
     }
 }
 
-/// a JPEG without its EXIF (camera, place, dates), XMP, IPTC and comments; its colours (ICC) kept
+/// a JPEG without its EXIF (camera, place, dates), XMP, IPTC, comments and what the camera's maker
+/// puts in; its colours (ICC) kept. Nothing after the picture's own end either: a phone keeps a
+/// short video or a second picture there, with the place in it once more
 fn jpeg_clean(b: &[u8]) -> Option<Vec<u8>> {
+    // (kept of the app parts: JFIF, the colours, and Adobe's, which says how the colours are stored)
+    let keeps = |m: u8, part: &[u8]| match m {
+        0xE0 | 0xEE => true,
+        0xE2 => part.get(4..).is_some_and(|d| d.starts_with(b"ICC_PROFILE\0")),
+        0xE1..=0xEF | 0xFE => false,
+        _ => true,
+    };
     let (parts, pic) = jpeg_parts(b)?;
     let mut out = b[..2].to_vec();
     for (m, r) in parts {
-        if !matches!(m, 0xE1 | 0xED | 0xFE) {
+        if keeps(m, &b[r.clone()]) {
             out.extend_from_slice(&b[r]);
         }
     }
-    out.extend_from_slice(&b[pic..]);
+    let mut i = pic;
+    while i < b.len() {
+        // (the next mark: FF and then something other than 00 (a plain FF), D0–D7 (a restart) or
+        // FF (filling))
+        let at = (i..b.len().saturating_sub(1)).find(|&k| b[k] == 0xFF && !matches!(b[k + 1], 0 | 0xD0..=0xD7 | 0xFF)).unwrap_or(b.len());
+        out.extend_from_slice(&b[i..at]);
+        if at == b.len() {
+            break;
+        }
+        if b[at + 1] == 0xD9 {
+            out.extend_from_slice(&b[at..at + 2]);
+            break;
+        }
+        let len = match b.get(at + 2..at + 4) {
+            Some(l) => u16::from_be_bytes([l[0], l[1]]) as usize,
+            None => 0,
+        };
+        let end = (at + 2 + len.max(2)).min(b.len());
+        if keeps(b[at + 1], &b[at..end]) {
+            out.extend_from_slice(&b[at..end]);
+        }
+        i = end;
+    }
     Some(out)
 }
 
@@ -1531,8 +1635,12 @@ fn png_clean(b: &[u8]) -> Option<Vec<u8>> {
         let len = u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
         let end = i.checked_add(12 + len).filter(|e| *e <= b.len())?;
         let kind = &b[i + 4..i + 8];
-        if !matches!(kind, b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt" | b"tIME") {
+        if !matches!(kind, b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt" | b"tIME" | b"caBX") {
             out.extend_from_slice(&b[i..end]);
+        }
+        // (what comes after the picture's end isn't part of it)
+        if kind == b"IEND" {
+            break;
         }
         i = end;
     }
@@ -1545,6 +1653,8 @@ fn webp_clean(b: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let (mut i, mut out) = (12usize, b[..12].to_vec());
+    // (what comes after the picture's end isn't part of it)
+    let b = &b[..(u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize).saturating_add(8).clamp(12, b.len())];
     while i + 8 <= b.len() {
         let len = u32::from_le_bytes([b[i + 4], b[i + 5], b[i + 6], b[i + 7]]) as usize;
         let end = (i + 8 + len + (len & 1)).min(b.len());
@@ -2108,7 +2218,7 @@ fn replace_with(job: &Job, src: &Path, new: &Path) -> Result<(PathBuf, PathBuf, 
             Err(_) => format!("{e}. The old one is in the trash ({}): put it back from there", util::tilde(&in_trash)),
         });
     }
-    job.replaced.lock().unwrap().push((src.to_path_buf(), in_trash.clone(), record.clone()));
+    job.replaced.lock().unwrap().push(ops::Changed::of(src.to_path_buf(), (in_trash.clone(), record.clone(), src.to_path_buf())));
     Ok((asked, in_trash, record))
 }
 
@@ -2221,13 +2331,24 @@ pub fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
         d.push("/");
         c.args(["x", "-o+", "-idq", "-y", "-p-", "--"]).arg(archive).arg(d);
     // (p7zip 16.02, still some distros' "7z", follows a link the archive made a moment before
-    // ("l" → your home, then "l/.bashrc"): unpacked with bsdtar instead, which refuses that)
+    // ("l" → your home, then "l/.bashrc"): unpacked with bsdtar instead, which refuses that.
+    // Not left to the version's name alone: an archive whose own list shows that trick, or a
+    // name outside the folder, goes to bsdtar too, or isn't unpacked)
     } else if let Some(z) = t.sevenz.filter(|z| !(old_p7zip(z) && util::has("bsdtar"))) {
-        c = Command::new(z);
-        let mut o = std::ffi::OsString::from("-o");
-        o.push(into);
-        c.args(["x", "-y", "-bsp1", "-bso0", "-p"]).arg(o).arg(archive);
-        gauge = ops::Gauge::None;
+        match unsafe_entry(z, archive) {
+            Some(_) if util::has("bsdtar") => {
+                c = Command::new("bsdtar");
+                c.arg("-xf").arg(archive).arg("-C").arg(into);
+            }
+            Some(why) => return Err(why),
+            None => {
+                c = Command::new(z);
+                let mut o = std::ffi::OsString::from("-o");
+                o.push(into);
+                c.args(["x", "-y", "-bsp1", "-bso0", "-p"]).arg(o).arg(archive);
+                gauge = ops::Gauge::None;
+            }
+        }
     } else if ext == "zip" && t.unzip {
         c = Command::new("unzip");
         c.arg("-q").arg(archive).arg("-d").arg(into);
@@ -2238,6 +2359,49 @@ pub fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
         return Err("Opening this archive needs 7z".into());
     }
     ops::run_gauged(job, &mut c, gauge, percent)
+}
+
+/// what an archive's list (7z's own) shows that must not be unpacked by a program trusted
+/// blindly, if anything: a name that leaves the folder ("/x", "../x"), or a file that goes
+/// under a link the archive makes itself
+fn unsafe_entry(z: &str, archive: &Path) -> Option<String> {
+    let out = util::output_within(Command::new(z).args(["l", "-slt", "-ba", "-p", "--"]).arg(archive).stderr(std::process::Stdio::null()), std::time::Duration::from_secs(20))?;
+    unsafe_in_list(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn unsafe_in_list(list: &str) -> Option<String> {
+    let (mut links, mut names) = (Vec::new(), Vec::new());
+    let (mut path, mut link) = (None::<String>, false);
+    let end = |path: &mut Option<String>, link: &mut bool, links: &mut Vec<String>, names: &mut Vec<String>| {
+        if let Some(p) = path.take() {
+            if *link { links.push(p) } else { names.push(p) }
+        }
+        *link = false;
+    };
+    for l in list.lines().chain([""]) {
+        if let Some(p) = l.strip_prefix("Path = ") {
+            end(&mut path, &mut link, &mut links, &mut names);
+            path = Some(p.trim_end_matches('/').to_string());
+        } else if let Some(v) = l.strip_prefix("Symbolic Link = ").or_else(|| l.strip_prefix("Hard Link = ")) {
+            link |= !v.trim().is_empty();
+        } else if let Some(v) = l.strip_prefix("Attributes = ") {
+            // (a zip from Unix: its rights as ls writes them, "lrwxrwxrwx")
+            link |= v.split_whitespace().last().is_some_and(|m| m.len() == 10 && m.starts_with('l'));
+        }
+    }
+    end(&mut path, &mut link, &mut links, &mut names);
+    for n in names.iter().chain(&links) {
+        if n.starts_with('/') || n.split(['/', '\\']).any(|c| c == "..") {
+            return Some(format!("This archive holds a name that leaves the folder it is unpacked in (“{n}”): not unpacked"));
+        }
+    }
+    for l in &links {
+        let under = format!("{l}/");
+        if let Some(n) = names.iter().chain(&links).find(|n| n.starts_with(&under)) {
+            return Some(format!("This archive puts “{n}” through a link of its own (“{l}”), which can write outside the folder: not unpacked"));
+        }
+    }
+    None
 }
 
 /// whether a 7z is the old p7zip (16.02 and before), asked once
@@ -2563,6 +2727,46 @@ pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, targ
 
 #[cfg(test)]
 mod tests {
+    /// an archive's own list is read for the link trick and for names that leave the folder,
+    /// whatever the 7z is called (#58)
+    #[test]
+    fn an_archive_that_writes_through_its_own_link_is_seen_in_its_list() {
+        let evil = "Path = l\nFolder = -\nSize = 51\nAttributes =  lrwxrwxrwx\nHost OS = Unix\n\nPath = l/owned.txt\nFolder = -\nAttributes = V 01800000 0rw-------\n";
+        assert!(unsafe_in_list(evil).is_some_and(|w| w.contains("l/owned.txt")));
+        // (a tar read by 7z names its links this way)
+        let tar = "Path = docs/l\nSymbolic Link = /home/you\nHard Link = \n\nPath = docs/l/.bashrc\nSymbolic Link = \nHard Link = \n";
+        assert!(unsafe_in_list(tar).is_some());
+        let fine = "Path = docs/readme.txt\nAttributes = V 01800000 0rw-------\n\nPath = docs/latest\nAttributes =  lrwxrwxrwx\n\nPath = docs/later.txt\nAttributes = V 0rw-------\n\nPath = a.txt\n";
+        assert_eq!(unsafe_in_list(fine), None, "a link nothing goes under is an everyday thing");
+        assert!(unsafe_in_list("Path = ../up.txt\n\nPath = ok.txt\n").is_some());
+        assert!(unsafe_in_list("Path = /etc/passwd\n").is_some());
+        assert_eq!(unsafe_in_list("Path = a..b/c.txt\n\nPath = notes...txt\n"), None);
+        assert_eq!(unsafe_in_list(""), None);
+    }
+
+    /// …and with the real 7z: the trick archive isn't unpacked through its link
+    #[test]
+    fn the_link_trick_never_writes_outside() {
+        if !util::has("7z") || !util::has("python3") {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("strata-trick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("target")).unwrap();
+        std::fs::create_dir_all(d.join("out")).unwrap();
+        let py = "import zipfile,stat,sys\nz=zipfile.ZipFile(sys.argv[1],'w')\ni=zipfile.ZipInfo('l');i.create_system=3;i.external_attr=(stat.S_IFLNK|0o777)<<16;z.writestr(i,sys.argv[2])\nz.writestr('l/owned.txt','x')\nz.close()";
+        assert!(Command::new("python3").args(["-I", "-c", py]).arg(d.join("evil.zip")).arg(d.join("target")).status().unwrap().success());
+        assert!(unsafe_entry("7z", &d.join("evil.zip")).is_some());
+        let ctx = egui::Context::default();
+        let d2 = d.clone();
+        let j = ops::spawn("t", &ctx, move |job| unpack(job, &d2.join("evil.zip"), &d2.join("out")));
+        while !j.finished.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!d.join("target/owned.txt").exists(), "written through the archive's own link");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     use super::*;
     use std::sync::atomic::Ordering;
 
@@ -2802,6 +3006,29 @@ mod tests {
             }
             // (a table can only be made from records)
             assert!(run(vec![d.join("conf.toml")], &target("CSV", "csv", Group::Data, How::Data, None)).unwrap_err().contains("list of records"));
+            // (nothing lost on the way)
+            let data = |name: &str, text: &str, to: &str| {
+                std::fs::write(d.join(name), text).unwrap();
+                run(vec![d.join(name)], &target(to, to, Group::Data, How::Data, None)).map(|v| std::fs::read_to_string(&v[0]).unwrap())
+            };
+            let j = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap();
+            // (two columns of one name, one that is already called as the second would be (#899);
+            // the mark before the first name (#900); a row longer and one shorter than the names)
+            let got = data("twice.csv", "\u{feff}Name,Name,Name (2),Age\r\nAnn,Lee,x,30\r\nBob,Ray\r\nCy,Fox,y,5,more\r\n", "json").unwrap();
+            assert_eq!(j(&got), serde_json::json!([{"Name": "Ann", "Name (3)": "Lee", "Name (2)": "x", "Age": "30"}, {"Name": "Bob", "Name (3)": "Ray", "Name (2)": null, "Age": null}, {"Name": "Cy", "Name (3)": "Fox", "Name (2)": "y", "Age": "5", "Column 5": "more"}]));
+            assert_eq!(j(&data("plain.csv", "Name,Age\nAnn,30\n", "json").unwrap()), serde_json::json!([{"Name": "Ann", "Age": "30"}]));
+            assert!(data("mark.json", "\u{feff}{\"a\": 1}", "yaml").is_ok());
+            // (not a number (#901))
+            let e = data("odd.toml", "[a]\nb = [1.5, inf]\n", "json").unwrap_err();
+            assert!(e.contains("a.b[1]") && e.contains("inf"), "{e}");
+            // (what is beside the records (#902), and every digit (#903))
+            let long = "0.12345678901234567890123";
+            let got = data("beside.json", &format!(r#"{{"made": "today", "id": 7, "by": {{"x": {long}}}, "people": [{{"id": {long}, "in": [{long}]}}, {{"id": 1e400}}]}}"#), "csv").unwrap();
+            let row = format!(r#"{long},[{long}],today,7,"{{""x"": {long}}}""#);
+            assert_eq!(got.lines().collect::<Vec<_>>(), ["id,in,made,id (of all),by", row.as_str(), r#"1e400,,today,7,"{""x"": 0.12345678901234567890123}""#]);
+            assert!(data("digits.toml", &format!("a = {long}\nb = 1_0.50\nc = 1979-05-27\n"), "json").unwrap().contains(long));
+            assert!(data("digits.json", &format!("{{\"a\": {long}}}"), "yaml").unwrap().contains(long));
+            assert!(data("digits.yaml", &format!("a: {long}\n1: [.5, 2.]\n"), "json").unwrap().contains(long));
         }
 
         if !t.ffmpeg || !t.encoders.contains("libx264") {
@@ -2887,6 +3114,52 @@ mod tests {
         out.extend_from_slice(&app1);
         out.extend_from_slice(&jpg[2..]);
         std::fs::write(path, out).unwrap();
+    }
+
+    /// a photo to be shared: its place (a made-up one) in its EXIF, its XMP, a maker's part, a comment
+    /// and a second picture kept after its end: none of it is left, the picture is the same, and the
+    /// one with all of it in it is in the trash still
+    #[test]
+    fn a_clean_photo_says_nothing() {
+        let d = scratch("gps");
+        let p = d.join("beach.jpg");
+        photo(&p, 64, 32, 1);
+        let b = std::fs::read(&p).unwrap();
+        let part = |m: u8, text: &str| [&[0xFF, m][..], &((text.len() + 2) as u16).to_be_bytes(), text.as_bytes()].concat();
+        let secret = "SECRET 12.345 N";
+        let mut with = b[..2].to_vec();
+        for (m, head) in [(0xE1, "http://ns.adobe.com/xap/1.0/\0"), (0xE2, "MPF\0"), (0xE4, ""), (0xEB, "JP"), (0xED, "Photoshop"), (0xFE, "")] {
+            with.extend(part(m, &format!("{head}{secret}")));
+        }
+        with.extend(part(0xE2, "ICC_PROFILE\0colours"));
+        with.extend_from_slice(&b[2..]);
+        with.extend_from_slice(&b);
+        with.extend_from_slice(format!("ftypmp42 {secret}").as_bytes());
+        std::fs::write(&p, &with).unwrap();
+        let clean = jpeg_clean(&with).unwrap();
+        for s in [secret.as_bytes(), b"TestCam", b"Exif", b"MPF"] {
+            assert!(!clean.windows(s.len()).any(|w| w == s), "{}", String::from_utf8_lossy(s));
+        }
+        assert!(clean.windows(11).any(|w| w == b"ICC_PROFILE") && clean.ends_with(&[0xFF, 0xD9]) && clean.len() < b.len() + 40);
+        std::fs::write(&p, &clean).unwrap();
+        std::fs::write(d.join("before.jpg"), &b).unwrap();
+        assert_eq!(image::open(&p).unwrap(), image::open(d.join("before.jpg")).unwrap(), "the same picture, to the dot");
+        // (one whose picture comes in several passes)
+        if Command::new("jpegtran").args(["-progressive", "-copy", "all", "-outfile"]).arg(d.join("prog.jpg")).arg(d.join("before.jpg")).status().is_ok_and(|s| s.success()) {
+            let prog = std::fs::read(d.join("prog.jpg")).unwrap();
+            std::fs::write(&p, jpeg_clean(&[prog, secret.as_bytes().to_vec()].concat()).unwrap()).unwrap();
+            assert_eq!(image::open(&p).unwrap(), image::open(d.join("before.jpg")).unwrap());
+            assert!(!std::fs::read(&p).unwrap().windows(6).any(|w| w == b"SECRET"));
+        }
+        // (a PNG and a WebP with something after their end)
+        for ext in ["png", "webp"] {
+            let f = d.join(format!("p.{ext}"));
+            image::open(d.join("before.jpg")).unwrap().to_rgba8().save(&f).unwrap();
+            let b = std::fs::read(&f).unwrap();
+            let long = [&b[..], secret.as_bytes()].concat();
+            assert_eq!(if ext == "png" { png_clean(&long) } else { webp_clean(&long) }.unwrap(), b, "{ext}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn near(a: &image::DynamicImage, b: &image::DynamicImage) -> bool {

@@ -4,6 +4,7 @@ use crate::util::{self, join};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -59,7 +60,8 @@ pub fn write_json(path: &str, value: &Value) -> std::io::Result<()> {
     // its own each time: two Vessels writing at once took each other's away)
     let tmp = format!("{path}.{}-{}.tmp", std::process::id(), util::random_hex(6));
     let done = (|| {
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        // (the user's own: what they play, a key, a password's hash)
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         if let Ok(m) = fs::metadata(path) {
             let _ = f.set_permissions(m.permissions());
         }
@@ -202,14 +204,8 @@ impl Settings {
     }
 }
 
-/// changes some settings in settings.json (the rest stay as they are)
-pub fn save_settings(changes: &[(&str, Value)]) {
-    if let Err(e) = change_settings(changes) {
-        eprintln!("vessel: couldn't save the settings: {e}");
-    }
-}
-
-fn change_settings(changes: &[(&str, Value)]) -> Result<(), String> {
+/// changes some settings in settings.json (the rest stay as they are). An error: nothing was changed
+pub fn save_settings(changes: &[(&str, Value)]) -> Result<(), String> {
     let _g = lock()?;
     let path = settings_file();
     let mut m = match read_file(&path)? {
@@ -490,9 +486,12 @@ pub fn put_entry(entry: &Entry) -> Result<(), String> {
     })
 }
 
+/// (what update_entry says of an entry that was removed)
+const GONE: &str = "it isn't in the library any more";
+
 pub fn update_entry(eid: &str, change: impl FnOnce(&mut Entry)) -> Result<Entry, String> {
     change_library(|lib| {
-        let v = lib.iter_mut().find(|v| id_of(v) == eid).ok_or("it isn't in the library any more")?;
+        let v = lib.iter_mut().find(|v| id_of(v) == eid).ok_or(GONE)?;
         let mut e = Entry::from_json(v.as_object().ok_or("its entry is damaged")?);
         change(&mut e);
         *v = e.to_json();
@@ -530,14 +529,158 @@ pub fn remove_entry(eid: &str) -> Result<(), String> {
     })
 }
 
+/// (tests only: Vessel itself counts through `try_add_playtime`, which keeps what can't be written, #920)
+#[cfg(test)]
 pub fn add_playtime(eid: &str, seconds: f64) {
+    if let Err(e) = try_add_playtime(eid, seconds, util::now_secs()) {
+        eprintln!("vessel: couldn't count the playtime of {eid}: {e}");
+    }
+}
+
+/// counts a play session that ended at `ended`. Ok(false): its entry is gone, there's nothing to count it on.
+/// An error means nothing was written, so trying again later counts it once (#920)
+pub fn try_add_playtime(eid: &str, seconds: f64, ended: i64) -> Result<bool, String> {
     let secs = seconds.max(0.0) as i64;
     let done = update_entry(eid, |e| {
         e.playtime += secs;
-        e.last_played = util::now_secs();
+        e.last_played = e.last_played.max(ended);
     });
-    if let Err(e) = done {
-        eprintln!("vessel: couldn't count the playtime of {eid}: {e}");
+    match done {
+        Ok(_) => Ok(true),
+        Err(e) if e == GONE => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+// ---- logs ------------------------------------------------------------------------------------
+
+/// logs older than this go when Vessel starts
+const LOG_DAYS: u64 = 30;
+
+/// the log of a start that may not happen: written beside the last one, which stays until this one's
+/// program really runs (#957)
+pub struct NewLog {
+    pub file: fs::File,
+    /// where it's written meanwhile ("" once it has its place)
+    tmp: String,
+    path: String,
+}
+
+/// a new, empty log (what a program says can have names and folders in it: only the user may read it)
+pub fn new_log(name: &str) -> std::io::Result<NewLog> {
+    let dir = logs_dir();
+    fs::create_dir_all(&dir)?;
+    private(&dir, 0o700);
+    let path = join(&dir, &format!("{name}.log"));
+    let tmp = join(&dir, &format!("{name}.{}.new.log", util::random_hex(6)));
+    let file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    Ok(NewLog { file, tmp, path })
+}
+
+impl NewLog {
+    /// its program runs: this is its log now, in the last one's place
+    pub fn started(mut self) -> std::io::Result<()> {
+        fs::rename(&self.tmp, &self.path)?;
+        self.tmp.clear();
+        Ok(())
+    }
+
+    /// its program never ran: the last log stays, with this start and why it failed at its end
+    pub fn failed(self, why: &str) {
+        let tried = fs::read_to_string(&self.tmp).unwrap_or_default();
+        if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).mode(0o600).open(&self.path) {
+            private(&self.path, 0o600);
+            let gap = if f.metadata().is_ok_and(|m| m.len() > 0) { "\n" } else { "" };
+            let _ = writeln!(f, "{gap}{tried}# It didn't start: {why}");
+        }
+    }
+}
+
+impl Drop for NewLog {
+    fn drop(&mut self) {
+        if !self.tmp.is_empty() {
+            let _ = fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+/// what the window shows of a log
+#[derive(Debug, Default, PartialEq)]
+pub struct LogText {
+    /// of a long log: its first lines (when, what and where it was started), else ""
+    pub head: String,
+    pub text: String,
+    /// how many bytes between `head` and `text` aren't here (0: it's all in `text`)
+    pub left_out: u64,
+}
+
+/// a log's text, with at most about `limit` bytes of it read. Of a longer one: the lines Vessel wrote at
+/// its start and its end, from a whole line on (in one very long line: from a whole letter) (#955, #956)
+pub fn read_log(path: &str, limit: u64) -> std::io::Result<LogText> {
+    use std::io::{Read, Seek, SeekFrom};
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let mut f = fs::File::open(path)?;
+    let start = f.metadata()?.len().saturating_sub(limit);
+    let mut head = Vec::new();
+    if start > 0 {
+        Read::by_ref(&mut f).take(4096).read_to_end(&mut head)?;
+        f.seek(SeekFrom::Start(start))?;
+    }
+    // (no more than `limit`, also of a log that grows meanwhile)
+    let mut end = Vec::new();
+    f.take(limit).read_to_end(&mut end)?;
+    if start == 0 {
+        return Ok(LogText { text: text(&end), ..Default::default() });
+    }
+    let whole_lines: usize = head.split_inclusive(|b| *b == b'\n').take_while(|l| l.starts_with(b"#") && l.ends_with(b"\n")).map(|l| l.len()).sum();
+    head.truncate(whole_lines);
+    let cut = match end.iter().take(16_384).position(|b| *b == b'\n') {
+        Some(i) => i + 1,
+        None => end.iter().take(3).take_while(|b| (**b & 0xC0) == 0x80).count(),
+    };
+    let from = start + cut as u64;
+    if head.len() as u64 >= from {
+        // (the first lines reach into the end: nothing is left out)
+        head.truncate(from as usize);
+        head.extend_from_slice(&end[cut..]);
+        return Ok(LogText { text: text(&head), ..Default::default() });
+    }
+    Ok(LogText { head: text(&head), text: text(&end[cut..]), left_out: from - head.len() as u64 })
+}
+
+/// (not through a link: that's a place somebody chose, with its own rights)
+fn private(path: &str, mode: u32) {
+    if !util::islink(path) {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+}
+
+/// what older Vessels left readable for everybody is made private, and old logs go
+pub fn tidy_logs() {
+    if util::isfile(&settings_file()) {
+        private(&settings_file(), 0o600);
+    }
+    let dir = logs_dir();
+    if !util::isdir(&dir) {
+        return;
+    }
+    private(&dir, 0o700);
+    for name in util::listdir(&dir).into_iter().filter(|n| n.ends_with(".log")) {
+        let path = join(&dir, &name);
+        let old = fs::symlink_metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() > LOG_DAYS * 86_400);
+        if old {
+            let _ = fs::remove_file(&path);
+        } else {
+            private(&path, 0o600);
+        }
+    }
+}
+
+/// the logs of an entry that's gone
+pub fn remove_logs(eid: &str) {
+    for end in ["", "-tool", "-install"] {
+        remove_file(&logs_dir(), &format!("{eid}{end}.log"));
     }
 }
 
@@ -597,7 +740,6 @@ mod tests {
         assert!(replace_damaged(false).is_err());
         assert_eq!(read_library().unwrap().len(), 2);
         // one that may not be read: the same, and no copy is offered in its place
-        use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(library_file(), fs::Permissions::from_mode(0)).unwrap();
         assert!(matches!(read_library(), Err(LibraryError::Unreadable(_))));
         assert!(put_entry(&entry("c")).is_err() && replace_damaged(true).is_err());
@@ -627,11 +769,109 @@ mod tests {
     }
 
     #[test]
+    fn logs_are_the_user_s_and_old_ones_go() {
+        let _h = util::scratch::home();
+        let mode = |p: &str| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        // as an older Vessel left them
+        let (new, old) = (join(&logs_dir(), "a.log"), join(&logs_dir(), "quick.log"));
+        for p in [&new, &old] {
+            util::scratch::put(p, "in /home/somebody");
+            fs::set_permissions(p, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        fs::set_permissions(logs_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86_400);
+        fs::File::open(&old).unwrap().set_times(fs::FileTimes::new().set_modified(long_ago)).unwrap();
+        util::scratch::put(&settings_file(), "{\"sgdb_key\": \"mine\"}");
+        tidy_logs();
+        assert_eq!((mode(&logs_dir()), mode(&new), mode(&settings_file())), (0o700, 0o600, 0o600));
+        assert!(!util::lexists(&old));
+        // new ones, one over an open one, and new settings
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o644)).unwrap();
+        for name in ["a", "b", "b-tool", "b-install"] {
+            new_log(name).unwrap().started().unwrap();
+            assert_eq!(mode(&join(&logs_dir(), &format!("{name}.log"))), 0o600);
+        }
+        remove_logs("b");
+        assert_eq!(util::listdir(&logs_dir()), ["a.log"]);
+        put_entry(&entry("a")).unwrap();
+        assert_eq!(mode(&library_file()), 0o600);
+    }
+
+    #[test]
+    fn a_start_that_fails_keeps_the_last_log() {
+        let _h = util::scratch::home();
+        let path = join(&logs_dir(), "a.log");
+        let mut log = new_log("a").unwrap();
+        writeln!(log.file, "# first\n\nplayed for an hour").unwrap();
+        log.started().unwrap();
+        // the next start never runs: the last session is still there, with why at its end
+        let mut log = new_log("a").unwrap();
+        writeln!(log.file, "# second\n").unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("played for an hour"));
+        log.failed("sh: No such file or directory");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# first\n\nplayed for an hour\n\n# second\n\n# It didn't start: sh: No such file or directory\n");
+        // one that runs takes its place; a start given up on leaves nothing behind
+        let mut log = new_log("a").unwrap();
+        writeln!(log.file, "# third").unwrap();
+        log.started().unwrap();
+        drop(new_log("a").unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# third\n");
+        // with no log before it, the failed start is the log
+        new_log("b").unwrap().failed("no");
+        assert_eq!(fs::read_to_string(join(&logs_dir(), "b.log")).unwrap(), "# It didn't start: no\n");
+        let mut names = util::listdir(&logs_dir());
+        names.sort();
+        assert_eq!(names, ["a.log", "b.log"]);
+    }
+
+    #[test]
+    fn a_long_log_is_read_from_its_end_only() {
+        let h = util::scratch::home();
+        let path = join(&h.dir, "long.log");
+        // a short one comes whole
+        fs::write(&path, "# when\n# what\n\nline\n").unwrap();
+        assert_eq!(read_log(&path, 1000).unwrap(), LogText { text: "# when\n# what\n\nline\n".into(), ..Default::default() });
+        // a long one: its first lines, then its end from a whole line on
+        let lines: String = (0..1000).map(|i| format!("line {i:04} Ω\n")).collect();
+        fs::write(&path, format!("# when\n# what\n# in where\n\n{lines}")).unwrap();
+        let l = read_log(&path, 100).unwrap();
+        assert_eq!(l.head, "# when\n# what\n# in where\n");
+        assert!(l.text.starts_with("line 09") && l.text.ends_with("line 0999 Ω\n") && l.text.len() <= 100 && !l.text.contains('\u{FFFD}'));
+        assert_eq!(l.head.len() as u64 + l.left_out + l.text.len() as u64, fs::metadata(&path).unwrap().len());
+        // one long line that is cut inside a letter starts at the next whole one
+        fs::write(&path, format!("Ω{}", "a".repeat(399_999))).unwrap();
+        let l = read_log(&path, 400_000).unwrap();
+        assert!(l.text == "a".repeat(399_999) && l.head.is_empty() && l.left_out == 2);
+        // hardly longer than what is read: nothing is left out twice
+        fs::write(&path, "# when\n# what\n\nabc\ndef\n").unwrap();
+        let l = read_log(&path, 12).unwrap();
+        assert_eq!((l.head.as_str(), l.text.as_str(), l.left_out), ("", "# when\n# what\n\nabc\ndef\n", 0));
+        assert!(read_log(&join(&h.dir, "none.log"), 100).is_err());
+    }
+
+    #[test]
+    fn playtime_that_cannot_be_saved_is_not_counted_twice() {
+        let _h = util::scratch::home();
+        put_entry(&entry("a")).unwrap();
+        let good = fs::read(library_file()).unwrap();
+        fs::write(library_file(), "[{").unwrap();
+        assert!(try_add_playtime("a", 600.0, 1000).is_err());
+        fs::write(library_file(), good).unwrap();
+        assert_eq!(try_add_playtime("a", 600.0, 1000), Ok(true));
+        let e = get_entry("a").unwrap();
+        assert_eq!((e.playtime, e.last_played), (600, 1000));
+        // (an older session saved late doesn't turn "last played" back; one of a removed entry is let go)
+        assert_eq!(try_add_playtime("a", 60.0, 900), Ok(true));
+        assert_eq!(get_entry("a").unwrap().last_played, 1000);
+        assert_eq!(try_add_playtime("gone", 60.0, 900), Ok(false));
+    }
+
+    #[test]
     fn damaged_settings_are_kept() {
         let _h = util::scratch::home();
         fs::create_dir_all(conf_dir()).unwrap();
         fs::write(settings_file(), "{\"sgdb_key\": \"mine\", ").unwrap();
-        save_settings(&[("view", "list".into())]);
+        save_settings(&[("view", "list".into())]).unwrap();
         assert_eq!(settings().view, "list");
         let kept = util::listdir(&conf_dir()).into_iter().find(|f| f.starts_with("settings.json.damaged-")).unwrap();
         assert!(fs::read_to_string(join(&conf_dir(), &kept)).unwrap().contains("mine"));

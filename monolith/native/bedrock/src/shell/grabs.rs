@@ -412,6 +412,8 @@ fn touch_move_over<BackendData: Backend>(data: &mut AnvilState<BackendData>, w: 
     w.set_held(false);
     w.decoration_state().header_bar.touch = None;
     if cancelled {
+        // (and its press isn't the first half of a double tap, #984)
+        w.decoration_state().header_bar.touch_cancelled();
         data.desk_drag_cancel();
     } else {
         data.desk_drag_end(w);
@@ -465,6 +467,9 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
 
         let delta = event.location - self.start_data.location;
         let new_location = self.initial_window_location.to_f64() + delta;
+        // (as the mouse's drag: the bar went with the finger, a tap on it after isn't a second
+        // tap, #984)
+        super::ssd::finger_went(&mut self.window.decoration_state().header_bar.last_press, delta);
         self.window.set_held(true);
         data.space
             .map_element(self.window.clone(), new_location.to_i32_round(), true);

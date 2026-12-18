@@ -277,6 +277,15 @@ pub fn hint(id: u64, empty: bool) -> f32 {
 fn kept(old: &[(char, Instant)], new: &[char]) -> usize { old.iter().zip(new).take_while(|(a, b)| a.0 == **b).count() }
 
 impl Painter {
+    /// a field its owner draws itself (a colour's code), text `s` from `x` at `mid`: where its
+    /// letters end is kept, so a press in it puts the caret there (#981)
+    pub fn field_seen(&mut self, s: &str, x: f32, mid: f32, px: f32, k: u8) {
+        let width = self.width_k(s, px, k);
+        let mut sum = 0.0;
+        let mut ends: Vec<f32> = s.chars().map(|c| { sum += self.advance(c, px, k); sum }).collect();
+        if sum > 0.0 { let fix = width / sum; for e in &mut ends { *e *= fix; } }
+        GEO.with(|g| { let mut g = g.borrow_mut(); g.retain(|f| f.0 != s); if g.len() > 16 { g.remove(0); } g.push((s.to_string(), x, mid, px, ends)); });
+    }
     /// the text of the field `id`, its letters arriving and leaving as they're typed; where its
     /// caret is right now (gliding to the text's end)
     #[allow(clippy::too_many_arguments)]

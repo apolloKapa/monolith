@@ -77,8 +77,7 @@ impl Corners {
 /// Monolith's Roundness as window corners (px): its setting times its style's scale, 0 for the
 /// square styles (and Cyberpunk's cut corners), as the shell's own Theme.radius. None: no Monolith
 pub fn monolith_corners() -> Option<f64> {
-    let conf = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
-    let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(conf.join("monolith/next.json")).ok()?).ok()?;
+    let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(monolith_settings()?).ok()?).ok()?;
     let th = &j["theme"];
     let setting = th["radius"].as_f64().unwrap_or(12.0);
     let style = monolith_style(th["style"].as_str().unwrap_or("material"));
@@ -89,9 +88,11 @@ pub fn monolith_corners() -> Option<f64> {
 /// a style from Monolith's list (its core/styles.js, the user's copy, else the system's)
 fn monolith_style(id: &str) -> serde_json::Value {
     let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("MONOLITH_DATA").map(std::path::PathBuf::from).into_iter().collect();
-    let data = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")));
+    let data = xdg_home("XDG_DATA_HOME", ".local/share");
     dirs.extend(data.map(|d| d.join("monolith/shell")));
-    for d in std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into()).split(':').filter(|d| !d.is_empty()) {
+    // (set but empty counts as not set, and a folder not named from the root is left out, as
+    // XDG says (#1004))
+    for d in std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into()).split(':').filter(|d| d.starts_with('/')) {
         dirs.push(std::path::PathBuf::from(d).join("monolith/shell"));
     }
     dirs.push("/run/current-system/sw/share/monolith/shell".into());
@@ -138,6 +139,21 @@ pub struct InputConf {
     pub touchpad: PointerConf,
 }
 
+impl InputConf {
+    /// the keyboard's part: its layouts, variants and options
+    pub fn keyboard(&self) -> (&Option<String>, &Option<String>, &Option<String>) {
+        (&self.layout, &self.variant, &self.options)
+    }
+
+    /// the keyboard's part as `was`: one the keyboard refused isn't written down as in use, so
+    /// the next reload sees it's still to do and tries again (#1005)
+    pub fn keep_keyboard(&mut self, was: &InputConf) {
+        self.layout = was.layout.clone();
+        self.variant = was.variant.clone();
+        self.options = was.options.clone();
+    }
+}
+
 /// animations.toml: the window animations as Settings → Animations set them (each in ms; 0: that
 /// one off; none: from [look] animation_ms). Its [niri] table is Settings' own (the cards as set)
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -176,18 +192,45 @@ struct KeyboardSaved {
 
 /// a pointer device's settings (none set: libinput's own)
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(from = "PointerWritten")]
 pub struct PointerConf {
     /// "flat" (no acceleration: the pointer moves as the hand does) or "adaptive"
     pub accel_profile: Option<String>,
     /// -1.0 (slowest) to 1.0 (fastest); 0.0 is libinput's middle ("sensitivity" in Umbriel's words)
-    #[serde(alias = "sensitivity")]
     pub speed: Option<f64>,
     pub natural_scroll: Option<bool>,
     pub left_handed: Option<bool>,
     /// touchpads: tap to click, off while typing
     pub tap: Option<bool>,
     pub disable_while_typing: Option<bool>,
+}
+
+/// a pointer's settings as written in the file. `sensitivity` is Umbriel's word for `speed`: as
+/// another name for the one field, a file with both was refused whole ("duplicate field"), its
+/// keyboard languages with it. Both are read now, and `speed` is the one taken (#1008)
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct PointerWritten {
+    accel_profile: Option<String>,
+    speed: Option<f64>,
+    sensitivity: Option<f64>,
+    natural_scroll: Option<bool>,
+    left_handed: Option<bool>,
+    tap: Option<bool>,
+    disable_while_typing: Option<bool>,
+}
+
+impl From<PointerWritten> for PointerConf {
+    fn from(w: PointerWritten) -> Self {
+        PointerConf {
+            accel_profile: w.accel_profile,
+            speed: w.speed.or(w.sensitivity),
+            natural_scroll: w.natural_scroll,
+            left_handed: w.left_handed,
+            tap: w.tap,
+            disable_while_typing: w.disable_while_typing,
+        }
+    }
 }
 
 /// a screen's settings, by its connector's name: [output.DP-1]
@@ -203,9 +246,15 @@ pub struct OutputConf {
     pub scale: Option<f64>,
     /// "normal", "90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270"
     pub transform: Option<String>,
+    /// another screen's name: this one shows the same picture (scaled to fit), not a screen of
+    /// its own in the layout. "" in a change: back to a screen of its own
+    pub mirror: Option<String>,
 }
 
 impl OutputConf {
+    /// the screen it shows the same as (None: a screen of its own)
+    pub fn mirror_of(&self) -> Option<&str> { self.mirror.as_deref().map(str::trim).filter(|m| !m.is_empty()) }
+
     /// (width, height, refresh in mHz if given)
     pub fn mode_wanted(&self) -> Option<(i32, i32, Option<i32>)> {
         let m = self.mode.as_deref()?.trim();
@@ -248,6 +297,10 @@ pub struct Config {
     /// Bedrock's own, under yours
     #[serde(skip)]
     pub monolith_keys: BTreeMap<String, String>,
+    /// input.toml as last read well (Settings → Input): what a reload goes on using when the
+    /// file is there but can't be read (#1007)
+    #[serde(skip)]
+    input_saved: InputSaved,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -256,73 +309,129 @@ struct KeysOnly {
     keybinds: BTreeMap<String, String>,
 }
 
+/// a folder named by the environment, as XDG reads it: a value that's empty or not a whole path
+/// (from the root) counts as not set
+fn env_dir(value: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    value.map(std::path::PathBuf::from).filter(|p| p.is_absolute())
+}
+
+fn xdg_home_of(xdg: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, under_home: &str) -> Option<std::path::PathBuf> {
+    env_dir(xdg).or_else(|| env_dir(home).map(|h| h.join(under_home)))
+}
+
+/// one of the user's own folders: `var` (XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_DATA_HOME), else its
+/// usual place under the home folder (".config", ".local/state", ".local/share"). An
+/// XDG_CONFIG_HOME set but empty gave "bedrock/config.toml" under whatever folder Bedrock was
+/// started from, while Monolith wrote its settings to ~/.config (#1004)
+pub fn xdg_home(var: &str, under_home: &str) -> Option<std::path::PathBuf> {
+    xdg_home_of(std::env::var_os(var), std::env::var_os("HOME"), under_home)
+}
+
+/// Monolith's own settings file. The shell keeps it under ~/.config whatever XDG_CONFIG_HOME
+/// says, so it's looked for there: with XDG_CONFIG_HOME set to another folder Bedrock looked in
+/// that one, and never saw Desktop mode or Roundness (#1004)
+pub fn monolith_settings() -> Option<std::path::PathBuf> {
+    monolith_settings_of(std::env::var_os("HOME"))
+}
+fn monolith_settings_of(home: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    env_dir(home).map(|h| h.join(".config/monolith/next.json"))
+}
+
 pub fn path() -> std::path::PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| "/tmp".into());
+    let base = xdg_home("XDG_CONFIG_HOME", ".config").unwrap_or_else(|| "/tmp".into());
     base.join("bedrock/config.toml")
 }
 
-/// the settings file read (its mistakes said in the log, and the defaults used instead)
-/// the settings read again (reload-config), or why they can't be: config.toml or Monolith's keys
-/// (monolith.toml) there but unreadable or half-written. Defaults took their place, and a reload
-/// in the middle of a save took every shortcut and setting away (#352)
-pub fn load_checked() -> Result<Config, String> {
-    let p = path();
-    for (f, keys) in [(p.clone(), false), (p.with_file_name("monolith.toml"), true)] {
-        match std::fs::read_to_string(&f) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", f.display())),
-            Ok(text) => {
-                let bad = if keys { toml::from_str::<KeysOnly>(&text).err() } else { toml::from_str::<Config>(&text).err() };
-                if let Some(e) = bad {
-                    return Err(format!("{}: {e}", f.display()));
-                }
-            }
-        }
+/// one settings file as it is now: None when it isn't there; Err (the file, and why) when it's
+/// there but can't be read or understood
+fn read_toml<T: serde::de::DeserializeOwned>(f: &std::path::Path) -> Result<Option<T>, String> {
+    match std::fs::read_to_string(f) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", f.display())),
+        Ok(text) => toml::from_str(&text).map(Some).map_err(|e| format!("{}: {e}", f.display())),
     }
-    Ok(load())
 }
 
-pub fn load() -> Config {
-    let p = path();
-    let mut c = match std::fs::read_to_string(&p) {
-        Err(_) => Config::default(),
-        Ok(text) => match toml::from_str(&text) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("{}: {e}", p.display());
-                Config::default()
-            }
-        },
+/// the settings put together from config.toml (`p`) and the files beside it, each read once: the
+/// text that was checked is the text that's used. They were checked, then opened again to be
+/// used, and a save in between gave the defaults after all (#1006).
+/// `live`: the settings in use (a reload). Then config.toml or monolith.toml there but unreadable
+/// is an error and nothing changes (#352), and outputs.toml, input.toml or animations.toml there
+/// but unreadable goes on as that file was last read, and is named in the list given back. They
+/// were taken as not there: a half-written one put the pointer's speed, the keyboard's languages
+/// or the animations back to the defaults at any reload (#1007).
+/// None (the start): an unreadable file is as if not there, and named
+fn assemble(p: &std::path::Path, live: Option<&Config>) -> Result<(Config, Vec<String>), String> {
+    let mut bad = Vec::new();
+    let mut c: Config = match read_toml(p) {
+        Ok(c) => c.unwrap_or_default(),
+        Err(e) if live.is_some() => return Err(e),
+        Err(e) => {
+            bad.push(e);
+            Config::default()
+        }
+    };
+    c.monolith_keys = match read_toml::<KeysOnly>(&p.with_file_name("monolith.toml")) {
+        Ok(k) => k.unwrap_or_default().keybinds,
+        Err(e) if live.is_some() => return Err(e),
+        Err(e) => {
+            bad.push(e);
+            BTreeMap::new()
+        }
     };
     // (screens set in Settings → Displays or another screen tool: outputs.toml, over the
     // [output.NAME] tables here, since they were set later)
-    for (name, o) in saved_outputs() {
-        c.output.insert(name, o);
+    match read_toml::<BTreeMap<String, OutputConf>>(&p.with_file_name("outputs.toml")) {
+        Ok(o) => c.output.extend(o.unwrap_or_default()),
+        Err(e) => {
+            bad.push(e);
+            if let Some(l) = live {
+                c.output = l.output.clone();
+            }
+        }
     }
     // (the mouse and touchpad as set in Settings → Input: input.toml, over config.toml's
     // [input.mouse] / [input.touchpad], as outputs.toml is for the screens)
-    if let Some(i) = std::fs::read_to_string(p.with_file_name("input.toml")).ok().and_then(|t| toml::from_str::<InputSaved>(&t).ok()) {
-        for (mine, saved) in [(&mut c.input.mouse, i.mouse), (&mut c.input.touchpad, i.touchpad)] {
-            if saved.accel_profile.is_some() { mine.accel_profile = saved.accel_profile; }
-            if saved.speed.is_some() { mine.speed = saved.speed; }
+    let saved: InputSaved = match read_toml(&p.with_file_name("input.toml")) {
+        Ok(i) => i.unwrap_or_default(),
+        Err(e) => {
+            bad.push(e);
+            live.map(|l| l.input_saved.clone()).unwrap_or_default()
         }
-        // (the keyboard's languages and switch keys: Monolith couldn't keep them on Bedrock (#13))
-        if let Some(l) = i.keyboard.layout.filter(|l| !l.trim().is_empty()) { c.input.layout = Some(l); }
-        if let Some(o) = i.keyboard.options { c.input.options = Some(o); }
+    };
+    for (mine, s) in [(&mut c.input.mouse, &saved.mouse), (&mut c.input.touchpad, &saved.touchpad)] {
+        if s.accel_profile.is_some() { mine.accel_profile = s.accel_profile.clone(); }
+        if s.speed.is_some() { mine.speed = s.speed; }
     }
+    // (the keyboard's languages and switch keys: Monolith couldn't keep them on Bedrock (#13))
+    if let Some(l) = saved.keyboard.layout.clone().filter(|l| !l.trim().is_empty()) { c.input.layout = Some(l); }
+    if let Some(o) = saved.keyboard.options.clone() { c.input.options = Some(o); }
+    c.input_saved = saved;
     // (the window animations as set in Settings → Animations: animations.toml)
-    if let Some(a) = std::fs::read_to_string(p.with_file_name("animations.toml")).ok().and_then(|t| toml::from_str::<AnimSaved>(&t).ok()) {
-        c.animations = a;
-    }
-    let mp = p.with_file_name("monolith.toml");
-    if let Ok(text) = std::fs::read_to_string(&mp) {
-        match toml::from_str::<KeysOnly>(&text) {
-            Ok(k) => c.monolith_keys = k.keybinds,
-            Err(e) => tracing::warn!("{}: {e}", mp.display()),
+    c.animations = match read_toml(&p.with_file_name("animations.toml")) {
+        Ok(a) => a.unwrap_or_default(),
+        Err(e) => {
+            bad.push(e);
+            live.map(|l| l.animations.clone()).unwrap_or_default()
         }
+    };
+    Ok((c, bad))
+}
+
+/// the settings read again (reload-config), or why they can't be: config.toml or Monolith's keys
+/// (monolith.toml) there but unreadable or half-written. Defaults took their place, and a reload
+/// in the middle of a save took every shortcut and setting away (#352). With them, the other
+/// files that are there but unreadable: `live`'s part from each is in the settings given back
+pub fn load_checked(live: &Config) -> Result<(Config, Vec<String>), String> {
+    assemble(&path(), Some(live))
+}
+
+/// the settings files read at the start (their mistakes said in the log, and a file with one
+/// left out)
+pub fn load() -> Config {
+    let (c, bad) = assemble(&path(), None).unwrap_or_default();
+    for b in bad {
+        tracing::warn!("{b}; this file is left out");
     }
     c
 }
@@ -657,5 +766,157 @@ mod input_saved_tests {
         let i: InputSaved = toml::from_str(t).unwrap();
         assert_eq!(i.keyboard.layout.as_deref(), Some("us,gr"));
         assert_eq!(i.keyboard.options.as_deref(), Some("grp:alt_shift_toggle"));
+    }
+
+    /// "sensitivity" is read as the speed, and a file with both is read whole, `speed` taken: it
+    /// was refused whole, the keyboard's languages with it (#1008)
+    #[test]
+    fn speed_and_sensitivity_together_are_read() {
+        let old: InputSaved = toml::from_str("[mouse]\nsensitivity = 0.4\n").unwrap();
+        assert_eq!(old.mouse.speed, Some(0.4));
+        let both = "[mouse]\nsensitivity = 0.4\nspeed = -0.25\naccel_profile = \"flat\"\n\n[keyboard]\nlayout = \"us,gr\"\n";
+        let i: InputSaved = toml::from_str(both).unwrap();
+        assert_eq!(i.mouse.speed, Some(-0.25));
+        assert_eq!(i.mouse.accel_profile.as_deref(), Some("flat"));
+        assert_eq!(i.keyboard.layout.as_deref(), Some("us,gr"));
+        let c: Config = toml::from_str("[input.touchpad]\nspeed = 0.1\nsensitivity = 0.9\ntap = true\n").unwrap();
+        assert_eq!((c.input.touchpad.speed, c.input.touchpad.tap), (Some(0.1), Some(true)));
+        assert_eq!(c.input.mouse.speed, None);
+    }
+}
+
+#[cfg(test)]
+mod files_tests {
+    use super::*;
+
+    /// a scratch settings folder of this test's own; config.toml's place in it
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("bedrock-config-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("config.toml")
+    }
+
+    fn done(p: &std::path::Path) {
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    /// XDG_CONFIG_HOME set but empty, or not a whole path, is as if not set: the folder under the
+    /// home folder, the same one Monolith writes to (#1004)
+    #[test]
+    fn an_empty_or_relative_folder_counts_as_not_set() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        let usual = Some(std::path::PathBuf::from("/home/someone/.config"));
+        assert_eq!(xdg_home_of(os(""), os("/home/someone"), ".config"), usual);
+        assert_eq!(xdg_home_of(os("settings"), os("/home/someone"), ".config"), usual);
+        assert_eq!(xdg_home_of(None, os("/home/someone"), ".config"), usual);
+        assert_eq!(xdg_home_of(os("/elsewhere"), os("/home/someone"), ".config"), Some("/elsewhere".into()));
+        assert_eq!(xdg_home_of(os(""), os(""), ".config"), None);
+        assert_eq!(xdg_home_of(None, None, ".local/state"), None);
+    }
+
+    /// Monolith's settings are looked for where the shell keeps them, under the home folder
+    /// (XDG_CONFIG_HOME has no say in it) (#1004)
+    #[test]
+    fn monoliths_settings_are_found_under_the_home_folder() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        assert_eq!(monolith_settings_of(os("/home/someone")), Some("/home/someone/.config/monolith/next.json".into()));
+        assert_eq!(monolith_settings_of(os("")), None);
+        assert_eq!(monolith_settings_of(None), None);
+    }
+
+    /// input.toml, animations.toml or outputs.toml there but unreadable at a reload: what each
+    /// last gave goes on, and the file is named. Gone, its settings are gone too (#1007)
+    #[test]
+    fn a_broken_file_keeps_its_settings_in_use() {
+        let p = scratch("broken");
+        let f = |n: &str| p.with_file_name(n);
+        std::fs::write(&p, "[input]\nvariant = \"dvorak\"\n[input.mouse]\nspeed = 0.1\nnatural_scroll = true\n").unwrap();
+        std::fs::write(f("input.toml"), "[mouse]\nspeed = 0.35\naccel_profile = \"adaptive\"\n[touchpad]\nspeed = -0.2\n[keyboard]\nlayout = \"us,gr\"\noptions = \"grp:alt_shift_toggle\"\n").unwrap();
+        std::fs::write(f("animations.toml"), "open_ms = 180\nmove_ease = \"spring 0.6\"\n").unwrap();
+        std::fs::write(f("outputs.toml"), "[DP-1]\nscale = 2.0\n").unwrap();
+        let (live, bad) = assemble(&p, None).unwrap();
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!((live.input.mouse.speed, live.input.touchpad.speed), (Some(0.35), Some(-0.2)));
+        assert_eq!(live.output["DP-1"].scale, Some(2.0));
+
+        // (each cut off in the middle of a line, as a save that was interrupted leaves it)
+        std::fs::write(f("input.toml"), "[mouse]\nspeed = 0.").unwrap();
+        std::fs::write(f("animations.toml"), "open_ms = ").unwrap();
+        std::fs::write(f("outputs.toml"), "[DP-1\n").unwrap();
+        // (and config.toml changed meanwhile: that still comes through)
+        std::fs::write(&p, "[input]\nvariant = \"colemak\"\n[input.mouse]\nspeed = 0.1\n").unwrap();
+        let (c, bad) = assemble(&p, Some(&live)).unwrap();
+        assert_eq!(bad.len(), 3, "{bad:?}");
+        for n in ["input.toml", "animations.toml", "outputs.toml"] {
+            assert!(bad.iter().any(|b| b.contains(n)), "{n} isn't named in {bad:?}");
+        }
+        assert_eq!((c.input.mouse.speed, c.input.touchpad.speed), (Some(0.35), Some(-0.2)));
+        assert_eq!(c.input.mouse.accel_profile.as_deref(), Some("adaptive"));
+        assert_eq!((c.input.layout.as_deref(), c.input.options.as_deref()), (Some("us,gr"), Some("grp:alt_shift_toggle")));
+        assert_eq!(c.input.variant.as_deref(), Some("colemak"));
+        assert_eq!(c.input.mouse.natural_scroll, None);
+        assert_eq!((c.animations.open_ms, c.animations.move_ease.as_deref()), (Some(180), Some("spring 0.6")));
+        assert_eq!(c.output["DP-1"].scale, Some(2.0));
+        // (still broken at the reload after: still what was last read well)
+        let (again, bad) = assemble(&p, Some(&c)).unwrap();
+        assert_eq!((again.input.mouse.speed, again.animations.open_ms, bad.len()), (Some(0.35), Some(180), 3));
+
+        // (there but not a file to read: the same as broken, not the same as gone)
+        std::fs::remove_file(f("input.toml")).unwrap();
+        std::fs::create_dir(f("input.toml")).unwrap();
+        let (c, bad) = assemble(&p, Some(&live)).unwrap();
+        assert_eq!(c.input.mouse.speed, Some(0.35));
+        assert!(bad.iter().any(|b| b.contains("input.toml")));
+
+        // (taken away: config.toml's own again, and nothing to say)
+        std::fs::remove_dir(f("input.toml")).unwrap();
+        std::fs::remove_file(f("animations.toml")).unwrap();
+        std::fs::remove_file(f("outputs.toml")).unwrap();
+        let (c, bad) = assemble(&p, Some(&live)).unwrap();
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!((c.input.mouse.speed, c.input.touchpad.speed, c.input.layout.clone()), (Some(0.1), None, None));
+        assert_eq!(c.animations.open_ms, None);
+        assert!(c.output.is_empty());
+        done(&p);
+    }
+
+    /// config.toml or monolith.toml unreadable at a reload: nothing changes, and why is said
+    /// (#352). At the start there's nothing to keep: the file is left out and named
+    #[test]
+    fn a_broken_main_file_stops_the_reload() {
+        let p = scratch("main");
+        std::fs::write(&p, "[keybinds]\n\"Super+T\" = \"spawn foot\"\n").unwrap();
+        std::fs::write(p.with_file_name("monolith.toml"), "[keybinds]\n\"Super+S\" = \"spawn monolith msg toggle settings\"\n").unwrap();
+        let (live, bad) = assemble(&p, None).unwrap();
+        assert!(bad.is_empty());
+        assert_eq!((live.keybinds.len(), live.monolith_keys.len()), (1, 1));
+
+        std::fs::write(p.with_file_name("monolith.toml"), "[keybinds]\n\"Super+S\" = \"spawn mono").unwrap();
+        let e = assemble(&p, Some(&live)).unwrap_err();
+        assert!(e.contains("monolith.toml"), "{e}");
+        let (start, bad) = assemble(&p, None).unwrap();
+        assert_eq!((start.keybinds.len(), start.monolith_keys.len(), bad.len()), (1, 0, 1));
+
+        std::fs::write(&p, "[keybinds\n").unwrap();
+        let e = assemble(&p, Some(&live)).unwrap_err();
+        assert!(e.contains("config.toml"), "{e}");
+        done(&p);
+    }
+
+    /// a layout the keyboard refused isn't written down as the one in use: the same settings
+    /// read again still differ from it, so the reload tries once more (#1005)
+    #[test]
+    fn a_refused_layout_is_tried_again() {
+        let in_use: Config = toml::from_str("[input]\nlayout = \"us\"\n").unwrap();
+        let asked = "[input]\nlayout = \"us,zz\"\noptions = \"grp:alt_shift_toggle\"\n";
+        let mut new: Config = toml::from_str(asked).unwrap();
+        assert!(new.input.keyboard() != in_use.input.keyboard());
+        // (refused)
+        new.input.keep_keyboard(&in_use.input);
+        assert_eq!(new.input.layout.as_deref(), Some("us"));
+        assert_eq!(new.input.options, None);
+        let next: Config = toml::from_str(asked).unwrap();
+        assert!(next.input.keyboard() != new.input.keyboard(), "the reload after would find nothing to do");
     }
 }

@@ -32,8 +32,8 @@ pub struct Hunt {
 /// every file below `dir` (not through links; not Strata's own cache), with its size
 /// a file found: its size, where, which file it is on the drive (to see links), when changed
 type Found = (u64, PathBuf, (u64, u64), i64);
-/// one of the files of a size: where, which file, when changed
-type OfSize = (PathBuf, (u64, u64), i64);
+/// one of the files of a size: where, when changed
+type OfSize = (PathBuf, i64);
 
 fn files_below(dir: &Path, stop: &AtomicBool, seen: &AtomicU64, missed: &AtomicU64, out: &mut Vec<Found>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -65,21 +65,20 @@ fn files_below(dir: &Path, stop: &AtomicBool, seen: &AtomicU64, missed: &AtomicU
     }
 }
 
-/// a file's first 64 KiB hashed (most different files differ there), or all of it
-fn hash(p: &Path, whole: bool) -> Option<[u8; 32]> {
-    hash_until(p, whole, &AtomicBool::new(false))
+/// a file's first 64 KiB hashed (most different files differ there), or all of it; given up when
+/// `stop` says so (Stop or the dialog closed: a big file wasn't read to its end (#92))
+fn hash_until(p: &Path, whole: bool, stop: &AtomicBool) -> Option<[u8; 32]> {
+    hash(p, whole, &|| if stop.load(Ordering::Relaxed) { Err("Stopped".into()) } else { Ok(()) }).ok().flatten()
 }
 
-/// …given up when `stop` is set (Stop or the dialog closed: a big file wasn't read to its end (#92))
-fn hash_until(p: &Path, whole: bool, stop: &AtomicBool) -> Option<[u8; 32]> {
-    let mut f = std::fs::File::open(p).ok()?;
+/// …asked before each piece whether to go on: None when it can't be read, an error when stopped
+fn hash(p: &Path, whole: bool, check: &dyn Fn() -> Result<(), String>) -> Result<Option<[u8; 32]>, String> {
+    let Ok(mut f) = std::fs::File::open(p) else { return Ok(None) };
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
-        if stop.load(Ordering::Relaxed) {
-            return None;
-        }
-        let n = f.read(&mut buf).ok()?;
+        check()?;
+        let Ok(n) = f.read(&mut buf) else { return Ok(None) };
         if n == 0 {
             break;
         }
@@ -88,15 +87,20 @@ fn hash_until(p: &Path, whole: bool, stop: &AtomicBool) -> Option<[u8; 32]> {
             break;
         }
     }
-    Some(h.finalize().into())
+    Ok(Some(h.finalize().into()))
 }
 
 /// a group's ticked copies looked at again just before they go: only the ones still the same,
 /// byte for byte, as a copy that stays (or, when every one is ticked, as each other) may go. A file
 /// saved over since the search may be the only one with those changes (#90). (the ones that may
-/// go, the ones that changed or can't be read)
-pub fn still_copies(files: &[PathBuf], ticked: &std::collections::HashSet<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let sums: Vec<(PathBuf, Option<[u8; 32]>)> = files.iter().map(|f| (f.clone(), std::fs::symlink_metadata(f).ok().filter(|m| m.is_file()).and_then(|_| hash(f, true)))).collect();
+/// go, the ones that changed or can't be read). `check`: asked between pieces of a file; its
+/// error (stopped) ends it, and it waits there while paused (#852)
+pub fn still_copies(files: &[PathBuf], ticked: &std::collections::HashSet<PathBuf>, check: &dyn Fn() -> Result<(), String>) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    let mut sums: Vec<(PathBuf, Option<[u8; 32]>)> = Vec::new();
+    for f in files {
+        let sum = if std::fs::symlink_metadata(f).is_ok_and(|m| m.is_file()) { hash(f, true, check)? } else { None };
+        sums.push((f.clone(), sum));
+    }
     let kept: Vec<[u8; 32]> = sums.iter().filter(|(f, _)| !ticked.contains(f)).filter_map(|(_, h)| *h).collect();
     let mut ok = Vec::new();
     let mut changed = Vec::new();
@@ -109,7 +113,7 @@ pub fn still_copies(files: &[PathBuf], ticked: &std::collections::HashSet<PathBu
         };
         if alike { ok.push(f.clone()) } else { changed.push(f.clone()) }
     }
-    (ok, changed)
+    Ok((ok, changed))
 }
 
 /// the copies in a folder, found in the background; `ctx` asked to draw again as it goes
@@ -128,11 +132,16 @@ fn copies_in(dir: &Path, me: &Hunt) -> Result<Vec<Copies>, String> {
     let mut all = Vec::new();
     files_below(dir, &me.stop, &me.seen, &me.missed, &mut all);
     // (the same size first: only those can be the same; one file linked twice isn't a copy)
+    // (what is seen already kept in a set: looked for through the list, thousands of files of one
+    // size took minutes (#851))
     let mut by_size: HashMap<u64, Vec<OfSize>> = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
     for (size, p, id, t) in all {
-        let v = by_size.entry(size).or_default();
-        if !v.iter().any(|x| x.1 == id) {
-            v.push((p, id, t));
+        if me.stop.load(Ordering::Relaxed) {
+            return Err("Stopped".into());
+        }
+        if seen.insert(id) {
+            by_size.entry(size).or_default().push((p, t));
         }
     }
     let maybe: Vec<(u64, Vec<OfSize>)> = by_size.into_iter().filter(|(_, v)| v.len() > 1).collect();
@@ -145,7 +154,7 @@ fn copies_in(dir: &Path, me: &Hunt) -> Result<Vec<Copies>, String> {
         }
         // (their beginnings, then (for the ones still alike, when they're bigger) all of them)
         let mut by_head: HashMap<[u8; 32], Vec<(PathBuf, i64)>> = HashMap::new();
-        for (p, _, t) in files {
+        for (p, t) in files {
             if me.stop.load(Ordering::Relaxed) {
                 return Err("Stopped".into());
             }
@@ -203,8 +212,13 @@ fn copy_like(p: &Path) -> bool {
 /// (the smallest past 300 made one "N more")
 #[derive(Clone, Debug)]
 pub struct Node {
+    /// as it is shown, and as it is called on the drive (not always text: shown, then opened by,
+    /// a name that isn't UTF-8 went nowhere (#850))
     pub name: String,
+    pub own: std::ffi::OsString,
     pub size: u64,
+    /// how many things in it, all the way down, couldn't be read: it is at least this big (#849)
+    pub unread: u64,
     pub dir: bool,
     /// the many small ones together
     pub rest: bool,
@@ -224,7 +238,7 @@ pub fn survey(dir: PathBuf, ctx: egui::Context) -> Arc<Survey> {
     std::thread::spawn(move || {
         let dev = std::fs::metadata(&dir).map(|m| m.dev()).unwrap_or(0);
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.to_string_lossy().into_owned());
-        let mut root = measure(&dir, name, dev, &me, &mut std::collections::HashSet::new());
+        let mut root = measure(&dir, name.into(), dev, &me, &mut std::collections::HashSet::new());
         root.dir = true;
         *me.got.lock().unwrap() = Some(root);
         ctx.request_repaint();
@@ -233,34 +247,45 @@ pub fn survey(dir: PathBuf, ctx: egui::Context) -> Arc<Survey> {
 }
 
 /// `linked`: the files with more than one name met so far, counted once (#93)
-fn measure(p: &Path, name: String, dev: u64, me: &Survey, linked: &mut std::collections::HashSet<u64>) -> Node {
+fn measure(p: &Path, own: std::ffi::OsString, dev: u64, me: &Survey, linked: &mut std::collections::HashSet<u64>) -> Node {
     let mut kids = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(p) {
-        for e in rd.flatten() {
-            if me.stop.load(Ordering::Relaxed) {
-                break;
-            }
-            let Ok(m) = e.metadata().or_else(|_| std::fs::symlink_metadata(e.path())) else { continue };
-            let Ok(m2) = std::fs::symlink_metadata(e.path()) else { continue };
-            let n = e.file_name().to_string_lossy().into_owned();
-            me.seen.fetch_add(1, Ordering::Relaxed);
-            if m2.is_dir() && m.dev() == dev {
-                kids.push(measure(&e.path(), n, dev, me, linked));
-            } else if m2.is_file() {
-                // (the room it takes, not how long it says it is: a sparse file takes little. One
-                // file with two names (hard links) takes its room once)
-                let size = if m2.nlink() > 1 && !linked.insert(m2.ino()) { 0 } else { m2.blocks() * 512 };
-                kids.push(Node { name: n, size, dir: false, rest: false, kids: Vec::new() });
+    let mut unread = 0;
+    match std::fs::read_dir(p) {
+        Err(_) => unread += 1,
+        Ok(rd) => {
+            for e in rd {
+                if me.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                // (gone since it was listed: not there to be counted)
+                let m = e.and_then(|e| Ok((e.file_name(), e.path(), std::fs::symlink_metadata(e.path())?)));
+                let (n, path, m) = match m {
+                    Ok(x) => x,
+                    Err(e) => {
+                        unread += (e.kind() != std::io::ErrorKind::NotFound) as u64;
+                        continue;
+                    }
+                };
+                me.seen.fetch_add(1, Ordering::Relaxed);
+                if m.is_dir() && m.dev() == dev {
+                    kids.push(measure(&path, n, dev, me, linked));
+                } else if m.is_file() {
+                    // (the room it takes, not how long it says it is: a sparse file takes little. One
+                    // file with two names (hard links) takes its room once)
+                    let size = if m.nlink() > 1 && !linked.insert(m.ino()) { 0 } else { m.blocks() * 512 };
+                    kids.push(Node { name: n.to_string_lossy().into_owned(), own: n, size, unread: 0, dir: false, rest: false, kids: Vec::new() });
+                }
             }
         }
     }
+    unread += kids.iter().map(|k| k.unread).sum::<u64>();
     kids.sort_by_key(|k| std::cmp::Reverse(k.size));
     if kids.len() > 300 {
         let more = kids.split_off(300);
-        kids.push(Node { name: format!("{} more", more.len()), size: more.iter().map(|k| k.size).sum(), dir: false, rest: true, kids: Vec::new() });
+        kids.push(Node { name: format!("{} more", more.len()), own: Default::default(), size: more.iter().map(|k| k.size).sum(), unread: more.iter().map(|k| k.unread).sum(), dir: false, rest: true, kids: Vec::new() });
     }
     let size = kids.iter().map(|k| k.size).sum::<u64>() + std::fs::symlink_metadata(p).map(|m| m.blocks() * 512).unwrap_or(0);
-    Node { name, size, dir: true, rest: false, kids }
+    Node { name: own.to_string_lossy().into_owned(), own, size, unread, dir: true, rest: false, kids }
 }
 
 /// boxes for these sizes (biggest first) filling `r`, each as near square as can be
@@ -362,6 +387,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// thousands of files of one size are told apart at once (#851)
+    #[test]
+    fn many_of_one_size() {
+        let d = std::env::temp_dir().join(format!("strata-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for i in 0..6000 {
+            std::fs::write(d.join(format!("{i}")), format!("{i:08}")).unwrap();
+        }
+        std::fs::write(d.join("copy"), "00000007").unwrap();
+        let h = hunt(d.clone(), egui::Context::default());
+        wait(&h.got);
+        let got = h.got.lock().unwrap().clone().unwrap().unwrap();
+        assert!(got.len() == 1 && got[0].files.len() == 2, "{got:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_folder_is_measured_and_mapped() {
         let d = std::env::temp_dir().join(format!("strata-space-{}", std::process::id()));
@@ -379,6 +421,20 @@ mod tests {
         assert!(root.kids[0].size >= 400_000 && root.kids[0].kids[0].name == "inner");
         assert_eq!(root.kids.len(), 301, "300 and the rest together");
         assert!(root.kids.last().unwrap().rest);
+        // (a name that isn't text, and a folder that can't be read (#849, #850))
+        use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+        let odd = std::ffi::OsStr::from_bytes(b"caf\xe9");
+        std::fs::create_dir_all(d.join("big").join(odd).join("shut")).unwrap();
+        std::fs::write(d.join("big").join(odd).join("b.bin"), vec![1u8; 900_000]).unwrap();
+        std::fs::set_permissions(d.join("big").join(odd).join("shut"), std::fs::Permissions::from_mode(0)).unwrap();
+        let s = survey(d.clone(), egui::Context::default());
+        wait(&s.got);
+        let root = s.got.lock().unwrap().clone().unwrap();
+        assert_eq!(root.kids[0].kids[0].own, odd);
+        if std::fs::read_dir(d.join("big").join(odd).join("shut")).is_err() {
+            assert_eq!((root.unread, root.kids[0].unread, root.kids[0].kids[0].unread, root.kids[1].unread), (1, 1, 1, 0));
+        }
+        std::fs::set_permissions(d.join("big").join(odd).join("shut"), std::fs::Permissions::from_mode(0o700)).unwrap();
         // the boxes fill the space, each as big as its share
         let r = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 400.0));
         let sizes = [50.0, 25.0, 12.5, 12.5];
@@ -409,19 +465,25 @@ mod still_tests {
         }
         let files = vec![a.clone(), b.clone(), c.clone()];
         let ticked: std::collections::HashSet<PathBuf> = [b.clone(), c.clone()].into_iter().collect();
-        assert_eq!(still_copies(&files, &ticked), (vec![b.clone(), c.clone()], vec![]));
+        assert_eq!(still_copies(&files, &ticked, &|| Ok(())).unwrap(), (vec![b.clone(), c.clone()], vec![]));
         std::fs::write(&c, "edited since").unwrap();
-        assert_eq!(still_copies(&files, &ticked), (vec![b.clone()], vec![c.clone()]));
+        assert_eq!(still_copies(&files, &ticked, &|| Ok(())).unwrap(), (vec![b.clone()], vec![c.clone()]));
         // (the one kept changed: none of the ticked is a copy of it now)
         std::fs::write(&c, "same").unwrap();
         std::fs::write(&a, "the kept one changed").unwrap();
-        assert_eq!(still_copies(&files, &ticked).0, Vec::<PathBuf>::new());
+        assert_eq!(still_copies(&files, &ticked, &|| Ok(())).unwrap().0, Vec::<PathBuf>::new());
         // (every one ticked: they go only while all the same)
         let all: std::collections::HashSet<PathBuf> = files.iter().cloned().collect();
         std::fs::write(&a, "same").unwrap();
-        assert_eq!(still_copies(&files, &all).0.len(), 3);
+        assert_eq!(still_copies(&files, &all, &|| Ok(())).unwrap().0.len(), 3);
         std::fs::remove_file(&b).unwrap();
-        assert_eq!(still_copies(&files, &all).0, Vec::<PathBuf>::new(), "one gone: none of them can be told the same, all kept");
+        assert_eq!(still_copies(&files, &all, &|| Ok(())).unwrap().0, Vec::<PathBuf>::new(), "one gone: none of them can be told the same, all kept");
+        // (stopped in the middle of a big one: nothing is said of any of them (#852))
+        std::fs::write(&a, vec![0u8; 1 << 20]).unwrap();
+        let asked = AtomicU64::new(0);
+        let stop = || if asked.fetch_add(1, Ordering::Relaxed) >= 3 { Err("Stopped".to_string()) } else { Ok(()) };
+        assert!(still_copies(&files, &ticked, &stop).is_err());
+        assert_eq!(asked.load(Ordering::Relaxed), 4, "heard inside the file");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

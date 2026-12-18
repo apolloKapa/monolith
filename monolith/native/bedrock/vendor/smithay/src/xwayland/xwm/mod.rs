@@ -203,6 +203,8 @@ mod atoms {
             _NET_WM_STATE_HIDDEN,
             _NET_WM_STATE_FULLSCREEN,
             _NET_WM_STATE_FOCUSED,
+            _NET_WM_STATE_ABOVE,
+            _NET_WM_USER_TIME,
             _NET_SUPPORTING_WM_CHECK,
             _XSETTINGS_SETTINGS,
 
@@ -344,6 +346,11 @@ pub trait XwmHandler {
     }
     /// Window requests to be unfullscreened.
     fn unfullscreen_request(&mut self, xwm: XwmId, window: X11Surface) {
+        let _ = (xwm, window);
+    }
+    /// (Bedrock) Window asked to be kept over the others, or no longer (`_NET_WM_STATE_ABOVE`;
+    /// already in its state, see [`X11Surface::is_above`])
+    fn above_changed(&mut self, xwm: XwmId, window: X11Surface) {
         let _ = (xwm, window);
     }
     /// Window requests to be minimized.
@@ -813,6 +820,8 @@ impl X11Wm {
                 atoms._NET_WM_STATE_FULLSCREEN,
                 atoms._NET_WM_STATE_MODAL,
                 atoms._NET_WM_STATE_FOCUSED,
+                atoms._NET_WM_STATE_ABOVE,
+                atoms._NET_WM_USER_TIME,
                 atoms._NET_ACTIVE_WINDOW,
                 atoms._NET_WM_MOVERESIZE,
                 atoms._NET_CLIENT_LIST,
@@ -1710,6 +1719,18 @@ where
                             conn.destroy_window(frame)?;
                         }
                     }
+                    // (Bedrock: said to be withdrawn, as ICCCM has it. It went on saying "normal":
+                    // Wine waits for this word before it maps a window again, so one it had
+                    // hidden (a game's pop-up, a bar gone off the screen) never came back)
+                    if !surface.is_override_redirect() {
+                        conn.change_property32(
+                            PropMode::REPLACE,
+                            n.window,
+                            xwm.atoms.WM_STATE,
+                            xwm.atoms.WM_STATE,
+                            &[0u32 /*WithdrawnState*/, 0 /*WINDOW_NONE*/],
+                        )?;
+                    }
                 }
                 drop(_guard);
                 state.unmapped_window(xwm_id, surface.clone());
@@ -2401,6 +2422,18 @@ where
                                         }
                                     }
                                     _ => {}
+                                }
+                            }
+                            // (Bedrock: kept over the others; it was dropped, and never known)
+                            actions if actions.contains(&xwm.atoms._NET_WM_STATE_ABOVE) => {
+                                let on = match data[0] {
+                                    0 => false,
+                                    1 => true,
+                                    _ => !surface.is_above(),
+                                };
+                                if on != surface.is_above() {
+                                    surface.set_above(on)?;
+                                    state.above_changed(xwm_id, surface)
                                 }
                             }
                             _ => {}

@@ -139,7 +139,7 @@ pub fn clock(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     dots_as(pm, &hm, (w - bw) / 2.0, if show_date { pad } else { (h - bh) / 2.0 }, cell, cd.ink, if opt_on(n.o, "offDots", true) { cd.off } else { Color::TRANSPARENT }, Some(0));
     if show_date {
         let d = crate::wfaces::today();
-        let day = format!("{} {} {}", &crate::wfaces::DAYS[d.wday][..3], d.mday, &crate::wfaces::MONTHS[d.mon][..3]).to_uppercase();
+        let day = format!("{} {} {}", crate::wfaces::day3(d.wday), d.mday, crate::wfaces::month3(d.mon)).to_uppercase();
         let c2 = (cell * 0.42).min(fit_cell(&day, w - 2.0 * pad, h * 0.16));
         dots(pm, &day, (w - text_w(&day, c2)) / 2.0, h - pad * 0.9 - (7.0 * c2).ceil(), c2, cd.dim, Color::TRANSPARENT);
     }
@@ -153,13 +153,13 @@ pub fn date(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now
     let cd = card(p, pm, w, h, s, n);
     let pad = w.min(h) * 0.14;
     let d = crate::wfaces::today();
-    let (wd, num) = (crate::wfaces::DAYS[d.wday][..3].to_uppercase(), d.mday.to_string());
+    let (wd, num) = (crate::wfaces::day3(d.wday).to_uppercase(), d.mday.to_string());
     let cell = fit_cell(&wd, (w - 2.0 * pad) * 0.6, (h - 2.0 * pad) * 0.62);
     let (w1, w2) = (text_w(&wd, cell), text_w(&num, cell));
     let x = (w - (w1 + cell * 2.0 + w2)) / 2.0;
     dots(pm, &wd, x, pad, cell, cd.ink, cd.off);
     dots(pm, &num, x + w1 + cell * 2.0, pad, cell, cd.accent, Color::TRANSPARENT);
-    let my = format!("{} {}", crate::wfaces::MONTHS[d.mon], d.year).to_uppercase();
+    let my = format!("{} {}", crate::wfaces::month(d.mon), d.year).to_uppercase();
     let c2 = (cell * 0.4).min(fit_cell(&my, w - 2.0 * pad, h * 0.16));
     dots(pm, &my, (w - text_w(&my, c2)) / 2.0, h - pad * 0.8 - (7.0 * c2).ceil(), c2, cd.dim, Color::TRANSPARENT);
 }

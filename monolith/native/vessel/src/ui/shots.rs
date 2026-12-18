@@ -219,6 +219,28 @@ impl Bench<'_> {
         self.app.borrow_mut().remove(&first);
         self.shot(&format!("{look}-6-dialog"));
         self.app.borrow_mut().dialogs.clear();
+        // (the questions about a folder that's added, a picture for one of two with the same name, and files a
+        // move left)
+        let games = self.app.borrow().s.games_root.clone();
+        self.app.borrow_mut().import_folder(&join(&games, "Hollow Peak"));
+        self.shot(&format!("{look}-6b-folder"));
+        self.app.borrow_mut().dialogs.clear();
+        {
+            let mut a = self.app.borrow_mut();
+            a.entries[1].name = a.entries[0].name.clone();
+            a.entries[1].exe = join(&games, "Hollow Peak Demo/HollowPeak.exe");
+            a.ask_cover("/x/picture.png", Some(&first));
+        }
+        self.shot(&format!("{look}-6c-cover"));
+        {
+            let mut a = self.app.borrow_mut();
+            a.dialogs.clear();
+            a.reload();
+            let left = ["saves/slot1.sav", "log.txt"].map(|f| format!("/media/old/Hollow Peak/{f}"));
+            a.dialogs.push(stayed_behind("/media/old/Hollow Peak", &join(&games, "Hollow Peak"), &left));
+        }
+        self.shot(&format!("{look}-6d-stayed"));
+        self.app.borrow_mut().dialogs.clear();
         self.wait(100);
     }
 }
@@ -253,7 +275,7 @@ fn shots() {
     let wanted = |name: &str| only.is_empty() || only.split(',').any(|o| name.starts_with(o));
     no_monolith(&home);
     let exe = library(&home);
-    store::save_settings(&[("look", "auto".into()), ("round_follow", true.into()), ("roundness", 12.into()), ("theme", "Midnight".into()), ("accent", "".into())]);
+    store::save_settings(&[("look", "auto".into()), ("round_follow", true.into()), ("roundness", 12.into()), ("theme", "Midnight".into()), ("accent", "".into())]).unwrap();
     let mut b = Bench::new(&out);
     b.wait(600);
 
@@ -267,12 +289,12 @@ fn shots() {
         b.screens("none-light");
         b.app.borrow_mut().set("theme", "Midnight");
         for (name, v) in [("none-own-square", 0), ("none-own-round", 28)] {
-            store::save_settings(&[("roundness", v.into())]);
+            store::save_settings(&[("roundness", v.into())]).unwrap();
             b.app.borrow_mut().reload();
             b.taken_up(name);
             b.screens(name);
         }
-        store::save_settings(&[("roundness", 12.into())]);
+        store::save_settings(&[("roundness", 12.into())]).unwrap();
         b.app.borrow_mut().reload();
         b.taken_up("Vessel's usual corners");
     }
@@ -343,13 +365,13 @@ fn shots() {
     // Monolith is here, Vessel keeps its own: its theme and its corners, as without Monolith
     if wanted("own") {
         monolith(&home, "\"style\":\"terminal\",\"radius\":12", false, None);
-        store::save_settings(&[("look", "own".into()), ("round_follow", false.into())]);
+        store::save_settings(&[("look", "own".into()), ("round_follow", false.into())]).unwrap();
         b.app.borrow_mut().reload();
         b.wait(1200);
         b.taken_up("Vessel's own beside Monolith");
         assert!(b.app.borrow().look.monolith && !b.app.borrow().t.shell && !b.app.borrow().t.square());
         b.screens("own-beside-monolith");
-        store::save_settings(&[("look", "auto".into()), ("round_follow", true.into())]);
+        store::save_settings(&[("look", "auto".into()), ("round_follow", true.into())]).unwrap();
     }
     no_monolith(&home);
 }

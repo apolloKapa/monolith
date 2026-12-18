@@ -195,8 +195,10 @@ pub fn mount(device: &str) -> Result<PathBuf, String> {
                 continue;
             }
             if tool == "go-mtpfs" {
-                // (it stays running while mounted: started on its own)
-                let _ = Command::new(tool).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                // (it stays running while mounted: started on its own, and waited for when it
+                // ends: unmounted, it stayed in the list of programs as a dead one until Strata
+                // was closed (#58))
+                let _ = util::spawn_detached(Command::new(tool).args(&args));
             } else {
                 let o = quiet(Command::new(tool).args(&args))?;
                 if !o.status.success() {

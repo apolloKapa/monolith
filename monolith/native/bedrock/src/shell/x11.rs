@@ -69,6 +69,10 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         let wants_full = window.is_fullscreen();
         let window = WindowElement(Window::new_x11_window(window));
         window.set_ssd(false);
+        // (a game's bar or pop-up that places itself: not the layout's)
+        if self.sat_add(&window) {
+            return;
+        }
         self.wm_add(window.clone());
         if wants_full {
             self.wm_set_fullscreen(&window, true);
@@ -80,13 +84,21 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         if matches!(property, P::NormalHints | P::WindowType | P::TransientFor) {
             self.wm_x11_hints(&window);
         }
-        // (a new title: the bar and Alt+Tab told (#45))
-        if matches!(property, P::Title) {
+        // (it says only now that it never wants the keys)
+        if matches!(property, P::UserTime | P::MotifHints) && window.refuses_keys() && window.is_above() {
+            self.sat_turned(&window);
+        }
+        // (a new title: the bar and Alt+Tab told (#45); a new class, the app's name, too (#930))
+        if matches!(property, P::Title | P::Class) {
             self.wm.ipc_dirty = true;
             if let Some(e) = self.wm.windows.values().find(|e| e.0.x11_surface() == Some(&window)).cloned() {
                 self.wm_title_changed(&e);
             }
         }
+    }
+
+    fn above_changed(&mut self, _xwm: XwmId, window: X11Surface) {
+        self.sat_turned(&window);
     }
 
     fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
@@ -111,7 +123,9 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             .find(|e| matches!(e.0.x11_surface(), Some(w) if w == &window))
             .cloned();
         let managed = self.wm.windows.values().find(|e| matches!(e.0.x11_surface(), Some(w) if w == &window)).cloned();
-        if let Some(elem) = managed {
+        if self.sat_remove(&window) {
+            // (not the layout's: nothing to close up)
+        } else if let Some(elem) = managed {
             self.wm_remove(&elem);
         } else if let Some(elem) = maybe {
             self.space.unmap_elem(&elem)
@@ -153,12 +167,19 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         &mut self,
         _xwm: XwmId,
         window: X11Surface,
-        _x: Option<i32>,
-        _y: Option<i32>,
+        ax: Option<i32>,
+        ay: Option<i32>,
         w: Option<u32>,
         h: Option<u32>,
         _reorder: Option<Reorder>,
     ) {
+        // (a game's own bar or pop-up, moved along with its window)
+        if self.sat_moves(&window, (ax, ay), (w, h)) {
+            return;
+        }
+        if self.wm_x11_own_place(&window, ax, ay, w, h) {
+            return;
+        }
         // (a window the layout sizes (a tile, fullscreen, maximised): it stays as the layout has
         // it, and is told so again. It was given whatever size it asked for, so a game that
         // asked for its resolution's size sat that big in a corner of its tile or of the screen,
@@ -195,6 +216,11 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         else {
             return;
         };
+        // (held by the pointer, or one that places itself: where it is now is known already, and this
+        // may be word of a place it has left since)
+        if elem.decoration_state().held || self.is_sat(&elem) {
+            return;
+        }
         // (a window with Bedrock's title bar: its own part is told to sit under the bar, and the
         // whole is mapped from the bar's top; it went down by a bar each time (#529))
         let bar = if self.wm.windows.contains_key(&crate::wm::win_id(&elem)) { crate::desk::bar_h(&elem) } else { 0 };

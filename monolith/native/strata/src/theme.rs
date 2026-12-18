@@ -217,6 +217,8 @@ pub fn shell_style(id: &str) -> serde_json::Value {
         let Ok(t) = std::fs::read_to_string(d.join("core/styles.js")) else { continue };
         let Some(start) = t.find("var list") else { continue };
         let (Some(i), Some(j)) = (t[start..].find('[').map(|i| i + start), t.rfind(']')) else { continue };
+        // (a file cut short: its last ] can come before the list's [)
+        if j < i { continue; }
         let list: Vec<serde_json::Value> = serde_json::from_str(&t[i..=j]).unwrap_or_default();
         if let Some(s) = list.into_iter().find(|s| s["id"].as_str() == Some(id)) {
             return s;
@@ -465,7 +467,8 @@ fn wal() -> Option<Theme> {
 }
 
 pub fn gsetting(key: &str) -> Option<String> {
-    let o = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", key]).stderr(std::process::Stdio::null()).output().ok()?;
+    // (a settings service that is stuck never answers: asked for three seconds at most)
+    let o = crate::util::output_within(std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", key]).stderr(std::process::Stdio::null()), std::time::Duration::from_secs(3))?;
     let s = String::from_utf8_lossy(&o.stdout).trim().trim_matches('\'').to_string();
     (o.status.success() && !s.is_empty()).then_some(s)
 }

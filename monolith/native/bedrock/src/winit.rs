@@ -94,8 +94,9 @@ impl Backend for WinitData {
         state: &mut AnvilState<WinitData>,
         output: &Output,
         pointer: Option<crate::screencopy::PointerShot>,
-    ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String> {
-        crate::screencopy::capture_gles(state.backend_data.backend.renderer(), &state.space, output, pointer)
+        into: &mut dyn FnMut(&[u8], smithay::utils::Size<i32, smithay::utils::Buffer>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        crate::screencopy::capture_gles(state.backend_data.backend.renderer(), &state.space, output, pointer, into)
     }
     fn capture_changed(
         state: &mut AnvilState<WinitData>,
@@ -592,11 +593,13 @@ pub fn run_winit() {
             state.popups.cleanup();
             let now = state.scene_sig();
             crate::redraw::loop_stats(own.elapsed());
-            if crate::redraw::take() || moving || now != scene {
+            let busy = crate::redraw::take() || moving || now != scene;
+            if busy {
                 scene = now;
                 resting = false;
             }
             display_handle.flush_clients().unwrap();
+            crate::mem::tick(busy);
         }
         // (BEDROCK_REDRAW_LOG: passes per 5 s in the log, to measure resting)
         if std::env::var_os("BEDROCK_REDRAW_LOG").is_some() && pass_log.elapsed() >= Duration::from_secs(5) {

@@ -156,6 +156,12 @@ pub fn rows() -> Vec<&'static Row> {
                 put(Some(choice("bar.ws.labels", "numbers", "format_list_numbered", "Labels", "What each workspace is called on the switcher", LABELS4)));
                 put(Some(make(Row { page: "BarLayout", key: "bar.ws.font", def: Lit::S(""), icon: "font_download", title: "Label font", desc: "Just for the workspace labels", ctl: Ctl::DynChoice("fonts-own"), show: Show::Always })));
             }
+            // (the marks' corners, every style's but the stars and stockings; and lines between them)
+            if !matches!(b["workspaces"].as_str().unwrap_or(crate::island::ws_default()), "stars" | "stockings") {
+                put(Some(toggle("bar.ws.ownRound", false, "rounded_corner", "Your own corners", "Off: each style's own. On: as square or round as you set it below")));
+                if b["ws"]["ownRound"].as_bool() == Some(true) { put(Some(number("bar.ws.round", 50.0, 0.0, 100.0, "%", "rounded_corner", "How round", "0 %: square, 100 %: round"))); }
+            }
+            put(Some(toggle("bar.ws.dividers", false, "view_column", "Lines between them", "A thin line between each workspace")));
             put(Some(toggle("bar.ws.hideEmpty", false, "filter_alt", "Hide empty workspaces", "Only the ones with windows, and the one you're on")));
             put(Some(toggle("bar.ws.scroll", true, "mouse", "Scroll to switch", "The wheel over the workspaces goes to the next or previous one")));
             put(have("bar.ws.gap"));
@@ -255,10 +261,32 @@ pub struct ZDrag { pub key: String, pub from: usize, pub index: usize, pub at: (
 #[derive(Clone, Debug, Default)]
 pub struct ZBox { pub zone: usize, pub rect: [f32; 4], pub chips: Vec<[f32; 4]> }
 
+/// a module on the bar as its kind: a second or third of one is kept as "power#2", "power#3"
+pub fn kind_of(id: &str) -> &str { id.split('#').next().unwrap_or(id) }
+/// which of its kind it is (1 the first)
+fn copy_of(id: &str) -> usize { id.split_once('#').and_then(|x| x.1.parse().ok()).unwrap_or(1) }
+/// the kinds there's only one of on the bar (the tray's apps, the taskbar and its start button)
+const ONE_ONLY: &[&str] = &["tray", "taskbar", "start"];
+/// a new one of a kind: its own name, the kind's own while there's none of it yet
+fn fresh_id(z: &[Vec<String>], kind: &str) -> String {
+    let used = |id: &str| z.iter().flatten().any(|m| m == id);
+    if !used(kind) { return kind.to_string(); }
+    (2..).map(|n| format!("{kind}#{n}")).find(|id| !used(id)).unwrap_or_else(|| kind.to_string())
+}
+/// what's offered to add: every module (as many of each as you like), but the ones there's only
+/// one of once it's on the bar
+fn pool(z: &[Vec<String>]) -> Vec<String> {
+    MODS.iter().filter(|m| !ONE_ONLY.contains(&m.0) || !z.iter().flatten().any(|u| kind_of(u) == m.0)).map(|m| m.0.to_string()).collect()
+}
 /// a module's own number, for what moves of its chip
-fn mod_n(id: &str) -> usize { MODS.iter().position(|m| m.0 == id).unwrap_or(MODS.len()) }
-fn mod_name(id: &str) -> (&'static str, &'static str) { MODS.iter().find(|m| m.0 == id).map(|m| (m.1, m.2)).unwrap_or(("?", "help")) }
-fn chip_w(p: &mut Painter, id: &str, s: f32) -> f32 { p.width(mod_name(id).0, 12.0 * s) / s + 17.0 + 6.0 + 24.0 }
+fn mod_n(id: &str) -> usize { MODS.iter().position(|m| m.0 == kind_of(id)).unwrap_or(MODS.len()) + 64 * (copy_of(id) - 1) }
+fn mod_name(id: &str) -> (&'static str, &'static str) { MODS.iter().find(|m| m.0 == kind_of(id)).map(|m| (m.1, m.2)).unwrap_or(("?", "help")) }
+/// its chip's words: its name, and which one it is when there's more than one
+fn chip_label(id: &str) -> String {
+    let name = crate::i18n::tr(mod_name(id).0).to_string();
+    match copy_of(id) { 1 => name, n => format!("{name} {n}") }
+}
+fn chip_w(p: &mut Painter, id: &str, s: f32) -> f32 { p.width(&chip_label(id), 12.0 * s) / s + 17.0 + 6.0 + 24.0 }
 
 /// chips laid out in rows inside `w`: their places (from 0, 0), and how tall the rows are
 fn flow(widths: &[f32], w: f32, gap: f32, row_h: f32) -> (Vec<(f32, f32)>, f32) {
@@ -275,8 +303,7 @@ fn flow(widths: &[f32], w: f32, gap: f32, row_h: f32) -> (Vec<(f32, f32)>, f32) 
 /// where everything in the editor goes, from (0, 0), `w` wide: each zone's box and chips, and how tall it all is
 fn layout(p: &mut Painter, v: &Value, w: f32, s: f32) -> (Vec<ZBox>, f32) {
     let z = zones(v);
-    let used: Vec<&String> = z.iter().flatten().collect();
-    let unused: Vec<String> = MODS.iter().filter(|m| !used.iter().any(|u| u.as_str() == m.0)).map(|m| m.0.to_string()).collect();
+    let unused = pool(&z);
     let mut boxes = Vec::new();
     let zone_box = |p: &mut Painter, zi: usize, list: &[String], x: f32, y: f32, zw: f32, min_h: f32| -> (ZBox, f32) {
         let ws: Vec<f32> = list.iter().map(|m| chip_w(p, m, s).min(zw - 16.0)).collect();
@@ -337,8 +364,7 @@ fn zone_list(v: &Value, zi: usize) -> Vec<String> {
     }
     let z = zones(v);
     if zi < 8 { return z[zi].clone(); }
-    let used: Vec<&String> = z.iter().flatten().collect();
-    MODS.iter().filter(|m| !used.iter().any(|u| u.as_str() == m.0)).map(|m| m.0.to_string()).collect()
+    pool(&z)
 }
 
 /// a chip pressed: maybe the start of a drag
@@ -366,23 +392,29 @@ pub fn zone_release(st: &mut Prefs) -> crate::prefs::Do {
     if d.from >= 40 { return crate::edgepage::release(st, d); }
     if d.from >= 30 { return tray_release(st, d); }
     if d.from >= 20 { return menu_release(st, d); }
-    // (let go: its chip glides to its place from where the pointer left it)
-    if d.moved {
-        if let Some(first) = st.zgeo.first() {
-            let (ox, oy) = (first.rect[0], first.rect[1] - 34.0);
-            let w = st.zgeo.iter().find(|b| b.zone == d.from).and_then(|b| b.chips.get(d.index)).map_or(100.0, |c| c[2]);
-            st.motion.set(crate::draw::mid("chipx", mod_n(&d.key)), d.at.0 - w / 2.0 - ox);
-            st.motion.set(crate::draw::mid("chipy", mod_n(&d.key)), d.at.1 - 18.0 - oy);
-            st.motion.set(crate::draw::mid("chipghost", mod_n(&d.key)), 0.0);
-        }
-    }
     if !d.moved {
-        return if TABS.iter().any(|t| t.0 == d.key) { Do::Write("settings.barModuleTab", d.key.into()) } else { Do::Nothing };
+        let kind = kind_of(&d.key);
+        return if TABS.iter().any(|t| t.0 == kind) { Do::Write("settings.barModuleTab", kind.into()) } else { Do::Nothing };
     }
     let mut z = zones(&st.v);
     let mut free_at = get(&st.v, "bar.freeAt").as_object().cloned().unwrap_or_default();
     let target = zone_at(st, d.at.0, d.at.1).cloned();
     if d.from < 8 && d.index < z[d.from].len() { z[d.from].remove(d.index); }
+    // (taken from the box of all of them: a new one, its own name if there's one of it already)
+    let key = if d.from == 8 { fresh_id(&z, &d.key) } else { d.key.clone() };
+    if target.as_ref().is_none_or(|b| b.zone >= 8) && d.from == 7 { free_at.remove(&d.key); }
+    // (let go: its chip glides to its place from where the pointer left it)
+    let key = &key;
+    {
+        if let Some(first) = st.zgeo.first() {
+            let (ox, oy) = (first.rect[0], first.rect[1] - 34.0);
+            let w = st.zgeo.iter().find(|b| b.zone == d.from).and_then(|b| b.chips.get(d.index)).map_or(100.0, |c| c[2]);
+            st.motion.set(crate::draw::mid("chipx", mod_n(&key)), d.at.0 - w / 2.0 - ox);
+            st.motion.set(crate::draw::mid("chipy", mod_n(&key)), d.at.1 - 18.0 - oy);
+            st.motion.set(crate::draw::mid("chipghost", mod_n(&key)), 0.0);
+        }
+    }
+    let d = ZDrag { key: key.clone(), ..d };
     match &target {
         Some(b) if b.zone == 7 => {
             z[7].push(d.key.clone());
@@ -578,7 +610,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             st.zgeo.retain(|b| b.zone >= 30);
             st.zgeo.extend(boxes.iter().map(|b| ZBox { zone: b.zone, rect: [b.rect[0] + x, b.rect[1] + y, b.rect[2], b.rect[3]], chips: b.chips.iter().map(|c| [c[0] + x, c[1] + y, c[2], c[3]]).collect() }));
             if let Some(pm) = pm.as_deref_mut() {
-                for (i, l) in wrap(p, "Drag the modules where you want them on the bar. Drag one off the bar to take it away, or from below onto the bar to add it. Click one to see its settings.", 11.0 * s, w * s).iter().enumerate() {
+                for (i, l) in wrap(p, "Drag the modules where you want them on the bar. Drag one off the bar to take it away, or from below onto the bar to add it (the same one twice or more: two power buttons, three visualisers). Click one to see its settings.", 11.0 * s, w * s).iter().enumerate() {
                     p.text_k(pm, l, x * s, (y + 8.0 + i as f32 * 15.0) * s, 11.0 * s, t.sub, 0);
                 }
                 // (the bar itself, behind its five zones)
@@ -597,7 +629,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     edged(pm, bx, by, bw, bh, 14.0, crate::draw::lerp(t.container, crate::draw::lerp(t.container, t.accent, 0.14), hk), 1.0 + hk, crate::draw::lerp(t.ring, t.accent, hk), s);
                     let label = match b.zone { 0 => "Outside the bar, left", 6 => "Outside the bar, right", 1 => "Left", 3 => "Middle", 5 => "Right", 2 | 4 => "Between",
                         7 => "Anywhere along the bar: drop a module where you want it, drag it along to move it",
-                        _ => if dragging.as_ref().is_some_and(|d| d.from != 8) { "Drop here to take it off the bar" } else { "Not on the bar (drag onto it to add)" } };
+                        _ => if dragging.as_ref().is_some_and(|d| d.from != 8) { "Drop here to take it off the bar" } else { "All modules: drag one onto the bar to add it, as many of each as you like" } };
                     p.text_k(pm, label, (bx + 12.0) * s, (by + if b.zone == 8 { 16.0 } else { 13.0 }) * s, 10.0 * s, t.sub, 0);
                     if b.zone == 7 {
                         // the track, with marks at its quarters
@@ -617,7 +649,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     if let Some(pm) = pm.as_deref_mut() {
                         // (put somewhere else, or the ones beside it making room: it glides there,
                         // a touch past and back; its place in the editor, so scrolling the page moves it at once)
-                        let n = mod_n(id);
+                        // (the box of all of them has its own: the same module's on the bar too)
+                        let n = mod_n(id) + if b.zone == 8 { 5000 } else { 0 };
                         cx = x + st.motion.to(crate::draw::mid("chipx", n), c[0], 380.0, crate::draw::SPRINGY);
                         cy = y + st.motion.to(crate::draw::mid("chipy", n), c[1], 380.0, crate::draw::SPRINGY);
                         // (the one being carried: left faint where it was; under the pointer: lit)
@@ -626,9 +659,9 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                         let hk = st.motion.to(crate::draw::mid("chiphov", n), hov as u8 as f32, 160.0, crate::draw::OUT_CUBIC);
                         let base = if b.zone == 8 { t.control } else { t.high };
                         edged(pm, cx, cy, cw, 36.0, 10.0, alpha(crate::draw::lerp(base, crate::draw::lerp(t.high, t.text, 0.08), hk), a), 1.0, alpha(t.ring, a), s);
-                        let (name, icon) = mod_name(id);
+                        let icon = mod_name(id).1;
                         glyph_f(p, pm, icon, cx + 12.0 + 8.5, cy + 18.0, 17.0, alpha(t.accent, a), s, false);
-                        let mut label = name.to_string();
+                        let mut label = chip_label(id);
                         let room = (cw - 12.0 - 23.0 - 10.0) * s;
                         label = p.fit(&label, 12.0 * s, 0, room);
                         p.text_k(pm, &label, (cx + 12.0 + 23.0) * s, (cy + 18.0) * s, 12.0 * s, alpha(t.text, a), 0);
@@ -1103,5 +1136,25 @@ mod tile_tests {
         }
         assert_eq!(ws_tile(&serde_json::json!({ "workspaces": "numbers", "ws": { "labels": "small" } })), "letters");
         assert_eq!(ws_tile(&serde_json::json!({ "workspaces": "numbers" })), "numbers");
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[test]
+    fn a_module_can_be_on_the_bar_more_than_once() {
+        let z = vec![vec!["power".to_string(), "visualizer".into()], vec!["visualizer#2".into(), "tray".into()]];
+        assert_eq!(fresh_id(&z, "power"), "power#2");
+        assert_eq!(fresh_id(&z, "visualizer"), "visualizer#3");
+        assert_eq!(fresh_id(&z, "clock"), "clock");
+        // (the first one gone: the next one new takes its kind's own name again)
+        assert_eq!(fresh_id(&[vec!["power#2".to_string()]], "power"), "power");
+        let p = pool(&z);
+        assert!(p.iter().any(|m| m == "power") && p.iter().any(|m| m == "visualizer"));
+        assert!(!p.iter().any(|m| m == "tray"));
+        assert_eq!((kind_of("visualizer#3"), copy_of("visualizer#3"), copy_of("power")), ("visualizer", 3, 1));
+        assert_ne!(mod_n("power"), mod_n("power#2"));
     }
 }

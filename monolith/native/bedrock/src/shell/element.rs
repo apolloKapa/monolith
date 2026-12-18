@@ -369,7 +369,7 @@ impl<BackendData: Backend> TouchTarget<AnvilState<BackendData>> for SSD {
         _data: &mut AnvilState<BackendData>,
         _seq: Serial,
     ) {
-        self.0.decoration_state().header_bar.touch = None;
+        self.0.decoration_state().header_bar.touch_cancelled();
     }
 
     fn shape(

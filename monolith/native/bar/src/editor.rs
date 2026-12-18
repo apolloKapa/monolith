@@ -20,7 +20,7 @@ const TOOLS: [(Tool, &str); 10] = [(Tool::Pen, "draw"), (Tool::Hl, "ink_highligh
 
 /// something drawn: its points in the picture's pixels (a pen's all of them; two for the rest; a
 /// text's or a step's place), its colour and width
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Shape { pub t: Tool, pub c: (u8, u8, u8), pub s: f32, pub pts: Vec<f32>, pub text: String, pub n: u32 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -54,6 +54,10 @@ pub struct Editor {
     pub editing: Option<usize>,
     pub hover: Option<Hit>,
     pub busy: bool,
+    /// which editor this is: a save's answer is for the one that asked (#842)
+    pub id: u64,
+    /// what the save on its way has (None: none is): drawn on since, it isn't all of it (#843)
+    sent: Option<Past>,
     /// how the picture sits in the window: its scale, its top-left corner (logical)
     view: (f32, f32, f32),
 }
@@ -68,13 +72,30 @@ fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a)
 
 impl Editor {
     pub fn new(file: &str, out: &str) -> Option<Editor> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let img = crate::wall::decode(&std::path::PathBuf::from(file))?;
         Some(Editor { file: file.to_string(), out: out.to_string(), img, shown: None, shapes: Vec::new(), past: Vec::new(), future: Vec::new(), crop: None, tool: Tool::Arrow, colour: 0, size: 1,
-            drawing: None, editing: None, hover: None, busy: false, view: (1.0, 0.0, 0.0) })
+            drawing: None, editing: None, hover: None, busy: false, id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), sent: None, view: (1.0, 0.0, 0.0) })
     }
 
-    /// anything drawn, cropped or undone since it opened: work that would be lost
-    pub fn changed(&self) -> bool { !self.shapes.is_empty() || self.crop.is_some() || !self.past.is_empty() }
+    /// anything drawn, cropped or undone since it opened (what Redo would bring back too, and a
+    /// shape being drawn (#845)): work that would be lost
+    pub fn changed(&self) -> bool { !self.shapes.is_empty() || self.crop.is_some() || !self.past.is_empty() || !self.future.is_empty() || self.drawing.is_some() }
+
+    /// its picture on its way to the disk
+    pub fn saving(&mut self) { self.busy = true; self.sent = Some((self.shapes.clone(), self.crop)); }
+    /// the answer: saved there, or not. True: all of it is saved, it can close
+    pub fn saved(&mut self, to: Option<&str>) -> bool {
+        self.busy = false;
+        let sent = self.sent.take();
+        let Some(to) = to else { return false };
+        // (its own file from now on: the next Save goes over that one)
+        self.file = to.to_string();
+        self.out = to.to_string();
+        self.drawing.is_none() && self.editing.is_none() && sent.is_some_and(|(s, c)| s == self.shapes && c == self.crop)
+    }
+    /// Save goes over the picture it opened (a saved shot edited), not to a new file
+    pub fn over(&self) -> bool { self.file == self.out }
 
     /// a picture wider than 1920 gets thicker lines and bigger text, so they look the same
     fn unit(&self) -> f32 { (self.img.width() as f32 / 1920.0).max(1.0) }
@@ -426,5 +447,43 @@ fn pixelate(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, block: f32) {
             bx = ex;
         }
         by = ey;
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    fn open() -> Editor {
+        let f = std::env::temp_dir().join(format!("monolith-editor-test-{}-{:?}.png", std::process::id(), std::thread::current().id()));
+        Pixmap::new(200, 100).unwrap().save_png(&f).unwrap();
+        let e = Editor::new(&f.to_string_lossy(), "/x/new.png").unwrap();
+        let _ = std::fs::remove_file(&f);
+        e
+    }
+    fn arrow(e: &mut Editor) { e.press(Hit::Stage, 10.0, 10.0); e.drag(90.0, 60.0); e.release(); }
+
+    #[test]
+    fn what_is_drawn_while_saving_is_not_lost() {
+        let mut e = open();
+        arrow(&mut e);
+        e.saving();
+        assert!(e.saved(Some("/x/new.png")), "nothing new: closes");
+        arrow(&mut e);
+        e.saving();
+        arrow(&mut e);
+        assert!(!e.saved(Some("/x/new (2).png")), "one arrow more: stays");
+        assert!(!e.busy && e.over() && e.out == "/x/new (2).png");
+        e.saving();
+        assert!(!e.saved(None), "not saved: stays");
+        assert_ne!(open().id, e.id);
+    }
+
+    #[test]
+    fn what_redo_brings_back_is_work_too() {
+        let mut e = open();
+        assert!(!e.changed());
+        arrow(&mut e);
+        e.undo();
+        assert!(e.shapes.is_empty() && e.changed());
     }
 }

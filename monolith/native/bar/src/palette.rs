@@ -83,7 +83,7 @@ mod danger_tests {
 
 fn hex(s: &str) -> Option<(u8, u8, u8)> {
     let s = s.trim_start_matches('#');
-    if s.len() < 6 { return None; }
+    if s.len() < 6 || !s.is_ascii() { return None; }
     Some((u8::from_str_radix(&s[0..2], 16).ok()?, u8::from_str_radix(&s[2..4], 16).ok()?, u8::from_str_radix(&s[4..6], 16).ok()?))
 }
 

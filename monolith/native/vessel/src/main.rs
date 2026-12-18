@@ -117,11 +117,33 @@ fn cli_launch(eid: &str) -> i32 {
             return 1;
         }
     };
-    let start = util::now();
+    // (on a clock that only runs forward: setting the PC's clock mid-game added or took hours, #919)
+    let start = std::time::Instant::now();
     launcher::note_started(&e);
     let code = wait_child(child);
-    store::add_playtime(eid, util::now() - start);
+    save_playtime(&e, start.elapsed().as_secs_f64());
     code
+}
+
+/// counts what was played from a menu shortcut. A library that can't be written just then is tried a few
+/// more times; after that it's said where it is seen, not only on a terminal nobody looks at (#920)
+fn save_playtime(e: &store::Entry, secs: f64) {
+    let ended = util::now_secs();
+    let mut why = String::new();
+    for attempt in 0..6 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+        match store::try_add_playtime(&e.id, secs, ended) {
+            Ok(_) => return,
+            Err(x) => why = x,
+        }
+    }
+    eprintln!("vessel: couldn't count the playtime of {}: {why}", e.name);
+    if secs >= 1.0 {
+        runners::notify(&format!("{}'s playtime isn't saved", e.name),
+                        &format!("The time you played ({}) couldn't be written into your library: {why}.", util::human_time(secs as i64)));
+    }
 }
 
 /// `vessel --run FILE`: runs it right away (its library entry if it has one), no window
@@ -138,7 +160,7 @@ fn cli_run(path: &str) -> i32 {
     if cli_busy(&e) {
         return 1;
     }
-    match runners::start_process(&e, &s, None, None, false, Some("quick")) {
+    match runners::start_process(&e, &s, None, None, false, Some(&runners::quick_log(&e))) {
         Ok(c) => wait_child(c),
         Err(ex) => {
             eprintln!("vessel: can't run {path}: {ex}");
@@ -238,24 +260,14 @@ fn run_window(paths: Vec<String>, installer: Option<instance::Install>, listener
             break;
         }
         // in the tray: the window comes back for a click on the icon or another start of Vessel
-        a.lock_nsfw();
-        let quit = match a.events.recv() {
-            Ok(ui::app::AppEvent::Show(p)) => {
-                a.pending_paths.extend(p);
-                false
-            }
-            Ok(ui::app::AppEvent::Install(i)) => {
-                a.pending_installers.push(i);
-                false
-            }
-            Ok(ui::app::AppEvent::TrayActivate) | Ok(ui::app::AppEvent::TrayOpen) => false,
-            // with games running, the window opens to ask
-            Ok(ui::app::AppEvent::TrayQuit) => a.launcher.running_ids().is_empty(),
-            Err(_) => true,
-        };
-        if quit {
+        if a.wait_in_tray() {
             break;
         }
+    }
+    // (whichever way it ends: what was played and isn't in the library yet goes there first, and a write
+    // of it that's under way is waited for, #921)
+    if let Err(e) = app.borrow().launcher.save_running() {
+        eprintln!("vessel: playtime wasn't saved: {e}");
     }
     instance::close();
 }
@@ -266,6 +278,9 @@ fn main() {
     let first = args.first().map(|s| s.as_str()).unwrap_or("");
     if !["-h", "--help", "-v", "--version", "--render-icon"].contains(&first) {
         shortcuts::migrate_from_hangar();
+    }
+    if !first.starts_with('-') || first == "--open" {
+        store::tidy_logs();
     }
     match first {
         "--check" => std::process::exit(cli_check()),
@@ -289,7 +304,9 @@ fn main() {
     }
     // keep the file manager's "open with" pointing at this copy (an AppImage that moved, a new version)
     if store::settings().exe_opener {
-        let _ = shortcuts::register_opener(true);
+        if let Err(e) = shortcuts::register_opener(true) {
+            eprintln!("vessel: opening .exe files isn't set up right: {e}");
+        }
     }
     let open = args.iter().any(|a| a == "--open");
     let mut paths: Vec<String> = args.iter().filter(|a| *a != "--open" && util::exists(a)).map(|a| util::abspath(a)).collect();

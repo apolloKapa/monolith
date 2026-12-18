@@ -184,12 +184,19 @@ Rectangle {
         NumberAnimation { from: 0; to: 1; duration: 17000; easing.type: Easing.InOutSine }
         NumberAnimation { from: 1; to: 0; duration: 17000; easing.type: Easing.InOutSine }
     }
+    // (your wallpaper is shown whole, as the desktop shows it. Moving, it zooms in a little from
+    // there and drifts no further than the zoom has hidden, so its edges never come into view.
+    // It used to be 12% bigger than the screen and began pushed up and left: an eighth of the
+    // picture was cut away. The colour looks have nothing to lose at their edges: those stay
+    // bigger than the screen and drift freely)
+    readonly property bool whole: look === "wallpaper" || look === "mono"
     Image {
         id: wall
-        // (a little bigger than the screen, so drifting never shows its edges)
-        width: root.width * 1.12; height: root.height * 1.12
-        x: (root.width - width) / 2 + root.driftX * root.width * 0.035
-        y: (root.height - height) / 2 + root.driftY * root.height * 0.035
+        width: root.width * (root.whole ? 1 : 1.12); height: root.height * (root.whole ? 1 : 1.12)
+        // (how far it may drift each way, as a part of the screen)
+        readonly property real reach: root.whole ? (scale - 1) / 2 * 0.9 : 0.035
+        x: (root.width - width) / 2 + root.driftX * root.width * reach
+        y: (root.height - height) / 2 + root.driftY * root.height * reach
         scale: 1 + root.zoom * 0.06
         source: root.bgFile
         fillMode: Image.PreserveAspectCrop

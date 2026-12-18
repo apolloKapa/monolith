@@ -6,13 +6,23 @@
 
 use std::collections::HashMap;
 
-use fontdue::{Font, FontSettings, Metrics};
+use fontdue::Metrics;
+use crate::onefont::Font;
 use tiny_skia::{Color, Pixmap, PixmapMut};
 
 
 /// a colour for this buffer (red and blue swapped)
 pub fn c(r: u8, g: u8, b: u8, a: u8) -> Color { Color::from_rgba8(b, g, r, a) }
 
+
+thread_local! {
+    /// text_shadow draws no shadow (a widget being drawn has a shadow of its own)
+    pub static TEXT_SHADOW_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// text_shadow's own shadows off while it's kept, as they were after
+pub struct TextShadowOff(bool);
+impl TextShadowOff { pub fn set(off: bool) -> Self { TextShadowOff(TEXT_SHADOW_OFF.with(|c| c.replace(off))) } }
+impl Drop for TextShadowOff { fn drop(&mut self) { let was = self.0; TEXT_SHADOW_OFF.with(|c| c.set(was)); } }
 
 pub struct Painter {
     font: Option<Font>,
@@ -73,20 +83,22 @@ fn line_of(f: &Font) -> Option<(f32, f32)> { f.horizontal_line_metrics(100.0).ma
 
 fn icon_font() -> Option<Font> {
     // (the Cyberpunk style's icons: the Sharp set, square ends and corners, as the shell's)
-    if look().chamfer { if let Ok(f) = Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Sharp.ttf")[..], FontSettings::default()) { return Some(f); } }
+    if look().chamfer { if let Some(f) = Font::from_static(include_bytes!("../fonts/MonolithSymbols-Sharp.ttf")) { return Some(f); } }
     std::env::var("MONOLITH_ICON_FONT").ok().and_then(|p| load(&p))
-        .or_else(|| Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Rounded.ttf")[..], FontSettings::default()).ok())
+        .or_else(|| Font::from_static(include_bytes!("../fonts/MonolithSymbols-Rounded.ttf")))
 }
 
 fn load(path: &str) -> Option<Font> {
-    let mut bytes = std::fs::read(path).ok()?;
-    let f = Font::from_bytes(&bytes[..], FontSettings::default()).ok()?;
+    let f = Font::from_vec(std::fs::read(path).ok()?)?;
     // A variable font whose letters come out empty (Google Sans Flex, Material's and Fluid's own
     // font: more variations a glyph than the reader takes, so it gives up on every outline): read
     // again as the plain font it also is, its variations left out. Nothing here draws a font at
     // another weight or width than its own, so nothing is lost.
-    if names_letters(&f) && !draws(&f) && without_variations(&mut bytes) {
-        if let Some(plain) = Font::from_bytes(&bytes[..], FontSettings::default()).ok().filter(draws) { return Some(plain); }
+    if names_letters(&f) && !draws(&f) {
+        let mut bytes = f.bytes().to_vec();
+        if without_variations(&mut bytes) {
+            if let Some(plain) = Font::from_vec(bytes).filter(draws) { return Some(plain); }
+        }
     }
     Some(f)
 }
@@ -144,9 +156,10 @@ fn weight_cut(file: &str, weight: &str) -> Option<String> {
 enum Spare { Got((Metrics, Vec<u8>)), Wait, None }
 
 /// Another font, for the letters the shell's own hasn't: its file as it is, a letter's outline
-/// read out of it only when that letter is drawn. (The text fonts' reader takes every glyph of a
-/// font in at once: for a CJK font's 65,000 that was 350 MB and half a second, to write the four
-/// letters of a song's name, and the memory stayed the shell's for as long as it ran)
+/// read out of it only when that letter is drawn. (fontdue took every glyph of a font in at
+/// once: for a CJK font's 65,000 that was 350 MB and half a second, to write the four letters of
+/// a song's name. The text fonts are read a letter at a time too now (onefont), with fontdue's
+/// own arithmetic; this one cuts curves for the size asked, and is kept as it draws)
 pub struct SpareFont { bytes: Vec<u8> }
 impl SpareFont {
     pub fn read(path: &str) -> Option<SpareFont> {
@@ -280,10 +293,10 @@ impl SpareFont {
     }
 }
 
-/// A widget's own font (its Font setting; a terminal's): read whole as the text fonts are, or, a
-/// font of thousands of glyphs (a Nerd Font's 10,000, a CJK one's 65,000), letter by letter as
-/// they're drawn. (Read whole, a Nerd Font on a clock was 40 MB kept for ten digits, and 70 ms
-/// the picture waited each time it was read)
+/// A widget's own font (its Font setting; a terminal's): drawn as the text fonts are (Whole), or,
+/// a font of thousands of glyphs (a Nerd Font's 10,000, a CJK one's 65,000), with the other
+/// fonts' reader (Lazy), as it has been since they were first read letter by letter. Both keep
+/// the file's bytes and nothing else
 pub(crate) enum OwnFont { Whole(Font), Lazy(SpareFont) }
 /// (more glyphs than this: letter by letter. The fonts text is written with have fewer, and are
 /// drawn as they always were)
@@ -300,7 +313,7 @@ impl OwnFont {
     fn rasterize(&self, ch: char, px: f32) -> Option<(Metrics, Vec<u8>)> {
         match self { OwnFont::Whole(f) => (f.lookup_glyph_index(ch) != 0).then(|| f.rasterize(ch, px)), OwnFont::Lazy(f) => f.rasterize(ch, px) }
     }
-    fn advance(&self, ch: char, px: f32) -> f32 { match self { OwnFont::Whole(f) => f.metrics(ch, px).advance_width, OwnFont::Lazy(f) => f.advance(ch, px) } }
+    fn advance(&self, ch: char, px: f32) -> f32 { match self { OwnFont::Whole(f) => f.advance(ch, px), OwnFont::Lazy(f) => f.advance(ch, px) } }
     /// a line's ascent and descent (negative), per px of size
     fn line(&self) -> Option<(f32, f32)> {
         match self { OwnFont::Whole(f) => f.horizontal_line_metrics(100.0).map(|m| (m.ascent / 100.0, m.descent / 100.0)), OwnFont::Lazy(f) => f.line() }
@@ -408,6 +421,167 @@ pub fn check_families(list: Vec<String>) {
             if let Ok(mut m) = FAMILY_OK.lock() { m.get_or_insert_with(HashMap::new).insert(f, ok); }
         }
     });
+}
+
+// ── a font's name in its own font (the font lists show each font as it looks) ──
+
+/// a font's name written in that font: how much of each dot it covers, its size, its line
+/// (ascent and descent, the descent negative, in dots)
+pub struct NamePic { pub w: u32, pub h: u32, pub a: Vec<u8>, pub asc: f32, pub desc: f32 }
+type NameKey = (String, u32);
+/// the pictures made (None: that font can't write its own name: a symbols font, letters missing)
+static NAMES: std::sync::Mutex<Option<HashMap<NameKey, Option<std::sync::Arc<NamePic>>>>> = std::sync::Mutex::new(None);
+/// the ones asked for and not made yet (the last asked first: the rows on screen now)
+static NAMES_WANT: std::sync::Mutex<Vec<NameKey>> = std::sync::Mutex::new(Vec::new());
+static NAMES_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// goes up each time some are ready (the lists that show them are drawn again)
+pub static NAMES_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// the shell told some are ready
+pub static NAMES_READY: std::sync::OnceLock<calloop::channel::Sender<()>> = std::sync::OnceLock::new();
+
+/// `family`'s name in its own font at `px` (dots): Some(Some) ready, Some(None) it can't be
+/// (written in the shell's font then), None being made (asked for now; written in the shell's
+/// font till it's there). Made on a thread of their own, a font at a time: a list of a hundred
+/// fonts opened at once read none of them on the drawing thread, and only the rows shown are made
+pub fn name_pic(family: &str, px: f32) -> Option<Option<std::sync::Arc<NamePic>>> {
+    let key = (family.to_string(), (px * 4.0).round() as u32);
+    NAMES_ASKED.store(since_start(), std::sync::atomic::Ordering::Relaxed);
+    if let Some(got) = NAMES.lock().ok()?.as_ref().and_then(|m| m.get(&key)) { return Some(got.clone()); }
+    if let Ok(mut w) = NAMES_WANT.lock() {
+        if let Some(i) = w.iter().position(|k| *k == key) { let k = w.remove(i); w.push(k); } else { w.push(key); }
+        // (scrolled past fast: the oldest wishes dropped, they're asked again when shown)
+        if w.len() > 48 { w.remove(0); }
+    }
+    if !NAMES_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { std::thread::spawn(names_work); }
+    None
+}
+
+/// seconds since the shell started (for the "last asked" notes)
+fn since_start() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs() + 1
+}
+/// when a font's name was last asked for (0: never)
+static NAMES_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The fonts' names let go two minutes after a font list was last shown (up to 6 MB of them,
+/// kept for the rest of the session once a list had been scrolled through); a list opened again
+/// writes them again as its rows are shown. Asked once a second (`open`: Settings or the widget
+/// editor is up, where the lists are: a list left open and still keeps its names)
+pub fn names_idle(open: bool) {
+    use std::sync::atomic::Ordering;
+    if open { if NAMES_ASKED.load(Ordering::Relaxed) != 0 { NAMES_ASKED.store(since_start(), Ordering::Relaxed); } return; }
+    let asked = NAMES_ASKED.load(Ordering::Relaxed);
+    if asked == 0 || since_start().saturating_sub(asked) < 120 || NAMES_BUSY.load(Ordering::SeqCst) { return; }
+    NAMES_ASKED.store(0, Ordering::Relaxed);
+    let had = NAMES.lock().ok().and_then(|mut m| m.take()).is_some_and(|m| !m.is_empty());
+    if had {
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
+    }
+}
+/// how many names are kept, and their bytes (for `debug mem`)
+pub fn names_kept() -> (usize, usize) {
+    NAMES.lock().ok().and_then(|m| m.as_ref().map(|m| (m.len(), m.values().flatten().map(|p| p.a.len() + 64).sum()))).unwrap_or((0, 0))
+}
+/// the letters' pictures kept: how many, their bytes (noted once a second, for `debug mem`)
+pub static GLYPHS_KEPT: [std::sync::atomic::AtomicUsize; 2] = [std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0)];
+
+fn names_work() {
+    use std::sync::atomic::Ordering;
+    let mut told = std::time::Instant::now();
+    loop {
+        let next = NAMES_WANT.lock().ok().and_then(|mut w| w.pop());
+        let Some(key) = next else {
+            // (nothing left: done, unless one was asked for just now)
+            NAMES_BUSY.store(false, Ordering::SeqCst);
+            if NAMES_WANT.lock().map_or(true, |w| w.is_empty()) || NAMES_BUSY.swap(true, Ordering::SeqCst) {
+                // (the font files read on the way given back: a CJK one is tens of megabytes)
+                unsafe { libc::malloc_trim(0); }
+                break;
+            }
+            continue;
+        };
+        let pic = make_name_pic(&key.0, key.1 as f32 / 4.0).map(std::sync::Arc::new);
+        if let Ok(mut m) = NAMES.lock() {
+            let m = m.get_or_insert_with(HashMap::new);
+            // (a few hundred at most: ~10 kB each)
+            if m.len() > 600 { m.clear(); }
+            m.insert(key, pic);
+        }
+        NAMES_GEN.fetch_add(1, Ordering::SeqCst);
+        // (the list drawn again when all asked for are there, or every tenth of a second meanwhile)
+        let last = NAMES_WANT.lock().map_or(true, |w| w.is_empty());
+        if last || told.elapsed().as_millis() >= 100 { told = std::time::Instant::now(); if let Some(tx) = NAMES_READY.get() { let _ = tx.send(()); } }
+    }
+}
+
+fn make_name_pic(family: &str, px: f32) -> Option<NamePic> {
+    // (fontconfig answers any name with some font: only the family itself counts)
+    let out = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{family}", &format!("{family}:weight=medium")]).output().ok()?;
+    let t = String::from_utf8_lossy(&out.stdout).to_string();
+    let (file, fams) = t.split_once('\n')?;
+    if !fams.split(',').any(|n| n.trim().eq_ignore_ascii_case(family)) { return None; }
+    let f = OwnFont::read(file)?;
+    let (asc, desc) = f.line()?;
+    let (asc, desc) = ((asc * px).clamp(px * 0.5, px * 1.4), (desc * px).clamp(-px * 0.6, 0.0));
+    let mut parts = Vec::new();
+    let mut x = 1.0f32;
+    for ch in family.chars().take(60) {
+        if ch.is_whitespace() { x += f.advance(' ', px).max(px * 0.25); continue; }
+        // (a letter of its name it hasn't: not written in it at all)
+        let (m, bmp) = f.rasterize(ch, px)?;
+        parts.push((x, m, bmp));
+        x += m.advance_width;
+    }
+    let (w, h) = ((x.ceil() as u32 + 2).min(900), (asc - desc).ceil() as u32 + 2);
+    let base = asc.ceil() as i32 + 1;
+    let mut a = vec![0u8; (w * h) as usize];
+    let mut ink = 0usize;
+    for (gx, m, bmp) in parts {
+        let (x0, y0) = ((gx + m.xmin as f32).round() as i32, base - m.height as i32 - m.ymin);
+        for r in 0..m.height as i32 {
+            let y = y0 + r;
+            if y < 0 || y >= h as i32 { continue; }
+            for c in 0..m.width as i32 {
+                let xx = x0 + c;
+                if xx < 0 || xx >= w as i32 { continue; }
+                let v = bmp[(r as usize) * m.width + c as usize];
+                if v > 96 { ink += 1; }
+                let i = (y as u32 * w + xx as u32) as usize;
+                a[i] = a[i].max(v);
+            }
+        }
+    }
+    // (letters that leave no ink: pictures or bitmaps this program doesn't read)
+    if ink < 12 { return None; }
+    Some(NamePic { w, h, a, asc: base as f32, desc: base as f32 - h as f32 })
+}
+
+/// a name's picture written at `x` (its left), its line's middle at `mid` (dots, as text_k), no
+/// wider than `room`: what's past it fades out
+pub fn put_name(pm: &mut PixmapMut, pic: &NamePic, x: f32, mid: f32, col: Color, room: f32) {
+    let top = (mid + (pic.asc + pic.desc) / 2.0).round() as i32 - pic.asc as i32;
+    let x0 = x.round() as i32;
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    let cp = col.premultiply().to_color_u8();
+    let src = [cp.red() as u32, cp.green() as u32, cp.blue() as u32, cp.alpha() as u32];
+    let shown = (pic.w as f32).min(room.max(0.0));
+    let fade = if (pic.w as f32) > room { (room * 0.15).clamp(4.0, 24.0) } else { 0.0 };
+    let data = pm.data_mut();
+    for r in 0..pic.h as i32 {
+        let y = top + r;
+        if y < 0 || y >= h { continue; }
+        for c in 0..shown as i32 {
+            let xx = x0 + c;
+            if xx < 0 || xx >= w { continue; }
+            let mut cov = pic.a[(r as u32 * pic.w + c as u32) as usize] as u32;
+            if cov == 0 { continue; }
+            if fade > 0.0 { let left = shown - c as f32; if left < fade { cov = (cov as f32 * (left / fade).max(0.0)) as u32; } }
+            let a = cov * src[3] / 255;
+            let i = ((y * w + xx) * 4) as usize;
+            for k in 0..4 { data[i + k] = (src[k] * cov / 255 + data[i + k] as u32 * (255 - a) / 255) as u8; }
+        }
+    }
 }
 
 /// a font file text can be written with: one this program reads (TrueType or OpenType: not a
@@ -580,8 +754,10 @@ impl Painter {
     }
 
     /// the font for `k` in memory (the text font 0, its heaviest 3, its semi-bold 5, the icons 1,
-    /// the icons filled 6): read if it was let go. fontdue unpacks every glyph of a font when it
-    /// reads one (3 MB a weight of the text font, 3.6 the icons), for the hundred or so ever drawn
+    /// the icons filled 6): read if it was let go. A font is its file's bytes and no more (the
+    /// icons are part of the program): a letter's outline is read when it's first drawn (onefont).
+    /// (fontdue unpacked every glyph of each: 3 MB a weight, 3.6 the icons, 16 MB the set, and
+    /// 19 ms each time they were read again)
     fn ensure(&mut self, k: u8) {
         self.font_used = std::time::Instant::now();
         match k {
@@ -589,7 +765,7 @@ impl Painter {
             3 => { if self.bold.is_none() { self.bold = self.src[1].as_deref().and_then(load); } if self.bold.is_none() { self.ensure(0); } }
             5 => { if self.semi.is_none() { self.semi = self.src[2].as_deref().and_then(load); } if self.semi.is_none() { self.ensure(0); } }
             1 => if self.icons.is_none() { self.icons = icon_font(); },
-            6 => if !matches!(self.filled, Some(Some(_))) { self.filled = Some(Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Rounded-Filled.ttf")[..], FontSettings::default()).ok()); },
+            6 => if !matches!(self.filled, Some(Some(_))) { self.filled = Some(Font::from_static(include_bytes!("../fonts/MonolithSymbols-Rounded-Filled.ttf"))); },
             _ => {}
         }
         if !self.lines.contains_key(&k) {
@@ -615,6 +791,8 @@ impl Painter {
     }
 
     pub fn rest(&mut self) {
+        GLYPHS_KEPT[0].store(self.glyphs.len(), std::sync::atomic::Ordering::Relaxed);
+        GLYPHS_KEPT[1].store(self.glyph_bytes, std::sync::atomic::Ordering::Relaxed);
         if self.font_used.elapsed().as_secs() < 20 { return; }
         if self.font.is_none() && self.bold.is_none() && self.semi.is_none() && self.icons.is_none() && !matches!(self.filled, Some(Some(_))) && self.spare_fonts.is_empty() { return; }
         self.font = None; self.bold = None; self.semi = None; self.icons = None; self.spare_fonts.clear();
@@ -768,11 +946,12 @@ impl Painter {
         unsafe { libc::malloc_trim(0); }
     }
 
-    /// a glyph kept; past 16 MB of them all are let go first (drawn again as they're wanted: a
-    /// screenful of text is a few hundred KB, so this only ever trims sizes gone by)
+    /// a glyph kept; past 6 MB of them all are let go first (drawn again as they're wanted: a
+    /// screenful of text is a few hundred KB, so this only ever trims sizes gone by. It was 16 MB
+    /// while drawing one again meant reading its whole font; a letter alone is some microseconds)
     fn keep_glyph(&mut self, key: (char, u32, u8), g: (Metrics, Vec<u8>)) {
         let n = g.1.len() + 48;
-        if self.glyph_bytes + n > 16_000_000 {
+        if self.glyph_bytes + n > 6_000_000 {
             if std::env::var_os("MONOLITH_BAR_MEM").is_some() { eprintln!("glyphs let go ({} kept, {} bytes)", self.glyphs.len(), self.glyph_bytes); }
             self.glyphs.clear(); self.glyph_bytes = 0;
         }
@@ -955,6 +1134,8 @@ impl Painter {
         let (asc, desc) = self.metrics(px, k);
         let (w, h) = (pm.width() as i32, pm.height() as i32);
         let r = blur.max(1.0).round() as i32;
+        // (a widget with a shadow of its own: that one, which isn't cut at the widget's edges)
+        if TEXT_SHADOW_OFF.with(|c| c.get()) { return self.text_at(pm, s, x, base, px, col, k); }
         let wid = self.width_k(s, px, k);
         let (x0, x1) = ((x as i32 - 3 * r - 2).max(0), ((x + wid) as i32 + 3 * r + 2).min(w));
         let (y0, y1) = (((base - asc + dy) as i32 - 3 * r - 2).max(0), ((base - desc + dy) as i32 + 3 * r + 2).min(h));
@@ -987,8 +1168,12 @@ impl Painter {
                     for y in 0..bh + rr { if y < bh { acc += tmp[y * bw + xx]; } if y >= 2 * rr + 1 && y - 2 * rr - 1 < bh { acc -= tmp[(y - 2 * rr - 1) * bw + xx]; } if y >= rr && y - rr < bh { a[(y - rr) * bw + xx] = acc / (2 * rr + 1) as f32; } } }
             }
             let data = pm.data_mut();
-            for y in 0..bh { for xx in 0..bw {
-                let v = a[y * bw + xx] * alpha;
+            // (gone softly before the picture's edges: text up to them had its shadow end in a
+            // straight hard line there)
+            let fade = (r as f32 * 1.5).max(1.0);
+            let ramp = |d: i32| { let t = ((d as f32 + 0.5) / fade).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+            for y in 0..bh { let ry = ramp((y0 + y as i32).min(h - 1 - y0 - y as i32)); for xx in 0..bw {
+                let v = a[y * bw + xx] * alpha * ry * ramp((x0 + xx as i32).min(w - 1 - x0 - xx as i32));
                 if v <= 0.002 { continue; }
                 let i = (((y0 as usize + y) * w as usize) + x0 as usize + xx) * 4;
                 for c in 0..4 { data[i + c] = (data[i + c] as f32 * (1.0 - v)) as u8; }
@@ -2314,6 +2499,12 @@ pub enum Anim { Zoom, Pop, Slide, Drop, Fade, Unfold, Rise,
     /// out of the bar (Where menus open → From the bar): it unrolls from the bar's edge (0 top,
     /// 1 bottom, 2 left, 3 right), first narrow then settling to its width, and rolls back into it
     Grow(u8),
+    /// a menu that's part of the Frame's frame (joined.rs): it slides out of the edge, whole, and
+    /// back into it (0 top, 1 bottom, 2 left, 3 right)
+    Out(u8),
+    /// out of the bar or a side of the screen, not part of a frame (Menus → Out of the bar or a
+    /// side → Slide): it slides out of that edge whole, as the frame's menus do, and back into it
+    Glide(u8),
     /// the style's own effect (fx.rs): it draws the menu in and out itself
     Fx(crate::fx::Kind) }
 
@@ -2331,13 +2522,17 @@ pub fn outline(text: Color, accent: Color) -> (f32, Color) {
 
 /// a menu's way in for `page`: out of the bar when it's set to come from the bar (not with a
 /// style's own effect, nor Dynamic, which has its own way out of the bar's module)
+/// a menu out of the bar or a side of the screen (`e`: 0 top, 1 bottom, 2 left, 3 right): it
+/// slides out whole, or unrolls (Menus → Out of the bar or a side)
+pub fn edge_anim(e: u8) -> Anim { if crate::settings::get("menus.edgeMotion").as_str() == Some("unroll") { Anim::Grow(e) } else { Anim::Glide(e) } }
+
 pub fn menu_anim_for(page: &str) -> Anim {
     let a = menu_anim();
     if matches!(a, Anim::Fx(_)) || reduced_motion() { return a; }
     // (out of a side of the screen: out of that side, Dynamic or not (it has no module there))
-    if let Some(e) = crate::screen_edge_of(&crate::prefs::load(), page) { return Anim::Grow(e); }
+    if let Some(e) = crate::screen_edge_of(&crate::prefs::load(), page) { return edge_anim(e); }
     if menu_dynamic() { return a; }
-    match crate::menu_bar_edge(page) { Some(e) => Anim::Grow(e), None => a }
+    match crate::menu_bar_edge(page) { Some(e) => edge_anim(e), None => a }
 }
 
 pub fn menu_anim() -> Anim {
@@ -2481,7 +2676,9 @@ pub fn anim_box(anim: Anim, t: f32, s: f32, h: f32) -> (f32, f32, f32) {
                 _ => (along, across, 0.0),
             }
         }
-        Anim::Side | Anim::Fx(_) => (1.0, 1.0, 0.0),
+        Anim::Out(0) | Anim::Glide(0) => (1.0, 1.0, -((1.0 - t) * h).round()),
+        Anim::Out(1) | Anim::Glide(1) => (1.0, 1.0, ((1.0 - t) * h).round()),
+        Anim::Side | Anim::Out(_) | Anim::Glide(_) | Anim::Fx(_) => (1.0, 1.0, 0.0),
     }
 }
 
@@ -2489,7 +2686,8 @@ pub fn anim_box(anim: Anim, t: f32, s: f32, h: f32) -> (f32, f32, f32) {
 /// side panel moves across
 pub fn anim_dx(anim: Anim, t: f32, w: f32) -> f32 {
     match anim {
-        Anim::Side => (1.0 - t.clamp(0.0, 1.0)) * w,
+        Anim::Side | Anim::Out(3) | Anim::Glide(3) => (1.0 - t.clamp(0.0, 1.0)) * w,
+        Anim::Out(2) | Anim::Glide(2) => -(1.0 - t.clamp(0.0, 1.0)) * w,
         // (out of a bar down a side: its edge against the bar, the rest unrolling from it)
         Anim::Grow(e @ (2 | 3)) => { let along = anim_box(anim, t, 1.0, 0.0).0; (1.0 - along) * w / 2.0 * if e == 2 { -1.0 } else { 1.0 } }
         _ => 0.0,
@@ -3294,7 +3492,7 @@ mod text_font_test {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts/GoogleSansFlex.ttf");
         let Ok(bytes) = std::fs::read(path) else { return };
         // (as the reader takes it by itself: every letter named, none drawn)
-        let raw = Font::from_bytes(&bytes[..], FontSettings::default()).unwrap();
+        let raw = Font::from_vec(bytes).unwrap();
         assert!(names_letters(&raw) && !draws(&raw));
     }
 
@@ -3510,8 +3708,8 @@ mod spare_font_test {
         assert!(!lazy.has('\u{10FFFD}') && lazy.rasterize('\u{10FFFD}', 14.0).is_none());
         // (a space: no picture, the same step)
         let (sm, sb) = lazy.rasterize(' ', 14.0).expect("a space");
-        assert!(sb.is_empty() && sm.width == 0 && (sm.advance_width - whole.metrics(' ', 14.0).advance_width).abs() < 0.01);
-        assert!((lazy.advance('M', 100.0) - whole.metrics('M', 100.0).advance_width).abs() < 0.01);
+        assert!(sb.is_empty() && sm.width == 0 && (sm.advance_width - whole.advance(' ', 14.0)).abs() < 0.01);
+        assert!((lazy.advance('M', 100.0) - whole.advance('M', 100.0)).abs() < 0.01);
         let (l, w) = (lazy.line().unwrap(), whole.horizontal_line_metrics(100.0).unwrap());
         assert!((l.0 - w.ascent / 100.0).abs() < 0.001 && (l.1 - w.descent / 100.0).abs() < 0.001, "line {l:?} against {} {}", w.ascent / 100.0, w.descent / 100.0);
     }
@@ -3557,4 +3755,19 @@ mod spare_font_test {
         let _ = std::fs::remove_file(&d);
         assert!(SpareFont::read("/nonexistent/font.ttf").is_none());
     }
+}
+
+/// each row of `data` (`stride` bytes) handed to `f` with its number, shared out between up to four
+/// threads when there's enough of it to be worth it
+pub fn rows(data: &mut [u8], stride: usize, f: impl Fn(usize, &mut [u8]) + Sync) {
+    let n = if stride == 0 { return } else { data.len() / stride };
+    let k = if data.len() < 1 << 20 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(4) };
+    if k <= 1 { data.chunks_exact_mut(stride).enumerate().for_each(|(i, r)| f(i, r)); return; }
+    let per = n.div_ceil(k).max(1);
+    std::thread::scope(|sc| {
+        for (j, part) in data.chunks_mut(per * stride).enumerate() {
+            let f = &f;
+            sc.spawn(move || part.chunks_exact_mut(stride).enumerate().for_each(|(i, r)| f(j * per + i, r)));
+        }
+    });
 }

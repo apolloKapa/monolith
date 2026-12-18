@@ -221,8 +221,55 @@ fn background() -> Vec<Opt> {
         sl("bgOpacity", "Background opacity (with Opacity)", 1.0, 0.0, 1.0, 0.05)]
 }
 
-/// the settings of a widget (`opts`: its own, some show only with others set)
+/// the settings of a widget (`opts`: its own, some show only with others set), in sections: its
+/// own first (under its kind's name), then its card, its shadow, and opacity, angle and frame.
+/// The shadow's distance and colour only while it has a shadow
 pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
+    let shadow = opts["shadow"].as_str().unwrap_or("");
+    let shadow_off = shadow == "off" || (shadow.is_empty() && crate::settings::get("widgets.shadow").as_str().unwrap_or("off") == "off");
+    let (mut own, mut card, mut shade, mut more) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for op in options_raw(t, face, opts) {
+        match (op.key.as_str(), &op.ctl) {
+            ("opacity" | "rotation", _) | ("frame", Ctl::Dropdown(..)) => more.push(op),
+            ("shadow", _) => shade.push(op),
+            ("shadowDistance" | "shadowColor", _) => if !shadow_off { shade.push(op) },
+            ("background" | "bgOpacity" | "blurStrength" | "radius" | "dotTone", _) => card.push(op),
+            _ => own.push(op),
+        }
+    }
+    let mut v = Vec::new();
+    if !own.is_empty() && own[0].ctl != Ctl::Header { v.push(head(type_name(t).0)); }
+    v.extend(own);
+    for (name, l) in [("Card", card), ("Shadow", shade), ("More", more)] {
+        if !l.is_empty() { v.push(head(name)); v.extend(l); }
+    }
+    // (a heading with nothing under it, before another or at the end: left out)
+    let mut out: Vec<Opt> = Vec::with_capacity(v.len());
+    for (n, op) in v.iter().enumerate() {
+        if op.ctl == Ctl::Header && v.get(n + 1).is_none_or(|x| x.ctl == Ctl::Header) { continue; }
+        out.push(op.clone());
+    }
+    out
+}
+
+/// a kind's looks in groups, for the editor's gallery: (the group's name, "" for none; the looks)
+pub fn face_groups(t: &str) -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+    let all = faces(t);
+    let groups: &[(&str, &[&str])] = match t {
+        "clock" => &[("Digital", &["digital", "minimal", "stacked", "lockscreen", "material", "stretched", "flip", "day"]), ("Analog", &["analog", "materialAnalog", "lumen", "orbit"]), ("Playful", &["words", "binary"]), ("Themed", &["dot", "cyber"])],
+        "media" => &[("Player", &["full", "card", "controls", "cover", "round"]), ("Lyrics", &["lyrics", "simpleLyrics", "karaoke"]), ("Themed", &["dot", "cyber"])],
+        _ => &[],
+    };
+    if groups.is_empty() { return vec![("", all)]; }
+    let mut out: Vec<(&'static str, Vec<(&'static str, &'static str)>)> = groups.iter().map(|(n, ids)| (*n, all.iter().filter(|f| ids.contains(&f.0)).copied().collect())).collect();
+    // (one in no group: with the last)
+    let rest: Vec<_> = all.iter().filter(|f| !groups.iter().any(|(_, ids)| ids.contains(&f.0))).copied().collect();
+    if let Some(l) = out.last_mut() { l.1.extend(rest); }
+    out.retain(|g| !g.1.is_empty());
+    out
+}
+
+fn options_raw(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     let id = face_id(t, face);
     let mut v = vec![sl("opacity", "Opacity", 1.0, 0.15, 1.0, 0.05), sl("rotation", "Angle (or twist it by its corner)", 0.0, 0.0, 359.0, 1.0),
         dd("shadow", "Shadow", "", &[("", "Like Settings"), ("off", "Off"), ("soft", "Soft"), ("strong", "Strong"), ("glow", "Glow")]),
@@ -281,6 +328,12 @@ pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     }
     if t == "clock" && id == "cyber" { v.extend([tg("frame", "The panel behind it", true), tg("glitch", "A glitch now and then", true), tg("hour12", "12-hour", crate::settings::get("bar.clock.hour12").as_bool() == Some(true))]); }
     if t == "text" { v.push(o("textContent", "Text", Ctl::Text(String::new()))); }
+    // (the words-only widgets: a font and colours of their own; the Cyberpunk looks have their own)
+    if id != "cyber" && matches!(t, "greeting" | "date" | "text") {
+        v.push(o("font", "Font", Ctl::Font));
+        v.push(col("mainColor", if t == "text" || id == "compact" { "Colour" } else { "Main colour" }));
+        if t != "text" && id != "compact" { v.push(col("accentColor", "Second line colour")); }
+    }
     if t == "image" { v.insert(0, o("imagePath", "Picture", Ctl::File)); }
     // (what it makes, first: also picked on the widget itself)
     if t == "convert" { v.insert(0, ddv("format", "Makes", crate::wconvert::DEFAULT, crate::wconvert::choices())); }
@@ -461,6 +514,30 @@ mod spec_test {
         assert!(w / h >= 1.59 && h <= 260.0, "{w} {h}");
         assert_eq!(turned_box(100.0, 40.0, 90.0).0.round(), 40.0);
         assert_eq!(norm_angle(-90.0), 270.0);
+    }
+
+    #[test]
+    fn every_look_is_in_one_group() {
+        for t in ["clock", "media", "battery"] {
+            let all = faces(t);
+            let mut seen: Vec<&str> = face_groups(t).into_iter().flat_map(|g| g.1.into_iter().map(|f| f.0)).collect();
+            seen.sort();
+            let mut want: Vec<&str> = all.iter().map(|f| f.0).collect();
+            want.sort();
+            assert_eq!(seen, want, "{t}");
+        }
+    }
+
+    #[test]
+    fn settings_come_in_sections() {
+        let v = options_for("clock", "analog", &Value::Null);
+        assert_eq!(v[0].ctl, Ctl::Header);
+        assert!(v.windows(2).all(|w| !(w[0].ctl == Ctl::Header && w[1].ctl == Ctl::Header)));
+        assert!(v.last().is_some_and(|o| o.ctl != Ctl::Header));
+        let off = options_for("clock", "analog", &serde_json::json!({ "shadow": "off" }));
+        assert!(!off.iter().any(|o| o.key == "shadowColor"));
+        let on = options_for("clock", "analog", &serde_json::json!({ "shadow": "soft" }));
+        assert!(on.iter().any(|o| o.key == "shadowColor"));
     }
 
     #[test]

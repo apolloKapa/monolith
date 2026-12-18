@@ -257,7 +257,22 @@ pub fn unique_os(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
             return p;
         }
     }
-    first
+    // (every number taken: never the taken name itself, what is written there would replace a
+    // file without asking. A number nobody has, from the clock)
+    let mut n = odd_number();
+    loop {
+        let p = dir.join(numbered(name, n));
+        if std::fs::symlink_metadata(&p).is_err() {
+            return p;
+        }
+        n = n.wrapping_add(1);
+    }
+}
+
+/// a big number from the clock and this process, for a name when every small one is taken
+fn odd_number() -> u32 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(0);
+    (t ^ (std::process::id() << 20)).max(100_000)
 }
 
 /// a small list file changed: read again, changed, written whole through a file beside it, all
@@ -265,7 +280,7 @@ pub fn unique_os(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
 /// not an empty list to write over it (#303, #318). `change` gives None to write nothing.
 pub fn edit_file(f: &Path, change: impl FnOnce(String) -> Result<Option<String>, String>) -> Result<(), String> {
     use std::os::unix::io::AsRawFd;
-    let locks = config_dir().join("strata");
+    let locks = if cfg!(test) { std::env::temp_dir().join("strata-test-locks") } else { config_dir().join("strata") };
     let _ = std::fs::create_dir_all(&locks);
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!(".{:016x}.lock", fnv(&f.to_string_lossy())))).map_err(|e| format!("Couldn't change {}: {e}", f.display()))?;
     unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
@@ -301,7 +316,16 @@ pub fn unique(dir: &Path, name: &str) -> PathBuf {
             return p;
         }
     }
-    first
+    // (every number taken: see unique_os)
+    let mut n = odd_number();
+    loop {
+        let tail = if ext.is_empty() { format!(" ({n})") } else { format!(" ({n}).{ext}") };
+        let p = dir.join(format!("{}{tail}", cut(stem, 255usize.saturating_sub(tail.len()))));
+        if std::fs::symlink_metadata(&p).is_err() {
+            return p;
+        }
+        n = n.wrapping_add(1);
+    }
 }
 
 /// a path as a file:// address (what the clipboard and the trash records use)
@@ -357,6 +381,50 @@ pub fn pct_decode_bytes(s: &str) -> Vec<u8> {
         out.push(b[i]);
         i += 1;
     }
+    out
+}
+
+/// text from an XML file as it is meant: the five named marks ("amp", "lt"… between & and ;) and
+/// the numbered ones ("#38", "#x26"). Only the named ones were read, so a file whose & was
+/// written by its number was looked for under a name with that number in it (#993)
+pub fn xml_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let read = rest[1..].find(';').filter(|e| *e <= 10).and_then(|e| {
+            let c = match &rest[1..1 + e] {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                n => {
+                    let n = n.strip_prefix('#')?;
+                    let v = match n.strip_prefix('x') {
+                        Some(h) if h.bytes().all(|b| b.is_ascii_hexdigit()) => u32::from_str_radix(h, 16).ok()?,
+                        None if n.bytes().all(|b| b.is_ascii_digit()) => n.parse::<u32>().ok()?,
+                        _ => return None,
+                    };
+                    char::from_u32(v).filter(|c| *c != '\0')?
+                }
+            };
+            Some((c, e + 2))
+        });
+        match read {
+            Some((c, n)) => {
+                out.push(c);
+                rest = &rest[n..];
+            }
+            // (not one of them: an & as it is)
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -417,17 +485,40 @@ pub fn expand(text: &str) -> PathBuf {
 /// a program's output, given `most` to finish (then stopped): None when it couldn't start or
 /// took longer. stderr is read too unless it was sent elsewhere
 pub fn output_within(c: &mut std::process::Command, most: std::time::Duration) -> Option<std::process::Output> {
+    output_while(c, most, &|| true)
+}
+
+/// …stopped too (None) as soon as `live` says its output is no longer wanted: a quick look
+/// gone on to the next thing waited for the last one's ffprobe or pdfinfo (#935)
+pub fn output_while(c: &mut std::process::Command, most: std::time::Duration, live: &dyn Fn() -> bool) -> Option<std::process::Output> {
     use std::io::Read;
     use std::process::Stdio;
+    // (a group of its own: out of time, what it started ends with it. One of those left alone
+    // kept the pipe open, and the wait for the last of its words never ended (#58))
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
     let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
-    let take = |r: Option<Box<dyn Read + Send>>| {
+    let pid = child.id() as libc::pid_t;
+    // (what it says, kept as it comes: all of it is there when the pipe closes)
+    type Said = std::sync::Arc<(std::sync::Mutex<Vec<u8>>, std::sync::atomic::AtomicBool)>;
+    let take = |r: Option<Box<dyn Read + Send>>| -> Said {
+        let said: Said = Default::default();
+        let s2 = said.clone();
         std::thread::spawn(move || {
-            let mut v = Vec::new();
             if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut v);
+                let mut buf = [0u8; 16 * 1024];
+                while let Ok(n) = r.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    s2.0.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&buf[..n]);
+                }
             }
-            v
-        })
+            s2.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        said
     };
     let out = take(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let err = take(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
@@ -435,15 +526,48 @@ pub fn output_within(c: &mut std::process::Command, most: std::time::Duration) -
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
-            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(5)),
+            Ok(None) if live() && std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(5)),
             _ => {
-                let _ = child.kill();
+                if unsafe { libc::kill(-pid, libc::SIGKILL) } != 0 {
+                    let _ = child.kill();
+                }
                 let _ = child.wait();
                 return None;
             }
         }
     };
-    Some(std::process::Output { status, stdout: out.join().ok()?, stderr: err.join().ok()? })
+    // (it has ended: its words are all there, unless something it left behind holds the pipe.
+    // That one isn't waited for: a moment for what is still on its way, no more)
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    let done = |s: &Said| s.1.load(std::sync::atomic::Ordering::SeqCst);
+    while !(done(&out) && done(&err)) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let words = |s: &Said| std::mem::take(&mut *s.0.lock().unwrap_or_else(|e| e.into_inner()));
+    Some(std::process::Output { status, stdout: words(&out), stderr: words(&err) })
+}
+
+/// a program run to its end, given `most` (then stopped, with what it started): how it ended.
+/// None when it couldn't start or took longer. A helper that never ends held its caller for
+/// good: a worker, or the window itself (#58)
+pub fn status_within(c: &mut std::process::Command, most: std::time::Duration) -> Option<std::process::ExitStatus> {
+    use std::os::unix::process::CommandExt;
+    let mut child = c.stdin(std::process::Stdio::null()).process_group(0).spawn().ok()?;
+    let pid = child.id() as libc::pid_t;
+    let end = std::time::Instant::now() + most;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return Some(st),
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(5)),
+            _ => {
+                if unsafe { libc::kill(-pid, libc::SIGKILL) } != 0 {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 /// `gio`, saying its words in English whatever the desktop's language: its answers are read
@@ -528,8 +652,60 @@ pub fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<()> {
     Ok(())
 }
 
+/// the room left on the drive a folder is on, in bytes
+pub fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(c.as_ptr(), &mut v) } == 0).then(|| v.f_bavail as u64 * v.f_frsize as u64)
+}
+
+/// a whole file, if it is no bigger than `most` bytes now (the size a folder's list gave can be
+/// old: a file that grew since was read whole, however big)
+pub fn read_within(path: &Path, most: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    std::fs::File::open(path).ok()?.take(most + 1).read_to_end(&mut b).ok()?;
+    (b.len() as u64 <= most).then_some(b)
+}
+
 #[cfg(test)]
 mod tests {
+    fn running(what: &str) -> bool {
+        std::process::Command::new("pgrep").args(["-f", what]).stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+
+    /// a helper's words come at once when it has ended, whatever it left running holds the pipe;
+    /// one out of time ends with everything it started (#58)
+    #[test]
+    fn a_helper_is_never_waited_for_past_its_time() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let o = super::output_within(std::process::Command::new("sh").args(["-c", "sleep 4.123 & echo hi"]), Duration::from_secs(20)).unwrap();
+        assert_eq!(o.stdout, b"hi\n");
+        assert!(t.elapsed() < Duration::from_secs(2), "waited {:?} for the one left behind", t.elapsed());
+        let t = Instant::now();
+        assert!(super::output_within(std::process::Command::new("sh").args(["-c", "sleep 31.457 & sleep 31.457"]), Duration::from_millis(300)).is_none());
+        assert!(t.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!running("sleep 31.457"), "what it started went on");
+        assert_eq!(super::status_within(std::process::Command::new("sh").args(["-c", "exit 3"]), Duration::from_secs(5)).and_then(|s| s.code()), Some(3));
+        let t = Instant::now();
+        assert!(super::status_within(std::process::Command::new("sh").args(["-c", "sleep 32.468 & wait"]), Duration::from_millis(200)).is_none());
+        assert!(t.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!running("sleep 32.468"));
+    }
+
+    #[test]
+    fn only_a_file_within_the_limit_is_read_whole() {
+        let p = std::env::temp_dir().join(format!("strata-within-{}", std::process::id()));
+        std::fs::write(&p, vec![1u8; 1000]).unwrap();
+        assert_eq!(super::read_within(&p, 1000).map(|b| b.len()), Some(1000));
+        assert!(super::read_within(&p, 999).is_none());
+        let _ = std::fs::remove_file(&p);
+    }
+
     use super::*;
 
     /// a name that isn't UTF-8 keeps its bytes in a numbered copy and in an address (#99); another
@@ -540,6 +716,18 @@ mod tests {
         assert_eq!(absolute_in(here, Path::new("photos")), PathBuf::from("/home/u/Pictures/photos"));
         assert_eq!(absolute_in(here, Path::new("../Music/./a")), PathBuf::from("/home/u/Music/a"));
         assert_eq!(absolute_in(here, Path::new("/etc/../tmp")), PathBuf::from("/tmp"));
+    }
+
+    /// marks in XML text by name or by number; what isn't one stays as it is (#993)
+    #[test]
+    fn xml_marks_are_read_by_name_and_by_number() {
+        assert_eq!(xml_unescape("A&#38;B &#x26; C&amp;D"), "A&B & C&D");
+        assert_eq!(xml_unescape("&lt;a&gt; &quot;b&quot; &apos;c&apos; &#228;&#x1F600;"), "<a> \"b\" 'c' ä😀");
+        // (read once only: the name of a mark, written out, is not read again)
+        assert_eq!(xml_unescape("&amp;lt; &amp;#38;"), "&lt; &#38;");
+        for plain in ["a & b; c", "&bogus;", "&#;", "&#x;", "&#xZZ;", "&#+38;", "&#0;", "&#1114112;", "tail &", "&amp"] {
+            assert_eq!(xml_unescape(plain), plain);
+        }
     }
 
     #[test]

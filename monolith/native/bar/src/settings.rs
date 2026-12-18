@@ -141,26 +141,50 @@ pub fn read() -> Vals {
 }
 
 /// one setting written (its place, "idle.lockAfter"), everything else as it was
-pub fn write(path: &str, value: serde_json::Value) -> bool {
+pub fn write(path: &str, value: serde_json::Value) -> bool { write_all(&[(path, value)]) }
+
+/// several settings that belong together, in one go: all of them written or none
+pub fn write_all(list: &[(&str, serde_json::Value)]) -> bool { write_in(&file(), list) }
+fn write_in(f: &std::path::Path, list: &[(&str, serde_json::Value)]) -> bool {
     // (one at a time: the update check writes from a thread of its own)
     let _held = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let f = file();
     // (a file that's there but can't be read as settings is left alone, not replaced by one key)
-    let mut v: serde_json::Value = match std::fs::read_to_string(&f) {
+    let mut v: serde_json::Value = match std::fs::read_to_string(f) {
         Ok(t) => match serde_json::from_str::<serde_json::Value>(&t) { Ok(x) if x.is_object() => x, _ => return false },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(_) => return false,
     };
     if let Some(dir) = f.parent() { let _ = std::fs::create_dir_all(dir); }
-    let parts: Vec<&str> = path.split('.').collect();
-    let mut at = &mut v;
-    for p in &parts[..parts.len() - 1] {
-        if !at[*p].is_object() { at[*p] = serde_json::json!({}); }
-        at = &mut at[*p];
+    for (path, value) in list {
+        let parts: Vec<&str> = path.split('.').collect();
+        let mut at = &mut v;
+        for p in &parts[..parts.len() - 1] {
+            if !at[*p].is_object() { at[*p] = serde_json::json!({}); }
+            at = &mut at[*p];
+        }
+        at[parts[parts.len() - 1]] = value.clone();
     }
-    at[parts[parts.len() - 1]] = value;
     let Ok(text) = serde_json::to_string_pretty(&v) else { return false };
     // (your settings, your location among them: readable by you alone)
-    crate::secure::write_private(&f, (text + "\n").as_bytes())
+    crate::secure::write_private(f, (text + "\n").as_bytes())
 }
 
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    #[test]
+    fn settings_that_belong_together_are_written_together_or_not_at_all() {
+        let d = std::env::temp_dir().join(format!("monolith-settings-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("next.json");
+        let all = [("a.mark", json!("today")), ("a.path", json!("/p.png")), ("b", json!({}))];
+        assert!(super::write_in(&f, &all));
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(v, json!({ "a": { "mark": "today", "path": "/p.png" }, "b": {} }));
+        // (a file that can't be read as settings: left as it is, and said)
+        std::fs::write(&f, "{ broken").unwrap();
+        assert!(!super::write_in(&f, &all));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "{ broken");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

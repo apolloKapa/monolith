@@ -20,6 +20,8 @@ files and folders into other formats from the right-click menu.
 - **Quick edits.** Right-click → *Edit*: turn photos (losslessly for JPEGs), remove their
   location and camera info, make a smaller copy to send; trim a song or video, even out its
   loudness. Undo brings the old file back.
+- **Showing your screen.** Menu → *New window for presenting* (or `strata --present`): starts in
+  your home folder, shows no previews, and leaves your tabs and settings as they are.
 - **Archives as folders.** A ZIP, 7z, RAR or tar opens like a folder to look through and copy
   from.
 - **Phones and cameras.** Android phones (MTP) and cameras (PTP) plugged in by USB are under

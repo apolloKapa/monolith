@@ -133,15 +133,6 @@ pub fn within(p: &str, root: &str) -> bool {
     p.trim_end_matches('/') == root || p.starts_with(&format!("{root}/"))
 }
 
-/// the same file or folder on the disk, whatever paths lead to it (a link, a hard link, ~/x/../x)
-pub fn same_file(a: &str, b: &str) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
-}
-
 /// a lock other Vessels see too (a window and a menu shortcut are two of them); let go when it's dropped
 pub struct FileLock(fs::File);
 
@@ -326,7 +317,55 @@ pub fn shlex_join<S: AsRef<str>>(words: &[S]) -> String {
     words.iter().map(|w| shlex_quote(w.as_ref())).collect::<Vec<_>>().join(" ")
 }
 
-// ---- natural order ---------------------------------------------------------------------------
+/// an argument as the Exec line of a .desktop file wants it: those aren't shell words. Quoted with "
+/// when it has to be, a % written twice, and then what any value in such a file escapes
+pub fn desktop_arg(s: &str) -> String {
+    let s2 = s.replace('%', "%%");
+    if !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || "\"'\\><~|&;$*?#()`".contains(c)) {
+        return s2;
+    }
+    let mut q = String::from("\"");
+    for c in s2.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            q.push('\\');
+        }
+        q.push(c);
+    }
+    q.push('"');
+    desktop_value(&q)
+}
+
+/// a text as a value in a .desktop file
+pub fn desktop_value(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t").replace('\r', "\\r")
+}
+
+// ---- searching and natural order --------------------------------------------------------------
+
+/// a text as it's searched in: big and small letters the same, both small sigmas too (a title that ends in Σ
+/// has ς there, what is typed has σ)
+pub fn fold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars().flat_map(|c| c.to_lowercase()) {
+        match c {
+            'ς' => out.push('σ'),
+            'ß' => out.push_str("ss"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// where each script's digits 0 to 9 start
+const ZEROS: &[u32] = &[0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6, 0xE50,
+    0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620,
+    0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6];
+
+/// a digit of any script as 0 to 9. (Not ² or ½ or Ⅳ: those stand for a number but aren't digits of one)
+fn digit(c: char) -> Option<char> {
+    let c = c as u32;
+    ZEROS.iter().find(|z| (**z..**z + 10).contains(&c)).and_then(|z| char::from_digit(c - z, 10))
+}
 
 /// compares like Python's [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
@@ -360,12 +399,13 @@ fn natural_key(s: &str) -> Vec<Chunk> {
     let mut cur = String::new();
     let mut digits = false;
     for c in s.chars() {
-        let d = c.is_numeric();
+        let n = digit(c);
+        let d = n.is_some();
         if d != digits {
             out.push(if digits { Chunk::Num(std::mem::take(&mut cur)) } else { Chunk::Text(std::mem::take(&mut cur).to_lowercase()) });
             digits = d;
         }
-        cur.push(c);
+        cur.push(n.unwrap_or(c));
     }
     out.push(if digits { Chunk::Num(cur) } else { Chunk::Text(cur.to_lowercase()) });
     if digits {
@@ -522,13 +562,17 @@ pub fn ctime(ts: i64) -> String {
             tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_year + 1900)
 }
 
-fn local_midnight(ts: i64) -> i64 {
-    let mut tm = local_tm(ts);
-    tm.tm_hour = 0;
-    tm.tm_min = 0;
-    tm.tm_sec = 0;
-    tm.tm_isdst = -1;
-    unsafe { libc::mktime(&mut tm) as i64 }
+/// the day a moment falls on here, counted from 1 January 1970. (By its date: the day a clock goes forward has
+/// only 23 hours)
+fn local_day(ts: i64) -> i64 {
+    let tm = local_tm(ts);
+    let (y, m, d) = (tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64);
+    // (the year from March on, so its leap day is the last one)
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let of_era = y.rem_euclid(400);
+    let of_year = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
 }
 
 pub fn human_time(secs: i64) -> String {
@@ -540,10 +584,14 @@ pub fn human_time(secs: i64) -> String {
 }
 
 pub fn human_when(ts: i64) -> String {
+    when(ts, now_secs())
+}
+
+fn when(ts: i64, now: i64) -> String {
     if ts == 0 {
         return "never".into();
     }
-    let days = (local_midnight(now_secs()) - local_midnight(ts)).div_euclid(86400);
+    let days = local_day(now) - local_day(ts);
     match days {
         d if d <= 0 => "today".into(),
         1 => "yesterday".into(),
@@ -613,7 +661,7 @@ pub mod scratch {
                            ("XDG_CACHE_HOME", ".cache"), ("XDG_RUNTIME_DIR", "run"), ("PATH", "bin")] {
                 std::env::set_var(k, join(dir, v).trim_end_matches('/'));
             }
-            for k in ["WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "APPIMAGE", "VESSEL_BSDTAR"] {
+            for k in ["WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "BEDROCK_SOCKET", "APPIMAGE", "VESSEL_BSDTAR"] {
                 std::env::remove_var(k);
             }
         });
@@ -689,6 +737,62 @@ mod tests {
         let mut v = vec!["GE-Proton10-9", "GE-Proton10-10", "GE-Proton9-27"];
         v.sort_by(|a, b| natural_cmp(b, a));
         assert_eq!(v, vec!["GE-Proton10-10", "GE-Proton10-9", "GE-Proton9-27"]);
+        // digits of other scripts are numbers too; what only looks like one is text
+        assert_eq!(natural_cmp("Game ９", "Game 10"), Ordering::Less);
+        assert_eq!(natural_cmp("Game １０", "Game 9"), Ordering::Greater);
+        assert_eq!(natural_cmp("Game ٠٠٩", "Game 9"), Ordering::Equal);
+        assert_eq!(natural_cmp("Game 2", "Game ²"), Ordering::Less);
+        assert_eq!(natural_cmp("Game 10²", "Game 10"), Ordering::Greater);
+    }
+
+    #[test]
+    fn searching() {
+        let has = |title: &str, typed: &str| fold(title).contains(&fold(typed));
+        for (title, typed) in [("ΟΔΟΣ", "οσ"), ("ΟΔΟΣ", "ος"), ("οδός", "ΟΔΌΣ"), ("Οδος μας", "οσ μ"), ("STRASSE", "straße"), ("Hades II", "hades i")] {
+            assert!(has(title, typed), "{typed} in {title}");
+        }
+        assert!(!has("ΟΔΟΣ", "ον"));
+    }
+
+    #[test]
+    fn desktop_files() {
+        assert_eq!(desktop_arg("/usr/bin/vessel"), "/usr/bin/vessel");
+        assert_eq!(desktop_arg("/home/me/My Apps/100%/Vessel.AppImage"), "\"/home/me/My Apps/100%%/Vessel.AppImage\"");
+        assert_eq!(desktop_arg(""), "\"\"");
+        assert_eq!(desktop_arg("it's"), "\"it's\"");
+        // ($ and \ are escaped for the quotes, and that \ once more as any is in such a file)
+        assert_eq!(desktop_arg("a$b"), "\"a\\\\$b\"");
+        assert_eq!(desktop_arg("a\\b"), "\"a\\\\\\\\b\"");
+    }
+
+    /// the days around both clock changes, as Athens has them (in a process of its own: the time zone is the
+    /// whole process's)
+    #[test]
+    fn days_around_a_clock_change() {
+        const ZONE: &str = "EET-2EEST,M3.5.0/3,M10.5.0/4";
+        if std::env::var("TZ").as_deref() != Ok(ZONE) {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "util::tests::days_around_a_clock_change"]).env("TZ", ZONE).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            return;
+        }
+        // (29 March 2026 00:00 in Athens is 28 March 22:00 UTC)
+        let march = 1_774_735_200;
+        assert_eq!(strftime("%d %H:%M", march), "29 00:00");
+        assert_eq!(strftime("%d %H:%M", march + 82_800), "30 00:00");
+        assert_eq!(when(march, march + 82_800), "yesterday");
+        assert_eq!(when(march + 82_799, march + 82_800), "yesterday");
+        assert_eq!(when(march + 82_800, march + 82_801), "today");
+        assert_eq!(when(march - 86_400, march + 82_800 + 3600), "2 days ago");
+        // 25 October 2026 has 25 hours
+        let october = 1_792_875_600;
+        assert_eq!(strftime("%d %H:%M", october), "25 00:00");
+        assert_eq!(when(october, october + 89_999), "today");
+        assert_eq!(when(october, october + 90_000), "yesterday");
+        assert_eq!(when(october - 1, october + 90_000), "2 days ago");
+        // (and over a year's end and a leap day)
+        assert_eq!(local_day(1_709_250_000) - local_day(1_709_250_000 - 86_400), 1);
+        assert_eq!(local_day(0), 0);
     }
 
     #[test]
@@ -710,8 +814,6 @@ mod tests {
         assert_eq!(resolve(&join(&h.dir, "link/new/deep")), resolve(&join(&real, "new/deep")));
         assert!(within("/g/Games", "/g/Games/") && within("/g/Games/x", "/g/Games"));
         assert!(!within("/g/Games2", "/g/Games") && !within("/g", "/g/Games") && within("/x", "/"));
-        assert!(same_file(&real, &join(&h.dir, "link")));
-        assert!(!same_file("/nothing", "/nothing"));
     }
 }
 

@@ -7,6 +7,7 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
 
@@ -32,7 +33,9 @@ static SEVENZ_PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.7z\.(\
 pub const IMAGE_EXT: &[&str] = &[".png", ".jpg", ".jpeg", ".webp", ".bmp"];
 static SKIP_PROGRAMS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)unins|uninstall|crash|redist|vc_?redist|dxsetup|dxwebsetup|directx|dotnet|ue4prereq|prereq|physx|",
+        // (a crash handler by what it's called, not every name with "crash" in it: a game can have that, #978)
+        r"(?i)unins|uninstall|crash[-_ .]?(handler|report|send|pad|dump|upload|service|monitor|catch|rpt)|",
+        r"redist|vc_?redist|dxsetup|dxwebsetup|directx|dotnet|ue4prereq|prereq|physx|",
         r"easyanticheat|battleye|notification_helper|qtwebengineprocess|cefsharp|subprocess|helper|reporter|",
         r"vcrun|oalinst|xnafx|7z(a|g|fm)?\.exe|unitycrashhandler|winrar|unrar|dosbox_?debug"
     )).unwrap()
@@ -468,8 +471,9 @@ pub fn flatten(folder: &str) -> std::io::Result<()> {
     }
     let tmp = join(folder, &format!(".vessel-{}", util::random_hex(6)));
     fs::rename(join(folder, &items[0]), &tmp)?;
-    for item in util::listdir(&tmp) {
-        move_path(&join(&tmp, &item), &join(folder, &item))?;
+    for item in fs::read_dir(&tmp)? {
+        let item = item?;
+        move_path(&item.path(), &Path::new(folder).join(item.file_name()))?;
     }
     fs::remove_dir(&tmp)?;
     let _ = fs::remove_dir_all(join(folder, "__MACOSX"));
@@ -491,15 +495,27 @@ pub fn is_native_program(path: &str) -> bool {
     fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && &magic == b"\x7fELF"
 }
 
+// (AppData itself is looked into: an installer "for this user" puts the game in AppData/Local/Programs. Its
+// temporary files and caches aren't, #976)
 const SKIP_DIRS: &[&str] = &["windows", "__macosx", "_commonredist", "redist", "directx", "dotnetfx", "vcredist",
-    "support", "temp", "appdata", "internet explorer", "windows nt", "windows media player", "common files", "msbuild"];
+    "support", "temp", "tmp", "cache", "caches", "inetcache", "package cache", "crashdumps", "internet explorer", "windows nt",
+    "windows media player", "common files", "msbuild"];
 
-/// likely main programs in a folder, best first
+/// a helper by its name (a crash handler, a redistributable, an uninstaller…): never the program to start.
+/// A word the folder has in its name too is the game's own ("The Reporter/Reporter.exe"), and doesn't count
+fn is_helper(fname: &str, want: &str) -> bool {
+    SKIP_PROGRAMS.find_iter(fname).any(|m| {
+        let word = util::NOT_LOWER_ALNUM.replace_all(&m.as_str().to_lowercase(), "").into_owned();
+        word.is_empty() || !want.contains(&word)
+    })
+}
+
+/// likely main programs in a folder, best first; what can be played before the installers (#977)
 pub fn find_programs(folder: &str, newer_than: f64, max_depth: usize) -> Vec<String> {
     use std::os::unix::fs::MetadataExt;
     let want = util::NOT_LOWER_ALNUM.replace_all(&basename(folder.trim_end_matches('/')).to_lowercase(), "").into_owned();
     let root_depth = folder.trim_end_matches('/').matches('/').count();
-    let mut found: Vec<(f64, String)> = Vec::new();
+    let mut found: Vec<(bool, f64, String)> = Vec::new();
     util::walk(folder, |dirpath, dirs, files| {
         let depth = dirpath.matches('/').count().saturating_sub(root_depth);
         if depth >= max_depth {
@@ -509,7 +525,7 @@ pub fn find_programs(folder: &str, newer_than: f64, max_depth: usize) -> Vec<Str
         for fname in files {
             let path = join(dirpath, fname);
             let win = fname.to_lowercase().ends_with(".exe");
-            if !(win || is_native_program(&path)) || SKIP_PROGRAMS.is_match(fname) {
+            if !(win || is_native_program(&path)) || is_helper(fname, &want) {
                 continue;
             }
             let Ok(st) = fs::metadata(&path) else { continue };
@@ -521,83 +537,273 @@ pub fn find_programs(folder: &str, newer_than: f64, max_depth: usize) -> Vec<Str
             if !want.is_empty() && !name.is_empty() && (want.contains(&name) || name.contains(&want)) {
                 score += 40.0;
             }
-            if is_installer(fname) {
+            // (by the file itself, not only its name: "Bundle.exe" says what it is inside, #977)
+            let installer = is_installer(&path);
+            if installer {
                 score -= 60.0;
             }
             if name.contains("launcher") {
                 score -= 5.0;
             }
-            found.push((score, path));
+            // (it may be the game, or something for its crashes nobody knows by name: kept, behind its
+            // equals, #978)
+            if name.contains("crash") {
+                score -= 4.0;
+            }
+            found.push((installer, score, path));
         }
         true
     });
-    found.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    found.into_iter().map(|(_, p)| p).collect()
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)).then_with(|| b.2.cmp(&a.2)));
+    found.into_iter().map(|(_, _, p)| p).collect()
 }
 
-/// shutil.copy2: the file, its permissions and times
-fn copy_file(src: &str, dst: &str) -> std::io::Result<()> {
-    // (onto itself, by whatever path: opening it to write would empty it first)
-    if util::same_file(src, dst) {
-        return Ok(());
+// ---- copying and moving. (Everything below goes by the names as the disk has them: as text, two names that
+// aren't proper UTF-8 can read the same, and one of the files was copied twice and the other lost)
+
+/// a file that was copied: where to, and how it looked then
+struct Copied {
+    from: PathBuf,
+    to: PathBuf,
+    size: u64,
+    changed: [i64; 4],
+    /// it had only just been written: something written right after may not show in its times
+    fresh: bool,
+}
+
+fn times(m: &fs::Metadata) -> [i64; 4] {
+    use std::os::unix::fs::MetadataExt;
+    [m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()]
+}
+
+impl Copied {
+    /// is the original still what was copied?
+    fn still(&self) -> bool {
+        let Ok(m) = fs::symlink_metadata(&self.from) else { return false };
+        if m.file_type().is_symlink() {
+            return fs::read_link(&self.from).ok() == fs::read_link(&self.to).ok();
+        }
+        m.is_file() && m.len() == self.size && times(&m) == self.changed && (!self.fresh || same_contents(&self.from, &self.to))
     }
-    fs::copy(src, dst)?;
-    if let Ok(m) = fs::metadata(src) {
-        let times = fs::FileTimes::new().set_modified(m.modified()?).set_accessed(m.accessed()?);
-        if let Ok(f) = fs::OpenOptions::new().write(true).open(dst) {
-            let _ = f.set_times(times);
+}
+
+fn same_contents(a: &Path, b: &Path) -> bool {
+    let (Ok(mut a), Ok(mut b)) = (fs::File::open(a), fs::File::open(b)) else { return false };
+    let (mut x, mut y) = (vec![0u8; 1 << 18], vec![0u8; 1 << 18]);
+    loop {
+        let Ok(n) = a.read(&mut x) else { return false };
+        if n == 0 {
+            return matches!(b.read(&mut y), Ok(0));
+        }
+        if b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] {
+            return false;
         }
     }
-    Ok(())
+}
+
+/// puts what `make` writes at a path beside `dst` in the place of `dst`, once it's all there: when it fails,
+/// the file that was there before still is
+fn put_in_place(dst: &Path, make: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    let tmp = dst.parent().unwrap_or(Path::new("/")).join(format!(".vessel-{}.part", util::random_hex(10)));
+    let done = make(&tmp).and_then(|_| fs::rename(&tmp, dst));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// shutil.copy2: the file, its permissions and times. (None: it's that file already)
+fn copy_file(src: &Path, dst: &Path) -> std::io::Result<Option<Copied>> {
+    // (onto itself, by whatever path: it would be taken away for its own copy)
+    if same_path(src, dst) {
+        return Ok(None);
+    }
+    let m = fs::metadata(src)?;
+    if !m.is_file() {
+        return Err(std::io::Error::other("it isn't a file"));
+    }
+    // (a link to a file there stays one: what it points at is replaced)
+    let dst = fs::canonicalize(dst).unwrap_or_else(|_| dst.to_path_buf());
+    if dst.is_dir() {
+        return Err(std::io::Error::other("there's a folder with its name"));
+    }
+    let replaces = dst.exists();
+    put_in_place(&dst, |tmp| {
+        let n = fs::copy(src, tmp)?;
+        if n < m.len() && fs::metadata(src).is_ok_and(|now| now.len() == m.len() && times(&now) == times(&m)) {
+            return Err(std::io::Error::other("not all of it was copied"));
+        }
+        // (a file that's only read can be given its times too)
+        let f = fs::File::open(tmp)?;
+        let _ = f.set_times(fs::FileTimes::new().set_modified(m.modified()?).set_accessed(m.accessed()?));
+        if replaces { f.sync_all() } else { Ok(()) }
+    })?;
+    let now = util::now_secs();
+    let t = times(&m);
+    Ok(Some(Copied { from: src.to_path_buf(), to: dst, size: m.len(), changed: t, fresh: t[0] >= now - 5 || t[2] >= now - 5 }))
+}
+
+fn copy_link(src: &Path, dst: &Path) -> std::io::Result<Copied> {
+    let target = fs::read_link(src)?;
+    put_in_place(dst, |tmp| std::os::unix::fs::symlink(&target, tmp))?;
+    Ok(Copied { from: src.to_path_buf(), to: dst.to_path_buf(), size: 0, changed: [0; 4], fresh: false })
+}
+
+/// the same file or folder on the disk, whatever paths lead to it (a link, a hard link, ~/x/../x)
+fn same_path(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((fs::metadata(a), fs::metadata(b)), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
 }
 
 /// shutil.copytree(symlinks=True, dirs_exist_ok=True)
-pub fn copy_tree(src: &str, dst: &str) -> std::io::Result<()> {
-    // (a copy inside itself would find itself there and be copied too, until the disk is full)
-    if util::within(&util::resolve(dst), &util::resolve(src)) {
-        return Err(std::io::Error::other(format!("{} can't be copied into itself", basename(src.trim_end_matches('/')))));
-    }
-    copy_dir(src, dst)
+pub fn copy_tree(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
+    not_into_itself(src.as_ref(), dst.as_ref())?;
+    copy_dir(src.as_ref(), dst.as_ref(), &mut Vec::new())
 }
 
-fn copy_dir(src: &str, dst: &str) -> std::io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for ent in fs::read_dir(src)? {
-        let ent = ent?;
-        let name = ent.file_name().to_string_lossy().into_owned();
-        let (s, d) = (join(src, &name), join(dst, &name));
-        let ft = ent.file_type()?;
-        if ft.is_symlink() {
-            let target = fs::read_link(&s)?;
-            if util::lexists(&d) {
-                let _ = fs::remove_file(&d);
-            }
-            std::os::unix::fs::symlink(target, &d)?;
-        } else if ft.is_dir() {
-            copy_dir(&s, &d)?;
-        } else {
-            copy_file(&s, &d)?;
+/// (a copy inside itself would find itself there and be copied too, until the disk is full)
+fn not_into_itself(src: &Path, dst: &Path) -> std::io::Result<()> {
+    // where `dst` will be: the part of it that's there, and the rest
+    let mut there = std::path::absolute(dst)?;
+    let mut rest = Vec::new();
+    let real = loop {
+        match fs::canonicalize(&there) {
+            Ok(r) => break rest.iter().rev().fold(r, |at: PathBuf, part| at.join(part)),
+            Err(_) => match (there.file_name().map(|n| n.to_os_string()), there.parent().map(Path::to_path_buf)) {
+                (Some(n), Some(up)) => {
+                    rest.push(n);
+                    there = up;
+                }
+                _ => break dst.to_path_buf(),
+            },
         }
+    };
+    if real.starts_with(fs::canonicalize(src)?) {
+        return Err(std::io::Error::other(format!("{} can't be copied into itself", src.file_name().unwrap_or_default().to_string_lossy())));
     }
     Ok(())
 }
 
-/// shutil.move: a rename, or a copy and delete across drives
-pub fn move_path(src: &str, dst: &str) -> std::io::Result<()> {
-    let dst = if isdir(dst) { join(dst, &basename(src.trim_end_matches('/'))) } else { dst.to_string() };
+fn copy_dir(src: &Path, dst: &Path, done: &mut Vec<Copied>) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for ent in fs::read_dir(src)? {
+        let ent = ent?;
+        copy_any(&ent.path(), &dst.join(ent.file_name()), done)?;
+    }
+    Ok(())
+}
+
+/// a link as a link, a folder with all that's in it, or a file; what it copied goes into `done`
+fn copy_any(src: &Path, dst: &Path, done: &mut Vec<Copied>) -> std::io::Result<()> {
+    let ft = fs::symlink_metadata(src)?.file_type();
+    if ft.is_dir() {
+        return copy_dir(src, dst, done);
+    }
+    let copied = if ft.is_symlink() { copy_link(src, dst).map(Some) } else { copy_file(src, dst) };
+    // (which one it was: in a folder of thousands nobody finds it else)
+    let copied = copied.map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", src.file_name().unwrap_or_default().to_string_lossy())))?;
+    done.extend(copied);
+    Ok(())
+}
+
+/// moves across drives: all of it is copied first, then the originals go that are still what was copied. A game
+/// that saves meanwhile, or a sync program, has its newer file there: it's copied again, and what keeps
+/// changing (or can't be deleted) stays. The files that stayed
+fn move_across(src: &Path, dst: &Path) -> std::io::Result<Vec<String>> {
+    let mut done = Vec::new();
+    copy_any(src, dst, &mut done)?;
+    on_disk(dst)?;
+    let mut gone = clear_copied(src, &done);
+    for _ in 0..2 {
+        // (one that can't be deleted won't go the next time either)
+        if !gone || fs::symlink_metadata(src).is_err() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let mut again = Vec::new();
+        if copy_any(src, dst, &mut again).and_then(|_| on_disk(dst)).is_err() {
+            break;
+        }
+        gone = clear_copied(src, &again);
+    }
+    let mut left = Vec::new();
+    list_files(src, &mut left);
+    if left.is_empty() && fs::symlink_metadata(src).is_ok() {
+        left.push(util::path_str(src));
+    }
+    Ok(left)
+}
+
+/// deletes the originals of what was copied, as far as they're still the same, and the folders that are empty
+/// then; false when one couldn't be deleted
+fn clear_copied(src: &Path, done: &[Copied]) -> bool {
+    let mut all = true;
+    for c in done.iter().filter(|c| c.still()) {
+        all &= fs::remove_file(&c.from).is_ok();
+    }
+    remove_empty(src);
+    all
+}
+
+fn remove_empty(dir: &Path) {
+    let Ok(m) = fs::symlink_metadata(dir) else { return };
+    if m.is_dir() {
+        for ent in fs::read_dir(dir).into_iter().flatten().flatten() {
+            remove_empty(&ent.path());
+        }
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+fn list_files(at: &Path, out: &mut Vec<String>) {
+    let Ok(m) = fs::symlink_metadata(at) else { return };
+    if !m.is_dir() {
+        out.push(util::path_str(at));
+        return;
+    }
+    for ent in fs::read_dir(at).into_iter().flatten().flatten() {
+        list_files(&ent.path(), out);
+    }
+}
+
+/// waits until what was written is on the disk: a full one may only say so now
+fn on_disk(at: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let dir = if at.is_dir() { at } else { at.parent().unwrap_or(at) };
+    let f = fs::File::open(dir)?;
+    if unsafe { libc::syncfs(f.as_raw_fd()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// shutil.move: a rename, or a copy and delete across drives. The files that had to stay (move_across)
+pub fn move_path(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<Vec<String>> {
+    let (src, dst) = (src.as_ref(), dst.as_ref());
+    let dst = if dst.is_dir() { dst.join(src.file_name().unwrap_or_default()) } else { dst.to_path_buf() };
     if fs::rename(src, &dst).is_ok() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    if isdir(src) && !util::islink(src) {
-        copy_tree(src, &dst)?;
-        fs::remove_dir_all(src)
-    } else if util::islink(src) {
-        std::os::unix::fs::symlink(fs::read_link(src)?, &dst)?;
-        fs::remove_file(src)
-    } else {
-        copy_file(src, &dst)?;
-        fs::remove_file(src)
+    if fs::symlink_metadata(src)?.is_dir() {
+        not_into_itself(src, &dst)?;
     }
+    move_across(src, &dst)
+}
+
+/// moves the folder `src` to `dst`, an empty folder made for it. The files that had to stay (move_across)
+pub fn move_folder(src: &str, dst: &str) -> std::io::Result<Vec<String>> {
+    // (instant on the same drive)
+    if fs::rename(src, dst).is_ok() {
+        return Ok(Vec::new());
+    }
+    // (only a link to a folder: what it points at is somebody's, so just the link goes)
+    if util::islink(src) {
+        copy_tree(src, dst)?;
+        fs::remove_file(src)?;
+        return Ok(Vec::new());
+    }
+    not_into_itself(Path::new(src), Path::new(dst))?;
+    move_across(Path::new(src), Path::new(dst))
 }
 
 /// a new folder for `name` in `parent` (another name when it's taken), made at once: two things unpacked or
@@ -627,32 +833,57 @@ pub fn copy_into(paths: &[String], dest: &str, mv: bool, unpack: bool, report: R
             // must never be what was in dest before)
             let tmp = join(dest, &format!(".vessel-{}", util::random_hex(6)));
             let done = extract(src, &tmp, report).and_then(|_| {
-                let items: Vec<String> = util::listdir(&tmp).iter().map(|i| join(&tmp, i)).collect();
-                copy_into(&items, dest, true, false, &|_| {})
+                let items = fs::read_dir(&tmp).map_err(|e| e.to_string())?;
+                items.flatten().try_for_each(|i| put_into(&i.path(), Path::new(dest), true).map(|_| ()))
             });
             let _ = fs::remove_dir_all(&tmp);
             done?;
             continue;
         }
-        let target = join(dest, &basename(src.trim_end_matches('/')));
-        if util::same_file(src, &target) {
-            there.push(basename(&target));
-            continue;
+        if !put_into(Path::new(src.trim_end_matches('/')), Path::new(dest), mv)? {
+            there.push(basename(src.trim_end_matches('/')));
         }
-        let r = if mv {
-            if isdir(&target) && isdir(src) && !util::islink(src) {
-                copy_tree(src, &target).and_then(|_| fs::remove_dir_all(src))
-            } else {
-                move_path(src, &target)
-            }
-        } else if isdir(src) {
-            copy_tree(src, &target)
-        } else {
-            copy_file(src, &target)
-        };
-        r.map_err(|e| format!("{}: {e}", basename(src)))?;
     }
     Ok(there)
+}
+
+/// moves a file or a folder to `target`, into the folder that's there if one is
+fn merge(src: &Path, target: &Path) -> std::io::Result<()> {
+    let folder = fs::symlink_metadata(src)?.is_dir();
+    if folder && target.is_dir() {
+        not_into_itself(src, target)?;
+        for ent in fs::read_dir(src)? {
+            let ent = ent?;
+            merge(&ent.path(), &target.join(ent.file_name()))?;
+        }
+        return fs::remove_dir(src);
+    }
+    // (a link to a file there stays one, as in copy_file)
+    let to = if folder { target.to_path_buf() } else { fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf()) };
+    if fs::rename(src, &to).is_ok() {
+        return Ok(());
+    }
+    if folder {
+        not_into_itself(src, target)?;
+    }
+    move_across(src, target).map(|_| ())
+}
+
+/// one file or folder into `dest`; false when it's there already
+fn put_into(src: &Path, dest: &Path, mv: bool) -> Result<bool, String> {
+    let name = src.file_name().unwrap_or_default();
+    let target = dest.join(name);
+    if same_path(src, &target) {
+        return Ok(false);
+    }
+    let r = if mv {
+        merge(src, &target)
+    } else if src.is_dir() {
+        copy_tree(src, &target)
+    } else {
+        copy_file(src, &target).map(|_| ())
+    };
+    r.map(|_| true).map_err(|e| format!("{}: {e}", name.to_string_lossy()))
 }
 
 pub fn game_folder(e: &Entry) -> String {
@@ -698,7 +929,7 @@ mod tests {
         util::scratch::put(&join(&game, "data/a"), "x");
         assert_eq!(copy_into(&[exe.clone(), join(&game, "data")], &game, true, false, &|_| {}).unwrap(), ["game.exe", "data"]);
         assert!(isfile(&exe) && isfile(&join(&game, "data/a")));
-        copy_file(&exe, &join(&h.dir, "link/game.exe")).unwrap();
+        copy_file(exe.as_ref(), join(&h.dir, "link/game.exe").as_ref()).unwrap();
         assert_eq!(fs::read_to_string(&exe).unwrap(), "the game");
     }
 
@@ -717,6 +948,171 @@ mod tests {
         // beside it is fine, and so is a name that only starts the same
         copy_tree(&games, &join(&h.dir, "Games2")).unwrap();
         assert!(isfile(&join(&h.dir, "Games2/One/one.exe")));
+    }
+
+    /// what's in a folder, its names as the disk has them
+    fn names(dir: &str) -> Vec<std::ffi::OsString> {
+        let mut l: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        l.sort();
+        l
+    }
+
+    #[test]
+    fn a_copy_that_fails_leaves_what_was_there() {
+        let h = util::scratch::home();
+        let game = join(&h.dir, "game");
+        let save = util::scratch::put(&join(&game, "data.pak"), "the old one, all of it");
+        // (a file that's there but can't be read to its end)
+        assert!(copy_file(Path::new("/proc/self/mem"), save.as_ref()).is_err());
+        assert_eq!(fs::read_to_string(&save).unwrap(), "the old one, all of it");
+        assert_eq!(names(&game), ["data.pak"]);
+        // one that works replaces it, with its permissions and times, and through a link what that points at
+        use std::os::unix::fs::PermissionsExt;
+        let new = util::scratch::put(&join(&h.dir, "data.pak"), "the new one");
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o444)).unwrap();
+        let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        fs::File::open(&new).unwrap().set_times(fs::FileTimes::new().set_modified(then)).unwrap();
+        std::os::unix::fs::symlink(&save, join(&h.dir, "link.pak")).unwrap();
+        copy_file(new.as_ref(), join(&h.dir, "link.pak").as_ref()).unwrap();
+        assert!(util::islink(&join(&h.dir, "link.pak")));
+        let m = fs::metadata(&save).unwrap();
+        assert_eq!((fs::read_to_string(&save).unwrap().as_str(), m.modified().unwrap(), m.permissions().mode() & 0o777), ("the new one", then, 0o444));
+        // a folder with its name is said, not written over
+        fs::create_dir(join(&game, "dir")).unwrap();
+        assert!(copy_file(new.as_ref(), join(&game, "dir").as_ref()).is_err());
+        assert_eq!(names(&game), ["data.pak", "dir"]);
+    }
+
+    /// a drive that takes no more in the middle of a file. (In a process of its own: the limit on how big a file
+    /// may get is the whole process's)
+    #[test]
+    fn a_full_drive_leaves_what_was_there() {
+        const DIR: &str = "VESSEL_TEST_FULL";
+        let Ok(dir) = std::env::var(DIR) else {
+            let h = util::scratch::home();
+            util::scratch::put(&join(&h.dir, "game/data.pak"), "the old one");
+            fs::write(join(&h.dir, "data.pak"), vec![7u8; 300_000]).unwrap();
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "files::tests::a_full_drive_leaves_what_was_there"]).env(DIR, &h.dir).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            assert_eq!(fs::read_to_string(join(&h.dir, "game/data.pak")).unwrap(), "the old one");
+            assert_eq!(names(&join(&h.dir, "game")), ["data.pak"]);
+            return;
+        };
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let most = libc::rlimit { rlim_cur: 100_000, rlim_max: 100_000 };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &most), 0);
+        }
+        assert!(copy_into(&[join(&dir, "data.pak")], &join(&dir, "game"), false, false, &|_| {}).is_err());
+        let to = join(&dir, "game");
+        assert!(move_across(Path::new(&join(&dir, "data.pak")), Path::new(&join(&to, "data.pak"))).is_err());
+        assert_eq!(fs::metadata(join(&dir, "data.pak")).unwrap().len(), 300_000);
+    }
+
+    #[test]
+    fn names_that_look_the_same_are_two_files() {
+        use std::os::unix::ffi::OsStrExt;
+        let h = util::scratch::home();
+        let odd = [std::ffi::OsStr::from_bytes(b"save\xff.dat"), std::ffi::OsStr::new("save\u{fffd}.dat")];
+        assert_eq!(odd[0].to_string_lossy(), odd[1].to_string_lossy());
+        let fill = |dir: &str| {
+            fs::create_dir_all(join(dir, "sub")).unwrap();
+            for (i, n) in odd.iter().enumerate() {
+                fs::write(Path::new(dir).join("sub").join(n), format!("number {i}")).unwrap();
+            }
+        };
+        let whole = |dir: &str| odd.iter().enumerate().all(|(i, n)| fs::read_to_string(Path::new(dir).join("sub").join(n)).is_ok_and(|t| t == format!("number {i}")));
+        let (a, b) = (join(&h.dir, "a"), join(&h.dir, "b"));
+        fill(&a);
+        copy_tree(&a, &b).unwrap();
+        assert!(whole(&a) && whole(&b));
+        // across drives (as if: the same thing without the rename that works here)
+        let c = join(&h.dir, "c");
+        assert!(move_across(Path::new(&a), Path::new(&c)).unwrap().is_empty());
+        assert!(whole(&c) && !util::lexists(&a));
+        // and out of an archive: into the game, and up out of the one folder it has
+        let tar = join(&h.dir, "x.tar.gz");
+        assert!(Command::new("tar").args(["-czf", &tar, "-C", &b, "."]).status().unwrap().success());
+        let game = join(&h.dir, "game");
+        fs::create_dir_all(join(&game, "sub")).unwrap();
+        copy_into(&[tar], &game, false, true, &|_| {}).unwrap();
+        assert!(whole(&game) && names(&game) == ["sub"]);
+        fill(&join(&h.dir, "f/Only one"));
+        flatten(&join(&h.dir, "f")).unwrap();
+        assert!(whole(&join(&h.dir, "f")));
+    }
+
+    #[test]
+    fn what_changes_while_it_is_moved_stays() {
+        let h = util::scratch::home();
+        let (a, b) = (join(&h.dir, "a"), join(&h.dir, "b"));
+        let put = |n: &str, t: &str| util::scratch::put(&join(&a, n), t);
+        put("game.exe", "game");
+        put("saves/one.sav", "level 1");
+        put("saves/two.sav", "level 1");
+        put("saves/deep/three.sav", "level 1");
+        std::os::unix::fs::symlink("game.exe", join(&a, "link")).unwrap();
+        let mut done = Vec::new();
+        copy_any(Path::new(&a), Path::new(&b), &mut done).unwrap();
+        assert_eq!(done.len(), 5);
+        // the game saves before the originals go: longer, as long as before, and one that wasn't there
+        put("saves/one.sav", "level 22");
+        put("saves/two.sav", "level 3");
+        put("saves/new.sav", "new");
+        assert!(clear_copied(Path::new(&a), &done));
+        let mut left = Vec::new();
+        list_files(Path::new(&a), &mut left);
+        left.sort();
+        assert_eq!(left, ["new.sav", "one.sav", "two.sav"].map(|n| join(&a, &format!("saves/{n}"))));
+        assert_eq!(fs::read_to_string(join(&a, "saves/two.sav")).unwrap(), "level 3");
+        assert!(isfile(&join(&b, "saves/deep/three.sav")) && util::islink(&join(&b, "link")));
+        // gone on with: they're copied again, the newer ones over the older, and all of it is there
+        assert!(move_across(Path::new(&a), Path::new(&b)).unwrap().is_empty());
+        assert!(!util::lexists(&a));
+        for (n, t) in [("one", "level 22"), ("two", "level 3"), ("new", "new"), ("deep/three", "level 1")] {
+            assert_eq!(fs::read_to_string(join(&b, &format!("saves/{n}.sav"))).unwrap(), t);
+        }
+    }
+
+    #[test]
+    fn something_that_keeps_writing_keeps_its_file() {
+        let h = util::scratch::home();
+        let (a, b) = (join(&h.dir, "a"), join(&h.dir, "b"));
+        util::scratch::put(&join(&a, "game.exe"), "game");
+        let log = util::scratch::put(&join(&a, "log.txt"), "");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (s2, l2) = (stop.clone(), log.clone());
+        let writer = std::thread::spawn(move || {
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new().append(true).open(l2).unwrap();
+            while !s2.load(std::sync::atomic::Ordering::Relaxed) {
+                f.write_all(b"line\n").unwrap();
+            }
+        });
+        let left = move_across(Path::new(&a), Path::new(&b));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
+        assert_eq!(left.unwrap(), [log.clone()]);
+        assert!(isfile(&log) && isfile(&join(&b, "game.exe")) && !isfile(&join(&a, "game.exe")));
+    }
+
+    #[test]
+    fn an_original_that_cannot_be_deleted_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = util::scratch::home();
+        let (a, b) = (join(&h.dir, "a"), join(&h.dir, "b"));
+        let f = util::scratch::put(&join(&a, "ro/x"), "x");
+        util::scratch::put(&join(&a, "y"), "y");
+        fs::set_permissions(join(&a, "ro"), fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(move_across(Path::new(&a), Path::new(&b)).unwrap(), [f.clone()]);
+        assert!(isfile(&f) && isfile(&join(&b, "ro/x")) && isfile(&join(&b, "y")) && !isfile(&join(&a, "y")));
+        fs::set_permissions(join(&a, "ro"), fs::Permissions::from_mode(0o755)).unwrap();
+        // a link to a folder: only the link goes
+        std::os::unix::fs::symlink(&b, join(&h.dir, "link")).unwrap();
+        fs::create_dir(join(&h.dir, "c")).unwrap();
+        assert!(move_folder(&join(&h.dir, "link"), &join(&h.dir, "c")).unwrap().is_empty());
+        assert!(isfile(&join(&h.dir, "c/y")) && isfile(&join(&b, "y")) && !util::lexists(&join(&h.dir, "link")));
     }
 
     #[test]
@@ -746,5 +1142,64 @@ mod tests {
         data.sort();
         assert_eq!(data, ["new", "old"]);
         assert_eq!(util::listdir(&game).len(), 2);
+    }
+
+    /// a file that looks like a Windows program; `mark`: what an installer builder leaves in one
+    fn exe(path: &str, mark: &str, size: usize) -> String {
+        let mut data = b"MZ".to_vec();
+        data.resize(128, 0);
+        data.extend_from_slice(mark.as_bytes());
+        data.resize(data.len().max(size), 0);
+        fs::create_dir_all(dirname(path)).unwrap();
+        fs::write(path, data).unwrap();
+        path.to_string()
+    }
+
+    #[test]
+    fn an_installer_never_comes_before_the_game() {
+        let h = util::scratch::home();
+        let dir = join(&h.dir, "Mixed");
+        // (bigger and nearer the top than the game, and its name says nothing: it was the best one)
+        let bundle = exe(&join(&dir, "Bundle.exe"), "Inno Setup Setup Data", 3 << 20);
+        let game = exe(&join(&dir, "bin/play.exe"), "", 1000);
+        assert!(is_installer(&bundle) && !is_installer(&basename(&bundle)));
+        assert_eq!(find_programs(&dir, 0.0, 6), [game, bundle]);
+        // nothing but an installer: that's the one, to be asked about
+        let only = join(&h.dir, "Only");
+        let setup = exe(&join(&only, "Bundle.exe"), "Nullsoft.NSIS.exehead", 1000);
+        assert_eq!(find_programs(&only, 0.0, 6), [setup]);
+    }
+
+    #[test]
+    fn a_game_installed_for_one_user_is_found() {
+        let h = util::scratch::home();
+        let drive = join(&h.dir, "pfx/drive_c");
+        let local = join(&drive, "users/steamuser/AppData/Local");
+        let game = exe(&join(&local, "Programs/Game/game.exe"), "", 1000);
+        // what the installer and Windows leave around it isn't the game
+        exe(&join(&local, "Temp/is-A1B2.tmp/stub.exe"), "", 1000);
+        exe(&join(&local, "CrashDumps/dump.exe"), "", 1000);
+        exe(&join(&local, "Game/Cache/web.exe"), "", 1000);
+        exe(&join(&drive, "windows/system32/notepad.exe"), "", 1000);
+        assert_eq!(find_programs(&drive, 0.0, 7), [game]);
+    }
+
+    #[test]
+    fn a_game_with_crash_in_its_name_is_still_suggested() {
+        let h = util::scratch::home();
+        let dir = join(&h.dir, "CB");
+        let game = exe(&join(&dir, "CrashBandicoot.exe"), "", 1000);
+        let launcher = exe(&join(&dir, "launcher.exe"), "", 1000);
+        for helper in ["UnityCrashHandler64.exe", "crashpad_handler.exe", "CrashReportClient.exe", "CrashSender1403.exe",
+                       "crash_reporter.exe", "vc_redist.x64.exe", "unins000.exe"] {
+            exe(&join(&dir, helper), "", 1000);
+        }
+        assert_eq!(find_programs(&dir, 0.0, 6), [game, launcher]);
+        // a word the game's folder has too is its name, not a helper's
+        let dir = join(&h.dir, "The Reporter v1.2");
+        let game = exe(&join(&dir, "Reporter.exe"), "", 1000);
+        exe(&join(&dir, "ReporterCrashHandler.exe"), "", 1000);
+        exe(&join(&dir, "UnityCrashHandler64.exe"), "", 1000);
+        assert_eq!(find_programs(&dir, 0.0, 6), [game]);
     }
 }

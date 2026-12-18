@@ -201,8 +201,10 @@ pub(crate) fn val_str(v: &Value) -> String {
 
 /// a kind's picture at its starting size, fitted into max_w × max_h (the add strip's cards), or
 /// whole and see-through (the one being dragged out)
-fn preview(p: &mut Painter, kind: &str, s: f32, ctx: &crate::widgets::Ctx, fit: Option<(f32, f32)>) -> Option<Pixmap> {
-    let face = wspec::face_id(kind, "");
+fn preview(p: &mut Painter, kind: &str, s: f32, ctx: &crate::widgets::Ctx, fit: Option<(f32, f32)>) -> Option<Pixmap> { preview_face(p, kind, "", s, ctx, fit) }
+/// a look of a kind's picture (as `preview`)
+fn preview_face(p: &mut Painter, kind: &str, face: &str, s: f32, ctx: &crate::widgets::Ctx, fit: Option<(f32, f32)>) -> Option<Pixmap> {
+    let face = wspec::face_id(kind, face);
     let (w, h) = wspec::default_size(kind, face);
     let (pw, ph) = ((w * s).round().max(1.0) as u32, (h * s).round().max(1.0) as u32);
     let spec = crate::widgets::Spec { id: String::new(), kind: kind.into(), face: face.into(), screen: String::new(), x: 0.0, y: 0.0, w: w as u32, h: h as u32, opts: Value::Null, dh: 0.0 };
@@ -386,7 +388,7 @@ fn opt_height(e: &mut Edit, o: &Opt, v: &Value, cw: f32) -> f32 {
         Ctl::Slider { .. } => 20.0 + 30.0,
         // (a row each, then the box to add one)
         Ctl::Apps => 20.0 + v.as_array().map_or(0, |l| l.len()) as f32 * 32.0 + 34.0,
-        Ctl::Colour => 20.0 + 30.0 + 6.0 + 30.0,
+        Ctl::Colour => 20.0 + 30.0,
         Ctl::File => {
             let n = e.recent_list().len();
             let th = (cw - 18.0) / 4.0 * 0.7;
@@ -430,7 +432,7 @@ fn opt_row(ui: &mut Ui, e: &mut Edit, k: usize, o: &Opt, v: &Value, x: f32, y: f
         Ctl::Header => { ui.text(&o.label, x, y + 16.0, 12.5, c.accent, 5); return; }
         _ => {}
     }
-    let t = ui.fit(&o.label, 11.0, 0, cw);
+    let t = ui.fit(&o.label, 11.0, 0, if o.ctl == Ctl::Colour { cw - 70.0 } else { cw });
     ui.text(&t, x, y + 8.0, 11.0, c.sub, 0);
     let y = y + 20.0;
     match &o.ctl {
@@ -479,6 +481,8 @@ fn opt_row(ui: &mut Ui, e: &mut Edit, k: usize, o: &Opt, v: &Value, x: f32, y: f
         }
         Ctl::Colour => {
             let cur = val_str(v);
+            let mine = cur.starts_with('#');
+            let open = e.cpick.as_ref().is_some_and(|p| p.row == k);
             for (j, (id, _)) in wspec::COLOURS.iter().enumerate() {
                 let sx = x + j as f32 * 36.0;
                 let on = cur == *id;
@@ -489,12 +493,30 @@ fn opt_row(ui: &mut Ui, e: &mut Edit, k: usize, o: &Opt, v: &Value, x: f32, y: f
                 if id.is_empty() { ui.icon("format_color_reset", sx + 15.0, y + 15.0, 16.0, c.sub, false); }
                 zones.push(Zone { r: [sx, y, 30.0, 30.0], turn: None, hit: Hit::Colour(k, j) });
             }
-            let fy = y + 36.0;
-            let (active, text) = match &typing { Some((FieldKind::Hex, b)) => (true, b.clone()), _ => (false, if cur.starts_with('#') { cur.clone() } else { String::new() }) };
-            ui.field(x, fy, 130.0, 30.0, &text, "#rrggbb", active);
-            // (any colour typed in: shown beside the box)
-            if cur.starts_with('#') { let col = crate::faces::opt_col(ui.p, &serde_json::json!({ "c": cur }), "c", c.text); ui.rect(x + 138.0, fy + 3.0, 24.0, 24.0, 12.0, c.hair); ui.rect(x + 139.0, fy + 4.0, 22.0, 22.0, 11.0, col); }
-            zones.push(Zone { r: [x, fy, 130.0, 30.0], turn: None, hit: Hit::Field(k) });
+            // (any colour at all: the last swatch, one's own colour in it once there is one, opens
+            // a picker: a square and a hue bar to drag, the code to type, a row of colours)
+            let code = match (&typing, e.cpick.as_ref().filter(|p| p.row == k)) {
+                (Some((FieldKind::Hex, b)), _) if b.len() == 7 => b.clone(),
+                (_, Some(p)) => p.code(),
+                _ if mine => cur.clone(),
+                _ => { let col = if cur.is_empty() { c.accent } else { crate::faces::opt_col(ui.p, &serde_json::json!({ "c": cur }), "c", c.text) }; format!("#{:02x}{:02x}{:02x}", (col.blue() * 255.0) as u8, (col.green() * 255.0) as u8, (col.red() * 255.0) as u8) }
+            };
+            e.cp_shown.insert(k, code.clone());
+            let sx = x + wspec::COLOURS.len() as f32 * 36.0;
+            let hk = ui.hov(Hit::CpOpen(k), hov == Some(Hit::CpOpen(k)));
+            let ring = if mine || open { c.accent } else { lerp(c.hair, c.sub, hk) };
+            ui.rect(sx, y, 30.0, 30.0, 15.0, ring);
+            let inset = if mine || open { 3.0 } else { 1.0 };
+            if mine || open {
+                let own = crate::faces::opt_col(ui.p, &serde_json::json!({ "c": code }), "c", c.text);
+                ui.rect(sx + inset, y + inset, 30.0 - 2.0 * inset, 30.0 - 2.0 * inset, 15.0 - inset, own);
+            } else {
+                ui.rect(sx + inset, y + inset, 30.0 - 2.0 * inset, 30.0 - 2.0 * inset, 15.0 - inset, lerp(c.high, c.control, hk));
+                ui.icon("palette", sx + 15.0, y + 15.0, 16.0, c.text, false);
+            }
+            zones.push(Zone { r: [sx, y, 30.0, 30.0], turn: None, hit: Hit::CpOpen(k) });
+            // (its code on the name's line, at the right)
+            if mine || open { let cw2 = ui.w(&code.to_uppercase(), 11.0, 3); ui.text(&code.to_uppercase(), x + cw - cw2, y - 12.0, 11.0, c.sub, 3); }
         }
         Ctl::Text(_) => {
             let (active, text) = match &typing { Some((_, b)) => (true, b.clone()), None => (false, val_str(v)) };
@@ -574,118 +596,159 @@ fn opt_row(ui: &mut Ui, e: &mut Edit, k: usize, o: &Opt, v: &Value, x: f32, y: f
 }
 
 
-/// where the chosen widget's little bar and its settings go: together above it when they fit
-/// (clear of the toolbar), else under it, else beside it, else on the roomier of above and under
-/// (the settings scroll). Kept on the screen.
-struct Chosen { i: usize, kind: String, bar: [f32; 4], panel: Option<[f32; 4]>, dock: char, rows: Vec<(Opt, Value, f32)>, content: f32, cw: f32, name_w: f32, pic_w: f32 }
+/// the chosen widget's panel, at the side of the screen away from it: a head (its kind, its look,
+/// a quarter turn, remove) and under it its settings, which scroll: its looks as little pictures
+/// (a clock's in groups: Digital, Analog, …), then its settings in sections
+struct Chosen { i: usize, kind: String, bar: [f32; 4], panel: Option<[f32; 4]>, dock: char, rows: Vec<(Opt, Value, f32)>, content: f32, cw: f32, gal: Gallery }
 
-fn chosen_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32, lh: f32) -> Option<Chosen> {
-    let i = e.selected?;
-    if i >= e.items.len() || !matches!(e.drag, None | Some(Drag::Slide { .. })) || e.screen_of(i) != name { return None; }
-    let tw = |p: &mut Painter, t: &str, px: f32, k: u8| p.width_k(t, px * s, k) / s;
-    let g = geo(&e.items[i], lw, lh);
-    let kind = e.items[i]["type"].as_str().unwrap_or("").to_string();
-    let looks = wspec::faces(&kind);
-    let tname = wspec::type_name(&kind).0;
-    let name_w = tw(p, tname, 12.5, 5) + 16.0;
-    let look_w = if looks.len() > 1 { 182.0 } else { 0.0 };
-    let pic_w = if kind == "image" { tw(p, "Picture…", 12.0, 5) + 16.0 + 24.0 + 2.0 } else { 0.0 };
-    let bar_w = 6.0 + name_w + look_w + pic_w + 34.0 + 34.0 + 9.0 + 32.0 + 6.0;
-    let bar_h = 40.0;
-    // its settings: each one's height
-    let opts = if e.opts_open { e.options(i) } else { Vec::new() };
-    let panel_w = 360f32.min(lw - 24.0);
-    let cw = panel_w - 24.0;
-    let rows: Vec<(Opt, Value, f32)> = opts.into_iter().map(|o| { let v = e.value(i, &o); let h = opt_height(e, &o, &v, cw); (o, v, h) }).collect();
-    let shown = e.opts_open && !rows.is_empty();
-    let content: f32 = rows.iter().map(|r| r.2).sum::<f32>() + 10.0 * rows.len().saturating_sub(1) as f32;
-    // (its top and bottom kept clear of its corners as Roundness grows; the sides as they are)
-    let want = content + 2.0 * crate::draw::pad_v(16.0, panel_w, 2000.0, 12.0, 12.0);
-    let (gap_, top_limit, bottom_limit) = (14.0, 104.0, lh - 20.0);
-    let need = bar_h + if shown { 8.0 + want.min(240.0) } else { 0.0 };
-    let full = bar_h + if shown { 8.0 + want } else { 0.0 };
-    let (room_up, room_down) = (g.y - gap_ - top_limit, bottom_limit - (g.y + g.bh) - gap_);
-    let side_w = bar_w.max(if shown { panel_w } else { 0.0 });
-    let (room_right, room_left) = (lw - 12.0 - (g.x + g.bw) - gap_, g.x - gap_ - 12.0);
-    let side_fits = bottom_limit - top_limit >= full;
-    let dock = if room_up >= full { 'u' } else if room_down >= full { 'd' } else if side_fits && room_right >= side_w { 'r' } else if side_fits && room_left >= side_w { 'l' }
-        else if room_up >= need { 'u' } else if room_down >= need { 'd' } else if room_right >= side_w { 'r' } else if room_left >= side_w { 'l' } else if room_up >= room_down { 'u' } else { 'd' };
-    let room = match dock { 'u' => room_up, 'd' => room_down, _ => bottom_limit - top_limit };
-    let panel_h = want.min(160.0).max(want.min(room - bar_h - 8.0));
-    let clamp_x = |lx: f32, w: f32| (g.x + lx).clamp(12.0, (lw - 12.0 - w).max(12.0));
-    let bar_x = match dock { 'r' => g.x + g.bw + gap_, 'l' => g.x - gap_ - bar_w, _ => clamp_x((g.bw - bar_w) / 2.0, bar_w) };
-    let panel_x = match dock { 'r' => g.x + g.bw + gap_, 'l' => g.x - gap_ - panel_w, _ => clamp_x((g.bw - panel_w) / 2.0, panel_w) };
-    // (above, the bar keeps clear of the twist handle off the top-right corner)
-    let over_twist = bar_x + bar_w > g.x + g.bw / 2.0 + g.w / 2.0 - 10.0;
-    let side_top = g.y.clamp(top_limit, (bottom_limit - bar_h - if shown { 8.0 + panel_h } else { 0.0 }).max(top_limit));
-    let bar_y = match dock { 'u' => g.y - if over_twist { 40.0 } else { gap_ } - bar_h, 'd' => g.y + g.bh + gap_, _ => side_top };
-    let panel_y = if dock == 'u' { bar_y - 8.0 - panel_h } else { bar_y + bar_h + 8.0 };
-    // (whole pixels: a panel's picture is laid where it's drawn)
-    let whole = |b: [f32; 4]| [b[0].round(), b[1].round(), b[2], b[3]];
-    Some(Chosen { i, kind, bar: whole([bar_x, bar_y, bar_w, bar_h]), panel: shown.then(|| whole([panel_x, panel_y, panel_w, panel_h])), dock, rows, content, cw, name_w, pic_w })
+/// the looks on the panel: the groups' names (none: one group), the one shown, its looks (their
+/// place in the kind's list, id, name), how tall it is with its heading
+struct Gallery { tabs: Vec<String>, tab: usize, tiles: Vec<(usize, &'static str, &'static str)>, h: f32, cols: usize, tw: f32, th: f32 }
+
+const PANEL_W: f32 = 380.0;
+const HEAD_H: f32 = 60.0;
+
+fn gallery(e: &Edit, i: usize, kind: &str, cw: f32) -> Gallery {
+    let all = wspec::faces(kind);
+    let none = Gallery { tabs: Vec::new(), tab: 0, tiles: Vec::new(), h: 0.0, cols: 3, tw: 0.0, th: 0.0 };
+    if all.len() < 2 { return none; }
+    let groups = wspec::face_groups(kind);
+    let cur = wspec::face_id(kind, e.items[i]["face"].as_str().unwrap_or(""));
+    // (the group shown: the one picked on its tabs, else the one its look is in)
+    let tab = e.look_tab.filter(|t| t.0 == i).map(|t| t.1).filter(|t| *t < groups.len())
+        .or_else(|| groups.iter().position(|g| g.1.iter().any(|f| f.0 == cur))).unwrap_or(0);
+    let tabs: Vec<String> = if groups.len() > 1 { groups.iter().map(|g| g.0.to_string()).collect() } else { Vec::new() };
+    let tiles = groups[tab].1.iter().map(|f| (all.iter().position(|a| a.0 == f.0).unwrap_or(0), f.0, f.1)).collect::<Vec<_>>();
+    let cols = 3;
+    let tw = (cw - 8.0 * (cols - 1) as f32) / cols as f32;
+    let th = (tw * 0.62).round() + 26.0;
+    let rows = tiles.len().div_ceil(cols) as f32;
+    let h = 26.0 + if tabs.is_empty() { 0.0 } else { 34.0 + 10.0 } + rows * (th + 8.0) - 8.0 + 18.0;
+    Gallery { tabs, tab, tiles, h, cols, tw, th }
 }
 
-/// the chosen widget's little bar: its name, its look, a quarter turn, its settings, remove
+fn chosen_lay(_p: &mut Painter, _s: f32, e: &mut Edit, name: &str, lw: f32, lh: f32) -> Option<Chosen> {
+    let i = e.selected?;
+    if i >= e.items.len() || !matches!(e.drag, None | Some(Drag::Slide { .. })) || e.screen_of(i) != name { return None; }
+    let g = geo(&e.items[i], lw, lh);
+    let kind = e.items[i]["type"].as_str().unwrap_or("").to_string();
+    let panel_w = PANEL_W.min(lw - 32.0);
+    let cw = panel_w - 28.0;
+    let gal = gallery(e, i, &kind, cw);
+    let opts = e.options(i);
+    let rows: Vec<(Opt, Value, f32)> = opts.into_iter().map(|o| { let v = e.value(i, &o); let h = opt_height(e, &o, &v, cw); (o, v, h) }).collect();
+    let content: f32 = gal.h + rows.iter().map(|r| r.2).sum::<f32>() + 10.0 * rows.len().saturating_sub(1) as f32;
+    // (on the side away from it: the widget stays in sight)
+    let dock = if g.x + g.bw / 2.0 > lw / 2.0 { 'l' } else { 'r' };
+    let x = if dock == 'l' { 16.0 } else { lw - 16.0 - panel_w };
+    let top = 112.0;
+    // (clear of the strip along the bottom while it's open)
+    let bottom = if e.adding { add_box(e, lw, lh)[1] } else if e.presets_open { preset_box(e, lw, lh).map_or(lh, |b| b[1]) } else { lh } - 16.0;
+    let want = content + 2.0 * crate::draw::pad_v(16.0, panel_w, 2000.0, 14.0, 14.0);
+    let py = top + HEAD_H + 8.0;
+    let panel_h = want.min((bottom - py).max(120.0));
+    let shown = !rows.is_empty() || gal.h > 0.0;
+    let whole = |b: [f32; 4]| [b[0].round(), b[1].round(), b[2], b[3]];
+    Some(Chosen { i, kind, bar: whole([x, top, panel_w, HEAD_H]), panel: shown.then(|| whole([x, py, panel_w, panel_h])), dock, rows, content, cw, gal })
+}
+
+/// the panel's head: the kind's icon and name, the look it has, a quarter turn, remove
 fn bar(ui: &mut Ui, e: &mut Edit, l: &Chosen, zones: &mut Vec<Zone>) {
     let c = ui.c;
     let i = l.i;
-    let [bar_x, bar_y, bar_w, bar_h] = l.bar;
-    let face = wspec::face_id(&l.kind, e.items[i]["face"].as_str().unwrap_or("")).to_string();
+    let [x0, y0, w, h] = l.bar;
+    let (tname, ticon) = wspec::type_name(&l.kind);
+    let face = wspec::face_id(&l.kind, e.items[i]["face"].as_str().unwrap_or(""));
     let looks = wspec::faces(&l.kind);
-    ui.panel(bar_x, bar_y, bar_w, bar_h, 12.0);
-    zones.push(Zone { r: [bar_x, bar_y, bar_w, bar_h], turn: None, hit: Hit::Bar });
-    let mid_y = bar_y + bar_h / 2.0;
-    let mut x = bar_x + 6.0;
-    ui.text(wspec::type_name(&l.kind).0, x + 10.0, mid_y, 12.5, c.text, 5);
-    x += l.name_w;
+    ui.panel(x0, y0, w, h, 16.0);
+    zones.push(Zone { r: [x0, y0, w, h], turn: None, hit: Hit::Bar });
+    let mid_y = y0 + h / 2.0;
+    let hp = crate::draw::pad_in(16.0, w, h, 12.0);
+    ui.rect(x0 + hp, mid_y - 18.0, 36.0, 36.0, 18.0, c.cont);
+    ui.icon(ticon, x0 + hp + 18.0, mid_y, 20.0, c.on_cont, false);
+    // (the buttons from the right: remove, a quarter turn, a picture for the Picture widget)
+    let mut bx = x0 + w - hp - 32.0;
+    let mut btns: Vec<(&str, Hit, bool)> = vec![("delete", Hit::Remove(i), true), ("rotate_right", Hit::Turn(i), false)];
+    if l.kind == "image" { btns.push(("add_photo_alternate", Hit::Picture(i), false)); }
+    for (n, (ic, hit, danger)) in btns.iter().enumerate() {
+        let k = ui.hov(*hit, e.hover == Some(*hit));
+        if *danger { if k > 0.01 { ui.rect(bx, mid_y - 16.0, 32.0, 32.0, 10.0, alpha(c.danger, 0.2 * k)); } }
+        else { ui.rect(bx, mid_y - 16.0, 32.0, 32.0, 10.0, lerp(c.high, c.control, k)); }
+        ui.icon(ic, bx + 16.0, mid_y, 19.0, if *danger { c.danger } else { c.text }, false);
+        zones.push(Zone { r: [bx, mid_y - 16.0, 32.0, 32.0], turn: None, hit: *hit });
+        if n == 0 { ui.rect(bx - 6.0, mid_y - 11.0, 1.0, 22.0, 0.0, c.hair); bx -= 12.0; }
+        bx -= 38.0;
+    }
+    let tx = x0 + hp + 48.0;
+    let room = bx + 32.0 - 8.0 - tx;
+    let t = ui.fit(tname, 14.0, 5, room);
     if looks.len() > 1 {
-        let open = matches!(&e.drop, Some(d) if d.what == DropWhat::Look(i));
-        let label = looks.iter().find(|k| k.0 == face).map_or("Default", |k| k.1);
-        ui.drop_field(zones, x, bar_y + 4.0, 180.0, 32.0, 9.0, label, open, e.hover == Some(Hit::Look(i)), Hit::Look(i));
-        x += 182.0;
-    }
-    if l.kind == "image" {
-        let w = l.pic_w - 2.0;
-        let k = ui.hov(Hit::Picture(i), e.hover == Some(Hit::Picture(i)));
-        ui.rect(x, bar_y + 4.0, w, 32.0, 9.0, lerp(c.cont, c.control, k));
-        ui.icon("add_photo_alternate", x + 8.0 + 9.0, mid_y, 18.0, c.on_cont, false);
-        ui.text("Picture…", x + 8.0 + 22.0, mid_y, 12.0, c.on_cont, 5);
-        zones.push(Zone { r: [x, bar_y + 4.0, w, 32.0], turn: None, hit: Hit::Picture(i) });
-        x += l.pic_w;
-    }
-    for (ic, hit, on) in [("rotate_right", Hit::Turn(i), false), ("tune", Hit::Tune, e.opts_open)] {
-        let k = ui.hov(hit, e.hover == Some(hit) && !on);
-        let lit = ui.tw("lit", hid(&hit), on as u8 as f32, 160.0, OUT_CUBIC);
-        if k > 0.01 { ui.rect(x, bar_y + 4.0, 32.0, 32.0, 9.0, alpha(c.high, k)); }
-        if lit > 0.01 { ui.rect(x, bar_y + 4.0, 32.0, 32.0, 9.0, alpha(c.cont, lit)); }
-        ui.icon(ic, x + 16.0, mid_y, 19.0, lerp(c.text, c.on_cont, lit), false);
-        zones.push(Zone { r: [x, bar_y + 4.0, 32.0, 32.0], turn: None, hit });
-        x += 34.0;
-    }
-    ui.rect(x + 3.0, mid_y - 11.0, 1.0, 22.0, 0.0, c.hair);
-    x += 9.0;
-    let k = ui.hov(Hit::Remove(i), e.hover == Some(Hit::Remove(i)));
-    if k > 0.01 { ui.rect(x, bar_y + 4.0, 32.0, 32.0, 9.0, alpha(c.danger, 0.2 * k)); }
-    ui.icon("delete", x + 16.0, mid_y, 19.0, c.danger, false);
-    zones.push(Zone { r: [x, bar_y + 4.0, 32.0, 32.0], turn: None, hit: Hit::Remove(i) });
+        let ln = looks.iter().find(|k| k.0 == face).map_or("", |k| k.1);
+        ui.text(&t, tx, mid_y - 8.0, 14.0, c.text, 5);
+        let sub = ui.fit(&crate::i18n::trf("{} look", &[&crate::i18n::tr(ln)]), 11.5, 0, room);
+        ui.text(&sub, tx, mid_y + 10.0, 11.5, c.sub, 0);
+    } else { ui.text(&t, tx, mid_y, 14.0, c.text, 5); }
 }
 
-/// the chosen widget's settings, by its little bar
-fn opts(ui: &mut Ui, e: &mut Edit, l: &Chosen, zones: &mut Vec<Zone>) {
+/// the looks as little pictures, a group at a time
+fn gallery_draw(ui: &mut Ui, e: &mut Edit, l: &Chosen, ctx: &crate::widgets::Ctx, x: f32, y: f32, zones: &mut Vec<Zone>) {
+    let c = ui.c;
+    let gl = &l.gal;
+    let hov = e.hover;
+    let cur = wspec::face_id(&l.kind, e.items[l.i]["face"].as_str().unwrap_or(""));
+    ui.text("Look", x, y + 16.0, 12.5, c.accent, 5);
+    let mut y = y + 26.0;
+    if !gl.tabs.is_empty() {
+        ui.segmented(zones, 90, x, y, l.cw, 34.0, &gl.tabs, Some(gl.tab), |j| hov == Some(Hit::Group(j)), Hit::Group);
+        y += 44.0;
+    }
+    let ph = gl.th - 26.0;
+    let mut made = 0;
+    for (n, (j, id, name)) in gl.tiles.iter().enumerate() {
+        let (tx, ty) = (x + (n % gl.cols) as f32 * (gl.tw + 8.0), y + (n / gl.cols) as f32 * (gl.th + 8.0));
+        let on = *id == cur;
+        let k = ui.hov(Hit::Face(*j), hov == Some(Hit::Face(*j)) && !on);
+        if on { ui.rect(tx, ty, gl.tw, gl.th, 12.0, c.accent); ui.rect(tx + 2.0, ty + 2.0, gl.tw - 4.0, gl.th - 4.0, 10.0, c.cont); }
+        else { ui.rect(tx, ty, gl.tw, gl.th, 12.0, lerp(c.high, c.control, k)); }
+        // (each look's own little picture, made a few at a time: many at once held the editor up)
+        let key = format!("look:{}:{id}", l.kind);
+        if !e.previews.contains_key(&key) {
+            if made < 3 { made += 1; if let Some(px) = preview_face(ui.p, &l.kind, id, ui.s, ctx, Some((gl.tw - 14.0, ph - 8.0))) { e.previews.insert(key.clone(), px); } }
+            else { e.more = true; }
+        }
+        if let Some(px) = e.previews.get(&key) {
+            let (pw, pph) = (px.width() as f32 / ui.s, px.height() as f32 / ui.s);
+            let (px0, py0) = (tx + (gl.tw - pw) / 2.0, ty + 6.0 + (ph - 4.0 - pph) / 2.0);
+            crate::draw::blit_over(&mut ui.pm, px, ((px0 - ui.ox) * ui.s).round() as i32, ((py0 - ui.oy) * ui.s).round() as i32, None);
+        }
+        let t = ui.fit(&crate::i18n::tr(name), 11.5, if on { 5 } else { 0 }, gl.tw - 10.0);
+        ui.text_c(&t, tx + gl.tw / 2.0, ty + gl.th - 14.0, 11.5, if on { c.on_cont } else { c.text }, if on { 5 } else { 0 });
+        zones.push(Zone { r: [tx, ty, gl.tw, gl.th], turn: None, hit: Hit::Face(*j) });
+    }
+}
+
+/// the chosen widget's settings, under its head
+fn opts(ui: &mut Ui, e: &mut Edit, l: &Chosen, ctx: &crate::widgets::Ctx, zones: &mut Vec<Zone>) {
     let Some([panel_x, panel_y, panel_w, panel_h]) = l.panel else { return };
     let c = ui.c;
     let (cw, content) = (l.cw, l.content);
     ui.panel(panel_x, panel_y, panel_w, panel_h, 16.0);
     zones.push(Zone { r: [panel_x, panel_y, panel_w, panel_h], turn: None, hit: Hit::Panel });
-    let vp = crate::draw::pad_v(16.0, panel_w, panel_h, 12.0, 12.0);
-    let win = [panel_x + 12.0, panel_y + vp, cw, panel_h - 2.0 * vp];
+    let vp = crate::draw::pad_v(16.0, panel_w, panel_h, 14.0, 14.0);
+    let win = [panel_x + 14.0, panel_y + vp, cw, panel_h - 2.0 * vp];
     e.opt_room = (content - win[3]).max(0.0);
     e.opt_scroll = e.opt_scroll.clamp(0.0, e.opt_room);
     let scroll = e.opt_scroll;
     let rows = &l.rows;
     ui.sub(win, zones, |u, z| {
         let mut y = win[1] - scroll;
+        if l.gal.h > 0.0 {
+            if y + l.gal.h >= win[1] { gallery_draw(u, e, l, ctx, win[0], y, z); }
+            y += l.gal.h;
+        }
         for (k, (o, v, h)) in rows.iter().enumerate() {
+            // (a section's heading: a thin line over it, but the first)
+            if o.ctl == Ctl::Header && (k > 0 || l.gal.h > 0.0) { u.rect(win[0], y - 4.0, cw, 1.0, 0.0, c.hair); }
             if y + h >= win[1] && y <= win[1] + win[3] { opt_row(u, e, k, o, v, win[0], y, cw, z); }
             y += h + 10.0;
         }
@@ -726,7 +789,8 @@ fn tool_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32) -> Tool 
     // (too wide for a narrow screen: the buttons keep only their icons)
     let width = |p: &mut Painter, short: bool| -> f32 {
         let mut t = lead;
-        for (label, icon, _, _) in &parts {
+        for (label, icon, _, _h) in &parts {
+            if matches!(_h, Hit::Add | Hit::Grid | Hit::Reset) { t += 9.0; }
             t += 8.0 + if label.is_empty() { 240.0 } else if label == "#" { 104.0 } else if short && !icon.is_empty() && label != "Done" { 42.0 } else { 24.0 + if icon.is_empty() { 0.0 } else { 24.0 } + tw(p, label, 12.5, 5) };
         }
         t + 16.0
@@ -735,8 +799,10 @@ fn tool_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32) -> Tool 
     let total = width(p, short);
     // what to do, under it
     let none = e.on(name).is_empty();
-    let hint = if none { "Nothing here yet: Add widget" } else if lw < 1500.0 { "Drag to move  ·  an edge or corner to resize  ·  the round handle turns it  ·  Esc when done" }
-        else { "Drag to move (it lines up with the middle and the other widgets; Ctrl: freely)  ·  an edge or corner to resize  ·  the round handle turns it  ·  Esc when done" };
+    // (what to do next: nothing chosen, pick one; one chosen, how to move it)
+    let hint = if none { "Nothing here yet: Add widget" } else if e.selected.is_none() { "Click a widget to change its look and settings  ·  drag one to move it" }
+        else if lw < 1500.0 { "Drag to move  ·  pull an edge to resize  ·  the round handle turns it" }
+        else { "Drag to move (Ctrl: freely)  ·  pull an edge to resize  ·  the round handle turns it" };
     let hw = tw(p, hint, 11.5, 0);
     Tool { parts, short, total, bx: ((lw - total) / 2.0).round(), by: 18.0, lead, hint, hw }
 }
@@ -758,6 +824,8 @@ fn toolbar(ui: &mut Ui, e: &mut Edit, t: &Tool, lw: f32, zones: &mut Vec<Zone>) 
     ui.text("Editing", bx + 8.0 + 30.0, mid_y, 13.0, c.text, 5);
     let mut x = bx + 8.0 + t.lead;
     for (label, icon, lit, hit) in &t.parts {
+        // (a thin line between the groups: adding, the grid, starting over and done)
+        if matches!(hit, Hit::Add | Hit::Grid | Hit::Reset) { ui.rect(x + 0.5, mid_y - 12.0, 1.0, 24.0, 0.0, c.hair); x += 9.0; }
         if label.is_empty() {
             ui.segmented(zones, 1, x, by + 7.0, 240.0, 38.0, &["Desktop".to_string(), "Lock screen".to_string()], Some(e.lock as usize), |j| hov == Some(Hit::Mode(j == 1)), |j| Hit::Mode(j == 1));
             x += 248.0;
@@ -852,7 +920,9 @@ fn preset_strip(ui: &mut Ui, e: &mut Edit, bx: [f32; 4], zones: &mut Vec<Zone>) 
 
 /// an open list (a look, a setting's choices, the fonts, the grid's size): under what it hangs
 /// from, or over it where there's no room; long ones scroll and narrow as you type
-struct List { bx: [f32; 4], up: bool, items: Vec<(String, String)>, cur: String, filter: String, head: f32, rows: f32, tag: usize }
+struct List { bx: [f32; 4], up: bool, items: Vec<(String, String)>, cur: String, filter: String, head: f32, rows: f32, tag: usize,
+    /// a Font setting's: each name in its own font, rows `rh` high
+    fonts: bool, rh: f32 }
 
 fn list_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32, lh: f32) -> Option<List> {
     if e.drop.as_ref().is_none_or(|d| d.screen != name) { return None; }
@@ -866,15 +936,18 @@ fn list_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32, lh: f32)
     };
     let searching = items.len() > 12 || !filter.is_empty();
     let head = if searching { 34.0 } else { 0.0 };
-    let rows = items.len().clamp(1, 9) as f32;
-    let hgt = 12.0 + head + rows * 34.0;
-    let widest = if items.len() > 40 { 240.0 } else { items.iter().map(|(_, n)| p.width_k(n, 12.5 * s, 0) / s).fold(0.0, f32::max) + 60.0 };
-    let w = at[2].max(widest).clamp(140.0, 380.0);
+    let (fonts, rh) = (e.drop_fonts(), e.drop_rh());
+    // (as many rows as it has, up to its most, and no more than fit under its box or over it)
+    let room = (lh - 8.0 - (at[1] + at[3] + 4.0)).max(at[1] - 4.0 - 8.0) - 12.0 - head;
+    let rows = items.len().clamp(1, e.drop_most()).min(((room / rh).floor() as usize).max(3)) as f32;
+    let hgt = 12.0 + head + rows * rh;
+    let widest = if fonts { 440.0 } else if items.len() > 40 { 240.0 } else { items.iter().map(|(_, n)| p.width_k(n, 12.5 * s, 0) / s).fold(0.0, f32::max) + 60.0 };
+    let w = at[2].max(widest).clamp(140.0, if fonts { 440.0 } else { 380.0 }).min(lw - 16.0);
     let x = at[0].clamp(8.0, (lw - w - 8.0).max(8.0));
     let mut y = at[1] + at[3] + 4.0;
     let up = y + hgt > lh - 8.0;
     if up { y = (at[1] - 4.0 - hgt).max(8.0); }
-    Some(List { bx: [x.round(), y.round(), w, hgt], up, items, cur, filter, head, rows, tag })
+    Some(List { bx: [x.round(), y.round(), w, hgt], up, items, cur, filter, head, rows, tag, fonts, rh })
 }
 
 fn drop_list(ui: &mut Ui, e: &mut Edit, l: &List, zones: &mut Vec<Zone>) {
@@ -887,8 +960,9 @@ fn drop_list(ui: &mut Ui, e: &mut Edit, l: &List, zones: &mut Vec<Zone>) {
         ui.icon("search", x + 20.0, y + 6.0 + 17.0, 16.0, c.sub, false);
         if filter.is_empty() { ui.text("Type to search", x + 34.0, y + 6.0 + 17.0, 12.0, alpha(c.sub, 0.8), 0); } else { ui.text(&format!("{filter}|"), x + 34.0, y + 6.0 + 17.0, 12.0, c.text, 0); }
     }
-    let win = [x + 6.0, y + 6.0 + head, w - 12.0, l.rows * 34.0];
-    e.drop_room = (items.len() as f32 * 34.0 - win[3]).max(0.0);
+    let rh = l.rh;
+    let win = [x + 6.0, y + 6.0 + head, w - 12.0, l.rows * rh];
+    e.drop_room = (items.len() as f32 * rh - win[3]).max(0.0);
     let room = e.drop_room;
     let scroll = match &mut e.drop { Some(d) => { d.scroll = d.scroll.clamp(0.0, room); d.scroll } None => 0.0 };
     if items.is_empty() { ui.text("Nothing by that name", win[0] + 10.0, win[1] + 17.0, 12.0, c.sub, 0); return; }
@@ -896,20 +970,30 @@ fn drop_list(ui: &mut Ui, e: &mut Edit, l: &List, zones: &mut Vec<Zone>) {
     let cur = &l.cur;
     ui.sub(win, zones, |u, z| {
         for (j, (v, n)) in items.iter().enumerate() {
-            let ry = win[1] - scroll + j as f32 * 34.0;
-            if ry + 34.0 < win[1] || ry > win[1] + win[3] { continue; }
+            let ry = win[1] - scroll + j as f32 * rh;
+            if ry + rh < win[1] || ry > win[1] + win[3] { continue; }
             // (the one chosen in the accent's soft colour, ticked; the pointer's row lit on its way)
             let on = v == cur;
             let hk = u.hov(Hit::DropItem(j), hov == Some(Hit::DropItem(j)) && !on);
-            if on { u.rect(win[0], ry + 1.0, win[2], 32.0, 9.0, c.cont); } else if hk > 0.01 { u.rect(win[0], ry + 1.0, win[2], 32.0, 9.0, alpha(c.high, hk)); }
-            let t = u.fit(n, 12.5, if on { 5 } else { 0 }, win[2] - 44.0);
-            u.text(&t, win[0] + 12.0, ry + 17.0, 12.5, if on { c.on_cont } else { c.text }, if on { 5 } else { 0 });
-            if on { u.icon("check", win[0] + win[2] - 16.0, ry + 17.0, 16.0, c.on_cont, false); }
-            z.push(Zone { r: [win[0], ry, win[2], 34.0], turn: None, hit: Hit::DropItem(j) });
+            if on { u.rect(win[0], ry + 1.0, win[2], rh - 2.0, 9.0, c.cont); } else if hk > 0.01 { u.rect(win[0], ry + 1.0, win[2], rh - 2.0, 9.0, alpha(c.high, hk)); }
+            let ink = if on { c.on_cont } else { c.text };
+            // (a font: its name in that font, once it's made; till then, or when the font can't
+            // write it, in the shell's)
+            let own = (l.fonts && !v.is_empty()).then(|| crate::draw::name_pic(v, 16.0 * u.s)).flatten().flatten();
+            match own {
+                Some(pic) => crate::draw::put_name(&mut u.pm, &pic, (win[0] + 12.0 - u.ox) * u.s, (ry + rh / 2.0 - u.oy) * u.s, ink, (win[2] - 44.0) * u.s),
+                None => {
+                    let px = if l.fonts { 14.0 } else { 12.5 };
+                    let t = u.fit(n, px, if on { 5 } else { 0 }, win[2] - 44.0);
+                    u.text(&t, win[0] + 12.0, ry + rh / 2.0, px, ink, if on { 5 } else { 0 });
+                }
+            }
+            if on { u.icon("check", win[0] + win[2] - 16.0, ry + rh / 2.0, 16.0, c.on_cont, false); }
+            z.push(Zone { r: [win[0], ry, win[2], rh], turn: None, hit: Hit::DropItem(j) });
         }
     });
     if room > 0.0 {
-        let th = (win[3] * win[3] / (items.len() as f32 * 34.0)).max(20.0);
+        let th = (win[3] * win[3] / (items.len() as f32 * rh)).max(20.0);
         e.drop_track = [win[1], win[3], th];
         let held = matches!(e.drag, Some(crate::widedit::Drag::Bar { list: true, .. }));
         let on = held || e.hover == Some(Hit::DropBar);
@@ -917,6 +1001,23 @@ fn drop_list(ui: &mut Ui, e: &mut Edit, l: &List, zones: &mut Vec<Zone>) {
         ui.rect(x + w - 3.5 - bw / 2.0, win[1] + (win[3] - th) * scroll / room, bw, th, bw / 2.0, alpha(c.text, if held { 0.6 } else if on { 0.45 } else { 0.25 }));
         zones.push(Zone { r: [x + w - 14.0, win[1], 14.0, win[3]], turn: None, hit: Hit::DropBar });
     }
+}
+
+/// a colour setting's picker card (cpick's, as Settings has it), drawn on its own sheet
+fn pick_card(ui: &mut Ui, e: &mut Edit, c: &crate::cpick::CPick, typing: Option<String>, bounds: (f32, f32, f32, f32), zones: &mut Vec<Zone>) {
+    let (ox, oy) = (ui.ox, ui.oy);
+    // (drawn where the sheet is: everything moved by its corner, its parts moved back)
+    let mut here = c.clone();
+    here.at = (c.at.0 - ox, c.at.1 - oy, c.at.2, c.at.3);
+    here.typing = typing;
+    let b = (bounds.0 - ox, bounds.1 - oy, bounds.2 - ox, bounds.3 - oy);
+    let (cx, cy, cw, ch) = c.card(bounds);
+    // (a soft shadow under it: it lies over the panel and the widgets)
+    for (k, a) in [(6.0, 0.05), (3.0, 0.08), (1.0, 0.1)] { Painter::pill(&mut ui.pm, (cx - ox - k) * ui.s, (cy - oy - k + 3.0) * ui.s, (cw + 2.0 * k) * ui.s, (ch + 2.0 * k) * ui.s, (16.0 + k) * ui.s, crate::draw::c(0, 0, 0, (a * 255.0) as u8)); }
+    let parts = crate::cpick::card(ui.p, &mut ui.pm, &here, b, ui.s);
+    e.cp_presets = (0..12).map(|n| crate::cpick::preset(ui.p, n)).collect();
+    zones.push(Zone { r: [cx, cy, cw, ch], turn: None, hit: Hit::Cp(0) });
+    for (x, y, w, h, part) in parts { zones.push(Zone { r: [x + ox, y + oy, w, h], turn: None, hit: Hit::Cp(part) }); }
 }
 
 // ── the editor's picture, kept between frames ──
@@ -934,9 +1035,9 @@ fn drop_list(ui: &mut Ui, e: &mut Edit, l: &List, zones: &mut Vec<Zone>) {
 const ROOM: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Part { Opts, Bar, Tool, Add, Presets, Ghost, List }
+enum Part { Opts, Bar, Tool, Add, Presets, Ghost, List, Pick }
 /// bottom to top
-const ORDER: [Part; 7] = [Part::Opts, Part::Bar, Part::Tool, Part::Add, Part::Presets, Part::Ghost, Part::List];
+const ORDER: [Part; 8] = [Part::Opts, Part::Bar, Part::Tool, Part::Add, Part::Presets, Part::Ghost, Part::List, Part::Pick];
 
 /// how a panel is laid now: moved by so much (gliding to where it goes), its size, how solid
 /// how dark the screen behind the widgets is made while they're arranged
@@ -960,7 +1061,7 @@ pub struct Stage {
     /// each widget's picture counted: it changed when its number does
     gens: std::collections::HashMap<String, u64>,
     scene_zones: Vec<Zone>,
-    sheets: [Option<Sheet>; 7],
+    sheets: [Option<Sheet>; 8],
     /// panels on their way out
     leaving: Vec<Sheet>,
     motion: Motion,
@@ -1127,8 +1228,10 @@ fn lay(out: &mut [u8], w: i32, row0: i32, clip: [i32; 4], src: &Pixmap, x0: f32,
 fn part_of(h: &Hit) -> Option<Part> {
     Some(match h {
         Hit::Bar | Hit::Look(_) | Hit::Picture(_) | Hit::Turn(_) | Hit::Tune | Hit::Remove(_) => Part::Bar,
-        Hit::Panel | Hit::Toggle(_) | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..) => Part::Opts,
+        Hit::Panel | Hit::Face(_) | Hit::Group(_) | Hit::Toggle(_) | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..) => Part::Opts,
         Hit::DropItem(_) | Hit::DropList | Hit::DropBar => Part::List,
+        Hit::CpOpen(_) => Part::Opts,
+        Hit::Cp(_) => Part::Pick,
         Hit::OptBar => Part::Opts,
         Hit::Tool | Hit::Mode(_) | Hit::Screen | Hit::Add | Hit::Presets | Hit::Grid | Hit::GridSize | Hit::Distances | Hit::Reset | Hit::Done => Part::Tool,
         Hit::Strip | Hit::Cat(_) | Hit::Card(_) => Part::Add,
@@ -1291,15 +1394,15 @@ impl Stage {
             let l = if shut { None } else { chosen_lay(p, s, e, name, lw, lh) };
             if l.as_ref().is_some_and(|l| l.panel.is_none()) { e.opt_room = 0.0; }
             let (tag, dock) = l.as_ref().map_or((0, 'u'), |l| (l.i, l.dock));
-            let grow = match dock { 'u' => (0.5, 1.0), 'd' => (0.5, 0.0), 'r' => (0.0, 0.5), _ => (1.0, 0.5) };
+            let grow = if dock == 'r' { (1.0, 0.0) } else { (0.0, 0.0) };
             let (kb, ko) = if !fresh { (old(self, Part::Bar), old(self, Part::Opts)) } else { match &l {
                 Some(l) => (
-                    keyed(&(l.i, &l.kind, e.items[l.i]["face"].as_str(), l.bar, hb, e.opts_open, &drop_now)),
-                    keyed(&(l.i, l.panel, e.opt_scroll, ho, l.rows.iter().map(|r| (r.0.key.as_str(), r.1.to_string(), r.2)).collect::<Vec<_>>(), e.field.as_ref().map(|f| (f.k, f.kind as u8, f.buf.as_str())), &drop_now, format!("{:?}", e.drag), e.thumbs.len())),
+                    keyed(&(l.i, &l.kind, e.items[l.i]["face"].as_str(), l.bar, hb)),
+                    keyed(&(l.i, l.panel, e.opt_scroll, ho, l.rows.iter().map(|r| (r.0.key.as_str(), r.1.to_string(), r.2)).collect::<Vec<_>>(), e.field.as_ref().map(|f| (f.k, f.kind as u8, f.buf.as_str())), &drop_now, format!("{:?}", e.drag), e.thumbs.len(), e.previews.len(), l.gal.tab, e.cpick.as_ref().map(|c| (c.row, c.code())))),
                 ),
                 None => (0, 0),
             } };
-            self.put(Part::Opts, tag, ko, l.as_ref().and_then(|l| l.panel), match dock { 'r' => (0.0, 0.0), 'l' => (1.0, 0.0), _ => grow }, p, s, tag + 1, |ui, z| if let Some(l) = &l { opts(ui, e, l, z) });
+            self.put(Part::Opts, tag, ko, l.as_ref().and_then(|l| l.panel), grow, p, s, tag + 1, |ui, z| if let Some(l) = &l { opts(ui, e, l, ctx, z) });
             self.put(Part::Bar, tag, kb, l.as_ref().map(|l| l.bar), grow, p, s, tag + 1, |ui, z| if let Some(l) = &l { bar(ui, e, l, z) });
         }
         if fresh || inner(self, Part::Tool) {
@@ -1334,8 +1437,21 @@ impl Stage {
         if fresh || inner(self, Part::List) {
             let l = if shut { None } else { list_lay(p, s, e, name, lw, lh) };
             let (tag, up) = l.as_ref().map_or((0, false), |l| (l.tag, l.up));
-            let k = if !fresh { old(self, Part::List) } else { l.as_ref().map_or(0, |l| keyed(&(l.bx, l.items.len(), &l.cur, &l.filter, e.drop.as_ref().map(|d| d.scroll), hl, matches!(e.drag, Some(Drag::Bar { list: true, .. }))))) };
+            // (a font list: drawn again as the names in their own fonts come)
+            let names = l.as_ref().is_some_and(|l| l.fonts).then(|| crate::draw::NAMES_GEN.load(std::sync::atomic::Ordering::SeqCst));
+            let k = if !fresh { old(self, Part::List) } else { l.as_ref().map_or(0, |l| keyed(&(l.bx, l.items.len(), &l.cur, &l.filter, e.drop.as_ref().map(|d| d.scroll), hl, matches!(e.drag, Some(Drag::Bar { list: true, .. })), names))) };
             self.put(Part::List, tag, k, l.as_ref().map(|l| l.bx), (0.5, if up { 1.0 } else { 0.0 }), p, s, 0, |ui, z| if let Some(l) = &l { drop_list(ui, e, l, z) });
+        }
+
+        // a colour setting's picker: over everything, by its button
+        if fresh || inner(self, Part::Pick) {
+            let c = if shut || e.cp_screen != name { None } else { e.cpick.clone() };
+            let bounds = (8.0, 8.0, lw - 8.0, lh - 8.0);
+            let bx = c.as_ref().map(|c| { let b = c.card(bounds); [b.0, b.1, b.2, b.3] });
+            let typing = e.field.as_ref().filter(|f| f.kind == FieldKind::Hex && c.as_ref().is_some_and(|c| c.row == f.k)).map(|f| f.buf.clone());
+            let k = if !fresh { old(self, Part::Pick) } else { keyed(&(bx, c.as_ref().map(|c| (c.row, c.code(), c.h.to_bits())), &typing, e.hover.filter(|h| matches!(h, Hit::Cp(_))))) };
+            let tag = c.as_ref().map_or(0, |c| c.row);
+            self.put(Part::Pick, tag, k, bx, (0.5, 0.0), p, s, 0, |ui, z| if let Some(c) = &c { pick_card(ui, e, c, typing, bounds, z) });
         }
 
         // each panel where it is now on its way (in: from 94 % of its size; out the same way)

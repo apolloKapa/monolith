@@ -45,20 +45,39 @@ impl Style {
     }
 }
 
-/// the buttons' places on a bar this wide (logical, from the bar's left): each one's span
+/// the part of a bar the buttons always leave free (logical): there the window is held to move
+/// it, and pressed twice to maximise it
+pub const HOLD: f64 = 40.0;
+
+/// the buttons' places on a bar this wide (logical, from the bar's left): each one's span. On a
+/// narrow bar the ones there's no room for beside HOLD are left out (a span of nothing, at the
+/// others' inner edge): Minimise first, then Maximise, Close last. Three buttons filled a
+/// 120 px bar from end to end, and the window could only be closed (#986). Drawing and presses
+/// both go by this
 pub fn slots(style: Style, width: f64) -> [(Btn, f64, f64); 3] {
-    if style == Style::Dots {
-        let (p, w) = (8.0, 22.0);
-        return [(Btn::Close, p, p + w), (Btn::Min, p + w, p + 2.0 * w), (Btn::Max, p + 2.0 * w, p + 3.0 * w)];
-    }
     let (pad, w) = match style {
+        Style::Dots => (8.0, 22.0),
         Style::Monolith => (0.0, 40.0),
         Style::Square => (0.0, 46.0),
         Style::Pill => (8.0, 30.0),
         _ => (4.0, 34.0),
     };
+    let n = (((width - pad - HOLD) / w).floor().max(0.0) as usize).min(3);
+    if style == Style::Dots {
+        // (from the left: Close, Minimise, Maximise; fewer: the ones left move up)
+        let at = |i: usize| (pad + i.min(n) as f64 * w, pad + (i + 1).min(n) as f64 * w);
+        let (c, mi, ma) = match n {
+            3 => (at(0), at(1), at(2)),
+            2 => (at(0), at(2), at(1)),
+            _ => (at(0), at(n), at(n)),
+        };
+        return [(Btn::Close, c.0, c.1), (Btn::Min, mi.0, mi.1), (Btn::Max, ma.0, ma.1)];
+    }
     let r = width - pad;
-    [(Btn::Close, r - w, r), (Btn::Max, r - 2.0 * w, r - w), (Btn::Min, r - 3.0 * w, r - 2.0 * w)]
+    // (from the right: Close, Maximise, Minimise)
+    let at = |i: usize| (r - (i + 1).min(n) as f64 * w, r - i.min(n) as f64 * w);
+    let (c, ma, mi) = (at(0), at(1), at(2));
+    [(Btn::Close, c.0, c.1), (Btn::Max, ma.0, ma.1), (Btn::Min, mi.0, mi.1)]
 }
 
 /// the room the buttons keep at the bar's left and right (logical), the title kept out of it
@@ -88,7 +107,7 @@ pub struct Look {
     pub on_close: [f32; 4],
     /// Monolith's accent (the snap preview)
     pub accent: [f32; 4],
-    pub font: Option<fontdue::Font>,
+    pub font: Option<Face>,
     /// the font file's bytes: titles are shaped from them (joined Arabic letters, ligatures)
     pub font_bytes: Option<Arc<Vec<u8>>>,
     pub style: Style,
@@ -100,6 +119,82 @@ pub struct Look {
     pub blur: f32,
     /// a number that changes with the look: bars drawn in an older one are drawn again
     pub generation: u64,
+}
+
+/// The titles' font, left in its file's bytes, a letter's outline read when it's drawn: with
+/// fontdue's own arithmetic (Whole: onefont, the same picture to the bit as when fontdue read
+/// the whole font, 3.5 MB for as long as Desktop mode was on), or, a font with more than
+/// LAZY_GLYPHS letters, with swash (Lazy: read whole, a CJK font's 65,000 letters were 340 MB)
+#[derive(Clone, Debug)]
+pub enum Face {
+    Whole(Arc<crate::onefont::Font>),
+    Lazy,
+}
+const LAZY_GLYPHS: usize = 4000;
+
+/// how many letters a font file has (its `maxp` table), 0 if it can't be read
+fn glyph_count(bytes: &[u8]) -> usize {
+    let Some(f) = swash::FontRef::from_index(bytes, 0) else { return 0 };
+    let n = swash::TableProvider::table_by_tag(&f, swash::tag_from_bytes(b"maxp")).and_then(|t| Some(u16::from_be_bytes([*t.get(4)?, *t.get(5)?]) as usize));
+    n.unwrap_or(0)
+}
+
+/// the font of a file's bytes (shared, not copied)
+fn face_of(bytes: &Arc<Vec<u8>>) -> Option<Face> {
+    if glyph_count(bytes) > LAZY_GLYPHS {
+        return Some(Face::Lazy);
+    }
+    crate::onefont::Font::from_shared(bytes.clone()).map(|f| Face::Whole(Arc::new(f)))
+}
+
+/// a letter's picture as it's drawn: where its box lies from the pen and the baseline, its size
+#[derive(Clone, Copy, Default)]
+struct Met { xmin: i32, ymin: i32, width: usize, height: usize, advance_width: f32 }
+
+impl Face {
+    /// a glyph's picture at `px` (by its number in the font)
+    fn glyph(&self, bytes: Option<&[u8]>, id: u16, px: f32) -> (Met, Vec<u8>) {
+        match self {
+            Face::Whole(f) => {
+                let (m, b) = f.rasterize_indexed(id, px);
+                (Met { xmin: m.xmin, ymin: m.ymin, width: m.width, height: m.height, advance_width: m.advance_width }, b)
+            }
+            Face::Lazy => {
+                use swash::scale::{Render, ScaleContext, Source};
+                let Some(fr) = bytes.and_then(|b| swash::FontRef::from_index(b, 0)) else { return (Met::default(), Vec::new()) };
+                let adv = fr.glyph_metrics(&[]).scale(px).advance_width(id);
+                let mut cx = ScaleContext::new();
+                let mut sc = cx.builder(fr).size(px).hint(false).build();
+                match Render::new(&[Source::Outline]).format(swash::zeno::Format::Alpha).render(&mut sc, id) {
+                    Some(img) => {
+                        let p = img.placement;
+                        (Met { xmin: p.left, ymin: p.top - p.height as i32, width: p.width as usize, height: p.height as usize, advance_width: adv }, img.data)
+                    }
+                    None => (Met { advance_width: adv, ..Default::default() }, Vec::new()),
+                }
+            }
+        }
+    }
+    /// a character's picture at `px`
+    fn letter(&self, bytes: Option<&[u8]>, c: char, px: f32) -> (Met, Vec<u8>) {
+        match self {
+            Face::Whole(f) => self.glyph(bytes, f.lookup_glyph_index(c), px),
+            Face::Lazy => {
+                let id = bytes.and_then(|b| swash::FontRef::from_index(b, 0)).map_or(0, |f| f.charmap().map(c));
+                self.glyph(bytes, id, px)
+            }
+        }
+    }
+    /// a line's ascent and descent (negative) at `px`
+    fn line(&self, bytes: Option<&[u8]>, px: f32) -> Option<(f32, f32)> {
+        match self {
+            Face::Whole(f) => f.horizontal_line_metrics(px).map(|m| (m.ascent, m.descent)),
+            Face::Lazy => {
+                let m = bytes.and_then(|b| swash::FontRef::from_index(b, 0))?.metrics(&[]).scale(px);
+                Some((m.ascent, -m.descent))
+            }
+        }
+    }
 }
 
 static LOOK: Mutex<Option<Arc<Look>>> = Mutex::new(None);
@@ -120,10 +215,8 @@ fn hex(s: &str) -> Option<[f32; 4]> {
 }
 
 fn state_dir() -> std::path::PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state")))
-        .unwrap_or_default()
+    // (set but empty counts as not set (#1004))
+    crate::config::xdg_home("XDG_STATE_HOME", ".local/state").unwrap_or_default()
 }
 
 /// the font file for a family name (fc-match: the medium weight, else the family's regular)
@@ -171,7 +264,7 @@ pub fn refresh(settings: &serde_json::Value) {
         let pair = old_font.or_else(|| {
             let f = font_file(&family)?;
             let bytes = Arc::new(std::fs::read(f).ok()?);
-            Some((fontdue::Font::from_bytes(bytes.as_slice(), fontdue::FontSettings::default()).ok()?, bytes))
+            Some((face_of(&bytes)?, bytes))
         });
         let (font, font_bytes) = match pair { Some((f, b)) => (Some(f), Some(b)), None => (None, None) };
         // (a font or palette that can't be read right now: the look made, but not marked as made,
@@ -325,12 +418,19 @@ pub fn draw(k: &Key, look: &Look) -> (Vec<u8>, i32, i32) {
     if style == Style::Pill {
         let (x0, x1) = (sl[2].1 as f32 * sf, sl[0].2 as f32 * sf);
         let ph_ = 24.0 * sf;
-        fill(&mut pm, rrect(x0, cy - ph_ / 2.0, x1 - x0, ph_, ph_ / 2.0), ink, 0.09);
+        // (round the buttons there are: none on a very narrow bar, #986)
+        if x1 - x0 >= 1.0 {
+            fill(&mut pm, rrect(x0, cy - ph_ / 2.0, x1 - x0, ph_, ph_ / 2.0), ink, 0.09);
+        }
     }
     let any_hover = k.hover.is_some();
     const RED: [f32; 4] = [0.769, 0.169, 0.110, 1.0];
     const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
     for (b, a0, a1) in sl {
+        // (left out on a narrow bar: not drawn, as it can't be pressed, #986)
+        if a1 <= a0 {
+            continue;
+        }
         let (x0, x1) = (a0 as f32 * sf, a1 as f32 * sf);
         let cx = ((x0 + x1) / 2.0).round();
         let hovered = k.hover == Some(b);
@@ -485,8 +585,9 @@ pub fn draw(k: &Key, look: &Look) -> (Vec<u8>, i32, i32) {
         // (shaped and in display order: right-to-left words right to left, Arabic letters joined.
         // Each letter was drawn alone, left to right (#623))
         let clean: String = k.title.chars().filter(|c| !c.is_control()).collect();
-        let (glyphs, rtl) = shape_line(font, look.font_bytes.as_deref().map(|b| b.as_slice()), &clean, px);
-        let dots = { let (m, b) = font.rasterize('…', px); Glyph { adv: m.advance_width, m, bmp: b, dx: 0.0, dy: 0.0 } };
+        let bytes = look.font_bytes.as_deref().map(|b| b.as_slice());
+        let (glyphs, rtl) = shape_line(font, bytes, &clean, px);
+        let dots = { let (m, b) = font.letter(bytes, '…', px); Glyph { adv: m.advance_width, m, bmp: b, dx: 0.0, dy: 0.0 } };
         let all: f32 = glyphs.iter().map(|g| g.adv).sum();
         // (shortened from its end: the right for left-to-right titles, the left for right-to-left)
         let mut line: Vec<&Glyph> = glyphs.iter().collect();
@@ -505,8 +606,7 @@ pub fn draw(k: &Key, look: &Look) -> (Vec<u8>, i32, i32) {
             }
         }
         let total: f32 = line.iter().map(|g| g.adv).sum();
-        let lm = font.horizontal_line_metrics(px);
-        let (asc, desc) = lm.map_or((px * 0.8, -px * 0.2), |m| (m.ascent, m.descent));
+        let (asc, desc) = font.line(bytes, px).unwrap_or((px * 0.8, -px * 0.2));
         let base = (h + asc + desc) / 2.0;
         // (centred on the whole bar, as KDE does, but kept clear of the buttons)
         let mut x = ((w - total) / 2.0).clamp(kl, (w - kr - total).max(kl)).round();
@@ -543,15 +643,14 @@ pub fn draw(k: &Key, look: &Look) -> (Vec<u8>, i32, i32) {
 }
 
 /// one letter of a title, as drawn: its picture, how far on to the next, its shaped offset
-struct Glyph { m: fontdue::Metrics, bmp: Vec<u8>, adv: f32, dx: f32, dy: f32 }
+struct Glyph { m: Met, bmp: Vec<u8>, adv: f32, dx: f32, dy: f32 }
 
 /// a title laid out for drawing: runs put in display order (unicode-bidi), each shaped with the
-/// font (swash), the letters' pictures from fontdue. Whether it reads right to left as a whole.
-/// No font bytes: letter by letter, as before
-fn shape_line(font: &fontdue::Font, bytes: Option<&[u8]>, text: &str, px: f32) -> (Vec<Glyph>, bool) {
+/// font (swash), the letters' pictures from the font (Face). Whether it reads right to left as a
+/// whole. No font bytes: letter by letter, as before
+fn shape_line(font: &Face, bytes: Option<&[u8]>, text: &str, px: f32) -> (Vec<Glyph>, bool) {
     use swash::shape::{Direction, ShapeContext};
-    use swash::text::{Codepoint, Script};
-    let plain = || text.chars().map(|c| { let (m, b) = font.rasterize(c, px); Glyph { adv: m.advance_width, m, bmp: b, dx: 0.0, dy: 0.0 } }).collect::<Vec<_>>();
+    let plain = || text.chars().map(|c| { let (m, b) = font.letter(bytes, c, px); Glyph { adv: m.advance_width, m, bmp: b, dx: 0.0, dy: 0.0 } }).collect::<Vec<_>>();
     let info = unicode_bidi::BidiInfo::new(text, None);
     let Some(para) = info.paragraphs.first() else { return (Vec::new(), false) };
     let rtl = para.level.is_rtl();
@@ -560,22 +659,55 @@ fn shape_line(font: &fontdue::Font, bytes: Option<&[u8]>, text: &str, px: f32) -
     let mut ctx = ShapeContext::new();
     let mut out = Vec::new();
     for run in runs {
-        let piece = &text[run.clone()];
         let run_rtl = levels[run.start].is_rtl();
-        let script = piece.chars().map(|c| c.script()).find(|s| !matches!(s, Script::Common | Script::Inherited | Script::Unknown)).unwrap_or(Script::Latin);
-        let mut sh = ctx.builder(fr).size(px).script(script).direction(if run_rtl { Direction::RightToLeft } else { Direction::LeftToRight }).build();
-        sh.add_str(piece);
-        // (swash gives letters in reading order: a right-to-left run's are put the other way
-        // round, a letter's accents kept with it)
-        let mut clusters: Vec<Vec<(u16, f32, f32, f32)>> = Vec::new();
-        sh.shape_with(|c| clusters.push(c.glyphs.iter().map(|g| (g.id, g.advance, g.x, g.y)).collect()));
-        if run_rtl { clusters.reverse(); }
-        for (id, adv, dx, dy) in clusters.into_iter().flatten() {
-            let (m, b) = font.rasterize_indexed(id, px);
-            out.push(Glyph { m, bmp: b, adv, dx, dy });
+        // (each script of the run shaped by its own rules: "Editor हिन्दी" is one left-to-right
+        // run, and shaped as Latin all through, its Hindi lost its joined letters and the
+        // places of its vowel signs (#987). In a right-to-left run the last part is drawn first)
+        let mut parts = script_runs(&text[run.clone()]);
+        if run_rtl { parts.reverse(); }
+        for (part, script) in parts {
+            let piece = &text[run.start + part.start..run.start + part.end];
+            let mut sh = ctx.builder(fr).size(px).script(script).direction(if run_rtl { Direction::RightToLeft } else { Direction::LeftToRight }).build();
+            sh.add_str(piece);
+            // (swash gives letters in reading order: a right-to-left run's are put the other way
+            // round, a letter's accents kept with it)
+            let mut clusters: Vec<Vec<(u16, f32, f32, f32)>> = Vec::new();
+            sh.shape_with(|c| clusters.push(c.glyphs.iter().map(|g| (g.id, g.advance, g.x, g.y)).collect()));
+            if run_rtl { clusters.reverse(); }
+            for (id, adv, dx, dy) in clusters.into_iter().flatten() {
+                let (m, b) = font.glyph(bytes, id, px);
+                out.push(Glyph { m, bmp: b, adv, dx, dy });
+            }
         }
     }
     (out, rtl)
+}
+
+/// a piece of text cut where its script changes (byte spans, in reading order): spaces, digits,
+/// signs and accents belong to no script and stay with the letters before them (the ones at the
+/// very start: with the first letters), so a letter keeps its accents. No letters at all: Latin
+fn script_runs(piece: &str) -> Vec<(std::ops::Range<usize>, swash::text::Script)> {
+    use swash::text::{Codepoint, Script};
+    let mut out: Vec<(std::ops::Range<usize>, Script)> = Vec::new();
+    let mut now: Option<Script> = None;
+    for (i, c) in piece.char_indices() {
+        let s = c.script();
+        if matches!(s, Script::Common | Script::Inherited | Script::Unknown) || now == Some(s) {
+            continue;
+        }
+        // (the first letters take what came before them; later ones start a new part)
+        if now.is_some() {
+            if let Some(last) = out.last_mut() { last.0.end = i; }
+            out.push((i..piece.len(), s));
+        } else {
+            out.push((0..piece.len(), s));
+        }
+        now = Some(s);
+    }
+    if out.is_empty() && !piece.is_empty() {
+        out.push((0..piece.len(), Script::Latin));
+    }
+    out
 }
 
 /// where a window dragged to a screen's edge would go: a soft box in the accent colour, `size`
@@ -616,18 +748,251 @@ pub fn draw_snap(size: (i32, i32), scale: f64) -> (Vec<u8>, i32, i32) {
 }
 
 #[cfg(test)]
+mod face_tests {
+    use super::*;
+
+    fn file(pat: &str) -> Option<Arc<Vec<u8>>> {
+        let out = std::process::Command::new("fc-match").args(["-f", "%{file}", pat]).output().ok()?;
+        std::fs::read(String::from_utf8_lossy(&out.stdout).trim()).ok().map(Arc::new)
+    }
+
+    // (a big font is read letter by letter, an ordinary one whole)
+    #[test]
+    fn a_big_font_is_read_lazily() {
+        if let Some(b) = file("Noto Sans CJK JP") {
+            if glyph_count(&b) > LAZY_GLYPHS {
+                assert!(matches!(face_of(&b), Some(Face::Lazy)));
+                // (its letters come out: a kanji and a Latin letter have pictures, a line has a height)
+                let f = Face::Lazy;
+                for c in ['水', 'A', '…'] {
+                    let (m, bmp) = f.letter(Some(&b), c, 26.0);
+                    assert!(m.width > 0 && m.height > 0 && m.advance_width > 1.0, "{c}: {} x {}", m.width, m.height);
+                    assert_eq!(bmp.len(), m.width * m.height);
+                    assert!(bmp.iter().any(|v| *v > 200), "{c} has ink");
+                }
+                let (asc, desc) = f.line(Some(&b), 26.0).unwrap();
+                assert!(asc > 10.0 && desc < 0.0, "{asc} {desc}");
+                let (gl, _) = shape_line(&f, Some(&b), "日本語 abc", 26.0);
+                assert_eq!(gl.len(), 7);
+            }
+        }
+        if let Some(b) = file("JetBrains Mono:weight=medium") {
+            if (1..=LAZY_GLYPHS).contains(&glyph_count(&b)) {
+                assert!(matches!(face_of(&b), Some(Face::Whole(_))));
+            }
+        }
+        assert_eq!(glyph_count(b"not a font"), 0);
+        assert!(face_of(&Arc::new(b"not a font".to_vec())).is_none());
+    }
+
+    // (the two ways of reading a letter draw it alike: the same box within a pixel, and nearly
+    // the same ink)
+    #[test]
+    fn lazy_letters_look_like_whole_ones() {
+        let Some(b) = file("sans-serif:weight=medium") else { return };
+        let Some(one) = crate::onefont::Font::from_shared(b.clone()) else { return };
+        let (w, l) = (Face::Whole(Arc::new(one)), Face::Lazy);
+        let mut worst = 0.0f32;
+        for px in [13.0f32, 19.5, 26.0] {
+            for c in "Monolith Settings gjpqy 0189 — kitty …".chars() {
+                let ((mw, bw), (ml, bl)) = (w.letter(Some(&b), c, px), l.letter(Some(&b), c, px));
+                assert!((mw.advance_width - ml.advance_width).abs() < 0.05, "{c} at {px}: step {} / {}", mw.advance_width, ml.advance_width);
+                if mw.width == 0 || ml.width == 0 {
+                    assert_eq!(mw.width.max(mw.height), ml.width.max(ml.height), "{c}: both empty");
+                    continue;
+                }
+                assert!((mw.xmin - ml.xmin).abs() <= 1 && (mw.ymin - ml.ymin).abs() <= 1, "{c} at {px}: box at {},{} / {},{}", mw.xmin, mw.ymin, ml.xmin, ml.ymin);
+                assert!((mw.width as i32 - ml.width as i32).abs() <= 2 && (mw.height as i32 - ml.height as i32).abs() <= 2, "{c} at {px}: {}x{} / {}x{}", mw.width, mw.height, ml.width, ml.height);
+                // (the ink in all: how much of the letter is covered)
+                let (sw, sl): (f32, f32) = (bw.iter().map(|v| *v as f32).sum(), bl.iter().map(|v| *v as f32).sum());
+                let d = (sw - sl).abs() / sw.max(1.0);
+                worst = worst.max(d);
+                assert!(d < 0.06, "{c} at {px}: ink {sw} / {sl}");
+            }
+        }
+        eprintln!("worst ink difference {:.2} %", worst * 100.0);
+    }
+}
+
+#[cfg(test)]
+mod exact_tests {
+    use super::*;
+    // (a title's letters come out as they did when fontdue read the whole font: every glyph of
+    // the title font, by its number, at the sizes title bars are drawn in)
+    #[test]
+    fn titles_are_drawn_as_before() {
+        for pat in ["JetBrains Mono:weight=medium", "sans-serif:weight=medium"] {
+            let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{file}", pat]).output() else { continue };
+            let Ok(bytes) = std::fs::read(String::from_utf8_lossy(&out.stdout).trim()) else { continue };
+            let bytes = Arc::new(bytes);
+            if glyph_count(&bytes) > LAZY_GLYPHS { continue; }
+            let Ok(whole) = fontdue::Font::from_bytes(bytes.as_slice(), fontdue::FontSettings::default()) else { continue };
+            let Some(Face::Whole(one)) = face_of(&bytes) else { panic!("{pat}: not read") };
+            for px in [12.0f32, 13.0, 14.0, 16.0, 19.5, 26.0, 39.0] {
+                for id in 0..whole.glyph_count() {
+                    let (a, b) = (whole.rasterize_indexed(id, px), one.rasterize_indexed(id, px));
+                    // (a glyph no character names: fontdue never read its outline)
+                    if a.1.is_empty() && a.0.advance_width == 0.0 { continue; }
+                    assert!(a == b, "{pat}: glyph {id} at {px}");
+                }
+                let (l, w) = (Face::Whole(one.clone()).line(Some(&bytes), px).unwrap(), whole.horizontal_line_metrics(px).unwrap());
+                assert!(l == (w.ascent, w.descent));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+    const STYLES: [Style; 6] = [Style::Monolith, Style::Square, Style::Dots, Style::Round, Style::Pill, Style::Minimal];
+
+    // (however narrow the bar, the buttons leave room to hold it by: HOLD px, or all of a bar
+    // narrower than that; they never lie over each other or off the bar (#986))
+    #[test]
+    fn a_narrow_bar_keeps_room_to_hold_it() {
+        for style in STYLES {
+            for width in 1..=420 {
+                let sl = slots(style, width as f64);
+                let taken: f64 = sl.iter().map(|(_, a, b)| b - a).sum();
+                assert!(width as f64 - taken >= HOLD.min(width as f64) - 1e-9, "{style:?} at {width}: {taken} taken");
+                let mut there: Vec<(f64, f64)> = sl.iter().filter(|(_, a, b)| b > a).map(|(_, a, b)| (*a, *b)).collect();
+                there.sort_by(|x, y| x.0.total_cmp(&y.0));
+                assert!(there.iter().all(|(a, b)| *a >= 0.0 && *b <= width as f64), "{style:?} at {width}: on the bar");
+                assert!(there.windows(2).all(|p| p[0].1 <= p[1].0 + 1e-9), "{style:?} at {width}: side by side");
+                // (a point in the free part is over no button: there the bar is dragged)
+                let free = (0..width).map(|x| x as f64 + 0.5).filter(|x| !sl.iter().any(|(_, a, b)| x >= a && x < b)).count();
+                assert!(free as f64 >= HOLD.min(width as f64) - 1.0, "{style:?} at {width}: {free} px free");
+            }
+        }
+    }
+
+    // (the report's case: a 120 px bar in the Monolith style was three buttons end to end)
+    #[test]
+    fn a_120_px_bar_is_not_all_buttons() {
+        let sl = slots(Style::Monolith, 120.0);
+        let has = |b: Btn| sl.iter().any(|(x, a, e)| *x == b && e > a);
+        assert!(has(Btn::Close) && has(Btn::Max) && !has(Btn::Min));
+        // (its left 40 px are free, and Close is still at the right end)
+        assert!(!sl.iter().any(|(_, a, e)| 20.0 >= *a && 20.0 < *e));
+        assert_eq!(sl[0], (Btn::Close, 80.0, 120.0));
+    }
+
+    // (Minimise goes first, then Maximise, Close last; a bar with room has all three where they
+    // always were)
+    #[test]
+    fn buttons_go_one_by_one_and_a_wide_bar_is_as_before() {
+        for style in STYLES {
+            let mut last = 3;
+            for width in (1..=420).rev() {
+                let sl = slots(style, width as f64);
+                let has = |b: Btn| sl.iter().any(|(x, a, e)| *x == b && e > a);
+                let n = [Btn::Close, Btn::Max, Btn::Min].iter().filter(|b| has(**b)).count();
+                assert!(n <= last, "{style:?} at {width}: fewer as it narrows");
+                last = n;
+                match n {
+                    3 => {}
+                    2 => assert!(has(Btn::Close) && has(Btn::Max), "{style:?} at {width}"),
+                    1 => assert!(has(Btn::Close), "{style:?} at {width}"),
+                    _ => {}
+                }
+            }
+            assert_eq!(last, 0, "{style:?}: none on a bar a few px wide");
+        }
+        assert_eq!(slots(Style::Monolith, 800.0), [(Btn::Close, 760.0, 800.0), (Btn::Max, 720.0, 760.0), (Btn::Min, 680.0, 720.0)]);
+        assert_eq!(slots(Style::Square, 800.0), [(Btn::Close, 754.0, 800.0), (Btn::Max, 708.0, 754.0), (Btn::Min, 662.0, 708.0)]);
+        assert_eq!(slots(Style::Pill, 800.0), [(Btn::Close, 762.0, 792.0), (Btn::Max, 732.0, 762.0), (Btn::Min, 702.0, 732.0)]);
+        assert_eq!(slots(Style::Round, 800.0), [(Btn::Close, 762.0, 796.0), (Btn::Max, 728.0, 762.0), (Btn::Min, 694.0, 728.0)]);
+        assert_eq!(slots(Style::Dots, 800.0), [(Btn::Close, 8.0, 30.0), (Btn::Min, 30.0, 52.0), (Btn::Max, 52.0, 74.0)]);
+    }
+
+    // (a narrow bar is drawn without a crash in every style, and the title keeps out of the
+    // buttons that are left)
+    #[test]
+    fn a_narrow_bar_is_drawn() {
+        for style in STYLES {
+            let look = Look { bg: [0.1, 0.1, 0.1, 1.0], bg_inactive: [0.1, 0.1, 0.1, 1.0], text: [1.0; 4], text_inactive: [1.0; 4], close: [1.0, 0.0, 0.0, 1.0], on_close: [1.0; 4], accent: [0.5; 4], font: None, font_bytes: None, style, window_colour: false, opacity: 1.0, blur: 0.0, generation: 1 };
+            for width in [1, 20, 60, 100, 120, 160, 300] {
+                let key = Key { width, scale: 1.0, title: "A".into(), active: true, maxed: false, hover: Some(Btn::Close), pressed: None, radius: 10.0, tint: None, generation: 1 };
+                let (px, w, h) = draw(&key, &look);
+                assert_eq!((w, h), (width, HEIGHT));
+                assert_eq!(px.len(), (w * h * 4) as usize);
+                let (kl, kr) = kept(style, width as f64);
+                assert!(kl >= 0.0 && kr >= 0.0 && kl + kr <= width as f64 + 16.0, "{style:?} at {width}: {kl} {kr}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod shape_tests {
+    // (a title is cut where its script changes; spaces, digits, signs and accents stay with the
+    // letters before them, and every byte is in one part (#987))
+    #[test]
+    fn a_title_is_cut_where_its_script_changes() {
+        use swash::text::Script;
+        let cut = |t: &str| super::script_runs(t).into_iter().map(|(r, s)| (t[r].to_string(), s)).collect::<Vec<_>>();
+        assert_eq!(cut("Editor हिन्दी"), vec![("Editor ".to_string(), Script::Latin), ("हिन्दी".to_string(), Script::Devanagari)]);
+        assert_eq!(cut("हिन्दी - Editor 2"), vec![("हिन्दी - ".to_string(), Script::Devanagari), ("Editor 2".to_string(), Script::Latin)]);
+        assert_eq!(cut("(1) notes.txt — kitty"), vec![("(1) notes.txt — kitty".to_string(), Script::Latin)]);
+        assert_eq!(cut("12:30"), vec![("12:30".to_string(), Script::Latin)]);
+        assert_eq!(cut("cafe\u{301} e\u{301}te\u{301}"), vec![("cafe\u{301} e\u{301}te\u{301}".to_string(), Script::Latin)]);
+        assert!(cut("").is_empty());
+        for t in ["Editor हिन्दी", "a б в d", "日本語 abc", " x", "х", "سلام abc سلام"] {
+            let mut at = 0;
+            for (r, _) in super::script_runs(t) {
+                assert_eq!(r.start, at, "{t}");
+                assert!(r.end > r.start && t.is_char_boundary(r.end), "{t}");
+                at = r.end;
+            }
+            assert_eq!(at, t.len(), "{t}");
+        }
+    }
+
+    // (Hindi after an English name is shaped as Hindi alone is: the same letters, joined and
+    // placed the same. It was shaped by Latin's rules (#987))
+    #[test]
+    fn hindi_after_a_latin_name_is_shaped_as_alone() {
+        let path = "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf";
+        let Ok(bytes) = std::fs::read(path) else { return };
+        let font = super::Face::Whole(std::sync::Arc::new(crate::onefont::Font::from_vec(bytes.clone()).unwrap()));
+        let key = |g: &[super::Glyph]| g.iter().map(|g| (g.m.xmin, g.m.ymin, g.m.width, g.m.height, g.adv.to_bits(), g.dx.to_bits(), g.dy.to_bits(), g.bmp.clone())).collect::<Vec<_>>();
+        let (alone, _) = super::shape_line(&font, Some(&bytes), "हिन्दी", 20.0);
+        let (lead, _) = super::shape_line(&font, Some(&bytes), "Editor ", 20.0);
+        let (mixed, rtl) = super::shape_line(&font, Some(&bytes), "Editor हिन्दी", 20.0);
+        assert!(!rtl);
+        assert_eq!(mixed.len(), lead.len() + alone.len());
+        assert!(key(&mixed[..lead.len()]) == key(&lead), "the Latin part as alone");
+        assert!(key(&mixed[lead.len()..]) == key(&alone), "the Hindi part as alone");
+        // (and shaping does something to it: not the letters one by one as typed)
+        let (typed, _) = super::shape_line(&font, None, "हिन्दी", 20.0);
+        assert!(key(&typed) != key(&alone));
+        // (nor what Latin's rules make of it, which is what the title bar drew before)
+        let fr = swash::FontRef::from_index(&bytes, 0).unwrap();
+        let mut ctx = swash::shape::ShapeContext::new();
+        let mut ids = |script: swash::text::Script| {
+            let mut sh = ctx.builder(fr).size(20.0).script(script).build();
+            sh.add_str("हिन्दी");
+            let mut v: Vec<u16> = Vec::new();
+            sh.shape_with(|c| v.extend(c.glyphs.iter().map(|g| g.id)));
+            v
+        };
+        assert_ne!(ids(swash::text::Script::Latin), ids(swash::text::Script::Devanagari));
+    }
+
+
     // (Arabic shaped: letters joined (other glyphs than alone) and drawn right to left (#623))
     #[test]
     fn arabic_joined_and_reversed() {
         let path = "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf";
         let Ok(bytes) = std::fs::read(path) else { return };
-        let font = fontdue::Font::from_bytes(bytes.as_slice(), fontdue::FontSettings::default()).unwrap();
+        let whole = fontdue::Font::from_bytes(bytes.as_slice(), fontdue::FontSettings::default()).unwrap();
+        let font = super::Face::Whole(std::sync::Arc::new(crate::onefont::Font::from_vec(bytes.clone()).unwrap()));
         let (gl, rtl) = super::shape_line(&font, Some(&bytes), "سلام", 20.0);
         assert!(rtl);
         assert_eq!(gl.len(), 4, "a glyph for each letter (or a lam-alef ligature: 3)");
         // (the alone forms, left to right as typed)
-        let alone: Vec<usize> = "سلام".chars().map(|c| font.lookup_glyph_index(c) as usize).collect();
+        let alone: Vec<usize> = "سلام".chars().map(|c| whole.lookup_glyph_index(c) as usize).collect();
         let (lone, _) = super::shape_line(&font, None, "سلام", 20.0);
         assert_eq!(lone.len(), 4);
         let shaped_w: Vec<usize> = gl.iter().map(|g| g.m.width).collect();

@@ -100,17 +100,19 @@ pub fn paint_top(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, ctx
     // background (Fluid's waves, the lava, a material): made once for a look, copied after
     let lk = crate::draw::look();
     let back_key = format!("{w} {h} {s} {:?} {:?} {} {} {} {} {} {} {}", p.colors.accent, p.colors.drop_fill(), crate::draw::style_now()["id"].as_str().unwrap_or(""),
-        crate::finish::glass_stamp(), crate::finish::waves_on(), crate::finish::knit_on(), crate::finish::menu_weather(), lk.material, crate::draw::radius());
+        crate::finish::glass_stamp(), crate::finish::waves_on(), crate::finish::knit_on(), crate::finish::menu_weather(), lk.material, crate::draw::radius()) + &crate::joined::stamp();
     let made = BACK.with(|b| { let b = b.borrow(); match b.as_ref() { Some((k, bytes)) if *k == back_key && bytes.len() == canvas.len() => { canvas.copy_from_slice(bytes); true } _ => false } });
     if !made {
         canvas.fill(0);
         let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
         let edge = { let mut c = p.colors.accent; c.set_alpha(c.alpha() * 0.5); c };
-        Painter::outlined(&mut pm, 0.0, 0.0, wf * s, hf * s, R * s, p.colors.drop_fill(), s, crate::draw::rim(edge, p.colors.drop_fill()));
-        crate::finish::panel(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, (R - 1.0) * s, s, p.colors.accent);
-        crate::finish::glass_pane(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, (R - 1.0) * s);
-        crate::finish::lava(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, p.colors.accent, 0.0);
-        crate::finish::waves(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, p.colors.accent, 0.0, 0.8);
+        // (out of the Frame's frame: in its colour, square and with no rim where they meet)
+        if !crate::joined::lay(&mut pm) { Painter::outlined(&mut pm, 0.0, 0.0, wf * s, hf * s, R * s, p.colors.drop_fill(), s, crate::draw::rim(edge, p.colors.drop_fill())); }
+        let (bx, by, bw, bh) = crate::joined::boxed(s, s, (wf - 2.0) * s, (hf - 2.0) * s, (R - 1.0) * s);
+        crate::finish::panel(&mut pm, bx, by, bw, bh, (R - 1.0) * s, s, p.colors.accent);
+        crate::finish::glass_pane(&mut pm, bx, by, bw, bh, (R - 1.0) * s);
+        crate::finish::lava(&mut pm, bx, by, bw, bh, p.colors.accent, 0.0);
+        crate::finish::waves(&mut pm, bx, by, bw, bh, p.colors.accent, 0.0, 0.8);
         BACK.with(|b| *b.borrow_mut() = Some((back_key, canvas.to_vec())));
     }
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
@@ -119,7 +121,7 @@ pub fn paint_top(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, ctx
     let h12 = crate::settings::get("bar.clock.hour12").as_bool().unwrap_or(false);
     let time = if h12 { format!("{}:{mm:02} {}", if hh % 12 == 0 { 12 } else { hh % 12 }, if hh < 12 { "AM" } else { "PM" }) } else { format!("{hh:02}:{mm:02}") };
     let d = crate::wfaces::today();
-    let date = format!("{}, {} {} {}", crate::wfaces::DAYS[d.wday], d.mday, crate::wfaces::MONTHS[d.mon], d.year);
+    let date = format!("{}, {} {} {}", crate::wfaces::day(d.wday), d.mday, crate::wfaces::month(d.mon), d.year);
     let text = p.colors.text;
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
     p.text_k(&mut pm, &time, (pad() + 6.0) * s, (pad() + 18.0) * s, 30.0 * s, text, 5);

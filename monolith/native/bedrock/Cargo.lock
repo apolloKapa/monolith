@@ -148,6 +148,7 @@ dependencies = [
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
+ "ttf-parser",
  "unicode-bidi",
  "wayland-server",
  "x11rb",

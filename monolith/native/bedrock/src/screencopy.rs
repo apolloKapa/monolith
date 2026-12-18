@@ -276,8 +276,15 @@ fn serve<B: Backend + 'static>(state: &mut AnvilState<B>, frame: &ZwlrScreencopy
             return;
         }
         let pointer = if data.cursor { pointer_shot(state, output) } else { None };
-        match B::capture(state, output, pointer) {
-            Ok((pixels, size)) => match fill(buffer, &pixels, size, data.rect) {
+        // (the pixels go from where the graphics card's copy lies straight into the app's buffer)
+        let mut filled: Option<Result<(), String>> = None;
+        let rect = data.rect;
+        let drawn = B::capture(state, output, pointer, &mut |pixels, size| {
+            filled = Some(fill(buffer, pixels, size, rect));
+            Ok(())
+        });
+        match drawn {
+            Ok(()) => match filled.unwrap_or_else(|| Err("nothing drawn".into())) {
                 Ok(()) => {
                     frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
                     // (what changed, in the part asked for (its own pixels); unknown: all of it)
@@ -339,12 +346,14 @@ thread_local! {
 fn pointer_elements(renderer: &mut GlesRenderer, output: &Output, p: PointerShot) -> Vec<CustomRenderElements<GlesRenderer>> {
     let scale = Scale::from(output.current_scale().fractional_scale());
     let mut el = PointerElement::default();
-    let hotspot: Point<i32, Logical> = match &p.status {
+    // (the tip's place as a fraction, rounded with the pointer's place as the screen's own pass
+    // does: the picture taken has the pointer where the screen shows it (#947))
+    let hotspot: Point<f64, Logical> = match &p.status {
         CursorImageStatus::Surface(surface) => {
             if !surface.alive() {
                 return Vec::new();
             }
-            with_states(surface, |s| s.data_map.get::<Mutex<CursorImageAttributes>>().and_then(|a| a.lock().ok().map(|a| a.hotspot))).unwrap_or_default()
+            with_states(surface, |s| s.data_map.get::<Mutex<CursorImageAttributes>>().and_then(|a| a.lock().ok().map(|a| a.hotspot))).unwrap_or_default().to_f64()
         }
         CursorImageStatus::Named(icon) => {
             // (the picture for the screen's scale (#422), made once per shape and frame: a new one
@@ -354,13 +363,16 @@ fn pointer_elements(renderer: &mut GlesRenderer, output: &Output, p: PointerShot
                 let mut t = t.borrow_mut();
                 let theme = t.get_or_insert_with(crate::cursor::Cursor::load);
                 theme.want(*icon);
+                // (as big as the screen draws it, when the theme hasn't the size for this scale (#948))
+                let grow = theme.grow(icon.name(), cs as u32);
                 let (i, img) = theme.frame_at(icon.name(), cs as u32, p.time);
-                let hot = (img.xhot as i32 / cs, img.yhot as i32 / cs);
+                let hot = crate::cursor::hotspot(img, cs, grow);
                 let name = icon.name().to_string();
                 let buf = BUFS.with(|b| {
                     let mut b = b.borrow_mut();
                     if let Some(x) = b.iter().find(|x| x.0 == name && x.1 == i && x.2 == cs) { return x.3.clone(); }
-                    let m = MemoryRenderBuffer::from_slice(&img.pixels_rgba, Fourcc::Argb8888, (img.width as i32, img.height as i32), cs, Transform::Normal, None);
+                    let (pixels, width, height) = crate::cursor::sized(img, grow);
+                    let m = MemoryRenderBuffer::from_slice(&pixels, Fourcc::Argb8888, (width, height), cs, Transform::Normal, None);
                     b.push((name, i, cs, m.clone()));
                     m
                 });
@@ -372,7 +384,7 @@ fn pointer_elements(renderer: &mut GlesRenderer, output: &Output, p: PointerShot
         CursorImageStatus::Hidden => return Vec::new(),
     };
     el.set_status(p.status.clone());
-    let at = (p.at - hotspot.to_f64()).to_physical(scale).to_i32_round();
+    let at = (p.at - hotspot).to_physical(scale).to_i32_round();
     el.render_elements(renderer, at, scale, 1.0)
 }
 
@@ -435,8 +447,14 @@ fn fill(buffer: &WlBuffer, pixels: &[u8], size: Size<i32, BufferCoords>, rect: R
     }
 }
 
-/// a screen drawn as it's shown (without the pointer), its RGBA pixels and size
-pub fn capture_gles(renderer: &mut GlesRenderer, space: &Space<WindowElement>, output: &Output, pointer: Option<PointerShot>) -> Result<(Vec<u8>, Size<i32, BufferCoords>), String> {
+/// a screen drawn as it's shown, its pixels (B, G, R, X in memory) and size handed to `into`
+pub fn capture_gles(
+    renderer: &mut GlesRenderer,
+    space: &Space<WindowElement>,
+    output: &Output,
+    pointer: Option<PointerShot>,
+    into: &mut dyn FnMut(&[u8], Size<i32, BufferCoords>) -> Result<(), String>,
+) -> Result<(), String> {
     let mode = output.current_mode().ok_or("no mode")?;
     let size: Size<i32, BufferCoords> = (mode.size.w, mode.size.h).into();
     let over = pointer.map(|p| pointer_elements(renderer, output, p)).unwrap_or_default();
@@ -448,9 +466,11 @@ pub fn capture_gles(renderer: &mut GlesRenderer, space: &Space<WindowElement>, o
     // (read back as the client's buffer has it (B, G, R, X in memory): its rows copied as they
     // are. The pixels were turned round one by one before, a quarter of a core and more for a
     // 1440p screen share at 60 frames a second. A driver that can't read that order: as before)
+    // (and handed on where they lie: a copy of the whole screen was made here first, 15 MB for each
+    // frame of a 1440p screen share)
     if let Ok(map) = renderer.copy_framebuffer(&fb, Rectangle::from_size(size), Fourcc::Argb8888) {
         if let Ok(b) = renderer.map_texture(&map) {
-            return Ok((b.to_vec(), size));
+            return into(b, size);
         }
     }
     let map = renderer.copy_framebuffer(&fb, Rectangle::from_size(size), Fourcc::Abgr8888).map_err(|e| e.to_string())?;
@@ -458,7 +478,7 @@ pub fn capture_gles(renderer: &mut GlesRenderer, space: &Space<WindowElement>, o
     for p in bytes.chunks_exact_mut(4) {
         p.swap(0, 2);
     }
-    Ok((bytes, size))
+    into(&bytes, size)
 }
 
 /// one window drawn alone, off the screen, at most `max` pixels across and down (Monolith's

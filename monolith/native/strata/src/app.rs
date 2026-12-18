@@ -187,6 +187,8 @@ pub struct Pane {
     /// Enter pressed before a search below found anything: the first it finds for this text gets
     /// selected (#639)
     pub pick_first: Option<String>,
+    /// a kept search run here: whether it looks in the folders inside (None: as the setting says)
+    pub below: Option<bool>,
     /// this folder's own way of being shown (Settings: each folder remembers it)
     pub look: Option<Look>,
     /// the compact view: how many go down a column (the arrows across move by that)
@@ -245,6 +247,7 @@ impl Pane {
             search: None,
             search_due: None,
             pick_first: None,
+            below: None,
             look: None,
             rows: 1,
             diffs: HashMap::new(),
@@ -435,6 +438,70 @@ pub fn tab_slot(pinned: &[bool], from: usize, to: usize) -> usize {
     if pinned.get(from).copied().unwrap_or(false) { to.min(pins.saturating_sub(1)) } else { to.max(pins) }
 }
 
+/// the tabs to open from the ones kept: each one's sides (as they are kept: a path, "trash:"…),
+/// the side in front and whether it is pinned; then the tab in front, and the ones whose folder
+/// isn't there now, kept for next time. `there`: can this kept place be shown now
+pub(crate) fn tabs_from(k: &marks::Kept, there: impl Fn(&str) -> bool) -> (Vec<(Vec<String>, usize, bool)>, usize, Vec<marks::Away>) {
+    let mut front = k.front;
+    let mut all: Vec<(String, Option<(String, String, usize)>, bool)> = k.tabs.iter().enumerate().map(|(i, t)| (t.clone(), k.splits.get(i).cloned().flatten(), i < k.pinned)).collect();
+    // (the ones away last time put back where they were, to be tried again: each after the ones
+    // put back before it, so two that stood side by side come back in their order, not turned
+    // round (#916); a pinned one among the pinned and pinned again, the others after them (#915))
+    let mut pins = k.pinned.min(all.len());
+    let mut away = k.away.clone();
+    away.sort_by_key(|a| a.at);
+    for (n, a) in away.into_iter().enumerate() {
+        let at = (a.at + n).min(all.len());
+        let at = if a.pinned { at.min(pins) } else { at.max(pins) };
+        if a.pinned {
+            pins += 1;
+        }
+        all.insert(at, (a.place, a.split, a.pinned));
+        if at <= front {
+            front += 1;
+        }
+    }
+    // (a folder gone since: its tab left out (kept for later), and the one in front still
+    // the same tab)
+    let f0 = front;
+    let (mut out, mut left) = (Vec::new(), Vec::new());
+    for (i, (t, split, pinned)) in all.into_iter().enumerate() {
+        // (split: both sides, the same one in front (#102). Also with only one of them there:
+        // the tab came back as that side alone and was kept so, the split lost for good (#914))
+        let sides = match &split {
+            Some((a, b, n)) if there(a) || there(b) => Some((vec![a.clone(), b.clone()], (*n).min(1))),
+            _ if there(&t) => Some((vec![t.clone()], 0)),
+            _ => None,
+        };
+        match sides {
+            Some((sides, active)) => out.push((sides, active, pinned)),
+            None => {
+                if i < f0 {
+                    front = front.saturating_sub(1);
+                }
+                left.push(marks::Away { at: out.len(), place: t, pinned, split });
+            }
+        }
+    }
+    // (not kept on forever: the last few)
+    let extra = left.len().saturating_sub(8);
+    left.drain(..extra);
+    (out, front, left)
+}
+
+/// a place in a folder that was moved or renamed (was, now) goes with it: true when it did
+pub(crate) fn place_follows(pl: &mut Place, pairs: &[(PathBuf, PathBuf)]) -> bool {
+    if let Place::Dir(d) = pl {
+        for (from, to) in pairs {
+            if let Ok(rest) = d.strip_prefix(from) {
+                *d = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// does a tab's name or folder have every word typed in it (the tab list's search)
 pub fn tab_matches(words: &[String], title: &str, path: &str) -> bool {
     words.iter().all(|w| search::matches(title, std::slice::from_ref(w)) || search::matches(path, std::slice::from_ref(w)))
@@ -458,6 +525,8 @@ pub enum Action {
     SwitchTab(usize),
     Split,
     NewWindow,
+    /// a window to be shown to others
+    Present,
     /// a tab's folder opened in a window of its own
     TabWindow(usize),
     /// Find copies' ticked ones, by group, looked at again before they go (#90)
@@ -548,7 +617,8 @@ pub enum Action {
     /// the rights on these and what is inside: (files, folders, a file's run bit kept)
     SetRights(Vec<PathBuf>, u32, u32, bool),
     /// the song, its tags as changed, and as they were read (None: write them all)
-    WriteTags(PathBuf, Vec<String>, Option<Vec<String>>),
+    /// the tags changed (None: left alone), and what is told when they were written
+    WriteTags(PathBuf, Vec<Option<String>>, Option<Arc<AtomicBool>>),
     Git(PathBuf, git::Cmd),
     GitCommitAsk(PathBuf),
     GitRestoreAsk(PathBuf, Vec<PathBuf>),
@@ -619,11 +689,13 @@ pub struct Pick {
     pub fresh: bool,
     /// the service was told that the window is there
     pub told: bool,
+    /// the app's own questions, answered (in their order)
+    pub choices: Vec<String>,
 }
 
 impl Pick {
     pub fn new(ask: crate::chooser::Ask) -> Pick {
-        Pick { filter: ask.current, name: ask.name.clone(), by: crate::chooser::app_name(&ask.app), fresh: ask.save, ask, replace: None, said: None, told: false }
+        Pick { filter: ask.current, name: ask.name.clone(), by: crate::chooser::app_name(&ask.app), fresh: ask.save, choices: ask.choices.iter().map(|c| c.3.clone()).collect(), ask, replace: None, said: None, told: false }
     }
 
     /// what keeps a file from being saved as `name` in `here`
@@ -689,11 +761,13 @@ pub struct Props {
     /// 0 about it, 1 rights, 2 emblems, 3 the song's tags
     pub tab: u8,
     /// the song's tags, as read (and being changed)
-    pub tags: Option<Result<Vec<String>, String>>,
+    pub tags: Option<Result<crate::tags::Form, String>>,
     /// …being read, away from the window (ffprobe on a slow drive froze it (#143))
     pub tags_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
-    /// …and as they were read, to tell what was changed here (#347)
-    pub tags_was: Option<Vec<String>>,
+    /// …to be read again, what was typed kept: the file changed (#866)
+    pub tags_again: bool,
+    /// why what it is about can't be looked at now: gone, or not to be reached (#869)
+    pub away: Option<String>,
     /// picking an icon of its own: the words looked for
     pub picking: Option<String>,
     /// its checksums, being read or read (the Checksum tab), and one pasted in to compare
@@ -968,12 +1042,26 @@ pub struct Sh {
     pub closed: usize,
     /// the searches kept by name (the side bar's Searches)
     pub searches: Vec<search::Saved>,
+    /// a window to be shown to others: no previews in it, whatever Settings says (`--present`)
+    pub presenting: bool,
+    pub searches_stamp: Option<std::time::SystemTime>,
+    /// why they can't be read, when they can't
+    pub searches_bad: Option<String>,
     /// the list of tabs open (to find one by its name), and what is typed in it
     pub tab_list: bool,
     pub tab_find: String,
 }
 
 impl Sh {
+    /// the kept searches as the file has them now; not readable: the ones shown stay, and it is said
+    fn read_searches(&mut self) {
+        self.searches_stamp = search::saved_stamp();
+        match search::saved() {
+            Ok(all) => (self.searches, self.searches_bad) = (all, None),
+            Err(e) => self.searches_bad = Some(e),
+        }
+    }
+
     pub fn act(&mut self, a: Action) {
         self.actions.push(a);
     }
@@ -1019,7 +1107,9 @@ impl Sh {
 pub struct App {
     /// a job that, done, goes somewhere: an archive opened like a folder
     /// (the pane's uid, its `went` when asked, the archive)
-    go_after: HashMap<u64, (u64, u64, PathBuf)>,
+    go_after: HashMap<u64, (u64, u64, PathBuf, bool)>,
+    /// an archive Open is going into as a folder just now: to be put in Recent once it is (#990)
+    archive_opened: Option<PathBuf>,
     pub tabs: Vec<Tab>,
     pub tab: usize,
     pub sh: Sh,
@@ -1059,7 +1149,7 @@ pub struct App {
     /// the tabs as last kept (restore_tabs)
     tabs_kept: Option<marks::Kept>,
     /// kept tabs on a folder not there at the start (a drive not plugged in): kept on (#103)
-    tabs_away: Vec<(usize, String)>,
+    tabs_away: Vec<marks::Away>,
     /// picking for another app (the file chooser) (#116)
     pub pick: Option<Pick>,
     /// when folders' totals were last asked for, sorting by Size (#201)
@@ -1115,8 +1205,9 @@ impl App {
         theme::install_fonts(ctx, &theme.font);
         let icons = Icons::new(&theme::icon_theme(), &theme);
         let font = theme.font.clone();
-        let sh = Sh { settings, theme, icons, thumbs: Thumbs::new(ctx), clip: Clip::default(), actions: Vec::new(), spots: places::fixed(), bookmarks: places::bookmarks(), drives: Vec::new(), menu: None, inside: None, jobs: Vec::new(), undo: Vec::new(), toast: None, drive_busy: None, udisks: None, pickable: Vec::new(), stars: recent::starred(), stars_stamp: recent::starred_stamp(), collected: crate::gathered::all(), collected_stamp: crate::gathered::stamp(), servers: Vec::new(), net_busy: None, sizes: Sizes::new(ctx), redo: Vec::new(), marks: Marks::load(), folders: Folders::load(), customs: crate::actions::load(), repos: Repos::new(ctx), shares: Vec::new(), tree: Tree::new(), drop_ask: None, drag_secondary: false, drop_moving: None, drop_taken: false, admin: unsafe { libc::geteuid() } == 0, editing: None, recording: None, finished: Vec::new(), jobs_open: false, jobs_pop: false, jobs_hid: std::collections::HashSet::new(), jobs_cards: Vec::new(), other: None, closed: 0, searches: search::saved(), tab_list: false, tab_find: String::new() };
-        let mut app = App { go_after: HashMap::new(), tabs: Vec::new(), tab: 0, sh, dialog: None, loader: dir::Loader::new(), watcher: dir::Watcher::new(ctx), watch: theme::Watch::new(), next_gen: 1, handled: HashSet::new(), drives_rx: None, drives_at: -100.0, drives_changed: crate::places::watch_drives(ctx), drive_rx: None, drive_from: None, net_from: None, drive_moved: Vec::new(), net_moved: Vec::new(), net_req: 0, net_rx: None, servers_rx: None, connected: Vec::new(), preview: None, dialog_at: 0.0, dialog_shown: false, font, title: String::new(), first: true, frame_look: None, tabs_kept: None, tabs_away: Vec::new(), pick: None, size_sort_at: 0.0, moves_seen: String::new(), drop_answer: None, keeps_tabs: true, tabs_retry: 0.0, dragout: None, drag_out_sent: false, drag_own_dropped: false, drag_called_off: false, drag_in: false, pops: Default::default(), skin: crate::skin::Skin::default(), copy_rx: None, undoing: HashMap::new(), picture_rx: None, reveal_jobs: HashMap::new(), rename_jobs: HashMap::new(), font_jobs: HashSet::new(), shares_rx: None, closed: Vec::new() };
+        let sh = Sh { settings, theme, icons, thumbs: Thumbs::new(ctx), clip: Clip::default(), actions: Vec::new(), spots: places::fixed(), bookmarks: places::bookmarks(), drives: Vec::new(), menu: None, inside: None, jobs: Vec::new(), undo: Vec::new(), toast: None, drive_busy: None, udisks: None, pickable: Vec::new(), stars: recent::starred(), stars_stamp: recent::starred_stamp(), collected: crate::gathered::all(), collected_stamp: crate::gathered::stamp(), servers: Vec::new(), net_busy: None, sizes: Sizes::new(ctx), redo: Vec::new(), marks: Marks::load(), folders: Folders::load(), customs: crate::actions::load(), repos: Repos::new(ctx), shares: Vec::new(), tree: Tree::new(), drop_ask: None, drag_secondary: false, drop_moving: None, drop_taken: false, admin: unsafe { libc::geteuid() } == 0, editing: None, recording: None, finished: Vec::new(), jobs_open: false, jobs_pop: false, jobs_hid: std::collections::HashSet::new(), jobs_cards: Vec::new(), other: None, closed: 0, presenting: false, searches: Vec::new(), searches_stamp: None, searches_bad: None, tab_list: false, tab_find: String::new() };
+        let mut app = App { go_after: HashMap::new(), archive_opened: None, tabs: Vec::new(), tab: 0, sh, dialog: None, loader: dir::Loader::new(), watcher: dir::Watcher::new(ctx), watch: theme::Watch::new(), next_gen: 1, handled: HashSet::new(), drives_rx: None, drives_at: -100.0, drives_changed: crate::places::watch_drives(ctx), drive_rx: None, drive_from: None, net_from: None, drive_moved: Vec::new(), net_moved: Vec::new(), net_req: 0, net_rx: None, servers_rx: None, connected: Vec::new(), preview: None, dialog_at: 0.0, dialog_shown: false, font, title: String::new(), first: true, frame_look: None, tabs_kept: None, tabs_away: Vec::new(), pick: None, size_sort_at: 0.0, moves_seen: String::new(), drop_answer: None, keeps_tabs: true, tabs_retry: 0.0, dragout: None, drag_out_sent: false, drag_own_dropped: false, drag_called_off: false, drag_in: false, pops: Default::default(), skin: crate::skin::Skin::default(), copy_rx: None, undoing: HashMap::new(), picture_rx: None, reveal_jobs: HashMap::new(), rename_jobs: HashMap::new(), font_jobs: HashSet::new(), shares_rx: None, closed: Vec::new() };
+        app.sh.read_searches();
         // (nothing asked for: the tabs open at the last close, when Settings says so)
         let mut front = 0;
         app.keeps_tabs = start.is_empty();
@@ -1125,49 +1216,37 @@ impl App {
                 app.keeps_tabs = false;
                 marks::Kept::default()
             });
-            front = k.front;
-            let place_of = |k: &str| -> Option<Place> {
+            let place_of = |k: &str| -> Place {
                 match k {
-                    "trash:" => Some(Place::Trash),
-                    "recent:" => Some(Place::Recent),
-                    "starred:" => Some(Place::Starred),
-                    "collection:" => Some(Place::Collection),
+                    "trash:" => Place::Trash,
+                    "recent:" => Place::Recent,
+                    "starred:" => Place::Starred,
+                    "collection:" => Place::Collection,
                     // (an archive's copy: the copy of it as it is now (#642))
-                    p => Some(Place::Dir(crate::inside::fresh(Path::new(p)))).filter(|pl| pl.dir().is_some_and(Path::is_dir)),
+                    p => Place::Dir(crate::inside::fresh(Path::new(p))),
                 }
             };
-            // (the ones away last time put back where they were, after the pinned, to be tried again)
-            let mut all: Vec<(String, Option<(String, String, usize)>, bool)> = k.tabs.iter().enumerate().map(|(i, t)| (t.clone(), k.splits.get(i).cloned().flatten(), i < k.pinned)).collect();
-            let mut away = k.away.clone();
-            away.sort_by_key(|a| a.0);
-            for (i, p) in away {
-                let at = i.max(k.pinned.min(all.len())).min(all.len());
-                all.insert(at, (p, None, false));
-                if at <= front {
-                    front += 1;
-                }
-            }
-            // (a folder gone since: its tab left out (kept for later), and the one in front still
-            // the same tab)
-            let f0 = front;
-            let mut out = Vec::new();
-            for (i, (t, split, pinned)) in all.into_iter().enumerate() {
-                // (split: both sides, the same one in front (#102))
-                let both = split.and_then(|(a, b, n)| Some((vec![place_of(&a)?, place_of(&b)?], n.min(1))));
-                match both.or_else(|| place_of(&t).map(|p| (vec![p], 0))) {
-                    Some((places, active)) => out.push((places, active, pinned)),
-                    None => {
-                        if i < f0 {
-                            front = front.saturating_sub(1);
+            let there = |pl: &Place| pl.dir().is_none_or(Path::is_dir);
+            // (which come back, where, and which wait for their folder: tabs_from)
+            let (tabs, f, away) = tabs_from(&k, |key| there(&place_of(key)));
+            front = f;
+            app.tabs_away = away;
+            let cache = crate::inside::root();
+            tabs.into_iter()
+                .map(|(sides, mut active, pinned)| {
+                    let mut places: Vec<Place> = sides.iter().map(|s| place_of(s)).collect();
+                    // (a split tab with one side not there keeps it, to show once its drive is
+                    // back (#914); but an archive's copy that was cleared away won't be: that
+                    // side closed, as before)
+                    if places.len() == 2 {
+                        if let Some(gone) = places.iter().position(|p| !there(p) && p.dir().is_some_and(|d| d.starts_with(&cache))) {
+                            places.remove(gone);
+                            active = 0;
                         }
-                        app.tabs_away.push((out.len(), t));
                     }
-                }
-            }
-            // (not kept on forever: the last few)
-            let extra = app.tabs_away.len().saturating_sub(8);
-            app.tabs_away.drain(..extra);
-            out
+                    (places, active, pinned)
+                })
+                .collect()
         } else {
             start.into_iter().map(|p| (vec![p], 0, false)).collect()
         };
@@ -1205,7 +1284,11 @@ impl App {
         std::thread::spawn(|| {
             convert::tools();
             open::apps();
-            crate::inside::forget_old();
+            // (and every hour after: a window open for days kept every copy it had made)
+            loop {
+                crate::inside::forget_old();
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
         });
         app
     }
@@ -1238,9 +1321,7 @@ impl App {
     /// something done that can be taken back (what was undone can't be done again after it)
     fn did(&mut self, u: Undo) {
         self.sh.undo.push(u);
-        if self.sh.undo.len() > 30 {
-            self.sh.undo.remove(0);
-        }
+        ops::trim_undo(&mut self.sh.undo);
         self.sh.redo.clear();
     }
 
@@ -1255,25 +1336,35 @@ impl App {
         self.sh.collected = crate::gathered::all();
         self.sh.marks.moved(pairs);
         self.sh.folders.moved(pairs);
-        // (a pane in it, or in a folder in it, goes with it, its Back and Forward too: it said
-        // "This folder is gone" (#635))
-        let follow = |pl: &mut Place| {
-            if let Place::Dir(d) = pl {
-                for (from, to) in pairs {
-                    if let Ok(rest) = d.strip_prefix(from) {
-                        *d = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
-                        break;
-                    }
+        self.follow_moved(pairs);
+    }
+
+    /// a pane in a folder that was moved or renamed, or in a folder in it, goes with it, its Back
+    /// and Forward too: it said "This folder is gone" (#635). Also for a move another window
+    /// made: only the rows were put right there, Back and Forward still went to the old name
+    /// (#917); and for the tabs closed a while ago, which opened again on the old name.
+    /// The panes whose own folder it was are given back
+    fn follow_moved(&mut self, pairs: &[(PathBuf, PathBuf)]) -> Vec<PaneId> {
+        let mut went = Vec::new();
+        for (ti, t) in self.tabs.iter_mut().enumerate() {
+            for (pi, p) in t.panes.iter_mut().enumerate() {
+                if place_follows(&mut p.place, pairs) {
+                    went.push((ti, pi));
+                }
+                for pl in p.back.iter_mut().chain(p.forward.iter_mut()) {
+                    place_follows(pl, pairs);
                 }
             }
-        };
-        for t in &mut self.tabs {
-            for p in &mut t.panes {
-                follow(&mut p.place);
-                p.back.iter_mut().for_each(follow);
-                p.forward.iter_mut().for_each(follow);
+        }
+        for c in &mut self.closed {
+            for p in &mut c.panes {
+                place_follows(&mut p.place, pairs);
+                for pl in p.back.iter_mut().chain(p.forward.iter_mut()) {
+                    place_follows(pl, pairs);
+                }
             }
         }
+        went
     }
 
     /// the active pane's look put in the settings for this frame (the default kept aside, so
@@ -1497,6 +1588,11 @@ impl App {
         if history {
             let was = p.place.clone();
             p.back.push(was);
+            // (the last 200 places: a window open for days kept every one it had ever shown)
+            if p.back.len() > 200 {
+                let over = p.back.len() - 200;
+                p.back.drain(..over);
+            }
             p.forward.clear();
         }
         p.place = place;
@@ -1527,8 +1623,8 @@ impl App {
         self.load(id, ctx);
     }
 
-    /// sorted by Size with folder sizes on: every folder's total asked for (the first 300), not
-    /// only the ones drawn, and the list sorted again as they come in (#201)
+    /// sorted by Size with folder sizes on: every folder's total asked for (some hundreds at a
+    /// time), not only the ones drawn, and the list sorted again as they come in (#201)
     fn size_sorting(&mut self, ctx: &egui::Context) {
         let s = &self.sh.settings;
         if !s.folder_sizes {
@@ -1546,9 +1642,7 @@ impl App {
             for p in &t.panes {
                 if p.place != Place::Trash && p.look_in(s).sort == dir::SortBy::Size {
                     any = true;
-                    for e in p.entries.iter().filter(|e| e.is_dir).take(300) {
-                        self.sh.sizes.get(&e.path, e.mtime);
-                    }
+                    self.sh.sizes.ask(p.entries.iter().filter(|e| e.is_dir).map(|e| (e.path.as_path(), e.mtime)));
                 }
             }
         }
@@ -1627,7 +1721,7 @@ impl App {
             paths.truncate(1);
         }
         let uris: Vec<String> = paths.iter().map(|p| util::uri_of(p)).collect();
-        match crate::chooser::answer(&pk.ask.answer, &uris, pk.filter) {
+        match crate::chooser::answer(&pk.ask.answer, &uris, pk.filter, &pk.choices) {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => pk.said = Some(format!("Couldn't tell the app: {e}")),
         }
@@ -1653,24 +1747,43 @@ impl App {
     fn props_again(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let Some(Dialog::Properties(p)) = &mut self.dialog else { return };
-        if p.entries.len() != 1 || p.entries[0].is_dir || now - p.checked < 1.0 {
-            if p.entries.len() == 1 && !p.entries[0].is_dir {
-                ctx.request_repaint_after(std::time::Duration::from_secs(1));
-            }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if now - p.checked < 1.0 {
             return;
         }
         p.checked = now;
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        // (gone, or not to be reached: said, and nothing can be done to it from here until it is
+        // back; it went on showing the last look as if it were there (#869))
+        let look: Vec<std::io::Error> = p.entries.iter().take(64).filter_map(|e| std::fs::symlink_metadata(&e.path).err()).collect();
+        p.away = look.first().map(|first| {
+            let gone = look.iter().all(|e| e.kind() == std::io::ErrorKind::NotFound);
+            match (p.entries.len(), gone) {
+                (1, true) => "It isn't there any more: it was moved, renamed or deleted. This is how it was.".to_string(),
+                (1, false) => format!("It can't be looked at just now ({first}). This is how it was; it is tried again."),
+                (_, true) => format!("{} of them {} there any more: moved, renamed or deleted. This is how they were.", look.len(), if look.len() == 1 { "isn't" } else { "aren't" }),
+                (_, false) => format!("{} of them can't be looked at just now ({first}). This is how they were; they are tried again.", look.len()),
+            }
+        });
+        if p.away.is_some() || p.entries.len() != 1 || p.entries[0].is_dir {
+            return;
+        }
         let old = &p.entries[0];
         let Some(e) = crate::dir::entry_of(&old.path) else { return };
         if e.stamp == old.stamp && e.size == old.size && e.mtime == old.mtime {
             return;
         }
-        let tab = p.tab;
+        // (what was typed into it stays: tags not saved yet, a checksum to compare, the icon
+        // looked for (#866))
+        let (tab, tags) = (p.tab, p.tags.take());
+        let (picking, pasted) = (p.picking.take(), std::mem::take(&mut p.pasted));
         p.stop.store(true, Ordering::Relaxed);
         self.perform(Action::Properties(vec![e]), ctx);
         if let Some(Dialog::Properties(p)) = &mut self.dialog {
-            p.tab = tab;
+            (p.tab, p.picking, p.pasted) = (tab, picking, pasted);
+            if let Some(Ok(form)) = tags {
+                p.tags = Some(Ok(form));
+                p.tags_again = true;
+            }
         }
     }
 
@@ -1952,10 +2065,11 @@ impl App {
                 let mut first_dir = true;
                 let (mut opened, mut left) = (0, 0);
                 let token = if entries.iter().any(|e| !e.is_dir) { self.token() } else { None };
-                let files: Vec<PathBuf> = entries.iter().filter(|e| !e.is_dir).take(20).map(|e| e.path.clone()).collect();
-                if !files.is_empty() {
-                    std::thread::spawn(move || recent::add(&files));
-                }
+                // (in Recent: the files that were started, once they were. Put in before the try,
+                // one that never opened was there too (#988); and they were the first twenty of
+                // the selection, so an archive gone into as a folder took the last file's place (#990))
+                let mut started: Vec<PathBuf> = Vec::new();
+                let mut failed: Option<String> = None;
                 for e in entries {
                     if e.is_dir {
                         if first_dir {
@@ -1971,20 +2085,30 @@ impl App {
                     } else if e.kind == Kind::Archive && self.sh.settings.archives_as_folders && first_dir {
                         // (an archive opens like a folder, in place of the first folder)
                         first_dir = false;
+                        // (in Recent once it is gone into (#990))
+                        self.archive_opened = Some(e.path.clone());
                         self.perform(Action::OpenArchive(id, e.path.clone()), ctx);
+                        self.archive_opened = None;
                     } else if opened < 20 {
                         opened += 1;
-                        if let Err(err) = open::with_token(token.clone(), || open::open(&e.path)) {
-                            self.toast(err, true, ctx);
+                        match open::with_token(token.clone(), || open::open(&e.path)) {
+                            Ok(()) => started.push(e.path),
+                            Err(err) => {
+                                failed.get_or_insert(err);
+                            }
                         }
                     } else {
                         left += 1;
                     }
                 }
                 // (twenty at most at once, so a slip of the keys can't flood the screen: the rest
-                // said, not left unopened without a word (#640))
-                if left > 0 {
-                    self.toast(format!("Opened 20 of the {} files: the other {left} weren't, so as not to open too many at once. Select them and open them next", 20 + left), false, ctx);
+                // said, not left unopened without a word (#640); only the ones that did open
+                // counted as opened (#988))
+                if let Some((said, error)) = open::opened_text(started.len(), opened - started.len(), left, failed.as_deref()) {
+                    self.toast(said, error, ctx);
+                }
+                if !started.is_empty() {
+                    std::thread::spawn(move || recent::add(&started));
                 }
             }
             Action::OpenWithAlways(app_id, paths, mime) => {
@@ -2000,12 +2124,22 @@ impl App {
             }
             Action::OpenWith(app_id, paths) => {
                 if let Some(app) = open::apps().iter().find(|a| a.id == app_id) {
-                    // (in Recent only once opened (#136))
-                    match open::with_token(self.token(), || open::open_with(app, &paths)) {
-                        Ok(()) => {
-                            std::thread::spawn(move || recent::add(&paths));
-                        }
-                        Err(e) => self.toast(e, true, ctx),
+                    // (in Recent only once opened (#136): the ones the app was started with, also
+                    // when it couldn't be started for a later one (#989))
+                    let (n, err) = open::with_token(self.token(), || open::open_with(app, &paths));
+                    if let Some(e) = err {
+                        let e = match paths.get(n).and_then(|p| p.file_name()) {
+                            Some(name) if n > 0 => match paths.len() - n - 1 {
+                                0 => format!("{e} (“{}” wasn't opened)", name.to_string_lossy()),
+                                after => format!("{e} (“{}” and the {after} after it weren't opened)", name.to_string_lossy()),
+                            },
+                            _ => e,
+                        };
+                        self.toast(e, true, ctx);
+                    }
+                    let started: Vec<PathBuf> = paths.into_iter().take(n).collect();
+                    if !started.is_empty() {
+                        std::thread::spawn(move || recent::add(&started));
                     }
                 }
             }
@@ -2080,6 +2214,11 @@ impl App {
                     self.rewatch();
                 }
             }
+            Action::Present => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = util::spawn_detached(std::process::Command::new(exe).arg("--present"));
+                }
+            }
             Action::NewWindow => {
                 if let Ok(exe) = std::env::current_exe() {
                     let mut c = std::process::Command::new(exe);
@@ -2109,7 +2248,9 @@ impl App {
             Action::Paste(dest) => {
                 // (a picture copied last, a screenshot say, and no files: saved as a new file here)
                 if let Some(bytes) = crate::clip::image() {
-                    match image::load_from_memory(&bytes) {
+                    // (within the limits every picture is read with: one made to unpack to
+                    // gigabytes took all the memory there was (#58))
+                    match crate::thumbs::decode(&bytes).ok_or("it is too big, or not a picture") {
                         Ok(img) => {
                             let img = Arc::new(img.to_rgba8());
                             // (the preview at most 1024 across: a big screenshot needn't be whole)
@@ -2197,12 +2338,14 @@ impl App {
                 let below = self.sh.settings.deep_search;
                 let Some(p) = self.pane(id) else { return };
                 let Some(dir) = p.place.dir().map(Path::to_path_buf) else { return };
-                let s = search::Saved { name: name.trim().to_string(), dir, text: p.filter.trim().to_string(), filters: p.filters, below };
-                // (the same name again: the new one in its place)
-                self.sh.searches.retain(|x| x.name != s.name);
-                self.sh.searches.push(s.clone());
-                match search::keep(&self.sh.searches) {
-                    Ok(()) => self.toast(format!("Kept “{}” in the side bar", s.name), false, ctx),
+                let s = search::Saved { name: name.trim().to_string(), dir, text: p.filter.trim().to_string(), filters: p.filters, below: p.below.unwrap_or(below) };
+                // (the side bar only once it's written: one that couldn't be kept was in it, and
+                // written with the next one (#884))
+                match search::change(&s.name, Some(&s)) {
+                    Ok(all) => {
+                        self.sh.searches = all;
+                        self.toast(format!("Kept “{}” in the side bar", s.name), false, ctx);
+                    }
                     Err(e) => self.toast(e, true, ctx),
                 }
             }
@@ -2212,25 +2355,23 @@ impl App {
                     self.toast(format!("“{}” isn't there any more", util::tilde(&s.dir)), true, ctx);
                     return;
                 }
-                if self.sh.settings.deep_search != s.below {
-                    self.sh.settings.deep_search = s.below;
-                    self.sh.settings.save();
-                }
                 self.go(id, Place::Dir(s.dir.clone()), ctx, true);
                 if let Some(p) = self.pane(id) {
                     p.filter = s.text.clone();
                     p.filters = s.filters;
                     p.filtering = true;
+                    // (where it looks is this search's own: your setting stays as it is (#885))
+                    p.below = Some(s.below);
                     // (searched again, even when it was the folder on show)
                     p.search = None;
                     p.search_due = None;
                 }
             }
             Action::ForgetSearch(i) => {
-                if i < self.sh.searches.len() {
-                    self.sh.searches.remove(i);
-                    if let Err(e) = search::keep(&self.sh.searches) {
-                        self.toast(e, true, ctx);
+                if let Some(name) = self.sh.searches.get(i).map(|x| x.name.clone()) {
+                    match search::change(&name, None) {
+                        Ok(all) => self.sh.searches = all,
+                        Err(e) => self.toast(e, true, ctx),
                     }
                 }
             }
@@ -2269,7 +2410,7 @@ impl App {
                 }
             }
             Action::Restore(entries) => {
-                let items: Vec<(PathBuf, PathBuf, PathBuf)> = entries.into_iter().filter_map(|e| Some((e.path, e.info?, e.origin?))).collect();
+                let items: Vec<ops::Binned> = entries.into_iter().filter_map(|e| Some(ops::Binned::listed(e.path, e.info?, e.origin?, e.mtime))).collect();
                 if !items.is_empty() {
                     let j = ops::restore(ctx, items);
                     self.job(j);
@@ -2338,8 +2479,13 @@ impl App {
                 self.dialog = Some(Dialog::Fills { pane, dir, survey, into: Vec::new() });
             }
             Action::OpenArchive(id, archive) => {
+                // (opened like a file, by Open: in Recent once it is gone into (#990))
+                let note = self.archive_opened.take().is_some_and(|a| a == archive);
                 if let Some(place) = crate::inside::ready(&archive) {
                     self.go(id, Place::Dir(place), ctx, true);
+                    if note {
+                        std::thread::spawn(move || recent::add(&[archive]));
+                    }
                 } else {
                     let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let a = archive.clone();
@@ -2349,7 +2495,7 @@ impl App {
                         // (an archive asked for before in this pane: not gone to once this one is (#235))
                         p.went += 1;
                         let (uid, went) = (p.uid, p.went);
-                        self.go_after.insert(j.id, (uid, went, archive));
+                        self.go_after.insert(j.id, (uid, went, archive, note));
                     }
                     self.sh.jobs.push(j);
                 }
@@ -2443,7 +2589,7 @@ impl App {
                     d2.store(true, Ordering::Relaxed);
                     ctx2.request_repaint();
                 });
-                self.dialog = Some(Dialog::Properties(Props { entries, size, done, stop, tab: 0, tags: None, tags_rx: None, tags_was: None, picking: None, sums: None, pasted: String::new(), taken, checked: ctx.input(|i| i.time), rights: Default::default(), rights_asked: false }));
+                self.dialog = Some(Dialog::Properties(Props { entries, size, done, stop, tab: 0, tags: None, tags_rx: None, tags_again: false, away: None, picking: None, sums: None, pasted: String::new(), taken, checked: ctx.input(|i| i.time), rights: Default::default(), rights_asked: false }));
             }
             Action::CopyText(text, said) => {
                 // (on a thread: the clipboard tool may take a moment, and it says whether it worked)
@@ -2566,17 +2712,15 @@ impl App {
                 let j = ops::set_rights(ctx, paths, files, dirs, keep_run);
                 self.job(j);
             }
-            Action::WriteTags(path, values, was) => {
+            Action::WriteTags(path, values, told) => {
                 let j = ops::spawn("Changing the tags", ctx, move |job| {
-                    // (only the tags changed here are written: one another app changed meanwhile
-                    // is kept as it is now, not put back to what was read (#347))
-                    let values = match (&was, crate::tags::read(&path)) {
-                        (Some(was), Ok(now)) => values.iter().zip(was).zip(now).map(|((v, w), n)| if v == w { n } else { v.clone() }).collect(),
-                        _ => values,
-                    };
                     job.check_stop()?;
                     // (Stop heard before the new file takes the song's place (#348))
-                    crate::tags::write(&path, &values, &|| job.stopped())
+                    crate::tags::write(&path, &values, &|| job.stopped())?;
+                    if let Some(t) = told {
+                        t.store(true, Ordering::SeqCst);
+                    }
+                    Ok(())
                 });
                 self.job(j);
             }
@@ -2999,6 +3143,14 @@ impl App {
         if let Some(e) = self.sh.folders.failed.take() {
             self.toast(e, true, ctx);
         }
+        // (highlights and badges that couldn't be kept after a move, or a damaged file: said, and
+        // the save tried again until it goes through (#968, #971))
+        if let Some(e) = self.sh.marks.failed.take() {
+            self.toast(e, true, ctx);
+        }
+        if let Some(wait) = self.sh.marks.retry() {
+            ctx.request_repaint_after(wait);
+        }
         // (a menu item of yours that failed: said (#448))
         for e in crate::actions::failed() {
             self.toast(e, true, ctx);
@@ -3109,6 +3261,11 @@ impl App {
             if changed == crate::moves::dir() {
                 if let Some(pairs) = crate::moves::heard(&mut self.moves_seen) {
                     self.patch_moved(&pairs);
+                    // (and the panes in a folder renamed there go with it, Back and Forward
+                    // too, as in the window that did it; not told on again (#917))
+                    for id in self.follow_moved(&pairs) {
+                        self.load(id, ctx);
+                    }
                     ctx.request_repaint();
                 }
                 continue;
@@ -3267,16 +3424,30 @@ impl App {
         if self.sh.jobs.is_empty() {
             self.sh.jobs_pop = false;
             self.sh.jobs_hid.clear();
+        } else if !self.sh.jobs_hid.is_empty() {
+            // (only of jobs still going: one that never ends kept every other one's number)
+            let going: HashSet<u64> = self.sh.jobs.iter().map(|j| j.id).collect();
+            self.sh.jobs_hid.retain(|id| going.contains(id));
         }
         if !ended.is_empty() {
             for j in ended {
-                if let Some((uid, went, archive)) = self.go_after.remove(&j.id) {
+                if let Some((uid, went, archive, note)) = self.go_after.remove(&j.id) {
                     if j.error.lock().unwrap().is_none() && !j.stopped() {
                         // (the pane it was opened from, found by itself (#234); not if it went
                         // somewhere else meanwhile (#235))
                         let at = self.tabs.iter().enumerate().find_map(|(ti, t)| t.panes.iter().position(|p| p.uid == uid && p.went == went).map(|pi| (ti, pi)));
                         if let (Some(id), Some(place)) = (at, crate::inside::ready(&archive)) {
                             self.go(id, Place::Dir(place), ctx, true);
+                            // (opened by Open: in Recent now that it is gone into (#990))
+                            if note {
+                                std::thread::spawn(move || recent::add(&[archive]));
+                            }
+                        } else if at.is_some() {
+                            // (moved, renamed or changed while it was unpacked: the pane still
+                            // waits, and it is said; nothing at all happened (#952))
+                            let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let why = if std::fs::symlink_metadata(&archive).is_ok() { "changed" } else { "was moved or renamed" };
+                            self.toast(format!("“{name}” {why} while it was being opened: open it again"), true, ctx);
                         }
                         continue;
                     }
@@ -3285,6 +3456,12 @@ impl App {
                 let joined = std::mem::take(&mut *j.joined.lock().unwrap());
                 if !joined.is_empty() {
                     self.moved(&joined);
+                }
+                // (deleted for good: what was set on them goes too, so that nothing put there
+                // later wears their highlight or badges (#972))
+                let gone = std::mem::take(&mut *j.gone.lock().unwrap());
+                if !gone.is_empty() {
+                    self.sh.marks.gone(&gone);
                 }
                 let undoing = self.handled.remove(&(j.id | (1 << 63)));
                 let redoing = self.handled.remove(&(j.id | (1 << 62)));
@@ -3308,11 +3485,10 @@ impl App {
                     if undoing {
                         // (what an undo did can be done again)
                         self.sh.redo.push(u);
+                        ops::trim_undo(&mut self.sh.redo);
                     } else {
                         self.sh.undo.push(u);
-                        if self.sh.undo.len() > 30 {
-                            self.sh.undo.remove(0);
-                        }
+                        ops::trim_undo(&mut self.sh.undo);
                         if !redoing {
                             self.sh.redo.clear();
                         }
@@ -3417,11 +3593,20 @@ impl App {
         // the drives, looked at again every few seconds while the side bar shows them
         if let Some(rx) = &self.drives_rx {
             if let Ok((d, p)) = rx.try_recv() {
+                // (a drive came or went: a pane whose folder wasn't there is read again, so the
+                // side of a split tab kept for a drive not plugged in shows once it is (#914))
+                let again = d != self.sh.drives;
                 self.sh.drives = d;
                 if let Some(p) = p {
                     self.sh.pickable = p;
                 }
                 self.drives_rx = None;
+                if again {
+                    let gone: Vec<PaneId> = self.tabs.iter().enumerate().flat_map(|(ti, t)| t.panes.iter().enumerate().filter(|(_, p)| p.error.is_some() && !p.loading && matches!(p.place, Place::Dir(_))).map(move |(pi, _)| (ti, pi))).collect();
+                    for id in gone {
+                        self.load(id, ctx);
+                    }
+                }
             }
         }
         let picking = matches!(self.dialog, Some(Dialog::Settings)) && self.sh.udisks == Some(true);
@@ -3466,6 +3651,10 @@ impl App {
             self.sh.stars_stamp = stamp;
             self.sh.stars = recent::starred();
         }
+        // (searches kept or forgotten in another window (#882))
+        if search::saved_stamp() != self.sh.searches_stamp {
+            self.sh.read_searches();
+        }
         let stamp = crate::gathered::stamp();
         if stamp != self.sh.collected_stamp {
             self.sh.collected_stamp = stamp;
@@ -3484,7 +3673,11 @@ impl App {
         let mut watch_again = false;
         for (ti, t) in self.tabs.iter_mut().enumerate() {
             for (pi, p) in t.panes.iter_mut().enumerate() {
-                let deep = s.deep_search && p.place.dir().is_some() && (!p.filter.trim().is_empty() || p.filters.any());
+                // (the kept search is over: the next one looks where the setting says)
+                if !p.filtering && p.filter.is_empty() && !p.filters.any() {
+                    p.below = None;
+                }
+                let deep = p.below.unwrap_or(s.deep_search) && p.place.dir().is_some() && (!p.filter.trim().is_empty() || p.filters.any());
                 if !deep {
                     if p.end_search() {
                         reload.push((ti, pi));
@@ -3775,9 +3968,10 @@ impl App {
                     pv.zoom = Some(1.0);
                     pv.pan = egui::Vec2::ZERO;
                 } else if plus || minus {
-                    let by = if plus { 1.25 } else { 1.0 / 1.25 };
-                    pv.zoom = Some((scale * by).clamp(pv.fit.min(0.05), 32.0));
-                    pv.pan *= by;
+                    // (the picture moves only by as much as it grew: at the biggest, not at all (#933))
+                    let (to, pan) = crate::preview::zoom_step(scale, pv.fit, if plus { 1.25 } else { 1.0 / 1.25 }, pv.pan);
+                    pv.zoom = Some(to);
+                    pv.pan = pan;
                 }
             }
             if checks {
@@ -4339,6 +4533,107 @@ mod tab_tests {
         assert!(tab_matches(&w, "Holiday", "~/Pictures/Holiday"));
         assert!(!tab_matches(&w, "Music", "~/Music"));
         assert!(tab_matches(&search::words("music"), "Music", "~/Music"));
+    }
+
+    /// a start from the tabs kept, with only the places in `there` to be found: the tabs it
+    /// opens, the one in front, and what it keeps for the start after
+    fn start(k: &marks::Kept, there: &[&str]) -> (Vec<(Vec<String>, usize, bool)>, usize, marks::Kept) {
+        let (tabs, front, away) = tabs_from(k, |p| there.contains(&p));
+        let kept = marks::Kept {
+            tabs: tabs.iter().map(|(sides, active, _)| sides[*active].clone()).collect(),
+            front,
+            pinned: tabs.iter().filter(|t| t.2).count(),
+            splits: tabs.iter().map(|(sides, active, _)| (sides.len() == 2).then(|| (sides[0].clone(), sides[1].clone(), *active))).collect(),
+            away,
+        };
+        (tabs, front, kept)
+    }
+
+    fn plain(places: &[&str], front: usize, pinned: usize) -> marks::Kept {
+        marks::Kept { tabs: places.iter().map(|p| p.to_string()).collect(), front, pinned, splits: vec![None; places.len()], away: Vec::new() }
+    }
+
+    fn names(tabs: &[(Vec<String>, usize, bool)]) -> Vec<&str> {
+        tabs.iter().map(|t| t.0[t.1].as_str()).collect()
+    }
+
+    /// tabs whose drives were out come back where they were, side by side or apart (#916)
+    #[test]
+    fn tabs_that_were_away_come_back_in_their_order() {
+        for (all, here) in [(vec!["/h", "/usb/a", "/usb/b", "/pics"], vec!["/h", "/pics"]), (vec!["/h", "/usb/a", "/pics", "/usb/b", "/docs"], vec!["/h", "/pics", "/docs"]), (vec!["/usb/a", "/usb/b", "/h"], vec!["/h"]), (vec!["/h", "/usb/a", "/usb/b"], vec!["/h"])] {
+            let front = all.iter().position(|p| *p == "/h").unwrap();
+            let (tabs, f, kept) = start(&plain(&all, front, 0), &here);
+            assert_eq!(names(&tabs), here);
+            assert_eq!(tabs[f].0[0], "/h", "the same tab in front");
+            // (still out at the next start: nothing lost, nothing turned round)
+            let (tabs, _, kept) = start(&kept, &here);
+            assert_eq!(names(&tabs), here);
+            let (tabs, f, kept) = start(&kept, &all);
+            assert_eq!(names(&tabs), all);
+            assert_eq!(tabs[f].0[0], "/h");
+            assert!(kept.away.is_empty());
+        }
+        // (kept by a Strata of before, which counted the same way: both at 1)
+        let mut old = plain(&["/h", "/pics"], 0, 0);
+        old.away = vec![marks::Away { at: 1, place: "/usb/a".into(), ..Default::default() }, marks::Away { at: 1, place: "/usb/b".into(), ..Default::default() }];
+        assert_eq!(names(&start(&old, &["/h", "/usb/a", "/usb/b", "/pics"]).0), ["/h", "/usb/a", "/usb/b", "/pics"]);
+    }
+
+    /// a pinned tab whose drive was out is pinned when it comes back, among the pinned (#915)
+    #[test]
+    fn a_pinned_tab_that_was_away_comes_back_pinned() {
+        let all = ["/usb/work", "/h", "/docs"];
+        let (tabs, front, kept) = start(&plain(&all, 2, 2), &["/h", "/docs"]);
+        assert_eq!(tabs, [(vec!["/h".to_string()], 0, true), (vec!["/docs".to_string()], 0, false)]);
+        assert_eq!((front, kept.pinned), (1, 1));
+        assert!(kept.away[0].pinned);
+        let (tabs, front, kept) = start(&kept, &all);
+        assert_eq!(names(&tabs), all);
+        assert_eq!(tabs.iter().map(|t| t.2).collect::<Vec<_>>(), [true, true, false]);
+        assert_eq!((front, kept.pinned), (2, 2));
+        // (one that wasn't pinned never lands among the pinned)
+        let mut k = plain(&["/h", "/docs"], 0, 1);
+        k.away = vec![marks::Away { at: 0, place: "/usb/a".into(), ..Default::default() }];
+        let (tabs, _, _) = start(&k, &["/h", "/docs", "/usb/a"]);
+        assert_eq!(tabs.iter().map(|t| (t.0[0].as_str(), t.2)).collect::<Vec<_>>(), [("/h", true), ("/usb/a", false), ("/docs", false)]);
+    }
+
+    /// a split tab with one side on a drive that is out stays split, both sides kept (#914)
+    #[test]
+    fn a_split_tab_keeps_both_sides_when_one_is_away() {
+        let mut k = plain(&["/h", "/docs"], 0, 0);
+        k.splits[0] = Some(("/h".into(), "/usb/x".into(), 0));
+        let (tabs, _, kept) = start(&k, &["/h", "/docs"]);
+        assert_eq!(tabs[0], (vec!["/h".to_string(), "/usb/x".to_string()], 0, false));
+        assert_eq!(kept.splits, k.splits, "kept as it was for the next start");
+        assert!(kept.away.is_empty());
+        // (the side in front is the one that is out: still both, the same one in front)
+        k.tabs[0] = "/usb/x".into();
+        k.splits[0] = Some(("/h".into(), "/usb/x".into(), 1));
+        assert_eq!(start(&k, &["/h", "/docs"]).0[0], (vec!["/h".to_string(), "/usb/x".to_string()], 1, false));
+        // (neither side there: kept whole for when they are)
+        k.splits[0] = Some(("/usb/y".into(), "/usb/x".into(), 1));
+        let (tabs, _, kept) = start(&k, &["/h", "/docs"]);
+        assert_eq!(names(&tabs), ["/docs"]);
+        let (tabs, _, _) = start(&kept, &["/docs", "/usb/x", "/usb/y"]);
+        assert_eq!(tabs[0], (vec!["/usb/y".to_string(), "/usb/x".to_string()], 1, false));
+    }
+
+    /// a place in a renamed folder goes with it, whichever window renamed it (#917)
+    #[test]
+    fn places_follow_a_renamed_folder() {
+        let pairs = [(PathBuf::from("/a/old"), PathBuf::from("/a/new"))];
+        let mut pl = Place::Dir(PathBuf::from("/a/old/sub"));
+        assert!(place_follows(&mut pl, &pairs));
+        assert_eq!(pl, Place::Dir(PathBuf::from("/a/new/sub")));
+        let mut pl = Place::Dir(PathBuf::from("/a/old"));
+        assert!(place_follows(&mut pl, &pairs));
+        assert_eq!(pl, Place::Dir(PathBuf::from("/a/new")));
+        // (only what is in it: a name that begins the same stays, and so does what isn't a folder)
+        let mut pl = Place::Dir(PathBuf::from("/a/older"));
+        assert!(!place_follows(&mut pl, &pairs));
+        assert_eq!(pl, Place::Dir(PathBuf::from("/a/older")));
+        assert!(!place_follows(&mut Place::Trash, &pairs));
     }
 
     #[test]

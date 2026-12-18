@@ -147,6 +147,64 @@ pub fn close() {
     }
 }
 
+/// this Vessel's socket, out of the way while a new one starts (restart)
+pub struct Aside(Option<String>);
+
+/// moves this Vessel's own socket aside: the next start becomes the running Vessel. This one still listens on it
+pub fn step_aside() -> Aside {
+    let path = socket_path();
+    let _lock = util::lock_file(&format!("{path}.lock"), 5.0);
+    let own = *OWN.lock().unwrap();
+    let aside = format!("{path}.{}", std::process::id());
+    Aside((own.is_some() && own == file_id(&path) && std::fs::rename(&path, &aside).is_ok()).then_some(aside))
+}
+
+impl Aside {
+    /// the new one runs: this one's socket isn't needed any more
+    pub fn leave(self) {
+        if let Some(aside) = self.0 {
+            let _ = std::fs::remove_file(aside);
+            *OWN.lock().unwrap() = None;
+        }
+    }
+
+    /// the new one didn't start: this is the running Vessel again
+    pub fn back(self) {
+        let Some(aside) = self.0 else { return };
+        let path = socket_path();
+        let _lock = util::lock_file(&format!("{path}.lock"), 5.0);
+        // (somebody started another one in between: that's the one now)
+        if UnixStream::connect(&path).is_ok() || std::fs::rename(&aside, &path).is_err() {
+            let _ = std::fs::remove_file(aside);
+            *OWN.lock().unwrap() = None;
+        }
+    }
+}
+
+/// waits a moment for a new Vessel to become the running one. Why it didn't, when it ended instead
+pub fn wait_for_next(mut child: std::process::Child) -> Option<String> {
+    let end = std::time::Instant::now() + Duration::from_secs(4);
+    let why = loop {
+        if util::lexists(&socket_path()) {
+            break None;
+        }
+        match child.try_wait() {
+            Ok(Some(st)) if st.success() => break Some("it ended at once".to_string()),
+            Ok(Some(st)) => break Some(format!("it ended at once ({st})")),
+            _ => {}
+        }
+        // (still starting, on a slow disk: it'll get there)
+        if std::time::Instant::now() >= end {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    };
+    if why.is_none() {
+        crate::runners::reap(child);
+    }
+    why
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -227,14 +227,14 @@ fn keys() -> Vec<Entry> {
     // not niri's list: that named keys Bedrock doesn't have, and missed ones it does (#29). An older
     // Bedrock without the request: Monolith's keymap, read below as on niri)
     if let Some(binds) = crate::umbriel::bedrock().then(crate::umbriel::bedrock_binds).flatten() {
-        for (k, a) in binds {
+        for (k, a, tap) in binds {
             let words: Vec<&str> = a.split_whitespace().collect();
             let run = words.first().is_some_and(|w| *w == "spawn");
             let mono = run && words.get(1).is_some_and(|w| *w == "monolith" || w.ends_with("/monolith"));
             let said = a.replace('-', " ");
             let mut c = said.chars();
             let desc = if mono { monolith_says(&words[2..]) } else if run { words[1..].join(" ") } else { c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() };
-            out.push(mk(k, desc));
+            out.push(mk(k, if tap { crate::i18n::trf("{} (pressed and let go on its own)", &[&desc]) } else { desc }));
         }
         return out;
     }
@@ -663,12 +663,16 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let ink = c(29, 26, 46, 255);   // (on the letter tiles' own colours)
     let (wf, hf) = (w as f32, h as f32);
     let dy = (1.0 - progress) * 14.0 * s;
-    Painter::pill(&mut pm, 0.0, dy, wf, hf - dy, 24.0 * s, p.colors.edge);
-    Painter::pill(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s, p.colors.panel);
-    crate::finish::panel(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s, s, p.colors.accent);
-    crate::finish::glass_pane(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s);
-    crate::finish::lava(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, p.colors.accent, crate::draw::clock_s());
-    crate::finish::waves(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, p.colors.accent, crate::draw::clock_s(), 0.8);
+    // (out of the Frame's frame: in its colour, square and with no rim where they meet)
+    if !crate::joined::lay(&mut pm) {
+        Painter::pill(&mut pm, 0.0, dy, wf, hf - dy, 24.0 * s, p.colors.edge);
+        Painter::pill(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s, p.colors.panel);
+    }
+    let (bx, by, bw, bh) = crate::joined::boxed(s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s);
+    crate::finish::panel(&mut pm, bx, by, bw, bh, 23.0 * s, s, p.colors.accent);
+    crate::finish::glass_pane(&mut pm, bx, by, bw, bh, 23.0 * s);
+    crate::finish::lava(&mut pm, bx, by, bw, bh, p.colors.accent, crate::draw::clock_s());
+    crate::finish::waves(&mut pm, bx, by, bw, bh, p.colors.accent, crate::draw::clock_s(), 0.8);
 
     // the search field
     let (fx, fy, fw) = (pad() * s, dy + pad() * s, wf - 2.0 * pad() * s);
@@ -1216,11 +1220,12 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
     let (wf, hf) = (w as f32, h as f32);
     let dy = (1.0 - progress) * 14.0 * s;
     let edge = { let (ow, oc) = crate::draw::outline(text, p.colors.accent); if ow > 0.0 { oc } else { p.colors.hair } };
-    crate::cc::edged(&mut pm, 0.0, dy / s, wf / s, (hf - dy) / s, 16.0, s, p.colors.card(), edge);
-    crate::finish::panel(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 15.0 * s, s, p.colors.accent);
-    crate::finish::glass_pane(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 15.0 * s);
-    crate::finish::lava(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, p.colors.accent, crate::draw::clock_s());
-    crate::finish::waves(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, p.colors.accent, crate::draw::clock_s(), 0.8);
+    if !crate::joined::lay(&mut pm) { crate::cc::edged(&mut pm, 0.0, dy / s, wf / s, (hf - dy) / s, 16.0, s, p.colors.card(), edge); }
+    let (bx, by, bw, bh) = crate::joined::boxed(s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 15.0 * s);
+    crate::finish::panel(&mut pm, bx, by, bw, bh, 15.0 * s, s, p.colors.accent);
+    crate::finish::glass_pane(&mut pm, bx, by, bw, bh, 15.0 * s);
+    crate::finish::lava(&mut pm, bx, by, bw, bh, p.colors.accent, crate::draw::clock_s());
+    crate::finish::waves(&mut pm, bx, by, bw, bh, p.colors.accent, crate::draw::clock_s(), 0.8);
     let mut hits = Vec::new();
 
     // the search field, its hints while it's empty

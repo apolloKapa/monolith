@@ -197,6 +197,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
 }
 
 fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx) -> Vec<(f32, f32, f32, f32, u8)> {
+    // (its own shadow on: the text's in-picture shadow left out, cut at the widget's edges and
+    // doubling the shadow into a dark smudge)
+    let _no_ink_shadow = crate::draw::TextShadowOff::set(shadow_look(p, &spec.opts).is_some());
     // (a Rounding rounder than the look's: the card at full size, what's on it drawn a little in
     // from its edges, so it stays inside the rounder corners)
     if let Some((e, base)) = rounding_inset(spec) {

@@ -57,7 +57,7 @@ impl Spec {
             icon_look: d["iconStyle"].as_str().filter(|x| ["tinted", "clear", "dark"].contains(x)).unwrap_or("normal").to_string(),
             icon_tint: d["iconTint"].as_str().and_then(|t| {
                 let t = t.strip_prefix('#')?;
-                if t.len() != 6 { return None; }
+                if t.len() != 6 || !t.is_ascii() { return None; }
                 Some((u8::from_str_radix(&t[0..2], 16).ok()?, u8::from_str_radix(&t[2..4], 16).ok()?, u8::from_str_radix(&t[4..6], 16).ok()?))
             }),
             glass: d["glass"].as_str() == Some("liquid") && !crate::draw::look().liquid,
@@ -98,7 +98,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let at = |a: f32, c: f32| if vert { (c, a) } else { (a, c) };
     let sz = |a: f32, c: f32| if vert { (c, a) } else { (a, c) };
     let r = if spec.radius >= 0.0 { (spec.radius * s).min(wf.min(hf) / 2.0) } else { (wf.min(hf) / 2.0).min(22.0 * s) };
-    let card = if spec.joined { alpha(p.colors.frame(), spec.opacity.max(0.98)) } else { alpha(p.colors.card(), spec.opacity) };
+    // (the frame's own fill, as draw_frame has it: its colour as solid as said, whatever the style's panels are)
+    let card = if spec.joined { let f = p.colors.frame(); Color::from_rgba(f.red(), f.green(), f.blue(), spec.opacity.clamp(0.98, 1.0)).unwrap_or(f) } else { alpha(p.colors.card(), spec.opacity) };
     let edge = p.colors.hair;
     // (one piece with the frame: the frame's colour, its edge side square, past the edge it meets)
     if spec.joined {
@@ -119,7 +120,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s, card);
     } else if spec.opacity > 0.0 { Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, card); }
     if spec.opacity > 0.02 && !own_glass && !spec.joined { crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), s, p.colors.accent); }
-    crate::finish::glass_pane(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
+    // (part of the Frame's frame: no pane of its own, its rim ran along where they meet)
+    if !spec.joined { crate::finish::glass_pane(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0)); }
     let cell = spec.cell * s;
     let hi = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
     let mut x = 8.0 * s;

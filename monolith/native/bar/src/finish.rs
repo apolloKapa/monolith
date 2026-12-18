@@ -340,7 +340,7 @@ pub fn lava_on() -> bool { crate::settings::current()["theme"]["lava"]["on"].as_
 fn lava_colours(l: &serde_json::Value, accent: Color) -> Vec<[f32; 3]> {
     let hex = |t: &str| -> Option<[f32; 3]> {
         let t = t.trim().strip_prefix('#')?;
-        if t.len() != 6 { return None; }
+        if t.len() != 6 || !t.is_ascii() { return None; }
         let n = |i: usize| u8::from_str_radix(&t[i..i + 2], 16).ok().map(|v| v as f32);
         // (in the canvas's order: blue first)
         Some([n(4)?, n(2)?, n(0)?])
@@ -594,7 +594,8 @@ fn light_px(fx0: f32, fy0: f32, w: f32, h: f32, r: f32, shine: f32) -> Vec<Light
 /// Liquid glass's light on a menu's own pane (nothing for other styles)
 pub fn glass_pane(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
     let _part = crate::prof::Part::new(&crate::prof::BACK_NS);
-    if !crate::draw::look().liquid { return; }
+    // (part of the Frame's frame: the frame isn't glass, a pane on it had its rim along where they meet)
+    if !crate::draw::look().liquid || !crate::joined::stamp().is_empty() { return; }
     if glass_card(pm, x, y, w, h, r, 1.0, None).is_some() { return; }
     // (no wallpaper to bend yet: the first moment after Liquid glass is picked, while its copy is
     // made. The pane's own fill is a film (8 %) meant to sit on the glass: alone, with no blur
@@ -2584,5 +2585,17 @@ mod blur_in_tests {
             super::box_blur_in(&mut got, &mut scratch, w, h, r);
             assert_eq!(got, box_blur_old(&src, w, h, r), "r = {r}");
         }
+    }
+}
+
+#[cfg(test)]
+mod colour_tests {
+    /// a colour typed with a letter of more than one byte is passed over, not cut in the middle
+    /// of that letter (six bytes, as a real colour has: the shell and Strata stopped there, #58)
+    #[test]
+    fn a_colour_with_a_strange_letter_is_passed_over() {
+        let l = serde_json::json!({ "colours": "custom", "custom": "#\u{20ac}abc #ff0000, #\u{e9}\u{e9}\u{e9}" });
+        let got = super::lava_colours(&l, tiny_skia::Color::from_rgba8(1, 2, 3, 255));
+        assert_eq!(got, vec![[0.0, 0.0, 255.0]]);
     }
 }

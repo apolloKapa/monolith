@@ -620,12 +620,24 @@ impl Icons {
                 rest.push_str(&format!("#{r:02x}{g:02x}{b:02x}"));
             }
             let h = self.tex.get(&(rest, px, false)).cloned().flatten();
+            self.room();
             self.tex.insert(key, h);
             return id;
         }
         let id = made.as_ref().map(|t| t.id());
+        self.room();
         self.tex.insert(key, made);
         id
+    }
+
+    /// room for one more picture. Each size asked for is a picture of its own (every step of
+    /// the zoom, a custom icon, a highlight's colour), and none was ever let go: past 48 MB
+    /// they all are, and made again as they are asked for (#58)
+    fn room(&mut self) {
+        let bytes: u64 = self.tex.iter().filter(|(_, t)| t.is_some()).map(|(k, _)| k.1 as u64 * k.1 as u64 * 4).sum();
+        if bytes > 48 << 20 || self.tex.len() > 6000 {
+            self.tex.clear();
+        }
     }
 
     /// a picture put on a file as its icon, made again (changed, or set again (#378))
@@ -670,6 +682,7 @@ impl Icons {
             Self::upload(ctx, &key.0, px, &d)
         });
         let id = made.as_ref().map(|t| t.id());
+        self.room();
         self.tex.insert(key, made);
         id
     }

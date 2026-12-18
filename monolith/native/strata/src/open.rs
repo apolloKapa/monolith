@@ -59,11 +59,12 @@ fn parse(id: &str, text: &str) -> Option<App> {
 
 /// every app installed (yours shadow the system's of the same name). Read again when an app is
 /// put in or taken out (its folders changed): the first list stayed for as long as Strata ran
-/// (#611). (Each list is kept for good: menus hold on to its apps; one a change)
-pub fn apps() -> &'static Vec<App> {
+/// (#611). (An app's entry is kept for good once read: menus hold on to it. Only one of each,
+/// though: every change kept a whole new list beside the old ones (#58))
+pub fn apps() -> &'static [&'static App] {
     use std::sync::Mutex;
     type Stamp = Vec<Option<std::time::SystemTime>>;
-    static NOW: Mutex<Option<(Stamp, std::time::Instant, &'static Vec<App>)>> = Mutex::new(None);
+    static NOW: Mutex<Option<(Stamp, std::time::Instant, &'static [&'static App])>> = Mutex::new(None);
     let mut now = NOW.lock().unwrap_or_else(|e| e.into_inner());
     let dirs: Vec<PathBuf> = util::data_dirs().into_iter().map(|d| d.join("applications")).collect();
     // (looked at again at most every two seconds)
@@ -78,9 +79,28 @@ pub fn apps() -> &'static Vec<App> {
         }
     }
     let stamp = stamps(&dirs);
-    let list: &'static Vec<App> = Box::leak(Box::new(read_apps(&dirs)));
+    let list = kept_once(read_apps(&dirs));
     *now = Some((stamp, std::time::Instant::now(), list));
     list
+}
+
+/// a list of apps, each one the entry kept before when nothing of it changed (only what is new
+/// or changed is kept anew, and the short list of where they are)
+fn kept_once(apps: Vec<App>) -> &'static [&'static App] {
+    static KEPT: std::sync::Mutex<Vec<&'static App>> = std::sync::Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let list: Vec<&'static App> = apps
+        .into_iter()
+        .map(|a| match kept.iter().find(|k| ***k == a) {
+            Some(k) => *k,
+            None => {
+                let k: &'static App = Box::leak(Box::new(a));
+                kept.push(k);
+                k
+            }
+        })
+        .collect();
+    Box::leak(list.into_boxed_slice())
 }
 
 /// when each apps folder (and the folders in it) last had an entry put in or taken out
@@ -316,15 +336,43 @@ fn one_at_a_time(exec: &str) -> bool {
     (has("%f") || has("%u")) && !has("%F") && !has("%U")
 }
 
-/// the files the app was started with (all, or as many as started before one failed)
-pub fn open_with(app: &App, files: &[PathBuf]) -> Result<(), String> {
-    if files.len() > 1 && one_at_a_time(&app.exec) {
-        for f in files {
-            open_with_one(app, std::slice::from_ref(f))?;
+/// how many of the files (from the first on) the app was started with, and why it stopped there
+/// when it did: all of them, or as many as started before one failed. Only the error came back,
+/// so the ones already handed over were left out of Recent (#989)
+pub fn open_with(app: &App, files: &[PathBuf]) -> (usize, Option<String>) {
+    each_or_all(files, one_at_a_time(&app.exec), |some| open_with_one(app, some))
+}
+
+/// `start` given the files one at a time, or all at once: how many it took before it failed
+fn each_or_all(files: &[PathBuf], one_each: bool, mut start: impl FnMut(&[PathBuf]) -> Result<(), String>) -> (usize, Option<String>) {
+    if files.len() > 1 && one_each {
+        for (n, f) in files.iter().enumerate() {
+            if let Err(e) = start(std::slice::from_ref(f)) {
+                return (n, Some(e));
+            }
         }
-        return Ok(());
+        return (files.len(), None);
     }
-    open_with_one(app, files)
+    match start(files) {
+        Ok(()) => (files.len(), None),
+        Err(e) => (0, Some(e)),
+    }
+}
+
+/// what to say when opening several files: nothing when all were opened; else why some weren't
+/// (`failed` of those tried couldn't be started, with the first one's reason; `left` weren't
+/// tried, so as not to open too many at once). Whether it is an error comes with it
+pub fn opened_text(started: usize, failed: usize, left: usize, why: Option<&str>) -> Option<(String, bool)> {
+    let total = started + failed + left;
+    let why = why.unwrap_or("Couldn't open it");
+    match (failed, left) {
+        (0, 0) => None,
+        (0, _) => Some((format!("Opened {started} of the {total} files: the other {left} weren't, so as not to open too many at once. Select them and open them next"), false)),
+        // (none opened: the reason alone, as for one file)
+        (_, 0) if started == 0 => Some((why.to_string(), true)),
+        (_, 0) => Some((format!("Opened {started} of the {total} files: the other {failed} couldn't be opened ({why})"), true)),
+        _ => Some((format!("Opened {started} of the {total} files: {failed} couldn't be opened ({why}), and the other {left} weren't tried, so as not to open too many at once. Select them and open them next"), true)),
+    }
 }
 
 fn open_with_one(app: &App, files: &[PathBuf]) -> Result<(), String> {
@@ -364,13 +412,57 @@ pub fn run(path: &Path) -> Result<(), String> {
 
 /// this app from now on for a type
 pub fn set_default(app: &App, mime: &str) -> Result<(), String> {
-    let ok = Command::new("xdg-mime").args(["default", &app.id, mime]).status().is_ok_and(|s| s.success());
+    // (the window waits here: not for ever)
+    let ok = crate::util::status_within(Command::new("xdg-mime").args(["default", &app.id, mime]), std::time::Duration::from_secs(5)).is_some_and(|s| s.success());
     if ok { Ok(()) } else { Err("Couldn't make it the default (needs xdg-mime)".into()) }
 }
 
 #[cfg(test)]
 mod tests {
+    /// an app's entry is kept once, however often the list is read again (#58)
+    #[test]
+    fn the_same_app_is_kept_once() {
+        let app = |name: &str| App { id: format!("{name}.desktop"), name: name.into(), exec: name.into(), icon: String::new(), terminal: false, mimes: Vec::new(), shown: true, location: PathBuf::new(), dir: None };
+        let a = kept_once(vec![app("kept-once-a"), app("kept-once-b")]);
+        let b = kept_once(vec![app("kept-once-a"), app("kept-once-b"), app("kept-once-c")]);
+        assert!(std::ptr::eq(a[0], b[0]) && std::ptr::eq(a[1], b[1]));
+        assert_eq!(b.len(), 3);
+        let mut changed = app("kept-once-a");
+        changed.exec = "other".into();
+        let c = kept_once(vec![changed]);
+        assert!(!std::ptr::eq(a[0], c[0]) && c[0].exec == "other");
+    }
+
     use super::*;
+
+    /// an app started once for each file: the ones it took before one failed are said, not
+    /// lost with the error (#989)
+    #[test]
+    fn the_files_started_before_a_failure_are_counted() {
+        let files = [PathBuf::from("/x/a"), PathBuf::from("/x/b"), PathBuf::from("/x/c")];
+        let mut seen = Vec::new();
+        let r = each_or_all(&files, true, |some| {
+            seen.push(some.to_vec());
+            if some[0] == Path::new("/x/c") { Err("no".to_string()) } else { Ok(()) }
+        });
+        assert_eq!(r, (2, Some("no".to_string())));
+        assert_eq!(seen.len(), 3, "one at a time");
+        assert_eq!(each_or_all(&files, true, |_| Ok(())), (3, None));
+        // (all at once: all or none)
+        assert_eq!(each_or_all(&files, false, |some| if some.len() == 3 { Ok(()) } else { Err("split".into()) }), (3, None));
+        assert_eq!(each_or_all(&files, false, |_| Err("no".into())), (0, Some("no".to_string())));
+    }
+
+    /// only files that were started are counted as opened (#988)
+    #[test]
+    fn what_is_said_counts_only_files_that_opened() {
+        assert_eq!(opened_text(3, 0, 0, None), None);
+        assert_eq!(opened_text(0, 1, 0, Some("Opening files needs xdg-open")), Some(("Opening files needs xdg-open".to_string(), true)));
+        assert_eq!(opened_text(0, 20, 5, Some("why")).unwrap().0, "Opened 0 of the 25 files: 20 couldn't be opened (why), and the other 5 weren't tried, so as not to open too many at once. Select them and open them next");
+        assert_eq!(opened_text(18, 2, 0, Some("why")), Some(("Opened 18 of the 20 files: the other 2 couldn't be opened (why)".to_string(), true)));
+        let (said, error) = opened_text(20, 0, 5, None).unwrap();
+        assert!(said.starts_with("Opened 20 of the 25 files: the other 5 weren't") && !error, "{said}");
+    }
 
     #[test]
     fn command_lines_become_words_never_a_shell() {

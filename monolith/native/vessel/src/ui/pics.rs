@@ -102,9 +102,22 @@ impl Pictures {
         while self.done.try_recv().is_ok() {}
     }
 
-    /// forgets the pictures of one entry (its cover or icon changed)
+    /// forgets the pictures of one entry (its cover or icon changed, or it was removed)
     pub fn forget(&mut self, id: &str) {
         self.cache.retain(|k, _| k.id != id);
+    }
+
+    /// forgets the pictures nothing in the library shows any more: of entries that are gone, or that have
+    /// another name, cover or icon now. (One still being made is dropped when it arrives, #938)
+    pub fn keep(&mut self, entries: &[Entry]) {
+        let now: HashMap<&str, &Entry> = entries.iter().map(|e| (e.id.as_str(), e)).collect();
+        self.cache.retain(|k, _| now.get(k.id.as_str()).is_some_and(|e| e.name == k.name && e.cover == k.cover && e.icon == k.icon));
+    }
+
+    /// how many pictures of an entry are held
+    #[cfg(test)]
+    pub fn held(&self, id: &str) -> usize {
+        self.cache.keys().filter(|k| k.id == id).count()
     }
 
     fn collect(&mut self, ctx: &egui::Context) {
@@ -198,4 +211,51 @@ impl Still {
 
 pub fn app_icon_texture(ctx: &egui::Context, size: u32) -> TextureHandle {
     ctx.load_texture("vessel-icon", to_color_image(&imaging::app_icon(size)), TextureOptions::LINEAR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::scratch;
+
+    #[test]
+    fn the_pictures_of_a_removed_game_are_let_go() {
+        let _h = scratch::home();
+        let mut pics = Pictures::new();
+        let ctx = egui::Context::default();
+        let game = |id: &str, name: &str| Entry { id: id.into(), name: name.into(), ..Entry::new() };
+        let (a, b) = (game("a", "A"), game("b", "B"));
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(40.0, 60.0));
+        // a frame that shows these, as a cover and as an icon
+        let show = |pics: &mut Pictures, shown: &[&Entry]| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                for e in shown {
+                    pics.paint(ui, e, rect, Shape::Cover, false, 4.0, Color32::BLACK);
+                    pics.paint(ui, e, rect, Shape::Icon, false, 4.0, Color32::BLACK);
+                }
+            });
+            // (nothing draws here: the textures made are let go of, as a painter would take them)
+            out.textures_delta.clear();
+        };
+        scratch::wait("they're made", || {
+            show(&mut pics, &[&a, &b]);
+            pics.cache.len() == 4 && pics.cache.values().all(|s| matches!(s, Slot::Ready(..)))
+        });
+        // A is removed: its textures go, B's stay
+        pics.forget("a");
+        show(&mut pics, &[&b]);
+        assert_eq!((pics.held("a"), pics.held("b")), (0, 2));
+        // one that's still being made when its game goes isn't taken in when it arrives
+        show(&mut pics, &[&a]);
+        assert_eq!(pics.held("a"), 2);
+        pics.forget("a");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        show(&mut pics, &[&b]);
+        assert_eq!(pics.held("a"), 0);
+        // the library read again: B has another name now, so the old name's pictures go too
+        pics.keep(&[b.clone()]);
+        assert_eq!(pics.held("b"), 2);
+        pics.keep(&[game("b", "B II")]);
+        assert_eq!(pics.held("b"), 0);
+    }
 }

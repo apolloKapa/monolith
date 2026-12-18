@@ -6,6 +6,10 @@
 //!   bedrock msg ACTION…     one of its actions: mode-next, mode drift, workspace 2, spawn kitty…
 //!   bedrock ipc CMD         a request: windows, workspaces, outputs, mode, subscribe…
 
+#[cfg(feature = "memprof")]
+#[global_allocator]
+static TRACKER: bedrock::memprof::Tracker = bedrock::memprof::Tracker;
+
 fn usage() {
     #[allow(clippy::disallowed_macros)]
     {
@@ -57,6 +61,9 @@ fn main() {
         }
         _ => {}
     }
+
+    // (before anything is allocated on another thread)
+    bedrock::mem::tune();
 
     if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
         tracing_subscriber::fmt().compact().with_env_filter(env_filter).init();

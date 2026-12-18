@@ -3,6 +3,7 @@
 //! same requests and answers as Umbriel's, so a shell that speaks Umbriel's speaks Bedrock's:
 //!
 //! - `{"cmd": "outputs" | "workspaces" | "windows" | "keyboard_layout" | "focused-window" | "mode"}`
+//! - `{"cmd": "mirrors"}`; `{"cmd": "mirror", "output": "DP-2", "of": "DP-1"}` (`"of": ""`: its own again)
 //! - `{"cmd": "action", "action": "workspace-switch", "workspace": 2, "output": "DP-1"}`, and any
 //!   of the keys' actions: `{"cmd": "action", "action": "mode-next"}`, `"spawn kitty"`…
 //! - `{"cmd": "subscribe", "events": ["windows", "workspaces", "outputs", "keyboard_layout", "mode"]}`:
@@ -275,6 +276,17 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
 fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, String> {
     match req["cmd"].as_str().unwrap_or("") {
         "outputs" => Ok(state.ipc_outputs()),
+        // (the screens showing another's picture: {"DP-2": "DP-1"})
+        "mirrors" => Ok(Value::Object(B::screens(state).into_iter().filter_map(|s| s.mirror_of.map(|m| (s.name, Value::String(m)))).collect())),
+        // (a screen set to show another's picture, `of` "" back to a screen of its own; kept in
+        // outputs.toml as Displays' other changes are)
+        "mirror" => {
+            let name = req["output"].as_str().ok_or("mirror: which screen (\"output\")?")?.to_string();
+            let of = req["of"].as_str().unwrap_or("").to_string();
+            let c = crate::config::OutputConf { mirror: Some(of), ..Default::default() };
+            state.apply_screens(vec![(name, c)])?;
+            Ok(Value::Bool(true))
+        }
         "layers" => Ok(state.ipc_layers()),
         "workspaces" => Ok(state.ipc_workspaces()),
         "windows" => Ok(state.ipc_windows()),
@@ -321,8 +333,18 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
         }
         "keyboard_layout" | "keyboard-layout" => Ok(state.ipc_keyboard()),
         // (the keys in force: the shortcut sheet lists these, not a keymap Bedrock may not have (#29))
-        "binds" => Ok(Value::Array(crate::config::binds_text(&state.wm.config).into_iter().map(|(k, a)| json!({ "key": k, "action": a })).collect())),
+        // (with a tap of Super, which works in Desktop mode: it was in no list (#897))
+        "binds" => {
+            let tap = state.wm.super_tap.iter().filter(|_| state.wm.desk.on).map(|a| json!({ "key": "Super", "action": a, "tap": true }));
+            Ok(Value::Array(crate::config::binds_text(&state.wm.config).into_iter().map(|(k, a)| json!({ "key": k, "action": a })).chain(tap).collect()))
+        }
         "mode" => Ok(json!({ "mode": state.wm.mode.name() })),
+        // (its memory, in kB: mem.rs says what each number is)
+        "mem" => Ok(crate::mem::report()),
+        // (free memory handed back now, as when the desktop goes quiet: the kB)
+        #[cfg(feature = "memprof")]
+        "mem-prof" => Ok(Value::String(crate::memprof::dump("bedrock"))),
+        "mem-rest" => Ok(json!({ "given_back": crate::mem::rest() })),
         // (the pointer's picture now: a shape's name, "surface" for an app's own, "hidden")
         "cursor" => Ok(json!({ "cursor": match &state.cursor_status {
             smithay::input::pointer::CursorImageStatus::Named(i) => i.name(),

@@ -60,7 +60,9 @@ pub fn look() -> Result<Vec<Found>, String> {
     if let Some(m) = missing() {
         return Err(m);
     }
-    let o = Command::new("avahi-browse").args(["-a", "-r", "-p", "-t"]).stdin(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| e.to_string())?;
+    let mut c = Command::new("avahi-browse");
+    c.args(["-a", "-r", "-p", "-t"]).stderr(Stdio::piped());
+    let o = crate::util::output_within(&mut c, std::time::Duration::from_secs(20)).ok_or("The network didn't answer (avahi-browse)")?;
     if !o.status.success() && o.stdout.is_empty() {
         let e = String::from_utf8_lossy(&o.stderr).trim().to_string();
         return Err(if e.contains("Daemon not running") { "The Avahi daemon isn't running (avahi-daemon)".into() } else { e });

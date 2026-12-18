@@ -76,6 +76,7 @@ pub(crate) struct SharedSurfaceState {
     normal_hints: Option<WmSizeHints>,
     transient_for: Option<X11Window>,
     net_state: HashSet<Atom>,
+    user_time: Option<u32>,
     motif_hints: Vec<u32>,
     window_type: Vec<Atom>,
 }
@@ -147,6 +148,8 @@ pub enum WmWindowProperty {
     MotifHints,
     StartupId,
     Pid,
+    /// (Bedrock) `_NET_WM_USER_TIME`, see [`X11Surface::refuses_keys`]
+    UserTime,
 }
 
 impl X11Surface {
@@ -191,6 +194,7 @@ impl X11Surface {
                 normal_hints: None,
                 transient_for: None,
                 net_state: HashSet::new(),
+                user_time: None,
                 motif_hints: vec![0; 5],
                 window_type: Vec::new(),
             })),
@@ -464,6 +468,30 @@ impl X11Surface {
             .contains(&self.atoms._NET_WM_STATE_FULLSCREEN)
     }
 
+    /// (Bedrock) Returns if the window asked to be kept over the others
+    pub fn is_above(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .net_state
+            .contains(&self.atoms._NET_WM_STATE_ABOVE)
+    }
+
+    /// (Bedrock) Says in the window's own state that it's kept over the others, or not
+    pub fn set_above(&self, above: bool) -> Result<(), ConnectionError> {
+        if above {
+            self.change_net_state(&[self.atoms._NET_WM_STATE_ABOVE], &[])
+        } else {
+            self.change_net_state(&[], &[self.atoms._NET_WM_STATE_ABOVE])
+        }
+    }
+
+    /// (Bedrock) The window asked not to be given the keys when it shows (`_NET_WM_USER_TIME` 0,
+    /// as EWMH has it; Wine says it for a window that's never to be activated)
+    pub fn refuses_keys(&self) -> bool {
+        self.state.lock().unwrap().user_time == Some(0)
+    }
+
     /// Returns if the window is in the minimized state
     pub fn is_minimized(&self) -> bool {
         self.state
@@ -656,7 +684,7 @@ impl X11Surface {
     /// (Bedrock) The states a window set on itself before it was mapped (`_NET_WM_STATE`, as EWMH
     /// has a client ask for its first state: fullscreen games and Wine do), taken as its state.
     /// They were never read: only a request sent to a mapped window counted, so such a window
-    /// came up as an ordinary one. Fullscreen and maximised only
+    /// came up as an ordinary one. Fullscreen, maximised and kept over the others only
     pub fn read_initial_net_state(&self) -> Result<(), ConnectionError> {
         let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
         let atoms = match conn
@@ -673,6 +701,7 @@ impl X11Surface {
             self.atoms._NET_WM_STATE_FULLSCREEN,
             self.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
             self.atoms._NET_WM_STATE_MAXIMIZED_VERT,
+            self.atoms._NET_WM_STATE_ABOVE,
         ] {
             if set.contains(&a) {
                 state.net_state.insert(a);
@@ -693,6 +722,7 @@ impl X11Surface {
         self.update_motif_hints()?;
         self.update_startup_id()?;
         self.update_pid()?;
+        self.update_user_time()?;
         Ok(())
     }
 
@@ -738,9 +768,28 @@ impl X11Surface {
                 self.update_pid()?;
                 Ok(Some(WmWindowProperty::Pid))
             }
+            atom if atom == self.atoms._NET_WM_USER_TIME => {
+                self.update_user_time()?;
+                Ok(Some(WmWindowProperty::UserTime))
+            }
 
             _ => Ok(None), // unknown
         }
+    }
+
+    /// (Bedrock)
+    fn update_user_time(&self) -> Result<(), ConnectionError> {
+        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+        let time = match conn
+            .get_property(false, self.window, self.atoms._NET_WM_USER_TIME, AtomEnum::CARDINAL, 0, 1)?
+            .reply_unchecked()
+        {
+            Ok(r) => r.and_then(|r| r.value32()?.next()),
+            Err(ConnectionError::ParseError(_)) => None,
+            Err(err) => return Err(err),
+        };
+        self.state.lock().unwrap().user_time = time;
+        Ok(())
     }
 
     fn update_class(&self) -> Result<(), ConnectionError> {

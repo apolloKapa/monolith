@@ -36,7 +36,7 @@ wizard_lang_guess() {
     command -v python3 >/dev/null 2>&1 || { echo en; return; }
     python3 - "$HOME/.config/monolith/next.json" "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" 2>/dev/null <<'PY' || echo en
 import json, sys
-have = ["en", "el", "tr", "es", "cs", "it", "fr", "de", "pt", "pl", "nl", "ro", "uk", "ja", "ko", "zh-CN"]
+have = ["en", "el", "tr", "es", "cs", "it", "fr", "de", "pt", "pl", "nl", "ro", "uk", "ru", "ja", "ko", "zh-CN"]
 lang = ""
 try:
     lang = json.load(open(sys.argv[1])).get("general", {}).get("language", "")

@@ -37,7 +37,8 @@ LANGS = [("en", "English", "English"), ("el", "Ελληνικά", "Greek"), ("tr
          ("es", "Español", "Spanish"), ("cs", "Čeština", "Czech"), ("it", "Italiano", "Italian"),
          ("fr", "Français", "French"), ("de", "Deutsch", "German"), ("pt", "Português", "Portuguese"),
          ("pl", "Polski", "Polish"), ("nl", "Nederlands", "Dutch"), ("ro", "Română", "Romanian"),
-         ("uk", "Українська", "Ukrainian"), ("ja", "日本語", "Japanese"), ("ko", "한국어", "Korean"),
+         ("uk", "Українська", "Ukrainian"), ("ru", "Русский", "Russian"),
+         ("ja", "日本語", "Japanese"), ("ko", "한국어", "Korean"),
          ("zh-CN", "简体中文", "Chinese")]
 
 # the colours: neutral greys and one flat accent (the website's soft green); no gradients, no

@@ -50,7 +50,9 @@ pub struct QuickRun {
     icon: Option<Still>,
     loading: Option<Loading>,
     dialogs: Vec<Dialog<QuickRun>>,
-    stopping: Option<Job<String>>,
+    /// what was in the way is being stopped, and what starts once it is: as it was set up when that was
+    /// confirmed (#940)
+    stopping: Option<(Job<String>, Entry)>,
     t: Theme,
     /// what the window is drawn with (Monolith's look where it is followed), its files looked at
     /// about once a second, its background in the shell's style
@@ -180,17 +182,22 @@ impl QuickRun {
     }
 
     fn run(&mut self, ctx: &egui::Context) {
+        // (one start at a time: Run pressed again while what was in the way is being stopped started it
+        // twice, #940)
+        if self.stopping.is_some() || self.loading.is_some() {
+            return;
+        }
         let e = self.chosen();
         if let Some(u) = runners::prefix_use(&e, &self.s) {
             self.dialogs.push(super::dialogs::in_use(&e, &u, &self.s)
                 .then(move |q: &mut QuickRun, ans| {
-                    if ans.button == Some(1) {
+                    if ans.button == Some(1) && q.stopping.is_none() {
                         let (e2, s) = (e.clone(), q.s.clone());
                         if let Some(ctx) = q.ctx.clone() {
-                            q.stopping = Some(Job::start(&ctx, move |_| {
+                            q.stopping = Some((Job::start(&ctx, move |_| {
                                 runners::stop_prefix(&e2, &s, 4.0);
                                 Ok(String::new())
-                            }));
+                            }), e));
                         }
                     }
                 }));
@@ -205,7 +212,7 @@ impl QuickRun {
         let started = if self.known || self.keep {
             if !self.known {
                 e.id = util::new_id();
-                e.icon = if is_windows(&self.path) { imaging::save_exe_icon(&e.id, &self.path) } else { String::new() };
+                e.icon = if is_windows(&self.path) { imaging::save_exe_icon(&e.id, &self.path).unwrap_or_default() } else { String::new() };
                 if let Err(ex) = store::put_entry(&e) {
                     store::remove_file(&store::icons_dir(), &e.icon);
                     self.dialogs.push(Dialog::new("Can't add it to the library", format!("{}.", util::cap_first(&ex)))
@@ -220,7 +227,9 @@ impl QuickRun {
             let env: runners::Env = std::env::vars().collect();
             runners::detach(&cmd, &env).map(|c| (c, e.id.clone())).map_err(|x| x.to_string())
         } else {
-            runners::start_process(&e, &self.s, None, None, false, Some("quick")).map(|c| (c, "quick".to_string())).map_err(|x| x.0)
+            // (a log of this run's own: "Show log" once opened what another program said, #954)
+            let log = runners::quick_log(&e);
+            runners::start_process(&e, &self.s, None, None, false, Some(&log)).map(|c| (c, log)).map_err(|x| x.0)
         };
         match started {
             Err(ex) => self.dialogs.push(Dialog::new("Can't run it", ex)),
@@ -240,6 +249,19 @@ impl QuickRun {
                     failed: false,
                 });
             }
+        }
+    }
+
+    /// what was in the way is stopped: starts what was confirmed then, unless something is starting
+    /// already (#940)
+    fn poll_stopping(&mut self) {
+        let Some((job, _)) = &mut self.stopping else { return };
+        if job.poll().is_none() {
+            return;
+        }
+        let Some((_, e)) = self.stopping.take() else { return };
+        if self.loading.is_none() {
+            self.start(e);
         }
     }
 
@@ -271,11 +293,19 @@ impl QuickRun {
         if let Some(rx) = &l.check {
             if let Ok(shown) = rx.try_recv() {
                 l.check = None;
-                // (its window is up; or this compositor can't tell: some seconds of starting, then done)
-                if (shown == Some(true) || (shown.is_none() && now - l.t0 > 8.0)) && now - l.t0 > 1.2 {
+                // (its window is up; "ready" is only said of one that was seen)
+                if shown == Some(true) && now - l.t0 > 1.2 {
                     l.ready_at = now;
                     l.title = format!("{} is ready", l.e.name);
                     l.text = format!("Started in {} s", el.max(1));
+                    return false;
+                }
+                // (a desktop that can't say which windows are up: after some seconds it's known to be started
+                // and no more, so that is what's said, with no time, and a little longer to read it, #939)
+                if shown.is_none() && now - l.t0 > 8.0 {
+                    l.ready_at = now + 2.2;
+                    l.title = format!("{} was started", l.e.name);
+                    l.text = "Vessel can't see windows on this desktop, so it may still be loading.".into();
                     return false;
                 }
             }
@@ -326,13 +356,7 @@ impl QuickRun {
         }
         let t = self.t;
         self.ctx = Some(ctx.clone());
-        if let Some(job) = &mut self.stopping {
-            if job.poll().is_some() {
-                self.stopping = None;
-                let e = self.chosen();
-                self.start(e);
-            }
-        }
+        self.poll_stopping();
         if self.loading.is_some() {
             if self.tick() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -379,6 +403,9 @@ impl QuickRun {
     fn form(&mut self, ui: &mut egui::Ui) {
         let t = self.t;
         let ctx = ui.ctx().clone();
+        // (what was in the way is being stopped, and what was confirmed starts after it: nothing here can be
+        // changed or run meanwhile; Cancel still closes, #940)
+        let free = self.stopping.is_none();
         ui.spacing_mut().item_spacing.y = 14.0;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
@@ -389,7 +416,7 @@ impl QuickRun {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.add(egui::TextEdit::singleline(&mut self.name).font(super::bold(18.0)).frame(egui::Frame::NONE)
-                    .interactive(!self.known).desired_width(f32::INFINITY));
+                    .interactive(!self.known && free).desired_width(f32::INFINITY));
                 muted_wrap(ui, &t, &shortcuts::display_path(&self.path));
                 if self.known {
                     let note = if self.runs_with.1.is_empty() { "In your library: runs with its own settings" } else { self.runs_with.1.as_str() };
@@ -399,7 +426,7 @@ impl QuickRun {
             });
         });
         super::form_row(ui, &t, 70.0, "Run with", |ui| {
-            ui.add_enabled_ui(!self.known, |ui| {
+            ui.add_enabled_ui(!self.known && free, |ui| {
                 // (one in the library: what launching it picks, which isn't in the list when its version is gone)
                 let current = if self.known { &self.runs_with.0 } else { &self.runners[self.choice].0 };
                 egui::ComboBox::from_id_salt("quick-runner").selected_text(current)
@@ -412,12 +439,12 @@ impl QuickRun {
         });
         super::form_row(ui, &t, 70.0, "", |ui| {
             ui.horizontal(|ui| {
-                check(ui, &t, &mut self.mangohud, "MangoHud", !self.known);
-                check(ui, &t, &mut self.gamemode, "GameMode", !self.known);
+                check(ui, &t, &mut self.mangohud, "MangoHud", !self.known && free);
+                check(ui, &t, &mut self.gamemode, "GameMode", !self.known && free);
             });
             if !self.known {
                 // (Install always adds what it installed, so this is about the file itself)
-                check(ui, &t, &mut self.keep, if self.installer { "Run adds this file to my library" } else { "Add it to my library" }, true);
+                check(ui, &t, &mut self.keep, if self.installer { "Run adds this file to my library" } else { "Add it to my library" }, free);
             }
         });
         if self.installer {
@@ -430,11 +457,11 @@ impl QuickRun {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let enter = self.dialogs.is_empty() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if Btn::new("Run").primary().min_width(80.0).show(ui, &t).clicked() || enter {
+                    if Btn::new(if free { "Run" } else { "Stopping…" }).primary().min_width(80.0).enabled(free).show(ui, &t).clicked() || enter {
                         self.run(&ctx);
                     }
                     let native = self.runners[self.choice].1 == "native";
-                    let mut install = Btn::new("Install").enabled(!native);
+                    let mut install = Btn::new("Install").enabled(!native && free);
                     if native {
                         install = install.tip("Installing needs a Proton or Wine: pick one above (Vessel's settings can get one)");
                     }
@@ -568,6 +595,74 @@ mod tests {
         assert_eq!(q.runs_with.0, "Wine: wine-9");
         assert!(q.runs_with.1.contains("wine-ge-8"));
     }
+
+    #[test]
+    fn a_start_nobody_saw_is_not_called_ready() {
+        let h = scratch::home();
+        let exe = scratch::script(&join(&h.dir, "g.sh"), "exec sleep 30");
+        let mut q = QuickRun::new(&exe);
+        let name = q.chosen().name;
+        // nine seconds in, and what the desktop says about its window: (closes now, title, text, done)
+        let mut after = |shown: Option<bool>| {
+            q.fake_loading();
+            let l = q.loading.as_mut().unwrap();
+            l.t0 = util::now() - 9.0;
+            let (tx, rx) = channel();
+            tx.send(shown).unwrap();
+            l.check = Some(rx);
+            let close = q.tick();
+            let l = q.loading.as_ref().unwrap();
+            let out = (close, l.title.clone(), l.text.clone(), l.ready_at > 0.0);
+            q.end_fake_loading();
+            out
+        };
+        // it can't say: started, and no more than that
+        let (close, title, text, done) = after(None);
+        assert!(!close && done && title == format!("{name} was started") && !text.contains("Started in") && !text.contains("ready"), "{title}: {text}");
+        // seen: ready, with the time it took
+        let (_, title, text, done) = after(Some(true));
+        assert!(done && title == format!("{name} is ready") && text == "Started in 9 s", "{title}: {text}");
+        // not there yet: it goes on waiting
+        let (close, title, _, done) = after(Some(false));
+        assert!(!close && !done && title.starts_with("Starting"), "{title}");
+    }
+
+    #[test]
+    fn run_pressed_again_while_it_stops_starts_it_once() {
+        let h = scratch::home();
+        let exe = scratch::script(&join(&h.dir, "g.sh"), "exec sleep 30");
+        let mut q = QuickRun::new(&exe);
+        let ctx = egui::Context::default();
+        // what was in the way is being stopped, for what was confirmed
+        let confirmed = q.chosen();
+        let (done, wait) = channel::<()>();
+        q.stopping = Some((Job::start(&ctx, move |_| {
+            let _ = wait.recv();
+            Ok(String::new())
+        }), confirmed.clone()));
+        // Run again meanwhile, and another name typed: nothing starts, nothing is asked
+        q.run(&ctx);
+        q.name = "Another".into();
+        q.poll_stopping();
+        assert!(q.loading.is_none() && q.dialogs.is_empty() && q.stopping.is_some());
+        done.send(()).unwrap();
+        scratch::wait("it's stopped", || {
+            q.poll_stopping();
+            q.stopping.is_none()
+        });
+        // it starts once, as it was confirmed
+        let (name, pid) = q.loading.as_ref().map(|l| (l.e.name.clone(), l.proc.id())).expect("it starts");
+        assert_eq!(name, confirmed.name);
+        // Run while it starts, and a stop that ends only now: still that one
+        q.run(&ctx);
+        q.stopping = Some((Job::start(&ctx, |_| Ok(String::new())), confirmed));
+        scratch::wait("it's stopped", || {
+            q.poll_stopping();
+            q.stopping.is_none()
+        });
+        assert_eq!(q.loading.as_ref().map(|l| l.proc.id()), Some(pid));
+        q.end_fake_loading();
+    }
 }
 
 #[cfg(test)]
@@ -598,7 +693,7 @@ mod screens {
         if std::env::var("VESSEL_NET").is_err() {
             return;
         }
-        let c = crate::net::cover_candidates("Hades", "").unwrap();
+        let c = crate::net::cover_candidates("Hades", "").unwrap().0;
         assert!(!c.is_empty());
         let data = crate::net::http_get(&c[0].thumb, &[], 15).unwrap();
         assert!(imaging::decode(&data).is_some());

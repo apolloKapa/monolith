@@ -23,8 +23,13 @@ pub enum Hit {
     Password,
     // the chosen widget's little bar
     Bar, Look(usize), Picture(usize), Turn(usize), Tune, Remove(usize),
+    // the look gallery on its settings: a look (its place in the kind's list), a group's tab
+    Face(usize), Group(usize),
     // its settings (the option's place in the list)
     Panel, Toggle(usize), Slide(usize), Less(usize), More(usize), Drop(usize), Choice(usize, usize), Colour(usize, usize), Field(usize),
+    // a colour setting's picker: its button (the option), a part of its card (1 square, 2 hue,
+    // 4 code, 10 + n a colour of its row; 0 the card)
+    CpOpen(usize), Cp(u8),
     FileChoose(usize), FileClear(usize), Recent(usize, usize),
     // an Apps list: app j moved up a place, taken out
     AppUp(usize, usize), AppDel(usize, usize),
@@ -70,6 +75,8 @@ pub enum Drag {
     /// a scroll bar held: the list's (true) or the settings', where it was pressed, the scroll then,
     /// how far the list goes for a pixel the pointer goes
     Bar { list: bool, y0: f32, s0: f32, k: f32 },
+    /// the colour picker's square or hue bar held
+    Pick(u8),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -116,6 +123,8 @@ pub struct Edit {
     pub presets_open: bool,
     /// the chosen widget's settings shown, and how far they're scrolled
     pub opts_open: bool,
+    /// the look gallery's group shown (for which widget)
+    pub look_tab: Option<(usize, usize)>,
     pub opt_scroll: f32,
     /// how far they can scroll (set when drawn)
     pub opt_room: f32,
@@ -123,6 +132,14 @@ pub struct Edit {
     pub drop_room: f32,
     /// the scroll bars' tracks (top, length, thumb length): the open list's, the settings'
     pub drop_track: [f32; 3],
+    /// a colour setting's picker open (its row the option's place), on which screen, inside what
+    /// (that screen's box), its row of colours as codes (the accent's and the text's as they are)
+    pub cpick: Option<crate::cpick::CPick>,
+    pub cp_screen: String,
+    pub cp_bounds: (f32, f32, f32, f32),
+    pub cp_presets: Vec<String>,
+    /// each colour setting's colour as its button shows it (the picker opens at that)
+    pub cp_shown: std::collections::HashMap<usize, String>,
     pub opt_track: [f32; 3],
     pub field: Option<Field>,
     /// the lines a moving widget is lined up with (x, y, w, h), on the screen it's on
@@ -215,7 +232,7 @@ struct Best { pos: f32, diff: f32, line: f32, refs: Vec<Measure> }
 impl Edit {
     pub fn new(screens: Vec<(String, (f32, f32))>, focused: String, lock: bool) -> Edit {
         let mut e = Edit { lock, pw: None, items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, strip_scroll: 0.0, presets_open: false,
-            opts_open: false, opt_scroll: 0.0, opt_room: 0.0, drop: None, drop_room: 0.0, drop_track: [0.0; 3], opt_track: [0.0; 3], field: None, guides: Vec::new(), measures: Vec::new(), guide_screen: String::new(), reset_armed: None,
+            opts_open: true, look_tab: None, opt_scroll: 0.0, opt_room: 0.0, drop: None, drop_room: 0.0, drop_track: [0.0; 3], cpick: None, cp_screen: String::new(), cp_bounds: (0.0, 0.0, 0.0, 0.0), cp_presets: Vec::new(), cp_shown: Default::default(), opt_track: [0.0; 3], field: None, guides: Vec::new(), measures: Vec::new(), guide_screen: String::new(), reset_armed: None,
             ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, apps: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0, quiet: false };
         e.load(lock);
         e
@@ -602,7 +619,23 @@ impl Edit {
         let double = self.last_press.is_some_and(|(h, t)| Some(h) == hit && t.elapsed().as_millis() < 400);
         self.last_press = hit.map(|h| (h, Instant::now()));
         // (a box being typed in: a press elsewhere takes what's typed)
-        if self.field.is_some() && !matches!(hit, Some(Hit::Field(_))) { self.field_accept(); }
+        if self.field.is_some() && !matches!(hit, Some(Hit::Field(_) | Hit::Cp(4))) { self.field_accept(); }
+        // (a colour picker open: its parts change the colour at once; its button shuts it; a
+        // press anywhere else shuts it and does what it does)
+        if let Some(c) = &mut self.cpick {
+            match hit {
+                Some(Hit::Cp(part @ 1..=3)) => { c.typing = None; c.drag(part, x, y, self.cp_bounds); self.drag = Some(Drag::Pick(part)); self.cp_apply(); return Act::None; }
+                // (a press in the box again keeps what's typed there (#981))
+                Some(Hit::Cp(4)) => { let (k, code) = (c.row, c.code()); if !self.field.as_ref().is_some_and(|f| f.k == k && f.kind == FieldKind::Hex) { self.field = Some(Field { k, kind: FieldKind::Hex, buf: code }); } return Act::None; }
+                Some(Hit::Cp(n)) if n >= 10 => {
+                    if let Some(code) = self.cp_presets.get(n as usize - 10).cloned() { c.set_code(&code); self.field = None; self.cp_apply(); }
+                    return Act::None;
+                }
+                Some(Hit::Cp(_)) => return Act::None,
+                Some(Hit::CpOpen(k)) if c.row == k => { self.cpick = None; return Act::None; }
+                _ => self.cpick = None,
+            }
+        }
         // (an open list: a press on a row picks it, anywhere else shuts it)
         if self.drop.is_some() {
             match hit {
@@ -642,6 +675,10 @@ impl Edit {
             Some(Hit::Turn(i)) => { let a = wspec::rot(&self.items[i]["opts"]); self.angle_to(i, (a / 90.0).round() * 90.0 + 90.0, None); }
             Some(Hit::Tune) => { self.opts_open = !self.opts_open; self.opt_scroll = 0.0; }
             Some(Hit::Remove(i)) => self.remove(i),
+            Some(Hit::Face(j)) => {
+                if let Some(i) = self.selected { if let Some((id, _)) = wspec::faces(self.items[i]["type"].as_str().unwrap_or("")).get(j).copied() { self.set_face(i, id); } }
+            }
+            Some(Hit::Group(g)) => { if let Some(i) = self.selected { self.look_tab = Some((i, g)); } }
             Some(Hit::Toggle(k)) => { if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k) { let on = self.value(i, o).as_bool().unwrap_or(false); self.set_opt(i, &o.key.clone(), json!(!on)); } } }
             Some(Hit::Slide(k)) => { if let Some(z) = zone { self.drag = Some(Drag::Slide { k, x0: z.r[0], len: z.r[2] }); self.slide_to(k, z.r[0], z.r[2], x); } }
             Some(Hit::Less(k)) => self.slide_step(k, -1.0),
@@ -649,6 +686,20 @@ impl Edit {
             Some(Hit::Drop(k)) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Opt(k), at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); self.drop_at_current(); } }
             Some(Hit::Choice(k, j)) => { if let Some(i) = self.selected { if let Some(Opt { key, ctl: Ctl::Choice(_, l), .. }) = self.options(i).get(k).cloned() { if let Some((v, _)) = l.get(j) { self.set_opt(i, &key, json!(v)); } } } }
             Some(Hit::Colour(k, j)) => { if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k).cloned() { if let Some((v, _)) = wspec::COLOURS.get(j) { self.set_opt(i, &o.key, json!(v)); } } } }
+            // (the picker's card, after it was shut by this press: nothing more)
+            Some(Hit::Cp(_)) => {}
+            Some(Hit::CpOpen(k)) => {
+                if let (Some(i), Some(z)) = (self.selected, zone) { if let Some(o) = self.options(i).get(k).cloned() {
+                    let code = self.cp_shown.get(&k).cloned().unwrap_or_else(|| self.cp_code(i, &o));
+                    // (its card under the swatch, hanging from its right edge: inside the panel)
+                    let at = (z.r[0], z.r[1], z.r[2], z.r[3]);
+                    self.cpick = Some(crate::cpick::CPick::new("widget", k, &code, false, at));
+                    self.cp_screen = screen.to_string();
+                    let (sw, sh) = self.size_of(screen);
+                    self.cp_bounds = (8.0, 8.0, sw - 8.0, sh - 8.0);
+                    self.drop = None;
+                } }
+            }
             Some(Hit::Field(k)) => {
                 if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k).cloned() {
                     let cur = self.value(i, &o).as_str().unwrap_or("").to_string();
@@ -702,11 +753,37 @@ impl Edit {
             DropWhat::Opt(k) => self.selected.and_then(|i| self.options(i).get(k).map(|o| crate::widpaint::val_str(&self.value(i, o)))).unwrap_or_default(),
         };
         let Some(j) = items.iter().position(|x| x.0 == cur) else { return };
-        let rows = items.len().clamp(1, 9) as f32;
-        // (34 a row, as the list draws them; drawn, it's kept inside what the list can scroll)
-        let top = (j as f32 - (rows - 1.0) / 2.0).max(0.0) * 34.0;
+        let rows = items.len().clamp(1, self.drop_most()) as f32;
+        // (a row as high as the list draws them; drawn, it's kept inside what the list can scroll)
+        let top = (j as f32 - (rows - 1.0) / 2.0).max(0.0) * self.drop_rh();
         if let Some(d) = &mut self.drop { d.scroll = top; }
     }
+    /// a colour setting's colour as a code: one typed or picked as it is, a theme colour's as it
+    /// shows now (the picker opens at it)
+    fn cp_code(&self, i: usize, o: &Opt) -> String {
+        let cur = crate::widpaint::val_str(&self.value(i, o));
+        if cur.starts_with('#') { return cur; }
+        self.cp_presets.first().filter(|_| cur.is_empty() || cur == "accent" || cur == "primary").cloned()
+            .or_else(|| (cur == "text").then(|| self.cp_presets.get(1).cloned()).flatten())
+            .unwrap_or_else(|| match cur.as_str() { "black" => "#000000".into(), _ => "#ffffff".into() })
+    }
+    /// the picker's colour put on its setting (the widget follows as it's dragged)
+    fn cp_apply(&mut self) {
+        let (Some(i), Some(c)) = (self.selected, self.cpick.as_ref()) else { return };
+        let (k, code) = (c.row, c.code());
+        if let Some(o) = self.options(i).get(k).cloned() { self.set_opt(i, &o.key, json!(code)); }
+    }
+    /// the open list is a Font setting's: each font's name written in its own font, the rows
+    /// taller and more of them
+    pub fn drop_fonts(&self) -> bool {
+        match self.drop.as_ref().map(|d| &d.what) {
+            Some(DropWhat::Opt(k)) => self.selected.is_some_and(|i| self.options(i).get(*k).is_some_and(|o| o.ctl == Ctl::Font)),
+            _ => false,
+        }
+    }
+    /// how high the open list's rows are, how many show at most
+    pub fn drop_rh(&self) -> f32 { if self.drop_fonts() { 44.0 } else { 34.0 } }
+    pub fn drop_most(&self) -> usize { if self.drop_fonts() { 11 } else { 9 } }
     fn drop_pick(&mut self, j: usize) {
         let items = self.drop_items();
         let Some(d) = self.drop.take() else { return };
@@ -825,6 +902,7 @@ impl Edit {
                 self.changed = true;
             }
             Some(Drag::Slide { k, x0, len }) => self.slide_to(k, x0, len, x),
+            Some(Drag::Pick(part)) => { if let Some(c) = &mut self.cpick { c.drag(part, x, y, self.cp_bounds); } self.cp_apply(); }
             Some(Drag::Card { kind, sx, sy, out, .. }) => {
                 let out = out || (x - sx).hypot(y - sy) > 8.0;
                 let (w, h) = wspec::default_size(kind, "");
@@ -854,9 +932,10 @@ impl Edit {
     pub fn wheel(&mut self, hit: Option<Hit>, dy: f32) -> bool {
         match hit {
             Some(Hit::DropItem(_)) | Some(Hit::DropList) | Some(Hit::DropBar) => { self.drop_scroll(dy); true }
+            Some(Hit::Cp(_)) => true,
             Some(Hit::OptBar) => { self.opt_scroll = (self.opt_scroll + dy).clamp(0.0, self.opt_room.max(0.0)); true }
             // (over a slider the options scroll: the wheel never changes a value)
-            Some(Hit::Panel | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Toggle(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..)) if self.drop.is_none() => {
+            Some(Hit::Panel | Hit::Face(_) | Hit::Group(_) | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Toggle(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..)) if self.drop.is_none() => {
                 self.opt_scroll = (self.opt_scroll + dy).clamp(0.0, self.opt_room.max(0.0)); true
             }
             Some(Hit::Strip | Hit::Card(_) | Hit::Cat(_)) => { self.strip_scroll = (self.strip_scroll + dy).max(0.0); true }
@@ -876,7 +955,12 @@ impl Edit {
             FieldKind::Text => self.set_opt(i, &o.key, json!(f.buf)),
             FieldKind::Hex => {
                 let v = if t.starts_with('#') { t } else { format!("#{t}") };
-                if v.len() == 7 && v[1..].chars().all(|c| c.is_ascii_hexdigit()) { self.set_opt(i, &o.key, json!(v)); }
+                // (#abc is taken as the card's hint has it, written out as #aabbcc (#982))
+                let v = if v.len() == 4 && v[1..].chars().all(|c| c.is_ascii_hexdigit()) { format!("#{}", v[1..].chars().flat_map(|c| [c, c]).collect::<String>()) } else { v };
+                if v.len() == 7 && v[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+                    if let Some(c) = self.cpick.as_mut().filter(|c| c.row == f.k) { c.set_code(&v); }
+                    self.set_opt(i, &o.key, json!(v));
+                }
             }
             FieldKind::Path => { if !t.is_empty() { let home = std::env::var("HOME").unwrap_or_default(); self.set_opt(i, &o.key, json!(if let Some(r) = t.strip_prefix('~') { format!("{home}{r}") } else { t })); } }
         }
@@ -893,13 +977,14 @@ impl Edit {
             if let Some(i) = self.selected { self.touch(i); }
             return Act::None;
         }
+        if self.cpick.is_some() && sym == Key::Esc { self.cpick = None; return Act::None; }
         if self.drop.is_some() {
             match sym {
                 Key::Esc => self.drop = None,
                 Key::Enter => self.drop_pick(0),
                 Key::Back => { if let Some(d) = &mut self.drop { d.filter.pop(); d.scroll = 0.0; } }
-                Key::Up => self.drop_scroll(-34.0),
-                Key::Down => self.drop_scroll(34.0),
+                Key::Up => { let r = self.drop_rh(); self.drop_scroll(-r) }
+                Key::Down => { let r = self.drop_rh(); self.drop_scroll(r) }
                 _ => { if let (Some(d), Some(t)) = (&mut self.drop, text) { d.filter.extend(t.chars().filter(|c| !c.is_control())); d.scroll = 0.0; } }
             }
             return Act::None;

@@ -48,3 +48,5 @@ reader = ["dep:rten", "dep:rten-tensor"]
 # test builds only: the lock screen checks what's typed against a fixed word instead of PAM
 # (a wrong password in a test would count towards the account's lockout)
 locktest = []
+# (a test build's allocation tracker: src/memprof.rs)
+memprof = []

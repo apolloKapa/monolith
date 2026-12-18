@@ -45,6 +45,8 @@ pub struct ScreenInfo {
     pub pos: Point<i32, Logical>,
     pub scale: f64,
     pub transform: Transform,
+    /// it shows this screen's picture (mirrored), not one of its own
+    pub mirror_of: Option<String>,
 }
 
 /// the apps listening, and the heads (with their modes) each was told
@@ -217,6 +219,35 @@ impl<B: Backend + 'static> AnvilState<B> {
         if on_after == 0 {
             return Err("every screen would be off".into());
         }
+        // (each screen as it would be: on or not, and the screen it shows if it shows another)
+        let after: Vec<(&str, bool, Option<String>)> = screens
+            .iter()
+            .map(|s| {
+                let c = changes.iter().find(|(n, _)| *n == s.name).map(|(_, c)| c);
+                let on = c.map_or(s.enabled, |c| c.enabled != Some(false));
+                let m = match c.and_then(|c| c.mirror.as_ref()) { Some(_) => c.and_then(|c| c.mirror_of()).map(String::from), None => s.mirror_of.clone() };
+                (s.name.as_str(), on, m)
+            })
+            .collect();
+        // (one screen of its own at least: every screen showing another's would show nothing)
+        if !after.iter().any(|(_, on, m)| *on && m.is_none()) {
+            return Err("every screen would show another one".into());
+        }
+        for (name, on, m) in &after {
+            let Some(m) = m.as_deref().filter(|_| *on) else { continue };
+            if !B::MIRRORS {
+                return Err("screens can't be mirrored here".into());
+            }
+            if m == *name {
+                return Err(format!("{name} can't show itself"));
+            }
+            // (the screen it shows: there, on, and a screen of its own (no chains))
+            match after.iter().find(|x| x.0 == m) {
+                None => return Err(format!("{name}: no screen {m} to show")),
+                Some((_, src_on, src_m)) if !*src_on || src_m.is_some() => return Err(format!("{name} shows {m}: {m} has to stay on, and a screen of its own")),
+                _ => {}
+            }
+        }
         for (name, c) in changes {
             let Some(s) = screens.iter().find(|s| s.name == *name) else { return Err(format!("{name}: no such screen")) };
             if c.enabled == Some(false) {
@@ -263,6 +294,10 @@ impl<B: Backend + 'static> AnvilState<B> {
             }
             if c.transform.is_some() {
                 new.transform = c.transform.clone();
+            }
+            // ("" back to a screen of its own: nothing kept)
+            if c.mirror.is_some() {
+                new.mirror = c.mirror_of().map(String::from);
             }
             self.wm.config.output.insert(name.clone(), new.clone());
             saved.insert(name.clone(), new.clone());
@@ -358,6 +393,7 @@ pub fn screens_of_space<B: Backend + 'static>(state: &AnvilState<B>) -> Vec<Scre
                 pos: state.space.output_geometry(o).map(|g| g.loc).unwrap_or_default(),
                 scale: o.current_scale().fractional_scale(),
                 transform: o.current_transform(),
+                mirror_of: None,
             }
         })
         .collect()

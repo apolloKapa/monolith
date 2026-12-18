@@ -149,12 +149,28 @@ pub fn put(mime: &str, text: &str) -> Result<(), Option<String>> {
     // output isn't read: the one left in the background holds it open until the clipboard changes)
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| Some(format!("{tool} didn't start: {e}")))?;
     if let Some(mut i) = child.stdin.take() {
-        i.write_all(text.as_bytes()).map_err(|e| Some(format!("{tool}: {e}")))?;
+        if let Err(e) = i.write_all(text.as_bytes()) {
+            // (not left as a dead one in the list of programs)
+            drop(i);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Some(format!("{tool}: {e}")));
+        }
     }
-    match child.wait() {
-        Ok(s) if s.success() => Ok(()),
-        Ok(_) => Err(Some(format!("{tool} couldn't reach the clipboard"))),
-        Err(e) => Err(Some(format!("{tool}: {e}"))),
+    // (it answers at once. One that never does isn't waited for for ever: the window waits here)
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) if s.success() => return Ok(()),
+            Ok(Some(_)) => return Err(Some(format!("{tool} couldn't reach the clipboard"))),
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(5)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Some(format!("{tool} didn't answer")));
+            }
+            Err(e) => return Err(Some(format!("{tool}: {e}"))),
+        }
     }
 }
 

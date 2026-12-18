@@ -30,7 +30,7 @@ pub struct Spec {
     pub opens_full: bool, pub remember: bool,
     /// the open tool's size (Size when open), much bigger, or the whole screen
     pub size: String, pub big: bool, pub maxed: bool,
-    pub off_in_game: bool, pub over_fullscreen: bool, pub empty_only: bool,
+    pub off_in_game: bool, pub over_fullscreen: bool, pub empty_only: bool, pub in_desk: bool,
 }
 
 impl Spec {
@@ -59,6 +59,7 @@ impl Spec {
             // (Disable during fullscreen applications; before it, the other way round: Over fullscreen windows)
             over_fullscreen: match q["offFullscreen"].as_bool() { Some(off) => !off, None => q["overFullscreen"].as_bool() == Some(true) },
             empty_only: q["emptyOnly"].as_bool() == Some(true),
+            in_desk: q["inDesktop"].as_bool() == Some(true),
         }
     }
     /// the slide's length (s), as the shell timed it

@@ -98,6 +98,8 @@ pub struct Win {
     /// Desktop mode: snapped to a half or a quarter of its screen, and the size it had before
     /// (dragged away, it gets it back), and which part (taken again when the screen changes)
     pub desk_snapped: Option<(Size<i32, Logical>, crate::desk::Snap)>,
+    /// the same, kept with `desk_rect` while Desktop mode is off
+    pub desk_snap_kept: Option<(Size<i32, Logical>, crate::desk::Snap)>,
 }
 
 impl Win {
@@ -119,6 +121,7 @@ impl Win {
             desk_wait: false,
             desk_rect: None,
             desk_snapped: None,
+            desk_snap_kept: None,
         }
     }
 }
@@ -220,18 +223,34 @@ impl Node {
             Node::Leaf(i) => out.push((*i, r)),
             Node::Split { ratio, a, b } => {
                 // (side by side when the space is wider than tall, as Hyprland's dwindle does)
-                if r.size.w >= r.size.h {
-                    let wa = (((r.size.w - gap) as f64) * ratio).round() as i32;
+                if wide(r.size) {
+                    let (wa, at, wb) = parts(r.size.w, gap, *ratio);
                     a.place(Rectangle::new(r.loc, (wa, r.size.h).into()), gap, out);
-                    b.place(Rectangle::new((r.loc.x + wa + gap, r.loc.y).into(), (r.size.w - wa - gap, r.size.h).into()), gap, out);
+                    b.place(Rectangle::new((r.loc.x + at, r.loc.y).into(), (wb, r.size.h).into()), gap, out);
                 } else {
-                    let ha = (((r.size.h - gap) as f64) * ratio).round() as i32;
+                    let (ha, at, hb) = parts(r.size.h, gap, *ratio);
                     a.place(Rectangle::new(r.loc, (r.size.w, ha).into()), gap, out);
-                    b.place(Rectangle::new((r.loc.x, r.loc.y + ha + gap).into(), (r.size.w, r.size.h - ha - gap).into()), gap, out);
+                    b.place(Rectangle::new((r.loc.x, r.loc.y + at).into(), (r.size.w, hb).into()), gap, out);
                 }
             }
         }
     }
+}
+
+/// a tile split side by side (else one over the other): a square one too
+pub fn wide(s: Size<i32, Logical>) -> bool {
+    s.w >= s.h
+}
+
+/// a length split in two: the first part, where the second starts and how long that is. The gap
+/// gives way when there's little room, and neither part is ever nothing (many tiles deep, both
+/// halves were no pixels wide (#832); with no room for two, they lie over each other)
+fn parts(long: i32, gap: i32, ratio: f64) -> (i32, i32, i32) {
+    let gap = gap.min(long / 4).max(0);
+    let room = long - gap;
+    let a = ((room as f64 * ratio).round() as i32).clamp(1, (room - 1).max(1));
+    let at = (a + gap).min((long - 1).max(0));
+    (a, at, (long - at).max(1))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -282,6 +301,38 @@ impl Ws {
     }
     fn shown(&self) -> impl Iterator<Item = &Win> {
         self.wins.iter().filter(|w| !w.minimized)
+    }
+    /// the window this workspace gives the keys to: the one it had, unless that one was minimised
+    /// since or is gone (then the first one shown)
+    pub fn shown_focus(&self) -> Option<u64> {
+        self.focus.filter(|f| self.get(*f).is_some_and(|w| !w.minimized)).or_else(|| self.shown().next().map(|w| w.id))
+    }
+    /// the fullscreen windows shown here that cover window `id` (never `id` itself). One put away
+    /// (minimised) covers nothing: it's left as it is, and comes back fullscreen (#967)
+    pub fn full_over(&self, id: u64) -> Vec<u64> {
+        self.shown().filter(|w| w.id != id && w.fullscreen).map(|w| w.id).collect()
+    }
+    /// Show Desktop toggled: everything shown put away, or what it put away brought back (true:
+    /// brought back). Only the ones still put away by it come back: closed or brought back by
+    /// hand since, they're out of its list; a list of only closed ones restored nothing and left
+    /// new windows up (#242)
+    pub fn show_desktop(&mut self) -> bool {
+        let wins = &self.wins;
+        self.hidden_by_desktop.retain(|id| wins.iter().any(|w| w.id == *id && w.minimized));
+        if self.hidden_by_desktop.is_empty() {
+            let ids: Vec<u64> = self.shown().map(|w| w.id).collect();
+            for w in self.wins.iter_mut() {
+                w.minimized = true;
+            }
+            self.hidden_by_desktop = ids;
+            false
+        } else {
+            let ids = std::mem::take(&mut self.hidden_by_desktop);
+            for w in self.wins.iter_mut().filter(|w| ids.contains(&w.id)) {
+                w.minimized = false;
+            }
+            true
+        }
     }
     /// the windows in the tiles (not floating, not minimised), in the strip's order
     pub fn tiled_ids(&self, mode: Mode) -> Vec<u64> {
@@ -438,18 +489,16 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
             } else if n == 1 {
                 out.push(Place { id: ids[0], rect: inner, sized: true, tiled: true, above: false });
             } else if n > 1 {
-                let widths: Vec<i32> = ids
-                    .iter()
-                    .map(|i| {
-                        let f = ws.get(*i).map_or(0.5, |w| w.width).clamp(0.1, 1.0);
-                        (((inner.size.w + look.gap_in) as f64) * f).round() as i32 - look.gap_in
-                    })
-                    .collect();
-                let mut xs = Vec::with_capacity(n);
-                let mut x = 0;
-                for w in &widths {
+                // (from edge to edge, each edge rounded: rounded one by one, two halves of an odd
+                // width came a pixel too wide, and the strip moved with the focus (#913))
+                let (mut widths, mut xs) = (Vec::with_capacity(n), Vec::with_capacity(n));
+                let (mut upto, mut x) = (0.0f64, 0);
+                for i in &ids {
+                    upto += ws.get(*i).map_or(0.5, |w| w.width).clamp(0.1, 1.0);
+                    let next = ((inner.size.w + look.gap_in) as f64 * upto + 1e-6).round() as i32;
                     xs.push(x);
-                    x += w + look.gap_in;
+                    widths.push((next - x - look.gap_in).max(1));
+                    x = next;
                 }
                 let total = x - look.gap_in;
                 // (the focused tile kept in sight; a floating one (a dialog) focused: the strip
@@ -543,7 +592,8 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
 
 /// the window on the given side of the focused one (focus moves there): in Tiling the strip's
 /// neighbours, else the nearest window whose middle is that way
-pub fn neighbour(places: &[Place], from: u64, dir: Dir, mode: Mode, order: &[u64]) -> Option<u64> {
+/// `zoom`: what the Canvas is drawn at
+pub fn neighbour(places: &[Place], from: u64, dir: Dir, mode: Mode, order: &[u64], zoom: f64) -> Option<u64> {
     // (the strip's order; from a floating window (a dialog), which isn't in it: by where things
     // are on the screen, as the other modes go. It found nothing, and went to the next screen (#356))
     if mode == Mode::Tiling && order.contains(&from) {
@@ -554,14 +604,19 @@ pub fn neighbour(places: &[Place], from: u64, dir: Dir, mode: Mode, order: &[u64
             _ => None,
         };
     }
-    let me = places.iter().find(|p| p.id == from)?.rect;
-    let mid = |r: Rectangle<i32, Logical>| (r.loc.x as f64 + r.size.w as f64 / 2.0, r.loc.y as f64 + r.size.h as f64 / 2.0);
-    let (mx, my) = mid(me);
+    // (on a zoomed Canvas the places are where they're drawn, the sizes the windows' own: the
+    // middles came out far right and down of what's seen (#911). A maximised or fullscreen one is
+    // drawn as big as it is)
+    let mid = |p: &Place| {
+        let z = if mode == Mode::Drift && !p.above { zoom } else { 1.0 };
+        (p.rect.loc.x as f64 + p.rect.size.w as f64 * z / 2.0, p.rect.loc.y as f64 + p.rect.size.h as f64 * z / 2.0)
+    };
+    let (mx, my) = mid(places.iter().find(|p| p.id == from)?);
     places
         .iter()
         .filter(|p| p.id != from)
         .filter_map(|p| {
-            let (x, y) = mid(p.rect);
+            let (x, y) = mid(p);
             let (dx, dy) = (x - mx, y - my);
             let (along, across) = match dir {
                 Dir::Left => (-dx, dy.abs()),
@@ -597,14 +652,13 @@ impl Dir {
 
 /// the focused window moved that way: in Tiling it trades places with its neighbour in the strip,
 /// in Hyprland with its neighbour in the tree (a floating one moves 60 px), in Drift it moves on
-/// the canvas
-pub fn move_window(ws: &mut Ws, mode: Mode, places: &[Place], id: u64, dir: Dir) {
+/// the canvas. `room`: the screen's usable part, which a floating one stays in reach of
+pub fn move_window(ws: &mut Ws, mode: Mode, places: &[Place], id: u64, dir: Dir, room: Size<i32, Logical>) {
     match mode {
         Mode::Tiling => {
             // (a floating one moves 60 px, as in Hypr)
             if let Some(r) = ws.get_mut(id).filter(|w| w.floating).and_then(|w| w.float_rect.as_mut()) {
-                let (dx, dy) = dir_step(dir, 60);
-                r.loc += Point::from((dx, dy));
+                r.loc = float_step(*r, dir, room);
                 return;
             }
             let Some(k) = ws.wins.iter().position(|w| w.id == id) else { return };
@@ -620,15 +674,16 @@ pub fn move_window(ws: &mut Ws, mode: Mode, places: &[Place], id: u64, dir: Dir)
                 j += step;
             }
             if j >= 0 && (j as usize) < ws.wins.len() {
-                ws.wins.swap(k, j as usize);
+                // (in Tiling's tree too, as a drag does: the other mode had the old order (#830))
+                let other = ws.wins[j as usize].id;
+                ws.swap_tiles(id, other);
             }
         }
         Mode::Hypr => {
             if ws.get(id).is_some_and(|w| w.floating) {
                 if let Some(w) = ws.get_mut(id) {
                     if let Some(r) = &mut w.float_rect {
-                        let (dx, dy) = dir_step(dir, 60);
-                        r.loc += Point::from((dx, dy));
+                        r.loc = float_step(*r, dir, room);
                     }
                 }
                 return;
@@ -637,10 +692,8 @@ pub fn move_window(ws: &mut Ws, mode: Mode, places: &[Place], id: u64, dir: Dir)
             // (with another tile of the tree only: a floating one has no place in it, and the
             // swap lost the tile's place and split (#146))
             let tiles: Vec<Place> = places.iter().filter(|p| p.id == id || order.contains(&p.id)).cloned().collect();
-            if let Some(other) = neighbour(&tiles, id, dir, mode, &order).filter(|o| order.contains(o)) {
-                if let Some(t) = &mut ws.tree {
-                    t.swap(id, other);
-                }
+            if let Some(other) = neighbour(&tiles, id, dir, mode, &order, 1.0).filter(|o| order.contains(o)) {
+                ws.swap_tiles(id, other);
             }
         }
         Mode::Drift => {
@@ -650,6 +703,25 @@ pub fn move_window(ws: &mut Ws, mode: Mode, places: &[Place], id: u64, dir: Dir)
             }
         }
     }
+}
+
+/// a floating window moved 60 px by the keys: enough of it stays on the screen to take hold of
+/// (pressed on and on, it went right off it (#831))
+fn float_step(r: Rectangle<i32, Logical>, dir: Dir, room: Size<i32, Logical>) -> Point<i32, Logical> {
+    const KEEP: i32 = 64;
+    let (dx, dy) = dir_step(dir, 60);
+    let (most_x, most_y) = ((room.w - KEEP).max(0), (room.h - KEEP).max(0));
+    Point::from(((r.loc.x + dx).clamp((KEEP - r.size.w).min(0), most_x), (r.loc.y + dy).clamp(0, most_y)))
+}
+
+/// Alt+Tab's next one in `list` from place `at` (`d`: 1 on, -1 back), the ones gone since passed
+/// over: from where the one picked was, if it's gone itself (it went back to the first (#847))
+pub fn cycle_next(list: &mut Vec<u64>, at: usize, d: i32, there: impl Fn(u64) -> bool) -> Option<usize> {
+    let before = list.iter().take(at).filter(|i| there(**i)).count() as i32;
+    let here = list.get(at).is_some_and(|i| there(*i));
+    list.retain(|i| there(*i));
+    let n = list.len() as i32;
+    (n > 0).then(|| (if here { before + d } else if d > 0 { before } else { before - 1 }).rem_euclid(n) as usize)
 }
 
 pub fn dir_step(dir: Dir, n: i32) -> (i32, i32) {
@@ -718,6 +790,83 @@ mod tests {
         ws
     }
 
+    /// what focusing a window does to its workspace (wm.rs wm_focus): shown again, out of Show
+    /// Desktop's list (#394), the one with the keys
+    fn bring_back(ws: &mut Ws, id: u64) {
+        ws.get_mut(id).unwrap().minimized = false;
+        ws.hidden_by_desktop.retain(|x| *x != id);
+        ws.focus = Some(id);
+    }
+
+    /// the window that had the keys closed while Show Desktop had it put away: the one that comes
+    /// back gets them (#965)
+    #[test]
+    fn show_desktop_gives_the_keys_to_a_window_that_is_left() {
+        let mut ws = ws_with(2);
+        assert!(!ws.show_desktop());
+        assert!(ws.wins.iter().all(|w| w.minimized));
+        assert_eq!(ws.shown_focus(), None);
+        // (window 2 goes, as wm_remove takes it out: none shown beside it, no focus left)
+        ws.wins.retain(|w| w.id != 2);
+        ws.focus = None;
+        assert!(ws.show_desktop());
+        assert!(!ws.get(1).unwrap().minimized);
+        assert_eq!(ws.shown_focus(), Some(1));
+    }
+
+    /// brought back from the taskbar and minimised again by hand, a window stays put away when
+    /// Show Desktop brings the others back, and the keys go to one of those (#394, #966)
+    #[test]
+    fn show_desktop_leaves_a_window_minimised_by_hand_alone() {
+        let mut ws = ws_with(2);
+        ws.focus = Some(1);
+        assert!(!ws.show_desktop());
+        assert_eq!(ws.hidden_by_desktop, vec![1, 2]);
+        bring_back(&mut ws, 1);
+        assert_eq!(ws.hidden_by_desktop, vec![2]);
+        ws.get_mut(1).unwrap().minimized = true;
+        // (the workspace still names it as the one that had the keys)
+        assert_eq!(ws.focus, Some(1));
+        assert!(ws.show_desktop());
+        assert!(ws.get(1).unwrap().minimized, "the one minimised by hand stays so");
+        assert!(!ws.get(2).unwrap().minimized);
+        assert_eq!(ws.shown_focus(), Some(2));
+        // (and the next toggle puts away only what is shown)
+        assert!(!ws.show_desktop());
+        assert_eq!(ws.hidden_by_desktop, vec![2]);
+    }
+
+    /// Show Desktop twice is where it began: the same windows shown, the same one with the keys
+    #[test]
+    fn show_desktop_twice_changes_nothing() {
+        let mut ws = ws_with(3);
+        ws.focus = Some(2);
+        ws.get_mut(3).unwrap().minimized = true;
+        assert!(!ws.show_desktop());
+        assert!(ws.show_desktop());
+        assert_eq!(ws.wins.iter().map(|w| w.minimized).collect::<Vec<_>>(), vec![false, false, true]);
+        assert_eq!(ws.shown_focus(), Some(2));
+    }
+
+    /// a fullscreen window that's minimised covers nothing: another window asked for leaves it
+    /// fullscreen (#967); shown, it's in the way of the tile beside it (#964)
+    #[test]
+    fn only_a_shown_fullscreen_window_is_in_the_way() {
+        let mut ws = ws_with(2);
+        ws.get_mut(1).unwrap().fullscreen = true;
+        assert_eq!(ws.full_over(2), vec![1]);
+        assert!(ws.full_over(1).is_empty(), "never in its own way");
+        // (the tile the focus key goes to from the fullscreen one is behind it)
+        let p = arrange(&mut ws, Mode::Tiling, area(), area(), LOOK);
+        let order = ws.tiled_ids(Mode::Tiling);
+        let to = neighbour(&p, 1, Dir::Right, Mode::Tiling, &order, 1.0);
+        assert_eq!(to, Some(2));
+        assert_eq!(ws.full_over(to.unwrap()), vec![1]);
+        ws.get_mut(1).unwrap().minimized = true;
+        assert!(ws.full_over(2).is_empty());
+        assert!(ws.get(1).unwrap().fullscreen, "still fullscreen for when it comes back");
+    }
+
     #[test]
     fn the_first_window_fills_the_screen_in_every_tiled_mode() {
         for mode in [Mode::Tiling, Mode::Hypr] {
@@ -748,7 +897,7 @@ mod tests {
     fn floats_stay_out_of_the_strip() {
         let mut ws = ws_with(3);
         ws.get_mut(2).unwrap().floating = true;
-        move_window(&mut ws, Mode::Tiling, &[], 1, Dir::Right);
+        move_window(&mut ws, Mode::Tiling, &[], 1, Dir::Right, area().size);
         let order: Vec<u64> = ws.wins.iter().filter(|w| !w.floating).map(|w| w.id).collect();
         assert_eq!(order, vec![3, 1]);
         let mut ws = ws_with(4);
@@ -799,7 +948,7 @@ mod tests {
     fn moving_in_the_strip_trades_places() {
         let mut ws = ws_with(3);
         let p = arrange(&mut ws, Mode::Tiling, area(), area(), LOOK);
-        move_window(&mut ws, Mode::Tiling, &p, 3, Dir::Left);
+        move_window(&mut ws, Mode::Tiling, &p, 3, Dir::Left, area().size);
         assert_eq!(ws.wins.iter().map(|w| w.id).collect::<Vec<_>>(), vec![1, 3, 2]);
     }
 
@@ -807,8 +956,8 @@ mod tests {
     fn neighbours_are_found_by_direction() {
         let mut ws = ws_with(2);
         let p = arrange(&mut ws, Mode::Hypr, area(), area(), LOOK);
-        assert_eq!(neighbour(&p, 1, Dir::Right, Mode::Hypr, &[]), Some(2));
-        assert_eq!(neighbour(&p, 1, Dir::Left, Mode::Hypr, &[]), None);
+        assert_eq!(neighbour(&p, 1, Dir::Right, Mode::Hypr, &[], 1.0), Some(2));
+        assert_eq!(neighbour(&p, 1, Dir::Left, Mode::Hypr, &[], 1.0), None);
     }
 
     /// a split's sizes outlive its windows being hidden (Show Desktop, Desktop mode's floating)
@@ -841,6 +990,97 @@ mod tests {
         resize(&mut ws, Mode::Hypr, 3, 0.1);
         let p = arrange(&mut ws, Mode::Hypr, area(), area(), LOOK);
         assert!(p.iter().find(|x| x.id == 3).unwrap().rect.size.w > w3);
+    }
+
+    /// (#830)
+    #[test]
+    fn a_keyboard_swap_holds_in_both_layouts() {
+        for (one, two) in [(Mode::Hypr, Mode::Tiling), (Mode::Tiling, Mode::Hypr)] {
+            let mut ws = ws_with(2);
+            arrange(&mut ws, Mode::Hypr, area(), area(), LOOK);
+            let p = arrange(&mut ws, one, area(), area(), LOOK);
+            move_window(&mut ws, one, &p, 1, Dir::Right, area().size);
+            for m in [one, two] {
+                let p = arrange(&mut ws, m, area(), area(), LOOK);
+                let x = |id: u64| p.iter().find(|p| p.id == id).unwrap().rect.loc.x;
+                assert!(x(2) < x(1), "{one:?} then {m:?}");
+            }
+        }
+    }
+
+    /// (#831)
+    #[test]
+    fn a_float_stays_in_reach_of_the_mouse() {
+        for mode in [Mode::Tiling, Mode::Hypr] {
+            for dir in [Dir::Left, Dir::Right, Dir::Up, Dir::Down] {
+                let mut ws = ws_with(1);
+                let w = ws.get_mut(1).unwrap();
+                w.floating = true;
+                w.float_rect = Some(Rectangle::new((200, 100).into(), (600, 400).into()));
+                for _ in 0..60 {
+                    move_window(&mut ws, mode, &[], 1, dir, area().size);
+                }
+                let r = ws.get(1).unwrap().float_rect.unwrap();
+                let seen = r.intersection(area()).unwrap();
+                assert!(seen.size.w >= 64 && seen.size.h >= 64 && r.loc.y >= 0, "{mode:?} {dir:?} {r:?}");
+            }
+        }
+    }
+
+    /// (#832, #912: a square tile splits side by side)
+    #[test]
+    fn tiles_never_shrink_to_nothing() {
+        let mut ws = Ws::default();
+        for i in 1..=20 {
+            ws.wins.push(Win::new(i));
+            let p = arrange(&mut ws, Mode::Hypr, area(), area(), LOOK);
+            ws.focus = Some(i);
+            assert!(p.iter().all(|p| p.rect.size.w > 0 && p.rect.size.h > 0), "{i}: {p:?}");
+        }
+        assert_eq!(parts(1000, 10, 0.5), (495, 505, 495));
+        assert_eq!(parts(1, 10, 0.5), (1, 0, 1));
+        assert!(wide((300, 300).into()) && !wide((299, 300).into()));
+    }
+
+    /// (#913)
+    #[test]
+    fn columns_fill_an_odd_width_exactly() {
+        for w in [1899, 1900, 1901, 2533] {
+            for (n, f) in [(2u64, 0.5), (3, 1.0 / 3.0)] {
+                let a = Rectangle::new((0, 0).into(), (w, 600).into());
+                let mut ws = ws_with(n);
+                ws.wins.iter_mut().for_each(|w| w.width = f);
+                for i in 1..=n {
+                    ws.focus = Some(i);
+                    let p = arrange(&mut ws, Mode::Tiling, a, a, Look { gap_in: 6, gap_out: 0, border: 2 });
+                    let last = p.last().unwrap().rect;
+                    assert_eq!((p[0].rect.loc.x, last.loc.x + last.size.w, ws.scroll as i32), (0, w, 0), "{w} / {n}");
+                }
+            }
+        }
+    }
+
+    /// (#911)
+    #[test]
+    fn a_zoomed_canvas_is_walked_as_it_is_seen() {
+        let at = |id: u64, x: i32, y: i32, w: i32| Place { id, rect: Rectangle::new((x, y).into(), (w, 200).into()), sized: false, tiled: false, above: false };
+        let p = [at(1, 0, 0, 1000), at(2, 300, 150, 100)];
+        assert_eq!(neighbour(&p, 1, Dir::Right, Mode::Drift, &[], 0.5), Some(2));
+        assert_eq!(neighbour(&p, 2, Dir::Left, Mode::Drift, &[], 0.5), Some(1));
+        assert_eq!(neighbour(&p, 1, Dir::Right, Mode::Drift, &[], 1.0), None);
+    }
+
+    /// (#847)
+    #[test]
+    fn alt_tab_goes_on_from_a_window_that_closed() {
+        let all = || vec![1u64, 2, 3];
+        let (mut l, mut back) = (all(), all());
+        assert_eq!(cycle_next(&mut l, 1, 1, |i| i != 2).map(|k| l[k]), Some(3));
+        assert_eq!(cycle_next(&mut back, 1, -1, |i| i != 2).map(|k| back[k]), Some(1));
+        let mut l = all();
+        assert_eq!(cycle_next(&mut l, 1, 1, |_| true).map(|k| l[k]), Some(3));
+        assert_eq!(cycle_next(&mut l, 2, 1, |i| i != 3).map(|k| l[k]), Some(1));
+        assert_eq!(cycle_next(&mut all(), 0, 1, |_| false), None);
     }
 
     #[test]

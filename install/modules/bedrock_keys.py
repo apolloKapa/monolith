@@ -126,7 +126,9 @@ def main():
     if "--print" in sys.argv:
         sys.stdout.write(text)
         return 0
-    out = os.path.join(CONF, "bedrock", "monolith.toml")
+    # (Bedrock's folder as Bedrock finds it: an XDG_CONFIG_HOME not named from the root counts as
+    # not set (#1004))
+    out = os.path.join(CONF if os.path.isabs(CONF) else os.path.join(HOME, ".config"), "bedrock", "monolith.toml")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     old = open(out).read() if os.path.isfile(out) else None
     if old != text:

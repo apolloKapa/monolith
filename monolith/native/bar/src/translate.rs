@@ -361,6 +361,19 @@ fn wrap(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> {
     out
 }
 
+/// from where to where a block's words can go: between the ones beside it on its rows (`now`: where
+/// each one's words are), or the picture's edges
+fn room_for(blocks: &[Block], now: &[(f32, f32)], me: usize, pw: f32) -> (f32, f32) {
+    let b = &blocks[me];
+    let gap = b.line * 0.4;
+    let (mut from, mut to) = (2.0f32, pw - 3.0);
+    for (o, at) in blocks.iter().zip(now).enumerate().filter(|(i, (o, _))| *i != me && o.y < b.y + b.h && o.y + o.h > b.y).map(|(_, x)| x) {
+        if o.x + o.w / 2.0 < b.x + b.w / 2.0 { from = from.max(at.1 + gap); } else { to = to.min(at.0 - gap); }
+    }
+    // (its own place is always its own)
+    (from.min(b.x), to.max(b.x + b.w))
+}
+
 /// the picture with each block's translation in its place (`shot`: red first)
 pub fn compose(p: &mut Painter, shot: &Pixmap, blocks: &[Block], out: &[String]) -> Pixmap {
     let mut px = shot.clone();
@@ -374,11 +387,17 @@ pub fn compose(p: &mut Painter, shot: &Pixmap, blocks: &[Block], out: &[String])
     // (a plain sans-serif: what a screen's words are mostly in, and narrower than a shell's own
     // font often is, so more of it fits. Letters it hasn't are found as anywhere in the shell)
     let sans = ["Noto Sans", "Inter", "Roboto", "Open Sans", "Liberation Sans", "Arimo", "DejaVu Sans", "Cantarell"].into_iter().find(|f| crate::draw::font_installed(f));
+    // (where each one's words are now: as they were, till they're drawn anew)
+    let mut now: Vec<(f32, f32)> = blocks.iter().map(|b| (b.x, b.x + b.w)).collect();
     crate::i18n::as_it_is(|| for ((b, t), Look { bg, ink, rim, thick, uneven }) in todo.iter().zip(looks) {
-        // how far it can go to the right: to the next text on its rows, or the picture's edge
-        let free = blocks.iter().filter(|o| o.x >= b.x + b.w * 0.9 && o.y < b.y + b.h && o.y + o.h > b.y).map(|o| o.x - b.line * 0.4).fold(pw - 3.0, f32::min) - b.x;
+        let me = blocks.iter().position(|o| std::ptr::eq(o, *b)).unwrap_or(0);
         // (a line on its own with nothing lined up with it is a button's or a title's: kept in the middle)
         let lined = blocks.iter().any(|o| (o.x, o.y) != (b.x, b.y) && (o.x - b.x).abs() < b.line * 0.5);
+        let middle = !lined && b.lines.len() == 1;
+        // how far it can go: to the next texts on its rows, as they are now, or the picture's edges
+        // (one in the middle grew to the left over the word before it (#877))
+        let (from, to) = room_for(blocks, &now, me, pw);
+        let free = if middle { to - from } else { to - b.x };
         let k = if thick > if cjk(&b.text) { 0.21 } else { 0.14 } { 5 } else { 0 };
         let k = sans.map_or(k, |f| p.font_k(f, k));
         let (mut size, least) = ((b.line * 0.77).max(8.0), (b.line * 0.42).max(8.0));
@@ -400,9 +419,11 @@ pub fn compose(p: &mut Painter, shot: &Pixmap, blocks: &[Block], out: &[String])
         let col = |c: Rgb, a: f32| Color::from_rgba(c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, a).unwrap_or(Color::WHITE);
         let high = lines.len() as f32 * size * step;
         let y0 = (b.y + (b.h - high) / 2.0).min(ph - high - 1.0).max(0.0);
+        let wide: Vec<f32> = lines.iter().map(|l| p.width_k(l, size, k)).collect();
+        let x_of = |w: f32| if middle { (b.x + (b.w - w) / 2.0).min(to - w).max(from) } else { b.x + b.line * 0.12 };
+        now[me] = wide.iter().map(|w| (x_of(*w), x_of(*w) + w)).fold((f32::MAX, f32::MIN), |a, w| (a.0.min(w.0), a.1.max(w.1)));
         for (n, l) in lines.iter().enumerate() {
-            let w = p.width_k(l, size, k);
-            let x = if !lined && b.lines.len() == 1 { (b.x + (b.w - w) / 2.0).min(pw - w - 2.0).max(2.0) } else { b.x + b.line * 0.12 };
+            let x = x_of(wide[n]);
             // (no more lines than there were: each where one was)
             let mid = if lines.len() <= b.lines.len() && b.lines.len() > 1 { let l = b.lines[n]; l[1] + l[3] / 2.0 } else { y0 + (n as f32 + 0.5) * size * step };
             let mut m = px.as_mut();
@@ -439,6 +460,26 @@ mod tests {
     fn googles_answer() {
         let v: Value = serde_json::from_str(r#"[[["TIPS\n","TIPPS\n"],["QUIT","BEENDEN"]],null,"de"]"#).unwrap();
         assert_eq!(said(&v), "TIPS\nQUIT");
+    }
+
+    #[test]
+    fn words_stay_between_their_neighbours() {
+        let bl = |x: f32, w: f32| Block { x, y: 10.0, w, h: 20.0, line: 20.0, lines: vec![[x, 10.0, w, 20.0]], text: "a".into() };
+        let b = [bl(40.0, 50.0), bl(100.0, 50.0), bl(220.0, 40.0)];
+        let mut now: Vec<(f32, f32)> = b.iter().map(|b| (b.x, b.x + b.w)).collect();
+        assert_eq!(room_for(&b, &now, 1, 400.0), (98.0, 212.0));
+        // (the one before grew since: from there, its own place at least)
+        now[2] = (190.0, 270.0);
+        assert_eq!(room_for(&b, &now, 1, 400.0), (98.0, 182.0));
+        assert_eq!(room_for(&b, &now, 0, 400.0), (2.0, 92.0));
+        // (drawn: a 50 px label grown to over twice that doesn't touch the one at its left)
+        let mut p = Painter::new();
+        let mut shot = Pixmap::new(400, 40).unwrap();
+        shot.fill(Color::WHITE);
+        for x in (40..88).chain(100..150) { if x % 6 < 3 { for y in 14..26 { let i = (y * 400 + x) * 4; shot.data_mut()[i..i + 3].copy_from_slice(&[0; 3]); } } }
+        let px = compose(&mut p, &shot, &b[..2], &["a".into(), "a much longer label".into()]);
+        let dark = |x0: usize, x1: usize| (x0..x1).any(|x| (0..40).any(|y| px.data()[(y * 400 + x) * 4] < 128));
+        assert!(dark(40, 88) && !dark(89, 97) && dark(150, 200));
     }
 
     #[test]

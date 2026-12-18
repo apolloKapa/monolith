@@ -17,7 +17,9 @@ pub struct BoardWin {
 }
 
 /// what's on the clipboard for a drawing
-enum Clip { Lines(Vec<Line>), Pictures(Vec<String>), Text(String), Nothing }
+enum Clip { Lines(Vec<Line>), Pictures(Vec<String>), Text(String), TooMuch, Nothing }
+/// the most taken from a drawing at once, by Copy and Cut as by Paste: a bigger one cut came back in part (#861)
+const MOST: (usize, usize) = (20_000, 32 << 20);
 /// a drawing's own things on the clipboard: taken by another board only
 const KIND: &str = "application/x-monolith-board";
 
@@ -29,11 +31,13 @@ fn read_clip() -> Clip {
     let types = run(&["--list-types"]).map(|o| String::from_utf8_lossy(&o).to_string()).unwrap_or_default();
     if types.lines().any(|l| l.trim() == KIND) {
         let t = run(&["-n", "-t", KIND]).unwrap_or_default();
-        let v: serde_json::Value = serde_json::from_slice(&t[..t.len().min(8 << 20)]).unwrap_or_default();
+        if t.len() > MOST.1 { return Clip::TooMuch; }
+        let v: serde_json::Value = serde_json::from_slice(&t).unwrap_or_default();
+        if v.as_array().is_some_and(|a| a.len() > MOST.0) { return Clip::TooMuch; }
         let dir = format!("{}/", qd::pics_dir());
         // (any app can put this on the clipboard: only pictures kept for drawings are taken from it)
         let own = |l: &Line| l.t != "img" || (l.c.starts_with(&dir) && !l.c.contains("/../"));
-        let l: Vec<Line> = v.as_array().into_iter().flatten().take(5000).filter_map(qd::read_line).filter(own).collect();
+        let l: Vec<Line> = v.as_array().into_iter().flatten().filter_map(qd::read_line).filter(own).collect();
         return if l.is_empty() { Clip::Nothing } else { Clip::Lines(l) };
     }
     let pics = clip_pictures();
@@ -185,15 +189,31 @@ impl App {
             Act::CopyPicked | Act::CutPicked => {
                 let Some(w) = &self.board else { return };
                 let sk = if w.b.glass() { &mut self.board_ink } else { &mut self.quick_tools.draw };
-                let t = serde_json::Value::Array(sk.picked().iter().map(qd::write_line).collect()).to_string();
-                if act == Act::CutPicked { sk.delete_sel(); }
+                let picked = sk.picked();
+                let t = serde_json::Value::Array(picked.iter().map(qd::write_line).collect()).to_string();
+                if picked.len() > MOST.0 || t.len() > MOST.1 { say(i18n::tr("Too much at once"), i18n::tr("Select a smaller part of the drawing to copy or cut")); return; }
+                // (cut: taken off the drawing once the clipboard has it, and only if the drawing is
+                // still the same. Deleted first, it was gone when the copy failed (#860))
+                let cut = (act == Act::CutPicked).then(|| (sk.sel.clone(), sk.lines.clone()));
+                let glass = w.b.glass();
+                let (tx, rx) = calloop::channel::channel::<bool>();
                 std::thread::spawn(move || {
                     use std::io::Write;
-                    let Ok(mut c) = std::process::Command::new("wl-copy").args(["-t", KIND]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() else { return };
-                    if let Some(mut i) = c.stdin.take() { let _ = i.write_all(t.as_bytes()); }
-                    let _ = c.wait();
+                    let took = std::process::Command::new("wl-copy").args(["-t", KIND]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok_and(|mut c| {
+                        let put = c.stdin.take().is_some_and(|mut i| i.write_all(t.as_bytes()).is_ok());
+                        c.wait().is_ok_and(|s| s.success()) && put
+                    });
+                    let _ = tx.send(took);
                 });
-                sounds::play("click");
+                let _ = self.handle.insert_source(rx, move |e, _, app: &mut App| {
+                    let calloop::channel::Event::Msg(took) = e else { return };
+                    if !took { say(i18n::tr("Couldn't copy"), i18n::tr("The clipboard didn't take it (is wl-clipboard installed?)")); return; }
+                    sounds::play("click");
+                    let Some((sel, lines)) = &cut else { return };
+                    let sk = if glass { &mut app.board_ink } else { &mut app.quick_tools.draw };
+                    if !sk.cut_out(sel, lines) { say(i18n::tr("Copied, not cut"), i18n::tr("The drawing changed meanwhile, so nothing was taken off it")); }
+                    app.draw_board();
+                });
             }
             Act::Paste => self.board_paste(),
         }
@@ -222,15 +242,24 @@ impl App {
         });
     }
 
+    /// what's on the clipboard, put on the drawing it was asked for: read on a thread, it came a
+    /// moment later onto whatever was open by then, another drawing or a text begun since (#862)
     fn board_paste(&mut self) {
+        let Some(w) = &self.board else { return };
+        let asked = (w.opened, w.b.glass());
+        let sk = if w.b.glass() { &self.board_ink } else { &self.quick_tools.draw };
+        let writing = sk.writing();
+        let (pg, at) = (w.b.page(w.size.0 as f32, w.size.1 as f32), w.b.at);
         let (tx, rx) = calloop::channel::channel::<Clip>();
         std::thread::spawn(move || { let _ = tx.send(read_clip()); });
-        let _ = self.handle.insert_source(rx, |e, _, app: &mut App| {
+        let _ = self.handle.insert_source(rx, move |e, _, app: &mut App| {
             let calloop::channel::Event::Msg(c) = e else { return };
-            let Some(w) = app.board.as_ref().filter(|w| w.closing.is_none()) else { return };
-            let pg = w.b.page(w.size.0 as f32, w.size.1 as f32);
-            let at = w.b.at;
-            let sk = if w.b.glass() { &mut app.board_ink } else { &mut app.quick_tools.draw };
+            let Some(w) = app.board.as_ref().filter(|w| w.closing.is_none() && w.opened == asked.0) else { return };
+            let sk = if asked.1 { &mut app.board_ink } else { &mut app.quick_tools.draw };
+            if w.b.glass() != asked.1 || sk.writing() != writing {
+                if !matches!(c, Clip::Nothing) { say(i18n::tr("Not pasted"), i18n::tr("The board changed before the clipboard answered: paste again")); }
+                return;
+            }
             match c {
                 // (writing: only words go into a text)
                 Clip::Text(t) => {
@@ -241,6 +270,7 @@ impl App {
                     }
                     sk.write(&t);
                 }
+                Clip::TooMuch => { say(i18n::tr("Too much at once"), i18n::tr("What was copied is too big for a drawing")); return; }
                 Clip::Lines(l) => { sk.write_end(); sk.tool = "select"; sk.put(&l, Some((pg.2, pg.3))); }
                 Clip::Pictures(f) => {
                     sk.write_end();

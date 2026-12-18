@@ -253,9 +253,17 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     }
                 }
                 if let KeyState::Pressed = state {
-                    data.super_tap = (is_super && !modifiers.shift && !modifiers.ctrl && !modifiers.alt && !inhibited).then(std::time::Instant::now);
+                    // (with the other Super held already it's no tap, and the key that began it ends it:
+                    // both held, letting go of either opened the menu (#898))
+                    let code = handle.raw_code().raw();
+                    if is_super && !data.super_codes.contains(&code) {
+                        data.super_codes.push(code);
+                    }
+                    let other = data.extras.keys_held.iter().any(|(_, k)| *k != code && data.super_codes.contains(k));
+                    data.super_tap = (is_super && !other && !modifiers.shift && !modifiers.ctrl && !modifiers.alt && !inhibited).then(|| (std::time::Instant::now(), code));
                 } else if is_super {
-                    if data.super_tap.take().is_some_and(|t| t.elapsed().as_millis() < 700) && !inhibited {
+                    let code = handle.raw_code().raw();
+                    if data.super_tap.take().is_some_and(|(t, k)| k == code && t.elapsed().as_millis() < 700) && !inhibited {
                         data.super_tap_fire = true;
                     }
                 }
@@ -525,6 +533,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 {
                     return;
                 }
+                // (a game's own bar or pop-up over its window: the same)
+                #[cfg(feature = "xwayland")]
+                if self.is_sat(&window) {
+                    return;
+                }
                 self.space.raise_element(&window, true);
                 // (in front in the layout's order too: one already focused by hovering kept its
                 // old place there, and the next restack put it behind its neighbour again (#650))
@@ -686,11 +699,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
         }
         if mods.logo && !self.is_locked() {
-            let (dx, dy) = if mods.shift { (vertical_amount * 4.0, 0.0) } else { (horizontal_amount * 4.0, vertical_amount * 4.0) };
+            // (Shift: sideways, by the wheel's own sideways part when it has one (#880))
+            let side = if horizontal_amount != 0.0 { horizontal_amount } else { vertical_amount };
+            let (dx, dy) = if mods.shift { (side * 4.0, 0.0) } else { (horizontal_amount * 4.0, vertical_amount * 4.0) };
             if self.wm_scroll_pan(dx, dy) {
                 return;
             }
-            let (wx, wy) = if mods.shift { (vertical_amount, 0.0) } else { (horizontal_amount, vertical_amount) };
+            let (wx, wy) = if mods.shift { (side, 0.0) } else { (horizontal_amount, vertical_amount) };
             if self.wm_wheel(wx, wy) {
                 return;
             }
@@ -1697,7 +1712,9 @@ pub static KEY_TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 fn process_keyboard_shortcut(modifiers: ModifiersState, keysym: Keysym) -> Option<KeyAction> {
     // (the rest are Bedrock's keys, from its settings: wm.rs, config.rs)
-    if modifiers.ctrl && modifiers.alt && keysym == Keysym::BackSpace {
+    // (these two alone: with Super or Shift as well it's another shortcut, yours to set. It ended
+    // the session (#896))
+    if modifiers.ctrl && modifiers.alt && !modifiers.logo && !modifiers.shift && keysym == Keysym::BackSpace {
         Some(KeyAction::Quit)
     } else if (xkb::KEY_XF86Switch_VT_1..=xkb::KEY_XF86Switch_VT_12).contains(&keysym.raw()) {
         Some(KeyAction::VtSwitch(
@@ -1795,5 +1812,19 @@ mod clamp_tests {
         assert!(p.x < 2240.0 && p.y == 500.0, "past the right edge: the top one's edge");
         let p = clamp_to_screens(&s, (-50.0, 3000.0).into());
         assert!(p.x == 0.0 && p.y < 2520.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ctrl+Alt+BackSpace ends the session; with Super or Shift as well it's somebody's own shortcut
+    #[test]
+    fn the_quit_keys_are_those_three_alone() {
+        let m = |logo, shift| ModifiersState { ctrl: true, alt: true, logo, shift, ..Default::default() };
+        let quits = |m| matches!(process_keyboard_shortcut(m, Keysym::BackSpace), Some(KeyAction::Quit));
+        assert!(quits(m(false, false)));
+        assert!(!quits(m(true, false)) && !quits(m(false, true)) && !quits(m(true, true)));
     }
 }

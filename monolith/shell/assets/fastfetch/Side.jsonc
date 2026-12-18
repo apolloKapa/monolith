@@ -17,6 +17,7 @@
     { "type": "wm", "key": "", "format": "{pretty-name}" },
     { "type": "terminal", "key": "" },
     { "type": "cpu", "key": "", "format": "{name}" },
+    { "type": "gpu", "key": "󰢮", "format": "{name}" },
     { "type": "memory", "key": "󰍛" },
     { "type": "uptime", "key": "󰅐" },
     "break",

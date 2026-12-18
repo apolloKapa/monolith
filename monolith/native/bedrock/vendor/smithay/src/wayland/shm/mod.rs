@@ -120,6 +120,11 @@ use crate::{
 };
 
 use self::pool::Pool;
+// (Bedrock: the buffers not read for a while let go of, src/mem.rs)
+pub use self::pool::rest_unread;
+#[doc(hidden)]
+#[cfg(target_os = "linux")]
+pub use self::pool::rest_unread_selftest;
 
 use super::buffer::BufferHandler;
 

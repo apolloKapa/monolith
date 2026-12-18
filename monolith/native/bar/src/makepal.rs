@@ -23,7 +23,8 @@ impl C {
         let h = s.trim().strip_prefix('#')?;
         let v = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok().map(|x| x as f64 / 255.0);
         match h.len() {
-            3 => { let d = |i: usize| u8::from_str_radix(&h[i..i + 1].repeat(2), 16).ok().map(|x| x as f64 / 255.0); Some(C { r: d(0)?, g: d(1)?, b: d(2)?, a: 1.0 }) }
+            // (`get`: three bytes that are one letter, "#€", are no colour: cut by bytes it stopped the shell (#979))
+            3 => { let d = |i: usize| u8::from_str_radix(&h.get(i..i + 1)?.repeat(2), 16).ok().map(|x| x as f64 / 255.0); Some(C { r: d(0)?, g: d(1)?, b: d(2)?, a: 1.0 }) }
             6 => Some(C { r: v(0)?, g: v(2)?, b: v(4)?, a: 1.0 }),
             // (Qt's: #aarrggbb)
             8 => Some(C { a: v(0)?, r: v(2)?, g: v(4)?, b: v(6)? }),
@@ -88,7 +89,9 @@ fn tune_colour(value: &str, a: Adjust) -> String {
     if a.con != 0.0 { let f = 1.0 + a.con / 100.0 * if a.con > 0.0 { 0.8 } else { 0.6 }; for v in &mut ch { *v = (*v - 0.5) * f + 0.5; } }
     if a.light != 0.0 { let b = a.light / 100.0 * 0.6; for v in &mut ch { *v = if b > 0.0 { *v + (1.0 - *v) * b } else { *v * (1.0 + b) }; } }
     let h = |v: f64| format!("{:02x}", (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-    format!("#{}{}{}{}", h(ch[0]), h(ch[1]), h(ch[2]), if c.a < 0.999 { h(c.a) } else { String::new() })
+    // (the see-through first, as it's read (Qt's #aarrggbb): it was written last, and a see-through
+    // colour of a theme with an adjustment came out another colour (#979))
+    format!("#{}{}{}{}", if c.a < 0.999 { h(c.a) } else { String::new() }, h(ch[0]), h(ch[1]), h(ch[2]))
 }
 
 fn tune(src: &Map<String, Value>, a: Adjust) -> Map<String, Value> {
@@ -639,6 +642,22 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
 #[cfg(test)]
 mod own_colours {
     use super::*;
+    #[test]
+    fn a_see_through_colour_keeps_its_place_when_the_theme_is_adjusted() {
+        // (brighter: still see-through red, the see-through first as it's read)
+        let t = tune_colour("#80ff0000", Adjust { light: 50.0, ..Default::default() });
+        assert_eq!(t, "#80ff4d4d");
+        let c = C::parse(&t).unwrap();
+        assert!((c.a - 128.0 / 255.0).abs() < 0.001 && c.r > 0.99 && c.g < 0.31 && c.b < 0.31);
+        assert_eq!(tune_colour("#ff0000", Adjust { light: 50.0, ..Default::default() }), "#ff4d4d");
+    }
+    #[test]
+    fn letters_that_are_no_digits_are_no_colour() {
+        // (three bytes, one letter: cut by bytes it stopped the shell)
+        for t in ["#\u{20ac}", "#a\u{e9}", "#\u{e9}\u{e9}\u{e9}", "#a\u{e9}\u{e9}\u{e9}1", "#xyz", ""] { assert_eq!(C::parse(t), None, "{t}"); }
+        assert_eq!(C::parse("#abc"), C::parse("#aabbcc"));
+        assert_eq!(flip_one("#\u{20ac}"), "#\u{20ac}");
+    }
     #[test]
     fn seed_and_palette() {
         // (an orange picture: its hue near 30 degrees; light and dark both made, the default the mode's)

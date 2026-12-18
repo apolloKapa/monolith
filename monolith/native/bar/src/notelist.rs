@@ -99,6 +99,11 @@ pub fn max_scroll_in(p: &mut Painter, notes: &[Note], h: f32) -> f32 { (content(
 
 fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
+/// what a click on one of a card's boxes is here
+fn hit_of(id: u32, tap: Option<crate::notify::Tap>) -> Hit {
+    match tap { Some(crate::notify::Tap::Close) => Hit::Close(id), Some(crate::notify::Tap::Action(a)) => Hit::Action(id, a), None => Hit::Card(id) }
+}
+
 /// the list at `progress` (fading in), scrolled `scroll`; returns its controls (logical boxes)
 #[allow(clippy::too_many_arguments)]
 /// `bare`: no card of its own and nothing cleared (it's a part of the side panel, drawn on that)
@@ -120,9 +125,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut hits = Vec::new();
     // the card: the island's fill, the style's edge
     if !bare {
-    Painter::outlined(&mut pm, 0.0, 0.0, wf * s, hf * s, 24.0 * s, p.colors.drop_fill(), s, crate::draw::rim(edge, p.colors.drop_fill()));
-    crate::finish::panel(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, s, p.colors.accent);
-    crate::finish::glass_pane(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
+    // (out of the Frame's frame: in its colour, square and with no rim where they meet)
+    if !crate::joined::lay(&mut pm) { Painter::outlined(&mut pm, 0.0, 0.0, wf * s, hf * s, 24.0 * s, p.colors.drop_fill(), s, crate::draw::rim(edge, p.colors.drop_fill())); }
+    let (bx, by, bw, bh) = crate::joined::boxed(s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
+    crate::finish::panel(&mut pm, bx, by, bw, bh, 23.0 * s, s, p.colors.accent);
+    crate::finish::glass_pane(&mut pm, bx, by, bw, bh, 23.0 * s);
     }
     // the head: how many, Do not disturb, Clear
     let mid = pad() + HEAD / 2.0;
@@ -227,7 +234,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                             // (only what shows can be clicked)
                             let (top, bottom) = (by.max(ly), (by + bh).min(ly + lh));
                             if bottom <= top { continue; }
-                            let hit = match act { Some(a) if a == "close" => Hit::Close(id), Some(a) => Hit::Action(id, a), None => Hit::Card(id) };
+                            // (the shell's × by its kind, never by an app's word: a button of the
+                            // app's own called "close" is the app's, #999)
+                            let hit = hit_of(id, act);
                             hits.push((bx, top, bw, bottom - top, hit));
                         }
                     } else if let Some(mut one) = tiny_skia::Pixmap::new((lw * s).ceil() as u32, (r.h * s).ceil() as u32 + 2) {

@@ -15,6 +15,9 @@ const TOP_H: f32 = 210.0;
 const TAB_H: f32 = 290.0;
 
 /// (the same with nothing playing: the tabs are there either way)
+/// the Media page's tabs: (icon, name)
+const TABS: [(&str, &str); 4] = [("equalizer", "Equaliser"), ("tune", "Audio"), ("apps", "Apps"), ("lyrics", "Lyrics")];
+
 pub fn page_h(_playing: bool) -> f32 { TOP_H + 18.0 + 40.0 + 14.0 + TAB_H }
 
 pub const FREQS: [u32; 10] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
@@ -243,6 +246,17 @@ thread_local! {
     /// the outputs' list scrolled: the first row shown, and the most it can be
     static OUT_FIRST: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     static OUT_WHEEL: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// the Apps tab scrolled: its first row shown, the most it can be; the wheel's leftover
+    static APP_FIRST: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static APP_WHEEL: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+/// the wheel over the Apps tab: a row per 72 px (true: moved)
+pub fn app_scroll(d: f32) -> bool {
+    let acc = APP_WHEEL.with(|w| w.get()) + d;
+    let rows = (acc / 72.0).trunc();
+    APP_WHEEL.with(|w| w.set(acc - rows * 72.0));
+    if rows == 0.0 { return false; }
+    APP_FIRST.with(|c| { let (f, max) = c.get(); let n = (f as i64 + rows as i64).clamp(0, max as i64) as usize; c.set((n, max)); n != f })
 }
 /// the wheel over the open outputs' list: a row per 36 px (true: moved)
 pub fn out_scroll(d: f32) -> bool {
@@ -275,7 +289,9 @@ fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() 
 fn fmt(s: f64) -> String { let s = s.max(0.0) as u64; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Hit { Tab(usize), Shuffle, Prev, Play, Next, Repeat, Seek, Output, Player, EqToggle, Preset(usize), Band(usize), OutPick(usize), Volume, VolIcon, Balance, BalIcon, PickLyrics }
+pub enum Hit { Tab(usize), Shuffle, Prev, Play, Next, Repeat, Seek, Output, Player, EqToggle, Preset(usize), Band(usize), OutPick(usize), Volume, VolIcon, Balance, BalIcon, PickLyrics,
+    /// the Apps tab: an app's sound (by its stream's number) set, muted
+    AppVol(u32), AppMute(u32) }
 
 pub struct View<'a> {
     pub media: &'a crate::widgets::Media,
@@ -655,10 +671,10 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     let (tbx, tbw) = (x0 + 8.0, pw - 16.0);
     staged(pm, k_in[4], (tbx * s, tby * s, (tbx + tbw) * s, (tby + 40.0) * s), |pm| {
         Painter::pill(pm, tbx * s, tby * s, tbw * s, 40.0 * s, 20.0 * s, alpha(text, 0.05));
-        let seg = (tbw - 8.0) / 3.0;
+        let seg = (tbw - 8.0) / TABS.len() as f32;
         let sx = tbx + 4.0 + seg * tab_pos;
         Painter::pill_plain(pm, sx * s, (tby + 4.0) * s, seg * s, 32.0 * s, 16.0 * s, tone);
-        for (i, (ic, label)) in [("equalizer", "Equaliser"), ("tune", "Audio"), ("lyrics", "Lyrics")].iter().enumerate() {
+        for (i, (ic, label)) in TABS.iter().enumerate() {
             // (how much of the highlight is under it now: its label turns as the highlight passes)
             let under = (1.0 - (tab_pos - i as f32).abs()).clamp(0.0, 1.0);
             let hk = mo.to(id("mtab", i), (v.hover == Some(&Hit::Tab(i)) && i != v.tab) as u8 as f32, 150.0, OUT_CUBIC);
@@ -841,6 +857,66 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                     p.text_k(pm, &t, (ox + 14.0) * s, (ry + 18.0) * s, 13.0 * s, text, if on { 5 } else { 0 });
                     if on { glyph(p, pm, "check", ox + ow - 24.0, ry + 18.0, 18.0, tone, s); }
                     hits.insert(0, (ox + 4.0, ry, ow - 8.0, 36.0, Hit::OutPick(i)));
+                }
+            }
+        }
+        2 => {
+            // (every app playing sound: its icon and name, what it plays, its own volume)
+            let (ch, gap) = (60.0, 12.0);
+            let list = &v.sound.streams;
+            if list.is_empty() {
+                let t = "No app is playing sound right now";
+                let tw = p.width_k(t, 13.0 * s, 0) / s;
+                glyph(p, pm, "volume_off", bx0 + bw / 2.0, by0 + bh / 2.0 - 22.0, 28.0, faint, s);
+                p.text_k(pm, t, (bx0 + (bw - tw) / 2.0) * s, (by0 + bh / 2.0 + 14.0) * s, 13.0 * s, sub, 0);
+            } else {
+                // (as many rows as the body holds, the wheel bringing the rest)
+                let room = (((bh + gap) / (ch + gap)).floor() as usize).max(1);
+                let shown = list.len().min(room);
+                let first = APP_FIRST.with(|c| { let max = list.len() - shown; let f = c.get().0.min(max); c.set((f, max)); f });
+                // (more than fit: the rows leave room at the right for the bar that says where you are)
+                let rw = if list.len() > shown { bw - 12.0 } else { bw };
+                let cxr = bx0 + rw - 16.0;
+                let (lx, vw) = (bx0 + 200.0, 52.0);
+                for (n, st) in list.iter().enumerate().skip(first).take(shown) {
+                    let y = by0 + (n - first) as f32 * (ch + gap);
+                    let my = y + ch / 2.0;
+                    Painter::pill(pm, bx0 * s, y * s, rw * s, ch * s, 16.0 * s, card_fill);
+                    // (its own icon, else a sound wave)
+                    let ip = (26.0 * s).round() as u32;
+                    match (!st.icon.is_empty()).then(|| crate::dock::icon_by_id(&st.icon, ip)).flatten() {
+                        Some(ic) => pm.draw_pixmap(((bx0 + 16.0) * s).round() as i32, ((my - 13.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None),
+                        None => glyph(p, pm, "graphic_eq", bx0 + 29.0, my, 20.0, sub, s),
+                    }
+                    let tx = bx0 + 52.0;
+                    let room = (lx - 12.0 - tx) * s;
+                    let name = cut(p, &st.app, 13.0 * s, 3, room);
+                    if st.media.is_empty() || st.media == st.app { p.text_k(pm, &name, tx * s, my * s, 13.0 * s, text, 3); }
+                    else {
+                        p.text_k(pm, &name, tx * s, (my - 8.0) * s, 13.0 * s, text, 3);
+                        let what = cut(p, &st.media, 11.0 * s, 0, room);
+                        p.text_k(pm, &what, tx * s, (my + 10.0) * s, 11.0 * s, sub, 0);
+                    }
+                    // (its mute: the speaker before the slider)
+                    let (mute, vol) = (Hit::AppMute(st.index), Hit::AppVol(st.index));
+                    let ihk = mo.to(id("mapic", n), (v.hover == Some(&mute)) as u8 as f32, 150.0, OUT_CUBIC);
+                    if ihk > 0.004 { Painter::pill(pm, (lx - 2.0) * s, (my - 15.0) * s, 30.0 * s, 30.0 * s, 13.0 * s, alpha(text, 0.08 * ihk)); }
+                    glyph(p, pm, if st.muted { "volume_off" } else { "volume_up" }, lx + 13.0, my, 18.0, if st.muted { faint } else { sub }, s);
+                    hits.push((lx - 2.0, my - 15.0, 30.0, 30.0, mute));
+                    let (sx, sw) = (lx + 40.0, cxr - vw - lx - 40.0);
+                    let grow = mo.to(id("mapknob", n), if v.pressed == Some(&vol) { 1.25 } else if v.hover == Some(&vol) { 1.15 } else { 1.0 }, 150.0, OUT_BACK);
+                    line_slider(pm, sx, my, sw, st.vol.clamp(0.0, 1.0), s, if st.muted { faint } else { tone }, alpha(text, 0.13), grow);
+                    hits.push((sx, y + 8.0, sw, ch - 16.0, vol));
+                    let value = if st.muted { "Muted".to_string() } else { format!("{} %", (st.vol * 100.0).round()) };
+                    let tw = p.width_k(&value, 12.0 * s, 0) / s;
+                    p.text_k(pm, &value, (cxr - tw) * s, my * s, 12.0 * s, sub, 0);
+                }
+                if list.len() > shown {
+                    // (where in the list this is: a thin bar at the right)
+                    let track = shown as f32 * (ch + gap) - gap;
+                    let th = (track * shown as f32 / list.len() as f32).max(16.0);
+                    let ty = by0 + (track - th) * first as f32 / (list.len() - shown) as f32;
+                    Painter::pill(pm, (bx0 + bw - 4.0) * s, ty * s, 3.0 * s, th * s, 1.5 * s, alpha(text, 0.25));
                 }
             }
         }
@@ -1037,6 +1113,25 @@ mod draw_test {
     }
 
     #[test]
+    fn the_apps_tab_lists_each_app() {
+        let mut p = crate::draw::Painter::new();
+        let mut pix = Pixmap::new(742, 640).unwrap();
+        let media = crate::widgets::Media { playing: true, title: "A song".into(), artist: "Someone".into(), len: 200.0, ..Default::default() };
+        let st = |index: u32, app: &str, media: &str, vol: f32, muted: bool| crate::sound::Stream { index, app: app.into(), media: media.into(), vol, muted, icon: app.to_lowercase() };
+        let sound = crate::sound::Data { streams: vec![st(5, "Firefox", "A video", 0.8, false), st(9, "Lab Music", "The Rumbling", 0.55, false), st(12, "Discord", "", 0.3, true), st(14, "osu!", "osu!", 1.0, false), st(20, "Steam", "", 0.4, false)], ..Default::default() };
+        let (player, eq, lyrics) = (Player::default(), Eq::default(), crate::lyrics::Lyrics::default());
+        let motion = std::cell::RefCell::new(crate::draw::Motion::default());
+        let v = View { media: &media, pos: 40.0, art: None, tone: Color::from_rgba8(200, 60, 90, 255), player: &player, sound: &sound, eq: &eq, eq_shown: [0.0; 10],
+            tab: 2, lyrics: &lyrics, line: None, balance: 0.0, out_open: false, hover: None, pressed: None, motion: &motion, visit: 0 };
+        let mut hits = Vec::new();
+        // (its parts come in one after another: drawn till they're there)
+        for _ in 0..40 { hits.clear(); pix.fill(Color::from_rgba8(30, 24, 28, 255)); draw(&mut p, &mut pix.as_mut(), 0.0, 1.0, (742.0, 640.0), &v, &mut hits, 2.0); std::thread::sleep(std::time::Duration::from_millis(25)); }
+        assert!(hits.iter().any(|x| x.4 == Hit::AppVol(5)) && hits.iter().any(|x| x.4 == Hit::AppMute(12)));
+        assert!(hits.iter().any(|x| x.4 == Hit::Tab(3)), "four tabs");
+        if let Ok(out) = std::env::var("MP_SHOT") { pix.save_png(out).unwrap(); }
+    }
+
+    #[test]
     fn page_draws_with_hovers() {
         let mut p = crate::draw::Painter::new();
         let mut pix = Pixmap::new(742, 640).unwrap();
@@ -1044,7 +1139,7 @@ mod draw_test {
         let (player, sound, eq, lyrics) = (Player::default(), crate::sound::Data::default(), Eq::default(), crate::lyrics::Lyrics::default());
         let motion = std::cell::RefCell::new(crate::draw::Motion::default());
         for h in [None, Some(Hit::Play), Some(Hit::Next), Some(Hit::Shuffle)] {
-            for tab in 0..3 {
+            for tab in 0..4 {
                 let v = View { media: &media, pos: 40.0, art: None, tone: Color::from_rgba8(200, 120, 140, 255), player: &player, sound: &sound, eq: &eq, eq_shown: [0.0; 10],
                     tab, lyrics: &lyrics, line: None, balance: 0.0, out_open: false, hover: h.as_ref(), pressed: None, motion: &motion, visit: 0 };
                 let mut hits = Vec::new();

@@ -117,27 +117,70 @@ fn saved_file() -> PathBuf {
     crate::util::config_dir().join("strata/searches.json")
 }
 
-pub fn saved() -> Vec<Saved> {
-    let Some(j) = std::fs::read_to_string(saved_file()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return Vec::new() };
-    j.as_array().into_iter().flatten().filter_map(|v| {
+/// when the list was last changed (by this window or another), to see that it was
+pub fn saved_stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(saved_file()).and_then(|m| m.modified()).ok()
+}
+
+/// the file's list as it is (nothing there yet: none). One that can't be understood is an error,
+/// never an empty list: that was then written over it (#883)
+fn saved_in(text: &str) -> Result<Vec<serde_json::Value>, String> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(text).map_err(|e| format!("The searches kept in {} can't be read ({e}), so that file was left as it is", crate::util::tilde(&saved_file())))
+}
+
+fn shown(all: &[serde_json::Value]) -> Vec<Saved> {
+    all.iter().filter_map(|v| {
         let n = |k: &str| v[k].as_u64().unwrap_or(0).min(9) as u8;
-        Some(Saved { name: v["name"].as_str()?.to_string(), dir: PathBuf::from(v["dir"].as_str()?), text: v["text"].as_str().unwrap_or("").to_string(), filters: Filters { kind: n("kind"), when: n("when"), size: n("size") }, below: v["below"].as_bool().unwrap_or(true) })
+        // (a folder whose name isn't text: its bytes as an address; "dir" is then only how it
+        // looks (#886))
+        let dir = match v["dirUri"].as_str().and_then(crate::util::path_of_uri) {
+            Some(d) => d,
+            None => PathBuf::from(v["dir"].as_str()?),
+        };
+        Some(Saved { name: v["name"].as_str()?.to_string(), dir, text: v["text"].as_str().unwrap_or("").to_string(), filters: Filters { kind: n("kind"), when: n("when"), size: n("size") }, below: v["below"].as_bool().unwrap_or(true) })
     }).collect()
 }
 
-pub fn keep(all: &[Saved]) -> Result<(), String> {
+pub fn saved() -> Result<Vec<Saved>, String> {
+    match std::fs::read_to_string(saved_file()) {
+        Ok(t) => Ok(shown(&saved_in(&t)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("The searches kept in {} can't be read: {e}", crate::util::tilde(&saved_file()))),
+    }
+}
+
+/// one search kept under its name (in the place of one called that), or (None) forgotten; only
+/// that one, in the list as it is in the file by now: another window may have kept one since
+/// (#882). The list as it is then: what the side bar shows, so never one that wasn't written
+/// (#884)
+pub fn change(name: &str, new: Option<&Saved>) -> Result<Vec<Saved>, String> {
     // (tests keep nothing, unless they are on a scratch home that asks)
     if cfg!(test) && std::env::var_os("STRATA_RECENT_TEST").is_none() {
-        return Ok(());
+        return Ok(new.cloned().into_iter().collect());
     }
-    let j: Vec<serde_json::Value> = all.iter().map(|x| serde_json::json!({ "name": x.name, "dir": x.dir.to_string_lossy(), "text": x.text, "kind": x.filters.kind, "when": x.filters.when, "size": x.filters.size, "below": x.below })).collect();
-    let f = saved_file();
-    if let Some(d) = f.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("Couldn't keep the search: {e}"))?;
-    }
-    let tmp = f.with_extension("json.new");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&j).unwrap_or_default() + "\n").map_err(|e| format!("Couldn't keep the search: {e}"))?;
-    std::fs::rename(&tmp, &f).map_err(|e| format!("Couldn't keep the search: {e}"))
+    change_in(&saved_file(), name, new)
+}
+
+fn change_in(f: &Path, name: &str, new: Option<&Saved>) -> Result<Vec<Saved>, String> {
+    let mut now = Vec::new();
+    crate::util::edit_file(f, |text| {
+        let mut all = saved_in(&text)?;
+        let at = all.iter().position(|v| v["name"].as_str() == Some(name));
+        all.retain(|v| v["name"].as_str() != Some(name));
+        if let Some(x) = new {
+            let mut j = serde_json::json!({ "name": x.name, "dir": x.dir.to_string_lossy(), "text": x.text, "kind": x.filters.kind, "when": x.filters.when, "size": x.filters.size, "below": x.below });
+            if x.dir.to_str().is_none() {
+                j["dirUri"] = crate::util::uri_of(&x.dir).into();
+            }
+            all.insert(at.unwrap_or(all.len()).min(all.len()), j);
+        }
+        now = shown(&all);
+        Ok(Some(serde_json::to_string_pretty(&all).map_err(|e| e.to_string())? + "\n"))
+    })?;
+    Ok(now)
 }
 
 pub enum Found {
@@ -315,6 +358,38 @@ pub fn walk(root: &Path, words: &[String], filters: &Filters, hidden: bool, stop
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// the kept searches: two windows, a file that can't be read, a folder whose name isn't text
+    #[test]
+    fn kept_searches_are_never_lost() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = std::env::temp_dir().join(format!("strata-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("searches.json");
+        let one = |name: &str, dir: &Path| Saved { name: name.into(), dir: dir.into(), text: "x".into(), filters: Filters::default(), below: false };
+        // (an old file, with something in it this one doesn't know: kept)
+        std::fs::write(&f, r#"[{"name":"Old","dir":"/a","text":"t"},{"later":1}]"#).unwrap();
+        let names = |v: &[Saved]| v.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&change_in(&f, "One", Some(&one("One", Path::new("/1")))).unwrap()), ["Old", "One"]);
+        // (the other window, which never heard of One (#882))
+        assert_eq!(names(&change_in(&f, "Two", Some(&one("Two", Path::new("/2")))).unwrap()), ["Old", "One", "Two"]);
+        assert_eq!(names(&change_in(&f, "One", None).unwrap()), ["Old", "Two"]);
+        assert!(std::fs::read_to_string(&f).unwrap().contains("later"));
+        // (bytes that aren't text (#886))
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/caf\xe9 x"));
+        let v = change_in(&f, "Odd", Some(&one("Odd", odd))).unwrap();
+        assert_eq!(v[2].dir, odd);
+        assert_eq!(shown(&saved_in(&std::fs::read_to_string(&f).unwrap()).unwrap())[2].dir, odd);
+        // (broken: an error, and left byte for byte (#883))
+        for bad in ["[{\"name\":", "{\"a\":1}"] {
+            std::fs::write(&f, bad).unwrap();
+            assert!(change_in(&f, "New", Some(&one("New", Path::new("/n")))).is_err());
+            assert!(change_in(&f, "Two", None).is_err());
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), bad);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn it_finds_what_is_below_nearest_first() {

@@ -381,11 +381,15 @@ pub fn hover_fading() -> bool { HOVER.with(|h| h.borrow().moving) }
 /// something on the bar moving besides its clock's digits changing (those alone: only their
 /// corner is drawn again, #43)
 pub fn moving_besides_digits() -> bool { crate::barclock::moving_own() || FLIP.with(|f| f.borrow().moving) || HOVER.with(|h| h.borrow().moving) || WS_MOVE.with(|w| w.borrow().values().any(|m| m.2.elapsed().as_secs_f32() * 1000.0 < m.3)) }
+/// a workspace switch drawn part way since last asked (the frame after it is owed: asked only by
+/// the time, a move that ended while that frame was being drawn left the label-less mark there)
+pub fn drew_moving() -> bool { WS_PART.with(|c| c.replace(false)) }
 pub fn hover_moving() -> bool { crate::barclock::moving() || FLIP.with(|f| f.borrow().moving) || HOVER.with(|h| h.borrow().moving) || WS_MOVE.with(|w| w.borrow().values().any(|m| m.2.elapsed().as_secs_f32() * 1000.0 < m.3)) }
 
 thread_local! {
     /// each bar's workspace switch on its way (Bar → Workspaces → Switching animation): the lit
     /// mark's start and end (x, w, logical), when it started, how long it takes
+    static WS_PART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static WS_MOVE: std::cell::RefCell<std::collections::HashMap<usize, ((f32, f32), (f32, f32), std::time::Instant, f32, u64)>> = std::cell::RefCell::new(Default::default());
 }
 
@@ -659,7 +663,27 @@ thread_local! {
     /// their own font ("" the shell's); set before each switcher is drawn
     static WS_LABEL: std::cell::RefCell<(String, String)> = const { std::cell::RefCell::new((String::new(), String::new())) };
 }
-fn ws_label_set(spec: &Spec) { WS_LABEL.with(|l| *l.borrow_mut() = (spec.word("ws.labels", "numbers"), spec.word("ws.font", ""))); }
+fn ws_label_set(spec: &Spec) {
+    WS_LABEL.with(|l| *l.borrow_mut() = (spec.word("ws.labels", "numbers"), spec.word("ws.font", "")));
+    WS_ROUND.with(|r| r.set(spec.on("ws.ownRound", false).then(|| (spec.num("ws.round", 50.0) / 100.0).clamp(0.0, 1.0))));
+}
+thread_local! {
+    /// Bar → Workspaces → Your own corners: how round every mark is (0 square, 1 round), the
+    /// style's own when not set
+    static WS_ROUND: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+/// a mark's corner, `w`×`h`, with the style's roundness `own` (its own, or Your own corners)
+fn ws_r(w: f32, h: f32, own: f32, s: f32) -> f32 {
+    match WS_ROUND.with(|r| r.get()) {
+        Some(f) => w.min(h) / 2.0 * f,
+        None => if own >= 1.0 { w.min(h) / 2.0 } else { (w.min(h) / 2.0).min(10.0 * s * own) },
+    }
+}
+/// Bar → Workspaces → Lines between them: a thin line in the gap between two marks
+fn ws_divider(pm: &mut PixmapMut, along: bool, at: f32, mid: f32, len: f32, s: f32, col: Color) {
+    let t = (1.0 * s).max(1.0);
+    if along { Painter::pill(pm, (at - t / 2.0).round(), mid - len / 2.0, t, len, 0.0, col); } else { Painter::pill(pm, mid - len / 2.0, (at - t / 2.0).round(), len, t, 0.0, col); }
+}
 /// workspace `n`'s label in the kind picked: 1 → A, a, or I (past Z: AA, AB…)
 pub fn ws_label(kind: &str, n: u32) -> String {
     let letters = |n: u32, base: u8| { let (mut n, mut out) = (n.max(1), Vec::new()); while n > 0 { n -= 1; out.push((base + (n % 26) as u8) as char); n /= 26; } out.iter().rev().collect::<String>() };
@@ -700,7 +724,7 @@ fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool,
         star4(pm, cx, cy, w * k, h * k, 0.0, fill);
         return;
     }
-    let r = if lb.round >= 1.0 { w.min(h) / 2.0 } else { (w.min(h) / 2.0).min(10.0 * s * lb.round) };
+    let r = ws_r(w, h, lb.round, s);
     if edge > 0.05 {
         let line = alpha(blend(alpha(text, 0.3), dim, m.kb), m.there);
         // (filled: line and fill in one go, as everywhere; empty: the line alone, the bar inside it)
@@ -756,7 +780,8 @@ pub fn outline_pick(b: &serde_json::Value) -> (String, f32) {
 /// the outline's colour and width (pixels) on a bar: the style's own (1 px) unless one was picked
 fn outline_of(p: &Painter, spec: &Spec, s: f32) -> (Color, f32, bool) {
     let (pick, w) = outline_pick(&spec.opts);
-    let tint = |c: Color| alpha(c, spec.opacity.max(0.4));
+    // (Frame: as strong as the frame's line on the other sides, it goes on from it)
+    let tint = |c: Color| alpha(c, if spec.style == "frame" { 1.0 } else { spec.opacity.max(0.4) });
     match pick.as_str() {
         "off" => (Color::TRANSPARENT, 0.0, true),
         "accent" => (tint(p.colors.accent), w * s, true),
@@ -945,6 +970,8 @@ fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a)
 /// one module at x (its left end), drawn when `pm` is given; its width. `hits` gets its range
 #[allow(clippy::too_many_arguments)]
 fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, mid: f32, s: f32, mh: f32, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], levels: &[f32], hits: &mut Vec<(f32, f32, Hit)>) -> f32 {
+    // (a second or third of a kind, "power#2": drawn as its kind)
+    let name = crate::barpage::kind_of(name);
     let (text, dim, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
     let small = 11.0 * s;
     let danger = p.colors.m("error", (255, 180, 171), 1.0);
@@ -1120,7 +1147,9 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             let list: Vec<&crate::niri::Workspace> = d.ws.iter().filter(|w| !hide || w.active || w.has_windows).collect();
             let numbered = matches!(st.as_str(), "numbers" | "numberPills" | "bubbles");
             ws_label_set(spec);
-            let gap = { let g = spec.num("ws.gap", -1.0); if g >= 0.0 { g } else if numbered { 3.0 } else { 5.0 } } * s;
+            let lines = spec.on("ws.dividers", false);
+            // (lines between them: room either side of each line)
+            let gap = { let g = spec.num("ws.gap", -1.0); if g >= 0.0 { g } else if numbered { 3.0 } else { 5.0 } }.max(if lines { 11.0 } else { 0.0 }) * s;
             let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
             let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
             // (each mark's place along the bar as it is now: one opening or closing takes the room
@@ -1154,6 +1183,15 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                 (k < 1.0).then_some((e.0, e.1, k))
             }));
             let cols = (accent, dim, text, high, on_accent);
+            if let (true, Some(pm)) = (lines, pm.as_deref_mut()) {
+                // (in the middle of each gap, as much there as the mark after it)
+                for k in 1..marks.len() {
+                    let (a, b) = (&marks[k - 1], &marks[k]);
+                    let end = slots[k - 1] + a.along * s;
+                    let there = a.there.min(b.there);
+                    if there > 0.02 { ws_divider(pm, true, (end + slots[k]) / 2.0, mid, mh * 0.5, s, alpha(text, 0.25 * there)); }
+                }
+            }
             for (m, at) in marks.iter().zip(&slots) {
                 let lw = m.along * s;
                 let over = !m.gone && d.hover.is_some_and(|hx| hx * s >= at - 4.0 * s && hx * s <= at + lw + 4.0 * s);
@@ -1164,12 +1202,13 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             }
             // the switch on its way: the lit mark from the one before to this one, as picked
             if let (Some(((fx, fw), (tx, tw), k)), Some(pm)) = (moving, pm.as_deref_mut()) {
+                WS_PART.with(|c| c.set(true));
                 let (fx, tx) = (fx + x, tx + x);
                 let lit = ws_look(&st, true, true, accent, dim, text, high);
                 let lh = lit.across * s;
                 let ease = |t: f32| 1.0 - (1.0 - t).powi(3);
                 let e = ease(k);
-                let r = |w: f32| if lit.round >= 1.0 { w.min(lh) / 2.0 } else { (w.min(lh) / 2.0).min(10.0 * s * lit.round) };
+                let r = |w: f32| ws_r(w, lh, lit.round, s);
                 if st == "stars" { star_moving(pm, &anim, (fx, fw), (tx, tw), mid, lh, k, lit.fill); }
                 else { match anim.as_str() {
                     // a worm: its front goes first, its back follows
@@ -1293,7 +1332,10 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                     "text" => Some(text), "white" => Some(Color::WHITE), "black" => Some(Color::BLACK),
                     "primary" => Some(p.colors.m("primary", (160, 160, 160), 1.0)),
                     "secondary" => Some(p.colors.m("secondary", (160, 160, 160), 1.0)), "tertiary" => Some(p.colors.m("tertiary", (160, 160, 160), 1.0)),
-                    "accent" => Some(accent), _ => None,
+                    "accent" => Some(accent),
+                    // (one picked: its code, in the buffers' order)
+                    t if t.starts_with('#') => crate::cpick::parse(t).and_then(|(r, g, b, _)| Color::from_rgba(b, g, r, 1.0)),
+                    _ => None,
                 };
                 let col = pick(spec.word("vis.colour", "accent").as_str()).unwrap_or(accent);
                 let col2 = pick(spec.word("vis.colour2", "").as_str());
@@ -1451,7 +1493,7 @@ fn zone(p: &mut Painter, mut pm: Option<&mut PixmapMut>, mods: &[String], x: f32
             let cx = cx + (flip_dx(d, m, cx / s) * s).round();
             // (a shade off the bar's own colour: in the bar's colour a pill on an opaque bar didn't show)
             if spec.pills { Painter::pill(pm, cx, mid - mh / 2.0, w, mh, mh / 2.0, p.colors.m("surface_container_high", (40, 40, 44), 0.9)); }
-            hover_pill(p, pm, d, m, cx, mid, w, mh, s);
+            hover_pill(p, pm, d, crate::barpage::kind_of(m), cx, mid, w, mh, s);
             module(p, Some(pm), m, cx, mid, s, mh, spec, d, tray, levels, hits);
         }
         cx += w;
@@ -1869,6 +1911,8 @@ pub fn paint_mini(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
 /// has no room; any other is as it is along a bar, made smaller if it's wider than the bar
 #[allow(clippy::too_many_arguments)]
 fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32, cx: f32, s: f32, across: f32, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], levels: &[f32], hits: &mut Vec<(f32, f32, Hit)>) -> f32 {
+    // (a second or third of a kind, "power#2": drawn as its kind)
+    let name = crate::barpage::kind_of(name);
     let (text, dim, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
     let small = 11.0 * s;
     let centred = |p: &mut Painter, pm: Option<&mut PixmapMut>, t: &str, mid: f32, px: f32, col: Color, k: u8| {
@@ -1905,7 +1949,8 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
             let list: Vec<&crate::niri::Workspace> = d.ws.iter().filter(|w| !hide || w.active || w.has_windows).collect();
             let numbered = matches!(st.as_str(), "numbers" | "numberPills" | "bubbles");
             ws_label_set(spec);
-            let gap = { let g = spec.num("ws.gap", -1.0); if g >= 0.0 { g } else if numbered { 3.0 } else { 5.0 } } * s;
+            let lines = spec.on("ws.dividers", false);
+            let gap = { let g = spec.num("ws.gap", -1.0); if g >= 0.0 { g } else if numbered { 3.0 } else { 5.0 } }.max(if lines { 11.0 } else { 0.0 }) * s;
             let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
             let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
             let anim = spec.word("ws.anim", "worm");
@@ -1913,7 +1958,9 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
             if st == "stockings" { ws_swing_note(d, &list, &anim); }
             let cols = (accent, dim, text, high, on_accent);
             let mut cy = y + 7.0 * s;
+            let mut last: Option<f32> = None;
             for m in &marks {
+                if let (true, Some(end), Some(pm)) = (lines, last, pm.as_deref_mut()) { if m.there > 0.02 { ws_divider(pm, false, end + gap * m.there / 2.0, cx, (across - 8.0 * s) * 0.5, s, alpha(text, 0.25 * m.there)); } }
                 // (a numbered one as it is, the others turned: long down the bar)
                 // (a stocking hangs upright down a side bar too)
                 let (lw, lh) = if numbered || st == "stockings" { ((m.along * s).min(across - 8.0 * s), m.across * s) } else { (m.across * s, m.along * s) };
@@ -1922,6 +1969,7 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
                 let sc = ws_scale(d, &anim, m, over);
                 if let Some(pm) = pm.as_deref_mut() { ws_draw(p, pm, &st, m, m.active, cx, cy + cell / 2.0, lw, lh, sc, s, cols, small, ws_swing(d, &anim, m.id)); }
                 if !m.gone { hits.push(((cy - gap / 2.0) / s, (cy + cell + gap / 2.0) / s, Hit::Workspace(m.id))); }
+                last = Some(cy + cell);
                 cy += cell + gap * m.there;
             }
             if !marks.is_empty() { cy -= gap; }
@@ -2012,7 +2060,7 @@ fn zone_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, mods: &[String], y: f
             let w = across - 8.0 * s;
             if spec.pills { Painter::pill(pm, cx - w / 2.0, cy, w, h, (w.min(h) / 2.0).min(12.0 * s), p.colors.m("surface_container_high", (40, 40, 44), 0.9)); }
             // (lit under the pointer, as along a bar)
-            if d.bar_id != usize::MAX && !matches!(m.as_str(), "workspaces" | "tray" | "taskbar") {
+            if d.bar_id != usize::MAX && !matches!(crate::barpage::kind_of(m), "workspaces" | "tray" | "taskbar") {
                 let inside = d.hover.is_some_and(|a| a * s >= cy && a * s <= cy + h);
                 let k = HOVER.with(|hv| hv.borrow_mut().to(crate::draw::mid("barmod", d.bar_id * 100_000 + 50_000 + cy as usize), inside as u8 as f32, 220.0, crate::draw::OUT_CUBIC));
                 if k > 0.003 { Painter::pill(pm, cx - w / 2.0, cy, w, h, 10.0 * s, alpha(p.colors.m("surface_container_high", (26, 26, 26), 1.0), k)); }

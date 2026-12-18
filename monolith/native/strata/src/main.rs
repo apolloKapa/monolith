@@ -62,6 +62,7 @@ const HELP: &str = "Strata, a file manager
   strata --properties FILE…   the same, and their properties
   strata --import DRIVE       offer to copy a camera's photos into Pictures
   strata --autorun DRIVE      ask whether to run a drive's own program
+  strata --present     a window to show to others: home, no previews, your tabs left alone
   strata --service     serve org.freedesktop.FileManager1 (started by D-Bus)
   strata --portal      serve the desktop portal's file chooser (started by D-Bus)
   strata --chooser on|off|status   make Strata the window other apps open and save files in
@@ -87,6 +88,16 @@ fn place_of(arg: &str) -> Place {
 }
 
 fn main() {
+    // (memory given back when it is let go: a big block (a picture being read) is the system's
+    // own again the moment it's freed, and no more than two pools of small ones. glibc kept
+    // each worker's pool at the most it ever held: a folder of photos shown once cost 39 MB for
+    // as long as the window stayed open (#58))
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 512 * 1024);
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
     let _ = ui::fps::BORN.set(std::time::Instant::now());
     let mut start = Vec::new();
     let mut select: Vec<PathBuf> = Vec::new();
@@ -98,6 +109,7 @@ fn main() {
     let mut pick: Option<chooser::Ask> = None;
     let mut next_pick = false;
     let mut next_chooser = false;
+    let mut presenting = false;
     for a in std::env::args().skip(1) {
         if std::mem::take(&mut next_pick) {
             // ("-": by its pipe, as the portal service does)
@@ -114,13 +126,18 @@ fn main() {
         if std::mem::take(&mut next_chooser) {
             match a.as_str() {
                 "on" | "off" => match chosen::set(a == "on") {
-                    Ok(()) => println!("{}", if a == "on" { "Other apps open and save files in Strata from your next login (browsers: after they are started again)." } else { "Other apps open and save files as they did before, from your next login." }),
+                    Ok(more) => println!("{}{}", if a == "on" { "Other apps open and save files in Strata from your next login (browsers: after they are started again)." } else { "Other apps open and save files as they did before, from your next login." }, if more.is_empty() { String::new() } else { format!("\n{more}.") }),
                     Err(e) => {
                         eprintln!("strata: {e}");
                         std::process::exit(1);
                     }
                 },
-                "status" => println!("{}", if chosen::is_on() { "on" } else { "off" }),
+                "status" => {
+                    println!("{}", if chosen::is_on() { "on" } else { "off" });
+                    if let Some(m) = chosen::missing() {
+                        println!("Not all of it: {m} Run strata --chooser on again.");
+                    }
+                }
                 _ => {
                     eprintln!("strata: --chooser on, off or status");
                     std::process::exit(2);
@@ -163,6 +180,7 @@ fn main() {
                 return;
             }
             "--select" => selecting = true,
+            "--present" => presenting = true,
             "--import" => next_ask = Some(true),
             "--autorun" => next_ask = Some(false),
             _ if next_ask.is_some() => {
@@ -191,6 +209,9 @@ fn main() {
             _ => start.push(place_of(&a)),
         }
     }
+    if presenting && start.is_empty() {
+        start.push(Place::Dir(util::home()));
+    }
     if let Some(ask) = &pick {
         start = vec![Place::Dir(ask.folder.clone().filter(|d| d.is_dir()).or_else(|| places::downloads().filter(|_| ask.save)).unwrap_or_else(util::home))];
     }
@@ -218,6 +239,7 @@ fn main() {
     }
     let r = eframe::run_native("strata", options, Box::new(move |cc| {
         let mut app = app::App::new(&cc.egui_ctx, start);
+        app.sh.presenting = presenting;
         if let Some(ask) = pick {
             child_of(cc, &ask.parent);
             app.pick = Some(app::Pick::new(ask));

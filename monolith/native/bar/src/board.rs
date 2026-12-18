@@ -389,7 +389,8 @@ impl Board {
             if c.typing.is_some() {
                 match sym {
                     K::Escape => c.typing = None,
-                    K::Return | K::KP_Enter => { let t = c.typing.take().unwrap_or_default(); if c.set_code(&t) { let code = c.code(); self.set_own(sk, &code); } }
+                    // (one that isn't a code here stays to be put right, as in Settings: the card says why (#982))
+                    K::Return | K::KP_Enter => { let t = c.typing.clone().unwrap_or_default(); if c.set_code(&t) { c.typing = None; let code = c.code(); self.set_own(sk, &code); } else { crate::sounds::play("error"); } }
                     _ => { if let Some(t) = &mut c.typing { crate::typed::edit(t, sym, utf8, ctrl, shift, None, 9); } }
                 }
                 return Act::None;
@@ -554,6 +555,14 @@ impl Board {
             let t = "Draw anywhere: the wheel zooms, the right button moves around";
             let tw = p.width_k(t, 13.0 * s, 0);
             p.text_k(&mut pm, t, px + (pw - tw) / 2.0, py + ph / 2.0, 13.0 * s, alpha(cc(tn.1), 0.55), 0);
+        }
+        // (it can't be saved: said as long as that's so)
+        if sk.unsaved && !self.glass() {
+            let t = crate::i18n::tr("Not saved yet: trying again");
+            let tw = p.width_k(t, 12.0 * s, 5);
+            let (bx, by, bw, bh) = (px + (pw - tw) / 2.0 - 14.0 * s, py + ph - 108.0 * s, tw + 28.0 * s, 28.0 * s);
+            Painter::pill(&mut pm, bx, by, bw, bh, crate::draw::theme_corner(28.0, 14.0) * s, cc((0xc6, 0x3a, 0x3a)));
+            p.text_k(&mut pm, t, bx + 14.0 * s, by + bh / 2.0, 12.0 * s, Color::WHITE, 5);
         }
         if !self.bare { self.bars(p, &mut pm, s, pg, sk, k); }
         if let Some(c) = self.pick.clone() {

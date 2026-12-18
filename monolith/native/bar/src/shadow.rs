@@ -20,7 +20,7 @@ pub fn look(text: (u8, u8, u8), accent: (u8, u8, u8), dark: bool) -> Option<Look
     let tint = sh["colour"].as_str().unwrap_or("black");
     let hex = |t: &str| -> Option<(u8, u8, u8)> {
         let t = t.strip_prefix('#')?;
-        if t.len() != 6 { return None; }
+        if t.len() != 6 || !t.is_ascii() { return None; }
         Some((u8::from_str_radix(&t[0..2], 16).ok()?, u8::from_str_radix(&t[2..4], 16).ok()?, u8::from_str_radix(&t[4..6], 16).ok()?))
     };
     let rgb = match tint { "accent" => accent, "ink" => text, t => hex(t).unwrap_or((0, 0, 0)) };
@@ -665,9 +665,58 @@ pub fn frame_edge(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f3
 
 #[allow(clippy::too_many_arguments)]
 fn frame_shape(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, cut: Option<(f32, bool)>, edge: Option<Edge>, mv: Option<Move>) { frame_any(sh, rect, r, alpha, l, cut, edge, mv, None) }
+/// a picture of its own there instead of a shadow (what joins a menu to the frame, joined.rs): `at` in
+/// the parent, `dest` big (logical), at the screen's scale `sc`, so it's as sharp as the menu. Drawn
+/// again only when `key` changed
+pub fn frame_skirt(sh: &mut Shadow, at: (i32, i32), dest: (i32, i32), sc: i32, key: String, paint: impl FnOnce(&mut [u8], u32, u32)) {
+    let (bw, bh) = (dest.0.max(1) * sc, dest.1.max(1) * sc);
+    let lay = sh.own.as_ref().and_then(|link| { let mut link = link.borrow_mut(); if let Some(o) = &mut link.own { o.rect = Some((at, dest, (1, 1))); } link.tell() });
+    if sh.own.is_none() && at != sh.at { if let Some(sub) = &sh.sub { sub.set_position(at.0, at.1); } }
+    let was = sh.at;
+    sh.at = at;
+    let pad = lay.map_or((0, 0), |l| l.pad);
+    let full = lay.map_or((bw, bh), |l| (l.size.0 as i32 * sc, l.size.1 as i32 * sc));
+    let key = format!("skirt {bw} {bh} {sc} {pad:?} {full:?} {key}");
+    if key == sh.drawn {
+        if let Some(link) = &sh.own { if at != was { link.borrow().own.as_ref().inspect(|o| o.layer.commit()); } }
+        return;
+    }
+    let Ok((buffer, canvas)) = sh.pool.buffer_exact(full.0, full.1, full.0 * 4, smithay_client_toolkit::reexports::client::protocol::wl_shm::Format::Argb8888) else { return };
+    if full == (bw, bh) { paint(canvas, bw as u32, bh as u32); }
+    else {
+        let mut pic = vec![0u8; (bw * bh * 4) as usize];
+        paint(&mut pic, bw as u32, bh as u32);
+        canvas.fill(0);
+        let (ox, oy, row) = ((pad.0 * sc).max(0) as usize, (pad.1 * sc).max(0) as usize, bw as usize * 4);
+        for y in 0..bh as usize {
+            let to = ((oy + y) * full.0 as usize + ox) * 4;
+            if to + row <= canvas.len() { canvas[to..to + row].copy_from_slice(&pic[y * row..(y + 1) * row]); }
+        }
+    }
+    sh.dest = dest;
+    sh.drawn = key;
+    if let Some(link) = &sh.own {
+        let mut link = link.borrow_mut();
+        let Some(own) = &mut link.own else { return };
+        if own.viewport.is_none() { sh.surface.set_buffer_scale(sc); }
+        if !own.ready { own.waiting = Some(buffer); own.layer.commit(); return; }
+        own.waiting = None;
+        let _ = buffer.attach_to(&sh.surface);
+        sh.surface.damage_buffer(0, 0, full.0, full.1);
+        own.layer.commit();
+        return;
+    }
+    match &sh.viewport { Some(v) => v.set_destination(dest.0, dest.1), None => sh.surface.set_buffer_scale(sc) }
+    let _ = buffer.attach_to(&sh.surface);
+    sh.surface.damage_buffer(0, 0, bw, bh);
+    sh.surface.commit();
+}
+
 #[allow(clippy::too_many_arguments)]
 fn frame_any(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, cut: Option<(f32, bool)>, edge: Option<Edge>, mv: Option<Move>, mask: Option<&Mask>) {
     let alpha = alpha.clamp(0.0, 1.0);
+    // (a skirt was here, at the screen's scale: a shadow's is 1)
+    if sh.viewport.is_none() && sh.drawn.starts_with("skirt") { sh.surface.set_buffer_scale(1); }
     let stretches = sh.viewport.is_some() || sh.own.as_ref().is_some_and(|o| o.borrow().own.as_ref().is_some_and(|o| o.viewport.is_some()));
     let Some(l) = l.filter(|_| alpha > 0.01 && w > 2.0 && h > 2.0) else {
         if !sh.drawn.is_empty() {
@@ -696,7 +745,9 @@ fn frame_any(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha:
     let p = pad(&l);
     // (a quarter of the size, stretched: a shadow is soft; a hard one as it is, as is any where
     // nothing can stretch it)
-    let k = if l.hard || !stretches { 1.0 } else { 4.0 };
+    // (a shape's own (a widget's digits, its words): a logical pixel a cell. At a quarter the
+    // shadow was cut out under the shape a 4 px block at a time, and showed steps all round it)
+    let k = if l.hard || !stretches || mask.is_some() { 1.0 } else { 4.0 };
     let (bw, bh) = ((((w + 2.0 * p) / k).ceil() as u32).max(1), (((h + 2.0 * p) / k).ceil() as u32).max(1));
     // (where its picture's top left is under the box at rest; and now, under a menu drawn smaller
     // or moved: only with a viewport to stretch it by)

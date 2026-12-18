@@ -383,6 +383,11 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, tool: &str, cb: (f32, 
             _ => {}
         }
     }
+    if a >= 1.0 {
+        crate::quickdraw::over(pm, ((cb.0 * s).round() as i32, (cb.1 * s).round() as i32), None, &layer, (0, 0), (lw as i32, lh as i32));
+        for h in &mut hits { h.0 += cb.0; h.1 += cb.1; }
+        return hits;
+    }
     pm.draw_pixmap((cb.0 * s).round() as i32, (cb.1 * s).round() as i32, layer.as_ref(), &tiny_skia::PixmapPaint { opacity: a.clamp(0.0, 1.0), ..Default::default() }, Transform::identity(), None);
     for h in &mut hits { h.0 += cb.0; h.1 += cb.1; }
     hits
@@ -992,6 +997,50 @@ pub fn real_tones(p: &Painter) -> ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8
 /// the drawing pad's room: the pad, then its tools, colours, size and Clear / Copy / Save
 pub fn pad_box((x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) { (x, y + 40.0, w, (h - 40.0 - 8.0 - 36.0 - 8.0 - 26.0 - 8.0 - 36.0).max(80.0)) }
 
+thread_local! {
+    /// the pad's drawing left out of the tool this time (pad_ink puts it on)
+    pub static PAD_APART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// the grid and the drawing on the pad, cut to its rounded box (`pb`)
+pub fn pad_ink(p: &mut Painter, pm: &mut PixmapMut, s: f32, sk: &crate::quickdraw::Sketch, pb: (f32, f32, f32, f32)) {
+    use crate::quickdraw as qd;
+    let ik = ink(p);
+    let grid = sk.grid.clone();
+    let (accent, text, danger, _) = real_tones(p);
+    let (pw, ph) = ((pb.2 * s).round() as u32, (pb.3 * s).round() as u32);
+    crate::prof::mark("pad box");
+    qd::ready_now(p, sk, s, (accent, text, danger));
+    {
+        // (the pad's rounded box as a mask: made once for its size and place, not every frame)
+        let r = crate::draw::theme_corner(pb.3.min(pb.2), 4.0);
+        let mkey = (pm.width(), pm.height(), (pb.0 * s).to_bits(), (pb.1 * s).to_bits(), (pb.2 * s).to_bits(), (pb.3 * s).to_bits(), (r * s).to_bits());
+        PAD_MASK.with(|cell| {
+            let mut cell = cell.borrow_mut();
+            if cell.as_ref().is_none_or(|(k, _)| *k != mkey) {
+                let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
+                if let Some(m) = &mut mask {
+                    let mut b = PathBuilder::new();
+                    if let Some(rect) = tiny_skia::Rect::from_xywh(pb.0 * s, pb.1 * s, pb.2 * s, pb.3 * s) {
+                        let rr = (r * s).min(rect.width() / 2.0).min(rect.height() / 2.0);
+                        let k = 0.5523 * rr;
+                        let (x0, y0, x1, y1) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+                        b.move_to(x0 + rr, y0); b.line_to(x1 - rr, y0); b.cubic_to(x1 - rr + k, y0, x1, y0 + rr - k, x1, y0 + rr);
+                        b.line_to(x1, y1 - rr); b.cubic_to(x1, y1 - rr + k, x1 - rr + k, y1, x1 - rr, y1);
+                        b.line_to(x0 + rr, y1); b.cubic_to(x0 + rr - k, y1, x0, y1 - rr + k, x0, y1 - rr);
+                        b.line_to(x0, y0 + rr); b.cubic_to(x0, y0 + rr - k, x0 + rr - k, y0, x0 + rr, y0); b.close();
+                    }
+                    if let Some(path) = b.finish() { m.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity()); }
+                }
+                *cell = mask.map(|m| (mkey, m));
+            }
+            let mask = cell.as_ref().map(|(_, m)| m);
+            crate::prof::mark("pad mask");
+            qd::paint_pad_into(pm, (pb.0 * s).round() as i32, (pb.1 * s).round() as i32, mask, sk, pw, ph, s, &grid, alpha(ik.text, 0.22), accent, text, danger, true);
+        });
+    }
+}
+
 fn draw(p: &mut Painter, pm: &mut PixmapMut, s: f32, room: (f32, f32, f32, f32), st: &State, hover: Option<&Hit>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     use crate::quickdraw as qd;
     let ik = ink(p);
@@ -1041,35 +1090,8 @@ fn draw(p: &mut Painter, pm: &mut PixmapMut, s: f32, room: (f32, f32, f32, f32),
     let pb = pad_box(room);
     rbox(pm, pb.0, pb.1, pb.2, pb.3, 4.0, ik.container, s);
     let (accent, text, danger, _) = real_tones(p);
-    let (pw, ph) = ((pb.2 * s).round() as u32, (pb.3 * s).round() as u32);
-    qd::ready_now(p, sk, s, (accent, text, danger));
-    {
-        // (the pad's rounded box as a mask: made once for its size and place, not every frame)
-        let r = crate::draw::theme_corner(pb.3.min(pb.2), 4.0);
-        let mkey = (pm.width(), pm.height(), (pb.0 * s).to_bits(), (pb.1 * s).to_bits(), (pb.2 * s).to_bits(), (pb.3 * s).to_bits(), (r * s).to_bits());
-        PAD_MASK.with(|cell| {
-            let mut cell = cell.borrow_mut();
-            if cell.as_ref().is_none_or(|(k, _)| *k != mkey) {
-                let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-                if let Some(m) = &mut mask {
-                    let mut b = PathBuilder::new();
-                    if let Some(rect) = tiny_skia::Rect::from_xywh(pb.0 * s, pb.1 * s, pb.2 * s, pb.3 * s) {
-                        let rr = (r * s).min(rect.width() / 2.0).min(rect.height() / 2.0);
-                        let k = 0.5523 * rr;
-                        let (x0, y0, x1, y1) = (rect.left(), rect.top(), rect.right(), rect.bottom());
-                        b.move_to(x0 + rr, y0); b.line_to(x1 - rr, y0); b.cubic_to(x1 - rr + k, y0, x1, y0 + rr - k, x1, y0 + rr);
-                        b.line_to(x1, y1 - rr); b.cubic_to(x1, y1 - rr + k, x1 - rr + k, y1, x1 - rr, y1);
-                        b.line_to(x0 + rr, y1); b.cubic_to(x0 + rr - k, y1, x0, y1 - rr + k, x0, y1 - rr);
-                        b.line_to(x0, y0 + rr); b.cubic_to(x0, y0 + rr - k, x0 + rr - k, y0, x0 + rr, y0); b.close();
-                    }
-                    if let Some(path) = b.finish() { m.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity()); }
-                }
-                *cell = mask.map(|m| (mkey, m));
-            }
-            let mask = cell.as_ref().map(|(_, m)| m);
-            qd::paint_pad_into(pm, (pb.0 * s).round() as i32, (pb.1 * s).round() as i32, mask, sk, pw, ph, s, &grid, alpha(ik.text, 0.22), accent, text, danger, true);
-        });
-    }
+    // (held: drawn over the rest, which stays as it is meanwhile; see App::draw_quick)
+    if !PAD_APART.with(|c| c.get()) { pad_ink(p, pm, s, sk, pb); }
     if sk.lines.is_empty() && !sk.busy() {
         let t = "Draw anywhere: the wheel zooms, the right button moves around";
         let tw = text_w(p, t, 11.5, 0, s);

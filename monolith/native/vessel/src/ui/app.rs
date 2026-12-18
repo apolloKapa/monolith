@@ -89,9 +89,36 @@ struct BgTask {
 }
 
 struct Installer {
-    child: Child,
+    /// (None: a Vessel that has quit since started it. It's followed by what runs in its prefix, #974)
+    child: Option<Child>,
     e: Entry,
     started: f64,
+    /// when its prefix was last looked at
+    checked: f64,
+}
+
+/// the installers that are running, written down: a Vessel opened later still asks what they installed (#974)
+fn installing_file() -> String {
+    join(&store::data_dir(), "installing.json")
+}
+
+fn note_installers(list: &[Installer]) {
+    let path = installing_file();
+    if list.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    let all: Vec<serde_json::Value> = list.iter().map(|i| serde_json::json!({"entry": i.e.to_json(), "started": i.started})).collect();
+    if let Err(e) = store::write_json(&path, &serde_json::Value::Array(all)) {
+        eprintln!("vessel: couldn't write down the installer that runs: {e}");
+    }
+}
+
+fn noted_installers() -> Vec<(Entry, f64)> {
+    let Some(v) = store::read_json(&installing_file()) else { return Vec::new() };
+    v.as_array().into_iter().flatten()
+        .filter_map(|i| Some((Entry::from_json(i.get("entry")?.as_object()?), i.get("started")?.as_f64()?)))
+        .collect()
 }
 
 struct PendingDrop {
@@ -106,6 +133,30 @@ struct LogView {
     title: String,
     path: String,
     text: String,
+    /// said above the text when it isn't the whole log (#956)
+    note: String,
+    /// it's being read, on a thread of its own (#955)
+    job: Option<Job<store::LogText>>,
+}
+
+/// how much of a log the window reads and shows
+const LOG_SHOWN: u64 = 400_000;
+
+impl LogView {
+    /// what was read of it, or why it couldn't be
+    fn set(&mut self, read: Result<store::LogText, String>) {
+        self.job = None;
+        match read {
+            Ok(l) if l.left_out == 0 => self.text = l.text,
+            Ok(l) => {
+                let kb = |n: u64| n.div_ceil(1024);
+                self.note = format!("Only the end of this long log is shown: {} KB before it are left out. Open file has all of it.", kb(l.left_out));
+                let gap = if l.head.is_empty() { "" } else { "\n" };
+                self.text = format!("{}{gap}[… {} KB left out …]\n\n{}", l.head, kb(l.left_out), l.text);
+            }
+            Err(e) => self.text = format!("The log can't be read: {e}"),
+        }
+    }
 }
 
 pub struct VesselApp {
@@ -160,6 +211,10 @@ pub struct VesselApp {
     pub quit: bool,
     /// the window closed to the tray
     pub hidden: bool,
+    /// Quit was clicked in the tray with a game running: asked about once the window is up
+    ask_quit: bool,
+    /// "Quit when it's done" was picked while something was unpacked or copied (#973)
+    quit_when_done: bool,
     hide_now: bool,
     told_tray: bool,
     pub tray: Option<crate::tray::Handle>,
@@ -234,6 +289,8 @@ impl VesselApp {
             new_window: true,
             quit: false,
             hidden: false,
+            ask_quit: false,
+            quit_when_done: false,
             hide_now: false,
             told_tray: false,
             tray: None,
@@ -241,6 +298,7 @@ impl VesselApp {
             was_minimized: false,
         };
         app.reload();
+        app.resume_installers();
         app
     }
 
@@ -261,6 +319,8 @@ impl VesselApp {
             Ok(l) => {
                 self.entries = l;
                 self.library_error = None;
+                // (the pictures of what isn't in it any more are let go, #938)
+                self.pics.keep(&self.entries);
             }
             Err(e) => {
                 // (what it last had stays on screen; said once, not at every look)
@@ -271,8 +331,9 @@ impl VesselApp {
             }
         }
         if self.s.tab == "nsfw" && !self.nsfw_tab_visible() {
-            store::save_settings(&[("tab", "library".into())]);
-            self.s = store::settings();
+            self.keep("tab", "library");
+            // (whether or not that could be saved)
+            self.s.tab = "library".into();
         }
     }
 
@@ -337,8 +398,15 @@ impl VesselApp {
     }
 
     fn set(&mut self, key: &str, value: &str) {
-        store::save_settings(&[(key, value.into())]);
+        self.keep(key, value);
         self.reload();
+    }
+
+    /// saves a setting; says so when it can't
+    fn keep(&mut self, key: &str, value: &str) {
+        if let Err(e) = store::save_settings(&[(key, value.into())]) {
+            self.say(format!("Couldn't save that: {e}"), 12.0);
+        }
     }
 
     // ---- NSFW privacy ----------------------------------------------------------------------------
@@ -363,16 +431,16 @@ impl VesselApp {
             if !self.nsfw_shown {
                 self.nsfw_unlocked = false;
                 if s.tab == "nsfw" {
-                    store::save_settings(&[("tab", "library".into())]);
+                    self.keep("tab", "library");
                 }
             } else {
-                store::save_settings(&[("tab", "nsfw".into())]);
+                self.keep("tab", "nsfw");
             }
         } else if s.tab == "nsfw" {
             self.nsfw_unlocked = false;
-            store::save_settings(&[("tab", "library".into())]);
+            self.keep("tab", "library");
         } else {
-            store::save_settings(&[("tab", "nsfw".into())]);
+            self.keep("tab", "nsfw");
         }
         self.unlock_focus = true;
         self.reload();
@@ -385,7 +453,7 @@ impl VesselApp {
             self.nsfw_shown = false;
             let s = store::settings();
             if s.tab == "nsfw" && s.nsfw_hidden {
-                store::save_settings(&[("tab", "library".into())]);
+                self.keep("tab", "library");
             }
             self.reload();
         }
@@ -411,10 +479,10 @@ impl VesselApp {
     }
 
     fn visible_entries(&self) -> Vec<Entry> {
-        let q = self.search.trim().to_lowercase();
+        let q = util::fold(self.search.trim());
         let mut out: Vec<Entry> = self.entries.iter()
             .filter(|e| e.kind == self.s.kind)
-            .filter(|e| q.is_empty() || e.name.to_lowercase().contains(&q) || e.exe.to_lowercase().contains(&q))
+            .filter(|e| q.is_empty() || util::fold(&e.name).contains(&q) || util::fold(&e.exe).contains(&q))
             .filter(|e| self.in_tab(e, &self.s.tab))
             .cloned()
             .collect();
@@ -541,6 +609,11 @@ impl VesselApp {
                     self.say(format!("{name} is up."), 5.0);
                 }
                 launcher::Event::Finished(eid, code, secs) => self.on_finished(&eid, code, secs),
+                launcher::Event::Unsaved(eid, why) => {
+                    // (from the list on screen: the library may be what can't be read)
+                    let name = self.entry(&eid).map(|e| e.name).unwrap_or_else(|| "A game".into());
+                    self.say(format!("{name}'s playtime isn't saved yet ({}). Vessel keeps it and tries again.", why.trim_end_matches('.')), 20.0);
+                }
                 launcher::Event::Changed => self.reload(),
             }
         }
@@ -559,6 +632,9 @@ impl VesselApp {
                 AppEvent::TrayQuit => self.quit_vessel(ctx),
             }
         }
+        if std::mem::take(&mut self.ask_quit) {
+            self.quit_vessel(ctx);
+        }
         if !self.pending_paths.is_empty() {
             let paths = std::mem::take(&mut self.pending_paths);
             self.import_paths(ctx, paths);
@@ -566,27 +642,10 @@ impl VesselApp {
         for i in std::mem::take(&mut self.pending_installers) {
             self.run_installer(&i);
         }
-        // background work
-        let mut i = 0;
-        while i < self.tasks.len() {
-            if let Some(r) = self.tasks[i].job.poll() {
-                let mut task = self.tasks.remove(i);
-                if let Some(then) = task.then.take() {
-                    then(self, r);
-                }
-            } else {
-                i += 1;
-            }
+        self.poll_work(ctx);
+        if self.done_to_quit() {
+            self.quit_vessel(ctx);
         }
-        self.next_archives(ctx);
-        if let Some((job, e)) = &mut self.stopping {
-            if job.poll().is_some() {
-                let e = e.clone();
-                self.stopping = None;
-                self.do_launch(&e);
-            }
-        }
-        self.poll_installers();
         poll_pick(self, |a| &mut a.pick);
         // asks GitHub once, a few seconds after start
         if !self.checked_update && util::now() - self.opened_at > 3.0 {
@@ -631,6 +690,41 @@ impl VesselApp {
         if !self.checked_update || !self.installers.is_empty() || !self.tasks.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
+    }
+
+    /// the work that goes on whether the window is there or not: what's done is taken in, the next archive
+    /// starts, a game that waited is started, an installer that ended is looked at. (In the tray none of it
+    /// was, and a batch stopped after two archives, #975)
+    fn poll_work(&mut self, ctx: &egui::Context) {
+        let mut i = 0;
+        while i < self.tasks.len() {
+            if let Some(r) = self.tasks[i].job.poll() {
+                let mut task = self.tasks.remove(i);
+                if let Some(then) = task.then.take() {
+                    then(self, r);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        self.next_archives(ctx);
+        self.poll_stopping();
+        self.poll_installers();
+    }
+
+    /// something is being unpacked, copied, moved or deleted: quitting now would leave half of it (#973)
+    fn working(&self) -> bool {
+        !self.tasks.is_empty() || !self.archive_queue.is_empty()
+    }
+
+    /// "Quit when it's done" was picked, and it is done: true when Vessel can go now. With something to
+    /// ask by then (the game that was copied, to be added) it stays for that instead
+    fn done_to_quit(&mut self) -> bool {
+        if !self.quit_when_done || self.working() {
+            return false;
+        }
+        self.quit_when_done = false;
+        self.edit.is_none() && self.edit_queue.is_empty() && self.add_queue.is_empty() && self.dialogs.is_empty()
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -1201,7 +1295,7 @@ impl VesselApp {
         let t = self.t;
         ui.horizontal(|ui| {
             let text = if let Some(task) = self.tasks.last() {
-                task.text.clone()
+                if self.quit_when_done { format!("{}  Vessel quits when it's done.", task.text) } else { task.text.clone() }
             } else if self.status.is_empty() {
                 TIP.to_string()
             } else {
@@ -1266,15 +1360,16 @@ impl VesselApp {
 
     /// whose cover is this picture? (`guess`: the game it may have been dropped on)
     fn ask_cover(&mut self, path: &str, guess: Option<&str>) {
-        let shown: Vec<(String, String)> = if self.s.tab == "nsfw" && self.nsfw_locked() { vec![] }
-            else { self.visible_entries().into_iter().map(|e| (e.id, e.name)).collect() };
+        let entries = if self.s.tab == "nsfw" && self.nsfw_locked() { vec![] } else { self.visible_entries() };
+        let names = tell_apart(&entries);
+        let shown: Vec<String> = entries.into_iter().map(|e| e.id).collect();
         if shown.is_empty() {
             self.say("No game is shown here to put that picture on.", 10.0);
             return;
         }
-        let picked = guess.and_then(|g| shown.iter().position(|(id, _)| id == g)).map(|i| i + 1).unwrap_or(0);
+        let picked = guess.and_then(|g| shown.iter().position(|id| id == g)).map(|i| i + 1).unwrap_or(0);
         let mut items = vec!["Pick a game…".to_string()];
-        items.extend(shown.iter().map(|(_, n)| n.clone()));
+        items.extend(names);
         let path = path.to_string();
         self.dialogs.push(Dialog::new("Use it as a cover?", format!("{} becomes the cover of:", basename(&path)))
             .choice(items, picked)
@@ -1284,7 +1379,7 @@ impl VesselApp {
                     return;
                 }
                 match ans.choice.checked_sub(1).and_then(|i| shown.get(i)) {
-                    Some((id, _)) => app.set_cover_file(id, &path),
+                    Some(id) => app.set_cover_file(id, &path),
                     None => app.say("No game was picked, so no cover was changed.", 7.0),
                 }
             }));
@@ -1353,12 +1448,20 @@ impl VesselApp {
         }
         // (a question waits under an open log: it's about what the log says)
         let reading = self.log.is_some();
+        if let Some(log) = &mut self.log {
+            if let Some(read) = log.job.as_mut().and_then(|j| j.poll()) {
+                log.set(read);
+            }
+        }
         if let Some(log) = &self.log {
             let mut close = false;
             let size = ctx.content_rect().size();
             egui::Modal::new(Id::unique("log-view")).frame(super::float_frame(&t, ctx, panel_frame(&t).fill(t.bg).inner_margin(16))).show(ctx, |ui| {
                 ui.set_width(860f32.min(size.x - 40.0));
                 h2(ui, &t, &log.title);
+                if !log.note.is_empty() {
+                    muted(ui, &t, &log.note);
+                }
                 egui::ScrollArea::both().max_height(500f32.min(size.y - 140.0)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
                     ui.add(egui::TextEdit::multiline(&mut log.text.as_str()).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
                 });
@@ -1406,12 +1509,15 @@ impl VesselApp {
 
     fn edit_closed(&mut self, d: EditDialog, purpose: Purpose, saved: bool) {
         if saved {
+            if !d.trouble.is_empty() {
+                self.warn(format!("{} is saved, but not all of it worked", d.e.name), d.trouble.join("\n"));
+            }
             self.pics.forget(&d.e.id);
             match purpose {
                 Purpose::Edit => {}
                 _ => {
                     if d.e.kind != self.s.kind {
-                        store::save_settings(&[("kind", d.e.kind.clone().into())]);
+                        self.keep("kind", &d.e.kind);
                     }
                     self.say(format!("Added {}.", d.e.name), 7.0);
                 }
@@ -1446,7 +1552,8 @@ impl VesselApp {
             self.warn(kept, format!("{}.\n\n{pfx}", util::cap_first(&why)));
             return;
         }
-        let Some(ctx) = self.wake.lock().unwrap().clone() else { return };
+        // (in the tray there's no window to wake: the work is done all the same, #975)
+        let ctx = self.wake.lock().unwrap().clone().unwrap_or_default();
         let (s, p) = (self.s.clone(), pfx.clone());
         self.run_task(&ctx, format!("Deleting {}'s prefix…", e.name), move |_| {
             if !runners::wait_free(&e, &s, 10.0) {
@@ -1590,50 +1697,65 @@ impl VesselApp {
                 }));
             return;
         }
+        // (where it would go, said before anything is done)
+        let to = util::unique_dir(&root, &basename(&f));
+        let there = [util::resolve(&dirname(&f)), dirname(&util::resolve(&f))].contains(&util::resolve(&root));
+        let (info, mut buttons) = if there {
+            (format!("It's in your games folder already. Copy makes a second one, {to}, and leaves this one as it is."),
+             vec![("Cancel", Kind::Normal), ("Copy", Kind::Normal)])
+        } else {
+            (format!("Copy or move it into your games folder, to {to}, or use it where it is."),
+             vec![("Cancel", Kind::Normal), ("Copy there", Kind::Normal), ("Move there", Kind::Normal)])
+        };
+        buttons.push(("Use where it is", Kind::Primary));
+        let last = buttons.len() - 1;
         self.dialogs.push(Dialog::new("Add a folder", format!("Add the game in {}?", basename(&f)))
-            .info(format!("Copy or move it into your games folder ({root}), or use it where it is."))
-            .buttons(&[("Cancel", Kind::Normal), ("Copy there", Kind::Normal), ("Move there", Kind::Normal), ("Use where it is", Kind::Primary)], Some(3))
+            .info(info)
+            .buttons(&buttons, Some(last))
             .then(move |app: &mut VesselApp, ans| {
                 let name = util::guess_name(&join(&f, "game.exe"));
                 let choice = ans.button.unwrap_or(0);
-                if choice == 3 {
+                if choice == last {
                     app.add_from_folder(&f, &name);
-                    return;
+                } else if choice > 0 {
+                    app.bring_folder(&f, &root, &name, choice == 2);
                 }
-                if choice != 1 && choice != 2 {
-                    return;
-                }
-                let mv = choice == 2;
-                if util::within(&util::resolve(&f), &util::resolve(&root)) {
-                    app.add_from_folder(&f, &name);
-                    return;
-                }
-                let Some(ctx) = app.wake.lock().unwrap().clone() else { return };
-                let dest = match files::claim_dir(&root, &basename(&f)) {
-                    Ok(d) => d,
-                    Err(e) => return app.warn("Couldn't copy it", e),
-                };
-                let text = format!("{} {} to {dest}…", if mv { "Moving" } else { "Copying" }, basename(&f));
-                let (src, d) = (f.clone(), dest.clone());
-                app.run_task(&ctx, text, move |_| {
-                    // instant on the same drive
-                    if mv && std::fs::rename(&src, &d).is_ok() {
-                        return Ok(d);
-                    }
-                    if let Err(e) = files::copy_tree(&src, &d) {
-                        // (the half that was copied goes; the folder itself is still all there)
-                        let _ = std::fs::remove_dir_all(&d);
-                        return Err(e.to_string());
-                    }
-                    if mv {
-                        std::fs::remove_dir_all(&src).map_err(|e| e.to_string())?;
-                    }
-                    Ok(d)
-                }, move |app, r| match r {
-                    Err(e) => app.warn("Couldn't copy it", e),
-                    Ok(path) => app.add_from_folder(&path, &name),
-                });
             }));
+    }
+
+    /// copies (or moves) a game's folder into the games folder `root`, and adds it from there
+    fn bring_folder(&mut self, f: &str, root: &str, name: &str, mv: bool) {
+        let Some(ctx) = self.wake.lock().unwrap().clone() else { return };
+        let failed = if mv { "Couldn't move it" } else { "Couldn't copy it" };
+        let dest = match files::claim_dir(root, &basename(f)) {
+            Ok(d) => d,
+            Err(e) => return self.warn(failed, e),
+        };
+        let text = format!("{} {} to {dest}…", if mv { "Moving" } else { "Copying" }, basename(f));
+        let (src, d, f, name) = (f.to_string(), dest, f.to_string(), name.to_string());
+        let stayed: Arc<Mutex<Vec<String>>> = Default::default();
+        let s2 = stayed.clone();
+        self.run_task(&ctx, text, move |_| {
+            let done = if mv { files::move_folder(&src, &d) } else { files::copy_tree(&src, &d).map(|_| vec![]) };
+            match done {
+                Ok(left) => *s2.lock().unwrap() = left,
+                Err(e) => {
+                    // (the half that was copied goes; the folder itself is still all there)
+                    let _ = std::fs::remove_dir_all(&d);
+                    return Err(e.to_string());
+                }
+            }
+            Ok(d)
+        }, move |app, r| match r {
+            Err(e) => app.warn(failed, e),
+            Ok(path) => {
+                app.add_from_folder(&path, &name);
+                let left = std::mem::take(&mut *stayed.lock().unwrap());
+                if !left.is_empty() {
+                    app.dialogs.push(stayed_behind(&f, &path, &left));
+                }
+            }
+        });
     }
 
     fn add_from_folder(&mut self, folder: &str, name: &str) {
@@ -1691,22 +1813,50 @@ impl VesselApp {
                 // (these are for the game, not for its installer)
                 e.mangohud = i.mangohud;
                 e.gamemode = i.gamemode;
-                self.installers.push(Installer { child, e, started });
+                self.installers.push(Installer { child: Some(child), e, started, checked: 0.0 });
+                note_installers(&self.installers);
             }
             Err(ex) => self.warn("Can't run the installer", ex.0),
         }
     }
 
+    /// the installers a Vessel that has quit since left running: followed again, and asked about when they
+    /// end, or now when they have (#974)
+    fn resume_installers(&mut self) {
+        for (e, started) in noted_installers() {
+            // (its prefix is gone: there's nothing to look for)
+            if e.runner != "native" && isdir(&e.prefix) {
+                self.installers.push(Installer { child: None, e, started, checked: 0.0 });
+            }
+        }
+        note_installers(&self.installers);
+    }
+
     fn poll_installers(&mut self) {
         let mut i = 0;
         while i < self.installers.len() {
-            let ended = self.installers[i].child.try_wait();
-            if matches!(ended, Ok(None)) {
+            let inst = &mut self.installers[i];
+            // (None: it still runs; else what went wrong with it, if anything did)
+            let over = match &mut inst.child {
+                Some(child) => match child.try_wait() {
+                    Ok(None) => None,
+                    ended => Some(installer_failed(&ended)),
+                },
+                // (not this Vessel's: it's over when nothing runs in its prefix any more, looked at every
+                // two seconds. How it ended nobody knows, so the game is looked for)
+                None if util::now() - inst.checked < 2.0 => None,
+                None => {
+                    inst.checked = util::now();
+                    runners::prefix_procs(&inst.e, &self.s).is_empty().then_some(None)
+                }
+            };
+            let Some(why) = over else {
                 i += 1;
                 continue;
-            }
+            };
             let inst = self.installers.remove(i);
-            match installer_failed(&ended) {
+            note_installers(&self.installers);
+            match why {
                 None => self.add_installed(inst.e, inst.started),
                 Some(why) => self.ask_installer_failed(inst.e, inst.started, why),
             }
@@ -1817,10 +1967,87 @@ impl VesselApp {
         self.do_launch(&e);
     }
 
+    /// what kept a game from starting was stopped: starts it, as it's set up now
+    fn poll_stopping(&mut self) {
+        let Some((job, e)) = &mut self.stopping else { return };
+        if job.poll().is_none() {
+            return;
+        }
+        let e = e.clone();
+        self.stopping = None;
+        match store::read_library() {
+            Ok(l) => match l.into_iter().find(|x| x.id == e.id) {
+                Some(now) => self.do_launch(&now),
+                None => self.say(format!("{} isn't in your library any more, so it wasn't started.", e.name), 12.0),
+            },
+            Err(ex) => self.cannot_start(&e, &format!("{}.", util::cap_first(&ex.to_string()))),
+        }
+    }
+
+    /// in the tray: waits until the window is wanted again. (true: Vessel ends instead)
+    pub fn wait_in_tray(&mut self) -> bool {
+        self.lock_nsfw();
+        // (what's started from in here has no window to wake)
+        let ctx = egui::Context::default();
+        loop {
+            // (a game waits for what was in its way: it starts now, not whenever the window is opened again.
+            // So does the rest of the work: the next archive is unpacked, an installer that ends is looked
+            // at. What they have to ask waits for the window, #975)
+            let busy = self.stopping.is_some() || self.working() || !self.installers.is_empty();
+            let ev = if busy {
+                self.poll_work(&ctx);
+                // ("Quit when it's done", and it is)
+                if self.done_to_quit() {
+                    if !self.asks_to_quit() {
+                        return true;
+                    }
+                    self.ask_quit = true;
+                    return false;
+                }
+                match self.events.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    ev => ev.ok(),
+                }
+            } else {
+                self.events.recv().ok()
+            };
+            match ev {
+                Some(AppEvent::Show(p)) => self.pending_paths.extend(p),
+                Some(AppEvent::Install(i)) => self.pending_installers.push(i),
+                Some(AppEvent::TrayActivate | AppEvent::TrayOpen) => {}
+                // with games running (or an installer, or something half copied), the window opens to ask
+                Some(AppEvent::TrayQuit) => {
+                    if !self.asks_to_quit() {
+                        return true;
+                    }
+                    self.ask_quit = true;
+                }
+                None => return true,
+            }
+            return false;
+        }
+    }
+
+    /// quitting now has something to ask about first: a game or an installer still runs, or something is
+    /// being unpacked or copied (#973, #974)
+    fn asks_to_quit(&self) -> bool {
+        // (or time that was played isn't in the library yet: the window says so, #920)
+        self.working() || !self.installers.is_empty() || !self.launcher.running_ids().is_empty() || !self.launcher.all_saved()
+    }
+
+    fn cannot_start(&mut self, e: &Entry, why: &str) {
+        let title = format!("Can't start {}", runners::shown_name(e, &self.s));
+        // (nobody sees the window's question while it's in the tray)
+        if self.hidden {
+            runners::notify(&title, why);
+        }
+        self.warn(format!("Can't start {}", e.name), why);
+    }
+
     fn do_launch(&mut self, e: &Entry) {
         let started_wivrn = e.vr && self.s.start_wivrn && runners::start_wivrn();
         if let Err(ex) = self.launcher.launch(e) {
-            self.warn(format!("Can't start {}", e.name), ex.0);
+            self.cannot_start(e, &ex.0);
             return;
         }
         if started_wivrn {
@@ -1879,11 +2106,15 @@ impl VesselApp {
         let (l, s, e2) = (self.launcher.clone(), self.s.clone(), e.clone());
         let text = if l.is_running(&e.id) { format!("Stopping {} to remove it…", e.name) } else { format!("Removing {}…", e.name) };
         self.run_task(&ctx, text, move |_| {
-            if l.is_running(&e2.id) {
+            if let Some((run, rs)) = l.started(&e2.id) {
                 l.stop(&e2.id);
-                runners::stop_prefix(&e2, &s, 6.0);
-                let end = util::now() + 8.0;
-                while l.is_running(&e2.id) && util::now() < end {
+                // (it may have been given another prefix since: it runs in the one it was started in, and what
+                // runs in either of them may be somebody else's then. Only its own is ended, which stop did)
+                if runners::same_prefix(&run, &rs, &e2, &s) {
+                    runners::stop_prefix(&run, &rs, 6.0);
+                }
+                let t0 = std::time::Instant::now();
+                while l.is_running(&e2.id) && t0.elapsed().as_secs() < 8 {
                     std::thread::sleep(std::time::Duration::from_millis(200));
                 }
             }
@@ -1919,8 +2150,12 @@ impl VesselApp {
                 files.push(join(&folder, name));
             }
         }
-        shortcuts::remove_shortcut(e, false);
-        shortcuts::remove_shortcut(e, true);
+        // (what's still there after this is named below)
+        let _ = shortcuts::remove_shortcut(e, false);
+        let _ = shortcuts::remove_shortcut(e, true);
+        store::remove_logs(&e.id);
+        // (its pictures in memory go with it, #938)
+        self.pics.forget(&e.id);
         self.reload();
         let left: Vec<String> = files.into_iter().filter(|f| util::lexists(f)).collect();
         if left.is_empty() {
@@ -1935,8 +2170,10 @@ impl VesselApp {
         let Some(e) = self.entry(eid) else { return };
         let place = if desktop { "the desktop" } else { "the app menu" };
         if shortcuts::has_shortcut(&e, desktop) {
-            shortcuts::remove_shortcut(&e, desktop);
-            self.say(format!("Removed {} from {place}.", e.name), 7.0);
+            match shortcuts::remove_shortcut(&e, desktop) {
+                Ok(()) => self.say(format!("Removed {} from {place}.", e.name), 7.0),
+                Err(ex) => self.warn(format!("{} is still {}", e.name, if desktop { "on the desktop" } else { "in the app menu" }), format!("The shortcut couldn't be deleted: {ex}.")),
+            }
             return;
         }
         match shortcuts::make_shortcut(&e, desktop) {
@@ -2016,11 +2253,15 @@ impl VesselApp {
             self.say("No log yet: it's written when the game starts.", 7.0);
             return;
         }
-        let text = match std::fs::read(&path) {
-            Ok(b) => String::from_utf8_lossy(&b[b.len().saturating_sub(400_000)..]).into_owned(),
-            Err(ex) => ex.to_string(),
-        };
-        self.log = Some(LogView { title: format!("Log: {name}"), path, text });
+        // (only its end is read, and not by the window itself: a log can be very long, #955)
+        let from = path.clone();
+        let read = move || store::read_log(&from, LOG_SHOWN).map_err(|e| e.to_string());
+        let mut view = LogView { title: format!("Log: {name}"), path, text: "Reading the log…".into(), note: String::new(), job: None };
+        match self.wake.lock().unwrap().clone() {
+            Some(ctx) => view.job = Some(Job::start(&ctx, move |_| read())),
+            None => view.set(read()),
+        }
+        self.log = Some(view);
     }
 
     // ---- closing, the tray -------------------------------------------------------------------------
@@ -2062,41 +2303,122 @@ impl VesselApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    /// quits, asking first when games are still running
+    /// quits, asking first when games or installers are still running, and not in the middle of unpacking
+    /// or copying
     pub fn quit_vessel(&mut self, ctx: &egui::Context) {
+        if self.working() {
+            self.ask_quit_working();
+            return;
+        }
         let running = self.launcher.running_ids();
-        if running.is_empty() {
-            self.quit = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        if running.is_empty() && self.installers.is_empty() {
+            if self.playtime_saved() {
+                self.quit = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             return;
         }
         if self.dialogs.iter().any(|d| d.title == "Still running") {
             return;
         }
-        let names: Vec<String> = running.iter().filter_map(|i| store::get_entry(i).map(|e| e.name)).collect();
-        let verb = if running.len() == 1 { "is" } else { "are" };
-        self.dialogs.push(Dialog::new("Still running", format!("{} {verb} still running. Close Vessel anyway? They keep running; playtime is counted up to now.", names.join(", ")))
+        let mut text = String::new();
+        if !running.is_empty() {
+            let names: Vec<String> = running.iter().filter_map(|i| store::get_entry(i).map(|e| e.name)).collect();
+            let verb = if running.len() == 1 { "is" } else { "are" };
+            text = format!("{} {verb} still running. Close Vessel anyway? They keep running; playtime is counted up to now.", names.join(", "));
+        }
+        // (an installer was never asked about: Vessel quit, and what it installed was never added, #974)
+        if !self.installers.is_empty() {
+            let names: Vec<String> = self.installers.iter().map(|i| i.e.name.clone()).collect();
+            let (of, verb) = if names.len() == 1 { ("The installer of", "is") } else { ("The installers of", "are") };
+            let ask = if text.is_empty() { " Close Vessel anyway?" } else { "" };
+            let more = format!("{of} {} {verb} still running.{ask} Installing goes on, and Vessel asks what to add when it's opened again.", names.join(", "));
+            text = if text.is_empty() { more } else { format!("{text}\n\n{more}") };
+        }
+        self.dialogs.push(Dialog::new("Still running", text)
             .yes_no().then(|app: &mut VesselApp, ans| {
-                if ans.button == Some(1) {
-                    app.launcher.save_running();
-                    app.quit = true;
-                    if let Some(c) = app.wake.lock().unwrap().clone() {
-                        c.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
+                if ans.button == Some(1) && app.playtime_saved() {
+                    app.close_now();
                 }
             }));
     }
 
+    fn close_now(&mut self) {
+        self.quit = true;
+        if let Some(c) = self.wake.lock().unwrap().clone() {
+            c.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// before Vessel closes: what was played goes into the library (waiting for a write that's under way,
+    /// #921). When that can't be written it says so and asks; false: not closing for now (#920)
+    fn playtime_saved(&mut self) -> bool {
+        const TITLE: &str = "Playtime isn't saved";
+        let Err(why) = self.launcher.save_running() else { return true };
+        if !self.dialogs.iter().any(|d| d.title == TITLE) {
+            self.dialogs.push(Dialog::new(TITLE, format!("The time you played can't be written into your library: {}.", why.trim_end_matches('.')))
+                .info("Stay, and Vessel tries again every few seconds while it's open. Close it now, and that time isn't counted.")
+                .buttons(&[("Close anyway", Kind::Normal), ("Stay", Kind::Primary)], Some(1))
+                .then(|app: &mut VesselApp, ans| {
+                    if ans.button == Some(0) {
+                        app.close_now();
+                    }
+                }));
+        }
+        false
+    }
+
+    /// Quit in the middle of unpacking, copying, moving or deleting: Vessel stays until that's done, and can
+    /// quit by itself then. (It quit at once, and half a game was left under the game's name, #973)
+    fn ask_quit_working(&mut self) {
+        const TITLE: &str = "Still working";
+        if self.dialogs.iter().any(|d| d.title == TITLE) {
+            return;
+        }
+        let mut doing: Vec<String> = self.tasks.iter().map(|t| t.text.clone()).collect();
+        match self.archive_queue.len() {
+            0 => {}
+            1 => doing.push("1 more archive waits to be unpacked.".into()),
+            n => doing.push(format!("{n} more archives wait to be unpacked.")),
+        }
+        self.dialogs.push(Dialog::new(TITLE, doing.join("\n"))
+            .info("Quitting now would leave it half done, so Vessel stays open until it's finished. It can quit by itself then.")
+            .buttons(&[("Keep it open", Kind::Normal), ("Quit when it's done", Kind::Primary)], Some(1))
+            .then(|app: &mut VesselApp, ans| app.quit_when_done = ans.button == Some(1)));
+    }
+
     /// starts a fresh Vessel (the updated AppImage) and quits this one
     fn restart_vessel(&mut self, ctx: &egui::Context) {
-        crate::instance::close();
-        let cmd = shortcuts::self_command();
+        // (not in the middle of unpacking or copying, #973)
+        if self.working() {
+            self.warn("Not restarted yet", "Vessel is still unpacking or copying. Quit it when that's done and start it again to use the new version.");
+            return;
+        }
+        self.restart_as(ctx, &shortcuts::self_command());
+    }
+
+    fn restart_as(&mut self, ctx: &egui::Context, cmd: &[String]) {
+        // (the new one would find this one else, and hand over to it)
+        let place = crate::instance::step_aside();
         let env: runners::Env = std::env::vars().collect();
-        if runners::detach(&cmd, &env).is_ok() {
-            self.launcher.save_running();
+        let failed = match runners::detach(cmd, &env) {
+            Ok(child) => crate::instance::wait_for_next(child),
+            Err(e) => Some(e.to_string()),
+        };
+        let Some(why) = failed else {
+            place.leave();
+            // (the new one is up already: this one can't stay to try again, so it's said at least, #920)
+            if let Err(e) = self.launcher.save_running() {
+                eprintln!("vessel: playtime wasn't saved before restarting: {e}");
+                runners::notify("Playtime isn't saved", &format!("The time played up to Vessel's restart couldn't be written into your library: {e}."));
+            }
             self.quit = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
+            return;
+        };
+        place.back();
+        self.dialogs.push(Dialog::new("Vessel couldn't restart", format!("The new one didn't start: {}.", why.trim_end_matches('.')))
+            .info("This one goes on as it was, with everything in it. Quit it and start Vessel yourself to use the new one."));
     }
 }
 
@@ -2112,6 +2434,74 @@ fn installer_failed(ended: &std::io::Result<Option<std::process::ExitStatus>>) -
         Ok(None) => None,
         Err(e) => Some(format!("can't be followed any more ({e})")),
     }
+}
+
+/// a moved folder left files where they were (files::move_folder)
+fn stayed_behind(from: &str, to: &str, left: &[String]) -> Dialog<VesselApp> {
+    let more = left.len().saturating_sub(8);
+    let names: Vec<&str> = left.iter().take(8).map(|p| p.strip_prefix(&format!("{from}/")).unwrap_or(p)).collect();
+    let list = names.join("\n") + &if more > 0 { format!("\nand {more} more") } else { String::new() };
+    Dialog::new("Some files stayed where they were", format!("{} was copied to {to}, but these are still in {from}:\n\n{list}", basename(from)))
+        .info("They kept changing while they were being moved, or couldn't be deleted. Where one changed, the one that stayed is the newer: close what writes there, then copy it over if you need it.")
+}
+
+/// the entries' names, to pick one of. Two with the same name have what runs them too, and the part of their
+/// program's path (or their prefix's) that isn't the same
+fn tell_apart(entries: &[Entry]) -> Vec<String> {
+    let fold = |e: &Entry| util::fold(e.name.trim());
+    let mut seen = std::collections::HashMap::new();
+    for e in entries {
+        *seen.entry(fold(e)).or_insert(0) += 1;
+    }
+    let mut out: Vec<String> = entries.iter().map(|e| {
+        if seen[&fold(e)] < 2 {
+            return e.name.clone();
+        }
+        let twins: Vec<&Entry> = entries.iter().filter(|x| fold(x) == fold(e)).collect();
+        let part = |of: &dyn Fn(&Entry) -> String| {
+            let all: Vec<String> = twins.iter().map(|x| of(x)).collect();
+            own_part(&of(e), &all)
+        };
+        let exe = part(&|x| x.exe.clone());
+        // (the same program twice: the prefix is what's different)
+        let own = if exe.is_empty() { part(&|x| x.prefix.clone()) } else { exe };
+        let kind = runners::runner_name(&e.runner);
+        if own.is_empty() { format!("{} · {kind}", e.name) } else { format!("{} · {kind} · {}", e.name, short(&own, 48)) }
+    }).collect();
+    // (nothing to tell them by: numbered, in the order they're shown)
+    for i in 1..out.len() {
+        let same = out[..i].iter().filter(|x| **x == out[i]).count();
+        if same > 0 {
+            out[i] = format!("{} ({})", out[i], same + 1);
+        }
+    }
+    out
+}
+
+/// a path without the folders all of these begin with ("" when they're all the same)
+fn own_part(path: &str, all: &[String]) -> String {
+    if all.iter().all(|p| p == path) {
+        return String::new();
+    }
+    let mut from = 0;
+    for (i, _) in path.match_indices('/') {
+        if all.iter().any(|p| !p.starts_with(&path[..=i])) {
+            break;
+        }
+        from = i + 1;
+    }
+    path[from..].to_string()
+}
+
+/// a text with its middle left out when it's longer than `n`
+fn short(text: &str, n: usize) -> String {
+    let c: Vec<char> = text.chars().collect();
+    if c.len() <= n {
+        return text.to_string();
+    }
+    let head = n / 2;
+    let tail = n - head - 1;
+    c[..head].iter().chain(['…'].iter()).chain(&c[c.len() - tail..]).collect()
 }
 
 /// the settings the look is made from
@@ -2192,7 +2582,8 @@ mod tests {
         let mut raw = egui::RawInput { time: Some(time), ..Default::default() };
         raw.dropped_files = files.iter().map(|f| Arc::new(Dropped(f.into())) as _).collect();
         raw.events.extend(at.map(egui::Event::PointerMoved));
-        let _ = ctx.run_ui(raw, |_| a.poll_drop(ctx));
+        // (no painter takes the frame's textures here: let go of, or a debug build stops at them)
+        ctx.run_ui(raw, |_| a.poll_drop(ctx)).textures_delta.clear();
     }
 
     fn picture(path: &str) -> String {
@@ -2379,6 +2770,229 @@ mod tests {
     }
 
     #[test]
+    fn a_game_moved_to_another_prefix_is_removed_without_harm() {
+        let h = scratch::home();
+        let (was, now) = (join(&h.dir, "pfx-a"), join(&h.dir, "pfx-b"));
+        for p in [&was, &now] {
+            scratch::put(&join(p, "pfx/save"), "progress");
+        }
+        let exe = scratch::put(&join(&h.dir, "g/g.exe"), "MZ");
+        let proton = scratch::proton(&join(&runners::proton_install_dir(), "GE-Proton11-9"));
+        let start = |a: &mut VesselApp, ctx: &egui::Context| {
+            store::put_entry(&Entry { id: "a".into(), name: "A".into(), runner: "proton".into(), exe: exe.clone(), prefix: was.clone(), ..Entry::new() }).unwrap();
+            a.reload();
+            a.play(ctx, "a");
+            // set to the other prefix while it runs
+            store::update_entry("a", |e| e.prefix = now.clone()).unwrap();
+            a.reload();
+        };
+        let (mut a, ctx) = app();
+        start(&mut a, &ctx);
+        // programs somebody started on their own, one in each prefix
+        let alone = |p: &str| std::process::Command::new("sleep").arg("60").env("WINEPREFIX", join(p, "pfx")).spawn().unwrap();
+        let (mut in_was, mut in_now) = (alone(&was), alone(&now));
+        let asked = || std::fs::read_to_string(join(&proton, "asked")).unwrap_or_default();
+        a.remove("a");
+        answer(&mut a, 1, true, 0);
+        settle(&mut a, &ctx);
+        // the game is stopped where it was started; the other prefix is in use, so nothing of it is touched
+        assert!(a.dialogs.pop().unwrap().title.contains("wasn't removed") && !a.launcher.is_running("a"));
+        assert!(matches!(in_was.try_wait(), Ok(None)) && matches!(in_now.try_wait(), Ok(None)));
+        assert!(isfile(&join(&now, "pfx/save")) && store::get_entry("a").is_some());
+        scratch::wait("its wineserver is asked", || !asked().is_empty());
+        assert!(!asked().contains("pfx-b"), "{}", asked());
+        // with that one free it goes, with the prefix it has now: the one before stays
+        in_now.kill().unwrap();
+        in_now.wait().unwrap();
+        a.remove("a");
+        answer(&mut a, 1, true, 0);
+        settle(&mut a, &ctx);
+        settle(&mut a, &ctx);
+        assert!(store::get_entry("a").is_none() && !util::lexists(&now) && isfile(&join(&was, "pfx/save")));
+        assert!(matches!(in_was.try_wait(), Ok(None)) && !asked().contains("pfx-b"));
+        in_was.kill().unwrap();
+        in_was.wait().unwrap();
+    }
+
+    /// the window with the other end of its events, hidden in the tray
+    fn in_tray() -> (VesselApp, egui::Context, std::sync::mpsc::Sender<AppEvent>) {
+        let (mut a, ctx) = app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.events = rx;
+        a.hidden = true;
+        *a.wake.lock().unwrap() = None;
+        (a, ctx, tx)
+    }
+
+    #[test]
+    fn quit_in_the_tray_asks_once() {
+        let h = scratch::home();
+        let exe = scratch::script(&join(&h.dir, "g.sh"), "exec sleep 60");
+        store::put_entry(&Entry { id: "a".into(), name: "A".into(), exe, ..Entry::new() }).unwrap();
+        let (mut a, ctx, tx) = in_tray();
+        a.do_launch(&store::get_entry("a").unwrap());
+        tx.send(AppEvent::TrayQuit).unwrap();
+        assert!(!a.wait_in_tray(), "the window opens to ask");
+        for _ in 0..3 {
+            a.poll(&ctx);
+        }
+        assert_eq!(a.dialogs.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), ["Still running"]);
+        // No: it isn't asked again
+        answer(&mut a, 0, false, 0);
+        a.poll(&ctx);
+        assert!(a.dialogs.is_empty() && !a.quit);
+        // the game ended before the window was up: nothing to ask, it quits
+        tx.send(AppEvent::TrayQuit).unwrap();
+        assert!(!a.wait_in_tray());
+        a.launcher.stop("a");
+        scratch::wait("it ends", || !a.launcher.is_running("a"));
+        a.poll(&ctx);
+        assert!(a.quit && a.dialogs.is_empty());
+        // and with nothing running it never opens
+        tx.send(AppEvent::TrayQuit).unwrap();
+        assert!(a.wait_in_tray());
+    }
+
+    #[test]
+    fn a_game_that_waits_starts_in_the_tray_too() {
+        let h = scratch::home();
+        let exe = scratch::script(&join(&h.dir, "g.sh"), "exec sleep 60");
+        for id in ["a", "b"] {
+            store::put_entry(&Entry { id: id.into(), name: id.to_uppercase(), exe: exe.clone(), ..Entry::new() }).unwrap();
+        }
+        let (mut a, ctx, tx) = in_tray();
+        let waits = |a: &mut VesselApp, ctx: &egui::Context, id: &str| {
+            a.stopping = Some((Job::start(ctx, |_| {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                Ok(String::new())
+            }), store::get_entry(id).unwrap()));
+        };
+        waits(&mut a, &ctx, "a");
+        // (the window is opened again much later than the game could start)
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            tx.send(AppEvent::TrayOpen).unwrap();
+            tx
+        });
+        assert!(!a.wait_in_tray());
+        assert!(a.launcher.is_running("a") && a.stopping.is_none(), "it was started meanwhile");
+        let tx = later.join().unwrap();
+        a.launcher.stop("a");
+        // one that was removed meanwhile isn't started
+        waits(&mut a, &ctx, "b");
+        store::remove_entry("b").unwrap();
+        tx.send(AppEvent::TrayOpen).unwrap();
+        assert!(!a.wait_in_tray());
+        scratch::wait("the work ends", || {
+            a.poll(&ctx);
+            a.stopping.is_none()
+        });
+        assert!(!a.launcher.is_running("b") && a.status.contains("isn't in your library"));
+        scratch::wait("A ends", || !a.launcher.is_running("a"));
+    }
+
+    #[test]
+    fn a_restart_that_fails_goes_on_as_before() {
+        use crate::instance::{self, Start};
+        let h = scratch::home();
+        let Start::First(Some(l)) = instance::start(&[], None) else { panic!("it's the first") };
+        let (mut a, ctx, tx) = in_tray();
+        instance::listen(l, tx, Default::default());
+        let gone = join(&h.dir, "no such Vessel");
+        let ends = scratch::script(&join(&h.dir, "broken"), "exit 3");
+        for cmd in [gone, ends] {
+            a.restart_as(&ctx, &[cmd]);
+            assert!(!a.quit && a.dialogs.pop().unwrap().title == "Vessel couldn't restart");
+            // another start, and Open with, still find this one
+            let file = scratch::put(&join(&h.dir, "x.exe"), "MZ");
+            for paths in [vec![], vec![file]] {
+                assert!(matches!(instance::start(&paths, None), Start::HandedOver));
+                assert!(matches!(a.events.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), AppEvent::Show(p) if p == paths));
+            }
+        }
+        // one that works: this one quits, and leaves the new one's place alone
+        let new = scratch::script(&join(&h.dir, "new"), &format!("echo > '{}'; exec sleep 1", instance::socket_path()));
+        a.restart_as(&ctx, &[new]);
+        instance::close();
+        assert!(a.quit && a.dialogs.is_empty() && util::lexists(&instance::socket_path()));
+        assert!(!util::listdir(&util::dirname(&instance::socket_path())).iter().any(|f| f.starts_with("vessel.sock.") && !f.ends_with(".lock")));
+    }
+
+    #[test]
+    fn a_folder_that_is_there_already_can_still_be_copied() {
+        let _h = scratch::home();
+        let (mut a, ctx) = app();
+        let games = a.s.games_root.clone();
+        let one = dirname(&scratch::put(&join(&games, "One/one.exe"), "MZ"));
+        a.import_folder(&one);
+        let d = a.dialogs.last().unwrap();
+        assert_eq!(d.buttons.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["Cancel", "Copy", "Use where it is"]);
+        assert!(d.info.contains(&join(&games, "One (2)")), "{}", d.info);
+        answer(&mut a, 1, false, 0);
+        settle(&mut a, &ctx);
+        let e = a.edit.take().or_else(|| a.edit_queue.pop()).unwrap().0.e;
+        assert_eq!(e.exe, join(&games, "One (2)/one.exe"));
+        // a copy of its own: the first one isn't changed with it
+        std::fs::write(&e.exe, "changed").unwrap();
+        assert_eq!(std::fs::read_to_string(join(&one, "one.exe")).unwrap(), "MZ");
+        // deeper in there it can be moved up too, and where to is said
+        let deep = dirname(&scratch::put(&join(&games, "More/Two/two.exe"), "MZ"));
+        a.import_folder(&deep);
+        let d = a.dialogs.last().unwrap();
+        assert!(d.buttons.len() == 4 && d.info.contains(&join(&games, "Two")), "{}", d.info);
+        answer(&mut a, 2, false, 0);
+        settle(&mut a, &ctx);
+        assert!(isfile(&join(&games, "Two/two.exe")) && !util::lexists(&deep));
+        a.edit = None;
+        a.edit_queue.clear();
+        a.import_folder(&one);
+        answer(&mut a, 2, false, 0);
+        assert_eq!(a.edit.take().unwrap().0.e.exe, join(&one, "one.exe"));
+    }
+
+    #[test]
+    fn two_of_the_same_name_can_be_told_apart() {
+        let e = |name: &str, runner: &str, exe: &str, prefix: &str| Entry { name: name.into(), runner: runner.into(), exe: exe.into(), prefix: prefix.into(), ..Entry::new() };
+        let names = tell_apart(&[e("Quest", "proton", "/g/Quest GOG/bin/q.exe", ""), e("Other", "native", "/g/o", ""), e("quest ", "wine", "/g/Quest Demo/bin/q.exe", "")]);
+        assert_eq!(names, ["Quest · Proton · Quest GOG/bin/q.exe", "Other", "quest  · Wine · Quest Demo/bin/q.exe"]);
+        // the same program in two prefixes, and nothing at all that's different
+        let twins = [e("Q", "proton", "/g/q.exe", "/p/one"), e("Q", "proton", "/g/q.exe", "/p/two"), e("Q", "proton", "/g/q.exe", "/p/two")];
+        assert_eq!(tell_apart(&twins), ["Q · Proton · one", "Q · Proton · two", "Q · Proton · two (2)"]);
+        assert_eq!(tell_apart(&twins[1..]), ["Q · Proton", "Q · Proton (2)"]);
+        assert_eq!(short("0123456789", 5), "01…89");
+    }
+
+    #[test]
+    fn the_search_finds_greek_titles() {
+        let _h = scratch::home();
+        game("a", "ΑΡΧΑΙΟΣ ΔΡΟΜΟΣ");
+        game("b", "Hades");
+        let (mut a, _ctx) = app();
+        a.s.tab = "library".into();
+        for (typed, n) in [("δρομοσ", 1), ("αρχαιοσ", 1), ("ΔΡΌ", 0), ("HADES", 1), ("", 2)] {
+            a.search = typed.into();
+            assert_eq!(a.visible_entries().len(), n, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_shortcut_that_cannot_go_is_said() {
+        let _h = scratch::home();
+        let e = game("a", "A");
+        let (mut a, _ctx) = app();
+        shortcuts::make_shortcut(&e, true).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m| std::fs::set_permissions(shortcuts::desktop_dir(), std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        a.toggle_shortcut("a", true);
+        mode(0o700);
+        let d = a.dialogs.pop().unwrap();
+        assert!(d.title == "A is still on the desktop" && d.text.contains("A.desktop") && shortcuts::has_shortcut(&e, true));
+        a.toggle_shortcut("a", true);
+        assert!(a.dialogs.is_empty() && a.status.starts_with("Removed A") && !shortcuts::has_shortcut(&e, true));
+    }
+
+    #[test]
     fn a_shared_prefix_names_the_game_that_runs() {
         let h = scratch::home();
         let exe = scratch::put(&join(&h.dir, "g/g.exe"), "MZ");
@@ -2440,6 +3054,191 @@ mod tests {
         assert_eq!(a.dialogs.len(), 1);
         answer(&mut a, 2, false, 0);
         assert!(a.library_error.is_none() && a.entries.len() == 1);
+    }
+
+    /// something being copied, until it's told to end
+    fn copying(a: &mut VesselApp, ctx: &egui::Context) -> std::sync::mpsc::Sender<()> {
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        a.run_task(ctx, "Copying One to its place…".into(), move |_| {
+            let _ = wait.recv();
+            Ok(String::new())
+        }, |_, _| {});
+        done
+    }
+
+    #[test]
+    fn quitting_waits_for_what_is_being_copied() {
+        let h = scratch::home();
+        let (mut a, ctx) = app();
+        let done = copying(&mut a, &ctx);
+        a.quit_vessel(&ctx);
+        a.quit_vessel(&ctx);
+        assert!(!a.quit && a.dialogs.len() == 1 && a.dialogs[0].title == "Still working" && a.dialogs[0].text.contains("Copying One"));
+        // "Keep it open": it stays
+        answer(&mut a, 0, false, 0);
+        a.poll(&ctx);
+        assert!(!a.quit && !a.quit_when_done);
+        // "Quit when it's done": not before that, and then by itself
+        a.quit_vessel(&ctx);
+        answer(&mut a, 1, false, 0);
+        a.poll(&ctx);
+        assert!(!a.quit && a.quit_when_done && a.tasks.len() == 1);
+        done.send(()).unwrap();
+        settle(&mut a, &ctx);
+        assert!(a.quit);
+        // a copy that ends with something to ask (the game, to be added): Vessel stays for that
+        a.quit = false;
+        let two = dirname(&scratch::put(&join(&h.dir, "Two/two.exe"), "MZ"));
+        a.import_folder(&two);
+        answer(&mut a, 1, false, 0);
+        a.quit_vessel(&ctx);
+        answer(&mut a, 1, false, 0);
+        settle(&mut a, &ctx);
+        a.poll(&ctx);
+        assert!(!a.quit && !a.quit_when_done && a.edit.is_some() && isfile(&join(&a.s.games_root, "Two/two.exe")));
+        // Quit in the tray in the middle of it: the window opens to ask
+        let (mut a, ctx, tx) = in_tray();
+        let done = copying(&mut a, &ctx);
+        tx.send(AppEvent::TrayQuit).unwrap();
+        assert!(!a.wait_in_tray());
+        a.poll(&ctx);
+        assert_eq!(a.dialogs.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), ["Still working"]);
+        // "Quit when it's done", and hidden again: it ends there once the copy is over
+        answer(&mut a, 1, false, 0);
+        done.send(()).unwrap();
+        assert!(a.wait_in_tray());
+    }
+
+    #[test]
+    fn an_installer_is_asked_about_and_found_again() {
+        let h = scratch::home();
+        let exe = scratch::put(&join(&h.dir, "g/setup.exe"), "MZ");
+        let proton = scratch::proton(&join(&runners::proton_install_dir(), "GE-Proton11-9"));
+        // (it installs a game, and goes on until it's told to end, or half a minute at most)
+        let end = join(&h.dir, "end");
+        scratch::script(&join(&proton, "proton"), &format!(
+            "d=\"$STEAM_COMPAT_DATA_PATH/pfx/drive_c/Game\"; /bin/mkdir -p \"$d\"; echo > \"$d/game.exe\"; i=0; while [ ! -e '{end}' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done"));
+        let (mut a, ctx) = app();
+        a.run_installer(&Install::new(&exe, "Thing", &a.s));
+        assert_eq!(a.installers.len(), 1);
+        // quitting asks about it
+        a.quit_vessel(&ctx);
+        assert!(!a.quit && a.dialogs.len() == 1 && a.dialogs[0].title == "Still running" && a.dialogs[0].text.starts_with("The installer of Thing is still running"), "{}", a.dialogs[0].text);
+        answer(&mut a, 1, false, 0);
+        assert!(a.quit);
+        // Vessel is opened again while it still installs: it's followed again
+        let (mut b, _ctx) = app();
+        assert!(b.installers.len() == 1 && b.installers[0].child.is_none());
+        scratch::wait("it runs", || !runners::prefix_procs(&b.installers[0].e, &b.s).is_empty());
+        b.poll_installers();
+        assert!(b.installers.len() == 1 && b.edit.is_none(), "it still runs");
+        // and once it's over, what it installed is there to be added
+        std::fs::write(&end, "").unwrap();
+        scratch::wait("the installer ends", || {
+            b.installers.iter_mut().for_each(|i| i.checked = 0.0);
+            b.poll_installers();
+            b.installers.is_empty()
+        });
+        let e = b.edit.take().unwrap().0.e;
+        assert!(e.name == "Thing" && e.exe.ends_with("Game/game.exe"), "{e:?}");
+        // asked once: the next Vessel knows of none
+        let (c, _ctx) = app();
+        assert!(c.installers.is_empty() && !util::exists(&installing_file()));
+        drop(a);
+    }
+
+    #[test]
+    fn archives_go_on_unpacking_in_the_tray() {
+        let h = scratch::home();
+        scratch::put(&join(&h.dir, "d0/game.exe"), "MZ");
+        let tar = join(&h.dir, "a0.tar.gz");
+        assert!(std::process::Command::new("tar").args(["-czf", &tar, "-C", &h.dir, "d0"]).status().unwrap().success());
+        let archives: Vec<String> = (0..4).map(|i| {
+            let to = join(&h.dir, &format!("a{i}.tar.gz"));
+            if to != tar {
+                std::fs::copy(&tar, &to).unwrap();
+            }
+            to
+        }).collect();
+        let (mut a, ctx, tx) = in_tray();
+        a.import_paths(&ctx, archives);
+        assert!(a.tasks.len() == UNPACK_AT_ONCE && a.archive_queue.len() == 2);
+        // nobody opens the window until all four are unpacked (or, as it was, never: then after a while)
+        let games = a.s.games_root.clone();
+        let unpacked = move || util::listdir(&games).iter().filter(|d| isfile(&join(&join(&games, d), "game.exe"))).count();
+        let seen = unpacked.clone();
+        let opener = std::thread::spawn(move || {
+            for _ in 0..500 {
+                if seen() == 4 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            tx.send(AppEvent::TrayOpen).unwrap();
+            tx
+        });
+        assert!(!a.wait_in_tray());
+        let _tx = opener.join().unwrap();
+        assert!(a.archive_queue.is_empty() && unpacked() == 4, "the ones that waited were unpacked in the tray");
+        // what they have to ask waited for the window
+        settle(&mut a, &ctx);
+        assert_eq!(a.edit_queue.len() + a.edit.iter().count(), 4);
+    }
+
+    #[test]
+    fn a_removed_game_takes_its_pictures_along() {
+        let _h = scratch::home();
+        let (e, f) = (game("a", "A"), game("b", "B"));
+        let (mut a, ctx) = app();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 60.0));
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            for e in [&e, &f] {
+                a.pics.paint(ui, e, rect, Shape::Cover, false, 4.0, Color32::BLACK);
+            }
+        });
+        // (nothing draws here: the textures made are let go of, as a painter would take them)
+        out.textures_delta.clear();
+        assert_eq!((a.pics.held("a"), a.pics.held("b")), (1, 1));
+        a.remove("a");
+        answer(&mut a, 1, false, 0);
+        assert_eq!((a.pics.held("a"), a.pics.held("b")), (0, 1));
+        // one that went without this window (another Vessel took it out): gone with the next look at the list
+        store::remove_entry("b").unwrap();
+        a.reload();
+        assert_eq!(a.pics.held("b"), 0);
+    }
+
+    #[test]
+    fn a_long_log_says_what_is_left_out() {
+        let h = scratch::home();
+        let (mut a, _ctx) = app();
+        let path = join(&store::logs_dir(), "g.log");
+        let lines: String = (0..50_000).map(|i| format!("line {i:05}\n")).collect();
+        scratch::put(&path, &format!("# when\n# what\n# in where\n\n{lines}"));
+        // (read on a thread of its own, not by the window)
+        let read = |a: &mut VesselApp| {
+            a.open_log("Game", "g");
+            assert!(a.log.as_ref().unwrap().job.is_some());
+            scratch::wait("it's read", || {
+                let v = a.log.as_mut().unwrap();
+                if let Some(r) = v.job.as_mut().and_then(|j| j.poll()) {
+                    v.set(r);
+                }
+                v.job.is_none()
+            });
+        };
+        read(&mut a);
+        let v = a.log.as_ref().unwrap();
+        // its start (what was run, and where) and its end, with what's between them named
+        assert!(v.note.starts_with("Only the end of this long log is shown") && v.note.contains("Open file has all of it"), "{}", v.note);
+        assert!(v.text.starts_with("# when\n# what\n# in where\n\n[… ") && v.text.ends_with("line 49999\n"));
+        assert!(v.text.len() < LOG_SHOWN as usize + 200);
+        // a short one is all there, with nothing said about it
+        scratch::put(&path, "# when\n\nshort\n");
+        read(&mut a);
+        let v = a.log.as_ref().unwrap();
+        assert!(v.note.is_empty() && v.text == "# when\n\nshort\n");
+        drop(h);
     }
 }
 

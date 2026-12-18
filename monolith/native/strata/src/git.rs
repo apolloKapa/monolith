@@ -77,7 +77,7 @@ pub fn git(dir: &Path) -> Command {
 /// which runs its filters (and its fsmonitor): code run by opening a folder. Strata leaves it alone:
 /// no badges, no git menu. (Reading the settings runs nothing.)
 pub fn risky(root: &Path) -> bool {
-    let Ok(out) = git(root).args(["config", "--list", "--includes", "--show-scope"]).stderr(Stdio::null()).output() else { return true };
+    let Some(out) = crate::util::output_within(git(root).args(["config", "--list", "--includes", "--show-scope"]).stderr(Stdio::null()), std::time::Duration::from_secs(10)) else { return true };
     if !out.status.success() {
         return true;
     }
@@ -108,7 +108,7 @@ fn risky_settings(listed: &str) -> bool {
 /// the repo a folder is in, with what changed (None: not in one, no git, or one whose settings run
 /// programs: risky)
 pub fn read(dir: &Path) -> Option<Repo> {
-    let out = git(dir).args(["rev-parse", "--show-toplevel"]).stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
+    let out = crate::util::output_within(git(dir).args(["rev-parse", "--show-toplevel"]).stderr(Stdio::null()), std::time::Duration::from_secs(10)).filter(|o| o.status.success())?;
     // (its name as it is, only the line's end off: "project " was read as "project", and its
     // neighbour got the commands (#804))
     let root = PathBuf::from(bytes(out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout)));
@@ -119,7 +119,10 @@ pub fn read(dir: &Path) -> Option<Repo> {
     if risky(&root) {
         return None;
     }
-    let st = git(&root).args(["status", "--porcelain=v1", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=all"]).stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
+    let mut st = git(&root);
+    st.args(["status", "--porcelain=v1", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=all"]).stderr(Stdio::null());
+    // (the badges: a repository that never answers (a dead network drive) isn't waited for for ever)
+    let st = crate::util::output_within(&mut st, std::time::Duration::from_secs(30)).filter(|o| o.status.success())?;
     Some(parse(&root, &st.stdout))
 }
 

@@ -313,7 +313,7 @@ pub fn what_is_on(at: &std::path::Path) -> Option<On> {
 
 fn notify(title: &str, body: &str) {
     if util::has("notify-send") {
-        let _ = std::process::Command::new("notify-send").args(["-a", "Strata", "-i", "drive-removable-media", title, body]).stdin(std::process::Stdio::null()).status();
+        let _ = crate::util::status_within(std::process::Command::new("notify-send").args(["-a", "Strata", "-i", "drive-removable-media", title, body]).stdin(std::process::Stdio::null()), std::time::Duration::from_secs(5));
     }
 }
 

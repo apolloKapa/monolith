@@ -129,7 +129,7 @@ pub fn clock(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     let dy = seg_y - u * 0.04 - dl;
     let d = crate::wfaces::today();
     let mut cx = bx;
-    for ch in crate::wfaces::DAYS[d.wday][..3].to_uppercase().chars() { let mut b = [0u8; 4]; cx = p.text_k(pm, ch.encode_utf8(&mut b), cx, dy + dl / 2.0, dpx, hot, bold) + u * 0.015; }
+    for ch in crate::wfaces::day3(d.wday).to_uppercase().chars() { let mut b = [0u8; 4]; cx = p.text_k(pm, ch.encode_utf8(&mut b), cx, dy + dl / 2.0, dpx, hot, bold) + u * 0.015; }
     cx = p.text_k(pm, "//", cx - u * 0.015 + u * 0.04, dy + dl / 2.0, dpx, alpha(edge, 0.5), bold) + u * 0.04;
     for ch in format!("{:02}.{:02}.{}", d.mday, d.mon + 1, d.year).chars() { let mut b = [0u8; 4]; cx = p.text_k(pm, ch.encode_utf8(&mut b), cx, dy + dl / 2.0, dpx, alpha(edge, 0.95), semi) + u * 0.015; }
     // the time between them, as big as fits, the seconds small after it
@@ -232,8 +232,8 @@ pub fn date(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now
     let x = cd.x + dw + cd.u * 0.06;
     let (h1, h2, sp) = (cd.u * 0.2, cd.u * 0.15, cd.u * 0.03);
     let top = cd.y + dh / 2.0 - (h1 + sp + h2) / 2.0;
-    text(p, pm, &cd, &crate::wfaces::DAYS[d.wday].to_uppercase(), x, top, cd.x + cd.w - x, h1, cd.neon, cd.bold, false, 0);
-    text(p, pm, &cd, &format!("{} {}", crate::wfaces::MONTHS[d.mon], d.year).to_uppercase(), x, top + h1 + sp, cd.x + cd.w - x, h2, cd.dim, cd.semi, false, 0);
+    text(p, pm, &cd, &crate::wfaces::day(d.wday).to_uppercase(), x, top, cd.x + cd.w - x, h1, cd.neon, cd.bold, false, 0);
+    text(p, pm, &cd, &format!("{} {}", crate::wfaces::month(d.mon), d.year).to_uppercase(), x, top + h1 + sp, cd.x + cd.w - x, h2, cd.dim, cd.semi, false, 0);
     let (bh, gap) = ((cd.u * 0.035).max(3.0 * s), cd.u * 0.02);
     let bw = (cd.w - gap * 6.0) / 7.0;
     for i in 0..7 { Painter::pill_plain(pm, cd.x + i as f32 * (bw + gap), cd.y + cd.h - bh, bw, bh, 0.0, if i == (d.wday + 6) % 7 { cd.neon } else { alpha(cd.edge, 0.2) }); }
@@ -287,7 +287,7 @@ pub fn visualizer(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
 
 pub fn calendar(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
     let d = crate::wfaces::today();
-    let cd = card(p, pm, w, h, s, n, &format!("{} {}", crate::wfaces::MONTHS[d.mon], d.year));
+    let cd = card(p, pm, w, h, s, n, &format!("{} {}", crate::wfaces::month(d.mon), d.year));
     let first = ((d.wday + 7 - ((d.mday as usize - 1) % 7)) % 7 + 6) % 7;
     let days = match d.mon { 1 => if (d.year % 4 == 0 && d.year % 100 != 0) || d.year % 400 == 0 { 29 } else { 28 }, 3 | 5 | 8 | 10 => 30, _ => 31 };
     let (cw, ch) = (cd.w / 7.0, cd.h / 7.0);

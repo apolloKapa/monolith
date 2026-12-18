@@ -257,6 +257,14 @@ pub struct Wm {
     /// X11 windows just mapped, and when: one whose hints say "dialog" only after it showed
     /// (GTK sets its fixed size then) still floats if they come within a moment
     pub x11_new: HashMap<u64, Instant>,
+    /// the little windows a game keeps round its own by itself, and the window each is kept round
+    /// (sats.rs): not the layout's
+    pub sats: Vec<(WindowElement, u64)>,
+    /// when a dragged X11 window was last told its place
+    pub x11_told: Instant,
+    /// where an X11 window last asked to be (the layout places it; used if it turns out to be one
+    /// of those)
+    pub asked_at: HashMap<u64, Point<i32, Logical>>,
     /// windows changing size: from what to what
     pub sizing: HashMap<u64, SizeAnim>,
     /// each window's size when last seen (a change starts `sizing`)
@@ -335,8 +343,8 @@ pub struct Wm {
     pub kb_layout: u32,
     /// the screens turned off (dpms-off): nothing drawn till a key or the mouse turns them on
     pub screens_off: bool,
-    /// each window's title as last looked at (wm_title_seen)
-    pub titles_seen: HashMap<u64, String>,
+    /// each window's title and app name as last looked at (wm_title_seen)
+    pub titles_seen: HashMap<u64, (String, String)>,
     pub look: Look,
     pub active_color: [f32; 4],
     pub inactive_color: [f32; 4],
@@ -385,6 +393,9 @@ impl Wm {
             anims: HashMap::new(),
             opening: HashMap::new(),
             x11_new: HashMap::new(),
+            sats: Vec::new(),
+            x11_told: Instant::now(),
+            asked_at: HashMap::new(),
             sizing: HashMap::new(),
             sizes: HashMap::new(),
             leaving: Default::default(),
@@ -491,8 +502,7 @@ impl Wm {
     /// was minimised since (then the first one shown). Focusing a minimised one brings it back,
     /// and crossing to a screen did that to one you'd put away (#10)
     pub fn shown_focus(&self, s: usize) -> Option<u64> {
-        let ws = self.screens.get(s)?.ws();
-        ws.focus.filter(|f| ws.get(*f).is_some_and(|w| !w.minimized)).or_else(|| ws.wins.iter().find(|w| !w.minimized).map(|w| w.id))
+        self.screens.get(s)?.ws().shown_focus()
     }
 
     pub fn find(&self, id: u64) -> Option<(usize, usize, usize)> {
@@ -747,11 +757,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             .space
             .element_under(p)
             .map(|(e, _)| (win_id(e), self.space.element_bbox(e)))
-            .and_then(|(i, b)| b.map(|b| (i, b)))
+            // (its tile, which is what's split: the window's own box is another shape by a border,
+            // and a square one was taken the other way than it's split (#912))
+            .and_then(|(i, b)| self.wm.places.get(&self.wm.screens[s].name).and_then(|l| l.iter().find(|x| x.id == i)).map(|x| x.rect).or(b).map(|b| (i, b)))
             .filter(|(i, _)| self.wm.screens[s].ws().get(*i).is_some_and(|x| !x.floating && !x.minimized));
         let split_at = under.map(|(i, b)| {
             let c = b.loc.to_f64() + b.size.to_f64().downscale(2.0).to_point();
-            (i, if b.size.w > b.size.h { p.x < c.x } else { p.y < c.y })
+            (i, if layout::wide(b.size) { p.x < c.x } else { p.y < c.y })
         });
         let prev_focus = self.wm.screens[s].ws().focus;
         let ws = self.wm.screens[s].ws_mut();
@@ -769,6 +781,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             if g.w > 1 && g.h > 1 {
                 win.natural = g;
             }
+            self.wm.asked_at.insert(id, x.geometry().loc);
+            // (kept over the others: over the tiles, not one of them)
+            win.floating |= x.is_above();
         }
         if self.wm.desk.on {
             crate::desk::desk_new(&mut win);
@@ -808,7 +823,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // shows it, asking for you, till it's clicked)
             self.wm.screen = screen_was;
             self.wm.stack.retain(|x| *x != id);
-            let under = self.wm.focused.and_then(|f| self.wm.stack.iter().position(|x| *x == f)).unwrap_or(self.wm.stack.len());
+            // (one the app in front opened itself: over it, not behind it, the keys still its own)
+            let over = self.wm.focused.and_then(|f| self.wm.windows.get(&f)).is_some_and(|f| kin_of(&w, f)) as usize;
+            let under = self.wm.focused.and_then(|f| self.wm.stack.iter().position(|x| *x == f)).map_or(self.wm.stack.len(), |i| i + over);
             self.wm.stack.insert(under, id);
             self.wm.attention.retain(|x| *x != id);
             self.wm.attention.push(id);
@@ -833,6 +850,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     ///   Qt and the browsers do for a window you opened with a key or a menu).
     /// Settings → Desktop → "New windows take the focus" (desktop.newWindows = "focus") turns it off.
     fn new_window_takes_keys(&mut self, w: &WindowElement) -> bool {
+        // (a game's own window over its picture (sats.rs), in any mode: the game keeps the keys)
+        #[cfg(feature = "xwayland")]
+        if let Some(x) = w.0.x11_surface().filter(|x| crate::sats::floats_free(x)) {
+            let main = self.sat_main(x);
+            if main.is_some() && main == self.wm.focused {
+                return false;
+            }
+        }
         if !self.wm.desk.on || self.wm.desk.new_focus_always {
             return true;
         }
@@ -942,6 +967,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.wm.anims.remove(&id);
         self.wm.opening.remove(&id);
         self.wm.x11_new.remove(&id);
+        self.wm.asked_at.remove(&id);
         self.wm.sizing.remove(&id);
         self.wm.sizes.remove(&id);
         self.wm.leaving.remove(&id);
@@ -953,6 +979,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.wm.pulse.remove(&id);
         self.wm.sending.remove(&id);
         self.wm.titles_seen.remove(&id);
+        // (one closed before it was ever focused stayed in the list for good: every such window
+        // one more number to look through at each status (#929))
+        self.wm.attention.retain(|x| *x != id);
         self.wm.newcomers.retain(|x| x.0 != id);
         if self.wm.pulled.is_some_and(|p| p.id == id) { self.wm.pulled = None; }
         self.wm.stack.retain(|x| *x != id);
@@ -965,8 +994,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 // (the one beside it, as Umbriel and Hyprland do: the nearest shown one on the left,
                 // else the first shown; a minimised one beside it was brought back (#9))
                 ws.focus = ws.wins[..i].iter().rev().find(|w| !w.minimized).or_else(|| ws.wins.iter().find(|w| !w.minimized)).map(|w| w.id);
+                // (a fullscreen window's dialog closed: the keys back to it, not to a window
+                // behind it that happens to be beside the dialog (#964))
+                let f = self.full_first(s, k, self.wm.screens[s].wss[k].focus);
+                self.wm.screens[s].wss[k].focus = f;
                 if here {
-                    next = ws.focus;
+                    next = f;
                 }
             }
         }
@@ -1056,8 +1089,6 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             self.wm.places.insert(o.name(), places);
         }
-        #[cfg(feature = "xwayland")]
-        self.menus_over_full();
         for w in self.space.elements().cloned().collect::<Vec<_>>() {
             let id = win_id(&w);
             // (X11's menus and tooltips aren't the layout's: left where they are)
@@ -1066,6 +1097,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 self.space.unmap_elem(&w);
                 self.wm.anims.remove(&id);
             }
+        }
+        #[cfg(feature = "xwayland")]
+        {
+            self.sats_sync();
+            self.menus_over_full();
         }
         self.wm.ipc_dirty = true;
     }
@@ -1251,7 +1287,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// the windows raised in the order they should stand in (tiles under floating ones, the
     /// focused one in front in Drift)
     pub(crate) fn restack(&mut self) {
-        let mut order: Vec<(bool, usize, WindowElement)> = Vec::new();
+        let mut order: Vec<(u8, usize, WindowElement)> = Vec::new();
         for w in self.space.elements() {
             let id = win_id(w);
             let above = self.wm.win(id).is_some_and(|x| x.fullscreen || (self.wm.mode != Mode::Drift && x.floating));
@@ -1259,8 +1295,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // (an X11 menu or tooltip, not the layout's: over everything, as it was mapped. It
             // went to the bottom, behind the floating window it belongs to (#530))
             let loose = !self.wm.windows.contains_key(&id);
-            let pos = if dragged || loose { usize::MAX } else { self.wm.stack.iter().position(|x| *x == id).unwrap_or(0) };
-            order.push((above || dragged || loose, pos, w.clone()));
+            let top = dragged || loose;
+            // (one that asked to be kept over the others, and a game's own little windows: over
+            // every ordinary one, its menus over them)
+            #[cfg(feature = "xwayland")]
+            let kept = !w.0.x11_surface().is_some_and(|x| x.is_override_redirect()) && w.0.x11_surface().is_some_and(|x| x.is_above());
+            #[cfg(not(feature = "xwayland"))]
+            let kept = false;
+            let pos = if top { usize::MAX } else { self.wm.stack.iter().position(|x| *x == id).unwrap_or(0) };
+            order.push((if kept { 2 } else if top { 3 } else { above as u8 }, pos, w.clone()));
         }
         order.sort_by_key(|o| (o.0, o.1));
         for (_, _, w) in order {
@@ -1442,6 +1485,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
         self.wm.pointer_on = Some(name.clone());
         let Some(s) = self.wm.screens.iter().position(|x| x.name == name) else { return };
+        // (the shell told, back on the keys' own screen too: it went on taking the pointer to be on
+        // the other one, and its menus opened there)
+        self.wm.ipc_dirty = true;
         if s == self.wm.screen {
             return;
         }
@@ -1818,11 +1864,17 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let Some(f) = focused else { return Ok(()) };
                 let places = self.places_here();
                 let order = self.wm.screens[s].wss[k].tiled_ids(self.wm.mode);
-                match layout::neighbour(&places, f, dir, self.wm.mode, &order) {
+                let zoom = self.wm.screens[s].wss[k].shown_zoom();
+                match layout::neighbour(&places, f, dir, self.wm.mode, &order, zoom) {
                     // (Canvas: one out of view is glided to as well; typing went to a window
                     // you couldn't see (#357))
-                    Some(n) if self.wm.mode == Mode::Drift => self.focus_reveal(n),
-                    Some(n) => self.wm_focus(Some(n)),
+                    // (and a fullscreen window over it makes way, as for the taskbar and Alt+Tab:
+                    // the keys went to the window beside it, behind it and unseen (#964))
+                    Some(n) if self.wm.mode == Mode::Drift => self.window_forward(n),
+                    Some(n) => {
+                        self.fullscreen_gives_way(n);
+                        self.wm_focus(Some(n))
+                    }
                     // (none that way in the strip: the next screen's, as Umbriel does)
                     None => self.focus_screen_toward(dir),
                 }
@@ -1832,7 +1884,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let Some(f) = focused else { return Ok(()) };
                 let places = self.places_here();
                 let mode = self.wm.mode;
-                layout::move_window(&mut self.wm.screens[s].wss[k], mode, &places, f, dir);
+                let name = self.wm.screens[s].name.clone();
+                let room = self.space.outputs().find(|o| o.name() == name).and_then(|o| areas(&self.space, o)).map_or(Size::from((i32::MAX / 4, i32::MAX / 4)), |a| a.0.size);
+                let ws = &mut self.wm.screens[s].wss[k];
+                // (moved off its half of the desktop, it isn't on it any more, as when it's dragged:
+                // the next change of the bar's height put it back (#865))
+                if let Some(x) = ws.get_mut(f).filter(|x| x.floating && x.maxed.is_none()) {
+                    x.desk_snapped = None;
+                }
+                layout::move_window(ws, mode, &places, f, dir, room);
                 self.relayout();
             }
             "workspace" | "workspace-switch" => {
@@ -1868,7 +1928,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     sc.wss[to].focus = Some(w.id);
                     sc.wss[to].wins.push(w);
                 }
-                let next = self.wm.screens[s].wss[k].focus;
+                // (a fullscreen window still shown here: that one, not one behind it (#964))
+                let next = self.full_first(s, k, self.wm.screens[s].wss[k].focus);
+                self.wm.screens[s].wss[k].focus = next;
                 if let Some((w, at)) = was.filter(|_| self.wm.ws_ms > 0) {
                     let name = self.wm.screens[s].name.clone();
                     let h = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| self.space.output_geometry(&o)).map_or(1080, |g| g.size.h);
@@ -2014,6 +2076,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
                 if self.wm.focused == Some(id) {
                     let next = self.wm.screens[s].wss[k].wins.iter().find(|w| !w.minimized).map(|w| w.id);
+                    // (a fullscreen window still shown: that one, not one behind it (#964))
+                    let next = self.full_first(s, k, next);
                     self.relayout();
                     self.wm_focus(next);
                 } else {
@@ -2021,56 +2085,64 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
             }
             "workspace-toggle-show-desktop" | "show-desktop" => {
-                let ws = &mut self.wm.screens[s].wss[k];
-                // (the ones still put away by it: closed or brought back since, they're out of its
-                // list; a list of only closed ones restored nothing and left new windows up (#242))
-                let wins = &ws.wins;
-                ws.hidden_by_desktop.retain(|id| wins.iter().any(|w| w.id == *id && w.minimized));
-                if ws.hidden_by_desktop.is_empty() {
-                    let ids: Vec<u64> = ws.wins.iter().filter(|w| !w.minimized).map(|w| w.id).collect();
-                    for w in ws.wins.iter_mut() {
-                        w.minimized = true;
-                    }
-                    ws.hidden_by_desktop = ids;
+                // (what is put away and brought back: layout.rs show_desktop)
+                if self.wm.screens[s].wss[k].show_desktop() {
+                    // (the keys to one that is shown now. The one that had them closed meanwhile:
+                    // none got them till a window was clicked (#965). It was brought back and
+                    // minimised by hand since: focusing it brought it back with the rest (#966))
+                    let f = self.wm.screens[s].wss[k].shown_focus();
+                    self.relayout();
+                    let f = self.full_first(s, k, f);
+                    self.wm_focus(f);
+                } else {
                     self.relayout();
                     self.wm_focus(None);
-                } else {
-                    let ids = std::mem::take(&mut ws.hidden_by_desktop);
-                    for w in ws.wins.iter_mut().filter(|w| ids.contains(&w.id)) {
-                        w.minimized = false;
-                    }
-                    let f = ws.focus;
-                    self.relayout();
-                    self.wm_focus(f);
                 }
             }
             "reload-config" => {
                 // (a file that can't be read now: the settings in use kept, and why said)
-                let c = config::load_checked().map_err(|e| {
+                // (each file read once, so what was checked is what's used (#1006))
+                let (mut c, bad) = config::load_checked(&self.wm.config).map_err(|e| {
                     tracing::warn!("reload-config: {e}; the settings in use are kept");
                     format!("not reloaded: {e}")
                 })?;
+                // (a file beside config.toml that's there but unreadable: what it last gave goes
+                // on, the rest is reloaded, and the file is named in the answer (#1007))
+                let mut trouble: Vec<String> = bad.into_iter().map(|b| format!("{b}; what this file last set is kept")).collect();
                 let before = self.wm.mode;
                 // (mice and touchpads: Settings' speed and acceleration now, not at the next plug-in)
                 self.backend_data.pointer_settings(&c.input);
                 // (the keyboard's layouts, variants and options: in use now, not only when the
                 // keyboard was first made at the start (#49))
-                let (old, new) = (&self.wm.config.input, &c.input);
-                if (&old.layout, &old.variant, &old.options) != (&new.layout, &new.variant, &new.options) {
-                    let (layout, variant) = (new.layout.clone().unwrap_or_default(), new.variant.clone().unwrap_or_default());
-                    let xkb = smithay::input::keyboard::XkbConfig { layout: &layout, variant: &variant, options: new.options.clone(), ..Default::default() };
+                if self.wm.config.input.keyboard() != c.input.keyboard() {
+                    let (layout, variant) = (c.input.layout.clone().unwrap_or_default(), c.input.variant.clone().unwrap_or_default());
+                    let xkb = smithay::input::keyboard::XkbConfig { layout: &layout, variant: &variant, options: c.input.options.clone(), ..Default::default() };
                     if let Some(k) = self.seat.get_keyboard() {
-                        if let Err(e) = k.set_xkb_config(self, xkb) {
-                            tracing::warn!("keyboard layout {layout:?} not usable: {e:?}; the one before kept");
+                        match k.set_xkb_config(self, xkb) {
+                            Ok(()) => {
+                                self.wm.kb_layout = 0;
+                                self.wm.ipc_dirty = true;
+                            }
+                            // (refused: the keyboard goes on as it was, and so do the settings
+                            // written down as in use. The refused ones were written down, so the
+                            // next reload found nothing to do and never tried again (#1005))
+                            Err(e) => {
+                                tracing::warn!("keyboard layout {layout:?} not usable: {e:?}; the one before kept");
+                                c.input.keep_keyboard(&self.wm.config.input);
+                                trouble.push(format!("the keyboard layout {layout:?} can't be used; the one before is kept"));
+                            }
                         }
                     }
-                    self.wm.kb_layout = 0;
-                    self.wm.ipc_dirty = true;
                 }
                 self.wm.apply_config(c);
                 // (the mode as it is now: the file's is only where Bedrock starts)
                 self.wm.mode = before;
                 self.relayout();
+                if !trouble.is_empty() {
+                    let said = trouble.join("; ");
+                    tracing::warn!("reload-config: {said}");
+                    return Err(format!("reloaded, but {said}"));
+                }
             }
             "keyboard-layout-next" => self.next_keyboard_layout(),
             // (Settings → Displays → Main monitor: "main-screen DP-1" kept, the pointer put there
@@ -2553,6 +2625,28 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 Mode::Hypr | Mode::Tiling => {}
             }
         }
+        #[cfg(feature = "xwayland")]
+        if z == 1.0 {
+            self.x11_told_place(w, loc, false);
+        }
+    }
+
+    /// An X11 window moved by hand is told where it is as it goes (not for every step of a fast
+    /// mouse; `now`: let go, its last place). It wasn't told till the next layout: a game's menus
+    /// opened where its window had been, and the bars it keeps round it (sats.rs) stayed behind
+    #[cfg(feature = "xwayland")]
+    pub fn x11_told_place(&mut self, w: &WindowElement, loc: Point<i32, Logical>, now: bool) {
+        let Some(x) = w.0.x11_surface().cloned() else { return };
+        if self.wm.win(win_id(w)).is_none_or(|x| x.fullscreen) || !now && self.wm.x11_told.elapsed() < Duration::from_millis(8) {
+            return;
+        }
+        self.wm.x11_told = Instant::now();
+        let want = Rectangle::new(loc + Point::from((0, crate::desk::bar_h(w))), x.geometry().size);
+        if x.geometry() != want {
+            let _ = x.configure(want);
+        }
+        // (held, it's raised over everything: its own bars and pop-ups stay over it)
+        self.restack();
     }
 
     /// resized by its top or left edge, the window moved: a floating or drifting one's spot follows
@@ -3008,11 +3102,17 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if self.wm.mode != Mode::Drift {
             return false;
         }
-        let (s, k) = self.focused_screen_ws();
+        // (the canvas under the pointer, as the wheel's zoom and a drag take (#878))
+        let (s, k) = self.pan_target();
         if let Some(ws) = self.wm.screens.get_mut(s).map(|sc| &mut sc.wss[k]) {
             // (the view glides after the wheel: cam_tick; turned on, it keeps its speed)
             ws.view = Some(ws.shown_cam());
             ws.cam += Point::from((dx, dy));
+            // (zooming meanwhile: the point it zooms about goes along, or all of it showed at once
+            // at the zoom's end (#879))
+            if let Some((sp, cp)) = ws.zoom_anchor {
+                ws.zoom_anchor = Some((sp, cp + Point::from((dx, dy))));
+            }
         }
         true
     }
@@ -3368,31 +3468,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 if list.is_empty() {
                     return;
                 }
-                list.len() - 1
+                // (backwards: to the last one (#846))
+                if d < 0 { 0 } else { list.len() - 1 }
             };
             self.wm.cycle = Some((list, start, self.wm.stack.clone()));
             self.wm.cycle_mods = self.seat.get_keyboard().map(|k| { let m = k.modifier_state(); (m.ctrl, m.alt, m.logo) }).unwrap_or((false, true, false));
         }
         // (the ones closed or minimised since the cycle began: passed over, not stopped on or
         // brought back (#239))
-        let alive: Vec<u64> = match &self.wm.cycle {
-            Some((list, _, _)) => list.iter().copied().filter(|id| self.wm.win(*id).is_some_and(|x| !x.minimized) || self.wm.focused == Some(*id)).collect(),
-            None => return,
-        };
-        let Some((list, idx, _)) = &mut self.wm.cycle else { return };
-        let at = list.get(*idx).copied();
-        if alive.len() != list.len() {
-            *list = alive;
-            if list.is_empty() {
-                self.wm.cycle = None;
-                return;
-            }
-            *idx = at.and_then(|a| list.iter().position(|x| *x == a)).unwrap_or(list.len() - 1);
-        }
-        let n = list.len() as i32;
-        *idx = ((*idx as i32 + d).rem_euclid(n)) as usize;
-        let id = list[*idx];
-        tracing::debug!("alt-tab: {:?} at {} → {}", list, *idx, id);
+        let Some((mut list, idx, stack)) = self.wm.cycle.take() else { return };
+        let next = layout::cycle_next(&mut list, idx, d, |id| self.wm.win(id).is_some_and(|x| !x.minimized) || (self.wm.focused == Some(id) && self.wm.find(id).is_some()));
+        let Some(idx) = next else { return };
+        let id = list[idx];
+        tracing::debug!("alt-tab: {:?} at {} → {}", list, idx, id);
+        self.wm.cycle = Some((list, idx, stack));
         self.focus_reveal(id);
         if self.wm.anim_ms > 0 {
             self.wm.pulse.insert(id, Instant::now());
@@ -3442,12 +3531,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             let area = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| areas(&self.space, &o)).map(|a| a.0);
             let ws = &mut self.wm.screens[s].wss[k];
             if let (Some(area), Some(r)) = (area, ws.get(id).and_then(|x| x.canvas)) {
+                // (a pan still coasting stops: it carried the view on past the window (#881))
+                ws.fling = None;
                 let z = ws.target_zoom();
                 let v = Rectangle::<f64, Logical>::new(ws.cam, (area.size.w as f64 / z, area.size.h as f64 / z).into());
                 let rf = r.to_f64();
                 let inside = rf.loc.x >= v.loc.x && rf.loc.y >= v.loc.y && rf.loc.x + rf.size.w <= v.loc.x + v.size.w && rf.loc.y + rf.size.h <= v.loc.y + v.size.h;
                 if !inside {
-                    ws.fling = None;
                     ws.view = Some(ws.shown_cam());
                     ws.cam = Point::from((rf.loc.x + rf.size.w / 2.0 - v.size.w / 2.0, rf.loc.y + rf.size.h / 2.0 - v.size.h / 2.0));
                 }
@@ -3594,6 +3684,36 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         true
     }
 
+    /// One of the layout's that its app keeps round its own window and places itself (sats.rs), but
+    /// that may have the keys: put where it asks. false: not one of those
+    #[cfg(feature = "xwayland")]
+    pub fn wm_x11_own_place(&mut self, x: &smithay::xwayland::X11Surface, ax: Option<i32>, ay: Option<i32>, w: Option<u32>, h: Option<u32>) -> bool {
+        if ax.is_none() && ay.is_none() {
+            return false;
+        }
+        let Some(id) = self.wm.windows.iter().find(|(_, e)| e.0.x11_surface() == Some(x)).map(|(i, _)| *i) else { return false };
+        let was = self.wm.asked_at.get(&id).copied().unwrap_or(x.geometry().loc);
+        let at = Point::from((ax.unwrap_or(was.x), ay.unwrap_or(was.y)));
+        self.wm.asked_at.insert(id, at);
+        if !crate::sats::floats_free(x) || self.sat_main(x).is_none() || self.wm.dragging.is_some_and(|(d, _)| d == id) {
+            return false;
+        }
+        let Some((s, _, _)) = self.wm.find(id) else { return false };
+        let name = self.wm.screens[s].name.clone();
+        let Some((area, _)) = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| areas(&self.space, &o)) else { return false };
+        let g = x.geometry().size;
+        let Some(win) = self.wm.win_mut(id) else { return false };
+        let Some(r) = win.float_rect.as_mut().filter(|_| win.floating && win.maxed.is_none()) else { return false };
+        *r = Rectangle::new(at - area.loc, Size::from((w.map_or(g.w, |v| v as i32).max(1), h.map_or(g.h, |v| v as i32).max(1))));
+        win.natural = r.size;
+        // (straight there: it moves itself step by step, gliding each would trail behind)
+        let was = std::mem::replace(&mut self.wm.growing, true);
+        self.relayout();
+        self.wm.growing = was;
+        self.restack();
+        true
+    }
+
     /// An X11 window of the layout's asks for a size of its own (a game picking its resolution).
     /// A tile, a fullscreen or a maximised one stays as the layout has it and is told so again;
     /// a floating one gets the size, kept as its own. false: not the layout's, or not placed yet
@@ -3653,7 +3773,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if !took {
             // (Desktop mode, not given the keys: it's the dialog of the window that has them after
             // all. Whose it is was said after it was added, so "Save changes?" opened without them)
-            let its = self.wm.focused.and_then(|f| self.wm.windows.get(&f).cloned()).is_some_and(|f| self.belongs_to(w, &f));
+            let its = self.wm.focused.and_then(|f| self.wm.windows.get(&f).cloned()).is_some_and(|f| self.dialog_of(w, &f) || own_box(w, &f));
             if its && matches!(self.seat.get_keyboard().and_then(|k| k.current_focus()), Some(crate::focus::KeyboardFocusTarget::Window(_))) {
                 self.wm_focus(Some(id));
             }
@@ -3712,13 +3832,27 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             .filter_map(|o| o.user_data().get::<FullscreenSurface>().and_then(|f| f.get()))
             .collect();
         for e in self.space.elements() {
-            let Some(x) = e.0.x11_surface().filter(|x| x.is_override_redirect()) else { continue };
+            let Some(x) = e.0.x11_surface().filter(|x| x.is_override_redirect() || self.is_sat(e)) else { continue };
+            if !x.is_override_redirect() {
+                e.set_over_full(full.iter().filter_map(|f| f.0.x11_surface()).any(|f| crate::sats::kin(x, f).is_some()));
+                continue;
+            }
             e.set_over_full(full.iter().filter_map(|f| f.0.x11_surface()).any(|f| same_app((x.pid(), x.class()), (f.pid(), f.class())) || x.is_transient_for() == Some(f.window_id())));
         }
     }
 
-    /// whether a window is a dialog of this one, or a dialog's dialog
+    /// whether a window is shown over this one when it's fullscreen: its dialog, or a window its
+    /// app keeps over the others, or a message box of the app's own
     fn belongs_to(&self, w: &WindowElement, root: &WindowElement) -> bool {
+        #[cfg(feature = "xwayland")]
+        if w != root && w.0.x11_surface().is_some_and(|x| x.is_above()) && kin_of(w, root) {
+            return true;
+        }
+        self.dialog_of(w, root) || own_box(w, root)
+    }
+
+    /// whether a window is a dialog of this one, or a dialog's dialog
+    fn dialog_of(&self, w: &WindowElement, root: &WindowElement) -> bool {
         let mut at = w.clone();
         for _ in 0..8 {
             if child_of(&at, root) {
@@ -3730,12 +3864,34 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         false
     }
 
+    /// the window Bedrock gives the keys by itself (the one beside a closed one, after Show
+    /// Desktop): `want`, unless a fullscreen window is shown on that workspace and `want` isn't
+    /// drawn over it (its own dialog). Then the fullscreen one: it's what is seen, and the keys
+    /// went to a window behind it (#964)
+    fn full_first(&self, s: usize, k: usize, want: Option<u64>) -> Option<u64> {
+        let Some(id) = want else { return want };
+        let Some(ws) = self.wm.screens.get(s).and_then(|sc| sc.wss.get(k)) else { return want };
+        if ws.get(id).is_some_and(|x| x.fullscreen) {
+            return want;
+        }
+        // (the one in front, when there's more than one)
+        let rank = |f: &u64| self.wm.stack.iter().position(|x| x == f);
+        let Some(full) = ws.full_over(id).into_iter().max_by_key(rank) else { return want };
+        let over = match (self.wm.windows.get(&id), self.wm.windows.get(&full)) {
+            (Some(w), Some(f)) => self.belongs_to(w, f),
+            _ => false,
+        };
+        if over { want } else { Some(full) }
+    }
+
     fn fullscreen_gives_way(&mut self, id: u64) {
         let Some((s, k, _)) = self.wm.find(id) else { return };
         if self.wm.win(id).is_some_and(|x| x.fullscreen) {
             return;
         }
-        let full: Vec<u64> = self.wm.screens[s].wss[k].wins.iter().filter(|w| w.id != id && w.fullscreen).map(|w| w.id).collect();
+        // (only the ones shown: a minimised one covers nothing, and came back out of fullscreen
+        // after another window was picked (#967))
+        let full = self.wm.screens[s].wss[k].full_over(id);
         let Some(me) = self.wm.windows.get(&id).cloned() else { return };
         for f in full {
             let Some(fw) = self.wm.windows.get(&f).cloned() else { continue };
@@ -3824,7 +3980,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             for (k, ws) in sc.wss.iter().enumerate() {
                 l.push(json!({
                     "id": format!("ws-{}-{}", sc.name, k + 1), "index": k + 1, "name": (k + 1).to_string(), "named": false,
-                    "output": sc.name, "active": sc.active == k, "focused": s == self.wm.screen && sc.active == k, "urgent": false,
+                    "output": sc.name, "active": sc.active == k, "focused": s == self.wm.screen && sc.active == k, "urgent": ws_asks(ws, &self.wm.attention),
                     "focused_window": ws.focus.map(|f| format!("win-{f}")).unwrap_or_default(), "windows": ws.wins.len(),
                     "layout": self.wm.mode.name(),
                 }));
@@ -3844,17 +4000,22 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// own, Desktop mode) shows the new one. It showed the old one till the next layout (#620)
     pub fn wm_title_changed(&mut self, e: &WindowElement) {
         let id = win_id(e);
-        let (title, _) = window_names(e);
-        if self.wm.titles_seen.get(&id) != Some(&title) {
+        let now = window_names(e);
+        // (its app name too: an app that says which app it is after its title, with nothing
+        // else changing, stayed the old app for the bar till something else changed (#930))
+        let (title, app) = names_changed(self.wm.titles_seen.get(&id), &now);
+        if title {
             {
                 let mut st = e.decoration_state();
                 if st.is_ssd {
-                    st.header_bar.title = title.clone();
+                    st.header_bar.title = now.0.clone();
                 }
             }
-            self.wm.titles_seen.insert(id, title);
-            self.wm.ipc_dirty = true;
             crate::redraw::dirty();
+        }
+        if title || app {
+            self.wm.titles_seen.insert(id, now);
+            self.wm.ipc_dirty = true;
         }
     }
 
@@ -3963,6 +4124,28 @@ fn same_app(a: (Option<u32>, String), b: (Option<u32>, String)) -> bool {
     }
 }
 
+/// `w` opened by the app of `root`'s (an X11 one: a game's window made by a helper of its own)
+fn kin_of(w: &WindowElement, root: &WindowElement) -> bool {
+    #[cfg(feature = "xwayland")]
+    if let (Some(x), Some(r)) = (w.0.x11_surface(), root.0.x11_surface()) {
+        return crate::sats::kin(x, r).is_some();
+    }
+    #[cfg(not(feature = "xwayland"))]
+    let _ = (w, root);
+    false
+}
+
+/// a message box of the very program `root` is, though it doesn't say whose it is ("CRASH DETAILS")
+fn own_box(w: &WindowElement, root: &WindowElement) -> bool {
+    #[cfg(feature = "xwayland")]
+    if let (Some(x), Some(r)) = (w.0.x11_surface(), root.0.x11_surface()) {
+        return w != root && is_dialog(w) && !is_dialog(root) && !crate::sats::floats_free(x) && crate::sats::kin(x, r) == Some(0);
+    }
+    #[cfg(not(feature = "xwayland"))]
+    let _ = (w, root);
+    false
+}
+
 /// `w` a dialog of `parent`'s (xdg's parent, X11's transient-for)
 fn child_of(w: &WindowElement, parent: &WindowElement) -> bool {
     if let (Some(t), Some(p)) = (w.0.toplevel(), parent.0.toplevel()) {
@@ -4025,6 +4208,54 @@ fn is_dialog(w: &WindowElement) -> bool {
     false
 }
 
+/// whether a workspace has a window that asks for you (one of `asking`): what the status says
+/// for it. It always said no, whatever its windows said (#928)
+fn ws_asks(ws: &layout::Ws, asking: &[u64]) -> bool {
+    ws.wins.iter().any(|w| asking.contains(&w.id))
+}
+
+/// a window's names (title, app) against the ones last looked at: whether the title changed,
+/// whether the app's name did. Only the title was compared (#930)
+fn names_changed(seen: Option<&(String, String)>, now: &(String, String)) -> (bool, bool) {
+    seen.map_or((true, true), |s| (s.0 != now.0, s.1 != now.1))
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    /// a workspace is urgent while one of its windows asks for you, and no longer (#928)
+    #[test]
+    fn a_workspace_asks_while_one_of_its_windows_does() {
+        let (mut here, mut there) = (layout::Ws::default(), layout::Ws::default());
+        here.wins.push(Win::new(1));
+        there.wins.push(Win::new(2));
+        there.wins.push(Win::new(3));
+        let mut asking: Vec<u64> = vec![3];
+        assert!(!ws_asks(&here, &asking));
+        assert!(ws_asks(&there, &asking));
+        // (moved to the other workspace: that one asks now)
+        let w = there.wins.pop().unwrap();
+        here.wins.push(w);
+        assert!(ws_asks(&here, &asking) && !ws_asks(&there, &asking));
+        // (focused or closed: out of the list, and nothing asks)
+        asking.retain(|x| *x != 3);
+        assert!(!ws_asks(&here, &asking));
+        // (a number of a window that's gone asks for nothing)
+        assert!(!ws_asks(&here, &[99]));
+    }
+
+    /// a new app name alone is a change to tell, without the title bar drawn again (#930)
+    #[test]
+    fn a_new_app_name_alone_is_told() {
+        let n = |t: &str, a: &str| (t.to_string(), a.to_string());
+        assert_eq!(names_changed(None, &n("Untitled", "")), (true, true));
+        assert_eq!(names_changed(Some(&n("Untitled", "")), &n("Untitled", "org.example.Editor")), (false, true));
+        assert_eq!(names_changed(Some(&n("Untitled", "a")), &n("Notes", "a")), (true, false));
+        assert_eq!(names_changed(Some(&n("Notes", "a")), &n("Notes", "a")), (false, false));
+    }
+}
+
 pub fn window_names(w: &WindowElement) -> (String, String) {
     if let Some(t) = w.0.toplevel() {
         return with_states(t.wl_surface(), |st| {
@@ -4071,9 +4302,8 @@ fn resizing_by_hand(w: &WindowElement) -> bool {
 /// where the last picked mode is kept: ~/.local/state/bedrock/mode ("<mode> <the config's mode
 /// then>", "-" when the config had none)
 fn mode_file() -> std::path::PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"));
+    // (set but empty counts as not set (#1004))
+    let base = config::xdg_home("XDG_STATE_HOME", ".local/state").unwrap_or_default();
     base.join("bedrock/mode")
 }
 

@@ -196,15 +196,16 @@ pub fn editor(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w
     let lines = wrap(p, INTRO, 11.0 * s, (w - 12.0) * s);
     if let Some(pm) = pm.as_deref_mut() { for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (x + 6.0) * s, (cy + 8.0 + i as f32 * 15.0) * s, 11.0 * s, t.sub, 0); } }
     cy += lines.len() as f32 * 15.0 + 10.0;
-    // (switched off: said so, with a way to switch it on here)
-    if !on {
+    // (switched off, or only for Desktop mode while that's on: said so, with a way to switch it on here)
+    let desk = on && crate::prefs::desk_on(&v) && v["menus"]["edgeHoverDesk"].as_bool() != Some(true);
+    if !on || desk {
         let bh = 44.0;
-        let hit = Hit::Set("edge:on", "1");
+        let hit = Hit::Set(if desk { "edge:desk" } else { "edge:on" }, "1");
         let bw = p.width_k("Switch on", 12.0 * s, 5) / s + 28.0;
         if let Some(pm) = pm.as_deref_mut() {
             edged(pm, x, cy, w, bh, 14.0, t.container, 1.0, t.ring, s);
             glyph_f(p, pm, "info", x + 20.0, cy + bh / 2.0, 18.0, t.sub, s, false);
-            let msg = p.fit("Off: resting the pointer on a side does nothing yet", 11.0 * s, 0, (w - bw - 60.0) * s);
+            let msg = p.fit(if desk { "Desktop mode is on: the sides open nothing in it" } else { "Off: resting the pointer on a side does nothing yet" }, 11.0 * s, 0, (w - bw - 60.0) * s);
             p.text_k(pm, &msg, (x + 38.0) * s, (cy + bh / 2.0) * s, 11.0 * s, t.text, 0);
             let hov = st.hover.as_ref() == Some(&hit);
             let bx = x + w - bw - 8.0;

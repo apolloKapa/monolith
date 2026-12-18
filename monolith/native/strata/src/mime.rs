@@ -170,7 +170,8 @@ impl Db {
 }
 
 fn unescape(s: &str) -> String {
-    s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&apos;", "'").replace("&quot;", "\"")
+    // (the numbered ones too (#993))
+    util::xml_unescape(s)
 }
 
 const ARCHIVES: &[&str] = &[

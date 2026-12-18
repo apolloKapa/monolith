@@ -31,6 +31,10 @@ const OPENS: Duration = Duration::from_secs(12);
 /// mime type like "image/png" or "image/*")
 pub type Filter = (String, Vec<(u32, String)>);
 
+/// a question of the app's own, shown beside the picking ("Encoding", "Open read-only"): its id, its
+/// label, its answers (id, label; none of them: a tick, "true" or "false"), and the one on at first
+pub type Choice = (String, String, Vec<(String, String)>, String);
+
 /// the name people know an app by, from its desktop id
 pub fn app_name(id: &str) -> Option<String> {
     if id.is_empty() || id.contains('/') {
@@ -58,6 +62,7 @@ pub struct Ask {
     pub filters: Vec<Filter>,
     /// the filter on at first
     pub current: Option<usize>,
+    pub choices: Vec<Choice>,
     /// where the answer is written
     pub answer: PathBuf,
     /// the app that asks (its desktop id, when the portal knows it), and its window's handle
@@ -118,7 +123,7 @@ impl Ask {
         serde_json::json!({
             "title": self.title, "accept": self.accept, "multiple": self.multiple, "directory": self.directory,
             "save": self.save, "name": self.name, "folder": self.folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            "filters": self.filters, "current": self.current, "answer": self.answer.to_string_lossy(), "app": self.app, "parent": self.parent,
+            "filters": self.filters, "current": self.current, "choices": self.choices, "answer": self.answer.to_string_lossy(), "app": self.app, "parent": self.parent,
         })
         .to_string()
     }
@@ -140,6 +145,7 @@ impl Ask {
             folder: j["folder"].as_str().map(PathBuf::from),
             filters,
             current: j["current"].as_u64().map(|n| n as usize),
+            choices: serde_json::from_value(j["choices"].clone()).unwrap_or_default(),
             answer: PathBuf::from(j["answer"].as_str()?),
             app: s("app"),
             parent: s("parent"),
@@ -168,9 +174,38 @@ pub fn shown(ask: &Ask) {
     }
 }
 
-/// the picking window's answer: the addresses picked and the filter that was on
-pub fn answer(to: &Path, uris: &[String], filter: Option<usize>) -> std::io::Result<()> {
-    std::fs::write(to, serde_json::json!({ "uris": uris, "filter": filter }).to_string())
+/// the picking window's answer: the addresses picked, the filter that was on, and the app's own
+/// questions answered, in their order
+pub fn answer(to: &Path, uris: &[String], filter: Option<usize>, choices: &[String]) -> std::io::Result<()> {
+    std::fs::write(to, serde_json::json!({ "uris": uris, "filter": filter, "choices": choices }).to_string())
+}
+
+/// the app's questions with what was picked for each, as the portal gives them back: (its id, the
+/// answer's). One that isn't an answer of that question: the one it had at first
+fn chosen(asked: &[Choice], got: &serde_json::Value) -> Vec<(String, String)> {
+    asked.iter().enumerate().map(|(i, c)| {
+        let v = got[i].as_str().filter(|v| fits(c, v)).unwrap_or(&c.3);
+        (c.0.clone(), v.to_string())
+    }).collect()
+}
+
+fn fits(c: &Choice, v: &str) -> bool {
+    if c.2.is_empty() { v == "true" || v == "false" } else { c.2.iter().any(|o| o.0 == v) }
+}
+
+/// the questions as they can be shown: plain labels, and one of the answers on
+fn choices_of(options: &HashMap<String, OwnedValue>) -> Vec<Choice> {
+    let mut v: Vec<Choice> = opt(options, "choices").unwrap_or_default();
+    for c in &mut v {
+        c.1 = plain(&c.1.replace('_', ""), 80);
+        for o in &mut c.2 {
+            o.1 = plain(&o.1, 80);
+        }
+        if !fits(c, &c.3) {
+            c.3 = c.2.first().map_or("false".into(), |o| o.0.clone());
+        }
+    }
+    v
 }
 
 // ---- the portal backend ------------------------------------------------------------------------
@@ -204,7 +239,7 @@ fn ask_of(title: &str, options: &HashMap<String, OwnedValue>, save: bool, answer
     let directory = opt::<bool>(options, "directory").unwrap_or(false);
     let accept = opt::<String>(options, "accept_label").map(|s| plain(&s.replace('_', ""), 40)).filter(|s| !s.is_empty()).unwrap_or_else(|| (if save { "Save" } else if directory { "Choose" } else { "Open" }).to_string());
     let name = safe_name(&name);
-    Ask { app: String::new(), parent: String::new(), title: plain(title, 200), accept, multiple: !save && opt::<bool>(options, "multiple").unwrap_or(false), directory, save, name, folder, filters, current, answer }
+    Ask { app: String::new(), parent: String::new(), title: plain(title, 200), accept, multiple: !save && opt::<bool>(options, "multiple").unwrap_or(false), directory, save, name, folder, filters, current, choices: choices_of(options), answer }
 }
 
 /// a value made into an OwnedValue (one with no file handles always can be)
@@ -351,6 +386,11 @@ impl Chooser {
         let mut ask = ask_of(title, &c.options, save, dir.join("answer"));
         ask.app = plain(&c.app, 200);
         ask.parent = c.parent.clone();
+        // (questions that can't be read: not left out without a word, the GTK one is asked (#822))
+        if ask.choices.is_empty() && c.options.get("choices").is_some_and(|v| v.value_signature().to_string() != "a(ssa(ss)s)") {
+            let _ = std::fs::remove_dir_all(&dir);
+            return broke("can't show the app's own questions");
+        }
         let went = self.child(&ask, &dir, pid, closed).await;
         let text = std::fs::read_to_string(&ask.answer).ok();
         let _ = std::fs::remove_dir_all(&dir);
@@ -368,6 +408,9 @@ impl Chooser {
                     if let Some(v) = owned(zbus::zvariant::Structure::from(f)) {
                         out.insert("current_filter".to_string(), v);
                     }
+                }
+                if !ask.choices.is_empty() && let Some(v) = owned(chosen(&ask.choices, &j["choices"])) {
+                    out.insert("choices".to_string(), v);
                 }
                 return Went::Answered((0, out));
             }
@@ -452,7 +495,7 @@ impl Chooser {
         }
         let names: Vec<String> = files.into_iter().filter_map(path_of_bytes).map(|n| safe_name(&n.to_string_lossy())).map(|n| if n.is_empty() { "file".into() } else { n }).collect();
         let uris: Vec<String> = free_places(folder, &names).iter().map(|p| util::uri_of(p)).collect();
-        out.clear();
+        out.retain(|k, _| k == "choices");
         if let Some(v) = owned(uris) {
             out.insert("uris".to_string(), v);
         }
@@ -504,6 +547,21 @@ mod tests {
         assert_eq!(a.accept, "Import");
         assert_eq!(a.folder.as_deref(), Some(tmp.as_path()));
         assert_eq!(Ask::from_json(&a.to_json()), Some(a));
+        // (the app's own questions: shown, and each given back with an answer it knows (#822))
+        let enc: Choice = ("enc".into(), "_Encoding".into(), vec![("utf8".into(), "UTF-8".into()), ("latin".into(), "Latin\u{202e}-1".into())], "gone".into());
+        let ro: Choice = ("ro".into(), "Read-only".into(), vec![], "true".into());
+        let v = owned(vec![enc, ro]).unwrap();
+        assert_eq!(v.value_signature().to_string(), "a(ssa(ss)s)");
+        let mut o: HashMap<String, OwnedValue> = HashMap::from([("choices".to_string(), v)]);
+        let a = ask_of("Open", &o, false, PathBuf::from("/x/answer"));
+        assert_eq!((a.choices[0].1.as_str(), a.choices[0].2[1].1.as_str(), a.choices[0].3.as_str()), ("Encoding", "Latin-1", "utf8"));
+        assert_eq!(Ask::from_json(&a.to_json()).unwrap().choices, a.choices);
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(chosen(&a.choices, &serde_json::json!(["latin", "false"])), [pair("enc", "latin"), pair("ro", "false")]);
+        assert_eq!(chosen(&a.choices, &serde_json::json!(["other"])), [pair("enc", "utf8"), pair("ro", "true")]);
+        assert_eq!(owned(chosen(&a.choices, &serde_json::Value::Null)).unwrap().value_signature().to_string(), "a(ss)");
+        o.insert("choices".into(), owned("odd").unwrap());
+        assert!(ask_of("Open", &o, false, PathBuf::new()).choices.is_empty());
         assert!(allows(&pics, "Beach.JPG", "image/jpeg"));
         assert!(allows(&pics, "x.png", "image/png"));
         assert!(!allows(&pics, "notes.txt", "text/plain"));
@@ -549,7 +607,7 @@ mod tests {
     fn the_answer_reads_back() {
         let d = std::env::temp_dir().join(format!("strata-chooser-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        answer(&d.join("a"), &["file:///x/y.jpg".to_string()], Some(1)).unwrap();
+        answer(&d.join("a"), &["file:///x/y.jpg".to_string()], Some(1), &["b".into()]).unwrap();
         let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join("a")).unwrap()).unwrap();
         assert_eq!(j["uris"][0], "file:///x/y.jpg");
         assert_eq!(j["filter"], 1);

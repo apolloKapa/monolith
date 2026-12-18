@@ -68,10 +68,8 @@ pub enum Snap {
 }
 
 fn sizes_file() -> std::path::PathBuf {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state")))
-        .unwrap_or_default();
+    // (set but empty counts as not set (#1004))
+    let state = crate::config::xdg_home("XDG_STATE_HOME", ".local/state").unwrap_or_default();
     state.join("bedrock/desktop-sizes.json")
 }
 
@@ -79,11 +77,10 @@ fn sizes_file() -> std::path::PathBuf {
 /// was read last stands then. An unreadable read was taken as no settings at all, and turned
 /// Desktop mode off till the next good one (#213)
 fn settings() -> Option<serde_json::Value> {
-    let conf = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
-        .unwrap_or_default();
-    match std::fs::read_to_string(conf.join("monolith/next.json")) {
+    // (set but empty counts as not set: Monolith's settings were looked for under the folder
+    // Bedrock was started from, and Desktop mode stayed off (#1004))
+    // (and always under ~/.config, where the shell keeps them, whatever XDG_CONFIG_HOME says)
+    match std::fs::read_to_string(crate::config::monolith_settings().unwrap_or_default()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(serde_json::Value::Null),
         Err(_) => None,
         Ok(t) => serde_json::from_str(&t).ok(),
@@ -255,10 +252,14 @@ impl<B: Backend> AnvilState<B> {
                             }
                             w.floating = true;
                             w.float_rect = w.desk_rect.take();
+                            w.desk_snapped = w.desk_snap_kept.take();
                             // (one that has its size already: placed at it now; the rest when they say)
                             w.desk_wait = w.float_rect.is_none();
                         } else {
                             w.desk_rect = w.float_rect.filter(|_| w.floating);
+                            // (its half of the desktop is the desktop's: it was taken again by the
+                            // floating window at the next change of the bar's height (#864))
+                            w.desk_snap_kept = w.desk_snapped.take();
                             // (maximised from before and still: kept so, with its size from
                             // before. It came back unmaximised, untouched (#280))
                             let mut was_max = None;
@@ -275,6 +276,8 @@ impl<B: Backend> AnvilState<B> {
             }
             // (windows already open: placed now at the size they have, as if they'd just opened)
             if on {
+                // (the room may have changed meanwhile)
+                self.desk_resnap();
                 let ids: Vec<u64> = self.wm.windows.keys().copied().collect();
                 for id in ids {
                     if let Some(w) = self.wm.windows.get(&id).cloned() {
@@ -359,6 +362,9 @@ impl<B: Backend> AnvilState<B> {
         }
         size = Size::from((size.w.clamp(1, room.w.max(1)), size.h.clamp(1, room.h.max(1))));
         let whole = Size::from((size.w, size.h + bar));
+        // (a game's own window that places itself round the game's: where it asked to be)
+        #[cfg(feature = "xwayland")]
+        let placed = w.0.x11_surface().filter(|x| crate::sats::floats_free(x) && self.sat_main(x).is_some()).and_then(|_| self.wm.asked_at.get(&id).copied());
         tracing::info!("desktop: {app} at {}x{} (it asked {}x{}, room {}x{})", size.w, size.h, own.w, own.h, room.w, room.h);
         let ws = &mut self.wm.screens[s].wss[k];
         let mut at = Point::<i32, Logical>::from(((area.size.w - whole.w) / 2, (area.size.h - whole.h) / 2));
@@ -373,6 +379,10 @@ impl<B: Backend> AnvilState<B> {
                 break;
             }
             at = next;
+        }
+        #[cfg(feature = "xwayland")]
+        if let Some(p) = placed {
+            at = p - area.loc;
         }
         if let Some(x) = ws.get_mut(id) {
             x.float_rect = Some(Rectangle::new(at, whole));
@@ -399,6 +409,9 @@ impl<B: Backend> AnvilState<B> {
         }
         let own = (whole.w, whole.h - bar_h(w));
         self.wm.desk.sizes.insert(app, own);
+        // (to be written, whatever comes next: one resized while the file couldn't be read was
+        // written only with the next resize (#863))
+        self.wm.desk.sizes_unsaved = true;
         if !self.desk_load_sizes() {
             tracing::warn!("desktop: the kept sizes can't be read now; this one is kept till they can");
             return;
@@ -527,6 +540,9 @@ impl<B: Backend> AnvilState<B> {
     pub fn desk_resnap(&mut self) {
         // (a screen gone: its windows over on the one they go to first)
         self.sync_screens();
+        if !self.wm.desk.on {
+            return;
+        }
         for o in self.space.outputs().cloned().collect::<Vec<_>>() {
             let Some((area, _)) = areas(&self.space, &o) else { continue };
             let Some(sc) = self.wm.screens.iter_mut().find(|s| s.name == o.name()) else { continue };
@@ -561,6 +577,10 @@ impl<B: Backend> AnvilState<B> {
     /// the drag over: let go where a place was shown, the window takes it
     pub fn desk_drag_end(&mut self, w: &WindowElement) {
         preview_set(None);
+        #[cfg(feature = "xwayland")]
+        if let Some(at) = self.space.element_location(w).filter(|_| self.window_zoom(w) == 1.0) {
+            self.x11_told_place(w, at, true);
+        }
         let Some((id, z, name, rect)) = self.wm.desk.snap_to.take() else { return };
         if id != win_id(w) || !self.wm.desk.on || !self.wm.desk.snap || !smithay::utils::IsAlive::alive(w) {
             return;

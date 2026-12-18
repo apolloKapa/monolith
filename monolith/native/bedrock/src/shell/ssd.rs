@@ -59,6 +59,36 @@ pub struct TouchPress {
     pub waiting: bool,
 }
 
+/// who pressed the bar: a mouse's click and a finger's tap are never one double press (#985)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    Mouse,
+    Finger,
+}
+
+/// a press on the bar away from the buttons: when, where on the bar, by what
+pub type Press = (std::time::Instant, Point<f64, Logical>, By);
+
+/// a press on the bar away from the buttons: true when it's the second of a quick pair (the
+/// pair is over then), else it's kept as a first one. Only a press by the same thing, soon
+/// enough and near enough, makes a pair (a finger lands less exactly than a mouse: a little
+/// more room for its second tap)
+pub fn second_press(last: &mut Option<Press>, now: std::time::Instant, at: Point<f64, Logical>, by: By, ms: u128) -> bool {
+    let room = if by == By::Finger { 12.0 } else { 4.0 };
+    let double = last.is_some_and(|(t, p, b)| b == by && now.duration_since(t).as_millis() < ms && (p.x - at.x).abs() < room && (p.y - at.y).abs() < room);
+    *last = if double { None } else { Some((now, at, by)) };
+    double
+}
+
+/// a held finger went `delta` from where it came down: far enough, and its press isn't half of
+/// a double tap any more (the bar went with the finger, and a tap after the drop maximised the
+/// window, #984)
+pub fn finger_went(last: &mut Option<Press>, delta: Point<f64, Logical>) {
+    if delta.x.abs() + delta.y.abs() >= 8.0 {
+        *last = None;
+    }
+}
+
 /// Desktop mode's title bar on a window (titlebar.rs draws it)
 #[derive(Debug, Clone)]
 pub struct HeaderBar {
@@ -67,7 +97,7 @@ pub struct HeaderBar {
     /// the button pressed on the bar (it acts when let go over the same one)
     pub pressed: Option<crate::titlebar::Btn>,
     /// the last press on the bar away from the buttons: a second one soon after maximises
-    pub last_press: Option<(std::time::Instant, Point<f64, Logical>)>,
+    pub last_press: Option<Press>,
     /// a maximised window's bar held: it comes loose only once the pointer moves (where, which press)
     pub drag_from: Option<(Point<f64, Logical>, Serial)>,
     /// a finger on the bar, kept apart from the mouse's place and press (#743, #744)
@@ -173,13 +203,11 @@ impl HeaderBar {
             let at = self.pointer_loc.unwrap_or_default();
             // (quick, as Monolith's Double-click speed says: two slower clicks are two clicks)
             let ms = if state.wm.desk.double_ms == 0 { 300 } else { state.wm.desk.double_ms } as u128;
-            let double = self.last_press.is_some_and(|(t, p)| now.duration_since(t).as_millis() < ms && (p.x - at.x).abs() < 4.0 && (p.y - at.y).abs() < 4.0);
-            if double {
-                self.last_press = None;
+            // (a click after a finger's tap is a first click, #985)
+            if second_press(&mut self.last_press, now, at, By::Mouse, ms) {
                 state.handle.insert_idle(move |data| data.wm_toggle_max(id));
                 return;
             }
-            self.last_press = Some((now, at));
             if self.maxed || self.snapped {
                 self.drag_from = Some((at, serial));
                 return;
@@ -226,14 +254,11 @@ impl HeaderBar {
         if btn.is_none() {
             let now = std::time::Instant::now();
             let ms = if state.wm.desk.double_ms == 0 { 300 } else { state.wm.desk.double_ms } as u128;
-            // (a finger lands less exactly than a mouse: a little more room for the second tap)
-            let double = self.last_press.is_some_and(|(t, p)| now.duration_since(t).as_millis() < ms && (p.x - at.x).abs() < 12.0 && (p.y - at.y).abs() < 12.0);
-            if double {
-                self.last_press = None;
+            // (a tap after a mouse's click is a first tap, #985)
+            if second_press(&mut self.last_press, now, at, By::Finger, ms) {
                 state.handle.insert_idle(move |data| data.wm_toggle_max(id));
                 return;
             }
-            self.last_press = Some((now, at));
             if self.maxed || self.snapped {
                 t.waiting = true;
             } else {
@@ -256,6 +281,8 @@ impl HeaderBar {
     ) {
         let Some(t) = self.touch.as_mut().filter(|t| t.slot == slot) else { return };
         t.now = at;
+        // (a finger that went far on a bar that doesn't move: no half of a double tap either, #984)
+        finger_went(&mut self.last_press, at - t.from);
         if !t.waiting || (at.x - t.from.x).abs() + (at.y - t.from.y).abs() < 8.0 {
             return;
         }
@@ -279,6 +306,15 @@ impl HeaderBar {
         let still = t.now.y >= 0.0 && t.now.y < HEADER_BAR_HEIGHT as f64 && crate::titlebar::button_at(self.width as i32, t.now.x) == Some(b);
         if still {
             press_button(b, state, window);
+        }
+    }
+
+    /// the touch was given up (a palm, a gesture taken by the system): no finger on the bar, and
+    /// what it began isn't the first half of a double tap (#984)
+    pub fn touch_cancelled(&mut self) {
+        self.touch = None;
+        if self.last_press.is_some_and(|p| p.2 == By::Finger) {
+            self.last_press = None;
         }
     }
 
@@ -427,5 +463,109 @@ impl WindowElement {
     /// its rounded corners (wm.rs: `[look] corner_radius`; 0 when fullscreen)
     pub fn set_radius(&self, radius: f64) {
         self.decoration_state().radius = radius.max(0.0);
+    }
+}
+
+#[cfg(test)]
+mod press_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn at(x: f64, y: f64) -> Point<f64, Logical> {
+        (x, y).into()
+    }
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+    fn bar() -> HeaderBar {
+        HeaderBar {
+            pointer_loc: None,
+            width: 300,
+            pressed: None,
+            last_press: None,
+            drag_from: None,
+            touch: None,
+            buffer: None,
+            key: None,
+            title: String::new(),
+            active: false,
+            maxed: false,
+            snapped: false,
+            tint: None,
+            tint_job: Job(None),
+            tint_from: None,
+            tint_at: None,
+            glass: (smithay::backend::renderer::element::Id::new(), Default::default(), None),
+        }
+    }
+
+    #[test]
+    fn two_quick_presses_by_the_same_thing_are_a_double_press() {
+        let t = Instant::now();
+        for by in [By::Mouse, By::Finger] {
+            let mut last = None;
+            assert!(!second_press(&mut last, t, at(50.0, 10.0), by, 300));
+            assert!(second_press(&mut last, t + ms(120), at(51.0, 11.0), by, 300));
+            // (the pair is over: a third press is a first one again)
+            assert!(last.is_none());
+            assert!(!second_press(&mut last, t + ms(200), at(51.0, 11.0), by, 300));
+            // (too slow, then too far away)
+            assert!(!second_press(&mut last, t + ms(600), at(51.0, 11.0), by, 300));
+            assert!(!second_press(&mut last, t + ms(700), at(151.0, 11.0), by, 300));
+        }
+        // (a finger lands less exactly: 10 px off is a double tap, not a double click)
+        let (mut m, mut f) = (None, None);
+        second_press(&mut m, t, at(50.0, 10.0), By::Mouse, 300);
+        second_press(&mut f, t, at(50.0, 10.0), By::Finger, 300);
+        assert!(!second_press(&mut m, t + ms(100), at(60.0, 10.0), By::Mouse, 300));
+        assert!(second_press(&mut f, t + ms(100), at(60.0, 10.0), By::Finger, 300));
+    }
+
+    // (#985)
+    #[test]
+    fn a_click_and_a_tap_are_never_a_double_press() {
+        let t = Instant::now();
+        let mut last = None;
+        assert!(!second_press(&mut last, t, at(50.0, 10.0), By::Mouse, 300));
+        assert!(!second_press(&mut last, t + ms(100), at(50.0, 10.0), By::Finger, 300));
+        // (the tap began a pair of its own: a second tap ends it)
+        assert!(second_press(&mut last, t + ms(200), at(50.0, 10.0), By::Finger, 300));
+        // (and the other way round)
+        assert!(!second_press(&mut last, t + ms(300), at(50.0, 10.0), By::Finger, 300));
+        assert!(!second_press(&mut last, t + ms(400), at(50.0, 10.0), By::Mouse, 300));
+        assert!(second_press(&mut last, t + ms(500), at(50.0, 10.0), By::Mouse, 300));
+    }
+
+    // (#984: the bar goes with the finger, so the tap after lands on the same spot of it)
+    #[test]
+    fn a_tap_after_a_touch_drag_is_a_first_tap() {
+        let t = Instant::now();
+        let mut last = None;
+        assert!(!second_press(&mut last, t, at(50.0, 10.0), By::Finger, 300));
+        finger_went(&mut last, at(3.0, 1.0));
+        finger_went(&mut last, at(40.0, -6.0));
+        assert!(last.is_none());
+        assert!(!second_press(&mut last, t + ms(150), at(50.0, 10.0), By::Finger, 300));
+        // (a real double tap: a finger that only shook on the bar is still its first half)
+        let mut last = None;
+        assert!(!second_press(&mut last, t, at(50.0, 10.0), By::Finger, 300));
+        finger_went(&mut last, at(3.0, -2.0));
+        assert!(second_press(&mut last, t + ms(150), at(53.0, 8.0), By::Finger, 300));
+    }
+
+    // (#984: a touch given up leaves no first tap behind; a mouse's click is not its business)
+    #[test]
+    fn a_cancelled_touch_is_no_first_tap() {
+        let t = Instant::now();
+        let mut b = bar();
+        b.touch = Some(TouchPress { slot: Some(1).into(), from: at(50.0, 10.0), now: at(50.0, 10.0), btn: None, serial: smithay::utils::SERIAL_COUNTER.next_serial(), waiting: false });
+        assert!(!second_press(&mut b.last_press, t, at(50.0, 10.0), By::Finger, 300));
+        b.touch_cancelled();
+        assert!(b.touch.is_none() && b.last_press.is_none());
+        assert!(!second_press(&mut b.last_press, t + ms(100), at(50.0, 10.0), By::Finger, 300));
+        let mut b = bar();
+        assert!(!second_press(&mut b.last_press, t, at(50.0, 10.0), By::Mouse, 300));
+        b.touch_cancelled();
+        assert!(second_press(&mut b.last_press, t + ms(100), at(50.0, 10.0), By::Mouse, 300));
     }
 }

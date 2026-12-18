@@ -25,6 +25,7 @@ shell's colour (as the shell shows it: the wallpaper's or a colour theme's). The
     fastfetch.py support           "yes" if this fastfetch can show pictures at all
     fastfetch.py seed              copy in the bundled presets that are missing (list does it too)
 """
+import hashlib
 import html
 import json
 import os
@@ -51,6 +52,12 @@ HEADER = '// Monolith: the "%s" preset with the shell\'s colours, rewritten when
 # deleted. (The rewritten shell had lost them: a new install showed no presets at all.)
 BUNDLED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "fastfetch")
 SEEDED = DIR + "/.seeded"
+# a bundled preset that changed since it was copied: the copy is brought up to date while it is
+# still exactly as an earlier Monolith left it, never one you changed (sha256 of the earlier ones)
+EARLIER = {
+    # (Side before 8.0.6: no GPU line, #57)
+    "Side.jsonc": {"b0fd34371977cce9e23f688c80e7a34269c31da9d8511e3788d09f208646de92"},
+}
 # the fallback when the bundled ones can't be found and there are no presets at all
 FALLBACK = """// Monolith: a short list in your theme colours (built in: the bundled presets were missing)
 {
@@ -75,6 +82,14 @@ def seed():
         bundled = []
     for f in bundled:
         if f in done:
+            mine = os.path.join(DIR, f)
+            try:
+                if hashlib.sha256(open(mine, "rb").read()).hexdigest() in EARLIER.get(f, ()):
+                    shutil.copy(os.path.join(BUNDLED, f), mine)
+                    if active() == f[:-6]:
+                        write_target(f[:-6])
+            except (OSError, ValueError):
+                pass
             continue
         if not os.path.exists(os.path.join(DIR, f)):
             try:

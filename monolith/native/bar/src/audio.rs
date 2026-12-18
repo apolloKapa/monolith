@@ -34,6 +34,27 @@ pub fn backend() -> Backend {
 /// anything, starts PulseAudio by itself where it's installed, and it took the sound card)
 pub fn pulse_ok() -> bool { matches!(backend(), Backend::Wp | Backend::Pa) }
 
+/// pactl is installed (looked for each time it's asked: it may be installed while the shell runs)
+pub fn pactl() -> bool { on_path("pactl") }
+
+/// the output's (or the microphone's) name as PipeWire has it, where only wpctl can be asked
+/// (kept a few seconds: the open sound panel asks each second, #942)
+pub fn name(mic: bool) -> Option<String> {
+    if backend() != Backend::Wp { return None; }
+    static KEPT: std::sync::Mutex<[Option<(std::time::Instant, Option<String>)>; 2]> = std::sync::Mutex::new([None, None]);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, n)) = &kept[mic as usize] { if at.elapsed().as_secs() < 5 { return n.clone(); } }
+    let n = out("wpctl", &["inspect", if mic { "@DEFAULT_AUDIO_SOURCE@" } else { "@DEFAULT_AUDIO_SINK@" }]).and_then(|t| desc_of(&t));
+    kept[mic as usize] = Some((std::time::Instant::now(), n.clone()));
+    n
+}
+
+/// wpctl inspect's `  * node.description = "Built-in Audio Analog Stereo"`: the name in it
+pub fn desc_of(text: &str) -> Option<String> {
+    let line = text.lines().find_map(|l| l.trim().trim_start_matches('*').trim().strip_prefix("node.description"))?;
+    Some(line.trim().strip_prefix('=')?.trim().trim_matches('"').to_string()).filter(|n| !n.is_empty())
+}
+
 #[cfg_attr(not(any(target_os = "openbsd", target_os = "freebsd")), allow(dead_code))]
 fn running(name: &str) -> bool {
     Command::new("pgrep").args(["-x", "-u", &unsafe { libc::getuid() }.to_string(), name]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
@@ -177,5 +198,14 @@ mod tests {
         assert_eq!(super::from_pactl(&w("set-sink-volume @DEFAULT_SINK@ +5%")), Some(Act::Step(false, 0.05)));
         assert_eq!(super::from_pactl(&w("set-source-mute @DEFAULT_SOURCE@ toggle")), Some(Act::Mute(true, None)));
         assert_eq!(super::from_pactl(&w("list sinks")), None);
+    }
+
+    /// (#942)
+    #[test]
+    fn the_outputs_name_is_read_from_wpctl_inspect() {
+        let text = "id 56, type PipeWire:Interface:Node\n    alsa.card = \"1\"\n  * node.description = \"Built-in Audio Analog Stereo\"\n  * node.name = \"alsa_output.pci\"\n";
+        assert_eq!(super::desc_of(text).as_deref(), Some("Built-in Audio Analog Stereo"));
+        assert_eq!(super::desc_of("    node.description = \"USB Mic\"").as_deref(), Some("USB Mic"));
+        assert_eq!(super::desc_of("id 56\n  * node.name = \"x\"\n    node.description = \"\""), None);
     }
 }

@@ -61,31 +61,31 @@ pub fn save_cover(eid: &str, data: &[u8]) -> Result<String, String> {
     Ok(name)
 }
 
-fn save_icon_image(eid: &str, img: &RgbaImage) -> String {
-    if std::fs::create_dir_all(store::icons_dir()).is_err() {
-        return String::new();
-    }
+/// keeps a picture as the entry's icon; its file name, or why it couldn't be written (#937)
+pub fn save_icon(eid: &str, img: &RgbaImage) -> Result<String, String> {
+    let dir = store::icons_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{dir}: {e}"))?;
     let name = format!("{eid}-{}.png", util::now_secs());
-    match img.save(join(&store::icons_dir(), &name)) {
-        Ok(()) => name,
-        Err(_) => String::new(),
+    let path = join(&dir, &name);
+    if let Err(e) = img.save(&path) {
+        // (the half of it that was written)
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("{path}: {e}"));
     }
+    Ok(name)
 }
 
-/// the .exe's own icon, kept for the entry ("" when it has none)
-pub fn save_exe_icon(eid: &str, exe: &str) -> String {
+/// the .exe's own icon, kept for the entry (Ok(""): it has none)
+pub fn save_exe_icon(eid: &str, exe: &str) -> Result<String, String> {
     match crate::files::exe_icon(exe).and_then(|d| decode(&d)) {
-        Some(img) => save_icon_image(eid, &img),
-        None => String::new(),
+        Some(img) => save_icon(eid, &img),
+        None => Ok(String::new()),
     }
 }
 
-/// an image file as the entry's icon, fitted into 256 × 256
-pub fn save_icon_file(eid: &str, path: &str) -> String {
-    match load(path) {
-        Some(img) => save_icon_image(eid, &fit(&img, 256, 256, false)),
-        None => String::new(),
-    }
+/// a picked picture as an entry's icon is at most 256 × 256
+pub fn icon_sized(img: &RgbaImage) -> RgbaImage {
+    fit(img, 256, 256, false)
 }
 
 /// scaled to fit inside w × h (keeping its shape); `pad` centres it on a transparent w × h

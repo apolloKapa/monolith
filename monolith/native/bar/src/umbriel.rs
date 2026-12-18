@@ -91,6 +91,35 @@ fn ask(req: &Value) -> Option<Value> {
     v.as_object().filter(|o| o.contains_key("ok")).map(|o| o["ok"].clone())
 }
 
+/// Bedrock: the screens showing another's picture, {"DP-2": "DP-1"} (an older Bedrock: none)
+pub fn mirrors() -> Value { ask(&json!({"cmd": "mirrors"})).filter(|v| v.is_object()).unwrap_or_else(|| json!({})) }
+
+/// Bedrock: `name` set to show `of`'s picture ("" its own again); Err: why not, in Bedrock's words
+pub fn set_mirror(name: &str, of: &str) -> Result<(), String> {
+    let req = json!({"cmd": "mirror", "output": name, "of": of});
+    let mut s = UnixStream::connect(socket().ok_or_else(|| crate::i18n::tr("Bedrock isn't answering").to_string())?).map_err(|e| e.to_string())?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    s.write_all(format!("{req}\n").as_bytes()).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(line.trim()).map_err(|_| crate::i18n::tr("Bedrock gave no answer (log out and in for the new Bedrock)").to_string())?;
+    match v.get("err").and_then(|e| e.as_str()) {
+        // (a Bedrock from before mirroring: it doesn't know the word)
+        Some(e) if e.contains("unknown") => Err(crate::i18n::tr("This Bedrock can't mirror yet: log out and in").to_string()),
+        Some(e) => Err(e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// Bedrock: the screen the pointer is on, asked now. The focused workspace's screen is the one the
+/// keys work on, and in Desktop mode those stay with their window when the pointer goes over to
+/// the other screen: every menu opened there, away from the pointer
+pub fn pointer_screen() -> Option<String> {
+    if !bedrock() { return None; }
+    let v = ask(&json!({ "cmd": "outputs" }))?;
+    v["outputs"].as_array().or(v.as_array())?.iter().find(|o| o["focused"].as_bool() == Some(true))?["name"].as_str().map(str::to_string)
+}
+
 /// Bedrock: a window's picture (window-shot), at most w × h; the PPM's bytes (its file deleted)
 pub fn window_shot(name: &str, w: u32, h: u32) -> Option<Vec<u8>> {
     let v = ask(&json!({ "cmd": "window-shot", "id": name, "w": w, "h": h }))?;
@@ -314,10 +343,11 @@ pub fn window_pids(ids: &[u64]) -> Vec<i32> {
 
 /// Bedrock's keys in force now, as (key, action): its own defaults with Monolith's and yours over
 /// them. None from a Bedrock without the request (an older one)
-pub fn bedrock_binds() -> Option<Vec<(String, String)>> {
+/// (the key, what it does, and whether that's for a tap of it alone)
+pub fn bedrock_binds() -> Option<Vec<(String, String, bool)>> {
     let l = ask(&json!({ "cmd": "binds" }))?;
     let l = l.as_array()?;
-    Some(l.iter().filter_map(|b| Some((b["key"].as_str()?.to_string(), b["action"].as_str()?.to_string()))).collect())
+    Some(l.iter().filter_map(|b| Some((b["key"].as_str()?.to_string(), b["action"].as_str()?.to_string(), b["tap"].as_bool() == Some(true)))).collect())
 }
 
 /// the windows as (id, app id, title, focused): the launcher's list of them

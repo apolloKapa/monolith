@@ -144,6 +144,9 @@ pub struct UdevData {
     keyboards: Vec<smithay::reexports::input::Device>,
     /// mice and touchpads: Settings' changes applied to them as they come (input.toml)
     pointers: Vec<smithay::reexports::input::Device>,
+    /// the screens showing another's picture (OutputConf::mirror) and the name of the one each
+    /// shows: not in the layout (no windows, no panels, the pointer never goes there)
+    mirrors: Vec<(Output, String)>,
 }
 
 impl UdevData {
@@ -187,6 +190,7 @@ impl DmabufHandler for AnvilState<UdevData> {
 delegate_dmabuf!(AnvilState<UdevData>);
 
 impl Backend for UdevData {
+    const MIRRORS: bool = true;
     const HAS_RELATIVE_MOTION: bool = true;
     const HAS_GESTURES: bool = true;
     const OWN_SESSION: bool = true;
@@ -226,10 +230,11 @@ impl Backend for UdevData {
         state: &mut AnvilState<UdevData>,
         output: &Output,
         pointer: Option<crate::screencopy::PointerShot>,
-    ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String> {
+        into: &mut dyn FnMut(&[u8], smithay::utils::Size<i32, smithay::utils::Buffer>) -> Result<(), String>,
+    ) -> Result<(), String> {
         let primary = state.backend_data.primary_gpu;
         let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
-        crate::screencopy::capture_gles(r.as_mut(), &state.space, output, pointer)
+        crate::screencopy::capture_gles(r.as_mut(), &state.space, output, pointer, into)
     }
 
     fn capture_changed(
@@ -277,7 +282,10 @@ impl Backend for UdevData {
                     }
                 }
                 let (pw, ph) = info.size().unwrap_or((0, 0));
-                let output = state.space.outputs().find(|o| o.name() == name);
+                let mirror_of = state.backend_data.mirrors.iter().find(|(o, _)| o.name() == name).map(|(_, m)| m.clone());
+                let output = state.space.outputs().find(|o| o.name() == name).or_else(|| state.backend_data.mirrors.iter().map(|(o, _)| o).find(|o| o.name() == name));
+                // (one showing another: where that one is)
+                let shown = mirror_of.as_deref().and_then(|m| state.space.outputs().find(|o| o.name() == m)).or(output);
                 let current = output.and_then(|o| o.current_mode()).and_then(|c| modes.iter().position(|m| m.w == c.size.w && m.h == c.size.h && m.refresh == c.refresh));
                 out.push(ScreenInfo {
                     name,
@@ -287,9 +295,10 @@ impl Backend for UdevData {
                     modes,
                     enabled: output.is_some(),
                     current,
-                    pos: output.and_then(|o| state.space.output_geometry(o)).map(|g| g.loc).unwrap_or_default(),
+                    pos: shown.and_then(|o| state.space.output_geometry(o)).map(|g| g.loc).unwrap_or_default(),
                     scale: output.map_or(1.0, |o| o.current_scale().fractional_scale()),
                     transform: output.map_or(smithay::utils::Transform::Normal, |o| o.current_transform()),
+                    mirror_of,
                 });
             }
         }
@@ -298,7 +307,7 @@ impl Backend for UdevData {
     }
 
     fn reconfigure(state: &mut AnvilState<UdevData>, name: &str, old: &crate::config::OutputConf, new: &crate::config::OutputConf) -> Result<(), String> {
-        let on_now = state.space.outputs().any(|o| o.name() == name);
+        let on_now = state.space.outputs().any(|o| o.name() == name) || state.backend_data.mirrors.iter().any(|(o, _)| o.name() == name);
         let want_on = new.enabled != Some(false);
         let backends = &state.backend_data.backends;
         let found = backends.iter().find_map(|(node, d)| {
@@ -314,7 +323,7 @@ impl Backend for UdevData {
             (w, h, r.or(fastest))
         });
         let fits = |c: WlMode, (w, h, r): (i32, i32, Option<i32>)| c.size.w == w && c.size.h == h && r.is_none_or(|r| (c.refresh - r).abs() <= 5);
-        let live = state.space.outputs().find(|o| o.name() == name).and_then(|o| o.current_mode());
+        let live = state.space.outputs().find(|o| o.name() == name).or_else(|| state.backend_data.mirrors.iter().map(|(o, _)| o).find(|o| o.name() == name)).and_then(|o| o.current_mode());
         // (by the mode in use, not by the settings before: a reload had them say the new one
         // already, and the screen was only moved, never switched to it (#504))
         let mode_changed = match (want, live) {
@@ -322,7 +331,13 @@ impl Backend for UdevData {
             (Some(_), None) => true,
             (None, _) => old.mode_wanted().is_some(),
         };
+        // (showing another screen, or back to a screen of its own: set up again as that)
+        let mode_changed = mode_changed || old.mirror_of() != new.mirror_of();
         if on_now && want_on && !mode_changed {
+            // (one showing another has no place of its own to move to)
+            if new.mirror_of().is_some() {
+                return Ok(());
+            }
             return crate::outman::place_live(state, name, new);
         }
         // (switched on or off, or a new mode: the screen set up again, as when it's plugged in)
@@ -332,7 +347,7 @@ impl Backend for UdevData {
         }
         if want_on {
             state.connector_connected(node, info, crtc);
-            let Some(now) = state.space.outputs().find(|o| o.name() == name).cloned() else {
+            let Some(now) = state.space.outputs().find(|o| o.name() == name).or_else(|| state.backend_data.mirrors.iter().map(|(o, _)| o).find(|o| o.name() == name)).cloned() else {
                 return Err(format!("{name}: couldn't be set up"));
             };
             // (on, but at another mode than the one asked for (the screen's own, as it hasn't
@@ -464,6 +479,7 @@ pub fn run_udev() {
         debug_flags: DebugFlags::empty(),
         keyboards: Vec::new(),
         pointers: Vec::new(),
+        mirrors: Vec::new(),
     };
     let mut state = AnvilState::init(display, event_loop.handle(), data, true);
 
@@ -745,12 +761,15 @@ pub fn run_udev() {
             let now = state.scene_sig();
             crate::redraw::loop_stats(own.elapsed());
             let said = crate::redraw::take();
-            if said || moving || now != scene {
+            let busy = said || moving || now != scene;
+            if busy {
                 scene = now;
                 state.wake_resting();
             }
             display_handle.flush_clients().unwrap();
             crate::redraw::trace_loop(own.elapsed());
+            // (memory kept small: mem.rs)
+            crate::mem::tick(busy);
         }
     }
 }
@@ -983,8 +1002,11 @@ impl AnvilState<UdevData> {
             return true;
         }
         // (an animated pointer: only the screen it's on; every other one was looked at each
-        // frame for it (#421))
-        if matches!(&self.cursor_status, CursorImageStatus::Named(icon) if self.backend_data.pointer_image.animated(icon.name(), 1))
+        // frame for it (#421). Asked of the pictures for this screen's scale, the ones the pass
+        // draws: asked of the 100 % ones, a pointer that only moves in its bigger sizes stood
+        // still on a 200 % screen once that rested (#946))
+        let cscale = output.current_scale().integer_scale().max(1) as u32;
+        if matches!(&self.cursor_status, CursorImageStatus::Named(icon) if self.backend_data.pointer_image.animated(icon.name(), cscale))
             && self.space.output_geometry(output).is_some_and(|g| g.to_f64().contains(self.pointer.current_location()))
         {
             return true;
@@ -1229,6 +1251,8 @@ impl AnvilState<UdevData> {
 
             let drm_mode = connector.modes()[mode_id];
             let wl_mode = WlMode::from(drm_mode);
+            // (set to show another screen: no screen of its own in the layout, nothing told about it)
+            let mirror = conf.mirror_of().filter(|m| *m != output_name).map(String::from);
             info!("{}: {}x{}@{:.3}", output_name, wl_mode.size.w, wl_mode.size.h, wl_mode.refresh as f64 / 1000.0);
 
             let (phys_w, phys_h) = connector.size().unwrap_or((0, 0));
@@ -1241,7 +1265,7 @@ impl AnvilState<UdevData> {
                     model,
                 },
             );
-            let global = output.create_global::<AnvilState<UdevData>>(&self.display_handle);
+            let global = mirror.is_none().then(|| output.create_global::<AnvilState<UdevData>>(&self.display_handle));
 
             // (where it is: as set, else right of the others)
             let x = self
@@ -1261,7 +1285,13 @@ impl AnvilState<UdevData> {
             // settings was called preferred here alone (#503))
             output.set_preferred(WlMode::from(connector.modes()[preferred]));
             output.change_current_state(Some(wl_mode), Some(transform), scale, Some(position));
-            self.space.map_output(&output, position);
+            match &mirror {
+                None => self.space.map_output(&output, position),
+                Some(m) => {
+                    info!("{}: shows {}", output.name(), m);
+                    self.backend_data.mirrors.push((output.clone(), m.clone()));
+                }
+            }
 
             output.user_data().insert_if_missing(|| UdevOutputId {
                 crtc,
@@ -1278,7 +1308,10 @@ impl AnvilState<UdevData> {
                     // (taken off again: mapped but never drawn, a phantom screen windows and the
                     // pointer could go to (#6))
                     self.space.unmap_output(&output);
-                    self.display_handle.remove_global::<AnvilState<UdevData>>(global);
+                    self.backend_data.mirrors.retain(|(o, _)| o != &output);
+                    if let Some(g) = global {
+                        self.display_handle.remove_global::<AnvilState<UdevData>>(g);
+                    }
                     return;
                 }
             };
@@ -1290,7 +1323,10 @@ impl AnvilState<UdevData> {
                     // (taken off again: mapped but never drawn, a phantom screen windows and the
                     // pointer could go to (#6))
                     self.space.unmap_output(&output);
-                    self.display_handle.remove_global::<AnvilState<UdevData>>(global);
+                    self.backend_data.mirrors.retain(|(o, _)| o != &output);
+                    if let Some(g) = global {
+                        self.display_handle.remove_global::<AnvilState<UdevData>>(g);
+                    }
                     return;
                 }
             };
@@ -1323,7 +1359,10 @@ impl AnvilState<UdevData> {
                     // (taken off again: mapped but never drawn, a phantom screen windows and the
                     // pointer could go to (#6))
                     self.space.unmap_output(&output);
-                    self.display_handle.remove_global::<AnvilState<UdevData>>(global);
+                    self.backend_data.mirrors.retain(|(o, _)| o != &output);
+                    if let Some(g) = global {
+                        self.display_handle.remove_global::<AnvilState<UdevData>>(g);
+                    }
                     return;
                 }
             };
@@ -1346,7 +1385,7 @@ impl AnvilState<UdevData> {
                 dh: self.display_handle.clone(),
                 device_id: node,
                 render_node: device.render_node,
-                global: Some(global),
+                global,
                 drm_output,
                 disable_direct_scanout,
                 #[cfg(feature = "debug")]
@@ -1397,7 +1436,16 @@ impl AnvilState<UdevData> {
                         .map(|id| id.device_id == node && id.crtc == crtc)
                         .unwrap_or(false)
                 })
-                .cloned();
+                .cloned()
+                .or_else(|| {
+                    self.backend_data.mirrors.iter().map(|(o, _)| o).find(|o| {
+                        o.user_data().get::<UdevOutputId>().map(|id| id.device_id == node && id.crtc == crtc).unwrap_or(false)
+                    }).cloned()
+                });
+            // (one showing another: no longer)
+            if let Some(o) = &output {
+                self.backend_data.mirrors.retain(|(m, _)| m != o);
+            }
 
             if let Some(output) = output {
                 // (its panels told they're closed, as the protocol has it: the shell's and the
@@ -1557,7 +1605,7 @@ impl AnvilState<UdevData> {
             self.handle.remove(timer_token);
         }
 
-        let output = if let Some(output) = self.space.outputs().find(|o| {
+        let output = if let Some(output) = self.space.outputs().chain(self.backend_data.mirrors.iter().map(|(o, _)| o)).find(|o| {
             o.user_data().get::<UdevOutputId>()
                 == Some(&UdevOutputId {
                     device_id: surface.device_id,
@@ -1745,7 +1793,7 @@ impl AnvilState<UdevData> {
     fn render_surface(&mut self, node: DrmNode, crtc: crtc::Handle, frame_target: Time<Monotonic>) {
         profiling::scope!("render_surface", &format!("{crtc:?}"));
 
-        let output = if let Some(output) = self.space.outputs().find(|o| {
+        let output = if let Some(output) = self.space.outputs().chain(self.backend_data.mirrors.iter().map(|(o, _)| o)).find(|o| {
             o.user_data().get::<UdevOutputId>()
                 == Some(&UdevOutputId {
                     device_id: node,
@@ -1757,6 +1805,40 @@ impl AnvilState<UdevData> {
             // somehow we got called with an invalid output
             return;
         };
+        // (a screen showing another: that one's picture is drawn, scaled to it. The one it shows
+        // gone or off: nothing till it's back)
+        let view = match self.backend_data.mirrors.iter().find(|(o, _)| *o == output).map(|(_, m)| m.clone()) {
+            None => output.clone(),
+            Some(m) => match self.space.outputs().find(|o| o.name() == m) {
+                Some(src) => src.clone(),
+                None => {
+                    // (looked at again in a while, as a resting screen is: drawn once it's back)
+                    let token = self
+                        .handle
+                        .insert_source(Timer::from_duration(crate::redraw::IDLE_POLL), move |_, _, data| {
+                            if let Some(s) = data.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
+                                s.idle_timer = None;
+                            }
+                            let now = data.clock.now();
+                            data.render(node, Some(crtc), now);
+                            TimeoutAction::Drop
+                        })
+                        .ok();
+                    if let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
+                        if let Some(t) = s.idle_timer.take() {
+                            self.handle.remove(t);
+                        }
+                        s.idle_timer = token;
+                    }
+                    return;
+                }
+            },
+        };
+        let mirroring = view != output;
+        // (its picture's parts measured at the scale they're made for: the one shown's)
+        if mirroring && output.current_scale().fractional_scale() != view.current_scale().fractional_scale() {
+            output.change_current_state(None, None, Some(view.current_scale()), None);
+        }
 
         // (the screens turned off: nothing drawn (a frame would turn them on), till a key or the
         // mouse turns them on (screens_power))
@@ -1772,9 +1854,12 @@ impl AnvilState<UdevData> {
             }
         }
         // (asked before the pass: whether something moves by itself, so a still pass may rest)
-        let moving = self.keeps_moving(&output);
+        let moving = self.keeps_moving(&view);
 
-        self.pre_repaint(&output, frame_target);
+        // (what's on it is the other screen's: that one's pass does this)
+        if !mirroring {
+            self.pre_repaint(&output, frame_target);
+        }
 
         let device = if let Some(device) = self.backend_data.backends.get_mut(&node) {
             device
@@ -1801,12 +1886,16 @@ impl AnvilState<UdevData> {
         };
         // (the theme's picture for the screen's scale, a 48 px one at 200 %, drawn at that buffer
         // scale; the hotspot in the same units. The 24 px one was always taken and enlarged (#422))
-        let cscale = output.current_scale().integer_scale().max(1);
+        let cscale = view.current_scale().integer_scale().max(1);
+        // (a theme without the size for this scale: its nearest one made as big as it should
+        // be here, so the pointer isn't smaller on this screen than on a 100 % one (#948))
+        let grow = self.backend_data.pointer_image.grow(shape, cscale as u32);
         let (frame_i, frame) = self
             .backend_data
             .pointer_image
             .frame_at(shape, cscale as u32, self.clock.now().into());
-        let hotspot = (frame.xhot as i32 / cscale, frame.yhot as i32 / cscale);
+        // (the tip's place as a fraction: rounded with the pointer's place, not before (#947))
+        let hotspot = crate::cursor::hotspot(frame, cscale, grow);
 
         let primary_gpu = self.backend_data.primary_gpu;
         let render_node = surface.render_node.unwrap_or(primary_gpu);
@@ -1825,10 +1914,11 @@ impl AnvilState<UdevData> {
             .iter()
             .find_map(|(n, i, sc, texture)| (*n == shape && *i == frame_i && *sc == cscale).then(|| texture.clone()))
             .unwrap_or_else(|| {
+                let (pixels, width, height) = crate::cursor::sized(frame, grow);
                 let buffer = MemoryRenderBuffer::from_slice(
-                    &frame.pixels_rgba,
+                    &pixels,
                     Fourcc::Argb8888,
-                    (frame.width as i32, frame.height as i32),
+                    (width, height),
                     cscale,
                     Transform::Normal,
                     None,
@@ -1841,7 +1931,8 @@ impl AnvilState<UdevData> {
             surface,
             &mut renderer,
             &self.space,
-            &output,
+            &view,
+            mirroring.then_some(&output),
             self.pointer.current_location(),
             &pointer_image,
             hotspot.into(),
@@ -1854,7 +1945,9 @@ impl AnvilState<UdevData> {
         let reschedule = match result {
             Ok((has_rendered, states)) => {
                 let dmabuf_feedback = surface.dmabuf_feedback.clone();
-                self.post_repaint(&output, frame_target, dmabuf_feedback, &states);
+                if !mirroring {
+                    self.post_repaint(&output, frame_target, dmabuf_feedback, &states);
+                }
                 rest = crate::redraw::rest(has_rendered, moving);
                 if looked && has_rendered {
                     crate::redraw::missed();
@@ -1949,11 +2042,13 @@ fn render_surface<'a>(
     renderer: &mut UdevRenderer<'a>,
     space: &Space<WindowElement>,
     output: &Output,
+    // (drawn on this screen instead, `output`'s picture scaled to fit it: it shows that one)
+    mirror: Option<&Output>,
     pointer_location: Point<f64, Logical>,
     pointer_image: &MemoryRenderBuffer,
     // (where the tip is in the theme's picture: the picture is drawn this far up and left of the
     // pointer, so what you point at is under the tip, not under the picture's corner)
-    named_hotspot: Point<i32, Logical>,
+    named_hotspot: Point<f64, Logical>,
     pointer_element: &mut PointerElement,
     dnd_icon: &Option<DndIcon>,
     cursor_status: &mut CursorImageStatus,
@@ -1974,6 +2069,7 @@ fn render_surface<'a>(
                     .lock()
                     .unwrap()
                     .hotspot
+                    .to_f64()
             })
         } else {
             named_hotspot
@@ -2000,7 +2096,7 @@ fn render_surface<'a>(
         custom_elements.extend(
             pointer_element.render_elements(
                 renderer,
-                (cursor_pos - cursor_hotspot.to_f64())
+                (cursor_pos - cursor_hotspot)
                     .to_physical(scale)
                     .to_i32_round(),
                 scale,
@@ -2046,6 +2142,9 @@ fn render_surface<'a>(
             _ => FrameFlags::DEFAULT,
         }
     };
+    if let Some(m) = mirror {
+        return render_mirror(surface, renderer, output, m, elements, clear_color);
+    }
     let (rendered, states) = surface
         .drm_output
         .render_frame(renderer, &elements, clear_color, frame_mode)
@@ -2082,6 +2181,46 @@ fn render_surface<'a>(
     Ok((rendered, states))
 }
 
+
+/// what's on `view` drawn on the screen `m` shows it on: scaled to fit it, in its middle, black
+/// round it. No scan-out straight from an app's buffer (its own screen may be using it), and the
+/// apps' frame timing is left to `view`'s own passes
+fn render_mirror<'a>(
+    surface: &'a mut SurfaceData,
+    renderer: &mut UdevRenderer<'a>,
+    view: &Output,
+    m: &Output,
+    elements: Vec<OutputRenderElements<UdevRenderer<'a>, WindowRenderElement<UdevRenderer<'a>>>>,
+    clear_color: smithay::backend::renderer::Color32F,
+) -> Result<(bool, RenderElementStates), SwapBuffersError> {
+    use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement, RescaleRenderElement};
+    // (both in their own pixels, turned as each is: what the pictures' parts are placed in)
+    let size_of = |o: &Output| o.current_mode().map(|md| o.current_transform().transform_size(md.size)).unwrap_or_default();
+    let (from, to) = (size_of(view), size_of(m));
+    if from.w <= 0 || from.h <= 0 || to.w <= 0 || to.h <= 0 {
+        return Ok((false, RenderElementStates::default()));
+    }
+    let k = (to.w as f64 / from.w as f64).min(to.h as f64 / from.h as f64);
+    use smithay::utils::Physical;
+    let off: Point<i32, Physical> = (((to.w as f64 - from.w as f64 * k) / 2.0).round() as i32, ((to.h as f64 - from.h as f64 * k) / 2.0).round() as i32).into();
+    let scaled: Vec<_> = elements
+        .into_iter()
+        .map(|e| RelocateRenderElement::from_element(RescaleRenderElement::from_element(e, Point::<i32, Physical>::from((0, 0)), k), off, Relocate::Relative))
+        .collect();
+    let (rendered, states) = surface
+        .drm_output
+        .render_frame(renderer, &scaled, clear_color, FrameFlags::empty())
+        .map(|r| (!r.is_empty, r.states))
+        .map_err(|err| match err {
+            smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(err) => SwapBuffersError::from(err),
+            smithay::backend::drm::compositor::RenderFrameError::RenderFrame(OutputDamageTrackerError::Rendering(err)) => SwapBuffersError::from(err),
+            _ => unreachable!(),
+        })?;
+    if rendered {
+        surface.drm_output.queue_frame(None).map_err(Into::<SwapBuffersError>::into)?;
+    }
+    Ok((rendered, states))
+}
 
 /// a mouse's or touchpad's settings applied (what isn't set stays libinput's)
 fn pointer_settings(device: &mut smithay::reexports::input::Device, input: &crate::config::InputConf) {

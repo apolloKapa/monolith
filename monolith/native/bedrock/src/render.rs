@@ -152,7 +152,7 @@ where
     R::TextureId: Clone + Send + 'static,
 {
     // (locked: the lock screen's surface alone, over black; the pointer stays)
-    if let Some(view) = output.user_data().get::<crate::lock::LockView>().and_then(|v| v.get()) {
+    if let Some(view) = crate::lock::view_of(output) {
         let scale = output.current_scale().fractional_scale();
         let mut elements: Vec<OutputRenderElements<R, WindowRenderElement<R>>> =
             custom_elements.into_iter().map(OutputRenderElements::from).collect();

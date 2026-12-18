@@ -122,7 +122,8 @@ fn attr_at(tag: &str, name: &str) -> Option<(usize, usize)> {
 }
 
 fn unescape(s: &str) -> String {
-    s.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    // (the numbered ones too (#993))
+    util::xml_unescape(s)
 }
 
 fn escape(s: &str) -> String {
@@ -182,47 +183,80 @@ pub fn list() -> Vec<Entry> {
     out
 }
 
-/// one change to the list at a time in this Strata: two opens at once each read it, changed their
-/// own copy and wrote it, the later one undoing the other (or bringing back a cleared list) (#137)
-static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// the list's text to change: "" when there is none yet; one that is there but can't be read
-/// is an error, not an empty list to write over it (#138)
-fn read_list() -> Result<String, String> {
-    match std::fs::read_to_string(file()) {
-        Ok(t) => Ok(t),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("Couldn't read the recent list: {e}")),
+/// one change to the list at a time: read, changed and written whole (through a file beside it,
+/// so a reader never sees half of it) under a lock every Strata window waits for. Two opens at
+/// once each read it, changed their own copy and wrote it, the later one undoing the other or
+/// bringing back a cleared list (#137); two windows did the same to each other (#992). One that
+/// is there but can't be read is an error, not an empty list to write over it (#138).
+/// `edit` gives None to leave the list as it is
+fn change_at(f: &Path, edit: impl Fn(String) -> Option<String>) -> Result<(), String> {
+    for tries in 0..3 {
+        let mut again = false;
+        util::edit_file(f, |text| {
+            let Some(new) = edit(text.clone()).filter(|new| *new != text) else { return Ok(None) };
+            // (other apps share the list and don't wait for Strata's lock: one that wrote it
+            // meanwhile is not written over, the change is made again to what is there now (#992))
+            if tries < 2 && std::fs::read_to_string(f).unwrap_or_default() != text {
+                again = true;
+                return Ok(None);
+            }
+            Ok(Some(new))
+        })?;
+        if !again {
+            break;
+        }
     }
+    Ok(())
 }
 
-/// written whole through a file beside it, so a reader never sees half of it
-fn write(text: &str) -> Result<(), String> {
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let f = file();
-    if let Some(d) = f.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    // (a name of its own each time (#137))
-    let tmp = f.with_extension(format!("xbel.strata-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    std::fs::write(&tmp, text).map_err(|e| format!("Couldn't keep the recent list: {e}"))?;
-    std::fs::rename(&tmp, &f).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("Couldn't keep the recent list: {e}")
-    })
-}
+/// the two names Strata's lines use (<bookmark:…>, <mime:…>), and what each stands for
+const SPACES: [(&str, &str); 2] = [("xmlns:bookmark", "http://www.freedesktop.org/standards/desktop-bookmarks"), ("xmlns:mime", "http://www.freedesktop.org/standards/shared-mime-info")];
 
 const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xbel version=\"1.0\"\n      xmlns:bookmark=\"http://www.freedesktop.org/standards/desktop-bookmarks\"\n      xmlns:mime=\"http://www.freedesktop.org/standards/shared-mime-info\"\n>\n";
+
+/// the list's first tag (<xbel …): where it starts, and where its > is
+fn root(text: &str) -> Option<(usize, usize)> {
+    let start = text.match_indices("<xbel").map(|(i, _)| i).find(|i| text.as_bytes().get(i + 5).is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/'))?;
+    Some((start, start + text[start..].find('>')?))
+}
+
+/// the two names said in the list's first tag when they aren't: a list that began without them
+/// (an empty one some apps write) got lines using them all the same, and no app could read it
+/// any more (#991)
+fn declare(text: &mut String) {
+    let Some((start, end)) = root(text) else { return };
+    let tag = &text[start..end];
+    let missing: String = SPACES.iter().filter(|(name, _)| attr(tag, name).is_none()).map(|(name, what)| format!(" {name}=\"{what}\"")).collect();
+    let at = if tag.ends_with('/') { end - 1 } else { end };
+    text.insert_str(at, &missing);
+}
+
+/// a name used in the list that its first tag doesn't say: such a list can't be read (#991)
+fn unbound(text: &str) -> bool {
+    let tag = root(text).map_or("", |(start, end)| &text[start..end]);
+    SPACES.iter().any(|(name, _)| text.contains(&format!("<{}:", &name["xmlns:".len()..])) && attr(tag, name).is_none())
+}
 
 /// these opened just now (with Strata): put in the list, or moved to its top
 pub fn add(paths: &[PathBuf]) {
     if cfg!(test) && std::env::var_os("STRATA_RECENT_TEST").is_none() {
         return;
     }
-    let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = add_at(&file(), paths);
+}
+
+fn add_at(f: &Path, paths: &[PathBuf]) -> Result<(), String> {
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(util::now() * 1000);
     let now = format_ms(now_ms);
-    let Ok(mut text) = read_list() else { return };
+    change_at(f, |text| {
+        let new = added(text, paths, &now);
+        // (never one other apps can't read put in the place of one they can)
+        (!unbound(&new)).then_some(new)
+    })
+}
+
+/// the list's text with these put in, or moved to its top
+fn added(mut text: String, paths: &[PathBuf], now: &str) -> String {
     if !text.contains("<xbel") {
         text = format!("{HEAD}</xbel>\n");
     }
@@ -236,11 +270,12 @@ pub fn add(paths: &[PathBuf]) {
             }
         }
     }
+    declare(&mut text);
     for p in paths {
         let marks = bookmarks(&text);
         if let Some((start, end, _, _)) = marks.iter().find(|m| m.2 == *p) {
             // (there already: its times now)
-            let block = reopened(&text[*start..*end], &now);
+            let block = reopened(&text[*start..*end], now);
             text.replace_range(*start..*end, &block);
             continue;
         }
@@ -254,7 +289,7 @@ pub fn add(paths: &[PathBuf]) {
         );
         text.insert_str(close, &block);
     }
-    let _ = write(&text);
+    text
 }
 
 /// a bookmark opened again: its times now (put in when it had none: one with only "added" kept
@@ -300,8 +335,11 @@ fn reopened(block: &str, now: &str) -> String {
 
 /// these taken out of the list (the files themselves are left alone); all of it with None
 pub fn forget(paths: Option<&[PathBuf]>) -> Result<(), String> {
-    let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
-    let mut text = read_list()?;
+    change_at(&file(), |text| Some(forgotten(text, paths)))
+}
+
+/// the list's text without these
+fn forgotten(mut text: String, paths: Option<&[PathBuf]>) -> String {
     // (all of it: what isn't a file here too (web addresses, other computers'), as the
     // question said (#139))
     let marks = blocks(&text);
@@ -316,7 +354,7 @@ pub fn forget(paths: Option<&[PathBuf]>) -> Result<(), String> {
             text.replace_range(s..e, "");
         }
     }
-    write(&text)
+    text
 }
 
 // ---- starred -------------------------------------------------------------------------------
@@ -504,6 +542,114 @@ mod tests {
         // (single quotes, a line break before them (#580))
         let odd = format!("{HEAD}  <bookmark\n    href='file:///a/x.txt' added='2026-03-01T00:00:00Z'/>\n</xbel>\n");
         assert_eq!(bookmarks(&odd)[0].2, PathBuf::from("/a/x.txt"));
+    }
+
+    /// a folder of its own for a test's list
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("strata-recent-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// every name used before a colon in a tag is said in the first tag
+    fn names_are_said(text: &str) {
+        let (start, end) = root(text).expect("a first tag");
+        let tag = &text[start..end];
+        for used in regex::Regex::new(r"</?([A-Za-z]+):").unwrap().captures_iter(text) {
+            let name = format!("xmlns:{}", &used[1]);
+            assert!(attr(tag, &name).is_some(), "{name} is used but not said in {tag}");
+            assert_eq!(text.matches(&format!("{name}=")).count(), 1, "said once: {text}");
+        }
+    }
+
+    /// a list that begins without the two names can still be read after a file is put in (#991)
+    #[test]
+    fn a_bare_list_stays_readable_when_added_to() {
+        let p = PathBuf::from("/x/notes.txt");
+        let now = "2026-05-05T00:00:00.000000Z";
+        for bare in ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xbel version=\"1.0\"/>\n", "<xbel version=\"1.0\">\n</xbel>\n", "<xbel>\n</xbel>\n", "<xbel/>", "<xbel version='1.0' xmlns:mime='http://www.freedesktop.org/standards/shared-mime-info'></xbel>", ""] {
+            let text = added(bare.to_string(), std::slice::from_ref(&p), now);
+            assert!(text.contains("<mime:mime-type") && text.contains("<bookmark:application "), "{text}");
+            names_are_said(&text);
+            assert!(!unbound(&text));
+            assert_eq!(bookmarks(&text).iter().map(|b| b.2.clone()).collect::<Vec<_>>(), [p.clone()], "{text}");
+            // (and once more: nothing said twice)
+            names_are_said(&added(text, &[PathBuf::from("/x/other.txt")], now));
+        }
+        assert!(unbound("<xbel version=\"1.0\">\n<bookmark href=\"file:///a\"><mime:mime-type type=\"x\"/></bookmark>\n</xbel>"));
+    }
+
+    /// an & written by its number is the same file as one written by its name (#993)
+    #[test]
+    fn a_numbered_mark_names_the_same_file() {
+        let text = format!("{HEAD}  <bookmark href=\"file:///a/A&#38;B.txt\" added=\"2026-01-01T00:00:00Z\"/>\n  <bookmark href=\"file:///a/C&#x26;D.txt\" added=\"2026-01-01T00:00:00Z\"/>\n  <bookmark href=\"file:///a/E&amp;F.txt\" added=\"2026-01-01T00:00:00Z\"/>\n  <bookmark href=\"file:///a/G%26H&#x2e;txt\" added=\"2026-01-01T00:00:00Z\"/>\n</xbel>\n");
+        let paths: Vec<PathBuf> = bookmarks(&text).into_iter().map(|b| b.2).collect();
+        assert_eq!(paths, [PathBuf::from("/a/A&B.txt"), PathBuf::from("/a/C&D.txt"), PathBuf::from("/a/E&F.txt"), PathBuf::from("/a/G&H.txt")]);
+        // (and a name with an & in it comes back as it went in)
+        let odd = PathBuf::from("/a/this & that <1>.txt");
+        let text = added(String::new(), std::slice::from_ref(&odd), "2026-05-05T00:00:00.000000Z");
+        assert_eq!(bookmarks(&text)[0].2, odd);
+    }
+
+    /// what another app wrote between Strata's reading and writing is not written over (#992)
+    #[test]
+    fn another_apps_change_meanwhile_is_kept() {
+        let d = scratch("meanwhile");
+        let f = d.join("recently-used.xbel");
+        let now = "2026-05-05T00:00:00.000000Z";
+        std::fs::write(&f, added(String::new(), &[PathBuf::from("/x/first.txt")], now)).unwrap();
+        let calls = std::cell::Cell::new(0);
+        change_at(&f, |text| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                // (the other app, which waits for no lock)
+                std::fs::write(&f, added(text.clone(), &[PathBuf::from("/x/theirs.txt")], now)).unwrap();
+            }
+            Some(added(text, &[PathBuf::from("/x/ours.txt")], now))
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 2, "made again to the list as it is now");
+        let kept: Vec<PathBuf> = bookmarks(&std::fs::read_to_string(&f).unwrap()).into_iter().map(|b| b.2).collect();
+        assert_eq!(kept, [PathBuf::from("/x/first.txt"), PathBuf::from("/x/theirs.txt"), PathBuf::from("/x/ours.txt")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a second change (another window's) waits until the first is written, then is made to
+    /// that: neither undoes the other, and a cleared list stays cleared (#992)
+    #[test]
+    fn two_changes_at_once_are_both_kept() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = scratch("both");
+        let f = d.join("recently-used.xbel");
+        let now = "2026-05-05T00:00:00.000000Z";
+        std::fs::write(&f, added(String::new(), &[PathBuf::from("/x/old.txt")], now)).unwrap();
+        let (inside_tx, inside_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let f1 = f.clone();
+        let first = std::thread::spawn(move || {
+            change_at(&f1, |text| {
+                let _ = inside_tx.send(());
+                let _ = go_rx.recv_timeout(std::time::Duration::from_secs(20));
+                Some(forgotten(text, None))
+            })
+        });
+        inside_rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let (f2, done2) = (f.clone(), done.clone());
+        let second = std::thread::spawn(move || {
+            let r = add_at(&f2, &[PathBuf::from("/x/new.txt")]);
+            done2.store(true, Ordering::SeqCst);
+            r
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!done.load(Ordering::SeqCst), "the second one waits for the first");
+        go_tx.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        let kept: Vec<PathBuf> = bookmarks(&std::fs::read_to_string(&f).unwrap()).into_iter().map(|b| b.2).collect();
+        assert_eq!(kept, [PathBuf::from("/x/new.txt")], "the cleared one stays cleared, the new one is there");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// names kept whole: a space at the end, a line break, bytes that aren't text (#584)

@@ -9,6 +9,9 @@ use tiny_skia::PixmapMut;
 use crate::draw::Painter;
 use crate::prefs::{get, Hit, Prefs};
 
+/// what holds the idle times off now: 1 Stay awake, 2 something playing, 0 nothing (setup_idle)
+pub static HELD_OFF: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 /// what the place lookup last said ("Looking…", "Nothing found"), shown after the place
 pub static PLACE_SAID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 /// your location shown (a place just picked, or Show pressed): since when. Hidden again after three
@@ -21,7 +24,8 @@ pub fn place_reveal() {
     std::thread::spawn(|| { std::thread::sleep(PLACE_SHOWN_FOR + std::time::Duration::from_millis(50)); redraw(); });
 }
 pub fn place_hide() { if let Ok(mut s) = PLACE_SHOWN.lock() { *s = None; } }
-fn place_shown() -> bool { PLACE_SHOWN.lock().ok().and_then(|s| *s).is_some_and(|t| t.elapsed() < PLACE_SHOWN_FOR) }
+/// (never while presenting: a recording keeps what was on the screen for a moment)
+fn place_shown() -> bool { !crate::notify::presenting() && PLACE_SHOWN.lock().ok().and_then(|s| *s).is_some_and(|t| t.elapsed() < PLACE_SHOWN_FOR) }
 /// the Pokes preset's sprite tool (`monolith pokes tool`): None till looked at, "" none
 static POKES_TOOL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 pub fn pokes_look() {
@@ -83,7 +87,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("General", "Location") => {
             let l = get(v, "weather.location");
             let place = if !l.is_object() { "Not set: no weather yet".to_string() }
-                else if !place_shown() { crate::i18n::tr("Set, and hidden: Show below shows it for 3 seconds").to_string() }
+                else if !place_shown() { crate::i18n::tr(if crate::notify::presenting() { "Set, and hidden while you're presenting" } else { "Set, and hidden: Show below shows it for 3 seconds" }).to_string() }
                 else { format!("{}  ·  {:.2}, {:.2}", l["city"].as_str().filter(|c| !c.is_empty()).unwrap_or("Set"), l["latitude"].as_f64().unwrap_or(0.0), l["longitude"].as_f64().unwrap_or(0.0)) };
             let said = PLACE_SAID.lock().map(|s| s.clone()).unwrap_or_default();
             if said.is_empty() { place } else { format!("{place}   ·   {said}") }
@@ -199,12 +203,17 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("Menus", "Hanging from the bar") => if word(v, "menus.hangLook", "same") == "under" { "A darker shade than the bar, as if the menu hung from behind it".into() } else { "The bar's own shade: the bar and the menu read as one piece".into() },
         ("Capture", "File type") => match word(v, "capture.format", "png").as_str() { "png" => "PNG: exact, bigger files", "jpg" => "JPEG: small, slightly blurry text", _ => "WebP: small and sharp" }.into(),
         ("Capture", "Editor") => { let e = word(v, "capture.editor", "builtin"); if e == "builtin" { "Monolith's own: pen, highlighter, arrows, boxes, text, numbered steps, pixelate and crop".into() } else { crate::i18n::trf("Opens in {}", &[&(e)]) } }
-        ("Idle", "When you're away") => if on(v, "idle.enabled", false) { "Lock, dim, turn the screens off and sleep after the times below (playing media and Stay awake hold it off)".into() } else { "Off: nothing happens when you're away (no lock, the screens stay on, no sleep)".into() },
+        ("Idle", "When you're away") => if on(v, "idle.enabled", false) { match HELD_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => "Held off now: Stay awake is on, so nothing locks or sleeps by itself".into(),
+            2 => "Held off now: something is playing (Not while playing, below)".into(),
+            _ if get(v, "idle.lockAfter").as_f64() == Some(0.0) => "Counting, but nothing locks by itself: Lock after is off".into(),
+            _ => "Counting now: lock, dim, turn the screens off and sleep after the times below (playing media and Stay awake hold it off)".into(),
+        } } else { "Off: nothing happens when you're away (no lock, the screens stay on, no sleep)".into() },
         ("Idle", "Each screen its own lock screen") => if on(v, "lock.perScreen", false) { "Every screen has its own widgets and its own place for the password box (e.g. the clock on one, the password and news on the other)".into() } else { "Off: every screen shows the same lock screen".into() },
         ("Idle", "Password box on") => { let s = word(v, "lock.passwordScreen", ""); if s.is_empty() { "Every screen".into() } else { crate::i18n::trf("Only {}. You can type on any screen: the others show the dots and point you to it", &[&(s)]) } }
         ("Idle", "Run a command when you're away") => if on(v, "idle.enabled", false) { "After the time you set; the second command runs when you're back (optional)".into() } else { "These run only while When you're away is on".into() },
         ("Night", "Schedule") => match word(v, "nightlight.schedule", "always").as_str() {
-            "sun" => if get(v, "weather.location").is_object() { "From sunset to sunrise where you are" } else { "Sunset to sunrise needs your location (General → You & weather)" },
+            "sun" => if get(v, "weather.location").is_object() { "From sunset to sunrise where you are" } else { "20:00 to 07:00 until your location is set (General → You & weather)" },
             "custom" => "Between the two times below",
             _ => "All day",
         }.into(),
@@ -284,36 +293,57 @@ pub fn version() -> String { crate::helper::shell_dir().and_then(|d| std::fs::re
 pub fn about_check() {
     if about(|a| { if a.state == "checking" { true } else { a.state = "checking".into(); false } }) { return; }
     redraw();
-    std::thread::spawn(|| {
+    let n = check_started();
+    std::thread::spawn(move || {
         let Some(dir) = crate::helper::shell_dir() else { about(|a| a.state = "idle".into()); redraw(); return };
         let out = std::process::Command::new("sh").arg(dir.join("scripts/updates.sh")).arg("check").arg(&dir).output();
         // (a check that didn't start, or ended without a code: -1, a failure. It was taken as 0,
         // "Monolith is up to date", and the waiting update's changelog thrown away (#336))
         let (text, code) = out.map(|o| (String::from_utf8_lossy(&o.stdout).to_string(), o.status.code().unwrap_or(-1))).unwrap_or_else(|_| (String::new(), -1));
-        about_found(&text, code);
+        about_found(&text, code, n);
     });
 }
 
+/// each check's number, in the order they were started (the card's and the bar's checker alike)
+static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// the newest check whose answer is shown (held while an answer is taken in, so two can't cross)
+static CHECK_SHOWN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+/// a check starts: its number
+pub fn check_started() -> u64 { CHECKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 }
+/// whether check `n`'s answer is still news: not once a check started after it has been shown.
+/// The card's check and the bar's ran side by side with nothing to tell their answers apart, and
+/// the older one ending last put its changelog back, or took the update's dot away (#926). One
+/// that couldn't check (`worked` false) doesn't count as shown: an older one's real answer still does
+fn still_news(shown: &mut u64, n: u64, worked: bool) -> bool {
+    if n < *shown { return false; }
+    if worked { *shown = n; }
+    true
+}
+
 /// what a check said (`text`, its exit `code`), whichever asked (the card, or the bar's checker):
-/// About and the bar's dot shown from one answer. Each kept its own, and they disagreed (#337)
-pub fn about_found(text: &str, code: i32) {
+/// About and the bar's dot shown from one answer. Each kept its own, and they disagreed (#337).
+/// `n`: the check's number (`check_started`); false when its answer came too late to be shown
+pub fn about_found(text: &str, code: i32, n: u64) -> bool {
     {
-        let lines: Vec<String> = text.lines().filter(|l| !l.is_empty()).map(String::from).collect();
-        let head: Option<Vec<String>> = lines.first().and_then(|l| l.strip_prefix('@')).map(|h| h.split(' ').map(String::from).collect());
+        let mut shown = CHECK_SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        // (its changes oldest first, from GitHub or a git checkout, #925)
+        let (head, lines) = crate::updates::answer(text);
+        if !still_news(&mut shown, n, head.is_some() || code == 0) { return false; }
         let now = std::process::Command::new("date").arg("+%H:%M").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
         // (only a check that worked says anything: up to date (0), or a version line. Anything
-        // else leaves the last answer as it was, and says it couldn't check)
+        // else leaves the last answer as it was, and says it couldn't check. "checked" stays the
+        // time of the last one that worked: what's still shown is that one's answer, #924)
         if head.is_none() && code != 0 {
-            about(|a| { a.checked = now; a.state = if code == 2 { "offline".into() } else { "failed".into() }; });
+            about(|a| { a.state = if code == 2 { "offline".into() } else { "failed".into() }; });
             redraw();
-            return;
+            return true;
         }
         crate::updates::WAITING.store(head.is_some(), std::sync::atomic::Ordering::Relaxed);
         about(|a| {
             a.newer = head.is_some();
             a.new_version = head.as_ref().and_then(|h| h.first().cloned()).unwrap_or_default();
             // (a line: the title, then a tab and the rest with its line breaks written \n)
-            a.log = if head.is_some() { lines[1..].iter().map(|l| {
+            a.log = if head.is_some() { lines.iter().map(|l| {
                 let (t, b) = l.split_once('\t').unwrap_or((l.as_str(), ""));
                 let mut body = String::new();
                 let mut it = b.chars();
@@ -328,6 +358,7 @@ pub fn about_found(text: &str, code: i32) {
         // (what the update brings, in the changelog card)
         upcoming_found(head.is_some());
         redraw();
+        true
     }
 }
 /// What's new: the changes opened (by place, newest first), and whether all are shown
@@ -388,6 +419,32 @@ fn fetch_upcoming() -> Option<String> {
     let branch = val("MONOLITH_BRANCH").filter(|v| safe(v)).unwrap_or_else(|| "main".into());
     let o = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "20", &format!("https://raw.githubusercontent.com/{slug}/{branch}/monolith/native/bar/CHANGELOG.md")]).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
+}
+
+thread_local! {
+    /// how each kept picture of the pages is let go (rests)
+    static RESTS: std::cell::RefCell<Vec<fn()>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// when Settings was last seen open
+    static SEEN_OPEN: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+/// a keeper of pictures says how it's emptied (said each time it's used; noted once)
+pub(crate) fn rests(f: fn()) {
+    RESTS.with(|r| { let mut r = r.borrow_mut(); if !r.iter().any(|g| *g as usize == f as usize) { r.push(f); } });
+}
+/// The pages' kept pictures (the wallpaper's previews, the bar's, the logos, the icon samples:
+/// ~7 MB after a look through Settings, kept for the rest of the session) let go two minutes
+/// after Settings closed: opened again soon after it's instant, later they're made again as
+/// they're shown. Asked once a second; true when something was let go
+pub fn kept_idle(open: bool) -> bool {
+    if open { SEEN_OPEN.with(|c| c.set(Some(std::time::Instant::now()))); return false; }
+    if !SEEN_OPEN.with(|c| c.get()).is_some_and(|t| t.elapsed().as_secs() >= 120) { return false; }
+    SEEN_OPEN.with(|c| c.set(None));
+    let all = RESTS.with(|r| r.borrow().clone());
+    for f in all { f(); }
+    BAR_PREVIEW.with(|c| *c.borrow_mut() = None);
+    WALL_NOW.with(|c| *c.borrow_mut() = None);
+    crate::prefs::forget_gallery();
+    true
 }
 
 thread_local! {
@@ -737,6 +794,8 @@ fn logo_svg(key: &str) -> Option<&'static [u8]> {
 /// a logo drawn at `px` (kept: drawn once a size)
 pub(crate) fn logo_pic(key: &str, px: u32) -> Option<std::rc::Rc<tiny_skia::Pixmap>> {
     thread_local! { static L: std::cell::RefCell<std::collections::HashMap<(String, u32), Option<std::rc::Rc<tiny_skia::Pixmap>>>> = std::cell::RefCell::new(std::collections::HashMap::new()); }
+    fn rest() { L.with(|l| l.borrow_mut().clear()); }
+    rests(rest);
     L.with(|l| l.borrow_mut().entry((key.to_string(), px)).or_insert_with(|| {
         let tree = resvg::usvg::Tree::from_data(logo_svg(key)?, &resvg::usvg::Options::default()).ok()?;
         let size = tree.size();
@@ -804,8 +863,33 @@ pub fn colour_slot(key: &str) -> Option<(&'static str, bool, bool)> {
         "border:active:angle" => Some(("border:active:b", true, true)),
         "border:inactive:angle" => Some(("border:inactive:b", true, true)),
         "dock.iconTint" => Some(("colour:dock.iconTint", false, false)),
+        // (any colour besides the named ones: the picker writes its code in the same setting)
+        "theme.shadow.colour" => Some(("colour:theme.shadow.colour", false, false)),
+        "bar.vis.colour" => Some(("colour:bar.vis.colour", false, false)),
+        "bar.vis.colour2" => Some(("colour:bar.vis.colour2", false, false)),
+        "bar.powerColour" => Some(("colour:bar.powerColour", false, false)),
+        // (a code typed in a box: the picker before it)
+        "theme.goodbyeInkHex" => Some(("colour:theme.goodbyeInkHex", true, false)),
+        "login.accent" => Some(("colour:login.accent", true, false)),
         _ => None,
     }
+}
+
+/// a colour setting's value as a code: a code as it is, a named one (or none: the accent) as the
+/// theme shows it now
+pub fn colour_code(p: &Painter, v: &str) -> String {
+    if v.starts_with('#') && crate::cpick::parse(v).is_some() { return v.to_string(); }
+    let c = &p.colors;
+    let col = match v {
+        "black" => return "#000000".into(),
+        "white" => return "#ffffff".into(),
+        "ink" | "text" => c.text,
+        "red" => c.m("error", (255, 180, 171), 1.0),
+        "primary" | "secondary" | "tertiary" => c.m(v, (160, 160, 160), 1.0),
+        _ => c.accent,
+    };
+    // (the palette's colours are in the buffers' order: blue first)
+    format!("#{:02x}{:02x}{:02x}", (col.blue() * 255.0).round() as u8, (col.green() * 255.0).round() as u8, (col.red() * 255.0).round() as u8)
 }
 
 /// a row with a + after its control (a font from files, an icon pack or a cursor theme from a folder): what it does
@@ -1299,7 +1383,21 @@ pub fn edit_theme(v: &Value) -> Option<(String, serde_json::Map<String, Value>, 
         k.1.clone()
     })
 }
-fn hexc3(t: &str) -> Option<tiny_skia::Color> { let (r, g, b, _) = crate::cpick::parse(t)?; Some(crate::draw::c((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, 255)) }
+/// a colour of the theme being edited as its picker opens with it: its code as the picker writes
+/// it, and whether the opacity bar is there (`base`, `raw`: the theme's own colours and as they are now)
+pub fn theme_pick_of(base: &serde_json::Map<String, Value>, raw: &serde_json::Map<String, Value>, k: &str) -> (String, bool) {
+    let s = |m: &serde_json::Map<String, Value>| m.get(k).and_then(|x| x.as_str()).map(String::from);
+    let now = s(raw).unwrap_or_else(|| "#ffffff".into());
+    let see = crate::cpick::theme_alpha(s(base).as_deref(), &now);
+    (crate::cpick::theme_code(&now), see)
+}
+pub fn theme_pick(v: &Value, k: &str) -> (String, bool) {
+    match edit_theme(v) { Some((_, base, raw)) => theme_pick_of(&base, &raw, k), None => ("#ffffff".into(), false) }
+}
+/// a theme's colour to paint with, read as the picker reads it: the see-through first (Qt's
+/// #aarrggbb) and kept. It was read as #rrggbb and made solid: #80ff0000 was painted as
+/// yellow-green, the picker showed see-through red (#979)
+fn hexc3(t: &str) -> Option<tiny_skia::Color> { let (r, g, b, a) = crate::cpick::from_theme(t)?; Some(crate::draw::c((r * 255.0).round() as u8, (g * 255.0).round() as u8, (b * 255.0).round() as u8, (a * 255.0).round() as u8)) }
 pub fn adjust_of(v: &Value, key: &str, what: &str) -> f32 { v["theme"]["adjust"][key][what].as_f64().unwrap_or(0.0) as f32 }
 
 /// the whole theme turned at once: the colours as a strip, and hue, saturation, brightness and contrast
@@ -1334,7 +1432,7 @@ fn edit_whole(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f3
         }
     }
     // (the four, two across)
-    let acc = raw.get("mauve").and_then(|x| x.as_str()).and_then(crate::cpick::parse).map(|(r, g, b, _)| crate::cpick::to_hsv(r, g, b).0).unwrap_or(0.66);
+    let acc = raw.get("mauve").and_then(|x| x.as_str()).and_then(crate::cpick::from_theme).map(|(r, g, b, _)| crate::cpick::to_hsv(r, g, b).0).unwrap_or(0.66);
     let colw = (w - 32.0 - 28.0) / 2.0;
     let _ = base;
     for (k, (what, label, icon, most, unit)) in [("hue", "Hue", "palette", 180.0f32, "°"), ("saturation", "Saturation", "water_drop", 100.0, "%"), ("brightness", "Brightness", "light_mode", 100.0, "%"), ("contrast", "Contrast", "contrast", 100.0, "%")].iter().enumerate() {
@@ -1423,14 +1521,17 @@ fn edit_colours(p: &mut Painter, pm: Option<&mut PixmapMut>, apps: bool, x: f32,
             crate::prefs::boxed(pm, cx, cy, cw, ch, 12.0, if open || st.hover.as_ref() == Some(&hit) { highest } else { high }, if changed { ow.max(1.0) } else { ow }, if changed { accent } else { oc }, s);
             let sx = cx + if apps { 10.0 } else { 11.0 };
             if let Some(c) = hexc3(&now) {
-                Painter::pill(pm, sx * s, (cy + (ch - sw) / 2.0) * s, sw * s, sw * s, (sw / 3.4).min(10.0) * s, c);
+                // (a see-through one over the picker's checkerboard, as its own swatches are (#979))
+                if c.alpha() < 0.999 { let mut line = text; line.set_alpha(text.alpha() * 0.3); crate::cpick::swatch(pm, sx, cy + (ch - sw) / 2.0, sw, (sw / 3.4).min(10.0), c, line, s); }
+                else { Painter::pill(pm, sx * s, (cy + (ch - sw) / 2.0) * s, sw * s, sw * s, (sw / 3.4).min(10.0) * s, c); }
             }
             let tx = sx + sw + if apps { 10.0 } else { 12.0 };
             let room = (cx + cw - tx - if changed { 40.0 } else { 10.0 }) * s;
             let mut l = label.clone();
             l = p.fit(&l, 12.0 * s, 5, room);
             p.text_k(pm, &l, tx * s, (cy + ch / 2.0 - 8.0) * s, if apps { 12.0 } else { 13.0 } * s, text, if changed { 5 } else { 0 });
-            p.text_k(pm, &now.to_uppercase(), tx * s, (cy + ch / 2.0 + 9.0) * s, 11.0 * s, if changed { accent } else { sub }, 0);
+            // (its code as the picker writes it, the see-through last: one code in both places (#979))
+            p.text_k(pm, &crate::cpick::theme_code(&now).to_uppercase(), tx * s, (cy + ch / 2.0 + 9.0) * s, 11.0 * s, if changed { accent } else { sub }, 0);
             if changed { crate::cc::glyph_f(p, pm, "undo", cx + cw - 6.0 - 15.0, cy + ch / 2.0, 17.0, accent, s, false); }
         }
         if changed { hits.push((cx + cw - 36.0, cy + ch / 2.0 - 15.0, 30.0, 30.0, Hit::Set("ovr:reset", crate::prefs::intern(k)))); }
@@ -1916,6 +2017,8 @@ fn themes_open() { if !themes(|t| std::mem::replace(&mut t.asked, true)) { theme
 fn sample(path: &str, px: u32) -> Option<tiny_skia::Pixmap> {
     use std::cell::RefCell;
     thread_local! { static PICS: RefCell<std::collections::HashMap<(String, u32), Option<tiny_skia::Pixmap>>> = RefCell::new(std::collections::HashMap::new()); }
+    fn rest() { PICS.with(|c| c.borrow_mut().clear()); }
+    rests(rest);
     PICS.with(|c| c.borrow_mut().entry((path.to_string(), px)).or_insert_with(|| crate::icons::file(&std::path::PathBuf::from(path), px)).clone())
 }
 
@@ -2208,6 +2311,8 @@ fn bar_picture(p: &mut Painter, v: &Value, screen_w: f64, scale: f32) -> Option<
     // time is part of what it's kept by. Kept by the settings alone, its clock stood still until
     // something else changed, and went every couple of seconds on a busy page)
     thread_local! { static KEPT: RefCell<Vec<(String, Option<tiny_skia::Pixmap>, bool)>> = const { RefCell::new(Vec::new()) }; }
+    fn rest() { KEPT.with(|k| k.borrow_mut().clear()); }
+    rests(rest);
     let key = format!("{}|{screen_w}|{scale}|{}|{:?}", v["bar"], p.colors.text_hex, crate::stats::clock_parts().0);
     if let Some(x) = KEPT.with(|k| k.borrow().iter().find(|x| x.0 == key).map(|x| (x.1.clone(), x.2))) {
         if x.1 { crate::barclock::SAMPLED.store(true, std::sync::atomic::Ordering::Relaxed); }
@@ -2457,6 +2562,9 @@ pub fn pictures_gen() -> u64 { PICS_GEN.load(std::sync::atomic::Ordering::Relaxe
 fn picture(path: &str, w: u32, h: u32) -> Option<std::sync::Arc<tiny_skia::Pixmap>> {
     type Key = (String, u32, u32);
     static PICS: std::sync::Mutex<Vec<(Key, Option<Option<std::sync::Arc<tiny_skia::Pixmap>>>)>> = std::sync::Mutex::new(Vec::new());
+    // (one still being made finds its place gone and is dropped)
+    fn rest() { PICS.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+    rests(rest);
     let key: Key = (path.to_string(), w, h);
     let mut c = PICS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(x) = c.iter().find(|x| x.0 == key) { return x.1.clone().flatten(); }
@@ -2479,7 +2587,7 @@ pub static THEME_FILTER: std::sync::Mutex<String> = std::sync::Mutex::new(String
 
 fn hexc(v: &Value) -> Option<tiny_skia::Color> {
     let t = v.as_str()?.trim_start_matches('#');
-    if t.len() < 6 { return None; }
+    if t.len() < 6 || !t.is_ascii() { return None; }
     Some(crate::draw::c(u8::from_str_radix(&t[0..2], 16).ok()?, u8::from_str_radix(&t[2..4], 16).ok()?, u8::from_str_radix(&t[4..6], 16).ok()?, 255))
 }
 fn lum_of(v: &Value) -> f32 {
@@ -2700,6 +2808,8 @@ fn matugen_now() -> (String, Vec<tiny_skia::Color>) {
 fn card_picture(path: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
     use std::cell::RefCell;
     thread_local! { static KEPT: RefCell<Option<(String, u32, u32, Option<tiny_skia::Pixmap>)>> = const { RefCell::new(None) }; }
+    fn rest() { KEPT.with(|k| *k.borrow_mut() = None); }
+    rests(rest);
     if path.is_empty() || w == 0 || h == 0 { return None; }
     KEPT.with(|k| {
         if let Some((p, kw, kh, pic)) = k.borrow().as_ref() { if p == path && *kw == w && *kh == h { return pic.clone(); } }
@@ -2800,6 +2910,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             if let Some(pm) = pm {
                 type Kept = Option<(std::path::PathBuf, Option<std::time::SystemTime>, u32, Option<tiny_skia::Pixmap>)>;
                 thread_local! { static PIC: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(None) }; }
+                fn rest() { PIC.with(|c| *c.borrow_mut() = None); }
+                rests(rest);
                 let stamp = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
                 PIC.with(|c| {
                     let mut c = c.borrow_mut();
@@ -3493,7 +3605,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     else if a.state == "offline" { "Couldn't reach GitHub".to_string() } else if a.state == "failed" { crate::i18n::tr("Couldn't check for updates").to_string() } else { "Monolith is up to date".to_string() };
                 let mut sub_t = crate::i18n::trf("You have {}", &[&(if mine.is_empty() { "?" } else { &mine })]);
                 if a.newer && !a.log.is_empty() { sub_t += &format!("  ·  {} {} since", a.log.len(), if a.log.len() == 1 { "change" } else { "changes" }); }
-                if !a.checked.is_empty() { sub_t += &format!("  ·  checked {}", a.checked); }
+                // (after one that couldn't check: what's shown is from the last one that could, #924)
+                if !a.checked.is_empty() { sub_t += &if matches!(a.state.as_str(), "offline" | "failed") { format!("  ·  last checked {}", a.checked) } else { format!("  ·  checked {}", a.checked) }; }
                 if a.state == "offline" { sub_t += "  ·  check your connection"; }
                 if a.newer && crate::helper::packaged() { sub_t += &format!("  ·  {}", crate::i18n::tr("It comes with your system's update")); }
                 let tx = x + 18.0 + 52.0 + 14.0;
@@ -3727,6 +3840,32 @@ mod specs_test {
 }
 
 #[cfg(test)]
+mod checks_test {
+    use super::still_news;
+    /// (#926)
+    #[test]
+    fn an_older_check_ending_last_does_not_replace_a_newer_answer() {
+        // (the bar's check, 1, is still running when the card's, 2, is started and answers)
+        let mut shown = 0;
+        assert!(still_news(&mut shown, 2, true));
+        assert!(!still_news(&mut shown, 1, true), "the older answer is dropped");
+        assert!(!still_news(&mut shown, 1, false), "and so is its failure");
+        assert_eq!(shown, 2);
+        // (in the order they were started: each is shown)
+        let mut shown = 0;
+        assert!(still_news(&mut shown, 1, true) && still_news(&mut shown, 2, true) && still_news(&mut shown, 2, true));
+        // (a newer one that couldn't check says so, and an older one's real answer is still taken)
+        let mut shown = 0;
+        assert!(still_news(&mut shown, 2, false));
+        assert!(still_news(&mut shown, 1, true));
+        assert_eq!(shown, 1);
+        // (every check has its own number, later ones higher)
+        let (a, b) = (super::check_started(), super::check_started());
+        assert!(b > a);
+    }
+}
+
+#[cfg(test)]
 mod changelog_test {
     /// the built-in changelog keeps only the newest versions (the one released and the 4 before)
     #[test]
@@ -3791,6 +3930,8 @@ pub fn power_mark(p: &mut Painter, pm: &mut PixmapMut, key: &str, cx: f32, cy: f
 /// whole), so a logo drawn in shades keeps them and a dark backing drops away (kept per colour)
 fn tinted(key: &str, pic: &tiny_skia::Pixmap, col: tiny_skia::Color) -> std::rc::Rc<tiny_skia::Pixmap> {
     thread_local! { static T: std::cell::RefCell<std::collections::HashMap<(String, u32, [u8; 4]), std::rc::Rc<tiny_skia::Pixmap>>> = std::cell::RefCell::new(Default::default()); }
+    fn rest() { T.with(|t| t.borrow_mut().clear()); }
+    rests(rest);
     let c8 = col.to_color_u8();
     let ck = [c8.red(), c8.green(), c8.blue(), c8.alpha()];
     T.with(|t| t.borrow_mut().entry((key.to_string(), pic.width(), ck)).or_insert_with(|| {
@@ -3813,6 +3954,8 @@ pub fn power_colour(p: &Painter, v: &serde_json::Value) -> (tiny_skia::Color, bo
         "accent" => (p.colors.accent, false),
         "text" => (p.colors.m("on_surface", (230, 230, 230), 1.0), false),
         "own" => (p.colors.accent, true),
+        // (one picked: its code, in the buffers' order)
+        t if t.starts_with('#') => (crate::cpick::parse(t).map_or(p.colors.accent, |(r, g, b, _)| tiny_skia::Color::from_rgba(b, g, r, 1.0).unwrap_or(p.colors.accent)), false),
         _ => (p.colors.m("error", (255, 180, 171), 1.0), false),
     }
 }

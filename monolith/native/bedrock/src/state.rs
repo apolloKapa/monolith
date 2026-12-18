@@ -185,7 +185,10 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// keys whose press was a shortcut: their release held back from the app too (by key code)
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
     /// Super pressed alone, when: let go with nothing else between, it's a tap (Wm::super_tap)
-    pub super_tap: Option<std::time::Instant>,
+    /// With it, the key that began it
+    pub super_tap: Option<(std::time::Instant, u32)>,
+    /// the keys that are a Super (by their codes), as they're pressed
+    pub super_codes: Vec<u32>,
     /// a tap just ended: its action is run after the key is handed on
     pub super_tap_fire: bool,
     pub cursor_status: CursorImageStatus,
@@ -875,7 +878,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         let mut seat = seat_state.new_wl_seat(&dh, seat_name.clone());
 
         let pointer = seat.add_pointer();
-        let wm = crate::wm::Wm::new();
+        let mut wm = crate::wm::Wm::new();
         let (layout, variant, options) = (
             wm.config.input.layout.clone().unwrap_or_default(),
             wm.config.input.variant.clone().unwrap_or_default(),
@@ -885,6 +888,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         if seat.add_keyboard(xkb, 600, 25).is_err() {
             tracing::warn!("keyboard layout {layout:?} not usable: the default one");
             seat.add_keyboard(XkbConfig::default(), 600, 25).expect("Failed to initialize the keyboard");
+            // (the refused one isn't written down as in use: a reload tries it again (#1005))
+            wm.config.input.keep_keyboard(&Default::default());
         }
 
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
@@ -940,6 +945,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             xdrag_given: Default::default(),
             suppressed_keys: Vec::new(),
             super_tap: None,
+            super_codes: Vec::new(),
             super_tap_fire: false,
             cursor_status: CursorImageStatus::default_named(),
             seat_name,
@@ -1659,6 +1665,8 @@ pub trait Backend {
     /// a session of its own (from the login screen), not a window in another desktop: only then
     /// are the user manager's names and the screen-sharing portals Bedrock's to change
     const OWN_SESSION: bool = false;
+    /// a screen can show another's picture (OutputConf::mirror): only with real screens
+    const MIRRORS: bool = false;
     fn seat_name(&self) -> String;
     fn reset_buffers(&mut self, output: &Output);
     fn early_import(&mut self, surface: &WlSurface);
@@ -1672,12 +1680,15 @@ pub trait Backend {
         Self: Sized,
     {
     }
-    /// a screen drawn off the screen for a screen capture: its RGBA pixels and size
+    /// a screen drawn off the screen for a screen capture: its pixels (B, G, R, X in memory) and
+    /// size handed to `into` where the graphics card's copy of them lies (no copy of the whole
+    /// screen made in between: one per frame of a screen share was 15 MB for a 1440p screen)
     fn capture(
         state: &mut AnvilState<Self>,
         output: &Output,
         pointer: Option<crate::screencopy::PointerShot>,
-    ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String>
+        into: &mut dyn FnMut(&[u8], smithay::utils::Size<i32, smithay::utils::Buffer>) -> Result<(), String>,
+    ) -> Result<(), String>
     where
         Self: Sized;
     /// what changed on a screen since `tracker` last looked (physical boxes; empty: nothing),

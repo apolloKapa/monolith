@@ -238,18 +238,132 @@ pub struct Note {
     pub born: Instant,
 }
 
+impl Note {
+    /// the card while you're presenting (Notifications → Presenting): which app, nothing it says,
+    /// no picture and no buttons. The whole of it waits in the list
+    pub fn kept_private(&self) -> Note {
+        // (a file as its icon is a picture: a screenshot, somebody's photo)
+        let icon = if self.icon.contains('/') { String::new() } else { self.icon.clone() };
+        Note { summary: crate::i18n::tr("New notification").to_string(), body: crate::i18n::tr("Hidden while you're presenting").to_string(), actions: self.actions.iter().filter(|a| a.0 == "default").cloned().collect(), icon, ..self.clone() }
+    }
+}
+
+/// presenting (Notifications → Presenting): what's on the screen may be seen by others
+pub fn presenting() -> bool { crate::settings::get("notifications.presenting").as_bool() == Some(true) }
+
 pub enum Msg { New(Note), Close(u32) }
 
 struct Server { tx: Sender<Msg>, next: Arc<AtomicU32> }
 
-/// markup out of a body ("<b>x</b>" → "x"), the common entities back
-fn plain(s: &str) -> String {
-    let mut out = String::new();
-    let mut tag = false;
-    for ch in s.chars() {
-        match ch { '<' => tag = true, '>' => tag = false, _ if !tag => out.push(ch), _ => {} }
+/// what a box on a card is: the shell's own × or one of the app's buttons, by its key. Two kinds,
+/// not two words: an app may well call a button of its own "close" (#999)
+#[derive(Clone, PartialEq, Debug)]
+pub enum Tap { Close, Action(String) }
+
+/// the tags taken out of a body: the notification spec's (b, i, u, a, img) and the HTML and Pango
+/// ones apps send anyway. The first lot only bare ("<b>", "</b>", "<br/>"), the second with what
+/// they carry too ("<a href=\"…\">")
+const TAGS_BARE: [&str; 15] = ["b", "i", "u", "s", "tt", "br", "p", "em", "strong", "small", "big", "sub", "sup", "code", "pre"];
+const TAGS_WITH: [&str; 4] = ["a", "img", "span", "font"];
+
+/// a whole tag at the start of `s` (which starts with "<"): how many bytes it takes, and whether
+/// a line ends there. Anything else that starts with "<" is words ("Battery < 10%", "a<b", an
+/// e-mail address in angle brackets)
+fn tag_at(s: &str) -> Option<(usize, bool)> {
+    let mut quote: Option<char> = None;
+    let mut end = None;
+    for (i, ch) in s.char_indices().skip(1) {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '>') => { end = Some(i); break; }
+            (None, '<') => return None,
+            _ => {}
+        }
     }
-    out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
+    let end = end?;
+    let inner = s[1..end].trim();
+    let (closing, inner) = match inner.strip_prefix('/') { Some(r) => (true, r.trim()), None => (false, inner) };
+    let inner = if closing { inner } else { inner.strip_suffix('/').unwrap_or(inner).trim_end() };
+    let cut = inner.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(inner.len());
+    let (name, rest) = (inner[..cut].to_ascii_lowercase(), &inner[cut..]);
+    let known = if rest.is_empty() { TAGS_BARE.contains(&name.as_str()) || TAGS_WITH.contains(&name.as_str()) }
+        else { !closing && rest.starts_with(char::is_whitespace) && rest.contains('=') && TAGS_WITH.contains(&name.as_str()) };
+    known.then(|| (end + 1, name == "br" || (closing && name == "p")))
+}
+
+/// an entity at the start of `s` (which starts with "&"): how many bytes it takes, and its character
+fn entity_at(s: &str) -> Option<(usize, char)> {
+    for (word, ch) in [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>'), ("&quot;", '"'), ("&apos;", '\''), ("&nbsp;", ' ')] {
+        if s.starts_with(word) { return Some((word.len(), ch)); }
+    }
+    let end = s.find(';').filter(|e| *e <= 10)?;
+    let num = s[1..end].strip_prefix('#')?;
+    let code = match num.strip_prefix(['x', 'X']) { Some(h) => u32::from_str_radix(h, 16).ok()?, None => num.parse::<u32>().ok()? };
+    char::from_u32(code).filter(|c| !c.is_control()).map(|c| (end + 1, c))
+}
+
+/// markup out of a body ("<b>x</b>" → "x"), the common entities back. Only whole tags it knows
+/// are taken out, and what's escaped is read once: every "<" started a tag and the rest of the
+/// text went with it ("Battery < 10% remaining" was "Battery "), and "&amp;lt;" came out as "<" (#998)
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while let Some(ch) = s[i..].chars().next() {
+        if ch == '<' { if let Some((n, line)) = tag_at(&s[i..]) { if line { out.push('\n'); } i += n; continue; } }
+        if ch == '&' { if let Some((n, c)) = entity_at(&s[i..]) { out.push(c); i += n; continue; } }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// an app's buttons, from the key and label pairs it sent: at most 8, a label cut at 64. A key is
+/// what's said back to the app, so it's kept letter for letter, and one too long to keep is left
+/// out with its button: cut short like a label it was a key the app never sent, and two could
+/// come out the same (#1000)
+fn actions_of(raw: &[String]) -> Vec<(String, String)> {
+    raw.chunks(2).filter(|p| p.len() == 2 && p[0].len() <= 1024).take(8).map(|p| (p[0].clone(), crate::secure::cap(p[1].clone(), 64))).collect()
+}
+
+/// a file:// address as a path: what's written %20 read ("Album%20Art.png" is "Album Art.png")
+fn uri_path(u: &str) -> Option<String> {
+    let rest = u.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").filter(|r| r.starts_with('/')).unwrap_or(rest);
+    Some(crate::lyrics::percent_decode(rest))
+}
+
+/// a notification's picture: the first of these (the image hint, the app's icon, its desktop
+/// entry's) that can be used. A file by its address is read as a path first; a picture by path
+/// only if it's an ordinary file of a sane size (/dev/zero never ends), else the next one is
+/// tried: "Album%20Art.png" was looked for by that very name, not found, and the card had no
+/// picture at all though the app's icon was there to fall back on (#1003)
+fn icon_of(wanted: Vec<String>) -> String {
+    for c in wanted {
+        if c.is_empty() { continue; }
+        // (the address read, then as it's written: a file may really be called "a%20b.png")
+        let tries = match c.strip_prefix("file://") { Some(raw) => vec![uri_path(&c).unwrap_or_default(), raw.to_string()], None => vec![c] };
+        for t in tries {
+            if t.starts_with('/') { if t.chars().count() <= 512 && crate::secure::safe_image(&t) { return t; } }
+            else if !t.is_empty() { return crate::secure::cap(t, 512); }
+        }
+    }
+    String::new()
+}
+
+/// what a click on a popup's box says to its app: a button's own key, or "default" for the card
+/// itself when the app has one; nothing for the shell's ×
+pub fn key_said(tap: Option<&Tap>, has_default: bool) -> Option<String> {
+    match tap { Some(Tap::Close) => None, Some(Tap::Action(k)) => Some(k.clone()), None => has_default.then(|| "default".to_string()) }
+}
+
+/// a notification taken back by its app, in the list: it stays to be read, its buttons don't (the
+/// app isn't waiting for an answer any more). True when it had any
+pub fn withdraw(list: &mut [Note], id: u32) -> bool {
+    let mut any = false;
+    for n in list.iter_mut().filter(|n| n.id == id && !n.actions.is_empty()) { n.actions.clear(); any = true; }
+    any
 }
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
@@ -272,14 +386,11 @@ impl Server {
         let ms = match expire_timeout { t if t < 0 => (stay * 1000.0) as u64, 0 => 0, t => t as u64 };
         let expires = (!critical && ms > 0).then(|| Instant::now() + Duration::from_millis(ms));
         // (sizes kept sensible: an app sending megabytes, or hundreds of buttons, can't swell the shell)
-        let actions = actions.chunks(2).filter(|p| p.len() == 2).take(8).map(|p| (crate::secure::cap(p[0].clone(), 64), crate::secure::cap(p[1].clone(), 64))).collect();
+        let actions = actions_of(&actions);
         let (app_name, summary, body) = (crate::secure::cap(app_name, 80), crate::secure::cap(summary, 400), crate::secure::cap(body, 3000));
         // (its picture: the image hint, else the app's icon, else its desktop entry's)
-        let hint = |k: &str| hints.get(k).and_then(|v| String::try_from(v.try_clone().ok()?).ok()).filter(|x| !x.is_empty());
-        let icon = hint("image-path").or(hint("image_path")).or(Some(app_icon).filter(|x| !x.is_empty())).or(hint("desktop-entry")).unwrap_or_default();
-        let icon = icon.strip_prefix("file://").map(String::from).unwrap_or(icon);
-        // (a picture by path only if it's an ordinary file of a sane size: /dev/zero never ends)
-        let icon = if icon.starts_with('/') && !crate::secure::safe_image(&icon) { String::new() } else { crate::secure::cap(icon, 512) };
+        let hint = |k: &str| hints.get(k).and_then(|v| String::try_from(v.try_clone().ok()?).ok()).unwrap_or_default();
+        let icon = icon_of(vec![hint("image-path"), hint("image_path"), app_icon, hint("desktop-entry")]);
         let _ = self.tx.send(Msg::New(Note { id, app: app_name, summary: plain(&summary), body: plain(&body), actions, critical, quiet, icon, expires, born: Instant::now() }));
         id
     }
@@ -416,10 +527,10 @@ fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x
 
 /// one card (the shell's NotificationCard) at (x, y), `w` x `ch` (logical): a popup is the
 /// see-through card with a hairline, the list's sits on containerHigh; returns its boxes (logical:
-/// x, y, w, h, id, action; "close" is its ×)
+/// x, y, w, h, id, what it is: its ×, a button, or (None) the card itself)
 #[allow(clippy::too_many_arguments)]
 pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, w: f32, ch: f32, s: f32, popup: bool, hover_close: bool)
-    -> Vec<(f32, f32, f32, f32, u32, Option<String>)> {
+    -> Vec<(f32, f32, f32, f32, u32, Option<Tap>)> {
     let text = p.colors.text;
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
     let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
@@ -488,7 +599,7 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
             ty += BODY_LINE;
         }
     }
-    boxes.push((xx, xy, 24.0, 24.0, n.id, Some("close".into())));
+    boxes.push((xx, xy, 24.0, 24.0, n.id, Some(Tap::Close)));
     // its buttons
     let mut ax = cx;
     let ay = ty + 3.0 + 4.0;
@@ -512,7 +623,7 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
         }
         Painter::pill(pm, ax * s, ay * s, bw * s, 30.0 * s, 10.0 * s, selected);
         p.text_k(pm, &label, (ax + 12.0) * s, (ay + 15.0) * s, 11.0 * s, text, 0);
-        boxes.push((ax, ay, bw, 30.0, n.id, Some(key.clone())));
+        boxes.push((ax, ay, bw, 30.0, n.id, Some(Tap::Action(key.clone()))));
         ax += bw + 6.0;
     }
     boxes.push((x, y, w, ch, n.id, None));
@@ -521,7 +632,7 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
 
 /// the popups, newest first; returns each card's boxes (logical)
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: &[Note], hs: &[f32], hover: Option<u32>)
-    -> Vec<(f32, f32, f32, f32, u32, Option<String>)> {
+    -> Vec<(f32, f32, f32, f32, u32, Option<Tap>)> {
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let mut boxes = Vec::new();
@@ -634,4 +745,111 @@ pub fn blur_rects(hs: &[f32]) -> Vec<(i32, i32, i32, i32)> {
 /// a rounded box cleared to nothing (an edge's inside, before the fill over it)
 pub fn clear_inside(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
     crate::draw::Painter::clear_box(pm, x, y, w, h, r);
+}
+
+#[cfg(test)]
+mod tests {
+    /// presenting: nothing a message says is on its card, nor a picture of it
+    #[test]
+    fn a_presented_card_says_only_the_app() {
+        let n = super::Note { id: 4, app: "Chat".into(), summary: "Sam".into(), body: "the secret".into(), actions: vec![("default".into(), "Open".into()), ("r".into(), "Reply to Sam".into())], critical: true, quiet: false, icon: "/run/user/1000/photo.png".into(), expires: None, born: std::time::Instant::now() };
+        let p = n.kept_private();
+        assert_eq!((p.id, p.critical, p.summary.as_str(), p.icon.as_str(), p.actions.len()), (4, true, "New notification", "", 1));
+        assert!(p.app == "Chat" && !format!("{} {} {:?}", p.summary, p.body, p.actions).contains("Sam") && !p.body.contains("secret"));
+    }
+
+    fn note(id: u32, actions: &[(&str, &str)]) -> super::Note {
+        super::Note { id, app: "App".into(), summary: "S".into(), body: "B".into(), actions: actions.iter().map(|a| (a.0.to_string(), a.1.to_string())).collect(), critical: false, quiet: false, icon: String::new(), expires: None, born: std::time::Instant::now() }
+    }
+
+    /// (#998)
+    #[test]
+    fn a_less_than_sign_keeps_the_rest_of_the_text() {
+        use super::plain;
+        assert_eq!(plain("Battery < 10% remaining"), "Battery < 10% remaining");
+        assert_eq!(plain("2 > 1 and a<b then c>d"), "2 > 1 and a<b then c>d");
+        assert_eq!(plain("From Sam <sam@example.org>: hi"), "From Sam <sam@example.org>: hi");
+        assert_eq!(plain("x <b"), "x <b");
+    }
+
+    /// (#998)
+    #[test]
+    fn known_whole_tags_are_taken_out_and_escapes_read_once() {
+        use super::plain;
+        assert_eq!(plain("<b>Bold</b> and <i>slanted</i> <u>under</u>"), "Bold and slanted under");
+        assert_eq!(plain("See <a href=\"https://example.org/?a=1&amp;b=2\">the page</a>"), "See the page");
+        assert_eq!(plain("a<img src=\"x.png\" alt=\"pic\"/>b<BR/>c<br>d"), "ab\nc\nd");
+        assert_eq!(plain("Tom &amp; Jerry &lt;b&gt; &quot;hi&quot; &apos;x&apos; &#39;y&#x27;"), "Tom & Jerry <b> \"hi\" 'x' 'y'");
+        // (read once: an escaped escape stays one, and is no tag afterwards)
+        assert_eq!(plain("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+        assert_eq!(plain("&lt;b&gt;x&lt;/b&gt;"), "<b>x</b>");
+        assert_eq!(plain("AT&T & more &unknown; &#0; &#xZZ;"), "AT&T & more &unknown; &#0; &#xZZ;");
+        assert_eq!(plain("naïve <b>café</b> ≤ 3"), "naïve café ≤ 3");
+    }
+
+    /// (#999)
+    #[test]
+    fn an_app_button_called_close_is_the_apps_not_the_shells() {
+        use super::{key_said, Tap};
+        assert_eq!(key_said(Some(&Tap::Action("close".into())), true), Some("close".to_string()));
+        assert_eq!(key_said(Some(&Tap::Close), true), None);
+        assert_eq!(key_said(None, true), Some("default".to_string()));
+        assert_eq!(key_said(None, false), None);
+        // (and as the card is drawn: the × is one kind of box, the app's "close" another)
+        let n = note(7, &[("close", "Close"), ("default", "Open")]);
+        let mut p = crate::draw::Painter::new();
+        let mut pm = tiny_skia::Pixmap::new(super::W, 200).unwrap();
+        let boxes = super::draw_card(&mut p, &mut pm.as_mut(), &n, 0.0, 0.0, super::W as f32, 200.0, 1.0, false, false);
+        let kinds: Vec<Option<Tap>> = boxes.into_iter().map(|b| b.5).collect();
+        assert_eq!(kinds, vec![Some(Tap::Close), Some(Tap::Action("close".into())), None]);
+    }
+
+    /// (#1000)
+    #[test]
+    fn a_long_action_key_is_kept_whole_or_left_out() {
+        let long = "open-conversation-".repeat(6);
+        let (a, b) = (format!("{long}a"), format!("{long}b"));
+        let (huge, label) = ("k".repeat(5000), "L".repeat(100));
+        let raw: Vec<String> = [a.as_str(), "First", b.as_str(), "Second", huge.as_str(), "Too long", "ok", label.as_str(), "odd"].iter().map(|s| s.to_string()).collect();
+        let got = super::actions_of(&raw);
+        assert_eq!(got.len(), 3);
+        assert_eq!((got[0].0.as_str(), got[1].0.as_str(), got[2].0.as_str()), (a.as_str(), b.as_str(), "ok"));
+        assert_ne!(got[0].0, got[1].0);
+        // (the label is still cut)
+        assert_eq!(got[2].1.chars().count(), 65);
+        let many: Vec<String> = (0..40).map(|i| i.to_string()).collect();
+        assert_eq!(super::actions_of(&many).len(), 8);
+    }
+
+    /// (#1002)
+    #[test]
+    fn a_withdrawn_notification_keeps_its_words_and_loses_its_buttons() {
+        let mut list = vec![note(1, &[("default", "Open"), ("reply", "Reply")]), note(2, &[("yes", "Yes")])];
+        assert!(super::withdraw(&mut list, 1));
+        assert!(list[0].actions.is_empty() && list[0].summary == "S" && list[1].actions.len() == 1);
+        assert!(!super::withdraw(&mut list, 1) && !super::withdraw(&mut list, 9));
+    }
+
+    /// (#1003)
+    #[test]
+    fn an_icon_address_with_a_space_is_found_and_a_missing_one_falls_back() {
+        let dir = std::env::temp_dir().join(format!("monolith-note-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (spaced, odd) = (dir.join("Album Art.png"), dir.join("a%20b.png"));
+        std::fs::write(&spaced, b"png").unwrap();
+        std::fs::write(&odd, b"png").unwrap();
+        let d = dir.to_str().unwrap();
+        let s = |v: &[String]| super::icon_of(v.to_vec());
+        assert_eq!(s(&[format!("file://{d}/Album%20Art.png"), "player".into()]), spaced.to_str().unwrap());
+        assert_eq!(s(&[format!("file://localhost{d}/Album%20Art.png")]), spaced.to_str().unwrap());
+        // (a file really called that, its address not written as one)
+        assert_eq!(s(&[format!("file://{d}/a%2520b.png")]), odd.to_str().unwrap());
+        assert_eq!(s(&[format!("{d}/a%20b.png")]), odd.to_str().unwrap());
+        // (not there, or not a picture to read: the next one)
+        assert_eq!(s(&[format!("file://{d}/Gone%20Art.png"), String::new(), "player".into()]), "player");
+        assert_eq!(s(&["/dev/zero".into(), "player".into()]), "player");
+        assert_eq!(s(&[format!("{d}/none.png")]), "");
+        assert_eq!(s(&[String::new(), "firefox".into()]), "firefox");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

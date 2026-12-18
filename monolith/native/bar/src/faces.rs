@@ -196,16 +196,19 @@ pub fn greeting(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
     // (each part in the language picked: the whole sentence was looked up, and never found)
     let t1 = format!("{}, {}", crate::i18n::tr(part), n.user);
     let t2 = if n.notes > 0 { crate::i18n::trf("{} notifications waiting", &[&n.notes]) } else { crate::i18n::tr("Nothing waiting").to_string() };
+    // (its own font and colours when set: the first line in the Main colour, the second in the
+    // Second line colour, else a softer Main colour)
+    let k = crate::wfaces::font(p, n, 3);
     // (Text.Fit: as big as its line's height allows, smaller when it's too wide)
-    let fit = |p: &mut Painter, t: &str, boxh: f32| { let px = boxh / 1.32; let tw = p.width_k(t, px, 3); if tw > w { px * w / tw } else { px } };
+    let fit = |p: &mut Painter, t: &str, boxh: f32| { let px = boxh / 1.32; let tw = p.width_k(t, px, k); if tw > w { px * w / tw } else { px } };
     let (px1, px2) = (fit(p, &t1, h * 0.58), fit(p, &t2, h * 0.3));
-    let (_, d1) = p.metrics(px1, 3);
-    let (a2, _) = p.metrics(px2, 3);
-    let text = p.colors.text;
-    let sub = rgb(p, "on_surface_variant", (160, 160, 160), 1.0);
+    let (_, d1) = p.metrics(px1, k);
+    let (a2, _) = p.metrics(px2, k);
+    let (text, sub0, _) = inks(p, n);
+    let sub = opt_col(p, n.o, "accentColor", sub0);
     let blur = (px1 * 0.18).max(3.0);
-    p.text_shadow(pm, &t1, 0.0, h * 0.64 + d1, px1, text, 3, 0.55, 2.0, blur);
-    p.text_shadow(pm, &t2, 0.0, h * 0.64 + a2, px2, sub, 3, 0.55, 2.0, blur);
+    p.text_shadow(pm, &t1, 0.0, h * 0.64 + d1, px1, text, k, 0.55, 2.0, blur);
+    p.text_shadow(pm, &t2, 0.0, h * 0.64 + a2, px2, sub, k, 0.55, 2.0, blur);
 }
 
 // ── the stretched clock ──

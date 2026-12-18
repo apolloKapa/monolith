@@ -21,9 +21,15 @@ pub mod input_handler;
 pub mod render;
 pub mod redraw;
 pub mod round;
+#[cfg(feature = "xwayland")]
+pub mod sats;
 pub mod ghost;
 pub mod outman;
 pub mod lock;
+pub mod mem;
+pub mod onefont;
+#[cfg(feature = "memprof")]
+pub mod memprof;
 pub mod screencopy;
 pub mod gamma;
 pub mod shell;

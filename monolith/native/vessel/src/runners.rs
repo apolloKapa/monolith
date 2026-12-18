@@ -695,17 +695,32 @@ pub struct Launch {
     pub cwd: String,
 }
 
-/// the command, environment and working folder to run the entry, or `target` inside its prefix
-pub fn build_command(e: &Entry, s: &Settings, target: Option<&str>, extra: Option<&[String]>, tool: bool)
-                     -> Result<Launch, LaunchError> {
-    let mut env = host_env();
-    let exe = util::expanduser(target.unwrap_or(&e.exe)).trim().to_string();
-    if exe.is_empty() {
-        return Err(LaunchError("No program set. Edit it and pick what to run.".into()));
+/// a program as it's typed, a file's path written out in full: ~, and a path that starts at the folder
+/// Vessel was started in (the folder it starts in would be put in front of that once more). A bare name
+/// that is a command stays one (#994)
+pub fn program_path(typed: &str) -> String {
+    let p = util::expanduser(typed.trim());
+    if p.starts_with('/') || !isfile(&p) || (!p.contains('/') && which(&p).is_some()) {
+        return p;
     }
+    util::abspath(&p)
+}
+
+/// the VR launch options of Settings: said to be those when they don't parse (#996)
+pub fn parse_vr_options(text: &str) -> Result<LaunchOptions, LaunchError> {
+    parse_launch_options(text).map_err(|e| LaunchError(e.0.replacen("The launch options", "The VR launch options in Settings", 1)))
+}
+
+/// the words of a game's command prefix
+pub fn parse_wrapper(text: &str) -> Result<Vec<String>, LaunchError> {
+    util::shlex_split(text).map_err(|x| LaunchError(format!("The command prefix doesn't parse: {x}")))
+}
+
+/// the entry's launch options, after the VR ones of Settings when it's a VR game
+fn launch_options(e: &Entry, s: &Settings) -> Result<LaunchOptions, LaunchError> {
     let mut opts = parse_launch_options(&e.args)?;
     if e.vr {
-        let vr = parse_launch_options(&s.vr_options)?;
+        let vr = parse_vr_options(&s.vr_options)?;
         let mut env2 = vr.env;
         env2.extend(opts.env);
         opts.env = env2;
@@ -716,12 +731,96 @@ pub fn build_command(e: &Entry, s: &Settings, target: Option<&str>, extra: Optio
         args.extend(opts.args);
         opts.args = args;
     }
+    Ok(opts)
+}
+
+/// what the lines of an entry's Environment set
+fn env_lines(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.contains('=') && !line.trim().starts_with('#') {
+            let (k, v) = line.split_once('=').unwrap();
+            if !k.trim().is_empty() {
+                out.push((k.trim().to_string(), v.trim().to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// the PATH an entry's programs are looked for in, which is the one it is started with: the host's, or
+/// the one its Environment or its launch options set (the last one counts) (#997)
+fn search_path(e: &Entry, opts_env: &[(String, String)], host: &Env) -> String {
+    let own = env_lines(&e.env).into_iter().chain(opts_env.iter().cloned()).filter(|(k, _)| k == "PATH").last();
+    own.map(|(_, v)| v).unwrap_or_else(|| host.get("PATH").cloned().unwrap_or_default())
+}
+
+/// the folder an entry starts in: the one set for it, else its program's, else home
+fn start_dir(e: &Entry, exe: &str, is_file: bool) -> String {
+    let own = e.cwd.trim();
+    if !own.is_empty() { util::abspath(&util::expanduser(own)) } else if is_file { dirname(exe) } else { util::home() }
+}
+
+/// why a native entry's command (not a file: `flatpak run …`) can't be run
+#[derive(Debug, PartialEq)]
+pub enum NoCommand {
+    /// its quotes don't match: what's wrong with them
+    Parse(String),
+    /// its first word isn't a program: that word
+    Missing(String),
+}
+
+/// the words of a command, its first one found the way starting it finds it: a path from the folder it
+/// starts in, a name on the PATH it runs with (#997)
+fn command_words(text: &str, cwd: &str, path: &str) -> Result<Vec<String>, NoCommand> {
+    let mut cmd = util::shlex_split(text).map_err(NoCommand::Parse)?;
+    let first = cmd.first().cloned().unwrap_or_default();
+    if first.contains('/') {
+        let full = util::normpath(&join(cwd, &util::expanduser(&first)));
+        if isfile(&full) {
+            cmd[0] = full;
+            return Ok(cmd);
+        }
+    } else if !first.is_empty() && util::which_in(&first, path).is_some() {
+        return Ok(cmd);
+    }
+    Err(NoCommand::Missing(if first.is_empty() { text.to_string() } else { first }))
+}
+
+/// can a native entry be started? Its program is a file, or a command that is there where starting it
+/// looks: in the folder it starts in, on the PATH it runs with (#997)
+pub fn check_native(e: &Entry, s: &Settings) -> Result<(), NoCommand> {
+    let exe = program_path(&e.exe);
+    if exe.starts_with('/') && isfile(&exe) {
+        return Ok(());
+    }
+    // (launch options that don't parse are said on their own)
+    let opts_env = launch_options(e, s).map(|o| o.env).unwrap_or_default();
+    command_words(&exe, &start_dir(e, &exe, false), &search_path(e, &opts_env, &host_env())).map(|_| ())
+}
+
+/// the command, environment and working folder to run the entry, or `target` inside its prefix
+pub fn build_command(e: &Entry, s: &Settings, target: Option<&str>, extra: Option<&[String]>, tool: bool)
+                     -> Result<Launch, LaunchError> {
+    let mut env = host_env();
+    let exe = program_path(target.unwrap_or(&e.exe));
+    if exe.is_empty() {
+        return Err(LaunchError("No program set. Edit it and pick what to run.".into()));
+    }
+    let opts = launch_options(e, s)?;
     let args: Vec<String> = match extra {
         Some(x) => x.to_vec(),
         None => opts.args.clone(),
     };
-    let is_file = isfile(&exe);
-    let cwd = if !e.cwd.is_empty() { util::expanduser(&e.cwd) } else if is_file { dirname(&exe) } else { util::home() };
+    // (a bare name that is a command is one, also with a file of that name where Vessel was started)
+    let is_file = exe.starts_with('/') && isfile(&exe);
+    let cwd = start_dir(e, &exe, is_file);
+    if target.is_none() && !e.cwd.trim().is_empty() && !isdir(&cwd) {
+        // (a folder set by hand that's gone, its drive not connected: said, not swapped for home, where
+        // the game would miss its files and write new settings, #995)
+        return Err(LaunchError(format!("The folder it starts in isn't there: {cwd}. Connect its drive, or pick another under “Start in” in its settings.")));
+    }
+    let path = search_path(e, &opts.env, &env);
     let mut pre: Vec<String> = Vec::new();
     let mut cmd: Vec<String>;
     match e.runner.as_str() {
@@ -744,13 +843,13 @@ pub fn build_command(e: &Entry, s: &Settings, target: Option<&str>, extra: Optio
                     cmd = vec![exe.clone()];
                 }
             } else {
-                cmd = util::shlex_split(&exe).unwrap_or_default();
-                if cmd.is_empty() || !(isfile(&cmd[0]) || util::which_in(&cmd[0], &env["PATH"]).is_some()) {
-                    return Err(LaunchError(format!("Can't find {exe}")));
-                }
+                cmd = command_words(&exe, &cwd, &path).map_err(|x| LaunchError(match x {
+                    NoCommand::Parse(why) => format!("The command doesn't parse: {why}"),
+                    NoCommand::Missing(_) => format!("Can't find {exe}"),
+                }))?;
             }
             cmd.extend(args);
-            if e.mangohud && which("mangohud").is_some() {
+            if e.mangohud && util::which_in("mangohud", &path).is_some() {
                 pre.push("mangohud".into());
             }
         }
@@ -832,7 +931,7 @@ pub fn build_command(e: &Entry, s: &Settings, target: Option<&str>, extra: Optio
         }
         other => return Err(LaunchError(format!("Unknown runner {other}"))),
     }
-    if e.gamemode && which("gamemoderun").is_some() {
+    if e.gamemode && util::which_in("gamemoderun", &path).is_some() {
         pre.insert(0, "gamemoderun".into());
     }
     if extra.is_none() {
@@ -841,7 +940,7 @@ pub fn build_command(e: &Entry, s: &Settings, target: Option<&str>, extra: Optio
         pre = p;
     }
     if !e.wrapper.trim().is_empty() {
-        let mut w = util::shlex_split(&e.wrapper).map_err(|x| LaunchError(format!("The command prefix doesn't parse: {x}")))?;
+        let mut w = parse_wrapper(&e.wrapper)?;
         w.extend(pre);
         pre = w;
     }
@@ -850,13 +949,8 @@ pub fn build_command(e: &Entry, s: &Settings, target: Option<&str>, extra: Optio
             env.insert(k, v);
         }
     }
-    for line in e.env.lines() {
-        if line.contains('=') && !line.trim().starts_with('#') {
-            let (k, v) = line.split_once('=').unwrap();
-            if !k.trim().is_empty() {
-                env.insert(k.trim().to_string(), v.trim().to_string());
-            }
-        }
+    for (k, v) in env_lines(&e.env) {
+        env.insert(k, v);
     }
     for (k, v) in opts.env {
         env.insert(k, v);
@@ -874,22 +968,39 @@ pub fn start_process(e: &Entry, s: &Settings, target: Option<&str>, extra: Optio
     } else if e.runner == "wine" {
         fs::create_dir_all(&l.env["WINEPREFIX"])?;
     }
-    fs::create_dir_all(store::logs_dir())?;
-    let path = join(&store::logs_dir(), &format!("{}.log", log_name.unwrap_or(&e.id)));
-    let mut log = fs::File::create(&path)?;
-    write!(log, "# {}\n# {}\n# in {}\n\n", util::ctime(util::now_secs()), util::shlex_join(&l.cmd), l.cwd)?;
-    log.flush()?;
-    let err = log.try_clone()?;
+    // (beside the last log, which stays until this start really runs, #957)
+    let mut log = store::new_log(log_name.unwrap_or(&e.id))?;
+    write!(log.file, "# {}\n# {}\n# in {}\n\n", util::ctime(util::now_secs()), util::shlex_join(&l.cmd), l.cwd)?;
+    log.file.flush()?;
+    let (out, err) = (log.file.try_clone()?, log.file.try_clone()?);
     let mut c = Command::new(&l.cmd[0]);
     c.args(&l.cmd[1..]).env_clear().envs(&l.env).current_dir(&l.cwd)
-        .stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(err));
+        .stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
     unsafe {
         c.pre_exec(|| {
             libc::setsid();
             Ok(())
         });
     }
-    c.spawn().map_err(|x| LaunchError(format!("{}: {x}", l.cmd[0])))
+    match c.spawn() {
+        Ok(child) => {
+            if let Err(x) = log.started() {
+                eprintln!("vessel: the log of {} couldn't take its place: {x}", e.name);
+            }
+            Ok(child)
+        }
+        Err(x) => {
+            let why = format!("{}: {x}", l.cmd[0]);
+            log.failed(&why);
+            Err(LaunchError(why))
+        }
+    }
+}
+
+/// the log of one run of a program that isn't in the library: a name of its own each time, so what one
+/// run said is never taken for another's (#954). (Old ones go with the other old logs)
+pub fn quick_log(e: &Entry) -> String {
+    format!("{}-{}", e.id, util::random_hex(6))
 }
 
 /// (environment, wineserver) for wine tools (winetricks, wineserver -k) on the entry's prefix
@@ -954,6 +1065,11 @@ fn prefix_root(e: &Entry, s: &Settings) -> String {
     format!("{}/", realpath(&prefix_of(e, s)).trim_end_matches('/'))
 }
 
+/// do these two run in the same prefix folder?
+pub fn same_prefix(a: &Entry, of_a: &Settings, b: &Entry, of_b: &Settings) -> bool {
+    a.runner != "native" && b.runner != "native" && prefix_root(a, of_a) == prefix_root(b, of_b)
+}
+
 fn pids() -> Vec<String> {
     util::listdir("/proc").into_iter().filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).collect()
 }
@@ -1003,15 +1119,23 @@ fn log_owner(pid: i32) -> Option<String> {
     ["1", "2"].iter().find_map(|fd| {
         let to = util::path_str(&fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok()?);
         let name = to.strip_prefix(&logs)?.strip_suffix(".log")?;
-        Some(name.strip_suffix("-tool").unwrap_or(name).to_string())
+        // (a log that hasn't taken its place yet, store::new_log)
+        let name = name.strip_suffix(".new").and_then(|n| n.rsplit_once('.')).map_or(name, |n| n.0);
+        let name = name.strip_suffix("-tool").unwrap_or(name);
+        // (a run of something outside the library: after its id come that run's own letters, #954)
+        match name.strip_prefix("quick-").and_then(|r| r.split_once('-')) {
+            Some((id, _)) => Some(format!("quick-{id}")),
+            None => Some(name.to_string()),
+        }
     })
 }
 
 /// waits up to `secs` for the entry's prefix to be free; false: something still runs in it
 pub fn wait_free(e: &Entry, s: &Settings, secs: f64) -> bool {
-    let end = util::now() + secs;
+    // (by a clock that only runs forward: the PC's own can be set while this waits, #919)
+    let t0 = std::time::Instant::now();
     while !prefix_procs(e, s).is_empty() {
-        if util::now() >= end {
+        if t0.elapsed().as_secs_f64() >= secs {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -1025,8 +1149,8 @@ pub fn stop_prefix(e: &Entry, s: &Settings, wait: f64) {
     for pid in prefix_procs(e, s) {
         unsafe { libc::kill(pid, libc::SIGTERM) };
     }
-    let end = util::now() + wait;
-    while util::now() < end && !prefix_procs(e, s).is_empty() {
+    let t0 = std::time::Instant::now();
+    while t0.elapsed().as_secs_f64() < wait && !prefix_procs(e, s).is_empty() {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     for pid in prefix_procs(e, s) {
@@ -1034,15 +1158,39 @@ pub fn stop_prefix(e: &Entry, s: &Settings, wait: f64) {
     }
 }
 
-/// the pids of the windows on screen, from the compositor (Hyprland, niri); None when it can't say
-fn window_pids() -> Option<Vec<i64>> {
+/// Bedrock's socket, when this desktop is Bedrock (as `bedrock ipc` finds it)
+fn bedrock_socket() -> Option<String> {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let named = var("BEDROCK_SOCKET").or_else(|| {
+        let display = var("WAYLAND_DISPLAY")?;
+        Some(format!("{}/bedrock-{}.sock", var("XDG_RUNTIME_DIR")?, display.rsplit('/').next().unwrap_or(&display)))
+    });
+    named.filter(|p| util::exists(p))
+}
+
+/// the pids of the windows Bedrock has, asked at its socket; None when it doesn't answer (#939)
+fn bedrock_window_pids(socket: &str) -> Option<Vec<i64>> {
+    use std::io::{BufRead, Read};
+    let mut s = std::os::unix::net::UnixStream::connect(socket).ok()?;
+    let patience = Some(std::time::Duration::from_secs(2));
+    s.set_read_timeout(patience).ok()?;
+    s.set_write_timeout(patience).ok()?;
+    s.write_all(b"{\"cmd\":\"windows\"}\n").ok()?;
+    let mut line = String::new();
+    std::io::BufReader::new(s).take(4 << 20).read_line(&mut line).ok()?;
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    Some(v.get("ok")?.as_array()?.iter().map(|w| w.get("pid").and_then(|p| p.as_i64()).unwrap_or(0)).collect())
+}
+
+/// the pids of the windows on screen, from the compositor (Hyprland, niri, Bedrock); None when it can't say
+pub fn window_pids() -> Option<Vec<i64>> {
     let set = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty());
     let (cmd, key): (&[&str], &str) = if set("HYPRLAND_INSTANCE_SIGNATURE") && which("hyprctl").is_some() {
         (&["hyprctl", "clients", "-j"], "pid")
     } else if set("NIRI_SOCKET") && which("niri").is_some() {
         (&["niri", "msg", "-j", "windows"], "pid")
     } else {
-        return None;
+        return bedrock_window_pids(&bedrock_socket()?);
     };
     let (_, out) = output(cmd, 2)?;
     let v: serde_json::Value = serde_json::from_str(if out.trim().is_empty() { "[]" } else { &out }).ok()?;
@@ -1066,28 +1214,32 @@ fn parents() -> HashMap<i64, i64> {
 /// Some(true) once the entry's program shows a window (one of its prefix's, or a child of root_pid);
 /// None when the compositor can't be asked
 pub fn has_window(e: &Entry, root_pid: Option<u32>, s: &Settings) -> Option<bool> {
-    let pids = window_pids()?;
+    Some(has_window_in(&window_pids()?, e, root_pid, s))
+}
+
+/// the same, among windows the compositor was already asked for (once for all that are starting, #922)
+pub fn has_window_in(pids: &[i64], e: &Entry, root_pid: Option<u32>, s: &Settings) -> bool {
     if e.runner != "native" {
         let root = prefix_root(e, s);
         if pids.iter().any(|p| *p != 0 && in_prefix(&environ(&p.to_string()), &root)) {
-            return Some(true);
+            return true;
         }
     }
     if let Some(root_pid) = root_pid {
         let par = parents();
-        for &p0 in &pids {
+        for &p0 in pids {
             let mut p = p0;
             let mut seen = 0;
             while p != 0 && p != 1 && seen < 64 {
                 if p == root_pid as i64 {
-                    return Some(true);
+                    return true;
                 }
                 p = par.get(&p).copied().unwrap_or(0);
                 seen += 1;
             }
         }
     }
-    Some(false)
+    false
 }
 
 pub fn kill_group(pid: u32, sig: i32) {
@@ -1097,6 +1249,31 @@ pub fn kill_group(pid: u32, sig: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bedrock_says_which_windows_are_up() {
+        use std::io::{BufRead, BufReader};
+        let h = util::scratch::home();
+        let path = join(&h.dir, "run/bedrock-test.sock");
+        let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // (a compositor that isn't one: a list of windows, then an error)
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for answer in ["{\"ok\":[{\"id\":\"win-1\",\"pid\":4242,\"title\":\"A\"},{\"id\":\"win-2\",\"pid\":null}]}\n", "{\"err\":\"locked\"}\n"] {
+                let (s, _) = l.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&s).read_line(&mut line).unwrap();
+                asked.push(line);
+                (&s).write_all(answer.as_bytes()).unwrap();
+            }
+            asked
+        });
+        assert_eq!(bedrock_window_pids(&path), Some(vec![4242, 0]));
+        assert_eq!(bedrock_window_pids(&path), None);
+        assert_eq!(server.join().unwrap(), ["{\"cmd\":\"windows\"}\n"; 2]);
+        // (nobody there)
+        assert_eq!(bedrock_window_pids(&join(&h.dir, "run/none.sock")), None);
+    }
 
     #[test]
     fn launch_options() {
@@ -1156,6 +1333,156 @@ mod tests {
         assert!(wait_free(&b, &s, 0.0));
     }
 
+    fn native(id: &str, exe: &str) -> Entry {
+        Entry { id: id.into(), name: id.into(), runner: "native".into(), exe: exe.into(), ..Entry::new() }
+    }
+
+    #[test]
+    fn a_program_named_from_another_folder_starts_where_it_is() {
+        let h = util::scratch::home();
+        let s = store::settings();
+        // a script that isn't executable, named from the folder Vessel was started in
+        let script = util::normpath(&util::scratch::put(&join(&h.dir, "games/demo.sh"), "exit 0\n"));
+        let typed = format!("{}{}", "../".repeat(40), &script[1..]);
+        assert!(isfile(&typed) && !typed.starts_with('/'));
+        assert_eq!(program_path(&format!(" {typed} ")), script);
+        let l = build_command(&native("g", &typed), &s, None, None, false).unwrap();
+        assert_eq!((l.cmd, l.cwd), (vec!["sh".to_string(), script.clone()], dirname(&script)));
+        // a command and its words stay as typed, ~ is written out
+        assert_eq!(program_path("sh -c true"), "sh -c true");
+        assert_eq!(program_path("sh"), "sh");
+        assert_eq!(program_path("~/games/demo.sh"), join(&h.dir, "games/demo.sh"));
+        assert_eq!(program_path(""), "");
+    }
+
+    #[test]
+    fn a_start_folder_that_is_gone_is_said() {
+        let h = util::scratch::home();
+        let s = store::settings();
+        let exe = util::normpath(&util::scratch::script(&join(&h.dir, "g/run"), "exit 0"));
+        let mut e = Entry { cwd: util::normpath(&join(&h.dir, "drive/game")), ..native("g", &exe) };
+        let err = build_command(&e, &s, None, None, false).err().unwrap().0;
+        assert!(err.contains("isn't there") && err.contains(&e.cwd), "{err}");
+        // (a tool run in its prefix isn't the game: that still starts)
+        assert!(build_command(&e, &s, Some(&exe), Some(&[]), true).is_ok());
+        // once it's back the game starts there; with none set, in its program's folder
+        fs::create_dir_all(&e.cwd).unwrap();
+        assert_eq!(build_command(&e, &s, None, None, false).unwrap().cwd, e.cwd);
+        e.cwd.clear();
+        assert_eq!(build_command(&e, &s, None, None, false).unwrap().cwd, dirname(&exe));
+    }
+
+    #[test]
+    fn a_command_is_looked_for_where_the_game_runs() {
+        let h = util::scratch::home();
+        let s = store::settings();
+        let tools = util::normpath(&join(&h.dir, "opt/tools"));
+        util::scratch::script(&join(&tools, "mygame"), "exit 0");
+        let mut e = native("g", "mygame --fast");
+        let build = |e: &Entry| build_command(e, &s, None, None, false);
+        assert_eq!(check_native(&e, &s), Err(NoCommand::Missing("mygame".into())));
+        assert!(build(&e).is_err());
+        // its own PATH, under Environment: found when saving and when starting
+        e.env = format!("# its tools\nPATH={tools}:{}", host_env()["PATH"]);
+        assert_eq!(check_native(&e, &s), Ok(()));
+        let l = build(&e).unwrap();
+        assert!(l.cmd == ["mygame", "--fast"] && l.env["PATH"].starts_with(&tools));
+        // the launch options' PATH counts last, as it does in what the game gets
+        e.args = "PATH=/nowhere %command%".into();
+        assert!(check_native(&e, &s).is_err() && build(&e).is_err());
+        // a path is looked for from the folder it starts in, both times
+        e = native("g", "./mygame --fast");
+        assert!(check_native(&e, &s).is_err() && build(&e).is_err());
+        e.cwd = tools.clone();
+        assert_eq!(check_native(&e, &s), Ok(()));
+        assert_eq!(build(&e).unwrap().cmd, [join(&tools, "mygame"), "--fast".to_string()]);
+        // a quote that isn't closed is said as that
+        e.exe = "mygame 'oops".into();
+        assert!(matches!(check_native(&e, &s), Err(NoCommand::Parse(_))));
+        assert!(build(&e).err().unwrap().0.contains("doesn't parse"));
+    }
+
+    #[test]
+    fn quoting_slips_are_named_by_their_field() {
+        let h = util::scratch::home();
+        let mut s = store::settings();
+        assert!(parse_wrapper("gamescope -f --").is_ok());
+        assert!(parse_wrapper("gamescope \"-f").err().unwrap().0.starts_with("The command prefix doesn't parse"));
+        assert!(parse_vr_options("A=1 %command% -vr").is_ok());
+        assert!(parse_vr_options("A='1 %command%").err().unwrap().0.starts_with("The VR launch options in Settings don't parse"));
+        // (and that is what a VR game says when it can't start for them)
+        s.vr_options = "A='1 %command%".into();
+        let exe = util::scratch::script(&join(&h.dir, "g/run"), "exit 0");
+        let e = Entry { vr: true, ..native("g", &exe) };
+        assert!(build_command(&e, &s, None, None, false).err().unwrap().0.contains("VR launch options in Settings"));
+    }
+
+    #[test]
+    fn a_start_that_never_runs_leaves_the_last_session_in_the_log() {
+        let h = util::scratch::home();
+        let s = store::settings();
+        let exe = util::scratch::script(&join(&h.dir, "g/run"), "echo played");
+        let e = native("g", &exe);
+        start_process(&e, &s, None, None, false, None).unwrap().wait().unwrap();
+        let log = join(&store::logs_dir(), "g.log");
+        assert!(fs::read_to_string(&log).unwrap().ends_with("\n\nplayed\n"));
+        // what runs it is gone: the log still has the last session, and why this start failed
+        fs::write(&exe, "#!/nowhere/sh\n").unwrap();
+        let err = start_process(&e, &s, None, None, false, None).err().unwrap().0;
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.contains("\nplayed\n") && text.ends_with(&format!("# It didn't start: {err}\n")), "{text}");
+        assert_eq!(util::listdir(&store::logs_dir()), ["g.log"]);
+    }
+
+    #[test]
+    fn each_quick_run_has_a_log_of_its_own() {
+        let h = util::scratch::home();
+        let s = store::settings();
+        let pfx = util::realpath(&h.dir) + "/q";
+        fs::create_dir_all(join(&pfx, "pfx")).unwrap();
+        let (q, other) = (entry("quick-0123456789", &pfx), entry("quick-aaaaaaaaaa", &pfx));
+        let (one, two) = (quick_log(&q), quick_log(&q));
+        assert!(one != two && one.starts_with("quick-0123456789-"));
+        // two runs write two files
+        let exe = util::scratch::script(&join(&h.dir, "g/run"), "echo $1");
+        for (name, word) in [(&one, "first"), (&two, "second")] {
+            start_process(&native(&q.id, &exe), &s, None, Some(&[word.to_string()]), false, Some(name)).unwrap().wait().unwrap();
+        }
+        let said = |name: &str| fs::read_to_string(join(&store::logs_dir(), &format!("{name}.log"))).unwrap();
+        assert!(said(&one).ends_with("first\n") && said(&two).ends_with("second\n"));
+        // what still runs is known as its program's by its log, and not as another program's
+        let mut run = runs(&pfx, &format!("{one}.log"));
+        assert_eq!(log_owner(run.id() as i32).as_deref(), Some("quick-0123456789"));
+        let u = prefix_use(&q, &s).unwrap();
+        assert!(u.others.is_empty() && u.maybe.is_empty());
+        store::put_entry(&entry("lib", &pfx)).unwrap();
+        assert_eq!(prefix_use(&other, &s).unwrap().maybe.len(), 1);
+        run.kill().unwrap();
+        run.wait().unwrap();
+    }
+
+    #[test]
+    fn a_window_is_found_among_pids_asked_for_once() {
+        let h = util::scratch::home();
+        let s = store::settings();
+        let pfx = util::realpath(&h.dir) + "/p";
+        fs::create_dir_all(join(&pfx, "pfx")).unwrap();
+        let (mut a, mut b) = (runs(&pfx, ""), runs(&pfx, ""));
+        let (me, kid) = (std::process::id(), a.id() as i64);
+        let game = native("n", "");
+        // the window of something it started; not another program's, not with no windows at all
+        assert!(has_window_in(&[0, kid], &game, Some(me), &s));
+        assert!(!has_window_in(&[0, kid], &game, Some(b.id()), &s));
+        assert!(!has_window_in(&[], &game, Some(me), &s));
+        // a window of its prefix, whoever started it
+        assert!(has_window_in(&[kid], &entry("p", &pfx), None, &s));
+        assert!(!has_window_in(&[kid], &entry("p", &(pfx.clone() + "2")), None, &s));
+        for c in [&mut a, &mut b] {
+            c.kill().unwrap();
+            c.wait().unwrap();
+        }
+    }
+
     #[test]
     fn prefixes_that_must_stay() {
         let h = util::scratch::home();
@@ -1206,7 +1533,7 @@ mod tests {
             store::put_entry(&Entry { name: name.into(), ..entry(id, "") }).unwrap();
         }
         keep_prefixes(&s).unwrap();
-        store::save_settings(&[("prefix_root", join(&h.dir, "elsewhere").into())]);
+        store::save_settings(&[("prefix_root", join(&h.dir, "elsewhere").into())]).unwrap();
         let of = |id: &str| prefix_of(&store::get_entry(id).unwrap(), &store::settings());
         assert_eq!((of("a"), of("b")), (old, join(&h.dir, "elsewhere/never-ran")));
     }

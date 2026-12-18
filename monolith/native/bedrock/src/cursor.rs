@@ -87,6 +87,61 @@ impl Cursor {
         let n = nearest_images(self.size * scale, images).count();
         n > 1 && nearest_images(self.size * scale, images).map(|i| i.delay).sum::<u32>() > 0
     }
+
+    /// how many times bigger than the theme made it the picture frame_at gives is drawn on a
+    /// screen at `scale`, so the pointer is as big there as on a screen at 100 % (1: the theme
+    /// has the size for it). A theme with one size only was put on a 200 % screen as it was, at
+    /// that screen's buffer scale: half as big as on the screen beside it (#948)
+    pub fn grow(&self, name: &str, scale: u32) -> f64 {
+        let images = self.set(name);
+        let made_for = |size: u32| nearest_images(size, images).next().map_or(0, |i| i.size);
+        let (base, got) = (made_for(self.size), made_for(self.size * scale));
+        if base == 0 || got == 0 {
+            1.0
+        } else {
+            (base * scale) as f64 / got as f64
+        }
+    }
+}
+
+/// where the tip is in a picture, in the screen's own units (`scale`: the picture's buffer scale;
+/// `grow`: as Cursor::grow), kept as a fraction and rounded only with the pointer's place. Halved
+/// to a whole number first, an odd place put the tip a pixel beside the click at 200 % (#947)
+pub fn hotspot(img: &Image, scale: i32, grow: f64) -> (f64, f64) {
+    let k = grow / scale.max(1) as f64;
+    (img.xhot as f64 * k, img.yhot as f64 * k)
+}
+
+/// a picture's pixels `grow` times as big, with the width and height they have then (1: its own,
+/// not copied). Each new pixel is mixed from the four nearest old ones (#948)
+pub fn sized(img: &Image, grow: f64) -> (std::borrow::Cow<'_, [u8]>, i32, i32) {
+    let (w, h) = (img.width as usize, img.height as usize);
+    let new = |n: usize| ((n as f64 * grow).round() as usize).clamp(1, 1024);
+    let (nw, nh) = (new(w), new(h));
+    if (nw, nh) == (w, h) || w == 0 || h == 0 || img.pixels_rgba.len() < w * h * 4 {
+        return (std::borrow::Cow::Borrowed(&img.pixels_rgba), w as i32, h as i32);
+    }
+    // (where a new pixel's middle falls among the old ones: the one before, and how far past it)
+    let from = |i: usize, old: usize, new: usize| {
+        let f = ((i as f64 + 0.5) * old as f64 / new as f64 - 0.5).clamp(0.0, (old - 1) as f64);
+        (f.floor() as usize, f.fract())
+    };
+    let mut out = vec![0u8; nw * nh * 4];
+    for y in 0..nh {
+        let (y0, ty) = from(y, h, nh);
+        let y1 = (y0 + 1).min(h - 1);
+        for x in 0..nw {
+            let (x0, tx) = from(x, w, nw);
+            let x1 = (x0 + 1).min(w - 1);
+            for c in 0..4 {
+                let p = |xx: usize, yy: usize| img.pixels_rgba[(yy * w + xx) * 4 + c] as f64;
+                let top = p(x0, y0) * (1.0 - tx) + p(x1, y0) * tx;
+                let bottom = p(x0, y1) * (1.0 - tx) + p(x1, y1) * tx;
+                out[(y * nw + x) * 4 + c] = (top * (1.0 - ty) + bottom * ty).round() as u8;
+            }
+        }
+    }
+    (std::borrow::Cow::Owned(out), nw as i32, nh as i32)
 }
 
 fn nearest_images(size: u32, images: &[Image]) -> impl Iterator<Item = &Image> {
@@ -170,6 +225,88 @@ mod tests {
         assert_eq!(got, vec![1, 3]);
         let c = Cursor { sets: vec![("default".into(), vec![img(24, 32, 0, 1), img(24, 32, 0, 2)])], theme: CursorTheme::load("default"), size: 24 };
         assert!(!c.animated("default", 1));
+    }
+
+    fn theme_of(images: Vec<Image>, size: u32) -> Cursor {
+        Cursor { sets: vec![("default".into(), images)], theme: CursorTheme::load("default"), size }
+    }
+
+    /// whether the pointer moves by itself is a question for the frames that are drawn: the ones
+    /// for the screen's scale, not the ones for 100 % (#946)
+    #[test]
+    fn a_pointer_moves_or_not_by_the_size_that_is_drawn() {
+        let c = theme_of(vec![img(24, 24, 0, 1), img(48, 48, 50, 2), img(48, 48, 50, 3)], 24);
+        assert!(!c.animated("default", 1));
+        assert!(c.animated("default", 2));
+        let at = |ms: u64| c.frame_at("default", 2, Duration::from_millis(ms)).1.pixels_rgba[0];
+        assert_eq!((at(0), at(60)), (2, 3));
+        // (the other way round: still at 200 %, so that screen may rest)
+        let c = theme_of(vec![img(24, 24, 50, 1), img(24, 24, 50, 2), img(48, 48, 0, 3)], 24);
+        assert!(c.animated("default", 1));
+        assert!(!c.animated("default", 2));
+    }
+
+    /// the tip at an odd place of a 200 % picture is drawn on the click, not a pixel beside it (#947)
+    #[test]
+    fn an_odd_tip_is_drawn_on_the_click() {
+        let mut i = img(48, 48, 0, 1);
+        (i.xhot, i.yhot) = (5, 7);
+        let (hx, hy) = hotspot(&i, 2, 1.0);
+        assert_eq!((hx, hy), (2.5, 3.5));
+        // (the pointer at 100, 100 on a 200 % screen is pixel 200, 200: the picture's corner goes
+        // 5 and 7 pixels before it. Halved to whole numbers first it went 4 and 6)
+        let corner = |p: f64, h: f64| ((p - h) * 2.0).round() as i32;
+        assert_eq!((corner(100.0, hx), corner(100.0, hy)), (200 - 5, 200 - 7));
+        assert_eq!(hotspot(&i, 1, 1.0), (5.0, 7.0));
+    }
+
+    /// a theme with one size is drawn as big on a 200 % screen as on a 100 % one, its tip in the
+    /// same place; a theme that has the size is left as it is (#948)
+    #[test]
+    fn a_theme_with_one_size_is_as_big_on_every_screen() {
+        let mut only = img(24, 24, 0, 200);
+        (only.xhot, only.yhot) = (5, 3);
+        let c = theme_of(vec![only], 24);
+        assert_eq!((c.grow("default", 1), c.grow("default", 2)), (1.0, 2.0));
+        let f = c.frame_at("default", 2, Duration::ZERO).1;
+        let (px, w, h) = sized(f, c.grow("default", 2));
+        // (48 pixels at buffer scale 2: 24 on the screen, as at 100 %)
+        assert_eq!((w, h, px.len()), (48, 48, 48 * 48 * 4));
+        assert!(px.iter().all(|p| *p == 200));
+        assert_eq!(hotspot(f, 2, 2.0), hotspot(f, 1, 1.0));
+
+        let c = theme_of(vec![img(24, 24, 0, 1), img(48, 48, 0, 2)], 24);
+        assert_eq!(c.grow("default", 2), 1.0);
+        let (px, w, _) = sized(c.frame_at("default", 2, Duration::ZERO).1, 1.0);
+        assert!(matches!(px, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(w, 48);
+
+        // (its one size isn't the size asked for: as it was at 100 %, the same size at 200 %)
+        let c = theme_of(vec![img(32, 32, 0, 1)], 24);
+        assert_eq!((c.grow("default", 1), c.grow("default", 2)), (1.0, 2.0));
+        // (the nearest size is too big, 96 for 72: made smaller)
+        let c = theme_of(vec![img(24, 24, 0, 1), img(96, 96, 0, 2)], 24);
+        assert_eq!(c.grow("default", 3), 0.75);
+        assert_eq!(sized(c.frame_at("default", 3, Duration::ZERO).1, 0.75).1, 72);
+    }
+
+    /// a bigger picture is the old one stretched: its halves stay where they were
+    #[test]
+    fn a_bigger_picture_keeps_its_shape() {
+        let mut i = img(24, 2, 0, 0);
+        // (left column solid, right column clear)
+        for y in 0..2 {
+            for c in 0..4 {
+                i.pixels_rgba[(y * 2) * 4 + c] = 255;
+            }
+        }
+        let (px, w, h) = sized(&i, 2.0);
+        assert_eq!((w, h), (4, 4));
+        let a = |x: usize, y: usize| px[(y * 4 + x) * 4 + 3];
+        for y in 0..4 {
+            assert_eq!((a(0, y), a(3, y)), (255, 0));
+            assert!(a(1, y) > a(2, y));
+        }
     }
 
     #[test]

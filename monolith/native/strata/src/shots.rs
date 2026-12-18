@@ -1313,7 +1313,7 @@ fn features2() {
 
     // a song's tags, changed
     let song = home.join("Music/demo.mp3");
-    b.act(Action::WriteTags(song.clone(), vec!["Night Song".into(), "The Band".into(), String::new(), String::new(), "3".into(), String::new(), String::new(), String::new()], None));
+    b.act(Action::WriteTags(song.clone(), vec![Some("Night Song".into()), Some("The Band".into()), None, None, Some("3".into()), None, None, None], None));
     b.settled();
     let tags = crate::tags::read(&song).unwrap();
     assert_eq!((tags[0].as_str(), tags[1].as_str()), ("Night Song", "The Band"));
@@ -1727,6 +1727,108 @@ fn everyday() {
     b.shot("q19-settings-files");
 }
 
+/// what is typed and shown stays true while files change under it: a song's tags with the song
+/// written to, gone and back (#866, #868, #869), what fills a folder with one that can't be read
+/// (#849), a kept search that leaves the setting alone (#885), a drive's program never run by
+/// Enter, and a window for presenting (run: --ignored kept_true)
+#[test]
+#[ignore]
+fn kept_true() {
+    use crate::app::Dialog;
+    use std::os::unix::fs::PermissionsExt;
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let song = home.join("Music/demo.mp3");
+    let mut b = Bench::new(1100.0, 760.0, &out);
+    b.wait(200);
+    b.settled();
+    let tag = |k: usize, v: &str| { let mut t = vec![None; 8]; t[k] = Some(v.to_string()); t };
+    crate::tags::write(&song, &[Some("First".into()), Some("Band".into()), None, None, None, None, None, None], &|| false).unwrap();
+    b.act(Action::Properties(vec![crate::dir::entry_of(&song).unwrap()]));
+    fn form(a: &mut App) -> Option<&mut crate::tags::Form> {
+        match &mut a.dialog { Some(Dialog::Properties(p)) => p.tags.as_mut()?.as_mut().ok(), _ => None }
+    }
+    b.app(|a| if let Some(Dialog::Properties(p)) = &mut a.dialog { p.tab = 3 });
+    b.until("the tags were read", |a| form(a).is_some());
+    b.app(|a| form(a).unwrap().values[0] = "Typed".into());
+    // another app writes the artist, then the title too
+    crate::tags::write(&song, &tag(1, "New band"), &|| false).unwrap();
+    b.until("the artist came, the title typed stays", |a| form(a).is_some_and(|f| f.values[1] == "New band" && f.values[0] == "Typed" && f.clash[0].is_none()));
+    crate::tags::write(&song, &tag(0, "Theirs"), &|| false).unwrap();
+    b.until("both changed the title: said", |a| form(a).is_some_and(|f| f.values[0] == "Typed" && f.clash[0].as_deref() == Some("Theirs")));
+    b.wait(200);
+    b.shot("r01-clash");
+    // gone, and back
+    let away = home.join("Music/away.mp3");
+    std::fs::rename(&song, &away).unwrap();
+    b.until("it is said to be gone", |a| matches!(&a.dialog, Some(Dialog::Properties(p)) if p.away.is_some()));
+    b.wait(200);
+    b.shot("r02-gone");
+    b.h.get_by_label("Save the tags").click();
+    b.wait(200);
+    assert!(b.app(|a| a.sh.jobs.is_empty()) && !song.exists(), "nothing can be done to it");
+    std::fs::rename(&away, &song).unwrap();
+    b.until("it is back", |a| matches!(&a.dialog, Some(Dialog::Properties(p)) if p.away.is_none()));
+    assert!(b.app(|a| form(a).is_some_and(|f| f.values[0] == "Typed")));
+    b.h.get_by_label("Save the tags").click();
+    b.until("saved, and no clash left", |a| a.sh.jobs.is_empty() && form(a).is_some_and(|f| f.clash[0].is_none() && f.changes().iter().all(|c| c.is_none())));
+    let t = crate::tags::read(&song).unwrap();
+    assert_eq!((t[0].as_str(), t[1].as_str()), ("Typed", "New band"));
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(300);
+
+    // what fills a folder, one in it shut
+    let d = home.join("Filled");
+    std::fs::create_dir_all(d.join("open/shut")).unwrap();
+    std::fs::write(d.join("open/a.bin"), vec![1u8; 300_000]).unwrap();
+    std::fs::write(d.join("b.mp4"), vec![1u8; 200_000]).unwrap();
+    std::fs::set_permissions(d.join("open/shut"), std::fs::Permissions::from_mode(0)).unwrap();
+    let survey = crate::tidy::survey(d.clone(), b.h.ctx.clone());
+    b.app(|a| a.dialog = Some(Dialog::Fills { pane: a.active(), dir: d.clone(), survey, into: Vec::new() }));
+    b.until("measured", |a| matches!(&a.dialog, Some(Dialog::Fills { survey, .. }) if survey.got.lock().unwrap().is_some()));
+    b.wait(300);
+    b.shot("r03-partial");
+    std::fs::set_permissions(d.join("open/shut"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(300);
+
+    // a kept search that looks only in its folder: the setting stays
+    b.app(|a| a.sh.searches = vec![crate::search::Saved { name: "Here only".into(), dir: home.clone(), text: "photo".into(), filters: Default::default(), below: false }]);
+    assert!(b.app(|a| a.sh.settings.deep_search));
+    let id = b.app(|a| a.active());
+    b.act(Action::RunSearch(id, 0));
+    b.wait(700);
+    assert!(b.app(|a| a.sh.settings.deep_search && a.tabs[0].panes[0].search.is_none() && a.tabs[0].panes[0].shown.is_empty()));
+    b.act(Action::ClearSearch(id));
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(300);
+    b.key(Modifiers::COMMAND, Key::F);
+    b.type_text("photo");
+    b.until("the next one looks inside again", |a| a.tabs[0].panes[0].search.as_ref().is_some_and(|s| s.done) && !a.tabs[0].panes[0].shown.is_empty());
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(300);
+
+    // a drive's own program: Enter isn't a yes
+    let prog = home.join("autorun.sh");
+    std::fs::write(&prog, format!("#!/bin/sh\ntouch '{}'\n", home.join("it-ran").display())).unwrap();
+    b.app(|a| a.dialog = Some(Dialog::Autorun { program: prog.clone() }));
+    b.wait(200);
+    b.key(Modifiers::NONE, Key::Enter);
+    b.wait(400);
+    b.shot("r04-program");
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(400);
+    assert!(b.app(|a| a.dialog.is_none()) && !home.join("it-ran").exists());
+
+    // a window for presenting: no previews, the setting left on
+    let ready = b.app(|a| { a.sh.presenting = true; a.sh.thumbs.ready() });
+    b.go(&home.join("Videos"));
+    b.wait(1200);
+    assert!(b.app(|a| a.sh.settings.previews && a.sh.thumbs.ready() == ready), "none is made");
+    b.go(&home.join("Pictures"));
+    b.wait(400);
+    b.shot("r05-presenting");
+}
+
 /// 8.0.4's searches and sides: a search narrowed by kind and date, kept in the side bar and run
 /// again; two folders compared (and looked inside); the line between them dragged
 #[test]
@@ -2042,6 +2144,19 @@ fn picking() {
             assert!(!a.shrink(1.0).intersects(b.shrink(1.0)), "{spots:?}");
         }
     }
+    // (an app with questions of its own: answered here, given back (#822))
+    let _ = std::fs::remove_file(&answer);
+    let asks = crate::chooser::Ask { choices: vec![("enc".into(), "Encoding".into(), vec![("utf8".into(), "UTF-8".into()), ("latin".into(), "Latin-1".into())], "utf8".into()), ("ro".into(), "Open read-only".into(), vec![], "false".into())], ..ask.clone() };
+    n.app(|a| a.pick = Some(crate::app::Pick::new(asks.clone())));
+    n.wait(100);
+    n.h.get_by_label("Open read-only").click();
+    n.wait(100);
+    n.shot("k06-questions");
+    let e = crate::dir::entry_of(&pics.join("photo-2.jpg")).unwrap();
+    n.act(Action::Open((0, 0), vec![e]));
+    n.wait(100);
+    let got = std::fs::read_to_string(&answer).expect("answered");
+    assert!(got.contains(r#""choices":["utf8","true"]"#), "{got}");
     drop(n);
     std::fs::remove_file(apps.join("web.desktop")).unwrap();
     std::fs::remove_file(pics.join("notes.txt")).unwrap();

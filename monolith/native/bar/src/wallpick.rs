@@ -245,6 +245,9 @@ pub fn kept_idle() {
         // (Wallpaper Engine's previews with them (#41): fetched again from their files on disk)
         // (the list too, so opening it again loads it, previews and all, from the search kept on disk)
         crate::wengine::forget();
+        // (and Wallhaven's: 360 KB a thumbnail, 24 a page, every page scrolled through stayed for
+        // the rest of the session)
+        wh_forget();
         #[cfg(target_env = "gnu")]
         unsafe { libc::malloc_trim(0); }
     }
@@ -1440,6 +1443,9 @@ pub static WH: std::sync::Mutex<Option<WhData>> = std::sync::Mutex::new(None);
 /// asks the picker to be drawn again (results, thumbnails, downloads arriving)
 pub static REDRAW: std::sync::OnceLock<Sender<()>> = std::sync::OnceLock::new();
 pub fn redraw() { if let Some(tx) = REDRAW.get() { let _ = tx.send(()); } }
+/// Wallhaven's results and their thumbnails let go (the picker closed a while): opened again,
+/// the search kept on disk is shown and its thumbnails read again from their files
+pub fn wh_forget() { wh(|d| if !d.busy { d.thumbs.clear(); d.items.clear(); d.page = 0; d.last = 1; d.phase = "idle"; d.stale = false; }); }
 pub fn wh<R>(f: impl FnOnce(&mut WhData) -> R) -> R { let mut g = WH.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(|| WhData { phase: "idle", last: 1, ..Default::default() })) }
 
 /// the search: what's typed, the order, the kinds, only pictures sharp on the biggest screen

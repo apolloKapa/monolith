@@ -340,6 +340,14 @@ impl Sketch {
         self.lines.push(Line { t: "text".into(), c: self.colour(), s, pts: vec![w.0, w.1 - s * LEAD / 2.0, s * 0.3, s * LEAD], fill: if self.fill > 0 { 2 } else { 0 }, ..Default::default() });
         self.typing = Some((self.lines.len() - 1, 0, before));
     }
+    /// which text is being written: its place, and where it begins
+    pub fn writing(&self) -> Option<(usize, u32, u32)> { let (i, _, _) = self.typing.as_ref()?; let l = self.lines.get(*i)?; Some((*i, l.pts.first()?.to_bits(), l.pts.get(1)?.to_bits())) }
+    /// these taken off the drawing (cut), if it's still as it was then; false: it isn't
+    pub fn cut_out(&mut self, sel: &[usize], was: &[Line]) -> bool {
+        if self.typing.is_some() || self.held.is_some() || self.lines != was { return false; }
+        self.sel = sel.to_vec();
+        self.delete_sel()
+    }
     /// the text kept as it is (with no letters in it: gone)
     pub fn write_end(&mut self) -> bool {
         let Some((i, _, before)) = self.typing.take() else { return false };
@@ -530,5 +538,17 @@ mod tests {
         s.z = 0.25;
         s.press(0.0, 0.0, 0, "#ffffff", false); s.motion(50.0, 0.0, false); s.release();
         assert_eq!(s.lines[0].s, 16.0);
+    }
+
+    #[test]
+    fn cut_takes_nothing_off_a_drawing_that_changed() {
+        let mut k = sk();
+        k.lines = (0..3).map(|i| Line { t: "line".into(), pts: vec![i as f32, 0.0, 5.0, 5.0], s: 1.0, ..Default::default() }).collect();
+        let was = k.lines.clone();
+        k.lines.push(was[0].clone());
+        assert!(!k.cut_out(&[1], &was) && k.lines.len() == 4);
+        k.lines.pop();
+        assert!(k.cut_out(&[1], &was));
+        assert_eq!(k.lines.iter().map(|l| l.pts[0]).collect::<Vec<_>>(), [0.0, 2.0]);
     }
 }

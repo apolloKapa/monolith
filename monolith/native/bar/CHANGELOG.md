@@ -3,6 +3,168 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.0.6
+- From the bug report (#914–#1008):
+  - Strata:
+    - A file that could not be opened (no xdg-open, or it would not start) no longer lands in Recent, and "Opened 20 of the …" counts only files that really opened.
+    - Open With on several files keeps the ones that did open in Recent when the app fails to start for a later one, and says which file it stopped at.
+    - Opening an archive as a folder together with 20 files no longer leaves the last file out of Recent.
+    - Adding a file to an empty Recent list written by another app no longer makes the list unreadable for other apps.
+    - Two windows no longer undo each other's Recent changes or bring back a list that was just cleared.
+    - A file whose name another app wrote into Recent with a numbered XML mark (an & as &#38;) shows in Recent again.
+    - A split tab with one side on an unplugged drive stays split (and is kept so) instead of collapsing for good.
+    - A pinned tab on an unplugged drive is still pinned when the drive is back at a later start.
+    - Several tabs on unplugged drives come back in their old order.
+    - After a folder is renamed in one window, Back and Forward in the other windows go to the new name instead of "This folder is gone".
+    - A damaged highlights or folder-views file was treated as empty and replaced at the next change. It is now kept beside the new one (marks.damaged.json) and Strata tells you.
+    - Two files whose names differed only by a byte that is no letter shared one highlight and one folder view, and lost it after a restart. Each keeps its own now.
+    - A folder that used a picture inside itself as its icon lost the icon after being renamed. The icon follows the rename now.
+    - A highlight that couldn't be saved after a rename looked fine until the next start, then was back on the old name. Strata now says so and keeps trying.
+    - A new file made where a deleted, highlighted file had been showed the old highlight and badges. They go with the deleted file now.
+    - Opening an archive as a folder waited for ever when Strata's cache couldn't be written. It now says what is wrong at once.
+    - An archive replaced by another of the same size and date opened with the old one's files. It is unpacked again now.
+    - After a partly cleared cache an archive could not be opened any more. It is unpacked again now.
+    - Opening an archive that was renamed meanwhile ended without anything happening. Strata now says why.
+    - The archive cache kept one small lock file for every version of every archive ever opened. They are cleaned up now.
+    - "Its own pixels" in Quick Look showed photos twice as big on a display scaled 2. One pixel is one pixel now.
+    - Very large photos looked soft at 100% in Quick Look without a word. It now shows how far zooming in still brings real detail.
+    - Pressing + at the biggest zoom in Quick Look pushed a moved picture further away each time. It stays put now.
+    - Closing Quick Look while a video frame or PDF page was being made left ffmpeg or pdftoppm running. They are stopped now.
+    - Arrowing from a video or PDF on a slow drive to another file could leave Quick Look on "Loading". The old lookup is dropped at once now.
+  - Monolith:
+    - A notification saying "Battery < 10% remaining" showed only "Battery "; the whole text shows now, and "&amp;lt;" no longer turns into "<".
+    - An app's own button named "close" only dismissed the notification and never reached the app; it now acts like any other app button.
+    - Notification buttons with long action names could do nothing when clicked; the app now gets back the exact name it sent.
+    - With Do not disturb on, an urgent alert could stay on screen after its app replaced it with a normal "all fine" message; it now goes away, and the new message waits in the list.
+    - A notification its app had taken back kept working buttons in the notification list; it now stays readable, without buttons.
+    - A notification picture whose file name has a space showed no picture at all; it shows now, and a missing picture falls back to the app's icon.
+    - Changing the default output while dragging the volume could set the new output to the old one's level; the drag now stays on the device it started on.
+    - On PipeWire without pactl the sound panel said "No output" although volume worked; it now shows the output and the microphone with working sliders, and says what pactl would add.
+    - The sound panel could say "Pick one below" with nothing to pick; the only output can now be picked, and an empty list says so.
+    - With many outputs, the list ran under More sound settings and a click there switched the output; the list now scrolls and the button stays its own.
+    - More sound settings closed the panel and opened nothing when no mixer was installed; the panel now stays and says which app to install.
+    - In a development checkout, the update notice called the oldest change the latest, and About hid the newest changes behind "more"; both now show the newest correctly.
+    - A slow background check could undo a newer manual check (bring back an old changelog or hide the update dot); the newest answer now wins.
+    - Making the update interval longer just after a check still checked again after the old, shorter wait; the new interval now counts from the last check.
+    - A see-through theme colour like #80FF0000 showed as solid yellow-green on its card and as see-through red in the picker; both now show see-through red.
+    - Setting a theme colour to full opacity removed its opacity slider the next time; the slider now stays.
+    - Clicking again in a colour's code box threw away the half-typed code; the typing now stays and the caret goes where you click.
+    - The dock tint's code box accepted #33669980 and quietly saved #336699, and warned about #abc although it worked; it now says "No opacity here" and takes #abc without a warning.
+    - Nudging the hue of a very pale colour jumped it to a bright, full colour; it now stays pale.
+    - After the first text scan, a second scan could wait minutes for language downloads it didn't need; it now reads at once.
+    - A damaged text-reader model made every scan fail with "The text reader stopped"; it is now downloaded again, with Tesseract as the fallback.
+    - When one language download failed, the ones that had just arrived weren't used for that scan; they are now, and the notice says which languages are still missing.
+    - A Greek heading could be copied as Latin capitals on the first scan; it is now checked with the Greek reader right away.
+    - A missing Tesseract or an unwritable cache folder was reported as "Is this PC online?"; the real reason is shown now.
+    - Text read with Tesseract put spaces between Japanese characters and before punctuation ("日 本", "report_final . txt"); it now keeps them together.
+  - Vessel:
+    - A script typed as a relative path (games/demo.sh) is saved with its full path; before, Vessel looked for it in games/games/demo.sh and it didn't start.
+    - A game whose "Start in" folder is on a disconnected drive no longer starts in your Home folder: Vessel says the folder isn't there.
+    - A missing quote in a game's Command prefix or in Settings → VR launch options is caught when saving, instead of the game (or every VR game) failing to start.
+    - A native command found only on a PATH set under the game's Environment is accepted when saving and starts.
+    - "Show log" after a failed Quick Run shows that run's output, not another program's started later.
+    - Opening a very large game log no longer freezes Vessel or loads the whole file into memory.
+    - The log viewer says when it shows only the end of a long log, keeps the launch command at the top, and no longer shows a broken first character.
+    - A game that fails to start no longer wipes the log of its last session; the log keeps it and says why the new start failed.
+    - Setting the PC's clock while a game runs no longer adds or removes hours of playtime.
+    - Playtime that can't be saved (full disk, no write access) is kept and saved later, and Vessel says so instead of losing it silently.
+    - Quitting right after a game closes no longer loses that game's last session.
+    - A game that crashes right away is reported as a quick crash with a pointer to its log, even when the desktop is slow to answer.
+    - Quitting Vessel while it copies or unpacks a game no longer leaves half a game behind: it waits and can quit by itself when done.
+    - Quitting Vessel during an installation no longer loses the "add the installed game" step: Vessel asks when it is opened again.
+    - A batch of archives keeps unpacking while Vessel is in the tray, instead of stopping after two.
+    - A game an installer put in AppData/Local/Programs is found after installing.
+    - A folder with a game and a large installer suggests the game, not the installer.
+    - Games with "Crash" in their name (Crash Bandicoot) are suggested again.
+    - The saved icon is always the one shown in the editor, even if its file changed meanwhile.
+    - When an icon can't be written, Vessel says so instead of silently keeping the old icon.
+    - Removed games no longer keep their cover pictures in memory.
+    - On Bedrock, Quick Run waits for the game's window before saying it is ready; on desktops where Vessel can't see windows it says only that the game was started.
+    - Pressing Run again in Quick Run while an old session is being stopped no longer starts the game twice.
+  - Bedrock (from your next login):
+    - With XDG_CONFIG_HOME set but empty, Bedrock looked for its settings (and Monolith's Desktop mode and Roundness) under the folder it was started from, so changes in Settings seemed to do nothing. It now uses ~/.config, the same folder Monolith writes to.
+    - A keyboard layout that could not be loaded was recorded as applied, so reloading again never retried it and the reload said all was well. It now keeps the working layout, says which layout failed, and tries again at the next reload.
+    - A reload checked config.toml and Monolith's keys, then read both again to use them; a save in between could still drop every shortcut. Each file is now read once.
+    - A half-written input or animation settings file was silently treated as missing, so any reload could reset pointer speed, keyboard languages or animation times. The last working values are now kept and the broken file is named.
+    - An input.toml holding both `sensitivity` and `speed` for the same device was rejected whole, losing the keyboard languages too. Both are read now and `speed` is used.
+    - The workspace list always said "not urgent", even with a window asking for attention on it. It now follows its windows.
+    - Background windows that closed without being focused stayed in an internal attention list for the whole session, making every status update a little slower over time. They are removed now.
+    - A window that set its app ID after its title could keep the old app's icon and grouping in the bar until something else changed. The bar is told right away now.
+    - With some cursor themes the busy pointer froze on a 200 % monitor when nothing else moved (or a still pointer kept the screen drawing). The check now uses the monitor's own cursor size.
+    - At 200 % scale a cursor whose tip sits on an odd pixel was drawn one pixel beside the real click point, in screenshots too. It is exact now.
+    - A cursor theme with only one size was drawn at half size on a 200 % monitor, so the pointer shrank when it crossed from a 100 % screen. It keeps its size now.
+    - Desktop mode: tapping a title bar right after dragging the window with a finger maximised it. Now only two taps in a row do.
+    - Desktop mode: a mouse click on a title bar followed by a touchscreen tap (or the other way round) maximised the window. Now a double click needs two clicks, a double tap two taps.
+    - Desktop mode: on a very narrow window the three title bar buttons filled the whole bar, so it could not be dragged, only closed. Now the bar always keeps room to drag, and drops Minimise, then Maximise, then Close as it narrows.
+    - Desktop mode: in a title that mixes scripts (an English app name and Hindi, say) the second script lost its joined letters and vowel placement. Each script is now shaped by its own rules.
+    - Moving focus with the keys from a fullscreen window to the one beside it left the fullscreen window on screen while typing went to the hidden one. The fullscreen window now makes way, as it does for Alt+Tab and the taskbar.
+    - Show Desktop: if the app you were typing in closed while its windows were hidden, bringing the others back left the keyboard with no window until one was clicked. It now goes to a window that came back.
+    - Show Desktop: a window brought back from the taskbar and then minimised by hand came back anyway at the next toggle. It now stays minimised.
+    - A fullscreen app that was minimised lost fullscreen when another window on the same workspace was picked from the taskbar. It now comes back fullscreen.
+- Russian: the whole shell and the installer in Русский (Settings → General → Language, the welcome's Language step, the installer's first page). Machine translated like the others, not checked by a native speaker yet (#59).
+- Dates are in your language everywhere. The side panel (Super+V) wrote "Friday, 18 December 2026" in English whatever the language, and so did the dates of the widget clocks, the Cyberpunk and dot-matrix widgets and a saved profile's date; the short ones ("FRI 18 DEC") were cut out of the English names (#56).
+- Fastfetch: the Side preset shows the GPU under the processor. A Side preset you never changed is brought up to date by itself (and written to fastfetch again when it's the one in use); one you changed is left as it is (#57).
+- Strata, from an audit of its code (#58):
+  - Stop and Pause reach everything a job's program started (tar's packer, a script's ffmpeg), not only the program itself; one that doesn't end when asked is ended three seconds later. Before, what was left running kept the job waiting, or stayed paused for ever.
+  - No helper is waited for without a limit any more: previews (ffmpeg, pdftoppm: one broken video held a preview worker for good), ffprobe, git's badges, avahi-browse, gsettings, and xdg-mime, which the window itself waited for.
+  - A phone mounted with go-mtpfs no longer leaves a dead entry in the list of programs when it's unmounted; nor does a clipboard tool that fails.
+  - Three crashes: a Lava lamp colour typed with a letter like € (the shell crashed on the same one, and on five other colour settings), a styles file cut short, and an ffmpeg that lists its encoders with an unexpected first letter.
+  - A name is never given twice: after 100,000 numbered copies of one name it gave the taken name back, and the next file would have replaced that one without a question.
+  - Deleting and emptying the trash leave alone what was put under a name that had gone since you were asked.
+  - Unpacking stops before the drive is full (an archive of a few kB can hold terabytes), and takes its work folder away even when the archive's own folders are read-only. An archive whose own list shows a file going through a link it makes itself, or a name leaving the folder, is unpacked with bsdtar (which refuses that) or not at all, whatever the 7z is called.
+  - A picture is read only within the size limit as the file is now, not as the folder's list had it; a pasted picture is read within the same limits as every other.
+  - Memory: what making previews took goes back to the system when the last one is made (a folder of 40 photos left 39 MB for as long as the window stayed open); the list of installed apps is kept once, not again at every app installed or removed; icon pictures are let go past 48 MB (every zoom step kept its own); Back keeps the last 200 places; Undo keeps at most 200,000 names; archives opened as folders are kept to 4 GB and tidied every hour, not only at the start.
+- The login screen shows your whole wallpaper. It was drawn 12% bigger than the screen and began pushed up and to the left, so about an eighth of the picture was cut away (most of it on the left and at the top), also with "moving" switched off. Now it fills the screen exactly, as the desktop shows it; moving, it zooms in slowly from there (up to 6% after a minute) and drifts no further than the zoom has hidden. The Colours and Black looks move as before.
+- The shell uses much less memory. Fonts are read a letter at a time instead of whole: the text font's three weights and the icons took 16 MB (about 3 MB each), and every font picked for a widget or the workspaces another 3 MB or more for the rest of the session; now a font is its file and nothing else, and the icons take none. Letters come out exactly as before (every letter of 2,500 fonts was drawn both ways and compared).
+- A new letter after a quiet moment no longer waits for the fonts to be read again (19 ms each time, now under half a millisecond): the first menu or notification after 20 quiet seconds opens without that pause.
+- Settings lets its preview pictures go two minutes after it's closed (the wallpaper and bar previews, logos, icon samples: about 7 MB stayed for the rest of the session), the wallpaper picker does the same for Wallhaven's thumbnails (8.6 MB for each page looked through), and the font lists for the fonts' names.
+- Bedrock's Desktop mode: the title bars' font is read a letter at a time too (3.5 MB less), drawn exactly as before.
+- `monolith msg debug mem` also says how many letter pictures and font names the shell keeps.
+- Bedrock uses less memory. It no longer keeps the memory a screenshot or screen recording needed (each one took 15 MB for a 1440p screen, and what the biggest ones needed stayed Bedrock's for good); free memory goes back to the system once a minute; apps' picture buffers it hasn't read for a while no longer count as its own.
+- Bedrock: a screenshot or a frame of a screen recording is copied once instead of twice (15 MB less work for each 1440p frame).
+- Bedrock's Desktop mode with a big font as the shell's font (Chinese, Japanese, Korean): title bars read the letters they show instead of the whole font, 36 MB instead of 356 MB.
+- `bedrock ipc mem` shows Bedrock's memory (what's in use, what's the apps', its peak).
+- Fixed: in the Frame style, changing a setting (each step of a slider held, like the workspaces' "How round") made the screen's frame and the dock vanish until it was let go: they were made again on every change.
+- Fixed: the workspaces' lit mark could stay as a blank box over the first workspace's label after a switch, when the switch ended just as a frame was being drawn.
+- Media page: a new Apps tab next to Audio lists every app playing sound (its icon, its name and what it plays) with its own volume slider and a mute button. More apps than fit scroll with the wheel.
+- Workspaces: Bar → Layout & modules → Workspaces has "Your own corners" (each style's marks as square or round as you like, 0 to 100 %) and "Lines between them" (a thin line between each workspace), on a bar along the top or bottom and down a side.
+- The bar can have the same module more than once: two power buttons, three visualisers. Settings → Bar → Layout & modules: the box under the bar holds every module, and each one dragged onto the bar from it is a new one ("Power 2", "Power 3"). Copies share their kind's settings. The tray, the taskbar and its start button stay one each.
+- A clock's Accent colour does something on every look: Digital colours its minutes, Minimal its colon and Material its minutes (only once an Accent colour is picked). Before, those three ignored it.
+- The widget editor is made over. A chosen widget's settings are on one panel at the side of the screen, away from the widget: its kind and look at the top with turn and remove, then its looks as little pictures to click, then its settings in sections (its own, Card, Shadow, More). A clock's sixteen looks are in groups (Digital, Analog, Playful, Themed) and the Music widget's in Player, Lyrics and Themed. The shadow's distance and colour only show while the widget has a shadow. A colour is one row of swatches: the last one opens the picker and shows your own colour once you've picked one (no more "Pick any colour" line). The toolbar's buttons are in groups and the line under it says what to do next.
+- Menus that come out of the bar or a side of the screen (the launcher too) slide out of that edge whole, as the Frame's do, instead of squishing in and out. Settings → Menus → Out of the bar or a side: "Unrolls" brings the old way back.
+- Frame: a menu down a side no longer runs into the dock. It stops above the dock (or below one at the top), so the menu's curve and the dock's don't cross and the dock isn't half under it.
+- Widget shadows are sharp: a widget's own shadow was worked out a quarter size, so its edge round letters and digits came out in steps with a pale rim. The text's own shadow inside the widget is left out when the widget has a shadow of its own, and fades out before the widget's edge instead of stopping in a straight line.
+- Greeting, Date and Text widgets: a Font and their colours (Main colour and Second line colour, or one Colour) in the widget editor.
+- Bedrock can mirror screens: Settings → Displays → a screen → Mirror → Same as another screen. The mirrored screen shows the other one's picture scaled to fit, and it's kept for the next login. Needs a log out and in for the new Bedrock.
+- Font menus (a widget's Font in the widget editor, Settings → Appearance → Font, the bar's label font): bigger, and each font's name is written in that font, so you see what you pick. The names are made a few at a time on the side, so the list opens at once.
+- Widget editor: every colour setting has a colour picker (a square, a hue bar, the code to type and a row of colours) besides the theme's colours. The widget changes as you drag.
+- Settings: colour pickers for the shadow colour, the visualiser's colours, the power button, the goodbye's own colour and the login screen's accent. A picked colour shows as "Your own colour".
+- Frame: a menu that opens out of the bar or a side of the screen is a piece of the frame. It has the frame's colour, curves into it, the frame's line runs on round it, and it slides out of the edge. At an end of the bar it goes right into the frame's corner. The launcher, control center, calendar, network, sound, notifications, Settings, the side panel and the rest, on all four sides. They were loose cards beside the frame.
+- Open by hovering the edge: the menu no longer closes and opens over and over while the pointer stays at the edge. Closed with Escape, it stays closed until the pointer has been somewhere else.
+- Open by hovering the edge works on the side Quick access is on and on the dock's side too. Their own strips covered the menu's.
+- Frame, see-through: the line under the bar is as strong as on the other sides.
+- Frame with Liquid Glass: the dock has the frame's colour, without a line across its foot.
+- The shell could start with nothing on the screen, now and then, until it was restarted.
+- Frame: a menu that comes out of the bar or a side stays there. Super and drag pulled it loose along the edge.
+- Desktop mode: menus opened by a key or from the taskbar come out of the frame there too, and the sides of the screen open nothing by themselves. Both can be changed: "In Desktop mode too", in Settings → Menus & launcher, with Open by hovering the edge, and with Quick access.
+- With two screens, a menu opens on the screen the pointer is on. It opened on the one whose window had the keys.
+- A game's own pop-up windows stay in front of the game on Bedrock, don't take the keys or the pointer from it, and move with it.
+- Quick access's drawing pad and the whiteboard: moving, zooming and drawing take a fraction of the time they did.
+- Drawings: one that couldn't be saved says so and is tried again, one whose file can't be read is never written over, Cut takes nothing off the board until the clipboard has it, and a paste lands on the board it was asked for.
+- Presenting (Settings → Notifications): for when others see your screen. A notification shows only which app it's from, a screenshot shows no preview and is copied only by Copy, and your location stays hidden.
+- Screenshots: the editor never closes over changes that aren't saved, each picture has its own Redo, two at once no longer share a name, and Copy text gives the text that is showing.
+- Wallpapers on a timer: two screens no longer get stuck on the same picture, and a picture that's gone changes nothing.
+- Brightness: a level the screen didn't take isn't kept, the keys work right after the screen wakes, and a laptop brings its other screens' levels back too.
+- Night light goes by the sun on Hyprland too, and starts its helper again when it stops.
+- Settings → Lock & idle says whether the times are counting now and, if not, what holds them off.
+- Bedrock windows: a swap by key holds in both tiling layouts, a floating window can't be pushed off the screen, tiles never shrink to nothing, two halves fill the screen to the pixel, and a window moved off its half of the desktop stays where you put it.
+- Bedrock keys: Alt+Tab backwards starts at the last window and goes on when one closes, both Supers pressed together open nothing, and Ctrl+Alt+BackSpace with Super or Shift is yours to set.
+- Bedrock's Canvas: Super+Shift and the wheel moves the canvas under the pointer, a window you ask for ends in view, and the arrow keys go by what you see when zoomed out.
+- Bedrock: a screen plugged in while the PC is locked is black from its first picture.
+- Vessel: moving a game never deletes a save that changed meanwhile, a file is replaced only once its copy is complete, stopping a game leaves other games alone, shortcuts work from folders with a space, launch logs are yours alone, and settings that can't be saved stay with "Try again".
+- Strata: moving a folder between drives keeps what was added meanwhile, Undo never throws away newer work, song tags you typed stay, sorting by size and "What fills it" count everything or say so, finding copies is much faster and can be stopped, and converting tables keeps every column and digit.
+- Strata as the file picker shows an app's own options, and switched off it puts everything back as it was. New: "New window for presenting" (`strata --present`), without previews or your last tabs.
+
 ## 8.0.5 (17 December 2026)
 - Wine games on Bedrock (osu! and others) stay the active app when one of their menus closes. Bedrock told X11 apps the wrong active window and lost it when a menu opened, so a game could take itself for in the background, run at a low frame rate and ignore keys until it was clicked.
 - A fullscreen X11 game's own menus and tooltips are drawn over it on Bedrock. They took the clicks but couldn't be seen.
@@ -189,48 +351,3 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 ## 8.0.1 (12 December 2026)
 - Bedrock: a window with Bedrock's title bar took every click higher than its bar's bottom edge, across the whole screen: pressing on the desktop or another window above that line picked it up and moved it. The bar now only takes its own strip.
 - Bedrock, Desktop mode: dragging a maximised window by the app's own title bar (Discord, Chrome, VS Code, Obsidian) brings it back to its size under the pointer, where you held it. It kept its full size and jumped so its top-left corner was at the pointer.
-
-## 8.0.0 (12 December 2026)
-- New: Bedrock, Monolith's own compositor, is the installer's default desktop (the first one on the Desktop page). It's downloaded, or built on your PC when the download doesn't run there, and added to the login screen; your other desktops stay on it too. Updates keep the desktop you're on. `monolith remove` takes Bedrock out again (your Bedrock settings stay).
-- The installer sets up every desktop it offers, on any Linux: DriftWM and Umbriel are built from their source where the distro has no package for them (Fedora, Void, Alpine, Chimera; DriftWM on Gentoo), and mango too on Fedora and Chimera. The libraries they need that a distro lacks or has too old (wlroots 0.20 on Fedora 43, scenefx on Chimera) are built along with them into a folder of their own, `/usr/local/lib/monolith-wm`, away from the system's. The Desktop page says "Built here" for these. Before, DriftWM and Umbriel said "Install it first" everywhere but Arch, and mango couldn't be picked on Chimera.
-- Desktop mode icons in the Frame style sit inside the frame. The top-left one (Home) was half under the frame's border and its rounded corner.
-- Desktop mode on Bedrock works as a classic desktop (KDE's way): windows float at their own size in the middle of the screen (or the size you last left that app at), with title bars in your colours and font: drag to move, double-click or the button to maximise (up to the bar), minimise, close, middle-click to send a window back, and the edges resize. Turn it off and the windows go back into their tiles.
-- Bedrock: tap Super on its own to open the launcher (the start menu in Desktop mode). Super with any other key works as before.
-- Bedrock, Desktop mode: windows snap like on KDE Plasma. Drag one to the left or right edge of the screen for that half, to a corner for a quarter, or to the top to maximise it; a soft box in your accent colour shows where it will go before you let go. Drag it away again and it gets its size back. Settings → Desktop mode → Snap to the edges switches it off.
-- Bedrock, Desktop mode: Settings → Desktop mode → Title bar style: Monolith, Square (wide buttons, a red Close, as on Windows), Coloured dots (on the left), Round, Pill or Minimal.
-- Bedrock, Desktop mode: a title bar's double click has to be quick to maximise (Settings → Desktop mode → Double-click speed, 0.3 s to start with). Two slower clicks no longer maximise the window.
-- Bedrock: Super with the mouse moves or resizes a window only while a Super key is really held down. Bedrock could take Super as held after it was let go, and every drag then moved the window under the pointer, wherever it was grabbed.
-- Quick access in the Frame style, opened near the top or bottom of an edge: it keeps a clear stretch of the frame's line from the screen's round corner. Pushed up against the corner, the two curves met in a kink.
-- Widget settings: a drop-down (a font, a style, any long list) opens at the choice it has, in the middle of the list. It opened at the top every time, so the one just picked was out of sight.
-- The Media page's record turns while a song or video plays (a turn every 8 seconds) and stops where it is when paused. It stood still.
-- Screen sharing: the Screens tab shows your screens as they're set out, at their sizes and places (one over the other, side by side), each with its picture; the arrow keys go to the screen that way.
-- Settings → Where menus open: each menu's row has a little screen showing where that menu opens, the bar on its edge and the menu out of it or floating at its place, and it moves there as you change the choices.
-- Notifications out of the bar, with the bar at the bottom (Desktop mode): after Clear the list ran down over the bar and off the screen. It's placed again whenever its height changes, so it stays on the bar.
-- Settings → Where menus open in Desktop mode: the little screens, the choices' names ("grows up") and the page's icons go by the taskbar's edge. They showed your bar's own edge (the top) while the menus came out of the taskbar at the bottom, so what you picked didn't match what opened.
-- Desktop mode: a double click on a title bar (maximise) may take up to 0.3 s between its clicks by default, was 0.18 s (Settings → Desktop mode → Double-click speed).
-- Bedrock, Desktop mode: title bars take the window's own colour (read from its top edge), so the bar runs into the app, with dark or light text to suit. They follow the theme too: see-through as much as its panels when Transparency is on, and with Blur on the wallpaper behind them shows blurred. Settings → Desktop mode → Title bar colour switches back to the theme's colour.
-- Bedrock, Desktop mode: apps that draw their own title bar (Discord, Obsidian, Chrome, VS Code) keep just theirs. Bedrock put its own over it, so they had two.
-- Bedrock, Desktop mode: a window gets your keys when you click it, as on any desktop. Moving the pointer over another window no longer picks it.
-- Bedrock: an app's menus, lists and tooltips that reach past its window's edge are drawn whole. The window's rounded edge was drawn through them, as a line down the menu.
-- Installer: the Desktop page's cards are wider, so each desktop's name, its state and what it is read in full; a desktop a distro can't have says Unavailable. On the Packages page each app (terminal, browser, file manager, task manager) shows the one picked, and Enter on it shows the others. "Other shells" no longer names them in its title, the login screen runs on Wayland to start with, the "None" choice is just None, and the background services (polkit, D-Bus, seatd) have a group of their own that says what they are.
-- Bedrock: a GTK 3 app (pavucontrol) no longer jumps in front of other windows each time it draws.
-- Bedrock: X11 dialogs float at their own size (Steam's "Starting game" box, other fixed-size windows, dialogs and splash screens). They were stretched to a whole tile, and an X11 window resizing itself came up over floating windows.
-- Bedrock: apps ask Bedrock for their cursor (GTK 4, Qt, Chromium, Firefox), so it's your cursor theme at your size everywhere. A Flatpak app (Quadra) drew its own, bigger and in another theme. Text beams, hands and Desktop mode's resize arrows are drawn as themselves; every named cursor was the arrow before.
-- Bedrock no longer puts the bar and other small surfaces on the screens' overlay planes (a likely cause of white flashes along the edge between two screens under fullscreen video); `bedrock msg planes all` brings the old way back.
-- Settings → Mini bars: with two or more screens, a big button for each picks which screen's mini bars you see and add. In the Frame style a mini bar on the bar's edge sits inside the bar, and mini bars slide like the dock.
-- New: Strata, Monolith's own file manager, is the installer's default. It wears the shell's colours, corners and font, and your icon set, and changes with them as you change them; outside Monolith it follows the GTK or KDE theme. Right-click a file for Convert to (MP3, FLAC, Opus, MP4, WebM, PNG, WebP, …) or Compress to (ZIP, 7z, tar.*), or a folder for Convert what is inside (a whole album of FLAC into Opus, say). Tabs, two folders side by side (F3), previews, a trash you can undo out of, drag and drop, drives (a drive that needs your password asks for it, in Monolith's password dialog). Settings (☰ → Settings, Ctrl+,): how it looks, sorting, converting, and drives mounted by themselves: when they're plugged in, and the computer's other drives at login. Shaped like your style: square for Terminal and Concrete (and Cyberpunk's angular corners), barely round for Paper, round for Material and the soft styles, from your Roundness setting; the style's frame lines (Terminal's thin accent ones, Concrete's heavy ink), hard shadows (Concrete, Doodle) and font too. And it moves: hovers and selections fade, the side bar's and tabs' markers glide, folders slide in, dialogs and messages rise in. On FreeBSD too (built there), and on NixOS (`programs.monolith.fileManager`, `"strata"` by default).
-- The installer's Packages page, in groups: first the apps Monolith's keys open, one of each, with the ones your distro has (Flathub where it doesn't package one): Terminal (kitty, foot, Alacritty, Ghostty, WezTerm, Konsole), Web browser (LibreWolf, Firefox, Brave, Brave Origin, Chromium, Zen, Vivaldi), File manager (Strata, Thunar, Dolphin, Nautilus, Nemo, PCManFM-Qt), Task manager (Mission Center, GNOME's or KDE's System Monitor, btop), or None to keep yours. Then the rest, by what it's for: Needed (what the shell can't start without, always installed), the apps' helpers, desktop, sound, screenshots and clipboard, network and power, fonts and looks, tools, login screen. It was one long list of package names. "Apps for the keybinds" in Extras is gone: it's these picks now.
-- The keys open what you picked: Mod+C your terminal (Settings → Search → Terminal app), Mod+B the browser links open in, Mod+E the file manager folders open in (Settings → Default apps), Mod+Escape your task manager: `monolith terminal`, `monolith browser`, `monolith files`, `monolith tasks`. They were kitty, LibreWolf, Thunar and Mission Center whatever you had. The installer makes your pick the default unless you'd set another one yourself (and then only when you pick it on the page), and the dock's first apps are your picks. "Show in folder" from a browser or the shell opens Strata when it's yours.
-- Runs on Bedrock, Monolith's own new compositor (Tiling, Hyprland-style and Drift modes, Super+Shift+P to switch): the shell, its workspaces and windows, and its keys, made for Bedrock from your keymap at each login (`monolith session bedrock` from a text console).
-- CPU, Memory, Temperature and Disk widgets are liquid again: the level glides to each new reading and its surface rolls for a moment after one. It was a still picture that jumped every two seconds. The Battery widget's liquid moves at 60 frames a second (it was 30).
-- Widget editor: a widget you drag or resize moves together with its frame and handles. The widget ran a frame ahead of them (or, resized, a frame or two behind), so the two shook against each other, more the faster you dragged.
-- CPU, Memory and Battery widgets: the level filling the card follows the card's own edge. In the Cyberpunk style it was round where the card is square and poked out past its cut corner.
-- Security: a wallpaper, an app icon or a Wallpaper Engine preview that is not really a picture is no longer given to ffmpeg to work out. A file named like a picture could be a playlist that names other files and web addresses, which ffmpeg then opened. Only real pictures are converted now (checked by what the file is, not its name), from the file alone, and one that claims to be enormous (more than 120 megapixels) is refused before it is read: a few kilobytes could ask for gigabytes of memory.
-- Security: a tray icon with made-up sizes could crash the shell (any app can send one). The sizes are checked before they are used.
-- Security: a Wi-Fi password you type is no longer passed on nmcli's command line, where other programs on the computer could read it while it connected. It goes to nmcli directly.
-- Security: profiles carry the look only, never a command. "When you're away, run…" (Idle) and the terminal command (Search) went into a shared profile and came out of one, so a profile from someone else could bring a command that ran by itself. They stay yours: not written into a profile, not taken from one, kept as they are when you switch.
-- Security: a password copied from a password manager (KeePassXC, KDE's and others that mark it) is not kept in the clipboard's history. Takes effect at the next login.
-- Security: an AppImage's icon is only taken from inside the AppImage. A link in it pointing at one of your files was followed, and the file copied into your icons folder. Its menu entry can't carry extra lines either, and a file name with a `$` or a backtick opens as it should.
-- Security, FreeBSD: the lock screen's fallback when its own PAM file is missing was FreeBSD's `login` service, which passes anyone asking about their own account: any password unlocked. It is `system` (the password alone) now. The password helper clears its environment, can't be stopped by the one who runs it to skip the wait after a wrong password, and writes wrong passwords to the system log.
-- Security: the shell's program, the installer and the changelog are fetched over HTTPS only, redirects included. The sound lock file and `monolith session`'s runtime folder no longer trust a name in /tmp that someone else could have made first.
-- New sounds in the welcome tour: a soft rise to the moment the Monolith lands, a warm chord with a low thump when it does, sparkles while it shines; a lighter two-note tine for each page, and a chord that climbs to the end of the tour.

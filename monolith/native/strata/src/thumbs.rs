@@ -78,7 +78,7 @@ pub fn is_video(path: &Path) -> bool {
 }
 
 pub fn tool_frame(cmd: &mut std::process::Command, out: &Path) -> Option<image::DynamicImage> {
-    let ok = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    let ok = crate::util::status_within(cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()), std::time::Duration::from_secs(20)).is_some_and(|s| s.success());
     let img = if ok { std::fs::read(out).ok().and_then(|b| decode(&b)) } else { None };
     let _ = std::fs::remove_file(out);
     img
@@ -96,7 +96,7 @@ fn make(key: &Key, kind: Kind, video: bool) -> Option<(u32, u32, Vec<u8>)> {
     let img = match kind {
         Kind::Image if ext == "svg" => {
             use resvg::tiny_skia::{Pixmap, Transform};
-            let bytes = std::fs::read(path).ok().filter(|b| b.len() <= 8 << 20)?;
+            let bytes = crate::util::read_within(path, 8 << 20)?;
             let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).ok()?;
             let size = tree.size();
             let k = SIDE as f32 / size.width().max(size.height());
@@ -118,7 +118,7 @@ fn make(key: &Key, kind: Kind, video: bool) -> Option<(u32, u32, Vec<u8>)> {
             if key.2 > 80 << 20 {
                 return None;
             }
-            decode(&std::fs::read(path).ok()?)?
+            decode(&crate::util::read_within(path, 80 << 20)?)?
         }
         Kind::Video if video && is_video(path) => {
             let mut c = std::process::Command::new("ffmpeg");
@@ -181,6 +181,11 @@ impl Thumbs {
                         return;
                     }
                     ctx.request_repaint();
+                    // (the last of a folder's previews made: what making them took goes back)
+                    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                    if q.jobs.lock().map(|j| j.is_empty()).unwrap_or(false) {
+                        unsafe { libc::malloc_trim(0); }
+                    }
                 }
             });
         }

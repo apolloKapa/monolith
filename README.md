@@ -239,7 +239,7 @@ Settings → Desktop → Desktop mode turns Monolith into a classic desktop: the
 |---|---|
 | General | you and the weather (your city or your connection's location), **profiles & backup** (save all settings under a name and switch, e.g. `monolith profile Gaming`; back up to a file and bring it back), updates and about (the changelog, and what a waiting update brings before you install it) |
 | Appearance | 14 styles that restyle the whole shell (Material, Liquid glass, Frutiger Aero, Aqua Aero, Terminal, Paper, Fjord, Doodle, Cyberpunk, Concrete, Industrial, Fluid, Christmas, Luxe) and 124 colour themes, or colours from the wallpaper; dark or light (apps can follow), font, icons, cursor, effects (blur, opacity, shadows, grain, panel finishes), other apps' colours (kitty, GTK, Qt), Fastfetchlings (the terminal greeting: fastfetch presets with live previews) |
-| Language | the whole shell in 16 languages: English, Čeština, Deutsch, Ελληνικά, Español, Français, Italiano, 日本語, 한국어, Nederlands, Polski, Português, Română, Türkçe, Українська and 简体中文 (General → Language, or the welcome tour) |
+| Language | the whole shell in 17 languages: English, Čeština, Deutsch, Ελληνικά, Español, Français, Italiano, 日本語, 한국어, Nederlands, Polski, Português, Română, Русский, Türkçe, Українська and 简体中文 (General → Language, or the welcome tour) |
 | Wallpaper | the wallpaper and the **playlist** |
 | Animations | overall speed, windows, how menus open, how workspaces switch |
 | Bar | style, position, layout and modules, auto-hide, mini bars, which screens have the bar and dock |
