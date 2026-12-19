@@ -33,9 +33,22 @@ fn socket() -> Option<String> {
 pub fn bedrock() -> bool {
     static B: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *B.get_or_init(|| {
-        std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("bedrock")))
-            || std::env::var("BEDROCK_SOCKET").is_ok_and(|s| !s.is_empty())
+        let named = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("bedrock")))
+            || std::env::var("BEDROCK_SOCKET").is_ok_and(|s| !s.is_empty());
+        // (Bedrock's names left behind under another desktop: niri or Hyprland started from a
+        // Bedrock session, or a user manager that kept them. Their own word wins then, unless
+        // this display's Bedrock socket really answers. Minimising and the rest went to Bedrock)
+        let other = ["NIRI_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "MANGO_INSTANCE_SIGNATURE", "SWAYSOCK", "DRIFTWM_SOCKET"].iter().any(|k| std::env::var(k).is_ok_and(|s| !s.is_empty()));
+        named && (!other || bedrock_answers())
     })
+}
+
+/// this display's own Bedrock socket ($XDG_RUNTIME_DIR/bedrock-$WAYLAND_DISPLAY.sock) answers
+fn bedrock_answers() -> bool {
+    let (Ok(rt), Ok(wd)) = (std::env::var("XDG_RUNTIME_DIR"), std::env::var("WAYLAND_DISPLAY")) else { return false };
+    let own = format!("{rt}/bedrock-{}.sock", wd.rsplit('/').next().unwrap_or(&wd));
+    if std::env::var("BEDROCK_SOCKET").is_ok_and(|s| !s.is_empty() && s != own) { return false; }
+    UnixStream::connect(&own).is_ok()
 }
 
 /// The Bedrock that's running isn't the one installed: its program was replaced since it started

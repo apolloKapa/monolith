@@ -8,6 +8,9 @@ if [ "${BEDROCK_LOGIN_REENTRY:-}" != 1 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -
     esac
 fi
 unset BEDROCK_LOGIN_REENTRY
+# (Monolith's commands are in ~/.local/bin, which a login screen's PATH often lacks (Arch): without
+# it Bedrock found no shell to start, a black screen)
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH"; export PATH ;; esac
 # (Wayland's runtime folder: made by the login on Linux (logind, elogind, pam_rundir); FreeBSD's
 # login screen and console may make none, and Bedrock can't open its display without it)
 if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ]; then

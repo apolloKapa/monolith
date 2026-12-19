@@ -1709,7 +1709,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             let on_path = std::env::var_os("PATH")
                 .map(|p| std::env::split_paths(&p).any(|d| d.join("monolith").is_file()))
                 .unwrap_or(false);
-            if on_path { vec!["monolith start --login".into()] } else { Vec::new() }
+            // (or in ~/.local/bin, where the installer puts it: a login screen's PATH often lacks
+            // it (Arch), and nothing started was a black screen)
+            let home = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/bin/monolith"));
+            if on_path {
+                vec!["monolith start --login".into()]
+            } else if let Some(m) = home.filter(|m| m.is_file()) {
+                vec![format!("'{}' start --login", m.display().to_string().replace('\'', "'\\''"))]
+            } else {
+                Vec::new()
+            }
         });
         for cmd in list {
             self.spawn(&cmd);

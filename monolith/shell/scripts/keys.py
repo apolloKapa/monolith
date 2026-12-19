@@ -198,6 +198,10 @@ if MANGO:
 elif TOMLWM:
     NIRI_KEYS = own_keymap(os.path.join(TOMLWM[1], "monolith", "keymap.kdl"))
 elif not HYPR:
+    # (no niri config at all (Bedrock alone, a new user's): Monolith's keymap copied in, as
+    # bedrock_keys.py reads it. Settings listed only Monolith's own keys, no "Close the window")
+    if not os.path.exists(NIRI_MAIN) and not os.path.exists(NIRI_KEYS):
+        own_keymap(NIRI_KEYS)
     NIRI_KEYS, WHOLE = niri_keys_file()
 
 

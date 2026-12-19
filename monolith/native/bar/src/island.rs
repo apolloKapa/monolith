@@ -1328,11 +1328,13 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             let Some(pl) = &d.pl else { return 0.0 };
             let what = spec.word("media.text", "title");
             let two = what == "both" && mh / s >= 24.0 && !pl.artist.is_empty();
-            let max = spec.num("media.maxWidth", 200.0) * s;
+            // (no more than the bar has room for, #62)
+            let max = spec.num("media.maxWidth", 200.0).min(PL_CAP.with(|c| c.get())) * s;
             let fit = |p: &mut Painter, t: &str, px: f32| { let mut t = t.to_string(); if p.width(&t, px) > max { while p.width(&format!("{t}…"), px) > max && t.chars().count() > 1 { t.pop(); } t.push('…'); } t };
             let title = if pl.title.is_empty() { "Nothing playing".to_string() } else { pl.title.clone() };
             let artist = if pl.there { pl.artist.clone() } else { "Not playing".to_string() };
-            let lines: Vec<(String, f32, Color)> = match what.as_str() {
+            // (squeezed past a few letters: no text at all)
+            let lines: Vec<(String, f32, Color)> = match if max < 24.0 * s { "none" } else { what.as_str() } {
                 "none" => Vec::new(),
                 _ if two || !pl.there => vec![(fit(p, &title, small), small, text), (fit(p, &artist, small * 0.88), small * 0.88, dim)],
                 "artist" if !artist.is_empty() => vec![(fit(p, &artist, small), small, text)],
@@ -1851,8 +1853,16 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     let left: Vec<String> = z[0].iter().chain(z[1].iter()).cloned().collect();
     let right: Vec<String> = z[5].iter().chain(z[6].iter()).cloned().collect();
     let mut measure = |mods: &[String]| zone(p, None, mods, 0.0, mid, s, mh, spec, d, tray, levels, &mut Vec::new());
-    let (lw, cw, rw, lmw, mrw) = (measure(&left), measure(&z[3]), measure(&right), measure(&z[2]), measure(&z[4]));
+    PL_CAP.with(|c| c.set(f32::INFINITY));
+    let (mut lw, mut cw, mut rw, mut lmw, mut mrw) = (measure(&left), measure(&z[3]), measure(&right), measure(&z[2]), measure(&z[4]));
     let pad = pad() * s;
+    // (more on it than its length holds: the player's song cut shorter, so the zones never
+    // overlap (a long title put its buttons over the next module's, which then couldn't be clicked))
+    let over = zones_over(bw - 2.0 * pad, spec.section_gap * s, [lw, lmw, cw, mrw, rw], spec.len_mode != "fit");
+    if over > 0.5 {
+        PL_CAP.with(|c| c.set((spec.num("media.maxWidth", 200.0) - over / s).max(0.0)));
+        (lw, cw, rw, lmw, mrw) = (measure(&left), measure(&z[3]), measure(&right), measure(&z[2]), measure(&z[4]));
+    }
     let lx = bx + pad;
     let cx = (bx + (bw - cw) / 2.0).round();
     let rx = bx + bw - pad - rw;
@@ -1888,7 +1898,22 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
         module(p, Some(&mut pm), m, x, mid, s, mh, spec, d, tray, levels, &mut hits);
     }
     flip_end();
+    PL_CAP.with(|c| c.set(f32::INFINITY));
     hits
+}
+
+thread_local! { static PL_CAP: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::INFINITY) }; }
+
+/// how much wider the zones (left, left-middle, centre, middle-right, right) are than `room` lets
+/// them be without overlapping; `centred`: the centre zone sits in the middle of the bar
+pub fn zones_over(room: f32, gap: f32, [l, lm, c, mr, r]: [f32; 5], centred: bool) -> f32 {
+    let side = |a: f32, b: f32| a + if b > 0.0 { b + if a > 0.0 { gap } else { 0.0 } } else { 0.0 };
+    let ws = [l, lm, c, mr, r];
+    let used = ws.iter().filter(|w| **w > 0.0).count();
+    let total = ws.iter().sum::<f32>() + used.saturating_sub(1) as f32 * gap - room;
+    let (ls, rs) = (side(l, lm), side(r, mr));
+    let mid = if centred && c > 0.0 { c - (room - 2.0 * ls.max(rs) - if ls.max(rs) > 0.0 { 2.0 * gap } else { 0.0 }) } else { 0.0 };
+    total.max(mid).max(0.0)
 }
 
 /// a mini bar with any modules (bar.minis): its width for them (logical; 0: nothing to show)
@@ -2412,6 +2437,30 @@ mod apart_test {
         // (sizes: the cover never smaller than 16 or bigger than 34)
         assert_eq!(play_parts(8.0, 0.0, true).0, 16.0);
         assert_eq!(play_parts(60.0, 10.0, false), (34.0, 10.0, 0.0));
+    }
+
+    // (#62: a long song on a bar too short for it all: the song cut shorter, nothing over the
+    // next module (the player's last button sat on Updates, which then couldn't be clicked))
+    #[test]
+    fn long_song_never_covers_a_module() {
+        let right = ["updates", "gaming", "search", "nightlight", "awake", "shuffle", "network", "power"];
+        let v = serde_json::json!({"bar": {"style": "island", "lengthMode": "percent", "modules": {"left": ["search", "clock", "cc"], "center": ["media"], "right": right}}});
+        let spec = Spec::of(&v);
+        let pl = Play { title: "She Want a Song Like Me (feat. Somebody With a Very Long Name) [Extended Mix]".into(), artist: "A".into(), playing: true, frac: Some(0.3), there: true, art: String::new() };
+        let d = Data { pl: Some(pl), ..Default::default() };
+        let (w, h) = (760u32, spec.height.max(30));
+        let mut c = vec![0u8; (w * h * 4) as usize];
+        let mut hits = paint(&mut Painter::new(), &mut c, w, h, 1.0, &spec, &d, &[], &[]);
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(hits.windows(2).all(|x| x[0].1 <= x[1].0 + 0.01), "overlap: {hits:?}");
+        let up = hits.iter().find(|h| h.2 == Hit::Updates).expect("updates drawn");
+        let mid = (up.0 + up.1) / 2.0;
+        assert_eq!(hits.iter().find(|h| mid >= h.0 && mid <= h.1).map(|h| h.2), Some(Hit::Updates));
+        assert!(hits.iter().any(|h| h.2 == Hit::Player(2)), "the player still whole");
+        // (room enough: nothing cut)
+        assert_eq!(zones_over(1000.0, 10.0, [100.0, 0.0, 200.0, 0.0, 100.0], true), 0.0);
+        assert_eq!(zones_over(400.0, 10.0, [100.0, 0.0, 200.0, 0.0, 150.0], true), 120.0);
+        assert_eq!(zones_over(400.0, 10.0, [100.0, 0.0, 200.0, 0.0, 150.0], false), 70.0);
     }
 
     #[test]

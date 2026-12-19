@@ -3121,7 +3121,7 @@ fn scroll_speed() -> f32 {
     static C: Mutex<Option<(std::time::Instant, f32)>> = Mutex::new(None);
     let mut g = C.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((t, v)) = *g { if t.elapsed().as_secs() < 1 { return v; } }
-    let v = crate::settings::get("menus.scrollSpeed").as_f64().unwrap_or(1.0).clamp(0.1, 5.0) as f32;
+    let v = crate::settings::get("menus.scrollSpeed").as_f64().unwrap_or(1.6).clamp(0.1, 5.0) as f32;
     *g = Some((std::time::Instant::now(), v));
     v
 }

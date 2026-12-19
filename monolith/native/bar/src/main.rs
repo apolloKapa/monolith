@@ -789,6 +789,21 @@ impl Panel {
 /// a shadow or a tab row beside a menu a style's effect draws (`moments`: when the blur behind it
 /// comes on as it arrives, and until when it stays as it goes): in with the blur and whole at
 /// the end; going, fading from the start and gone when the blur is
+/// whether the player card keeps a dock out (#62): open, come out of a dock, and on that dock's screen
+fn card_keeps_dock<O: PartialEq>(open: bool, from_dock: bool, card: &O, dock: &O) -> bool { open && from_dock && card == dock }
+
+#[cfg(test)]
+mod card_dock_test {
+    // (the card out of one screen's dock: the other screen's dock stays hidden; one out of the bar: none)
+    #[test]
+    fn only_its_own_dock() {
+        assert!(super::card_keeps_dock(true, true, &1, &1));
+        assert!(!super::card_keeps_dock(true, true, &1, &2));
+        assert!(!super::card_keeps_dock(true, false, &1, &1));
+        assert!(!super::card_keeps_dock(false, true, &1, &1));
+    }
+}
+
 fn beside_fx((come, go): (f32, f32), t: f32, closing: bool) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if closing { 1.0 - fx::smooth(0.0, (1.0 - go).max(0.05), t) } else { fx::smooth(come.min(0.95), 1.0, t) }
@@ -1241,7 +1256,7 @@ struct SysWin { p: Panel, hits: Vec<(f32, f32, f32, f32, sysdrop::Hit)>, hover: 
 
 /// the player card out of the bar or the dock (#62): its parts, the one under the pointer, the seek
 /// or volume line held (where to), when the volume was last sent
-struct PlayWin { p: Panel, hits: Vec<(f32, f32, f32, f32, playpop::Hit)>, hover: Option<playpop::Hit>, seek: Option<f32>, vol: Option<f32>, vol_at: Instant }
+struct PlayWin { p: Panel, from_dock: bool, hits: Vec<(f32, f32, f32, f32, playpop::Hit)>, hover: Option<playpop::Hit>, seek: Option<f32>, vol: Option<f32>, vol_at: Instant }
 
 /// the notification popups' surface (only while there are some)
 /// the layer swiped popups are held and thrown on: the whole screen, taking no clicks, there only
@@ -4659,8 +4674,9 @@ impl App {
         let fline = if spec.joined { self.frame_line() } else { None };
         let sinking = self.fall.as_ref().is_some_and(|f| f.down && f.t0.is_some());
         let screen = (self.bars[i].wall.size.0, self.bars[i].wall.size.1);
-        // (its player's card open: it stays out under it, #62)
-        let pop_open = self.playpop.as_ref().is_some_and(|n| n.p.closing.is_none());
+        // (its player's card open: it stays out under it, #62; only the dock it came out of, not
+        // the other screens' nor for a card out of the bar)
+        let pop_open = self.playpop.as_ref().is_some_and(|n| card_keeps_dock(n.p.closing.is_none(), n.from_dock, &n.p.output, &out));
         let Some(dk) = &mut self.bars[i].dock else { return };
         // the strip along the edge: there unless the dock always is
         let strip = !(spec.show == "always" || spec.exclusive);
@@ -8072,7 +8088,7 @@ impl App {
         self.close_menus();
         if let Some(n) = &mut self.playpop { n.p.gone(); }
         let p = self.drop_panel(output, cx, "monolith-native-player", (playpop::W, playpop::h()));
-        self.playpop_begin(p);
+        self.playpop_begin(p, false);
     }
 
     /// the player card (#62) out of dock `i`'s edge, over (or beside) its player
@@ -8104,12 +8120,12 @@ impl App {
         p.layer.set_margin(top, 0, 0, left);
         self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
         p.layer.commit();
-        self.playpop_begin(p);
+        self.playpop_begin(p, true);
     }
 
     /// the card set up, and drawn again each second while it's open (the time and the line move)
-    fn playpop_begin(&mut self, p: Panel) {
-        self.playpop = Some(PlayWin { p, hits: Vec::new(), hover: None, seek: None, vol: None, vol_at: Instant::now() - Duration::from_secs(1) });
+    fn playpop_begin(&mut self, p: Panel, from_dock: bool) {
+        self.playpop = Some(PlayWin { p, from_dock, hits: Vec::new(), hover: None, seek: None, vol: None, vol_at: Instant::now() - Duration::from_secs(1) });
         let _ = self.handle.insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app: &mut App| {
             if app.playpop.as_ref().is_none_or(|n| n.p.closing.is_some()) { return TimeoutAction::Drop; }
             if app.dock_play.as_ref().is_some_and(|d| d.m.playing) { app.draw_playpop(); }
@@ -9498,7 +9514,8 @@ impl App {
                 all = true;
             }
             PointerEventKind::Axis { vertical, .. } => {
-                let d = if vertical.discrete != 0 { vertical.discrete as f32 * 48.0 } else { vertical.absolute as f32 };
+                // (as every list: Menu scroll speed, fine wheel steps counted (they were ~15 px a notch))
+                let d = draw::wheel_px(&vertical).0;
                 if d == 0.0 || !we.e.wheel(hit, d) { return; }
             }
             _ => return,

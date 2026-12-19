@@ -294,7 +294,14 @@ on_drift() { case ":${XDG_CURRENT_DESKTOP:-}:" in *:driftwm:* | *:DriftWM:*) ret
 on_umbriel() { [ -n "${UMBRIEL_SOCKET:-}" ] && return 0; case ":${XDG_CURRENT_DESKTOP:-}:" in *:Umbriel:* | *:umbriel:*) return 0 ;; esac; on_bedrock; }
 # Bedrock, Monolith's own compositor: it answers Umbriel's requests (on its own socket), so it goes
 # where Umbriel does; not its config.toml nor its `umbriel` command (real_umbriel)
-on_bedrock() { [ -n "${BEDROCK_SOCKET:-}" ] && return 0; case ":${XDG_CURRENT_DESKTOP:-}:" in *:Bedrock:* | *:bedrock:*) return 0 ;; esac; return 1; }
+on_bedrock() {
+    # (Bedrock's names left behind under niri, Hyprland or mango: theirs win unless this display's
+    # Bedrock socket is there; the shell's umbriel::bedrock() does the same)
+    if [ -n "${NIRI_SOCKET:-}${HYPRLAND_INSTANCE_SIGNATURE:-}${MANGO_INSTANCE_SIGNATURE:-}${SWAYSOCK:-}${DRIFTWM_SOCKET:-}" ]; then
+        _own="${XDG_RUNTIME_DIR:-}/bedrock-${WAYLAND_DISPLAY##*/}.sock"
+        [ -S "$_own" ] && [ "${BEDROCK_SOCKET:-$_own}" = "$_own" ] || return 1
+    fi
+    [ -n "${BEDROCK_SOCKET:-}" ] && return 0; case ":${XDG_CURRENT_DESKTOP:-}:" in *:Bedrock:* | *:bedrock:*) return 0 ;; esac; return 1; }
 real_umbriel() { on_umbriel && ! on_bedrock; }
 # sway: its IPC socket's path, set for everything it starts (the others first: they can run in it)
 on_sway() { [ -n "${SWAYSOCK:-}" ] && [ -S "$SWAYSOCK" ] && ! on_hyprland && ! on_mango && ! on_drift && ! on_umbriel && [ -z "${NIRI_SOCKET:-}" ]; }

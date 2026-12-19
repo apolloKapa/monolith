@@ -609,10 +609,10 @@ show_package_overview() {
         PL+=("")
         e=${list[$cur]}
         if [ -n "$msg" ]; then PL+=("${C_YELLOW}${msg}${RESET}")
-        elif [[ "$e" == A:* ]]; then PL+=("${DIM}←/→, Space or Enter picks this one   ⏎ on the picked one: back${RESET}")
+        elif [[ "$e" == A:* ]]; then PL+=("${DIM}←/→, Space or Enter picks this one   Esc: back${RESET}")
         else PL+=("${DIM}←/→ how it's installed   $([ "$PM_NAME" = portage ] && echo "c/b/x" || echo "c/x") this one, $([ "$PM_NAME" = portage ] && echo "C/B/X" || echo "C/X") all${RESET}"); fi
         msg=""
-        panel_draw "Packages" "↑↓ move   ←→ change   ⏎ back" 104
+        panel_draw "Packages" "↑↓ move   ←→ or ⏎ change   Esc back" 104
         local key; key=$(read_key)
         e=${list[$cur]}
         # an app: picked
@@ -620,7 +620,8 @@ show_package_overview() {
             g=${e#A:}; o=${g#*:}; g=${g%%:*}
             case "$key" in
                 RIGHT|[lL]|LEFT|[hH]|SPACE|c) app_set "$g" "$o"; continue ;;
-                ENTER) if [ "$(app_pick "$g")" != "$o" ]; then app_set "$g" "$o"; continue; fi ;;
+                # (Enter picks here and never leaves the page: it read as "Enter does nothing" (left it))
+                ENTER) app_set "$g" "$o"; continue ;;
                 x) msg="Pick another one, or None"; continue ;;
             esac
         fi
@@ -634,7 +635,7 @@ show_package_overview() {
             UP|[kK]) step_to "$cur" -1 ;;
             DOWN|[jJ]) step_to "$cur" 1 ;;
             SPACE) step_to $(( cur + page - 1 )) 1 ;;
-            RIGHT|[lL]|LEFT|[hH])
+            RIGHT|[lL]|LEFT|[hH]|ENTER)
                 [[ "$e" == P:* ]] || continue
                 local step=1; [[ "$key" == LEFT || "$key" == [hH] ]] && step=$(( ${#modes[@]} - 1 ))
                 local nxt=$(( (idx + step) % ${#modes[@]} ))
@@ -659,7 +660,7 @@ show_package_overview() {
                 [ "$want" = b ] && [ "$skipped" -gt 0 ] && msg="$skipped Gentoo doesn't prebuild (°) stay Compile; the binaries' dependencies come prebuilt too" ;;
             g) step_to -1 1 ;;
             G) step_to "$total" -1 ;;
-            ESC|[qQ]|ENTER) break ;;
+            ESC|[qQ]) break ;;
         esac
     done
     picks_save
