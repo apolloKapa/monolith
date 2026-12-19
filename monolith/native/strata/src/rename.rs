@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -19,11 +20,11 @@ impl Mode {
     pub const ALL: [Mode; 5] = [Mode::Replace, Mode::Number, Mode::Case, Mode::Add, Mode::Date];
     pub fn name(self) -> &'static str {
         match self {
-            Mode::Replace => "Replace text",
-            Mode::Number => "Number them",
-            Mode::Case => "Capitals",
-            Mode::Add => "Add text",
-            Mode::Date => "Add a date",
+            Mode::Replace => tr("Replace text"),
+            Mode::Number => tr("Number them"),
+            Mode::Case => tr("Capitals"),
+            Mode::Add => tr("Add text"),
+            Mode::Date => tr("Add a date"),
         }
     }
 }
@@ -42,9 +43,9 @@ impl DateFrom {
     pub const ALL: [DateFrom; 3] = [DateFrom::Taken, DateFrom::Modified, DateFrom::Today];
     pub fn name(self) -> &'static str {
         match self {
-            DateFrom::Modified => "When it was changed",
-            DateFrom::Taken => "When the photo was taken (else its file time)",
-            DateFrom::Today => "Today",
+            DateFrom::Modified => tr("When it was changed"),
+            DateFrom::Taken => tr("When the photo was taken (else its file time)"),
+            DateFrom::Today => tr("Today"),
         }
     }
 }
@@ -61,10 +62,10 @@ impl Case {
     pub const ALL: [Case; 4] = [Case::Lower, Case::Upper, Case::Title, Case::Sentence];
     pub fn name(self) -> &'static str {
         match self {
-            Case::Lower => "all small",
-            Case::Upper => "ALL CAPITALS",
-            Case::Title => "Each Word Capital",
-            Case::Sentence => "First letter capital",
+            Case::Lower => tr("all small"),
+            Case::Upper => tr("ALL CAPITALS"),
+            Case::Title => tr("Each Word Capital"),
+            Case::Sentence => tr("First letter capital"),
         }
     }
 }
@@ -114,18 +115,18 @@ impl DateSaid {
     pub fn words(self) -> &'static str {
         match self {
             DateSaid::Taken => "taken",
-            DateSaid::Written => "EXIF date: edited or exported",
-            DateSaid::FileTime => "file time",
-            DateSaid::Today => "today",
-            DateSaid::Skipped => "kept: no capture date",
-            DateSaid::Unknown => "kept: no date to read",
+            DateSaid::Written => tr("EXIF date: edited or exported"),
+            DateSaid::FileTime => tr("file time"),
+            DateSaid::Today => tr("today"),
+            DateSaid::Skipped => tr("kept: no capture date"),
+            DateSaid::Unknown => tr("kept: no date to read"),
         }
     }
 }
 
 impl Default for Rule {
     fn default() -> Self {
-        Rule { mode: Mode::Replace, find: String::new(), with: String::new(), match_case: false, template: "Photo #".into(), start: 1, case: Case::Lower, before: String::new(), after: String::new(), ext_too: false, regex: false, date: DateFrom::Taken, date_format: "%Y-%m-%d ".into(), date_first: true, skip_undated: false }
+        Rule { mode: Mode::Replace, find: String::new(), with: String::new(), match_case: false, template: tr("Photo #").into(), start: 1, case: Case::Lower, before: String::new(), after: String::new(), ext_too: false, regex: false, date: DateFrom::Taken, date_format: "%Y-%m-%d ".into(), date_first: true, skip_undated: false }
     }
 }
 
@@ -186,7 +187,7 @@ fn recase(s: &str, c: Case) -> String {
 
 /// what is wrong with the rule itself (a regular expression that doesn't read)
 pub fn rule_error(r: &Rule) -> Option<String> {
-    (r.mode == Mode::Replace && r.regex && !r.find.is_empty()).then(|| regex::RegexBuilder::new(&r.find).case_insensitive(!r.match_case).build().err().map(|e| format!("That pattern doesn't read: {}", e.to_string().lines().last().unwrap_or("")))).flatten()
+    (r.mode == Mode::Replace && r.regex && !r.find.is_empty()).then(|| regex::RegexBuilder::new(&r.find).case_insensitive(!r.match_case).build().err().map(|e| trf("That pattern doesn't read: {}", &[&(e.to_string().lines().last().unwrap_or(""))]))).flatten()
 }
 
 /// when a photo was taken, read once for each file as it is (its size and time): the preview is
@@ -395,7 +396,7 @@ fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     if std::fs::symlink_metadata(to).is_ok() {
-        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the name is taken now"));
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, tr("the name is taken now")));
     }
     std::fs::rename(from, to)
 }
@@ -415,7 +416,7 @@ pub fn apply_partly(paths: &[PathBuf], new: &[String]) -> (Vec<(PathBuf, PathBuf
 /// …given the names themselves (Undo: whatever they were)
 pub fn apply_names(paths: &[PathBuf], new: &[OsString]) -> (Vec<(PathBuf, PathBuf)>, Option<String>) {
     if problems_os(paths, new).iter().any(|p| p.is_some()) {
-        return (Vec::new(), Some("Some of the new names won't do".into()));
+        return (Vec::new(), Some(tr("Some of the new names won't do").into()));
     }
     let todo: Vec<(PathBuf, PathBuf)> = paths.iter().zip(new).filter_map(|(p, n)| {
         let to = p.parent()?.join(n);
@@ -434,10 +435,10 @@ pub fn apply_names(paths: &[PathBuf], new: &[OsString]) -> (Vec<(PathBuf, PathBu
                     let free = crate::util::unique(from.parent().unwrap_or(Path::new("/")), &name(from));
                     match rename_new(mid, &free) {
                         Ok(()) => {
-                            said.push(format!("“{}” is “{}” now (its name was taken)", name(from), name(&free)));
+                            said.push(trf("“{}” is “{}” now (its name was taken)", &[&(name(from)), &(name(&free))]));
                             done.push((free, from.clone()));
                         }
-                        Err(e) => said.push(format!("“{}” is left as “{}”: {e}", name(from), name(mid))),
+                        Err(e) => said.push(trf("“{}” is left as “{}”: {}", &[&(name(from)), &(name(mid)), &e])),
                     }
                 }
             }
@@ -449,7 +450,7 @@ pub fn apply_names(paths: &[PathBuf], new: &[OsString]) -> (Vec<(PathBuf, PathBu
         if let Err(e) = rename_new(from, &mid) {
             let mut done = Vec::new();
             let said = put_back(&passing, &mut done);
-            let mut msg = format!("Couldn't rename “{}”: {e}", name(from));
+            let mut msg = trf("Couldn't rename “{}”: {}", &[&(name(from)), &e]);
             for x in said {
                 msg += &format!(". {x}");
             }
@@ -466,7 +467,7 @@ pub fn apply_names(paths: &[PathBuf], new: &[OsString]) -> (Vec<(PathBuf, PathBu
         if let Err(e) = r {
             let n = done.len();
             let said = put_back(&passing[k..], &mut done);
-            let mut msg = format!("Renamed {n} of {}, then: {e}", passing.len());
+            let mut msg = trf("Renamed {} of {}, then: {}", &[&n, &(passing.len()), &e]);
             for x in said {
                 msg += &format!(". {x}");
             }

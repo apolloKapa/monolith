@@ -111,10 +111,79 @@ fn fetch_cover(url: &str, to: &std::path::Path) -> bool {
     true
 }
 
-/// the media playing (playerctl), every 2 s while `on`
-pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
+/// the fields read for a song (playerctl's --format), after the player's two names when every
+/// player is read
+const FIELDS: &str = "{{status}}\t{{title}}\t{{artist}}\t{{mpris:artUrl}}\t{{position}}\t{{mpris:length}}\t{{xesam:album}}\t{{xesam:url}}";
+
+/// a song from its fields (FIELDS, tab apart); the cover to fetch when it's on the web and not here yet
+fn media_of(p: &[&str]) -> (Media, Option<(String, std::path::PathBuf)>) {
+    let g = |i: usize| p.get(i).copied().unwrap_or("").to_string();
+    let mut want = None;
+    let art = match cover_of(&g(3)) {
+        Cover::File(f) => Some(f),
+        Cover::Web(f) if f.is_file() => Some(f.to_string_lossy().to_string()),
+        // (not here yet: the song is shown now, its cover when it has come)
+        Cover::Web(f) => { want = Some((g(3), f)); None }
+        Cover::None => None,
+    };
+    (Media { playing: g(0) == "Playing", title: g(1), artist: g(2), art,
+        pos: g(4).parse::<f64>().unwrap_or(0.0) / 1e6, len: g(5).parse::<f64>().unwrap_or(0.0) / 1e6, album: g(6), url: g(7) }, want)
+}
+
+/// the player the dock's player and the bar's Now playing show (#62): its playerctl instance
+/// ("firefox.instance123"), its name ("firefox"), its song; its volume (0..1, None: it has none),
+/// shuffle (None: it can't) and repeat ("None", "Track", "Playlist"; empty: it can't)
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct DockPlay { pub inst: String, pub name: String, pub m: Media, pub vol: Option<f32>, pub shuffle: Option<bool>, pub looping: String }
+
+/// what the dock's player and the bar's Now playing follow (#62): None neither shows (every player
+/// isn't read), "" whatever is playing, else a player's name (media.follow). Set by the shell
+pub static FOLLOW: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// the player followed (#62, media.follow; Dock → Which player and Bar → Now playing → Which player
+/// set it): "" whatever is playing, else a player's name. (dock.playerApp was its first name)
+pub fn follow_of(v: &serde_json::Value) -> String {
+    v["media"]["follow"].as_str().or(v["dock"]["playerApp"].as_str()).unwrap_or("").trim().to_string()
+}
+
+/// a player's extras as playerctl says them (#62): volume, shuffle, repeat ("" where it has none)
+fn extras_of(vol: &str, shuffle: &str, looping: &str) -> (Option<f32>, Option<bool>, String) {
+    (vol.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0)),
+     match shuffle.trim() { "true" => Some(true), "false" => Some(false), _ => None },
+     looping.trim().to_string())
+}
+
+/// the players' names seen while the dock's player was on, for Settings' list (#62)
+pub static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// whether a playerctl instance is the player named `pick` (playerctl's --player: the name, or one
+/// of its instances)
+fn is_player(inst: &str, name: &str, pick: &str) -> bool {
+    inst == pick || name.eq_ignore_ascii_case(pick) || inst.strip_prefix(pick).is_some_and(|r| r.starts_with('.'))
+}
+
+/// which of the players the dock's player shows (#62): (instance, name, playing, has a song).
+/// "Whatever is playing" (`pick` empty): one playing, the one shown before first; none playing,
+/// the one shown before stays (paused) while it's there with a song, else the first with one; none
+/// with a song: none. A player picked: that one (a playing instance of it first), song or not
+pub fn choose(all: &[(String, String, bool, bool)], last: Option<&str>, pick: &str) -> Option<usize> {
+    let was = |i: &usize| last.is_some_and(|l| all[*i].0 == l);
+    let pool: Vec<usize> = (0..all.len()).filter(|i| pick.is_empty() || is_player(&all[*i].0, &all[*i].1, pick)).collect();
+    let playing: Vec<usize> = pool.iter().copied().filter(|i| all[*i].2).collect();
+    if let Some(i) = playing.iter().copied().find(was).or(playing.first().copied()) { return Some(i); }
+    if pick.is_empty() {
+        let with_song: Vec<usize> = pool.into_iter().filter(|i| all[*i].3).collect();
+        return with_song.iter().copied().find(was).or(with_song.first().copied());
+    }
+    pool.iter().copied().find(was).or(pool.first().copied())
+}
+
+/// the media playing (playerctl), every 2 s while `on`; and the dock's player's (`dock`, while it's
+/// on: one playerctl run reads every player then, instead of the one)
+pub fn watch_media(tx: Sender<Media>, dock: Sender<Option<DockPlay>>, on: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let mut last = None;
+        let mut last_dock: Option<Option<DockPlay>> = None;
         // (a cover that couldn't be fetched: not asked for again for a minute)
         let missed: Arc<std::sync::Mutex<Option<(String, std::time::Instant)>>> = Arc::new(std::sync::Mutex::new(None));
         // (a cover being fetched, on a thread of its own: up to 10 s, and the song's changes, a
@@ -125,21 +194,45 @@ pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
         let none_there = || crate::bus::players_there() == Some(false);
         while on.load(Ordering::Relaxed) {
             let mut want: Option<(String, std::path::PathBuf)> = None;
-            let m = if none_there() { Media::default() } else { crate::hub::playerctl().args(["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{mpris:artUrl}}\t{{position}}\t{{mpris:length}}\t{{xesam:album}}\t{{xesam:url}}"]).output().ok()
+            let pick = FOLLOW.lock().ok().and_then(|p| p.clone());
+            let mut dk: Option<DockPlay> = None;
+            let m = if none_there() { Media::default() } else if let Some(pick) = &pick {
+                // (every player at once, its names first: the one the shell shows (the Media page's
+                // pick, else playerctl's own: the first) and the dock's from the same run)
+                let out = Command::new("playerctl").args(["-a", "metadata", "--format", &format!("{{{{playerInstance}}}}\t{{{{playerName}}}}\t{FIELDS}\t{{{{volume}}}}\t{{{{shuffle}}}}\t{{{{loop}}}}")]).output().ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+                let mut all: Vec<(String, String, Media, Option<(String, std::path::PathBuf)>, (Option<f32>, Option<bool>, String))> = Vec::new();
+                for l in out.lines() {
+                    let p: Vec<&str> = l.split('\t').collect();
+                    if p.len() < 3 || p[0].is_empty() || p[1] == "playerctld" { continue; }
+                    let (m, w) = media_of(&p[2..p.len().min(10)]);
+                    let g = |i: usize| p.get(i).copied().unwrap_or("");
+                    all.push((p[0].to_string(), p[1].to_string(), m, w, extras_of(g(10), g(11), g(12))));
+                }
+                if let Ok(mut seen) = SEEN.lock() {
+                    for a in &all { if !seen.iter().any(|x| x.eq_ignore_ascii_case(&a.1)) { seen.push(a.1.clone()); } }
+                    if seen.len() > 16 { let n = seen.len() - 16; seen.drain(..n); }
+                }
+                let picked = crate::hub::PLAYER.lock().ok().map(|p| p.clone()).unwrap_or_default();
+                let main = if picked.is_empty() { all.first() } else { all.iter().find(|a| is_player(&a.0, &a.1, &picked)) };
+                let keys: Vec<(String, String, bool, bool)> = all.iter().map(|a| (a.0.clone(), a.1.clone(), a.2.playing, !a.2.title.is_empty())).collect();
+                let was = last_dock.as_ref().and_then(|d| d.as_ref().map(|d| d.inst.clone()));
+                if let Some(i) = choose(&keys, was.as_deref(), pick) {
+                    let a = &all[i];
+                    dk = Some(DockPlay { inst: a.0.clone(), name: a.1.clone(), m: a.2.clone(), vol: a.4.0, shuffle: a.4.1, looping: a.4.2.clone() });
+                    if want.is_none() { want = a.3.clone(); }
+                }
+                match main { Some(a) => { if a.3.is_some() { want = a.3.clone(); } a.2.clone() } None => Media::default() }
+            } else { crate::hub::playerctl().args(["metadata", "--format", FIELDS]).output().ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).map(|s| {
                     let p: Vec<&str> = s.split('\t').collect();
-                    let g = |i: usize| p.get(i).copied().unwrap_or("").to_string();
-                    let art = match cover_of(&g(3)) {
-                        Cover::File(f) => Some(f),
-                        Cover::Web(f) if f.is_file() => Some(f.to_string_lossy().to_string()),
-                        // (not here yet: the song is shown now, its cover when it has come)
-                        Cover::Web(f) => { want = Some((g(3), f)); None }
-                        Cover::None => None,
-                    };
-                    Media { playing: g(0) == "Playing", title: g(1), artist: g(2), art,
-                        pos: g(4).parse::<f64>().unwrap_or(0.0) / 1e6, len: g(5).parse::<f64>().unwrap_or(0.0) / 1e6, album: g(6), url: g(7) }
+                    let (m, w) = media_of(&p);
+                    want = w;
+                    m
                 }).unwrap_or_default() };
             if last.as_ref() != Some(&m) { last = Some(m.clone()); if tx.send(m).is_err() { return; } }
+            if pick.is_some() && last_dock.as_ref() != Some(&dk) { last_dock = Some(dk.clone()); if dock.send(dk).is_err() { return; } }
+            if pick.is_none() { last_dock = None; }
             if let Some((url, to)) = want {
                 let due = missed.lock().map(|m| m.as_ref().is_none_or(|(u, t)| *u != url || t.elapsed() >= Duration::from_secs(60))).unwrap_or(true);
                 if due && !fetching.swap(true, Ordering::Relaxed) {
@@ -633,5 +726,56 @@ mod cover_test {
                 if let Some(pm) = tiny_skia::PixmapRef::from_bytes(&buf, pw, ph) { let _ = pm.to_owned().save_png(format!("{dir}/{}-{}.png", k.id, face)); }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod dock_player_test {
+    use super::*;
+
+    fn p(inst: &str, playing: bool, song: bool) -> (String, String, bool, bool) {
+        (inst.to_string(), inst.split('.').next().unwrap_or("").to_string(), playing, song)
+    }
+
+    // (#62: Whatever is playing follows the one playing, stays on it paused, none with no song)
+    #[test]
+    fn whatever_is_playing() {
+        let all = [p("firefox.instance9", false, true), p("spotify", true, true), p("mpv", true, true)];
+        assert_eq!(choose(&all, None, ""), Some(1), "the first playing");
+        assert_eq!(choose(&all, Some("mpv"), ""), Some(2), "the one shown before, while it plays");
+        let paused = [p("firefox.instance9", false, true), p("spotify", false, true)];
+        assert_eq!(choose(&paused, Some("spotify"), ""), Some(1), "kept while paused");
+        assert_eq!(choose(&paused, Some("gone"), ""), Some(0), "gone: the first with a song");
+        assert_eq!(choose(&[p("vlc", false, false)], None, ""), None, "no song: nothing");
+        assert_eq!(choose(&[], Some("spotify"), ""), None);
+    }
+
+    // (#62: a player picked: that one only, by its name or an instance of it, song or not)
+    #[test]
+    fn a_player_picked() {
+        let all = [p("spotify", true, true), p("firefox.instance1", false, true), p("firefox.instance2", true, true)];
+        assert_eq!(choose(&all, None, "firefox"), Some(2), "its playing instance");
+        assert_eq!(choose(&all, Some("firefox.instance1"), "Firefox"), Some(2), "playing first, any case");
+        let quiet = [p("spotify", true, true), p("vlc", false, false)];
+        assert_eq!(choose(&quiet, None, "vlc"), Some(1), "there without a song");
+        assert_eq!(choose(&quiet, None, "mpv"), None, "not open");
+        assert!(!is_player("firefoxdev", "firefoxdev", "firefox"));
+        assert!(is_player("firefox.instance_1_2", "firefox", "firefox"));
+    }
+}
+
+#[cfg(test)]
+mod player_extras_test {
+    // (#62: playerctl's volume, shuffle and repeat words; nothing where a player has none)
+    #[test]
+    fn extras() {
+        assert_eq!(super::extras_of("0.5", "true", "Track"), (Some(0.5), Some(true), "Track".to_string()));
+        assert_eq!(super::extras_of("1.7", "false", "None"), (Some(1.0), Some(false), "None".to_string()));
+        assert_eq!(super::extras_of("", "", ""), (None, None, String::new()));
+        assert_eq!(super::extras_of("NaN", "maybe", " Playlist "), (None, None, "Playlist".to_string()));
+        let v = serde_json::json!({"dock": {"playerApp": "mpv"}});
+        assert_eq!(super::follow_of(&v), "mpv", "its first name still read");
+        let v = serde_json::json!({"media": {"follow": "spotify"}, "dock": {"playerApp": "mpv"}});
+        assert_eq!(super::follow_of(&v), "spotify");
     }
 }

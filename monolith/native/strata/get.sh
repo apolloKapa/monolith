@@ -1,5 +1,6 @@
 #!/bin/sh
-# Strata, Monolith's file manager, on its own: for any Linux desktop, with or without Monolith.
+# Strata, Monolith's file manager, on its own: for any Linux or FreeBSD desktop, with or without
+# Monolith.
 #
 #   curl -fsSL https://raw.githubusercontent.com/apolloKapa/monolith/main/monolith/native/strata/get.sh | sh
 #   … | sh -s -- --default    also make it the app your folders open in
@@ -7,7 +8,8 @@
 #
 # Everything goes in your own folders (~/.local): no password is asked. It takes the newest
 # release's build (checked against its checksum); where that can't run (not x86_64, musl, a
-# system older than 2022) it builds Strata from source when Rust is there.
+# system older than 2022, FreeBSD) it builds Strata from source when Rust is there (FreeBSD also
+# needs pkgconf and wayland: pkg install rust pkgconf wayland).
 set -eu
 
 REPO=apolloKapa/monolith
@@ -20,7 +22,7 @@ for a in "$@"; do
     case "$a" in
         --default) DEFAULT=true ;;
         --remove | --uninstall) REMOVE=true ;;
-        -h | --help) sed -n '2,10p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,12p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "strata: unknown option $a (--default, --remove)" >&2; exit 2 ;;
     esac
 done
@@ -148,7 +150,7 @@ case ":$PATH:" in *":$BIN_DIR:"*) ;; *) say "($BIN_DIR isn't in your PATH: the m
 
 # ---- what converting can use -----------------------------------------------------------------
 missing=""
-for p in ffmpeg:"sound and video" magick:"more picture formats" 7z:"archives" pdftoppm:"PDF pages (poppler)" tesseract:"text from pictures" potrace:"traced SVGs" udisksctl:"drives (udisks2)"; do
+for p in ffmpeg:"sound and video" magick:"more picture formats" 7z:"archives" pdftoppm:"PDF pages (poppler)" tesseract:"text from pictures" potrace:"traced SVGs" udisksctl:"drives (udisks2; bsdisks on FreeBSD)"; do
     command -v "${p%%:*}" >/dev/null 2>&1 || missing="$missing
   ${p%%:*}: ${p#*:}"
 done

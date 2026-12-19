@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use crate::ops::{self, JobRef};
+use crate::i18n::{tr, trf};
 
 /// font files: TrueType, OpenType and their collections
 pub fn is_font(p: &Path) -> bool {
@@ -81,11 +82,11 @@ fn readable(f: &Path) -> bool {
 /// the copies in the trash
 pub fn install(ctx: &egui::Context, fonts: Vec<PathBuf>) -> JobRef {
     let n = fonts.len();
-    let title = if n == 1 { format!("Installing “{}”", fonts[0].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()) } else { format!("Installing {n} fonts") };
+    let title = if n == 1 { trf("Installing “{}”", &[&(fonts[0].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())]) } else { trf("Installing {} fonts", &[&n]) };
     ops::spawn(title, ctx, move |job| {
         static PART: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let d = dir();
-        std::fs::create_dir_all(&d).map_err(|e| format!("couldn't make {}: {e}", d.display()))?;
+        std::fs::create_dir_all(&d).map_err(|e| trf("couldn't make {}: {}", &[&(d.display()), &e]))?;
         job.total.store(n as u64 + 1, Ordering::Relaxed);
         let mut made = Vec::new();
         let (mut err, mut broken) = (None, Vec::new());
@@ -105,17 +106,17 @@ pub fn install(ctx: &egui::Context, fonts: Vec<PathBuf>) -> JobRef {
                 // is never read; two installs at once never share it (#549), and a long name
                 // never runs past the folder's limit with ".part" added (#551))
                 let part = d.join(format!(".strata-font-{}-{}.part", std::process::id(), PART.fetch_add(1, Ordering::Relaxed)));
-                let r = std::fs::copy(f, &part).map_err(|e| format!("couldn't copy “{name}”: {e}")).and_then(|_| {
+                let r = std::fs::copy(f, &part).map_err(|e| trf("couldn't copy “{}”: {}", &[&name, &e])).and_then(|_| {
                     // (the name taken with a link that fails when it's there: never over one another
                     // install took meanwhile (#549))
                     for to in names_for(&d, &name) {
                         match std::fs::hard_link(&part, &to) {
                             Ok(()) => return Ok(to),
                             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                            Err(e) => return Err(format!("couldn't copy “{name}”: {e}")),
+                            Err(e) => return Err(trf("couldn't copy “{}”: {}", &[&name, &e])),
                         }
                     }
-                    Err(format!("couldn't find a free name for “{name}”"))
+                    Err(trf("couldn't find a free name for “{}”", &[&name]))
                 });
                 let _ = std::fs::remove_file(&part);
                 match r {
@@ -129,12 +130,12 @@ pub fn install(ctx: &egui::Context, fonts: Vec<PathBuf>) -> JobRef {
             }
             job.done.fetch_add(1, Ordering::Relaxed);
         }
-        job.note("Updating the font cache");
+        job.note(tr("Updating the font cache"));
         // (fontconfig would find them by itself, a little later: the cache now, for the apps
         // opened next. Said when that failed (#550))
         let cache = match std::process::Command::new("fc-cache").arg("-f").arg(&d).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).output() {
             Ok(o) if o.status.success() => None,
-            Ok(o) => Some(String::from_utf8_lossy(&o.stderr).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it failed").trim().to_string()),
+            Ok(o) => Some(String::from_utf8_lossy(&o.stderr).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(tr("it failed")).trim().to_string()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => Some(e.to_string()),
         };
@@ -143,16 +144,16 @@ pub fn install(ctx: &egui::Context, fonts: Vec<PathBuf>) -> JobRef {
         if !made.is_empty() {
             *job.undo.lock().unwrap() = Some(ops::Undo::made(made));
         }
-        let before = if k > 0 { format!(" ({k} put in before it can be undone)") } else { String::new() };
+        let before = if k > 0 { trf(" ({} put in before it can be undone)", &[&k]) } else { String::new() };
         let mut said: Vec<String> = Vec::new();
         if let Some(e) = err {
             said.push(format!("{e}{before}"));
         }
         if !broken.is_empty() {
-            said.push(format!("Not a font that can be read, so left out: {}", broken.join(", ")));
+            said.push(trf("Not a font that can be read, so left out: {}", &[&(broken.join(", "))]));
         }
         if let Some(c) = cache {
-            said.push(format!("The font cache couldn't be updated ({c}): apps may see the new fonts only a little later"));
+            said.push(trf("The font cache couldn't be updated ({}): apps may see the new fonts only a little later", &[&c]));
         }
         if said.is_empty() { Ok(()) } else { Err(said.join(". ")) }
     })

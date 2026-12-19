@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::util;
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct App {
@@ -42,7 +43,7 @@ fn parse(id: &str, text: &str) -> Option<App> {
             "Name" => name = Some(v.to_string()),
             "Exec" => exec = Some(v.to_string()),
             "Icon" => icon = v.to_string(),
-            "Path" if !v.is_empty() => dir = Some(PathBuf::from(v)),
+            "Path" if !v.is_empty() => dir = Some(PathBuf::from(v)), // (not words)
             "Type" => is_app = v == "Application",
             "Terminal" => terminal = v == "true",
             "Hidden" => hidden = v == "true",
@@ -291,10 +292,10 @@ pub fn terminal_argv() -> Vec<String> {
 
 pub fn terminal_here(dir: &Path) -> Result<(), String> {
     let argv = terminal_argv();
-    let Some(prog) = argv.first() else { return Err("No terminal app was found".into()) };
+    let Some(prog) = argv.first() else { return Err(tr("No terminal app was found").into()) };
     let mut c = Command::new(prog);
     c.args(&argv[1..]).current_dir(dir);
-    util::spawn_detached(&mut c).map_err(|e| format!("Couldn't start {prog}: {e}"))
+    util::spawn_detached(&mut c).map_err(|e| trf("Couldn't start {}: {}", &[&prog, &e]))
 }
 
 /// the token the apps started next are given: the desktop's word that your click or key here opened
@@ -320,13 +321,13 @@ pub fn start(c: &mut Command) -> std::io::Result<()> {
 
 /// opened with the app the desktop has for it
 pub fn open(path: &Path) -> Result<(), String> {
-    let prog = ["xdg-open", "gio"].into_iter().find(|p| util::has(p)).ok_or("Opening files needs xdg-open")?;
+    let prog = ["xdg-open", "gio"].into_iter().find(|p| util::has(p)).ok_or(tr("Opening files needs xdg-open"))?;
     let mut c = Command::new(prog);
     if prog == "gio" {
         c.arg("open");
     }
     c.arg(path).current_dir(path.parent().unwrap_or(Path::new("/")));
-    start(&mut c).map_err(|e| format!("Couldn't open it: {e}"))
+    start(&mut c).map_err(|e| trf("Couldn't open it: {}", &[&e]))
 }
 
 /// an Exec line that takes one file at a time (%f, %u and no %F, %U): several files start it once
@@ -364,14 +365,14 @@ fn each_or_all(files: &[PathBuf], one_each: bool, mut start: impl FnMut(&[PathBu
 /// tried, so as not to open too many at once). Whether it is an error comes with it
 pub fn opened_text(started: usize, failed: usize, left: usize, why: Option<&str>) -> Option<(String, bool)> {
     let total = started + failed + left;
-    let why = why.unwrap_or("Couldn't open it");
+    let why = why.unwrap_or(tr("Couldn't open it"));
     match (failed, left) {
         (0, 0) => None,
-        (0, _) => Some((format!("Opened {started} of the {total} files: the other {left} weren't, so as not to open too many at once. Select them and open them next"), false)),
+        (0, _) => Some((trf("Opened {} of the {} files: the other {} weren't, so as not to open too many at once. Select them and open them next", &[&started, &total, &left]), false)),
         // (none opened: the reason alone, as for one file)
         (_, 0) if started == 0 => Some((why.to_string(), true)),
-        (_, 0) => Some((format!("Opened {started} of the {total} files: the other {failed} couldn't be opened ({why})"), true)),
-        _ => Some((format!("Opened {started} of the {total} files: {failed} couldn't be opened ({why}), and the other {left} weren't tried, so as not to open too many at once. Select them and open them next"), true)),
+        (_, 0) => Some((trf("Opened {} of the {} files: the other {} couldn't be opened ({})", &[&started, &total, &failed, &why]), true)),
+        _ => Some((trf("Opened {} of the {} files: {} couldn't be opened ({}), and the other {} weren't tried, so as not to open too many at once. Select them and open them next", &[&started, &total, &failed, &why, &left]), true)),
     }
 }
 
@@ -380,13 +381,13 @@ fn open_with_one(app: &App, files: &[PathBuf]) -> Result<(), String> {
     if app.terminal {
         let mut t = terminal_argv();
         if t.is_empty() {
-            return Err("No terminal app was found".into());
+            return Err(tr("No terminal app was found").into());
         }
         t.push("-e".into());
         t.extend(argv);
         argv = t;
     }
-    let Some(prog) = argv.first() else { return Err(format!("{} has no command", app.name)) };
+    let Some(prog) = argv.first() else { return Err(trf("{} has no command", &[&app.name])) };
     let mut c = Command::new(prog);
     c.args(&argv[1..]);
     // (the folder its entry asks for, else the first file's: it was always the file's, and an
@@ -394,7 +395,7 @@ fn open_with_one(app: &App, files: &[PathBuf]) -> Result<(), String> {
     if let Some(d) = app.dir.as_deref().filter(|d| d.is_dir()).or_else(|| files.first().and_then(|f| f.parent())) {
         c.current_dir(d);
     }
-    start(&mut c).map_err(|e| format!("Couldn't start {}: {e}", app.name))
+    start(&mut c).map_err(|e| trf("Couldn't start {}: {}", &[&app.name, &e]))
 }
 
 /// a program run as it is (an AppImage, a script that can run)
@@ -407,14 +408,14 @@ pub fn is_executable(path: &Path) -> bool {
 pub fn run(path: &Path) -> Result<(), String> {
     let mut c = Command::new(path);
     c.current_dir(path.parent().unwrap_or(Path::new("/")));
-    start(&mut c).map_err(|e| format!("Couldn't run it: {e}"))
+    start(&mut c).map_err(|e| trf("Couldn't run it: {}", &[&e]))
 }
 
 /// this app from now on for a type
 pub fn set_default(app: &App, mime: &str) -> Result<(), String> {
     // (the window waits here: not for ever)
     let ok = crate::util::status_within(Command::new("xdg-mime").args(["default", &app.id, mime]), std::time::Duration::from_secs(5)).is_some_and(|s| s.success());
-    if ok { Ok(()) } else { Err("Couldn't make it the default (needs xdg-mime)".into()) }
+    if ok { Ok(()) } else { Err(tr("Couldn't make it the default (needs xdg-mime)").into()) }
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use crate::settings::Settings;
 use crate::util;
+use crate::i18n::{tr, trf};
 
 const BUS: &str = "org.freedesktop.UDisks2";
 const ROOT: &str = "/org/freedesktop/UDisks2";
@@ -89,13 +90,15 @@ const NOT_FOR_FILES: &[&str] = &[
 ];
 
 fn connect() -> Result<Connection, String> {
-    let c = Connection::system().map_err(|_| "Drives need udisks (the system bus isn't there)".to_string())?;
+    let c = Connection::system().map_err(|_| tr("Drives need udisks (the system bus isn't there)").to_string())?;
     // (not running and not startable: the BSDs, a container)
     let dbus = zbus::blocking::fdo::DBusProxy::new(&c).map_err(|e| e.to_string())?;
     let name = zbus::names::BusName::try_from(BUS).map_err(|e| e.to_string())?;
     let here = dbus.name_has_owner(name.clone()).unwrap_or(false) || dbus.list_activatable_names().is_ok_and(|v| v.iter().any(|n| n.as_str() == BUS));
     if !here {
-        return Err("Mounting needs udisks (udisks2), which isn't installed".into());
+        // (FreeBSD has no udisks2; bsdisks answers in its place)
+        let says = if cfg!(target_os = "freebsd") { tr("Mounting needs bsdisks (udisks for FreeBSD), which isn't installed") } else { tr("Mounting needs udisks (udisks2), which isn't installed") };
+        return Err(says.into());
     }
     Ok(c)
 }
@@ -103,6 +106,11 @@ fn connect() -> Result<Connection, String> {
 /// is udisks there to mount with? (Settings greys the drive switches out when not)
 pub fn available() -> bool {
     connect().is_ok()
+}
+
+/// the file systems udisks knows (bsdisks gives them on FreeBSD); none when it isn't there
+pub fn known() -> Vec<Fs> {
+    connect().and_then(|c| filesystems(&c)).unwrap_or_default()
 }
 
 fn objects(c: &Connection) -> Result<Objects, String> {
@@ -116,27 +124,27 @@ fn filesystems(c: &Connection) -> Result<Vec<Fs>, String> {
     let mut out = Vec::new();
     for (path, ifaces) in &objs {
         let (Some(block), Some(fs)) = (ifaces.get(BLOCK), ifaces.get(FS)) else { continue };
-        let drive = text(block, "Drive");
+        let drive = text(block, "Drive"); // (not words)
         let d = objs.iter().find(|(p, _)| p.as_str() == drive).and_then(|(_, i)| i.get("org.freedesktop.UDisks2.Drive"));
-        let removable = d.is_some_and(|d| flag(d, "Removable") || flag(d, "MediaRemovable") || flag(d, "Ejectable") || ["usb", "sdio", "ieee1394"].contains(&text(d, "ConnectionBus").as_str()));
-        let part = ifaces.get("org.freedesktop.UDisks2.Partition").map(|p| text(p, "Type").to_lowercase()).unwrap_or_default();
+        let removable = d.is_some_and(|d| flag(d, "Removable") || flag(d, "MediaRemovable") || flag(d, "Ejectable") || ["usb", "sdio", "ieee1394"].contains(&text(d, "ConnectionBus").as_str())); // (not words)
+        let part = ifaces.get("org.freedesktop.UDisks2.Partition").map(|p| text(p, "Type").to_lowercase()).unwrap_or_default(); // (not words)
         // (in /etc/fstab or crypttab: the system's to mount, as it says)
-        let configured = matches!(val(block, "Configuration"), Some(Value::Array(a)) if !a.is_empty());
+        let configured = matches!(val(block, "Configuration"), Some(Value::Array(a)) if !a.is_empty()); // (not words)
         let label = text(block, "IdLabel");
-        let size = match val(block, "Size") {
+        let size = match val(block, "Size") { // (not words)
             Some(Value::U64(n)) => *n,
             _ => 0,
         };
         let uuid = text(block, "IdUUID");
         let id = if uuid.is_empty() { format!("{label}:{size}") } else { uuid };
         let device = bytes(block, "PreferredDevice");
-        let mut also = vec![bytes(block, "Device")];
-        also.extend(many_bytes(block, "Symlinks"));
+        let mut also = vec![bytes(block, "Device")]; // (not words)
+        also.extend(many_bytes(block, "Symlinks")); // (not words)
         out.push(Fs {
             path: path.to_string(),
             device: if device.is_empty() { also[0].clone() } else { device },
             also,
-            name: if label.is_empty() { format!("{} drive", util::size_text(size)) } else { label },
+            name: if label.is_empty() { trf("{} drive", &[&(util::size_text(size))]) } else { label },
             mounted: many_bytes(fs, "MountPoints").into_iter().next().map(PathBuf::from),
             removable,
             id,
@@ -152,7 +160,7 @@ fn find(c: &Connection, device: &str) -> Result<Fs, String> {
     let real = std::fs::canonicalize(device).ok();
     all.into_iter()
         .find(|f| f.device == device || f.also.iter().any(|a| a == device) || real.as_ref().is_some_and(|r| Path::new(&f.also[0]) == r))
-        .ok_or_else(|| format!("udisks doesn't know {device}"))
+        .ok_or_else(|| trf("udisks doesn't know {}", &[&device]))
 }
 
 /// what udisks or polkit said, in words
@@ -161,10 +169,10 @@ fn said(e: &zbus::Error) -> String {
         let n = name.as_str();
         let m = msg.clone().unwrap_or_default();
         return match n.rsplit('.').next().unwrap_or("") {
-            "NotAuthorizedDismissed" => "Cancelled".into(),
-            "NotAuthorized" | "NotAuthorizedCanObtain" => "Not allowed: the password wasn't given (a password dialog is needed, as Monolith's)".into(),
-            "DeviceBusy" => "The drive is in use".into(),
-            "Cancelled" => "Cancelled".into(),
+            "NotAuthorizedDismissed" => tr("Cancelled").into(),
+            "NotAuthorized" | "NotAuthorizedCanObtain" => tr("Not allowed: the password wasn't given (a password dialog is needed, as Monolith's)").into(),
+            "DeviceBusy" => tr("The drive is in use").into(),
+            "Cancelled" => tr("Cancelled").into(),
             _ if m.is_empty() => n.to_string(),
             // ("Error mounting /dev/sdb1: wrong fs type…": the part after the colon)
             _ => m.split_once(": ").map(|x| x.1.to_string()).unwrap_or(m),
@@ -269,7 +277,7 @@ pub fn media(at: &std::path::Path, s: &Settings) -> bool {
                 false
             };
             if !started {
-                notify("A video disc is in", "Playing it needs mpv or VLC");
+                notify(tr("A video disc is in"), tr("Playing it needs mpv or VLC"));
             }
             started
         }
@@ -363,7 +371,7 @@ pub fn helper() -> Result<(), String> {
             match mount_at(&c, &f.path) {
                 Ok(at) => {
                     if f.removable {
-                        notify(&format!("{} is ready", f.name), &at.to_string_lossy());
+                        notify(&trf("{} is ready", &[&f.name]), &at.to_string_lossy());
                     }
                     if f.removable && !media(&at, &s) && s.automount_open {
                         if let Ok(exe) = std::env::current_exe() {
@@ -371,7 +379,7 @@ pub fn helper() -> Result<(), String> {
                         }
                     }
                 }
-                Err(e) if e != "Cancelled" => notify(&format!("{} couldn't be mounted", f.name), &e),
+                Err(e) if e != tr("Cancelled") => notify(&trf("{} couldn't be mounted", &[&f.name]), &e),
                 Err(_) => {}
             }
         }

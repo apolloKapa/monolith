@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Strata, Monolith's own file manager (monolith/native/strata: the shell's colours and icon set, it
 # converts files), when it's the file manager picked (apps.sh): the release's build
-# (strata-x86_64-linux, checked against its .sha256), else built here with cargo, as the shell is.
+# (strata-x86_64-linux, checked against its .sha256), else built here with cargo, as the shell is
+# (always on FreeBSD: there's no release build for it).
 
 STRATA_BIN="$BIN_DIR/strata"
 STRATA_ASSET="strata-x86_64-linux"
@@ -58,12 +59,12 @@ strata_download() {
 strata_build() {
     local src="$1/monolith/native/strata" target
     [ -f "$src/Cargo.toml" ] || return 1
-    # (Linux only for now: its drives, phones and mounts come from /proc, lsblk and udisks, and it
-    # doesn't build on the BSDs; skipped there rather than minutes of building that fails)
-    if [ "$(uname -s)" != Linux ]; then
-        echo "  Strata: Linux only for now"
-        return 1
-    fi
+    # (Linux and FreeBSD. FreeBSD: its drives come from getmntinfo, and bsdisks (udisks' stand-in)
+    # when it's there; the other BSDs aren't tried yet, skipped rather than minutes of building)
+    case "$(uname -s)" in
+        Linux | FreeBSD) ;;
+        *) echo "  Strata: Linux and FreeBSD only for now"; return 1 ;;
+    esac
     if ! command -v cargo >/dev/null 2>&1; then
         [ -x "$HOME/.cargo/bin/cargo" ] && PATH="$HOME/.cargo/bin:$PATH"
     fi
@@ -80,11 +81,15 @@ strata_build() {
         dnf) dnf_install gcc >/dev/null || return 1 ;;
         xbps) xbps_install gcc >/dev/null || return 1 ;;
         apk) if [ "${APK_CHIMERA:-false}" = true ]; then apk_install clang >/dev/null || return 1; else apk_install build-base >/dev/null || return 1; fi ;;
+        # (FreeBSD: cc is the base system's; rust brings cargo; the window needs Wayland's library
+        # (found through pkg-config), xkbcommon and EGL)
+        fbsd) fbsd_install rust pkgconf wayland libxkbcommon mesa-libs >/dev/null || return 1 ;;
     esac
     target="${XDG_CACHE_HOME:-$HOME/.cache}/monolith-strata-build"
     echo "  Strata: building it (a few minutes)..."
     local mem_kb=0 lowmem=false
-    [ -r /proc/meminfo ] && mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+    if [ -r /proc/meminfo ]; then mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+    else mem_kb=$(( $(sysctl -n hw.physmem 2>/dev/null || echo 0) / 1024 )); fi
     [ "${mem_kb:-0}" -gt 0 ] && [ "$mem_kb" -lt 6291456 ] && lowmem=true
     if (cd "$src" && set -o pipefail \
         && if [ "$lowmem" = true ]; then export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16; fi \

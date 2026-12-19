@@ -5,6 +5,7 @@
 use crate::util;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Phone {
@@ -69,7 +70,7 @@ pub fn list() -> Vec<Phone> {
             (_, false) if maker.is_empty() || product.to_lowercase().contains(&brand) => product,
             (false, false) => format!("{maker} {product}"),
             (false, true) => maker,
-            _ => if mtp { "Phone".into() } else { "Camera".into() },
+            _ => if mtp { tr("Phone").into() } else { tr("Camera").into() },
         };
         out.push(Phone { bus, dev, name, mtp });
     }
@@ -106,8 +107,7 @@ fn gvfs_dirs(mtp: bool) -> Vec<PathBuf> {
 }
 
 fn mounted_points() -> Vec<PathBuf> {
-    let t = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    t.lines().filter_map(|l| l.split(' ').nth(4)).map(|p| PathBuf::from(p.replace("\\040", " "))).collect()
+    crate::places::mounted_dirs()
 }
 
 /// where its files are now, if it's open
@@ -145,12 +145,12 @@ pub fn missing(mtp: bool) -> Option<&'static str> {
     } else {
         gvfs_has("gphoto2") && util::has("gio")
     };
-    (!any).then_some(if mtp { "Opening phones needs gvfs's MTP part (gvfs-mtp) or jmtpfs" } else { "Opening cameras needs gvfs's camera part (gvfs-gphoto2)" })
+    (!any).then_some(if mtp { tr("Opening phones needs gvfs's MTP part (gvfs-mtp) or jmtpfs") } else { tr("Opening cameras needs gvfs's camera part (gvfs-gphoto2)") })
 }
 
 fn quiet(c: &mut Command) -> Result<std::process::Output, String> {
     let prog = c.get_program().to_string_lossy().into_owned();
-    c.stdin(Stdio::null()).output().map_err(|e| format!("Couldn't start {prog}: {e}"))
+    c.stdin(Stdio::null()).output().map_err(|e| trf("Couldn't start {}: {}", &[&prog, &e]))
 }
 
 fn said(o: &std::process::Output) -> String {
@@ -161,12 +161,12 @@ fn said(o: &std::process::Output) -> String {
 /// it opened; where its files are. (Slow: in the background)
 pub fn mount(device: &str) -> Result<PathBuf, String> {
     let all = list();
-    let p = all.iter().find(|p| p.device() == device).cloned().ok_or("It isn't plugged in any more")?;
+    let p = all.iter().find(|p| p.device() == device).cloned().ok_or(tr("It isn't plugged in any more"))?;
     if let Some(at) = mounted_at(&p, &all) {
         return Ok(at);
     }
     // (the advice for what it is: a camera has nothing to unlock (#416))
-    let locked = if p.mtp { "Unlock the phone, and on it pick “File transfer” (or allow access), then try again" } else { "Turn the camera on (in its mode for connecting to a computer, if it has one), then try again" };
+    let locked = if p.mtp { tr("Unlock the phone, and on it pick “File transfer” (or allow access), then try again") } else { tr("Turn the camera on (in its mode for connecting to a computer, if it has one), then try again") };
     let part = if p.mtp { "mtp" } else { "gphoto2" };
     let mut why = String::new();
     if gvfs_has(part) && util::has("gio") {
@@ -246,7 +246,7 @@ fn simple_mtpfs_args(p: &Phone, all: &[Phone], at: &Path) -> Vec<String> {
 /// let go of (before it's unplugged)
 pub fn unmount(device: &str) -> Result<(), String> {
     let all = list();
-    let p = all.iter().find(|p| p.device() == device).cloned().ok_or("It isn't plugged in any more")?;
+    let p = all.iter().find(|p| p.device() == device).cloned().ok_or(tr("It isn't plugged in any more"))?;
     let own = own_point(&p);
     if mounted_points().contains(&own) {
         for tool in ["fusermount3", "fusermount"] {
@@ -259,7 +259,7 @@ pub fn unmount(device: &str) -> Result<(), String> {
                 return Err(said(&o));
             }
         }
-        return Err("Needs fusermount to let go of it".into());
+        return Err(tr("Needs fusermount to let go of it").into());
     }
     if mounted_at(&p, &all).is_some() {
         let o = quiet(util::gio().args(["mount", "-u", &uri(&p)]))?;

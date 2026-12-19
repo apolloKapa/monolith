@@ -110,7 +110,8 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let n = v["theme"]["overrides"][&key].as_object().map_or(0, |o| o.len());
             let adj = ["hue", "saturation", "brightness", "contrast"].iter().any(|a| adjust_of(v, &key, a) != 0.0);
             let pal = palette_name(v);
-            let name = if pal == "style" { crate::i18n::trf("{}'s colours", &[&style_name()]) } else { crate::i18n::trf("the {} theme", &[&pal]) };
+            let wall = key.starts_with("wallpaper:");
+            let name = if wall { crate::i18n::tr("your wallpaper's colours").to_string() } else if pal == "style" { crate::i18n::trf("{}'s colours", &[&style_name()]) } else { crate::i18n::trf("the {} theme", &[&pal]) };
             // (whole sentences, so each language has its own order of words)
             let what = match (adj, n) {
                 (false, 0) => crate::i18n::trf("Change {}: its hue, saturation, brightness and contrast, or any single colour", &[&(name)]),
@@ -120,6 +121,8 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
                 (true, 1) => crate::i18n::trf("The whole theme adjusted and 1 colour changed in {}", &[&name]),
                 (true, n) => crate::i18n::trf("The whole theme adjusted and {} colours changed in {}", &[&n, &name]),
             };
+            // (the wallpaper's are made again for each new wallpaper: your changes go over them each time)
+            if wall { return Some(format!("{what}. {}", crate::i18n::tr("They're made again for each new wallpaper, with your changes laid over them. Dark and light keep their own colours"))); }
             format!("{what}. {}", crate::i18n::tr("Each theme keeps its own changes"))
         }
         ("Styles", "The shell's look") => crate::i18n::trf("Shapes, outlines, shadows and type, with colours to match. Now {}. You can still pick other colours below", &[&(style_name())]),
@@ -868,6 +871,8 @@ pub fn colour_slot(key: &str) -> Option<(&'static str, bool, bool)> {
         "bar.vis.colour" => Some(("colour:bar.vis.colour", false, false)),
         "bar.vis.colour2" => Some(("colour:bar.vis.colour2", false, false)),
         "bar.powerColour" => Some(("colour:bar.powerColour", false, false)),
+        // (a second or third power button's own: "bar.powerColour2")
+        k if k.strip_prefix("bar.powerColour").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => Some((crate::prefs::intern(&format!("colour:{k}")), false, false)),
         // (a code typed in a box: the picker before it)
         "theme.goodbyeInkHex" => Some(("colour:theme.goodbyeInkHex", true, false)),
         "login.accent" => Some(("colour:login.accent", true, false)),
@@ -1366,6 +1371,18 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
 pub static EDITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub const SHELL_KEYS: &[(&str, &str)] = &[("base", "Background"), ("mantle", "Cards and panels"), ("surface0", "Rows and tiles"), ("surface1", "Buttons and tracks"), ("surface2", "Raised buttons"), ("text", "Text"), ("subtext0", "Quieter text"), ("mauve", "Accent"), ("red", "Warnings and errors")];
 pub const APP_KEYS: &[(&str, &str)] = &[("crust", "Darkest shade"), ("overlay0", "Outlines"), ("overlay1", "Dim lines"), ("overlay2", "Faint text"), ("subtext1", "Second text"), ("maroon", "Deep red"), ("peach", "Orange"), ("yellow", "Yellow"), ("green", "Green"), ("teal", "Teal"), ("sky", "Sky"), ("sapphire", "Sapphire"), ("blue", "Blue"), ("lavender", "Lavender"), ("pink", "Pink"), ("flamingo", "Flamingo"), ("rosewater", "Rosewater")];
+/// the wallpaper's colours (matugen's roles), as the shell paints with them, then the rest
+pub const WALL_SHELL_KEYS: &[(&str, &str)] = &[("surface", "Background"), ("surface_container_low", "Cards and panels"), ("surface_container", "Rows and tiles"), ("surface_container_highest", "Buttons and tracks"), ("surface_container_high", "Raised buttons"), ("on_surface", "Text"), ("on_surface_variant", "Quieter text"), ("primary", "Accent"), ("on_primary", "Text on the accent"), ("primary_container", "Accent fills"), ("secondary_container", "Selected things"), ("error", "Warnings and errors")];
+pub const WALL_APP_KEYS: &[(&str, &str)] = &[("secondary", "Second accent"), ("tertiary", "Third accent"), ("surface_container_lowest", "Darkest shade"), ("outline", "Outlines"), ("outline_variant", "Dim lines"), ("on_primary_container", "Text on accent fills"), ("on_secondary_container", "Text on selected things"), ("error_container", "Warning fills")];
+/// the colours shown for a theme's key: the shell's, then the apps'
+fn keys_of(key: &str) -> (&'static [(&'static str, &'static str)], &'static [(&'static str, &'static str)]) {
+    if key.starts_with("wallpaper:") { (WALL_SHELL_KEYS, WALL_APP_KEYS) } else { (SHELL_KEYS, APP_KEYS) }
+}
+/// the preview's colours by what they are: background, card, row, button, text, quieter text, accent, warning
+fn preview_keys(key: &str) -> [&'static str; 8] {
+    if key.starts_with("wallpaper:") { ["surface", "surface_container_low", "surface_container", "surface_container_highest", "on_surface", "on_surface_variant", "primary", "error"] }
+    else { ["base", "mantle", "surface0", "surface1", "text", "subtext0", "mauve", "red"] }
+}
 /// what the editor edits (kept until the settings change)
 thread_local! {
     /// each colour's card in Edit colours, where it was last drawn (x, y, w, h)
@@ -1376,7 +1393,9 @@ pub fn swatch_at(k: &str) -> (f32, f32, f32, f32) { SWATCH_AT.with(|m| m.borrow(
 pub fn edit_theme(v: &Value) -> Option<(String, serde_json::Map<String, Value>, serde_json::Map<String, Value>)> {
     use std::cell::RefCell;
     thread_local! { static K: RefCell<(String, Option<(String, serde_json::Map<String, Value>, serde_json::Map<String, Value>)>)> = const { RefCell::new((String::new(), None)) }; }
-    let stamp = format!("{}{}{}{}{}", v["theme"]["style"], v["theme"]["palette"], v["theme"]["overrides"], v["theme"]["adjust"], v["theme"]["paletteFlip"]);
+    // (dark or light and the wallpaper's colours too: those are made again for a new wallpaper)
+    let made = std::fs::metadata(format!("{}/next-palette.json", crate::makepal::state_dir())).and_then(|m| m.modified()).ok();
+    let stamp = format!("{}{}{}{}{}{}{:?}", v["theme"]["style"], v["theme"]["palette"], v["theme"]["overrides"], v["theme"]["adjust"], v["theme"]["paletteFlip"], v["theme"]["mode"], made);
     K.with(|k| {
         let mut k = k.borrow_mut();
         if k.0 != stamp { *k = (stamp, crate::helper::shell_dir().and_then(|d| crate::makepal::editing(v, &d))); }
@@ -1398,7 +1417,69 @@ pub fn theme_pick(v: &Value, k: &str) -> (String, bool) {
 /// #aarrggbb) and kept. It was read as #rrggbb and made solid: #80ff0000 was painted as
 /// yellow-green, the picker showed see-through red (#979)
 fn hexc3(t: &str) -> Option<tiny_skia::Color> { let (r, g, b, a) = crate::cpick::from_theme(t)?; Some(crate::draw::c((r * 255.0).round() as u8, (g * 255.0).round() as u8, (b * 255.0).round() as u8, (a * 255.0).round() as u8)) }
-pub fn adjust_of(v: &Value, key: &str, what: &str) -> f32 { v["theme"]["adjust"][key][what].as_f64().unwrap_or(0.0) as f32 }
+pub fn adjust_of(v: &Value, key: &str, what: &str) -> f32 { v["theme"]["adjust"][crate::makepal::adjust_key(key)][what].as_f64().unwrap_or(0.0) as f32 }
+
+/// the colours being edited as they will be once let go: a track held (its value laid on), and the
+/// colour open in the picker as it is now (both are only kept when let go)
+fn live_colours(st: &Prefs, key: &str, raw: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    let mut live = raw.clone();
+    if let Some((what, held, ..)) = st.adrag {
+        let mut v = st.v.clone();
+        let ak = crate::makepal::adjust_key(key);
+        let mut adj = v["theme"]["adjust"].as_object().cloned().unwrap_or_default();
+        let mut mine = adj.get(ak).and_then(|x| x.as_object()).cloned().unwrap_or_default();
+        mine.insert(what.to_string(), serde_json::json!(held.round()));
+        adj.insert(ak.to_string(), Value::Object(mine));
+        if let Some(t) = v.get_mut("theme").and_then(|t| t.as_object_mut()) { t.insert("adjust".into(), Value::Object(adj)); }
+        if let Some((_, _, r)) = crate::helper::shell_dir().and_then(|d| crate::makepal::editing(&v, &d)) { live = r; }
+    }
+    if let Some(c) = st.cpick.as_ref().filter(|c| c.key.starts_with("ovr:")) { live.insert(c.key[4..].to_string(), Value::String(crate::cpick::code_theme(&c.code()))); }
+    live
+}
+
+/// how tall the little window in the edited colours is
+const PREVIEW_H: f32 = 84.0;
+/// a little window in the colours being edited: its background, a card with a row on it, text,
+/// quieter text, a button, the accent with its text, a warning
+fn preview(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, s: f32, key: &str, live: &serde_json::Map<String, Value>) {
+    let (_, high, highest, text, sub, accent) = tones(p);
+    let k = preview_keys(key);
+    let col = |n: &str, d: tiny_skia::Color| live.get(n).and_then(|x| x.as_str()).and_then(hexc3).unwrap_or(d);
+    let (bg, card, row, button, ink, quiet, acc, warn) = (col(k[0], high), col(k[1], highest), col(k[2], highest), col(k[3], highest), col(k[4], text), col(k[5], sub), col(k[6], accent), col(k[7], accent));
+    // (the accent's own ink: the wallpaper's says it, a theme's is black or white, whichever reads)
+    let lum = |c: tiny_skia::Color| 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue();
+    let on_acc = if key.starts_with("wallpaper:") { col("on_primary", text) } else if lum(acc) > 0.5 { crate::draw::c(24, 24, 28, 255) } else { tiny_skia::Color::WHITE };
+    let h = PREVIEW_H;
+    rrect(pm, x * s, y * s, w * s, h * s, 16.0 * s, bg);
+    // (a card, a row on it: a dot of the accent, a line of text and a quieter one)
+    let pad = crate::draw::pad_in(16.0, w, h, 12.0);
+    let (cx, cy, cw, ch) = (x + pad, y + pad, ((w - 3.0 * pad) * 0.56).max(60.0), h - 2.0 * pad);
+    rrect(pm, cx * s, cy * s, cw * s, ch * s, 12.0 * s, card);
+    let rp = crate::draw::pad_in(12.0, cw, ch, 8.0);
+    let (rx, ry, rw, rh) = (cx + rp, cy + rp, cw - 2.0 * rp, ch - 2.0 * rp);
+    rrect(pm, rx * s, ry * s, rw * s, rh * s, 9.0 * s, row);
+    let ip = crate::draw::pad_in(9.0, rw, rh, 8.0);
+    let dot = (rh - 2.0 * ip).clamp(8.0, 22.0);
+    rrect(pm, (rx + ip) * s, (ry + (rh - dot) / 2.0) * s, dot * s, dot * s, dot / 2.0 * s, acc);
+    let tx = rx + ip + dot + 10.0;
+    p.text_k(pm, "Aa", tx * s, (ry + rh / 2.0 - 1.0) * s, 13.0 * s, ink, 5);
+    let lw = (rx + rw - ip - tx - 34.0).max(0.0);
+    rrect(pm, (tx + 30.0) * s, (ry + rh / 2.0 - 7.0) * s, lw * s, 5.0 * s, 2.5 * s, ink);
+    rrect(pm, (tx + 30.0) * s, (ry + rh / 2.0 + 3.0) * s, (lw * 0.6) * s, 5.0 * s, 2.5 * s, quiet);
+    // (beside it: a button, the accent's button with its text, a warning)
+    let bx = cx + cw + pad;
+    let bw = (x + w - pad - bx).max(0.0);
+    let bh = (ch - 8.0) / 2.0;
+    let half = ((bw - 8.0) / 2.0).max(0.0);
+    let aw = p.width("Aa", 12.0 * s) / s;
+    rrect(pm, bx * s, cy * s, half * s, bh * s, bh / 2.0 * s, button);
+    p.text_k(pm, "Aa", (bx + (half - aw) / 2.0) * s, (cy + bh / 2.0 - 1.0) * s, 12.0 * s, ink, 0);
+    rrect(pm, (bx + half + 8.0) * s, cy * s, half * s, bh * s, bh / 2.0 * s, acc);
+    p.text_k(pm, "Aa", (bx + half + 8.0 + (half - aw) / 2.0) * s, (cy + bh / 2.0 - 1.0) * s, 12.0 * s, on_acc, 5);
+    let wy = cy + bh + 8.0;
+    rrect(pm, bx * s, (wy + bh / 2.0 - 6.0) * s, 12.0 * s, 12.0 * s, 6.0 * s, warn);
+    rrect(pm, (bx + 20.0) * s, (wy + bh / 2.0 - 2.5) * s, ((bw - 20.0) * 0.7).max(0.0) * s, 5.0 * s, 2.5 * s, quiet);
+}
 
 /// the whole theme turned at once: the colours as a strip, and hue, saturation, brightness and contrast
 fn edit_whole(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
@@ -1406,7 +1487,7 @@ fn edit_whole(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f3
     let mut pm = pm;
     let (_, high, highest, text, sub, accent) = tones(p);
     let adjusted = ["hue", "saturation", "brightness", "contrast"].iter().any(|a| adjust_of(&st.v, &key, a) != 0.0);
-    let total = 14.0 + 40.0 + 12.0 + 26.0 + 12.0 + 2.0 * 62.0 + 6.0 + 14.0;
+    let total = 14.0 + 40.0 + 12.0 + PREVIEW_H + 12.0 + 26.0 + 12.0 + 2.0 * 62.0 + 6.0 + 14.0;
     if let Some(pm) = pm.as_deref_mut() {
         let (ow, oc) = crate::draw::outline(text, accent);
         crate::prefs::boxed(pm, x, y, w, total, 22.0, high, ow, oc, s);
@@ -1421,18 +1502,23 @@ fn edit_whole(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f3
         if let Some(pm) = pm.as_deref_mut() { crate::prefs::button(p, pm, bx, y + 14.0 + 20.0, bw, "Reset", "undo", highest, text, (st.hover.as_ref() == Some(&hit)) as u8 as f32, 0.0, s); }
         hits.push((bx, y + 14.0, bw, 40.0, hit));
     }
-    // (every colour, as a strip)
-    let sy = y + 14.0 + 40.0 + 12.0;
-    let keys: Vec<&str> = SHELL_KEYS.iter().chain(APP_KEYS.iter()).map(|k| k.0).filter(|k| raw.get(*k).and_then(|x| x.as_str()).is_some()).collect();
+    // (the colours as they will be: a colour being picked, or a track being held, shown before it's let go)
+    let live = live_colours(st, &key, &raw);
+    // (a little window in them, then every colour as a strip)
+    let py = y + 14.0 + 40.0 + 12.0;
+    if let Some(pm) = pm.as_deref_mut() { preview(p, pm, x + 16.0, py, w - 32.0, s, &key, &live); }
+    let sy = py + PREVIEW_H + 12.0;
+    let (sk, ak) = keys_of(&key);
+    let keys: Vec<&str> = sk.iter().chain(ak.iter()).map(|k| k.0).filter(|k| live.get(*k).and_then(|x| x.as_str()).is_some()).collect();
     if let Some(pm) = pm.as_deref_mut() {
         let n = keys.len().max(1) as f32;
         let cw = (w - 32.0) / n;
         for (i, k) in keys.iter().enumerate() {
-            if let Some(c) = raw.get(*k).and_then(|x| x.as_str()).and_then(hexc3) { Painter::pill(pm, (x + 16.0 + i as f32 * cw) * s, sy * s, (cw + 0.6) * s, 26.0 * s, 0.0, c); }
+            if let Some(c) = live.get(*k).and_then(|x| x.as_str()).and_then(hexc3) { Painter::pill(pm, (x + 16.0 + i as f32 * cw) * s, sy * s, (cw + 0.6) * s, 26.0 * s, 0.0, c); }
         }
     }
     // (the four, two across)
-    let acc = raw.get("mauve").and_then(|x| x.as_str()).and_then(crate::cpick::from_theme).map(|(r, g, b, _)| crate::cpick::to_hsv(r, g, b).0).unwrap_or(0.66);
+    let acc = raw.get(preview_keys(&key)[6]).and_then(|x| x.as_str()).and_then(crate::cpick::from_theme).map(|(r, g, b, _)| crate::cpick::to_hsv(r, g, b).0).unwrap_or(0.66);
     let colw = (w - 32.0 - 28.0) / 2.0;
     let _ = base;
     for (k, (what, label, icon, most, unit)) in [("hue", "Hue", "palette", 180.0f32, "°"), ("saturation", "Saturation", "water_drop", 100.0, "%"), ("brightness", "Brightness", "light_mode", 100.0, "%"), ("contrast", "Contrast", "contrast", 100.0, "%")].iter().enumerate() {
@@ -1488,18 +1574,22 @@ pub(crate) fn round_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<
 }
 
 /// each colour as a card (its swatch, its name and code; changed: ringed, with an undo), `cols` across
-fn edit_colours(p: &mut Painter, pm: Option<&mut PixmapMut>, apps: bool, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+fn edit_colours(p: &mut Painter, pm: Option<&mut PixmapMut>, apps: bool, x: f32, y: f32, w: f32, s: f32, st: &mut Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
     let Some((key, base, raw)) = edit_theme(&st.v) else { return 0.0 };
     let overrides = st.v["theme"]["overrides"][&key].clone();
+    let (shell_keys, app_keys) = keys_of(&key);
+    let raw = live_colours(st, &key, &raw);
     let ok = |k: &str| base.get(k).and_then(|x| x.as_str()).is_some_and(|t| crate::cpick::parse(t).is_some());
     let list: Vec<(String, String)> = if apps {
-        let mut l: Vec<(String, String)> = APP_KEYS.iter().filter(|k| ok(k.0)).map(|k| (k.0.to_string(), k.1.to_string())).collect();
-        let known: Vec<&str> = SHELL_KEYS.iter().chain(APP_KEYS.iter()).map(|k| k.0).collect();
-        let mut extra: Vec<String> = base.keys().filter(|k| !known.contains(&k.as_str()) && ok(k)).cloned().collect();
+        let mut l: Vec<(String, String)> = app_keys.iter().filter(|k| ok(k.0)).map(|k| (k.0.to_string(), k.1.to_string())).collect();
+        let known: Vec<&str> = shell_keys.iter().chain(app_keys.iter()).map(|k| k.0).collect();
+        // (a theme's other colours by their own names; the wallpaper's forty-odd roles only the ones
+        // above, so the editor is about as tall for it as for a theme)
+        let mut extra: Vec<String> = base.keys().filter(|k| !known.contains(&k.as_str()) && ok(k) && !key.starts_with("wallpaper:")).cloned().collect();
         extra.sort();
         l.extend(extra.into_iter().map(|k| (k.clone(), k)));
         l
-    } else { SHELL_KEYS.iter().filter(|k| ok(k.0)).map(|k| (k.0.to_string(), k.1.to_string())).collect() };
+    } else { shell_keys.iter().filter(|k| ok(k.0)).map(|k| (k.0.to_string(), k.1.to_string())).collect() };
     if list.is_empty() { return 0.0; }
     let (cols, ch, sw) = if apps { (4usize, 50.0, 28.0) } else { (3, 58.0, 36.0) };
     let cw = (w - 8.0 * (cols - 1) as f32) / cols as f32;
@@ -1513,8 +1603,14 @@ fn edit_colours(p: &mut Painter, pm: Option<&mut PixmapMut>, apps: bool, x: f32,
         let changed = !overrides[k.as_str()].is_null();
         let open = st.cpick.as_ref().is_some_and(|c| c.key == crate::prefs::intern(&format!("ovr:{k}")));
         // (where it is, kept beside it for this drawing; the hit names the colour only. Its place
-        // in the hit made a new string kept for good at each scroll (#567))
-        SWATCH_AT.with(|m| { m.borrow_mut().insert(k.clone(), (cx, cy, cw, ch)); });
+        // in the hit made a new string kept for good at each scroll (#567). Only where it's really
+        // drawn, and its open picker kept beside it: a pass that only measured the page put it
+        // thousands of points down, the picker opened off the page and a click on a colour did
+        // nothing to be seen)
+        if pm.is_some() {
+            SWATCH_AT.with(|m| { m.borrow_mut().insert(k.clone(), (cx, cy, cw, ch)); });
+            if open { if let Some(c) = &mut st.cpick { c.at = (cx, cy, cw, ch); } }
+        }
         let hit = Hit::Set("ovr:open", crate::prefs::intern(k));
         if let Some(pm) = pm.as_deref_mut() {
             let (ow, oc) = crate::draw::outline(text, accent);
@@ -2657,6 +2753,8 @@ fn theme_list() -> Vec<(String, String, Value, Value)> {
 /// (Look.paletteName: the one picked, else the style's own colours or the wallpaper's)
 pub fn palette_name(v: &Value) -> String {
     let p = word(v, "theme.palette", "");
+    // ("Matugen", as the old shell kept the wallpaper's colours)
+    if p == "Matugen" { return "wallpaper".into(); }
     if !p.is_empty() { return p; }
     let st = crate::draw::style_now();
     if st["colors"].is_object() && st["matugen"].as_bool() != Some(true) { "style".into() } else { "wallpaper".into() }
@@ -2871,7 +2969,8 @@ pub fn preview_cap(h: Option<f32>) { PREVIEW_CAP.with(|c| c.set(h)); }
 pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: f32, _w: f32, s: f32, _st: &mut Prefs, _hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> Option<f32> {
     // the start button's logo: Automatic, then every logo there is, as tiles to pick from
     if kind == "startlogo" { return Some(start_logos(p, pm, x, y, _w, s, _st, _hits)); }
-    if kind == "powerlook" { return Some(power_looks(p, pm, x, y, _w, s, _st, _hits)); }
+    // (a second or third power button's: "powerlook:2")
+    if let Some(n) = kind.strip_prefix("powerlook") { return Some(power_looks(p, pm, x, y, _w, s, _st, _hits, n.trim_start_matches(':').parse().unwrap_or(1))); }
     // a line across the page between two of its parts (prefs.rs: with_lines): a hairline, wavy
     // when the dividers are (Styles → Wavy lines), as the one between the sidebar's groups
     if kind == "line" {
@@ -4038,9 +4137,10 @@ fn tinted(key: &str, pic: &tiny_skia::Pixmap, col: tiny_skia::Color) -> std::rc:
     }).clone())
 }
 
-/// the colour the power button is drawn in (Bar → Power button → Its colour)
-pub fn power_colour(p: &Painter, v: &serde_json::Value) -> (tiny_skia::Color, bool) {
-    match v["bar"]["powerColour"].as_str().unwrap_or("red") {
+/// the colour the power button is drawn in (Bar → Power button → Its colour), the first one's or
+/// another's (`copy`: "power#2" is 2)
+pub fn power_colour(p: &Painter, v: &serde_json::Value, copy: usize) -> (tiny_skia::Color, bool) {
+    match crate::barpage::power_val(v, "powerColour", copy).as_str().unwrap_or("red") {
         "accent" => (p.colors.accent, false),
         "text" => (p.colors.m("on_surface", (230, 230, 230), 1.0), false),
         "own" => (p.colors.accent, true),
@@ -4052,12 +4152,13 @@ pub fn power_colour(p: &Painter, v: &serde_json::Value) -> (tiny_skia::Color, bo
 
 /// Settings → Bar → Power button: a tile for each look, the one picked lit
 #[allow(clippy::too_many_arguments)]
-fn power_looks(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+fn power_looks(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, copy: usize) -> f32 {
     let (_, high, highest, text, _sub, accent) = tones(p);
     let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
     let on_box = p.colors.m("on_primary_container", (230, 230, 240), 1.0);
-    let cur = st.v["bar"]["powerLook"].as_str().unwrap_or("power").to_string();
-    let (col, own) = power_colour(p, &st.v);
+    let cur = crate::barpage::power_val(&st.v, "powerLook", copy).as_str().unwrap_or("power").to_string();
+    let (col, own) = power_colour(p, &st.v, copy);
+    let look_key = crate::prefs::intern(&crate::barpage::power_key("powerLook", copy));
     let all = power_choices();
     let cols = ((w + 8.0) / 104.0).floor().max(3.0) as usize;
     let cw = (w - (cols - 1) as f32 * 8.0) / cols as f32;
@@ -4065,7 +4166,7 @@ fn power_looks(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, 
     for (i, (key, name)) in all.iter().enumerate() {
         let (cx, cy) = (x + (i % cols) as f32 * (cw + 8.0), y + (i / cols) as f32 * (ch + 8.0));
         let on = cur == *key;
-        let hit = Hit::Set("bar.powerLook", key);
+        let hit = Hit::Set(look_key, key);
         if let Some(pm) = pm.as_deref_mut() {
             let hov = st.hover.as_ref() == Some(&hit);
             crate::prefs::boxed(pm, cx, cy, cw, ch, 14.0, if on { acc_box } else if hov { highest } else { high }, if on { 2.0 } else { 0.0 }, accent, s);

@@ -3,6 +3,7 @@
 //! left counts down without jumping about. Nothing is said before there is enough to go on.
 
 use std::time::Duration;
+use crate::i18n::trf;
 
 /// a look no sooner than this after the last one (seconds): a speed over less is noise
 const APART: f64 = 0.25;
@@ -144,15 +145,15 @@ fn rounded(secs: f64) -> u64 {
 /// "About 40 seconds left", "About 2 minutes left", "About 1 hour 20 minutes left"
 pub fn left_text(d: Duration) -> String {
     let s = d.as_secs();
-    let many = |n: u64, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
     if s < 60 {
-        format!("About {} left", many((s.div_ceil(5) * 5).max(5), "second"))
+        trf("About {} left", &[&crate::i18n::count(((s.div_ceil(5) * 5).max(5)) as usize, "{} second", "{} seconds")])
     } else if s < 3600 {
-        format!("About {} left", many((s + 30) / 60, "minute"))
+        trf("About {} left", &[&crate::i18n::count(((s + 30) / 60) as usize, "{} minute", "{} minutes")])
     } else {
         let (h, m) = (s / 3600, (s % 3600 + 150) / 300 * 5);
         let (h, m) = if m == 60 { (h + 1, 0) } else { (h, m) };
-        if m == 0 { format!("About {} left", many(h, "hour")) } else { format!("About {} {} left", many(h, "hour"), many(m, "minute")) }
+        let hours = crate::i18n::count((h) as usize, "{} hour", "{} hours");
+        if m == 0 { trf("About {} left", &[&hours]) } else { trf("About {} {} left", &[&hours, &crate::i18n::count((m) as usize, "{} minute", "{} minutes")]) }
     }
 }
 

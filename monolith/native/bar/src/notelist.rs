@@ -18,7 +18,10 @@ const EMPTY: f32 = 170.0;
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hit { Dnd, Clear, Card(u32), Close(u32), Action(u32, String),
     /// the side panel's song: back, play or pause, next (faces::PREV, PLAY, NEXT)
-    Media(u8) }
+    Media(u8),
+    /// the side panel's gear (its sheet of parts, sideedit.rs) and its power buttons (lock, sleep,
+    /// log out, restart, shut down)
+    Gear, Power(u8) }
 
 // ── the list's motion, as the shell's NotifDrop.qml: a card dismissed shrinks a little and fades
 // (180 ms) while the others glide up to close the gap, a new one grows in (320 ms), and the card

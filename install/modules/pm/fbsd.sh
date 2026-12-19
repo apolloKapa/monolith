@@ -258,8 +258,10 @@ fbsd_build_auth_helper() {
     rm -rf "$tmp"; return 1
 }
 
-# the login screen's display server: sddm's greeter runs on X here
-pm_sddm_pkgs() { echo xorg-server; }
+# the login screen's display server: sddm's greeter runs on X here. X with its keyboard and mouse
+# driver (libinput) and xauth: the bare server alone drew the login screen with no key or click
+# reaching it, so it sat there frozen
+pm_sddm_pkgs() { printf "%s\n" xorg-server xf86-input-libinput xauth; }
 
 # Taking out another login manager: switched off is enough (rc.conf), nothing removed
 pm_remove_pkg() { return 0; }

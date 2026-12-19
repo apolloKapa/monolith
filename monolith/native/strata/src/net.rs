@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::util;
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Addr {
@@ -39,14 +40,14 @@ pub struct Server {
 impl Addr {
     pub fn parse(text: &str) -> Result<Addr, String> {
         let t = text.trim();
-        let (scheme, rest) = t.split_once("://").ok_or("An address starts with sftp://, smb://, ftp:// or dav://")?;
+        let (scheme, rest) = t.split_once("://").ok_or(tr("An address starts with sftp://, smb://, ftp:// or dav://"))?;
         let scheme = match scheme.to_lowercase().as_str() {
             "sftp" | "ssh" => "sftp",
             "smb" | "cifs" => "smb",
             "ftp" => "ftp",
             "dav" | "webdav" | "http" => "dav",
             "davs" | "webdavs" | "https" => "davs",
-            other => return Err(format!("“{other}://” isn't a kind of server Strata knows: sftp, smb, ftp or dav")),
+            other => return Err(trf("“{}://” isn't a kind of server Strata knows: sftp, smb, ftp or dav", &[&other])),
         }
         .to_string();
         let (auth_host, path) = match rest.find('/') {
@@ -59,23 +60,23 @@ impl Addr {
         };
         let (host, port) = match host_port.rsplit_once(':').filter(|(h, _)| !h.ends_with(']') || h.starts_with('[')) {
             // (0, or not a number ("office.local:abc"): said, not taken as part of the name (#734))
-            Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (h.to_string(), Some(p.parse::<u16>().ok().filter(|p| *p > 0).ok_or("That port isn't a number from 1 to 65535")?)),
-            Some((h, _)) if !(h.starts_with('[') && host_port.ends_with(']')) => return Err("That port isn't a number from 1 to 65535".into()),
+            Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (h.to_string(), Some(p.parse::<u16>().ok().filter(|p| *p > 0).ok_or(tr("That port isn't a number from 1 to 65535"))?)),
+            Some((h, _)) if !(h.starts_with('[') && host_port.ends_with(']')) => return Err(tr("That port isn't a number from 1 to 65535").into()),
             _ => (host_port.to_string(), None),
         };
         if host.is_empty() || host.contains(|c: char| c.is_whitespace() || "\"',;\\".contains(c)) {
-            return Err("There's no server's name in that address".into());
+            return Err(tr("There's no server's name in that address").into());
         }
         // (a name starting with - would be taken for an option by sshfs and ssh)
         if host.starts_with('-') || user.as_deref().is_some_and(|u| u.starts_with('-') || u.contains(|c: char| c.is_control())) {
-            return Err("That server or user name can't start with -".into());
+            return Err(tr("That server or user name can't start with -").into());
         }
         if scheme == "smb" && path.is_empty() {
-            return Err("An SMB address names a shared folder too: smb://server/share".into());
+            return Err(tr("An SMB address names a shared folder too: smb://server/share").into());
         }
         let path = util::pct_decode(&path);
         if path.split('/').any(|p| p == "..") {
-            return Err("A folder on the server can't have .. in it".into());
+            return Err(tr("A folder on the server can't have .. in it").into());
         }
         Ok(Addr { scheme, user, host, port, path })
     }
@@ -90,7 +91,7 @@ impl Addr {
 
     pub fn name(&self) -> String {
         match (&self.user, self.scheme.as_str()) {
-            (_, "smb") => format!("{} on {}", self.path.split('/').next().unwrap_or(""), self.host),
+            (_, "smb") => trf("{} on {}", &[&(self.path.split('/').next().unwrap_or("")), &self.host]),
             (Some(u), _) => format!("{u}@{}", self.host),
             (None, _) => self.host.clone(),
         }
@@ -149,14 +150,13 @@ pub fn tools(scheme: &str) -> Vec<Tool> {
 
 /// what to install when nothing can
 pub fn missing_says(a: &Addr) -> String {
-    let what = if a.scheme == "sftp" { "sshfs, rclone or GVfs (with its SFTP part)" } else { "GVfs (with its SMB/FTP/WebDAV part) or rclone" };
-    format!("Connecting to {} servers needs {what}. Install one of them and try again.", a.kind())
+    let what = if a.scheme == "sftp" { tr("sshfs, rclone or GVfs (with its SFTP part)") } else { tr("GVfs (with its SMB/FTP/WebDAV part) or rclone") };
+    trf("Connecting to {} servers needs {}. Install one of them and try again.", &[&(a.kind()), &what])
 }
 
+/// (from the mount table as places.rs reads it: FreeBSD has no /proc/mounts nor /etc/mtab)
 fn fuse_mounted(at: &Path) -> bool {
-    let text = std::fs::read_to_string("/proc/mounts").or_else(|_| std::fs::read_to_string("/etc/mtab")).unwrap_or_default();
-    let want = at.to_string_lossy().replace(' ', "\\040");
-    text.lines().any(|l| l.split(' ').nth(1) == Some(want.as_str()))
+    crate::places::mounted_dirs().iter().any(|p| p == at)
 }
 
 /// where GVfs shows it, when it is mounted there
@@ -182,20 +182,20 @@ fn said(o: &std::process::Output) -> String {
     let e = e.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").to_string();
     let low = e.to_lowercase();
     if low.contains("permission denied") || low.contains("authentication") || low.contains("logon failure") || low.contains("login incorrect") || low.contains("access denied") {
-        "The server didn't take that name and password".into()
+        tr("The server didn't take that name and password").into()
     } else if low.contains("could not resolve") || low.contains("name or service not known") || low.contains("no such host") {
-        "There's no server by that name".into()
+        tr("There's no server by that name").into()
     } else if low.contains("connection refused") || low.contains("timed out") || low.contains("no route") || low.contains("unreachable") {
-        "The server can't be reached".into()
+        tr("The server can't be reached").into()
     } else if e.is_empty() {
-        "It didn't connect".into()
+        tr("It didn't connect").into()
     } else {
         e
     }
 }
 
 fn run_with_input(cmd: &mut Command, input: &str) -> Result<std::process::Output, String> {
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Couldn't start it: {e}"))?;
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| trf("Couldn't start it: {}", &[&e]))?;
     if let Some(mut i) = child.stdin.take() {
         let _ = i.write_all(input.as_bytes());
     }
@@ -213,9 +213,9 @@ pub fn gio_answer(prompt: &str, said: &str, a: &Addr, password: &str, asked_pass
     Some(if low.contains("password") {
         *asked_password += 1;
         if *asked_password > 1 {
-            Err("The server didn't take that name and password".into())
+            Err(tr("The server didn't take that name and password").into())
         } else if password.is_empty() {
-            Err("This server wants a password".into())
+            Err(tr("This server wants a password").into())
         } else {
             Ok(format!("{password}\n"))
         }
@@ -235,19 +235,19 @@ pub fn gio_answer(prompt: &str, said: &str, a: &Addr, password: &str, asked_pass
             Ok("1\n".into())
         } else {
             let what: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('[') && !l.to_lowercase().starts_with("choice")).take(3).collect();
-            Err(format!("The server's identity couldn't be checked, so Strata didn't connect{}", if what.is_empty() { String::new() } else { format!(": {}", what.join(" ")) }))
+            Err(trf("The server's identity couldn't be checked, so Strata didn't connect{}", &[&(if what.is_empty() { String::new() } else { format!(": {}", what.join(" ")) })]))
         }
     } else {
-        Err(format!("GVfs asked something Strata can't answer: {p}"))
+        Err(trf("GVfs asked something Strata can't answer: {}", &[&p]))
     })
 }
 
 /// `gio mount`, answering its questions as they come (their order depends on the server)
 fn gio_mount(a: &Addr, password: &str) -> Result<(), String> {
     use std::io::Read;
-    let mut child = util::gio().arg("mount").arg(a.url()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Couldn't start gio: {e}"))?;
+    let mut child = util::gio().arg("mount").arg(a.url()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| trf("Couldn't start gio: {}", &[&e]))?;
     let mut input = child.stdin.take();
-    let mut stdout = child.stdout.take().ok_or("gio has no output")?;
+    let mut stdout = child.stdout.take().ok_or(tr("gio has no output"))?;
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         let mut buf = [0u8; 512];
@@ -278,7 +278,7 @@ fn gio_mount(a: &Addr, password: &str) -> Result<(), String> {
             return Err(said(&std::process::Output { status: st, stdout: Vec::new(), stderr: err.into_bytes() }));
         }
         if std::time::Instant::now() > deadline {
-            return fail(&mut child, "The server took too long to answer".into());
+            return fail(&mut child, tr("The server took too long to answer").into());
         }
         match rx.recv_timeout(std::time::Duration::from_millis(150)) {
             Ok(chunk) => {
@@ -394,11 +394,11 @@ pub fn connect(a: &Addr, password: &str) -> Result<PathBuf, String> {
     match tool {
         Tool::Gio => {
             gio_mount(a, password)?;
-            gio_path(a).ok_or_else(|| "It connected, but GVfs didn't say where it is".into())
+            gio_path(a).ok_or_else(|| tr("It connected, but GVfs didn't say where it is").into())
         }
         Tool::Sshfs => {
             let at = a.mount_point();
-            std::fs::create_dir_all(&at).map_err(|e| format!("Couldn't make {}: {e}", at.display()))?;
+            std::fs::create_dir_all(&at).map_err(|e| trf("Couldn't make {}: {}", &[&(at.display()), &e]))?;
             let target = format!("{}{}:{}", a.user.as_ref().map(|u| format!("{u}@")).unwrap_or_default(), a.host, if a.path.is_empty() { String::new() } else { format!("/{}", a.path) });
             let mut c = Command::new("sshfs");
             c.arg(&target).arg(&at).args(["-o", "reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,ConnectTimeout=12,StrictHostKeyChecking=accept-new"]);
@@ -416,7 +416,7 @@ pub fn connect(a: &Addr, password: &str) -> Result<PathBuf, String> {
         }
         Tool::Rclone => {
             let at = a.mount_point();
-            std::fs::create_dir_all(&at).map_err(|e| format!("Couldn't make {}: {e}", at.display()))?;
+            std::fs::create_dir_all(&at).map_err(|e| trf("Couldn't make {}: {}", &[&(at.display()), &e]))?;
             let obscured = if password.is_empty() {
                 None
             } else {
@@ -438,7 +438,7 @@ pub fn connect(a: &Addr, password: &str) -> Result<PathBuf, String> {
                 .args(["--daemon", "--daemon-wait", "30s", "--vfs-cache-mode", "writes", "--contimeout", "12s", "--volname", &a.name()])
                 .stdin(Stdio::null())
                 .output()
-                .map_err(|e| format!("Couldn't start rclone: {e}"))?;
+                .map_err(|e| trf("Couldn't start rclone: {}", &[&e]))?;
             if !o.status.success() || !fuse_mounted(&at) {
                 let _ = std::fs::remove_dir(&at);
                 return Err(said(&o));
@@ -451,7 +451,7 @@ pub fn connect(a: &Addr, password: &str) -> Result<PathBuf, String> {
 pub fn disconnect(a: &Addr) -> Result<(), String> {
     let at = a.mount_point();
     if fuse_mounted(&at) {
-        let prog = ["fusermount3", "fusermount", "umount"].into_iter().find(|p| util::has(p)).ok_or("Nothing here can let it go (fusermount)")?;
+        let prog = ["fusermount3", "fusermount", "umount"].into_iter().find(|p| util::has(p)).ok_or(tr("Nothing here can let it go (fusermount)"))?;
         let mut c = Command::new(prog);
         if prog != "umount" {
             c.arg("-u");
@@ -459,7 +459,7 @@ pub fn disconnect(a: &Addr) -> Result<(), String> {
         let o = c.arg(&at).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
         if !o.status.success() {
             let e = String::from_utf8_lossy(&o.stderr).to_lowercase();
-            return Err(if e.contains("busy") { "Something is still using it: close what is open there".into() } else { said(&o) });
+            return Err(if e.contains("busy") { tr("Something is still using it: close what is open there").into() } else { said(&o) });
         }
         let _ = std::fs::remove_dir(&at);
         return Ok(());

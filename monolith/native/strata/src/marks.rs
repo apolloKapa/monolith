@@ -14,17 +14,18 @@ use serde_json::{Value, json};
 use crate::dir::SortBy;
 use crate::settings::{Look, View};
 use crate::util;
+use crate::i18n::trf;
 
 /// the highlight colours: a name, and its colour
 pub const COLOURS: [(&str, [u8; 3]); 8] = [
-    ("Red", [239, 83, 80]),
-    ("Orange", [255, 152, 0]),
-    ("Yellow", [253, 216, 53]),
-    ("Green", [102, 187, 106]),
-    ("Teal", [38, 166, 154]),
-    ("Blue", [66, 165, 245]),
-    ("Purple", [171, 71, 188]),
-    ("Pink", [236, 64, 122]),
+    (words!("Red"), [239, 83, 80]),
+    (words!("Orange"), [255, 152, 0]),
+    (words!("Yellow"), [253, 216, 53]),
+    (words!("Green"), [102, 187, 106]),
+    (words!("Teal"), [38, 166, 154]),
+    (words!("Blue"), [66, 165, 245]),
+    (words!("Purple"), [171, 71, 188]),
+    (words!("Pink"), [236, 64, 122]),
 ];
 
 pub fn colour_of(name: &str) -> Option<egui::Color32> {
@@ -101,7 +102,7 @@ fn entries(text: &str) -> Option<serde_json::Map<String, Value>> {
 
 /// a damaged file's copy kept beside it, before a new one takes its place (#968)
 fn aside(f: &Path) -> Result<PathBuf, String> {
-    let bad = std::fs::read(f).map_err(|e| format!("Couldn't read {}, so it was left as it is: {e}", util::tilde(f)))?;
+    let bad = std::fs::read(f).map_err(|e| trf("Couldn't read {}, so it was left as it is: {}", &[&(util::tilde(f)), &e]))?;
     let mut to = f.with_extension("damaged.json");
     // (kept already, at a save that failed after: not once more)
     if std::fs::read(&to).is_ok_and(|b| b == bad) {
@@ -112,13 +113,13 @@ fn aside(f: &Path) -> Result<PathBuf, String> {
             to = util::unique(d, &n.to_string_lossy());
         }
     }
-    std::fs::write(&to, bad).map_err(|e| format!("{} is damaged and couldn't be copied, so it was left as it is: {e}", util::tilde(f)))?;
+    std::fs::write(&to, bad).map_err(|e| trf("{} is damaged and couldn't be copied, so it was left as it is: {}", &[&(util::tilde(f)), &e]))?;
     Ok(to)
 }
 
 /// what is said once a damaged file was put aside
 fn said_aside(f: &Path, to: &Path) -> String {
-    format!("{} was damaged: it is kept as “{}”, and a new one was started", util::tilde(f), to.file_name().unwrap_or_default().to_string_lossy())
+    trf("{} was damaged: it is kept as “{}”, and a new one was started", &[&(util::tilde(f)), &(to.file_name().unwrap_or_default().to_string_lossy())])
 }
 
 /// marks changed on some things (one left with nothing set is taken out)
@@ -180,11 +181,11 @@ fn marks_file() -> PathBuf {
 
 fn write(path: &Path, v: &Value) -> Result<(), String> {
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("Couldn't keep it: {e}"))?;
+        std::fs::create_dir_all(d).map_err(|e| trf("Couldn't keep it: {}", &[&e]))?;
     }
     let tmp = path.with_extension("json.new");
-    std::fs::write(&tmp, serde_json::to_string_pretty(v).unwrap_or_default() + "\n").map_err(|e| format!("Couldn't keep it: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("Couldn't keep it: {e}"))
+    std::fs::write(&tmp, serde_json::to_string_pretty(v).unwrap_or_default() + "\n").map_err(|e| trf("Couldn't keep it: {}", &[&e]))?;
+    std::fs::rename(&tmp, path).map_err(|e| trf("Couldn't keep it: {}", &[&e]))
 }
 
 impl Marks {
@@ -196,7 +197,7 @@ impl Marks {
         // (a damaged one: nothing shown, and said; it is put aside at the first save (#968))
         let (by, failed) = match Self::parse(&std::fs::read_to_string(f).unwrap_or_default()) {
             Some(by) => (by, None),
-            None => (BTreeMap::new(), Some(format!("The highlights, badges and icons you set can't be read: {} is damaged", util::tilde(f)))),
+            None => (BTreeMap::new(), Some(trf("The highlights, badges and icons you set can't be read: {} is damaged", &[&(util::tilde(f))]))),
         };
         Marks { known: by.clone(), by, failed, again: None }
     }
@@ -319,7 +320,7 @@ impl Marks {
         let mut changed = false;
         let r = self.keep(|by| changed = shift(by, pairs));
         if let (Err(e), true) = (r, changed) {
-            self.failed = Some(format!("It was moved, but its highlight, badges or icon couldn't be kept yet (Strata keeps trying): {e}"));
+            self.failed = Some(trf("It was moved, but its highlight, badges or icon couldn't be kept yet (Strata keeps trying): {}", &[&e]));
         }
         changed
     }
@@ -363,7 +364,7 @@ impl Folders {
         // (a damaged one: said, and put aside at the first save, as the marks' (#968))
         let (by, failed) = match Self::parse(&std::fs::read_to_string(f).unwrap_or_default()) {
             Some(by) => (by, None),
-            None => (BTreeMap::new(), Some(format!("The folders' views and places can't be read: {} is damaged", util::tilde(f)))),
+            None => (BTreeMap::new(), Some(trf("The folders' views and places can't be read: {} is damaged", &[&(util::tilde(f))]))),
         };
         Folders { known: by.clone(), by, failed }
     }
@@ -407,7 +408,7 @@ impl Folders {
             merged = Some(all);
             Ok(Some(out))
         }) {
-            self.failed = Some(format!("The folders' views and places couldn't be kept: {e}"));
+            self.failed = Some(trf("The folders' views and places couldn't be kept: {}", &[&e]));
             return;
         }
         if let Some(to) = put {

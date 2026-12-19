@@ -12,6 +12,7 @@ use egui::{Color32, ColorImage, TextureHandle, TextureId, TextureOptions};
 
 use crate::theme::Theme;
 use crate::util;
+use crate::i18n::{tr, trf};
 
 struct Dir {
     path: String,
@@ -191,19 +192,19 @@ fn style_for(t: &Theme) -> String {
 /// premultiplied RGBA of a picture file, `px` wide and tall
 /// whether a picture can be a file's icon: what get_in can show (#377)
 pub fn usable_picture(p: &Path) -> Result<(), String> {
-    let m = std::fs::metadata(p).map_err(|_| "There is no such picture".to_string())?;
+    let m = std::fs::metadata(p).map_err(|_| tr("There is no such picture").to_string())?;
     if !m.is_file() {
-        return Err("That isn't a file".into());
+        return Err(tr("That isn't a file").into());
     }
     if m.len() > 8 << 20 {
-        return Err("That picture is too big to be an icon (8 MB at most)".into());
+        return Err(tr("That picture is too big to be an icon (8 MB at most)").into());
     }
     if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         return Ok(());
     }
-    let (w, h) = image::ImageReader::open(p).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok()).ok_or("That isn't a picture that can be read")?;
+    let (w, h) = image::ImageReader::open(p).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok()).ok_or(tr("That isn't a picture that can be read"))?;
     if w > 4096 || h > 4096 {
-        return Err(format!("That picture is too big to be an icon ({w} × {h}; 4096 at most)"));
+        return Err(trf("That picture is too big to be an icon ({} × {}; 4096 at most)", &[&w, &h]));
     }
     Ok(())
 }
@@ -537,7 +538,8 @@ impl Icons {
         // (the first that is there, in the names' order, an SVG before a PNG: a generic one
         // further down the list took the place of the exact one (#678))
         if found.is_none() {
-            found = names.iter().flat_map(|n| ["svg", "png"].map(|ext| PathBuf::from(format!("/usr/share/pixmaps/{n}.{ext}")))).find(|p| p.is_file());
+            // (/usr/local: FreeBSD's packages put theirs there)
+            found = names.iter().flat_map(|n| ["/usr/share", "/usr/local/share"].into_iter().flat_map(move |d| ["svg", "png"].map(|ext| PathBuf::from(format!("{d}/pixmaps/{n}.{ext}"))))).find(|p| p.is_file());
         }
         self.paths.insert(key, found.clone());
         found

@@ -11,6 +11,7 @@ use std::time::{Instant, SystemTime};
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, vec2};
 
 use crate::util;
+use crate::i18n::tr;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
@@ -119,11 +120,11 @@ impl Colours {
     pub const ALL: [Colours; 5] = [Colours::Auto, Colours::Monolith, Colours::System, Colours::Dark, Colours::Light];
     pub fn name(self) -> &'static str {
         match self {
-            Colours::Auto => "Follow the desktop",
-            Colours::Monolith => "Monolith's colours",
-            Colours::System => "The apps' colours",
-            Colours::Dark => "Plain dark",
-            Colours::Light => "Plain light",
+            Colours::Auto => tr("Follow the desktop"),
+            Colours::Monolith => tr("Monolith's colours"),
+            Colours::System => tr("The apps' colours"),
+            Colours::Dark => tr("Plain dark"),
+            Colours::Light => tr("Plain light"),
         }
     }
     pub fn key(self) -> &'static str {
@@ -292,9 +293,9 @@ pub const MOVES: f32 = 0.16;
 
 pub fn plain(dark: bool) -> Theme {
     if dark {
-        derive(Color32::from_rgb(24, 24, 27), Color32::from_rgb(232, 232, 236), Color32::from_rgb(120, 170, 255), "Plain dark")
+        derive(Color32::from_rgb(24, 24, 27), Color32::from_rgb(232, 232, 236), Color32::from_rgb(120, 170, 255), tr("Plain dark"))
     } else {
-        derive(Color32::from_rgb(250, 250, 251), Color32::from_rgb(28, 28, 32), Color32::from_rgb(40, 100, 220), "Plain light")
+        derive(Color32::from_rgb(250, 250, 251), Color32::from_rgb(28, 28, 32), Color32::from_rgb(40, 100, 220), tr("Plain light"))
     }
 }
 
@@ -327,7 +328,7 @@ fn monolith_from(data: &serde_json::Value, conf: &serde_json::Value) -> Option<T
     let bg = role("surface").or_else(|| role("background"))?;
     let text = role("on_surface").or_else(|| role("on_background"))?;
     let accent = role("primary")?;
-    let mut t = derive(bg, text, accent, "Monolith");
+    let mut t = derive(bg, text, accent, "Monolith"); // (not words)
     t.dark = mode != "light";
     t.panel = role("surface_container_low").unwrap_or(t.panel);
     t.raised = role("surface_container_high").unwrap_or(t.raised);
@@ -398,7 +399,7 @@ fn kde() -> Option<Theme> {
     let c = |sec: &str, key: &str| ini_get(&t, sec, key).and_then(kde_rgb);
     let bg = c("Colors:View", "BackgroundNormal")?;
     let text = c("Colors:View", "ForegroundNormal").or_else(|| c("Colors:Window", "ForegroundNormal"))?;
-    let accent = c("General", "AccentColor").or_else(|| c("Colors:Selection", "BackgroundNormal"))?;
+    let accent = c("General", "AccentColor").or_else(|| c("Colors:Selection", "BackgroundNormal"))?; // (not words)
     let mut th = derive(bg, text, accent, "KDE");
     if let Some(p) = c("Colors:Window", "BackgroundNormal") {
         th.panel = p;
@@ -406,7 +407,7 @@ fn kde() -> Option<Theme> {
     if let Some(d) = c("Colors:View", "ForegroundInactive") {
         th.dim = d;
     }
-    if let Some(f) = ini_get(&t, "General", "font").and_then(|f| f.split(',').next()) {
+    if let Some(f) = ini_get(&t, "General", "font").and_then(|f| f.split(',').next()) { // (not words)
         th.font = f.trim().to_string();
     }
     Some(th)
@@ -510,7 +511,7 @@ fn preference() -> Option<Theme> {
         t.accent = if t.dark { mix(a, Color32::WHITE, 0.25) } else { a };
         t.on_accent = ink_on(t.accent);
     }
-    t.from = "The desktop's preference";
+    t.from = tr("The desktop's preference");
     Some(t)
 }
 
@@ -549,9 +550,9 @@ fn rounded(mut t: Theme, corners: Corners, shell: Option<ShellRound>) -> Theme {
 /// KDE session, else GTK's settings file, qt6ct's, and at last the plain one
 pub fn icon_theme() -> String {
     let conf = util::config_dir();
-    let kde = || std::fs::read_to_string(conf.join("kdeglobals")).ok().and_then(|t| ini_get(&t, "Icons", "Theme").map(String::from));
-    let gtk_file = || std::fs::read_to_string(conf.join("gtk-3.0/settings.ini")).ok().and_then(|t| ini_get(&t, "Settings", "gtk-icon-theme-name").map(String::from));
-    let qt = || std::fs::read_to_string(conf.join("qt6ct/qt6ct.conf")).ok().and_then(|t| ini_get(&t, "Appearance", "icon_theme").map(String::from));
+    let kde = || std::fs::read_to_string(conf.join("kdeglobals")).ok().and_then(|t| ini_get(&t, tr("Icons"), tr("Theme")).map(String::from));
+    let gtk_file = || std::fs::read_to_string(conf.join("gtk-3.0/settings.ini")).ok().and_then(|t| ini_get(&t, tr("Settings"), "gtk-icon-theme-name").map(String::from));
+    let qt = || std::fs::read_to_string(conf.join("qt6ct/qt6ct.conf")).ok().and_then(|t| ini_get(&t, tr("Appearance"), "icon_theme").map(String::from));
     let gs = || gsetting("icon-theme");
     let found = if in_kde() { kde().or_else(gs).or_else(gtk_file).or_else(qt) } else { gs().or_else(gtk_file).or_else(kde).or_else(qt) };
     found.filter(|s| !s.is_empty()).unwrap_or_else(|| "hicolor".into())
@@ -608,7 +609,7 @@ fn listen() {
         // monitor that died left changes unseen until Strata was started again (#674))
         std::thread::spawn(|| {
             use std::io::BufRead;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             use std::os::unix::process::CommandExt;
             let (mut wait, mut worked) = (2u64, false);
             loop {
@@ -618,6 +619,14 @@ fn listen() {
                 unsafe {
                     cmd.pre_exec(|| {
                         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                        Ok(())
+                    });
+                }
+                #[cfg(target_os = "freebsd")]
+                unsafe {
+                    cmd.pre_exec(|| {
+                        let mut sig = libc::SIGTERM;
+                        libc::procctl(libc::P_PID, 0, libc::PROC_PDEATHSIG_CTL, (&mut sig as *mut libc::c_int).cast());
                         Ok(())
                     });
                 }

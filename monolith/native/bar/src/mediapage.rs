@@ -286,7 +286,7 @@ fn over(dst: &mut [u8], src: &[u8]) {
 }
 
 fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
-fn fmt(s: f64) -> String { let s = s.max(0.0) as u64; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
+pub(crate) fn fmt(s: f64) -> String { let s = s.max(0.0) as u64; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hit { Tab(usize), Shuffle, Prev, Play, Next, Repeat, Seek, Output, Player, EqToggle, Preset(usize), Band(usize), OutPick(usize), Volume, VolIcon, Balance, BalIcon, PickLyrics,
@@ -430,7 +430,7 @@ fn staged(pm: &mut PixmapMut, k: f32, clip: (f32, f32, f32, f32), f: impl FnOnce
 /// a slider as the seek line: a thin track, the fill in the tone, a knob with a soft halo
 /// (`grow`: the knob under the pointer or held)
 #[allow(clippy::too_many_arguments)]
-fn line_slider(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, frac: f32, s: f32, tone: Color, track: Color, grow: f32) {
+pub(crate) fn line_slider(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, frac: f32, s: f32, tone: Color, track: Color, grow: f32) {
     let fx = x + w * frac.clamp(0.0, 1.0);
     Painter::pill_plain(pm, x * s, (mid - 2.0) * s, w * s, 4.0 * s, 2.0 * s, track);
     if fx > x + 0.5 { Painter::pill_plain(pm, x * s, (mid - 2.0) * s, (fx - x) * s, 4.0 * s, 2.0 * s, tone); }

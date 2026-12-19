@@ -57,7 +57,8 @@ fn ws_tile_spec(bar: &mut Value, tile: &'static str) {
     if let Some(l) = labels { if !(l == "letters" && bar["ws"]["labels"] == "small") { bar["ws"]["labels"] = l.into(); } }
 }
 
-fn tab_of(v: &Value) -> String { get(v, "settings.barModuleTab").as_str().filter(|t| TABS.iter().any(|x| x.0 == *t)).unwrap_or("clock").to_string() }
+/// (a power button's tab says which one too: "power#2")
+fn tab_of(v: &Value) -> String { get(v, "settings.barModuleTab").as_str().map(kind_of).filter(|t| TABS.iter().any(|x| x.0 == *t)).unwrap_or("clock").to_string() }
 
 /// the page's rows, in the shell's order (the ones Settings already has, by their setting; the rest made here)
 pub fn rows() -> Vec<&'static Row> {
@@ -184,8 +185,9 @@ pub fn rows() -> Vec<&'static Row> {
             put(Some(number("bar.media.maxWidth", 200.0, 60.0, 600.0, "px", "width", "Longest text", "Longer names are cut with …")));
             put(Some(toggle("bar.media.art", true, "album", "Album art", "")));
             put(Some(toggle("bar.media.round", true, "circle", "Round art", "Off: a rounded square")));
-            put(Some(toggle("bar.media.spin", true, "autorenew", "Art spins while it plays", "")));
-            put(have("bar.mediaPeek"));
+            // (#62: the player it follows, shared with the dock's; a click on it brings out its
+            // player card, so the hover peek is gone)
+            put(Some(make(Row { page: "BarLayout", key: "media.follow", def: Lit::S(""), icon: "queue_music", title: "Which player", desc: "Whatever is playing: the app playing, kept while it's paused. Or always one app (those seen playing are listed). The dock's player follows the same one", ctl: Ctl::DynChoice("players"), show: Show::Always })));
         }
         "sound" => {
             put(Some(bare("modpreview:sound")));
@@ -232,11 +234,24 @@ pub fn rows() -> Vec<&'static Row> {
         }
         "power" => {
             // (the same settings as Bar → Power button, where the module's own are looked for)
-            if !zones(&v).iter().flatten().any(|m| m == "power") { put(Some(bare("note:The power button isn't on the bar now: drag Power onto it above"))); }
-            put(Some(bare("modpreview:power")));
-            for k in ["bar.powerColour", "bar.powerSize"] { put(crate::prefs_data::ROWS.iter().find(|r| r.page == "PowerButton" && r.key == k)); }
+            if !zones(&v).iter().flatten().any(|m| kind_of(m) == "power") { put(Some(bare("note:The power button isn't on the bar now: drag Power onto it above"))); }
+            // (two or more on the bar: which one these settings change, each its own. Copy 1 keeps
+            // bar.powerLook and the rest, the others bar.powerLook2… and start as the first)
+            let names = power_names(&v);
+            let n = power_pick(&v);
+            if names.len() > 1 {
+                let cur = names.iter().find(|x| copy_of(&x.0) == n).map_or("power", |x| x.0.as_str());
+                put(Some(make(Row { page: "BarLayout", key: "settings.barModuleTab", def: Lit::S(crate::prefs::intern(cur)), icon: "power_settings_new", title: "Which one",
+                    desc: "The bar has more than one power button: each has its own look, colour and size", ctl: Ctl::Choice(crate::prefs::intern_opts(names)), show: Show::Always })));
+            }
+            put(Some(bare(if n > 1 { crate::prefs::intern(&format!("modpreview:power#{n}")) } else { "modpreview:power" })));
+            for k in ["powerColour", "powerSize"] {
+                let base = crate::prefs_data::ROWS.iter().find(|r| r.page == "PowerButton" && r.key == power_key(k, 1));
+                // (another one's: its own setting, shown as the first one's until it's set)
+                put(if n > 1 { base.map(|r| make(Row { key: crate::prefs::intern(&power_key(k, n)), def: lit_of(power_val(&v, k, 1)).unwrap_or(r.def), ..*r })) } else { base });
+            }
             put(Some(bare("label:What it shows")));
-            put(Some(bare("powerlook")));
+            put(Some(bare(if n > 1 { crate::prefs::intern(&format!("powerlook:{n}")) } else { "powerlook" })));
         }
         _ => {
             put(Some(number("bar.tray.size", 16.0, 10.0, 40.0, "px", "photo_size_select_small", "Icon size", "How big the apps' icons are")));
@@ -264,7 +279,39 @@ pub struct ZBox { pub zone: usize, pub rect: [f32; 4], pub chips: Vec<[f32; 4]> 
 /// a module on the bar as its kind: a second or third of one is kept as "power#2", "power#3"
 pub fn kind_of(id: &str) -> &str { id.split('#').next().unwrap_or(id) }
 /// which of its kind it is (1 the first)
-fn copy_of(id: &str) -> usize { id.split_once('#').and_then(|x| x.1.parse().ok()).unwrap_or(1) }
+pub fn copy_of(id: &str) -> usize { id.split_once('#').and_then(|x| x.1.parse().ok()).unwrap_or(1) }
+
+/// a power button's own setting: the first one's as it always was ("bar.powerLook"), another's
+/// with its number after ("bar.powerLook2")
+pub fn power_key(field: &str, copy: usize) -> String { if copy <= 1 { format!("bar.{field}") } else { format!("bar.{field}{copy}") } }
+/// a power button's setting as it draws: its own, else the first one's
+pub fn power_val<'a>(v: &'a Value, field: &str, copy: usize) -> &'a Value {
+    let b = &v["bar"];
+    if copy > 1 { let own = &b[format!("{field}{copy}").as_str()]; if !own.is_null() { return own; } }
+    &b[field]
+}
+/// a setting's value as a row's default (a number or a word)
+fn lit_of(x: &Value) -> Option<Lit> {
+    if let Some(n) = x.as_f64() { return Some(Lit::N(n)); }
+    x.as_str().map(|t| Lit::S(crate::prefs::intern(t)))
+}
+/// the power buttons on the bar, in the zones' order (left to right)
+fn power_ids(v: &Value) -> Vec<(usize, String)> {
+    zones(v).into_iter().enumerate().flat_map(|(zi, l)| l.into_iter().filter(|m| kind_of(m) == "power").map(move |m| (zi, m))).collect()
+}
+/// the power button the page edits: the one picked ("power#2" as the module tab), else the first on the bar
+fn power_pick(v: &Value) -> usize {
+    let want = get(v, "settings.barModuleTab").as_str().filter(|t| kind_of(t) == "power").map_or(1, copy_of);
+    let ids = power_ids(v);
+    if ids.is_empty() || ids.iter().any(|(_, m)| copy_of(m) == want) { want } else { copy_of(&ids[0].1) }
+}
+/// what each power button is called in the choice of which one to change: where it sits, or its
+/// chip's name when that says nothing (two in one zone, between, anywhere along)
+fn power_names(v: &Value) -> Vec<(String, String)> {
+    let ids = power_ids(v);
+    // (Power 1, Power 2… in the order they sit on the bar, as the owner asked: not Left / Right)
+    ids.iter().enumerate().map(|(i, (_, m))| (m.clone(), crate::i18n::trf("Power {}", &[&(i + 1)]))).collect()
+}
 /// the kinds there's only one of on the bar (the tray's apps, the taskbar and its start button)
 const ONE_ONLY: &[&str] = &["tray", "taskbar", "start"];
 /// a new one of a kind: its own name, the kind's own while there's none of it yet
@@ -394,7 +441,9 @@ pub fn zone_release(st: &mut Prefs) -> crate::prefs::Do {
     if d.from >= 20 { return menu_release(st, d); }
     if !d.moved {
         let kind = kind_of(&d.key);
-        return if TABS.iter().any(|t| t.0 == kind) { Do::Write("settings.barModuleTab", kind.into()) } else { Do::Nothing };
+        // (a power button's chip: that one's settings, each has its own)
+        let tab = if kind == "power" && d.from < 8 { d.key.as_str() } else { kind };
+        return if TABS.iter().any(|t| t.0 == kind) { Do::Write("settings.barModuleTab", tab.into()) } else { Do::Nothing };
     }
     let mut z = zones(&st.v);
     let mut free_at = get(&st.v, "bar.freeAt").as_object().cloned().unwrap_or_default();
@@ -554,7 +603,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         "modtabs" => {
             // the modules with settings of their own: the one shown picked, a dot on those on the bar
             let cur = tab_of(&st.v);
-            let used: Vec<String> = zones(&st.v).into_iter().flatten().collect();
+            let used: Vec<String> = zones(&st.v).into_iter().flatten().map(|m| kind_of(&m).to_string()).collect();
             let ws: Vec<f32> = TABS.iter().map(|m| p.width_k(m.1, 12.0 * s, if cur == m.0 { 5 } else { 0 }) / s + 17.0 + 6.0 + if used.iter().any(|u| u == m.0) { 12.0 } else { 0.0 } + 26.0).collect();
             let (at, fh) = flow(&ws, w, 6.0, 36.0);
             for ((m, a), cw) in TABS.iter().zip(&at).zip(&ws) {
@@ -1156,5 +1205,36 @@ mod copy_tests {
         assert!(!p.iter().any(|m| m == "tray"));
         assert_eq!((kind_of("visualizer#3"), copy_of("visualizer#3"), copy_of("power")), ("visualizer", 3, 1));
         assert_ne!(mod_n("power"), mod_n("power#2"));
+    }
+
+    #[test]
+    fn each_power_button_has_its_own_look() {
+        // (the first keeps the keys it always had, the others their own)
+        assert_eq!(power_key("powerLook", 1), "bar.powerLook");
+        assert_eq!(power_key("powerSize", 2), "bar.powerSize2");
+        assert_eq!(power_key("powerColour", 3), "bar.powerColour3");
+        let mut v = serde_json::json!({ "bar": { "powerLook": "logo", "powerSize": 24, "powerLook2": "power",
+            "modules": { "left": ["power#2", "clock"], "right": ["tray", "power"] } } });
+        // (its own when set, else the first one's)
+        assert_eq!(power_val(&v, "powerLook", 1), "logo");
+        assert_eq!(power_val(&v, "powerLook", 2), "power");
+        assert_eq!(power_val(&v, "powerSize", 2), 24);
+        assert!(power_val(&v, "powerColour", 2).is_null());
+        assert_eq!(power_val(&v, "powerLook", 3), "logo");
+        // (named by where they sit, left to right; the one picked is the one edited)
+        assert_eq!(power_names(&v), vec![("power#2".to_string(), "Power 1".to_string()), ("power".to_string(), "Power 2".to_string())]);
+        assert_eq!(power_pick(&v), 1);
+        v["settings"] = serde_json::json!({ "barModuleTab": "power#2" });
+        assert_eq!((power_pick(&v), tab_of(&v).as_str()), (2, "power"));
+        // (one picked that's gone from the bar: the first there is)
+        v["settings"]["barModuleTab"] = "power#5".into();
+        assert_eq!(power_pick(&v), 2);
+        // (two in one zone: their chips' names)
+        v["bar"]["modules"] = serde_json::json!({ "right": ["power", "power#2"] });
+        assert_eq!(power_names(&v).into_iter().map(|x| x.0).collect::<Vec<_>>(), vec!["power", "power#2"]);
+        assert_ne!(power_names(&v)[0].1, power_names(&v)[1].1);
+        assert_eq!(power_pick(&v), 1);
+        assert!(crate::pages::colour_slot("bar.powerColour2").is_some_and(|c| c.0 == "colour:bar.powerColour2"));
+        assert!(crate::pages::colour_slot("bar.powerColourX").is_none());
     }
 }

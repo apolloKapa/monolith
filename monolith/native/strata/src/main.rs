@@ -1,5 +1,7 @@
 //! Strata: a small file manager that wears the desktop's colours and icons, and converts files.
 
+#[macro_use]
+mod i18n;
 mod actions;
 mod app;
 mod chooser;
@@ -54,6 +56,7 @@ use std::path::PathBuf;
 
 use dir::Place;
 
+// (not words: what --help prints stays English, as other programs' own does)
 const HELP: &str = "Strata, a file manager
 
   strata [FOLDER…]     open the folders (each in a tab); with none, your home folder

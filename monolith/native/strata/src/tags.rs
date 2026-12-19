@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use crate::i18n::{tr, trf};
 
 /// the tags shown, (the key ffmpeg uses, what it is called)
-pub const FIELDS: [(&str, &str); 8] = [("title", "Title"), ("artist", "Artist"), ("album", "Album"), ("album_artist", "Album artist"), ("track", "Track"), ("date", "Year"), ("genre", "Genre"), ("comment", "Comment")];
+pub const FIELDS: [(&str, &str); 8] = [("title", words!("Title")), ("artist", words!("Artist")), ("album", words!("Album")), ("album_artist", words!("Album artist")), ("track", words!("Track")), ("date", words!("Year")), ("genre", words!("Genre")), ("comment", words!("Comment"))];
 
 /// the tags being edited (Properties → Tags), next to how they were read
 pub struct Form {
@@ -66,15 +67,15 @@ impl Form {
 
 pub fn read(path: &Path) -> Result<Vec<String>, String> {
     if !crate::util::has("ffprobe") {
-        return Err("Reading tags needs ffprobe (ffmpeg)".into());
+        return Err(tr("Reading tags needs ffprobe (ffmpeg)").into());
     }
     // (the file read as a file and nothing else: a playlist (.m3u) passing for a song named
     // addresses ffprobe went and fetched, telling a stranger you'd opened it)
     if crate::convert::is_a_list(path) {
-        return Err("That is a list of other files, not a song".into());
+        return Err(tr("That is a list of other files, not a song").into());
     }
-    let o = crate::util::output_within(Command::new("ffprobe").args(["-v", "quiet", "-protocol_whitelist", "file", "-print_format", "json", "-show_format", "-show_streams"]).arg(path).stderr(Stdio::null()), std::time::Duration::from_secs(20)).ok_or("ffprobe couldn't read it")?;
-    let j: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|_| "ffprobe couldn't read it".to_string())?;
+    let o = crate::util::output_within(Command::new("ffprobe").args(["-v", "quiet", "-protocol_whitelist", "file", "-print_format", "json", "-show_format", "-show_streams"]).arg(path).stderr(Stdio::null()), std::time::Duration::from_secs(20)).ok_or(tr("ffprobe couldn't read it"))?;
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|_| tr("ffprobe couldn't read it").to_string())?;
     // (tags are in the format's, or (Ogg, Opus) the stream's; names in any case)
     let mut found: Vec<(String, String)> = Vec::new();
     let mut take = |t: &serde_json::Value| {
@@ -96,7 +97,7 @@ pub fn read(path: &Path) -> Result<Vec<String>, String> {
         .iter()
         .map(|(k, _)| {
             let alts: &[&str] = match *k {
-                "album_artist" => &["album_artist", "albumartist", "album artist"],
+                "album_artist" => &["album_artist", "albumartist", "album artist"], // (not words)
                 "date" => &["date", "year"],
                 "track" => &["track", "tracknumber"],
                 "comment" => &["comment", "description"],
@@ -121,10 +122,10 @@ fn version(m: &std::fs::Metadata) -> (u64, u64, u64, i64, i64) {
 /// Looked at once more after the two are swapped in one step: a file that came in between the
 /// look and the swap goes straight back (#867)
 fn put_in_place(new: &Path, path: &Path, was: (u64, u64, u64, i64, i64)) -> Result<(), String> {
-    const OTHER: &str = "The song changed while its tags were being written, so it was left as it is now. Save the tags again to put them on it";
+    const OTHER: &str = words!("The song changed while its tags were being written, so it was left as it is now. Save the tags again to put them on it");
     let same = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| version(&m) == was);
     if !same(path) {
-        return Err(OTHER.into());
+        return Err(tr(OTHER).into());
     }
     #[cfg(target_os = "linux")]
     {
@@ -137,34 +138,34 @@ fn put_in_place(new: &Path, path: &Path, was: (u64, u64, u64, i64, i64)) -> Resu
                 let _ = std::fs::remove_file(new);
                 return Ok(());
             }
-            return Err(if swap() { OTHER.into() } else { format!("{OTHER}. The one that came meanwhile is at “{}”", new.display()) });
+            return Err(if swap() { tr(OTHER).into() } else { trf("{}. The one that came meanwhile is at “{}”", &[&tr(OTHER), &(new.display())]) });
         }
     }
     // (a drive that can't swap two files: only looked at before)
-    std::fs::rename(new, path).map_err(|e| format!("Couldn't put it in place: {e}"))
+    std::fs::rename(new, path).map_err(|e| trf("Couldn't put it in place: {}", &[&e]))
 }
 
 /// the tags changed (`values` in FIELDS' order, None: that one is left alone); the file keeps its
 /// name
 pub fn write(path: &Path, values: &[Option<String>], stopped: &dyn Fn() -> bool) -> Result<(), String> {
     if !crate::util::has("ffmpeg") {
-        return Err("Changing tags needs ffmpeg".into());
+        return Err(tr("Changing tags needs ffmpeg").into());
     }
-    let dir = path.parent().ok_or("No folder")?;
-    let name = path.file_name().ok_or("No name")?.to_string_lossy().into_owned();
+    let dir = path.parent().ok_or(tr("No folder"))?;
+    let name = path.file_name().ok_or(tr("No name"))?.to_string_lossy().into_owned();
     let ext = crate::util::split_ext(&name).1.to_string();
     if crate::convert::is_a_list(path) {
-        return Err("That is a list of other files, not a song".into());
+        return Err(tr("That is a list of other files, not a song").into());
     }
     // (a link: the new file would take the link's place, the song itself left with its old tags
     // (#142))
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err("That is a link: change the tags on the song it points to".into());
+        return Err(tr("That is a link: change the tags on the song it points to").into());
     }
     // (made here first, under a name nobody could guess: a link waiting at a fixed name in a shared
     // folder had ffmpeg write over whatever it pointed to)
     // (a short name of its own: the song's whole name in it ran past the 255 a name may have (#349))
-    let was = version(&std::fs::metadata(path).map_err(|e| format!("Couldn't read it: {e}"))?);
+    let was = version(&std::fs::metadata(path).map_err(|e| trf("Couldn't read it: {}", &[&e]))?);
     let tmp = new_private(dir, ".strata-tags", &ext)?;
     let mut c = Command::new("ffmpeg");
     c.args(["-v", "error", "-y", "-protocol_whitelist", "file", "-i"]).arg(path).args(["-map", "0", "-c", "copy", "-map_metadata", "0"]);
@@ -187,19 +188,19 @@ pub fn write(path: &Path, values: &[Option<String>], stopped: &dyn Fn() -> bool)
     // (not left behind, empty, when ffmpeg can't even start (#350))
     let o = c.output().map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        format!("Couldn't run ffmpeg: {e}")
+        trf("Couldn't run ffmpeg: {}", &[&e])
     })?;
     if !o.status.success() {
         let _ = std::fs::remove_file(&tmp);
         let e = String::from_utf8_lossy(&o.stderr);
-        return Err(format!("ffmpeg couldn't write the tags: {}", e.lines().last().unwrap_or("")));
+        return Err(trf("ffmpeg couldn't write the tags: {}", &[&(e.lines().last().unwrap_or(""))]));
     }
     if let Ok(m) = std::fs::metadata(path) {
         let _ = std::fs::set_permissions(&tmp, m.permissions());
     }
     if stopped() {
         let _ = std::fs::remove_file(&tmp);
-        return Err("Stopped".into());
+        return Err(tr("Stopped").into());
     }
     let made = std::fs::metadata(&tmp).ok().map(|m| m.ino());
     // (tests: another app saves the song while ffmpeg is at it)
@@ -226,10 +227,10 @@ fn new_private(dir: &Path, stem: &str, ext: &str) -> Result<PathBuf, String> {
         match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&p) {
             Ok(_) => return Ok(p),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("Couldn't write beside it: {e}")),
+            Err(e) => return Err(trf("Couldn't write beside it: {}", &[&e])),
         }
     }
-    Err("Couldn't write beside it".into())
+    Err(tr("Couldn't write beside it").into())
 }
 
 #[cfg(test)]

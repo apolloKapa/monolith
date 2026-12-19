@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use crate::util;
+use crate::i18n::{tr, trf};
 
 /// the broad kind of a file: what it can be converted into depends on it
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -131,7 +132,7 @@ impl Db {
             v.push(g.clone());
         }
         let top = mime.split('/').next().unwrap_or("");
-        v.push(format!("{top}-x-generic"));
+        v.push(format!("{top}-x-generic")); // (not words)
         match kind_of(mime) {
             Kind::Archive => v.push("package-x-generic".into()),
             Kind::Document | Kind::Pdf => v.push("x-office-document".into()),
@@ -147,24 +148,38 @@ impl Db {
         // ending: a .jpeg was called "JPG file" after a .jpg (#609))
         let fallback = || {
             let (_, ext) = util::split_ext(name);
-            if !ext.is_empty() { format!("{} file", ext.to_uppercase()) } else if mime.is_empty() { "File".into() } else { mime.to_string() }
+            if !ext.is_empty() { trf("{} file", &[&(ext.to_uppercase())]) } else if mime.is_empty() { tr("File").into() } else { mime.to_string() }
         };
         if mime.is_empty() {
             return fallback();
         }
-        if let Some(s) = self.said.lock().unwrap().get(mime) {
+        // (in the language Strata speaks: the database has most types' words in each (#63))
+        let lang = crate::i18n::code();
+        let key = format!("{lang}\u{1}{mime}");
+        if let Some(s) = self.said.lock().unwrap().get(&key) {
             return s.clone().unwrap_or_else(fallback);
         }
+        let langs = [lang.clone(), lang.replace('-', "_"), if lang == "zh-CN" { "zh-Hans-CN".into() } else { String::new() }, lang.split('-').next().unwrap_or("").to_string()];
         let mut text = None;
         for d in util::data_dirs() {
             if let Ok(t) = std::fs::read_to_string(d.join(format!("mime/{mime}.xml"))) {
-                text = t.lines().find_map(|l| l.trim().strip_prefix("<comment>")?.strip_suffix("</comment>").map(unescape));
+                let comment = |want: Option<&str>| {
+                    t.lines().find_map(|l| {
+                        let l = l.trim();
+                        let rest = match want {
+                            None => l.strip_prefix("<comment>")?,
+                            Some(w) => l.strip_prefix(&format!("<comment xml:lang=\"{w}\">"))?,
+                        };
+                        rest.strip_suffix("</comment>").map(unescape)
+                    })
+                };
+                text = if lang == "en" { None } else { langs.iter().filter(|w| !w.is_empty()).find_map(|w| comment(Some(w))) }.or_else(|| comment(None));
                 if text.is_some() {
                     break;
                 }
             }
         }
-        self.said.lock().unwrap().insert(mime.to_string(), text.clone());
+        self.said.lock().unwrap().insert(key, text.clone());
         text.unwrap_or_else(fallback)
     }
 }

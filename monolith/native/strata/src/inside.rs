@@ -7,6 +7,7 @@ use crate::util;
 use std::hash::{Hash, Hasher};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use crate::i18n::{tr, trf};
 
 pub fn root() -> PathBuf {
     util::cache_dir().join("strata").join("inside")
@@ -60,15 +61,15 @@ fn still_there(f: &std::fs::File, lock: &Path) -> bool {
 fn hold(s: &Path) -> Result<Option<std::fs::File>, String> {
     use std::os::unix::io::AsRawFd;
     let lock = s.with_extension("lock");
-    std::fs::create_dir_all(root()).map_err(|e| format!("Strata's cache folder {} can't be made: {e}", util::tilde(&root())))?;
+    std::fs::create_dir_all(root()).map_err(|e| trf("Strata's cache folder {} can't be made: {}", &[&(util::tilde(&root())), &e]))?;
     for _ in 0..8 {
-        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock).map_err(|e| format!("Nothing can be written in Strata's cache folder {}: {e}", util::tilde(&root())))?;
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock).map_err(|e| trf("Nothing can be written in Strata's cache folder {}: {}", &[&(util::tilde(&root())), &e]))?;
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             let e = std::io::Error::last_os_error();
             match e.kind() {
                 std::io::ErrorKind::WouldBlock => return Ok(None),
                 std::io::ErrorKind::Interrupted => continue,
-                _ => return Err(format!("{} can't be locked: {e}", util::tilde(&lock))),
+                _ => return Err(trf("{} can't be locked: {}", &[&(util::tilde(&lock)), &e])),
             }
         }
         if still_there(&f, &lock) {
@@ -94,10 +95,10 @@ pub fn unpack(job: &Job, archive: &Path) -> Result<PathBuf, String> {
     if let Some(p) = ready(archive) {
         return Ok(p);
     }
-    let s = slot(archive).ok_or("It isn't there any more")?;
+    let s = slot(archive).ok_or(tr("It isn't there any more"))?;
     // (being unpacked already (another tab or window): waited for)
     let _held = loop {
-        if let Some(f) = hold(&s).map_err(|e| format!("It can't be opened as a folder. {e}"))? {
+        if let Some(f) = hold(&s).map_err(|e| trf("It can't be opened as a folder. {}", &[&e]))? {
             break f;
         }
         job.check_stop()?;
@@ -106,7 +107,7 @@ pub fn unpack(job: &Job, archive: &Path) -> Result<PathBuf, String> {
     if let Some(p) = ready(archive) {
         return Ok(p);
     }
-    let name = archive.file_name().ok_or("No name")?;
+    let name = archive.file_name().ok_or(tr("No name"))?;
     if s.exists() {
         writable(&s);
         std::fs::remove_dir_all(&s).map_err(|e| e.to_string())?;

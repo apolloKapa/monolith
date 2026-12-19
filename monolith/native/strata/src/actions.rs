@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::dir::Entry;
 use crate::mime::Kind;
 use crate::util;
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Custom {
@@ -60,8 +61,8 @@ fn parse(text: &str) -> Result<Vec<Custom>, String> {
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let j: Value = serde_json::from_str(text).map_err(|e| format!("Your menu items file doesn't read ({e}), so it was left as it is"))?;
-    let Some(a) = j.as_array() else { return Err("Your menu items file isn't a list, so it was left as it is".into()) };
+    let j: Value = serde_json::from_str(text).map_err(|e| trf("Your menu items file doesn't read ({}), so it was left as it is", &[&e]))?;
+    let Some(a) = j.as_array() else { return Err(tr("Your menu items file isn't a list, so it was left as it is").into()) };
     // (one that doesn't read is an error too: written back without it, it was lost)
     a.iter()
         .map(|v| {
@@ -79,7 +80,7 @@ fn parse(text: &str) -> Result<Vec<Custom>, String> {
             })
         })
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| "An item in your menu items file has no name or command, so the file was left as it is".to_string())
+        .ok_or_else(|| tr("An item in your menu items file has no name or command, so the file was left as it is").to_string())
 }
 
 /// the list in the file now, less what was taken out here, with what was added here
@@ -189,7 +190,7 @@ impl Custom {
                 Ok(())
             });
         }
-        let mut child = c.spawn().map_err(|e| format!("Couldn't start “{}”: {e}", self.name))?;
+        let mut child = c.spawn().map_err(|e| trf("Couldn't start “{}”: {}", &[&self.name, &e]))?;
         let (name, ctx) = (self.name.clone(), ctx.clone());
         std::thread::spawn(move || {
             // (what it writes read as it comes, the last of it kept: a program that writes a lot
@@ -211,7 +212,7 @@ impl Custom {
             if !st.success() && st.code().is_some() {
                 let text = String::from_utf8_lossy(&last).into_owned();
                 let said = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-                let msg = if said.is_empty() { format!("“{name}” didn't work (it ended with {})", st.code().unwrap_or(-1)) } else { format!("“{name}” didn't work: {said}") };
+                let msg = if said.is_empty() { trf("“{}” didn't work (it ended with {})", &[&name, &(st.code().unwrap_or(-1))]) } else { trf("“{}” didn't work: {}", &[&name, &said]) };
                 if let Ok(mut f) = FAILED.lock() {
                     f.push(msg);
                 }

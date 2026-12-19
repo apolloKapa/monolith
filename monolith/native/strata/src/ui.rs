@@ -18,6 +18,7 @@ use crate::{open, places, util};
 
 mod menu;
 use menu::ic;
+use crate::i18n::{tr, trf};
 
 const BAR: f32 = 46.0;
 const TABS: f32 = 34.0;
@@ -306,20 +307,20 @@ fn sort_menu(ui: &mut Ui, sh: &mut Sh) {
         }
     }
     menu::sep(ui);
-    if menu::check(ui, sh, sh.settings.descending, "Backwards").clicked() {
+    if menu::check(ui, sh, sh.settings.descending, tr("Backwards")).clicked() {
         sh.settings.descending = !sh.settings.descending;
         sh.act(Action::Resort);
     }
-    if menu::check(ui, sh, sh.settings.folders_first, "Folders first").clicked() {
+    if menu::check(ui, sh, sh.settings.folders_first, tr("Folders first")).clicked() {
         sh.settings.folders_first = !sh.settings.folders_first;
         sh.act(Action::Resort);
     }
 }
 
 fn quality_menu(ui: &mut Ui, sh: &mut Sh) {
-    menu::sub(ui, sh, ic::NONE, "Quality", |ui, sh| {
+    menu::sub(ui, sh, ic::NONE, tr("Quality"), |ui, sh| {
         ui.set_min_width(160.0);
-        for (q, name) in [(0u8, "Smaller files"), (1, "Balanced"), (2, "Best quality")] {
+        for (q, name) in [(0u8, tr("Smaller files")), (1, tr("Balanced")), (2, tr("Best quality"))] {
             if menu::radio(ui, sh, sh.settings.quality == q, name).clicked() {
                 sh.settings.quality = q;
                 sh.act(Action::Save);
@@ -346,13 +347,13 @@ fn target_button(ui: &mut Ui, sh: &mut Sh, t: &Target) -> bool {
 }
 
 fn kind_words(kind: Kind, n: usize) -> String {
-    let w = match kind {
-        Kind::Audio => "sound file",
-        Kind::Video => "video",
-        Kind::Image => "picture",
-        _ => "document",
+    let (one, more) = match kind {
+        Kind::Audio => (words!("{} sound file"), words!("{} sound files")),
+        Kind::Video => (words!("{} video"), words!("{} videos")),
+        Kind::Image => (words!("{} picture"), words!("{} pictures")),
+        _ => (words!("{} document"), words!("{} documents")),
     };
-    format!("{n} {w}{}", if n == 1 { "" } else { "s" })
+    crate::i18n::count(n, one, more)
 }
 
 /// Properties → Rights: who may read and change them (owner, group, everyone else), the group,
@@ -363,8 +364,8 @@ fn props_rights(ui: &mut Ui, t: &Theme, e: &[Entry], rights: &crate::app::Rights
     // at before what it points to: a broken one left the tab blank (#489))
     if let Some(link) = e.iter().find(|x| x.link) {
         let to = std::fs::read_link(&link.path).map(|p| p.display().to_string()).unwrap_or_default();
-        let gone = if std::fs::metadata(&link.path).is_err() { " (which isn't there)" } else { "" };
-        ui.label(egui::RichText::new(format!("“{}” is a link to {to}{gone}: its rights are that one's. Open that to change them.", link.name)).color(t.dim));
+        let gone = if std::fs::metadata(&link.path).is_err() { tr(" (which isn't there)") } else { "" };
+        ui.label(egui::RichText::new(trf("“{}” is a link to {}{}: its rights are that one's. Open that to change them.", &[&link.name, &to, &gone])).color(t.dim));
         return;
     }
     // (every one of them looked at, not the first only (#487, #488); looked at once, on a worker,
@@ -382,7 +383,7 @@ fn props_rights(ui: &mut Ui, t: &Theme, e: &[Entry], rights: &crate::app::Rights
     let Some(seen) = guard.as_ref() else {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(egui::RichText::new("Looking at their rights…").color(t.dim));
+            ui.label(egui::RichText::new(tr("Looking at their rights…")).color(t.dim));
         });
         return;
     };
@@ -395,13 +396,14 @@ fn props_rights(ui: &mut Ui, t: &Theme, e: &[Entry], rights: &crate::app::Rights
     let dirs = items.iter().all(|x| x.is_dir);
     let any_dir = items.iter().any(|x| x.is_dir);
     let owners: std::collections::BTreeSet<u32> = items.iter().map(|x| x.uid).collect();
-    let owner = if owners.len() == 1 { seen.users.get(&m.uid).cloned().unwrap_or_else(|| m.uid.to_string()) } else { "several people".into() };
+    let owner = if owners.len() == 1 { seen.users.get(&m.uid).cloned().unwrap_or_else(|| m.uid.to_string()) } else { tr("several people").into() };
     let note = match not_mine.as_slice() {
         [] => String::new(),
-        [_] if items.len() == 1 => "  (not you: only they can change this)".into(),
-        [one, ..] => format!("  (“{one}”{} not yours: only its owner can change it)", if not_mine.len() > 1 { format!(" and {} more are", not_mine.len() - 1) } else { " is".into() }),
+        [_] if items.len() == 1 => format!("  ({})", tr("not you: only they can change this")),
+        [one] => format!("  ({})", trf("“{}” is not yours: only its owner can change it", &[one])),
+        [one, ..] => format!("  ({})", trf("“{}” and {} more are not yours: only their owners can change them", &[one, &(not_mine.len() - 1)])),
     };
-    ui.label(egui::RichText::new(format!("Owner: {owner}{note}")).color(t.dim));
+    ui.label(egui::RichText::new(trf("Owner: {}{}", &[&owner, &note])).color(t.dim));
     // (0 none, 1 read, 2 read and change, 3 something the menu can't say, as only change (#490))
     let level_of = |mode: u32, shift: u32| -> usize {
         let b = (mode >> shift) & 7;
@@ -412,7 +414,7 @@ fn props_rights(ui: &mut Ui, t: &Theme, e: &[Entry], rights: &crate::app::Rights
             (false, false) => 0,
         }
     };
-    let words: [&str; 3] = if dirs { ["Nothing", "See what is in it", "See and change what is in it"] } else { ["Nothing", "Read it", "Read and change it"] };
+    let words: [&str; 3] = if dirs { [tr("Nothing"), tr("See what is in it"), tr("See and change what is in it")] } else { [tr("Nothing"), tr("Read it"), tr("Read and change it")] };
     // (each one that isn't as chosen, changed in a job with its progress; an error names the one,
     // and says how many were done)
     let mut change: Option<Vec<(PathBuf, String, Option<u32>, Option<u32>)>> = None;
@@ -436,14 +438,14 @@ fn props_rights(ui: &mut Ui, t: &Theme, e: &[Entry], rights: &crate::app::Rights
     let mut recurse = None;
     ui.add_enabled_ui(mine, |ui| {
         egui::Grid::new("rights").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-            for (label, shift) in [("The owner", 6u32), ("The group", 3), ("Everyone else", 0)] {
+            for (label, shift) in [(tr("The owner"), 6u32), (tr("The group"), 3), (tr("Everyone else"), 0)] {
                 ui.label(egui::RichText::new(label).color(t.dim));
                 let levels: std::collections::BTreeSet<usize> = items.iter().map(|x| level_of(x.mode, shift)).collect();
                 let now = if levels.len() == 1 { levels.first().copied() } else { None };
                 let shown = match now {
-                    Some(3) => format!("Only change it ({})", (0..3).map(|i| if (mode >> shift) & (4 >> i) != 0 { ['r', 'w', 'x'][i] } else { '-' }).collect::<String>()),
+                    Some(3) => trf("Only change it ({})", &[&(0..3).map(|i| if (mode >> shift) & (4 >> i) != 0 { ['r', 'w', 'x'][i] } else { '-' }).collect::<String>()]),
                     Some(k) => words[k].to_string(),
-                    None => "Not the same for all".into(),
+                    None => tr("Not the same for all").into(),
                 };
                 egui::ComboBox::from_id_salt(("right", shift)).width(220.0).selected_text(shown).show_ui(ui, |ui| {
                     for (k, w) in words.iter().enumerate() {
@@ -454,11 +456,11 @@ fn props_rights(ui: &mut Ui, t: &Theme, e: &[Entry], rights: &crate::app::Rights
                 });
                 ui.end_row();
             }
-            ui.label(egui::RichText::new("Which group").color(t.dim));
+            ui.label(egui::RichText::new(tr("Which group")).color(t.dim));
             let gids: std::collections::BTreeSet<u32> = items.iter().map(|x| x.gid).collect();
             let gid = (gids.len() == 1).then_some(m.gid);
             let gid_name = gid.map(|g| seen.groups.get(&g).cloned().unwrap_or_else(|| g.to_string()));
-            egui::ComboBox::from_id_salt("group").width(220.0).selected_text(gid_name.unwrap_or_else(|| "Not the same for all".into())).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("group").width(220.0).selected_text(gid_name.unwrap_or_else(|| tr("Not the same for all").into())).show_ui(ui, |ui| {
                 for (g, name) in &seen.mine {
                     if ui.selectable_label(gid == Some(*g), name).clicked() && gid != Some(*g) {
                         change = Some(items.iter().filter(|x| x.gid != *g).map(|x| (x.path.clone(), x.name.clone(), None, Some(*g))).collect());
@@ -470,7 +472,7 @@ fn props_rights(ui: &mut Ui, t: &Theme, e: &[Entry], rights: &crate::app::Rights
         if !any_dir {
             let execs: std::collections::BTreeSet<bool> = items.iter().map(|x| x.mode & 0o100 != 0).collect();
             let mut exec = execs.contains(&true);
-            if ui.add(egui::Checkbox::new(&mut exec, "Can be run as a program").indeterminate(execs.len() > 1)).changed() {
+            if ui.add(egui::Checkbox::new(&mut exec, tr("Can be run as a program")).indeterminate(execs.len() > 1)).changed() {
                 change = Some(
                     items
                         .iter()
@@ -488,8 +490,8 @@ fn props_rights(ui: &mut Ui, t: &Theme, e: &[Entry], rights: &crate::app::Rights
             // rights to all, or was changed with them (#491))
             let folders: Vec<&crate::app::RightsItem> = items.iter().filter(|x| x.is_dir).collect();
             let first = folders.first().map(|x| x.mode).unwrap_or(mode);
-            let names = if folders.len() == 1 { format!("“{}”", folders[0].name) } else { format!("the {} folders", folders.len()) };
-            if ui.button("The same for everything inside").on_hover_text(format!("Everything in {names} gets the rights of {}: files read/change as set (programs stay programs); folders can also be opened", if folders.len() == 1 { "it" } else { "the first" })).clicked() {
+            let tip = if folders.len() == 1 { trf("Everything in “{}” gets its rights: files read/change as set (programs stay programs); folders can also be opened", &[&folders[0].name]) } else { trf("Everything in the {} folders gets the rights of the first: files read/change as set (programs stay programs); folders can also be opened", &[&folders.len()]) };
+            if ui.button(tr("The same for everything inside")).on_hover_text(tip).clicked() {
                 let lv = |shift: u32| level_of(first, shift).min(2);
                 let f = |shift: u32| -> u32 { (match lv(shift) { 0 => 0, 1 => 4, _ => 6 }) << shift };
                 let d = |shift: u32| -> u32 { (match lv(shift) { 0 => 0, 1 => 5, _ => 7 }) << shift };
@@ -526,26 +528,26 @@ fn share_wanted(sh: &Sh, dir: &Path) -> bool {
 
 /// "Send to": the desktop (a link), the drives plugged in (a copy), mail, Bluetooth
 fn send_menu(ui: &mut Ui, sh: &mut Sh, paths: &[PathBuf]) {
-    menu::sub(ui, sh, ic::SEND, "Send to", |ui, sh| {
+    menu::sub(ui, sh, ic::SEND, tr("Send to"), |ui, sh| {
         ui.set_min_width(190.0);
-        let desk = places::user_dir("DESKTOP", "Desktop");
-        if desk.is_dir() && menu::item(ui, sh, ic::DESKTOP, "Desktop (as a link)").clicked() {
+        let desk = places::user_dir("DESKTOP", tr("Desktop"));
+        if desk.is_dir() && menu::item(ui, sh, ic::DESKTOP, tr("Desktop (as a link)")).clicked() {
             sh.act(Action::MakeLinks(paths.to_vec(), desk));
             ui.close();
         }
         let drives: Vec<(String, PathBuf)> = sh.drives.iter().filter(|d| d.removable).filter_map(|d| Some((d.name.clone(), d.mount.clone()?))).collect();
         for (name, at) in drives {
-            if menu::item(ui, sh, ic::DRIVE, &format!("{name} (a copy)")).clicked() {
+            if menu::item(ui, sh, ic::DRIVE, &trf("{} (a copy)", &[&name])).clicked() {
                 sh.act(Action::Transfer { sources: paths.to_vec(), dest: at, moving: false });
                 ui.close();
             }
         }
         let files_only = paths.iter().all(|p| p.is_file());
-        if util::has("xdg-email") && menu::Item::new(ic::MAIL, "Mail…").on(files_only).show(ui, sh).on_disabled_hover_text("Only files can go by mail").clicked() {
+        if util::has("xdg-email") && menu::Item::new(ic::MAIL, tr("Mail…")).on(files_only).show(ui, sh).on_disabled_hover_text(tr("Only files can go by mail")).clicked() {
             sh.act(Action::SendMail(paths.to_vec()));
             ui.close();
         }
-        if ["blueman-sendto", "bluetooth-sendto"].iter().any(|t| util::has(t)) && menu::Item::new(ic::BLUETOOTH, "Bluetooth device…").on(files_only).show(ui, sh).clicked() {
+        if ["blueman-sendto", "bluetooth-sendto"].iter().any(|t| util::has(t)) && menu::Item::new(ic::BLUETOOTH, tr("Bluetooth device…")).on(files_only).show(ui, sh).clicked() {
             sh.act(Action::SendBluetooth(paths.to_vec()));
             ui.close();
         }
@@ -558,7 +560,7 @@ fn highlight_menu(ui: &mut Ui, sh: &mut Sh, paths: &[PathBuf]) {
     let colours: Vec<Option<String>> = paths.iter().map(|p| sh.marks.get(p).and_then(|m| m.colour.clone())).collect();
     let now = colours.first().cloned().flatten().filter(|c| colours.iter().all(|x| x.as_deref() == Some(c.as_str())));
     let any = colours.iter().any(|c| c.is_some());
-    menu::sub(ui, sh, ic::HIGHLIGHT, "Highlight", |ui, sh| {
+    menu::sub(ui, sh, ic::HIGHLIGHT, tr("Highlight"), |ui, sh| {
         // (the colours: four to a line, each in a square as tall as a row)
         menu::lead(ui, sh);
         let all = crate::marks::COLOURS;
@@ -568,19 +570,19 @@ fn highlight_menu(ui: &mut Ui, sh: &mut Sh, paths: &[PathBuf]) {
             let c = Color32::from_rgb(r, g, b);
             let rect = Rect::from_min_size(pos2(left + (k % 4) as f32 * menu::ROW, grid.top() + 2.0 + (k / 4) as f32 * menu::ROW), vec2(menu::ROW, menu::ROW));
             let resp = ui.interact(rect, ui.scope_id().with(("highlight", k)), Sense::click());
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr(name)));
             let over = fade(ui, resp.id.with("hover"), resp.hovered() || resp.has_focus());
             ui.painter().circle_filled(rect.center(), 8.5 + 1.5 * over, c);
             if now.as_deref() == Some(name) {
                 ui.painter().circle_stroke(rect.center(), 12.0, Stroke::new(1.6, sh.theme.text));
             }
-            if resp.on_hover_text(name).clicked() {
+            if resp.on_hover_text(tr(name)).clicked() {
                 sh.act(Action::Highlight(paths.to_vec(), Some(name.to_string())));
                 ui.close();
             }
         }
         menu::sep(ui);
-        if menu::Item::new(ic::CLEAR, "No highlight").on(any).show(ui, sh).clicked() {
+        if menu::Item::new(ic::CLEAR, tr("No highlight")).on(any).show(ui, sh).clicked() {
             sh.act(Action::Highlight(paths.to_vec(), None));
             ui.close();
         }
@@ -608,48 +610,48 @@ fn git_menu(ui: &mut Ui, sh: &mut Sh, dir: &Path, paths: &[PathBuf]) {
     let Some(repo) = sh.repos.of(dir).cloned() else { return };
     let root = repo.root.clone();
     let changed: Vec<PathBuf> = paths.iter().filter(|p| repo.states.contains_key(*p)).cloned().collect();
-    menu::sub(ui, sh, ic::GIT, &format!("Git ({})", repo.branch), |ui, sh| {
+    menu::sub(ui, sh, ic::GIT, &trf("Git ({})", &[&repo.branch]), |ui, sh| {
         ui.set_min_width(200.0);
         if !paths.is_empty() {
             let any = !changed.is_empty();
-            if menu::Item::new(ic::ADD, "Add to the next commit").on(any).show(ui, sh).clicked() {
+            if menu::Item::new(ic::ADD, tr("Add to the next commit")).on(any).show(ui, sh).clicked() {
                 sh.act(Action::Git(root.clone(), crate::git::Cmd::Add(changed.clone())));
                 ui.close();
             }
-            if menu::Item::new(ic::FIND, "Show the changes").on(any).show(ui, sh).clicked() {
+            if menu::Item::new(ic::FIND, tr("Show the changes")).on(any).show(ui, sh).clicked() {
                 let files: Vec<String> = changed.iter().map(|p| util::shell_quote(&p.strip_prefix(&root).unwrap_or(p).to_string_lossy())).collect();
                 sh.act(Action::GitTerminal(root.clone(), format!("--no-pager diff HEAD -- {}", files.join(" "))));
                 ui.close();
             }
-            if menu::item(ui, sh, ic::HISTORY, "History of these").clicked() {
+            if menu::item(ui, sh, ic::HISTORY, tr("History of these")).clicked() {
                 let files: Vec<String> = paths.iter().map(|p| util::shell_quote(&p.strip_prefix(&root).unwrap_or(p).to_string_lossy())).collect();
                 sh.act(Action::GitTerminal(root.clone(), format!("log --stat -n 30 -- {}", files.join(" "))));
                 ui.close();
             }
-            if menu::Item::new(ic::BACK, "Take the changes back…").on(any).danger().show(ui, sh).clicked() {
+            if menu::Item::new(ic::BACK, tr("Take the changes back…")).on(any).danger().show(ui, sh).clicked() {
                 sh.act(Action::GitRestoreAsk(root.clone(), changed.clone()));
                 ui.close();
             }
             menu::sep(ui);
         }
-        if menu::Item::new(ic::COMMIT, "Commit…").on(repo.changed > 0).show(ui, sh).clicked() {
+        if menu::Item::new(ic::COMMIT, tr("Commit…")).on(repo.changed > 0).show(ui, sh).clicked() {
             sh.act(Action::GitCommitAsk(root.clone()));
             ui.close();
         }
-        if menu::item(ui, sh, ic::DOWN, "Pull").clicked() {
+        if menu::item(ui, sh, ic::DOWN, tr("Pull")).clicked() {
             sh.act(Action::Git(root.clone(), crate::git::Cmd::Pull));
             ui.close();
         }
-        if menu::item(ui, sh, ic::UP, "Push").clicked() {
+        if menu::item(ui, sh, ic::UP, tr("Push")).clicked() {
             sh.act(Action::Git(root.clone(), crate::git::Cmd::Push));
             ui.close();
         }
         menu::sep(ui);
-        if menu::item(ui, sh, ic::INFO, "Status").clicked() {
+        if menu::item(ui, sh, ic::INFO, tr("Status")).clicked() {
             sh.act(Action::GitTerminal(root.clone(), "status".into()));
             ui.close();
         }
-        if menu::item(ui, sh, ic::HISTORY, "History").clicked() {
+        if menu::item(ui, sh, ic::HISTORY, tr("History")).clicked() {
             sh.act(Action::GitTerminal(root.clone(), "log --oneline --graph --decorate -n 60".into()));
             ui.close();
         }
@@ -658,7 +660,7 @@ fn git_menu(ui: &mut Ui, sh: &mut Sh, dir: &Path, paths: &[PathBuf]) {
 
 /// "New from a template": the files in ~/Templates (its folders as their own menus)
 fn templates_menu(ui: &mut Ui, sh: &mut Sh, id: PaneId) {
-    let dir = places::user_dir("TEMPLATES", "Templates");
+    let dir = places::user_dir("TEMPLATES", tr("Templates"));
     fn list(d: &Path) -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect()).unwrap_or_default();
         v.sort_by(|a, b| util::natural_cmp(&a.file_name().unwrap_or_default().to_string_lossy(), &b.file_name().unwrap_or_default().to_string_lossy()));
@@ -676,7 +678,7 @@ fn templates_menu(ui: &mut Ui, sh: &mut Sh, id: PaneId) {
                 // go into it (#451))
                 if depth < 3 {
                     menu::sub_of(ui, sh, menu::Item::new(ic::NONE, &name).pic(places::folder_icons(p)), |ui, sh| items(ui, sh, id, p, depth + 1));
-                } else if menu::Item::new(ic::NONE, &format!("{name} (open the folder)")).pic(places::folder_icons(p)).show(ui, sh).clicked() {
+                } else if menu::Item::new(ic::NONE, &trf("{} (open the folder)", &[&name])).pic(places::folder_icons(p)).show(ui, sh).clicked() {
                     sh.act(Action::NewTab(Place::Dir(p.clone())));
                     ui.close();
                 }
@@ -687,11 +689,11 @@ fn templates_menu(ui: &mut Ui, sh: &mut Sh, id: PaneId) {
             }
         }
     }
-    menu::sub(ui, sh, ic::TEMPLATE, "New from a template", |ui, sh| {
+    menu::sub(ui, sh, ic::TEMPLATE, tr("New from a template"), |ui, sh| {
         ui.set_min_width(180.0);
         if list(&dir).is_empty() {
-            menu::note(ui, sh, &format!("No templates yet: files put in {} show here", util::tilde(&dir)));
-            if dir.is_dir() && menu::item(ui, sh, ic::FOLDER_OPEN, "Open the templates folder").clicked() {
+            menu::note(ui, sh, &trf("No templates yet: files put in {} show here", &[&(util::tilde(&dir))]));
+            if dir.is_dir() && menu::item(ui, sh, ic::FOLDER_OPEN, tr("Open the templates folder")).clicked() {
                 sh.act(Action::NewTab(Place::Dir(dir.clone())));
                 ui.close();
             }
@@ -712,16 +714,16 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     let paths: Vec<PathBuf> = sel.iter().map(|e| e.path.clone()).collect();
     let one = sel.len() == 1;
     if pane.place == Place::Trash {
-        if menu::item(ui, sh, ic::BACK, "Put back").clicked() {
+        if menu::item(ui, sh, ic::BACK, tr("Put back")).clicked() {
             sh.act(Action::Restore(sel.clone()));
             ui.close();
         }
-        if menu::danger(ui, sh, ic::DELETE, "Delete for good…", "").clicked() {
+        if menu::danger(ui, sh, ic::DELETE, tr("Delete for good…"), "").clicked() {
             sh.act(Action::PurgeAsk(sel.clone()));
             ui.close();
         }
         menu::sep(ui);
-        if menu::item(ui, sh, ic::PROPERTIES, "Properties").clicked() {
+        if menu::item(ui, sh, ic::PROPERTIES, tr("Properties")).clicked() {
             sh.act(Action::Properties(sel));
             ui.close();
         }
@@ -733,7 +735,7 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     let folder = one && sel[0].is_dir;
 
     // opening it
-    if menu::item_keys(ui, sh, ic::OPEN, "Open", "open").clicked() {
+    if menu::item_keys(ui, sh, ic::OPEN, tr("Open"), "open").clicked() {
         sh.act(Action::Open(id, sel.clone()));
         ui.close();
     }
@@ -742,7 +744,7 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         (m.apps.clone(), m.mime.clone(), m.targets.clone())
     };
     if !mime_type.is_empty() {
-        menu::sub(ui, sh, ic::OPEN_WITH, "Open with", |ui, sh| {
+        menu::sub(ui, sh, ic::OPEN_WITH, tr("Open with"), |ui, sh| {
             ui.set_min_width(190.0);
             for a in &apps {
                 if menu::Item::new(ic::NONE, &a.name).pic(vec![a.icon.clone(), "application-x-executable".into()]).show(ui, sh).clicked() {
@@ -751,63 +753,63 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
                 }
             }
             menu::sep(ui);
-            if menu::item(ui, sh, ic::OPEN_WITH, "Another app…").clicked() {
+            if menu::item(ui, sh, ic::OPEN_WITH, tr("Another app…")).clicked() {
                 sh.act(Action::OpenWithAsk(paths.clone(), mime_type.clone()));
                 ui.close();
             }
         });
     }
-    if folder && menu::item(ui, sh, ic::TAB, "Open in a new tab").clicked() {
+    if folder && menu::item(ui, sh, ic::TAB, tr("Open in a new tab")).clicked() {
         sh.act(Action::NewTab(Place::Dir(paths[0].clone())));
         ui.close();
     }
-    if one && sel[0].kind == Kind::Archive && !sel[0].is_dir && menu::item(ui, sh, ic::FOLDER_OPEN, "Open as a folder").clicked() {
+    if one && sel[0].kind == Kind::Archive && !sel[0].is_dir && menu::item(ui, sh, ic::FOLDER_OPEN, tr("Open as a folder")).clicked() {
         sh.act(Action::OpenArchive(id, paths[0].clone()));
         ui.close();
     }
-    if one && mixed && menu::item(ui, sh, ic::FOLDER_OPEN, "Open the folder it's in").clicked() {
+    if one && mixed && menu::item(ui, sh, ic::FOLDER_OPEN, tr("Open the folder it's in")).clicked() {
         sh.act(Action::Reveal(id, paths[0].clone()));
         ui.close();
     }
-    if one && sel[0].exec && !sel[0].is_dir && menu::item(ui, sh, ic::RUN, "Run").clicked() {
+    if one && sel[0].exec && !sel[0].is_dir && menu::item(ui, sh, ic::RUN, tr("Run")).clicked() {
         sh.act(Action::Run(paths[0].clone()));
         ui.close();
     }
-    if one && menu::item_keys(ui, sh, ic::LOOK, "Quick look", "look").clicked() {
+    if one && menu::item_keys(ui, sh, ic::LOOK, tr("Quick look"), "look").clicked() {
         sh.act(Action::Look(id));
         ui.close();
     }
 
     // the clipboard
     menu::sep(ui);
-    if menu::item_keys(ui, sh, ic::CUT, "Cut", "cut").clicked() {
+    if menu::item_keys(ui, sh, ic::CUT, tr("Cut"), "cut").clicked() {
         sh.act(Action::Copy(paths.clone(), true));
         ui.close();
     }
-    if menu::item_keys(ui, sh, ic::COPY, "Copy", "copy").clicked() {
+    if menu::item_keys(ui, sh, ic::COPY, tr("Copy"), "copy").clicked() {
         sh.act(Action::Copy(paths.clone(), false));
         ui.close();
     }
-    if folder && menu::item(ui, sh, ic::PASTE, "Paste into it").clicked() {
+    if folder && menu::item(ui, sh, ic::PASTE, tr("Paste into it")).clicked() {
         sh.act(Action::Paste(paths[0].clone()));
         ui.close();
     }
-    if menu::item_keys(ui, sh, ic::PATH, if one { "Copy its path" } else { "Copy their paths" }, "copy_path").clicked() {
+    if menu::item_keys(ui, sh, ic::PATH, if one { tr("Copy its path") } else { tr("Copy their paths") }, "copy_path").clicked() {
         sh.act(Action::CopyText(paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"), crate::app::paths_said(paths.len())));
         ui.close();
     }
 
     // keeping it in order
     menu::sep(ui);
-    if menu::item_keys(ui, sh, ic::RENAME, if one { "Rename" } else { "Rename them…" }, "rename").clicked() {
+    if menu::item_keys(ui, sh, ic::RENAME, if one { tr("Rename") } else { tr("Rename them…") }, "rename").clicked() {
         sh.act(if one { Action::Rename(id, paths[0].clone()) } else { Action::RenameMany(id, paths.clone()) });
         ui.close();
     }
-    if menu::item_keys(ui, sh, ic::DUPLICATE, "Duplicate", "duplicate").clicked() {
+    if menu::item_keys(ui, sh, ic::DUPLICATE, tr("Duplicate"), "duplicate").clicked() {
         sh.act(Action::Duplicate(paths.clone()));
         ui.close();
     }
-    if menu::item_keys(ui, sh, ic::LINK, if one { "Make a link" } else { "Make links" }, "link").on_hover_text("A link to it beside it: opening the link opens it").clicked() {
+    if menu::item_keys(ui, sh, ic::LINK, if one { tr("Make a link") } else { tr("Make links") }, "link").on_hover_text(tr("A link to it beside it: opening the link opens it")).clicked() {
         for (d, group) in crate::app::beside_each(&paths) {
             sh.act(Action::MakeLinks(group, d));
         }
@@ -818,12 +820,12 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         let dest = other.dir().map(Path::to_path_buf);
         let same = dest.as_ref().is_some_and(|d| pane.place.dir() == Some(d.as_path()) || paths.iter().all(|p| p.parent() == Some(d.as_path())));
         let why = match &dest {
-            None => "The other side isn't a folder".to_string(),
-            Some(_) if same => "The other side is this same folder".to_string(),
-            Some(d) => format!("Into {}", util::tilde(d)),
+            None => tr("The other side isn't a folder").to_string(),
+            Some(_) if same => tr("The other side is this same folder").to_string(),
+            Some(d) => trf("Into {}", &[&(util::tilde(d))]),
         };
         let ok = dest.is_some() && !same;
-        for (words, cmd, moving) in [("Copy to the other side…", "copy_over", false), ("Move to the other side…", "move_over", true)] {
+        for (words, cmd, moving) in [(tr("Copy to the other side…"), "copy_over", false), (tr("Move to the other side…"), "move_over", true)] {
             let b = menu::Item::new(if moving { ic::MOVE } else { ic::COPY }, words).keys(sh, cmd).on(ok).show(ui, sh);
             let b = if ok { b.on_hover_text(&why) } else { b.on_disabled_hover_text(&why) };
             if b.clicked() {
@@ -833,11 +835,11 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         }
     }
     send_menu(ui, sh, &paths);
-    if menu::danger(ui, sh, ic::TRASH, "Move to the trash", "trash").clicked() {
+    if menu::danger(ui, sh, ic::TRASH, tr("Move to the trash"), "trash").clicked() {
         sh.act(Action::Trash(paths.clone()));
         ui.close();
     }
-    if menu::danger(ui, sh, ic::DELETE, "Delete for good…", "delete").clicked() {
+    if menu::danger(ui, sh, ic::DELETE, tr("Delete for good…"), "delete").clicked() {
         sh.act(Action::DeleteAsk(paths.clone()));
         ui.close();
     }
@@ -846,7 +848,7 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     menu::sep(ui);
     let edits = convert::edits_for(&sel);
     if !edits.is_empty() {
-        menu::sub(ui, sh, ic::EDIT, "Edit", |ui, sh| {
+        menu::sub(ui, sh, ic::EDIT, tr("Edit"), |ui, sh| {
             menu::bare(ui);
             for t in &edits {
                 if target_button(ui, sh, t) {
@@ -863,7 +865,7 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     let conv: Vec<&Target> = targets.iter().filter(|t| t.how != How::Pack).collect();
     let pack: Vec<&Target> = targets.iter().filter(|t| t.how == How::Pack).collect();
     if !conv.is_empty() {
-        menu::sub(ui, sh, ic::CONVERT, "Convert to", |ui, sh| {
+        menu::sub(ui, sh, ic::CONVERT, tr("Convert to"), |ui, sh| {
             menu::bare(ui);
             ui.set_min_width(150.0);
             let mut last = None;
@@ -883,19 +885,19 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         });
     }
     if sel.iter().all(|e| e.is_dir) {
-        menu::sub(ui, sh, ic::CONVERT, "Convert what is inside", |ui, sh| {
+        menu::sub(ui, sh, ic::CONVERT, tr("Convert what is inside"), |ui, sh| {
             menu::bare(ui);
             let found = sh.inside_of(&paths, ui.ctx()).cloned();
             match found {
-                None => menu::note(ui, sh, "Looking inside…"),
-                Some((f, capped)) if f.is_empty() => menu::note(ui, sh, if capped { "Nothing to convert in the first 20 000 files (there are more)" } else { "Nothing inside to convert" }),
+                None => menu::note(ui, sh, tr("Looking inside…")),
+                Some((f, capped)) if f.is_empty() => menu::note(ui, sh, if capped { tr("Nothing to convert in the first 20 000 files (there are more)") } else { tr("Nothing inside to convert") }),
                 Some((f, capped)) => {
                     // (looked through only so far: the counts are "at least" (#133))
                     if capped {
-                        menu::note(ui, sh, "Counted in the first 20 000 files: there are more");
+                        menu::note(ui, sh, tr("Counted in the first 20 000 files: there are more"));
                     }
                     for (kind, n, exts) in &f {
-                        menu::sub(ui, sh, ic::NONE, &format!("{}{} to", if capped { "at least " } else { "" }, kind_words(*kind, *n)), |ui, sh| {
+                        menu::sub(ui, sh, ic::NONE, &trf(if capped { "At least {} to" } else { "{} to" }, &[&kind_words(*kind, *n)]), |ui, sh| {
                             menu::bare(ui);
                             ui.set_min_width(130.0);
                             for t in convert::targets_of_kind(*kind, exts).iter().filter(|t| *kind == Kind::Video || t.group != convert::Group::Audio || *kind == Kind::Audio) {
@@ -907,7 +909,7 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
                         });
                     }
                     menu::sep(ui);
-                    if menu::check(ui, sh, sh.settings.rest, "Bring the other files along").clicked() {
+                    if menu::check(ui, sh, sh.settings.rest, tr("Bring the other files along")).clicked() {
                         sh.settings.rest = !sh.settings.rest;
                         sh.act(Action::Save);
                     }
@@ -917,7 +919,7 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         });
     }
     if !pack.is_empty() {
-        menu::sub(ui, sh, ic::COMPRESS, "Compress to", |ui, sh| {
+        menu::sub(ui, sh, ic::COMPRESS, tr("Compress to"), |ui, sh| {
             menu::bare(ui);
             ui.set_min_width(130.0);
             for t in &pack {
@@ -930,13 +932,13 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
             quality_menu(ui, sh);
         });
     }
-    if sel.iter().all(|e| e.kind == Kind::Archive && !e.is_dir) && menu::item(ui, sh, ic::EXTRACT, "Extract here").clicked() {
+    if sel.iter().all(|e| e.kind == Kind::Archive && !e.is_dir) && menu::item(ui, sh, ic::EXTRACT, tr("Extract here")).clicked() {
         sh.act(Action::Extract(paths.clone(), dir.clone()));
         ui.close();
     }
     // (fonts: into your fonts folder, for the apps; not shown when they're all there already)
     if sel.iter().all(|e| !e.is_dir && crate::fonts::is_font(&e.path)) && !sel.iter().all(|e| crate::fonts::installed(&e.path)) {
-        if menu::item(ui, sh, ic::FONT, if one { "Install font" } else { "Install fonts" }).clicked() {
+        if menu::item(ui, sh, ic::FONT, if one { tr("Install font") } else { tr("Install fonts") }).clicked() {
             sh.act(Action::InstallFonts(paths.clone()));
             ui.close();
         }
@@ -954,7 +956,7 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     menu::sep(ui);
     highlight_menu(ui, sh, &paths);
     let all_starred = paths.iter().all(|p| crate::recent::is_starred(&sh.stars, p));
-    if menu::item(ui, sh, if all_starred { ic::UNSTAR } else { ic::STAR }, if all_starred { "Unstar" } else { "Star" }).clicked() {
+    if menu::item(ui, sh, if all_starred { ic::UNSTAR } else { ic::STAR }, if all_starred { tr("Unstar") } else { tr("Star") }).clicked() {
         sh.act(Action::Star(paths.clone(), !all_starred));
         ui.close();
     }
@@ -963,7 +965,7 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         let all: std::collections::HashSet<&PathBuf> = sh.collected.iter().collect();
         paths.iter().all(|p| all.contains(p))
     };
-    if menu::item_keys(ui, sh, if inside { ic::UNCOLLECT } else { ic::ADD }, if inside { "Take out of the collection" } else { "Put in the collection" }, "collect").on_hover_text("Files from different folders put together, to copy or compress them in one go. They stay where they are").clicked() {
+    if menu::item_keys(ui, sh, if inside { ic::UNCOLLECT } else { ic::ADD }, if inside { tr("Take out of the collection") } else { tr("Put in the collection") }, "collect").on_hover_text(tr("Files from different folders put together, to copy or compress them in one go. They stay where they are")).clicked() {
         sh.act(Action::Collect(paths.clone(), !inside));
         ui.close();
     }
@@ -971,19 +973,19 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     // never shown, so it couldn't be taken out again (#319))
     if folder && !sh.spots.iter().any(|b| b.place == Place::Dir(paths[0].clone())) {
         let marked = sh.bookmarks.iter().any(|b| b.place == Place::Dir(paths[0].clone()));
-        if menu::item(ui, sh, if marked { ic::UNBOOKMARK } else { ic::BOOKMARK }, if marked { "Take out of the side bar" } else { "Add to the side bar" }).clicked() {
+        if menu::item(ui, sh, if marked { ic::UNBOOKMARK } else { ic::BOOKMARK }, if marked { tr("Take out of the side bar") } else { tr("Add to the side bar") }).clicked() {
             sh.act(Action::Bookmark(paths[0].clone(), !marked));
             ui.close();
         }
     }
-    if pane.place == Place::Recent && menu::item(ui, sh, ic::RECENT, "Take out of Recent").clicked() {
+    if pane.place == Place::Recent && menu::item(ui, sh, ic::RECENT, tr("Take out of Recent")).clicked() {
         sh.act(Action::ForgetRecent(paths.clone()));
         ui.close();
     }
 
     // what it is
     menu::sep(ui);
-    if menu::item_keys(ui, sh, ic::PROPERTIES, "Properties", "properties").clicked() {
+    if menu::item_keys(ui, sh, ic::PROPERTIES, tr("Properties"), "properties").clicked() {
         sh.act(Action::Properties(sel));
         ui.close();
     }
@@ -991,11 +993,11 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
 
 /// a folder's own tools, in its menu and in the menu on its empty part: what fills it, its copies
 fn folder_tools(ui: &mut Ui, sh: &mut Sh, id: PaneId, dir: &Path) {
-    if menu::item(ui, sh, ic::FILLS, "What fills it").on_hover_text("A map of what takes the room in this folder, all the way down").clicked() {
+    if menu::item(ui, sh, ic::FILLS, tr("What fills it")).on_hover_text(tr("A map of what takes the room in this folder, all the way down")).clicked() {
         sh.act(Action::WhatFills(id, dir.to_path_buf()));
         ui.close();
     }
-    if menu::item(ui, sh, ic::FIND, "Find copies").on_hover_text("Files that are here more than once, all the way down").clicked() {
+    if menu::item(ui, sh, ic::FIND, tr("Find copies")).on_hover_text(tr("Files that are here more than once, all the way down")).clicked() {
         sh.act(Action::FindCopies(dir.to_path_buf()));
         ui.close();
     }
@@ -1008,13 +1010,13 @@ fn folder_more(ui: &mut Ui, sh: &mut Sh, dir: &Path, here: bool) {
     if !shares && !admin {
         return;
     }
-    menu::sub(ui, sh, ic::MORE, "More", |ui, sh| {
+    menu::sub(ui, sh, ic::MORE, tr("More"), |ui, sh| {
         ui.set_min_width(200.0);
-        if shares && menu::item(ui, sh, ic::SHARE, if sh.shares.iter().any(|s| s.path == dir) { "Sharing…" } else if here { "Share this folder on the network…" } else { "Share on the network…" }).clicked() {
+        if shares && menu::item(ui, sh, ic::SHARE, if sh.shares.iter().any(|s| s.path == dir) { tr("Sharing…") } else if here { tr("Share this folder on the network…") } else { tr("Share on the network…") }).clicked() {
             sh.act(Action::ShareAsk(dir.to_path_buf()));
             ui.close();
         }
-        if admin && menu::item(ui, sh, ic::ADMIN, "Open as administrator").on_hover_text("Asks for the password: the window opened can change anything").clicked() {
+        if admin && menu::item(ui, sh, ic::ADMIN, tr("Open as administrator")).on_hover_text(tr("Asks for the password: the window opened can change anything")).clicked() {
             sh.act(Action::OpenAsAdmin(dir.to_path_buf()));
             ui.close();
         }
@@ -1023,15 +1025,15 @@ fn folder_more(ui: &mut Ui, sh: &mut Sh, dir: &Path, here: bool) {
 
 /// what can be done with all of the collection: in its menu in the side bar and on its empty part
 fn collection_menu(ui: &mut Ui, sh: &mut Sh) {
-    if menu::item(ui, sh, ic::COPY, "Copy all of it to…").clicked() {
+    if menu::item(ui, sh, ic::COPY, tr("Copy all of it to…")).clicked() {
         sh.act(Action::CollectionAsk(false));
         ui.close();
     }
-    if menu::item(ui, sh, ic::COMPRESS, "Compress all of it…").clicked() {
+    if menu::item(ui, sh, ic::COMPRESS, tr("Compress all of it…")).clicked() {
         sh.act(Action::CollectionAsk(true));
         ui.close();
     }
-    if menu::item(ui, sh, ic::CLEAR, "Empty the collection…").clicked() {
+    if menu::item(ui, sh, ic::CLEAR, tr("Empty the collection…")).clicked() {
         sh.act(Action::EmptyCollectionAsk);
         ui.close();
     }
@@ -1044,15 +1046,14 @@ fn collection_said(entries: &[Entry]) -> String {
     let files = entries.len() - dirs;
     let bytes: u64 = entries.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
     let from = entries.iter().filter_map(|e| e.path.parent()).collect::<std::collections::HashSet<_>>().len();
-    let many = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
-    let mut said = Vec::new();
-    if files > 0 {
-        said.push(format!("{} ({})", many(files, "file"), util::size_text(bytes)));
-    }
-    if dirs > 0 {
-        said.push(many(dirs, "folder"));
-    }
-    format!("{} from {}", said.join(" and "), if from == 1 { "one place".to_string() } else { format!("{from} places") })
+    let files_said = trf(if files == 1 { "{} file ({})" } else { "{} files ({})" }, &[&files, &util::size_text(bytes)]);
+    let dirs_said = crate::i18n::count(dirs, "{} folder", "{} folders");
+    let said = match (files > 0, dirs > 0) {
+        (true, true) => trf("{} and {}", &[&files_said, &dirs_said]),
+        (true, false) => files_said,
+        _ => dirs_said,
+    };
+    trf("{} from {}", &[&said, &(if from == 1 { tr("one place").to_string() } else { trf("{} places", &[&from]) })])
 }
 
 /// the menu on the empty part of a folder: new things, the clipboard and picking, how it is
@@ -1060,7 +1061,7 @@ fn collection_said(entries: &[Entry]) -> String {
 fn background_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     ui.set_min_width(230.0);
     if pane.place == Place::Trash {
-        if menu::Item::new(ic::EMPTY, "Empty the trash…").on(!pane.entries.is_empty()).danger().show(ui, sh).clicked() {
+        if menu::Item::new(ic::EMPTY, tr("Empty the trash…")).on(!pane.entries.is_empty()).danger().show(ui, sh).clicked() {
             sh.act(Action::EmptyTrashAsk);
             ui.close();
         }
@@ -1070,11 +1071,11 @@ fn background_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         if pane.place == Place::Collection && !pane.entries.is_empty() {
             collection_menu(ui, sh);
         }
-        if menu::item(ui, sh, ic::SELECT_ALL, "Select everything").clicked() {
+        if menu::item(ui, sh, ic::SELECT_ALL, tr("Select everything")).clicked() {
             pane.select_all();
             ui.close();
         }
-        if pane.place == Place::Recent && menu::Item::new(ic::CLEAR, "Clear Recent…").on(!pane.entries.is_empty()).show(ui, sh).clicked() {
+        if pane.place == Place::Recent && menu::Item::new(ic::CLEAR, tr("Clear Recent…")).on(!pane.entries.is_empty()).show(ui, sh).clicked() {
             sh.act(Action::ClearRecentAsk);
             ui.close();
         }
@@ -1083,11 +1084,11 @@ fn background_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     let Some(dir) = pane.place.dir().map(Path::to_path_buf) else { return };
 
     // new things
-    if menu::item_keys(ui, sh, ic::NEW_FOLDER, "New folder", "new_folder").clicked() {
+    if menu::item_keys(ui, sh, ic::NEW_FOLDER, tr("New folder"), "new_folder").clicked() {
         sh.act(Action::NewFolder(id));
         ui.close();
     }
-    if menu::item(ui, sh, ic::NEW_FILE, "New file").clicked() {
+    if menu::item(ui, sh, ic::NEW_FILE, tr("New file")).clicked() {
         sh.act(Action::NewFile(id));
         ui.close();
     }
@@ -1095,32 +1096,32 @@ fn background_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
 
     // the clipboard and picking
     menu::sep(ui);
-    if menu::item_keys(ui, sh, ic::PASTE, "Paste", "paste").clicked() {
+    if menu::item_keys(ui, sh, ic::PASTE, tr("Paste"), "paste").clicked() {
         sh.act(Action::Paste(dir.clone()));
         ui.close();
     }
-    if menu::item_keys(ui, sh, ic::PATH, "Copy this folder's path", "copy_path").clicked() {
-        sh.act(Action::CopyText(dir.to_string_lossy().into_owned(), "Copied the folder's path".into()));
+    if menu::item_keys(ui, sh, ic::PATH, tr("Copy this folder's path"), "copy_path").clicked() {
+        sh.act(Action::CopyText(dir.to_string_lossy().into_owned(), tr("Copied the folder's path").into()));
         ui.close();
     }
     menu::sep(ui);
-    if menu::item_keys(ui, sh, ic::SELECT_ALL, "Select everything", "select_all").clicked() {
+    if menu::item_keys(ui, sh, ic::SELECT_ALL, tr("Select everything"), "select_all").clicked() {
         pane.select_all();
         ui.close();
     }
-    if menu::item_keys(ui, sh, ic::SELECT, "Select by pattern…", "select_pattern").clicked() {
+    if menu::item_keys(ui, sh, ic::SELECT, tr("Select by pattern…"), "select_pattern").clicked() {
         sh.act(Action::SelectPatternAsk(id));
         ui.close();
     }
-    if menu::item_keys(ui, sh, ic::INVERT, "Invert the selection", "invert").clicked() {
+    if menu::item_keys(ui, sh, ic::INVERT, tr("Invert the selection"), "invert").clicked() {
         sh.act(Action::Invert(id));
         ui.close();
     }
 
     // how it is shown
     menu::sep(ui);
-    menu::sub(ui, sh, ic::SORT, "Sort by", sort_menu);
-    if menu::check(ui, sh, sh.settings.hidden, "Show hidden files").clicked() {
+    menu::sub(ui, sh, ic::SORT, tr("Sort by"), sort_menu);
+    if menu::check(ui, sh, sh.settings.hidden, tr("Show hidden files")).clicked() {
         sh.settings.hidden = !sh.settings.hidden;
         sh.act(Action::Resort);
         ui.close();
@@ -1130,11 +1131,11 @@ fn background_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         let free = sh.folders.get(&dir).is_some_and(|f| f.free);
         // (over 3000 things on show the grid is used: said, not a switch that seems to do nothing (#385))
         let many = pane.shown.len() > 3000;
-        let label = if many && free { "Arrange freely (off while over 3000 show)" } else { "Arrange freely" };
-        if menu::check_if(ui, sh, !many || free, free, label).on_hover_text("Drag the icons anywhere in this folder; they stay where they are put").on_disabled_hover_text("Only in folders of up to 3000 things").clicked() {
+        let label = if many && free { tr("Arrange freely (off while over 3000 show)") } else { tr("Arrange freely") };
+        if menu::check_if(ui, sh, !many || free, free, label).on_hover_text(tr("Drag the icons anywhere in this folder; they stay where they are put")).on_disabled_hover_text(tr("Only in folders of up to 3000 things")).clicked() {
             sh.act(Action::Arrange(dir.clone(), !free));
         }
-        if free && menu::item(ui, sh, ic::GRID, "Line them up again").clicked() {
+        if free && menu::item(ui, sh, ic::GRID, tr("Line them up again")).clicked() {
             sh.act(Action::LineUp(dir.clone()));
             ui.close();
         }
@@ -1142,7 +1143,7 @@ fn background_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
 
     // its tools
     menu::sep(ui);
-    if menu::item_keys(ui, sh, ic::TERMINAL, "Open a terminal here", "terminal").clicked() {
+    if menu::item_keys(ui, sh, ic::TERMINAL, tr("Open a terminal here"), "terminal").clicked() {
         sh.act(Action::Terminal(dir.clone()));
         ui.close();
     }
@@ -1155,7 +1156,7 @@ fn background_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
 
     // what it is
     menu::sep(ui);
-    if menu::item(ui, sh, ic::PROPERTIES, "Properties").clicked() {
+    if menu::item(ui, sh, ic::PROPERTIES, tr("Properties")).clicked() {
         if let Some(e) = crate::dir::entry_of(&dir) {
             sh.act(Action::Properties(vec![e]));
         }
@@ -1481,7 +1482,7 @@ fn icons_view(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
             }
             item_events(ui, pane, sh, id, i, &e, &resp);
             if e.link && resp.hovered() {
-                resp.on_hover_text(if e.broken { "A link to something that is gone".to_string() } else { format!("A link to {}", std::fs::read_link(&e.path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()) });
+                resp.on_hover_text(if e.broken { tr("A link to something that is gone").to_string() } else { trf("A link to {}", &[&std::fs::read_link(&e.path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()]) });
             } else if pane.mixed() && resp.hovered() {
                 resp.on_hover_text(format!("In {}", e.path.parent().map(util::tilde).unwrap_or_default()));
             }
@@ -1648,7 +1649,7 @@ fn list_view(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     // the headings: a click sorts by one, another click turns it round
     let (head, _) = ui.allocate_exact_size(vec2(avail.x, 26.0), Sense::hover());
     let mut x = head.left() + 6.0;
-    for (by, label, w, right) in [(SortBy::Name, "Name", name_w + 12.0, false), (SortBy::Size, "Size", size_w, true), (SortBy::Modified, if trash { "Deleted" } else if recent { "Opened" } else { "Modified" }, date_w, false), (SortBy::Type, if trash { "Was in" } else if mixed { "In" } else { "Type" }, type_w, false)] {
+    for (by, label, w, right) in [(SortBy::Name, tr("Name"), name_w + 12.0, false), (SortBy::Size, tr("Size"), size_w, true), (SortBy::Modified, if trash { tr("Deleted") } else if recent { tr("Opened") } else { tr("Modified") }, date_w, false), (SortBy::Type, if trash { tr("Was in") } else if mixed { "In" } else { tr("Type") }, type_w, false)] {
         if w <= 0.0 {
             continue;
         }
@@ -1722,7 +1723,7 @@ fn list_view(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
                 line(ui, pos2(name_x, cy), &e.name, 13.0, color, name_w - ico - 10.0, Align2::LEFT_CENTER);
             }
             let mut x = rect.left() + name_w + 12.0;
-            let things = |c: u32| format!("{c} thing{}", if c == 1 { "" } else { "s" });
+            let things = |c: u32| crate::i18n::count(c as usize, "{} thing", "{} things");
             // (a folder: how much it holds all the way down, once it is added up)
             let total = (e.is_dir && !trash && sh.settings.folder_sizes).then(|| sh.sizes.get(&e.path, e.mtime)).flatten();
             let size = match (e.is_dir, total) {
@@ -1736,7 +1737,7 @@ fn list_view(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
             line(ui, pos2(x + 6.0, cy), &util::time_text(if recent && e.used > 0 { e.used / 1000 } else { e.mtime }), 12.5, t.dim, date_w - 8.0, Align2::LEFT_CENTER);
             x += date_w;
             if type_w > 0.0 {
-                let said = if trash { e.origin.as_ref().and_then(|o| o.parent()).map(util::tilde).unwrap_or_default() } else if mixed { e.path.parent().map(util::tilde).unwrap_or_default() } else if e.is_dir { "Folder".to_string() } else { mime::db().describe(&e.mime, &e.name) };
+                let said = if trash { e.origin.as_ref().and_then(|o| o.parent()).map(util::tilde).unwrap_or_default() } else if mixed { e.path.parent().map(util::tilde).unwrap_or_default() } else if e.is_dir { tr("Folder").to_string() } else { mime::db().describe(&e.mime, &e.name) };
                 line(ui, pos2(x + 6.0, cy), &said, 12.5, t.dim, type_w - 10.0, Align2::LEFT_CENTER);
             }
             item_events(ui, pane, sh, id, i, &e, &resp);
@@ -1756,30 +1757,30 @@ fn pane_ui(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         } else if pane.loading {
             String::new()
         } else if pane.search.as_ref().is_some_and(|x| !x.done) || pane.search_due.is_some() {
-            "Looking…".into()
+            tr("Looking…").into()
         } else if let Some(sr) = &pane.search {
             // (some of it couldn't be read: not said as sure (#174))
             let d = crate::search::describe(&pane.filter, &pane.filters).to_lowercase();
             if sr.skipped > 0 {
-                format!("Nothing found that is {d}, but {} folder{} or file{} couldn't be read", sr.skipped, if sr.skipped == 1 { "" } else { "s" }, if sr.skipped == 1 { "" } else { "s" })
+                trf(if sr.skipped == 1 { "Nothing found that is {}, but {} folder or file couldn't be read" } else { "Nothing found that is {}, but {} folders or files couldn't be read" }, &[&d, &sr.skipped])
             } else {
-                format!("Nothing here or in its folders is {d}")
+                trf("Nothing here or in its folders is {}", &[&d])
             }
         } else if !pane.filter.is_empty() || pane.filters.any() {
-            format!("Nothing here is {}", crate::search::describe(&pane.filter, &pane.filters).to_lowercase())
+            trf("Nothing here is {}", &[&(crate::search::describe(&pane.filter, &pane.filters).to_lowercase())])
         } else if pane.place == Place::Trash {
-            "The trash is empty".into()
+            tr("The trash is empty").into()
         } else if pane.place == Place::Recent {
-            "Nothing was opened lately".into()
+            tr("Nothing was opened lately").into()
         } else if pane.place == Place::Starred {
-            "Nothing is starred yet: right-click a file or folder, then Star".into()
+            tr("Nothing is starred yet: right-click a file or folder, then Star").into()
         } else if pane.place == Place::Collection {
             let k = crate::keys::hint(&sh.settings.keys, "collect");
-            format!("Nothing in the collection: right-click files in any folder, then Put in the collection{}", if k.is_empty() { String::new() } else { format!(" ({k})") })
+            trf("Nothing in the collection: right-click files in any folder, then Put in the collection{}", &[&(if k.is_empty() { String::new() } else { format!(" ({k})") })])
         } else if !pane.entries.is_empty() {
-            "Only hidden files here (Ctrl+H shows them)".into()
+            tr("Only hidden files here (Ctrl+H shows them)").into()
         } else {
-            "This folder is empty".into()
+            tr("This folder is empty").into()
         };
         let rect = ui.available_rect_before_wrap();
         let bg = ui.interact(rect, ui.scope_id().with(("empty", id)), Sense::click());
@@ -1820,7 +1821,7 @@ fn path_bar(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId, rect: Rect) {
             st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(end))));
             st.store(ui.ctx(), fid);
         }
-        let resp = ui.put(rect.shrink2(vec2(12.0, 3.0)), egui::TextEdit::singleline(text).id(fid).frame(egui::Frame::NONE).desired_width(rect.width() - 24.0).hint_text("A folder: ~/Music, /mnt/games… (Tab completes, Escape goes back)"));
+        let resp = ui.put(rect.shrink2(vec2(12.0, 3.0)), egui::TextEdit::singleline(text).id(fid).frame(egui::Frame::NONE).desired_width(rect.width() - 24.0).hint_text(tr("A folder: ~/Music, /mnt/games… (Tab completes, Escape goes back)")));
         if resp.changed() {
             pane.completions.clear();
         }
@@ -1851,7 +1852,7 @@ fn path_bar(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId, rect: Rect) {
                         ui.label(egui::RichText::new(format!("{n}/")).size(13.0).color(t.text));
                     }
                     if names.len() > 12 {
-                        ui.label(egui::RichText::new(format!("and {} more", names.len() - 12)).size(12.0).color(t.dim));
+                        ui.label(egui::RichText::new(trf("and {} more", &[&(names.len() - 12)])).size(12.0).color(t.dim));
                     }
                 });
             });
@@ -1871,7 +1872,7 @@ fn path_bar(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId, rect: Rect) {
             let home = util::home();
             let (mut at, rest) = match d.strip_prefix(&home) {
                 Ok(r) if !home.as_os_str().is_empty() => {
-                    steps.push(("Home".into(), Some(home.clone())));
+                    steps.push((tr("Home").into(), Some(home.clone())));
                     (home, r.to_path_buf())
                 }
                 _ => {
@@ -1906,8 +1907,8 @@ fn path_bar(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId, rect: Rect) {
     if from > 0 {
         // (the folders that made way: a click lists them, to go to one)
         let er = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(24.0, rect.height() - 6.0));
-        let more = ui.interact(er, Id::unique(("crumb-more", id)), Sense::click()).on_hover_text("The folders above");
-        more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "The folders above"));
+        let more = ui.interact(er, Id::unique(("crumb-more", id)), Sense::click()).on_hover_text(tr("The folders above"));
+        more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("The folders above")));
         let over = fade(ui, more.id.with("hover"), more.hovered());
         if over > 0.0 {
             ui.painter().rect_filled(er, round(&t, er.height()), alpha(t.text, 0.09 * over));
@@ -1976,7 +1977,7 @@ fn clash_row(ui: &mut Ui, sh: &mut Sh, t: &Theme, i: usize, c: &mut crate::app::
     ui.label(egui::RichText::new(&name).size(13.5).strong());
     let half = (w - 12.0) / 2.0;
     ui.horizontal(|ui| {
-        for (k, (said, e, other)) in [("Coming", &c.from, &c.there), ("There now", &c.there, &c.from)].into_iter().enumerate() {
+        for (k, (said, e, other)) in [(tr("Coming"), &c.from, &c.there), (tr("There now"), &c.there, &c.from)].into_iter().enumerate() {
             if k == 1 {
                 ui.add_space(12.0);
             }
@@ -1988,7 +1989,7 @@ fn clash_row(ui: &mut Ui, sh: &mut Sh, t: &Theme, i: usize, c: &mut crate::app::
             match e {
                 Some(e) => {
                     paint_picture(ui, sh, e, pic, false);
-                    let mut size = if e.is_dir { "Folder".to_string() } else { util::size_text(e.size) };
+                    let mut size = if e.is_dir { tr("Folder").to_string() } else { util::size_text(e.size) };
                     let mut date = util::time_text(e.mtime);
                     if let Some(o) = other {
                         if !e.is_dir && !o.is_dir && e.size != o.size {
@@ -2002,7 +2003,7 @@ fn clash_row(ui: &mut Ui, sh: &mut Sh, t: &Theme, i: usize, c: &mut crate::app::
                     line(ui, pos2(x, r.top() + 47.0), &date, 12.0, t.dim, r.right() - x - 6.0, Align2::LEFT_CENTER);
                 }
                 None => {
-                    line(ui, pos2(x, r.top() + 34.0), "Can't be read", 12.5, t.error, r.right() - x - 6.0, Align2::LEFT_CENTER);
+                    line(ui, pos2(x, r.top() + 34.0), tr("Can't be read"), 12.5, t.error, r.right() - x - 6.0, Align2::LEFT_CENTER);
                 }
             }
         }
@@ -2012,14 +2013,14 @@ fn clash_row(ui: &mut Ui, sh: &mut Sh, t: &Theme, i: usize, c: &mut crate::app::
         Conflict::Skip => 1,
         Conflict::Replace => 2,
     };
-    if let Some(k) = segments(ui, t, Id::unique(("clash", i)), &["Keep both", "Skip", "Replace"], now) {
+    if let Some(k) = segments(ui, t, Id::unique(("clash", i)), &[tr("Keep both"), tr("Skip"), tr("Replace")], now) {
         c.choice = [Conflict::KeepBoth, Conflict::Skip, Conflict::Replace][k];
     }
     let (said, colour) = match c.choice {
-        Conflict::KeepBoth => (format!("The one coming is named “{}”", c.both_name), t.dim),
-        Conflict::Skip => ("The one coming is left where it is".to_string(), t.dim),
-        Conflict::Replace if c.there.as_ref().is_some_and(|e| e.is_dir) => ("The folders are joined: files with the same name are replaced (only once each new one is whole)".to_string(), t.error),
-        Conflict::Replace => ("The one there goes to the trash once the new one is in".to_string(), t.error),
+        Conflict::KeepBoth => (trf("The one coming is named “{}”", &[&c.both_name]), t.dim),
+        Conflict::Skip => (tr("The one coming is left where it is").to_string(), t.dim),
+        Conflict::Replace if c.there.as_ref().is_some_and(|e| e.is_dir) => (tr("The folders are joined: files with the same name are replaced (only once each new one is whole)").to_string(), t.error),
+        Conflict::Replace => (tr("The one there goes to the trash once the new one is in").to_string(), t.error),
     };
     ui.label(egui::RichText::new(said).size(12.0).color(colour));
 }
@@ -2027,12 +2028,12 @@ fn clash_row(ui: &mut Ui, sh: &mut Sh, t: &Theme, i: usize, c: &mut crate::app::
 /// the tab menu's (and the window menu's) way back to closed tabs
 fn closed_tab_items(ui: &mut Ui, sh: &mut Sh) {
     let n = sh.closed;
-    let b = menu::Item::new(ic::BACK, "Open the closed tab again").keys(sh, "reopen_tab").on(n > 0).show(ui, sh);
-    if b.on_disabled_hover_text("No tab was closed in this window").clicked() {
+    let b = menu::Item::new(ic::BACK, tr("Open the closed tab again")).keys(sh, "reopen_tab").on(n > 0).show(ui, sh);
+    if b.on_disabled_hover_text(tr("No tab was closed in this window")).clicked() {
         sh.act(Action::ReopenTab);
         ui.close();
     }
-    if n > 0 && menu::item(ui, sh, ic::CLEAR, &if n == 1 { "Forget the closed tab".to_string() } else { format!("Forget the {n} closed tabs") }).clicked() {
+    if n > 0 && menu::item(ui, sh, ic::CLEAR, &if n == 1 { tr("Forget the closed tab").to_string() } else { trf("Forget the {} closed tabs", &[&n]) }).clicked() {
         sh.act(Action::ForgetClosed);
         ui.close();
     }
@@ -2083,7 +2084,7 @@ fn unfold(ui: &mut Ui, id: Id, k: f32, add: impl FnOnce(&mut Ui)) {
     // (the space after it comes with it)
     ui.add_space(-gap * (1.0 - k));
     if full.is_none() {
-        ui.ctx().request_discard("a part measured as it opens");
+        ui.ctx().request_discard("a part measured as it opens"); // (not words)
     }
 }
 
@@ -2112,7 +2113,7 @@ fn job_card(ui: &mut Ui, t: &Theme, j: &crate::ops::JobRef, more: bool, alone: b
     let (total, done) = (j.total.load(Ordering::Relaxed), j.done.load(Ordering::Relaxed));
     let speed = j.speed();
     let speed_said = speed.map(|v| match unit {
-        Unit::Items => format!("{} items/s", crate::pace::count_text(v.round() as u64)),
+        Unit::Items => trf("{} items/s", &[&(crate::pace::count_text(v.round() as u64))]),
         _ => format!("{}/s", util::size_text(v as u64)),
     });
     // (how far: a bar; with more details, how fast it went along the way, as far as it is)
@@ -2156,7 +2157,7 @@ fn job_card(ui: &mut Ui, t: &Theme, j: &crate::ops::JobRef, more: bool, alone: b
             p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, alpha(t.text, 0.35)));
             let above = y - plot.top() > 20.0;
             if g > 0.6 {
-                line(ui, pos2(plot.right() - 8.0, if above { y - 9.0 } else { y + 10.0 }), &format!("Speed: {said}"), 11.5, t.text, plot.width() - 16.0, Align2::RIGHT_CENTER);
+                line(ui, pos2(plot.right() - 8.0, if above { y - 9.0 } else { y + 10.0 }), &trf("Speed: {}", &[&said]), 11.5, t.text, plot.width() - 16.0, Align2::RIGHT_CENTER);
             }
         }
     }
@@ -2182,12 +2183,12 @@ fn job_card(ui: &mut Ui, t: &Theme, j: &crate::ops::JobRef, more: bool, alone: b
     let graphed = graph && g > 0.5;
     let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
     let first = if paused {
-        "Paused".to_string()
+        tr("Paused").to_string()
     } else {
         match j.left() {
             Some(d) => crate::pace::left_text(d),
             // (not enough to go on yet; where there is no telling how far, nothing is promised)
-            None if f.is_some_and(|f| f < 1.0) || j.ran() < 3.0 => "Working out…".to_string(),
+            None if f.is_some_and(|f| f < 1.0) || j.ran() < 3.0 => tr("Working out…").to_string(),
             None => String::new(),
         }
     };
@@ -2197,17 +2198,17 @@ fn job_card(ui: &mut Ui, t: &Theme, j: &crate::ops::JobRef, more: bool, alone: b
     }
     let mut said: Vec<String> = Vec::new();
     let (items, items_done) = (j.items.load(Ordering::Relaxed), j.items_done.load(Ordering::Relaxed));
-    let many = |n: u64| format!("{} item{}", crate::pace::count_text(n), if n == 1 { "" } else { "s" });
+    let many = |n: u64| trf(if n == 1 { "{} item" } else { "{} items" }, &[&crate::pace::count_text(n)]);
     let size_left = (unit == Unit::Bytes && total > 0).then(|| {
         let left = util::size_text(total.saturating_sub(done));
-        if more { format!("{left} of {}", util::size_text(total)) } else { left }
+        if more { trf("{} of {}", &[&left, &(util::size_text(total))]) } else { left }
     });
     match (items > 0, size_left) {
-        (true, Some(size)) => said.push(format!("{} left ({size})", many(items.saturating_sub(items_done)))),
-        (true, None) => said.push(format!("{} left", many(items.saturating_sub(items_done)))),
-        (false, Some(size)) if items_done > 0 => said.push(format!("{} done, {size} left", many(items_done))),
-        (false, Some(size)) => said.push(format!("{size} left")),
-        (false, None) if items_done > 0 => said.push(format!("{} done", many(items_done))),
+        (true, Some(size)) => said.push(trf("{} left ({})", &[&(many(items.saturating_sub(items_done))), &size])),
+        (true, None) => said.push(trf("{} left", &[&(many(items.saturating_sub(items_done)))])),
+        (false, Some(size)) if items_done > 0 => said.push(trf("{} done, {} left", &[&(many(items_done)), &size])),
+        (false, Some(size)) => said.push(trf("{} left", &[&size])),
+        (false, None) if items_done > 0 => said.push(trf("{} done", &[&(many(items_done))])),
         _ => {}
     }
     let route = j.route.lock().unwrap().clone();
@@ -2216,16 +2217,16 @@ fn job_card(ui: &mut Ui, t: &Theme, j: &crate::ops::JobRef, more: bool, alone: b
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let moving = route.as_ref().is_some_and(|r| r.moving);
             let stops = match (&route, unit) {
-                (Some(_), _) if moving => "Stops the move. What is moved already stays where it went (Undo brings it back); the rest stays where it is, and nothing is left half-moved",
-                (Some(_), _) => "Stops the copy. What is copied already stays (Undo takes it away); the file it is on is not left half-written",
-                (None, Unit::Items) => "Stops deleting. What is deleted already is gone; the rest stays",
-                _ => "Stops it. Nothing half-made is left",
+                (Some(_), _) if moving => tr("Stops the move. What is moved already stays where it went (Undo brings it back); the rest stays where it is, and nothing is left half-moved"),
+                (Some(_), _) => tr("Stops the copy. What is copied already stays (Undo takes it away); the file it is on is not left half-written"),
+                (None, Unit::Items) => tr("Stops deleting. What is deleted already is gone; the rest stays"),
+                _ => tr("Stops it. Nothing half-made is left"),
             };
-            if ui.add(egui::Button::new(egui::RichText::new("Cancel").size(12.5)).min_size(vec2(66.0, 24.0))).on_hover_text(stops).clicked() {
+            if ui.add(egui::Button::new(egui::RichText::new(tr("Cancel")).size(12.5)).min_size(vec2(66.0, 24.0))).on_hover_text(stops).clicked() {
                 j.cancel.store(true, Ordering::Relaxed);
                 j.paused.store(false, Ordering::Relaxed);
             }
-            if ui.add(egui::Button::new(egui::RichText::new(if paused { "Resume" } else { "Pause" }).size(12.5)).min_size(vec2(66.0, 24.0))).on_hover_text(if paused { "Goes on from where it was held" } else { "Holds it where it is, until you let it go on" }).clicked() {
+            if ui.add(egui::Button::new(egui::RichText::new(if paused { tr("Resume") } else { tr("Pause") }).size(12.5)).min_size(vec2(66.0, 24.0))).on_hover_text(if paused { tr("Goes on from where it was held") } else { tr("Holds it where it is, until you let it go on") }).clicked() {
                 j.paused.store(!paused, Ordering::Relaxed);
             }
             let w = ui.available_width();
@@ -2256,22 +2257,22 @@ fn job_card(ui: &mut Ui, t: &Theme, j: &crate::ops::JobRef, more: bool, alone: b
 /// a step of the path, right-clicked: go there, or copy its path or its file address
 fn crumb_menu(ui: &mut Ui, sh: &mut Sh, id: PaneId, name: &str, p: &Path, here: bool) {
     ui.set_min_width(210.0);
-    if !here && menu::item(ui, sh, ic::OPEN, "Open").clicked() {
+    if !here && menu::item(ui, sh, ic::OPEN, tr("Open")).clicked() {
         sh.act(Action::Go(id, Place::Dir(p.to_path_buf())));
         ui.close();
     }
-    if menu::item(ui, sh, ic::TAB, "Open in a new tab").clicked() {
+    if menu::item(ui, sh, ic::TAB, tr("Open in a new tab")).clicked() {
         sh.act(Action::NewTab(Place::Dir(p.to_path_buf())));
         ui.close();
     }
     menu::sep(ui);
-    if menu::item(ui, sh, ic::PATH, "Copy the path").on_hover_text(p.to_string_lossy()).clicked() {
-        sh.act(Action::CopyText(p.to_string_lossy().into_owned(), format!("Copied the path of “{name}”")));
+    if menu::item(ui, sh, ic::PATH, tr("Copy the path")).on_hover_text(p.to_string_lossy()).clicked() {
+        sh.act(Action::CopyText(p.to_string_lossy().into_owned(), trf("Copied the path of “{}”", &[&name])));
         ui.close();
     }
     let uri = util::uri_of(p);
-    if menu::item(ui, sh, ic::LINK, "Copy its file address").on_hover_text(format!("{uri} (for a browser or a document)")).clicked() {
-        sh.act(Action::CopyText(uri, format!("Copied the file address of “{name}”")));
+    if menu::item(ui, sh, ic::LINK, tr("Copy its file address")).on_hover_text(trf("{} (for a browser or a document)", &[&uri])).clicked() {
+        sh.act(Action::CopyText(uri, trf("Copied the file address of “{}”", &[&name])));
         ui.close();
     }
 }
@@ -2340,7 +2341,7 @@ fn tree_ui(ui: &mut Ui, sh: &mut Sh, id: PaneId, here: Option<&Path>, dir: &Path
     }
     let d2 = dir.to_path_buf();
     menu::on(&resp.on_hover_text(util::tilde(dir)), sh, |ui, sh| {
-        if menu::item(ui, sh, ic::TAB, "Open in a new tab").clicked() {
+        if menu::item(ui, sh, ic::TAB, tr("Open in a new tab")).clicked() {
             sh.act(Action::NewTab(Place::Dir(d2.clone())));
             ui.close();
         }
@@ -2360,7 +2361,7 @@ fn tree_ui(ui: &mut Ui, sh: &mut Sh, id: PaneId, here: Option<&Path>, dir: &Path
                 if v.len() > 400 {
                     let more = v.len() - 400 - usize::from(on_way.is_some());
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-                    ui.painter().text(pos2(r.left() + 6.0 + (depth + 1) as f32 * 14.0 + 20.0, r.center().y), Align2::LEFT_CENTER, format!("{more} more folders: open it to see them"), egui::FontId::proportional(12.0), t.dim);
+                    ui.painter().text(pos2(r.left() + 6.0 + (depth + 1) as f32 * 14.0 + 20.0, r.center().y), Align2::LEFT_CENTER, trf("{} more folders: open it to see them", &[&more]), egui::FontId::proportional(12.0), t.dim);
                     if resp.clicked() {
                         sh.act(Action::Go(id, Place::Dir(dir.to_path_buf())));
                     }
@@ -2478,19 +2479,19 @@ fn pick_drives(ui: &mut Ui, t: &Theme, s: &mut crate::settings::Settings, here: 
     let mut rows: Vec<(String, String, String)> = here
         .iter()
         .map(|d| {
-            let kind = if d.removable { "plugged in" } else { "inside the computer" };
-            let about = if d.at.is_empty() { kind.to_string() } else { format!("{kind} · mounted at {}", d.at) };
+            let kind = if d.removable { tr("plugged in") } else { tr("inside the computer") };
+            let about = if d.at.is_empty() { kind.to_string() } else { trf("{} · mounted at {}", &[&kind, &d.at]) };
             (d.id.clone(), d.name.clone(), about)
         })
         .collect();
     for (id, name) in &s.automount_only {
         if !rows.iter().any(|r| &r.0 == id) {
-            rows.push((id.clone(), name.clone(), "not plugged in now".into()));
+            rows.push((id.clone(), name.clone(), tr("not plugged in now").into()));
         }
     }
     ui.indent("pick-drives", |ui| {
         if rows.is_empty() {
-            ui.label(egui::RichText::new("No drives to pick: plug one in and it shows here.").size(12.0).color(t.dim));
+            ui.label(egui::RichText::new(tr("No drives to pick: plug one in and it shows here.")).size(12.0).color(t.dim));
         }
         for (id, name, about) in rows {
             let mut on = s.automount_only.contains_key(&id);
@@ -2507,7 +2508,7 @@ fn pick_drives(ui: &mut Ui, t: &Theme, s: &mut crate::settings::Settings, here: 
             });
         }
         if s.automount && !s.automount_internal && here.iter().any(|d| !d.removable) {
-            ui.label(egui::RichText::new("Drives inside the computer also need \"Mount the computer's other drives at login\".").size(11.5).color(t.dim));
+            ui.label(egui::RichText::new(tr("Drives inside the computer also need \"Mount the computer's other drives at login\".")).size(11.5).color(t.dim));
         }
     });
     ui.add_space(4.0);
@@ -2648,14 +2649,14 @@ fn titled(ui: &mut Ui, t: &Theme, title: &str, about: &str) {
 }
 
 /// Settings' pages, in the list at the left
-pub(crate) const SETTING_PAGES: [&str; 10] = ["Look", "Icons", "Panels", "Files", "Status bar", "Toolbar", "Converting", "Drives", "Menu items", "Keys"];
+pub(crate) const SETTING_PAGES: [&str; 10] = [words!("Look"), words!("Icons"), words!("Panels"), words!("Files"), words!("Status bar"), words!("Toolbar"), words!("Converting"), words!("Drives"), words!("Menu items"), words!("Keys")];
 
 /// Settings (the menu, Ctrl+,): a list of pages at the left, the one picked at the right
 fn settings_page(ui: &mut Ui, sh: &mut Sh) {
     let t = sh.theme.clone();
     let page_id = Id::unique("strata-settings-page");
     let mut page: usize = ui.ctx().data(|d| d.get_temp(page_id)).unwrap_or(0).min(SETTING_PAGES.len() - 1);
-    ui.label(egui::RichText::new("Settings").size(20.0));
+    ui.label(egui::RichText::new(tr("Settings")).size(20.0));
     ui.add_space(4.0);
     // (the same height on every page: the window doesn't jump as pages change)
     let tall = (ui.ctx().content_rect().height() * 0.72).clamp(320.0, 640.0);
@@ -2666,7 +2667,7 @@ fn settings_page(ui: &mut Ui, sh: &mut Sh) {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (i, name) in SETTING_PAGES.iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(vec2(168.0, 34.0), Sense::click());
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, i == page, *name));
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, i == page, tr(name)));
                 if resp.clicked() {
                     page = i;
                 }
@@ -2677,7 +2678,7 @@ fn settings_page(ui: &mut Ui, sh: &mut Sh) {
                 } else if over > 0.0 {
                     ui.painter().rect_filled(r, round(&t, 34.0), alpha(t.text, 0.06 * over));
                 }
-                ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, *name, FontId::proportional(13.5), mix(t.dim, t.text, k.max(over * 0.6)));
+                ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, tr(name), FontId::proportional(13.5), mix(t.dim, t.text, k.max(over * 0.6)));
             }
         });
         ui.add_space(10.0);
@@ -2702,8 +2703,8 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
     let mut acts: Vec<Action> = Vec::new();
     match SETTING_PAGES[page] {
         "Look" => {
-            section(ui, &t, "Colours", |ui| {
-                labelled(ui, "Colours", |ui| {
+            section(ui, &t, tr("Colours"), |ui| {
+                labelled(ui, tr("Colours"), |ui| {
                     egui::ComboBox::from_id_salt("colours").selected_text(s.colours.name()).show_ui(ui, |ui| {
                         for c in Colours::ALL {
                             if ui.selectable_label(s.colours == c, c.name()).clicked() {
@@ -2712,47 +2713,47 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
                         }
                     });
                 });
-                ui.label(egui::RichText::new(format!("Now: {}", t.from)).size(12.0).color(t.dim));
+                ui.label(egui::RichText::new(trf("Now: {}", &[&t.from])).size(12.0).color(t.dim));
             });
-            section(ui, &t, "Corners", |ui| {
-                titled(ui, &t, "Roundness", "How round rows, buttons, cards, menus and windows like this one are");
+            section(ui, &t, tr("Corners"), |ui| {
+                titled(ui, &t, tr("Roundness"), tr("How round rows, buttons, cards, menus and windows like this one are"));
                 if let Some(shell) = &t.shell {
-                    if let Some(i) = segments(ui, &t, Id::unique("set-round"), &["Follow Monolith", "Strata's own"], if s.round_follow { 0 } else { 1 }) {
+                    if let Some(i) = segments(ui, &t, Id::unique("set-round"), &[tr("Follow Monolith"), tr("Strata's own")], if s.round_follow { 0 } else { 1 }) {
                         // (its own starts at the roundness it has now: nothing jumps, then it is yours to change)
                         acts.push(Action::Corners(i == 0, if i == 1 { t.radius.min(crate::theme::ROUND_MAX).round() } else { s.roundness }));
                     }
                     if s.round_follow {
-                        let now = if shell.radius < 0.5 { format!("Now: square, as Monolith's {} style", shell.style) } else { format!("Now: Monolith's Roundness {} in its {} style", shell.setting, shell.style) };
+                        let now = if shell.radius < 0.5 { trf("Now: square, as Monolith's {} style", &[&shell.style]) } else { trf("Now: Monolith's Roundness {} in its {} style", &[&shell.setting, &shell.style]) };
                         ui.label(egui::RichText::new(now).size(12.0).color(t.dim));
                     }
                 }
                 if t.shell.is_none() || !s.round_follow {
                     let mut v = s.roundness;
-                    let said = if v < 0.5 { "Square".to_string() } else if v > crate::theme::ROUND_MAX - 0.5 { "Fully round".to_string() } else { format!("{v:.0}") };
-                    if slide(ui, &t, Id::unique("set-round-own"), "Roundness", &mut v, crate::theme::ROUND_MAX, &said) {
+                    let said = if v < 0.5 { tr("Square").to_string() } else if v > crate::theme::ROUND_MAX - 0.5 { tr("Fully round").to_string() } else { format!("{v:.0}") };
+                    if slide(ui, &t, Id::unique("set-round-own"), tr("Roundness"), &mut v, crate::theme::ROUND_MAX, &said) {
                         acts.push(Action::Corners(s.round_follow, v));
                     }
                 }
             });
-            section(ui, &t, "Folders", |ui| {
-                titled(ui, &t, "Show folders as", "How the files in a folder are laid out");
+            section(ui, &t, tr("Folders"), |ui| {
+                titled(ui, &t, tr("Show folders as"), tr("How the files in a folder are laid out"));
                 let now = match s.view { View::Icons => 0, View::List => 1, View::Compact => 2 };
-                if let Some(i) = segments(ui, &t, Id::unique("set-view"), &["Icons", "A list", "Compact"], now) {
+                if let Some(i) = segments(ui, &t, Id::unique("set-view"), &[tr("Icons"), tr("A list"), tr("Compact")], now) {
                     s.view = [View::Icons, View::List, View::Compact][i];
                     acts.push(Action::Save);
                 }
                 ui.add_space(2.0);
-                if switch(ui, &t, &mut s.per_folder, "Each folder remembers its own view", "Icons or a list, the size and the order, as last shown in it (the one above is for the rest)", true)
-                    | switch(ui, &t, &mut s.previews, "Previews", if sh.presenting { "Pictures and videos show what is in them (never in this window: it is for presenting)" } else { "Pictures and videos show what is in them" }, true)
+                if switch(ui, &t, &mut s.per_folder, tr("Each folder remembers its own view"), tr("Icons or a list, the size and the order, as last shown in it (the one above is for the rest)"), true)
+                    | switch(ui, &t, &mut s.previews, tr("Previews"), if sh.presenting { tr("Pictures and videos show what is in them (never in this window: it is for presenting)") } else { tr("Pictures and videos show what is in them") }, true)
                 {
                     acts.push(Action::Save);
                 }
-                if ui.button("Open a window for presenting").on_hover_text("For when others see your screen: starts in your home folder, not your last tabs, and shows no previews. This window and your settings stay as they are").clicked() {
+                if ui.button(tr("Open a window for presenting")).on_hover_text(tr("For when others see your screen: starts in your home folder, not your last tabs, and shows no previews. This window and your settings stay as they are")).clicked() {
                     acts.push(Action::Present);
                 }
             });
-            section(ui, &t, "Dates", |ui| {
-                titled(ui, &t, "How dates are written", "In the list, the details panel and the status bar");
+            section(ui, &t, tr("Dates"), |ui| {
+                titled(ui, &t, tr("How dates are written"), tr("In the list, the details panel and the status bar"));
                 let now = crate::util::now();
                 let shown: Vec<String> = (0..4u8).map(|k| {
                     let was = crate::util::DATE_STYLE.swap(k, Ordering::Relaxed);
@@ -2760,7 +2761,7 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
                     crate::util::DATE_STYLE.store(was, Ordering::Relaxed);
                     x
                 }).collect();
-                for (k, kind) in ["Short", "ISO", "Long", "Your language's"].iter().enumerate() {
+                for (k, kind) in [tr("Short"), "ISO", tr("Long"), tr("Your language's")].iter().enumerate() {
                     if ui.radio(s.date_style.min(3) as usize == k, format!("{kind}:  {}", shown[k])).clicked() {
                         s.date_style = k as u8;
                         acts.push(Action::Save);
@@ -2769,64 +2770,64 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
             });
         }
         "Icons" => {
-            section(ui, &t, "Theme colour", |ui| {
+            section(ui, &t, tr("Theme colour"), |ui| {
                 let mut on = s.icon_tint > 0;
-                if switch(ui, &t, &mut on, "Icons in the theme's colour", "Folder and file icons take the theme's accent colour, their shading kept. Off: your icon set's own colours", true) {
+                if switch(ui, &t, &mut on, tr("Icons in the theme's colour"), tr("Folder and file icons take the theme's accent colour, their shading kept. Off: your icon set's own colours"), true) {
                     s.icon_tint = if on { 2 } else { 0 };
                     acts.push(Action::Save);
                 }
                 if on {
-                    titled(ui, &t, "Which icons", "Only folders, or every folder and file");
-                    if let Some(i) = segments(ui, &t, Id::unique("set-tint"), &["Folders", "Folders and files"], (s.icon_tint.clamp(1, 2) - 1) as usize) {
+                    titled(ui, &t, tr("Which icons"), tr("Only folders, or every folder and file"));
+                    if let Some(i) = segments(ui, &t, Id::unique("set-tint"), &[tr("Folders"), tr("Folders and files")], (s.icon_tint.clamp(1, 2) - 1) as usize) {
                         s.icon_tint = i as u8 + 1;
                         acts.push(Action::Save);
                     }
                 }
                 ui.add_space(2.0);
-                ui.label(egui::RichText::new("A colour you give a file (right-click → Highlight) is used for it either way.").size(12.0).color(t.dim));
+                ui.label(egui::RichText::new(tr("A colour you give a file (right-click → Highlight) is used for it either way.")).size(12.0).color(t.dim));
             });
-            section(ui, &t, "Icon set", |ui| {
-                labelled(ui, "Icons from", |ui| {
+            section(ui, &t, tr("Icon set"), |ui| {
+                labelled(ui, tr("Icons from"), |ui| {
                     ui.label(egui::RichText::new(&sh.icons.theme).color(t.dim));
                 });
-                ui.label(egui::RichText::new("The icon set your desktop is set to use.").size(12.0).color(t.dim));
+                ui.label(egui::RichText::new(tr("The icon set your desktop is set to use.")).size(12.0).color(t.dim));
             });
         }
         "Panels" => {
-            section(ui, &t, "Around the files", |ui| {
-                if switch(ui, &t, &mut s.sidebar_shown, &format!("Side bar{}", paren(&crate::keys::hint(&s.keys, "sidebar"))), "Places, bookmarks and drives", true)
-                    | switch(ui, &t, &mut s.side_tree, "Folder tree in the side bar", "A Folders part under the places: every folder, opened one inside another", true)
-                    | switch(ui, &t, &mut s.info, &format!("Details panel{}", paren(&crate::keys::hint(&s.keys, "details"))), "What is selected, at the right", true)
+            section(ui, &t, tr("Around the files"), |ui| {
+                if switch(ui, &t, &mut s.sidebar_shown, &trf("Side bar{}", &[&(paren(&crate::keys::hint(&s.keys, "sidebar")))]), tr("Places, bookmarks and drives"), true)
+                    | switch(ui, &t, &mut s.side_tree, tr("Folder tree in the side bar"), tr("A Folders part under the places: every folder, opened one inside another"), true)
+                    | switch(ui, &t, &mut s.info, &trf("Details panel{}", &[&(paren(&crate::keys::hint(&s.keys, "details")))]), tr("What is selected, at the right"), true)
                 {
                     acts.push(Action::Save);
                 }
             });
-            section(ui, &t, "Starting", |ui| {
-                if switch(ui, &t, &mut s.restore_tabs, "Open the tabs from last time", "Starting Strata on its own opens the folders that were open when it closed", true) {
+            section(ui, &t, tr("Starting"), |ui| {
+                if switch(ui, &t, &mut s.restore_tabs, tr("Open the tabs from last time"), tr("Starting Strata on its own opens the folders that were open when it closed"), true) {
                     acts.push(Action::Save);
                 }
             });
         }
         "Files" => {
-            section(ui, &t, "Other apps", |ui| {
+            section(ui, &t, tr("Other apps"), |ui| {
                 let id = Id::unique("set-chooser");
                 // (on or off, what to say, and whether some of it isn't there)
                 let (mut on, mut said, mut part): (bool, String, bool) = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_else(|| {
                     let m = crate::chosen::missing();
                     (crate::chosen::is_on(), m.clone().unwrap_or_default(), m.is_some())
                 });
-                let mut set = switch(ui, &t, &mut on, "Apps open and save files in Strata", "The window a browser asks in where to save a download, or which file to send, is Strata. If it can't open, the usual one does. Sets Firefox and its family to use it too", true);
+                let mut set = switch(ui, &t, &mut on, tr("Apps open and save files in Strata"), tr("The window a browser asks in where to save a download, or which file to send, is Strata. If it can't open, the usual one does. Sets Firefox and its family to use it too"), true);
                 if !said.is_empty() {
                     ui.label(egui::RichText::new(&said).size(12.0).color(if part { t.error } else { t.accent }));
                 }
                 // (set up in part only: not shown as just on (#821))
-                set |= part && on && ui.button("Set up the rest").clicked();
+                set |= part && on && ui.button(tr("Set up the rest")).clicked();
                 if set {
                     let r = crate::chosen::set(on);
                     part = r.is_err();
                     said = match r {
-                        Ok(more) if more.is_empty() => "From your next login (a browser: once it's started again)".into(),
-                        Ok(more) => format!("From your next login (a browser: once it's started again). {more}"),
+                        Ok(more) if more.is_empty() => tr("From your next login (a browser: once it's started again)").into(),
+                        Ok(more) => trf("From your next login (a browser: once it's started again). {}", &[&more]),
                         Err(e) => e,
                     };
                     on = crate::chosen::is_on();
@@ -2834,8 +2835,8 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
                 }
                 ui.ctx().data_mut(|d| d.insert_temp(id, (on, said, part)));
             });
-            section(ui, &t, "Order", |ui| {
-                labelled(ui, "Sort by", |ui| {
+            section(ui, &t, tr("Order"), |ui| {
+                labelled(ui, tr("Sort by"), |ui| {
                     egui::ComboBox::from_id_salt("sort").selected_text(s.sort.name()).show_ui(ui, |ui| {
                         for by in SortBy::ALL {
                             if ui.selectable_label(s.sort == by, by.name()).clicked() {
@@ -2845,44 +2846,44 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
                         }
                     });
                 });
-                if switch(ui, &t, &mut s.descending, "Backwards", "Z to A, biggest or newest first", true)
-                    | switch(ui, &t, &mut s.folders_first, "Folders first", "Folders before files, whatever the order", true)
-                    | switch(ui, &t, &mut s.hidden, "Show hidden files", "The ones whose names start with a dot (Ctrl+H)", true)
+                if switch(ui, &t, &mut s.descending, tr("Backwards"), tr("Z to A, biggest or newest first"), true)
+                    | switch(ui, &t, &mut s.folders_first, tr("Folders first"), tr("Folders before files, whatever the order"), true)
+                    | switch(ui, &t, &mut s.hidden, tr("Show hidden files"), tr("The ones whose names start with a dot (Ctrl+H)"), true)
                 {
                     acts.push(Action::Resort);
                 }
             });
-            section(ui, &t, "Opening and finding", |ui| {
-                if switch(ui, &t, &mut s.single_click, "One click opens", "Instead of two", true)
-                    | switch(ui, &t, &mut s.deep_search, "Search the folders inside too", "Ctrl+F finds what is in the folders below as well, not only in the one open", true)
-                    | switch(ui, &t, &mut s.folder_sizes, "Folder sizes in the list", "How much each folder holds, all the way down (added up in the background)", true)
-                    | switch(ui, &t, &mut s.archives_as_folders, "Open archives like folders", "A zip, 7z or tar opens inside Strata, to look in and drag files out of. Off: in the app set for it", true)
+            section(ui, &t, tr("Opening and finding"), |ui| {
+                if switch(ui, &t, &mut s.single_click, tr("One click opens"), tr("Instead of two"), true)
+                    | switch(ui, &t, &mut s.deep_search, tr("Search the folders inside too"), tr("Ctrl+F finds what is in the folders below as well, not only in the one open"), true)
+                    | switch(ui, &t, &mut s.folder_sizes, tr("Folder sizes in the list"), tr("How much each folder holds, all the way down (added up in the background)"), true)
+                    | switch(ui, &t, &mut s.archives_as_folders, tr("Open archives like folders"), tr("A zip, 7z or tar opens inside Strata, to look in and drag files out of. Off: in the app set for it"), true)
                 {
                     acts.push(Action::Save);
                 }
             });
-            section(ui, &t, "Quick look (Space)", |ui| {
-                if switch(ui, &t, &mut s.look_checker, "Checks behind see-through pictures", "Shows which parts of a PNG or WebP are see-through (B in the quick look)", true)
-                    | switch(ui, &t, &mut s.look_keep_zoom, "Keep the zoom from photo to photo", "The arrows show the next one as close up as the last. Off: each one fits in", true)
+            section(ui, &t, tr("Quick look (Space)"), |ui| {
+                if switch(ui, &t, &mut s.look_checker, tr("Checks behind see-through pictures"), tr("Shows which parts of a PNG or WebP are see-through (B in the quick look)"), true)
+                    | switch(ui, &t, &mut s.look_keep_zoom, tr("Keep the zoom from photo to photo"), tr("The arrows show the next one as close up as the last. Off: each one fits in"), true)
                 {
                     acts.push(Action::Save);
                 }
             });
         }
         "Status bar" => {
-            section(ui, &t, "Shown at the bottom", |ui| {
-                if switch(ui, &t, &mut s.status_size, "Size", "Of what is selected", true)
-                    | switch(ui, &t, &mut s.status_bytes, "The size in bytes too", "1.2 MB (1 234 567 bytes)", s.status_size)
-                    | switch(ui, &t, &mut s.status_type, "Type", "What kind of file it is", true)
-                    | switch(ui, &t, &mut s.status_date, "Date", "When it was changed", true)
+            section(ui, &t, tr("Shown at the bottom"), |ui| {
+                if switch(ui, &t, &mut s.status_size, tr("Size"), tr("Of what is selected"), true)
+                    | switch(ui, &t, &mut s.status_bytes, tr("The size in bytes too"), tr("1.2 MB (1 234 567 bytes)"), s.status_size)
+                    | switch(ui, &t, &mut s.status_type, tr("Type"), tr("What kind of file it is"), true)
+                    | switch(ui, &t, &mut s.status_date, tr("Date"), tr("When it was changed"), true)
                 {
                     acts.push(Action::Save);
                 }
             });
         }
         "Toolbar" => {
-            section(ui, &t, "Buttons", |ui| {
-                ui.label(egui::RichText::new("The buttons beside the path (going places at the left, the rest at the right). The arrows change their order.").size(12.0).color(t.dim));
+            section(ui, &t, tr("Buttons"), |ui| {
+                ui.label(egui::RichText::new(tr("The buttons beside the path (going places at the left, the rest at the right). The arrows change their order.")).size(12.0).color(t.dim));
                 let mut order: Vec<&str> = s.tools.iter().filter_map(|x| crate::settings::TOOLS.iter().find(|(k, _)| k == x).map(|(k, _)| *k)).collect();
                 for (k, _) in crate::settings::TOOLS {
                     if !order.contains(&k) {
@@ -2891,7 +2892,7 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
                 }
                 let mut changed: Option<Vec<String>> = None;
                 for key in order.iter() {
-                    let label = crate::settings::TOOLS.iter().find(|(k, _)| k == key).map(|(_, l)| *l).unwrap_or(key);
+                    let label = crate::settings::TOOLS.iter().find(|(k, _)| k == key).map(|(_, l)| tr(l)).unwrap_or(key);
                     let mut on = s.tools.iter().any(|x| x == key);
                     ui.horizontal(|ui| {
                         if ui.checkbox(&mut on, label).changed() {
@@ -2920,61 +2921,61 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
                     s.tools = v;
                     acts.push(Action::Save);
                 }
-                if ui.button("As they were").clicked() {
+                if ui.button(tr("As they were")).clicked() {
                     s.tools = crate::settings::TOOLS_SHOWN.iter().map(|x| x.to_string()).collect();
                     acts.push(Action::Save);
                 }
             });
         }
         "Converting" => {
-            section(ui, &t, "Converting files", |ui| {
-                titled(ui, &t, "Quality", "Pictures, sound and videos converted from the right-click menu");
-                if let Some(q) = segments(ui, &t, Id::unique("set-quality"), &["Smaller files", "Balanced", "Best"], s.quality as usize) {
+            section(ui, &t, tr("Converting files"), |ui| {
+                titled(ui, &t, tr("Quality"), tr("Pictures, sound and videos converted from the right-click menu"));
+                if let Some(q) = segments(ui, &t, Id::unique("set-quality"), &[tr("Smaller files"), tr("Balanced"), tr("Best")], s.quality as usize) {
                     s.quality = q as u8;
                     acts.push(Action::Save);
                 }
                 ui.add_space(2.0);
-                if switch(ui, &t, &mut s.rest, "Bring the other files along", "Converting what is inside a folder: the files that aren't converted are copied too", true) {
+                if switch(ui, &t, &mut s.rest, tr("Bring the other files along"), tr("Converting what is inside a folder: the files that aren't converted are copied too"), true) {
                     acts.push(Action::Save);
                 }
             });
         }
         "Drives" => {
             let ok = sh.udisks.unwrap_or(false);
-            section(ui, &t, "Mounting", |ui| {
+            section(ui, &t, tr("Mounting"), |ui| {
                 if !ok {
-                    ui.label(egui::RichText::new("Mounting needs udisks (udisks2), which isn't here.").color(t.error).size(12.5));
+                    ui.label(egui::RichText::new(tr("Mounting needs udisks (udisks2), which isn't here.")).color(t.error).size(12.5));
                 }
-                if switch(ui, &t, &mut s.automount, "Mount drives when they're plugged in", "USB sticks, memory cards and other drives, as they come, and the ones in already when you log in", ok)
-                    | switch(ui, &t, &mut s.automount_internal, "Mount the computer's other drives at login", "The drives inside it that aren't mounted yet. Asks for your password", ok)
+                if switch(ui, &t, &mut s.automount, tr("Mount drives when they're plugged in"), tr("USB sticks, memory cards and other drives, as they come, and the ones in already when you log in"), ok)
+                    | switch(ui, &t, &mut s.automount_internal, tr("Mount the computer's other drives at login"), tr("The drives inside it that aren't mounted yet. Asks for your password"), ok)
                 {
                     acts.push(Action::Automount);
                 }
-                if switch(ui, &t, &mut s.automount_pick, "Only the drives I pick", "The others are left for you to mount", ok && (s.automount || s.automount_internal)) {
+                if switch(ui, &t, &mut s.automount_pick, tr("Only the drives I pick"), tr("The others are left for you to mount"), ok && (s.automount || s.automount_internal)) {
                     acts.push(Action::Save);
                 }
                 if ok && s.automount_pick && (s.automount || s.automount_internal) {
                     pick_drives(ui, &t, s, &sh.pickable, &mut acts);
                 }
             });
-            section(ui, &t, "When one is plugged in", |ui| {
-                if switch(ui, &t, &mut s.automount_open, "Open a window for each drive plugged in", "Shows what is on it", ok && s.automount)
-                    | switch(ui, &t, &mut s.autorun_photos, "Offer to copy a camera's photos", "A camera, a phone or its memory card: copied into Pictures when you say so", ok && s.automount)
-                    | switch(ui, &t, &mut s.autorun_video, "Play video discs", "A DVD or Blu-ray put in plays in mpv or VLC", ok && s.automount)
-                    | switch(ui, &t, &mut s.autorun_program, "Ask about a drive's own program", "A drive with an autorun program: you are asked before it runs (it never runs on its own)", ok && s.automount)
+            section(ui, &t, tr("When one is plugged in"), |ui| {
+                if switch(ui, &t, &mut s.automount_open, tr("Open a window for each drive plugged in"), tr("Shows what is on it"), ok && s.automount)
+                    | switch(ui, &t, &mut s.autorun_photos, tr("Offer to copy a camera's photos"), tr("A camera, a phone or its memory card: copied into Pictures when you say so"), ok && s.automount)
+                    | switch(ui, &t, &mut s.autorun_video, tr("Play video discs"), tr("A DVD or Blu-ray put in plays in mpv or VLC"), ok && s.automount)
+                    | switch(ui, &t, &mut s.autorun_program, tr("Ask about a drive's own program"), tr("A drive with an autorun program: you are asked before it runs (it never runs on its own)"), ok && s.automount)
                 {
                     acts.push(Action::Save);
                 }
-                ui.label(egui::RichText::new("This goes on while you're logged in, with Strata closed too.").size(12.0).color(t.dim));
+                ui.label(egui::RichText::new(tr("This goes on while you're logged in, with Strata closed too.")).size(12.0).color(t.dim));
             });
         }
         "Menu items" => {
-            section(ui, &t, "Your own menu items", |ui| {
+            section(ui, &t, tr("Your own menu items"), |ui| {
                 customs_editor(ui, &t, &mut sh.customs, &mut sh.editing, &mut acts);
             });
         }
         _ => {
-            section(ui, &t, "Keys", |ui| {
+            section(ui, &t, tr("Keys"), |ui| {
                 keys_editor(ui, &t, &mut sh.settings, &mut sh.recording, &mut acts);
             });
         }
@@ -2991,27 +2992,27 @@ fn paren(k: &str) -> String {
 
 /// Settings → Your own menu items: a name, a command, and what it is for
 fn customs_editor(ui: &mut Ui, t: &Theme, all: &mut Vec<crate::actions::Custom>, editing: &mut Option<usize>, acts: &mut Vec<Action>) {
-    ui.label(egui::RichText::new("They show in the right-click menu of the things they are for. In the command, %f is the file (%F all of them), %d its folder, %n its name (%N all the names).").size(12.0).color(t.dim));
+    ui.label(egui::RichText::new(tr("They show in the right-click menu of the things they are for. In the command, %f is the file (%F all of them), %d its folder, %n its name (%N all the names).")).size(12.0).color(t.dim));
     let mut changed = false;
     let mut remove = None;
     for (i, c) in all.iter_mut().enumerate() {
         if *editing == Some(i) {
             egui::Frame::new().fill(t.bg).corner_radius(round(t, 40.0)).inner_margin(10).show(ui, |ui| {
                 egui::Grid::new(("custom", i)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                    ui.label(egui::RichText::new("Name").color(t.dim));
-                    ui.add(egui::TextEdit::singleline(&mut c.name).hint_text("Make a GIF").desired_width(f32::INFINITY));
+                    ui.label(egui::RichText::new(tr("Name")).color(t.dim));
+                    ui.add(egui::TextEdit::singleline(&mut c.name).hint_text(tr("Make a GIF")).desired_width(f32::INFINITY));
                     ui.end_row();
-                    ui.label(egui::RichText::new("Command").color(t.dim));
+                    ui.label(egui::RichText::new(tr("Command")).color(t.dim));
                     ui.add(egui::TextEdit::singleline(&mut c.command).hint_text("ffmpeg -i %f %n.gif").desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
                     ui.end_row();
-                    ui.label(egui::RichText::new("Names").color(t.dim));
-                    ui.add(egui::TextEdit::singleline(&mut c.patterns).hint_text("*.mp4; *.mkv   (* is any)").desired_width(f32::INFINITY));
+                    ui.label(egui::RichText::new(tr("Names")).color(t.dim));
+                    ui.add(egui::TextEdit::singleline(&mut c.patterns).hint_text(tr("*.mp4; *.mkv   (* is any)")).desired_width(f32::INFINITY));
                     ui.end_row();
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("For").color(t.dim));
+                    ui.label(egui::RichText::new(tr("For")).color(t.dim));
                     // ("Text" takes documents and PDFs too: said (#447))
-                    for (on, w) in [(&mut c.folders, "Folders"), (&mut c.text, "Text and documents"), (&mut c.images, "Pictures"), (&mut c.audio, "Sound"), (&mut c.video, "Videos"), (&mut c.other, "Other files")] {
+                    for (on, w) in [(&mut c.folders, tr("Folders")), (&mut c.text, tr("Text and documents")), (&mut c.images, tr("Pictures")), (&mut c.audio, tr("Sound")), (&mut c.video, tr("Videos")), (&mut c.other, tr("Other files"))] {
                         ui.checkbox(on, w);
                     }
                 });
@@ -3020,7 +3021,7 @@ fn customs_editor(ui: &mut Ui, t: &Theme, all: &mut Vec<crate::actions::Custom>,
                 let whole = !c.name.trim().is_empty() && !c.command.trim().is_empty();
                 let blank = c.name.trim().is_empty() && c.command.trim().is_empty();
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(whole || blank, egui::Button::new("Done")).on_disabled_hover_text("It needs a name and a command").clicked() {
+                    if ui.add_enabled(whole || blank, egui::Button::new(tr("Done"))).on_disabled_hover_text(tr("It needs a name and a command")).clicked() {
                         *editing = None;
                         if blank {
                             remove = Some(i);
@@ -3028,17 +3029,17 @@ fn customs_editor(ui: &mut Ui, t: &Theme, all: &mut Vec<crate::actions::Custom>,
                             changed = true;
                         }
                     }
-                    if ui.add(egui::Button::new(egui::RichText::new("Remove").color(t.error))).clicked() {
+                    if ui.add(egui::Button::new(egui::RichText::new(tr("Remove")).color(t.error))).clicked() {
                         remove = Some(i);
                     }
                 });
             });
         } else {
             ui.horizontal(|ui| {
-                ui.label(if c.name.is_empty() { "(no name)" } else { c.name.as_str() });
+                ui.label(if c.name.is_empty() { tr("(no name)") } else { c.name.as_str() });
                 ui.label(egui::RichText::new(&c.command).size(11.5).color(t.dim).monospace());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Change").clicked() {
+                    if ui.small_button(tr("Change")).clicked() {
                         *editing = Some(i);
                     }
                 });
@@ -3050,7 +3051,7 @@ fn customs_editor(ui: &mut Ui, t: &Theme, all: &mut Vec<crate::actions::Custom>,
         *editing = None;
         changed = true;
     }
-    if ui.button("Add one").clicked() {
+    if ui.button(tr("Add one")).clicked() {
         all.push(crate::actions::Custom { name: String::new(), command: String::new(), ..Default::default() });
         *editing = Some(all.len() - 1);
     }
@@ -3064,7 +3065,7 @@ fn customs_editor(ui: &mut Ui, t: &Theme, all: &mut Vec<crate::actions::Custom>,
 
 /// Settings → Keys: each command's keys; click one, then press the new keys
 fn keys_editor(ui: &mut Ui, t: &Theme, s: &mut crate::settings::Settings, recording: &mut Option<&'static str>, acts: &mut Vec<Action>) {
-    ui.label(egui::RichText::new("Click a command's keys, then press the new ones (Escape: leave them, Backspace: none).").size(12.0).color(t.dim));
+    ui.label(egui::RichText::new(tr("Click a command's keys, then press the new ones (Escape: leave them, Backspace: none).")).size(12.0).color(t.dim));
     // (the keys pressed while one is being set)
     if let Some(name) = *recording {
         let got = ui.input_mut(|i| {
@@ -3097,33 +3098,33 @@ fn keys_editor(ui: &mut Ui, t: &Theme, s: &mut crate::settings::Settings, record
     }
     let clashes = crate::keys::clashes(&s.keys);
     for (keys, a, b) in &clashes {
-        let says = |n: &'static str| -> &'static str { crate::keys::COMMANDS.iter().find(|c| c.0 == n).map(|c| c.1).unwrap_or(n) };
-        ui.label(egui::RichText::new(format!("{keys} is for both “{}” and “{}”: the first one gets it", says(a), says(b))).size(12.0).color(t.error));
+        let says = |n: &'static str| -> &'static str { crate::keys::COMMANDS.iter().find(|c| c.0 == n).map(|c| tr(c.1)).unwrap_or(n) };
+        ui.label(egui::RichText::new(trf("{} is for both “{}” and “{}”: the first one gets it", &[&keys, &(says(a)), &(says(b))])).size(12.0).color(t.error));
     }
     egui::Grid::new("keys").num_columns(2).spacing([14.0, 3.0]).striped(true).show(ui, |ui| {
         for (name, says, _) in crate::keys::COMMANDS {
-            ui.label(*says);
+            ui.label(tr(says));
             let now = crate::keys::keys_text(&s.keys, name);
             let on = *recording == Some(*name);
             ui.horizontal(|ui| {
-                let label = if on { "Press the keys…".to_string() } else if now.is_empty() { "(none)".to_string() } else { now.clone() };
+                let label = if on { tr("Press the keys…").to_string() } else if now.is_empty() { tr("(none)").to_string() } else { now.clone() };
                 if ui.add(egui::Button::new(egui::RichText::new(label).monospace().size(12.0)).selected(on).min_size(vec2(170.0, 0.0))).clicked() {
                     *recording = if on { None } else { Some(*name) };
                 }
-                if s.keys.contains_key(*name) && ui.small_button("↺").on_hover_text("As it was").clicked() {
+                if s.keys.contains_key(*name) && ui.small_button("↺").on_hover_text(tr("As it was")).clicked() {
                     s.keys.remove(*name);
                     acts.push(Action::Save);
                 }
                 // (keys that can't be read: they do nothing, and it says so (#310))
                 let bad = crate::keys::unreadable(&s.keys, name);
                 if !bad.is_empty() {
-                    ui.label(egui::RichText::new(format!("“{}” isn't a key Strata knows", bad.join(", "))).size(12.0).color(t.error));
+                    ui.label(egui::RichText::new(trf("“{}” isn't a key Strata knows", &[&(bad.join(", "))])).size(12.0).color(t.error));
                 }
             });
             ui.end_row();
         }
     });
-    if !s.keys.is_empty() && ui.button("All as they were").clicked() {
+    if !s.keys.is_empty() && ui.button(tr("All as they were")).clicked() {
         s.keys.clear();
         acts.push(Action::Save);
     }
@@ -3146,7 +3147,7 @@ impl App {
             let band = Rect::from_min_size(full.min, vec2(full.width(), 24.0));
             full.min.y += 24.0;
             ui.painter().rect_filled(band, 0.0, self.sh.theme.error);
-            ui.painter().text(band.center(), Align2::CENTER_CENTER, "Administrator: whatever is changed here is changed for everyone", FontId::proportional(12.5), Color32::WHITE);
+            ui.painter().text(band.center(), Align2::CENTER_CENTER, tr("Administrator: whatever is changed here is changed for everyone"), FontId::proportional(12.5), Color32::WHITE);
         }
         let t = self.sh.theme.clone();
         // (the window is the side bar's and the bars' colour; the folders and the details are
@@ -3219,21 +3220,21 @@ impl App {
                 ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
                     let sh = &mut self.sh;
                     let n = sources.len();
-                    menu::title(ui, sh, &if n == 1 { "1 thing dropped".to_string() } else { format!("{n} things dropped") });
-                    if menu::item(ui, sh, ic::MOVE, "Move here").clicked() {
+                    menu::title(ui, sh, &if n == 1 { tr("1 thing dropped").to_string() } else { trf("{} things dropped", &[&n]) });
+                    if menu::item(ui, sh, ic::MOVE, tr("Move here")).clicked() {
                         sh.act(Action::Transfer { sources: sources.clone(), dest: dest.clone(), moving: true });
                         close = true;
                     }
-                    if menu::item(ui, sh, ic::COPY, "Copy here").clicked() {
+                    if menu::item(ui, sh, ic::COPY, tr("Copy here")).clicked() {
                         sh.act(Action::Transfer { sources: sources.clone(), dest: dest.clone(), moving: false });
                         close = true;
                     }
-                    if menu::item(ui, sh, ic::LINK, "Link here").clicked() {
+                    if menu::item(ui, sh, ic::LINK, tr("Link here")).clicked() {
                         sh.act(Action::MakeLinks(sources.clone(), dest.clone()));
                         close = true;
                     }
                     menu::sep(ui);
-                    if menu::item(ui, sh, ic::CLOSE, "Cancel").clicked() {
+                    if menu::item(ui, sh, ic::CLOSE, tr("Cancel")).clicked() {
                         close = true;
                     }
                 });
@@ -3290,7 +3291,7 @@ impl App {
                     match &s.place {
                         // (from an app that lets them only be copied: not taken from it into the
                         // trash (#686))
-                        Place::Trash if sh.drop_moving.take() == Some(false) => sh.act(Action::Toast("That app lets them only be copied: they weren't put in the trash".into())),
+                        Place::Trash if sh.drop_moving.take() == Some(false) => sh.act(Action::Toast(tr("That app lets them only be copied: they weren't put in the trash").into())),
                         Place::Trash => {
                             sh.drop_taken = true;
                             sh.act(Action::Trash(d.0.clone()));
@@ -3309,17 +3310,17 @@ impl App {
                 }
                 menu::on(&resp, sh, |ui, sh| {
                     ui.set_min_width(200.0);
-                    if menu::item(ui, sh, ic::TAB, "Open in a new tab").clicked() {
+                    if menu::item(ui, sh, ic::TAB, tr("Open in a new tab")).clicked() {
                         sh.act(Action::NewTab(s.place.clone()));
                         ui.close();
                     }
                     menu::sep(ui);
-                    if s.place == Place::Trash && menu::Item::new(ic::EMPTY, "Empty the trash…").danger().show(ui, sh).clicked() {
+                    if s.place == Place::Trash && menu::Item::new(ic::EMPTY, tr("Empty the trash…")).danger().show(ui, sh).clicked() {
                         sh.act(Action::EmptyTrashAsk);
                         ui.close();
                     }
                     if let (true, Place::Dir(p)) = (s.bookmark, &s.place) {
-                        if menu::item(ui, sh, ic::UNBOOKMARK, "Take out of the side bar").clicked() {
+                        if menu::item(ui, sh, ic::UNBOOKMARK, tr("Take out of the side bar")).clicked() {
                             sh.act(Action::Bookmark(p.clone(), false));
                             ui.close();
                         }
@@ -3329,7 +3330,7 @@ impl App {
             // (starred things, once there are any)
             if !sh.stars.is_empty() {
                 let on = here == Some(Place::Starred);
-                let resp = side_row(ui, sh, &[], "Starred", on, false);
+                let resp = side_row(ui, sh, &[], tr("Starred"), on, false);
                 // (a star drawn: icon sets seldom have one)
                 let lean = tween(ui.ctx(), resp.id.with("hover"), (resp.hovered() && !on) as u8 as f32, 0.16, OUT_CUBIC);
                 star_shape(ui.painter(), pos2(resp.rect.left() + 20.0 + 3.0 * lean, resp.rect.center().y), 8.0, sh.theme.text, Color32::TRANSPARENT);
@@ -3350,7 +3351,7 @@ impl App {
             // (the collection, once there is something in it)
             if !sh.collected.is_empty() {
                 let on = here == Some(Place::Collection);
-                let resp = side_row(ui, sh, &names(&["folder-documents", "folder-open", "folder"]), &format!("Collection ({})", sh.collected.len()), on, false);
+                let resp = side_row(ui, sh, &names(&["folder-documents", "folder-open", "folder"]), &trf("Collection ({})", &[&(sh.collected.len())]), on, false);
                 if on {
                     here_row = Some(resp.rect);
                 }
@@ -3366,7 +3367,7 @@ impl App {
                 }
                 menu::on(&resp, sh, |ui, sh| {
                     ui.set_min_width(200.0);
-                    if menu::item(ui, sh, ic::TAB, "Open in a new tab").clicked() {
+                    if menu::item(ui, sh, ic::TAB, tr("Open in a new tab")).clicked() {
                         sh.act(Action::NewTab(Place::Collection));
                         ui.close();
                     }
@@ -3379,28 +3380,28 @@ impl App {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new("Searches").size(11.5).color(sh.theme.dim));
+                    ui.label(egui::RichText::new(tr("Searches")).size(11.5).color(sh.theme.dim));
                 });
                 // (the file can't be read: said here, not shown as having none (#883))
                 if let Some(why) = sh.searches_bad.clone() {
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
-                        ui.add(egui::Label::new(egui::RichText::new("They can't be read").size(12.0).color(sh.theme.error)).truncate()).on_hover_text(why);
+                        ui.add(egui::Label::new(egui::RichText::new(tr("They can't be read")).size(12.0).color(sh.theme.error)).truncate()).on_hover_text(why);
                     });
                 }
                 for (i, x) in sh.searches.clone().iter().enumerate() {
                     let resp = side_row(ui, sh, &names(&["edit-find", "system-search", "folder-saved-search"]), &x.name, false, !x.dir.is_dir());
-                    let resp = resp.on_hover_text(format!("{} in {}{}", crate::search::describe(&x.text, &x.filters), util::tilde(&x.dir), if x.below { " and the folders inside" } else { "" }));
+                    let resp = resp.on_hover_text(trf(if x.below { "{} in {} and the folders inside" } else { "{} in {}" }, &[&(crate::search::describe(&x.text, &x.filters)), &(util::tilde(&x.dir))]));
                     if resp.clicked() {
                         sh.act(Action::RunSearch(id, i));
                     }
                     menu::on(&resp, sh, |ui, sh| {
                         ui.set_min_width(190.0);
-                        if menu::item(ui, sh, ic::FIND, "Run it").clicked() {
+                        if menu::item(ui, sh, ic::FIND, tr("Run it")).clicked() {
                             sh.act(Action::RunSearch(id, i));
                             ui.close();
                         }
-                        if menu::item(ui, sh, ic::CLEAR, "Forget this search").clicked() {
+                        if menu::item(ui, sh, ic::CLEAR, tr("Forget this search")).clicked() {
                             sh.act(Action::ForgetSearch(i));
                             ui.close();
                         }
@@ -3412,7 +3413,7 @@ impl App {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new("Folders").size(11.5).color(sh.theme.dim));
+                    ui.label(egui::RichText::new(tr("Folders")).size(11.5).color(sh.theme.dim));
                 });
                 let home = util::home();
                 let here_dir = here.as_ref().and_then(|h| h.dir()).map(Path::to_path_buf);
@@ -3423,7 +3424,7 @@ impl App {
                     }
                     sh.tree.followed = here_dir.clone();
                 }
-                for (root, name, icons) in [(home.clone(), "Home".to_string(), names(&["user-home", "folder-home", "folder"])), (PathBuf::from("/"), "Computer".to_string(), names(&["drive-harddisk-system", "computer", "drive-harddisk", "folder"]))] {
+                for (root, name, icons) in [(home.clone(), tr("Home").to_string(), names(&["user-home", "folder-home", "folder"])), (PathBuf::from("/"), tr("Computer").to_string(), names(&["drive-harddisk-system", "computer", "drive-harddisk", "folder"]))] {
                     tree_ui(ui, sh, id, here_dir.as_deref(), &root, &name, &icons, 0, &mut here_row);
                 }
             }
@@ -3431,7 +3432,7 @@ impl App {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new("Drives").size(11.5).color(sh.theme.dim));
+                    ui.label(egui::RichText::new(tr("Drives")).size(11.5).color(sh.theme.dim));
                 });
             }
             for d in sh.drives.clone() {
@@ -3485,11 +3486,11 @@ impl App {
                 if resp.hovered() {
                     let tip = match &d.mount {
                         Some(m) => match places::space_soon(m, ui.ctx()) {
-                            Some((free, whole)) => format!("{}\n{} free of {}", m.display(), util::size_text(free), util::size_text(whole)),
+                            Some((free, whole)) => trf("{}\n{} free of {}", &[&(m.display()), &(util::size_text(free)), &(util::size_text(whole))]),
                             None => m.display().to_string(),
                         },
-                        None if places::is_phone(&d.device) => "Plugged in: a click opens it (unlock a phone and pick “File transfer” on it)".to_string(),
-                        None => format!("{} (not mounted: a click mounts it)", d.device),
+                        None if places::is_phone(&d.device) => tr("Plugged in: a click opens it (unlock a phone and pick “File transfer” on it)").to_string(),
+                        None => trf("{} (not mounted: a click mounts it)", &[&d.device]),
                     };
                     resp.on_hover_text(tip);
                 }
@@ -3498,7 +3499,7 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                ui.label(egui::RichText::new("Network").size(11.5).color(sh.theme.dim));
+                ui.label(egui::RichText::new(tr("Network")).size(11.5).color(sh.theme.dim));
             });
             for sv in sh.servers.clone() {
                 let active = sv.mount.as_ref().is_some_and(|m| here.as_ref().and_then(|h| h.dir()).is_some_and(|h| h.starts_with(m)));
@@ -3541,34 +3542,34 @@ impl App {
                 menu::on(&resp, sh, |ui, sh| {
                     ui.set_min_width(200.0);
                     if mounted {
-                        if menu::item(ui, sh, ic::EJECT, "Disconnect").clicked() {
+                        if menu::item(ui, sh, ic::EJECT, tr("Disconnect")).clicked() {
                             sh.act(Action::Disconnect(url.clone()));
                             ui.close();
                         }
-                    } else if menu::item(ui, sh, ic::CONNECT, "Connect…").clicked() {
+                    } else if menu::item(ui, sh, ic::CONNECT, tr("Connect…")).clicked() {
                         sh.act(Action::ConnectAsk(url.clone()));
                         ui.close();
                     }
-                    if menu::item(ui, sh, if kept { ic::UNBOOKMARK } else { ic::BOOKMARK }, if kept { "Take out of the side bar" } else { "Keep in the side bar" }).clicked() {
+                    if menu::item(ui, sh, if kept { ic::UNBOOKMARK } else { ic::BOOKMARK }, if kept { tr("Take out of the side bar") } else { tr("Keep in the side bar") }).clicked() {
                         sh.act(Action::KeepServer(url.clone(), !kept));
                         ui.close();
                     }
                 });
             }
-            let add = side_row(ui, sh, &names(&["network-server", "folder-remote", "network-workgroup", "folder"]), "Connect…", false, true);
+            let add = side_row(ui, sh, &names(&["network-server", "folder-remote", "network-workgroup", "folder"]), tr("Connect…"), false, true);
             if add.clicked() {
                 sh.act(Action::ConnectAsk(String::new()));
             }
-            add.on_hover_text("Connect to a server: SFTP (SSH), SMB, FTP or WebDAV");
-            let near = side_row(ui, sh, &names(&["network-workgroup", "network-wired", "network-server", "folder"]), "On the network…", false, true);
+            add.on_hover_text(tr("Connect to a server: SFTP (SSH), SMB, FTP or WebDAV"));
+            let near = side_row(ui, sh, &names(&["network-workgroup", "network-wired", "network-server", "folder"]), tr("On the network…"), false, true);
             if near.clicked() {
                 sh.act(Action::NearbyAsk);
             }
-            near.on_hover_text("The computers and drives nearby that share files");
+            near.on_hover_text(tr("The computers and drives nearby that share files"));
             // Recent: at the bottom
             ui.add_space(10.0);
             let on = here == Some(Place::Recent);
-            let resp = side_row(ui, sh, &names(&["document-open-recent", "folder-recent", "appointment-recent", "folder"]), "Recent", on, false);
+            let resp = side_row(ui, sh, &names(&["document-open-recent", "folder-recent", "appointment-recent", "folder"]), tr("Recent"), on, false);
             if on {
                 here_row = Some(resp.rect);
             }
@@ -3579,7 +3580,7 @@ impl App {
                 sh.act(Action::NewTab(Place::Recent));
             }
             menu::on(&resp, sh, |ui, sh| {
-                if menu::item(ui, sh, ic::CLEAR, "Clear Recent…").clicked() {
+                if menu::item(ui, sh, ic::CLEAR, tr("Clear Recent…")).clicked() {
                     sh.act(Action::ClearRecentAsk);
                     ui.close();
                 }
@@ -3607,27 +3608,27 @@ impl App {
         for tool in tools.iter().filter(|t| nav(t)) {
             match tool.as_str() {
                 "back" => {
-                    if glyph(ui, sh, &["go-previous-symbolic", "go-previous"], &tip(sh, "Back", "back"), !pane.back.is_empty(), false).clicked() {
+                    if glyph(ui, sh, &["go-previous-symbolic", "go-previous"], &tip(sh, tr("Back"), "back"), !pane.back.is_empty(), false).clicked() {
                         sh.act(Action::Back(id));
                     }
                 }
                 "forward" => {
-                    if glyph(ui, sh, &["go-next-symbolic", "go-next"], &tip(sh, "Forward", "forward"), !pane.forward.is_empty(), false).clicked() {
+                    if glyph(ui, sh, &["go-next-symbolic", "go-next"], &tip(sh, tr("Forward"), "forward"), !pane.forward.is_empty(), false).clicked() {
                         sh.act(Action::Forward(id));
                     }
                 }
                 "up" => {
-                    if glyph(ui, sh, &["go-up-symbolic", "go-up"], &tip(sh, "Up a folder", "up"), pane.place.dir().is_some_and(|d| d.parent().is_some()) || pane.place.dir().is_none(), false).clicked() {
+                    if glyph(ui, sh, &["go-up-symbolic", "go-up"], &tip(sh, tr("Up a folder"), "up"), pane.place.dir().is_some_and(|d| d.parent().is_some()) || pane.place.dir().is_none(), false).clicked() {
                         sh.act(Action::Up(id));
                     }
                 }
                 "home" => {
-                    if glyph(ui, sh, &["go-home-symbolic", "user-home-symbolic", "go-home"], &tip(sh, "Home", "home"), true, false).clicked() {
+                    if glyph(ui, sh, &["go-home-symbolic", "user-home-symbolic", "go-home"], &tip(sh, tr("Home"), "home"), true, false).clicked() {
                         sh.act(Action::Go(id, Place::Dir(util::home())));
                     }
                 }
                 _ => {
-                    if glyph(ui, sh, &["view-refresh-symbolic", "view-refresh"], &tip(sh, "Read again", "reload"), true, false).clicked() {
+                    if glyph(ui, sh, &["view-refresh-symbolic", "view-refresh"], &tip(sh, tr("Read again"), "reload"), true, false).clicked() {
                         sh.act(Action::Reload);
                     }
                 }
@@ -3643,7 +3644,7 @@ impl App {
         ui.add_space(6.0);
         if pane.filtering {
             let deep = pane.below.unwrap_or(sh.settings.deep_search) && can_deep;
-            let resp = ui.add(egui::TextEdit::singleline(&mut pane.filter).id(Id::unique(("filter", id))).desired_width(160.0).hint_text(if deep { "Search here and below" } else { "Filter" }));
+            let resp = ui.add(egui::TextEdit::singleline(&mut pane.filter).id(Id::unique(("filter", id))).desired_width(160.0).hint_text(if deep { tr("Search here and below") } else { tr("Filter") }));
             if std::mem::take(&mut pane.focus_filter) {
                 resp.request_focus();
             }
@@ -3674,30 +3675,30 @@ impl App {
                     pane.pick_first = Some(pane.filter.clone());
                 }
             }
-            if can_deep && glyph(ui, sh, &["view-list-tree-symbolic", "folder-open-symbolic", "folder-saved-search-symbolic", "folder"], if deep { "Looking in the folders inside too (click: only this folder)" } else { "Only this folder (click: the folders inside too)" }, true, deep).clicked() {
+            if can_deep && glyph(ui, sh, &["view-list-tree-symbolic", "folder-open-symbolic", "folder-saved-search-symbolic", "folder"], if deep { tr("Looking in the folders inside too (click: only this folder)") } else { tr("Only this folder (click: the folders inside too)") }, true, deep).clicked() {
                 sh.settings.deep_search = !deep;
                 pane.below = None;
                 sh.act(Action::Save);
             }
             // (what kind, how new, how big; and the search kept by name)
             let lit = pane.filters.any();
-            let fb = glyph(ui, sh, &["view-filter-symbolic", "filter-symbolic", "preferences-system-search-symbolic", "edit-find-symbolic"], "Narrow it: kind, date, size", true, lit);
+            let fb = glyph(ui, sh, &["view-filter-symbolic", "filter-symbolic", "preferences-system-search-symbolic", "edit-find-symbolic"], tr("Narrow it: kind, date, size"), true, lit);
             let can_keep = can_deep;
             egui::Popup::menu(&fb).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 ui.set_min_width(460.0);
                 let before = pane.filters;
                 ui.columns(3, |c| {
-                    c[0].label(egui::RichText::new("Kind").strong());
+                    c[0].label(egui::RichText::new(tr("Kind")).strong());
                     for (k, n) in crate::search::KINDS.iter().enumerate() {
-                        c[0].selectable_value(&mut pane.filters.kind, k as u8, *n);
+                        c[0].selectable_value(&mut pane.filters.kind, k as u8, tr(n));
                     }
-                    c[1].label(egui::RichText::new("Changed").strong());
+                    c[1].label(egui::RichText::new(tr("Changed")).strong());
                     for (k, n) in crate::search::WHENS.iter().enumerate() {
-                        c[1].selectable_value(&mut pane.filters.when, k as u8, *n);
+                        c[1].selectable_value(&mut pane.filters.when, k as u8, tr(n));
                     }
-                    c[2].label(egui::RichText::new("Size").strong());
+                    c[2].label(egui::RichText::new(tr("Size")).strong());
                     for (k, n) in crate::search::SIZES.iter().enumerate() {
-                        c[2].selectable_value(&mut pane.filters.size, k as u8, *n);
+                        c[2].selectable_value(&mut pane.filters.size, k as u8, tr(n));
                     }
                 });
                 if pane.filters != before {
@@ -3708,11 +3709,11 @@ impl App {
                 ui.separator();
                 ui.horizontal(|ui| {
                     let any = pane.filters.any() || !pane.filter.trim().is_empty();
-                    if ui.add_enabled(any && can_keep, egui::Button::new("Keep this search…")).on_hover_text("In the side bar, to run again").clicked() {
+                    if ui.add_enabled(any && can_keep, egui::Button::new(tr("Keep this search…"))).on_hover_text(tr("In the side bar, to run again")).clicked() {
                         sh.act(Action::SaveSearchAsk(id));
                         ui.close();
                     }
-                    if ui.add_enabled(any, egui::Button::new("Clear")).clicked() {
+                    if ui.add_enabled(any, egui::Button::new(tr("Clear"))).clicked() {
                         sh.act(Action::ClearSearch(id));
                         ui.close();
                     }
@@ -3723,7 +3724,7 @@ impl App {
         for tool in tools.iter().filter(|t| !nav(t)) {
             match tool.as_str() {
                 "search" => {
-                    if glyph(ui, sh, &["edit-find-symbolic", "system-search-symbolic", "edit-find"], &tip(sh, "Filter what is shown", "find"), true, pane.filtering).clicked() {
+                    if glyph(ui, sh, &["edit-find-symbolic", "system-search-symbolic", "edit-find"], &tip(sh, tr("Filter what is shown"), "find"), true, pane.filtering).clicked() {
                         pane.filtering = !pane.filtering;
                         pane.focus_filter = pane.filtering;
                         if !pane.filtering {
@@ -3735,17 +3736,17 @@ impl App {
                     }
                 }
                 "newfolder" => {
-                    if glyph(ui, sh, &["folder-new-symbolic", "folder-new"], &tip(sh, "New folder", "new_folder"), pane.place.dir().is_some(), false).clicked() {
+                    if glyph(ui, sh, &["folder-new-symbolic", "folder-new"], &tip(sh, tr("New folder"), "new_folder"), pane.place.dir().is_some(), false).clicked() {
                         sh.act(Action::NewFolder(id));
                     }
                 }
                 "newtab" => {
-                    if glyph(ui, sh, &["tab-new-symbolic", "list-add-symbolic", "tab-new"], &tip(sh, "New tab", "new_tab"), true, false).clicked() {
+                    if glyph(ui, sh, &["tab-new-symbolic", "list-add-symbolic", "tab-new"], &tip(sh, tr("New tab"), "new_tab"), true, false).clicked() {
                         sh.act(Action::NewTab(pane.place.clone()));
                     }
                 }
                 "terminal" => {
-                    if glyph(ui, sh, &["utilities-terminal-symbolic", "terminal-symbolic", "utilities-terminal"], &tip(sh, "Open a terminal here", "terminal"), pane.place.dir().is_some(), false).clicked() {
+                    if glyph(ui, sh, &["utilities-terminal-symbolic", "terminal-symbolic", "utilities-terminal"], &tip(sh, tr("Open a terminal here"), "terminal"), pane.place.dir().is_some(), false).clicked() {
                         if let Some(d) = pane.place.dir() {
                             sh.act(Action::Terminal(d.to_path_buf()));
                         }
@@ -3754,9 +3755,9 @@ impl App {
                 "view" => {
                     // (round the three: icons, a list, compact)
                     let (next, names, words): (View, &[&str], &str) = match sh.settings.view {
-                        View::Icons => (View::List, &["view-list-symbolic", "view-list-details-symbolic", "view-list"], "Show as a list"),
-                        View::List => (View::Compact, &["view-list-compact-symbolic", "view-column-symbolic", "view-list-symbolic"], "Show compact"),
-                        View::Compact => (View::Icons, &["view-grid-symbolic", "view-app-grid-symbolic", "view-list-icons-symbolic", "view-grid"], "Show as icons"),
+                        View::Icons => (View::List, &["view-list-symbolic", "view-list-details-symbolic", "view-list"], tr("Show as a list")),
+                        View::List => (View::Compact, &["view-list-compact-symbolic", "view-column-symbolic", "view-list-symbolic"], tr("Show compact")),
+                        View::Compact => (View::Icons, &["view-grid-symbolic", "view-app-grid-symbolic", "view-list-icons-symbolic", "view-grid"], tr("Show as icons")),
                     };
                     let cmd = match next { View::Icons => "icons", View::List => "list", View::Compact => "compact" };
                     if glyph(ui, sh, names, &tip(sh, words, cmd), true, false).clicked() {
@@ -3766,26 +3767,26 @@ impl App {
                     }
                 }
                 "split" => {
-                    if glyph(ui, sh, &["view-dual-symbolic", "view-split-left-right-symbolic", "view-dual"], &tip(sh, "Two folders side by side", "split"), true, split).clicked() {
+                    if glyph(ui, sh, &["view-dual-symbolic", "view-split-left-right-symbolic", "view-dual"], &tip(sh, tr("Two folders side by side"), "split"), true, split).clicked() {
                         sh.act(Action::Split);
                     }
                 }
                 _ => {}
             }
         }
-        let menu = glyph(ui, sh, &["open-menu-symbolic", "application-menu-symbolic", "open-menu"], "Menu", true, false);
+        let menu = glyph(ui, sh, &["open-menu-symbolic", "application-menu-symbolic", "open-menu"], tr("Menu"), true, false);
         let place = pane.place.clone();
         menu::under(&menu, sh, |ui, sh| {
             ui.set_min_width(240.0);
-            if menu::item_keys(ui, sh, ic::TAB, "New tab", "new_tab").clicked() {
+            if menu::item_keys(ui, sh, ic::TAB, tr("New tab"), "new_tab").clicked() {
                 sh.act(Action::NewTab(place.clone()));
                 ui.close();
             }
-            if menu::item_keys(ui, sh, ic::WINDOW, "New window", "new_window").clicked() {
+            if menu::item_keys(ui, sh, ic::WINDOW, tr("New window"), "new_window").clicked() {
                 sh.act(Action::NewWindow);
                 ui.close();
             }
-            let show = menu::item(ui, sh, ic::WINDOW, "New window for presenting").on_hover_text("Starts in your home folder and shows no previews; your tabs and settings stay as they are");
+            let show = menu::item(ui, sh, ic::WINDOW, tr("New window for presenting")).on_hover_text(tr("Starts in your home folder and shows no previews; your tabs and settings stay as they are"));
             if show.clicked() {
                 sh.act(Action::Present);
                 ui.close();
@@ -3793,55 +3794,55 @@ impl App {
             closed_tab_items(ui, sh);
             menu::sep(ui);
             let undo = sh.undo.last().map(|u| u.says());
-            if menu::Item::new(ic::BACK, &undo.clone().unwrap_or_else(|| "Undo".into())).keys(sh, "undo").on(undo.is_some()).show(ui, sh).clicked() {
+            if menu::Item::new(ic::BACK, &undo.clone().unwrap_or_else(|| tr("Undo").into())).keys(sh, "undo").on(undo.is_some()).show(ui, sh).clicked() {
                 sh.act(Action::Undo);
                 ui.close();
             }
             let redo = sh.redo.last().map(|u| u.redo_says());
-            if menu::Item::new(ic::REDO, &redo.clone().unwrap_or_else(|| "Redo".into())).keys(sh, "redo").on(redo.is_some()).show(ui, sh).clicked() {
+            if menu::Item::new(ic::REDO, &redo.clone().unwrap_or_else(|| tr("Redo").into())).keys(sh, "redo").on(redo.is_some()).show(ui, sh).clicked() {
                 sh.act(Action::Redo);
                 ui.close();
             }
             menu::sep(ui);
-            if menu::item_keys(ui, sh, ic::SELECT, "Select by pattern…", "select_pattern").clicked() {
+            if menu::item_keys(ui, sh, ic::SELECT, tr("Select by pattern…"), "select_pattern").clicked() {
                 sh.act(Action::SelectPatternAsk(id));
                 ui.close();
             }
-            if menu::item_keys(ui, sh, ic::INVERT, "Invert the selection", "invert").clicked() {
+            if menu::item_keys(ui, sh, ic::INVERT, tr("Invert the selection"), "invert").clicked() {
                 sh.act(Action::Invert(id));
                 ui.close();
             }
             menu::sep(ui);
-            menu::sub(ui, sh, ic::SORT, "Sort by", sort_menu);
-            if menu::check(ui, sh, sh.settings.hidden, "Show hidden files").clicked() {
+            menu::sub(ui, sh, ic::SORT, tr("Sort by"), sort_menu);
+            if menu::check(ui, sh, sh.settings.hidden, tr("Show hidden files")).clicked() {
                 sh.settings.hidden = !sh.settings.hidden;
                 sh.act(Action::Resort);
             }
             // (side by side: the two compared; only read, nothing changed)
             if split {
                 let (on, inside) = compare;
-                if menu::check(ui, sh, on, "Compare the two sides").on_hover_text("Marks what is only on one side, or has another size. Nothing is changed").clicked() {
+                if menu::check(ui, sh, on, tr("Compare the two sides")).on_hover_text(tr("Marks what is only on one side, or has another size. Nothing is changed")).clicked() {
                     sh.act(Action::Compare(!on, inside));
                 }
-                if menu::check_if(ui, sh, on, inside, "…and look inside same-size files").on_hover_text("Reads both to find the ones that differ inside (slower)").clicked() {
+                if menu::check_if(ui, sh, on, inside, tr("…and look inside same-size files")).on_hover_text(tr("Reads both to find the ones that differ inside (slower)")).clicked() {
                     sh.act(Action::Compare(on, !inside));
                 }
             }
             menu::sep(ui);
-            if menu::item(ui, sh, ic::NETWORK, "Computers on the network…").clicked() {
+            if menu::item(ui, sh, ic::NETWORK, tr("Computers on the network…")).clicked() {
                 sh.act(Action::NearbyAsk);
                 ui.close();
             }
-            if menu::Item::new(ic::EMPTY, "Empty the trash…").danger().show(ui, sh).clicked() {
+            if menu::Item::new(ic::EMPTY, tr("Empty the trash…")).danger().show(ui, sh).clicked() {
                 sh.act(Action::EmptyTrashAsk);
                 ui.close();
             }
             menu::sep(ui);
-            if menu::item_keys(ui, sh, ic::SETTINGS, "Settings", "settings").clicked() {
+            if menu::item_keys(ui, sh, ic::SETTINGS, tr("Settings"), "settings").clicked() {
                 sh.act(Action::Settings);
                 ui.close();
             }
-            if menu::item(ui, sh, ic::ABOUT, "About Strata").clicked() {
+            if menu::item(ui, sh, ic::ABOUT, tr("About Strata")).clicked() {
                 sh.act(Action::About);
                 ui.close();
             }
@@ -3957,26 +3958,26 @@ impl App {
             let sh = &mut self.sh;
             menu::on(&resp, sh, |ui, sh| {
                 ui.set_min_width(240.0);
-                if menu::item(ui, sh, ic::PIN, if pinned { "Unpin the tab" } else { "Pin the tab" }).on_hover_text(if pinned { "" } else { "Kept at the front, without a close button" }).clicked() {
+                if menu::item(ui, sh, ic::PIN, if pinned { tr("Unpin the tab") } else { tr("Pin the tab") }).on_hover_text(if pinned { "" } else { tr("Kept at the front, without a close button") }).clicked() {
                     sh.act(Action::Pin(i, !pinned));
                     ui.close();
                 }
                 let first = if pinned { 0 } else { pins };
                 let last = if pinned { pins.saturating_sub(1) } else { n - 1 };
-                if menu::Item::new(ic::LEFT, "Move to the left").on(i > first).show(ui, sh).clicked() {
+                if menu::Item::new(ic::LEFT, tr("Move to the left")).on(i > first).show(ui, sh).clicked() {
                     sh.act(Action::MoveTab(i, i - 1));
                     ui.close();
                 }
-                if menu::Item::new(ic::RIGHT, "Move to the right").on(i < last).show(ui, sh).clicked() {
+                if menu::Item::new(ic::RIGHT, tr("Move to the right")).on(i < last).show(ui, sh).clicked() {
                     sh.act(Action::MoveTab(i, i + 1));
                     ui.close();
                 }
-                if menu::Item::new(ic::WINDOW, "Open in a new window").on(dest.is_some()).show(ui, sh).on_disabled_hover_text("Only a folder can").clicked() {
+                if menu::Item::new(ic::WINDOW, tr("Open in a new window")).on(dest.is_some()).show(ui, sh).on_disabled_hover_text(tr("Only a folder can")).clicked() {
                     sh.act(Action::TabWindow(i));
                     ui.close();
                 }
                 menu::sep(ui);
-                if menu::item_keys(ui, sh, ic::CLOSE, "Close the tab", "close_tab").clicked() {
+                if menu::item_keys(ui, sh, ic::CLOSE, tr("Close the tab"), "close_tab").clicked() {
                     sh.act(Action::CloseTab(i));
                     ui.close();
                 }
@@ -4008,7 +4009,7 @@ impl App {
         }
         let plus = Rect::from_min_size(pos2(area.left() + (total - slide).min(area.width()) + 2.0, rect.top() + 2.0), vec2(30.0, rect.height() - 6.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(plus).layout(Layout::left_to_right(Align::Center)));
-        if glyph(&mut child, &mut self.sh, &["tab-new-symbolic", "list-add-symbolic", "list-add"], "New tab (Ctrl+T)", true, false).clicked() {
+        if glyph(&mut child, &mut self.sh, &["tab-new-symbolic", "list-add-symbolic", "list-add"], tr("New tab (Ctrl+T)"), true, false).clicked() {
             let id = self.active();
             let place = self.pane(id).map(|p| p.place.clone()).unwrap_or(Place::Dir(util::home()));
             self.sh.act(Action::NewTab(place));
@@ -4016,7 +4017,7 @@ impl App {
         // (every tab in a list, to find one by its name or folder)
         let at = Rect::from_min_size(pos2(rect.right() - 8.0 - 30.0, rect.top() + 2.0), vec2(30.0, rect.height() - 6.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)));
-        let tip = format!("All the tabs ({})", hint(&self.sh, "find_tab"));
+        let tip = trf("All the tabs ({})", &[&(hint(&self.sh, "find_tab"))]);
         let open = self.sh.tab_list;
         let list = glyph(&mut child, &mut self.sh, &["view-list-symbolic", "view-more-symbolic", "open-menu-symbolic"], &tip, true, open);
         if list.clicked() {
@@ -4047,7 +4048,7 @@ impl App {
         let area = egui::Area::new(Id::unique("tab-list")).order(egui::Order::Foreground).fixed_pos(pos2(button.right() - w, button.bottom() + 4.0)).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(w - 14.0);
-                let field = ui.add(egui::TextEdit::singleline(&mut self.sh.tab_find).hint_text("Find a tab: its name or folder").desired_width(f32::INFINITY));
+                let field = ui.add(egui::TextEdit::singleline(&mut self.sh.tab_find).hint_text(tr("Find a tab: its name or folder")).desired_width(f32::INFINITY));
                 if !field.has_focus() && !ui.input(|i| i.pointer.any_down()) {
                     field.request_focus();
                 }
@@ -4069,7 +4070,7 @@ impl App {
                 }
                 ui.add_space(4.0);
                 if found.is_empty() {
-                    ui.label(egui::RichText::new("No tab has that in its name or folder").color(t.dim));
+                    ui.label(egui::RichText::new(tr("No tab has that in its name or folder")).color(t.dim));
                 }
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     for (k, (i, title, path, pinned)) in found.iter().enumerate() {
@@ -4083,7 +4084,7 @@ impl App {
                             resp.scroll_to_me(None);
                         }
                         let front = *i == self.tab;
-                        let name = if *pinned { format!("{title}  · pinned") } else { title.clone() };
+                        let name = if *pinned { trf("{}  · pinned", &[&title]) } else { title.clone() };
                         line(ui, pos2(r.left() + 10.0, r.top() + 13.0), &name, 13.0, if front { t.accent } else { t.text }, r.width() - 20.0, Align2::LEFT_CENTER);
                         line(ui, pos2(r.left() + 10.0, r.top() + 29.0), path, 11.5, t.dim, r.width() - 20.0, Align2::LEFT_CENTER);
                         if resp.clicked() {
@@ -4153,7 +4154,7 @@ impl App {
                     let mut parts: Vec<(String, Color32)> = Vec::new();
                     if let Some((done, total, finished)) = check.filter(|_| inside) {
                         if !finished {
-                            parts.push((format!("looking inside {done} of {total}…"), t.dim));
+                            parts.push((trf("looking inside {} of {}…", &[&done, &total]), t.dim));
                         }
                     }
                     let counts: Vec<(usize, crate::compare::Diff)> = [crate::compare::Diff::Unsure, crate::compare::Diff::Inside, crate::compare::Diff::Size, crate::compare::Diff::Only].into_iter().map(|d| (pane.diffs.values().filter(|x| **x == d).count(), d)).filter(|x| x.0 > 0).collect();
@@ -4163,7 +4164,7 @@ impl App {
                         parts.push((if narrow { k.to_string() } else { format!("{k} {}", d.said()) }, diff_colour(&t, *d)));
                     }
                     if parts.is_empty() {
-                        parts.push((if narrow { "same".into() } else { "the same names and sizes".into() }, t.dim));
+                        parts.push((if narrow { tr("same").into() } else { tr("the same names and sizes").into() }, t.dim));
                     }
                     if narrow && !counts.is_empty() || !unread.is_empty() {
                         let mut tip = counts.iter().map(|(k, d)| format!("{k} {}", d.said())).collect::<Vec<_>>().join(", ");
@@ -4189,19 +4190,19 @@ impl App {
                 r.min.y += 32.0;
                 let mut child = ui.new_child(UiBuilder::new().id_salt(("chips", tab, p)).max_rect(head.shrink2(vec2(8.0, 2.0))).layout(Layout::left_to_right(Align::Center)));
                 child.spacing_mut().item_spacing.x = 6.0;
-                child.label(egui::RichText::new("Only:").size(12.5).color(t.dim));
+                child.label(egui::RichText::new(tr("Only:")).size(12.5).color(t.dim));
                 for (which, said) in pane.filters.said() {
                     let b = child.add(egui::Button::new(egui::RichText::new(format!("{said}  ×")).size(12.5)).corner_radius(round(&t, 24.0)).fill(alpha(t.accent, if t.dark { 0.28 } else { 0.18 })));
-                    if b.on_hover_text("Take this off").clicked() {
+                    if b.on_hover_text(tr("Take this off")).clicked() {
                         pane.filters = pane.filters.without(which);
                         let s = sh.settings.clone();
                         pane.refilter(&s);
                     }
                 }
-                if child.button(egui::RichText::new("Clear").size(12.5)).on_hover_text("The name typed and these, all taken off").clicked() {
+                if child.button(egui::RichText::new(tr("Clear")).size(12.5)).on_hover_text(tr("The name typed and these, all taken off")).clicked() {
                     sh.act(Action::ClearSearch((tab, p)));
                 }
-                if pane.place.dir().is_some() && child.button(egui::RichText::new("Keep this search…").size(12.5)).clicked() {
+                if pane.place.dir().is_some() && child.button(egui::RichText::new(tr("Keep this search…")).size(12.5)).clicked() {
                     sh.act(Action::SaveSearchAsk((tab, p)));
                 }
             }
@@ -4229,15 +4230,15 @@ impl App {
                     k
                 });
                 let gone = gone - away;
-                if away > 0 && left.button(egui::RichText::new(format!("{away} can't be reached")).size(12.5).color(t.error)).on_hover_text("Still in the collection: click to look again").clicked() {
+                if away > 0 && left.button(egui::RichText::new(trf("{} can't be reached", &[&away])).size(12.5).color(t.error)).on_hover_text(tr("Still in the collection: click to look again")).clicked() {
                     sh.act(Action::Reload);
                 }
-                if gone > 0 && left.button(egui::RichText::new(format!("{gone} no longer there  ×")).size(12.5).color(t.error)).on_hover_text("Moved or deleted by another app: take them out of the collection").clicked() {
+                if gone > 0 && left.button(egui::RichText::new(trf("{} no longer there  ×", &[&gone])).size(12.5).color(t.error)).on_hover_text(tr("Moved or deleted by another app: take them out of the collection")).clicked() {
                     sh.act(Action::CollectionTidy);
                 }
                 let mut right = ui.new_child(UiBuilder::new().id_salt(("gathered-do", tab, p)).max_rect(row(if two { 1.0 } else { 0.0 })).layout(if two { Layout::left_to_right(Align::Center) } else { Layout::right_to_left(Align::Center) }));
                 right.spacing_mut().item_spacing.x = 6.0;
-                let mut does = vec![("Copy to…", Action::CollectionAsk(false), some), ("Compress…", Action::CollectionAsk(true), some), ("Empty…", Action::EmptyCollectionAsk, true)];
+                let mut does = vec![(tr("Copy to…"), Action::CollectionAsk(false), some), (tr("Compress…"), Action::CollectionAsk(true), some), (tr("Empty…"), Action::EmptyCollectionAsk, true)];
                 if !two {
                     does.reverse();
                 }
@@ -4285,7 +4286,7 @@ impl App {
         // (the line between the two: after them, so it is the one clicked there)
         if n == 2 {
             let line = Rect::from_min_max(pos2(rect.left() + left_w, rect.top()), pos2(rect.left() + left_w + gap, rect.bottom()));
-            let grip = ui.interact(line, Id::unique(("split-line", tab)), Sense::click_and_drag()).on_hover_text("Drag to make one side wider; double-click: half and half");
+            let grip = ui.interact(line, Id::unique(("split-line", tab)), Sense::click_and_drag()).on_hover_text(tr("Drag to make one side wider; double-click: half and half"));
             if grip.dragged() {
                 if let Some(x) = grip.interact_pointer_pos().map(|p| p.x) {
                     self.tabs[tab].split = ((x - rect.left() - gap / 2.0) / (rect.width() - gap)).clamp(0.2, 0.8);
@@ -4311,9 +4312,9 @@ impl App {
             return Some((said.clone(), true));
         }
         if pk.ask.save && crate::chooser::runs(&pk.name) {
-            return Some(("This is a program: only open it later if you trust where it's from".into(), false));
+            return Some((tr("This is a program: only open it later if you trust where it's from").into(), false));
         }
-        pk.by.as_ref().map(|by| (format!("For {by}"), false))
+        pk.by.as_ref().map(|by| (trf("For {}", &[&by]), false))
     }
 
     /// (narrow: the name over the buttons, or they would lie on each other)
@@ -4392,14 +4393,14 @@ impl App {
         let mut cancel = false;
         let mut folder = false;
         let over = pk.replace.is_some();
-        let (word, fill, ink) = if over { ("Replace", t.error, t.bg) } else { (pk.ask.accept.as_str(), t.accent, t.on_accent) };
+        let (word, fill, ink) = if over { (tr("Replace"), t.error, t.bg) } else { (pk.ask.accept.as_str(), t.accent, t.on_accent) };
         if row.add(egui::Button::new(egui::RichText::new(word).color(ink)).fill(fill).min_size(vec2(90.0, 30.0))).clicked() {
             accept = true;
         }
-        if row.add(egui::Button::new("Cancel").min_size(vec2(80.0, 30.0))).clicked() {
+        if row.add(egui::Button::new(tr("Cancel")).min_size(vec2(80.0, 30.0))).clicked() {
             cancel = true;
         }
-        if (pk.ask.save || pk.ask.directory) && row.add(egui::Button::new("New folder").min_size(vec2(0.0, 30.0))).clicked() {
+        if (pk.ask.save || pk.ask.directory) && row.add(egui::Button::new(tr("New folder")).min_size(vec2(0.0, 30.0))).clicked() {
             folder = true;
         }
         row.add_space(8.0);
@@ -4410,9 +4411,9 @@ impl App {
         {
             let row = &mut fields;
             if !pk.ask.filters.is_empty() {
-                let shown = pk.filter.and_then(|i| pk.ask.filters.get(i)).map(|f| f.0.clone()).unwrap_or_else(|| "All files".into());
+                let shown = pk.filter.and_then(|i| pk.ask.filters.get(i)).map(|f| f.0.clone()).unwrap_or_else(|| tr("All files").into());
                 egui::ComboBox::from_id_salt("pick-filter").width(180.0).truncate().selected_text(shown).show_ui(row, |ui| {
-                    if ui.selectable_label(pk.filter.is_none(), "All files").clicked() {
+                    if ui.selectable_label(pk.filter.is_none(), tr("All files")).clicked() {
                         pk.filter = None;
                     }
                     for (i, f) in pk.ask.filters.iter().enumerate() {
@@ -4423,7 +4424,7 @@ impl App {
                 });
             }
             if pk.ask.save {
-                row.label(egui::RichText::new("Name").color(t.dim));
+                row.label(egui::RichText::new(tr("Name")).color(t.dim));
                 let w = row.available_width().clamp(80.0, 640.0);
                 let mut out = egui::TextEdit::singleline(&mut pk.name).id_salt("pick-name").desired_width(w).show(row);
                 let r = &out.response;
@@ -4446,7 +4447,7 @@ impl App {
                     cancel = true;
                 }
             } else if pk.ask.directory && pk.said.is_none() {
-                row.add(egui::Label::new(egui::RichText::new("The folder selected, or the one shown").color(t.dim)).truncate());
+                row.add(egui::Label::new(egui::RichText::new(tr("The folder selected, or the one shown")).color(t.dim)).truncate());
             }
         }
         if cancel {
@@ -4464,7 +4465,7 @@ impl App {
         let Some(pane) = self.tabs.get(id.0).and_then(|tb| tb.panes.get(id.1)) else { return };
         let sel = pane.sel_info(ui.ctx().input(|i| i.time));
         let st = &self.sh.settings;
-        let size_of = |b: u64| if st.status_bytes { format!("{} ({b} bytes)", util::size_text(b)) } else { util::size_text(b) };
+        let size_of = |b: u64| if st.status_bytes { trf("{} ({} bytes)", &[&(util::size_text(b)), &b]) } else { util::size_text(b) };
         let left = if sel.count > 0 {
             let (bytes, files) = (sel.bytes, sel.files);
             if let Some(e) = &sel.one {
@@ -4481,55 +4482,56 @@ impl App {
                 }
                 parts.join("  ·  ")
             } else if files > 0 && st.status_size {
-                format!("{} selected  ·  {}", sel.count, size_of(bytes))
+                trf("{} selected  ·  {}", &[&sel.count, &(size_of(bytes))])
             } else {
-                format!("{} selected", sel.count)
+                trf("{} selected", &[&sel.count])
             }
         } else if let Some(sr) = &pane.search {
             let n = pane.shown.len();
-            let found = format!("{n} found");
+            let found = trf("{} found", &[&n]);
             if !sr.done || pane.search_due.is_some() {
-                format!("Looking in {}…  {found}", util::tilde(&sr.root))
+                trf("Looking in {}…  {}", &[&(util::tilde(&sr.root)), &found])
             } else if sr.capped {
-                format!("{found} here and below (the first {}: type more to narrow it)", crate::search::MOST)
+                trf("{} here and below (the first {}: type more to narrow it)", &[&found, &(crate::search::MOST)])
             } else if sr.skipped > 0 {
-                format!("{found} here and below ({} couldn't be read)", sr.skipped)
+                trf("{} here and below ({} couldn't be read)", &[&found, &sr.skipped])
             } else {
-                format!("{found} here and below")
+                trf("{} here and below", &[&found])
             }
         } else if pane.loading && pane.entries.is_empty() {
-            "Reading…".to_string()
+            tr("Reading…").to_string()
         } else {
             let dirs = pane.shown.iter().filter(|&&i| pane.entries[i].is_dir).count();
             let files = pane.shown.len() - dirs;
             let hidden = pane.entries.len() - pane.shown.len();
-            let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+            let folders_said = |n: usize| crate::i18n::count(n, "{} folder", "{} folders");
+            let files_said = |n: usize| crate::i18n::count(n, "1 file", "{} files");
             let mut s = match (dirs, files) {
-                (0, 0) => "Nothing".to_string(),
-                (d, 0) => plural(d, "folder"),
-                (0, f) => plural(f, "file"),
-                (d, f) => format!("{}, {}", plural(d, "folder"), plural(f, "file")),
+                (0, 0) => tr("Nothing").to_string(),
+                (d, 0) => folders_said(d),
+                (0, f) => files_said(f),
+                (d, f) => format!("{}, {}", folders_said(d), files_said(f)),
             };
             if hidden > 0 && pane.filter.is_empty() {
-                s.push_str(&format!("  ·  {hidden} hidden"));
+                s.push_str(&format!("  ·  {}", trf("{} hidden", &[&hidden])));
             }
             s
         };
-        let free = pane.place.dir().and_then(|d| places::space_soon(d, ui.ctx())).map(|(f, _)| format!("{} free", util::size_text(f))).unwrap_or_default();
+        let free = pane.place.dir().and_then(|d| places::space_soon(d, ui.ctx())).map(|(f, _)| trf("{} free", &[&(util::size_text(f))])).unwrap_or_default();
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 2.0))).layout(Layout::right_to_left(Align::Center)));
         let ui = &mut child;
         // work going on: how far, and a way to stop it
         if let Some(j) = self.sh.jobs.last().cloned() {
-            if glyph(ui, &mut self.sh, &["window-close-symbolic", "window-close"], "Stop", true, false).clicked() {
+            if glyph(ui, &mut self.sh, &["window-close-symbolic", "window-close"], tr("Stop"), true, false).clicked() {
                 j.cancel.store(true, Ordering::Relaxed);
                 j.paused.store(false, Ordering::Relaxed);
             }
             let paused = j.paused.load(Ordering::Relaxed);
-            if glyph(ui, &mut self.sh, if paused { &["media-playback-start-symbolic", "media-playback-start"] } else { &["media-playback-pause-symbolic", "media-playback-pause"] }, if paused { "Go on" } else { "Pause" }, true, paused).clicked() {
+            if glyph(ui, &mut self.sh, if paused { &["media-playback-start-symbolic", "media-playback-start"] } else { &["media-playback-pause-symbolic", "media-playback-pause"] }, if paused { tr("Go on") } else { tr("Pause") }, true, paused).clicked() {
                 j.paused.store(!paused, Ordering::Relaxed);
             }
             let open = self.sh.jobs_open;
-            if glyph(ui, &mut self.sh, &["view-list-bullet-symbolic", "view-list-symbolic", "view-list"], "All the work going on, and the copies done", true, open).clicked() {
+            if glyph(ui, &mut self.sh, &["view-list-bullet-symbolic", "view-list-symbolic", "view-list"], tr("All the work going on, and the copies done"), true, open).clicked() {
                 self.sh.jobs_open = !open;
             }
             let (bar, _) = ui.allocate_exact_size(vec2(110.0, 6.0), Sense::hover());
@@ -4549,7 +4551,7 @@ impl App {
             let more = self.sh.jobs.len() - 1;
             let note = j.note.lock().unwrap().clone();
             let said = if more > 0 { format!("{} (+{more})", j.title) } else if note.is_empty() { j.title.clone() } else { format!("{}: {note}", j.title) };
-            let said = if paused { format!("Paused: {said}") } else { said };
+            let said = if paused { trf("Paused: {}", &[&said]) } else { said };
             let said = match j.left().filter(|_| !paused) {
                 Some(d) => format!("{said} · {}", left_words(d)),
                 None => said,
@@ -4565,7 +4567,7 @@ impl App {
             ui.add_space(8.0);
             ui.spacing_mut().slider_width = 84.0;
             let mut z = self.sh.settings.zoom;
-            if ui.add(egui::Slider::new(&mut z, 32.0..=256.0).show_value(false)).on_hover_text("Size (Ctrl + wheel)").changed() {
+            if ui.add(egui::Slider::new(&mut z, 32.0..=256.0).show_value(false)).on_hover_text(tr("Size (Ctrl + wheel)")).changed() {
                 self.sh.settings.zoom = z.round();
                 self.sh.act(Action::Save);
             }
@@ -4573,7 +4575,7 @@ impl App {
             if !self.sh.finished.is_empty() {
                 ui.add_space(4.0);
                 let open = self.sh.jobs_open;
-                if glyph(ui, &mut self.sh, &["view-list-bullet-symbolic", "view-list-symbolic", "view-list"], "The copies and moves done this time", true, open).clicked() {
+                if glyph(ui, &mut self.sh, &["view-list-bullet-symbolic", "view-list-symbolic", "view-list"], tr("The copies and moves done this time"), true, open).clicked() {
                     self.sh.jobs_open = !open;
                 }
             }
@@ -4617,15 +4619,15 @@ impl App {
                     line(ui, pos2(r.left(), r.center().y), k, 12.0, t.dim, 70.0, Align2::LEFT_CENTER);
                     line(ui, pos2(r.left() + 72.0, r.center().y), &v, 12.0, t.text, r.width() - 72.0, Align2::LEFT_CENTER);
                 };
-                row("Type", if e.is_dir { "Folder".into() } else { mime::db().describe(&e.mime, &e.name) });
-                row("Size", if e.is_dir { e.count.map(|c| format!("{c} things")).unwrap_or_default() } else { util::size_text(e.size) });
-                row("Modified", util::time_text(e.mtime));
+                row(tr("Type"), if e.is_dir { tr("Folder").into() } else { mime::db().describe(&e.mime, &e.name) });
+                row(tr("Size"), if e.is_dir { e.count.map(|c| trf("{} things", &[&c])).unwrap_or_default() } else { util::size_text(e.size) });
+                row(tr("Modified"), util::time_text(e.mtime));
                 row("In", e.origin.as_ref().and_then(|o| o.parent()).or(e.path.parent()).map(util::tilde).unwrap_or_default());
             }
             None => {
                 ui.add_space(30.0);
                 let bytes = sel.bytes;
-                ui.label(egui::RichText::new(format!("{} things", sel.count)).size(15.0));
+                ui.label(egui::RichText::new(trf("{} things", &[&sel.count])).size(15.0));
                 ui.label(egui::RichText::new(util::size_text(bytes)).color(t.dim));
             }
         }
@@ -4657,7 +4659,7 @@ impl App {
                 ui.label(egui::RichText::new(n).color(t.dim));
             }
             if names.len() > 6 {
-                ui.label(egui::RichText::new(format!("and {} more", names.len() - 6)).color(t.dim));
+                ui.label(egui::RichText::new(trf("and {} more", &[&(names.len() - 6)])).color(t.dim));
             }
         };
         let mut answer: Option<Option<Conflict>> = None;
@@ -4680,44 +4682,44 @@ impl App {
             ui.spacing_mut().item_spacing.y = 8.0;
             match d {
                 Dialog::Delete(paths, _) => {
-                    ui.label(egui::RichText::new(if paths.len() == 1 { "Delete this for good?".to_string() } else { format!("Delete these {} things for good?", paths.len()) }).size(15.0));
+                    ui.label(egui::RichText::new(if paths.len() == 1 { tr("Delete this for good?").to_string() } else { trf("Delete these {} things for good?", &[&(paths.len())]) }).size(15.0));
                     // (a name that comes twice (search results from several folders) told apart by
                     // its folder (#229))
                     let names: Vec<String> = paths.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
-                    let said: Vec<String> = paths.iter().zip(&names).map(|(p, n)| if names.iter().filter(|x| *x == n).count() > 1 { format!("{n}  —  in {}", p.parent().map(util::tilde).unwrap_or_default()) } else { n.clone() }).collect();
+                    let said: Vec<String> = paths.iter().zip(&names).map(|(p, n)| if names.iter().filter(|x| *x == n).count() > 1 { trf("{}  —  in {}", &[&n, &(p.parent().map(util::tilde).unwrap_or_default())]) } else { n.clone() }).collect();
                     list(ui, &said);
-                    ui.label(egui::RichText::new("They don't go to the trash: they can't be brought back.").color(t.dim));
+                    ui.label(egui::RichText::new(tr("They don't go to the trash: they can't be brought back.")).color(t.dim));
                     ui.horizontal(|ui| {
-                        if danger(ui, "Delete") || enter {
+                        if danger(ui, tr("Delete")) || enter {
                             answer = Some(Some(Conflict::Replace));
                         }
-                        if ui.button("Keep").clicked() {
+                        if ui.button(tr("Keep")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::Purge(entries, _) => {
-                    ui.label(egui::RichText::new(if entries.len() == 1 { "Delete this for good?".to_string() } else { format!("Delete these {} things for good?", entries.len()) }).size(15.0));
+                    ui.label(egui::RichText::new(if entries.len() == 1 { tr("Delete this for good?").to_string() } else { trf("Delete these {} things for good?", &[&(entries.len())]) }).size(15.0));
                     // (the trash: where each was, and when it was put there, when names come twice (#229))
-                    let said: Vec<String> = entries.iter().map(|e| if entries.iter().filter(|x| x.name == e.name).count() > 1 { format!("{}  —  from {}, {}", e.name, e.origin.as_ref().and_then(|o| o.parent()).map(util::tilde).unwrap_or_default(), util::time_text(e.mtime)) } else { e.name.clone() }).collect();
+                    let said: Vec<String> = entries.iter().map(|e| if entries.iter().filter(|x| x.name == e.name).count() > 1 { trf("{}  —  from {}, {}", &[&e.name, &e.origin.as_ref().and_then(|o| o.parent()).map(util::tilde).unwrap_or_default(), &util::time_text(e.mtime)]) } else { e.name.clone() }).collect();
                     list(ui, &said);
                     ui.horizontal(|ui| {
-                        if danger(ui, "Delete") || enter {
+                        if danger(ui, tr("Delete")) || enter {
                             answer = Some(Some(Conflict::Replace));
                         }
-                        if ui.button("Keep").clicked() {
+                        if ui.button(tr("Keep")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::EmptyTrash(items) => {
-                    ui.label(egui::RichText::new("Empty the trash?").size(15.0));
-                    ui.label(egui::RichText::new(format!("The {} thing{} in it {} deleted for good.", items.len(), if items.len() == 1 { "" } else { "s" }, if items.len() == 1 { "is" } else { "are" })).color(t.dim));
+                    ui.label(egui::RichText::new(tr("Empty the trash?")).size(15.0));
+                    ui.label(egui::RichText::new(crate::i18n::count(items.len(), "The {} thing in it is deleted for good.", "The {} things in it are deleted for good.")).color(t.dim));
                     ui.horizontal(|ui| {
-                        if danger(ui, "Empty it") || enter {
+                        if danger(ui, tr("Empty it")) || enter {
                             answer = Some(Some(Conflict::Replace));
                         }
-                        if ui.button("Keep").clicked() {
+                        if ui.button(tr("Keep")).clicked() {
                             answer = Some(None);
                         }
                     });
@@ -4725,13 +4727,13 @@ impl App {
                 Dialog::Conflict { clashes, dest, moving, sources, .. } => {
                     let folder = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
                     let n = clashes.len();
-                    ui.label(egui::RichText::new(if n == 1 { format!("“{folder}” has one of these already") } else { format!("“{folder}” has {n} of these already") }).size(15.0));
-                    ui.label(egui::RichText::new("Pick for each one: keep both (the one coming gets a number), skip it, or replace the one there.").size(12.0).color(t.dim));
+                    ui.label(egui::RichText::new(if n == 1 { trf("“{}” has one of these already", &[&folder]) } else { trf("“{}” has {} of these already", &[&folder, &n]) }).size(15.0));
+                    ui.label(egui::RichText::new(tr("Pick for each one: keep both (the one coming gets a number), skip it, or replace the one there.")).size(12.0).color(t.dim));
                     // (the same answer for all of them: only when asked for, with these)
                     if n > 1 {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("All of them:").size(12.5).color(t.dim));
-                            for (words, c) in [("Keep both for all", Conflict::KeepBoth), ("Skip all", Conflict::Skip), ("Replace all", Conflict::Replace)] {
+                            ui.label(egui::RichText::new(tr("All of them:")).size(12.5).color(t.dim));
+                            for (words, c) in [(tr("Keep both for all"), Conflict::KeepBoth), (tr("Skip all"), Conflict::Skip), (tr("Replace all"), Conflict::Replace)] {
                                 if ui.button(words).clicked() {
                                     for x in clashes.iter_mut() {
                                         x.choice = c;
@@ -4749,7 +4751,7 @@ impl App {
                             ui.add_space(6.0);
                         }
                         if n > 200 {
-                            ui.label(egui::RichText::new(format!("and {} more (they get the answer picked for all)", n - 200)).color(t.dim));
+                            ui.label(egui::RichText::new(trf("and {} more (they get the answer picked for all)", &[&(n - 200)])).color(t.dim));
                         }
                     });
                     ui.separator();
@@ -4757,64 +4759,64 @@ impl App {
                     let (both, skip, over) = (count(Conflict::KeepBoth), count(Conflict::Skip), count(Conflict::Replace));
                     let mut said = Vec::new();
                     if both > 0 {
-                        said.push(format!("{both} kept beside"));
+                        said.push(trf("{} kept beside", &[&both]));
                     }
                     if skip > 0 {
-                        said.push(format!("{skip} skipped"));
+                        said.push(trf("{} skipped", &[&skip]));
                     }
                     if over > 0 {
-                        said.push(format!("{over} replaced"));
+                        said.push(trf("{} replaced", &[&over]));
                     }
                     let rest = sources.len().saturating_sub(n);
                     if rest > 0 {
-                        said.push(format!("{rest} more {}", if *moving { "moved" } else { "copied" }));
+                        said.push(trf(if *moving { "{} more moved" } else { "{} more copied" }, &[&rest]));
                     }
                     ui.label(egui::RichText::new(said.join(", ")).size(12.5).color(if over > 0 { t.error } else { t.dim }));
                     ui.horizontal(|ui| {
-                        let go = if over > 0 { danger(ui, "Go on") } else { ui.button("Go on").clicked() };
+                        let go = if over > 0 { danger(ui, tr("Go on")) } else { ui.button(tr("Go on")).clicked() };
                         if go {
                             answer = Some(Some(Conflict::KeepBoth));
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::SendOver { sources, dest, moving, .. } => {
                     let n = sources.len();
-                    let what = if *moving { "Move" } else { "Copy" };
+                    let what = if *moving { tr("Move") } else { tr("Copy") };
                     let folder = dest.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
-                    ui.label(egui::RichText::new(if n == 1 { format!("{what} this into “{folder}”?") } else { format!("{what} these {n} things into “{folder}”?") }).size(15.0));
+                    ui.label(egui::RichText::new(if n == 1 { trf("{} this into “{}”?", &[&what, &folder]) } else { trf("{} these {} things into “{}”?", &[&what, &n, &folder]) }).size(15.0));
                     list(ui, &sources.iter().map(|p| p.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()).collect::<Vec<_>>());
-                    ui.label(egui::RichText::new(format!("Into {} (the other side)", util::tilde(dest))).color(t.dim));
-                    ui.label(egui::RichText::new("Your clipboard is left as it is.").size(12.0).color(t.dim));
+                    ui.label(egui::RichText::new(trf("Into {} (the other side)", &[&(util::tilde(dest))])).color(t.dim));
+                    ui.label(egui::RichText::new(tr("Your clipboard is left as it is.")).size(12.0).color(t.dim));
                     ui.horizontal(|ui| {
                         if ui.button(egui::RichText::new(what).strong()).clicked() || enter {
                             answer = Some(Some(Conflict::KeepBoth));
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::Properties(p) => {
                     let e = p.entries.clone();
-                    let title = if e.len() == 1 { e[0].name.clone() } else { format!("{} things", e.len()) };
+                    let title = if e.len() == 1 { e[0].name.clone() } else { trf("{} things", &[&(e.len())]) };
                     ui.label(egui::RichText::new(title).size(15.0));
                     let in_trash = e.iter().any(|x| x.origin.is_some());
                     let song = matches!(e.as_slice(), [one] if one.kind == Kind::Audio && one.origin.is_none());
                     // (what can be looked at: about it, its rights, its emblems, a song's tags)
-                    let mut tabs: Vec<(u8, &str)> = vec![(0, "About")];
+                    let mut tabs: Vec<(u8, &str)> = vec![(0, tr("About"))];
                     if !in_trash {
-                        tabs.push((1, "Rights"));
-                        tabs.push((2, "Emblems"));
+                        tabs.push((1, tr("Rights")));
+                        tabs.push((2, tr("Emblems")));
                     }
                     if song {
-                        tabs.push((3, "Tags"));
+                        tabs.push((3, tr("Tags")));
                     }
                     let one_file = matches!(e.as_slice(), [one] if !one.is_dir && one.origin.is_none());
                     if one_file {
-                        tabs.push((4, "Checksum"));
+                        tabs.push((4, tr("Checksum")));
                     }
                     if tabs.len() > 1 {
                         ui.horizontal(|ui| {
@@ -4842,7 +4844,7 @@ impl App {
                             // (of all of them: one some have shows half-set, and a click takes it off
                             // them all (#381))
                             let has = |sh: &Sh, n: &str| paths.iter().filter(|p| sh.marks.get(p).is_some_and(|m| m.emblems.iter().any(|x| x == n))).count();
-                            ui.label(egui::RichText::new("Small pictures shown on its icon (the first three)").size(12.0).color(t.dim));
+                            ui.label(egui::RichText::new(tr("Small pictures shown on its icon (the first three)")).size(12.0).color(t.dim));
                             egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
                                 egui::Grid::new("emblems").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                                     for (k, n) in names.iter().enumerate() {
@@ -4883,7 +4885,7 @@ impl App {
                             match got {
                                 None => {
                                     let f = s.read.load(Ordering::Relaxed) as f32 / s.size.max(1) as f32;
-                                    ui.label(egui::RichText::new("Reading it…").color(t.dim));
+                                    ui.label(egui::RichText::new(tr("Reading it…")).color(t.dim));
                                     ui.add(egui::ProgressBar::new(f).desired_width(360.0).show_percentage());
                                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                                 }
@@ -4898,20 +4900,20 @@ impl App {
                                         let lit = hit == Some(*name);
                                         ui.horizontal(|ui| {
                                             ui.label(egui::RichText::new(*name).color(if lit { t.accent } else { t.dim }));
-                                            if ui.small_button("Copy").clicked() {
+                                            if ui.small_button(tr("Copy")).clicked() {
                                                 ui.ctx().copy_text(sums[k].clone());
-                                                act = Some(Action::Toast(format!("{name} copied")));
+                                                act = Some(Action::Toast(trf("{} copied", &[&name])));
                                             }
                                         });
                                         ui.add(egui::Label::new(egui::RichText::new(&sums[k]).monospace().size(11.5).color(if lit { t.accent } else { t.text })).wrap_mode(egui::TextWrapMode::Wrap));
                                         ui.add_space(4.0);
                                     }
                                     ui.add_space(8.0);
-                                    ui.add(egui::TextEdit::singleline(&mut p.pasted).hint_text("Paste the checksum the download page gives, to compare").desired_width(f32::INFINITY));
+                                    ui.add(egui::TextEdit::singleline(&mut p.pasted).hint_text(tr("Paste the checksum the download page gives, to compare")).desired_width(f32::INFINITY));
                                     if !p.pasted.trim().is_empty() {
                                         match hit {
-                                            Some(name) => ui.label(egui::RichText::new(format!("✓ It matches: this is the file they made ({name})")).color(t.accent)),
-                                            None => ui.label(egui::RichText::new("✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum").color(t.error)),
+                                            Some(name) => ui.label(egui::RichText::new(trf("✓ It matches: this is the file they made ({})", &[&name])).color(t.accent)),
+                                            None => ui.label(egui::RichText::new(tr("✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum")).color(t.error)),
                                         };
                                     }
                                 }
@@ -4945,7 +4947,7 @@ impl App {
                                 Some(Ok(form)) => {
                                     egui::Grid::new("tags").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
                                         for (k, (_, label)) in crate::tags::FIELDS.iter().enumerate() {
-                                            ui.label(egui::RichText::new(*label).color(t.dim));
+                                            ui.label(egui::RichText::new(tr(label)).color(t.dim));
                                             ui.add(egui::TextEdit::singleline(&mut form.values[k]).id(Id::unique(("props-tag", k))).desired_width(260.0));
                                             ui.end_row();
                                         }
@@ -4953,9 +4955,9 @@ impl App {
                                     for (k, (_, label)) in crate::tags::FIELDS.iter().enumerate() {
                                         if let Some(now) = form.clash[k].clone() {
                                             ui.horizontal_wrapped(|ui| {
-                                                let now_says = if now.is_empty() { "is empty in the file now".to_string() } else { format!("is “{now}” in the file now") };
-                                                ui.label(egui::RichText::new(format!("{label} {now_says}. Saving puts yours there.")).size(12.0).color(t.error));
-                                                if ui.small_button("Use the file's").clicked() {
+                                                let said = if now.is_empty() { trf("{} is empty in the file now. Saving puts yours there.", &[&tr(label)]) } else { trf("{} is “{}” in the file now. Saving puts yours there.", &[&tr(label), &now]) };
+                                                ui.label(egui::RichText::new(said).size(12.0).color(t.error));
+                                                if ui.small_button(tr("Use the file's")).clicked() {
                                                     form.values[k] = now;
                                                     form.clash[k] = None;
                                                 }
@@ -4964,23 +4966,23 @@ impl App {
                                     }
                                     let mut retry = false;
                                     if let Some(err) = &form.unread {
-                                        ui.label(egui::RichText::new(format!("The file changed, and its tags couldn't be read again: {err}. What you typed is kept.")).size(12.0).color(t.error));
-                                        retry = ui.button("Read them again").clicked();
+                                        ui.label(egui::RichText::new(trf("The file changed, and its tags couldn't be read again: {}. What you typed is kept.", &[&err])).size(12.0).color(t.error));
+                                        retry = ui.button(tr("Read them again")).clicked();
                                     }
                                     p.tags_again |= retry;
                                     let changes = form.changes();
-                                    if ui.add_enabled(changes.iter().any(|c| c.is_some()), egui::Button::new("Save the tags")).clicked() {
+                                    if ui.add_enabled(changes.iter().any(|c| c.is_some()), egui::Button::new(tr("Save the tags"))).clicked() {
                                         act = Some(Action::WriteTags(paths[0].clone(), changes, Some(form.sending())));
                                     }
                                 }
                                 Some(Err(err)) => {
                                     ui.label(egui::RichText::new(err.as_str()).color(t.error));
-                                    if ui.button("Read them again").clicked() {
+                                    if ui.button(tr("Read them again")).clicked() {
                                         p.tags = None;
                                     }
                                 }
                                 None => {
-                                    ui.label(egui::RichText::new("Reading the tags…").color(t.dim));
+                                    ui.label(egui::RichText::new(tr("Reading the tags…")).color(t.dim));
                                 }
                             }
                         }
@@ -4989,26 +4991,26 @@ impl App {
                             let counted = p.done.load(Ordering::Relaxed);
                             let mut rows: Vec<(&str, String)> = Vec::new();
                             if let [one] = e.as_slice() {
-                                rows.push(("Type", if one.is_dir { "Folder".into() } else { mime::db().describe(&one.mime, &one.name) }));
+                                rows.push((tr("Type"), if one.is_dir { tr("Folder").into() } else { mime::db().describe(&one.mime, &one.name) }));
                                 rows.push(("In", one.origin.as_ref().and_then(|o| o.parent()).or(one.path.parent()).map(util::tilde).unwrap_or_default()));
                                 if one.link {
-                                    rows.push(("Link to", std::fs::read_link(&one.path).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()));
+                                    rows.push((tr("Link to"), std::fs::read_link(&one.path).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()));
                                 }
-                                rows.push((if one.origin.is_some() { "Deleted" } else { "Modified" }, util::time_text(one.mtime)));
+                                rows.push((if one.origin.is_some() { tr("Deleted") } else { tr("Modified") }, util::time_text(one.mtime)));
                                 if let Ok(m) = std::fs::metadata(&one.path) {
                                     if let Ok(a) = m.accessed() {
                                         let secs = a.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-                                        rows.push(("Opened", util::time_text(secs)));
+                                        rows.push((tr("Opened"), util::time_text(secs)));
                                     }
                                 }
                                 if let Some(d) = p.taken.get().copied().flatten() {
-                                    rows.push(("Taken", crate::exif::format(d, "%Y-%m-%d %H:%M")));
+                                    rows.push((tr("Taken"), crate::exif::format(d, "%Y-%m-%d %H:%M")));
                                 }
                                 if let Some(st) = one.path.parent().and_then(|d| self.sh.repos.state(d, &one.path)) {
-                                    rows.push(("Git", st.says().to_string()));
+                                    rows.push((tr("Git"), st.says().to_string()));
                                 }
                             }
-                            rows.push(("Size", if counted { format!("{} ({total} bytes)", util::size_text(total)) } else { "Counting…".into() }));
+                            rows.push((tr("Size"), if counted { trf("{} ({} bytes)", &[&(util::size_text(total)), &total]) } else { tr("Counting…").into() }));
                             egui::Grid::new("props").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
                                 for (k, v) in rows {
                                     ui.label(egui::RichText::new(k).color(t.dim));
@@ -5024,17 +5026,17 @@ impl App {
                                         let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
                                         let names = entry_icons(&self.sh, one);
                                         icon(ui, &mut self.sh, &names, r, Color32::WHITE);
-                                        if ui.button(if p.picking.is_some() { "Done" } else { "Change the icon…" }).clicked() {
+                                        if ui.button(if p.picking.is_some() { tr("Done") } else { tr("Change the icon…") }).clicked() {
                                             p.picking = if p.picking.is_some() { None } else { Some(String::new()) };
                                         }
-                                        if own.is_some() && ui.button("Back to the usual one").clicked() {
+                                        if own.is_some() && ui.button(tr("Back to the usual one")).clicked() {
                                             if let Err(err) = self.sh.marks.change(&paths, |m| m.icon = None) {
                                                 act = Some(Action::Toast(err));
                                             }
                                         }
                                     });
                                     if let Some(f) = p.picking.as_mut() {
-                                        ui.add(egui::TextEdit::singleline(f).hint_text("Find an icon, or a picture's full path").desired_width(f32::INFINITY));
+                                        ui.add(egui::TextEdit::singleline(f).hint_text(tr("Find an icon, or a picture's full path")).desired_width(f32::INFINITY));
                                         let word = f.trim().to_lowercase();
                                         if word.starts_with('/') {
                                             // (the path as typed: lowered, Pictures/Logo.png wasn't found (#376));
@@ -5046,7 +5048,7 @@ impl App {
                                                     ui.label(egui::RichText::new(e).size(12.0).color(t.error));
                                                 }
                                             }
-                                            if ui.add_enabled(ok, egui::Button::new("Use this picture")).clicked() {
+                                            if ui.add_enabled(ok, egui::Button::new(tr("Use this picture"))).clicked() {
                                                 let w = f.trim().to_string();
                                                 self.sh.icons.forget_picture(&w);
                                                 if let Err(err) = self.sh.marks.change(&paths, |m| m.icon = Some(w.clone())) {
@@ -5079,37 +5081,37 @@ impl App {
                             }
                         }
                     });
-                    if ui.button("Close").clicked() || (enter && p.tab != 3 && p.picking.is_none()) {
+                    if ui.button(tr("Close")).clicked() || (enter && p.tab != 3 && p.picking.is_none()) {
                         answer = Some(None);
                     }
                 }
                 Dialog::Copies { dir, hunt, ticked, ticked_once } => {
                     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
-                    ui.label(egui::RichText::new(format!("Copies in “{name}”")).size(15.0));
+                    ui.label(egui::RichText::new(trf("Copies in “{}”", &[&name])).size(15.0));
                     let got = hunt.got.lock().unwrap().clone();
                     match got {
                         None => {
                             let doing = hunt.doing.lock().unwrap().clone();
                             ui.horizontal(|ui| {
                                 ui.add(egui::Spinner::new().size(14.0).color(t.dim));
-                                ui.label(egui::RichText::new(format!("{doing}… ({} files)", hunt.seen.load(Ordering::Relaxed))).color(t.dim));
+                                ui.label(egui::RichText::new(trf("{}… ({} files)", &[&doing, &(hunt.seen.load(Ordering::Relaxed))])).color(t.dim));
                             });
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
-                            if ui.button("Stop").clicked() {
+                            if ui.button(tr("Stop")).clicked() {
                                 answer = Some(None);
                             }
                         }
                         Some(Err(e)) => {
                             ui.label(egui::RichText::new(e).color(t.error));
-                            if ui.button("Close").clicked() {
+                            if ui.button(tr("Close")).clicked() {
                                 answer = Some(None);
                             }
                         }
                         Some(Ok(groups)) if groups.is_empty() => {
                             let missed = hunt.missed.load(Ordering::Relaxed);
                             // (some couldn't be read: not said to be all different (#91))
-                            ui.label(egui::RichText::new(if missed == 0 { format!("No copies: every one of its {} files is different", hunt.seen.load(Ordering::Relaxed)) } else { format!("No copies among the files that could be read; {missed} file{} or folder{} couldn't be, so they weren't compared", if missed == 1 { "" } else { "s" }, if missed == 1 { "" } else { "s" }) }).color(t.dim));
-                            if ui.button("Close").clicked() || enter {
+                            ui.label(egui::RichText::new(if missed == 0 { trf("No copies: every one of its {} files is different", &[&(hunt.seen.load(Ordering::Relaxed))]) } else { trf(if missed == 1 { "No copies among the files that could be read; {} file or folder couldn't be, so it wasn't compared" } else { "No copies among the files that could be read; {} files or folders couldn't be, so they weren't compared" }, &[&missed]) }).color(t.dim));
+                            if ui.button(tr("Close")).clicked() || enter {
                                 answer = Some(None);
                             }
                         }
@@ -5122,17 +5124,17 @@ impl App {
                                 }
                             }
                             let frees: u64 = groups.iter().map(|g| g.size * g.files.iter().filter(|f| ticked.contains(*f)).count() as u64).sum();
-                            ui.label(egui::RichText::new(if groups.len() == 1 { "A file is here more than once. The ticked copies go to the trash; the first of it is kept.".to_string() } else { format!("{} files are here more than once. The ticked copies go to the trash; the first of each is kept.", groups.len()) }).size(12.0).color(t.dim));
+                            ui.label(egui::RichText::new(if groups.len() == 1 { tr("A file is here more than once. The ticked copies go to the trash; the first of it is kept.").to_string() } else { trf("{} files are here more than once. The ticked copies go to the trash; the first of each is kept.", &[&(groups.len())]) }).size(12.0).color(t.dim));
                             let missed = hunt.missed.load(Ordering::Relaxed);
                             if missed > 0 {
-                                ui.label(egui::RichText::new(format!("{missed} file{} or folder{} couldn't be read, so there may be more copies", if missed == 1 { "" } else { "s" }, if missed == 1 { "" } else { "s" })).size(12.0).color(t.error));
+                                ui.label(egui::RichText::new(trf(if missed == 1 { "{} file or folder couldn't be read, so there may be more copies" } else { "{} files or folders couldn't be read, so there may be more copies" }, &[&missed])).size(12.0).color(t.error));
                             }
                             egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
                                 for (gi, g) in groups.iter().take(400).enumerate() {
                                     if gi > 0 {
                                         ui.add_space(6.0);
                                     }
-                                    ui.label(egui::RichText::new(format!("{} copies · {} each", g.files.len(), util::size_text(g.size))).size(12.0).color(t.accent));
+                                    ui.label(egui::RichText::new(trf("{} copies · {} each", &[&(g.files.len()), &(util::size_text(g.size))])).size(12.0).color(t.accent));
                                     for f in &g.files {
                                         let rel = f.strip_prefix(&*dir).unwrap_or(f).to_string_lossy().into_owned();
                                         let mut on = ticked.contains(f);
@@ -5146,21 +5148,21 @@ impl App {
                                     }
                                     // (all of one ticked would leave none: said, not stopped)
                                     if g.files.iter().all(|f| ticked.contains(f)) {
-                                        ui.label(egui::RichText::new("Every copy is ticked: none of this one would be left").size(11.5).color(t.error));
+                                        ui.label(egui::RichText::new(tr("Every copy is ticked: none of this one would be left")).size(11.5).color(t.error));
                                     }
                                 }
                                 if groups.len() > 400 {
-                                    ui.label(egui::RichText::new(format!("and {} more (the biggest are shown)", groups.len() - 400)).color(t.dim));
+                                    ui.label(egui::RichText::new(trf("and {} more (the biggest are shown)", &[&(groups.len() - 400)])).color(t.dim));
                                 }
                             });
                             ui.horizontal(|ui| {
                                 let n = ticked.len();
                                 // (its size, not "frees": moved to the trash it still takes that room until the trash is emptied (#94))
-                                if ui.add_enabled(n > 0, egui::Button::new(format!("Move {n} to the trash ({})", util::size_text(frees)))).on_hover_text("The room comes back once the trash is emptied").clicked() {
+                                if ui.add_enabled(n > 0, egui::Button::new(trf("Move {} to the trash ({})", &[&n, &(util::size_text(frees))]))).on_hover_text(tr("The room comes back once the trash is emptied")).clicked() {
                                     act = Some(Action::TrashCopies(groups.iter().filter(|g| g.files.iter().any(|f| ticked.contains(f))).map(|g| (g.files.clone(), g.files.iter().filter(|f| ticked.contains(*f)).cloned().collect())).collect()));
                                     answer = Some(None);
                                 }
-                                if ui.button("Close").clicked() {
+                                if ui.button(tr("Close")).clicked() {
                                     answer = Some(None);
                                 }
                             });
@@ -5171,13 +5173,13 @@ impl App {
                     let got = survey.got.lock().unwrap().clone();
                     match got {
                         None => {
-                            ui.label(egui::RichText::new(format!("What fills “{}”", dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string()))).size(15.0));
+                            ui.label(egui::RichText::new(trf("What fills “{}”", &[&dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string())])).size(15.0));
                             ui.horizontal(|ui| {
                                 ui.add(egui::Spinner::new().size(14.0).color(t.dim));
-                                ui.label(egui::RichText::new(format!("Measuring… ({} things)", survey.seen.load(Ordering::Relaxed))).color(t.dim));
+                                ui.label(egui::RichText::new(trf("Measuring… ({} things)", &[&(survey.seen.load(Ordering::Relaxed))])).color(t.dim));
                             });
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
-                            if ui.button("Stop").clicked() {
+                            if ui.button(tr("Stop")).clicked() {
                                 answer = Some(None);
                             }
                         }
@@ -5210,7 +5212,7 @@ impl App {
                             });
                             // (some of it couldn't be read: not shown as the whole (#849))
                             if node.unread > 0 {
-                                ui.label(egui::RichText::new(if node.unread == 1 { "1 thing in here couldn't be read, so this is only a part of it: the sizes marked > are at least that, and the percentages are of what could be read".to_string() } else { format!("{} things in here couldn't be read, so this is only a part of it: the sizes marked > are at least that, and the percentages are of what could be read", crate::pace::count_text(node.unread)) }).size(12.0).color(t.error));
+                                ui.label(egui::RichText::new(if node.unread == 1 { tr("1 thing in here couldn't be read, so this is only a part of it: the sizes marked > are at least that, and the percentages are of what could be read").to_string() } else { trf("{} things in here couldn't be read, so this is only a part of it: the sizes marked > are at least that, and the percentages are of what could be read", &[&crate::pace::count_text(node.unread)]) }).size(12.0).color(t.error));
                             }
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 400.0), Sense::hover());
                             let kids: Vec<&crate::tidy::Node> = node.kids.iter().filter(|k| k.size > 0).collect();
@@ -5241,7 +5243,7 @@ impl App {
                                     line(ui, inner.left_top() + vec2(6.0, 26.0), &size, 11.0, ink.gamma_multiply(0.75), inner.width() - 10.0, Align2::LEFT_CENTER);
                                 }
                                 let share = kid.size as f64 / node.size.max(1) as f64 * 100.0;
-                                let tip = format!("{}\n{} · {:.1} %{}", kid.name, size, share, if kid.dir { "\nA click goes into it" } else { "" });
+                                let tip = format!("{}\n{} · {:.1} %{}", kid.name, size, share, if kid.dir { format!("\n{}", tr("A click goes into it")) } else { String::new() });
                                 let resp = resp.on_hover_text(tip);
                                 if resp.clicked() && kid.dir && !kid.kids.is_empty() {
                                     went = Some(node.kids.iter().position(|x| std::ptr::eq(x, *kid)).unwrap_or(k));
@@ -5251,21 +5253,21 @@ impl App {
                                 into.push(k);
                             }
                             ui.horizontal(|ui| {
-                                for (name, c) in [("Folders", t.accent), ("Videos", Color32::from_rgb(229, 115, 127)), ("Music", Color32::from_rgb(199, 146, 234)), ("Pictures", Color32::from_rgb(139, 212, 156)), ("Archives", Color32::from_rgb(240, 184, 102)), ("Documents", Color32::from_rgb(130, 170, 255))] {
+                                for (name, c) in [(tr("Folders"), t.accent), (tr("Videos"), Color32::from_rgb(229, 115, 127)), (tr("Music"), Color32::from_rgb(199, 146, 234)), (tr("Pictures"), Color32::from_rgb(139, 212, 156)), (tr("Archives"), Color32::from_rgb(240, 184, 102)), (tr("Documents"), Color32::from_rgb(130, 170, 255))] {
                                     let (b, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                                     ui.painter().rect_filled(b, t.small(2.0), mix(t.panel, c, 0.55));
                                     ui.label(egui::RichText::new(name).size(11.5).color(t.dim));
                                 }
                             });
                             ui.horizontal(|ui| {
-                                if !into.is_empty() && ui.button("Back up").clicked() {
+                                if !into.is_empty() && ui.button(tr("Back up")).clicked() {
                                     into.pop();
                                 }
-                                if ui.button("Open this folder").clicked() {
+                                if ui.button(tr("Open this folder")).clicked() {
                                     act = Some(Action::Go(*pane, Place::Dir(here.clone())));
                                     answer = Some(None);
                                 }
-                                if ui.button("Close").clicked() {
+                                if ui.button(tr("Close")).clicked() {
                                     answer = Some(None);
                                 }
                             });
@@ -5282,37 +5284,37 @@ impl App {
                             }
                         }
                     }
-                    ui.label(egui::RichText::new(format!("Trim “{}”", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).size(15.0));
+                    ui.label(egui::RichText::new(trf("Trim “{}”", &[&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()])).size(15.0));
                     let how_long = match (*len, measuring.is_some()) {
-                        (Some(l), _) => format!("It's {} long.", crate::app::clock(l)),
-                        (None, true) => "Measuring how long it is…".into(),
+                        (Some(l), _) => trf("It's {} long.", &[&(crate::app::clock(l))]),
+                        (None, true) => tr("Measuring how long it is…").into(),
                         // (not "0:00 long": it couldn't be read (#523))
-                        (None, false) => "How long it is couldn't be read: an empty To is the end.".into(),
+                        (None, false) => tr("How long it is couldn't be read: an empty To is the end.").into(),
                     };
-                    ui.label(egui::RichText::new(format!("{how_long} The part from one time to the other is kept, as a copy beside it.")).size(12.0).color(t.dim));
+                    ui.label(egui::RichText::new(format!("{how_long} {}", tr("The part from one time to the other is kept, as a copy beside it."))).size(12.0).color(t.dim));
                     let len_or = len.unwrap_or(0.0);
                     let to_end = to.trim().is_empty() && len.is_none();
                     egui::Grid::new("trim").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                        ui.label(egui::RichText::new("From").color(t.dim));
+                        ui.label(egui::RichText::new(tr("From")).color(t.dim));
                         ui.add(egui::TextEdit::singleline(from).hint_text("0:00").desired_width(120.0));
                         ui.end_row();
-                        ui.label(egui::RichText::new("To").color(t.dim));
-                        ui.add(egui::TextEdit::singleline(to).hint_text(len.map(crate::app::clock).unwrap_or_else(|| "the end".into())).desired_width(120.0));
+                        ui.label(egui::RichText::new(tr("To")).color(t.dim));
+                        ui.add(egui::TextEdit::singleline(to).hint_text(len.map(crate::app::clock).unwrap_or_else(|| tr("the end").into())).desired_width(120.0));
                         ui.end_row();
                     });
                     let (a, b) = (crate::app::unclock(from), if to_end { Some(f64::INFINITY) } else { crate::app::unclock(to) });
                     let why = match (a, b) {
                         _ if measuring.is_some() => Some(""),
-                        (None, _) | (_, None) => Some("Times like 1:05 or 65.5"),
-                        (Some(a), Some(b)) if b <= a => Some("The end has to come after the start"),
-                        (Some(a), _) if len_or > 0.0 && a >= len_or => Some("That start is past the end of it"),
+                        (None, _) | (_, None) => Some(tr("Times like 1:05 or 65.5")),
+                        (Some(a), Some(b)) if b <= a => Some(tr("The end has to come after the start")),
+                        (Some(a), _) if len_or > 0.0 && a >= len_or => Some(tr("That start is past the end of it")),
                         _ => None,
                     };
                     if let Some(w) = why.filter(|w| !w.is_empty()) {
                         ui.label(egui::RichText::new(w).size(12.0).color(t.error));
                     }
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(why.is_none(), egui::Button::new("Trim")).clicked() || (why.is_none() && enter) {
+                        if ui.add_enabled(why.is_none(), egui::Button::new(tr("Trim"))).clicked() || (why.is_none() && enter) {
                             let (a, b) = (a.unwrap_or(0.0), b.unwrap_or(0.0));
                             // (the end as shown, untouched: the exact length, not its rounding (#521))
                             let b = match *len {
@@ -5325,13 +5327,13 @@ impl App {
                             act = Some(Action::Convert(vec![path.clone()], tg, path.parent().map(Path::to_path_buf).unwrap_or_default()));
                             answer = Some(None);
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::PastePicture { dest, img, tex, name, webp, fresh } => {
-                    ui.label(egui::RichText::new("Save the picture from the clipboard").size(15.0));
+                    ui.label(egui::RichText::new(tr("Save the picture from the clipboard")).size(15.0));
                     // (the picture on checks, so see-through parts show as such)
                     let size = tex.size_vec2();
                     let k = (ui.available_width() / size.x).min(260.0 / size.y).min(1.0);
@@ -5346,21 +5348,21 @@ impl App {
                     }
                     painter.image(tex.id(), r, UV, Color32::WHITE);
                     let see_through = img.pixels().any(|p| p.0[3] < 255);
-                    ui.label(egui::RichText::new(format!("{} × {} pixels{}", img.width(), img.height(), if see_through { ", with see-through parts (kept)" } else { "" })).size(12.0).color(t.dim));
+                    ui.label(egui::RichText::new(trf(if see_through { "{} × {} pixels, with see-through parts (kept)" } else { "{} × {} pixels" }, &[&(img.width()), &(img.height())])).size(12.0).color(t.dim));
                     ui.add_space(4.0);
                     let ext = if *webp { "webp" } else { "png" };
                     ui.horizontal(|ui| {
-                        let f = ui.add(egui::TextEdit::singleline(name).hint_text("A name for it").desired_width(ui.available_width() - 60.0));
+                        let f = ui.add(egui::TextEdit::singleline(name).hint_text(tr("A name for it")).desired_width(ui.available_width() - 60.0));
                         if std::mem::take(fresh) {
                             f.request_focus();
                         }
                         ui.label(format!(".{ext}"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Save as");
+                        ui.label(tr("Save as"));
                         ui.selectable_value(webp, false, "PNG");
                         ui.selectable_value(webp, true, "WebP");
-                        ui.label(egui::RichText::new("both lossless").size(12.0).color(t.dim));
+                        ui.label(egui::RichText::new(tr("both lossless")).size(12.0).color(t.dim));
                     });
                     let trimmed = name.trim();
                     let file = format!("{trimmed}.{ext}");
@@ -5368,66 +5370,66 @@ impl App {
                     let taken = !bad && std::fs::symlink_metadata(dest.join(&file)).is_ok();
                     if taken {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("“{file}” is here already")).color(t.error));
-                            if ui.button("Use a free name").clicked() {
+                            ui.label(egui::RichText::new(trf("“{}” is here already", &[&file])).color(t.error));
+                            if ui.button(tr("Use a free name")).clicked() {
                                 if let Some(stem) = util::unique(dest, &file).file_stem() {
                                     *name = stem.to_string_lossy().into_owned();
                                 }
                             }
                         });
                     } else if trimmed.contains('/') {
-                        ui.label(egui::RichText::new("A name can't have a / in it").color(t.error));
+                        ui.label(egui::RichText::new(tr("A name can't have a / in it")).color(t.error));
                     }
-                    ui.label(egui::RichText::new(format!("Into {}", util::tilde(dest))).size(12.0).color(t.dim));
+                    ui.label(egui::RichText::new(trf("Into {}", &[&(util::tilde(dest))])).size(12.0).color(t.dim));
                     ui.horizontal(|ui| {
                         let ok = !bad && !taken;
-                        if ui.add_enabled(ok, egui::Button::new(egui::RichText::new("Save").strong())).clicked() || (ok && enter) {
+                        if ui.add_enabled(ok, egui::Button::new(egui::RichText::new(tr("Save")).strong())).clicked() || (ok && enter) {
                             answer = Some(Some(Conflict::KeepBoth));
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::SaveSearch { id, name, fresh } => {
-                    ui.label(egui::RichText::new("Keep this search").size(15.0));
-                    ui.label(egui::RichText::new("It goes in the side bar under Searches: a click runs it again.").size(12.0).color(t.dim));
-                    let f = ui.add(egui::TextEdit::singleline(name).hint_text("A name for it").desired_width(f32::INFINITY));
+                    ui.label(egui::RichText::new(tr("Keep this search")).size(15.0));
+                    ui.label(egui::RichText::new(tr("It goes in the side bar under Searches: a click runs it again.")).size(12.0).color(t.dim));
+                    let f = ui.add(egui::TextEdit::singleline(name).hint_text(tr("A name for it")).desired_width(f32::INFINITY));
                     if std::mem::take(fresh) {
                         f.request_focus();
                     }
                     ui.horizontal(|ui| {
                         let ok = !name.trim().is_empty();
-                        if ui.add_enabled(ok, egui::Button::new("Keep")).clicked() || (ok && enter) {
+                        if ui.add_enabled(ok, egui::Button::new(tr("Keep"))).clicked() || (ok && enter) {
                             act = Some(Action::SaveSearch(*id, name.clone()));
                             answer = Some(None);
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::SelectPattern { id, pattern, case, fresh } => {
-                    ui.label(egui::RichText::new("Select by pattern").size(15.0));
-                    let f = ui.add(egui::TextEdit::singleline(pattern).hint_text("*.jpg   or   report*;*.pdf").desired_width(f32::INFINITY));
+                    ui.label(egui::RichText::new(tr("Select by pattern")).size(15.0));
+                    let f = ui.add(egui::TextEdit::singleline(pattern).hint_text(tr("*.jpg   or   report*;*.pdf")).desired_width(f32::INFINITY));
                     if std::mem::take(fresh) {
                         f.request_focus();
                     }
-                    ui.checkbox(case, "Only with the same capitals");
-                    ui.label(egui::RichText::new("* is anything, ? one letter, [abc] one of those; ; between more than one. A word alone selects the names with it in them.").size(12.0).color(t.dim));
+                    ui.checkbox(case, tr("Only with the same capitals"));
+                    ui.label(egui::RichText::new(tr("* is anything, ? one letter, [abc] one of those; ; between more than one. A word alone selects the names with it in them.")).size(12.0).color(t.dim));
                     ui.horizontal(|ui| {
                         let ok = !pattern.trim().is_empty();
-                        if ui.add_enabled(ok, egui::Button::new("Select")).clicked() || (ok && enter) {
+                        if ui.add_enabled(ok, egui::Button::new(tr("Select"))).clicked() || (ok && enter) {
                             act = Some(Action::SelectPattern(*id, pattern.clone(), *case));
                             answer = Some(None);
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::GitCommit { root, message, all, since } => {
-                    ui.label(egui::RichText::new(format!("Commit in {}", root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).size(15.0));
+                    ui.label(egui::RichText::new(trf("Commit in {}", &[&root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()])).size(15.0));
                     // (what this commit takes: every changed file in the repo, or only the added
                     // ones; read from the repo's top (#258, #259))
                     let read = self.sh.repos.read_since(root, *since);
@@ -5435,46 +5437,46 @@ impl App {
                     let mut names: Vec<String> = self.sh.repos.of(root).map(|r| r.files.iter().filter(|f| *all || f.2).map(|(p, st, _)| format!("{}  {}", st.letter(), p.strip_prefix(&r.root).unwrap_or(p).to_string_lossy())).collect()).unwrap_or_default();
                     names.sort();
                     if !read {
-                        ui.label(egui::RichText::new("Reading what changed…").color(t.dim));
+                        ui.label(egui::RichText::new(tr("Reading what changed…")).color(t.dim));
                     } else if names.is_empty() {
-                        ui.label(egui::RichText::new(if *all { "Nothing has changed" } else { "Nothing is added yet" }).color(t.dim));
+                        ui.label(egui::RichText::new(if *all { tr("Nothing has changed") } else { tr("Nothing is added yet") }).color(t.dim));
                     } else {
                         list(ui, &names);
                     }
                     if read && met > 0 {
-                        ui.add(egui::Label::new(egui::RichText::new(format!("{} in conflict (marked !). Settle each one in an editor, then right-click it → Git → Add to the next commit.", if met == 1 { "One file is".into() } else { format!("{met} files are") })).color(t.error)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(if met == 1 { tr("One file is in conflict (marked !). Settle it in an editor, then right-click it → Git → Add to the next commit.").to_string() } else { trf("{} files are in conflict (marked !). Settle each one in an editor, then right-click it → Git → Add to the next commit.", &[&met]) }).color(t.error)).wrap());
                     }
-                    let f = ui.add(egui::TextEdit::multiline(message).hint_text("What changed").desired_rows(3).desired_width(f32::INFINITY));
+                    let f = ui.add(egui::TextEdit::multiline(message).hint_text(tr("What changed")).desired_rows(3).desired_width(f32::INFINITY));
                     if message.is_empty() && !f.has_focus() {
                         f.request_focus();
                     }
-                    ui.checkbox(all, "Every changed file (not only the ones added)");
+                    ui.checkbox(all, tr("Every changed file (not only the ones added)"));
                     ui.horizontal(|ui| {
                         let ok = !message.trim().is_empty() && read && !names.is_empty() && met == 0;
-                        if ui.add_enabled(ok, egui::Button::new("Commit")).clicked() {
+                        if ui.add_enabled(ok, egui::Button::new(tr("Commit"))).clicked() {
                             act = Some(Action::Git(root.clone(), crate::git::Cmd::Commit { message: message.trim().to_string(), all: *all }));
                             answer = Some(None);
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::GitRestore { paths, .. } => {
-                    ui.label(egui::RichText::new("Take the changes back?").size(15.0));
+                    ui.label(egui::RichText::new(tr("Take the changes back?")).size(15.0));
                     list(ui, &paths.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect::<Vec<_>>());
-                    ui.label(egui::RichText::new("They go back to how they were at the last commit. What was changed since is lost (new files are left alone; a renamed one has its old name back, and the new one stays beside it).").color(t.dim));
+                    ui.label(egui::RichText::new(tr("They go back to how they were at the last commit. What was changed since is lost (new files are left alone; a renamed one has its old name back, and the new one stays beside it).")).color(t.dim));
                     ui.horizontal(|ui| {
-                        if danger(ui, "Take them back") {
+                        if danger(ui, tr("Take them back")) {
                             answer = Some(Some(Conflict::Replace));
                         }
-                        if ui.button("Keep").clicked() {
+                        if ui.button(tr("Keep")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::Share { share, shared, error, busy } => {
-                    ui.label(egui::RichText::new(if *shared { "Shared on the network" } else { "Share this folder on the network" }).size(15.0));
+                    ui.label(egui::RichText::new(if *shared { tr("Shared on the network") } else { tr("Share this folder on the network") }).size(15.0));
                     ui.label(egui::RichText::new(util::tilde(&share.path)).color(t.dim));
                     let missing = crate::share::missing();
                     if let Some(m) = &missing {
@@ -5482,22 +5484,22 @@ impl App {
                     }
                     ui.add_enabled_ui(missing.is_none(), |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Name").color(t.dim));
+                            ui.label(egui::RichText::new(tr("Name")).color(t.dim));
                             ui.add_enabled(!*shared, egui::TextEdit::singleline(&mut share.name).desired_width(f32::INFINITY));
                         });
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("About it").color(t.dim));
-                            ui.add(egui::TextEdit::singleline(&mut share.comment).hint_text("seen beside the name").desired_width(f32::INFINITY));
+                            ui.label(egui::RichText::new(tr("About it")).color(t.dim));
+                            ui.add(egui::TextEdit::singleline(&mut share.comment).hint_text(tr("seen beside the name")).desired_width(f32::INFINITY));
                         });
-                        ui.checkbox(&mut share.writable, "Others can change what is in it");
-                        ui.checkbox(&mut share.guests, "Without an account (guests)");
+                        ui.checkbox(&mut share.writable, tr("Others can change what is in it"));
+                        ui.checkbox(&mut share.guests, tr("Without an account (guests)"));
                     });
                     // (the name as Samba takes it, said before: it was changed without a word (#741))
                     let clean = crate::share::clean_name(&share.name);
                     if !*shared && !clean.is_empty() && clean != share.name.trim() {
-                        ui.label(egui::RichText::new(format!("It will be called “{clean}”: letters, digits, spaces, - and _ only, 80 at most.")).size(12.0).color(t.dim));
+                        ui.label(egui::RichText::new(trf("It will be called “{}”: letters, digits, spaces, - and _ only, 80 at most.", &[&clean])).size(12.0).color(t.dim));
                     }
-                    ui.label(egui::RichText::new(format!("Windows, Macs and other file managers find it as smb://{}/{}.", util::hostname(), if clean.is_empty() { "name" } else { clean.as_str() })).size(12.0).color(t.dim));
+                    ui.label(egui::RichText::new(trf("Windows, Macs and other file managers find it as {}.", &[&format!("smb://{}/{}", util::hostname(), if clean.is_empty() { tr("name") } else { clean.as_str() })])).size(12.0).color(t.dim));
                     if let Some(e) = error {
                         ui.label(egui::RichText::new(e.as_str()).color(t.error));
                     }
@@ -5506,35 +5508,35 @@ impl App {
                         if *busy {
                             ui.spinner();
                         }
-                        if ui.add_enabled(ok, egui::Button::new(if *shared { "Save" } else { "Share it" })).clicked() {
+                        if ui.add_enabled(ok, egui::Button::new(if *shared { tr("Save") } else { tr("Share it") })).clicked() {
                             act = Some(Action::Share(share.clone()));
                         }
-                        if *shared && !*busy && danger(ui, "Stop sharing") {
+                        if *shared && !*busy && danger(ui, tr("Stop sharing")) {
                             act = Some(Action::Unshare(share.name.clone()));
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::Nearby { rx, found, error } => {
-                    ui.label(egui::RichText::new("On the network").size(15.0));
+                    ui.label(egui::RichText::new(tr("On the network")).size(15.0));
                     if let Some(m) = crate::lan::missing() {
                         ui.label(egui::RichText::new(m).color(t.error));
                     } else if rx.is_some() {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(egui::RichText::new("Looking…").color(t.dim));
+                            ui.label(egui::RichText::new(tr("Looking…")).color(t.dim));
                         });
                     } else if let Some(e) = error {
                         ui.label(egui::RichText::new(e.as_str()).color(t.error));
                     } else if found.is_empty() {
-                        ui.label(egui::RichText::new("Nothing shares files here (or it doesn't say so).").color(t.dim));
+                        ui.label(egui::RichText::new(tr("Nothing shares files here (or it doesn't say so).")).color(t.dim));
                     }
                     egui::ScrollArea::vertical().max_height(280.0).auto_shrink([false, true]).show(ui, |ui| {
                         for f in found.iter() {
                             // (a port that isn't the usual one said: two on one computer told apart (#732))
-                            let port = f.odd_port().map(|p| format!(", port {p}")).unwrap_or_default();
+                            let port = f.odd_port().map(|p| trf(", port {}", &[&p])).unwrap_or_default();
                             let resp = ui.add(egui::Button::new(format!("{}\n{} · {}{port}", f.name, f.kind(), f.host.trim_end_matches('.'))).frame(false).min_size(vec2(ui.available_width(), 34.0)));
                             if resp.clicked() {
                                 act = Some(Action::ConnectAsk(f.url()));
@@ -5543,65 +5545,68 @@ impl App {
                         }
                     });
                     ui.horizontal(|ui| {
-                        if rx.is_none() && ui.button("Look again").clicked() {
+                        if rx.is_none() && ui.button(tr("Look again")).clicked() {
                             act = Some(Action::NearbyAsk);
                         }
-                        if ui.button("Close").clicked() {
+                        if ui.button(tr("Close")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::Import { from, to, n, other, more, counting } => {
-                    ui.label(egui::RichText::new("A camera or phone is plugged in").size(15.0));
+                    ui.label(egui::RichText::new(tr("A camera or phone is plugged in")).size(15.0));
                     if let Some(Ok((a, b, c))) = counting.as_ref().map(|c| c.rx.try_recv()) {
                         (*n, *other, *more) = (a, b, c);
                         *counting = None;
                     }
-                    let at_least = if *more { "at least " } else { "" };
                     if counting.is_some() {
-                        ui.label("Counting its photos and videos…");
+                        ui.label(tr("Counting its photos and videos…"));
                     } else {
-                        ui.label(if *n == 1 && !*more { "It has 1 photo or video.".to_string() } else { format!("It has {at_least}{n} photos and videos.") });
+                        ui.label(if *n == 1 && !*more { tr("It has 1 photo or video.").to_string() } else { trf(if *more { "It has at least {} photos and videos." } else { "It has {} photos and videos." }, &[n]) });
                     }
                     if *other > 0 {
-                        ui.label(egui::RichText::new(format!("Its folder also has {at_least}{other} other file{}: they are copied too.", if *other == 1 { "" } else { "s" })).size(12.0).color(t.dim));
+                        ui.label(egui::RichText::new(trf(match (*more, *other == 1) {
+                            (true, _) => "Its folder also has at least {} other files: they are copied too.",
+                            (false, true) => "Its folder also has {} other file: it is copied too.",
+                            (false, false) => "Its folder also has {} other files: they are copied too.",
+                        }, &[other])).size(12.0).color(t.dim));
                     }
-                    ui.label(egui::RichText::new("Copy them into").color(t.dim));
+                    ui.label(egui::RichText::new(tr("Copy them into")).color(t.dim));
                     let mut text = util::tilde(to);
                     if ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY)).changed() {
                         *to = util::expand(&text);
                     }
-                    ui.label(egui::RichText::new(format!("From {}. Nothing is taken off it.", util::tilde(from))).size(12.0).color(t.dim));
+                    ui.label(egui::RichText::new(trf("From {}. Nothing is taken off it.", &[&(util::tilde(from))])).size(12.0).color(t.dim));
                     ui.horizontal(|ui| {
                         let n = *n + *other;
-                        if ui.add_enabled(n > 0, egui::Button::new("Copy them")).clicked() || (n > 0 && enter) {
+                        if ui.add_enabled(n > 0, egui::Button::new(tr("Copy them"))).clicked() || (n > 0 && enter) {
                             answer = Some(Some(Conflict::KeepBoth));
                         }
-                        if ui.button("Just show them").clicked() {
+                        if ui.button(tr("Just show them")).clicked() {
                             act = Some(Action::NewTab(Place::Dir(from.clone())));
                             answer = Some(None);
                         }
-                        if ui.button("Not now").clicked() {
+                        if ui.button(tr("Not now")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::Autorun { program } => {
-                    ui.label(egui::RichText::new("This drive has a program of its own").size(15.0));
+                    ui.label(egui::RichText::new(tr("This drive has a program of its own")).size(15.0));
                     ui.label(egui::RichText::new(util::tilde(program)).color(t.dim));
-                    ui.label("It starts when you say so, with everything you can do. Only run it when you know where the drive is from.");
+                    ui.label(tr("It starts when you say so, with everything you can do. Only run it when you know where the drive is from."));
                     ui.horizontal(|ui| {
-                        if danger(ui, "Run it") {
+                        if danger(ui, tr("Run it")) {
                             answer = Some(Some(Conflict::Replace));
                         }
-                        if ui.button("Don't").clicked() {
+                        if ui.button(tr("Don't")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::OpenWith { paths, mime, filter, always } => {
-                    ui.label(egui::RichText::new("Open with").size(15.0));
-                    let field = ui.add(egui::TextEdit::singleline(filter).hint_text("Find an app").desired_width(f32::INFINITY));
+                    ui.label(egui::RichText::new(tr("Open with")).size(15.0));
+                    let field = ui.add(egui::TextEdit::singleline(filter).hint_text(tr("Find an app")).desired_width(f32::INFINITY));
                     if !field.has_focus() && filter.is_empty() {
                         field.request_focus();
                     }
@@ -5623,46 +5628,51 @@ impl App {
                         }
                     });
                     if !mime.is_empty() {
-                        ui.checkbox(always, format!("Always for {}", mime::db().describe(mime, "")));
+                        ui.checkbox(always, trf("Always for {}", &[&(mime::db().describe(mime, ""))]));
                     }
                     if let Some(a) = chosen {
                         act = Some(if *always && !mime.is_empty() { Action::OpenWithAlways(a.id.clone(), paths.clone(), mime.clone()) } else { Action::OpenWith(a.id.clone(), paths.clone()) });
                         answer = Some(None);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         answer = Some(None);
                     }
                 }
                 Dialog::About => {
-                    ui.label(egui::RichText::new(format!("Strata {}", env!("CARGO_PKG_VERSION"))).size(16.0));
-                    ui.label("A small file manager that wears your desktop's colours and icons, and converts files into other formats.");
+                    ui.label(egui::RichText::new(trf("Strata {}", &[&(env!("CARGO_PKG_VERSION"))])).size(16.0));
+                    ui.label(tr("A small file manager that wears your desktop's colours and icons, and converts files into other formats."));
                     let tl = convert::tools();
                     let have = |b: bool, n: &str| format!("{} {n}", if b { "✓" } else { "–" });
-                    ui.label(egui::RichText::new(format!("Converters here:  {}   {}   {}   {}   {}   {}", have(tl.ffmpeg, "ffmpeg"), have(tl.magick.is_some(), "ImageMagick"), have(tl.sevenz.is_some(), "7z"), have(tl.rar, "rar"), have(tl.office.is_some(), "LibreOffice"), have(tl.pandoc, "pandoc"))).color(t.dim).size(12.0));
-                    ui.label(egui::RichText::new(format!("Colours: {}   ·   Icons: {}", t.from, self.sh.icons.theme)).color(t.dim).size(12.0));
-                    ui.label(egui::RichText::new("Your own converters: ~/.config/strata/converters.json").color(t.dim).size(12.0));
-                    if ui.button("Close").clicked() || enter {
+                    ui.label(egui::RichText::new(trf("Converters here:  {}   {}   {}   {}   {}   {}", &[&(have(tl.ffmpeg, "ffmpeg")), &(have(tl.magick.is_some(), "ImageMagick")), &(have(tl.sevenz.is_some(), "7z")), &(have(tl.rar, "rar")), &(have(tl.office.is_some(), "LibreOffice")), &(have(tl.pandoc, "pandoc"))])).color(t.dim).size(12.0));
+                    ui.label(egui::RichText::new(trf("Colours: {}   ·   Icons: {}", &[&t.from, &self.sh.icons.theme])).color(t.dim).size(12.0));
+                    ui.label(egui::RichText::new(trf("Your own converters: {}", &[&"~/.config/strata/converters.json"])).color(t.dim).size(12.0));
+                    if ui.button(tr("Close")).clicked() || enter {
                         answer = Some(None);
                     }
                 }
                 Dialog::EmptyCollection => {
-                    ui.label(egui::RichText::new("Empty the collection?").size(15.0));
-                    ui.label(egui::RichText::new("Only the list is emptied. The files stay where they are.").color(t.dim));
+                    ui.label(egui::RichText::new(tr("Empty the collection?")).size(15.0));
+                    ui.label(egui::RichText::new(tr("Only the list is emptied. The files stay where they are.")).color(t.dim));
                     ui.horizontal(|ui| {
-                        if ui.button(egui::RichText::new("Empty it").strong()).clicked() || enter {
+                        if ui.button(egui::RichText::new(tr("Empty it")).strong()).clicked() || enter {
                             answer = Some(Some(Conflict::Replace));
                         }
-                        if ui.button("Keep").clicked() {
+                        if ui.button(tr("Keep")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::Collection { items, bytes, folders, dest, near, pack, same, same_for, fresh } => {
                     let n = items.len();
-                    let these = if n == 1 { "the one thing in the collection".to_string() } else { format!("all {n} in the collection") };
-                    ui.label(egui::RichText::new(if pack.is_some() { format!("Compress {these}") } else { format!("Copy {these}") }).size(15.0));
-                    let held = match *folders { 0 => String::new(), 1 => ", and a folder".to_string(), k => format!(", and {k} folders") };
-                    ui.label(egui::RichText::new(format!("{}{held}. The ones in the collection stay where they are.", if n > *folders { format!("{} of files", util::size_text(*bytes)) } else { "No files on their own".to_string() })).size(12.0).color(t.dim));
+                    let head = match (pack.is_some(), n) {
+                        (true, 1) => tr("Compress the one thing in the collection").to_string(),
+                        (false, 1) => tr("Copy the one thing in the collection").to_string(),
+                        (true, n) => trf("Compress all {} in the collection", &[&n]),
+                        (false, n) => trf("Copy all {} in the collection", &[&n]),
+                    };
+                    ui.label(egui::RichText::new(head).size(15.0));
+                    let held = match *folders { 0 => String::new(), 1 => tr(", and a folder").to_string(), k => trf(", and {} folders", &[&k]) };
+                    ui.label(egui::RichText::new(trf("{}{}. The ones in the collection stay where they are.", &[&(if n > *folders { trf("{} of files", &[&util::size_text(*bytes)]) } else { tr("No files on their own").to_string() }), &held])).size(12.0).color(t.dim));
                     // the archive: its kind and name
                     if let Some((kinds, at, name)) = pack {
                         ui.horizontal_wrapped(|ui| {
@@ -5675,7 +5685,7 @@ impl App {
                             }
                         });
                         ui.horizontal(|ui| {
-                            let f = ui.add(egui::TextEdit::singleline(name).hint_text("A name for it").desired_width(ui.available_width() - 70.0));
+                            let f = ui.add(egui::TextEdit::singleline(name).hint_text(tr("A name for it")).desired_width(ui.available_width() - 70.0));
                             if std::mem::take(fresh) {
                                 f.request_focus();
                             }
@@ -5683,8 +5693,8 @@ impl App {
                         });
                     }
                     // where to: typed, or one of the places
-                    ui.label(egui::RichText::new("Into").size(12.5).color(t.dim));
-                    let f = ui.add(egui::TextEdit::singleline(dest).hint_text("A folder: ~/Pictures, /mnt/games…").desired_width(f32::INFINITY));
+                    ui.label(egui::RichText::new(tr("Into")).size(12.5).color(t.dim));
+                    let f = ui.add(egui::TextEdit::singleline(dest).hint_text(tr("A folder: ~/Pictures, /mnt/games…")).desired_width(f32::INFINITY));
                     if std::mem::take(fresh) {
                         f.request_focus();
                     }
@@ -5702,24 +5712,24 @@ impl App {
                     let there = std::fs::metadata(&to);
                     let mut bad = None;
                     if typed.is_empty() {
-                        bad = Some("Pick a folder, or type one".to_string());
+                        bad = Some(tr("Pick a folder, or type one").to_string());
                     } else if there.as_ref().is_ok_and(|m| !m.is_dir()) {
-                        bad = Some("That is a file, not a folder".to_string());
+                        bad = Some(tr("That is a file, not a folder").to_string());
                     } else if let Some(p) = items.iter().find(|p| to.starts_with(p)) {
-                        bad = Some(format!("That is inside “{}”, which is in the collection", p.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()));
+                        bad = Some(trf("That is inside “{}”, which is in the collection", &[&p.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()]));
                     }
                     if let Some((_, _, name)) = pack {
                         let name = name.trim();
                         if name.is_empty() || name == "." || name == ".." {
-                            bad = bad.or(Some("Give it a name".to_string()));
+                            bad = bad.or(Some(tr("Give it a name").to_string()));
                         } else if name.contains('/') {
-                            bad = Some("A name can't have a / in it".to_string());
+                            bad = Some(tr("A name can't have a / in it").to_string());
                         }
                     }
                     if let Some(b) = &bad {
                         ui.label(egui::RichText::new(b).size(12.5).color(t.error));
                     } else if there.is_err() {
-                        ui.label(egui::RichText::new("This folder isn't there yet: it will be made").size(12.5).color(t.dim));
+                        ui.label(egui::RichText::new(tr("This folder isn't there yet: it will be made")).size(12.5).color(t.dim));
                     }
                     // the names that come twice, before anything starts (worked out again when the
                     // folder is another one)
@@ -5731,41 +5741,41 @@ impl App {
                     if !same.is_empty() {
                         ui.separator();
                         let k = same.len();
-                        ui.label(egui::RichText::new(if k == 1 { "One has a name that is taken by another, so it gets a number:".to_string() } else { format!("{k} have a name that is taken by another, so they get a number:") }).size(12.5));
+                        ui.label(egui::RichText::new(if k == 1 { tr("One has a name that is taken by another, so it gets a number:").to_string() } else { trf("{} have a name that is taken by another, so they get a number:", &[&k]) }).size(12.5));
                         egui::ScrollArea::vertical().max_height(130.0).auto_shrink([false, true]).show(ui, |ui| {
                             for (p, new) in same.iter().take(100) {
                                 ui.label(egui::RichText::new(format!("{}  →  {}", util::tilde(p), new.to_string_lossy())).size(12.0).color(t.dim));
                             }
                             if k > 100 {
-                                ui.label(egui::RichText::new(format!("and {} more", k - 100)).size(12.0).color(t.dim));
+                                ui.label(egui::RichText::new(trf("and {} more", &[&(k - 100)])).size(12.0).color(t.dim));
                             }
                         });
                     }
                     ui.horizontal(|ui| {
                         let ok = bad.is_none();
-                        if ui.add_enabled(ok, egui::Button::new(egui::RichText::new(if pack.is_some() { "Compress" } else { "Copy" }).strong())).clicked() || (ok && enter) {
+                        if ui.add_enabled(ok, egui::Button::new(egui::RichText::new(if pack.is_some() { tr("Compress") } else { tr("Copy") }).strong())).clicked() || (ok && enter) {
                             answer = Some(Some(Conflict::KeepBoth));
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::ClearRecent => {
-                    ui.label(egui::RichText::new("Clear Recent?").size(15.0));
-                    ui.label(egui::RichText::new("The list of what was opened lately is emptied (other apps share it). The files stay where they are.").color(t.dim));
+                    ui.label(egui::RichText::new(tr("Clear Recent?")).size(15.0));
+                    ui.label(egui::RichText::new(tr("The list of what was opened lately is emptied (other apps share it). The files stay where they are.")).color(t.dim));
                     ui.horizontal(|ui| {
-                        if danger(ui, "Clear it") || enter {
+                        if danger(ui, tr("Clear it")) || enter {
                             answer = Some(Some(Conflict::Replace));
                         }
-                        if ui.button("Keep").clicked() {
+                        if ui.button(tr("Keep")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::RenameMany(rm) => {
                     use crate::rename::{Case, Mode};
-                    ui.label(egui::RichText::new(format!("Rename {} things", rm.paths.len())).size(15.0));
+                    ui.label(egui::RichText::new(trf("Rename {} things", &[&(rm.paths.len())])).size(15.0));
                     ui.horizontal(|ui| {
                         for m in Mode::ALL {
                             if ui.selectable_label(rm.rule.mode == m, m.name()).clicked() {
@@ -5789,11 +5799,11 @@ impl App {
                     };
                     match r.mode {
                         Mode::Replace => {
-                            field(ui, "Find", &mut r.find, if r.regex { "a pattern, as (\\d+)" } else { "what to change" });
-                            field(ui, "Replace with", &mut r.with, if r.regex { "$1 is what the first ( ) found" } else { "nothing: it is taken out" });
+                            field(ui, tr("Find"), &mut r.find, if r.regex { tr("a pattern, as (\\d+)") } else { tr("what to change") });
+                            field(ui, tr("Replace with"), &mut r.with, if r.regex { tr("$1 is what the first ( ) found") } else { tr("nothing: it is taken out") });
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut r.match_case, "Only with the same capitals");
-                                ui.checkbox(&mut r.regex, "As a pattern (regular expression)");
+                                ui.checkbox(&mut r.match_case, tr("Only with the same capitals"));
+                                ui.checkbox(&mut r.regex, tr("As a pattern (regular expression)"));
                             });
                             if let Some(err) = crate::rename::rule_error(r) {
                                 ui.label(egui::RichText::new(err).size(12.0).color(t.error));
@@ -5801,7 +5811,7 @@ impl App {
                         }
                         Mode::Date => {
                             ui.horizontal(|ui| {
-                                caption(ui, "The date");
+                                caption(ui, tr("The date"));
                                 egui::ComboBox::from_id_salt("date-from").selected_text(r.date.name()).show_ui(ui, |ui| {
                                     for d in crate::rename::DateFrom::ALL {
                                         if ui.selectable_label(r.date == d, d.name()).clicked() {
@@ -5813,27 +5823,27 @@ impl App {
                             // (photos with no capture date: their name kept, not given an edit's or a
                             // copy's date without a word (#346))
                             if r.date == crate::rename::DateFrom::Taken {
-                                ui.checkbox(&mut r.skip_undated, "Leave out photos with no date taken");
+                                ui.checkbox(&mut r.skip_undated, tr("Leave out photos with no date taken"));
                             }
-                            field(ui, "Written as", &mut r.date_format, "%Y-%m-%d ");
+                            field(ui, tr("Written as"), &mut r.date_format, "%Y-%m-%d ");
                             ui.horizontal(|ui| {
-                                caption(ui, "Put");
-                                if ui.radio(r.date_first, "Before the name").clicked() {
+                                caption(ui, tr("Put"));
+                                if ui.radio(r.date_first, tr("Before the name")).clicked() {
                                     r.date_first = true;
                                 }
-                                if ui.radio(!r.date_first, "After it").clicked() {
+                                if ui.radio(!r.date_first, tr("After it")).clicked() {
                                     r.date_first = false;
                                 }
                             });
-                            ui.label(egui::RichText::new("%Y year, %m month, %d day, %H hour, %M minute, %S second").size(12.0).color(t.dim));
+                            ui.label(egui::RichText::new(tr("%Y year, %m month, %d day, %H hour, %M minute, %S second")).size(12.0).color(t.dim));
                         }
                         Mode::Number => {
-                            field(ui, "New name", &mut r.template, "Photo #");
+                            field(ui, tr("New name"), &mut r.template, tr("Photo #"));
                             ui.horizontal(|ui| {
-                                caption(ui, "From");
+                                caption(ui, tr("From"));
                                 ui.add(egui::DragValue::new(&mut r.start).range(0..=999_999));
                             });
-                            ui.label(egui::RichText::new("# is where the number goes, in the order they are shown (### gives 001, 002…)").size(12.0).color(t.dim));
+                            ui.label(egui::RichText::new(tr("# is where the number goes, in the order they are shown (### gives 001, 002…)")).size(12.0).color(t.dim));
                         }
                         Mode::Case => {
                             ui.horizontal(|ui| {
@@ -5845,11 +5855,11 @@ impl App {
                             });
                         }
                         Mode::Add => {
-                            field(ui, "Before", &mut r.before, "at the start");
-                            field(ui, "After", &mut r.after, "at the end (before .jpg)");
+                            field(ui, tr("Before"), &mut r.before, tr("at the start"));
+                            field(ui, tr("After"), &mut r.after, tr("at the end (before .jpg)"));
                         }
                     }
-                    ui.checkbox(&mut r.ext_too, "Change the endings too (.jpg, .txt…)");
+                    ui.checkbox(&mut r.ext_too, tr("Change the endings too (.jpg, .txt…)"));
                     let (new, said) = crate::rename::new_names_said(&rm.paths, &rm.names, &rm.rule);
                     let problems = crate::rename::problems(&rm.paths, &new);
                     let changed = rm.names.iter().zip(&new).filter(|(a, b)| a != b).count();
@@ -5879,25 +5889,25 @@ impl App {
                     });
                     ui.horizontal(|ui| {
                         let ok = bad == 0 && changed > 0;
-                        let label = if bad > 0 { format!("{bad} won't do") } else { format!("Rename {changed}") };
+                        let label = if bad > 0 { trf("{} won't do", &[&bad]) } else { trf("Rename {}", &[&changed]) };
                         if ui.add_enabled(ok, egui::Button::new(label)).clicked() || (ok && enter) {
                             act = Some(Action::RenameManyDone(rm.id, rm.paths.clone(), new.clone()));
                             answer = Some(None);
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Dialog::Connect(c) => {
-                    ui.label(egui::RichText::new("Connect to a server").size(15.0));
-                    let addr = ui.add(egui::TextEdit::singleline(&mut c.url).hint_text("sftp://me@server/home/me   or   smb://nas/share").desired_width(f32::INFINITY));
+                    ui.label(egui::RichText::new(tr("Connect to a server")).size(15.0));
+                    let addr = ui.add(egui::TextEdit::singleline(&mut c.url).hint_text(tr("sftp://me@server/home/me   or   smb://nas/share")).desired_width(f32::INFINITY));
                     if std::mem::take(&mut c.fresh) {
                         addr.request_focus();
                     }
-                    ui.add(egui::TextEdit::singleline(&mut c.password).password(true).hint_text("Password (none: your SSH keys)").desired_width(f32::INFINITY));
-                    ui.checkbox(&mut c.keep, "Keep it in the side bar");
-                    ui.label(egui::RichText::new("SFTP (SSH), SMB (Windows sharing), FTP and WebDAV. The password is used to connect and never saved.").size(12.0).color(t.dim));
+                    ui.add(egui::TextEdit::singleline(&mut c.password).password(true).hint_text(tr("Password (none: your SSH keys)")).desired_width(f32::INFINITY));
+                    ui.checkbox(&mut c.keep, tr("Keep it in the side bar"));
+                    ui.label(egui::RichText::new(tr("SFTP (SSH), SMB (Windows sharing), FTP and WebDAV. The password is used to connect and never saved.")).size(12.0).color(t.dim));
                     let parsed = (!c.url.trim().is_empty()).then(|| crate::net::Addr::parse(&c.url));
                     let missing = match &parsed {
                         Some(Ok(a)) if crate::net::tools(&a.scheme).is_empty() => Some(crate::net::missing_says(a)),
@@ -5913,17 +5923,17 @@ impl App {
                     // the password kept (#323))
                     let other = !c.busy && self.sh.net_busy.is_some();
                     if other {
-                        ui.label(egui::RichText::new("Wait a moment: another server is being connected or let go").color(t.dim));
+                        ui.label(egui::RichText::new(tr("Wait a moment: another server is being connected or let go")).color(t.dim));
                     }
                     ui.horizontal(|ui| {
                         let ok = !c.busy && !other && missing.is_none() && parsed.as_ref().is_some_and(|p| p.is_ok());
-                        if ui.add_enabled(ok, egui::Button::new(if c.busy { "Connecting…" } else { "Connect" })).clicked() || (ok && enter) {
+                        if ui.add_enabled(ok, egui::Button::new(if c.busy { tr("Connecting…") } else { tr("Connect") })).clicked() || (ok && enter) {
                             act = Some(Action::Connect { url: c.url.trim().to_string(), password: std::mem::take(&mut c.password), keep: c.keep });
                         }
                         if c.busy {
                             ui.spinner();
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
@@ -5939,7 +5949,7 @@ impl App {
                     settings_page(ui, &mut self.sh);
                     ui.add_space(4.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(egui::Button::new("Done").min_size(vec2(88.0, 30.0))).clicked() || enter {
+                        if ui.add(egui::Button::new(tr("Done")).min_size(vec2(88.0, 30.0))).clicked() || enter {
                             answer = Some(None);
                         }
                     });
@@ -5999,18 +6009,18 @@ impl App {
                 ui.horizontal(|ui| {
                     // (as a window's title would say it: how far the one job is, or how many there are)
                     let head = match jobs.as_slice() {
-                        [] => "Copies and moves".to_string(),
+                        [] => tr("Copies and moves").to_string(),
                         [one] => match (one.fraction(), one.paused.load(Ordering::Relaxed)) {
-                            (Some(f), false) => format!("{:.0}% done", (f * 100.0).floor()),
-                            (Some(f), true) => format!("Paused at {:.0}%", (f * 100.0).floor()),
-                            (None, false) => "Working…".to_string(),
-                            (None, true) => "Paused".to_string(),
+                            (Some(f), false) => trf("{}% done", &[&(f * 100.0).floor()]),
+                            (Some(f), true) => trf("Paused at {}%", &[&(f * 100.0).floor()]),
+                            (None, false) => tr("Working…").to_string(),
+                            (None, true) => tr("Paused").to_string(),
                         },
-                        many => format!("{} jobs going on", many.len()),
+                        many => trf("{} jobs going on", &[&(many.len())]),
                     };
                     ui.label(egui::RichText::new(head).size(15.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if glyph(ui, &mut self.sh, &["window-close-symbolic", "window-close"], if jobs.is_empty() { "Close" } else { "Close this (the work goes on: the status bar still shows it)" }, true, false).clicked() {
+                        if glyph(ui, &mut self.sh, &["window-close-symbolic", "window-close"], if jobs.is_empty() { tr("Close") } else { tr("Close this (the work goes on: the status bar still shows it)") }, true, false).clicked() {
                             close = true;
                         }
                     });
@@ -6034,8 +6044,8 @@ impl App {
                 if !jobs.is_empty() {
                     // (as Windows has it: how the speed went, shown or not)
                     ui.horizontal(|ui| {
-                        let b = ui.add(egui::Button::new(egui::RichText::new(if more { "⌃  Fewer details" } else { "⌄  More details" }).size(12.5).color(t.dim)).frame(false));
-                        if b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if more { "Only how far each one is" } else { "How the speed went along the way, and where from and to in full" }).clicked() {
+                        let b = ui.add(egui::Button::new(egui::RichText::new(if more { format!("⌃  {}", tr("Fewer details")) } else { format!("⌄  {}", tr("More details")) }).size(12.5).color(t.dim)).frame(false));
+                        if b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if more { tr("Only how far each one is") } else { tr("How the speed went along the way, and where from and to in full") }).clicked() {
                             toggle = true;
                         }
                     });
@@ -6043,9 +6053,9 @@ impl App {
                 if listed && !self.sh.finished.is_empty() {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Done this time").size(12.0).strong().color(t.accent));
+                        ui.label(egui::RichText::new(tr("Done this time")).size(12.0).strong().color(t.accent));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Clear the list").clicked() {
+                            if ui.small_button(tr("Clear the list")).clicked() {
                                 clear = true;
                             }
                         });
@@ -6054,29 +6064,29 @@ impl App {
                         for f in self.sh.finished.iter().rev() {
                             let (said, colour) = match &f.error {
                                 None => (crate::app::done_text(&f.title), t.text),
-                                Some(e) if e == "Stopped" => (format!("Stopped: {}", f.title), t.dim),
-                                Some(_) => (format!("Failed: {}", f.title), t.error),
+                                Some(e) if e == tr("Stopped") => (trf("Stopped: {}", &[&f.title]), t.dim),
+                                Some(_) => (trf("Failed: {}", &[&f.title]), t.error),
                             };
                             ui.label(egui::RichText::new(said).size(13.0).color(colour));
-                            if let Some(e) = f.error.as_ref().filter(|e| *e != "Stopped") {
+                            if let Some(e) = f.error.as_ref().filter(|e| *e != tr("Stopped")) {
                                 ui.add(egui::Label::new(egui::RichText::new(e).size(12.0).color(t.error)).wrap());
                             }
                             // (stopped: what that left, said)
-                            if f.error.as_deref() == Some("Stopped") {
-                                let left = if f.route.moving { "What was moved before the stop is there; the rest is still where it was" } else { "What was copied before the stop is there; nothing was left half-written" };
+                            if f.error.as_deref() == Some(tr("Stopped")) {
+                                let left = if f.route.moving { tr("What was moved before the stop is there; the rest is still where it was") } else { tr("What was copied before the stop is there; nothing was left half-written") };
                                 ui.add(egui::Label::new(egui::RichText::new(left).size(12.0).color(t.dim)).wrap());
                             }
                             // (some were skipped: how many came in, honestly)
                             let n = f.route.sources.len();
-                            let came = if f.error.is_none() && f.made.len() < n { format!("  ·  {} of {n} came in", f.made.len()) } else { String::new() };
-                            ui.label(egui::RichText::new(format!("Into {}{came}", util::tilde(&f.route.dest))).size(12.0).color(t.dim));
+                            let came = if f.error.is_none() && f.made.len() < n { format!("  ·  {}", trf("{} of {} came in", &[&f.made.len(), &n])) } else { String::new() };
+                            ui.label(egui::RichText::new(trf("Into {}{}", &[&(util::tilde(&f.route.dest)), &came])).size(12.0).color(t.dim));
                             ui.horizontal(|ui| {
-                                if ui.small_button("Show where").on_hover_text("Opens the folder, with what came in selected").clicked() {
+                                if ui.small_button(tr("Show where")).on_hover_text(tr("Opens the folder, with what came in selected")).clicked() {
                                     acts.push(Action::ShowMade(f.route.dest.clone(), f.made.clone()));
                                 }
                                 if !f.left.is_empty() {
                                     let n = f.left.len();
-                                    if ui.small_button(if n == 1 { "Try the rest again (1 thing)".to_string() } else { format!("Try the rest again ({n} things)") }).on_hover_text("What it didn't get to, copied or moved again (the same question if names are taken)").clicked() {
+                                    if ui.small_button(if n == 1 { tr("Try the rest again (1 thing)").to_string() } else { trf("Try the rest again ({} things)", &[&n]) }).on_hover_text(tr("What it didn't get to, copied or moved again (the same question if names are taken)")).clicked() {
                                         acts.push(Action::Transfer { sources: f.left.clone(), dest: f.route.dest.clone(), moving: f.route.moving });
                                     }
                                 }
@@ -6157,11 +6167,11 @@ impl App {
                 ui.set_max_width(520.0);
                 ui.horizontal(|ui| {
                     ui.add(egui::Label::new(egui::RichText::new(&text).color(if error { t.error } else { t.text })).wrap());
-                    if undo && ui.button("Undo").clicked() {
+                    if undo && ui.button(tr("Undo")).clicked() {
                         act = Some(Action::Undo);
                         close = true;
                     }
-                    if error && ui.button("OK").clicked() {
+                    if error && ui.button(tr("OK")).clicked() {
                         close = true;
                     }
                 });
@@ -6225,21 +6235,21 @@ impl App {
             // the name and what it is
             let head = Rect::from_min_size(card.min + vec2(22.0, 16.0), vec2(card.width() - 44.0, 44.0));
             line(ui, pos2(head.left(), head.top() + 11.0), &e.name, 16.0, t.text, head.width() - 50.0, Align2::LEFT_CENTER);
-            let kind = if e.is_dir { "Folder".to_string() } else { mime::db().describe(&e.mime, &e.name) };
+            let kind = if e.is_dir { tr("Folder").to_string() } else { mime::db().describe(&e.mime, &e.name) };
             let mut about = vec![kind];
             if !e.is_dir {
                 about.push(util::size_text(e.size));
             }
             about.push(util::time_text(e.mtime));
             if let crate::preview::Shown::Picture { facts, .. } | crate::preview::Shown::Sound { facts, .. } = &pv.shown {
-                for (_, v) in facts.iter().filter(|(k, _)| ["Size", "Length", "Pages"].contains(&k.as_str())) {
+                for (_, v) in facts.iter().filter(|(k, _)| [tr("Size"), tr("Length"), tr("Pages")].contains(&k.as_str())) {
                     about.push(v.clone());
                 }
             }
             line(ui, pos2(head.left(), head.top() + 33.0), &about.join("   ·   "), 12.5, t.dim, head.width() - 50.0, Align2::LEFT_CENTER);
             let x = Rect::from_center_size(pos2(card.right() - 30.0, card.top() + 30.0), vec2(30.0, 30.0));
             let mut child = ui.new_child(UiBuilder::new().max_rect(x).layout(Layout::left_to_right(Align::Center)));
-            if glyph(&mut child, &mut self.sh, &["window-close-symbolic", "window-close"], "Close (Space)", true, false).clicked() {
+            if glyph(&mut child, &mut self.sh, &["window-close-symbolic", "window-close"], tr("Close (Space)"), true, false).clicked() {
                 close = true;
             }
             // what it shows
@@ -6302,7 +6312,7 @@ impl App {
                             job.wrap.max_width = f32::INFINITY;
                             ui.add(egui::Label::new(job).selectable(true));
                             if *cut {
-                                ui.label(egui::RichText::new("… (the rest: Enter opens it)").color(t.dim));
+                                ui.label(egui::RichText::new(tr("… (the rest: Enter opens it)")).color(t.dim));
                             }
                         });
                     });
@@ -6311,7 +6321,7 @@ impl App {
                     ui2.add_space(8.0);
                     let (pic, _) = ui2.allocate_exact_size(vec2(96.0, 96.0), Sense::hover());
                     big_icon(ui2, &mut self.sh, pic);
-                    ui2.label(egui::RichText::new(if *total == 0 { "Empty".to_string() } else { format!("{total} thing{}", if *total == 1 { "" } else { "s" }) }).color(t.dim));
+                    ui2.label(egui::RichText::new(if *total == 0 { tr("Empty").to_string() } else { crate::i18n::count(*total, "{} thing", "{} things") }).color(t.dim));
                     ui2.add_space(6.0);
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui2, |ui| {
                         let cols = ((body.width() / 230.0).floor() as usize).clamp(1, 4);
@@ -6350,33 +6360,33 @@ impl App {
                     let (pic, _) = ui2.allocate_exact_size(vec2(128.0, 128.0), Sense::hover());
                     big_icon(ui2, &mut self.sh, pic);
                     ui2.add_space(10.0);
-                    ui2.label(egui::RichText::new(if why.is_empty() { "No look inside this kind of file: Enter opens it" } else { why.as_str() }).color(t.dim));
+                    ui2.label(egui::RichText::new(if why.is_empty() { tr("No look inside this kind of file: Enter opens it") } else { why.as_str() }).color(t.dim));
                 }
             }
             // the others, and the keys (a picture: how big it is shown, and the checks behind it)
             let foot = Rect::from_min_max(pos2(card.left() + 22.0, card.bottom() - 34.0), pos2(card.right() - 22.0, card.bottom() - 6.0));
-            let others = if within > 1 { format!("←  →  the {within} selected") } else { "←  →  the others".to_string() };
-            let keys_said = if fit_now.is_some() { format!("{others}    Enter opens    Space closes") } else { format!("{others}      Enter  opens it      Space  closes") };
+            let others = if within > 1 { trf("←  →  the {} selected", &[&within]) } else { tr("←  →  the others").to_string() };
+            let keys_said = if fit_now.is_some() { trf("{}    Enter opens    Space closes", &[&others]) } else { trf("{}      Enter  opens it      Space  closes", &[&others]) };
             if let Some(fit) = fit_now {
                 let mut child = ui.new_child(UiBuilder::new().max_rect(foot).layout(Layout::left_to_right(Align::Center)));
                 let ui3 = &mut child;
                 ui3.spacing_mut().item_spacing.x = 4.0;
                 let scale = zoom.unwrap_or(fit);
-                if ui3.selectable_label(zoom.is_none(), "Fit").on_hover_text("The whole picture (0)").clicked() {
+                if ui3.selectable_label(zoom.is_none(), tr("Fit")).on_hover_text(tr("The whole picture (0)")).clicked() {
                     new_zoom = Some(None);
                     new_pan = Some(egui::Vec2::ZERO);
                 }
-                if ui3.selectable_label(zoom == Some(1.0), "Its own pixels").on_hover_text("One pixel of it on each of the screen's (1). Drag to move it").clicked() {
+                if ui3.selectable_label(zoom == Some(1.0), tr("Its own pixels")).on_hover_text(tr("One pixel of it on each of the screen's (1). Drag to move it")).clicked() {
                     new_zoom = Some(Some(1.0));
                     new_pan = Some(egui::Vec2::ZERO);
                 }
                 // (the picture moves only by as much as it grew: at the biggest, not at all (#933))
-                if ui3.small_button("−").on_hover_text("Smaller (− or the wheel)").clicked() {
+                if ui3.small_button("−").on_hover_text(tr("Smaller (− or the wheel)")).clicked() {
                     let (z, p) = crate::preview::zoom_step(scale, fit, 1.0 / 1.25, pan);
                     new_zoom = Some(Some(z));
                     new_pan = Some(p);
                 }
-                if ui3.small_button("+").on_hover_text("Bigger (+ or the wheel)").clicked() {
+                if ui3.small_button("+").on_hover_text(tr("Bigger (+ or the wheel)")).clicked() {
                     let (z, p) = crate::preview::zoom_step(scale, fit, 1.25, pan);
                     new_zoom = Some(Some(z));
                     new_pan = Some(p);
@@ -6385,14 +6395,14 @@ impl App {
                 // (a photo too big to show whole is shown with fewer pixels: said, with how far
                 // zooming in still brings detail. It was stretched to 100% without a word (#932))
                 if let Some(k) = sharp_now {
-                    let said = format!("detail to {:.0}%", k * 100.0);
-                    ui3.label(egui::RichText::new(said).size(12.0).color(if scale > k * 1.01 { t.text } else { t.dim })).on_hover_text(format!("This picture is shown here with fewer pixels than it has: zoomed in past {:.0}%, no more of its detail comes. Enter opens it whole", k * 100.0));
+                    let said = trf("detail to {}%", &[&(k * 100.0).round()]);
+                    ui3.label(egui::RichText::new(said).size(12.0).color(if scale > k * 1.01 { t.text } else { t.dim })).on_hover_text(trf("This picture is shown here with fewer pixels than it has: zoomed in past {}%, no more of its detail comes. Enter opens it whole", &[&(k * 100.0).round()]));
                 }
                 ui3.add_space(8.0);
-                if ui3.selectable_label(checks.is_some(), "Checks behind").on_hover_text("Shows which parts are see-through (B)").clicked() {
+                if ui3.selectable_label(checks.is_some(), tr("Checks behind")).on_hover_text(tr("Shows which parts are see-through (B)")).clicked() {
                     toggle_checks = true;
                 }
-                if ui3.selectable_label(self.sh.settings.look_keep_zoom, "Keep the zoom").on_hover_text("The arrows show the next one as close up as this").clicked() {
+                if ui3.selectable_label(self.sh.settings.look_keep_zoom, tr("Keep the zoom")).on_hover_text(tr("The arrows show the next one as close up as this")).clicked() {
                     toggle_keep = true;
                 }
                 let room = ui3.available_width();
@@ -6456,8 +6466,8 @@ impl App {
         // (as the drop will do it: Ctrl+Shift links, it said Copy (#688))
         let (copy, link) = ctx.input(|i| (i.modifiers.command, i.modifiers.command && i.modifiers.shift));
         let n = p.0.len();
-        let name = if n == 1 { p.0[0].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { format!("{n} things") };
-        let text = format!("{} {name}", if link { "Link to" } else if copy { "Copy" } else { "Move" });
+        let name = if n == 1 { p.0[0].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { trf("{} things", &[&n]) };
+        let text = format!("{} {name}", if link { tr("Link to") } else if copy { tr("Copy") } else { tr("Move") });
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("drag-badge")));
         let g = painter.layout_job(text_job(&text, 12.5, t.on_accent, 260.0, 1, false));
         let r = Rect::from_min_size(pos + vec2(14.0, 16.0), g.size() + vec2(16.0, 8.0));
@@ -6528,10 +6538,10 @@ impl eframe::App for Window {
 pub fn left_words(d: std::time::Duration) -> String {
     let s = d.as_secs();
     if s < 60 {
-        format!("about {} s left", (s.div_ceil(5) * 5).max(5))
+        trf("about {} s left", &[&(s.div_ceil(5) * 5).max(5)])
     } else if s < 3600 {
-        format!("about {} min left", (s + 30) / 60)
+        trf("about {} min left", &[&((s + 30) / 60)])
     } else {
-        format!("about {} h {} min left", s / 3600, (s % 3600 + 30) / 60)
+        trf("about {} h {} min left", &[&(s / 3600), &((s % 3600 + 30) / 60)])
     }
 }

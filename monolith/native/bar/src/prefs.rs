@@ -133,6 +133,10 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "skip_next", title: "Next wallpaper", desc: "Move on now (the timer starts again)", ctl: Ctl::Button { label: "Next", act: "wallpaper.next" }, show: Show::When(playlist_every) },
     Row { page: "Idle", key: "lock.now", def: Lit::Null, icon: "lock", title: "Lock now", desc: "", ctl: Ctl::Button { label: "Lock", act: "lock" }, show: Show::Always },
     Row { page: "Notifications", key: "notifications.dnd", def: Lit::B(false), icon: "do_not_disturb_on", title: "Do not disturb", desc: "Only urgent notifications pop up; the rest wait in Notifications", ctl: Ctl::Toggle, show: Show::Always },
+    // (what the side panel shows: the same sheet as its gear, the panel opened with it out)
+    Row { page: "Notifications", key: "", def: Lit::Null, icon: "view_agenda", title: "Side panel", desc: "What the side panel (Mod+V) shows and in which order: the clock, the weather, the calendar, the player, the power buttons, the notifications. Also the gear at its top right", ctl: Ctl::Button { label: "Edit", act: "sidebar.edit" }, show: Show::Always },
+    Row { page: "Notifications", key: "sidebar.scale", def: Lit::N(1.0), icon: "zoom_in", title: "Side panel size", desc: "How big the side panel and everything on it are", ctl: Ctl::Number { from: 80.0, to: 130.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Notifications", key: "sidebar.shape", def: Lit::S("rounded"), icon: "rounded_corner", title: "Side panel shape", desc: "The corners of the side panel, its cards and its buttons", ctl: Ctl::Choice(&[(Lit::S("rounded"), "Rounded"), (Lit::S("square"), "Square"), (Lit::S("round"), "Pill")]), show: Show::Always },
     Row { page: "Notifications", key: "notifications.presenting", def: Lit::B(false), icon: "screen_share", title: "Presenting", desc: "For when others see your screen: a notification shows only which app it's from, a screenshot shows no preview and is copied only when you press Copy, and your location stays hidden", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Night", key: "nightlight.enabled", def: Lit::B(false), icon: "nightlight", title: "Night light", desc: "Warmer, less blue light. Also a tile in the control center", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Night", key: "nightlight.temp", def: Lit::N(4000.0), icon: "thermostat", title: "Warmth", desc: "Lower is warmer", ctl: Ctl::Number { from: 2500.0, to: 6000.0, step: 100.0, scale: 1.0, unit: "K", zero: "" }, show: Show::Is("nightlight.enabled", Lit::B(false), Lit::B(true)) },
@@ -503,6 +507,16 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
             static M: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
             M.get_or_init(|| std::iter::once((Lit::S(""), "The first one it has")).chain(crate::translate::models().into_iter().map(|m| { let m = leak(m); (Lit::S(m), m) })).collect())
         }
+        // (the dock's player, #62: whatever is playing, or one of the players seen while it was on,
+        // and the one picked even when it hasn't been seen since the shell started)
+        "players" => {
+            let mut names: Vec<String> = crate::widgets::SEEN.lock().map(|v| v.clone()).unwrap_or_default();
+            let p = crate::widgets::follow_of(&crate::settings::current());
+            if !p.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(&p)) { names.insert(0, p); }
+            names.sort_by_key(|n| n.to_lowercase());
+            let list = std::iter::once((String::new(), "Whatever is playing".to_string())).chain(names.into_iter().map(|n| { let l = crate::dock::player_name(&n); (n, l) })).collect();
+            intern_opts(list)
+        }
         // (a font for one part of the shell: the list above, its first the shell's own font)
         "fonts-own" => {
             static OWN: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
@@ -538,7 +552,7 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
 
 /// a list of options made 'static once per distinct content (an app list read again is the same
 /// list: nothing more is kept)
-fn intern_opts(list: Vec<(String, String)>) -> &'static [(Lit, &'static str)] {
+pub(crate) fn intern_opts(list: Vec<(String, String)>) -> &'static [(Lit, &'static str)] {
     use std::collections::HashMap;
     use std::sync::Mutex;
     static SEEN: Mutex<Option<HashMap<String, &'static [(Lit, &'static str)]>>> = Mutex::new(None);
@@ -603,6 +617,8 @@ pub fn bind_cmd() -> &'static Mutex<String> { static C: OnceLock<Mutex<String>> 
 pub fn bind_mono() -> &'static Mutex<String> { static C: OnceLock<Mutex<String>> = OnceLock::new(); C.get_or_init(|| Mutex::new(String::new())) }
 /// the add row's list shows every app (not only those matching what's typed)
 pub static BIND_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// (the modifiers held, bits Super, Ctrl, Alt, Shift, since a recording's last key: Prefs::rec_mods)
+thread_local! { static REC_MODS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
 
 /// Monolith's own shortcuts (scripts/keys.py monolith-list): what each runs, its name; read once
 fn mono_list() -> &'static [(String, String)] {
@@ -811,7 +827,8 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let editing = crate::pages::EDITING.load(std::sync::atomic::Ordering::Relaxed);
         let changed = crate::pages::edit_theme(&v).is_some_and(|(k, _, _)| v["theme"]["overrides"][&k].as_object().is_some_and(|o| !o.is_empty()) || ["hue", "saturation", "brightness", "contrast"].iter().any(|a| crate::pages::adjust_of(&v, &k, a) != 0.0));
         let mut eb = Vec::new();
-        if changed { eb.push(Btn { label: "Reset all", icon: "undo", act: "colours.reset", primary: false, danger: false }); }
+        // (there all the time the editor is open: coming with the first change, it moved the editor)
+        if changed || editing { eb.push(Btn { label: "Reset all", icon: "undo", act: "colours.reset", primary: false, danger: false }); }
         eb.push(if editing { Btn { label: "Done", icon: "check", act: "colours.edit", primary: true, danger: false } } else { Btn { label: "Edit", icon: "edit", act: "colours.edit", primary: false, danger: false } });
         let edit_row = intern_row(Row { page: "Styles", key: "", def: Lit::Null, icon: "format_color_fill", title: "Edit colours", desc: "", ctl: Ctl::Buttons(intern_btns(eb)), show: Show::When(named_colours) });
         let now = crate::pages::palette_name(&v);
@@ -2022,8 +2039,9 @@ fn bar_own_radius(v: &Value) -> bool { get(v, "bar.radius").as_f64().is_some_and
 fn fav_beside(v: &Value) -> bool { matches!(get(v, "search.favPlace").as_str(), Some("left" | "right")) }
 fn fav_above(v: &Value) -> bool { !fav_beside(v) }
 fn bar_hangs(v: &Value) -> bool { matches!(get(v, "bar.style").as_str().unwrap_or("solid"), "solid" | "fill") }
-/// (Look.baseColors: a style's or a theme's colours, not the wallpaper's)
-fn named_colours(v: &Value) -> bool { crate::pages::palette_name(v) != "wallpaper" }
+/// (Look.baseColors: a style's or a theme's colours; the wallpaper's too once they're made, as
+/// they can be edited now)
+fn named_colours(v: &Value) -> bool { crate::pages::palette_name(v) != "wallpaper" || crate::pages::edit_theme(v).is_some() }
 fn playlist_every(v: &Value) -> bool { get(v, "wallpaper.playlist.on").as_bool() == Some(true) && get(v, "wallpaper.playlist.mode").as_str() != Some("times") }
 fn arrange_one(v: &Value) -> bool { get(v, "lock.perScreen").as_bool() != Some(true) || !many_screens(v) }
 
@@ -2768,9 +2786,50 @@ impl Prefs {
             }
             RecKey::Keys(keys) => {
                 self.recording = None; self.bind_msg = None;
+                REC_MODS.set(0);
                 self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": false })))
             }
+            // (still recording: said why on the row)
+            RecKey::Bare(keys) => {
+                REC_MODS.set(0);
+                self.bind_msg = Some((i, keys, crate::i18n::tr("A key used for typing needs Super, Ctrl or Alt with it").to_string(), false));
+                Do::Nothing
+            }
         }
+    }
+
+    /// the modifiers now, while keys are recorded: Super, Ctrl, Alt or Shift held and let go with no
+    /// key reaching Settings means the desktop kept that key for a shortcut of its own (DriftWM
+    /// does, even while Settings asks it not to): said, so the keys don't just seem dead. True:
+    /// that was said
+    pub fn rec_mods(&mut self, mods: [bool; 4]) -> bool {
+        let Some(i) = self.recording else { REC_MODS.set(0); return false };
+        let bits = mods.iter().enumerate().fold(0u8, |b, (k, on)| if *on { b | 1 << k } else { b });
+        if bits != 0 { REC_MODS.set(REC_MODS.get() | bits); return false; }
+        let held = REC_MODS.replace(0);
+        if held == 0 { return false; }
+        let names: Vec<&str> = ["Super", "Ctrl", "Alt", "Shift"].iter().enumerate().filter(|(k, _)| held & 1 << k != 0).map(|(_, n)| *n).collect();
+        self.bind_msg = Some((i, String::new(), crate::i18n::trf("Only {} came through (another shortcut has the key). Press others", &[&names.join(" + ")]), false));
+        true
+    }
+
+    /// one of Monolith's shortcuts ran while keys are recorded (the desktop kept the keys pressed
+    /// and ran what it has on them): still recording, said on the row. False: not recording
+    pub fn rec_taken(&mut self) -> bool {
+        let Some(i) = self.recording else { return false };
+        REC_MODS.set(0);
+        self.bind_msg = Some((i, String::new(), crate::i18n::tr("Those keys ran another shortcut: free them first, or press others").to_string(), false));
+        true
+    }
+
+    /// the keyboard gone from Settings while it records (a menu or a window took it: on DriftWM
+    /// the keys pressed ran one of its own shortcuts): no longer recording, so what's typed later
+    /// isn't taken for the shortcut's keys
+    pub fn rec_focus_lost(&mut self) -> bool {
+        let Some(i) = self.recording.take() else { return false };
+        REC_MODS.set(0);
+        self.bind_msg = Some((i, String::new(), crate::i18n::tr("Stopped: the keys went elsewhere. Click to try again").to_string(), false));
+        true
     }
 
     /// a new shortcut's app, command or Monolith's own just picked: its keys recorded at once (no
@@ -3024,7 +3083,7 @@ fn row_changed(v: &Value, r: &Row) -> bool {
     if r.key == "widgets.imagePath" { return get(v, "widgets.imagePath").as_str().is_some_and(|x| !x.is_empty()); }
     // (rows the old pages built from a list had no dot)
     if r.key.starts_with("apps.") || r.key.starts_with("osd.show.") { return false; }
-    if r.key.is_empty() || r.key.contains(':') || r.key.starts_with("niri") || matches!(r.ctl, Ctl::Button { .. } | Ctl::Buttons(_) | Ctl::Info | Ctl::Head | Ctl::Keybind | Ctl::Arrange | Ctl::Custom(_)) { return false; }
+    if r.key.is_empty() || r.key.starts_with("settings.") || r.key.contains(':') || r.key.starts_with("niri") || matches!(r.ctl, Ctl::Button { .. } | Ctl::Buttons(_) | Ctl::Info | Ctl::Head | Ctl::Keybind | Ctl::Arrange | Ctl::Custom(_)) { return false; }
     // (settings Settings keeps for itself, and ones other things answer for)
     if matches!(r.key, "profile.withWallpaper" | "lock.now" | "notifications.dnd" | "nightlight.enabled") { return false; }
     let x = get(v, r.key);
@@ -3440,6 +3499,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
         let desc_t = said.clone().or_else(|| crate::pages::desc_of(r.key, &val)).or_else(|| crate::pages::desc(r.page, r.title, &st.v)).unwrap_or_else(|| r.desc.to_string());
         let mut lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.0 * s, text_room * s, 6) };
+        // (Edit colours: its words change with each colour set, its buttons with them. It keeps the
+        // most lines it has had on this page, so the editor under it never moves as you pick)
+        if r.title == "Edit colours" {
+            thread_local! { static MOST: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((usize::MAX, 0)) }; }
+            let most = MOST.with(|m| { let (k, n) = m.get(); let n = if k == rid { n.max(lines.len()) } else { lines.len() }; m.set((rid, n)); n });
+            while lines.len() < most { lines.push(String::new()); }
+        }
         // (a shortcut's keys being recorded, or its buttons under the pointer: what to do, in place
         // of its words, only when it takes no more lines than they did (the row never changes height))
         let mut hinted = false;
@@ -4208,17 +4274,30 @@ fn reveal_to(top: f32, h: f32, scroll: f32, view: f32) -> f32 {
 
 /// what a key does while a shortcut is being recorded
 #[derive(Debug, PartialEq)]
-enum RecKey { Wait, Cancel, Clear, Keys(String) }
+enum RecKey { Wait, Cancel, Clear, Keys(String),
+    /// a key used for typing with no Super, Ctrl or Alt: not taken (still recording)
+    Bare(String) }
 
 /// a key pressed while recording (its name from key_name; None: a modifier alone, wait for the
 /// rest). Esc alone cancels, Backspace or Delete alone clears; with Super, Ctrl, Alt or Shift held
-/// they are keys like any other
+/// they are keys like any other. A typing key (a letter, Space, Enter…) needs Super, Ctrl or Alt:
+/// alone (or with Shift) it was saved as it was, and the desktop then took that key from every
+/// app (Enter or Space opened the shortcut's app, on DriftWM after its own shortcut took the
+/// modifier's key away)
 fn rec_key(name: Option<&str>, mods: [bool; 4]) -> RecKey {
     let Some(k) = name.filter(|k| !k.is_empty()) else { return RecKey::Wait };
     if mods == [false; 4] {
         match k { "Escape" => return RecKey::Cancel, "BackSpace" | "Delete" => return RecKey::Clear, _ => {} }
     }
+    if !mods[0] && !mods[1] && !mods[2] && !alone_ok(k) { return RecKey::Bare(combo(mods, k)); }
     RecKey::Keys(combo(mods, k))
+}
+
+/// a key that can be a shortcut by itself: F-keys, Print, Pause, media and other special keys
+/// (scripts/keys.py has the same rule)
+fn alone_ok(k: &str) -> bool {
+    k.starts_with("XF86") || matches!(k, "Print" | "Pause" | "Scroll_Lock" | "Menu" | "Help" | "Cancel")
+        || k.strip_prefix('F').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// the keys as keys.py takes them: "Super+Shift+B"
@@ -5974,6 +6053,64 @@ mod key_record_tests {
         assert_eq!(rec_key(Some("B"), [true, false, false, true]), RecKey::Keys("Super+Shift+B".into()));
         assert_eq!(rec_key(Some("F5"), [false; 4]), RecKey::Keys("F5".into()));
         assert_eq!(combo([true, true, true, true], "Return"), "Super+Ctrl+Alt+Shift+Return");
+        // (a typing key alone, or with Shift only, is never a shortcut: Enter or Space saved like
+        // that opened the app on every press, DriftWM)
+        assert_eq!(rec_key(Some("Space"), [false; 4]), RecKey::Bare("Space".into()));
+        assert_eq!(rec_key(Some("Return"), [false; 4]), RecKey::Bare("Return".into()));
+        assert_eq!(rec_key(Some("A"), [false, false, false, true]), RecKey::Bare("Shift+A".into()));
+        assert_eq!(rec_key(Some("Space"), [true, false, false, false]), RecKey::Keys("Super+Space".into()));
+        assert_eq!(rec_key(Some("Space"), [false, false, true, false]), RecKey::Keys("Alt+Space".into()));
+        // (keys that are shortcuts by themselves stay so)
+        assert_eq!(rec_key(Some("Print"), [false, false, false, true]), RecKey::Keys("Shift+Print".into()));
+        assert_eq!(rec_key(Some("XF86AudioMute"), [false; 4]), RecKey::Keys("XF86AudioMute".into()));
+        assert_eq!(rec_key(Some("F12"), [false; 4]), RecKey::Keys("F12".into()));
+        assert_eq!(rec_key(Some("Find"), [false; 4]), RecKey::Bare("Find".into()));
+    }
+
+    #[test]
+    fn a_typing_key_alone_is_not_taken() {
+        let mut st = st();
+        st.record_new();
+        // (Space alone: nothing written, still recording, why said on the row)
+        assert!(matches!(st.record(57, Keysym::space, [false; 4]), Do::Nothing));
+        assert_eq!(st.recording, Some(1));
+        assert!(st.bind_msg.as_ref().is_some_and(|m| m.0 == 1 && m.2.contains("typing") && !m.3));
+        // (then with Super: taken, the note gone)
+        match st.record(57, Keysym::space, [true, false, false, false]) { Do::Write("bind-add", v) => assert_eq!(v["keys"], "Super+Space"), _ => panic!("no write") }
+        assert!(st.bind_msg.is_none());
+    }
+
+    #[test]
+    fn keys_kept_by_the_desktop_are_said() {
+        let mut st = st();
+        st.record_new();
+        // (Super held and let go, no key came: the desktop kept it)
+        assert!(!st.rec_mods([true, false, false, false]));
+        assert!(st.rec_mods([false; 4]));
+        assert!(st.bind_msg.as_ref().is_some_and(|m| m.0 == 1 && m.2.contains("Super")));
+        assert_eq!(st.recording, Some(1));
+        // (Super then a key that came: written, nothing said when Super is let go)
+        st.bind_msg = None;
+        assert!(!st.rec_mods([true, false, false, false]));
+        assert!(matches!(st.record(48, Keysym::from(0x62u32), [true, false, false, false]), Do::Write("bind-add", _)));
+        assert!(!st.rec_mods([false; 4]));
+        assert!(st.bind_msg.is_none());
+        // (not recording: nothing)
+        assert!(!st.rec_mods([true, false, false, false]));
+        assert!(!st.rec_mods([false; 4]));
+        // (one of Monolith's shortcuts ran on the keys: still recording, said)
+        st.record_new();
+        assert!(st.rec_taken());
+        assert_eq!(st.recording, Some(1));
+        assert!(st.bind_msg.as_ref().is_some_and(|m| m.0 == 1 && !m.3));
+        // (the keyboard gone from Settings while recording: it stops, said)
+        st.record_new();
+        assert!(st.rec_focus_lost());
+        assert_eq!(st.recording, None);
+        assert!(st.bind_msg.as_ref().is_some_and(|m| m.0 == 1));
+        // (and Space typed afterwards isn't a shortcut's keys)
+        assert!(matches!(st.record(57, Keysym::space, [false; 4]), Do::Nothing));
+        assert!(!st.rec_focus_lost());
     }
 
     #[test]

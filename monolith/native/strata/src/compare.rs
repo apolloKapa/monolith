@@ -1,6 +1,7 @@
 //! Two folders side by side, compared: what is only on one side, what has another size, and (when
 //! asked) what has the same size but other bytes inside. Only read: nothing is changed.
 
+use crate::i18n::tr;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -24,10 +25,10 @@ pub enum Diff {
 impl Diff {
     pub fn said(self) -> &'static str {
         match self {
-            Diff::Only => "only here",
-            Diff::Size => "other size",
-            Diff::Inside => "other inside",
-            Diff::Unsure => "not compared",
+            Diff::Only => tr("only here"),
+            Diff::Size => tr("other size"),
+            Diff::Inside => tr("other inside"),
+            Diff::Unsure => tr("not compared"),
         }
     }
 }

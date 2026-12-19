@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -20,11 +21,11 @@ pub enum State {
 impl State {
     pub fn says(self) -> &'static str {
         match self {
-            State::Changed => "Changed (git)",
-            State::Added => "Added, not committed (git)",
-            State::New => "New, not in git",
-            State::Deleted => "Deleted (git)",
-            State::Conflict => "In conflict (git)",
+            State::Changed => tr("Changed (git)"),
+            State::Added => tr("Added, not committed (git)"),
+            State::New => tr("New, not in git"),
+            State::Deleted => tr("Deleted (git)"),
+            State::Conflict => tr("In conflict (git)"),
         }
     }
     pub fn colour(self) -> egui::Color32 {
@@ -260,7 +261,7 @@ fn rel(root: &Path, ps: &[PathBuf]) -> Vec<OsString> {
 fn unsettled(root: &Path, under: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let out = git(root).args(["ls-files", "-u", "-z", "--"]).args(rel(root, under)).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return Err("Couldn't ask git what is still in conflict".into());
+        return Err(tr("Couldn't ask git what is still in conflict").into());
     }
     let mut v: Vec<PathBuf> = out.stdout.split(|b| *b == 0).filter_map(|l| l.iter().position(|b| *b == b'\t').map(|t| root.join(bytes(&l[t + 1..])))).collect();
     v.dedup();
@@ -277,7 +278,7 @@ fn has_marks(p: &Path) -> bool {
 
 fn named(ps: &[PathBuf]) -> String {
     let n: Vec<String> = ps.iter().take(3).map(|p| format!("“{}”", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).collect();
-    if ps.len() > 3 { format!("{} and {} more", n.join(", "), ps.len() - 3) } else { n.join(", ") }
+    if ps.len() > 3 { trf("{} and {} more", &[&(n.join(", ")), &(ps.len() - 3)]) } else { n.join(", ") }
 }
 
 /// the git commands the menu has
@@ -295,11 +296,11 @@ pub enum Cmd {
 impl Cmd {
     pub fn title(&self) -> &'static str {
         match self {
-            Cmd::Add(_) => "Adding to git",
-            Cmd::Commit { .. } => "Committing",
-            Cmd::Pull => "Pulling",
-            Cmd::Push => "Pushing",
-            Cmd::Restore(_) => "Taking the changes back",
+            Cmd::Add(_) => tr("Adding to git"),
+            Cmd::Commit { .. } => tr("Committing"),
+            Cmd::Pull => tr("Pulling"),
+            Cmd::Push => tr("Pushing"),
+            Cmd::Restore(_) => tr("Taking the changes back"),
         }
     }
 
@@ -327,7 +328,7 @@ impl Cmd {
 pub fn start(ctx: &egui::Context, root: PathBuf, cmd: Cmd) -> crate::ops::JobRef {
     crate::ops::spawn(cmd.title(), ctx, move |job| {
         if risky(&root) {
-            return Err("This repository's own settings run programs: Strata leaves it alone".into());
+            return Err(tr("This repository's own settings run programs: Strata leaves it alone").into());
         }
         if let Cmd::Restore(ps) = &cmd {
             return restore_keeping_new(job, &root, ps);
@@ -338,13 +339,13 @@ pub fn start(ctx: &egui::Context, root: PathBuf, cmd: Cmd) -> crate::ops::JobRef
             Cmd::Commit { .. } => {
                 let v = unsettled(&root, &[])?;
                 if !v.is_empty() {
-                    return Err(format!("Still in conflict: {}. Settle each one, then Add to the next commit", named(&v)));
+                    return Err(trf("Still in conflict: {}. Settle each one, then Add to the next commit", &[&(named(&v))]));
                 }
             }
             Cmd::Add(ps) => {
                 let v: Vec<PathBuf> = unsettled(&root, ps)?.into_iter().filter(|p| has_marks(p)).collect();
                 if !v.is_empty() {
-                    return Err(format!("The marks git left (<<<<<<<) are still in {}", named(&v)));
+                    return Err(trf("The marks git left (<<<<<<<) are still in {}", &[&named(&v)]));
                 }
             }
             _ => {}
@@ -354,7 +355,7 @@ pub fn start(ctx: &egui::Context, root: PathBuf, cmd: Cmd) -> crate::ops::JobRef
             c.args(&args);
             crate::ops::run(job, &mut c, |l| job.note(l)).map_err(|e| {
                 if e.contains("could not read Username") || e.contains("terminal prompts disabled") {
-                    "Git wants a password here: use a terminal (or an SSH key)".to_string()
+                    tr("Git wants a password here: use a terminal (or an SSH key)").to_string()
                 } else {
                     e
                 }
@@ -370,7 +371,7 @@ pub fn start(ctx: &egui::Context, root: PathBuf, cmd: Cmd) -> crate::ops::JobRef
 /// question promises to leave alone (#257)
 fn restore_keeping_new(job: &crate::ops::Job, root: &Path, ps: &[PathBuf]) -> Result<(), String> {
     // (a renamed one: its old name comes back as well, or it stayed "to be deleted" (#805))
-    let st = git(root).args(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all"]).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).ok_or("Couldn't ask git what changed")?;
+    let st = git(root).args(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all"]).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).ok_or(tr("Couldn't ask git what changed"))?;
     let mut all = ps.to_vec();
     all.extend(parse(root, &st.stdout).renamed.into_iter().filter(|(now, _)| ps.iter().any(|p| now.starts_with(p))).map(|r| r.1));
     let rel = rel(root, &all);
@@ -393,10 +394,10 @@ fn restore_keeping_new(job: &crate::ops::Job, root: &Path, ps: &[PathBuf]) -> Re
 pub fn in_terminal(root: &Path, args: &str) -> Result<(), String> {
     let mut argv = crate::open::terminal_argv();
     if argv.is_empty() {
-        return Err("No terminal found".into());
+        return Err(tr("No terminal found").into());
     }
     if risky(root) {
-        return Err("This repository's own settings run programs: Strata leaves it alone".into());
+        return Err(tr("This repository's own settings run programs: Strata leaves it alone").into());
     }
     let script = format!("cd {} && git {} {args}; printf '\\n(Enter closes this)'; read x", crate::util::shell_quote(&root.to_string_lossy()), SAFE.join(" "));
     argv.extend(["sh".to_string(), "-c".to_string(), script]);

@@ -1,6 +1,6 @@
 # Strata
 
-A small file manager for Linux that takes its colours and icons from your desktop, and turns
+A small file manager for Linux and FreeBSD that takes its colours and icons from your desktop, and turns
 files and folders into other formats from the right-click menu.
 
 - **Wears your theme.** Under [Monolith](https://github.com/apolloKapa/monolith) it uses the
@@ -42,7 +42,7 @@ it (`monolith files`).
 
 ## Without Monolith
 
-Strata runs on any Linux desktop (GNOME, KDE, Hyprland, sway…), in the colours of KDE, GTK or pywal
+Strata runs on any Linux desktop (GNOME, KDE, Hyprland, sway…) and on FreeBSD, in the colours of KDE, GTK or pywal
 when there's no Monolith. One line installs it in your own folders, no password:
 
     curl -fsSL https://raw.githubusercontent.com/apolloKapa/monolith/main/monolith/native/strata/get.sh | sh
@@ -77,8 +77,8 @@ Strata uses the tools that are installed and greys out what it can't do, saying 
 | Turning JPEGs without losing quality | `jpegtran` (libjpeg-turbo); without it they are saved again at high quality |
 | Traced SVGs | `potrace` |
 | E-books / fonts | Calibre (`ebook-convert`) / fontTools (`fonttools`) |
-| Mounting drives | `udisksctl` |
-| Phones and cameras | gvfs's MTP and gPhoto2 parts (`gio`), or `jmtpfs`, `simple-mtpfs`, `go-mtpfs` for phones |
+| Mounting drives | udisks2 (on FreeBSD: `bsdisks`; without it the mounted drives are still listed) |
+| Phones and cameras | gvfs's MTP and gPhoto2 parts (`gio`), or `jmtpfs`, `simple-mtpfs`, `go-mtpfs` for phones (Linux only for now) |
 
 ### Your own converters
 

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::dir::{Entry, entry_of};
 use crate::util;
+use crate::i18n::trf;
 
 /// the most Recent shows
 const SHOWN: usize = 300;
@@ -366,7 +367,7 @@ fn starred_file() -> PathBuf {
 /// the first line of the list as written now: each path a line, its bytes kept whole (\\ \n
 /// and bytes that aren't text written as escapes). Without it, a list of before: a line each,
 /// as it is
-const STARS_V2: &str = "# strata starred 2";
+const STARS_V2: &str = "# strata starred 2"; // (not words)
 
 /// a path as a line of the list
 fn star_line(p: &Path) -> String {
@@ -475,7 +476,7 @@ fn change_stars(f: impl FnOnce(&mut Vec<PathBuf>)) -> Result<Vec<PathBuf>, Strin
         out = v;
         Ok((t != text).then_some(t))
     })
-    .map_err(|e| format!("Couldn't keep the stars: {e}"))?;
+    .map_err(|e| trf("Couldn't keep the stars: {}", &[&e]))?;
     Ok(out)
 }
 

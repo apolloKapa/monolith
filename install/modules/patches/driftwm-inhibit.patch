@@ -1,0 +1,46 @@
+diff --git a/src/input/keyboard.rs b/src/input/keyboard.rs
+index 47b95ac..d859cf9 100644
+--- a/src/input/keyboard.rs
++++ b/src/input/keyboard.rs
+@@ -8,6 +8,7 @@ use smithay::{
+     },
+     input::keyboard::{FilterResult, keysyms},
+     utils::SERIAL_COUNTER,
++    wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
+ };
+ 
+ use driftwm::config::Modifiers;
+@@ -87,6 +88,14 @@ impl DriftWm {
+         // higher-priority owner holds the derived seat focus.
+         let suspended_gate = self.gated_suspended_focus();
+ 
++        // A client that asked to have the shortcuts to itself (keyboard-shortcuts-inhibit, and
++        // `new_inhibitor` activated it) gets every key while its surface has the keyboard: a
++        // shortcut recorder, a VM, a remote desktop. Only VT switching stays the compositor's.
++        let shortcuts_inhibited = keyboard.current_focus().is_some_and(|focus| {
++            seat.keyboard_shortcuts_inhibitor_for_surface(&focus.0)
++                .is_some_and(|inhibitor| inhibitor.is_active())
++        });
++
+         let mods_before = keyboard.modifier_state();
+         let action = keyboard.input(
+             self,
+@@ -104,6 +113,7 @@ impl DriftWm {
+                     state
+                         .tap
+                         .update(key_state, is_modifier_keysym(sym.raw()), &mods)
++                    && !shortcuts_inhibited
+                     && let Some(action) = state.config.tap_lookup(&peak)
+                 {
+                     state.pending_tap_action = Some(action.clone());
+@@ -138,6 +148,10 @@ impl DriftWm {
+                     return FilterResult::Intercept(None);
+                 }
+ 
++                if shortcuts_inhibited {
++                    return FilterResult::Forward;
++                }
++
+                 // pass_keys: forward compositor keybindings to the focused window.
+                 // PassKeys::All  — forward everything (game-friendly).
+                 // PassKeys::Only — forward only the listed combos; rest stay active.

@@ -113,7 +113,10 @@ fn flip(src: &Map<String, Value>) -> Map<String, Value> {
 /// the shell's folder (styles.js, themes/, scripts/)
 pub fn shell_dir() -> Option<PathBuf> { crate::helper::shell_dir() }
 fn home() -> String { std::env::var("HOME").unwrap_or_default() }
-fn state_dir() -> String { format!("{}/monolith", std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{}/.local/state", home()))) }
+/// where the colours are kept (~/.local/state/monolith, or under XDG_STATE_HOME): palette.rs reads
+/// shell-palette.json from here too (it read ~/.local/state whatever XDG_STATE_HOME said, and with
+/// that set elsewhere no colour change ever reached the shell)
+pub fn state_dir() -> String { format!("{}/monolith", std::env::var("XDG_STATE_HOME").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{}/.local/state", home()))) }
 fn read_json(p: impl AsRef<Path>) -> Value { std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null) }
 
 /// styles.js's list (a JSON array in a JS file)
@@ -128,21 +131,81 @@ pub fn styles(dir: &Path) -> Vec<Value> {
 /// what the shell's palette is made from, and what came of it
 pub struct Made { pub palette: Value, pub apps_mode: String, pub login: Vec<String>, pub accent: String, pub danger: String, pub corner: i64 }
 
+/// the theme picked by name ("Matugen", as the old shell kept the wallpaper's colours, is the wallpaper's)
+fn picked_of(theme: &Value) -> &str { match theme["palette"].as_str().unwrap_or("") { "Matugen" => "wallpaper", p => p } }
+
+/// dark or light, as the wallpaper's colours are made for
+fn mode_of(v: &Value) -> &'static str { if v["theme"]["mode"].as_str() == Some("light") { "light" } else { "dark" } }
+
+/// the key the whole-theme adjustments are kept under, for an edited theme's key: the wallpaper's
+/// colours keep one for dark and light both ("wallpaper"), their single colours one each
+/// ("wallpaper:dark", "wallpaper:light"): a background picked for dark is no background for light
+pub fn adjust_key(key: &str) -> &str { if key.starts_with("wallpaper:") { "wallpaper" } else { key } }
+
+/// a colour theme's colours with your changes: the whole set turned (`adjust`), then each colour
+/// you set yourself (`overrides`) in its place
+pub fn edited(base: &Map<String, Value>, adjust: &Value, overrides: &Map<String, Value>) -> Map<String, Value> {
+    let mut m = tune(base, Adjust::of(adjust));
+    for (k, x) in overrides { m.insert(k.clone(), x.clone()); }
+    m
+}
+
+/// the wallpaper's roles (matugen's: role → {dark, light, default} → color) as one colour each, for `mode`
+pub fn wall_flat(roles: &Map<String, Value>, mode: &str) -> Map<String, Value> {
+    roles.iter().filter_map(|(k, r)| {
+        let c = r[mode]["color"].as_str().or_else(|| r["default"]["color"].as_str()).filter(|c| C::parse(c).is_some())?;
+        Some((k.clone(), Value::String(c.to_string())))
+    }).collect()
+}
+
+/// your changes laid over the wallpaper's colours as matugen made them, so they hold for every new
+/// wallpaper: the whole set turned (`adjust`: hue, saturation, brightness, contrast), then each
+/// colour you picked (`overrides`: role → colour) in place of the made one, for `mode`
+pub fn wall_edits(roles: &Map<String, Value>, adjust: &Value, overrides: &Map<String, Value>, mode: &str) -> Map<String, Value> {
+    let a = Adjust::of(adjust);
+    roles.iter().map(|(k, r)| {
+        let mut r = r.clone();
+        if let Some(o) = r.as_object_mut() {
+            if a.any() {
+                for x in o.values_mut() {
+                    let Some(c) = x["color"].as_str().map(|c| tune_colour(c, a)) else { continue };
+                    x["color"] = Value::String(c);
+                }
+            }
+            // (yours: solid, as the wallpaper's are; the mode's own and the default both, as the apps read either)
+            if let Some(c) = overrides.get(k).and_then(C::of) {
+                for which in [mode, "default"] { o.insert(which.to_string(), json!({ "color": c.hex() })); }
+            }
+        }
+        (k.clone(), r)
+    }).collect()
+}
+
 /// the theme being edited (Settings → Edit colours): its key in theme.overrides / theme.adjust,
-/// its colours as they come, and as they are with the changes (None: the wallpaper's, not editable)
+/// its colours as they come, and as they are with the changes. The wallpaper's too: its roles as
+/// matugen made them for this wallpaper (None till it has)
 pub fn editing(v: &Value, dir: &Path) -> Option<(String, Map<String, Value>, Map<String, Value>)> {
     let theme = &v["theme"];
     let list = styles(dir);
     let sid = theme["style"].as_str().unwrap_or("material");
     let style = list.iter().find(|s| s["id"].as_str() == Some(sid)).cloned().unwrap_or(Value::Null);
     let style_id = style["id"].as_str().unwrap_or("material").to_string();
-    let picked = theme["palette"].as_str().unwrap_or("");
+    let picked = picked_of(theme);
     let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { "wallpaper".into() };
-    let base: Map<String, Value> = match name.as_str() { "style" => style["colors"].as_object().cloned()?, "wallpaper" => return None, _ => read_json(dir.join(format!("themes/{name}.json")))["colors"].as_object().cloned()? };
+    if name == "wallpaper" {
+        let mode = mode_of(v);
+        let roles = read_json(format!("{}/next-palette.json", state_dir()))["colors"].as_object().cloned().unwrap_or_default();
+        let base = wall_flat(&roles, mode);
+        if base.is_empty() { return None; }
+        let key = format!("wallpaper:{mode}");
+        let overrides = theme["overrides"][&key].as_object().cloned().unwrap_or_default();
+        let raw = wall_flat(&wall_edits(&roles, &theme["adjust"]["wallpaper"], &overrides, mode), mode);
+        return Some((key, base, raw));
+    }
+    let base: Map<String, Value> = match name.as_str() { "style" => style["colors"].as_object().cloned()?, _ => read_json(dir.join(format!("themes/{name}.json")))["colors"].as_object().cloned()? };
     let key = if name == "style" { format!("style:{style_id}") } else { name.clone() };
     let overrides = theme["overrides"][&key].as_object().cloned().unwrap_or_default();
-    let mut raw = tune(&base, Adjust::of(&theme["adjust"][&key]));
-    for (k, x) in &overrides { raw.insert(k.clone(), x.clone()); }
+    let raw = edited(&base, &theme["adjust"][&key], &overrides);
     // (turned round for dark or light: shown as they are on screen, a white picked there is white.
     // The colours from before the turn were shown, and a white came out black (#570))
     if theme["paletteFlip"].as_str() == Some(name.as_str()) { return Some((key, flip(&base), flip(&raw))); }
@@ -152,7 +215,8 @@ pub fn editing(v: &Value, dir: &Path) -> Option<(String, Map<String, Value>, Map
 /// whether the colours being edited are shown turned round (dark or light): an edit's colour is
 /// turned back before it's kept (#570)
 pub fn editing_flipped(v: &Value) -> bool {
-    let picked = v["theme"]["palette"].as_str().unwrap_or("");
+    let picked = picked_of(&v["theme"]);
+    if picked == "wallpaper" { return false; }
     let name = if !picked.is_empty() { picked.to_string() } else { match palette_mode(v) { Some((n, _)) => n, None => return false } };
     v["theme"]["paletteFlip"].as_str() == Some(name.as_str())
 }
@@ -170,14 +234,14 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let sid = theme["style"].as_str().unwrap_or("material");
     let style = list.iter().find(|s| s["id"].as_str() == Some(sid)).or_else(|| list.iter().find(|s| s["id"] == "material")).or(list.first()).cloned().unwrap_or(Value::Null);
     let style_id = style["id"].as_str().unwrap_or("material").to_string();
-    let picked = theme["palette"].as_str().unwrap_or("");
+    let picked = picked_of(theme);
     let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { "wallpaper".into() };
     let file = if name != "style" && name != "wallpaper" { read_json(dir.join(format!("themes/{name}.json"))) } else { Value::Null };
     let base: Option<Map<String, Value>> = match name.as_str() { "style" => style["colors"].as_object().cloned(), "wallpaper" => None, _ => file["colors"].as_object().cloned() };
     let edit_key = if name == "style" { format!("style:{style_id}") } else { name.clone() };
     let overrides = theme["overrides"][&edit_key].as_object().cloned().unwrap_or_default();
     let adjust = Adjust::of(&theme["adjust"][&edit_key]);
-    let raw: Option<Map<String, Value>> = base.as_ref().map(|b| { let mut m = tune(b, adjust); for (k, x) in &overrides { m.insert(k.clone(), x.clone()); } m });
+    let raw: Option<Map<String, Value>> = base.as_ref().map(|b| edited(b, &theme["adjust"][&edit_key], &overrides));
     let lum_base = |m: &Map<String, Value>| C::of(m.get("base").unwrap_or(&Value::Null)).unwrap_or(C { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }).lum();
     let native_mode = raw.as_ref().map(|m| if lum_base(m) < 0.5 { "dark" } else { "light" }).unwrap_or("");
     let flipped = raw.is_some() && theme["paletteFlip"].as_str() == Some(name.as_str());
@@ -198,6 +262,8 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let _ = native_mode;
     // Theme: the wallpaper's roles (next-palette.json) unless a palette is picked
     let roles = read_json(format!("{}/next-palette.json", state_dir()))["colors"].as_object().cloned().unwrap_or_default();
+    // (your changes to the wallpaper's colours, laid over them again whatever the wallpaper)
+    let roles = if colors.is_none() { let wm = mode_of(v); wall_edits(&roles, &theme["adjust"]["wallpaper"], &theme["overrides"][format!("wallpaper:{wm}")].as_object().cloned().unwrap_or_default(), wm) } else { roles };
     let pal = read_json(format!("{}/qs_matugen_colors.json", state_dir())).as_object().cloned().unwrap_or_default();
     let c = |n: &str, f: C| -> C { let src = colors.as_ref().unwrap_or(&pal); src.get(n).and_then(C::of).unwrap_or(f) };
     let m = |n: &str, f: C| -> C {
@@ -295,7 +361,8 @@ pub fn palette_mode(v: &Value) -> Option<(String, String)> {
     let list = styles(&dir);
     let sid = theme["style"].as_str().unwrap_or("material");
     let style = list.iter().find(|s| s["id"].as_str() == Some(sid)).or_else(|| list.iter().find(|s| s["id"] == "material")).cloned().unwrap_or(Value::Null);
-    let picked = theme["palette"].as_str().unwrap_or("");
+    let picked = picked_of(theme);
+    if picked == "wallpaper" { return None; }
     let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { return None };
     let base = if name == "style" { style["colors"].clone() } else { read_json(dir.join(format!("themes/{name}.json")))["colors"].clone() };
     let lum = C::of(&base["base"]).map(|c| c.lum())?;
@@ -648,6 +715,65 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
 #[cfg(test)]
 mod own_colours {
     use super::*;
+    fn obj(v: Value) -> Map<String, Value> { v.as_object().cloned().unwrap() }
+    /// matugen's layout: role → {dark, light, default} → color
+    fn roles(primary: (&str, &str), surface: (&str, &str)) -> Map<String, Value> {
+        let r = |(d, l): (&str, &str)| json!({ "dark": { "color": d }, "light": { "color": l }, "default": { "color": d } });
+        obj(json!({ "primary": r(primary), "surface": r(surface) }))
+    }
+    #[test]
+    fn a_theme_edited_keeps_its_own_colours_where_none_was_changed() {
+        let nord = obj(json!({ "base": "#2e3440", "text": "#d8dee9", "mauve": "#b48ead" }));
+        // (nothing changed: as it comes)
+        assert_eq!(edited(&nord, &Value::Null, &Map::new()), nord);
+        // (one colour set: that one, the rest as they were)
+        let m = edited(&nord, &Value::Null, &obj(json!({ "mauve": "#ff0000" })));
+        assert_eq!(m["mauve"], "#ff0000");
+        assert_eq!(m["base"], "#2e3440");
+        // (the whole theme turned: every colour moves, but the one set stays as set)
+        let m = edited(&nord, &json!({ "hue": 90 }), &obj(json!({ "mauve": "#ff0000" })));
+        assert_eq!(m["mauve"], "#ff0000");
+        assert_ne!(m["base"], "#2e3440");
+        assert_eq!(m["base"].as_str().unwrap().len(), 7);
+    }
+    #[test]
+    fn the_wallpapers_colours_take_your_changes_again_for_each_new_wallpaper() {
+        let ovr = obj(json!({ "primary": "#123456" }));
+        let adj = json!({ "brightness": 40 });
+        for (a, b) in [(("#aabbcc", "#334455"), ("#101418", "#f8f8fc")), (("#ffb4a8", "#904a40"), ("#1a1110", "#fff8f6"))] {
+            let made = roles(a, b);
+            let out = wall_edits(&made, &adj, &ovr, "dark");
+            // (the colour picked: the same whatever the wallpaper, for dark and as the default)
+            assert_eq!(out["primary"]["dark"]["color"], "#123456");
+            assert_eq!(out["primary"]["default"]["color"], "#123456");
+            // (light keeps its own, turned as the rest)
+            assert_ne!(out["primary"]["light"]["color"], "#123456");
+            // (the rest: this wallpaper's own, brighter)
+            let lum = |x: &Value| C::of(x).unwrap().lum();
+            assert!(lum(&out["surface"]["dark"]["color"]) > lum(&made["surface"]["dark"]["color"]));
+            assert_eq!(wall_flat(&out, "dark")["primary"], "#123456");
+            assert_eq!(wall_flat(&out, "dark")["surface"], out["surface"]["dark"]["color"]);
+        }
+        // (no changes: exactly as matugen made them)
+        let made = roles(("#aabbcc", "#334455"), ("#101418", "#f8f8fc"));
+        assert_eq!(wall_edits(&made, &Value::Null, &Map::new(), "dark"), made);
+        // (a picked colour that isn't one: left out)
+        assert_eq!(wall_edits(&made, &Value::Null, &obj(json!({ "primary": "#zz" })), "dark"), made);
+        // (light: the light colours as the flat set, a light pick there)
+        let out = wall_edits(&made, &Value::Null, &obj(json!({ "surface": "#ffffff" })), "light");
+        assert_eq!(wall_flat(&out, "light")["surface"], "#ffffff");
+        assert_eq!(wall_flat(&out, "light")["primary"], "#334455");
+        assert_eq!(out["surface"]["dark"]["color"], "#101418");
+    }
+    #[test]
+    fn the_wallpapers_adjustments_are_one_for_dark_and_light() {
+        assert_eq!(adjust_key("wallpaper:dark"), "wallpaper");
+        assert_eq!(adjust_key("wallpaper:light"), "wallpaper");
+        assert_eq!(adjust_key("Nord"), "Nord");
+        assert_eq!(adjust_key("style:terminal"), "style:terminal");
+        assert_eq!(picked_of(&json!({ "palette": "Matugen" })), "wallpaper");
+        assert_eq!(picked_of(&json!({ "palette": "Nord" })), "Nord");
+    }
     #[test]
     fn a_see_through_colour_keeps_its_place_when_the_theme_is_adjusted() {
         // (brighter: still see-through red, the see-through first as it's read)

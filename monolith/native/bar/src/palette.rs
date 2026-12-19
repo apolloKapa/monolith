@@ -93,7 +93,9 @@ fn mix(a: (u8, u8, u8), b: (u8, u8, u8), k: f32) -> (u8, u8, u8) {
 }
 
 pub fn path() -> String {
-    format!("{}/.local/state/monolith/shell-palette.json", std::env::var("HOME").unwrap_or_default())
+    // (where makepal writes it: under XDG_STATE_HOME when that is set. ~/.local/state was read
+    // whatever it said, and there no colour change ever reached the shell)
+    format!("{}/shell-palette.json", crate::makepal::state_dir())
 }
 
 pub fn stamp() -> Option<SystemTime> { std::fs::metadata(path()).ok()?.modified().ok() }

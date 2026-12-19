@@ -778,6 +778,29 @@ fn small() {
     b.shot("31-small-list");
 }
 
+/// Strata in another language (#63): the side bar, the status bar and the right-click menus, as the
+/// report showed them in English. Run with STRATA_LANG=es (or any other code)
+#[test]
+#[ignore]
+fn translated() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let code = crate::i18n::lang();
+    let mut b = Bench::new(1100.0, 720.0, &out);
+    b.wait(200);
+    b.settled();
+    b.go(&home);
+    b.wait(300);
+    b.shot(&format!("t1-{code}-home"));
+    b.right_click(pos2(1000.0, 640.0));
+    b.wait(250);
+    b.shot(&format!("t2-{code}-menu"));
+    b.close_menus();
+    let at = b.at("todo.md");
+    b.right_click(at);
+    b.wait(250);
+    b.shot(&format!("t3-{code}-file-menu"));
+}
+
 /// the shell's styles: square ones (Terminal, Concrete), barely round (Paper), the round ones;
 /// frame lines and hard shadows. MONOLITH_DATA points at the shell's styles (read only)
 #[test]

@@ -2,6 +2,7 @@
 //! WebDAV, FTP), each with the address to connect to.
 
 use std::process::{Command, Stdio};
+use crate::i18n::tr;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
@@ -32,7 +33,7 @@ impl Found {
     }
     pub fn kind(&self) -> &'static str {
         match self.scheme {
-            "smb" => "Windows sharing",
+            "smb" => tr("Windows sharing"),
             "sftp" => "SFTP (SSH)",
             "ftp" => "FTP",
             _ => "WebDAV",
@@ -41,7 +42,7 @@ impl Found {
 }
 
 pub fn missing() -> Option<String> {
-    (!crate::util::has("avahi-browse")).then(|| "Finding servers needs Avahi (avahi-browse, in the avahi package) and its daemon running.".into())
+    (!crate::util::has("avahi-browse")).then(|| tr("Finding servers needs Avahi (avahi-browse, in the avahi package) and its daemon running.").into())
 }
 
 fn scheme_of(t: &str) -> Option<&'static str> {
@@ -62,10 +63,10 @@ pub fn look() -> Result<Vec<Found>, String> {
     }
     let mut c = Command::new("avahi-browse");
     c.args(["-a", "-r", "-p", "-t"]).stderr(Stdio::piped());
-    let o = crate::util::output_within(&mut c, std::time::Duration::from_secs(20)).ok_or("The network didn't answer (avahi-browse)")?;
+    let o = crate::util::output_within(&mut c, std::time::Duration::from_secs(20)).ok_or(tr("The network didn't answer (avahi-browse)"))?;
     if !o.status.success() && o.stdout.is_empty() {
         let e = String::from_utf8_lossy(&o.stderr).trim().to_string();
-        return Err(if e.contains("Daemon not running") { "The Avahi daemon isn't running (avahi-daemon)".into() } else { e });
+        return Err(if e.contains("Daemon not running") { tr("The Avahi daemon isn't running (avahi-daemon)").into() } else { e });
     }
     Ok(parse(&String::from_utf8_lossy(&o.stdout)))
 }

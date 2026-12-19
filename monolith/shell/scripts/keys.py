@@ -250,6 +250,22 @@ def parse_key(text):
     return mods, k
 
 
+def alone_ok(k):
+    """A key that can be a shortcut by itself (F-keys, Print, media keys…): the Settings recorder
+    has the same rule (prefs.rs alone_ok)."""
+    return k.startswith("XF86") or k in ("Print", "Pause", "Scroll_Lock", "Menu", "Help", "Cancel") or bool(re.fullmatch(r"F[0-9]+", k))
+
+
+def typing_key(pk):
+    """A key used for typing with no Super, Ctrl or Alt (Space, Enter, a letter, with Shift at
+    most): the desktop would take it from every app. Saved like that from Settings, Enter or Space
+    opened the shortcut's app instead of typing (DriftWM)."""
+    return not any(m in pk[0] for m in ("Super", "Ctrl", "Alt")) and not alone_ok(pk[1])
+
+
+TYPING = "%s is used for typing: add Super, Ctrl or Alt to it"
+
+
 def same(a, b):
     pa, pb = parse_key(a), parse_key(b)
     return bool(pa and pb) and pa[0] == pb[0] and pa[1].lower() == pb[1].lower()
@@ -1104,6 +1120,8 @@ def main():
         pn = parse_key(new)
         if not pn or not pn[1]:
             out({"ok": False, "error": "That isn't a key"})
+        if typing_key(pn):
+            out({"ok": False, "error": TYPING % label(*pn)})
         if same(old, new):
             out({"ok": True})
         other = holder(new, skip=old)
@@ -1157,6 +1175,8 @@ def main():
         pk = parse_key(key)
         if not pk or not pk[1]:
             out({"ok": False, "error": "That isn't a key"})
+        if typing_key(pk):
+            out({"ok": False, "error": TYPING % label(*pk)})
         other = holder(key)
         gone = [{"op": "remove", "key": other["key"]}] if other else []
         if HYPR:

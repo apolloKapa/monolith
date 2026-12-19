@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::dir::SortBy;
 use crate::theme::Colours;
 use crate::util;
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -56,17 +57,17 @@ impl Look {
 
 /// the buttons the top bar can have, in their order (the path and the menu are always there)
 pub const TOOLS: [(&str, &str); 11] = [
-    ("back", "Back"),
-    ("forward", "Forward"),
-    ("up", "Up a folder"),
-    ("home", "Home"),
-    ("reload", "Read again"),
-    ("search", "Search"),
-    ("newfolder", "New folder"),
-    ("newtab", "New tab"),
-    ("terminal", "Terminal here"),
-    ("view", "Icons or a list"),
-    ("split", "Two folders side by side"),
+    ("back", words!("Back")),
+    ("forward", words!("Forward")),
+    ("up", words!("Up a folder")),
+    ("home", words!("Home")),
+    ("reload", words!("Read again")),
+    ("search", words!("Search")),
+    ("newfolder", words!("New folder")),
+    ("newtab", words!("New tab")),
+    ("terminal", words!("Terminal here")),
+    ("view", words!("Icons or a list")),
+    ("split", words!("Two folders side by side")),
 ];
 pub const TOOLS_SHOWN: [&str; 6] = ["back", "forward", "up", "search", "view", "split"];
 
@@ -260,12 +261,12 @@ impl Settings {
             }
         }
         // (written beside it, then put in its place: a failed write leaves the old one whole (#209))
-        let d = f.parent().ok_or("No folder")?;
-        std::fs::create_dir_all(d).map_err(|e| format!("Couldn't keep the settings: {e}"))?;
+        let d = f.parent().ok_or(tr("No folder"))?;
+        std::fs::create_dir_all(d).map_err(|e| trf("Couldn't keep the settings: {}", &[&e]))?;
         let tmp = f.with_extension(format!("json.strata-{}", std::process::id()));
         std::fs::write(&tmp, serde_json::to_string_pretty(&out).unwrap_or_default() + "\n").and_then(|_| std::fs::rename(&tmp, &f)).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
-            format!("Couldn't keep the settings: {e}")
+            trf("Couldn't keep the settings: {}", &[&e])
         })?;
         *known = Some(ours);
         Ok(())

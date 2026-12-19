@@ -66,6 +66,15 @@ def norm(trigger, mod_key="super"):
     return (frozenset(mods), parts[-1].lower())
 
 
+def typing_alone(parts):
+    """A niri key ("Shift+Space", "Return") that is a typing key with no Super, Ctrl or Alt.
+    F-keys, Print, Pause, media keys can be shortcuts alone (keys.py's alone_ok)."""
+    k = parts[-1]
+    if any(p.lower() in ("mod", "super", "logo", "ctrl", "control", "alt") for p in parts[:-1]):
+        return False
+    return not (k.startswith("XF86") or k in ("Print", "Pause", "Scroll_Lock", "Menu", "Help", "Cancel") or re.fullmatch(r"F[0-9]+", k))
+
+
 def action(name, args):
     """DriftWM's action for a niri one, or None."""
     m = re.match(r"^focus-(column|window)-(left|right|up|down)$", name)
@@ -151,7 +160,13 @@ def translate(path, monolith, mode, mine=None):
         if not got or "Wheel" in key:
             continue
         parts = key.split("+")
-        trigger = "+".join([p.lower() if p.lower() in MODS else p for p in parts[:-1]] + [parts[-1]])
+        # (niri's "Mod" is Super, as Settings shows it: written "mod" it became Alt with your
+        # config's mod_key = "alt", and Monolith's keys, Super + Space too, did nothing)
+        trigger = "+".join([("super" if p.lower() == "mod" else p.lower()) if p.lower() in MODS else p for p in parts[:-1]] + [parts[-1]])
+        # (a key used for typing with no Super, Ctrl or Alt: never DriftWM's to take from every app.
+        # Settings once saved such a key (Enter, Space) and it opened the shortcut's app instead)
+        if typing_alone(parts):
+            continue
         sig = norm(trigger, mod_key)
         if sig is None or sig in seen or sig in taken:
             continue

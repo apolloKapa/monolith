@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::dir::Place;
 use crate::util;
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spot {
@@ -55,12 +56,12 @@ fn user_dirs() -> Vec<(PathBuf, Vec<String>)> {
             }).unwrap_or_else(|| home.join(def))
         };
         [
-            ("DESKTOP", "Desktop", &["user-desktop", "folder-desktop", "folder"][..]),
-            ("DOCUMENTS", "Documents", &["folder-documents", "folder"]),
-            ("DOWNLOAD", "Downloads", &["folder-download", "folder-downloads", "folder"]),
-            ("MUSIC", "Music", &["folder-music", "folder"]),
-            ("PICTURES", "Pictures", &["folder-pictures", "folder-images", "folder"]),
-            ("VIDEOS", "Videos", &["folder-videos", "folder-video", "folder"]),
+            ("DESKTOP", tr("Desktop"), &["user-desktop", "folder-desktop", "folder"][..]),
+            ("DOCUMENTS", tr("Documents"), &["folder-documents", "folder"]),
+            ("DOWNLOAD", tr("Downloads"), &["folder-download", "folder-downloads", "folder"]),
+            ("MUSIC", tr("Music"), &["folder-music", "folder"]),
+            ("PICTURES", tr("Pictures"), &["folder-pictures", "folder-images", "folder"]),
+            ("VIDEOS", tr("Videos"), &["folder-videos", "folder-video", "folder"]),
         ]
         .into_iter()
         .map(|(k, d, i)| (get(k, d), names(i)))
@@ -77,13 +78,13 @@ pub fn downloads() -> Option<PathBuf> {
 
 pub fn fixed() -> Vec<Spot> {
     let home = util::home();
-    let mut v = vec![Spot { name: "Home".into(), place: Place::Dir(home.clone()), icons: names(&["user-home", "folder-home", "folder"]), bookmark: false }];
+    let mut v = vec![Spot { name: tr("Home").into(), place: Place::Dir(home.clone()), icons: names(&["user-home", "folder-home", "folder"]), bookmark: false }];
     for (p, icons) in user_dirs() {
         if p.is_dir() {
             v.push(Spot { name: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), place: Place::Dir(p), icons, bookmark: false });
         }
     }
-    v.push(Spot { name: "Trash".into(), place: Place::Trash, icons: names(&["user-trash", "trashcan_empty", "folder"]), bookmark: false });
+    v.push(Spot { name: tr("Trash").into(), place: Place::Trash, icons: names(&["user-trash", "trashcan_empty", "folder"]), bookmark: false });
     v
 }
 
@@ -176,11 +177,38 @@ fn unoctal(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// a file system that holds files someone would look at (FreeBSD's FUSE ones are "fusefs.sshfs"
+/// and the like; gvfs's own is not one)
+fn real_fs(fs: &str) -> bool {
+    REAL_FS.contains(&fs) || fs.strip_prefix("fusefs.").is_some_and(|k| !["gvfsd-fuse", "portal", "doc"].contains(&k))
+}
+
 /// (mount point, file system, device) of every real file system mounted
 fn mounts() -> Vec<(PathBuf, String, String)> {
+    let mut out: Vec<(PathBuf, String, String)> = Vec::new();
+    for m in mount_table() {
+        if real_fs(&m.1) && !out.iter().any(|o| o.0 == m.0) {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// every mount point, whatever is mounted there (a FUSE folder of a server or a phone too)
+pub fn mounted_dirs() -> Vec<PathBuf> {
+    mount_table().into_iter().map(|m| m.0).collect()
+}
+
+/// (mount point, file system, device) of everything mounted, in the table's order: Linux's
+/// /proc/self/mountinfo, FreeBSD's getmntinfo, else what `mount` prints
+fn mount_table() -> Vec<(PathBuf, String, String)> {
     let text = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     if text.is_empty() {
-        // (no /proc: the BSDs. `mount` lists them)
+        #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+        if let Some(v) = mntinfo() {
+            return v;
+        }
+        // (no /proc: the other BSDs. `mount` lists them)
         let out = std::process::Command::new("mount").stderr(std::process::Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         return mount_lines(&out);
     }
@@ -190,15 +218,31 @@ fn mounts() -> Vec<(PathBuf, String, String)> {
         let Some(point) = left.split(' ').nth(4) else { continue };
         let mut r = right.split(' ');
         let (Some(fs), Some(dev)) = (r.next(), r.next()) else { continue };
-        if !REAL_FS.contains(&fs) {
-            continue;
-        }
-        let p = PathBuf::from(unoctal(point));
-        if !out.iter().any(|m| m.0 == p) {
-            out.push((p, fs.to_string(), unoctal(dev)));
-        }
+        out.push((PathBuf::from(unoctal(point)), fs.to_string(), unoctal(dev)));
     }
     out
+}
+
+/// (FreeBSD: the kernel's own list, no program started; names with spaces kept whole)
+#[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+fn mntinfo() -> Option<Vec<(PathBuf, String, String)>> {
+    use std::os::unix::ffi::OsStrExt;
+    // (its list is one buffer for the whole program: one caller at a time, copied out at once)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list: *mut libc::statfs = std::ptr::null_mut();
+    // (MNT_NOWAIT: what the kernel has, without asking a slow server again)
+    let n = unsafe { libc::getmntinfo(&mut list, libc::MNT_NOWAIT) };
+    if n <= 0 || list.is_null() {
+        return None;
+    }
+    let text = |a: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(a.as_ptr()) }.to_bytes().to_vec();
+    let mut out: Vec<(PathBuf, String, String)> = Vec::new();
+    for s in unsafe { std::slice::from_raw_parts(list, n as usize) } {
+        let p = PathBuf::from(std::ffi::OsStr::from_bytes(&text(&s.f_mntonname)));
+        out.push((p, String::from_utf8_lossy(&text(&s.f_fstypename)).into_owned(), String::from_utf8_lossy(&text(&s.f_mntfromname)).into_owned()));
+    }
+    Some(out)
 }
 
 /// `mount`'s lines: "dev on /point (fs, options)" (FreeBSD) or "dev on /point type fs (options)"
@@ -214,13 +258,7 @@ fn mount_lines(text: &str) -> Vec<(PathBuf, String, String)> {
         } else {
             continue;
         };
-        if !REAL_FS.contains(&fs) {
-            continue;
-        }
-        let p = PathBuf::from(point);
-        if !out.iter().any(|m| m.0 == p) {
-            out.push((p, fs.to_string(), dev.to_string()));
-        }
+        out.push((PathBuf::from(point), fs.to_string(), dev.to_string()));
     }
     out
 }
@@ -235,7 +273,7 @@ fn system_path(p: &Path) -> bool {
     if s.starts_with("/run/media/") {
         return false;
     }
-    s == "/home" || ["/boot", "/efi", "/nix", "/snap", "/var", "/usr", "/proc", "/sys", "/dev", "/run", "/tmp", "/opt", "/srv", "/etc", "/gnu"].iter().any(|x| s == *x || s.starts_with(&format!("{x}/")))
+    s == "/home" || ["/boot", "/efi", "/nix", "/snap", "/var", "/usr", "/proc", "/sys", "/dev", "/run", "/tmp", "/opt", "/srv", "/etc", "/gnu", "/zroot", "/compat"].iter().any(|x| s == *x || s.starts_with(&format!("{x}/")))
 }
 
 /// The drives: what is mounted where you would look for it (the system's own, /mnt, /media,
@@ -252,7 +290,7 @@ pub fn drives() -> Vec<Drive> {
                     // (the firmware's and the boot loader's own partitions are not places for files)
                     let own = ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "e3c9e316-0b5c-4db8-817d-f92df00215ae", "21686148-6449-6e6f-744e-656564454649", "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f", "0xef", "0x82"].contains(&s("parttype").to_lowercase().as_str());
                     if !s("fstype").is_empty() && !own {
-                        let label = if s("label").is_empty() { format!("{} drive", s("size")) } else { s("label") };
+                        let label = if s("label").is_empty() { trf("{} drive", &[&(s("size"))]) } else { s("label") };
                         out.push((s("path"), label, s("fstype"), b("rm") || b("hotplug"), d["mountpoint"].as_str().map(String::from)));
                     }
                     walk(&d["children"], out);
@@ -261,6 +299,10 @@ pub fn drives() -> Vec<Drive> {
             walk(&j["blockdevices"], &mut labels);
         }
     }
+    // (no lsblk, as on FreeBSD: what udisks knows (bsdisks there); without it, the mounted ones)
+    if labels.is_empty() && !util::has("lsblk") {
+        labels = crate::udisks::known().into_iter().filter(|f| !f.leave).map(|f| (f.device, f.name, String::new(), f.removable, f.mounted.map(|m| m.to_string_lossy().into_owned()))).collect();
+    }
     let mut out: Vec<Drive> = Vec::new();
     for (point, _fs, dev) in &mounted {
         if system_path(point) {
@@ -268,11 +310,11 @@ pub fn drives() -> Vec<Drive> {
         }
         let known = labels.iter().find(|l| l.0 == *dev);
         let name = if point == Path::new("/") {
-            "System".to_string()
+            tr("System").to_string()
         } else {
             known.map(|l| l.1.clone()).filter(|n| !n.ends_with(" drive")).unwrap_or_else(|| point.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
         };
-        out.push(Drive { name, device: if dev.starts_with("/dev/") { dev.clone() } else { String::new() }, mount: Some(point.clone()), removable: known.is_some_and(|l| l.3) });
+        out.push(Drive { name, device: if dev.starts_with("/dev/") { dev.clone() } else { String::new() }, mount: Some(point.clone()), removable: known.map(|l| l.3).unwrap_or_else(|| removable_by_name(dev, point)) });
     }
     for (dev, label, fs, removable, point) in labels {
         let skip_fs = ["swap", "crypto_LUKS", "LVM2_member", "linux_raid_member", "zfs_member"].contains(&fs.as_str());
@@ -287,6 +329,13 @@ pub fn drives() -> Vec<Drive> {
         out.push(Drive { name: p.name.clone(), device: p.device(), mount: crate::phones::mounted_at(p, &phones), removable: true });
     }
     out
+}
+
+/// (FreeBSD with nothing to ask: USB sticks and cards are da*, discs cd*, SD readers mmcsd*, and
+/// its automounter puts them in /media)
+fn removable_by_name(dev: &str, point: &Path) -> bool {
+    cfg!(any(target_os = "freebsd", target_os = "dragonfly"))
+        && (["/dev/da", "/dev/cd", "/dev/mmcsd", "/dev/msdosfs/", "/dev/iso9660/"].iter().any(|d| dev.starts_with(d)) || point.starts_with("/media"))
 }
 
 /// a phone's or camera's place in the drives list
@@ -382,16 +431,25 @@ mod tests {
     #[test]
     fn the_bsds_mount_lines_are_read() {
         let freebsd = "/dev/ada0p2 on / (ufs, local, soft-updates)\ndevfs on /dev (devfs)\n/dev/da0s1 on /media/usb stick (msdosfs, local)\nzroot/home on /home (zfs, local, noatime)";
-        let m = mount_lines(freebsd);
+        let m: Vec<_> = mount_lines(freebsd).into_iter().filter(|x| real_fs(&x.1)).collect();
         assert_eq!(m.iter().map(|x| (x.0.to_string_lossy().into_owned(), x.1.as_str())).collect::<Vec<_>>(),
             [("/".to_string(), "ufs"), ("/media/usb stick".to_string(), "msdosfs"), ("/home".to_string(), "zfs")]);
         let openbsd = "/dev/sd0a on / type ffs (local)\n/dev/sd1i on /mnt/stick type msdos (local, nodev)\nmfs:123 on /tmp type mfs (asynchronous)";
-        let m = mount_lines(openbsd);
+        let m: Vec<_> = mount_lines(openbsd).into_iter().filter(|x| real_fs(&x.1)).collect();
         assert_eq!(m.iter().map(|x| (x.0.to_string_lossy().into_owned(), x.2.as_str())).collect::<Vec<_>>(),
             [("/".to_string(), "/dev/sd0a"), ("/mnt/stick".to_string(), "/dev/sd1i")]);
     }
 
     use super::*;
+
+    #[test]
+    fn devd_disk_messages_are_told_apart() {
+        assert!(devd_says_disk("!system=DEVFS subsystem=CDEV type=CREATE cdev=da0p1"));
+        assert!(devd_says_disk("!system=GEOM subsystem=DEV type=DESTROY cdev=msdosfs/STICK"));
+        assert!(!devd_says_disk("!system=DEVFS subsystem=CDEV type=CREATE cdev=pts/3"));
+        assert!(!devd_says_disk("!system=IFNET subsystem=wlan0 type=LINK_UP"));
+        assert!(!devd_says_disk("+uhid0 at bus=0 sernum= on uhub2"));
+    }
 
     #[test]
     fn mount_table_paths() {
@@ -405,6 +463,7 @@ mod tests {
         assert!(system_path(Path::new("/boot")));
         assert!(system_path(Path::new("/var/cache/distfiles")));
         assert!(system_path(Path::new("/home")));
+        assert!(system_path(Path::new("/zroot")), "FreeBSD's pool");
         assert!(!system_path(Path::new("/")));
         assert!(!system_path(Path::new("/mnt/games")));
         assert!(!system_path(Path::new("/run/media/me/USB")));
@@ -412,8 +471,9 @@ mod tests {
 }
 
 /// a drive plugged in, taken out, mounted or let go: said at once (`changed` set, a frame asked
-/// for), not found by asking lsblk every few seconds. A new disk shows as a node in /dev; a
-/// mount changes /proc/self/mountinfo, which says so to poll() (POLLPRI)
+/// for), not found by asking lsblk every few seconds. Linux: a new disk shows as a node in /dev; a
+/// mount changes /proc/self/mountinfo, which says so to poll() (POLLPRI). FreeBSD: a kqueue tells
+/// of mounts, devd of disks. Elsewhere the mount table is looked at every few seconds
 pub fn watch_drives(ctx: &egui::Context) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let changed = std::sync::Arc::new(AtomicBool::new(false));
@@ -421,48 +481,168 @@ pub fn watch_drives(ctx: &egui::Context) -> std::sync::Arc<std::sync::atomic::At
     std::thread::Builder::new()
         .name("strata-drives".into())
         .spawn(move || {
-            use std::io::{Read, Seek};
-            let Ok(mut mounts) = std::fs::File::open("/proc/self/mountinfo") else { return };
-            let mut sink = Vec::new();
-            let _ = mounts.read_to_end(&mut sink);
-            let ino = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-            if ino >= 0 {
-                unsafe { libc::inotify_add_watch(ino, c"/dev".as_ptr(), libc::IN_CREATE | libc::IN_DELETE) };
-                // (a phone or camera plugged in: a new node in its bus's folder)
-                for bus in std::fs::read_dir("/dev/bus/usb").into_iter().flatten().flatten() {
-                    if let Ok(c) = std::ffi::CString::new(bus.path().as_os_str().as_encoded_bytes()) {
-                        unsafe { libc::inotify_add_watch(ino, c.as_ptr(), libc::IN_CREATE | libc::IN_DELETE) };
-                    }
-                }
-            }
-            use std::os::fd::AsRawFd;
-            let mut buf = [0u8; 4096];
-            loop {
-                let mut fds = [libc::pollfd { fd: mounts.as_raw_fd(), events: libc::POLLPRI, revents: 0 }, libc::pollfd { fd: ino, events: libc::POLLIN, revents: 0 }];
-                if unsafe { libc::poll(fds.as_mut_ptr(), if ino >= 0 { 2 } else { 1 }, -1) } < 0 {
-                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                        continue;
-                    }
-                    return;
-                }
-                // (a disk's partitions come a moment after the disk, its label after that: looked
-                // at once things settle, and again a little later)
+            // (a disk's partitions come a moment after the disk, its label after that: looked
+            // at once things settle, and again a little later)
+            let say = || {
                 std::thread::sleep(std::time::Duration::from_millis(300));
-                if ino >= 0 {
-                    while unsafe { libc::read(ino, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
-                }
-                sink.clear();
-                let _ = mounts.rewind();
-                let _ = mounts.read_to_end(&mut sink);
                 flag.store(true, Ordering::Relaxed);
                 ctx.request_repaint();
                 std::thread::sleep(std::time::Duration::from_millis(1200));
                 flag.store(true, Ordering::Relaxed);
                 ctx.request_repaint();
-            }
+            };
+            watch_loop(&say);
         })
         .ok();
     changed
+}
+
+#[cfg(target_os = "linux")]
+fn watch_loop(say: &dyn Fn()) {
+    use std::io::{Read, Seek};
+    let Ok(mut mounts) = std::fs::File::open("/proc/self/mountinfo") else { return poll_loop(say) };
+    let mut sink = Vec::new();
+    let _ = mounts.read_to_end(&mut sink);
+    let ino = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    if ino >= 0 {
+        unsafe { libc::inotify_add_watch(ino, c"/dev".as_ptr(), libc::IN_CREATE | libc::IN_DELETE) };
+        // (a phone or camera plugged in: a new node in its bus's folder)
+        for bus in std::fs::read_dir("/dev/bus/usb").into_iter().flatten().flatten() {
+            if let Ok(c) = std::ffi::CString::new(bus.path().as_os_str().as_encoded_bytes()) {
+                unsafe { libc::inotify_add_watch(ino, c.as_ptr(), libc::IN_CREATE | libc::IN_DELETE) };
+            }
+        }
+    }
+    use std::os::fd::AsRawFd;
+    let mut buf = [0u8; 4096];
+    loop {
+        let mut fds = [libc::pollfd { fd: mounts.as_raw_fd(), events: libc::POLLPRI, revents: 0 }, libc::pollfd { fd: ino, events: libc::POLLIN, revents: 0 }];
+        if unsafe { libc::poll(fds.as_mut_ptr(), if ino >= 0 { 2 } else { 1 }, -1) } < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return;
+        }
+        say();
+        // (what came meanwhile was seen by the second look)
+        if ino >= 0 {
+            while unsafe { libc::read(ino, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+        }
+        sink.clear();
+        let _ = mounts.rewind();
+        let _ = mounts.read_to_end(&mut sink);
+    }
+}
+
+/// (FreeBSD: EVFILT_FS fires on every mount and unmount; devd's socket says when a disk or a
+/// partition comes or goes. Without devd only mounts are seen)
+#[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+fn watch_loop(say: &dyn Fn()) {
+    let kq = unsafe { libc::kqueue() };
+    if kq < 0 {
+        return poll_loop(say);
+    }
+    let add = |ident: usize, filter: i16| {
+        let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
+        ev.ident = ident as _;
+        ev.filter = filter;
+        ev.flags = libc::EV_ADD | libc::EV_CLEAR;
+        unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) == 0 }
+    };
+    if !add(0, libc::EVFILT_FS) {
+        unsafe { libc::close(kq) };
+        return poll_loop(say);
+    }
+    let mut devd = devd_socket();
+    if devd >= 0 && !add(devd as usize, libc::EVFILT_READ) {
+        unsafe { libc::close(devd) };
+        devd = -1;
+    }
+    let mut buf = [0u8; 2048];
+    loop {
+        let mut evs: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
+        let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, evs.as_mut_ptr(), evs.len() as _, std::ptr::null()) };
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return;
+        }
+        let mut any = false;
+        for ev in &evs[..n as usize] {
+            if ev.filter == libc::EVFILT_FS {
+                any = true;
+            } else if devd >= 0 && ev.filter == libc::EVFILT_READ {
+                loop {
+                    let r = unsafe { libc::recv(devd, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
+                    if r == 0 {
+                        // (devd restarted: its socket closed, only mounts are told from now)
+                        unsafe { libc::close(devd) };
+                        devd = -1;
+                        break;
+                    }
+                    if r < 0 {
+                        break;
+                    }
+                    any |= devd_says_disk(&String::from_utf8_lossy(&buf[..r as usize]));
+                }
+            }
+        }
+        if any {
+            say();
+        }
+    }
+}
+
+/// devd's socket for anyone to listen on (-1: not there)
+#[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+fn devd_socket() -> i32 {
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return -1;
+    }
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as _;
+    let path = b"/var/run/devd.seqpacket.pipe";
+    for (d, s) in addr.sun_path.iter_mut().zip(path) {
+        *d = *s as _;
+    }
+    let len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    if unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), len) } != 0 {
+        unsafe { libc::close(fd) };
+        return -1;
+    }
+    fd
+}
+
+/// a devd message about a disk or a partition (not a terminal, a sound card, a network…):
+/// "!system=DEVFS subsystem=CDEV type=CREATE cdev=da0p1", or GEOM's same
+#[cfg_attr(not(any(target_os = "freebsd", target_os = "dragonfly")), allow(dead_code))]
+fn devd_says_disk(msg: &str) -> bool {
+    const DISKS: &[&str] = &["da", "ada", "nvd", "nda", "cd", "mmcsd", "sdda", "gpt/", "gptid/", "diskid/", "label/", "msdosfs/", "ufs/", "ext2fs/", "iso9660/", "ntfs/"];
+    msg.lines().any(|l| {
+        (l.contains("system=DEVFS") || l.contains("system=GEOM"))
+            && l.split_whitespace().find_map(|w| w.strip_prefix("cdev=")).is_some_and(|c| DISKS.iter().any(|d| c.starts_with(d)))
+    })
+}
+
+/// (no way to be told: the mount table looked at every few seconds)
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn poll_loop(say: &dyn Fn()) {
+    let mut last = mounted_dirs();
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let now = mounted_dirs();
+        if now != last {
+            last = now;
+            say();
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly")))]
+fn watch_loop(say: &dyn Fn()) {
+    poll_loop(say)
 }
 
 #[cfg(test)]

@@ -78,7 +78,7 @@ pub fn gzip(mut from: impl Read, to: &mut impl Write, level: u32, threads: usize
                 size += piece.len() as u64;
                 more = n > 0;
                 let (tx, rx) = mpsc::channel();
-                let gone = |_| std::io::Error::other("a worker ended");
+                let gone = |_| std::io::Error::other("a worker ended"); // (not words)
                 work_tx.send((std::mem::replace(&mut piece, next), !more, tx)).map_err(gone)?;
                 waiting.push_back(rx);
             }

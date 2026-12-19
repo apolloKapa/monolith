@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::dir::{Entry, entry_of};
 use crate::mime::Kind;
+use crate::i18n::{tr, trf};
 
 /// the most one search finds
 pub const MOST: usize = 5000;
@@ -23,9 +24,9 @@ pub struct Filters {
     pub size: u8,
 }
 
-pub const KINDS: [&str; 7] = ["Any kind", "Folders", "Pictures", "Videos", "Music", "Documents", "Archives"];
-pub const WHENS: [&str; 5] = ["Any time", "Today", "The last 7 days", "The last 30 days", "This year"];
-pub const SIZES: [&str; 4] = ["Any size", "Under 1 MB", "1 to 100 MB", "Over 100 MB"];
+pub const KINDS: [&str; 7] = [words!("Any kind"), words!("Folders"), words!("Pictures"), words!("Videos"), words!("Music"), words!("Documents"), words!("Archives")];
+pub const WHENS: [&str; 5] = [words!("Any time"), words!("Today"), words!("The last 7 days"), words!("The last 30 days"), words!("This year")];
+pub const SIZES: [&str; 4] = [words!("Any size"), words!("Under 1 MB"), words!("1 to 100 MB"), words!("Over 100 MB")];
 
 impl Filters {
     pub fn any(&self) -> bool {
@@ -65,13 +66,13 @@ impl Filters {
     pub fn said(&self) -> Vec<(u8, &'static str)> {
         let mut v = Vec::new();
         if self.kind > 0 {
-            v.push((0, KINDS[(self.kind as usize).min(KINDS.len() - 1)]));
+            v.push((0, tr(KINDS[(self.kind as usize).min(KINDS.len() - 1)])));
         }
         if self.when > 0 {
-            v.push((1, WHENS[(self.when as usize).min(WHENS.len() - 1)]));
+            v.push((1, tr(WHENS[(self.when as usize).min(WHENS.len() - 1)])));
         }
         if self.size > 0 {
-            v.push((2, SIZES[(self.size as usize).min(SIZES.len() - 1)]));
+            v.push((2, tr(SIZES[(self.size as usize).min(SIZES.len() - 1)])));
         }
         v
     }
@@ -128,7 +129,7 @@ fn saved_in(text: &str) -> Result<Vec<serde_json::Value>, String> {
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
-    serde_json::from_str(text).map_err(|e| format!("The searches kept in {} can't be read ({e}), so that file was left as it is", crate::util::tilde(&saved_file())))
+    serde_json::from_str(text).map_err(|e| trf("The searches kept in {} can't be read ({}), so that file was left as it is", &[&(crate::util::tilde(&saved_file())), &e]))
 }
 
 fn shown(all: &[serde_json::Value]) -> Vec<Saved> {
@@ -148,7 +149,7 @@ pub fn saved() -> Result<Vec<Saved>, String> {
     match std::fs::read_to_string(saved_file()) {
         Ok(t) => Ok(shown(&saved_in(&t)?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("The searches kept in {} can't be read: {e}", crate::util::tilde(&saved_file()))),
+        Err(e) => Err(trf("The searches kept in {} can't be read: {}", &[&(crate::util::tilde(&saved_file())), &e])),
     }
 }
 

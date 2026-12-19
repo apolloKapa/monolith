@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use crate::i18n::tr;
 
 pub const NAMES: [&str; 4] = ["SHA-256", "SHA-512", "SHA-1", "MD5"];
 
@@ -50,7 +51,7 @@ pub fn start(path: PathBuf, ctx: egui::Context) -> Arc<Sums> {
             let mut f = std::fs::File::open(&path).map_err(|e| e.to_string())?;
             // (the one opened is the one stamped, else it was swapped just now)
             if f.metadata().ok().map(|m| stamp_of(&m)) != me.stamp {
-                return Err("It changed as it was opened: open the Checksum tab again".into());
+                return Err(tr("It changed as it was opened: open the Checksum tab again").into());
             }
             let (mut a, mut b, mut c, mut d) = (sha2::Sha256::new(), sha2::Sha512::new(), sha1::Sha1::new(), md5::Md5::new());
             let mut buf = vec![0u8; 1 << 20];
@@ -71,7 +72,7 @@ pub fn start(path: PathBuf, ctx: egui::Context) -> Arc<Sums> {
             }
             // (changed while it was read: these would be of neither one (#179))
             if f.metadata().ok().map(|m| stamp_of(&m)) != me.stamp {
-                return Err("It changed while it was being read: open the Checksum tab again".into());
+                return Err(tr("It changed while it was being read: open the Checksum tab again").into());
             }
             Ok([hex(&a.finalize()), hex(&b.finalize()), hex(&c.finalize()), hex(&d.finalize())])
         })();

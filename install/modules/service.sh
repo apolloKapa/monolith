@@ -277,6 +277,14 @@ setup_services() {
         local s
         for s in dbus seatd powerd; do enable_system_service "$s" fbsdrc; done
         fbsd_gpu_driver
+        # (the keyboard and mouse as evdev devices only, as the Handbook has it for libinput: X's
+        # login screen and the desktops read them there; set now and at every boot)
+        if [ "$(sysctl -n kern.evdev.rcpt_mask 2>/dev/null)" != 12 ]; then
+            sudo sysctl kern.evdev.rcpt_mask=12 >/dev/null 2>&1 || true
+        fi
+        if ! grep -qs '^kern.evdev.rcpt_mask=' /etc/sysctl.conf; then
+            echo 'kern.evdev.rcpt_mask=12' | sudo tee -a /etc/sysctl.conf >/dev/null || true
+        fi
         # (video: the graphics card and the backlight; operator: shutting down and restarting from
         # Monolith's menus, shutdown(8) being root's and operator's. From your next login)
         local g

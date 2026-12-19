@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::mime::{self, Kind};
 use crate::util;
+use crate::i18n::tr;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Place {
@@ -31,11 +32,11 @@ impl Place {
     }
     pub fn title(&self) -> String {
         match self {
-            Place::Trash => "Trash".into(),
-            Place::Recent => "Recent".into(),
-            Place::Starred => "Starred".into(),
-            Place::Collection => "Collection".into(),
-            Place::Dir(p) if *p == util::home() => "Home".into(),
+            Place::Trash => tr("Trash").into(),
+            Place::Recent => tr("Recent").into(),
+            Place::Starred => tr("Starred").into(),
+            Place::Collection => tr("Collection").into(),
+            Place::Dir(p) if *p == util::home() => tr("Home").into(),
             Place::Dir(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
         }
     }
@@ -78,10 +79,10 @@ impl SortBy {
     pub const ALL: [SortBy; 4] = [SortBy::Name, SortBy::Size, SortBy::Modified, SortBy::Type];
     pub fn name(self) -> &'static str {
         match self {
-            SortBy::Name => "Name",
-            SortBy::Size => "Size",
-            SortBy::Modified => "Modified",
-            SortBy::Type => "Type",
+            SortBy::Name => tr("Name"),
+            SortBy::Size => tr("Size"),
+            SortBy::Modified => tr("Modified"),
+            SortBy::Type => tr("Type"),
         }
     }
     pub fn key(self) -> &'static str {
@@ -152,8 +153,8 @@ pub fn list(place: &Place) -> Result<Vec<Entry>, String> {
         Place::Collection => Ok(crate::gathered::list()),
         Place::Dir(dir) => {
             let rd = std::fs::read_dir(dir).map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => "This folder is gone".to_string(),
-                std::io::ErrorKind::PermissionDenied => "You aren't allowed to look in this folder".to_string(),
+                std::io::ErrorKind::NotFound => tr("This folder is gone").to_string(),
+                std::io::ErrorKind::PermissionDenied => tr("You aren't allowed to look in this folder").to_string(),
                 _ => e.to_string(),
             })?;
             let mut out: Vec<Entry> = rd.flatten().filter_map(|e| entry_of(&e.path())).collect();

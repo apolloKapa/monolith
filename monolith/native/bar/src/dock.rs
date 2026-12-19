@@ -26,7 +26,10 @@ pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacit
     pub start: Option<bool>,
     /// one piece with the Frame style's border (set by the shell, not a setting): it comes out of
     /// the frame's inside edge, in the frame's colour, square where it meets it
-    pub joined: bool }
+    pub joined: bool,
+    /// a music player after the apps (Dock → Player in the dock, #62): None off; Some("") whatever
+    /// is playing, else that player's name (Dock → Which player)
+    pub player: Option<String> }
 
 impl Spec {
     pub fn load() -> Spec {
@@ -62,6 +65,7 @@ impl Spec {
             }),
             glass: d["glass"].as_str() == Some("liquid") && !crate::draw::look().liquid,
             start: match d["start"].as_str() { Some("distro") => Some(false), Some("grid") => Some(true), _ => None },
+            player: (d["player"].as_bool() == Some(true)).then(|| crate::widgets::follow_of(&v)),
         }
     }
     /// where a dragged app lands (arranging): its slot, dragged `d` px from slot `f`
@@ -75,7 +79,37 @@ impl Spec {
         let n = (n + self.start.is_some() as usize).max(1) as f32;
         ((n * self.cell + (n - 1.0) * self.spacing + 16.0).ceil() as u32, (self.cell + 16.0).ceil() as u32)
     }
+    /// the player's buttons' size (logical, #62)
+    fn btn(&self) -> f32 { (self.cell * 0.6).clamp(24.0, 44.0) }
+    /// how long the player makes the dock (logical, #62): the gap with its line, then the cover,
+    /// the song and the three buttons; down a side the cover and play/pause under it
+    pub fn player_len(&self) -> f32 {
+        let c = self.cell;
+        if self.vert() { PL_GAP + c + 4.0 + self.btn() } else { PL_GAP + c + 10.0 + text_w(c) + 6.0 + 3.0 * self.btn() + 4.0 }
+    }
+    /// the capsule's size with the player `k` of the way in (0 none … 1 whole, as it slides open)
+    pub fn size_with(&self, n: usize, k: f32) -> (u32, u32) {
+        let (a, c) = self.size(n);
+        if k <= 0.0 { return (a, c); }
+        ((a as f32 + self.player_len() * k.min(1.0)).ceil() as u32, c)
+    }
 }
+
+/// a player's name as shown (#62): playerctl's ("spotify", "firefox") with a capital
+pub fn player_name(n: &str) -> String {
+    let mut c = n.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// the gap between the apps and the player, a thin line in it (logical, #62)
+const PL_GAP: f32 = 14.0;
+/// the song's room beside the cover (logical, #62)
+fn text_w(cell: f32) -> f32 { (cell * 2.4).clamp(96.0, 240.0) }
+
+/// the dock's player as drawn (#62): the song, the cover, how far in (0..1, None: no length);
+/// `there` false: the player picked isn't open (its name, "Not playing", no buttons); the part
+/// under the pointer (0 previous, 1 play/pause, 2 next)
+pub struct Player<'a> { pub title: String, pub artist: String, pub playing: bool, pub art: Option<&'a Pixmap>, pub frac: Option<f32>, pub there: bool, pub hover: Option<u8> }
 
 pub fn icon_by_id(id: &str, px: u32) -> Option<Pixmap> { crate::desk::icon_by_id(id, px) }
 
@@ -86,7 +120,7 @@ fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a)
 pub struct Edit { pub on: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)> }
 
 #[allow(clippy::too_many_arguments)]
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32], mo: &mut crate::draw::Motion, t: f32) -> Vec<(f32, f32, Hit)> {
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32], mo: &mut crate::draw::Motion, t: f32, pl: Option<(&Player, f32)>) -> Vec<(f32, f32, Hit)> {
     use crate::draw::{mid as id, OUT_BACK, OUT_CUBIC};
     let moving = crate::draw::anim_speed() > 0.0;
     canvas.fill(0);
@@ -195,6 +229,21 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         hits.push((x_slot / s, (x_slot + cell) / s, Hit::App(i)));
         x = x_slot + slot;
     }
+    // (the player after the apps, sliding open with the dock: #62)
+    if let Some((pv, k)) = pl.filter(|x| x.1 > 0.001 && !ed.on) {
+        let x0 = x - spec.spacing * s;
+        if k >= 0.999 { player(p, &mut pm, spec, pv, x0, y, s, &mut hits); }
+        else if let Some(mut off) = Pixmap::new(w, h) {
+            // (drawn whole on a sheet of its own, then put on as far in as it is, faint as it comes,
+            // and none of it past the capsule's round end)
+            let mut junk = Vec::new();
+            player(p, &mut off.as_mut(), spec, pv, x0, y, s, &mut junk);
+            let mut shape = Pixmap::new(w, h);
+            if let Some(sh) = &mut shape { Painter::pill(&mut sh.as_mut(), s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), Color::WHITE); }
+            let mask = shape.map(|sh| tiny_skia::Mask::from_pixmap(sh.as_ref(), tiny_skia::MaskType::Alpha));
+            pm.draw_pixmap(0, 0, off.as_ref(), &tiny_skia::PixmapPaint { opacity: k * k, ..Default::default() }, tiny_skia::Transform::identity(), mask.as_ref());
+        }
+    }
     // arranging: add apps, and done
     if let Some((i, xs, grow)) = held {
         if let Some(a) = apps.get(i) {
@@ -219,6 +268,88 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         hits.push((x / s, (x + cell) / s, Hit::Done));
     }
     hits
+}
+
+/// the player (#62) from `x0` along (the end of the last app): a thin line in the gap, the cover
+/// (a click opens the Media page), the song with a thin line of how far in, ⏮ ⏯ ⏭. Down a side:
+/// the cover, play/pause under it
+#[allow(clippy::too_many_arguments)]
+fn player(p: &mut Painter, pm: &mut PixmapMut, spec: &Spec, pv: &Player, x0: f32, y: f32, s: f32, hits: &mut Vec<(f32, f32, Hit)>) {
+    let vert = spec.vert();
+    let at = |a: f32, c: f32| if vert { (c, a) } else { (a, c) };
+    let sz = |a: f32, c: f32| if vert { (c, a) } else { (a, c) };
+    let cell = spec.cell * s;
+    let hi = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+    // (the line between the apps and it: the outline's colour, across the middle half)
+    { let (lx, ly) = at(x0 + PL_GAP * s / 2.0 - 0.5 * s, y + cell * 0.22); let (lw, lh) = sz(s.max(1.0), cell * 0.56); Painter::pill_plain(pm, lx, ly, lw, lh, 0.0, p.colors.hair); }
+    let cx0 = x0 + PL_GAP * s;
+    // (the cover: rounded as the dock's tiles, or a note on the tile's colour)
+    let cr = (cell / 2.0).min(12.0 * s);
+    let (ax, ay) = at(cx0, y);
+    Painter::pill(pm, ax, ay, cell, cell, cr, hi);
+    match pv.art {
+        Some(a) if pv.there => {
+            let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
+            if let Some(m) = &mut mask {
+                if let Some(mut sh) = Pixmap::new(pm.width(), pm.height()) {
+                    Painter::pill(&mut sh.as_mut(), ax, ay, cell, cell, cr, Color::WHITE);
+                    *m = tiny_skia::Mask::from_pixmap(sh.as_ref(), tiny_skia::MaskType::Alpha);
+                }
+            }
+            // (filling the square, cut to it, from the middle)
+            let k = cell / a.width().min(a.height()).max(1) as f32;
+            let (ox, oy) = ((cell - a.width() as f32 * k) / 2.0, (cell - a.height() as f32 * k) / 2.0);
+            let tr = tiny_skia::Transform::from_row(k, 0.0, 0.0, k, ax + ox, ay + oy);
+            pm.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tr, mask.as_ref());
+        }
+        _ => crate::cc::glyph_f(p, pm, "music_note", (ax + cell / 2.0) / s, (ay + cell / 2.0) / s, (spec.cell * 0.42).clamp(12.0, 40.0), p.colors.dim, s, true),
+    }
+    let btn = spec.btn() * s;
+    // (a round button: lit under the pointer; play/pause in the accent)
+    // (the player picked not open: no buttons, they'd do nothing)
+    let button = |p: &mut Painter, pm: &mut PixmapMut, a: f32, c: f32, which: u8, hits: &mut Vec<(f32, f32, Hit)>| {
+        if !pv.there { return; }
+        let (bx, by) = at(a, c);
+        let main = which == 1;
+        let d = if main { btn } else { btn * 0.86 };
+        let (bx, by) = (bx + (btn - d) / 2.0, by + (btn - d) / 2.0);
+        if main { Painter::pill(pm, bx, by, d, d, d / 2.0, p.colors.accent); }
+        else if pv.hover == Some(which) { Painter::pill(pm, bx, by, d, d, d / 2.0, hi); }
+        let ink = if main { p.colors.m("on_primary", (0, 0, 0), 1.0) } else { p.colors.text };
+        let name = match which { 0 => "skip_previous", 2 => "skip_next", _ if pv.playing => "pause", _ => "play_arrow" };
+        crate::cc::glyph_f(p, pm, name, (bx + d / 2.0) / s, (by + d / 2.0) / s, (d / s * 0.58).clamp(12.0, 26.0), ink, s, true);
+        hits.push((a / s, (a + btn) / s, Hit::Player(which)));
+    };
+    if vert {
+        hits.push((cx0 / s, (cx0 + cell) / s, Hit::Media));
+        button(p, pm, cx0 + cell + 4.0 * s, y + (cell - btn) / 2.0, 1, hits);
+        return;
+    }
+    // (the song: its title over its artist, cut to fit with an ellipsis, in the middle of the dock)
+    let tx = cx0 + cell + 10.0 * s;
+    let tw = text_w(spec.cell) * s;
+    let big = (spec.cell * 0.24).clamp(11.0, 16.0);
+    let small = (big - 1.5).max(10.0);
+    let mid = y + cell / 2.0;
+    // (fit and text put the shell's own words in the language picked)
+    let title = if pv.title.is_empty() { "Nothing playing".to_string() } else { pv.title.clone() };
+    let artist = if !pv.there { "Not playing".to_string() } else { pv.artist.clone() };
+    let t = p.fit(&title, big * s, 0, tw);
+    let a = p.fit(&artist, small * s, 0, tw);
+    let gap = 2.0 * s;
+    let (ty, ay2) = if a.is_empty() { (mid, mid) } else { (mid - (small * s + gap) / 2.0, mid + (big * s + gap) / 2.0) };
+    p.text(pm, &t, tx, ty, big * s, p.colors.text, false);
+    if !a.is_empty() { p.text(pm, &a, tx, ay2, small * s, p.colors.dim, false); }
+    // (how far in: a thin line under the song, the part played in the accent)
+    if let Some(f) = pv.frac.filter(|_| pv.there) {
+        let ly = y + cell - 5.0 * s;
+        let lh = (2.0 * s).max(1.0);
+        Painter::pill(pm, tx, ly, tw, lh, lh / 2.0, alpha(p.colors.dim, 0.3));
+        Painter::pill(pm, tx, ly, (tw * f.clamp(0.0, 1.0)).max(lh), lh, lh / 2.0, p.colors.accent);
+    }
+    hits.push((cx0 / s, (tx + tw) / s, Hit::Media));
+    let bx0 = tx + tw + 6.0 * s;
+    for k in 0..3u8 { button(p, pm, bx0 + k as f32 * btn, y + (cell - btn) / 2.0, k, hits); }
 }
 
 thread_local! {
@@ -303,4 +434,41 @@ fn icon(p: &Painter, pm: &mut PixmapMut, spec: &Spec, a: &crate::desk::App, cx: 
     let half = pic.width() as f32 * k / 2.0;
     let t = tiny_skia::Transform::from_scale(k, k).post_translate(cx - half, cy - half).post_rotate_at(deg, cx, cy);
     pm.draw_pixmap(0, 0, pic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, t, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(edge: &str, player: Option<&str>) -> Spec {
+        Spec { enabled: true, cell: 56.0, spacing: 4.0, opacity: 1.0, border: true, dots: true, margin: 12, radius: -1.0, running: true, hidden: Vec::new(), exclusive: false,
+            show: "always".into(), hide_delay: 400, on_top: false, top: false, edge: edge.into(), scope: "all".into(), own_screen: false, max_apps: 0,
+            icon_look: "normal".into(), icon_tint: None, glass: false, start: None, joined: false, player: player.map(String::from) }
+    }
+
+    // (#62: the player adds its length as it opens, none when shut, and the dock is as it was then)
+    #[test]
+    fn player_widths() {
+        let s = spec("bottom", Some(""));
+        assert_eq!(s.size_with(5, 0.0), s.size(5));
+        let whole = s.size_with(5, 1.0);
+        assert_eq!(whole.1, s.size(5).1, "across: no taller");
+        assert_eq!(whole.0 as f32, (s.size(5).0 as f32 + s.player_len()).ceil());
+        // (growing all the way, never back)
+        let mut was = 0;
+        for k in 0..=20 { let w = s.size_with(5, k as f32 / 20.0).0; assert!(w >= was); was = w; }
+        assert!(s.size_with(5, 7.0) == whole, "past 1: whole");
+        // (down a side: a square for the cover, play/pause under it; much shorter)
+        let v = spec("left", Some(""));
+        assert!(v.player_len() < s.player_len() / 2.0);
+        assert!(v.player_len() >= v.cell + PL_GAP);
+        // (small and big docks: the song's room within its bounds)
+        for c in [24.0, 56.0, 128.0] { let w = text_w(c); assert!((96.0..=240.0).contains(&w)); }
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(player_name("spotify"), "Spotify");
+        assert_eq!(player_name(""), "");
+    }
 }

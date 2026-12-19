@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use crate::i18n::tr;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Share {
@@ -17,7 +18,7 @@ pub struct Share {
 /// why sharing can't be done here (None: it can)
 pub fn missing() -> Option<String> {
     if !crate::util::has("net") {
-        return Some("Sharing needs Samba (the samba package), which isn't installed.".into());
+        return Some(tr("Sharing needs Samba (the samba package), which isn't installed.").into());
     }
     let dirs = ["/var/lib/samba/usershares", "/var/lib/samba/usershare", "/usr/local/samba/var/locks/usershares"];
     if !dirs.iter().any(|d| Path::new(d).is_dir()) {
@@ -29,14 +30,14 @@ pub fn missing() -> Option<String> {
 /// `net usershare …`, given 15 seconds at most (it waited for as long as Samba took (#740))
 fn net(args: &[&str]) -> Result<String, String> {
     if !crate::util::has("net") {
-        return Err("Couldn't run net: it isn't installed".into());
+        return Err(tr("Couldn't run net: it isn't installed").into());
     }
-    let o = crate::util::output_within(Command::new("net").arg("usershare").args(args).stderr(Stdio::piped()), std::time::Duration::from_secs(15)).ok_or("Samba didn't answer in time")?;
+    let o = crate::util::output_within(Command::new("net").arg("usershare").args(args).stderr(Stdio::piped()), std::time::Duration::from_secs(15)).ok_or(tr("Samba didn't answer in time"))?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     } else {
         let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-        Err(if err.is_empty() { "Samba said no".into() } else { err })
+        Err(if err.is_empty() { tr("Samba said no").into() } else { err })
     }
 }
 
@@ -75,7 +76,7 @@ pub fn clean_name(n: &str) -> String {
 pub fn add(s: &Share) -> Result<String, String> {
     let name = clean_name(&s.name);
     if name.is_empty() {
-        return Err("The share needs a name".into());
+        return Err(tr("The share needs a name").into());
     }
     let acl = if s.writable { "Everyone:F" } else { "Everyone:R" };
     let guest = if s.guests { "guest_ok=y" } else { "guest_ok=n" };

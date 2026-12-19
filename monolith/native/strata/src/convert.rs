@@ -20,6 +20,7 @@ use crate::dir::Entry;
 use crate::mime::{self, Kind};
 use crate::ops::{self, Job, JobRef};
 use crate::util;
+use crate::i18n::{tr, trf};
 
 pub struct Tools {
     pub ffmpeg: bool,
@@ -77,7 +78,7 @@ pub fn tools() -> &'static Tools {
         let python = util::has("python3");
         let mods: Vec<bool> = if python {
             Command::new("python3")
-                .args(["-I", "-c", "import importlib.util as u\nprint(*[u.find_spec(m) is not None for m in ('yaml', 'fontTools', 'brotli')])"])
+                .args(["-I", "-c", "import importlib.util as u\nprint(*[u.find_spec(m) is not None for m in ('yaml', 'fontTools', 'brotli')])"]) // (not words)
                 .stderr(std::process::Stdio::null())
                 .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().map(|w| w == "True").collect())
@@ -99,7 +100,7 @@ pub fn tools() -> &'static Tools {
             ffmpeg,
             ffprobe: util::has("ffprobe"),
             encoders,
-            sevenz: first(&["7zz", "7z", "7za"]),
+            sevenz: first(&[tr("7zz"), "7z", tr("7za")]),
             zip: util::has("zip"),
             unzip: util::has("unzip"),
             rar: util::has("rar"),
@@ -144,17 +145,17 @@ pub enum Group {
 impl Group {
     pub fn title(self) -> &'static str {
         match self {
-            Group::Custom => "Yours",
-            Group::Audio => "Sound",
-            Group::Video => "Video",
-            Group::Image => "Picture",
-            Group::Document => "Document",
-            Group::Subtitles => "Subtitles",
-            Group::Data => "Data",
-            Group::Ebook => "E-book",
-            Group::Font => "Font",
-            Group::Compress => "Archive",
-            Group::Edit => "Edit",
+            Group::Custom => tr("Yours"),
+            Group::Audio => tr("Sound"),
+            Group::Video => tr("Video"),
+            Group::Image => tr("Picture"),
+            Group::Document => tr("Document"),
+            Group::Subtitles => tr("Subtitles"),
+            Group::Data => tr("Data"),
+            Group::Ebook => tr("E-book"),
+            Group::Font => tr("Font"),
+            Group::Compress => tr("Archive"),
+            Group::Edit => tr("Edit"),
         }
     }
 }
@@ -232,12 +233,12 @@ impl How {
     /// what to know before picking it: how long the slow ones take, what a result is like
     pub fn note(&self) -> Option<&'static str> {
         Some(match self {
-            How::SongVideo(Look::Cover) => "Quick: a few seconds for a song",
-            How::SongVideo(_) => "Slow: every frame is drawn, about a quarter of the song's length (a 3-minute song: about 45 s, 70 MB)",
-            How::Small => "Takes about as long as the video plays, at most: it goes through it twice to land just under 10 MB",
-            How::Together(Join::Slides) => "3 seconds a picture, fading into the next",
-            How::Seconds => "A long video makes a lot of pictures: an hour is 3,600",
-            How::Ocr => "Reads the words in it (tesseract); a scanned PDF page by page",
+            How::SongVideo(Look::Cover) => tr("Quick: a few seconds for a song"),
+            How::SongVideo(_) => tr("Slow: every frame is drawn, about a quarter of the song's length (a 3-minute song: about 45 s, 70 MB)"),
+            How::Small => tr("Takes about as long as the video plays, at most: it goes through it twice to land just under 10 MB"),
+            How::Together(Join::Slides) => tr("3 seconds a picture, fading into the next"),
+            How::Seconds => tr("A long video makes a lot of pictures: an hour is 3,600"),
+            How::Ocr => tr("Reads the words in it (tesseract); a scanned PDF page by page"),
             _ => return None,
         })
     }
@@ -273,14 +274,14 @@ fn need_ffmpeg(t: &Tools, encoder: &str) -> Option<String> {
     if !t.ffmpeg {
         Some("needs ffmpeg".into())
     } else if !encoder.is_empty() && !t.encoders.contains(encoder) {
-        Some(format!("this ffmpeg has no {encoder}"))
+        Some(trf("this ffmpeg has no {}", &[&encoder]))
     } else {
         None
     }
 }
 
 fn audio_targets(t: &Tools) -> Vec<Target> {
-    [("MP3", "mp3", "libmp3lame"), ("FLAC", "flac", "flac"), ("OGG", "ogg", "libvorbis"), ("Opus", "opus", "libopus"), ("M4A", "m4a", "aac"), ("WAV", "wav", "pcm_s16le"), ("AIFF", "aiff", "pcm_s16be")]
+    [("MP3", "mp3", "libmp3lame"), ("FLAC", "flac", "flac"), ("OGG", "ogg", "libvorbis"), (tr("Opus"), "opus", "libopus"), ("M4A", "m4a", "aac"), ("WAV", "wav", "pcm_s16le"), ("AIFF", "aiff", "pcm_s16be")]
         .into_iter()
         .map(|(l, e, enc)| target(l, e, Group::Audio, How::Audio, need_ffmpeg(t, enc)))
         .collect()
@@ -301,9 +302,9 @@ fn video_targets(t: &Tools) -> Vec<Target> {
 fn song_video_targets(t: &Tools) -> Vec<Target> {
     let m = need_ffmpeg(t, h264(t));
     vec![
-        target("MP4 on its cover art", "mp4", Group::Video, How::SongVideo(Look::Cover), m.clone()),
-        target("MP4 with a waveform", "mp4", Group::Video, How::SongVideo(Look::Wave), m.clone()),
-        target("MP4 with a visualiser", "mp4", Group::Video, How::SongVideo(Look::Visual), m),
+        target(tr("MP4 on its cover art"), "mp4", Group::Video, How::SongVideo(Look::Cover), m.clone()),
+        target(tr("MP4 with a waveform"), "mp4", Group::Video, How::SongVideo(Look::Wave), m.clone()),
+        target(tr("MP4 with a visualiser"), "mp4", Group::Video, How::SongVideo(Look::Visual), m),
     ]
 }
 
@@ -311,27 +312,27 @@ fn song_video_targets(t: &Tools) -> Vec<Target> {
 fn video_more_targets(t: &Tools) -> Vec<Target> {
     let small = if !t.ffprobe { Some("needs ffprobe".to_string()) } else if t.ffmpeg && !t.encoders.contains("libx264") { Some("this ffmpeg has no libx264".into()) } else { need_ffmpeg(t, "") };
     vec![
-        target("MP4 under 10 MB (Discord)", "mp4", Group::Video, How::Small, small),
-        target("Animated WebP", "webp", Group::Video, How::AnimWebp, need_ffmpeg(t, "libwebp_anim")),
-        target("Picture from the middle (PNG)", "png", Group::Image, How::Still, need_ffmpeg(t, "png")),
-        target("Contact sheet (JPG)", "jpg", Group::Image, How::Sheet, need_ffmpeg(t, "mjpeg")),
-        target("A picture every second (JPG)", "jpg", Group::Image, How::Seconds, need_ffmpeg(t, "mjpeg")),
-        target("Its subtitles (SRT)", "srt", Group::Subtitles, How::SubsOut, need_ffmpeg(t, "srt")),
+        target(tr("MP4 under 10 MB (Discord)"), "mp4", Group::Video, How::Small, small),
+        target(tr("Animated WebP"), "webp", Group::Video, How::AnimWebp, need_ffmpeg(t, "libwebp_anim")),
+        target(tr("Picture from the middle (PNG)"), "png", Group::Image, How::Still, need_ffmpeg(t, "png")),
+        target(tr("Contact sheet (JPG)"), "jpg", Group::Image, How::Sheet, need_ffmpeg(t, "mjpeg")),
+        target(tr("A picture every second (JPG)"), "jpg", Group::Image, How::Seconds, need_ffmpeg(t, "mjpeg")),
+        target(tr("Its subtitles (SRT)"), "srt", Group::Subtitles, How::SubsOut, need_ffmpeg(t, "srt")),
     ]
 }
 
 /// a picture traced into shapes, or drawn in letters
 fn picture_more_targets(t: &Tools) -> Vec<Target> {
     vec![
-        target("SVG (traced)", "svg", Group::Image, How::Trace, (!t.potrace).then(|| "needs potrace".to_string())),
-        target("Text art (TXT)", "txt", Group::Image, How::TextArt, None),
-        ocr_target(t, "Text in it (OCR)"),
+        target(tr("SVG (traced)"), "svg", Group::Image, How::Trace, (!t.potrace).then(|| tr("needs potrace").to_string())),
+        target(tr("Text art (TXT)"), "txt", Group::Image, How::TextArt, None),
+        ocr_target(t, tr("Text in it (OCR)")),
     ]
 }
 
 /// the words read out of it (pictures, scanned PDFs)
 fn ocr_target(t: &Tools, label: &str) -> Target {
-    target(label, "txt", Group::Document, How::Ocr, (!t.tesseract).then(|| "needs tesseract (and its language data)".to_string()))
+    target(label, "txt", Group::Document, How::Ocr, (!t.tesseract).then(|| tr("needs tesseract (and its language data)").to_string()))
 }
 
 /// what the Edit menu offers for these (empty: no Edit menu)
@@ -349,20 +350,20 @@ pub fn edits_for(entries: &[Entry]) -> Vec<Target> {
     let all_in = |set: &[&str]| exts.iter().all(|e| set.contains(&e.as_str()));
     match kind {
         Kind::Image if all_in(&["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff"]) => {
-            out.push(target("Turn left", "", Group::Edit, How::Turn(false), None));
-            out.push(target("Turn right", "", Group::Edit, How::Turn(true), None));
+            out.push(target(tr("Turn left"), "", Group::Edit, How::Turn(false), None));
+            out.push(target(tr("Turn right"), "", Group::Edit, How::Turn(true), None));
             if all_in(&["jpg", "jpeg", "png", "webp"]) {
-                out.push(target("Remove location and camera info", "", Group::Edit, How::Clean, None));
+                out.push(target(tr("Remove location and camera info"), "", Group::Edit, How::Clean, None));
             }
-            out.push(target("Smaller, to send (JPG)", "jpg", Group::Edit, How::Shrink, None));
+            out.push(target(tr("Smaller, to send (JPG)"), "jpg", Group::Edit, How::Shrink, None));
         }
         Kind::Audio | Kind::Video => {
             let m = need_ffmpeg(t, "");
             if entries.len() == 1 {
-                out.push(target("Trim…", "", Group::Edit, How::Trim(0.0, 0.0), m.clone()));
+                out.push(target(tr("Trim…"), "", Group::Edit, How::Trim(0.0, 0.0), m.clone()));
             }
-            out.push(target("Even out the loudness", "", Group::Edit, How::Even, m.clone()));
-            out.push(target("Remove its info (title, location, dates)", "", Group::Edit, How::Clean, m));
+            out.push(target(tr("Even out the loudness"), "", Group::Edit, How::Even, m.clone()));
+            out.push(target(tr("Remove its info (title, location, dates)"), "", Group::Edit, How::Clean, m));
         }
         _ => {}
     }
@@ -372,8 +373,8 @@ pub fn edits_for(entries: &[Entry]) -> Vec<Target> {
 /// several pictures into one file
 fn together_targets(t: &Tools) -> Vec<Target> {
     vec![
-        target("One PDF of them all", "pdf", Group::Image, How::Together(Join::Pdf), None),
-        target("Slideshow (MP4)", "mp4", Group::Video, How::Together(Join::Slides), need_ffmpeg(t, h264(t))),
+        target(tr("One PDF of them all"), "pdf", Group::Image, How::Together(Join::Pdf), None),
+        target(tr("Slideshow (MP4)"), "mp4", Group::Video, How::Together(Join::Slides), need_ffmpeg(t, h264(t))),
     ]
 }
 
@@ -402,14 +403,14 @@ fn data_targets(t: &Tools, from: &[String]) -> Vec<Target> {
 }
 
 fn ebook_targets(t: &Tools) -> Vec<Target> {
-    [("EPUB", "epub"), ("MOBI (Kindle)", "mobi"), ("AZW3 (Kindle)", "azw3"), ("PDF", "pdf")]
+    [("EPUB", "epub"), (tr("MOBI (Kindle)"), "mobi"), (tr("AZW3 (Kindle)"), "azw3"), ("PDF", "pdf")]
         .into_iter()
         .map(|(l, e)| target(l, e, Group::Ebook, How::Ebook, (!t.calibre).then(|| "needs Calibre (ebook-convert)".to_string())))
         .collect()
 }
 
 fn font_targets(t: &Tools) -> Vec<Target> {
-    [("TTF", "ttf"), ("OTF", "otf"), ("WOFF", "woff"), ("WOFF2 (web)", "woff2")]
+    [("TTF", "ttf"), ("OTF", "otf"), ("WOFF", "woff"), (tr("WOFF2 (web)"), "woff2")]
         .into_iter()
         .map(|(l, e)| {
             let why = if !t.python || !t.fonttools { Some("needs fontTools (python-fonttools)".to_string()) } else if e == "woff2" && !t.brotli { Some("needs brotli for Python".into()) } else { None };
@@ -493,25 +494,25 @@ fn document_targets(t: &Tools, from: &[String]) -> Vec<Target> {
     } else if all(SLIDES) {
         vec![("PDF", "pdf"), ("PPTX", "pptx"), ("ODP", "odp")]
     } else {
-        vec![("PDF", "pdf"), ("DOCX", "docx"), ("ODT", "odt"), ("Text", "txt"), ("HTML", "html"), ("Markdown", "md"), ("EPUB", "epub")]
+        vec![("PDF", "pdf"), ("DOCX", "docx"), ("ODT", "odt"), (tr("Text"), "txt"), ("HTML", "html"), (tr("Markdown"), "md"), ("EPUB", "epub")]
     };
     list.into_iter()
         .map(|(l, e)| {
             let ok = from.iter().all(|f| document_tool(t, f, e).is_some());
-            let why = if ["md", "epub"].contains(&e) { "needs pandoc" } else { "needs LibreOffice" };
+            let why = if ["md", "epub"].contains(&e) { tr("needs pandoc") } else { tr("needs LibreOffice") };
             target(l, e, Group::Document, How::Document, (!ok).then(|| why.to_string()))
         })
         .collect()
 }
 
 fn pdf_targets(t: &Tools) -> Vec<Target> {
-    let pages = (!t.pdftoppm).then(|| "needs poppler (pdftoppm)".to_string());
+    let pages = (!t.pdftoppm).then(|| tr("needs poppler (pdftoppm)").to_string());
     vec![
-        target("PNG pages", "png", Group::Image, How::PdfPages, pages.clone()),
-        target("JPG pages", "jpg", Group::Image, How::PdfPages, pages),
-        target("Text", "txt", Group::Document, How::PdfText, (!t.pdftotext).then(|| "needs poppler (pdftotext)".to_string())),
-        ocr_target(t, "Text, read from the scan (OCR)"),
-        target("A PDF for each page", "pdf", Group::Document, How::SplitPdf, (!t.pdfseparate).then(|| "needs poppler (pdfseparate)".to_string())),
+        target(tr("PNG pages"), "png", Group::Image, How::PdfPages, pages.clone()),
+        target(tr("JPG pages"), "jpg", Group::Image, How::PdfPages, pages),
+        target(tr("Text"), "txt", Group::Document, How::PdfText, (!t.pdftotext).then(|| tr("needs poppler (pdftotext)").to_string())),
+        ocr_target(t, tr("Text, read from the scan (OCR)")),
+        target(tr("A PDF for each page"), "pdf", Group::Document, How::SplitPdf, (!t.pdfseparate).then(|| tr("needs poppler (pdfseparate)").to_string())),
     ]
 }
 
@@ -519,10 +520,10 @@ const ARCHIVE_KINDS: &[(&str, &str)] = &[("ZIP", "zip"), ("7z", "7z"), ("tar.gz"
 
 fn pack_missing(t: &Tools, ext: &str) -> Option<String> {
     match ext {
-        "zip" => (t.sevenz.is_none() && !t.zip && t.tar != Some("bsdtar") && !util::has("bsdtar")).then(|| "needs 7z or zip".to_string()),
+        "zip" => (t.sevenz.is_none() && !t.zip && t.tar != Some("bsdtar") && !util::has("bsdtar")).then(|| tr("needs 7z or zip").to_string()),
         "7z" => t.sevenz.is_none().then(|| "needs 7z".to_string()),
-        "rar" => (!t.rar).then(|| "needs the rar program (RARLAB's; unrar only opens them)".to_string()),
-        _ => t.tar.is_none().then(|| "needs tar".to_string()),
+        "rar" => (!t.rar).then(|| tr("needs the rar program (RARLAB's; unrar only opens them)").to_string()),
+        _ => t.tar.is_none().then(|| tr("needs tar").to_string()),
     }
 }
 
@@ -569,7 +570,7 @@ pub fn targets_of_kind(kind: Kind, from: &[String]) -> Vec<Target> {
             v.extend(picture_more_targets(t).into_iter().filter(|x| !(x.how == How::Trace && from.iter().all(|f| f == "svg"))));
             if from.iter().all(|f| f == "gif") {
                 v.extend(video_targets(t).into_iter().filter(|x| ["mp4", "webm"].contains(&x.ext.as_str())));
-                v.push(target("Animated WebP", "webp", Group::Video, How::AnimWebp, need_ffmpeg(t, "libwebp_anim")));
+                v.push(target(tr("Animated WebP"), "webp", Group::Video, How::AnimWebp, need_ffmpeg(t, "libwebp_anim")));
             }
             v
         }
@@ -620,7 +621,7 @@ pub fn targets_for(entries: &[Entry]) -> Vec<Target> {
                 out.extend(together_targets(t));
             }
             if all_in(&["pdf"]) && entries.len() > 1 {
-                out.push(target("One PDF of them all", "pdf", Group::Document, How::MergePdf, (!t.pdfunite).then(|| "needs poppler (pdfunite)".to_string())));
+                out.push(target(tr("One PDF of them all"), "pdf", Group::Document, How::MergePdf, (!t.pdfunite).then(|| tr("needs poppler (pdfunite)").to_string())));
             }
         }
         // (a file is not converted into what it is already)
@@ -724,7 +725,7 @@ pub fn is_a_list(path: &Path) -> bool {
 /// ffmpeg run on in → out, its progress written into the job (0..1000 of this file, from `base`)
 fn ffmpeg(job: &Job, base: u64, input: &Path, args: &[String], out: &Path) -> Result<(), String> {
     if is_a_list(input) {
-        return Err("That is a list of other files, not a recording".into());
+        return Err(tr("That is a list of other files, not a recording").into());
     }
     let len = duration(input);
     let mut c = Command::new("ffmpeg");
@@ -744,12 +745,12 @@ fn load_image(path: &Path, quality: u8) -> Result<image::DynamicImage, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     if ext_of(&path.to_string_lossy()) == "svg" {
         use resvg::tiny_skia::{Pixmap, Transform};
-        let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).map_err(|e| format!("Not an SVG: {e}"))?;
+        let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).map_err(|e| trf("Not an SVG: {}", &[&e]))?;
         let size = tree.size();
         // (drawn larger than it says: an SVG has no size of its own; never past 4096)
         let k = pick(quality, [1.0f32, 2.0, 4.0]).min(4096.0 / size.width().max(size.height())).max(0.01);
         let (w, h) = ((size.width() * k).ceil().max(1.0) as u32, (size.height() * k).ceil().max(1.0) as u32);
-        let mut pm = Pixmap::new(w, h).ok_or("The picture is too large")?;
+        let mut pm = Pixmap::new(w, h).ok_or(tr("The picture is too large"))?;
         resvg::render(&tree, Transform::from_scale(k, k), &mut pm.as_mut());
         let mut data = pm.take();
         for q in data.chunks_exact_mut(4) {
@@ -760,16 +761,16 @@ fn load_image(path: &Path, quality: u8) -> Result<image::DynamicImage, String> {
                 }
             }
         }
-        return image::RgbaImage::from_raw(w, h, data).map(image::DynamicImage::ImageRgba8).ok_or_else(|| "The picture couldn't be drawn".to_string());
+        return image::RgbaImage::from_raw(w, h, data).map(image::DynamicImage::ImageRgba8).ok_or_else(|| tr("The picture couldn't be drawn").to_string());
     }
     use image::ImageDecoder;
     let mut r = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut lim = image::Limits::default();
     lim.max_alloc = Some(1 << 30);
     r.limits(lim);
-    let mut dec = r.into_decoder().map_err(|e| format!("Not a picture this can read: {e}"))?;
+    let mut dec = r.into_decoder().map_err(|e| trf("Not a picture this can read: {}", &[&e]))?;
     let turn = dec.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img = image::DynamicImage::from_decoder(dec).map_err(|e| format!("Not a picture this can read: {e}"))?;
+    let mut img = image::DynamicImage::from_decoder(dec).map_err(|e| trf("Not a picture this can read: {}", &[&e]))?;
     img.apply_orientation(turn);
     Ok(img)
 }
@@ -803,7 +804,7 @@ fn save_image(img: image::DynamicImage, out: &Path, ext: &str, quality: u8) -> R
 
 fn image_convert(job: &Job, base: u64, input: &Path, from: &str, out: &Path, to: &str, quality: u8) -> Result<(), String> {
     let t = tools();
-    match image_tool(t, from, to).ok_or("Nothing here can make that")? {
+    match image_tool(t, from, to).ok_or(tr("Nothing here can make that"))? {
         ImageTool::BuiltIn => save_image(load_image(input, quality)?, out, to, quality),
         ImageTool::Magick => {
             let mut c = Command::new(t.magick.unwrap_or("magick"));
@@ -842,7 +843,7 @@ fn image_convert(job: &Job, base: u64, input: &Path, from: &str, out: &Path, to:
 fn document_convert(job: &Job, work: &Path, input: &Path, from: &str, to: &str, origin_dir: &Path) -> Result<PathBuf, String> {
     let t = tools();
     let out = work.join(format!("out.{to}"));
-    if document_tool(t, from, to).ok_or("Nothing here can make that")? {
+    if document_tool(t, from, to).ok_or(tr("Nothing here can make that"))? {
         let mut c = Command::new("pandoc");
         // (pictures a document names are looked for beside the document)
         c.arg(input).arg("-o").arg(&out).arg("--resource-path").arg(origin_dir).current_dir(origin_dir);
@@ -870,7 +871,7 @@ fn document_convert(job: &Job, work: &Path, input: &Path, from: &str, to: &str, 
     ops::run(job, &mut c, |_| {})?;
     let made = work.join(format!("in.{to}"));
     if !made.is_file() {
-        return Err("LibreOffice couldn't convert it".into());
+        return Err(tr("LibreOffice couldn't convert it").into());
     }
     Ok(made)
 }
@@ -883,12 +884,12 @@ static WORK: AtomicU64 = AtomicU64::new(0);
 /// else copied; a name twice gets " (1)"): given by name in the first one's folder, another
 /// folder's "two.txt" was packed in place of the one picked, or left out (#131)
 fn pack_inputs(job: &Job, sources: &[PathBuf], work: &Path) -> Result<(PathBuf, Vec<std::ffi::OsString>), String> {
-    let first = sources.first().and_then(|p| p.parent()).ok_or("Nothing chosen")?.to_path_buf();
+    let first = sources.first().and_then(|p| p.parent()).ok_or(tr("Nothing chosen"))?.to_path_buf();
     if sources.iter().all(|p| p.parent() == Some(first.as_path())) {
         return Ok((first, sources.iter().filter_map(|p| p.file_name().map(|n| n.to_os_string())).collect()));
     }
     let stage = work.join("together");
-    std::fs::create_dir(&stage).map_err(|e| format!("Couldn't put them together: {e}"))?;
+    std::fs::create_dir(&stage).map_err(|e| trf("Couldn't put them together: {}", &[&e]))?;
     let mut names = Vec::new();
     for src in sources {
         let Some(n) = src.file_name() else { continue };
@@ -903,19 +904,19 @@ fn pack_inputs(job: &Job, sources: &[PathBuf], work: &Path) -> Result<(PathBuf, 
 /// a link, a folder made and gone through
 fn stage_one(job: &Job, src: &Path, at: &Path) -> Result<(), String> {
     job.check_stop()?;
-    let m = std::fs::symlink_metadata(src).map_err(|e| format!("Couldn't read “{}”: {e}", src.display()))?;
+    let m = std::fs::symlink_metadata(src).map_err(|e| trf("Couldn't read “{}”: {}", &[&(src.display()), &e]))?;
     if m.file_type().is_symlink() {
         let t = std::fs::read_link(src).map_err(|e| e.to_string())?;
         std::os::unix::fs::symlink(t, at).map_err(|e| e.to_string())?;
     } else if m.is_dir() {
         std::fs::create_dir(at).map_err(|e| e.to_string())?;
-        for e in std::fs::read_dir(src).map_err(|e| format!("Couldn't read “{}”: {e}", src.display()))? {
-            let e = e.map_err(|e| format!("Couldn't read “{}”: {e}", src.display()))?;
+        for e in std::fs::read_dir(src).map_err(|e| trf("Couldn't read “{}”: {}", &[&(src.display()), &e]))? {
+            let e = e.map_err(|e| trf("Couldn't read “{}”: {}", &[&(src.display()), &e]))?;
             stage_one(job, &e.path(), &at.join(e.file_name()))?;
         }
         let _ = std::fs::set_permissions(at, m.permissions());
     } else if std::fs::hard_link(src, at).is_err() {
-        std::fs::copy(src, at).map_err(|e| format!("Couldn't read “{}”: {e}", src.display()))?;
+        std::fs::copy(src, at).map_err(|e| trf("Couldn't read “{}”: {}", &[&(src.display()), &e]))?;
     }
     Ok(())
 }
@@ -926,8 +927,8 @@ impl WorkDir {
     fn new(dest: &Path) -> Result<WorkDir, String> {
         let p = dest.join(format!(".strata-work-{}-{}", std::process::id(), WORK.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir(&p).map_err(|e| match e.kind() {
-            std::io::ErrorKind::PermissionDenied => "You aren't allowed to write in this folder".to_string(),
-            _ => format!("Couldn't work in this folder: {e}"),
+            std::io::ErrorKind::PermissionDenied => tr("You aren't allowed to write in this folder").to_string(),
+            _ => trf("Couldn't work in this folder: {}", &[&e]),
         })?;
         Ok(WorkDir(p))
     }
@@ -948,7 +949,7 @@ impl Drop for WorkDir {
 /// a finished result given its name in `dest` (one nothing has yet)
 fn keep(made: &Path, dest: &Path, name: &str) -> Result<PathBuf, String> {
     let to = util::unique(dest, name);
-    std::fs::rename(made, &to).map_err(|e| format!("Couldn't save “{name}”: {e}"))?;
+    std::fs::rename(made, &to).map_err(|e| trf("Couldn't save “{}”: {}", &[&name, &e]))?;
     Ok(to)
 }
 
@@ -1029,7 +1030,7 @@ fn cover_for(work: &Path, input: &Path, src: &Path) -> Option<PathBuf> {
 #[allow(clippy::too_many_arguments)]
 fn song_video(job: &Job, base: u64, work: &Path, input: &Path, src: &Path, look: Look, out: &Path, quality: u8) -> Result<(), String> {
     if is_a_list(input) {
-        return Err("That is a list of other files, not a recording".into());
+        return Err(tr("That is a list of other files, not a recording").into());
     }
     let t = tools();
     let len = duration(input);
@@ -1040,7 +1041,7 @@ fn song_video(job: &Job, base: u64, work: &Path, input: &Path, src: &Path, look:
     let cover = if look == Look::Visual { None } else { cover_for(work, input, src) };
     match look {
         Look::Cover => {
-            let c = cover.ok_or_else(|| format!("“{name}” has no cover art, inside it or beside it (cover.jpg, folder.jpg). The waveform or the visualiser need none"))?;
+            let c = cover.ok_or_else(|| trf("“{}” has no cover art, inside it or beside it (cover.jpg, folder.jpg). The waveform or the visualiser need none", &[&name]))?;
             a.extend(argv(&["-loop", "1", "-framerate", "2"]));
             a.extend(input_of(&c));
             a.extend(input_of(input));
@@ -1089,15 +1090,15 @@ fn song_video(job: &Job, base: u64, work: &Path, input: &Path, src: &Path, look:
 /// there; smaller on the screen the less room each second has
 fn small_video(job: &Job, base: u64, work: &Path, input: &Path, name: &str, out: &Path) -> Result<(), String> {
     if is_a_list(input) {
-        return Err("That is a list of other files, not a recording".into());
+        return Err(tr("That is a list of other files, not a recording").into());
     }
-    let len = duration(input).ok_or_else(|| format!("Couldn't tell how long “{name}” is"))?;
+    let len = duration(input).ok_or_else(|| trf("Couldn't tell how long “{}” is", &[&name]))?;
     const ROOM: f64 = 9.6 * 8.0 * 1024.0; // kbit: a little under 10 MB, for the file's own bookkeeping
     const SOUND: f64 = 96.0;
     for squeeze in [1.0, 0.85, 0.7] {
         let v = (ROOM * squeeze / len - SOUND).floor();
         if v < 120.0 {
-            return Err(format!("“{name}” is too long to fit in 10 MB (about {} minutes fit)", (ROOM / (120.0 + SOUND) / 60.0).floor()));
+            return Err(trf("“{}” is too long to fit in 10 MB (about {} minutes fit)", &[&name, &((ROOM / (120.0 + SOUND) / 60.0).floor())]));
         }
         let height = if v < 700.0 { 480 } else if v < 1800.0 { 720 } else { 1080 };
         let scale = format!("scale=-2:'min({height},ih)':flags=lanczos");
@@ -1118,7 +1119,7 @@ fn small_video(job: &Job, base: u64, work: &Path, input: &Path, name: &str, out:
             return Ok(());
         }
     }
-    Err(format!("“{name}” didn't fit in 10 MB"))
+    Err(trf("“{}” didn't fit in 10 MB", &[&name]))
 }
 
 /// a picture's brightness, on white where it's see-through
@@ -1408,7 +1409,7 @@ fn slideshow(job: &Job, work: &Path, sources: &[PathBuf], out: &Path, quality: u
     const EACH: f64 = 3.0;
     const FADE: f64 = 0.6;
     if sources.len() > 300 {
-        return Err("That's too many pictures for one slideshow (300 at most)".into());
+        return Err(tr("That's too many pictures for one slideshow (300 at most)").into());
     }
     job.total.store(2000, Ordering::Relaxed);
     // (each read here first (turned as its camera says, any format we or ImageMagick read), and
@@ -1749,7 +1750,7 @@ fn many_pictures(b: &[u8], from: &str) -> bool {
 /// a picture turned a quarter, in its own format
 fn turn_picture(job: &Job, input: &Path, from: &str, out: &Path, right: bool, quality: u8) -> Result<(), String> {
     if (from == "webp" || from == "tif" || from == "tiff") && many_pictures(&std::fs::read(input).map_err(|e| e.to_string())?, from) {
-        return Err(if from == "webp" { "It moves (an animated WebP): turned, only one picture of it would be kept, so it was left as it is".to_string() } else { "It has more than one page: turned, only the first would be kept, so it was left as it is".to_string() });
+        return Err(if from == "webp" { tr("It moves (an animated WebP): turned, only one picture of it would be kept, so it was left as it is").to_string() } else { tr("It has more than one page: turned, only the first would be kept, so it was left as it is").to_string() });
     }
     if from == "jpg" || from == "jpeg" {
         let b = std::fs::read(input).map_err(|e| e.to_string())?;
@@ -1785,7 +1786,7 @@ fn clean_file(job: &Job, base: u64, input: &Path, from: &str, out: &Path, name: 
     let kind = mime::kind_of(mime::db().of_name(name));
     if kind == Kind::Audio || kind == Kind::Video {
         if is_a_list(input) {
-            return Err("That is a list of other files, not a recording".into());
+            return Err(tr("That is a list of other files, not a recording").into());
         }
         let mut a = input_of(input);
         a.extend(argv(&["-map", "0", "-map_metadata", "-1", "-map_chapters", "-1", "-c", "copy", "-fflags", "+bitexact"]));
@@ -1818,7 +1819,7 @@ fn clean_file(job: &Job, base: u64, input: &Path, from: &str, out: &Path, name: 
         // lay on its side (#516))
         "png" | "webp" if turned_by_info(&b) => {
             if from == "webp" && many_pictures(&b, from) {
-                return Err("It moves (an animated WebP) and its info turns it: without it, it would lie on its side, so it was left as it is".into());
+                return Err(tr("It moves (an animated WebP) and its info turns it: without it, it would lie on its side, so it was left as it is").into());
             }
             save_image(load_image(input, 2)?, out, from, 2)?;
             let again = std::fs::read(out).map_err(|e| e.to_string())?;
@@ -1828,7 +1829,7 @@ fn clean_file(job: &Job, base: u64, input: &Path, from: &str, out: &Path, name: 
         "webp" => webp_clean(&b),
         _ => None,
     };
-    std::fs::write(out, clean.ok_or_else(|| format!("“{name}” isn't a picture this can read"))?).map_err(|e| e.to_string())
+    std::fs::write(out, clean.ok_or_else(|| trf("“{}” isn't a picture this can read", &[&name]))?).map_err(|e| e.to_string())
 }
 
 /// ffmpeg's sound settings for a file of this kind, kept as close to it as can be
@@ -1848,7 +1849,7 @@ fn sound_codec_for(ext: &str, quality: u8) -> Vec<String> {
 /// a song or video cut to its part from..to (seconds), or its loudness evened out
 fn trim_or_even(job: &Job, base: u64, input: &Path, from: &str, out: &Path, cut: Option<(f64, f64)>, quality: u8) -> Result<(), String> {
     if is_a_list(input) {
-        return Err("That is a list of other files, not a recording".into());
+        return Err(tr("That is a list of other files, not a recording").into());
     }
     let len = duration(input);
     let mut a: Vec<std::ffi::OsString> = Vec::new();
@@ -1914,7 +1915,7 @@ fn ocr(job: &Job, base: u64, work: &Path, input: &Path, from: &str, out: &Path, 
     let langs = langs.join("+");
     let pages: Vec<PathBuf> = if from == "pdf" {
         if !t.pdftoppm {
-            return Err("Reading a PDF's pages needs poppler (pdftoppm)".into());
+            return Err(tr("Reading a PDF's pages needs poppler (pdftoppm)").into());
         }
         let mut c = Command::new("pdftoppm");
         c.args(["-r", "300", "-gray", "-png"]).arg(input).arg(work.join("page"));
@@ -1942,7 +1943,7 @@ fn ocr(job: &Job, base: u64, work: &Path, input: &Path, from: &str, out: &Path, 
         text.push_str(got.trim_end());
     }
     if text.trim().is_empty() {
-        return Err("No words could be read in it".into());
+        return Err(tr("No words could be read in it").into());
     }
     text.push('\n');
     std::fs::write(out, text).map_err(|e| e.to_string())
@@ -1992,9 +1993,9 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
     // (what's made from a file, not the file in another format, says so in its name)
     let more = match &target.how {
         How::Small => " (small)",
-        How::Sheet => " (contact sheet)",
+        How::Sheet => words!(" (contact sheet)"),
         How::Still => " (middle)",
-        How::TextArt => " (text art)",
+        How::TextArt => words!(" (text art)"),
         How::SongVideo(Look::Wave) => " (waveform)",
         How::SongVideo(Look::Visual) => " (visualiser)",
         How::Shrink => " (small)",
@@ -2012,7 +2013,7 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
         c.args(&words[1..]).current_dir(src.parent().unwrap_or(Path::new("/")));
         ops::run(job, &mut c, |_| {})?;
         if !out.exists() {
-            return Err(format!("“{}” made nothing", words[0]));
+            return Err(trf("“{}” made nothing", &[&(words[0])]));
         }
         return keep(&out, dest, &final_name);
     }
@@ -2052,7 +2053,7 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
             ops::run(job, &mut c, |_| {})?;
             let made: Vec<PathBuf> = std::fs::read_dir(&pages).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
             return match made.len() {
-                0 => Err("The PDF has no pages".into()),
+                0 => Err(tr("The PDF has no pages").into()),
                 1 => keep(&made[0], dest, &final_name),
                 // (many pages: a folder of them)
                 _ => keep(&pages, dest, &format!("{stem} ({to})")),
@@ -2062,7 +2063,7 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
         How::Small => small_video(job, base, &work.0, &input, &name, &out)?,
         How::AnimWebp => {
             if is_a_list(&input) {
-                return Err("That is a list of other files, not a recording".into());
+                return Err(tr("That is a list of other files, not a recording").into());
             }
             let (fps, w) = pick(quality, [(10, 360), (12, 480), (15, 640)]);
             let mut a = input_of(&input);
@@ -2072,7 +2073,7 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
         }
         How::Still => {
             if is_a_list(&input) {
-                return Err("That is a list of other files, not a recording".into());
+                return Err(tr("That is a list of other files, not a recording").into());
             }
             let at = duration(&input).map_or(0.0, |d| d / 2.0);
             let mut a = argv(&["-ss", &format!("{at:.3}")]);
@@ -2083,7 +2084,7 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
         }
         How::Sheet => {
             if is_a_list(&input) {
-                return Err("That is a list of other files, not a recording".into());
+                return Err(tr("That is a list of other files, not a recording").into());
             }
             let rate = duration(&input).map_or("1/10".to_string(), |d| format!("{:.6}", 16.0 / d.max(0.1)));
             let mut a = input_of(&input);
@@ -2093,7 +2094,7 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
         }
         How::Seconds => {
             if is_a_list(&input) {
-                return Err("That is a list of other files, not a recording".into());
+                return Err(tr("That is a list of other files, not a recording").into());
             }
             let frames = work.0.join("frames");
             std::fs::create_dir(&frames).map_err(|e| e.to_string())?;
@@ -2102,13 +2103,13 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
             a.push(frames.join("%05d.jpg").into());
             ffmpeg_with(job, base, duration(&input), (0.0, 1.0), &a)?;
             if std::fs::read_dir(&frames).map_err(|e| e.to_string())?.next().is_none() {
-                return Err(format!("“{name}” has no pictures in it"));
+                return Err(trf("“{}” has no pictures in it", &[&name]));
             }
-            return keep(&frames, dest, &format!("{stem} (every second)"));
+            return keep(&frames, dest, &trf("{} (every second)", &[&stem]));
         }
         How::SubsOut => {
             if is_a_list(&input) {
-                return Err("That is a list of other files, not a recording".into());
+                return Err(tr("That is a list of other files, not a recording").into());
             }
             // (which subtitles it has, asked first: ffmpeg's own word for none is "Invalid argument")
             let kinds = Command::new("ffprobe")
@@ -2120,7 +2121,7 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
                 .unwrap_or_default();
             const PICTURES: &[&str] = &["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"];
             let Some(at) = kinds.iter().position(|k| !PICTURES.contains(&k.as_str())) else {
-                return Err(if kinds.is_empty() { format!("“{name}” has no subtitles in it") } else { format!("“{name}”'s subtitles are pictures, not text: they can't become an SRT") });
+                return Err(if kinds.is_empty() { trf("“{}” has no subtitles in it", &[&name]) } else { trf("“{}”'s subtitles are pictures, not text: they can't become an SRT", &[&name]) });
             };
             let mut a = input_of(&input);
             a.extend(argv(&["-map", &format!("0:s:{at}"), "-c:s", "srt"]));
@@ -2154,7 +2155,7 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
             let mut c = Command::new("pdfseparate");
             c.arg(&input).arg(pages.join(format!("{stem} - page %d.pdf")));
             ops::run(job, &mut c, |_| {})?;
-            return keep(&pages, dest, &format!("{stem} (pages)"));
+            return keep(&pages, dest, &trf("{} (pages)", &[&stem]));
         }
         How::Turn(right) => turn_picture(job, &input, &from, &out, *right, quality)?,
         How::Clean => clean_file(job, base, &input, &from, &out, &name)?,
@@ -2166,7 +2167,7 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
         How::Pack | How::Repack | How::Custom(_) | How::Together(_) | How::MergePdf => unreachable!(),
     }
     if !out.is_file() {
-        return Err(format!("“{name}” couldn't be converted"));
+        return Err(trf("“{}” couldn't be converted", &[&name]));
     }
     if target.how.in_place() {
         return Ok(replace_with(job, src, &out)?.0);
@@ -2184,13 +2185,13 @@ fn replace_with(job: &Job, src: &Path, new: &Path) -> Result<(PathBuf, PathBuf, 
     let (real, asked);
     asked = src.to_path_buf();
     let src = if std::fs::symlink_metadata(src).is_ok_and(|m| m.file_type().is_symlink()) {
-        real = std::fs::canonicalize(src).map_err(|e| format!("What the link points to isn't there: {e}"))?;
+        real = std::fs::canonicalize(src).map_err(|e| trf("What the link points to isn't there: {}", &[&e]))?;
         real.as_path()
     } else {
         src
     };
     // (the new one beside it first: the same drive, so the last step is one rename)
-    let next = util::unique(src.parent().ok_or("No folder")?, ".strata-new");
+    let next = util::unique(src.parent().ok_or(tr("No folder"))?, ".strata-new");
     if let Err(e) = std::fs::copy(new, &next) {
         // (a copy cut short (the drive full) isn't left behind, hidden (#520))
         let _ = std::fs::remove_file(&next);
@@ -2215,7 +2216,7 @@ fn replace_with(job: &Job, src: &Path, new: &Path) -> Result<(PathBuf, PathBuf, 
                 let _ = std::fs::remove_file(&record);
                 e.to_string()
             }
-            Err(_) => format!("{e}. The old one is in the trash ({}): put it back from there", util::tilde(&in_trash)),
+            Err(_) => trf("{}. The old one is in the trash ({}): put it back from there", &[&e, &(util::tilde(&in_trash))]),
         });
     }
     job.replaced.lock().unwrap().push(ops::Changed::of(src.to_path_buf(), (in_trash.clone(), record.clone(), src.to_path_buf())));
@@ -2259,7 +2260,7 @@ fn pack(job: &Job, cwd: &Path, names: &[std::ffi::OsString], out: &Path, ext: &s
             c.args(["a", "-r", "-idq", "-y", pick(quality, ["-m1", "-m3", "-m5"]), "--"]).arg(out).args(&args);
         }
         _ => {
-            c = Command::new(t.tar.ok_or("needs tar")?);
+            c = Command::new(t.tar.ok_or(tr("needs tar"))?);
             let flag = match ext {
                 "tar.gz" => "--gzip",
                 "tar.xz" => "--xz",
@@ -2356,7 +2357,7 @@ pub fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
         c = Command::new("bsdtar");
         c.arg("-xf").arg(archive).arg("-C").arg(into);
     } else {
-        return Err("Opening this archive needs 7z".into());
+        return Err(tr("Opening this archive needs 7z").into());
     }
     ops::run_gauged(job, &mut c, gauge, percent)
 }
@@ -2392,13 +2393,13 @@ fn unsafe_in_list(list: &str) -> Option<String> {
     end(&mut path, &mut link, &mut links, &mut names);
     for n in names.iter().chain(&links) {
         if n.starts_with('/') || n.split(['/', '\\']).any(|c| c == "..") {
-            return Some(format!("This archive holds a name that leaves the folder it is unpacked in (“{n}”): not unpacked"));
+            return Some(trf("This archive holds a name that leaves the folder it is unpacked in (“{}”): not unpacked", &[&n]));
         }
     }
     for l in &links {
         let under = format!("{l}/");
         if let Some(n) = names.iter().chain(&links).find(|n| n.starts_with(&under)) {
-            return Some(format!("This archive puts “{n}” through a link of its own (“{l}”), which can write outside the folder: not unpacked"));
+            return Some(trf("This archive puts “{}” through a link of its own (“{}”), which can write outside the folder: not unpacked", &[&n, &l]));
         }
     }
     None
@@ -2419,15 +2420,15 @@ fn old_p7zip(z: &str) -> bool {
 
 fn archive_stem(name: &str) -> String {
     let (stem, _) = util::split_ext(name);
-    if stem.is_empty() { "Archive".into() } else { stem.to_string() }
+    if stem.is_empty() { tr("Archive").into() } else { stem.to_string() }
 }
 
 /// Archives unpacked beside themselves, each into a folder named after it (one thing inside:
 /// that thing itself, no folder around it)
 pub fn extract(ctx: &egui::Context, archives: Vec<PathBuf>, dest: PathBuf) -> JobRef {
     let n = archives.len();
-    let title = if n == 1 { format!("Extracting “{}”", archives[0].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()) } else { format!("Extracting {n} archives") };
-    let what = if n == 1 { ops::What::new("Extracting", &archives, Some(&dest)) } else { ops::What::said(&title, Some(&dest)) };
+    let title = if n == 1 { trf("Extracting “{}”", &[&(archives[0].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())]) } else { trf("Extracting {} archives", &[&n]) };
+    let what = if n == 1 { ops::What::new(tr("Extracting"), &archives, Some(&dest)) } else { ops::What::said(&title, Some(&dest)) };
     let job = ops::spawn(title, ctx, move |job| {
         let mut made = Vec::new();
         for a in &archives {
@@ -2443,7 +2444,7 @@ pub fn extract(ctx: &egui::Context, archives: Vec<PathBuf>, dest: PathBuf) -> Jo
             unpack(job, a, &out)?;
             let inside: Vec<PathBuf> = std::fs::read_dir(&out).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
             made.push(match inside.as_slice() {
-                [] => return Err(format!("“{name}” is empty")),
+                [] => return Err(trf("“{}” is empty", &[&name])),
                 [one] => keep(one, &dest, &one.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())?,
                 _ => keep(&out, &dest, &archive_stem(&name))?,
             });
@@ -2463,7 +2464,7 @@ fn pack_name(sources: &[PathBuf], dest: &Path, ext: &str) -> String {
             let n = one.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             if one.is_dir() { n } else { archive_stem(&n) }
         }
-        _ => dest.file_name().map(|s| s.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Archive".into()),
+        _ => dest.file_name().map(|s| s.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Archive").into()),
     };
     format!("{stem}.{ext}")
 }
@@ -2483,23 +2484,23 @@ pub fn start_named(ctx: &egui::Context, sources: Vec<PathBuf>, target: Target, q
     let n = sources.len();
     let one = sources.first().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let title = match &target.how {
-        How::Pack => format!("Making a {} archive", target.label),
-        How::Together(Join::Pdf) => format!("Making one PDF of {n} pictures"),
-        How::Together(Join::Slides) => format!("Making a slideshow of {n} pictures"),
-        How::MergePdf => format!("Putting {n} PDFs into one"),
-        How::Turn(_) if n == 1 => format!("Turning “{one}”"),
-        How::Turn(_) => format!("Turning {n} pictures"),
-        How::Clean if n == 1 => format!("Taking the info out of “{one}”"),
-        How::Clean => format!("Taking the info out of {n} files"),
-        How::Trim(..) => format!("Trimming “{one}”"),
-        How::Even if n == 1 => format!("Evening out “{one}”"),
-        How::Even => format!("Evening out {n} files"),
-        How::Ocr if n == 1 => format!("Reading the text in “{one}”"),
-        _ if n == 1 => format!("Converting “{one}” to {}", target.label),
-        _ => format!("Converting {n} files to {}", target.label),
+        How::Pack => trf("Making a {} archive", &[&target.label]),
+        How::Together(Join::Pdf) => trf("Making one PDF of {} pictures", &[&n]),
+        How::Together(Join::Slides) => trf("Making a slideshow of {} pictures", &[&n]),
+        How::MergePdf => trf("Putting {} PDFs into one", &[&n]),
+        How::Turn(_) if n == 1 => trf("Turning “{}”", &[&one]),
+        How::Turn(_) => trf("Turning {} pictures", &[&n]),
+        How::Clean if n == 1 => trf("Taking the info out of “{}”", &[&one]),
+        How::Clean => trf("Taking the info out of {} files", &[&n]),
+        How::Trim(..) => trf("Trimming “{}”", &[&one]),
+        How::Even if n == 1 => trf("Evening out “{}”", &[&one]),
+        How::Even => trf("Evening out {} files", &[&n]),
+        How::Ocr if n == 1 => trf("Reading the text in “{}”", &[&one]),
+        _ if n == 1 => trf("Converting “{}” to {}", &[&one, &target.label]),
+        _ => trf("Converting {} files to {}", &[&n, &target.label]),
     };
     let what = match &target.how {
-        How::Pack => ops::What::new("Compressing", &sources, Some(&dest)),
+        How::Pack => ops::What::new(tr("Compressing"), &sources, Some(&dest)),
         _ => ops::What::said(&title, Some(&dest)),
     };
     let job = ops::spawn(title, ctx, move |job| {
@@ -2545,7 +2546,7 @@ pub fn start_named(ctx: &egui::Context, sources: Vec<PathBuf>, target: Target, q
                         unpack(job, a, &inside)?;
                         let names: Vec<std::ffi::OsString> = std::fs::read_dir(&inside).map_err(|e| e.to_string())?.flatten().map(|e| e.file_name()).collect();
                         if names.is_empty() {
-                            return Err(format!("“{name}” is empty"));
+                            return Err(trf("“{}” is empty", &[&name]));
                         }
                         let out = work.0.join(format!("out.{}", target.ext));
                         pack(job, &inside, &names, &out, &target.ext, quality)?;
@@ -2625,10 +2626,10 @@ pub fn scan_inside(folders: &[PathBuf]) -> (Vec<(Kind, usize, Vec<String>)>, boo
 /// The files of one kind inside these folders converted, into a new folder beside each
 /// ("Album (mp3)") laid out the same way; with `rest`, the other files (covers, notes) come along.
 pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, target: Target, quality: u8, rest: bool) -> JobRef {
-    let title = format!("Converting what is inside to {}", target.label);
+    let title = trf("Converting what is inside to {}", &[&target.label]);
     let what = ops::What::said(&match folders.as_slice() {
-        [one] => format!("Converting what is inside “{}” to {}", one.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), target.label),
-        more => format!("Converting what is inside {} folders to {}", more.len(), target.label),
+        [one] => trf("Converting what is inside “{}” to {}", &[&(one.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()), &target.label]),
+        more => trf("Converting what is inside {} folders to {}", &[&(more.len()), &target.label]),
     }, None);
     let job = ops::spawn(title, ctx, move |job| {
         // (what couldn't be read is counted, to be said at the end, not left out quietly (#132))
@@ -2674,7 +2675,7 @@ pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, targ
             plans.push((f.clone(), files));
         }
         if count == 0 {
-            return Err("Nothing inside to convert".into());
+            return Err(tr("Nothing inside to convert").into());
         }
         job.total.store(count * 1000, Ordering::Relaxed);
         job.items.store(count, Ordering::Relaxed);
@@ -2682,11 +2683,11 @@ pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, targ
         let mut at = 0u64;
         let r = (|| -> Result<(), String> {
             for (folder, files) in &plans {
-                let parent = folder.parent().ok_or("No folder")?;
+                let parent = folder.parent().ok_or(tr("No folder"))?;
                 let name = folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 job.check_stop()?;
                 let root = util::unique(parent, &format!("{name} ({})", target.ext));
-                std::fs::create_dir(&root).map_err(|e| format!("Couldn't make “{}”: {e}", root.display()))?;
+                std::fs::create_dir(&root).map_err(|e| trf("Couldn't make “{}”: {}", &[&(root.display()), &e]))?;
                 made.push(root.clone());
                 for rel in files {
                     job.check_stop()?;
@@ -2711,7 +2712,7 @@ pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, targ
             // (done, but not all of it: said, with the first few (#132))
             if !missed.is_empty() {
                 let some = missed.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-                return Err(format!("Converted, but {} thing{} couldn't be read or brought along: {some}{}", missed.len(), if missed.len() == 1 { "" } else { "s" }, if missed.len() > 3 { "…" } else { "" }));
+                return Err(trf(if missed.len() == 1 { "Converted, but {} thing couldn't be read or brought along: {}{}" } else { "Converted, but {} things couldn't be read or brought along: {}{}" }, &[&(missed.len()), &some, &(if missed.len() > 3 { "…" } else { "" })]));
             }
             Ok(())
         })();

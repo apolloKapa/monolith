@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use crate::util;
+use crate::i18n::tr;
 
 pub const NAME: &str = "org.freedesktop.impl.portal.desktop.strata";
 const QUIET: u64 = 300;
@@ -237,7 +238,7 @@ fn ask_of(title: &str, options: &HashMap<String, OwnedValue>, save: bool, answer
     let folder = opt::<Vec<u8>>(options, "current_folder").and_then(path_of_bytes).or_else(|| file.as_ref().and_then(|f| f.parent().map(Path::to_path_buf))).filter(|d| d.is_dir());
     let name = opt::<String>(options, "current_name").or_else(|| file.as_ref().and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))).unwrap_or_default();
     let directory = opt::<bool>(options, "directory").unwrap_or(false);
-    let accept = opt::<String>(options, "accept_label").map(|s| plain(&s.replace('_', ""), 40)).filter(|s| !s.is_empty()).unwrap_or_else(|| (if save { "Save" } else if directory { "Choose" } else { "Open" }).to_string());
+    let accept = opt::<String>(options, "accept_label").map(|s| plain(&s.replace('_', ""), 40)).filter(|s| !s.is_empty()).unwrap_or_else(|| (if save { tr("Save") } else if directory { tr("Choose") } else { tr("Open") }).to_string());
     let name = safe_name(&name);
     Ask { app: String::new(), parent: String::new(), title: plain(title, 200), accept, multiple: !save && opt::<bool>(options, "multiple").unwrap_or(false), directory, save, name, folder, filters, current, choices: choices_of(options), answer }
 }
@@ -292,7 +293,7 @@ impl Request {
     async fn close(&self, #[zbus(connection)] conn: &zbus::Connection, #[zbus(header)] header: zbus::message::Header<'_>) {
         self.closed.store(true, Ordering::Relaxed);
         if self.spare.load(Ordering::Relaxed) && let Some(p) = header.path() {
-            let _ = conn.call_method(Some(SPARE), p, Some("org.freedesktop.impl.portal.Request"), "Close", &()).await;
+            let _ = conn.call_method(Some(SPARE), p, Some("org.freedesktop.impl.portal.Request"), "Close", &()).await; // (not words)
         }
         let pid = self.pid.load(Ordering::Relaxed);
         if pid > 0 {
@@ -378,18 +379,18 @@ impl Chooser {
         {
             use std::os::unix::fs::DirBuilderExt;
             if std::fs::DirBuilder::new().mode(0o700).create(&dir).is_err() {
-                return broke("has nowhere to write its answer");
+                return broke("has nowhere to write its answer"); // (not words)
             }
         }
         let save = c.method == "SaveFile";
-        let title = if c.title.trim().is_empty() { if save { "Save" } else { "Open" } } else { c.title.as_str() };
+        let title = if c.title.trim().is_empty() { if save { tr("Save") } else { tr("Open") } } else { c.title.as_str() };
         let mut ask = ask_of(title, &c.options, save, dir.join("answer"));
         ask.app = plain(&c.app, 200);
         ask.parent = c.parent.clone();
         // (questions that can't be read: not left out without a word, the GTK one is asked (#822))
         if ask.choices.is_empty() && c.options.get("choices").is_some_and(|v| v.value_signature().to_string() != "a(ssa(ss)s)") {
             let _ = std::fs::remove_dir_all(&dir);
-            return broke("can't show the app's own questions");
+            return broke("can't show the app's own questions"); // (not words)
         }
         let went = self.child(&ask, &dir, pid, closed).await;
         let text = std::fs::read_to_string(&ask.answer).ok();
@@ -423,10 +424,10 @@ impl Chooser {
 
     /// the window itself, until it closes. An error: it never was there, or it fell over
     async fn child(&self, ask: &Ask, dir: &Path, pid: &Arc<AtomicI32>, closed: &Arc<AtomicBool>) -> Result<(), String> {
-        let exe = std::env::current_exe().map_err(|e| format!("can't find itself ({e})"))?;
+        let exe = std::env::current_exe().map_err(|e| format!("can't find itself ({e})"))?; // (not words)
         // (the question goes in by its own pipe: on the command line every user of the computer
         // could read the name of what you save)
-        let mut child = std::process::Command::new(exe).arg("--pick").arg("-").stdin(std::process::Stdio::piped()).spawn().map_err(|e| format!("didn't start ({e})"))?;
+        let mut child = std::process::Command::new(exe).arg("--pick").arg("-").stdin(std::process::Stdio::piped()).spawn().map_err(|e| format!("didn't start ({e})"))?; // (not words)
         pid.store(child.id() as i32, Ordering::Relaxed);
         // (given up on already, before there was a window to close)
         if closed.load(Ordering::Relaxed) {
@@ -444,17 +445,17 @@ impl Chooser {
             let end = loop {
                 match child.try_wait() {
                     Ok(Some(s)) => break Ok(s),
-                    Err(e) => break Err(format!("is lost ({e})")),
-                    Ok(None) if shown.exists() => break child.wait().map_err(|e| format!("is lost ({e})")),
+                    Err(e) => break Err(format!("is lost ({e})")), // (not words)
+                    Ok(None) if shown.exists() => break child.wait().map_err(|e| format!("is lost ({e})")), // (not words)
                     Ok(None) if from.elapsed() > OPENS => {
                         let _ = child.kill();
                         let _ = child.wait();
-                        break Err("didn't open".to_string());
+                        break Err("didn't open".to_string()); // (not words)
                     }
                     Ok(None) => std::thread::sleep(Duration::from_millis(40)),
                 }
             };
-            w2.give(end.and_then(|s| if s.success() { Ok(()) } else { Err(format!("fell over ({s})")) }));
+            w2.give(end.and_then(|s| if s.success() { Ok(()) } else { Err(format!("fell over ({s})")) })); // (not words)
         });
         let r = Waiting(wait).await;
         pid.store(0, Ordering::Relaxed);
@@ -481,7 +482,7 @@ impl Chooser {
     #[allow(clippy::too_many_arguments)]
     async fn save_files(&self, #[zbus(object_server)] server: &zbus::ObjectServer, #[zbus(connection)] conn: &zbus::Connection, handle: OwnedObjectPath, app: String, parent: String, title: String, mut options: HashMap<String, OwnedValue>) -> (u32, HashMap<String, OwnedValue>) {
         let files: Vec<Vec<u8>> = opt(&options, "files").unwrap_or_default();
-        for (k, v) in [("directory", owned(true)), ("accept_label", opt::<String>(&options, "accept_label").or(Some("Save here".into())).and_then(owned))] {
+        for (k, v) in [("directory", owned(true)), ("accept_label", opt::<String>(&options, "accept_label").or(Some(tr("Save here").into())).and_then(owned))] {
             if let Some(v) = v {
                 options.insert(k.into(), v);
             }
@@ -516,7 +517,7 @@ pub fn run() -> Result<(), String> {
         .and_then(|b| b.name(NAME))
         .and_then(|b| b.serve_at(AT, Chooser { last: last.clone(), open: open.clone() }))
         .and_then(|b| b.build())
-        .map_err(|e| format!("couldn't take {NAME} on the session bus: {e}"))?;
+        .map_err(|e| format!("couldn't take {NAME} on the session bus: {e}"))?; // (not words)
     while open.load(Ordering::Relaxed) > 0 || now().saturating_sub(last.load(Ordering::Relaxed)) < QUIET {
         std::thread::sleep(Duration::from_secs(5));
     }
@@ -531,7 +532,7 @@ mod tests {
     fn what_an_app_asks_is_read() {
         let mut o: HashMap<String, OwnedValue> = HashMap::new();
         let pics: Filter = ("Pictures".into(), vec![(0, "*.jpg".into()), (1, "image/png".into())]);
-        let all: Filter = ("All".into(), vec![(0, "*".into())]);
+        let all: Filter = (tr("All").into(), vec![(0, "*".into())]);
         o.insert("filters".into(), owned(vec![pics.clone(), all.clone()]).unwrap());
         o.insert("current_filter".into(), owned(zbus::zvariant::Structure::from(all.clone())).unwrap());
         o.insert("multiple".into(), owned(true).unwrap());

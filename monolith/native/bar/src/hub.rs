@@ -118,6 +118,15 @@ pub fn player_next() -> Option<String> {
     Some(p.clone())
 }
 
+/// playerctl aimed at one player (the dock's player's, #62), whatever the Media page picked; off the
+/// main thread
+pub fn act_on(player: &str, args: &[&str]) {
+    if player.is_empty() { return; }
+    let mut a = vec![format!("--player={player}")];
+    a.extend(args.iter().map(|x| x.to_string()));
+    std::thread::spawn(move || { let _ = Command::new("playerctl").args(&a).status(); });
+}
+
 pub fn act(cmd: &'static str, args: Vec<String>) {
     let args = if cmd == "playerctl" { let mut a = player_args(); a.extend(args); a } else { args };
     // (no PipeWire: the volume words done on the sound here, sndio's or PulseAudio's)

@@ -8,6 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use crate::i18n::{tr, trf};
 
 // ---- copies ----------------------------------------------------------------------------------
 
@@ -68,7 +69,7 @@ fn files_below(dir: &Path, stop: &AtomicBool, seen: &AtomicU64, missed: &AtomicU
 /// a file's first 64 KiB hashed (most different files differ there), or all of it; given up when
 /// `stop` says so (Stop or the dialog closed: a big file wasn't read to its end (#92))
 fn hash_until(p: &Path, whole: bool, stop: &AtomicBool) -> Option<[u8; 32]> {
-    hash(p, whole, &|| if stop.load(Ordering::Relaxed) { Err("Stopped".into()) } else { Ok(()) }).ok().flatten()
+    hash(p, whole, &|| if stop.load(Ordering::Relaxed) { Err(tr("Stopped").into()) } else { Ok(()) }).ok().flatten()
 }
 
 /// …asked before each piece whether to go on: None when it can't be read, an error when stopped
@@ -118,7 +119,7 @@ pub fn still_copies(files: &[PathBuf], ticked: &std::collections::HashSet<PathBu
 
 /// the copies in a folder, found in the background; `ctx` asked to draw again as it goes
 pub fn hunt(dir: PathBuf, ctx: egui::Context) -> Arc<Hunt> {
-    let h = Arc::new(Hunt { seen: AtomicU64::new(0), doing: Mutex::new("Looking through the folders".into()), got: Mutex::new(None), stop: AtomicBool::new(false), missed: AtomicU64::new(0) });
+    let h = Arc::new(Hunt { seen: AtomicU64::new(0), doing: Mutex::new(tr("Looking through the folders").into()), got: Mutex::new(None), stop: AtomicBool::new(false), missed: AtomicU64::new(0) });
     let me = h.clone();
     std::thread::spawn(move || {
         let r = copies_in(&dir, &me);
@@ -138,7 +139,7 @@ fn copies_in(dir: &Path, me: &Hunt) -> Result<Vec<Copies>, String> {
     let mut seen = std::collections::HashSet::new();
     for (size, p, id, t) in all {
         if me.stop.load(Ordering::Relaxed) {
-            return Err("Stopped".into());
+            return Err(tr("Stopped").into());
         }
         if seen.insert(id) {
             by_size.entry(size).or_default().push((p, t));
@@ -146,17 +147,17 @@ fn copies_in(dir: &Path, me: &Hunt) -> Result<Vec<Copies>, String> {
     }
     let maybe: Vec<(u64, Vec<OfSize>)> = by_size.into_iter().filter(|(_, v)| v.len() > 1).collect();
     let n: usize = maybe.iter().map(|(_, v)| v.len()).sum();
-    *me.doing.lock().unwrap() = format!("Comparing {n} files");
+    *me.doing.lock().unwrap() = trf("Comparing {} files", &[&n]);
     let mut out = Vec::new();
     for (size, files) in maybe {
         if me.stop.load(Ordering::Relaxed) {
-            return Err("Stopped".into());
+            return Err(tr("Stopped").into());
         }
         // (their beginnings, then (for the ones still alike, when they're bigger) all of them)
         let mut by_head: HashMap<[u8; 32], Vec<(PathBuf, i64)>> = HashMap::new();
         for (p, t) in files {
             if me.stop.load(Ordering::Relaxed) {
-                return Err("Stopped".into());
+                return Err(tr("Stopped").into());
             }
             match hash_until(&p, false, &me.stop) {
                 Some(k) => by_head.entry(k).or_default().push((p, t)),
@@ -172,7 +173,7 @@ fn copies_in(dir: &Path, me: &Hunt) -> Result<Vec<Copies>, String> {
                 let mut by_all: HashMap<[u8; 32], Vec<(PathBuf, i64)>> = HashMap::new();
                 for (p, t) in same {
                     if me.stop.load(Ordering::Relaxed) {
-                        return Err("Stopped".into());
+                        return Err(tr("Stopped").into());
                     }
                     match hash_until(&p, true, &me.stop) {
                         Some(k) => by_all.entry(k).or_default().push((p, t)),
@@ -282,7 +283,7 @@ fn measure(p: &Path, own: std::ffi::OsString, dev: u64, me: &Survey, linked: &mu
     kids.sort_by_key(|k| std::cmp::Reverse(k.size));
     if kids.len() > 300 {
         let more = kids.split_off(300);
-        kids.push(Node { name: format!("{} more", more.len()), own: Default::default(), size: more.iter().map(|k| k.size).sum(), unread: more.iter().map(|k| k.unread).sum(), dir: false, rest: true, kids: Vec::new() });
+        kids.push(Node { name: trf("{} more", &[&(more.len())]), own: Default::default(), size: more.iter().map(|k| k.size).sum(), unread: more.iter().map(|k| k.unread).sum(), dir: false, rest: true, kids: Vec::new() });
     }
     let size = kids.iter().map(|k| k.size).sum::<u64>() + std::fs::symlink_metadata(p).map(|m| m.blocks() * 512).unwrap_or(0);
     Node { name: own.to_string_lossy().into_owned(), own, size, unread, dir: true, rest: false, kids }

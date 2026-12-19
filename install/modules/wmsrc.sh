@@ -158,7 +158,8 @@ wm_build_src() {
             tag=$(wm_src_tag https://github.com/malbiruk/driftwm.git)
             if git -c advice.detachedHead=false clone -q --depth 1 ${tag:+--branch "$tag"} https://github.com/malbiruk/driftwm.git "$build/src"; then
                 # (Monolith's fixes, each when it still applies to this version: a client sending fast
-                # (a high-rate mouse) was dropped at 4 KB of events; the resize arrows stuck over the shell)
+                # (a high-rate mouse) was dropped at 4 KB of events; the resize arrows stuck over the shell;
+                # its shortcuts ran even while Settings recorded a new one's keys (inhibit patch))
                 local fix
                 for fix in "$MODULES_DIR"/patches/driftwm-*.patch; do
                     [ -f "$fix" ] && (cd "$build/src" && git apply --check "$fix" 2>/dev/null && git apply "$fix")

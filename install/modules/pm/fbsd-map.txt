@@ -96,7 +96,7 @@ thunar                    thunar
 tumbler                   none
 7zip                      7-zip|p7zip                        # Strata: zip/7z/rar
 poppler                   poppler-utils                      # Strata: PDF previews
-udisks2                   none                               # Strata: drives
+udisks2                   bsdisks                            # Strata: drives (udisks' D-Bus service for FreeBSD; Strata lists mounts without it)
 gvfs-mtp                  none                               # Strata: phones (MTP)
 gvfs-gphoto2              none                               # Strata: cameras (PTP)
 ffmpegthumbnailer         ffmpegthumbnailer
@@ -113,6 +113,8 @@ qt6-declarative           qt6-declarative
 qt6-svg                   qt6-svg
 weston                    none
 xorg-server               xorg-server
+xf86-input-libinput       xf86-input-libinput
+xauth                     xauth
 gdm                       none
 lightdm                   none
 lxdm                      none

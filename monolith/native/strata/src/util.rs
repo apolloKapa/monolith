@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
+use crate::i18n::{tr, trf};
 
 pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
@@ -87,13 +88,13 @@ pub fn year_start(secs: i64) -> i64 {
     day_start(secs) - t.tm_yday as i64 * 86400
 }
 
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS: [&str; 12] = [words!("Jan"), words!("Feb"), words!("Mar"), words!("Apr"), words!("May"), words!("Jun"), words!("Jul"), words!("Aug"), words!("Sep"), words!("Oct"), words!("Nov"), words!("Dec")];
 
 /// how dates are written (Settings): 0 "Today 14:02", 1 2026-12-11 14:02, 2 11 December 2026
 /// 14:02, 3 the system's own (the locale's)
 pub static DATE_STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-const LONG_MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const LONG_MONTHS: [&str; 12] = [words!("January"), words!("February"), words!("March"), words!("April"), words!("May"), words!("June"), words!("July"), words!("August"), words!("September"), words!("October"), words!("November"), words!("December")];
 
 /// strftime, in the system's language and ways
 pub fn strftime(secs: i64, format: &str) -> String {
@@ -112,7 +113,7 @@ pub fn time_text(secs: i64) -> String {
     let t = local(secs);
     match DATE_STYLE.load(std::sync::atomic::Ordering::Relaxed) {
         1 => return format!("{:04}-{:02}-{:02} {:02}:{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min),
-        2 => return format!("{} {} {} {:02}:{:02}", t.tm_mday, LONG_MONTHS[(t.tm_mon.clamp(0, 11)) as usize], t.tm_year + 1900, t.tm_hour, t.tm_min),
+        2 => return format!("{} {} {} {:02}:{:02}", t.tm_mday, tr(LONG_MONTHS[(t.tm_mon.clamp(0, 11)) as usize]), t.tm_year + 1900, t.tm_hour, t.tm_min),
         3 => {
             // (the locale's date and time, without the seconds where it can)
             let s = strftime(secs, "%x %H:%M");
@@ -130,13 +131,13 @@ pub fn friendly(secs: i64) -> String {
     let (t, n) = (local(secs), local(now()));
     let hm = format!("{:02}:{:02}", t.tm_hour, t.tm_min);
     if t.tm_year == n.tm_year && t.tm_yday == n.tm_yday {
-        return format!("Today {hm}");
+        return trf("Today {}", &[&hm]);
     }
     let y = local(now() - 86400);
     if t.tm_year == y.tm_year && t.tm_yday == y.tm_yday {
-        return format!("Yesterday {hm}");
+        return trf("Yesterday {}", &[&hm]);
     }
-    format!("{} {} {} {hm}", t.tm_mday, MONTHS[(t.tm_mon.clamp(0, 11)) as usize], t.tm_year + 1900)
+    format!("{} {} {} {hm}", t.tm_mday, tr(MONTHS[(t.tm_mon.clamp(0, 11)) as usize]), t.tm_year + 1900)
 }
 
 /// the time as a trash record writes it: 2026-12-11T14:02:33
@@ -282,12 +283,12 @@ pub fn edit_file(f: &Path, change: impl FnOnce(String) -> Result<Option<String>,
     use std::os::unix::io::AsRawFd;
     let locks = if cfg!(test) { std::env::temp_dir().join("strata-test-locks") } else { config_dir().join("strata") };
     let _ = std::fs::create_dir_all(&locks);
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!(".{:016x}.lock", fnv(&f.to_string_lossy())))).map_err(|e| format!("Couldn't change {}: {e}", f.display()))?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!(".{:016x}.lock", fnv(&f.to_string_lossy())))).map_err(|e| trf("Couldn't change {}: {}", &[&(f.display()), &e]))?;
     unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
     let text = match std::fs::read_to_string(f) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("Couldn't read {}, so it was left as it is: {e}", tilde(f))),
+        Err(e) => return Err(trf("Couldn't read {}, so it was left as it is: {}", &[&(tilde(f)), &e])),
     };
     let Some(new) = change(text)? else { return Ok(()) };
     if let Some(d) = f.parent() {
@@ -297,7 +298,7 @@ pub fn edit_file(f: &Path, change: impl FnOnce(String) -> Result<Option<String>,
     let tmp = f.with_file_name(format!(".{name}.strata-{}", std::process::id()));
     std::fs::write(&tmp, new).and_then(|_| std::fs::rename(&tmp, f)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        format!("Couldn't save {}: {e}", tilde(f))
+        trf("Couldn't save {}: {}", &[&(tilde(f)), &e])
     })
 }
 

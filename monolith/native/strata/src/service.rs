@@ -80,7 +80,7 @@ pub fn run() -> Result<(), String> {
         .and_then(|b| b.name(NAME))
         .and_then(|b| b.serve_at("/org/freedesktop/FileManager1", Fm1 { last: last.clone() }))
         .and_then(|b| b.build())
-        .map_err(|e| format!("couldn't take {NAME} on the session bus: {e}"))?;
+        .map_err(|e| format!("couldn't take {NAME} on the session bus: {e}"))?; // (not words)
     while now().saturating_sub(last.load(Ordering::Relaxed)) < QUIET {
         std::thread::sleep(Duration::from_secs(5));
     }

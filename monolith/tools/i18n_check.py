@@ -9,6 +9,17 @@
                                              # catalogue given the new entries (empty) and rid
                                              # of the old ones
 
+Strata (the file manager, native/strata) has catalogues of its own in native/strata/i18n, built
+into it. Its texts are the ones the code puts in tr()/trf()/count()/words!():
+
+    python3 tools/i18n_check.py strata           # a line a language; fails on missing entries or on
+                                                 # texts drawn without tr() (#63)
+    python3 tools/i18n_check.py strata es        # Spanish's missing entries, in full
+    python3 tools/i18n_check.py strata --bare    # texts that look drawn but aren't in tr() (a line
+                                                 # that really isn't words says `// (not words)`)
+    python3 tools/i18n_check.py strata --sync    # en.json made from the code; the others given the
+                                                 # new entries (empty) and rid of the unused ones
+
 Problems are: an entry en.json hasn't, a translation whose {} count differs from the English, a
 translation more than three times as long as the English (it will likely be cut off).
 """
@@ -179,5 +190,256 @@ def main():
     sys.exit(1 if bad_total and want else 0)
 
 
+# ---- Strata ----------------------------------------------------------------------------------
+
+STRATA = os.path.join(ROOT, "native", "strata")
+STRATA_CAT = os.path.join(STRATA, "i18n")
+STRATA_LANGS = ["cs", "de", "el", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "ro", "ru", "tr", "uk", "zh-CN"]
+
+
+def _lex(src):
+    """Rust string literals: (start, end, body); comments, chars, byte and raw strings passed over"""
+    i, n, out = 0, len(src), []
+    while i < n:
+        c = src[i]
+        if src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if src.startswith("/*", i):
+            j = src.find("*/", i)
+            i = n if j < 0 else j + 2
+            continue
+        prev_word = i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")
+        m = re.match(r'b?r(#*)"', src[i:i + 40])
+        if m and not prev_word:
+            close = '"' + m.group(1)
+            j = src.find(close, i + len(m.group(0)))
+            i = n if j < 0 else j + len(close)
+            continue
+        if src.startswith('b"', i) and not prev_word:
+            j = i + 2
+            while j < n and src[j] != '"':
+                j += 2 if src[j] == "\\" else 1
+            i = j + 1
+            continue
+        if c == "'":
+            m = re.match(r"'(\\u\{[0-9a-fA-F]+\}|\\.|[^\\'])'", src[i:i + 12])
+            i += len(m.group(0)) if m else 1
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n and src[j] != '"':
+                j += 2 if src[j] == "\\" else 1
+            out.append((i, j + 1, src[i + 1:j]))
+            i = j + 1
+            continue
+        i += 1
+    return out
+
+
+def _unescape(b):
+    b = re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda x: chr(int(x.group(1), 16)), b)
+    return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}.get(m.group(1), m.group(1)), b)
+
+
+def _test_spans(src, lits):
+    """where `#[cfg(test)]` items are (they're never drawn)"""
+    starts = {s: e for s, e, _ in lits}
+    spans = []
+    for m in re.finditer(r"#\[cfg\(test\)\]", src):
+        j, depth, opened = m.end(), 0, False
+        while j < len(src):
+            if j in starts:
+                j = starts[j]
+                continue
+            if src.startswith("//", j):
+                j = src.find("\n", j)
+                continue
+            ch = src[j]
+            if ch == "{":
+                depth += 1
+                opened = True
+            elif ch == "}":
+                depth -= 1
+                if opened and depth == 0:
+                    break
+            elif ch == ";" and not opened:
+                break
+            j += 1
+        spans.append((m.start(), j + 1))
+    return spans
+
+
+def _close(src, open_at, starts):
+    """the ) that closes the ( at open_at, and where each top-level argument starts and ends"""
+    depth, j, start, parts = 0, open_at, open_at + 1, []
+    while j < len(src):
+        if j in starts:
+            j = starts[j]
+            continue
+        if src.startswith("//", j):
+            j = src.find("\n", j)
+            continue
+        ch = src[j]
+        if ch == "'":
+            m = re.match(r"'(\\u\{[0-9a-fA-F]+\}|\\.|[^\\'])'", src[j:j + 12])
+            if m:
+                j += len(m.group(0))
+                continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                parts.append((start, j))
+                return parts
+        elif ch == "," and depth == 1:
+            parts.append((start, j))
+            start = j + 1
+        j += 1
+    return parts
+
+
+_PH = re.compile(r"\{\{|\}\}|\{[^{}]*\}")
+
+
+def _wordy(s):
+    """whether a text reads like words for someone to read"""
+    bare = _PH.sub("", s)
+    if len(bare.strip()) < 2 or not re.search(r"[a-z]{2}", bare):
+        return False
+    # (a sentence, whatever is in it: "✗ It matches none…", "%Y year, %m month…"; a command line isn't)
+    if re.search(r"[A-Za-z]{2,}[,:]? [a-z]{2,}", bare) and not re.search(r"(^| )--?[A-Za-z]|\$\{|\$\(|&&|\|\||^(sh|bash|ffmpeg|gio|git|pkexec|env) |^\s*<", bare):
+        return True
+    if re.match(r"[A-Z0-9…↑←→“\"(]", s) or s.startswith("{"):
+        if re.search(r"[<>=_]|\S/\S*/|^/|^[A-Z_0-9]+$|\.(png|svg|json|conf|sh|py|so|desktop|txt|css|js|rs|xbel)\b|^[A-Z][a-z]+[A-Z]|^org\.|://|^\{\}[-./]|%[a-zA-Z]|^[A-Za-z]+:[A-Za-z]+$|^[0-9a-fA-F-]{8,}$|^0x[0-9a-fA-F]+$|^(Strata|Monolith)$", s):
+            return False
+        return True
+    # (lower case: two words or more, letters only: "one place", "looking inside {} of {}…")
+    plain = re.sub(r"[…,;!?()“”]|[.:](?=\s|$)", " ", bare).strip()
+    return bool(re.fullmatch(r"[a-z][a-z' ]*[a-z]", plain)) and " " in plain and not s.startswith(" ")
+
+
+# (where a text is a name the code compares or hands on, not words someone reads)
+_NOT_DRAWN = re.compile(
+    r"(==|!=|\.contains\(|starts_with\(|ends_with\(|strip_prefix\(|strip_suffix\(|trim_start_matches\(|trim_end_matches\(|matches!\(|\.join\(|\.env\(|\.arg\(|\.args\(|"
+    r"Command::new\(|\.get\(|\.find\(|\.split\(|\.replace\(|\.replacen\(|eprintln!\(|println!\(|print!\(|eprint!\(|panic!\(|assert[a-z_]*!\(|\.expect\(|write!\(|writeln!\(|"
+    r"unreachable!\(|env::var\(|var_os\(|include_str!\(|Id::new\(|Id::unique\(|id_salt\(|\.with\(|user_dir\(|with_file_name\(|with_extension\(|call_method\(|\.call::<[^>]*>\(|"
+    r"ini_get\(|\.call\(|get_temp\(|insert_temp\(|Some\(|\bcase\b)\s*(\[\s*)?$"
+)
+
+
+def strata_scan():
+    """(keys asked for: {text: first place}, texts drawn outside tr(): [(place, text)])"""
+    keys, bare = {}, []
+    src_dir = os.path.join(STRATA, "src")
+    for f in sorted(glob.glob(os.path.join(src_dir, "**", "*.rs"), recursive=True)):
+        rel = os.path.relpath(f, src_dir)
+        if rel in ("shots.rs", "i18n.rs") or rel.startswith("skin" + os.sep):
+            continue
+        src = open(f, encoding="utf-8").read()
+        lits = _lex(src)
+        starts = {s: e for s, e, _ in lits}
+        tests = _test_spans(src, lits)
+        inside = set()
+        for m in re.finditer(r"(?<![A-Za-z0-9_])(tr|trf|count|words!)\(", src):
+            if any(a <= m.start() < b for a, b in tests):
+                continue
+            parts = _close(src, m.end() - 1, starts)
+            want = parts[1:3] if m.group(1) == "count" else parts[:1]
+            for a, b in want:
+                for s, e, body in lits:
+                    if a <= s and e <= b:
+                        k = _unescape(body)
+                        keys.setdefault(k, f"{rel}:{src.count(chr(10), 0, s) + 1}")
+                        inside.add(s)
+        for s, e, body in lits:
+            if s in inside or any(a <= s < b for a, b in tests):
+                continue
+            text = _unescape(body)
+            if not _wordy(text):
+                continue
+            # (the keys' own names: "Ctrl+Shift+Z, Ctrl+Y")
+            if rel == "keys.rs" and re.fullmatch(r"[A-Z][A-Za-z0-9]*(\+[A-Za-z0-9]*)*(, [A-Z][A-Za-z0-9]*(\+[A-Za-z0-9]*)*)*", text):
+                continue
+            ls = src.rfind("\n", 0, s) + 1
+            le = src.find("\n", e)
+            line = src[ls:le]
+            prev = src[max(0, ls - 400):max(0, ls - 1)].split("\n")[-1]
+            if "// (not words)" in line or "// (not words" in prev:
+                continue
+            before = src[ls:s]
+            if _NOT_DRAWN.search(before) or re.match(r"\s*(=>|\||==|!=|\)\s*=>)", src[e:e + 40]):
+                continue
+            if re.search(r"(eprintln|println|print|eprint|panic|assert|assert_eq|write|writeln|unreachable)!\(", before):
+                continue
+            # (a format! with specs ({:02}) is a number's layout; anything else is a sentence)
+            bare.append((f"{rel}:{src.count(chr(10), 0, s) + 1}", text))
+    return keys, bare
+
+
+def strata_load(code):
+    p = os.path.join(STRATA_CAT, f"{code}.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def strata_main(args):
+    keys, bare = strata_scan()
+    if args[:1] == ["--list"]:
+        for k in keys:
+            print("K\t" + k.replace("\n", "⏎"))
+        for at, t in bare:
+            print(f"B\t{at}: {t}")
+        return
+    if args[:1] == ["--bare"]:
+        for at, t in bare:
+            print(f"{at}\t{t}")
+        print(f"{len(bare)} texts drawn without tr()", file=sys.stderr)
+        sys.exit(1 if bare else 0)
+    if args[:1] == ["--sync"]:
+        for code in ["en"] + STRATA_LANGS:
+            c = strata_load(code)
+            meta = {k: v for k, v in c.items() if k.startswith("_")}
+            body = {k: (k if code == "en" else c.get(k, "")) for k in sorted(keys, key=str.lower)}
+            with open(os.path.join(STRATA_CAT, f"{code}.json"), "w", encoding="utf-8") as f:
+                json.dump({**meta, **body}, f, ensure_ascii=False, indent=1)
+                f.write("\n")
+        print(f"synced {len(STRATA_LANGS) + 1} catalogues, {len(keys)} texts")
+        return
+    want = args[0] if args else None
+    en = strata_load("en")
+    bad = 0
+    no_en = [k for k in keys if k not in en]
+    if no_en:
+        bad += len(no_en)
+        print(f"en     {len(no_en)} texts the code asks for aren't in en.json (run with --sync)")
+    for code in STRATA_LANGS:
+        if want and code != want:
+            continue
+        c = strata_load(code)
+        missing = [k for k in keys if not c.get(k)]
+        holes = lambda t: t.count("{}") + len(set(re.findall(r"\{\d\}", t)))
+        problems = [f"{{}} differ: {k!r} → {c[k]!r}" for k in keys if c.get(k) and holes(c[k]) != k.count("{}")]
+        problems += [f"not used: {k!r}" for k in c if not k.startswith("_") and k not in keys]
+        bad += len(missing) + len([p for p in problems if not p.startswith("not used")])
+        print(f"{code:6} {len(keys) - len(missing):5}/{len(keys)}  missing {len(missing):4}  problems {len(problems)}")
+        if want:
+            for p in problems:
+                print("  !", p)
+            for k in missing:
+                print("  ·", k)
+    if bare:
+        print(f"{len(bare)} texts drawn without tr() (--bare lists them)")
+    sys.exit(1 if bad or bare else 0)
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["strata"]:
+        strata_main(sys.argv[2:])
+    else:
+        main()

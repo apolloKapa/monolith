@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::dir::{Entry, entry_of};
 use crate::recent::{parse_stars, stars_text};
 use crate::util;
+use crate::i18n::trf;
 
 fn file() -> PathBuf {
     util::config_dir().join("strata/collected")
@@ -53,7 +54,7 @@ fn change(f: impl FnOnce(&mut Vec<PathBuf>)) -> Result<Vec<PathBuf>, String> {
         out = v;
         Ok((t != text).then_some(t))
     })
-    .map_err(|e| format!("Couldn't keep the collection: {e}"))?;
+    .map_err(|e| trf("Couldn't keep the collection: {}", &[&e]))?;
     Ok(out)
 }
 

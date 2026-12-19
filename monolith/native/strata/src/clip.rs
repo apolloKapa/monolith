@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use crate::util;
+use crate::i18n::trf;
 
 #[derive(Default)]
 pub struct Clip {
@@ -89,16 +90,16 @@ pub fn write_picture(img: &image::RgbaImage, to: &std::path::Path, webp: bool) -
     } else {
         img.write_with_encoder(image::codecs::png::PngEncoder::new(&mut data))
     };
-    r.map_err(|e| format!("Couldn't make the picture: {e}"))?;
+    r.map_err(|e| trf("Couldn't make the picture: {}", &[&e]))?;
     let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists { format!("“{name}” is there already: nothing was written over") } else { format!("Couldn't save “{name}”: {e}") }
+        if e.kind() == std::io::ErrorKind::AlreadyExists { trf("“{}” is there already: nothing was written over", &[&name]) } else { trf("Couldn't save “{}”: {}", &[&name, &e]) }
     })?;
     if let Err(e) = f.write_all(data.get_ref()).and_then(|_| f.sync_all()) {
         // (half written: not left behind)
         drop(f);
         let _ = std::fs::remove_file(to);
-        return Err(format!("Couldn't save “{name}”: {e}"));
+        return Err(trf("Couldn't save “{}”: {}", &[&name, &e]));
     }
     Ok(())
 }
@@ -147,7 +148,7 @@ pub fn put(mime: &str, text: &str) -> Result<(), Option<String>> {
     };
     // (both go on in the background to hand the text out: their own exit says it was taken. Their
     // output isn't read: the one left in the background holds it open until the clipboard changes)
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| Some(format!("{tool} didn't start: {e}")))?;
+    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| Some(trf("{} didn't start: {}", &[&tool, &e])))?;
     if let Some(mut i) = child.stdin.take() {
         if let Err(e) = i.write_all(text.as_bytes()) {
             // (not left as a dead one in the list of programs)
@@ -162,12 +163,12 @@ pub fn put(mime: &str, text: &str) -> Result<(), Option<String>> {
     loop {
         match child.try_wait() {
             Ok(Some(s)) if s.success() => return Ok(()),
-            Ok(Some(_)) => return Err(Some(format!("{tool} couldn't reach the clipboard"))),
+            Ok(Some(_)) => return Err(Some(trf("{} couldn't reach the clipboard", &[&tool]))),
             Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(5)),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(Some(format!("{tool} didn't answer")));
+                return Err(Some(trf("{} didn't answer", &[&tool])));
             }
             Err(e) => return Err(Some(format!("{tool}: {e}"))),
         }

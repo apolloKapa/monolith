@@ -33,23 +33,24 @@ use crate::theme::{self, Colours, Theme};
 use crate::thumbs::Thumbs;
 use crate::tree::Tree;
 use crate::{open, util};
+use crate::i18n::{tr, trf};
 
 /// (tab, pane in it)
 pub type PaneId = (usize, usize);
 
 /// what is said once paths were copied
 pub fn paths_said(n: usize) -> String {
-    if n == 1 { "Copied the path".to_string() } else { format!("Copied {n} paths") }
+    if n == 1 { tr("Copied the path").to_string() } else { trf("Copied {} paths", &[&n]) }
 }
 
 /// "Moving 3 things" once it is over: "Moved 3 things"
 pub fn done_text(title: &str) -> String {
-    for (doing, done) in [("Moving", "Moved"), ("Copying", "Copied"), ("Deleting", "Deleted"), ("Converting", "Converted"), ("Extracting", "Extracted"), ("Installing", "Installed"), ("Restoring", "Put back"), ("Emptying", "Emptied"), ("Undoing", "Undone"), ("Making", "Made")] {
+    for (doing, done) in [(tr("Moving"), tr("Moved")), (tr("Copying"), tr("Copied")), (tr("Deleting"), tr("Deleted")), (tr("Converting"), tr("Converted")), (tr("Extracting"), tr("Extracted")), (tr("Installing"), tr("Installed")), (tr("Restoring"), tr("Put back")), (tr("Emptying"), tr("Emptied")), (tr("Undoing"), tr("Undone")), (tr("Making"), tr("Made"))] {
         if let Some(rest) = title.strip_prefix(doing) {
             return format!("{done}{rest}");
         }
     }
-    format!("Done: {title}")
+    trf("Done: {}", &[&title])
 }
 
 pub struct Rename {
@@ -702,17 +703,17 @@ impl Pick {
     fn trouble(here: &Path, name: &str) -> Option<String> {
         use std::os::unix::ffi::OsStrExt;
         if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
-            return Some(if name.contains('/') { "A name can't have a / in it".into() } else { "Give it a name".into() });
+            return Some(if name.contains('/') { tr("A name can't have a / in it").into() } else { tr("Give it a name").into() });
         }
         if name.len() > 255 {
-            return Some("That name is too long".into());
+            return Some(tr("That name is too long").into());
         }
         let to = here.join(name);
         if to.is_dir() {
-            return Some(format!("“{name}” is a folder"));
+            return Some(trf("“{}” is a folder", &[&name]));
         }
         let open = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0);
-        (!open(here)).then(|| "You can't save in this folder: pick another".into())
+        (!open(here)).then(|| tr("You can't save in this folder: pick another").into())
     }
 }
 
@@ -1276,9 +1277,9 @@ impl App {
             }
         }
         // (keys in the settings that can't be read: said at the start, not just quietly unbound (#310))
-        let bad: Vec<&str> = keys::COMMANDS.iter().filter(|(n, _, _)| !keys::unreadable(&app.sh.settings.keys, n).is_empty()).map(|(_, says, _)| *says).collect();
+        let bad: Vec<&str> = keys::COMMANDS.iter().filter(|(n, _, _)| !keys::unreadable(&app.sh.settings.keys, n).is_empty()).map(|(_, says, _)| tr(says)).collect();
         if !bad.is_empty() {
-            app.toast(format!("Some keys set for “{}” aren't keys Strata knows: see Settings → Keys", bad.join("”, “")), true, ctx);
+            app.toast(trf("Some keys set for “{}” aren't keys Strata knows: see Settings → Keys", &[&(bad.join("”, “"))]), true, ctx);
         }
         // (the tools are looked for now, not when the first menu opens)
         std::thread::spawn(|| {
@@ -1441,7 +1442,7 @@ impl App {
                 let _ = tx.send(count_files(&f, 100_000, &st));
                 ctx.request_repaint();
             });
-            let to = crate::places::user_dir("PICTURES", "Pictures").join(format!("Imported {}", &util::iso_time(util::now())[..10]));
+            let to = crate::places::user_dir("PICTURES", tr("Pictures")).join(trf("Imported {}", &[&(&util::iso_time(util::now())[..10])]));
             self.dialog = Some(Dialog::Import { from, to, n: 0, other: 0, more: false, counting: Some(Counting { rx, stop }) });
         } else if let Some(crate::udisks::On::Program(p)) = crate::udisks::what_is_on(&at) {
             self.dialog = Some(Dialog::Autorun { program: p });
@@ -1672,7 +1673,7 @@ impl App {
             Some(h) => h,
             None if !pk.ask.save && !pk.ask.directory && !trash => PathBuf::new(),
             None => {
-                pk.said = Some("Go to a folder first".into());
+                pk.said = Some(tr("Go to a folder first").into());
                 return;
             }
         };
@@ -1694,7 +1695,7 @@ impl App {
                         }
                     }
                     _ => {
-                        pk.said = Some(format!("“{name}” is there already. Replace it with the new one?"));
+                        pk.said = Some(trf("“{}” is there already. Replace it with the new one?", &[&name]));
                         pk.replace = Some((to, std::time::Instant::now()));
                         return;
                     }
@@ -1707,7 +1708,7 @@ impl App {
         } else {
             let files: Vec<PathBuf> = sel.iter().filter(|e| !e.is_dir).map(|e| e.path.clone()).collect();
             if files.is_empty() {
-                pk.said = Some(if pk.ask.multiple { "Pick one or more files".into() } else { "Pick a file".into() });
+                pk.said = Some(if pk.ask.multiple { tr("Pick one or more files").into() } else { tr("Pick a file").into() });
                 return;
             }
             self.pick_give(files, ctx);
@@ -1723,7 +1724,7 @@ impl App {
         let uris: Vec<String> = paths.iter().map(|p| util::uri_of(p)).collect();
         match crate::chooser::answer(&pk.ask.answer, &uris, pk.filter, &pk.choices) {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Err(e) => pk.said = Some(format!("Couldn't tell the app: {e}")),
+            Err(e) => pk.said = Some(trf("Couldn't tell the app: {}", &[&e])),
         }
     }
 
@@ -1758,10 +1759,10 @@ impl App {
         p.away = look.first().map(|first| {
             let gone = look.iter().all(|e| e.kind() == std::io::ErrorKind::NotFound);
             match (p.entries.len(), gone) {
-                (1, true) => "It isn't there any more: it was moved, renamed or deleted. This is how it was.".to_string(),
-                (1, false) => format!("It can't be looked at just now ({first}). This is how it was; it is tried again."),
-                (_, true) => format!("{} of them {} there any more: moved, renamed or deleted. This is how they were.", look.len(), if look.len() == 1 { "isn't" } else { "aren't" }),
-                (_, false) => format!("{} of them can't be looked at just now ({first}). This is how they were; they are tried again.", look.len()),
+                (1, true) => tr("It isn't there any more: it was moved, renamed or deleted. This is how it was.").to_string(),
+                (1, false) => trf("It can't be looked at just now ({}). This is how it was; it is tried again.", &[&first]),
+                (_, true) => trf(if look.len() == 1 { "{} of them isn't there any more: moved, renamed or deleted. This is how they were." } else { "{} of them aren't there any more: moved, renamed or deleted. This is how they were." }, &[&look.len()]),
+                (_, false) => trf("{} of them can't be looked at just now ({}). This is how they were; they are tried again.", &[&(look.len()), &first]),
             }
         });
         if p.away.is_some() || p.entries.len() != 1 || p.entries[0].is_dir {
@@ -1831,7 +1832,7 @@ impl App {
                             None if *shared => *shared = false,
                             _ => {}
                         }
-                        *error = listed.map(|e| format!("Couldn't ask Samba what is shared: {e}"));
+                        *error = listed.map(|e| trf("Couldn't ask Samba what is shared: {}", &[&e]));
                     }
                 }
             }
@@ -1840,13 +1841,13 @@ impl App {
                 if matches!(self.dialog, Some(Dialog::Share { .. })) {
                     self.dialog = None;
                 }
-                self.toast(format!("“{name}” is shared: smb://{}/{name}", util::hostname()), false, ctx);
+                self.toast(trf("“{}” is shared: {}", &[&name, &format!("smb://{}/{name}", util::hostname())]), false, ctx);
             }
             ShareDid::Removed(name) => {
                 if matches!(self.dialog, Some(Dialog::Share { .. })) {
                     self.dialog = None;
                 }
-                self.toast(format!("“{name}” isn't shared any more"), false, ctx);
+                self.toast(trf("“{}” isn't shared any more", &[&name]), false, ctx);
             }
             ShareDid::Failed(e) => {
                 if let Some(Dialog::Share { error, busy, .. }) = &mut self.dialog {
@@ -1976,7 +1977,7 @@ impl App {
                                 }
                             }
                         } else {
-                            self.toast(format!("There is no “{}”", util::tilde(p)), true, ctx);
+                            self.toast(trf("There is no “{}”", &[&(util::tilde(p))]), true, ctx);
                         }
                         return;
                     }
@@ -2130,8 +2131,8 @@ impl App {
                     if let Some(e) = err {
                         let e = match paths.get(n).and_then(|p| p.file_name()) {
                             Some(name) if n > 0 => match paths.len() - n - 1 {
-                                0 => format!("{e} (“{}” wasn't opened)", name.to_string_lossy()),
-                                after => format!("{e} (“{}” and the {after} after it weren't opened)", name.to_string_lossy()),
+                                0 => trf("{} (“{}” wasn't opened)", &[&e, &(name.to_string_lossy())]),
+                                after => trf("{} (“{}” and the {} after it weren't opened)", &[&e, &(name.to_string_lossy()), &after]),
                             },
                             _ => e,
                         };
@@ -2186,12 +2187,12 @@ impl App {
             Action::TabWindow(t) => {
                 let Some(tab) = self.tabs.get(t) else { return };
                 let Some(Place::Dir(d)) = tab.panes.get(tab.active).map(|p| p.place.clone()) else {
-                    self.toast("Only a folder's tab can go in a window of its own", true, ctx);
+                    self.toast(tr("Only a folder's tab can go in a window of its own"), true, ctx);
                     return;
                 };
                 let started = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| util::spawn_detached(std::process::Command::new(exe).arg(&d)).map(|_| ()).map_err(|e| e.to_string()));
                 if let Err(e) = started {
-                    self.toast(format!("Couldn't open a window: {e}"), true, ctx);
+                    self.toast(trf("Couldn't open a window: {}", &[&e]), true, ctx);
                 }
             }
             Action::Split => {
@@ -2233,12 +2234,17 @@ impl App {
                 if !paths.is_empty() {
                     let n = paths.len();
                     let offer = self.sh.clip.set(paths, cut);
-                    let said = format!("{} {n} {}", if cut { "Cut" } else { "Copied" }, if n == 1 { "thing" } else { "things" });
+                    let said = match (cut, n) {
+                        (true, 1) => tr("Cut 1 thing").to_string(),
+                        (true, n) => trf("Cut {} things", &[&n]),
+                        (false, 1) => tr("Copied 1 thing").to_string(),
+                        (false, n) => trf("Copied {} things", &[&n]),
+                    };
                     // (said once the desktop has them: other windows and apps paste from there (#114))
                     let (tx, rx) = channel();
                     let ctx2 = ctx.clone();
                     std::thread::spawn(move || {
-                        let r = crate::clip::put("text/uri-list", &offer).map_err(|e| e.map(|why| format!("{why} (they still paste in this window)")));
+                        let r = crate::clip::put("text/uri-list", &offer).map_err(|e| e.map(|why| trf("{} (they still paste in this window)", &[&why])));
                         let _ = tx.send((r, String::new(), said));
                         ctx2.request_repaint();
                     });
@@ -2250,16 +2256,16 @@ impl App {
                 if let Some(bytes) = crate::clip::image() {
                     // (within the limits every picture is read with: one made to unpack to
                     // gigabytes took all the memory there was (#58))
-                    match crate::thumbs::decode(&bytes).ok_or("it is too big, or not a picture") {
+                    match crate::thumbs::decode(&bytes).ok_or(tr("it is too big, or not a picture")) {
                         Ok(img) => {
                             let img = Arc::new(img.to_rgba8());
                             // (the preview at most 1024 across: a big screenshot needn't be whole)
                             let small = if img.width().max(img.height()) > 1024 { image::imageops::thumbnail(&*img, 1024 * img.width() / img.width().max(img.height()), 1024 * img.height() / img.width().max(img.height())) } else { (*img).clone() };
                             let tex = ctx.load_texture("pasted-picture", egui::ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], small.as_raw()), egui::TextureOptions::LINEAR);
-                            let name = util::unique(&dest, &format!("Pasted picture {}.png", util::iso_time(util::now()).replace('T', " ").replace(':', "."))).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let name = util::unique(&dest, &format!("{}.png", trf("Pasted picture {}", &[&util::iso_time(util::now()).replace('T', " ").replace(':', ".")]))).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                             self.dialog = Some(Dialog::PastePicture { dest, img, tex, name, webp: false, fresh: true });
                         }
-                        Err(e) => self.toast(format!("The picture on the clipboard couldn't be read: {e}"), true, ctx),
+                        Err(e) => self.toast(trf("The picture on the clipboard couldn't be read: {}", &[&e]), true, ctx),
                     }
                     return;
                 }
@@ -2281,7 +2287,7 @@ impl App {
                 }
                 if self.tabs.get(from.0).is_some_and(|t| t.panes.len() < 2) {
                     let k = keys::hint(&self.sh.settings.keys, "split");
-                    self.toast(if k.is_empty() { "Show two folders side by side first".to_string() } else { format!("Show two folders side by side first ({k})") }, true, ctx);
+                    self.toast(if k.is_empty() { tr("Show two folders side by side first").to_string() } else { trf("Show two folders side by side first ({})", &[&k]) }, true, ctx);
                     return;
                 }
                 match over_to(&self.tabs, from, &here, &sources) {
@@ -2331,7 +2337,7 @@ impl App {
                 let Some(p) = self.pane(id) else { return };
                 let Some(dir) = p.place.dir() else { return };
                 let what = search::describe(&p.filter, &p.filters);
-                let name = if what.is_empty() { String::new() } else { format!("{what} in {}", dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())) };
+                let name = if what.is_empty() { String::new() } else { trf("{} in {}", &[&what, &dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())]) };
                 self.dialog = Some(Dialog::SaveSearch { id, name, fresh: true });
             }
             Action::SaveSearch(id, name) => {
@@ -2344,7 +2350,7 @@ impl App {
                 match search::change(&s.name, Some(&s)) {
                     Ok(all) => {
                         self.sh.searches = all;
-                        self.toast(format!("Kept “{}” in the side bar", s.name), false, ctx);
+                        self.toast(trf("Kept “{}” in the side bar", &[&s.name]), false, ctx);
                     }
                     Err(e) => self.toast(e, true, ctx),
                 }
@@ -2352,7 +2358,7 @@ impl App {
             Action::RunSearch(id, i) => {
                 let Some(s) = self.sh.searches.get(i).cloned() else { return };
                 if !s.dir.is_dir() {
-                    self.toast(format!("“{}” isn't there any more", util::tilde(&s.dir)), true, ctx);
+                    self.toast(trf("“{}” isn't there any more", &[&(util::tilde(&s.dir))]), true, ctx);
                     return;
                 }
                 self.go(id, Place::Dir(s.dir.clone()), ctx, true);
@@ -2453,7 +2459,7 @@ impl App {
             Action::NewFolder(id) | Action::NewFile(id) => {
                 let folder = matches!(a, Action::NewFolder(_));
                 let Some(Place::Dir(d)) = self.pane(id).map(|p| p.place.clone()) else { return };
-                let made = if folder { ops::new_folder(&d, "New folder") } else { ops::new_file(&d, "New file.txt") };
+                let made = if folder { ops::new_folder(&d, tr("New folder")) } else { ops::new_file(&d, &format!("{}.txt", tr("New file"))) };
                 match made {
                     Ok(p) => {
                         self.did(Undo::made(vec![p.clone()]));
@@ -2489,8 +2495,8 @@ impl App {
                 } else {
                     let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let a = archive.clone();
-                    let j = ops::spawn(format!("Opening “{name}”"), ctx, move |job| crate::inside::unpack(job, &a).map(|_| ()));
-                    *j.what.lock().unwrap() = Some(ops::What::said(&format!("Opening “{name}”"), None));
+                    let j = ops::spawn(trf("Opening “{}”", &[&name]), ctx, move |job| crate::inside::unpack(job, &a).map(|_| ()));
+                    *j.what.lock().unwrap() = Some(ops::What::said(&trf("Opening “{}”", &[&name]), None));
                     if let Some(p) = self.pane(id) {
                         // (an archive asked for before in this pane: not gone to once this one is (#235))
                         p.went += 1;
@@ -2551,7 +2557,7 @@ impl App {
             Action::Unmount(device) => {
                 // (busy with another drive: nothing moved, nothing done (#304))
                 if self.sh.drive_busy.is_some() {
-                    self.toast("Wait a moment: another drive is being opened or let go", true, ctx);
+                    self.toast(tr("Wait a moment: another drive is being opened or let go"), true, ctx);
                     return;
                 }
                 // (nothing of ours may stay inside a drive being let go; put back if it isn't (#305))
@@ -2632,7 +2638,7 @@ impl App {
                         }
                     }
                     if err.is_none() {
-                        self.toast(if n == 1 { "Made a link".to_string() } else { format!("Made {n} links") }, false, ctx);
+                        self.toast(if n == 1 { tr("Made a link").to_string() } else { trf("Made {} links", &[&n]) }, false, ctx);
                         if let Some(t) = &mut self.sh.toast {
                             t.undo = true;
                         }
@@ -2640,7 +2646,7 @@ impl App {
                     self.reload_all(ctx);
                 }
                 if let Some(e) = err {
-                    self.toast(if made.is_empty() { e } else { format!("{e} (the {} made before it can be undone)", made.len()) }, true, ctx);
+                    self.toast(if made.is_empty() { e } else { trf("{} (the {} made before it can be undone)", &[&e, &(made.len())]) }, true, ctx);
                 }
             }
             Action::FromTemplate(id, template) => {
@@ -2668,7 +2674,7 @@ impl App {
                 p.anchor = first;
                 p.reveal = first;
                 let n = p.selected.len();
-                self.toast(if n == 0 { "Nothing here matches".to_string() } else { format!("{n} selected") }, false, ctx);
+                self.toast(if n == 0 { tr("Nothing here matches").to_string() } else { trf("{} selected", &[&n]) }, false, ctx);
             }
             Action::Highlight(paths, colour) => {
                 if let Err(e) = self.sh.marks.change(&paths, |m| m.colour = colour.clone()) {
@@ -2681,7 +2687,7 @@ impl App {
                     c.arg("--attach").arg(p);
                 }
                 if let Err(e) = open::with_token(self.token(), || open::start(&mut c)) {
-                    self.toast(format!("Couldn't start the mail app: {e}"), true, ctx);
+                    self.toast(trf("Couldn't start the mail app: {}", &[&e]), true, ctx);
                 }
             }
             Action::SendBluetooth(paths) => {
@@ -2689,10 +2695,10 @@ impl App {
                 match tool {
                     Some(t) => {
                         if let Err(e) = util::spawn_detached(std::process::Command::new(t).args(&paths)) {
-                            self.toast(format!("Couldn't start {t}: {e}"), true, ctx);
+                            self.toast(trf("Couldn't start {}: {}", &[&t, &e]), true, ctx);
                         }
                     }
-                    None => self.toast("Sending by Bluetooth needs Blueman or GNOME Bluetooth", true, ctx),
+                    None => self.toast(tr("Sending by Bluetooth needs Blueman or GNOME Bluetooth"), true, ctx),
                 }
             }
             Action::Custom(i, paths, here) => {
@@ -2713,7 +2719,7 @@ impl App {
                 self.job(j);
             }
             Action::WriteTags(path, values, told) => {
-                let j = ops::spawn("Changing the tags", ctx, move |job| {
+                let j = ops::spawn(tr("Changing the tags"), ctx, move |job| {
                     job.check_stop()?;
                     // (Stop heard before the new file takes the song's place (#348))
                     crate::tags::write(&path, &values, &|| job.stopped())?;
@@ -2775,7 +2781,7 @@ impl App {
             }
             Action::OpenAsAdmin(dir) => {
                 if !util::has("pkexec") {
-                    self.toast("Opening as administrator needs pkexec (polkit)", true, ctx);
+                    self.toast(tr("Opening as administrator needs pkexec (polkit)"), true, ctx);
                     return;
                 }
                 let Ok(exe) = std::env::current_exe() else { return };
@@ -2789,7 +2795,7 @@ impl App {
                 }
                 c.arg(exe).arg(&dir);
                 if let Err(e) = util::spawn_detached(&mut c) {
-                    self.toast(format!("Couldn't ask for the password: {e}"), true, ctx);
+                    self.toast(trf("Couldn't ask for the password: {}", &[&e]), true, ctx);
                 }
             }
             Action::Arrange(dir, on) => self.sh.folders.edit(&dir, |f| f.free = on),
@@ -2847,7 +2853,7 @@ impl App {
                 Ok(v) => {
                     self.sh.stars = v;
                     let n = paths.len();
-                    self.toast(format!("{} {}", if on { "Starred" } else { "Unstarred" }, if n == 1 { paths[0].file_name().map(|x| format!("“{}”", x.to_string_lossy())).unwrap_or_default() } else { format!("{n} things") }), false, ctx);
+                    self.toast(format!("{} {}", if on { tr("Starred") } else { tr("Unstarred") }, if n == 1 { paths[0].file_name().map(|x| format!("“{}”", x.to_string_lossy())).unwrap_or_default() } else { trf("{} things", &[&n]) }), false, ctx);
                     self.reload_places(Place::Starred, ctx);
                 }
                 Err(e) => self.toast(e, true, ctx),
@@ -2859,11 +2865,11 @@ impl App {
                         let n = had.abs_diff(v.len());
                         self.sh.collected = v;
                         self.sh.collected_stamp = crate::gathered::stamp();
-                        let what = if n == 1 && paths.len() == 1 { format!("“{}”", paths[0].file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()) } else { format!("{n} thing{}", if n == 1 { "" } else { "s" }) };
+                        let what = if n == 1 && paths.len() == 1 { format!("“{}”", paths[0].file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()) } else { crate::i18n::count(n, "{} thing", "{} things") };
                         self.toast(match (n, on) {
-                            (0, true) => "In the collection already".to_string(),
-                            (_, true) => format!("{what} put in the collection ({} in it)", self.sh.collected.len()),
-                            (_, false) => format!("{what} taken out of the collection"),
+                            (0, true) => tr("In the collection already").to_string(),
+                            (_, true) => trf("{} put in the collection ({} in it)", &[&what, &(self.sh.collected.len())]),
+                            (_, false) => trf("{} taken out of the collection", &[&what]),
                         }, false, ctx);
                         self.reload_places(Place::Collection, ctx);
                     }
@@ -2910,7 +2916,7 @@ impl App {
                             p.select_after = done.iter().map(|d| d.0.clone()).collect();
                         }
                         self.did(Undo::Renamed(done));
-                        self.toast(format!("Renamed {n} thing{}", if n == 1 { "" } else { "s" }), false, ctx);
+                        self.toast(crate::i18n::count(n, "Renamed {} thing", "Renamed {} things"), false, ctx);
                         if let Some(t) = &mut self.sh.toast {
                             t.undo = true;
                         }
@@ -3056,12 +3062,12 @@ impl App {
     fn collection_ask(&mut self, pack: bool, ctx: &egui::Context) {
         let here = crate::gathered::list();
         if here.is_empty() {
-            self.toast("Nothing in the collection is there any more", true, ctx);
+            self.toast(tr("Nothing in the collection is there any more"), true, ctx);
             return;
         }
         let kinds: Vec<Target> = convert::archives();
         let Some(at) = kinds.iter().position(|k| k.missing.is_none()).or((!pack).then_some(0)) else {
-            self.toast("Nothing to make an archive with: install 7z, zip or tar", true, ctx);
+            self.toast(tr("Nothing to make an archive with: install 7z, zip or tar"), true, ctx);
             return;
         };
         // (into the folder looked at before it, side by side the one beside it)
@@ -3085,7 +3091,7 @@ impl App {
             items: here.into_iter().map(|e| e.path).collect(),
             dest: util::tilde(&dest),
             near,
-            pack: pack.then(|| (kinds, at, "Collection".to_string())),
+            pack: pack.then(|| (kinds, at, tr("Collection").to_string())),
             same: Vec::new(),
             same_for: None,
             fresh: true,
@@ -3125,6 +3131,8 @@ impl App {
             theme::apply(ctx, &self.sh.theme);
         }
         if self.watch.changed() {
+            // (Monolith's language may be another now)
+            crate::i18n::refresh();
             self.retheme(ctx);
         }
         util::DATE_STYLE.store(self.sh.settings.date_style, Ordering::Relaxed);
@@ -3327,10 +3335,10 @@ impl App {
                             }
                             match self.net_from.take().and_then(|m| self.pane_marked(m)) {
                                 Some(id) => self.go(id, Place::Dir(at), ctx, true),
-                                None => self.toast(format!("Connected: {}", util::tilde(&at)), false, ctx),
+                                None => self.toast(trf("Connected: {}", &[&(util::tilde(&at))]), false, ctx),
                             }
                         } else {
-                            self.toast(format!("Connected to {url} after all (it is in the side bar)"), false, ctx);
+                            self.toast(trf("Connected to {} after all (it is in the side bar)", &[&url]), false, ctx);
                         }
                     }
                     NetDone::Connected { req, r: Err(e), .. } => match &mut self.dialog {
@@ -3349,7 +3357,7 @@ impl App {
                             let gone = same(&url);
                             self.connected.retain(|u| *u != url && (gone.is_none() || same(u) != gone));
                         }
-                        self.toast("Disconnected", false, ctx);
+                        self.toast(tr("Disconnected"), false, ctx);
                     }
                     NetDone::Disconnected(Err(e)) => {
                         let moved = std::mem::take(&mut self.net_moved);
@@ -3382,7 +3390,7 @@ impl App {
                             self.toast(said, false, ctx);
                         }
                     }
-                    Err(Some(why)) => self.toast(format!("Couldn't copy: {why}"), true, ctx),
+                    Err(Some(why)) => self.toast(trf("Couldn't copy: {}", &[&why]), true, ctx),
                 }
             }
         }
@@ -3393,7 +3401,7 @@ impl App {
                 match r {
                     Ok(()) => {
                         let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        self.toast(format!("Saved “{name}”"), false, ctx);
+                        self.toast(trf("Saved “{}”", &[&name]), false, ctx);
                         let here = to.parent().map(Path::to_path_buf);
                         for tab in &mut self.tabs {
                             for p in &mut tab.panes {
@@ -3446,8 +3454,7 @@ impl App {
                             // (moved, renamed or changed while it was unpacked: the pane still
                             // waits, and it is said; nothing at all happened (#952))
                             let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            let why = if std::fs::symlink_metadata(&archive).is_ok() { "changed" } else { "was moved or renamed" };
-                            self.toast(format!("“{name}” {why} while it was being opened: open it again"), true, ctx);
+                            self.toast(trf(if std::fs::symlink_metadata(&archive).is_ok() { "“{}” changed while it was being opened: open it again" } else { "“{}” was moved or renamed while it was being opened: open it again" }, &[&name]), true, ctx);
                         }
                         continue;
                     }
@@ -3505,7 +3512,7 @@ impl App {
                     if route.moving && err.is_none() && !j.stopped() {
                         crate::clip::moved_away(&route.sources);
                     }
-                    let error = err.clone().or_else(|| j.stopped().then(|| "Stopped".to_string()));
+                    let error = err.clone().or_else(|| j.stopped().then(|| tr("Stopped").to_string()));
                     let left = if error.is_some() { j.left.lock().unwrap().clone() } else { Vec::new() };
                     self.sh.finished.push(Finished { title: j.title.clone(), route, error, made: made.clone(), left });
                     if self.sh.finished.len() > 50 {
@@ -3539,7 +3546,7 @@ impl App {
                 }
                 match err {
                     Some(e) => self.toast(e, true, ctx),
-                    None if j.stopped() => self.toast(format!("Stopped: {}", j.title), false, ctx),
+                    None if j.stopped() => self.toast(trf("Stopped: {}", &[&j.title]), false, ctx),
                     None => {
                         self.toast(done_text(&j.title), false, ctx);
                         if let Some(t) = &mut self.sh.toast {
@@ -3564,7 +3571,7 @@ impl App {
                     DriveDone::Mounted(Ok(at)) => {
                         match self.drive_from.take().and_then(|m| self.pane_marked(m)) {
                             Some(id) => self.go(id, Place::Dir(at.clone()), ctx, true),
-                            None => self.toast(format!("The drive is open at {}", util::tilde(&at)), false, ctx),
+                            None => self.toast(trf("The drive is open at {}", &[&(util::tilde(&at))]), false, ctx),
                         }
                         // (a phone or camera opened from the side bar: its photos offered too, as
                         // for a card the drive helper mounts (#415))
@@ -3577,13 +3584,13 @@ impl App {
                             }
                         }
                     }
-                    DriveDone::Unmounted(Ok(Some(others))) if others.is_empty() => self.toast("The drive can be taken out", false, ctx),
-                    DriveDone::Unmounted(Ok(Some(others))) => self.toast(format!("Let go, but another part of the same drive is still in use ({}): let go of it too before taking the drive out", others.iter().map(|p| util::tilde(p)).collect::<Vec<_>>().join(", ")), true, ctx),
-                    DriveDone::Unmounted(Ok(None)) => self.toast("Let go. (Whether other parts of the same drive are in use can't be told here)", false, ctx),
+                    DriveDone::Unmounted(Ok(Some(others))) if others.is_empty() => self.toast(tr("The drive can be taken out"), false, ctx),
+                    DriveDone::Unmounted(Ok(Some(others))) => self.toast(trf("Let go, but another part of the same drive is still in use ({}): let go of it too before taking the drive out", &[&others.iter().map(|p| util::tilde(p)).collect::<Vec<_>>().join(", ")]), true, ctx),
+                    DriveDone::Unmounted(Ok(None)) => self.toast(tr("Let go. (Whether other parts of the same drive are in use can't be told here)"), false, ctx),
                     DriveDone::Mounted(Err(e)) | DriveDone::Unmounted(Err(e)) => {
                         let moved = std::mem::take(&mut self.drive_moved);
                         self.move_back(moved, ctx);
-                        if e != "Cancelled" {
+                        if e != tr("Cancelled") {
                             self.toast(e, true, ctx);
                         }
                     }
@@ -3639,7 +3646,7 @@ impl App {
         // (picking for another app: what that app calls it)
         let title = match &self.pick {
             Some(pk) => pk.by.as_ref().map_or_else(|| pk.ask.title.clone(), |by| format!("{} — {by}", pk.ask.title)),
-            None => format!("{} — Strata", self.tabs[self.tab].panes[self.tabs[self.tab].active].place.title()),
+            None => trf("{} — Strata", &[&(self.tabs[self.tab].panes[self.tabs[self.tab].active].place.title())]),
         };
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -4375,16 +4382,16 @@ impl App {
                     let sources = match sources {
                         Ok(v) if !v.is_empty() => v,
                         Ok(_) => {
-                            self.toast(format!("{} is empty now: nothing was copied", util::tilde(&from)), true, ctx);
+                            self.toast(trf("{} is empty now: nothing was copied", &[&(util::tilde(&from))]), true, ctx);
                             return;
                         }
                         Err(e) => {
-                            self.toast(format!("Couldn't read {}: {e}. Nothing was copied", util::tilde(&from)), true, ctx);
+                            self.toast(trf("Couldn't read {}: {}. Nothing was copied", &[&(util::tilde(&from)), &e]), true, ctx);
                             return;
                         }
                     };
                     if let Err(e) = std::fs::create_dir_all(&to) {
-                        self.toast(format!("Couldn't make {}: {e}", util::tilde(&to)), true, ctx);
+                        self.toast(trf("Couldn't make {}: {}", &[&(util::tilde(&to)), &e]), true, ctx);
                         return;
                     }
                     self.transfer(sources, to.clone(), false, Conflict::KeepBoth, ctx);
@@ -4402,7 +4409,7 @@ impl App {
                     };
                     c.current_dir(&dir);
                     if let Err(e) = util::spawn_detached(&mut c) {
-                        self.toast(format!("Couldn't run it: {e}"), true, ctx);
+                        self.toast(trf("Couldn't run it: {}", &[&e]), true, ctx);
                     }
                 }
             }
@@ -4424,7 +4431,7 @@ impl App {
                 if yes.is_some() {
                     let to = util::absolute_in(&util::home(), &util::expand(dest.trim()));
                     if let Err(e) = std::fs::create_dir_all(&to) {
-                        self.toast(format!("Couldn't make {}: {e}", util::tilde(&to)), true, ctx);
+                        self.toast(trf("Couldn't make {}: {}", &[&(util::tilde(&to)), &e]), true, ctx);
                         return;
                     }
                     match pack {
@@ -4452,14 +4459,14 @@ impl App {
 /// where Copy (or Move) to the other folder goes from this pane: the other pane of its tab, and
 /// its folder; Err says why it can't (one folder shown, the other isn't a folder, the same one)
 pub fn over_to(tabs: &[Tab], from: PaneId, here: &Place, sources: &[PathBuf]) -> Result<(PaneId, PathBuf), String> {
-    let tab = tabs.get(from.0).ok_or("No such tab")?;
+    let tab = tabs.get(from.0).ok_or(tr("No such tab"))?;
     if tab.panes.len() < 2 {
-        return Err("Show two folders side by side first".into());
+        return Err(tr("Show two folders side by side first").into());
     }
     let to = (from.0, 1 - from.1.min(1));
-    let Place::Dir(dest) = &tab.panes[to.1].place else { return Err("The other side isn't a folder".into()) };
+    let Place::Dir(dest) = &tab.panes[to.1].place else { return Err(tr("The other side isn't a folder").into()) };
     if here.dir() == Some(dest.as_path()) || sources.iter().all(|s| s.parent() == Some(dest.as_path())) {
-        return Err("The other side is this same folder".into());
+        return Err(tr("The other side is this same folder").into());
     }
     Ok((to, dest.clone()))
 }

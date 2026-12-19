@@ -7,18 +7,19 @@
 use std::path::{Path, PathBuf};
 
 use crate::util;
+use crate::i18n::{tr, trf};
 
 const KEY: &str = "org.freedesktop.impl.portal.FileChooser";
 /// in front of the line that was there before
 const WAS: &str = "# before Strata: ";
 /// over a line put where there was none
-const ADDED: &str = "# added by Strata:";
+const ADDED: &str = "# added by Strata:"; // (not words)
 /// the first line of a copy of the system's settings: how the rest was then (as a number)
-const COPIED: &str = "# copied by Strata, and removed again by it unless you change it: ";
+const COPIED: &str = "# copied by Strata, and removed again by it unless you change it: "; // (not words)
 const PREF: &str = "widget.use-xdg-desktop-portal.file-picker";
 const PREF_WAS: &str = "// before Strata: ";
 /// over a line put where there was none; what the browser had by itself after it
-const PREF_ADDED: &str = "// added by Strata, before it: ";
+const PREF_ADDED: &str = "// added by Strata, before it: "; // (not words)
 
 /// where the Firefox family keeps its profiles, under the home folder
 const BROWSERS: [&str; 10] = [
@@ -236,13 +237,13 @@ impl At {
         }
         let any = |what: &str| std::iter::once(&self.data).chain(&self.system).any(|d| d.join(what).is_file());
         if !any("dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service") || !any("xdg-desktop-portal/portals/strata.portal") {
-            return Some("The desktop can't find Strata, so apps still get the usual window.".into());
+            return Some(tr("The desktop can't find Strata, so apps still get the usual window.").into());
         }
         let not = self.profiles().iter().filter(|p| {
             let read = |n: &str| std::fs::read_to_string(p.join(n)).unwrap_or_default();
             pref_in(&read("user.js")).map(String::from).or_else(|| pref_in(&read("prefs.js")).map(String::from)).as_deref() != Some("1")
         }).count();
-        (not > 0).then(|| if not == 1 { "One browser profile isn't set to use it.".into() } else { format!("{not} browser profiles aren't set to use it.") })
+        (not > 0).then(|| if not == 1 { tr("One browser profile isn't set to use it.").into() } else { trf("{} browser profiles aren't set to use it.", &[&not]) })
     }
 
     /// what turning it on writes
@@ -295,7 +296,7 @@ impl At {
         }
         if self.is_on() {
             let at = self.in_use().map(|p| util::tilde(&p)).unwrap_or_default();
-            return Err(format!("{at} names Strata for files in a line of your own (or the system's), so it was left: change it there"));
+            return Err(trf("{} names Strata for files in a line of your own (or the system's), so it was left: change it there", &[&at]));
         }
         Ok(said.join(". "))
     }
@@ -331,10 +332,10 @@ fn conf_back(p: &Path) -> Result<Option<String>, String> {
         let new = conf_off(rest);
         if sum(&new) == mark.trim() {
             // (nothing of yours in it: the system's own counts again)
-            std::fs::remove_file(&at).map_err(|e| format!("{} couldn't be removed: {e}", util::tilde(&at)))?;
+            std::fs::remove_file(&at).map_err(|e| trf("{} couldn't be removed: {}", &[&(util::tilde(&at)), &e]))?;
             return Ok(None);
         }
-        said = Some(format!("{} was changed since it was made, so it was kept, without Strata", util::tilde(&at)));
+        said = Some(trf("{} was changed since it was made, so it was kept, without Strata", &[&(util::tilde(&at))]));
         Ok(Some(new))
     });
     r.map(|_| said)
@@ -344,12 +345,12 @@ fn conf_back(p: &Path) -> Result<Option<String>, String> {
 fn writable(p: &Path) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     let may = |q: &Path| std::ffi::CString::new(q.as_os_str().as_bytes()).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0);
-    let no = |q: &Path, why: &str| Err(format!("{} {why}", util::tilde(q)));
+    let no = |q: &Path| Err(trf("{} can't be written to", &[&util::tilde(q)]));
     if std::fs::symlink_metadata(p).is_ok() && !(p.is_file() && may(p)) {
-        return no(p, "can't be written to");
+        return no(p);
     }
     let dir = p.ancestors().skip(1).find(|d| std::fs::symlink_metadata(d).is_ok()).unwrap_or(Path::new("/"));
-    if dir.is_dir() && may(dir) { Ok(()) } else { no(dir, "can't be written to") }
+    if dir.is_dir() && may(dir) { Ok(()) } else { no(dir) }
 }
 
 /// these written, all of them or none: every place looked at first, and what was written put back
@@ -360,10 +361,10 @@ fn all_or_none(steps: &[Step]) -> Result<(), String> {
         let was = match std::fs::read_to_string(&at) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(format!("Nothing was changed: {} can't be read: {e}", util::tilde(&at))),
+            Err(e) => return Err(trf("Nothing was changed: {} can't be read: {}", &[&(util::tilde(&at)), &e])),
         };
         if (s.how)(&was) != was {
-            writable(&at).map_err(|e| format!("Nothing was changed: {e}"))?;
+            writable(&at).map_err(|e| trf("Nothing was changed: {}", &[&e]))?;
         }
     }
     let mut done: Vec<(PathBuf, Option<String>, String)> = Vec::new();
@@ -384,7 +385,7 @@ fn all_or_none(steps: &[Step]) -> Result<(), String> {
             (Ok(()), None) => {}
             (Err(e), _) => {
                 let left: Vec<String> = done.into_iter().rev().filter(|d| put_back(d).is_err()).map(|d| util::tilde(&d.0)).collect();
-                return Err(if left.is_empty() { format!("Nothing was changed: {e}") } else { format!("{e}. These were changed already and couldn't be put back: {}", left.join(", ")) });
+                return Err(if left.is_empty() { trf("Nothing was changed: {}", &[&e]) } else { trf("{}. These were changed already and couldn't be put back: {}", &[&e, &(left.join(", "))]) });
             }
         }
     }
@@ -394,7 +395,7 @@ fn all_or_none(steps: &[Step]) -> Result<(), String> {
 fn put_back((at, was, new): &(PathBuf, Option<String>, String)) -> Result<(), String> {
     util::edit_file(at, |now| {
         if now != *new {
-            return Err("changed meanwhile".into());
+            return Err(tr("changed meanwhile").into());
         }
         match was {
             Some(was) => Ok(Some(was.clone())),
@@ -416,8 +417,8 @@ pub fn missing() -> Option<String> {
 pub fn set(on: bool) -> Result<String, String> {
     // (the Strata that is installed, by a path that stays: not a package's versioned folder)
     let bin = || -> Result<String, String> {
-        let bin = util::which("strata").or_else(|| std::env::current_exe().ok()).ok_or("Strata can't find itself")?;
-        Ok(bin.to_str().filter(|b| !b.contains(['\n', '"', '\\', ' '])).ok_or("Strata's own path has a space or a quote in it")?.to_string())
+        let bin = util::which("strata").or_else(|| std::env::current_exe().ok()).ok_or(tr("Strata can't find itself"))?;
+        Ok(bin.to_str().filter(|b| !b.contains(['\n', '"', '\\', ' '])).ok_or(tr("Strata's own path has a space or a quote in it"))?.to_string())
     };
     At::here().set(on, &if on { bin()? } else { String::new() })
 }

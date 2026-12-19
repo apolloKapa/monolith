@@ -10,6 +10,7 @@ use egui::{ColorImage, TextureHandle, TextureOptions};
 use crate::dir::Entry;
 use crate::mime::Kind;
 use crate::util;
+use crate::i18n::{tr, trf};
 
 /// the longest side a picture is shown at
 const SIDE: u32 = 1600;
@@ -129,34 +130,34 @@ fn probe(path: &Path, live: &dyn Fn() -> bool) -> (Vec<(String, String)>, bool) 
     let tag = |k: &str| -> Option<String> {
         tags.as_object()?.iter().find(|(key, _)| key.eq_ignore_ascii_case(k)).and_then(|(_, v)| v.as_str()).map(String::from).filter(|s| !s.trim().is_empty())
     };
-    for (k, said) in [("title", "Title"), ("artist", "Artist"), ("album", "Album"), ("date", "Year"), ("genre", "Genre")] {
+    for (k, said) in [("title", tr("Title")), ("artist", tr("Artist")), ("album", tr("Album")), ("date", tr("Year")), ("genre", tr("Genre"))] {
         if let Some(v) = tag(k) {
             facts.push((said.to_string(), v));
         }
     }
     if let Some(secs) = j["format"]["duration"].as_str().and_then(|d| d.parse::<f64>().ok()) {
         let s = secs.round() as u64;
-        facts.push(("Length".into(), if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }));
+        facts.push((tr("Length").into(), if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }));
     }
     for st in j["streams"].as_array().into_iter().flatten() {
         match st["codec_type"].as_str() {
             Some("video") if st["disposition"]["attached_pic"].as_i64() == Some(1) => has_picture = true,
             Some("video") => {
                 if let (Some(w), Some(h)) = (st["width"].as_u64(), st["height"].as_u64()) {
-                    facts.push(("Size".into(), format!("{w} × {h}")));
+                    facts.push((tr("Size").into(), format!("{w} × {h}")));
                 }
             }
             Some("audio") => {
                 if let Some(r) = st["sample_rate"].as_str().and_then(|r| r.parse::<f64>().ok()) {
                     let ch = st["channels"].as_u64().unwrap_or(2);
-                    facts.push(("Sound".into(), format!("{} kHz, {}", r / 1000.0, if ch == 1 { "mono".to_string() } else if ch == 2 { "stereo".to_string() } else { format!("{ch} channels") })));
+                    facts.push((tr("Sound").into(), format!("{} kHz, {}", r / 1000.0, if ch == 1 { tr("mono").to_string() } else if ch == 2 { tr("stereo").to_string() } else { trf("{} channels", &[&ch]) })));
                 }
             }
             _ => {}
         }
     }
     if let Some(b) = j["format"]["bit_rate"].as_str().and_then(|b| b.parse::<u64>().ok()) {
-        facts.push(("Bit rate".into(), format!("{} kb/s", b / 1000)));
+        facts.push((tr("Bit rate").into(), trf("{} kb/s", &[&(b / 1000)])));
     }
     (facts, has_picture)
 }
@@ -216,7 +217,7 @@ pub fn read(e: &Entry, hidden: bool, live: &dyn Fn() -> bool) -> Raw {
         // shown (#265))
         let rd = match std::fs::read_dir(path) {
             Ok(rd) => rd,
-            Err(err) => return Raw::Nothing(if err.kind() == std::io::ErrorKind::PermissionDenied { "This folder can't be opened: you aren't allowed in".into() } else { format!("This folder can't be read ({err})") }),
+            Err(err) => return Raw::Nothing(if err.kind() == std::io::ErrorKind::PermissionDenied { tr("This folder can't be opened: you aren't allowed in").into() } else { trf("This folder can't be read ({})", &[&err]) }),
         };
         let mut names: Vec<(String, bool)> = rd.flatten().map(|x| (x.file_name().to_string_lossy().into_owned(), x.file_type().is_ok_and(|t| t.is_dir()))).filter(|(n, _)| hidden || !n.starts_with('.')).collect();
         let total = names.len();
@@ -232,18 +233,18 @@ pub fn read(e: &Entry, hidden: bool, live: &dyn Fn() -> bool) -> Raw {
             use std::io::Read;
             let mut b = Vec::new();
             if std::fs::File::open(path).and_then(|f| f.take((16 << 20) + 1).read_to_end(&mut b)).is_err() {
-                return Raw::Nothing("This picture can't be read".into());
+                return Raw::Nothing(tr("This picture can't be read").into());
             }
             if b.len() > 16 << 20 {
-                return Raw::Nothing("This drawing is too big to show (over 16 MB)".into());
+                return Raw::Nothing(tr("This drawing is too big to show (over 16 MB)").into());
             }
             let Some(tree) = resvg::usvg::Tree::from_data(&b, &resvg::usvg::Options::default()).ok() else {
-                return Raw::Nothing("This picture can't be read".into());
+                return Raw::Nothing(tr("This picture can't be read").into());
             };
             let size = tree.size();
             let k = 1200.0 / size.width().max(size.height());
             let (w, h) = ((size.width() * k).ceil().max(1.0) as u32, (size.height() * k).ceil().max(1.0) as u32);
-            let Some(mut pm) = Pixmap::new(w, h) else { return Raw::Nothing("Too big to show".into()) };
+            let Some(mut pm) = Pixmap::new(w, h) else { return Raw::Nothing(tr("Too big to show").into()) };
             resvg::render(&tree, Transform::from_scale(k, k), &mut pm.as_mut());
             let mut data = pm.take();
             for q in data.chunks_exact_mut(4) {
@@ -254,22 +255,22 @@ pub fn read(e: &Entry, hidden: bool, live: &dyn Fn() -> bool) -> Raw {
                     }
                 }
             }
-            Raw::Picture { w, h, rgba: data, facts: vec![("Size".into(), format!("{} × {}", size.width().round(), size.height().round()))], natural: (size.width().round().max(1.0) as u32, size.height().round().max(1.0) as u32) }
+            Raw::Picture { w, h, rgba: data, facts: vec![(tr("Size").into(), format!("{} × {}", size.width().round(), size.height().round()))], natural: (size.width().round().max(1.0) as u32, size.height().round().max(1.0) as u32) }
         }
         Kind::Image => {
             if e.size > 200 << 20 {
-                return Raw::Nothing("Too big to show here: Enter opens it".into());
+                return Raw::Nothing(tr("Too big to show here: Enter opens it").into());
             }
             // (passed over while it was read: not decoded)
             match read_while(path, 200 << 20, live).filter(|_| live()).and_then(|b| crate::thumbs::decode(&b)) {
                 Some(img) => {
                     let natural = (img.width(), img.height());
-                    let facts = vec![("Size".into(), format!("{} × {}", img.width(), img.height()))];
+                    let facts = vec![(tr("Size").into(), format!("{} × {}", img.width(), img.height()))];
                     // (all of it: zoomed to its own pixels, they are there)
                     let (w, h, rgba) = rgba_at(img, BIG);
                     Raw::Picture { w, h, rgba, facts, natural }
                 }
-                None => Raw::Nothing("This picture can't be read".into()),
+                None => Raw::Nothing(tr("This picture can't be read").into()),
             }
         }
         Kind::Video => {
@@ -306,9 +307,9 @@ pub fn read(e: &Entry, hidden: bool, live: &dyn Fn() -> bool) -> Raw {
             match frame_while(&mut c, &tmp, live) {
                 Some(img) => {
                     let (w, h, rgba) = rgba(img);
-                    Raw::Picture { w, h, rgba, natural: (w, h), facts: pages.map(|p| vec![("Pages".to_string(), if p == "1" { "1 page".to_string() } else { format!("{p} pages") })]).unwrap_or_default() }
+                    Raw::Picture { w, h, rgba, natural: (w, h), facts: pages.map(|p| vec![(tr("Pages").to_string(), if p == "1" { tr("1 page").to_string() } else { trf("{} pages", &[&p]) })]).unwrap_or_default() }
                 }
-                None => Raw::Nothing("This PDF can't be read".into()),
+                None => Raw::Nothing(tr("This PDF can't be read").into()),
             }
         }
         _ => {
@@ -317,7 +318,7 @@ pub fn read(e: &Entry, hidden: bool, live: &dyn Fn() -> bool) -> Raw {
             let mut buf = Vec::new();
             let read = std::fs::File::open(path).and_then(|f| f.take(TEXT as u64 + 1).read_to_end(&mut buf));
             if read.is_err() {
-                return Raw::Nothing("This can't be read".into());
+                return Raw::Nothing(tr("This can't be read").into());
             }
             let cut = buf.len() > TEXT;
             buf.truncate(TEXT);
