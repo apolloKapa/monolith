@@ -306,17 +306,17 @@ where
             continue;
         }
         let e = g.eased();
-        let k = 1.0 - 0.08 * e;
+        let (k, fade) = g.look(e);
         // (from how see-through it was shown last: one half faded in came back whole (#591))
-        let alpha = (1.0 - e) as f32 * pic.alpha;
+        let alpha = fade * pic.alpha;
         g.commit.increment();
         let corner = (g.at - output_geo.loc).to_physical_precise_round(scale);
-        // (shrinking a little about its middle as shown; on a zoomed canvas it was shown smaller
-        // about its corner: the two as one scale about one point)
+        // (shrinking a little about its middle as shown, or minimised into the bar's point; on a
+        // zoomed canvas it was shown smaller about its corner: the two as one scale about one point)
         let z = g.zoom;
         let kk = z * k;
-        let mid = (g.size.w as f64 / 2.0, g.size.h as f64 / 2.0);
-        let anchor = if (1.0 - kk).abs() > 1e-6 { (z * mid.0 * (1.0 - k) / (1.0 - kk), z * mid.1 * (1.0 - k) / (1.0 - kk)) } else { (0.0, 0.0) };
+        let fixed = g.to.map_or((z * g.size.w as f64 / 2.0, z * g.size.h as f64 / 2.0), |t| (t.x, t.y));
+        let anchor = crate::ghost::about(fixed, k, z);
         let origin = ((g.at - output_geo.loc).to_f64() + Point::from(anchor)).to_physical(scale).to_i32_round();
         let k = kk;
         while g.ids.len() < pic.parts.len() + pic.deco.len() {

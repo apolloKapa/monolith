@@ -62,21 +62,53 @@ pub struct Ghost {
     pub pic: Box<dyn Any>,
     pub ids: Vec<Id>,
     pub commit: CommitCounter,
+    /// minimised, not closed: the point it shrinks into (the bar), from its box's corner; the
+    /// window it is and how far along it already was (brought back half way and put away again)
+    pub to: Option<Point<f64, Logical>>,
+    pub win: Option<u64>,
+    pub from: f64,
 }
 
 impl Ghost {
     /// how far it is, 0 to 1 (eased): it shrinks to 92 % and fades out
     pub fn eased(&self) -> f64 {
         let t = (self.start.elapsed().as_secs_f64() * 1000.0 / self.ms.max(1.0)).min(1.0);
-        match self.ease {
+        let e = match self.ease {
             crate::wm::Ease::Spring(_) => 1.0 - (1.0 - t).powi(3),
             e => crate::wm::curve_at(e, t),
+        };
+        self.from + (1.0 - self.from) * e
+    }
+
+    /// how big (of its size) and how see-through it's drawn at `e`
+    pub fn look(&self, e: f64) -> (f64, f32) {
+        match self.to {
+            Some(_) => min_look(e),
+            None => (1.0 - 0.08 * e, (1.0 - e) as f32),
         }
     }
 
     pub fn done(&self) -> bool {
         self.start.elapsed().as_secs_f64() * 1000.0 >= self.ms
     }
+}
+
+/// how small a minimised window gets by the time it's at the bar
+pub const MIN_K: f64 = 0.15;
+
+/// a window minimised (or brought back) `p` of the way to the bar (0: in its place, 1: there):
+/// its scale and how see-through. It shrinks all the way and fades mostly at the end
+pub fn min_look(p: f64) -> (f64, f32) {
+    let k = 1.0 - (1.0 - MIN_K) * p;
+    let q = p.clamp(0.0, 1.0);
+    (k, (1.0 - q * q) as f32)
+}
+
+/// the point to scale a picture about (from its corner), so scaled by `k` on top of a canvas
+/// zoom `z` (about the corner) the point `t` (from the corner, as shown) stays put
+pub fn about(t: (f64, f64), k: f64, z: f64) -> (f64, f64) {
+    let kk = z * k;
+    if (1.0 - kk).abs() > 1e-6 { (t.0 * (1.0 - k) / (1.0 - kk), t.1 * (1.0 - k) / (1.0 - kk)) } else { (0.0, 0.0) }
 }
 
 /// a screen's ghosts
@@ -143,5 +175,44 @@ impl<R: Renderer> RenderElement<R> for GhostElement<R> {
         opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), R::Error> {
         frame.render_texture_from_to(&self.tex, src, dst, damage, opaque_regions, self.transform, self.alpha)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn min_look_shrinks_and_fades_to_the_bar() {
+        assert_eq!(min_look(0.0), (1.0, 1.0));
+        let (k, a) = min_look(1.0);
+        assert!((k - MIN_K).abs() < 1e-9 && a == 0.0);
+        // (smaller and fainter all the way, still fairly seen half way)
+        let mut last = (2.0, 2.0f32);
+        for i in 0..=20 {
+            let (k, a) = min_look(i as f64 / 20.0);
+            assert!(k < last.0 && a <= last.1);
+            last = (k, a);
+        }
+        assert!(min_look(0.5).1 > 0.7);
+        // (a bouncy spring past its place: a touch bigger, never more than whole)
+        let (k, a) = min_look(-0.05);
+        assert!(k > 1.0 && a == 1.0);
+    }
+
+    #[test]
+    fn about_keeps_the_target_put() {
+        // (scaled by k about the anchor, then by z about the corner: the target point maps onto itself)
+        for (t, k, z) in [((300.0, 900.0), 0.4, 1.0), ((-50.0, 1200.0), 0.15, 1.0), ((120.0, 40.0), 0.6, 0.5)] {
+            let a = about(t, k, z);
+            let kk = z * k;
+            // (the point t/z of the picture, unzoomed, lands at a + (t/z - a)·kk... shown as z·x
+            // at rest: the shown target t is where the picture's point t/z lands now)
+            let x = (t.0 / z, t.1 / z);
+            let at = (a.0 + (x.0 - a.0) * kk, a.1 + (x.1 - a.1) * kk);
+            let want = (t.0 + (x.0 * z - t.0) * k, t.1 + (x.1 * z - t.1) * k);
+            assert!((at.0 - want.0).abs() < 1e-9 && (at.1 - want.1).abs() < 1e-9, "{t:?} {k} {z}: {at:?} vs {want:?}");
+        }
+        assert_eq!(about((10.0, 10.0), 1.0, 1.0), (0.0, 0.0));
     }
 }

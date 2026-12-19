@@ -15315,8 +15315,9 @@ impl App {
         // (reason 0: only its popup goes, the notification lives on in the list; nothing said)
         if let (Some(b), true) = (&self.bus, reason != 0) { notify::closed(b, id, reason); }
         // (it slides off first, then it's let go of: draw_popups)
-        // (one never drawn has nothing to slide: gone at once)
-        let slides = self.popups.as_ref().is_some_and(|p| p.configured) && draw::anim_speed() > 0.0 && notify::leave(id);
+        // (one never drawn has nothing to slide: gone at once. The surface waiting for its new
+        // size doesn't count: one going right then vanished and the rest jumped up)
+        let slides = self.popups.is_some() && draw::anim_speed() > 0.0 && notify::leave(id);
         if !slides { self.notes.retain(|n| n.id != id); notify::forget(id); }
         self.draw_popups();
     }

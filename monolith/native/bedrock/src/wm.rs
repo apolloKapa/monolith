@@ -325,6 +325,11 @@ pub struct Wm {
     pub pan_ws: Option<(String, usize)>,
     /// closed by a key (Super+Q): fading out first, then asked to close (and when it was asked)
     pub closing: HashMap<u64, (Instant, Option<Instant>)>,
+    /// minimise animations: the windows seen minimised, the point each went into (the bar),
+    /// and the ones being brought back from it (when, that point, how far out they were)
+    pub min_seen: std::collections::HashSet<u64>,
+    pub min_to: HashMap<u64, Point<f64, Logical>>,
+    pub restoring: HashMap<u64, (Instant, Point<f64, Logical>, f64)>,
     /// windows gone still fading (ghost.rs) till then
     pub ghosts_until: Option<Instant>,
     /// Super and the wheel: how far it's turned since the last step, and when, and over which
@@ -420,6 +425,9 @@ impl Wm {
             pan_track: Default::default(),
             pan_ws: None,
             closing: HashMap::new(),
+            min_seen: Default::default(),
+            min_to: HashMap::new(),
+            restoring: HashMap::new(),
             ghosts_until: None,
             wheel: (0.0, 0.0, None),
             wheel_on: 0,
@@ -561,7 +569,7 @@ impl Wm {
     pub fn animating(&self) -> bool {
         // (a window waiting for its first picture (or hidden before it drew) isn't moving yet: it
         // kept every screen drawing each frame till it showed (#392); its commit wakes the loop)
-        !self.anims.is_empty() || self.opening.values().any(|v| v.is_some()) || !self.sizing.is_empty() || !self.arriving.is_empty() || !self.fading.is_empty() || self.dragging.is_some() || self.pulled.is_some() || !self.closing.is_empty() || !self.pulse.is_empty() || self.ghosts_until.is_some_and(|t| Instant::now() < t)
+        !self.anims.is_empty() || self.opening.values().any(|v| v.is_some()) || !self.sizing.is_empty() || !self.arriving.is_empty() || !self.fading.is_empty() || self.dragging.is_some() || self.pulled.is_some() || !self.closing.is_empty() || !self.restoring.is_empty() || !self.pulse.is_empty() || self.ghosts_until.is_some_and(|t| Instant::now() < t)
             || self.screens.iter().any(|s| s.wss.iter().any(|w| w.view.is_some() || w.zoom_view.is_some() || w.fling.is_some()))
     }
 
@@ -935,6 +943,90 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.relayout();
     }
 
+    /// windows minimised or brought back since the last look (by a key, the taskbar, a title bar,
+    /// Show Desktop): one put away shrinks into the bar as a ghost of its last picture (ghost.rs),
+    /// one brought back grows out of the same point (window_fx). Before the layout unmaps them
+    fn min_watch(&mut self) {
+        let ids: Vec<u64> = self.wm.windows.keys().copied().collect();
+        for id in ids {
+            let min = self.wm.win(id).is_some_and(|x| x.minimized);
+            if min == self.wm.min_seen.contains(&id) {
+                continue;
+            }
+            let Some(w) = self.wm.windows.get(&id).cloned() else { continue };
+            if min {
+                self.wm.min_seen.insert(id);
+                // (half way back already: put away from there)
+                let from = self.wm.restoring.remove(&id).map_or(0.0, |(t0, _, p0)| p0 * (1.0 - Wm::eased_ms(t0, self.wm.open_ms, self.wm.open_ease)));
+                let Some(at) = self.space.element_location(&w) else { continue };
+                let size = SpaceElement::geometry(&w).size;
+                let Some(o) = self.space.outputs().find(|o| w.home().as_deref() == Some(o.name().as_str())).cloned() else { continue };
+                let to = self.min_target(&o, at, size);
+                self.wm.min_to.insert(id, to);
+                if self.wm.close_ms == 0 || self.wm.leaving.contains(&id) {
+                    continue;
+                }
+                let Some(pic) = w.decoration_state().last.take() else { continue };
+                let ms = self.wm.close_ms as f64;
+                crate::ghost::on(&o).0.borrow_mut().push(crate::ghost::Ghost {
+                    at,
+                    size,
+                    start: Instant::now(),
+                    ms,
+                    ease: self.wm.close_ease,
+                    zoom: self.window_zoom(&w),
+                    pic,
+                    ids: Vec::new(),
+                    commit: Default::default(),
+                    to: Some(to - at.to_f64()),
+                    win: Some(id),
+                    from: from.clamp(0.0, 1.0),
+                });
+                let until = Instant::now() + Duration::from_millis(ms as u64 + 50);
+                self.wm.ghosts_until = Some(self.wm.ghosts_until.map_or(until, |t| t.max(until)));
+            } else {
+                self.wm.min_seen.remove(&id);
+                // (still on its way into the bar: back out from where it got to)
+                let mut p0 = 1.0;
+                for o in self.space.outputs() {
+                    crate::ghost::on(o).0.borrow_mut().retain(|g| {
+                        if g.win != Some(id) || g.done() {
+                            return true;
+                        }
+                        p0 = g.eased();
+                        false
+                    });
+                }
+                if let (Some(to), true) = (self.wm.min_to.remove(&id), self.wm.open_ms > 0) {
+                    self.wm.restoring.insert(id, (Instant::now(), to, p0));
+                }
+            }
+        }
+    }
+
+    /// where a window minimised goes: the bar (the panel taking the most room off the window's
+    /// screen), at the window's middle along it; none: the screen's bottom edge
+    fn min_target(&self, o: &Output, at: Point<i32, Logical>, size: Size<i32, Logical>) -> Point<f64, Logical> {
+        let og = self.space.output_geometry(o).unwrap_or_default();
+        let mid = (at.x as f64 + size.w as f64 / 2.0, at.y as f64 + size.h as f64 / 2.0);
+        let map = smithay::desktop::layer_map_for_output(o);
+        let bar = map
+            .layers()
+            .filter_map(|l| match l.cached_state().exclusive_zone {
+                smithay::wayland::shell::wlr_layer::ExclusiveZone::Exclusive(n) if n > 0 => map.layer_geometry(l).map(|g| (n, g)),
+                _ => None,
+            })
+            .max_by_key(|(n, _)| *n)
+            .map(|(_, g)| g);
+        match bar {
+            Some(g) => {
+                let (x, y, w, h) = ((og.loc.x + g.loc.x) as f64, (og.loc.y + g.loc.y) as f64, g.size.w as f64, g.size.h as f64);
+                if w >= h { (mid.0.clamp(x, x + w), y + h / 2.0).into() } else { (x + w / 2.0, mid.1.clamp(y, y + h)).into() }
+            }
+            None => (mid.0.clamp(og.loc.x as f64, (og.loc.x + og.size.w) as f64), (og.loc.y + og.size.h) as f64).into(),
+        }
+    }
+
     /// a window gone (closed, or an X11 one unmapped)
     pub fn wm_remove(&mut self, w: &WindowElement) {
         let id = win_id(w);
@@ -957,6 +1049,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         pic,
                         ids: Vec::new(),
                         commit: Default::default(),
+                        to: None,
+                        win: None,
+                        from: 0.0,
                     });
                     self.wm.ghosts_until = Some(Instant::now() + Duration::from_millis(ms as u64 + 50));
                 }
@@ -1022,6 +1117,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// everything placed where the mode has it, now
     pub fn relayout(&mut self) {
         self.sync_screens();
+        self.min_watch();
         let mode = self.wm.mode;
         let desk = self.wm.desk.on;
         // (Desktop mode: maximised fills the free part of the screen, no gaps)
@@ -2281,6 +2377,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.wm.arriving.retain(|id, _| wins.contains_key(id));
         self.wm.pulse.retain(|id, _| wins.contains_key(id));
         self.wm.sending.retain(|id| wins.contains_key(id));
+        self.wm.min_seen.retain(|id| wins.contains_key(id));
+        self.wm.min_to.retain(|id, _| wins.contains_key(id));
+        self.wm.restoring.retain(|id, _| wins.contains_key(id));
         let ids: Vec<u64> = self.wm.windows.keys().copied().collect();
         for id in ids {
             let Some(w) = self.wm.windows.get(&id).cloned() else { continue };
@@ -2387,6 +2486,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // screen's fullscreen picture is the window alone, at its place, with no effects))
             if fx.is_none() && self.wm.anims.contains_key(&id) && self.wm.win(id).is_some_and(|x| x.fullscreen) {
                 fx = Some(Fx { sx: 1.0, sy: 1.0, alpha: 1.0, anchor: (0.0, 0.0).into() });
+            }
+            // (brought back after being minimised: growing out of the bar's point to its place)
+            if let Some((t0, to, p0)) = self.wm.restoring.get(&id).copied() {
+                match self.space.element_location(&w) {
+                    _ if Wm::over(t0, self.wm.open_ms, self.wm.open_ease) => {
+                        self.wm.restoring.remove(&id);
+                    }
+                    Some(loc) => {
+                        let p = p0 * (1.0 - Wm::eased_ms(t0, self.wm.open_ms, self.wm.open_ease));
+                        let (k, alpha) = crate::ghost::min_look(p);
+                        fx = Some(Fx { sx: k, sy: k, alpha: alpha * fx.map_or(1.0, |f| f.alpha), anchor: to - loc.to_f64() });
+                    }
+                    None => {}
+                }
             }
             // (Fade switching: coming up or going where it is)
             if let Some((t0, coming)) = self.wm.fading.get(&id).copied() {

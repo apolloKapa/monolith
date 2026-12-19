@@ -225,7 +225,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface)
             })
             .map(|inhibitor| inhibitor.is_active())
-            .unwrap_or(false);
+            .unwrap_or(false)
+            // (Monolith's own menus too: Settings asks while it records a shortcut's keys, and
+            // Bedrock ran the shortcut instead, so no key that had one could be picked)
+            || match keyboard.current_focus() {
+                Some(crate::focus::KeyboardFocusTarget::LayerSurface(l)) => self
+                    .seat
+                    .keyboard_shortcuts_inhibitor_for_surface(l.wl_surface())
+                    .is_some_and(|i| i.is_active()),
+                _ => false,
+            };
 
         let action = keyboard
             .input(self, keycode, state, serial, time, |data, modifiers, handle| {
