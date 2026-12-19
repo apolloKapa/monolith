@@ -8,7 +8,14 @@ one, add one, on niri, Hyprland, mango, DriftWM and Umbriel.
     keys.py remove KEY
     keys.py add KEY ACTION_JSON [--replace]
                                        {"type": "app", "cmd": "firefox"} | {"type": "monolith", "sub": "msg toggle launcher"}
-                                       | {"type": "window", "name": "close"} | {"type": "workspace", "n": 3}
+                                       | {"type": "window", "name": "close"} (or a niri action of WINDOW) | {"type": "workspace", "n": 3}
+    keys.py window-list                the desktop's own actions Settings offers (WINDOW), with the keys each has
+    keys.py old-list                   your shortcuts from before Monolith (the newest kept niri config), each with
+                                       "state": new, replace (takes the key from one of Monolith's) or skip
+    keys.py old-apply                  puts them into the keymap (a copy of it kept as *.before-old-keys first)
+    keys.py old-undo                   the keymap as it was before old-apply
+    keys.py reset                      Monolith's own shortcuts put back (yours kept as *.before-reset)
+    keys.py reset-undo                 the keymap as it was before reset
     keys.py hypr-apply                 stdin -> stdout: Hyprland's freshly made keybinds with your changes
                                        put back on (the installer runs it after an update)
 Every answer is JSON: {"ok": true} or {"ok": false, "error": "..."}.
@@ -58,7 +65,9 @@ def own_keymap(path):
                     os.path.join(MODULES or "", "..", "..", "config", "niri", "config", "keybinds.kdl")):
             if os.path.isfile(src):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
-                shutil.copyfile(src, path)
+                # (monolith by its full path, as the installer has it: see shipped_keymap)
+                text = open(src, encoding="utf-8").read().replace('spawn "monolith"', 'spawn "%s"' % MONOLITH)
+                open(path, "w", encoding="utf-8").write(text)
                 break
     return path
 
@@ -298,7 +307,7 @@ MONO = ["msg toggle launcher", "msg toggle system", "msg toggle settings", "msg 
         "msg toggle wallpaper", "msg toggle switcher", "msg toggle cheatsheet", "msg toggle wellbeing", "msg toggle power",
         "msg toggle autohide", "whiteboard", "whiteboard over", "lock", "screenshot", "screenshot --edit", "screenshot --full", "screenshot --full --edit",
         "zoom in", "zoom out", "zoom toggle", "brightness up", "brightness down", "desk maximize", "desk show", "appimages", "restart"]
-ACTIONS = {"close-window": "Close the window", "fullscreen-window": "Fullscreen", "maximize-column": "Maximise",
+ACTIONS = {"close-window": "Close the window", "center-column": "Centre the window", "switch-preset-column-width": "Next width", "fullscreen-window": "Fullscreen", "maximize-column": "Maximise",
            "toggle-window-floating": "Float or tile the window", "toggle-overview": "Overview", "quit": "Log out",
            "power-off-monitors": "Turn the screens off", "show-hotkey-overlay": "Show the keys",
            "consume-or-expel-window-left": "Pull a window into the column (left)",
@@ -549,6 +558,18 @@ def niri_find(lines, key):
     return None, None
 
 
+def turn_off(lines, key):
+    """A shortcut's keys taken away, the shortcut kept ("No keys" in Settings, given keys again
+    later): its line commented out with the off: mark. Whether it was there. (A shortcut whose keys
+    went to another, with Replace, was deleted: what it did was lost from the list)"""
+    i, _ = niri_find(lines, key)
+    if i is None:
+        return False
+    ind = re.match(r"^\s*", lines[i]).group(0)
+    lines[i] = ind + "// off: " + lines[i][len(ind):]
+    return True
+
+
 def app_cmd(cmd):
     """A command typed in: "monolith …" by the command's full path, as Monolith's own keys have
     it (a desktop started from a login manager often has no ~/.local/bin on its PATH, and the key
@@ -567,8 +588,26 @@ def niri_action(action):
         return "spawn " + " ".join('"%s"' % w for w in [MONOLITH] + action["sub"].split())
     if t == "workspace":
         return "focus-workspace %d" % int(action["n"])
+    name = action.get("name")
+    if name in WINDOW:
+        return name
     return {"close": "close-window", "fullscreen": "fullscreen-window", "maximize": "maximize-column",
-            "float": "toggle-window-floating", "overview": "toggle-overview"}.get(action.get("name"), None)
+            "float": "toggle-window-floating", "overview": "toggle-overview"}.get(name, None)
+
+
+# the desktop's own actions Settings can give keys to (Keyboard shortcuts → Add → Or a window
+# action), in niri's words: mango, DriftWM, Umbriel and Bedrock make theirs from the same keymap
+WINDOW = (["close-window", "fullscreen-window", "maximize-column", "toggle-window-floating", "toggle-overview",
+           "focus-column-left", "focus-column-right", "focus-window-up", "focus-window-down",
+           "move-column-left", "move-column-right", "move-window-up", "move-window-down",
+           "focus-workspace-down", "focus-workspace-up", "move-column-to-workspace-down", "move-column-to-workspace-up"]
+          + ["move-column-to-workspace %d" % n for n in range(1, 10)]
+          + ["focus-monitor-left", "focus-monitor-right", "move-column-to-monitor-left", "move-column-to-monitor-right",
+             "center-column", "switch-preset-column-width", "expand-column-to-available-width", "consume-or-expel-window-left",
+             "consume-or-expel-window-right", "toggle-column-tabbed-display", "switch-focus-between-floating-and-tiling",
+             "power-off-monitors", "show-hotkey-overlay", "quit"])
+# (Hyprland: only those it has a dispatcher for here, as hypr_action knows them)
+HYPR_WINDOW = {"close-window": "close", "fullscreen-window": "fullscreen", "maximize-column": "maximize", "toggle-window-floating": "float"}
 
 
 # ── Hyprland ──
@@ -775,6 +814,8 @@ def hypr_action(action, lua):
     if t == "workspace":
         n = int(action["n"])
         return ("hl.dsp.focus({ workspace = %d })" % n) if lua else "workspace, %d" % n
+    if action.get("name") in HYPR_WINDOW:
+        action = dict(action, name=HYPR_WINDOW[action["name"]])
     lua_map = {"close": "hl.dsp.window.close()", "fullscreen": 'hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })',
                "maximize": 'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })', "float": 'hl.dsp.window.float({ action = "toggle" })'}
     conf_map = {"close": "killactive,", "fullscreen": "fullscreen, 0", "maximize": "fullscreen, 1", "float": "togglefloating,"}
@@ -999,24 +1040,32 @@ def niri_config_items():
         except OSError:
             continue
         tag = "Your niri config (" + os.path.relpath(path, root) + ")"
-        for body in kdl_blocks(text, "binds"):
-            # (a brace inside a command's text, "echo ${HOME}", isn't the end of the shortcut)
-            body = re.sub(r'"(?:[^"\\]|\\.)*"', lambda q: q.group(0).replace("{", "\x01").replace("}", "\x02"), body)
-            for m in re.finditer(r'([A-Za-z0-9_+]+)((?:\s+[a-z-]+=(?:"[^"]*"|\S+))*)\s*\{([^{}]*)\}', body):
-                pk = parse_key(m.group(1))
-                if not pk:
-                    continue
-                act = " ".join(m.group(3).split()).rstrip(";").strip().replace("\x01", "{").replace("\x02", "}")
-                try:
-                    words = shlex.split(act.split(";")[0])
-                except ValueError:
-                    words = act.split()
-                if not words:
-                    continue
-                t = re.search(r'hotkey-overlay-title="([^"]*)"', m.group(2))
-                items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": tag,
-                              "title": t.group(1) if t else describe_niri(words), "action": act, "mine": True})
+        for pk, props, act, words in kdl_binds(text):
+            t = re.search(r'hotkey-overlay-title="([^"]*)"', props)
+            items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": tag,
+                          "title": t.group(1) if t else describe_niri(words), "action": act, "mine": True})
     return items
+
+
+def kdl_binds(text):
+    """Every shortcut in the binds blocks of a niri config's text: (keys, its options, what it
+    does, that in words)."""
+    found = []
+    for body in kdl_blocks(text, "binds"):
+        # (a brace inside a command's text, "echo ${HOME}", isn't the end of the shortcut)
+        body = re.sub(r'"(?:[^"\\]|\\.)*"', lambda q: q.group(0).replace("{", "\x01").replace("}", "\x02"), body)
+        for m in re.finditer(r'([A-Za-z0-9_+]+)((?:\s+[a-z-]+=(?:"[^"]*"|\S+))*)\s*\{([^{}]*)\}', body):
+            pk = parse_key(m.group(1))
+            if not pk:
+                continue
+            act = " ".join(m.group(3).split()).rstrip(";").strip().replace("\x01", "{").replace("\x02", "}")
+            try:
+                words = shlex.split(act.split(";")[0])
+            except ValueError:
+                words = act.split()
+            if words:
+                found.append((pk, m.group(2).replace("\x01", "{").replace("\x02", "}"), act, words))
+    return found
 
 
 def mango_config_items():
@@ -1052,6 +1101,256 @@ def mango_config_items():
             items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": tag,
                           "title": title, "action": act, "mine": True})
     return items
+
+
+def put_in_binds(lines, head, new):
+    """New shortcut lines put under a heading of their own in the binds block (after the ones
+    there already, if it's there), else at the block's end."""
+    if head in lines:
+        j = lines.index(head) + 1
+        while j < len(lines) and lines[j].strip() and not lines[j].strip().startswith("}"):
+            j += 1
+        lines[j:j] = new
+        return lines
+    # the end of the binds block
+    depth, end = 0, None
+    for i, l in enumerate(lines):
+        if re.match(r"^\s*binds\s*\{", l):
+            depth = 1
+            continue
+        if depth:
+            depth += l.count("{") - l.count("}")
+            if depth <= 0:
+                end = i
+                break
+    if end is None and WHOLE:
+        # (a config with no shortcuts of its own yet: a block for them, at its end)
+        return lines + ["", "binds {", head] + new + ["}", ""]
+    if end is None:
+        return "No binds block in the keybinds file"
+    lines[end:end] = ["", head] + new
+    return lines
+
+
+# ── your shortcuts from before Monolith ──
+# (the installer kept your niri config: ~/.config/niri_backup/backup_<date>, `monolith niri-config`
+# and NixOS's first login ~/.config/niri_backup/<date>, a merge of Monolith's keys into yours
+# ~/.config/niri.before-monolith-keys. Settings → Keyboard shortcuts → Use my old shortcuts puts
+# them back into the keymap)
+OLD_HEAD = "    // ── Your old shortcuts " + "─" * 41
+OLD_UNDO_SUFFIX = ".before-old-keys"
+# (Monolith's keys never given to an old one: you'd have no way to open the launcher, Settings or
+# to lock the screen)
+KEEP = re.compile(r"\bmonolith (msg toggle (launcher|settings)|lock)\b")
+
+
+def norm(act):
+    """What a shortcut does, written one way (quotes, spaces, monolith's full path left out)."""
+    try:
+        words = shlex.split(act.split(";")[0])
+    except ValueError:
+        words = act.split()
+    return " ".join("monolith" if w.endswith("/monolith") else w for w in words)
+
+
+def old_dirs():
+    """The kept copies of your niri config, newest first."""
+    dirs = glob.glob(os.path.join(CONF, "niri_backup", "*")) + [os.path.join(CONF, "niri.before-monolith-keys")]
+
+    def when(d):
+        m = re.search(r"(\d{8}_\d{6})", os.path.basename(d))
+        return m.group(1) if m else time.strftime("%Y%m%d_%H%M%S", time.localtime(os.path.getmtime(d)))
+    return sorted((d for d in dirs if os.path.isfile(os.path.join(d, "config.kdl"))), key=when, reverse=True)
+
+
+def old_files(path, seen):
+    """A kept config.kdl and the files it includes (inside the kept copy only)."""
+    real = os.path.realpath(path)
+    if real in seen or not os.path.isfile(real):
+        return []
+    seen.add(real)
+    try:
+        text = open(real, encoding="utf-8").read()
+    except OSError:
+        return []
+    got = [(path, text)]
+    for m in re.finditer(r'^\s*include\s+(?:[a-z-]+=\S+\s+)*"([^"]+)"', text, flags=re.M):
+        inc = os.path.expanduser(m.group(1))
+        if not os.path.isabs(inc):
+            got += old_files(os.path.join(os.path.dirname(path), inc), seen)
+    return got
+
+
+def old_binds(have):
+    """The newest kept config with shortcuts you don't have now: (its folder, its shortcuts as
+    `list` gives them, each with "state": new (its key is free), replace (one of Monolith's has
+    the key, the old one gets it), skip (Monolith's launcher, Settings or lock key, or a key in
+    your own config), and "line" (as it goes into the keymap))."""
+    live = [h for h in have if not h.get("off") and not h.get("free")]
+    for d in old_dirs():
+        olds, keys = [], set()
+        for path, text in old_files(os.path.join(d, "config.kdl"), set()):
+            for pk, props, act, words in kdl_binds(text):
+                key = "+".join(pk[0] + [pk[1]])
+                if key.lower() in keys:
+                    continue
+                keys.add(key.lower())
+                holder = next((h for h in live if same(h["key"], key)), None)
+                if holder and norm(holder["action"]) == norm(act):
+                    continue
+                # (your config is the keymap itself (WHOLE): only Monolith's keys in it give theirs up)
+                theirs = holder and (holder.get("mine") or (WHOLE and "monolith" not in norm(holder["action"])))
+                state = ("new" if not holder else "skip" if theirs or KEEP.search(norm(holder["action"])) else "replace")
+                t = re.search(r'hotkey-overlay-title="([^"]*)"', props)
+                olds.append({"key": key, "label": label(*pk), "section": "Your old shortcuts", "title": t.group(1) if t else describe_niri(words),
+                             "action": act, "from": path, "state": state, "held_by": holder["title"] if holder else "",
+                             "line": "    %s%s { %s; }" % (niri_key(*pk), props, act)})
+        if olds:
+            return d, olds
+    return "", []
+
+
+def old_summary(have):
+    """For Settings' row: how many old shortcuts can be put back, where from, whether Undo can."""
+    src, olds = old_binds(have)
+    return {"count": sum(o["state"] != "skip" for o in olds), "skip": sum(o["state"] == "skip" for o in olds),
+            "from": src.replace(HOME, "~", 1), "undo": not HYPR and os.path.isfile(NIRI_KEYS + OLD_UNDO_SUFFIX), "hyprland": HYPR,
+            "reset_undo": not HYPR and os.path.isfile(NIRI_KEYS + RESET_UNDO_SUFFIX)}
+
+
+def keys_ok():
+    """The keymap as it is now taken by the desktop (mango's and DriftWM's configs made from it
+    again): None, or what went wrong."""
+    if MANGO:
+        return None if mango_keys() else "mango's keys couldn't be made from that"
+    if TOMLWM:
+        err = drift_keys()
+        return TOMLWM[0] + " didn't accept that (" + err + ")" if err else None
+    return None if niri_valid() else "niri didn't accept that"
+
+
+def old_apply():
+    if HYPR:
+        out({"ok": False, "error": "Your old shortcuts are niri's: they can't be used on Hyprland"})
+    src, olds = old_binds(items())
+    todo = [o for o in olds if o["state"] != "skip"]
+    skipped = len(olds) - len(todo)
+    if not todo:
+        out({"ok": True, "added": 0, "replaced": 0, "skipped": skipped, "from": src})
+    before = open(NIRI_KEYS, encoding="utf-8").read()
+    undo = NIRI_KEYS + OLD_UNDO_SUFFIX
+    made = not os.path.exists(undo)
+    if made:
+        shutil.copyfile(NIRI_KEYS, undo)
+
+    def write(some):
+        lines = before.split("\n")
+        for o in some:
+            if o["state"] == "replace":
+                # (Monolith's shortcut keeps its place, with no keys: it can be given others)
+                turn_off(lines, o["key"])
+        res = put_in_binds(lines, OLD_HEAD, [o["line"] for o in some])
+        if isinstance(res, str):
+            return res
+        open(NIRI_KEYS, "w", encoding="utf-8").write("\n".join(res))
+        err = keys_ok()
+        if err:
+            open(NIRI_KEYS, "w", encoding="utf-8").write(before)
+        return err
+    err = write(todo)
+    if err and not MANGO and not TOMLWM:
+        # (one the desktop doesn't take, an option this niri doesn't know: the others still put back)
+        took = []
+        for o in todo:
+            if not write(took + [o]):
+                took.append(o)
+        skipped += len(todo) - len(took)
+        todo, err = took, (None if took else err)
+        if took:
+            write(took)
+    if err or not todo:
+        if made:
+            os.remove(undo)
+        out({"ok": False, "error": (err or "None of them could be used") + ", so nothing changed"})
+    out({"ok": True, "added": sum(o["state"] == "new" for o in todo), "replaced": sum(o["state"] == "replace" for o in todo),
+         "skipped": skipped, "from": src, "undo": undo})
+
+
+def shipped_keymap():
+    """Monolith's own keymap, as the installer puts it in place: `spawn "monolith"` by its full
+    path (niri's PATH often has no ~/.local/bin, and every Monolith key, Super+Z's launcher too,
+    did nothing in a copy of the shipped file). None when it isn't there."""
+    for src in (os.path.join(MODULES or "", "..", "niri-keybinds.kdl"),
+                os.path.join(MODULES or "", "..", "..", "config", "niri", "config", "keybinds.kdl")):
+        if MODULES and os.path.isfile(src):
+            text = open(src, encoding="utf-8").read()
+            return text.replace('spawn "monolith"', 'spawn "%s"' % MONOLITH)
+    return None
+
+
+def binds_span(lines):
+    """The first binds block of a config: (its first line, the line after its end), or None."""
+    depth, start = 0, None
+    for i, l in enumerate(lines):
+        bare = re.sub(r'"(?:[^"\\]|\\.)*"', '""', l).split("//", 1)[0]
+        if start is None:
+            if re.match(r"^\s*binds\s*\{", bare):
+                start, depth = i, bare.count("{") - bare.count("}")
+                if depth <= 0:
+                    return start, i + 1
+            continue
+        depth += bare.count("{") - bare.count("}")
+        if depth <= 0:
+            return start, i + 1
+    return None
+
+
+def reset():
+    """Monolith's shortcuts put back (a copy of yours kept as *.before-reset first). Your whole
+    niri config (WHOLE): only its binds block, your layout and the rest stay."""
+    if HYPR:
+        out({"ok": False, "error": "Resetting the shortcuts isn't available on Hyprland"})
+    text = shipped_keymap()
+    if text is None:
+        out({"ok": False, "error": "Monolith's own keymap isn't there (reinstall Monolith)"})
+    before = open(NIRI_KEYS, encoding="utf-8").read()
+    if WHOLE:
+        lines, new = before.split("\n"), text.split("\n")
+        span, got = binds_span(lines), binds_span(new)
+        if not got:
+            out({"ok": False, "error": "Monolith's own keymap has no binds block"})
+        block = new[got[0]:got[1]]
+        lines = lines[:span[0]] + block + lines[span[1]:] if span else lines + [""] + block
+        text = "\n".join(lines)
+    undo = NIRI_KEYS + RESET_UNDO_SUFFIX
+    shutil.copyfile(NIRI_KEYS, undo)
+    open(NIRI_KEYS, "w", encoding="utf-8").write(text)
+    err = keys_ok()
+    if err:
+        open(NIRI_KEYS, "w", encoding="utf-8").write(before)
+        os.remove(undo)
+        out({"ok": False, "error": err + ", so nothing changed"})
+    # (the old shortcuts' Undo meant the keymap before them: gone with the reset)
+    if os.path.exists(NIRI_KEYS + OLD_UNDO_SUFFIX):
+        os.remove(NIRI_KEYS + OLD_UNDO_SUFFIX)
+    out({"ok": True, "undo": undo})
+
+
+RESET_UNDO_SUFFIX = ".before-reset"
+
+
+def old_undo(suffix=OLD_UNDO_SUFFIX):
+    undo = NIRI_KEYS + suffix
+    if HYPR or not os.path.isfile(undo):
+        out({"ok": False, "error": "Nothing to undo"})
+    now = open(NIRI_KEYS, encoding="utf-8").read()
+    shutil.copyfile(undo, NIRI_KEYS)
+    err = keys_ok()
+    if err:
+        open(NIRI_KEYS, "w", encoding="utf-8").write(now)
+        out({"ok": False, "error": err + ", so nothing changed"})
+    os.remove(undo)
+    out({"ok": True})
 
 
 # ── commands ──
@@ -1102,7 +1401,12 @@ def main():
     cmd = a[0] if a else "list"
     if cmd == "list":
         try:
-            out({"ok": True, "compositor": "hyprland" if HYPR else "mango" if MANGO else "driftwm" if DRIFT else "umbriel" if UMB else "niri", "items": items()})
+            have = items()
+            try:
+                old = old_summary(have)
+            except Exception:  # noqa: BLE001 (the list still comes, without the old ones)
+                old = {"count": 0}
+            out({"ok": True, "compositor": "hyprland" if HYPR else "mango" if MANGO else "driftwm" if DRIFT else "umbriel" if UMB else "niri", "items": have, "old": old})
         except OSError as e:
             out({"ok": False, "error": "No keybinds file: " + str(e.filename), "items": []})
     if cmd == "monolith-list":
@@ -1113,6 +1417,14 @@ def main():
             have = []
         out({"ok": True, "items": [{"sub": sub, "title": t, "used": next((it["label"] for it in have if it["title"] == t and not it.get("off")), "")}
                                    for sub in MONO for t in [describe_cmd("monolith " + sub)]]})
+    if cmd == "window-list":
+        # the desktop's own actions, and the keys each has already (used) or none
+        try:
+            have = items()
+        except OSError:
+            have = []
+        out({"ok": True, "items": [{"name": n, "title": t, "used": next((it["label"] for it in have if it["title"] == t and not it.get("off")), "")}
+                                   for n in WINDOW if not HYPR or n in HYPR_WINDOW for t in [describe_niri(n.split())]]})
     if cmd == "hypr-apply":
         text = sys.stdin.read()
         _, mine, lua = hypr_paths()
@@ -1130,16 +1442,14 @@ def main():
             out({"ok": True})
         other = holder(new, skip=old)
         if HYPR:
-            hypr_change(([{"op": "remove", "key": other["key"]}] if other else []) + [{"op": "move", "key": old, "to": new}])
+            hypr_change(([{"op": "off", "key": other["key"]}] if other else []) + [{"op": "move", "key": old, "to": new}])
 
         def g(lines):
-            if other:
-                j, _ = niri_find(lines, other["key"])
-                if j is not None:
-                    del lines[j]
             i, m = niri_find(lines, old)
             if i is None or not m:
                 return "That key isn't in the keybinds file"
+            if other:
+                turn_off(lines, other["key"])
             line = lines[i]
             if off_n(old) is not None:
                 o = OFF.match(line)
@@ -1167,12 +1477,7 @@ def main():
             hypr_change([{"op": "off", "key": key}])
 
         def g(lines):
-            i, _ = niri_find(lines, key)
-            if i is None:
-                return "That key isn't in the keybinds file"
-            ind = re.match(r"^\s*", lines[i]).group(0)
-            lines[i] = ind + "// off: " + lines[i][len(ind):]
-            return lines
+            return lines if turn_off(lines, key) else "That key isn't in the keybinds file"
         niri_edit(g)
     if cmd == "add":
         key, action = a[1], json.loads(a[2])
@@ -1182,7 +1487,7 @@ def main():
         if typing_key(pk):
             out({"ok": False, "error": TYPING % label(*pk)})
         other = holder(key)
-        gone = [{"op": "remove", "key": other["key"]}] if other else []
+        gone = [{"op": "off", "key": other["key"]}] if other else []
         if HYPR:
             _, _, lua = hypr_paths()
             d = hypr_action(action, lua)
@@ -1197,36 +1502,20 @@ def main():
 
         def g(lines):
             if other:
-                j, _ = niri_find(lines, other["key"])
-                if j is not None:
-                    del lines[j]
-            line = "    %s { %s; }" % (niri_key(*pk), d)
-            head = "    // ── Added in Settings " + "─" * 41
-            if head in lines:
-                j = lines.index(head) + 1
-                while j < len(lines) and lines[j].strip() and not lines[j].strip().startswith("}"):
-                    j += 1
-                lines.insert(j, line)
-                return lines
-            # the end of the binds block
-            depth, end = 0, None
-            for i, l in enumerate(lines):
-                if re.match(r"^\s*binds\s*\{", l):
-                    depth = 1
-                    continue
-                if depth:
-                    depth += l.count("{") - l.count("}")
-                    if depth <= 0:
-                        end = i
-                        break
-            if end is None and WHOLE:
-                # (a config with no shortcuts of its own yet: a block for them, at its end)
-                return lines + ["", "binds {", head, line, "}", ""]
-            if end is None:
-                return "No binds block in the keybinds file"
-            lines[end:end] = ["", head, line]
-            return lines
+                turn_off(lines, other["key"])
+            return put_in_binds(lines, "    // ── Added in Settings " + "─" * 41, ["    %s { %s; }" % (niri_key(*pk), d)])
         niri_edit(g)
+    if cmd == "old-list":
+        src, olds = old_binds(items())
+        out({"ok": True, "from": src, "hyprland": HYPR, "items": olds})
+    if cmd == "old-apply":
+        old_apply()
+    if cmd == "old-undo":
+        old_undo()
+    if cmd == "reset":
+        reset()
+    if cmd == "reset-undo":
+        old_undo(RESET_UNDO_SUFFIX)
     out({"ok": False, "error": "unknown command"})
 
 

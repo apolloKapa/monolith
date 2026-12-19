@@ -3026,6 +3026,60 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             press(p, pm.as_deref_mut(), x + w - bw, mid, "Refresh", "refresh", false, hit, st, hits, s);
             return Some(48.0);
         }
+        // (Keyboard shortcuts: your keys from before Monolith (the niri config the installer kept),
+        // put back with a button, and taken out again with Undo)
+        "keys:old" => {
+            let o = crate::prefs::old_keys().lock().map(|o| o.clone()).unwrap_or_default();
+            let msg = crate::prefs::old_keys_msg().lock().map(|m| m.clone()).unwrap_or_default();
+            let (n, from, hypr) = (o["count"].as_u64().unwrap_or(0), o["from"].as_str().unwrap_or("").to_string(), o["hyprland"].as_bool() == Some(true));
+            let (text, accent) = (tones(p).3, tones(p).5);
+            let mut pm = pm;
+            if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &crate::i18n::tr("Your shortcuts from before Monolith"), (x + 6.0) * s, (y + 10.0) * s, 14.0 * s, text, 0); }
+            let t = if hypr { crate::i18n::trf("Your old shortcuts are niri's ({}), so they can't be used on Hyprland.", &[&from]) }
+                else if n > 0 { crate::i18n::trf("{} shortcuts from the niri config you had before ({}). Where Monolith uses the same keys, your old shortcut gets them (Monolith's keeps its place with no keys), except the launcher, Settings and lock keys.", &[&n.to_string(), &from]) }
+                else { String::new() };
+            let mut th = 26.0;
+            if !t.is_empty() { th += part(p, pm.as_deref_mut(), &format!("text:{t}"), x + 6.0, y + th, w - 12.0, s, st, hits).unwrap_or(0.0); }
+            if !msg.is_empty() {
+                let lines = wrap(p, &msg, 13.0 * s, (w - 12.0) * s);
+                if let Some(pm) = pm.as_deref_mut() { for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (x + 6.0) * s, (y + th + 9.0 + i as f32 * 18.0) * s, 13.0 * s, accent, 0); } }
+                th += lines.len() as f32 * 18.0;
+            }
+            let (use_it, undo) = (n > 0 && !hypr, o["undo"].as_bool() == Some(true));
+            if !use_it && !undo { return Some(th + 8.0); }
+            let mid = y + th + 30.0;
+            let mut bx = x + 6.0;
+            if use_it { bx += press(p, pm.as_deref_mut(), bx, mid, "Use my old shortcuts", "history", true, Hit::Set("keys:old", "use"), st, hits, s) + 8.0; }
+            if undo { press(p, pm.as_deref_mut(), bx, mid, "Undo", "undo", false, Hit::Set("keys:old", "undo"), st, hits, s); }
+            return Some(th + 56.0);
+        }
+        // (Keyboard shortcuts: Monolith's own shortcuts back, asked first; Undo after)
+        "keys:reset" => {
+            let o = crate::prefs::old_keys().lock().map(|o| o.clone()).unwrap_or_default();
+            let msg = crate::prefs::reset_keys_msg().lock().map(|m| m.clone()).unwrap_or_default();
+            let ask = crate::prefs::RESET_ASK.load(std::sync::atomic::Ordering::Relaxed);
+            let (text, accent) = (tones(p).3, tones(p).5);
+            let mut pm = pm;
+            if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &crate::i18n::tr("Reset to Monolith's shortcuts"), (x + 6.0) * s, (y + 10.0) * s, 14.0 * s, text, 0); }
+            let t = if ask { "Every shortcut you changed, added or took the keys from goes back to Monolith's own. Sure? (Undo can bring yours back.)" }
+                else { "Monolith's own shortcuts, as they came, in place of yours. A copy of yours is kept for Undo." };
+            let mut th = 26.0 + part(p, pm.as_deref_mut(), &format!("text:{}", crate::i18n::tr(t)), x + 6.0, y + 26.0, w - 12.0, s, st, hits).unwrap_or(0.0);
+            if !msg.is_empty() && !ask {
+                let lines = wrap(p, &msg, 13.0 * s, (w - 12.0) * s);
+                if let Some(pm) = pm.as_deref_mut() { for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (x + 6.0) * s, (y + th + 9.0 + i as f32 * 18.0) * s, 13.0 * s, accent, 0); } }
+                th += lines.len() as f32 * 18.0;
+            }
+            let mid = y + th + 30.0;
+            let mut bx = x + 6.0;
+            if ask {
+                bx += press(p, pm.as_deref_mut(), bx, mid, "Reset", "restart_alt", true, Hit::Set("keys:reset", "yes"), st, hits, s) + 8.0;
+                press(p, pm.as_deref_mut(), bx, mid, "Cancel", "close", false, Hit::Set("keys:reset", "no"), st, hits, s);
+            } else {
+                bx += press(p, pm.as_deref_mut(), bx, mid, "Reset to Monolith's shortcuts", "restart_alt", false, Hit::Set("keys:reset", "ask"), st, hits, s) + 8.0;
+                if o["reset_undo"].as_bool() == Some(true) { press(p, pm.as_deref_mut(), bx, mid, "Undo", "undo", false, Hit::Set("keys:reset", "undo"), st, hits, s); }
+            }
+            return Some(th + 56.0);
+        }
         // (General: you, at the top: your picture big in a ring, your name, and the picture's
         // buttons. It was a small row under Language)
         "general:me" => {

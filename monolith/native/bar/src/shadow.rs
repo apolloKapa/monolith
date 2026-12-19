@@ -195,6 +195,60 @@ pub fn paint_mask(out: &mut [u8], bw: u32, bh: u32, k: f32, p: f32, l: &Look, al
         }
         return;
     }
+    // (cells as big as the blur allows: four px under the usual softness, fewer under a sharper one,
+    // none under a sharp one (blurred across under 2.4 cells it no longer looked the same))
+    let cell = ((l.blur / 2.0 / 2.4).floor() as usize).clamp(1, 4);
+    if !l.hard && k == 1.0 && cell > 1 && p.fract() == 0.0 && out.len() >= gw * gh * 4 { paint_mask_soft(out, gw, gh, cell, p, l, alpha, m); return; }
+    paint_mask_fine(out, bw, bh, k, p, l, alpha, m);
+}
+
+/// a shape's soft shadow, a logical px a pixel (a widget's words, its digits): blurred `n` logical
+/// px a cell and stretched (a blur loses nothing by it), then cut by the shape's own pixels one at
+/// a time (no steps round it). Blurred a pixel a cell it took 13 ms a frame under a big lyrics
+/// widget, every frame its words moved
+#[allow(clippy::too_many_arguments)]
+fn paint_mask_soft(out: &mut [u8], gw: usize, gh: usize, n: usize, p: f32, l: &Look, alpha: f32, m: &Mask) {
+    let (cw, ch) = (gw.div_ceil(n) + 1, gh.div_ceil(n) + 1);
+    let mut cov = cover(m, cw, ch, n as f32, p);
+    soften(&mut cov, cw, ch, (l.blur / 2.0 / n as f32).max(0.3));
+    let a = (l.alpha * alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    // (strengths in 65535ths of `a`'s whole: the blur times GAIN, at most `a`)
+    let (scale, cap) = (GAIN * a * 65535.0, (a * 65535.0) as u32);
+    // (each pixel's middle between two cells' middles: which, and how far on, in 256ths)
+    let between = |x: usize| { let c = ((x as f32 + 0.5) / n as f32 - 0.5).max(0.0); (c as usize, (c.fract() * 256.0) as u32) };
+    let cols: Vec<(usize, u32)> = (0..gw).map(between).collect();
+    let under_at = |n: usize, d: f32, len: usize| -> Vec<Option<usize>> {
+        (0..n).map(|i| { let v = (i as f32 + 0.5 - p + d).floor(); (v >= 0.0 && v < len as f32).then_some(v as usize) }).collect()
+    };
+    let (ux, uy) = (under_at(gw, l.dx, m.w), under_at(gh, l.dy, m.h));
+    let lut: Vec<[u8; 4]> = (0..256u32).map(|v| [(l.rgb.2 as u32 * v / 255) as u8, (l.rgb.1 as u32 * v / 255) as u8, (l.rgb.0 as u32 * v / 255) as u8, v as u8]).collect();
+    let mut line = vec![0u32; cw];
+    for y in 0..gh {
+        let row = &mut out[y * gw * 4..(y + 1) * gw * 4];
+        let (j0, ty) = between(y);
+        let j0 = j0.min(ch - 1);
+        let j1 = (j0 + 1).min(ch - 1);
+        let (top, bot) = (&cov[j0 * cw..(j0 + 1) * cw], &cov[j1 * cw..(j1 + 1) * cw]);
+        let ty = ty as f32 / 256.0;
+        let mut any = false;
+        for ((o, t), b) in line.iter_mut().zip(top).zip(bot) { *o = ((t + (b - t) * ty) * scale).max(0.0) as u32; any |= *o != 0; }
+        // (most of a big widget's rows: far from any word, nothing)
+        if !any { row.fill(0); continue; }
+        let mrow = uy[y].map(|my| &m.a[my * m.w..(my + 1) * m.w]);
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let (i, t) = cols[x];
+            let (c0, c1) = (line[i.min(cw - 1)], line[(i + 1).min(cw - 1)]);
+            let c = ((c0 * (256 - t) + c1 * t) >> 8).min(cap);
+            let under = match (mrow, ux[x]) { (Some(r), Some(mx)) => r[mx] as u32, _ => 0 };
+            px.copy_from_slice(&lut[((c * (255 - under) + 32767) / 65535) as usize]);
+        }
+    }
+}
+
+/// the same, the blur worked out a cell (`k` logical px) at a time
+#[allow(clippy::too_many_arguments)]
+fn paint_mask_fine(out: &mut [u8], bw: u32, bh: u32, k: f32, p: f32, l: &Look, alpha: f32, m: &Mask) {
+    let (gw, gh) = (bw as usize, bh as usize);
     // (how much of each of its pixels the shape covers, where it casts: the look's distance on)
     let mut cov = cover(m, gw, gh, k, p);
     if !l.hard { soften(&mut cov, gw, gh, (l.blur / 2.0 / k).max(0.3)); }
@@ -1115,6 +1169,31 @@ mod hard_fast_test {
                 let got = out[(y * bw as usize + x) * 4 + 3] as i32;
                 assert!((want - got).abs() <= 2, "({x},{y}) d=({dx},{dy}): want {want} got {got}");
             } }
+        }
+    }
+}
+
+#[cfg(test)]
+mod soft_fast_test {
+    use super::*;
+    /// the soft shadow blurred four px a cell looks as the one blurred a px a cell did (8.0.6–8.0.9)
+    #[test]
+    fn soft_mask_shadow_matches_the_fine_one() {
+        let (w, h) = (400usize, 120usize);
+        // (a line of "words": blocks with gaps, and thin strokes)
+        let pic: Vec<u8> = (0..w * h).flat_map(|i| { let (x, y) = (i % w, i / w); let a = if (40..80).contains(&y) && x % 37 < 24 && x > 20 && x < 380 { if x % 5 == 0 { 140u8 } else { 255 } } else if y == 90 && x > 100 { 255 } else { 0 }; [a, a, a, a] }).collect();
+        let m = mask_of(&pic, w, h, 1);
+        for (blur, dx, dy, strength) in [(0.9 * 22.0, 0.0, 6.0, 0.55), (2.0 * 22.0, 3.0, 9.0, 0.44), (0.5 * 22.0, 0.0, 4.0, 0.55), (0.3 * 22.0, 0.0, 2.0, 0.55)] {
+            let l = Look { rgb: (0, 0, 0), alpha: strength, blur, dx, dy, hard: false };
+            let p = pad(&l);
+            let (bw, bh) = ((w as f32 + 2.0 * p) as u32, (h as f32 + 2.0 * p) as u32);
+            let (mut fast, mut fine) = (vec![0u8; (bw * bh * 4) as usize], vec![0u8; (bw * bh * 4) as usize]);
+            paint_mask(&mut fast, bw, bh, 1.0, p, &l, 1.0, &m);
+            paint_mask_fine(&mut fine, bw, bh, 1.0, p, &l, 1.0, &m);
+            let (mut worst, mut sum) = (0i32, 0i64);
+            for (a, b) in fast.chunks_exact(4).zip(fine.chunks_exact(4)) { let d = (a[3] as i32 - b[3] as i32).abs(); worst = worst.max(d); sum += d as i64; }
+            let mean = sum as f64 / (bw * bh) as f64;
+            assert!(worst <= 12 && mean < 1.0, "blur {blur}: worst {worst}/255, mean {mean:.2}");
         }
     }
 }

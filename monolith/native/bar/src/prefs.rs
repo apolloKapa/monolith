@@ -627,6 +627,23 @@ fn mono_list() -> &'static [(String, String)] {
         .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["items"].as_array().cloned()).unwrap_or_default()
         .iter().filter_map(|i| Some((i["sub"].as_str()?.to_string(), i["title"].as_str()?.to_string()))).collect())
 }
+/// the desktop's own actions (scripts/keys.py window-list: close the window, fullscreen, workspaces…):
+/// niri's word for each, its name; read once (none on a desktop without them)
+fn win_list() -> &'static [(String, String)] {
+    static M: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    M.get_or_init(|| crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg("window-list").stderr(std::process::Stdio::null()).output().ok())
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["items"].as_array().cloned()).unwrap_or_default()
+        .iter().filter_map(|i| Some((i["name"].as_str()?.to_string(), i["title"].as_str()?.to_string()))).collect())
+}
+/// their dropdown, as Monolith's (picked: bind_mono holds "win:" and the action)
+fn win_opts(items: &[Value]) -> &'static [(Lit, &'static str)] {
+    let mut l = vec![(String::new(), "None".to_string())];
+    for (name, title) in win_list() {
+        let used = items.iter().any(|it| it["title"].as_str() == Some(title.as_str()) && it["off"].as_bool() != Some(true));
+        l.push((name.clone(), if used { format!("{title}  ·  used") } else { title.clone() }));
+    }
+    intern_opts(l)
+}
 /// the dropdown of them: "used" beside one that has keys already (the shortcuts as listed now)
 fn mono_opts(items: &[Value]) -> &'static [(Lit, &'static str)] {
     let mut l = vec![(String::new(), "None: an app or a command".to_string())];
@@ -638,10 +655,19 @@ fn mono_opts(items: &[Value]) -> &'static [(Lit, &'static str)] {
 }
 
 fn keys_load(tab: &str) {
-    let items = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg("list").stderr(std::process::Stdio::null()).output().ok())
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
+    let v = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg("list").stderr(std::process::Stdio::null()).output().ok())
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or_default();
+    *old_keys().lock().unwrap_or_else(|e| e.into_inner()) = v["old"].clone();
+    let items = v["items"].as_array().cloned().unwrap_or_default();
     *keys().lock().unwrap_or_else(|e| e.into_inner()) = (tab.to_string(), items);
 }
+/// your shortcuts from before Monolith (keys.py list's "old": how many can be put back, from
+/// where, whether Undo can), and what the last Use or Undo said
+pub fn old_keys() -> &'static Mutex<Value> { static O: OnceLock<Mutex<Value>> = OnceLock::new(); O.get_or_init(|| Mutex::new(Value::Null)) }
+/// Reset to Monolith's shortcuts: asked once (Reset, Cancel), and what the last reset or its Undo said
+pub static RESET_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn reset_keys_msg() -> &'static Mutex<String> { static O: OnceLock<Mutex<String>> = OnceLock::new(); O.get_or_init(|| Mutex::new(String::new())) }
+pub fn old_keys_msg() -> &'static Mutex<String> { static O: OnceLock<Mutex<String>> = OnceLock::new(); O.get_or_init(|| Mutex::new(String::new())) }
 
 /// a tab of the shortcuts: the section it shows ("" every one, "-" the ones in no other)
 fn keys_section(tab: &str) -> &'static str {
@@ -903,7 +929,19 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             out.push(intern_row(Row { page: "Keybinds", key: "bind-cmd", def: Lit::S(""), icon: "add", title: "Add a shortcut", desc: "An app (type its name and pick it) or a command", ctl: Ctl::FieldBtn { placeholder: "Type an app's name, or a command", label: if all { "Fewer" } else { "All apps" }, icon: "apps" }, show: Show::Always }));
             out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("bind:apps"), show: Show::Always }));
             out.push(intern_row(Row { page: "Keybinds", key: "bind-mono", def: Lit::S(""), icon: "dashboard", title: "Or one of Monolith's", desc: "Monolith's own shortcuts (\"used\": it has keys already)", ctl: Ctl::Choice(mono_opts(&k.1)), show: Show::Always }));
+            if !win_list().is_empty() {
+                out.push(intern_row(Row { page: "Keybinds", key: "bind-win", def: Lit::S(""), icon: "select_window", title: "Or a window action", desc: "The desktop's own: close the window, fullscreen, float, workspaces… (\"used\": it has keys already)", ctl: Ctl::Choice(win_opts(&k.1)), show: Show::Always }));
+            }
             out.push(intern_row(Row { page: "Keybinds", key: "bind-add", def: Lit::S(""), icon: "add_circle", title: "Its keys", desc: "Click, then press the keys (with Super, Ctrl, Alt or Shift)", ctl: Ctl::Keybind, show: Show::Always }));
+            // (your keys from before Monolith, kept by the installer: put back with a button)
+            let o = old_keys().lock().map(|o| o.clone()).unwrap_or_default();
+            if o["count"].as_u64().unwrap_or(0) > 0 || o["undo"].as_bool() == Some(true) || !old_keys_msg().lock().map(|m| m.is_empty()).unwrap_or(true) {
+                out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("keys:old"), show: Show::Always }));
+            }
+            // (Monolith's own shortcuts back, after a confirm; not on Hyprland)
+            if o["hyprland"].as_bool() != Some(true) {
+                out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("keys:reset"), show: Show::Always }));
+            }
         }
         // (switching the keyboard's language: a keyboard option, not a shortcut, set here too. First
         // in the list: at its end it sat under every shortcut, and only a few exact words found it)
@@ -1489,7 +1527,12 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     }
     if let Some(n) = r.key.strip_prefix("underscan:") { return num(underscan().lock().unwrap_or_else(|e| e.into_inner())["outputs"][n]["pct"].as_f64().unwrap_or(0.0)); }
     if r.key == "bind-cmd" { return Value::String(bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clone()); }
-    if r.key == "bind-mono" { return Value::String(bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clone()); }
+    if r.key == "bind-mono" || r.key == "bind-win" {
+        // (one string for both: a window action is "win:" and its name)
+        let m = bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let win = m.strip_prefix("win:");
+        return Value::String(if r.key == "bind-win" { win.unwrap_or("").to_string() } else if win.is_some() { String::new() } else { m });
+    }
     if r.key.starts_with("startup:") { return true.into(); }
     if r.key == "startup-add" { return Value::String(String::new()); }
     if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
@@ -3473,7 +3516,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             Ctl::Toggle => 52.0,
             Ctl::Number { .. } => was_w.unwrap_or(300.0),
             // (Monolith's shortcuts: long names, and "used" after them)
-            Ctl::Choice(_) if r.key == "bind-mono" => 370.0,
+            Ctl::Choice(_) if r.key == "bind-mono" || r.key == "bind-win" => 370.0,
             Ctl::Choice(o) => was_w.unwrap_or(if seg { segmented_w(p, o, s) } else { 240.0 }),
             Ctl::DynChoice(_) => if r.key.starts_with("menuown:") { 196.0 } else { was_w.unwrap_or(240.0) },
             Ctl::Field { .. } => was_w.unwrap_or(240.0) + if r.key == "general.avatar" { 50.0 + 46.0 } else { 0.0 },

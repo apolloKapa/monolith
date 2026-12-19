@@ -12114,8 +12114,9 @@ impl App {
                 self.draw_settings();
                 return;
             }
-            prefs::Do::Write("bind-mono", value) => {
+            prefs::Do::Write(k @ ("bind-mono" | "bind-win"), value) => {
                 let v = value.as_str().unwrap_or("").to_string();
+                let v = if k == "bind-win" && !v.is_empty() { format!("win:{v}") } else { v };
                 if !v.is_empty() { prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clear(); }
                 let picked = !v.is_empty();
                 *prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()) = v;
@@ -12145,7 +12146,8 @@ impl App {
                     let cmd = prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let mono = prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clone();
                     if cmd.is_empty() && mono.is_empty() { self.bind_said(key, &keys, "Pick an app, type a command or pick one of Monolith's first (the rows above)".into(), false); return; }
-                    let what = if !mono.is_empty() { serde_json::json!({ "type": "monolith", "sub": mono }) } else { serde_json::json!({ "type": "app", "cmd": cmd }) };
+                    let what = if let Some(w) = mono.strip_prefix("win:") { serde_json::json!({ "type": "window", "name": w }) }
+                        else if !mono.is_empty() { serde_json::json!({ "type": "monolith", "sub": mono }) } else { serde_json::json!({ "type": "app", "cmd": cmd }) };
                     vec!["add".into(), keys.clone(), what.to_string()]
                 } else { vec!["change".into(), key[5..].to_string(), keys.clone()] };
                 if replace { args.push("--replace".into()); }
@@ -12297,6 +12299,41 @@ impl App {
                 // (General → Your picture's +: an image chosen in the file dialog, on a thread)
                 // (Default apps' Refresh: the apps' list of what they open brought up to date, then
                 // the page read again)
+                // (Keyboard shortcuts: your old keys put back (keys.py old-apply), or taken out again
+                // (old-undo); what happened said on the row, the list read again)
+                // (Keyboard shortcuts: Reset to Monolith's: asked first, then keys.py reset (or
+                // reset-undo); what happened said on the row, the list read again)
+                if key == "keys:reset" {
+                    let v = value.as_str().unwrap_or("");
+                    prefs::RESET_ASK.store(v == "ask", std::sync::atomic::Ordering::Relaxed);
+                    if v == "yes" || v == "undo" {
+                        let r: serde_json::Value = makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg(if v == "undo" { "reset-undo" } else { "reset" }).stderr(std::process::Stdio::null()).output().ok())
+                            .and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
+                        let msg = if r["ok"].as_bool() != Some(true) { r["error"].as_str().map(|e| crate::i18n::tr(e).to_string()).unwrap_or_else(|| crate::i18n::tr("That didn't work").to_string()) }
+                            else if v == "undo" { crate::i18n::tr("Your shortcuts are back as they were before").to_string() }
+                            else { crate::i18n::tr("Monolith's shortcuts are back").to_string() };
+                        if r["ok"].as_bool() == Some(true) && umbriel::bedrock() { profiles::bedrock_rekey(); }
+                        *prefs::reset_keys_msg().lock().unwrap_or_else(|e| e.into_inner()) = msg;
+                        prefs::old_keys_msg().lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    }
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
+                if key == "keys:old" {
+                    let undo = value.as_str() == Some("undo");
+                    let v: serde_json::Value = makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg(if undo { "old-undo" } else { "old-apply" }).stderr(std::process::Stdio::null()).output().ok())
+                        .and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
+                    let n = |k: &str| v[k].as_u64().unwrap_or(0).to_string();
+                    let msg = if v["ok"].as_bool() != Some(true) { v["error"].as_str().map(|e| crate::i18n::tr(e).to_string()).unwrap_or_else(|| crate::i18n::tr("That didn't work").to_string()) }
+                        else if undo { crate::i18n::tr("Your shortcuts are back as they were before").to_string() }
+                        else { crate::i18n::trf("{} added, {} replaced, {} left as they are", &[&n("added"), &n("replaced"), &n("skipped")]) };
+                    if v["ok"].as_bool() == Some(true) && umbriel::bedrock() { profiles::bedrock_rekey(); }
+                    *prefs::old_keys_msg().lock().unwrap_or_else(|e| e.into_inner()) = msg;
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
                 if key == "defapps:refresh" {
                     let apps = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share/applications");
                     if apps.is_dir() { let _ = std::process::Command::new("update-desktop-database").arg(&apps).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); }

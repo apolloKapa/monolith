@@ -5,11 +5,23 @@
 NIRI_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/niri"
 
 backup_niri_config() {
-    [ -d "$NIRI_DIR" ] && [ -n "$(ls -A "$NIRI_DIR" 2>/dev/null)" ] || return 0
-    local dest="${NIRI_DIR}_backup/backup_$(date +%Y%m%d_%H%M%S)"
-    mkdir -p "$dest"
-    cp -a "$NIRI_DIR/." "$dest/"
-    echo -e "  ${C_CYAN}niri:${RESET} old config backed up to $dest"
+    local dest="${NIRI_DIR}_backup/backup_$(date +%Y%m%d_%H%M%S)" f
+    if [ -d "$NIRI_DIR" ] && [ -n "$(ls -A "$NIRI_DIR" 2>/dev/null)" ]; then
+        mkdir -p "$dest"
+        cp -a "$NIRI_DIR/." "$dest/"
+        echo -e "  ${C_CYAN}niri:${RESET} old config (your keys too) backed up to $dest"
+        return 0
+    fi
+    # (none in ~/.config/niri: the keys niri had came from another config (NIRI_CONFIG, the
+    # system's), or were niri's own defaults. Those kept too, so "where are my old keys" has an
+    # answer; nothing was saved before)
+    for f in "${NIRI_CONFIG:-}" /etc/niri/config.kdl /usr/share/doc/niri/default-config.kdl \
+             /usr/share/niri/default-config.kdl /usr/local/share/doc/niri/default-config.kdl; do
+        [ -n "$f" ] && [ -f "$f" ] || continue
+        mkdir -p "$dest" && cp "$f" "$dest/config.kdl" || return 0
+        echo -e "  ${C_CYAN}niri:${RESET} the keys niri used before ($f) kept in $dest/config.kdl"
+        return 0
+    done
 }
 
 # outputs as JSON from the running niri, or nothing when niri isn't running (e.g. from a TTY)
