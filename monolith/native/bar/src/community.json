@@ -1,0 +1,898 @@
+{
+  "theme.mode": [
+    "dark",
+    "light"
+  ],
+  "theme.style": [
+    "aero",
+    "aqua",
+    "christmas",
+    "concrete",
+    "cyberpunk",
+    "doodle",
+    "fjord",
+    "fluid",
+    "industrial",
+    "liquid",
+    "luxe",
+    "material",
+    "paper",
+    "terminal"
+  ],
+  "theme.palette": [
+    "",
+    "style",
+    "wallpaper",
+    "Alexandrite",
+    "Amber",
+    "Amethyst",
+    "Ametrine",
+    "Andromeda",
+    "Aquamarine",
+    "Aventurine",
+    "Ayu Dark",
+    "Ayu Mirage",
+    "Benitoite",
+    "Beryl",
+    "Blood Moon",
+    "Bloodstone",
+    "Blueprint",
+    "Bronze",
+    "CRT Amber",
+    "Carbonfox",
+    "Carnelian",
+    "Charoite",
+    "Chrysocolla",
+    "Cinema",
+    "Cinnabar",
+    "Citrine",
+    "Cobalt2",
+    "Copper",
+    "Coral",
+    "Crimson",
+    "Cyberpunk",
+    "Darkroom",
+    "Dracula",
+    "DustFox",
+    "E-Ink",
+    "Ember",
+    "Emerald",
+    "Espresso",
+    "Everforest",
+    "Film",
+    "Flexoki Dark",
+    "Flexoki Light",
+    "Frappe",
+    "Garnet",
+    "GitHub Dark",
+    "GitHub Light",
+    "Gruvbox",
+    "Heliodor",
+    "Hematite",
+    "Horizon",
+    "Iolite",
+    "Jade",
+    "Jasper",
+    "Kanagawa Dragon",
+    "Kanagawa",
+    "Kodachrome",
+    "Kunzite",
+    "Lapis",
+    "Larimar",
+    "Latte",
+    "Macchiato",
+    "Malachite",
+    "Mariana",
+    "Material Darker",
+    "Material Ocean",
+    "Matugen",
+    "Minimalist",
+    "Mocha",
+    "Monokai",
+    "Moonstone",
+    "Morganite",
+    "Night Owl",
+    "Nord",
+    "OLED Ember",
+    "OLED Mint",
+    "OLED Violet",
+    "OLED",
+    "Obsidian",
+    "One Dark",
+    "Onyx",
+    "Opal",
+    "Oxblood",
+    "Palenight",
+    "Panda",
+    "PaperColor Light",
+    "Pearl",
+    "Peridot",
+    "Phosphor",
+    "Platinum",
+    "Poimandres",
+    "Polaroid",
+    "Pyrite",
+    "Quartz",
+    "Red Noir",
+    "Rhodochrosite",
+    "Rhodonite",
+    "Rose Pine Dawn",
+    "Rose Pine Moon",
+    "Rose Pine",
+    "Rouge",
+    "Ruby",
+    "Sapphire",
+    "Scarlet",
+    "Sepia",
+    "Shades of Purple",
+    "Silver Screen",
+    "Solarized",
+    "Sphene",
+    "Spinel",
+    "Sugilite",
+    "Sunburst",
+    "Sunstone",
+    "SynthWave '84",
+    "Tanzanite",
+    "Technicolor",
+    "Titanium",
+    "Tokyo Storm",
+    "Tokyo",
+    "Topaz",
+    "Tourmaline",
+    "Turquoise",
+    "Twilight Dark",
+    "Twilight Light",
+    "Twilight",
+    "VHS",
+    "Vesper",
+    "Zircon"
+  ],
+  "theme.radius": [
+    0,
+    40
+  ],
+  "theme.panelOpacity": [
+    0.35,
+    1
+  ],
+  "theme.blur": true,
+  "theme.shadow": true,
+  "theme.continuousCorners": true,
+  "theme.wavyLines": true,
+  "theme.animations": true,
+  "bar.height": [
+    24,
+    80
+  ],
+  "bar.style": [
+    "solid",
+    "island",
+    "frame",
+    "floating"
+  ],
+  "bar.position": [
+    "top",
+    "bottom",
+    "left",
+    "right"
+  ],
+  "bar.opacity": [
+    0.35,
+    1
+  ],
+  "dock.size": [
+    24,
+    96
+  ],
+  "dock.spacing": [
+    0,
+    32
+  ],
+  "dock.radius": [
+    0,
+    48
+  ],
+  "dock.opacity": [
+    0.35,
+    1
+  ],
+  "dock.position": [
+    "top",
+    "bottom",
+    "left",
+    "right"
+  ],
+  "dock.border": true,
+  "dock.enabled": true,
+  "dock.dots": true,
+  "dock.margin": [
+    0,
+    80
+  ],
+  "bar.frameWidth": [
+    0,
+    40
+  ],
+  "bar.radius": [
+    0,
+    60
+  ],
+  "bar.pills": true,
+  "widgets.hidden": true,
+  "widgets.items": {
+    "items": {
+      "x": [
+        0,
+        1
+      ],
+      "y": [
+        0,
+        1
+      ],
+      "w": [
+        1,
+        8192
+      ],
+      "h": [
+        1,
+        8192
+      ],
+      "dh": [
+        0,
+        8192
+      ],
+      "type": [
+        "clock",
+        "date",
+        "greeting",
+        "weather",
+        "usage",
+        "media",
+        "visualizer",
+        "cpu",
+        "ram",
+        "temp",
+        "disk",
+        "battery",
+        "calendar"
+      ],
+      "face": [
+        "",
+        "dot",
+        "cyber",
+        "stretched",
+        "lumen",
+        "words",
+        "flip",
+        "orbit",
+        "binary",
+        "day",
+        "digital",
+        "minimal",
+        "stacked",
+        "lockscreen",
+        "analog",
+        "material",
+        "materialAnalog",
+        "full",
+        "compact",
+        "text",
+        "default",
+        "round",
+        "controls",
+        "simpleLyrics",
+        "lyrics",
+        "karaoke",
+        "cover",
+        "card",
+        "bars",
+        "continuous",
+        "rings",
+        "circle",
+        "cell",
+        "tall",
+        "month"
+      ],
+      "opts": {
+        "rotation": [
+          0,
+          360
+        ],
+        "font": {
+          "family": true
+        },
+        "radius": [
+          -1,
+          100
+        ],
+        "frame": [
+          true,
+          false,
+          "on",
+          "off",
+          ""
+        ],
+        "background": [
+          true,
+          false,
+          "clear",
+          "normal",
+          "blur"
+        ],
+        "opacity": [
+          0.05,
+          1
+        ],
+        "bgOpacity": [
+          0,
+          1
+        ],
+        "blurStrength": [
+          0,
+          1
+        ],
+        "shadow": [
+          "",
+          "off",
+          "soft",
+          "hard",
+          "strong",
+          "glow"
+        ],
+        "shadowDistance": [
+          0,
+          100
+        ],
+        "ringBars": [
+          1,
+          256
+        ],
+        "ringWidth": [
+          0.1,
+          64
+        ],
+        "discSize": [
+          1,
+          1024
+        ],
+        "ringRound": true,
+        "colorMode": [
+          "solid",
+          "gradient",
+          "digits"
+        ],
+        "gradDir": [
+          "down",
+          "up",
+          "left",
+          "right",
+          "downRight",
+          "upLeft",
+          "upRight",
+          "downLeft"
+        ],
+        "lyricsAlignment": [
+          "left",
+          "center",
+          "right"
+        ],
+        "lyricsStyle": [
+          "scroll",
+          "pop",
+          "slide",
+          "words",
+          "typewriter"
+        ],
+        "showSeconds": true,
+        "showDate": true,
+        "hour12": true,
+        "mainColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "secondColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "accentColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "shadowColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "lyricsColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "lyricsSungColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "gradFrom": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "gradTo": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "digit1": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "digit2": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "digit3": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "digit4": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        }
+      }
+    }
+  },
+  "lock.items": {
+    "items": {
+      "x": [
+        0,
+        1
+      ],
+      "y": [
+        0,
+        1
+      ],
+      "w": [
+        1,
+        8192
+      ],
+      "h": [
+        1,
+        8192
+      ],
+      "dh": [
+        0,
+        8192
+      ],
+      "type": [
+        "clock",
+        "date",
+        "greeting",
+        "weather",
+        "usage",
+        "media",
+        "visualizer",
+        "cpu",
+        "ram",
+        "temp",
+        "disk",
+        "battery",
+        "calendar"
+      ],
+      "face": [
+        "",
+        "dot",
+        "cyber",
+        "stretched",
+        "lumen",
+        "words",
+        "flip",
+        "orbit",
+        "binary",
+        "day",
+        "digital",
+        "minimal",
+        "stacked",
+        "lockscreen",
+        "analog",
+        "material",
+        "materialAnalog",
+        "full",
+        "compact",
+        "text",
+        "default",
+        "round",
+        "controls",
+        "simpleLyrics",
+        "lyrics",
+        "karaoke",
+        "cover",
+        "card",
+        "bars",
+        "continuous",
+        "rings",
+        "circle",
+        "cell",
+        "tall",
+        "month"
+      ],
+      "opts": {
+        "rotation": [
+          0,
+          360
+        ],
+        "font": {
+          "family": true
+        },
+        "radius": [
+          -1,
+          100
+        ],
+        "frame": [
+          true,
+          false,
+          "on",
+          "off",
+          ""
+        ],
+        "background": [
+          true,
+          false,
+          "clear",
+          "normal",
+          "blur"
+        ],
+        "opacity": [
+          0.05,
+          1
+        ],
+        "bgOpacity": [
+          0,
+          1
+        ],
+        "blurStrength": [
+          0,
+          1
+        ],
+        "shadow": [
+          "",
+          "off",
+          "soft",
+          "hard",
+          "strong",
+          "glow"
+        ],
+        "shadowDistance": [
+          0,
+          100
+        ],
+        "ringBars": [
+          1,
+          256
+        ],
+        "ringWidth": [
+          0.1,
+          64
+        ],
+        "discSize": [
+          1,
+          1024
+        ],
+        "ringRound": true,
+        "colorMode": [
+          "solid",
+          "gradient",
+          "digits"
+        ],
+        "gradDir": [
+          "down",
+          "up",
+          "left",
+          "right",
+          "downRight",
+          "upLeft",
+          "upRight",
+          "downLeft"
+        ],
+        "lyricsAlignment": [
+          "left",
+          "center",
+          "right"
+        ],
+        "lyricsStyle": [
+          "scroll",
+          "pop",
+          "slide",
+          "words",
+          "typewriter"
+        ],
+        "showSeconds": true,
+        "showDate": true,
+        "hour12": true,
+        "mainColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "secondColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "accentColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "shadowColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "lyricsColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "lyricsSungColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "gradFrom": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "gradTo": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "digit1": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "digit2": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "digit3": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "digit4": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        }
+      }
+    }
+  },
+  "lock.password": {
+    "x": [
+      0,
+      1
+    ],
+    "y": [
+      0,
+      1
+    ]
+  },
+  "bar.modules": {
+    "zones": [
+      "outLeft",
+      "left",
+      "leftMid",
+      "center",
+      "midRight",
+      "right",
+      "outRight",
+      "free"
+    ],
+    "names": [
+      "power",
+      "clock",
+      "workspaces",
+      "visualizer",
+      "media",
+      "tray",
+      "notifications",
+      "network",
+      "sound",
+      "battery",
+      "bluetooth",
+      "brightness",
+      "weather",
+      "cpu",
+      "ram",
+      "disk",
+      "temp",
+      "launcher",
+      "settings",
+      "calendar",
+      "volume",
+      "title",
+      "spacer"
+    ]
+  }
+}

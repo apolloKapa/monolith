@@ -384,7 +384,7 @@ done_ "shell, command, state and caches removed"
 rm -rf "$DATA/fonts/monolith"
 command -v fc-cache >/dev/null && fc-cache -f >/dev/null 2>&1
 for d in "$DATA"/icons/*/; do [ -f "$d/.monolith-icon-pack" ] && rm -rf "$d"; done
-rm -f "$DATA/applications/monolith-appimages.desktop" "$DATA/applications/monolith-settings.desktop"
+rm -f "$DATA/applications/monolith-appimages.desktop" "$DATA/applications/monolith-settings.desktop" "$DATA/applications/monolith-theme.desktop"
 # Strata, the file manager: the program, its entry, icon and "show in folder" service (only when
 # it's Strata's), and folders opening in it. Its settings (~/.config/strata: your own converters) stay
 pkill -u "$(id -u)" -x strata 2>/dev/null

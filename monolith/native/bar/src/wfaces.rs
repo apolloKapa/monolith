@@ -571,14 +571,16 @@ pub fn usage_bars(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
     let y = &n.sys;
     let rows = [("CPU", y.cpu, format!("{}%", (y.cpu * 100.0).round())), ("Memory", y.mem, format!("{}%", (y.mem * 100.0).round())),
         ("GPU", y.gpu, format!("{}%", (y.gpu * 100.0).round())), ("Temperature", (y.temp / 100.0).min(1.0), format!("{}°", y.temp.round()))];
-    let (text, subc, accent) = (p.colors.text, sub(p), p.colors.accent);
+    let (text, accent, _) = crate::faces::inks(p, n);
+    let subc = crate::faces::opt_col(p, n.o, "mainColor", sub(p));
+    let k = font(p, n, 3);
     let px = 12.0 * z;
-    let l = lh(p, px, 3);
+    let l = lh(p, px, k);
     for (i, (name, v, val)) in rows.iter().enumerate() {
         let top = (14.0 + i as f32 * (30.0 + gap)) * z;
-        p.text_k(pm, name, 16.0 * z, top + l / 2.0, px, subc, 3);
-        let vw = p.width_k(val, px, 3);
-        p.text_k(pm, val, (lw - 16.0) * z - vw, top + l / 2.0, px, text, 3);
+        p.text_k(pm, name, 16.0 * z, top + l / 2.0, px, subc, k);
+        let vw = p.width_k(val, px, k);
+        p.text_k(pm, val, (lw - 16.0) * z - vw, top + l / 2.0, px, text, k);
         let (bx, by, bw, bh) = (16.0 * z, top + 18.0 * z, (lw - 32.0) * z, 9.0 * z);
         Painter::pill(pm, bx, by, bw, bh, rnd(bh / 2.0), alpha(text, 0.12));
         Painter::pill(pm, bx, by, (bw * v.clamp(0.0, 1.0)).max(bh), bh, rnd(bh / 2.0), accent);

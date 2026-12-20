@@ -1943,6 +1943,10 @@ fn main() {
     }
     // `monolith-bar msg launcher`: tell the running one
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("install-theme") {
+        if args.len() != 3 || !profiles::community::install_link(&args[2]) { std::process::exit(1); }
+        return;
+    }
     // `monolith-bar check`: whether your settings are ones this shell draws
     // `monolith-bar set <setting> <json>` / `get <setting>`: the settings file, as `monolith set` does
     if args.get(1).map(String::as_str) == Some("get") { println!("{}", settings::get(args.get(2).map_or("", |s| s.as_str()))); return; }
@@ -12793,6 +12797,37 @@ impl App {
                         self.makepal.request();
                         if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                     }
+                    a if a.starts_with("community.export:") => {
+                        let name = a["community.export:".len()..].to_string();
+                        std::thread::spawn(move || {
+                            let start = format!("--filename={}/My theme.monolith-theme", std::env::var("HOME").unwrap_or_default());
+                            let result = std::process::Command::new("zenity").args(["--file-selection", "--save", "--confirm-overwrite", "--title=Save a theme to publish in your browser", &start]).output();
+                            let message = match result {
+                                Ok(o) if !o.status.success() => return,
+                                Ok(o) => match profiles::community::export(&name, String::from_utf8_lossy(&o.stdout).trim()) {
+                                    Ok(()) => {
+                                        crate::reap::bg(std::process::Command::new("xdg-open").arg("https://monolith-shell.apollonkapa.workers.dev/themes#publish").spawn());
+                                        "Theme saved locally. Choose the file in the gallery to publish it.".to_string()
+                                    }
+                                    Err(e) => e,
+                                },
+                                Err(_) => "Theme export needs zenity (a file dialog)".into(),
+                            };
+                            crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Community", &message]).spawn());
+                        });
+                    }
+                    "community.publish" => {
+                        let output = profiles::community::widget_output(&prefs::load());
+                        let screen = self.bars.iter().find(|b| Some(&b.name)==output.as_ref()).or_else(||self.bars.first()).map(|b| {
+                            let (w,h) = self.outputs.info(&b.output).and_then(|i| i.logical_size)
+                                .unwrap_or((b.wall.size.0 as i32, b.wall.size.1 as i32));
+                            (b.name.clone(),w,h)
+                        }).unwrap_or_else(|| (String::new(),1920,1080));
+                        std::thread::spawn(move || profiles::community::preview::choose(screen));
+                    }
+                    "community.browse" => {
+                        crate::reap::bg(std::process::Command::new("xdg-open").arg("https://monolith-shell.apollonkapa.workers.dev/themes").spawn());
+                    }
                     "profile.shareexport" => {
                         std::thread::spawn(|| {
                             let name = settings::get("profile.current").as_str().filter(|n| !n.is_empty()).unwrap_or("My look").to_string();
@@ -12805,12 +12840,14 @@ impl App {
                             crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn());
                         });
                     }
-                    "profile.share" | "profile.shareimport" => {
-                        std::thread::spawn(|| {
-                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Import a Monolith profile", "--file-filter=Monolith profiles | *.json"]).output() else { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", "That needs zenity (a file dialog)"]).spawn()); return };
+                    target @ ("profile.share" | "profile.shareimport" | "community.import") => {
+                        let community = target == "community.import";
+                        std::thread::spawn(move || {
+                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", if community { "--title=Add a community theme" } else { "--title=Import a Monolith profile" }, if community { "--file-filter=Community themes | *.monolith-theme *.json" } else { "--file-filter=Monolith profiles | *.json" }]).output() else { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", "That needs zenity (a file dialog)"]).spawn()); return };
                             let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
                             if path.is_empty() { return; }
-                            let msg = profiles::share_in(&path).unwrap_or_else(|e| e);
+                            if !o.status.success() { return; }
+                            let msg = (if community { profiles::community::import(&path) } else { profiles::share_in(&path) }).unwrap_or_else(|e| e);
                             crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn());
                             // (the open Profiles page shows it now, not at its next refresh (#543))
                             pages::redraw();

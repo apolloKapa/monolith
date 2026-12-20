@@ -334,6 +334,9 @@ fn options_raw(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
         v.push(col("mainColor", if t == "text" || id == "compact" { "Colour" } else { "Main colour" }));
         if t != "text" && id != "compact" { v.push(col("accentColor", "Second line colour")); }
     }
+    if t=="usage" && id=="bars" {
+        v.extend([o("font", "Font", Ctl::Font),col("mainColor","Label colour"),col("accentColor","Bar colour")]);
+    }
     if t == "image" { v.insert(0, o("imagePath", "Picture", Ctl::File)); }
     // (what it makes, first: also picked on the widget itself)
     if t == "convert" { v.insert(0, ddv("format", "Makes", crate::wconvert::DEFAULT, crate::wconvert::choices())); }

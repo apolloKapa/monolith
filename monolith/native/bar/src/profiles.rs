@@ -6,6 +6,8 @@
 //! profile has none).
 
 use serde_json::{json, Value};
+#[path = "community.rs"]
+pub mod community;
 
 // (the timers' and stopwatch's history too: a profile brought back old runs over newer ones (#699))
 const KEEP: &[&str] = &["welcome", "launches", "updates", "notes", "software", "quick.calcHistory", "quick.timerHistory",
@@ -259,6 +261,7 @@ pub fn apply(name: &str) -> Result<String, String> {
     // (by its name only: never another profile whose file name looks the same, #27)
     let file = list().into_iter().find(|(n, _)| n == name).map(|x| x.1).ok_or_else(|| crate::i18n::trf("No profile called “{}”", &[&name]))?;
     let j: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| crate::i18n::trf("Couldn't read “{}”", &[&name]))?;
+    if let Some(fields) = j.get("community") { return community::switch(name, fields, j.get("wallpaperWebp"), &j["localPositions"]); }
     if !j.get("data").is_some_and(|d| d.is_object()) { return Err(format!("“{name}” isn't a profile")) }
     let label = j["name"].as_str().unwrap_or(name).to_string();
     apply_data(&j, Some(&label), true)
@@ -348,11 +351,14 @@ fn restorable(v: &Value) -> Result<(Value, bool), String> {
     Ok((data, backup))
 }
 
-/// a backup, a profile or a next.json brought back (what you have now saved as a profile first)
+/// a personal backup or next.json brought back (what you have now saved as a profile first)
 pub fn import_from(path: &str) -> Result<String, String> {
-    let t = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_str(&t).map_err(|_| "That isn't a Monolith backup".to_string())?;
+    let v = community::read_json(path, 16 * 1024 * 1024)?;
+    if v.get("community").is_some() || v.get("format").is_some() || v["monolith"] == "profile" {
+        return Err("Use Share a profile → Import for downloaded profiles".into());
+    }
     let (data, backup) = restorable(&v)?;
+    if !backup { return Err("Use Share a profile → Import for shared profiles".into()); }
     // (what you had, kept; the profile you're on stays named until this has worked, #539)
     save_as("Before the backup", true, false)?;
     // (straight in: no file in your profiles for it, #538; shortcuts never come in from a file)
@@ -364,22 +370,7 @@ pub fn import_from(path: &str) -> Result<String, String> {
 /// someone's profile file added to your list (not switched to), under its own name (one of yours
 /// with that name already: the new one beside it, "Name 2")
 pub fn share_in(path: &str) -> Result<String, String> {
-    let t = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut v: Value = serde_json::from_str(&t).map_err(|_| "That isn't a Monolith profile".to_string())?;
-    if !v.get("data").is_some_and(|d| d.is_object()) { return Err("That isn't a Monolith profile".into()); }
-    let base = v["name"].as_str().map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !n.starts_with('.')).unwrap_or_else(|| "Shared".into());
-    let names: Vec<String> = list().into_iter().map(|x| x.0).collect();
-    let mut name = base.clone();
-    let mut i = 2;
-    while names.contains(&name) || file_of(&name).exists() { name = format!("{base} {i}"); i += 1; }
-    // (only the look comes in: whatever personal things it may carry are taken out)
-    for p in yours() { if let Some(d) = v.get_mut("data") { drop_path(d, p); } }
-    // (and never someone's shortcuts or window manager settings: they run commands)
-    if let Some(o) = v.as_object_mut() { o.remove("files"); o.remove("monolith"); }
-    v["name"] = name.clone().into();
-    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    if !write_whole(&file_of(&name), &text) { return Err("Couldn't add it".into()); }
-    Ok(crate::i18n::trf("“{}” is in your profiles", &[&name]))
+    community::import(path)
 }
 
 #[cfg(test)]

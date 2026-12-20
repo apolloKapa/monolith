@@ -1030,8 +1030,10 @@ impl Edit {
             crate::settings::write("lock.password", json!({ "x": x, "y": y }));
             if !n.is_empty() { crate::settings::write("lock.passwordScreen", n.clone().into()); }
         }
-        self.changed = false;
-        crate::settings::write(if self.lock { "lock.items" } else { "widgets.items" }, Value::Array(self.items.clone()))
+        let saved = crate::settings::write(if self.lock { "lock.items" } else { "widgets.items" }, Value::Array(self.items.clone()))
+            && crate::profiles::community::remember_positions(self.lock, &self.items);
+        self.changed = !saved;
+        saved
     }
 }
 

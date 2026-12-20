@@ -3,6 +3,12 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.0.12 (20 December 2026)
+- Community themes are in Settings → General → Community. Browse the gallery or save a local preview with your desktop, lock screen and optional wallpaper. Review the images before publishing.
+- Choose Direct in the gallery and confirm Switch theme, or import a downloaded .monolith.json through Profiles & backup. Monolith saves your previous look before switching.
+- Shared widget layouts carry positions, sizes, supported fonts and colours. Moving a widget in an imported layout saves its position locally. Themes with missing or empty layouts keep your existing widgets.
+- On Hyprland, the touchpad tap-to-click setting now uses tap_to_click in Lua and keeps its original spelling in hyprland.conf.
+
 ## 8.0.11 (19 December 2026)
 - Bedrock: changing a shortcut in Settings to keys Bedrock already had a shortcut on didn't work: Bedrock ran that shortcut instead. It now lets Monolith's menus hold the keys while Settings records them.
 - Bedrock: minimising a window animates: it shrinks and fades into the bar (towards its spot on the taskbar), and brought back (taskbar, Alt+Tab, Show Desktop) it grows out of the same spot to its place. Fullscreen and maximised windows too; follows Settings → Animations (closing's time and curve to put away, opening's to bring back; animations off: at once as before).
@@ -44,19 +50,3 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 - A music player in the dock (#62), off until Settings → Dock → Player in the dock: the cover, the song with a thin line of how far in, and previous, play/pause and next, after your apps (down a side: the cover with play/pause under it). With nothing playing it closes and the dock shrinks back.
 - The bar's Now playing is the same little player now: the cover, the song (two lines on a tall enough bar), how far in, and previous, play/pause and next (down a side: the cover and play/pause). It and the dock's follow whatever is playing and stay on it while paused, or one app picked under Which player (Bar → Now playing, or Dock). Its hover peek and the "Art spins" switch (which did nothing on the bar) are gone.
 - A click on the cover or the song of either brings out a player card from the bar or the dock: the cover big, title, artist and album, a seek line to drag, the times, shuffle, back, play, next, repeat, the player's own volume, and Media page for the whole page (the equaliser is there). Esc or a click outside closes it, and it keeps one height whatever plays.
-
-## 8.0.7 (18 December 2026)
-- FreeBSD:
-  - The shell builds on FreeBSD again: 8.0.6 used a call only Linux's C library has, so installing on FreeBSD stopped at "Its new shell could not be downloaded or built".
-  - Bedrock runs on FreeBSD (with drm-kmod's graphics driver and seatd, which the installer sets up). Its screens are named from their EDID there, and without a graphics driver it says to add amdgpu (or i915kms) to kld_list instead of crashing.
-  - Strata is skipped there for now (it is Linux-only); Thunar is used instead.
-- `monolith session` on a text console lists the desktops installed (Bedrock, niri, Hyprland, sway, mango, DriftWM, Umbriel) to pick one with a number; Enter starts the one used last, and `monolith session pick` always asks.
-- Bedrock started from a text console prints the end of its log there when it stops with an error, instead of leaving you at the prompt with nothing said, and makes its runtime folder itself when the login made none.
-- Keybinds: picking an app (or a command, or one of Monolith's) for a new shortcut starts "press the keys now" at once, with the row ringed and scrolled into view. Esc cancels, Backspace takes the keys away, keys already used say where and let you press others or Replace, and a click elsewhere stops recording.
-- Menus joined to the Frame no longer stick their corners into the air over a fullscreen window: they stand free there and join again when the frame shows.
-- Strata under Liquid Glass: the side bar and bars are frosted and readable instead of clear (Bedrock has no blur behind windows yet).
-- Settings → Apps & startup → Default apps has a Refresh button: an app installed or removed since the page opened shows in (or leaves) the lists.
-- The launcher's right-click menu says "Uninstall", without the "…" (#60).
-- Login screen moved to Settings → Lock & idle. With SDDM installed but Monolith's theme not set up, it no longer sends you to `monolith install`: Set it up opens a terminal running the new `monolith login-theme`, which asks first and puts only the theme in place (no other display manager or service is touched; a file that picks another theme is changed only if you say so, with a copy kept). Without SDDM it says so plainly. A Refresh button looks again.
-- Screen sharing writes each step of picking what to share to ~/.local/state/monolith/share-pick.log, so a share that never shows its picker can be followed.
-- Settings → General starts with you: your picture big in a ring (a click on it changes it), your name, and Change picture / Remove buttons. It was a small row under Language.

@@ -284,6 +284,9 @@ install_desktop_entry() {
         "Comment=Appearance, displays, keyboard and mouse, startup apps and more" \
         "Exec=\"$BIN_DIR/monolith\" settings" "Icon=preferences-system" "Categories=Settings;" \
         > "$apps_dir/monolith-settings.desktop"
+    printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Monolith Community" \
+        "Exec=\"$BIN_DIR/monolith-bar\" install-theme %u" "NoDisplay=true" "Terminal=false" \
+        "MimeType=x-scheme-handler/monolith;" > "$apps_dir/monolith-theme.desktop"
     command -v update-desktop-database >/dev/null && update-desktop-database "$apps_dir" >/dev/null 2>&1
     return 0
 }

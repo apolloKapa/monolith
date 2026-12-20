@@ -77,7 +77,7 @@ def live(key):
         return None
 
 
-def tree(state):
+def tree(state, lua=False):
     """{"input:touchpad:tap-to-click": true} -> {"input": {"touchpad": {"tap-to-click": true}}}"""
     t = {}
     for k, v in sorted(state.items()):
@@ -85,7 +85,8 @@ def tree(state):
         at = t
         for p in path:
             at = at.setdefault(p, {})
-        at[last] = v
+        # (Lua names have _ where hyprland.conf has -: tap-to-click is tap_to_click there)
+        at[last.replace("-", "_") if lua else last] = v
     return t
 
 
@@ -119,7 +120,7 @@ def write(state):
     c = "--" if lua else "#"
     out = [c + " monolith " + json.dumps(state, separators=(",", ":")),
            c + " Written by Monolith (Settings -> Devices, Windows, Animations). Changes here are replaced."]
-    out += (["hl.config({"] + lua_lines(tree(state), 1) + ["})"]) if lua else conf_lines(tree(state), 0)
+    out += (["hl.config({"] + lua_lines(tree(state, True), 1) + ["})"]) if lua else conf_lines(tree(state), 0)
     hf.migrate()
     # (written for the first time: hypr_files tells Hyprland to read its config again)
     hf.write("input", "\n".join(out) + "\n")

@@ -693,6 +693,16 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         }
         return out;
     }
+    if page == "Community" {
+        static OPEN: &[Btn] = &[Btn { label: "Browse", icon: "open_in_new", act: "community.browse", primary: true, danger: false }];
+        static IMPORT: &[Btn] = &[Btn { label: "Add theme…", icon: "file_open", act: "community.import", primary: false, danger: false }];
+        static SHARE: &[Btn] = &[Btn { label: "Publish…", icon: "ios_share", act: "community.publish", primary: false, danger: false }];
+        return vec![
+            intern_row(Row { page: "Community", key: "", def: Lit::Null, icon: "palette", title: "Community themes", desc: "Preview themes in your browser and download one. No account needed.", ctl: Ctl::Buttons(OPEN), show: Show::Always }),
+            intern_row(Row { page: "Community", key: "", def: Lit::Null, icon: "download", title: "Add a downloaded theme", desc: "Choose a .monolith.json or .monolith-theme file, then switch in Profiles & backup. Your previous look is saved first.", ctl: Ctl::Buttons(IMPORT), show: Show::Always }),
+            intern_row(Row { page: "Community", key: "", def: Lit::Null, icon: "share", title: "Share your look", desc: "Save your current look with desktop and lock screen previews. Review the images in your browser before sharing.", ctl: Ctl::Buttons(SHARE), show: Show::Always }),
+        ];
+    }
     // General → Profiles & backup, as hub/settings/Profiles.qml laid it out
     if page == "Profiles" {
         let v = load();
@@ -729,19 +739,20 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             let b = *SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).entry(key).or_insert_with(|| btns(vec![
                 Btn { label: "Switch", icon: "", act: intern(&format!("profile.apply:{name}")), primary: !on, danger: false },
                 Btn { label: "Update", icon: "", act: intern(&format!("profile.update:{name}")), primary: false, danger: false },
+                Btn { label: "Publish", icon: "", act: if on { "community.publish" } else { intern(&format!("community.export:{name}")) }, primary: false, danger: false },
                 Btn { label: "", icon: "delete", act: intern(&format!("profile.remove:{name}")), primary: false, danger: true },
             ]));
             out.push(row(Row { page: "Profiles", key: "", def: Lit::Null, icon: if on { "check_circle" } else { "person_pin" }, title: intern(&if on { format!("{name}  (the one you're on)") } else { name.clone() }), desc: intern(&desc), ctl: Ctl::Buttons(b), show: Show::Always }));
         }
-        static SHARE: &[Btn] = &[Btn { label: "Import…", icon: "file_open", act: "profile.shareimport", primary: false, danger: false }, Btn { label: "Export…", icon: "ios_share", act: "profile.shareexport", primary: true, danger: false }];
+        static SHARE: &[Btn] = &[Btn { label: "Publish…", icon: "share", act: "community.publish", primary: false, danger: false }, Btn { label: "Import…", icon: "file_open", act: "profile.shareimport", primary: false, danger: false }, Btn { label: "Export…", icon: "ios_share", act: "profile.shareexport", primary: true, danger: false }];
         static BACKUP: &[Btn] = &[Btn { label: "Back up…", icon: "download", act: "profile.export", primary: false, danger: false }];
         static RESTORE: &[Btn] = &[Btn { label: "Open…", icon: "folder_open", act: "profile.import", primary: false, danger: false }];
         out.extend([
-            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "share", title: "Share a profile", desc: "Export the look you're on to a file for someone, or import theirs into your profiles. Only the look goes in: nothing about who you are", ctl: Ctl::Buttons(SHARE), show: Show::Always }),
+            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "share", title: "Share a profile", desc: "Export your look or import supported theme, bar and dock settings. Switching saves your previous look first.", ctl: Ctl::Buttons(SHARE), show: Show::Always }),
             row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith profile <name>   (e.g. a shortcut in Keyboard shortcuts › Apps that runs: monolith profile Gaming)", ctl: Ctl::Info, show: Show::Always }),
             row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "", title: "Backup", desc: "", ctl: Ctl::Head, show: Show::Always }),
             row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "upload_file", title: "Back up to a file", desc: "All your Monolith settings in one .json (to keep, or to take to another PC). What runs commands stays out: your idle actions and the terminal setting", ctl: Ctl::Buttons(BACKUP), show: Show::Always }),
-            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "restore_page", title: "Bring back from a file", desc: "A backup, a profile or a next.json. What you have now is saved as a profile first", ctl: Ctl::Buttons(RESTORE), show: Show::Always }),
+            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "restore_page", title: "Bring back from a file", desc: "Only restore your own trusted backup or next.json. For downloaded profiles, use Share a profile → Import.", ctl: Ctl::Buttons(RESTORE), show: Show::Always }),
         ]);
         return out;
     }

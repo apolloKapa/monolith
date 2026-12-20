@@ -97,6 +97,9 @@ rustPlatform.buildRustPackage {
       "Comment=Appearance, displays, keyboard and mouse, startup apps and more" \
       "Exec=monolith settings" "Icon=preferences-system" "Categories=Settings;" \
       > $out/share/applications/monolith-settings.desktop
+    printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Monolith Community" \
+        "Exec=monolith-bar install-theme %u" "NoDisplay=true" "Terminal=false" \
+        "MimeType=x-scheme-handler/monolith;" > $out/share/applications/monolith-theme.desktop
     printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=AppImages" "GenericName=AppImage installer" \
       "Comment=Drop an AppImage and it's set up like an installed app, with its own icon" \
       "Exec=monolith appimages" "Icon=application-x-executable" "Categories=System;Utility;" \

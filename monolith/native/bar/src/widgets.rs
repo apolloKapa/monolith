@@ -281,7 +281,12 @@ pub struct Ctx<'a> {
 /// the colour an option names (FaceBase.colorOpt)
 /// a widget's picture; returns its buttons' boxes (logical: x, y, w, h, which)
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx) -> Vec<(f32, f32, f32, f32, u8)> {
-    let hits = paint_face(p, canvas, w, h, s, spec, c);
+    let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
+    paint_as(p, canvas, w, h, s, spec, c, &user)
+}
+
+pub(crate) fn paint_as(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx, user: &str) -> Vec<(f32, f32, f32, f32, u8)> {
+    let hits = paint_face(p, canvas, w, h, s, spec, c, user);
     // (its opacity, set in the widget editor: the whole picture, premultiplied, times it)
     // (game mode stripping the shell down: solid)
     let a = if crate::settings::lean() { 1.0 } else { spec.opts["opacity"].as_f64().unwrap_or(1.0).clamp(0.05, 1.0) };
@@ -289,7 +294,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     hits
 }
 
-fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx) -> Vec<(f32, f32, f32, f32, u8)> {
+fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx, user: &str) -> Vec<(f32, f32, f32, f32, u8)> {
     // (its own shadow on: the text's in-picture shadow left out, cut at the widget's edges and
     // doubling the shadow into a dark smudge)
     let _no_ink_shadow = crate::draw::TextShadowOff::set(shadow_look(p, &spec.opts).is_some());
@@ -304,11 +309,10 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
         if let Some(o) = inner.opts.as_object_mut() { o.insert("background".into(), "clear".into()); o.remove("radius"); o.insert("_inset".into(), true.into()); }
         else { inner.opts = serde_json::json!({"background": "clear", "_inset": true}); }
         let mut buf = vec![0u8; (iw * ih * 4) as usize];
-        let hits = paint_face(p, &mut buf, iw, ih, s, &inner, c);
+        let hits = paint_face(p, &mut buf, iw, ih, s, &inner, c, user);
         canvas.fill(0);
         let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
-        let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
-        let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
+        let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
         // (its card at full size: the Dot looks' own, the rest the widgets' card)
         if spec.face == "dot" { crate::wdot::card(p, &mut pm, w as f32, h as f32, s, &now); } else { crate::faces::plate(p, &mut pm, 0.0, 0.0, w as f32, h as f32, s, &now, base); }
         if let Some(pic) = tiny_skia::PixmapRef::from_bytes(&buf, iw, ih) {
@@ -319,11 +323,10 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
-    let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
     // (a clock set to 12-hour: its hours 1 to 12; the Dot and Cyberpunk looks do their own)
     let mut hms = crate::stats::clock_parts().0;
     if spec.kind == "clock" && !matches!(spec.face.as_str(), "dot" | "cyber" | "day") && crate::faces::hour12(&spec.opts) { hms.0 = match hms.0 % 12 { 0 => 12, x => x }; }
-    let now = crate::faces::Now { hms, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
+    let now = crate::faces::Now { hms, user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
     let o = &spec.opts;
     use crate::wfaces as wf_;
     // (Simple lyrics, Karaoke: the song's cover behind the words, when asked for)
