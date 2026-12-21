@@ -108,6 +108,7 @@ pub struct Edit {
     pub lock: bool,
     /// the items as kept (all their fields), changed as you go
     pub items: Vec<Value>,
+    pub profile: Value,
     /// each screen's name and logical size
     pub screens: Vec<(String, (f32, f32))>,
     pub drag: Option<Drag>,
@@ -184,7 +185,6 @@ impl Edit {
     pub fn hosted(&self) -> bool { true }
 }
 
-fn load_items(lock: bool) -> Vec<Value> { crate::prefs::load()[if lock { "lock" } else { "widgets" }]["items"].as_array().cloned().unwrap_or_default() }
 
 /// a widget on its screen: its box's top-left and size (turned), its own size and angle, the
 /// scale its size is shown at (a layout made on a taller screen)
@@ -231,7 +231,7 @@ struct Best { pos: f32, diff: f32, line: f32, refs: Vec<Measure> }
 
 impl Edit {
     pub fn new(screens: Vec<(String, (f32, f32))>, focused: String, lock: bool) -> Edit {
-        let mut e = Edit { lock, pw: None, items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, strip_scroll: 0.0, presets_open: false,
+        let mut e = Edit { lock, profile: Value::Null, pw: None, items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, strip_scroll: 0.0, presets_open: false,
             opts_open: true, look_tab: None, opt_scroll: 0.0, opt_room: 0.0, drop: None, drop_room: 0.0, drop_track: [0.0; 3], cpick: None, cp_screen: String::new(), cp_bounds: (0.0, 0.0, 0.0, 0.0), cp_presets: Vec::new(), cp_shown: Default::default(), opt_track: [0.0; 3], field: None, guides: Vec::new(), measures: Vec::new(), guide_screen: String::new(), reset_armed: None,
             ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, apps: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0, quiet: false };
         e.load(lock);
@@ -239,16 +239,17 @@ impl Edit {
     }
     fn load(&mut self, lock: bool) {
         self.lock = lock;
-        self.items = load_items(lock);
+        let v = crate::prefs::load();
+        self.profile = v["profile"]["current"].clone();
+        self.items = v[if lock { "lock" } else { "widgets" }]["items"].as_array().cloned().unwrap_or_default();
         // (what this shell can't show there stays kept but isn't arranged)
         self.cache = (0..self.items.len()).map(|_| None).collect();
-        let v = crate::prefs::load();
         self.pw = lock.then(|| (v["lock"]["passwordScreen"].as_str().unwrap_or("").to_string(), v["lock"]["password"]["x"].as_f64().unwrap_or(0.5) as f32, v["lock"]["password"]["y"].as_f64().unwrap_or(0.86) as f32));
         self.selected = None; self.drop = None; self.field = None; self.adding = false; self.presets_open = false; self.changed = false;
         self.previews.clear();
     }
     /// Desktop ↔ Lock screen: this one kept, the other's shown
-    pub fn switch(&mut self, lock: bool) { if lock != self.lock { self.save(); self.load(lock); } }
+    pub fn switch(&mut self, lock: bool) { if lock != self.lock && self.save() { self.load(lock); } }
 
     pub fn snap(&self) -> bool { crate::settings::get("widgets.snap").as_bool() != Some(false) }
     pub fn grid(&self) -> f32 { crate::settings::get("widgets.gridSize").as_f64().filter(|g| *g >= 4.0).unwrap_or(40.0) as f32 }
@@ -582,22 +583,25 @@ impl Edit {
     pub fn remove(&mut self, i: usize) {
         if i < self.items.len() { self.items.remove(i); self.cache.remove(i); self.selected = None; self.drop = None; self.field = None; self.changed = true; }
     }
+    // (A disconnected output's widgets are shown on the first screen.)
+    fn clear_screen(&mut self, screen: &str) {
+        self.items = self.items.iter().enumerate()
+            .filter(|(i, _)| self.screen_of(*i) != screen)
+            .map(|(_, it)| it.clone()).collect();
+    }
     /// a ready-made arrangement in place of this screen's widgets
     fn apply_preset(&mut self, p: usize, screen: &str) {
         let Some((_, _, _, list)) = wspec::PRESETS.get(p) else { return };
-        let first = self.first();
         let sh = self.size_of(screen).1;
-        let keep: Vec<Value> = self.items.iter().filter(|it| { let s = it["screen"].as_str().unwrap_or(""); (if s.is_empty() { first.as_str() } else { s }) != screen }).cloned().collect();
-        self.items = keep;
+        self.clear_screen(screen);
         for (n, (t, f, x, y, w, h)) in list.iter().enumerate() { self.items.push(json!({ "id": new_id(t, n), "type": t, "face": f, "x": x, "y": y, "w": w, "h": h, "screen": screen, "dh": sh })); }
         self.cache = (0..self.items.len()).map(|_| None).collect();
         self.selected = None; self.changed = true;
     }
     /// this screen back to what a new install has there
     fn reset(&mut self, screen: &str) {
-        let first = self.first();
         let sh = self.size_of(screen).1;
-        self.items.retain(|it| { let s = it["screen"].as_str().unwrap_or(""); (if s.is_empty() { first.as_str() } else { s }) != screen });
+        self.clear_screen(screen);
         let start: &[(&str, &str, f32, f32)] = if self.lock { &[("clock", "lockscreen", 0.36, 0.12), ("notifications", "list", 0.03, 0.72), ("media", "full", 0.72, 0.82)] }
             else { &[("clock", "", 0.05, 0.62), ("weather", "", 0.05, 0.84), ("media", "", 0.72, 0.84)] };
         for (n, (t, f, x, y)) in start.iter().enumerate() {
@@ -1026,12 +1030,7 @@ impl Edit {
     /// kept: the items as they are now
     pub fn save(&mut self) -> bool {
         if !self.changed { return true; }
-        if let Some((n, x, y)) = &self.pw {
-            crate::settings::write("lock.password", json!({ "x": x, "y": y }));
-            if !n.is_empty() { crate::settings::write("lock.passwordScreen", n.clone().into()); }
-        }
-        let saved = crate::settings::write(if self.lock { "lock.items" } else { "widgets.items" }, Value::Array(self.items.clone()))
-            && crate::profiles::community::remember_positions(self.lock, &self.items);
+        let saved = crate::profiles::save_layout(&self.profile, self.lock, &self.items, self.pw.as_ref());
         self.changed = !saved;
         saved
     }
@@ -1050,6 +1049,22 @@ mod edit_test {
         e.cache = (0..items.len()).map(|_| None).collect();
         e.items = items;
         e
+    }
+
+    #[test]
+    fn presets_replace_the_widgets_visible_on_the_target_screen() {
+        let mut e = edit(vec![
+            json!({"id":"missing","type":"date","screen":"unplugged"}),
+            json!({"id":"other","type":"clock","screen":"B"}),
+        ]);
+        e.screens.push(("B".into(), (1280., 720.)));
+        let preset = e.presets()[0];
+        e.apply_preset(preset, "A");
+        assert_eq!(e.items.len(), wspec::PRESETS[preset].3.len() + 1);
+        assert_eq!(e.items[0]["id"], "other");
+        e.reset("A");
+        assert_eq!(e.items.len(), 4);
+        assert_eq!(e.items[0]["id"], "other");
     }
 
     #[test]

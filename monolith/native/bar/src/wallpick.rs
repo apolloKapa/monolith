@@ -323,7 +323,7 @@ pub fn set_for(screen: &str, path: &str) -> bool {
     if !all.is_object() { all = serde_json::json!({}); }
     let key = screen.replace('.', "_");
     if let Some(m) = all.as_object_mut() { if path.is_empty() { m.remove(&key); } else { m.insert(key, serde_json::Value::String(path.to_string())); } }
-    crate::settings::write("wallpaper.screens", all)
+    save_pick(&[("wallpaper.screens", all)])
 }
 
 /// each wallpaper asked for (a pick, a download started): a download that ends after another was
@@ -346,11 +346,25 @@ pub fn set(p: &Path) -> bool {
     set_to(p, &take_aim())
 }
 
+fn save_pick(changes: &[(&str, serde_json::Value)]) -> bool {
+    let profile = crate::settings::get("profile.current");
+    if !crate::settings::write_all(changes) { return false; }
+    if !crate::profiles::community::remember_wallpaper(&profile) {
+        crate::wengine::notify("Wallpaper changed", "Couldn’t save it for this theme.");
+    }
+    true
+}
+
+pub fn set_all(p: &Path) -> bool {
+    ask();
+    set_to(p, "")
+}
+
 /// set on `aim` ("" : every screen)
 fn set_to(p: &Path, aim: &str) -> bool {
     if !aim.is_empty() { return set_for(aim, &p.to_string_lossy()); }
     // (every screen: each one's own choice cleared, as the shell's Wall.set)
-    crate::settings::write("wallpaper.path", serde_json::Value::String(p.to_string_lossy().to_string())) && crate::settings::write("wallpaper.screens", serde_json::json!({}))
+    save_pick(&[("wallpaper.path", p.to_string_lossy().to_string().into()), ("wallpaper.screens", serde_json::json!({}))])
 }
 
 // ── the picker as wall/WallpaperPicker.qml drew it ──
@@ -1571,6 +1585,7 @@ pub fn wh_download(id: String, url: String) {
     // (where it goes, as it was when it was clicked: taken when it was done, it went to the screen
     // picked since, or to All, clearing every screen's own (#364))
     let (n, aim) = (ask(), take_aim());
+    let profile = crate::settings::get("profile.current");
     redraw();
     std::thread::spawn(move || {
         let ext = url.rsplit('.').next().map(|e| e.to_lowercase()).filter(|e| ["jpg", "jpeg", "png", "webp"].contains(&e.as_str())).unwrap_or_else(|| "jpg".into());
@@ -1582,7 +1597,7 @@ pub fn wh_download(id: String, url: String) {
             let r = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "180", "-A", "Monolith", "-o"]).arg(&part).arg(&url).status().is_ok_and(|s| s.success());
             if r { std::fs::rename(&part, &f).is_ok() } else { let _ = std::fs::remove_file(&part); false }
         };
-        if ok && ASKS.load(std::sync::atomic::Ordering::SeqCst) == n { set_to(&f, &aim); }
+        if ok && ASKS.load(std::sync::atomic::Ordering::SeqCst) == n && crate::settings::raw()["profile"]["current"] == profile { set_to(&f, &aim); }
         wh(|w| { w.downloads.insert(id, if ok { "done" } else { "failed" }); });
         redraw();
     });

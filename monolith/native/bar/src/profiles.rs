@@ -255,13 +255,40 @@ fn save_as(name: &str, with_wall: bool, full: bool) -> Result<(), String> {
     Ok(())
 }
 
+// (Only the active preset's widgets change. Update still saves the rest of the look.)
+pub fn save_layout(profile: &Value, lock: bool, rows: &[Value], pw: Option<&(String, f32, f32)>) -> bool {
+    let Ok(current) = settings_now() else { return false };
+    if &current["profile"]["current"] != profile { return false; }
+    let key = if lock { "lock.items" } else { "widgets.items" };
+    let items = Value::Array(rows.to_vec());
+    let mut changes = vec![(key, items.clone())];
+    if let Some((screen, x, y)) = pw {
+        changes.push(("lock.password", json!({"x": x, "y": y})));
+        if !screen.is_empty() { changes.push(("lock.passwordScreen", json!(screen))); }
+    }
+    if !crate::settings::write_all(&changes) { return false; }
+    let Some(name) = profile.as_str() else { return true };
+    let Some((_, path)) = list().into_iter().find(|(n, _)| n == name) else { return true };
+    let Some(mut entry) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return false };
+    if entry.get("community").is_some() {
+        // (Private editor rows never enter the gallery payload. An explicit local
+        // edit can also give an appearance-only theme its own layout.)
+        entry["localLayouts"][key] = items;
+        if lock { entry["localLayouts"]["lock.perScreen"] = json!(current["lock"]["perScreen"] == true); }
+    } else if entry["data"].is_object() {
+        set_path(&mut entry["data"], key, tilde(&items));
+        if lock { set_path(&mut entry["data"], "lock.perScreen", json!(current["lock"]["perScreen"] == true)); }
+    } else { return false; }
+    write_whole(&path, &entry.to_string())
+}
+
 /// switched to a profile: its look, your own things as they are; Ok says what else to know (a
 /// full one's shortcuts back, fonts it names that aren't installed here)
 pub fn apply(name: &str) -> Result<String, String> {
     // (by its name only: never another profile whose file name looks the same, #27)
     let file = list().into_iter().find(|(n, _)| n == name).map(|x| x.1).ok_or_else(|| crate::i18n::trf("No profile called “{}”", &[&name]))?;
     let j: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| crate::i18n::trf("Couldn't read “{}”", &[&name]))?;
-    if let Some(fields) = j.get("community") { return community::switch(name, fields, j.get("wallpaperWebp"), &j["localPositions"]); }
+    if let Some(fields) = j.get("community") { return community::switch(name, fields, j.get("wallpaperWebp"), &j); }
     if !j.get("data").is_some_and(|d| d.is_object()) { return Err(format!("“{name}” isn't a profile")) }
     let label = j["name"].as_str().unwrap_or(name).to_string();
     apply_data(&j, Some(&label), true)

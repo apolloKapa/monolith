@@ -2953,6 +2953,11 @@ fn main() {
         let ws = wall::stamp();
         if ws != app.wall_stamp {
             app.wall_stamp = ws;
+            settings::changed();
+            // (A Direct install can switch presets while the editor is open.)
+            if app.widedit.as_ref().is_some_and(|w| !w.closing && w.e.profile != settings::get("profile.current")) {
+                app.close_widedit(false);
+            }
             for i in 0..app.bars.len() { app.load_wall(i); }
             app.setup_idle();
             app.place_widgets();
@@ -12184,6 +12189,7 @@ impl App {
                 // (niri's own settings go into niri's config; it picks them up by itself)
                 if key == "profile:apply" || key == "profile:save" {
                     let name = value.as_str().unwrap_or("").to_string();
+                    if key == "profile:apply" { self.close_widedit(true); }
                     let r = if key == "profile:apply" { profiles::apply(&name) } else { profiles::save_full(&name, settings::get("profile.withWallpaper").as_bool() != Some(false), settings::get("profile.withKeys").as_bool() == Some(true)).map(|_| String::new()) };
                     let msg = match &r { Ok(m) if key == "profile:apply" => format!("Switched to “{name}”{}", if m.is_empty() { String::new() } else { format!(": {m}") }), Ok(_) => format!("Saved “{name}”"), Err(e) => e.clone() };
                     crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn());
@@ -12783,6 +12789,7 @@ impl App {
                     }
                     a if a.starts_with("profile.apply:") || a.starts_with("profile.update:") || a.starts_with("profile.remove:") => {
                         let (what, name) = a.split_once(':').unwrap_or((a, ""));
+                        if what == "profile.apply" { self.close_widedit(true); }
                         let msg = match what {
                             "profile.apply" => match profiles::apply(name) { Ok(m) if !m.is_empty() => format!("Switched to “{name}”: {m}"), Ok(_) => format!("Switched to “{name}”"), Err(e) => e },
                             "profile.update" => {
@@ -14126,7 +14133,7 @@ impl App {
         let name = path.to_string_lossy().to_string();
         match d {
             MenuDo::Set => {
-                if settings::write("wallpaper.path", name.into()) && settings::write("wallpaper.screens", serde_json::json!({})) { self.walls_changed(); }
+                if wallpick::set_all(&path) { self.walls_changed(); }
             }
             MenuDo::SetOn(i) => { if let Some(sn) = screens.get(i) { if wallpick::set_for(sn, &name) { self.walls_changed(); } } }
             MenuDo::Fav => self.picker_fav(card),
@@ -14690,7 +14697,8 @@ impl App {
 
     /// an entry of a widget's own menu picked (`item`: the widget's id in widgets.items)
     fn widget_menu_pick(&mut self, item: &str, id: i32) {
-        let mut items = prefs::load()["widgets"]["items"].as_array().cloned().unwrap_or_default();
+        let v = prefs::load();
+        let mut items = v["widgets"]["items"].as_array().cloned().unwrap_or_default();
         let Some(at) = items.iter().position(|i| i["id"].as_str() == Some(item)) else { return };
         match id {
             menu::W_MOVE => {
@@ -14700,7 +14708,7 @@ impl App {
                 self.widedit_dirty(None);
             }
             menu::W_ADD => { if self.widedit.as_ref().is_none_or(|w| w.closing) { self.start_widedit(false); } }
-            menu::W_REMOVE => { items.remove(at); settings::write("widgets.items", serde_json::Value::Array(items)); self.widget_specs.clear(); self.place_widgets(); self.draw_widgets(); }
+            menu::W_REMOVE => { items.remove(at); profiles::save_layout(&v["profile"]["current"], false, &items, None); self.widget_specs.clear(); self.place_widgets(); self.draw_widgets(); }
             k if k >= menu::W_LOOK => {
                 let kind = items[at]["type"].as_str().unwrap_or("").to_string();
                 let looks = wspec::faces(&kind);
@@ -14709,7 +14717,7 @@ impl App {
                 let (w, h) = match wspec::face_of(&kind, face).and_then(|f| f.size) { Some(_) => wspec::default_size(&kind, face), None => { let (w, h) = wspec::size(&items[at]); wspec::clamp(&kind, face, w, h) } };
                 items[at]["face"] = (*face).into();
                 items[at]["w"] = (w as u32).into(); items[at]["h"] = (h as u32).into();
-                settings::write("widgets.items", serde_json::Value::Array(items));
+                profiles::save_layout(&v["profile"]["current"], false, &items, None);
                 self.widget_specs.clear(); self.place_widgets(); self.draw_widgets();
             }
             _ => {}

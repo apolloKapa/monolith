@@ -327,8 +327,8 @@ fn store_theme(v: &Value, gallery_id: Option<&str>) -> Result<String, String> {
     {
         return Err("Choose a profile with a short, plain name".into());
     }
-    let name = unused(&format!("Community - {title}"))?;
-    let mut entry = json!({"name":name, "saved":now_text(), "wallpaper":false, "community":fields});
+    let base = format!("Community - {title}");
+    let mut entry = json!({"saved":now_text(), "wallpaper":false, "community":fields});
     if let Some(img) = v.get("wallpaperWebp") {
         if v.get("community").is_none() || wallpaper_png(img).is_none() {
             return Err("Invalid community wallpaper".into());
@@ -336,24 +336,24 @@ fn store_theme(v: &Value, gallery_id: Option<&str>) -> Result<String, String> {
         entry["wallpaperWebp"] = img.clone();
         entry["wallpaper"] = json!(true);
     }
-    if let Some(id) = gallery_id {
-        // Reinstalling the same revision should reuse its local placement.
-        for (existing, path) in list() {
-            let Some(saved) = std::fs::read(path)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            else {
-                continue;
-            };
-            if saved["galleryId"] == id
-                && saved["community"] == fields
-                && saved.get("wallpaperWebp") == entry.get("wallpaperWebp")
-            {
-                return Ok(existing);
-            }
+    // (Open the same revision again with its own local arrangement.)
+    for (existing, path) in list() {
+        let Some(saved) = std::fs::read(path).ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
+        let same_source = match gallery_id {
+            Some(id) => saved["galleryId"] == id,
+            None => saved.get("galleryId").is_none() && (existing == base
+                || existing.strip_prefix(&base).and_then(|s| s.strip_prefix(' '))
+                    .is_some_and(|s| s.parse::<u32>().is_ok())),
+        };
+        if same_source && saved["community"] == fields
+            && saved.get("wallpaperWebp") == entry.get("wallpaperWebp") {
+            return Ok(existing);
         }
-        entry["galleryId"] = json!(id);
     }
+    let name = unused(&base)?;
+    entry["name"] = json!(name);
+    if let Some(id) = gallery_id { entry["galleryId"] = json!(id); }
     if !write_whole(&file_of(&name), &entry.to_string()) {
         return Err("Cannot save theme".into());
     }
@@ -400,52 +400,28 @@ fn widget_output_is_local() {
     );
 }
 
-// Save geometry only, indexed by the original widget ID. The public preset
-// and private editor options never get mixed into each other.
-pub(crate) fn remember_positions(lock: bool, items: &[Value]) -> bool {
-    let Ok(current) = settings_now() else {
-        return false;
-    };
-    let Some(name) = current["profile"]["current"].as_str() else {
+// (A picker choice belongs to the installed theme. Never take a path from a download.)
+pub(crate) fn remember_wallpaper(profile: &Value) -> bool {
+    let Some(name) = profile.as_str().filter(|n| n.starts_with("Community - ")) else {
         return true;
     };
-    let Some((_, path)) = list().into_iter().find(|(n, _)| n == name) else {
+    let path = file_of(name);
+    let Some(mut entry) = std::fs::read(&path).ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return false };
+    if entry["name"] != name || !entry["community"].is_object() || entry.get("wallpaperWebp").is_some() {
         return true;
-    };
-    let Some(mut entry) = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-    else {
-        return false;
-    };
-    let key = if lock { "lock.items" } else { "widgets.items" };
-    let Some(original) = entry["community"][key].as_array() else {
-        return true;
-    };
-    let mut positions = json!({});
-    for row in original {
-        let Some(id) = row["id"].as_str() else {
-            continue;
-        };
-        if let Some(item) = items
-            .iter()
-            .find(|i| i["id"] == id && i["type"] == row["type"])
-        {
-            let mut pos = json!({});
-            for field in ["x", "y", "w", "h", "dh", "screen"] {
-                if let Some(value) = item.get(field) {
-                    pos[field] = value.clone()
-                }
-            }
-            positions[id] = pos;
-        }
     }
-    entry["localPositions"][key] = positions;
+    let Ok(current) = settings_now() else { return false };
+    if &current["profile"]["current"] != profile { return false; }
+    let wall = &current["wallpaper"];
+    entry["localWallpaper"] = json!({"path":wall["path"], "screens":wall["screens"]});
+    entry["wallpaper"] = json!(true);
     write_whole(&path, &entry.to_string())
 }
 
+// (Read geometry saved by older shells.)
 fn restore_positions(next: &mut Value, key: &str, saved: &Value) {
-    let Some(positions) = saved[key].as_object() else {
+    let Some(positions) = saved[key].as_object().filter(|p| !p.is_empty()) else {
         return;
     };
     let group = if key == "lock.items" {
@@ -456,12 +432,9 @@ fn restore_positions(next: &mut Value, key: &str, saved: &Value) {
     let Some(rows) = next[group]["items"].as_array_mut() else {
         return;
     };
-    rows.retain_mut(|row| {
-        let Some(id) = row["id"].as_str() else {
-            return false;
-        };
-        let Some(pos) = positions.get(id) else {
-            return false;
+    for row in rows {
+        let Some(pos) = row["id"].as_str().and_then(|id| positions.get(id)) else {
+            continue;
         };
         for field in ["x", "y", "w", "h", "dh"] {
             if let Some(x) = project(&catalog()[key]["items"][field], &pos[field]) {
@@ -471,8 +444,7 @@ fn restore_positions(next: &mut Value, key: &str, saved: &Value) {
         if let Some(sc) = pos["screen"].as_str().filter(|s| s.len() <= 128) {
             row["screen"] = json!(sc);
         }
-        true
-    });
+    }
 }
 
 // A gallery preset can be appearance-only. Older exports sometimes encode an
@@ -485,7 +457,7 @@ pub(super) fn switch(
     name: &str,
     data: &Value,
     wall: Option<&Value>,
-    positions: &Value,
+    entry: &Value,
 ) -> Result<String, String> {
     validate(data)?;
     let mut next = settings_now()?;
@@ -503,20 +475,29 @@ pub(super) fn switch(
         set_path(&mut next, key, value.clone());
     }
     for key in ["widgets.items", "lock.items"] {
+        let lock = key == "lock.items";
+        if let Some(rows) = entry["localLayouts"][key].as_array() {
+            set_path(&mut next, key, Value::Array(rows.clone()));
+            if lock {
+                set_path(&mut next, "lock.perScreen", json!(entry["localLayouts"]["lock.perScreen"] == true));
+            } else {
+                applied = Some(rows.len());
+            }
+            continue;
+        }
         let Some(rows) = shared_layout(data, key) else {
             continue;
         };
-        let lock = key == "lock.items";
         let mut candidate = json!({});
         set_path(&mut candidate, key, Value::Array(rows.clone()));
         if !lock {
-            if let Some(output) = previous_output.clone().or_else(crate::prefs::main_screen) {
+            if let Some(output) = crate::prefs::main_screen().or_else(|| previous_output.clone()) {
                 for row in candidate["widgets"]["items"].as_array_mut().unwrap() {
                     row["screen"] = json!(output);
                 }
             }
         }
-        restore_positions(&mut candidate, key, positions);
+        restore_positions(&mut candidate, key, &entry["localPositions"]);
         let items = get_path(&candidate, key).unwrap();
         // Validate the effective layout with the renderer before replacing
         // anything, including after applying local position overrides.
@@ -532,6 +513,7 @@ pub(super) fn switch(
             applied = Some(visible.len());
         }
     }
+    let mut wall_note = "";
     if let Some(img) = wall {
         let png = wallpaper_png(img).ok_or("Invalid community wallpaper")?;
         let path = dir()
@@ -543,6 +525,22 @@ pub(super) fn switch(
         set_path(&mut next, "wallpaper.path", json!(path));
         drop_path(&mut next, "wallpaper.screens");
         set_path(&mut next, "wallpaper.playlist.on", json!(false));
+    } else {
+        let local = &entry["localWallpaper"];
+        let usable = |v: &Value| v.as_str().is_some_and(|s| std::path::Path::new(s).is_file());
+        let mut screens = local["screens"].as_object().cloned().unwrap_or_default();
+        screens.retain(|_, v| usable(v));
+        if usable(&local["path"]) || !screens.is_empty() {
+            if usable(&local["path"]) {
+                set_path(&mut next, "wallpaper.path", local["path"].clone());
+            }
+            set_path(&mut next, "wallpaper.screens", Value::Object(screens));
+            set_path(&mut next, "wallpaper.playlist.on", json!(false));
+        } else if local.is_object() {
+            wall_note = " Saved wallpaper missing. Choose another in Wallpapers.";
+        } else {
+            wall_note = " No wallpaper shared. Pick one in Wallpapers to save it for this theme.";
+        }
     }
     set_path(&mut next, "profile.current", name.into());
     let backup = unused("Before community theme")?;
@@ -554,7 +552,7 @@ pub(super) fn switch(
         None => "No desktop layout shared. Your widgets were kept.".to_string(),
         Some(count) => format!("Desktop widgets applied: {count}."),
     };
-    Ok(format!("{layout} Previous look saved as {backup}"))
+    Ok(format!("{layout}{wall_note} Previous look saved as {backup}"))
 }
 
 #[test]
@@ -634,6 +632,32 @@ fn theme_round_trip_in_temporary_home() {
     assert_eq!(settings_now().unwrap()["bar"]["height"], 42);
     assert_eq!(settings_now().unwrap()["wallpaper"], initial["wallpaper"]);
     assert_eq!(settings_now().unwrap()["theme"], initial["theme"]);
+    // (A preset with no image can have its own wallpaper on this computer.)
+    let first = std::path::PathBuf::from(home()).join("first.png");
+    let second = first.with_file_name("second.png");
+    for path in [&first, &second] {
+        tiny_skia::Pixmap::new(120, 120).unwrap().save_png(path).unwrap();
+    }
+    assert!(crate::wallpick::set(&first));
+    assert!(crate::wallpick::set_for("DP-2", second.to_str().unwrap()));
+    for _ in 0..3 {
+        apply("Before community theme").unwrap();
+        assert_eq!(crate::wall::path_for("DP-1").unwrap(), std::path::PathBuf::from("wall.jpg"));
+        apply("Community - Cloud").unwrap();
+        assert_eq!(crate::wall::path_for("DP-1").as_ref(), Some(&first));
+        assert_eq!(crate::wall::path_for("DP-2").as_ref(), Some(&second));
+    }
+    let entry: Value = serde_json::from_slice(&std::fs::read(file_of("Community - Cloud")).unwrap()).unwrap();
+    assert_eq!(portable_settings(&entry).unwrap(), profile["community"]);
+    let mut untrusted = profile.clone();
+    untrusted["localWallpaper"] = json!({"path":first});
+    assert!(shared_fields(&untrusted).is_err());
+    assert!(crate::wallpick::set(&second));
+    apply("Before community theme").unwrap();
+    apply("Community - Cloud").unwrap();
+    assert_eq!(crate::wall::path_for("DP-1").as_ref(), Some(&second));
+    assert!(settings_now().unwrap()["wallpaper"]["screens"].as_object().unwrap().is_empty());
+    assert!(crate::settings::replace_all(&initial));
     let id = "01234567-89ab-cdef-0123-456789abcdef";
     let rows = json!([{"type":"date","id":"community-0","x":0.1,"y":0.2}]);
     let preset = json!({"name":"Positions","data":{"widgets":{"items":rows}},"community":{"widgets.items":rows}});
@@ -684,6 +708,7 @@ fn theme_round_trip_in_temporary_home() {
         "community":{"bar.height":34,"widgets.items":[],"widgets.hidden":true,"lock.items":[]}});
     std::fs::write(&shared, clear.to_string()).unwrap();
     share_in(&shared).unwrap();
+    assert_eq!(store_theme(&clear, None).unwrap(), "Community - Empty");
     let direct = store_theme(&clear, Some(id)).unwrap();
     for name in ["Community - Empty", &direct] {
         assert!(apply(name).unwrap().contains("widgets were kept"));
@@ -696,9 +721,47 @@ fn theme_round_trip_in_temporary_home() {
         "Local overrides",
         &preset["community"],
         None,
-        &json!({"widgets.items":{}}),
+        &json!({"localPositions":{"widgets.items":{}}}),
     )
     .unwrap();
+    assert_eq!(settings_now().unwrap()["widgets"]["items"][0]["x"], 0.1);
+    assert!(crate::settings::replace_all(&original));
+    // (A drag belongs to this preset, even when both use the same widget ID.)
+    let screens = vec![("DP-1".into(), (2560., 1440.)), ("DP-2".into(), (1920., 1080.))];
+    save("Left", true).unwrap();
+    save("Right", true).unwrap();
+    let mut edit = crate::widedit::Edit::new(screens.clone(), "DP-1".into(), false);
+    edit.drag = Some(crate::widedit::Drag::Move { i: 0, dx: 0., dy: 0. });
+    edit.motion("DP-2", 240., 360.);
+    edit.release("DP-2", false);
+    assert!(edit.save());
+    let right = settings_now().unwrap()["widgets"]["items"].clone();
+    assert_eq!(right[0]["screen"], "DP-2");
+    for _ in 0..3 {
+        apply("Left").unwrap();
+        assert_eq!(settings_now().unwrap()["widgets"]["items"], original["widgets"]["items"]);
+        apply("Right").unwrap();
+        assert_eq!(settings_now().unwrap()["widgets"]["items"], right);
+    }
+    apply(&direct).unwrap();
+    let mut edit = crate::widedit::Edit::new(screens.clone(), "DP-2".into(), false);
+    edit.add("clock", "DP-2", Some((320., 120.)));
+    assert!(edit.save());
+    let mine = settings_now().unwrap()["widgets"]["items"].clone();
+    apply("Left").unwrap();
+    apply(&direct).unwrap();
+    assert_eq!(settings_now().unwrap()["widgets"]["items"], mine);
+    assert_eq!(crate::widgets::load().len(), 2);
+    let mut untrusted = clear.clone();
+    untrusted["localLayouts"] = json!({"widgets.items":mine});
+    assert!(shared_fields(&untrusted).is_err());
+    let saved: Value = serde_json::from_slice(&std::fs::read(file_of(&direct)).unwrap()).unwrap();
+    assert_eq!(portable_settings(&saved).unwrap(), clear["community"]);
+    assert_eq!(store_theme(&clear, Some(id)).unwrap(), direct);
+    edit.items[0]["x"] = json!(0.9);
+    edit.changed = true;
+    apply("Left").unwrap();
+    assert!(!edit.save());
     assert_eq!(settings_now().unwrap()["widgets"], original["widgets"]);
 }
 
@@ -792,16 +855,16 @@ fn direct(uri: &str) -> Result<(), String> {
     let wall = if v.get("wallpaperWebp").is_some() {
         "The shared wallpaper will replace yours."
     } else {
-        "Your wallpaper will stay."
+        "No wallpaper shared. Monolith will use your saved wallpaper for this theme, or keep the current one. Pick one in Wallpapers to save it."
     };
     let layout = shared_layout(&v["community"], "widgets.items");
     let description = match layout {
         None => {
-            "The author shared no desktop layout. Your current desktop widgets will stay in place."
+            "No shared desktop layout. Your saved arrangement for this theme takes priority, otherwise your current widgets stay in place."
                 .to_string()
         }
         Some(items) => format!(
-            "The author’s {} desktop widgets will replace yours.",
+            "This theme includes {} desktop widgets. Your saved arrangement for this theme takes priority.",
             items.len()
         ),
     };
