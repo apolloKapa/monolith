@@ -106,7 +106,7 @@ impl Tr {
     }
     /// what Copy copies: the words that show
     pub fn words(&self) -> String { if self.shown { self.text.clone() } else { crate::translate::plain(&self.lines) } }
-    pub fn moving(&self) -> bool { matches!(self.state, TrState::Busy(_)) || self.k() < 1.0 }
+    pub fn moving(&self) -> bool { (matches!(self.state, TrState::Busy(_)) && !crate::draw::still()) || self.k() < 1.0 }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -479,7 +479,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
     p.text_k(&mut pm, hint, ((lw - hw) / 2.0 + 12.0 + turn) * s, (by - 25.0) * s, 11.5 * s, text, 0);
     if busy {
         // (a dot of light going round)
-        let at = cap.tr.as_ref().map_or(0.0, |t| t.since.elapsed().as_secs_f32() * 1.1);
+        let at = cap.tr.as_ref().filter(|_| !crate::draw::still()).map_or(0.0, |t| t.since.elapsed().as_secs_f32() * 1.1);
         for i in 0..8 {
             let a = i as f32 / 8.0 * std::f32::consts::TAU;
             let k = 1.0 - (at - i as f32 / 8.0).rem_euclid(1.0);

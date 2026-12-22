@@ -283,7 +283,7 @@ pub fn shape(t: &mut Theme, style: &serde_json::Value, setting: f32, font: &str)
 
 /// how long movement takes, from the shell's Animations switch and speed
 fn shell_pace(th: &serde_json::Value) -> f32 {
-    if th["animations"].as_bool() == Some(false) { return 0.0; }
+    if th["animations"].as_bool() == Some(false) || th["still"].as_bool() == Some(true) { return 0.0; }
     1.0 / (th["animSpeed"].as_f64().unwrap_or(1.0) as f32).clamp(0.25, 4.0)
 }
 
@@ -305,7 +305,7 @@ fn json(path: PathBuf) -> Option<serde_json::Value> {
 
 fn monolith_files() -> (PathBuf, PathBuf, PathBuf) {
     let st = util::state_dir().join("monolith");
-    (st.join("shell-palette.json"), st.join("next-palette.json"), util::config_dir().join("monolith/next.json"))
+    (st.join("shell-palette.json"), st.join("next-palette.json"), util::monolith_settings())
 }
 
 /// Monolith's palette: the shell's own colours (the wallpaper's or a colour theme's), in the mode
@@ -550,9 +550,9 @@ fn rounded(mut t: Theme, corners: Corners, shell: Option<ShellRound>) -> Theme {
 /// KDE session, else GTK's settings file, qt6ct's, and at last the plain one
 pub fn icon_theme() -> String {
     let conf = util::config_dir();
-    let kde = || std::fs::read_to_string(conf.join("kdeglobals")).ok().and_then(|t| ini_get(&t, tr("Icons"), tr("Theme")).map(String::from));
-    let gtk_file = || std::fs::read_to_string(conf.join("gtk-3.0/settings.ini")).ok().and_then(|t| ini_get(&t, tr("Settings"), "gtk-icon-theme-name").map(String::from));
-    let qt = || std::fs::read_to_string(conf.join("qt6ct/qt6ct.conf")).ok().and_then(|t| ini_get(&t, tr("Appearance"), "icon_theme").map(String::from));
+    let kde = || std::fs::read_to_string(conf.join("kdeglobals")).ok().and_then(|t| ini_get(&t, "Icons", "Theme").map(String::from)); // (not words)
+    let gtk_file = || std::fs::read_to_string(conf.join("gtk-3.0/settings.ini")).ok().and_then(|t| ini_get(&t, "Settings", "gtk-icon-theme-name").map(String::from)); // (not words)
+    let qt = || std::fs::read_to_string(conf.join("qt6ct/qt6ct.conf")).ok().and_then(|t| ini_get(&t, "Appearance", "icon_theme").map(String::from)); // (not words)
     let gs = || gsetting("icon-theme");
     let found = if in_kde() { kde().or_else(gs).or_else(gtk_file).or_else(qt) } else { gs().or_else(gtk_file).or_else(kde).or_else(qt) };
     found.filter(|s| !s.is_empty()).unwrap_or_else(|| "hicolor".into())
@@ -720,6 +720,8 @@ pub fn apply(ctx: &egui::Context, t: &Theme) {
     style.spacing.menu_margin = egui::Margin::same(6);
     style.spacing.combo_width = 180.0;
     style.animation_time = MOVES * t.pace;
+    // (scrolled to a file or the end of a list: there at once too)
+    style.scroll_animation = if t.pace <= 0.0 { egui::style::ScrollAnimation::none() } else { Default::default() };
     style.spacing.scroll = egui::style::ScrollStyle::solid();
     style.spacing.scroll.bar_width = 7.0;
     style.spacing.scroll.floating = true;

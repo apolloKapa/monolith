@@ -127,6 +127,10 @@ def pick_file(target, path, key=None):
     files = [main] + sorted(glob.glob(os.path.join(target, "config", "*.kdl")))
     if path:
         for f in files:
+            # (Settings -> Animations -> No animations puts its own `animations { off }` in Monolith's
+            # file: what you set for them is somewhere else, and stays)
+            if path[0] == "animations" and os.path.basename(f) == "monolith-shell.kdl":
+                continue
             if find_block(read_lines(f), path[:1]):
                 return f
     elif key:

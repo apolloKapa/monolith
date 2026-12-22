@@ -157,11 +157,13 @@ pub struct At { pub bg: f32, pub card: f32, pub black: f32, pub close: f32, pub 
 impl At {
     pub fn new(ms_in: f32, closing_ms: Option<f32>, speed: f32) -> At {
         let sc = if speed > 0.0 { speed } else { 0.0 };
-        let span = |ms: f32| if sc > 0.0 { ms / sc } else { 1.0 };
+        // (no animations: the card there from its first picture, not half of it for one)
+        if sc <= 0.0 { let k = if closing_ms.is_some() { 1.0 } else { 0.0 }; return At { bg: 1.0, card: 1.0, black: k, close: k, ms: ms_in, moving: false }; }
+        let span = |ms: f32| ms / sc;
         let bg = curve(ENTER, (ms_in / span(700.0)).clamp(0.0, 1.0));
         let card = (ms_in / span(900.0)).clamp(0.0, 1.0);
         let close = closing_ms.map_or(0.0, |c| (c / span(420.0)).clamp(0.0, 1.0));
-        At { bg, card, black: close * close * close, close, ms: ms_in, moving: sc > 0.0 }
+        At { bg, card, black: close * close * close, close, ms: ms_in, moving: true }
     }
     /// a piece's own 0 → 1, starting `at` of the way into the card, eased
     fn piece(&self, at: f32) -> f32 { let x = ((self.card - at) / 0.55).clamp(0.0, 1.0); 1.0 - (1.0 - x).powi(3) }

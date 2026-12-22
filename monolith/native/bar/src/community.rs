@@ -1,66 +1,61 @@
 // Keep downloaded files distinct from full profiles. Validate again at switch time.
 use super::*;
+use base64::Engine;
 #[path = "share_preview.rs"]
 pub mod preview;
+#[cfg(test)]
+#[path = "community_rules.rs"]
+mod rules;
+#[path = "community_fit.rs"]
+pub mod fit;
+#[path = "community_share.rs"]
+pub mod share;
+#[path = "community_apply.rs"]
+mod put;
+pub(crate) use put::{settle, stamp, tell, windows_back};
+pub(super) use put::switch;
 
 fn catalog() -> &'static Value {
     static RULES: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     RULES.get_or_init(|| serde_json::from_str(include_str!("community.json")).unwrap())
 }
 
-fn project(rule: &Value, v: &Value) -> Option<Value> {
+/// a value as the rule lets it in (None: it doesn't). The same rules, read the same way, are the
+/// site's (preset.mjs): a switch, a range, a closed list, a colour, a family's plain name, or a
+/// group of those. Nothing else gets through, so a file from the web can't bring a text, a path, a
+/// command or an address in
+pub(crate) fn project(rule: &Value, v: &Value) -> Option<Value> { shaped(rule, v, false) }
+
+/// 24 and 24.0 are one number
+fn same(a: &Value, b: &Value) -> bool { a == b || a.as_f64().zip(b.as_f64()).is_some_and(|(x, y)| x == y) }
+fn hex(t: &str) -> bool { matches!(t.len(), 7 | 9) && t.starts_with('#') && t[1..].bytes().all(|c| c.is_ascii_hexdigit()) }
+/// a key of a list by name: a menu, a colour's part ("role"), a colour theme ("name"), a bar's module
+fn key_ok(kind: &str, k: &str) -> bool {
+    let plain = |extra: &str| k.len() <= 48 && k.starts_with(|c: char| c.is_ascii_alphanumeric()) && k.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
+    match kind { "role" => plain("_"), "module" => plain("#"), "name" => plain(" :_-"), _ => false }
+}
+
+/// `fit`: your own settings on their way out: a number past the range goes in at its end
+fn shaped(rule: &Value, v: &Value, fit: bool) -> Option<Value> {
+    if let Some(r) = rule.get("old") { return shaped(r, v, fit); }
     if rule["family"] == true {
         let name = v.as_str()?;
         return (name.len() <= 80
             && name.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c)))
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c)))
         .then(|| v.clone());
     }
     if let Some(colors) = rule["colors"].as_array() {
-        let name = v.as_str()?;
-        return (colors.contains(v)
-            || (name.len() == 7
-                && name.starts_with('#')
-                && name[1..].bytes().all(|c| c.is_ascii_hexdigit())))
-        .then(|| v.clone());
+        return (colors.contains(v) || hex(v.as_str()?)).then(|| v.clone());
     }
-    if let Some(_item) = rule["items"].as_object() {
-        let rows = v.as_array()?;
-        if rows.len() > 32 {
-            return None;
-        }
-        let mut out = vec![];
-        let mut pixels = 0.;
-        for row in rows {
-            let Some(mut clean) = project(&rule["items"], row) else {
-                continue;
-            };
-            if clean.get("type").is_none() {
-                continue;
-            }
-            // Missing dimensions use the same default size as the renderer.
-            for axis in ["x", "y"] {
-                if clean.get(axis).is_none() {
-                    clean[axis] = json!(0);
-                }
-            }
-            if clean.get("w").is_none() || clean.get("h").is_none() {
-                clean.as_object_mut()?.remove("w");
-                clean.as_object_mut()?.remove("h");
-                pixels += 500_000.;
-            } else {
-                pixels += clean["w"].as_f64()? * clean["h"].as_f64()?;
-            }
-            if pixels > 8_000_000. {
-                return None;
-            }
-            clean["id"] = json!(format!("community-{}", out.len()));
-            out.push(clean);
-        }
-        return (rows.is_empty() || !out.is_empty()).then_some(Value::Array(out));
+    if let Some(n) = rule["swatches"].as_u64() {
+        let t = v.as_str().filter(|t| t.len() <= 80)?;
+        let l: Vec<&str> = t.split([' ', ',']).filter(|w| !w.is_empty()).collect();
+        return (!l.is_empty() && l.len() as u64 <= n && l.iter().all(|c| hex(c))).then(|| v.clone());
     }
+    if let Some(l) = rule["one"].as_array() { return l.iter().any(|x| same(x, v)).then(|| v.clone()); }
+    if let Some(l) = rule["any"].as_array() { return l.iter().find_map(|r| shaped(r, v, false)).or_else(|| fit.then(|| l.iter().find_map(|r| shaped(r, v, true))).flatten()); }
+    if rule["items"].is_object() { return items(&rule["items"], v, fit); }
     if let Some(zones) = rule["zones"].as_array() {
         let mut out = json!({});
         let mut count = 0;
@@ -87,34 +82,82 @@ fn project(rule: &Value, v: &Value) -> Option<Value> {
         }
         return (count > 0).then_some(out);
     }
+    if let Some(names) = rule["list"].as_array() {
+        let l: Vec<Value> = v.as_array()?.iter().filter(|x| names.contains(x)).cloned().collect();
+        return (l.len() as u64 <= rule["max"].as_u64()?).then_some(Value::Array(l));
+    }
+    if let Some(r) = rule.get("each") {
+        let l: Vec<Value> = v.as_array()?.iter().filter_map(|x| shaped(r, x, fit)).collect();
+        return (l.len() as u64 <= rule["max"].as_u64()?).then_some(Value::Array(l));
+    }
+    if let Some(r) = rule.get("map") {
+        let kind = rule["key"].as_str()?;
+        let o: serde_json::Map<String, Value> = v.as_object()?.iter().filter(|(k, _)| key_ok(kind, k)).filter_map(|(k, x)| Some((k.clone(), shaped(r, x, fit)?))).collect();
+        return (!o.is_empty() && o.len() as u64 <= rule["max"].as_u64()?).then_some(Value::Object(o));
+    }
     if let Some(fields) = rule.as_object() {
         let mut out = json!({});
         for (k, r) in fields {
-            if let Some(x) = v.get(k).and_then(|x| project(r, x)) {
+            if let Some(x) = v.get(k).and_then(|x| shaped(r, x, fit)) {
                 out[k] = x
             }
         }
         return (!out.as_object()?.is_empty()).then_some(out);
     }
-    let ok = if rule.is_boolean() {
-        v.is_boolean()
-    } else if rule[0].is_number() {
-        let x = v.as_f64()?;
-        x >= rule[0].as_f64()? && x <= rule[1].as_f64()?
-    } else {
-        rule.as_array()?.contains(v)
-    };
-    ok.then(|| v.clone())
+    if rule.is_boolean() { return v.is_boolean().then(|| v.clone()); }
+    if rule[0].is_number() {
+        let (x, lo, hi) = (v.as_f64()?, rule[0].as_f64()?, rule[1].as_f64()?);
+        if x >= lo && x <= hi { return Some(v.clone()); }
+        return fit.then(|| if x < lo { rule[0].clone() } else { rule[1].clone() });
+    }
+    rule.as_array()?.contains(v).then(|| v.clone())
 }
 
+/// a layout's widgets: at most 64, no more of them than some screens' worth of picture, each under
+/// a name of its own here
+fn items(rule: &Value, v: &Value, fit: bool) -> Option<Value> {
+    let rows = v.as_array()?;
+    if rows.len() > 64 { return None; }
+    let mut out = vec![];
+    let mut pixels = 0.;
+    for row in rows {
+        let Some(mut clean) = shaped(rule, row, fit) else { continue };
+        if clean.get("type").is_none() { continue; }
+        for axis in ["x", "y"] { if clean.get(axis).is_none() { clean[axis] = json!(0); } }
+        // (no size of its own: the renderer's usual one)
+        if clean.get("w").is_none() || clean.get("h").is_none() {
+            clean.as_object_mut()?.remove("w");
+            clean.as_object_mut()?.remove("h");
+            pixels += 500_000.;
+        } else {
+            pixels += clean["w"].as_f64()? * clean["h"].as_f64()?;
+        }
+        if pixels > 32_000_000. { return None; }
+        clean["id"] = json!(format!("community-{}", out.len()));
+        out.push(clean);
+    }
+    (rows.is_empty() || !out.is_empty()).then_some(Value::Array(out))
+}
+
+/// the biggest a shared wallpaper is: its file, its long side, its pixels (4K; a row of the gallery's
+/// database holds 2 MB, screenshots.mjs has the same numbers)
+pub const WALL_BYTES: usize = 1_400_000;
+pub const WALL_SIDE: u32 = 5120;
+pub const WALL_AREA: u32 = 3840 * 2160;
+/// a theme's settings as text
+const SETTINGS_LIMIT: u64 = 98_304;
+
 fn wallpaper_png(value: &Value) -> Option<Vec<u8>> {
-    use base64::Engine;
     let s = value.as_str()?;
-    if s.len() > 349528 {
+    if s.len() > WALL_BYTES.div_ceil(3) * 4 {
         return None;
     }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(s).ok()?;
-    if !(25..=262144).contains(&bytes.len())
+    wall_picture(&base64::engine::general_purpose::STANDARD.decode(s).ok()?)
+}
+
+/// a shared wallpaper's own bytes (a plain, still WebP within the limits) made the PNG it's kept as
+fn wall_picture(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !(25..=WALL_BYTES).contains(&bytes.len())
         || &bytes[..4] != b"RIFF"
         || &bytes[8..12] != b"WEBP"
         || !matches!(&bytes[12..16], b"VP8 " | b"VP8L")
@@ -129,9 +172,9 @@ fn wallpaper_png(value: &Value) -> Option<Vec<u8>> {
     }
     let mut dec = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
     let (w, h) = dec.dimensions();
-    if !(100..=1920).contains(&w)
-        || !(100..=1920).contains(&h)
-        || w * h > 2073600
+    if !(100..=WALL_SIDE).contains(&w)
+        || !(100..=WALL_SIDE).contains(&h)
+        || w * h > WALL_AREA
         || dec.is_animated()
     {
         return None;
@@ -150,6 +193,9 @@ fn wallpaper_png(value: &Value) -> Option<Vec<u8>> {
     pix.encode_png().ok()
 }
 
+/// word for a file made by a newer Monolith (or changed by hand)
+const NEWER: &str = "This theme has settings this Monolith doesn't know. Check for a newer Monolith release.";
+
 fn validate(data: &Value) -> Result<(), String> {
     let rules = catalog();
     let fields = data.as_object().ok_or("Missing theme settings")?;
@@ -157,51 +203,58 @@ fn validate(data: &Value) -> Result<(), String> {
         return Err("Empty theme".into());
     }
     for (key, value) in fields {
-        let valid = match &rules[key] {
-            Value::Object(_) => project(&rules[key], value).as_ref() == Some(value),
-            Value::Bool(_) => value.is_boolean(),
-            Value::Array(a) if a[0].is_number() => value.as_f64().is_some_and(|x| {
-                x >= a[0].as_f64().unwrap()
-                    && x <= a[1].as_f64().unwrap()
-                    && (matches!(
-                        key.as_str(),
-                        "theme.panelOpacity" | "bar.opacity" | "dock.opacity"
-                    ) || value.is_u64())
-            }),
-            Value::Array(a) => a.contains(value),
-            _ => false,
-        };
-        if !valid {
-            return Err("Unsupported theme setting. Check for a newer Monolith release.".into());
+        if rules.get(key).and_then(|r| project(r, value)).as_ref() != Some(value) {
+            return Err(crate::i18n::tr(NEWER).to_string());
         }
     }
     Ok(())
 }
 
-// A saved profile can contain local paths, command settings and personal data.
-// Only the catalog values below are allowed in the portable file.
-fn portable_settings(entry: &Value) -> Result<Value, String> {
+/// a theme with the whole look in it (made by 8.1.0 or later): what it doesn't name is as it comes
+/// in Monolith. An older one names only part of a look, and leaves the rest as you have it
+pub(crate) fn whole(fields: &Value) -> bool { fields["look.version"].as_u64() == Some(2) }
+
+/// the look of a profile, as a shared theme carries it. A saved profile can have local paths,
+/// commands and personal things in it: only what the list lets in goes, each value by its rule
+pub(crate) fn portable_settings(entry: &Value) -> Result<Value, String> {
     if let Some(fields) = entry.get("community") {
         validate(fields)?;
         return Ok(fields.clone());
     }
-    let rules = catalog();
+    let mut data = entry["data"].clone();
+    let screens = fit::screens_of(entry);
+    fit::number_screens(&mut data, &screens);
+    own_colours(&mut data);
     let mut fields = json!({});
-    for key in rules.as_object().unwrap().keys() {
-        if let Some(value) = get_path(&entry["data"], key) {
-            if rules[key].is_object() {
-                if let Some(clean) = project(&rules[key], value) {
-                    fields[key] = clean;
-                }
-                continue;
-            }
-            if validate(&json!({(key):value})).is_ok() {
-                fields[key] = value.clone();
-            }
-        }
+    for (key, rule) in catalog().as_object().unwrap() {
+        if rule.get("old").is_some() { continue; }
+        let value = if key.starts_with("look.") { entry["look"].get(key) } else { get_path(&data, key) };
+        if let Some(clean) = value.and_then(|v| shaped(rule, v, true)) { fields[key] = clean; }
+    }
+    if fields.as_object().unwrap().is_empty() { return Err("Empty theme".into()); }
+    fields["look.version"] = json!(2);
+    let sizes: Vec<Value> = screens.iter().take(8).filter(|s| s.1 >= 200 && s.2 >= 200).map(|s| json!({"w": s.1, "h": s.2})).collect();
+    if !sizes.is_empty() { fields["look.screens"] = Value::Array(sizes); }
+    if crate::prefs::desk_on(&data) { fields["look.desktopMode"] = json!(true); }
+    if data["lock"]["perScreen"] == true {
+        let at: Vec<Value> = screens.iter().take(8).enumerate().filter_map(|(i, s)| {
+            let p = &data["lock"]["passwordAt"][s.0.replace('.', "_").as_str()];
+            Some(json!({"x": p["x"].as_f64()?.clamp(0., 1.), "y": p["y"].as_f64()?.clamp(0., 1.), "on": i}))
+        }).collect();
+        if !at.is_empty() { fields["look.passwordAt"] = Value::Array(at); }
     }
     validate(&fields)?;
     Ok(fields)
+}
+
+/// the colours changed by hand, only those of the theme that's on (a look doesn't need the others)
+fn own_colours(data: &mut Value) {
+    let t = data["theme"].clone();
+    let style = format!("style:{}", t["style"].as_str().unwrap_or("material"));
+    let pick = t["palette"].as_str().unwrap_or("").to_string();
+    for k in ["overrides", "adjust"] {
+        if let Some(o) = data["theme"][k].as_object_mut() { o.retain(|n, _| *n == pick || *n == style || n == "wallpaper" || n.starts_with("wallpaper:")); }
+    }
 }
 
 pub fn export(name: &str, path: &str) -> Result<(), String> {
@@ -228,11 +281,19 @@ pub fn export(name: &str, path: &str) -> Result<(), String> {
 
 #[test]
 fn export_is_visual_only() {
-    let entry = json!({"files":{"shortcuts":"private"},"data":{"theme":{"radius":12,"font":"Local"},"weather":{"location":"private"},"bar":{"height":42}}});
-    assert_eq!(
-        portable_settings(&entry).unwrap(),
-        json!({"theme.radius":12,"bar.height":42})
-    );
+    let entry = json!({"files":{"shortcuts":"private"},"look":{"look.gaps":8,"look.border":true,"look.active":{"a":"#ff0000","b":"","angle":0}},
+        "screens":[{"name":"DP-1","w":2560,"h":1440},{"name":"DP-2","w":1080,"h":1920}],
+        "data":{"theme":{"radius":12,"font":"Local","palette":"Nord","overrides":{"Nord":{"accent":"#112233"},"Dracula":{"accent":"#445566"}}},"weather":{"location":"private"},"bar":{"height":42},
+        "search":{"terminal":"private"},"wallpaper":{"path":"/home/private/a.png"},
+        "widgets":{"items":[{"id":"x","type":"notes","face":"","x":0.1,"y":0.1,"w":300,"h":200,"dh":1440,"screen":"DP-2","opts":{"text":"private","opacity":0.5}}]}}});
+    let out = portable_settings(&entry).unwrap();
+    assert!(!out.to_string().contains("private") && !out.to_string().contains("DP-"), "{out}");
+    for (k, v) in [("look.version", json!(2)), ("look.gaps", json!(8)), ("theme.radius", json!(12)), ("theme.font", json!("Local")), ("theme.overrides", json!({"Nord":{"accent":"#112233"}})), ("bar.height", json!(42)),
+        ("look.screens", json!([{"w":2560,"h":1440},{"w":1080,"h":1920}]))] { assert_eq!(out[k], v, "{k}"); }
+    let w = &out["widgets.items"][0];
+    assert_eq!((&w["on"], &w["type"]), (&json!(1), &json!("notes")));
+    assert!(w["opts"].get("text").is_none());
+    assert!(validate(&out).is_ok());
 }
 
 const PROFILE_LIMIT: u64 = 2 * 1024 * 1024;
@@ -293,7 +354,8 @@ fn shared_fields(v: &Value) -> Result<Value, String> {
         for (key, value) in fields.as_object().ok_or("Missing settings")? {
             set_path(&mut nested, key, value.clone());
         }
-        if nested != v["data"] {
+        // (since 8.1.0 `data` is empty: the settings are said once)
+        if nested != v["data"] && !(whole(fields) && v["data"] == json!({})) {
             return Err("Community settings and profile disagree".into());
         }
         return Ok(fields.clone());
@@ -308,12 +370,14 @@ pub fn import(path: &str) -> Result<String, String> {
         .and_then(|v| v.to_str())
     {
         Some("json") => PROFILE_LIMIT,
-        Some("monolith-theme") => 32768,
+        Some("monolith-theme") => SETTINGS_LIMIT + 1024,
         _ => return Err("Choose a .json or .monolith-theme file".into()),
     };
     let v = read_json(path, limit)?;
     let name = store_theme(&v, None)?;
-    Ok(format!("Added {name}. Switch to it in Profiles & backup."))
+    let mut said = vec![crate::i18n::trf("“{}” is in Settings → General → Profiles & backup. Switch to it there; what you have now is kept.", &[&name])];
+    said.extend(put::notes(&shared_fields(&v)?));
+    Ok(said.join(" "))
 }
 
 fn store_theme(v: &Value, gallery_id: Option<&str>) -> Result<String, String> {
@@ -453,114 +517,16 @@ fn shared_layout<'a>(fields: &'a Value, key: &str) -> Option<&'a Vec<Value>> {
     fields.get(key)?.as_array().filter(|rows| !rows.is_empty())
 }
 
-pub(super) fn switch(
-    name: &str,
-    data: &Value,
-    wall: Option<&Value>,
-    entry: &Value,
-) -> Result<String, String> {
-    validate(data)?;
-    let mut next = settings_now()?;
-    let previous_output = widget_output(&next);
-    let mut applied = None;
-    for (key, value) in data.as_object().unwrap() {
-        // Widget visibility is local. Legacy themes used a boolean where
-        // Monolith stores a map of per-widget preferences.
-        if matches!(
-            key.as_str(),
-            "widgets.items" | "widgets.hidden" | "lock.items"
-        ) {
-            continue;
-        }
-        set_path(&mut next, key, value.clone());
-    }
-    for key in ["widgets.items", "lock.items"] {
-        let lock = key == "lock.items";
-        if let Some(rows) = entry["localLayouts"][key].as_array() {
-            set_path(&mut next, key, Value::Array(rows.clone()));
-            if lock {
-                set_path(&mut next, "lock.perScreen", json!(entry["localLayouts"]["lock.perScreen"] == true));
-            } else {
-                applied = Some(rows.len());
-            }
-            continue;
-        }
-        let Some(rows) = shared_layout(data, key) else {
-            continue;
-        };
-        let mut candidate = json!({});
-        set_path(&mut candidate, key, Value::Array(rows.clone()));
-        if !lock {
-            if let Some(output) = crate::prefs::main_screen().or_else(|| previous_output.clone()) {
-                for row in candidate["widgets"]["items"].as_array_mut().unwrap() {
-                    row["screen"] = json!(output);
-                }
-            }
-        }
-        restore_positions(&mut candidate, key, &entry["localPositions"]);
-        let items = get_path(&candidate, key).unwrap();
-        // Validate the effective layout with the renderer before replacing
-        // anything, including after applying local position overrides.
-        let visible = crate::widgets::from_items(items, lock);
-        if visible.is_empty() {
-            continue;
-        }
-        set_path(&mut next, key, items.clone());
-        if lock {
-            set_path(&mut next, "lock.perScreen", json!(false));
-            drop_path(&mut next, "lock.passwordScreen");
-        } else {
-            applied = Some(visible.len());
-        }
-    }
-    let mut wall_note = "";
-    if let Some(img) = wall {
-        let png = wallpaper_png(img).ok_or("Invalid community wallpaper")?;
-        let path = dir()
-            .join("wallpapers")
-            .join(format!("{:x}.png", md5::compute(&png)));
-        if !crate::secure::write_private(&path, &png) {
-            return Err("Cannot save wallpaper".into());
-        }
-        set_path(&mut next, "wallpaper.path", json!(path));
-        drop_path(&mut next, "wallpaper.screens");
-        set_path(&mut next, "wallpaper.playlist.on", json!(false));
-    } else {
-        let local = &entry["localWallpaper"];
-        let usable = |v: &Value| v.as_str().is_some_and(|s| std::path::Path::new(s).is_file());
-        let mut screens = local["screens"].as_object().cloned().unwrap_or_default();
-        screens.retain(|_, v| usable(v));
-        if usable(&local["path"]) || !screens.is_empty() {
-            if usable(&local["path"]) {
-                set_path(&mut next, "wallpaper.path", local["path"].clone());
-            }
-            set_path(&mut next, "wallpaper.screens", Value::Object(screens));
-            set_path(&mut next, "wallpaper.playlist.on", json!(false));
-        } else if local.is_object() {
-            wall_note = " Saved wallpaper missing. Choose another in Wallpapers.";
-        } else {
-            wall_note = " No wallpaper shared. Pick one in Wallpapers to save it for this theme.";
-        }
-    }
-    set_path(&mut next, "profile.current", name.into());
-    let backup = unused("Before community theme")?;
-    save_as(&backup, true, false)?;
-    if !crate::settings::replace_all(&next) {
-        return Err("Cannot write settings".into());
-    }
-    let layout = match applied {
-        None => "No desktop layout shared. Your widgets were kept.".to_string(),
-        Some(count) => format!("Desktop widgets applied: {count}."),
-    };
-    Ok(format!("{layout}{wall_note} Previous look saved as {backup}"))
-}
-
 #[test]
 fn accepts_only_known_appearance_values() {
     assert!(validate(&json!({"theme.palette":"Obsidian","theme.style":"fjord","bar.height":42,"dock.opacity":0.8})).is_ok());
     for bad in [
         json!({}),
-        json!({"bar.height":41.2}),
+        json!({"bar.height":400}),
+        json!({"theme.font":"../../x"}),
+        json!({"theme.font":"a;b"}),
+        json!({"look.icons":"/usr/share/icons"}),
+        json!({"widgets.items":[{"type":"clock","id":"community-0","x":0,"y":0,"opts":{"imagePath":"/etc/passwd"}}]}),
         json!({"theme.radius":900}),
         json!({"theme.palette":"unlisted"}),
         json!({"weather.location":"private"}),
@@ -778,7 +744,7 @@ fn shared_json_is_rebuilt_from_catalog_values() {
     v["data"]["wallpaper"] = json!({"path":"local"});
     assert_eq!(
         shared_fields(&v).unwrap(),
-        json!({"bar.height":52,"theme.blur":true})
+        json!({"bar.height":52,"theme.blur":true,"look.version":2})
     );
     v["files"] = json!({});
     assert!(shared_fields(&v).is_err());
@@ -815,94 +781,80 @@ fn direct_id(uri: &str) -> Option<&str> {
     .then_some(id)
 }
 
-fn direct(uri: &str) -> Result<(), String> {
-    let id = direct_id(uri).ok_or("Invalid Monolith theme link.")?;
-    const SITE: &str = "https://monolith-shell.apollonkapa.workers.dev";
-    let url = format!("{SITE}/api/themes/{id}");
-    let result = std::process::Command::new("curl")
-        .args([
-            "-q",
-            "--fail",
-            "--silent",
-            "--proto",
-            "=https",
-            "--max-time",
-            "20",
-            "--max-filesize",
-            "524288",
-        ])
-        .arg(format!("{url}/direct"))
+const SITE: &str = "https://monolith-shell.apollonkapa.workers.dev";
+/// one file of the gallery's, no more of it than `most`
+fn fetch(url: &str, most: usize) -> Result<Vec<u8>, String> {
+    let o = crate::net::curl()
+        .args(["-q", "--fail", "--silent", "--proto", "=https", "--max-time", "60", "--max-filesize", &most.to_string(), url])
         .output()
-        .map_err(|_| "Install curl to use Direct.")?;
-    if !result.status.success() || result.stdout.len() > 524288 {
-        return Err("Theme unavailable. Check your connection or use Download theme.".into());
+        .map_err(|_| crate::i18n::tr("Opening themes from the gallery needs curl.").to_string())?;
+    if !o.status.success() || o.stdout.len() > most {
+        return Err(crate::i18n::tr("The gallery didn't answer, or that theme is gone. Check your connection, or use Download on its page.").into());
     }
-    let v: Value =
-        serde_json::from_slice(&result.stdout).map_err(|_| "Invalid gallery response.")?;
-    if v.get("community").is_none() {
-        return Err("Missing community theme.".into());
+    Ok(o.stdout)
+}
+
+/// a theme's page → Open in Monolith. Only the id comes from the link; the address is this one,
+/// what comes back goes through the same list as a file does, and nothing changes before you say so
+fn direct(uri: &str) -> Result<(), String> {
+    use crate::i18n::{tr, trf};
+    let id = direct_id(uri).ok_or(tr("That isn't a link to a theme."))?;
+    if crate::net::off() {
+        return Err(tr(crate::net::WHERE).to_string());
     }
+    let url = format!("{SITE}/api/themes/{id}");
+    let bytes = fetch(&format!("{url}/install"), SETTINGS_LIMIT as usize + 4096);
+    // (a site from before 8.1.0 has it all in one answer, at another address)
+    let old = bytes.is_err();
+    let bytes = match bytes { Ok(b) => b, Err(e) => fetch(&format!("{url}/direct"), PROFILE_LIMIT as usize).map_err(|_| e)? };
+    let mut got: Value = serde_json::from_slice(&bytes).map_err(|_| tr("That theme can't be read."))?;
+    let mut packed = None;
+    if old {
+        packed = got["wallpaperWebp"].as_str().map(String::from);
+        got = json!({ "name": got["name"], "settings": got["community"] });
+    }
+    let title = got["name"].as_str().unwrap_or("");
+    if title.is_empty() || title.chars().count() > 48 || !title.chars().all(|c| c.is_alphanumeric() || " _-".contains(c)) {
+        return Err(tr("That theme can't be read.").into());
+    }
+    validate(&got["settings"])?;
+    let mut v = json!({"name":title, "data":{}, "community":got["settings"]});
+    if !whole(&got["settings"]) {
+        let mut nested = json!({});
+        for (k, x) in got["settings"].as_object().unwrap() { set_path(&mut nested, k, x.clone()); }
+        v["data"] = nested;
+    }
+    if got["wallpaper"] == true {
+        let bytes = fetch(&format!("{url}/wallpaper"), WALL_BYTES)?;
+        if wall_picture(&bytes).is_none() { return Err(tr("That theme's wallpaper can't be read.").into()); }
+        v["wallpaperWebp"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+    }
+    if let Some(w) = packed { v["wallpaperWebp"] = json!(w); }
     shared_fields(&v)?;
-    let title = v["name"].as_str().ok_or("Missing theme name.")?;
-    if title.is_empty()
-        || title.chars().count() > 48
-        || !title
-            .chars()
-            .all(|c| c.is_alphanumeric() || " _-".contains(c))
-    {
-        return Err("Invalid theme name.".into());
-    }
-    let wall = if v.get("wallpaperWebp").is_some() {
-        "The shared wallpaper will replace yours."
-    } else {
-        "No wallpaper shared. Monolith will use your saved wallpaper for this theme, or keep the current one. Pick one in Wallpapers to save it."
-    };
-    let layout = shared_layout(&v["community"], "widgets.items");
-    let description = match layout {
-        None => {
-            "No shared desktop layout. Your saved arrangement for this theme takes priority, otherwise your current widgets stay in place."
-                .to_string()
-        }
-        Some(items) => format!(
-            "This theme includes {} desktop widgets. Your saved arrangement for this theme takes priority.",
-            items.len()
-        ),
-    };
-    let mut dialog = std::process::Command::new("zenity");
-    dialog.args([
-        "--question",
-        "--no-markup",
-        "--default-cancel",
-        "--title=Monolith Community",
-    ]);
-    let answer=dialog.args(["--ok-label=Switch theme","--cancel-label=Cancel","--text"])
-        .arg(format!("Switch to “{title}”?\n\n{description}\n{wall}\nYour current look will be saved in Profiles & backup."))
-        .status().map_err(|_|"Install Zenity or use Download theme.")?;
+    let mut said = vec![match shared_layout(&v["community"], "widgets.items") {
+        Some(l) => trf("Widgets for your desktop: {}. If you moved them before, they stay where you put them.", &[&l.len()]),
+        None if whole(&v["community"]) => tr("It has no widgets on the desktop.").into(),
+        None => tr("It has no desktop layout: your widgets stay.").into(),
+    }];
+    said.push(tr(if v.get("wallpaperWebp").is_some() { "It brings its wallpaper." } else { "It comes without a wallpaper." }).into());
+    said.extend(put::notes(&v["community"]));
+    said.push(tr("Your look now is kept in Settings → General → Profiles & backup.").into());
+    let answer = std::process::Command::new("zenity")
+        .args(["--question", "--no-markup", "--default-cancel", "--width=460", &format!("--title={}", tr("A theme from the gallery")), &format!("--ok-label={}", tr("Switch to it")), &format!("--cancel-label={}", tr("Cancel")), "--text"])
+        .arg(format!("{}\n\n{}", trf("Switch to “{}”?", &[&title]), said.join("\n")))
+        .status()
+        .map_err(|_| tr("Opening themes from the gallery needs Zenity, to ask you first. Or use Download on the theme's page."))?;
     if !answer.success() {
         return Ok(());
     }
     let name = store_theme(&v, Some(id))?;
     let message = apply(&name)?;
-    let _ = std::process::Command::new("notify-send")
-        .args(["Monolith", &message])
-        .status();
-    let _ = std::process::Command::new("curl")
-        .args([
-            "-q",
-            "-fs",
-            "--proto",
-            "=https",
-            "--max-time",
-            "5",
-            "-X",
-            "POST",
-            "-H",
-            "X-Monolith: gallery",
-            "-H",
-            &format!("Origin: {SITE}"),
-        ])
+    let _ = crate::net::curl()
+        .args(["-q", "-fs", "--proto", "=https", "--max-time", "5", "-X", "POST", "-H", "X-Monolith: gallery", "-H", &format!("Origin: {SITE}")])
         .arg(format!("{url}/download"))
         .output();
+    settle();
+    tell(&name, &message);
     Ok(())
 }
 
@@ -910,7 +862,7 @@ pub fn install_link(uri: &str) -> bool {
     if let Err(message) = direct(uri) {
         eprintln!("{message}");
         let _ = std::process::Command::new("notify-send")
-            .args(["Monolith", &message])
+            .args(["-a", "Monolith", crate::i18n::tr("A theme from the gallery"), &message])
             .status();
         return false;
     }

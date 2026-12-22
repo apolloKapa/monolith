@@ -26,6 +26,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hypr_files as hf  # noqa: E402
+import hypr_still  # noqa: E402
 
 # numbers (lowest, highest, whole numbers only)
 # (as far as Settings lets each go: with tighter limits here, a number typed past them was shown
@@ -133,6 +134,9 @@ def main():
         have = saved()
         for k in list(KEYS) + list(FLAGS) + list(TEXT):
             v = have.get(k)
+            # (No animations holds them off: what they were before it)
+            if v is None and k == "animations:enabled":
+                v = hypr_still.was()
             out[k] = v if v is not None else live(k)
         print(json.dumps(out))
         return

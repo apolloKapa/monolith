@@ -51,6 +51,8 @@ def keymap():
     """Monolith's niri keymap: niri's own (Settings' changes are in it), else the one it ships."""
     for f in (os.path.join(CONF, "niri", "config", "keybinds.kdl"),
               os.path.join(HERE, "..", "niri-keybinds.kdl"),
+              # (the installed copy before the repo's: on the BSDs it's the one with their volume keys)
+              os.path.join(HOME, ".local", "share", "monolith", "install", "niri-keybinds.kdl"),
               os.path.join(HERE, "..", "..", "config", "niri", "config", "keybinds.kdl")):
         if os.path.isfile(f):
             return os.path.normpath(f)

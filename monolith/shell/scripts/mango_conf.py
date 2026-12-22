@@ -146,10 +146,34 @@ def hook(path=FILE):
     ls = lines_of(INIT)
     if not ls or any(x.strip() == want for x in ls):
         return
-    at = next((i for i, x in enumerate(ls) if x.strip().endswith(("/keybinds.conf", "/my-keys.conf"))), len(ls))
+    # (Monolith's own rules, shell.conf, after what Settings set: No animations is in it)
+    ends = ("/keybinds.conf", "/my-keys.conf") + (("/shell.conf",) if path == FILE else ())
+    at = next((i for i, x in enumerate(ls) if x.strip().endswith(ends)), len(ls))
     ls.insert(at, want)
     with open(INIT, "w", encoding="utf-8") as f:
         f.write("\n".join(ls))
+
+
+def shell_last():
+    """shell.conf loaded after settings.conf (an init.conf made the other way round is put right)."""
+    ls = lines_of(INIT)
+    at = {p: next((i for i, x in enumerate(ls) if x.strip() == "source=%s" % p), -1) for p in (FILE, SHELL)}
+    if 0 <= at[SHELL] < at[FILE]:
+        ls[at[SHELL]], ls[at[FILE]] = ls[at[FILE]], ls[at[SHELL]]
+        with open(INIT + ".tmp", "w", encoding="utf-8") as f:
+            f.write("\n".join(ls))
+        os.replace(INIT + ".tmp", INIT)
+
+
+# Settings -> Animations -> No animations: these two lines in shell.conf, over what Settings set
+STILL = re.compile(r"^(animations|layer_animations)=0$")
+
+
+def not_stilled(pairs):
+    """The ones to set in the running mango: not the animations' own switch while No animations is on
+    (it's kept for when that's off again)."""
+    held = {x.split("=")[0] for x in lines_of(SHELL) if STILL.match(x.strip())}
+    return [(k, v) for k, v in pairs if k not in held]
 
 
 def change(opts, wanted):
@@ -231,7 +255,7 @@ def apply_changes(set_, gone):
     if gone or any("," in v for _, v in set_):
         tell("dispatch reload_config")
     else:
-        for k, v in set_:
+        for k, v in not_stilled(set_):
             tell("dispatch setoption,%s,%s" % (k, v))
 
 
@@ -305,7 +329,7 @@ def apply_live(pairs):
     if any("," in v or not v for _, v in pairs):
         tell("dispatch reload_config")
         return
-    for k, v in pairs:
+    for k, v in not_stilled(pairs):
         tell("dispatch setoption,%s,%s" % (k, v))
 
 
@@ -412,7 +436,8 @@ def pairs_of(args):
 
 def read():
     eff = {}
-    for line in chain(os.path.join(DIR, "config.conf")):
+    # (not shell.conf: what No animations holds there isn't what's set)
+    for line in chain(os.path.join(DIR, "config.conf"), {os.path.realpath(SHELL)}):
         o = option(line)
         if o:
             eff[o[0]] = o[1]
@@ -480,7 +505,7 @@ def main(a):
         want = json.loads(a[1]) if len(a) > 1 else {}
         opts, rules = saved()
         set_, gone = change(opts, want.get("options") or {})
-        lines = [clean(x) for x in want.get("lines") or [] if re.match(r"^(window_rule|layer_rule)=", clean(x))]
+        lines = [clean(x) for x in want.get("lines") or [] if re.match(r"^(window_rule|layer_rule)=", clean(x)) or STILL.match(clean(x))]
         text = "\n".join(["# Written by Monolith from its own settings (blur behind its panels, Desktop mode's",
                           "# windows). Changes here are replaced.", ""] + lines) + "\n"
         os.makedirs(MINE, exist_ok=True)
@@ -492,6 +517,8 @@ def main(a):
                 f.write(text)
             os.replace(SHELL + ".tmp", SHELL)
         hook(SHELL)
+        if any(STILL.match(x) for x in lines):
+            shell_last()
         if old != text:
             tell("dispatch reload_config")
         elif set_ or gone:

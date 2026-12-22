@@ -40,7 +40,7 @@ if git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
     case "$1" in
         check)
             git -C "$dir" fetch -q 2>/dev/null || exit 2                # (unreachable: the last answer stands, #924)
-            n=$(git -C "$dir" rev-list --count HEAD..@{u} 2>/dev/null)
+            n=$(git -C "$dir" rev-list --count HEAD..@{u} 2>/dev/null) && [ "$n" = 0 ] && exit 0   # (up to date)
             [ "${n:-0}" -gt 0 ] && echo "@git $(git -C "$dir" rev-parse --short @{u})" && git -C "$dir" log -z --format=%B HEAD..@{u} 2>/dev/null | python3 -c "$changes" raw
             ;;
         update) git -C "$dir" pull --ff-only && exec "$dir/../bin/monolith" restart ;;

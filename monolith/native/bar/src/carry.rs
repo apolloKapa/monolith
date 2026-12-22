@@ -156,15 +156,43 @@ pub fn save(to: &[String]) -> bool {
     write_pending(&p)
 }
 
+/// the settings waiting for these desktops forgotten: setting Monolith up there failed, or you said
+/// No to bringing them (they were applied at a later login all the same)
+fn drop_for(from: &[String]) -> bool {
+    let _one = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut p = pending();
+    !take_out(&mut p, from) || write_pending(&p)
+}
+/// true when one of them was in there
+fn take_out(p: &mut Map<String, Value>, from: &[String]) -> bool {
+    let had = p.len();
+    p.retain(|d, _| !from.contains(d));
+    p.len() != had
+}
+
+enum Ask { Save(Vec<String>), Forget(Vec<String>) }
+
 /// a save asked for (`monolith new wm`): done on a thread of its own, one after another in the
 /// order asked, and said when it didn't work. Each on a thread of its own, a slower first one
 /// could finish last, and a failure went unsaid (#663)
-pub fn request(to: Vec<String>) {
-    static QUEUE: std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<String>>>> = std::sync::Mutex::new(None);
+pub fn request(to: Vec<String>) { queue(Ask::Save(to)); }
+
+/// what's waiting for these desktops, forgotten (after any save asked for before it)
+pub fn forget(to: Vec<String>) { queue(Ask::Forget(to)); }
+
+fn queue(ask: Ask) {
+    static QUEUE: std::sync::Mutex<Option<std::sync::mpsc::Sender<Ask>>> = std::sync::Mutex::new(None);
     let Ok(mut q) = QUEUE.lock() else { return };
     let tx = q.get_or_insert_with(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
-        std::thread::spawn(move || for to in rx {
+        let (tx, rx) = std::sync::mpsc::channel::<Ask>();
+        std::thread::spawn(move || for ask in rx {
+            let to = match ask {
+                Ask::Save(to) => to,
+                Ask::Forget(from) => {
+                    if !drop_for(&from) { eprintln!("carry: {} can't be written: the settings for {} still wait there", file().display(), from.join(", ")); }
+                    continue;
+                }
+            };
             if !save(&to) {
                 eprintln!("carry: the settings for {} couldn't be saved", to.join(", "));
                 crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Your desktop settings weren't saved",
@@ -173,7 +201,7 @@ pub fn request(to: Vec<String>) {
         });
         tx
     });
-    let _ = tx.send(to);
+    let _ = tx.send(ask);
 }
 
 /// a screen's mode as this desktop lists it, the same size at the nearest rate (within 1 Hz)
@@ -214,7 +242,7 @@ pub fn apply_pending() {
             // didn't say was taken as 24 and written to GTK (#671))
             if let Some(c) = val.as_str() {
                 let fine = !c.is_empty() && c.chars().all(|c| c.is_alphanumeric() || " ._-+".contains(c));
-                if fine { if crate::umbriel::bedrock() { cursor_theme(c) } else { crate::prefs::cursor_set(c) } }
+                if fine { cursor_theme_here(c); }
                 tally("cursor", fine);
             }
             continue;
@@ -280,6 +308,9 @@ pub fn screens_added() {
     if waiting { apply_pending(); }
 }
 
+/// the pointer's look, as this desktop takes it
+pub fn cursor_theme_here(c: &str) { if crate::umbriel::bedrock() { cursor_theme(c) } else { crate::prefs::cursor_set(c) } }
+
 /// the cursor's look alone (niri's setting and GTK's), its size left as it is
 fn cursor_theme(name: &str) {
     if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || " ._-+".contains(c)) { return; }
@@ -296,6 +327,13 @@ mod carry_test {
         assert_eq!(super::plain(&json!("\"us,gr\"")), Some(Value::String("us,gr".into())));
         assert_eq!(super::plain(&json!("\"\"")), None);
         assert_eq!(super::plain(&Value::Null), None);
+    }
+    #[test]
+    fn settings_waiting_for_a_desktop_can_be_forgotten() {
+        let mut p = json!({"sway": {"from": "niri", "made": 5}, "mango": {"from": "niri", "made": 7}}).as_object().unwrap().clone();
+        assert!(super::take_out(&mut p, &["sway".to_string(), "niri".to_string()]));
+        assert_eq!(p.keys().collect::<Vec<_>>(), ["mango"]);
+        assert!(!super::take_out(&mut p, &["sway".to_string()]));
     }
     #[test]
     fn a_mode_is_matched_to_the_nearest_rate_at_the_same_size() {

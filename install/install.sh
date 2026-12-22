@@ -11,9 +11,12 @@ trap '' HUP
 
 # --update: no menu, just bring an existing install up to date (used by Settings -> About -> Update).
 # Keeps your niri config, login screen, wallpapers and settings; installs new dependencies.
+# --offline: install the copy downloaded last time, without asking GitHub for a newer one.
 UPDATE_ONLY=false
+OFFLINE=false
 for arg in "$@"; do
     [ "$arg" = "--update" ] && UPDATE_ONLY=true
+    [ "$arg" = "--offline" ] && OFFLINE=true
 done
 
 INSTALL_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
@@ -31,11 +34,77 @@ die() { printf '\e[31m[ ERROR ]\e[0m %s\n' "$1" >&2; exit 1; }
 # NixOS: everything is declared in the system's configuration; Monolith comes as a flake there
 [ -e /etc/NIXOS ] \
     && die "This is NixOS: Monolith is installed declaratively there, from its flake (see nix/README.md in the repository), not with this installer."
-command -v pacman &>/dev/null || command -v emerge &>/dev/null || command -v dnf &>/dev/null || command -v xbps-install &>/dev/null \
-    || { { [ -f /etc/alpine-release ] || grep -qsx 'ID="\?chimera"\?' /etc/os-release; } && command -v apk &>/dev/null; } \
-    || { [ "$(uname -s)" = OpenBSD ] && command -v pkg_add &>/dev/null; } \
-    || { [ "$(uname -s)" = FreeBSD ] && command -v pkg &>/dev/null; } \
-    || die "Monolith's installer supports Arch-based distros (pacman), Gentoo-based distros (Portage), Fedora-based distros (dnf), Void Linux (xbps), Alpine Linux and Chimera Linux (apk), OpenBSD (pkg_add) and FreeBSD (pkg). NixOS has its own way (a flake)."
+
+# which package manager is this system's: PM_NAME (pacman, portage, dnf, zypper, apt, xbps, apk, pkg = OpenBSD,
+# fbsd), else 1 and why in PM_WHY. By what the system says it is (os-release), not by the first tool
+# found: pacman can be installed on Fedora or Debian too, and its packages aren't theirs. One that
+# doesn't say goes by its tool, when there's only one. (modules/pm.sh reads this function from here)
+pm_detect() {
+    local all="Monolith's installer supports Arch-based distros (pacman), Gentoo-based distros (Portage), Fedora-based distros (dnf), openSUSE Tumbleweed and Slowroll (zypper), Debian 13 and newer (apt), Void Linux (xbps), Alpine Linux and Chimera Linux (apk), OpenBSD (pkg_add) and FreeBSD (pkg). NixOS has its own way (a flake)."
+    local f=/etc/os-release id="" like="" name="" ver="" w want="" why="" tools=()
+    PM_NAME=""; PM_WHY=$all
+    case "$(uname -s)" in
+        OpenBSD) command -v pkg_add >/dev/null && PM_NAME=pkg; [ -n "$PM_NAME" ]; return ;;
+        FreeBSD) command -v pkg >/dev/null && PM_NAME=fbsd; [ -n "$PM_NAME" ]; return ;;
+    esac
+    [ -f "$f" ] || f=/usr/lib/os-release
+    if [ -f "$f" ]; then
+        id="$(sed -n 's/^ID=//p' "$f" | tr -d "\"'")"
+        like="$(sed -n 's/^ID_LIKE=//p' "$f" | tr -d "\"'")"
+        name="$(sed -n 's/^PRETTY_NAME=//p' "$f" | tr -d "\"'")"
+        ver="$(sed -n 's/^VERSION_ID=//p' "$f" | tr -d "\"'")"
+    fi
+    # (its own name first, then what it's made from. RHEL and its rebuilds say "fedora" too and have
+    # none of what Monolith runs on: no niri, no Hyprland)
+    for w in "$id" $like; do
+        case "$w" in
+            arch | archlinux | artix | manjaro | endeavouros | cachyos | garuda | steamos | parabola | hyperbola | blackarch | chimeraos | omarchy) want=pacman ;;
+            gentoo) want=portage ;;
+            fedora) want=dnf ;;
+            void) want=xbps ;;
+            alpine | postmarketos | chimera) want=apk ;;
+            opensuse-tumbleweed | opensuse-slowroll) want=zypper ;;
+            # (Leap and SUSE's own: a niri from 2024, no Hyprland, older libraries than Bedrock wants)
+            opensuse-leap | sles | sled | sle*) want=no; why=" Its packages are too old for Monolith. openSUSE Tumbleweed or Slowroll works." ;;
+            *aeon* | *kalpa* | *microos* | sl-micro) want=no; why=" It is an image-based system, which Monolith's installer can't install packages on. openSUSE Tumbleweed or Slowroll works." ;;
+            # (Debian: 13 on. testing and unstable have no number)
+            debian)
+                if [ "$w" != "$id" ]; then want=no; why=" It is made from Debian, but not one Monolith is tried on. Debian 13 or newer works."
+                elif [ -n "$ver" ] && [ "${ver%%.*}" -lt 13 ] 2>/dev/null; then want=no; why=" Its libraries and graphics drivers are too old for Monolith. Debian 13 (trixie) or newer works."
+                else want=apt; fi ;;
+            # (Ubuntu: the one it's been installed on; what's made from it brings other repositories and names)
+            ubuntu)
+                if [ "$w" != "$id" ]; then want=no; why=" It is made from Ubuntu, but not one Monolith is tried on. Ubuntu 26.04 and Debian 13 or newer work."
+                elif [ "$ver" = 26.04 ]; then want=apt
+                else want=no; why=" Monolith is tried on Ubuntu 26.04 only, and on Debian 13 or newer."; fi ;;
+            suse | opensuse*) want=no ;;
+            rhel | centos | almalinux | rocky | ol | circle | eurolinux | navylinux | cloudlinux) [ "$w" = "$id" ] && want=no ;;
+        esac
+        [ -z "$want" ] || break
+    done
+    command -v pacman >/dev/null && tools+=(pacman)
+    command -v emerge >/dev/null && tools+=(portage)
+    command -v dnf >/dev/null && command -v rpm >/dev/null && tools+=(dnf)
+    command -v zypper >/dev/null && command -v rpm >/dev/null && tools+=(zypper)
+    command -v apt-get >/dev/null && command -v dpkg >/dev/null && tools+=(apt)
+    command -v xbps-install >/dev/null && tools+=(xbps)
+    command -v apk >/dev/null && { [ "$want" = apk ] || [ -f /etc/alpine-release ]; } && tools+=(apk)
+    if [ "$want" = no ]; then PM_WHY="This is ${name:-$id}.${why:- $all}"; return 1; fi
+    if [ -n "$want" ]; then
+        case " ${tools[*]} " in *" $want "*) PM_NAME=$want; return 0 ;; esac
+        PM_WHY="This is ${name:-$id}, but its package manager isn't here. $all"
+        return 1
+    fi
+    case ${#tools[@]} in
+        0) return 1 ;;
+        # (one made from Debian that doesn't say so: refused as the ones that do)
+        1) [ "${tools[0]}" != apt ] || { PM_WHY="This is ${name:-a system made from Debian}. Monolith isn't tried on it. Debian 13 or newer works."; return 1; }
+            PM_NAME=${tools[0]}; return 0 ;;
+    esac
+    PM_WHY="This system (${name:-no name in /etc/os-release}) has more than one package manager (${tools[*]}), and doesn't say which distro it's made from, so it isn't clear which one is its own. $all"
+    return 1
+}
+pm_detect || die "$PM_WHY"
 # Fedora Atomic (Silverblue, Kinoite, Bazzite...): the system is an image, dnf can't change it
 [ -e /run/ostree-booted ] \
     && die "This is an image-based system (Fedora Atomic: Silverblue, Kinoite, Bazzite...), which Monolith's installer can't install packages on. Fedora Workstation or another Fedora with dnf works."
@@ -52,25 +121,56 @@ gitx() {
     fi
 }
 
+# the copy downloaded last time, when GitHub can't be asked for a newer one: only when you say so (it
+# used to be installed without a word, and said to be up to date; one older than what you have took
+# you back a version). 1: not now
+use_old_copy() {
+    local cached have older="" a=""
+    cached="$(head -n 1 "$CACHE_REPO/monolith/version.txt" 2>/dev/null)"
+    have="$(head -n 1 "$PROJECT_ROOT/version.txt" 2>/dev/null)"
+    [ -n "$cached" ] && [ -f "$CACHE_REPO/install/install.sh" ] || return 1
+    [ -n "$have" ] && [ "$cached" != "$have" ] \
+        && [ "$(printf '%s\n%s\n' "$cached" "$have" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$cached" ] && older=", older than the $have you have"
+    if [ "$OFFLINE" = true ] && [ -z "$older" ]; then echo "Using the copy from last time ($cached)."; return 0; fi
+    { : < /dev/tty; } 2>/dev/null || return 1
+    printf 'The copy from last time is %s%s. Install that one? [y/N] ' "$cached" "$older"
+    read -r a < /dev/tty || return 1
+    case "$a" in y | Y | yes | Yes) return 0 ;; esac
+    return 1
+}
+
 if [ ! -d "$PROJECT_ROOT/monolith/shell" ]; then
     if ! command -v git &>/dev/null; then
-        if command -v pacman &>/dev/null; then sudo pacman -Syu --noconfirm --needed git
-        elif command -v emerge &>/dev/null; then sudo emerge --ask=n --noreplace dev-vcs/git
-        elif command -v xbps-install &>/dev/null; then sudo xbps-install -Sy git
-        elif command -v apk &>/dev/null; then { command -v sudo >/dev/null && sudo apk add git; } || doas apk add git
-        # (FreeBSD: it fell through to dnf here, "sudo: dnf: command not found", and the download failed)
-        elif [ "$(uname -s)" = FreeBSD ] && command -v pkg &>/dev/null; then { command -v sudo >/dev/null && sudo pkg install -y git; } || doas pkg install -y git
-        elif [ "$(uname -s)" = OpenBSD ]; then doas pkg_add git
-        elif command -v dnf &>/dev/null; then sudo dnf install -y git-core; fi
+        case "$PM_NAME" in
+            pacman) sudo pacman -Syu --noconfirm --needed git ;;
+            portage) sudo emerge --ask=n --noreplace dev-vcs/git ;;
+            dnf) sudo dnf install -y git-core ;;
+            zypper) sudo env ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install git-core ;;
+            apt)
+                command -v sudo >/dev/null || die "Monolith installs its packages with sudo, which isn't here. As root (su -): apt install sudo, then /usr/sbin/usermod -aG sudo $(id -un). Log out and in again, and run this again."
+                sudo apt-get -o DPkg::Lock::Timeout=300 update; sudo env DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 --no-install-recommends --no-remove install git ;;
+            xbps) sudo xbps-install -Sy git ;;
+            # (sudo where it's set up, else doas)
+            apk) { command -v sudo >/dev/null && sudo apk add git; } || doas apk add git ;;
+            fbsd) { command -v sudo >/dev/null && sudo pkg install -y git; } || doas pkg install -y git ;;
+            pkg) { command -v sudo >/dev/null && sudo pkg_add git; } || doas pkg_add git ;;
+        esac
         command -v git &>/dev/null || die "Monolith needs git to download itself, and it couldn't be installed. Install git, then run this again."
     fi
-    if [ -d "$CACHE_REPO/.git" ]; then
+    if [ "$OFFLINE" = true ]; then
+        use_old_copy || die "There's no copy from last time to install (or it wasn't wanted). Nothing was changed."
+    elif [ -d "$CACHE_REPO/.git" ]; then
         echo "Updating $REPO_SLUG ($MONOLITH_BRANCH)..."
         # (the copy from last time may come from another repo: Monolith v2 after the public one)
         git -C "$CACHE_REPO" remote set-url origin "https://github.com/$REPO_SLUG.git" 2>/dev/null
         gitx -C "$CACHE_REPO" fetch --depth 1 origin "$MONOLITH_BRANCH" 2>/dev/null \
             && git -C "$CACHE_REPO" reset --hard FETCH_HEAD >/dev/null \
-            || echo "Couldn't update, using the copy from last time."
+            || { rm -rf "$CACHE_REPO.new" \
+                && gitx clone --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$CACHE_REPO.new" 2>/dev/null \
+                && rm -rf "$CACHE_REPO" && mv "$CACHE_REPO.new" "$CACHE_REPO"; } \
+            || { rm -rf "$CACHE_REPO.new"
+                echo "Couldn't get the newest Monolith from GitHub (no connection?)."
+                use_old_copy || die "Nothing was changed. Try again later; \`monolith install --offline\` installs the copy from last time."; }
     else
         echo "Downloading $REPO_SLUG ($MONOLITH_BRANCH)..."
         rm -rf "$CACHE_REPO"
@@ -122,7 +222,13 @@ OLD_VERSION="$(installed_version)"
 TARGET_VERSION="$(repo_version "$PROJECT_ROOT")"
 TARGET_COMMIT="$(repo_commit "$PROJECT_ROOT")"
 
+# (what it needs before its menus: said first, ui.sh)
+early_ask || { echo "Nothing was changed."; exit 0; }
 bootstrap_installer_deps
+early_settle
+# (python3 may only be here now: your login screen's look read with it)
+[ "$SDDM_LOOK_KNOWN" = true ] || sddm_look_load
+current_login_manager
 DESKTOP="$(guess_desktop)"
 # Hyprland's keys: what Monolith set up last time, else your own
 HYPR_KEYS="$(hypr_keys_saved)"; HYPR_KEYS="${HYPR_KEYS:-mine}"
@@ -134,29 +240,24 @@ UMB_KEYS="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/umbriel/monolith/keys" 2>/dev
 SWAY_KEYS="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/sway/monolith/keys" 2>/dev/null)"; case "$SWAY_KEYS" in own) ;; *) SWAY_KEYS=monolith ;; esac
 
 
-# HDMI scaling (the compositor's display code patched): what was chosen before, else off
-OPT_HDMI=false
-{ hdmi_wanted || hdmi_patched; } && OPT_HDMI=true
+# HDMI scaling (the compositor's display code patched): what was chosen before, on or off; never
+# chosen: on when it's patched already. Off where this distro has no rebuild for it (hdmi.sh)
+OPT_HDMI="$(patched_choice "$HDMI_STATE_FILE" hdmi_patched)"
 # niri's extras (minimise buttons, windows across screens while dragged): niri patched, modules/niripatches.sh
-OPT_NIRI_EXTRAS=false
-{ niri_extras_wanted || niri_extras_patched; } && OPT_NIRI_EXTRAS=true
+OPT_NIRI_EXTRAS="$(patched_choice "$NIRI_EXTRAS_STATE_FILE" niri_extras_patched)"
 
 # Vessel, the launcher for games and apps outside Steam (modules/vessel.sh): an extra, off unless
 # Monolith's is here already (then it's brought up to date along with Monolith)
 OPT_VESSEL=false
 vessel_present && OPT_VESSEL=true
 
-# other shells on this PC (Noctalia, Caelestia, Waybar …): the ones on the desktop Monolith is
-# set up on are replaced unless told not to. One on another desktop (Serpantinum on Hyprland
+# other shells on this PC (Noctalia, Caelestia, Waybar …): the ones only the desktop Monolith is
+# set up on starts are replaced unless told not to. One on another desktop (Serpantinum on Hyprland
 # while Monolith goes on niri or mango) is left as it is (other_shells_refresh, ui.sh)
 other_shells_refresh
 
 if [ "$UPDATE_ONLY" = true ]; then
-    NIRI_MODE=keep
-    OPT_SDDM=false
-    OPT_REPLACE_SHELLS=false   # (an update never uninstalls anything)
-    WALLPAPERS=none
-    IS_REINSTALL=false
+    update_plan on
     # (an update: the full-screen display for its progress and its finish page, no questions)
     if ! wizard_start "install:Update"$'\x1d'"done:Done" 0; then
         printf "\n%sUpdating Monolith%s %s -> %s (%s)\n" "$BOLD" "$RESET" "${OLD_VERSION:-?}" "$TARGET_VERSION" "$TARGET_COMMIT"
@@ -167,14 +268,31 @@ else
         wizard_stop
         run_installer_ui
     fi
+    # (what was set to Off or picked there, kept from here on: leaving the menus keeps nothing)
+    picks_save
 fi
 
 # --- install ------------------------------------------------------------------------------------
 # the steps it will take, in order (the install panel's list; the plain bars' count)
 STEP_PLAN=("Packages")
-[ "$OPT_REPLACE_SHELLS" = true ] && STEP_PLAN+=("Other shells")
 STEP_PLAN+=("Monolith shell" "Apps")
 case "$DESKTOP" in bedrock) STEP_PLAN+=("Bedrock") ;; hyprland) STEP_PLAN+=("Hyprland") ;; mango) STEP_PLAN+=("mango") ;; driftwm) STEP_PLAN+=("DriftWM") ;; umbriel) STEP_PLAN+=("Umbriel") ;; sway) STEP_PLAN+=("sway") ;; *) STEP_PLAN+=("niri") ;; esac
+# (the other desktops Monolith is set up on, each a step of its own further down)
+set_up_there_too() {
+    [ "$DESKTOP" != "$1" ] || return 1
+    case "$1" in
+        hyprland) hypr_switched && hypr_present ;;
+        mango) mango_switched ;;
+        driftwm) drift_switched ;;
+        umbriel) umb_switched ;;
+        sway) sway_switched ;;
+        *) return 1 ;;
+    esac
+}
+for _d in "hyprland Hyprland" "mango mango" "driftwm DriftWM" "umbriel Umbriel" "sway sway"; do
+    set_up_there_too "${_d%% *}" && STEP_PLAN+=("${_d#* } (Monolith is set up there too)")
+done
+[ "$OPT_REPLACE_SHELLS" = true ] && STEP_PLAN+=("Other shells")
 [ "$OPT_HDMI" = true ] && [ "$(hdmi_target)" = aquamarine ] && ! hdmi_patched && STEP_PLAN+=("HDMI scaling")
 [ "$(hdmi_target)" = niri ] && niri_patches_wanted && ! niri_all_patched && STEP_PLAN+=("niri patches")
 [ "$OPT_SDDM" = true ] && STEP_PLAN+=("Login screen")
@@ -190,14 +308,20 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null; then
     # it, or the page was left, it's asked in the plain terminal as before)
     if [ "$WIZ_ON" = true ] && ! sudo -n true 2>/dev/null; then
         wiz_password; _pw=$?
-        if [ "$_pw" -eq 2 ] || [ "$_pw" -eq 3 ]; then wizard_stop; echo "Nothing was changed."; exit 0; fi
+        if [ "$_pw" -eq 2 ] || [ "$_pw" -eq 3 ]; then wizard_stop; early_said "Nothing was changed."; exit 0; fi
         sudo -n true 2>/dev/null || wizard_stop
     fi
-    sudo -n true 2>/dev/null || printf '\n%sMonolith needs your password once, to install its packages.%s\n' "$BOLD" "$RESET"
+    if ! sudo -n true 2>/dev/null; then
+        if declare -F pm_sudo_asks_root >/dev/null && pm_sudo_asks_root; then
+            printf '\n%sMonolith needs root'"'"'s password once, to install its packages (openSUSE'"'"'s sudo asks for root'"'"'s; yours, if you'"'"'ve changed that).%s\n' "$BOLD" "$RESET"
+        else
+            printf '\n%sMonolith needs your password once, to install its packages.%s\n' "$BOLD" "$RESET"
+        fi
+    fi
     sudo -v || die "Monolith needs sudo to install its packages."
     ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 60; done ) &
     SUDO_KEEPALIVE=$!
-    trap 'kill "$SUDO_KEEPALIVE" 2>/dev/null; cleanup_terminal' EXIT
+    trap 'cleanup_terminal; pm_cleanup; kill "$SUDO_KEEPALIVE" 2>/dev/null' EXIT
 fi
 
 # from here on in the panel (progress, the steps, what it's doing), when the terminal can show it
@@ -209,19 +333,16 @@ else progress_begin "Installing Monolith $TARGET_VERSION" "$(T "Installing Monol
 step "Packages"
 install_dependencies "$PROJECT_ROOT" "$INSTALL_STATE"
 
-# another shell, replaced: gone before Monolith's keys go into the niri / Hyprland config
-if [ "$OPT_REPLACE_SHELLS" = true ]; then
-    step "Other shells"
-    mapfile -t _here < <(printf '%s\n' "$OTHER_SHELLS_HERE_LIST" | sed '/^$/d')
-    [ ${#_here[@]} -gt 0 ] && remove_other_shells "${_here[@]}"
-fi
-
 step "Monolith shell"
+# (its files copied next to the ones in place and checked, before anything is swapped: a full disk
+# ends it here, with the Monolith you have as it was)
+stage_shell "$PROJECT_ROOT" || deploy_failed
 # the new shell first, while the one you have keeps running: nothing of the old one is removed
 # until the new one is in place. Before, the old shell's files went first, and when the download
 # and the build both failed (Gentoo without clang, or updating before the release's build was
-# uploaded) there was no shell at all, an empty screen
-if ! install_native "$PROJECT_ROOT" && [ ! -x "$NATIVE_BIN" ]; then
+# uploaded) there was no shell at all, an empty screen. An older shell already there stops it too: it
+# went on with new scripts around the old program, and said the update worked
+if ! install_native "$PROJECT_ROOT"; then
     _wiz=$WIZ_ON
     progress_end
     [ "$_wiz" = true ] && wizard_failed "Its new shell could not be downloaded or built. The shell you have stays as it was." \
@@ -248,7 +369,10 @@ if native_running; then
 fi
 pkill -f 'quickshell -p [^ ]*/shell/shell\.qml' 2>/dev/null || true
 command -v monolithd >/dev/null 2>&1 && monolithd stop >/dev/null 2>&1 || true
-deploy_shell "$PROJECT_ROOT"
+deploy_shell "$PROJECT_ROOT" || deploy_failed
+# (a reinstall starts the settings afresh: before anything picked now is put in them. It was done
+# at the end, and the terminal just picked went with them)
+[ "$IS_REINSTALL" = true ] && settings_reset
 step "Apps"
 install_apps "$PROJECT_ROOT"
 # (Vessel, when it's switched on: downloaded, else built; off, one that's here is left as it is)
@@ -266,19 +390,22 @@ wm_settle() {
     local kept=() x
     for x in "${FAILED_PKGS[@]}"; do [ "$x" = "$1" ] || kept+=("$x"); done
     FAILED_PKGS=("${kept[@]}")
-    compositor_present || FAILED_PKGS+=("$1")
+    # (half of it there, from a build whose install stopped, isn't there: it can't be logged in to)
+    { compositor_present && ! wm_src_partial "$1"; } || FAILED_PKGS+=("$1")
 }
 
+# (the desktops whose setup didn't work: the finish page says so, wizard.sh)
+SETUP_FAILED=()
 if [ "$DESKTOP" = bedrock ]; then
     # Bedrock, Monolith's own compositor: installed (downloaded, else built), on the login screen,
     # Monolith's keys made for it. It starts Monolith by itself; other desktops are left as they are
     step "Bedrock"
-    bedrock_install "$PROJECT_ROOT" "$TARGET_VERSION" || true
+    bedrock_install "$PROJECT_ROOT" "$TARGET_VERSION" || FAILED_PKGS+=("Bedrock")
     upgrade_local_bin_commands
 elif [ "$DESKTOP" = hyprland ]; then
     # Monolith as Hyprland's shell (backs up ~/.config/hypr; `monolith hyprland off` undoes it)
     step "Hyprland"
-    hypr_safe_switch || true
+    hypr_safe_switch || SETUP_FAILED+=(hyprland)
     upgrade_local_bin_commands
 elif [ "$DESKTOP" = mango ]; then
     # Monolith as mango's shell (backs up ~/.config/mango; `monolith mango off` undoes it)
@@ -286,16 +413,17 @@ elif [ "$DESKTOP" = mango ]; then
     # (Arch: an AUR package that didn't build; built from its source instead)
     compositor_present || { [ "$PM_NAME" = pacman ] && wm_build_src mango; } || true
     wm_settle mangowm
-    mango_switch || true
+    mango_switch || SETUP_FAILED+=(mango)
     declare -f pm_fix_keys >/dev/null && pm_fix_keys
     upgrade_local_bin_commands
 elif [ "$DESKTOP" = driftwm ]; then
     # Monolith as DriftWM's shell (backs up ~/.config/driftwm; `monolith driftwm off` undoes it)
     step "DriftWM"
-    # (Arch: an AUR package that didn't build; built from its source instead)
-    compositor_present || { [ "$PM_NAME" = pacman ] && wm_build_src driftwm; } || true
+    # (Arch: an AUR package that didn't build; built from its source instead. Anywhere: one whose
+    # install stopped halfway before, put in again)
+    if wm_src_partial driftwm || { ! compositor_present && [ "$PM_NAME" = pacman ]; }; then wm_build_src driftwm || true; fi
     wm_settle driftwm
-    drift_switch "$DRIFT_KEYS" || true
+    drift_switch "$DRIFT_KEYS" || SETUP_FAILED+=(driftwm)
     upgrade_local_bin_commands
 elif [ "$DESKTOP" = umbriel ]; then
     # Monolith as Umbriel's shell (backs up ~/.config/umbriel; `monolith umbriel off` undoes it)
@@ -303,52 +431,68 @@ elif [ "$DESKTOP" = umbriel ]; then
     # (Arch: an AUR package that didn't build; built from its source instead)
     compositor_present || { [ "$PM_NAME" = pacman ] && wm_build_src umbriel; } || true
     wm_settle umbriel
-    umb_switch "$UMB_KEYS" || true
+    umb_switch "$UMB_KEYS" || SETUP_FAILED+=(umbriel)
     upgrade_local_bin_commands
 elif [ "$DESKTOP" = sway ]; then
     # Monolith as sway's shell (backs up ~/.config/sway; `monolith sway off` undoes it)
     step "sway"
-    sway_switch "$SWAY_KEYS" || true
+    compositor_present || wm_settle "$(sway_pkg)"
+    sway_switch "$SWAY_KEYS" || SETUP_FAILED+=(sway)
     upgrade_local_bin_commands
 else
 step "niri"
-setup_niri_config "$PROJECT_ROOT" "$NIRI_MODE"
+setup_niri_config "$PROJECT_ROOT" "$NIRI_MODE"; _niri=$?
+[ $_niri -eq 0 ] || SETUP_FAILED+=(niri)
+# (1: your own config stayed, as it was: nothing more is done to it)
+if [ $_niri -ne 1 ]; then
 # screenshot binds -> Monolith's screenshot tool, and let its keys (e.g. Meta+C copy) through niri
 upgrade_screenshot_binds "$NIRI_DIR/config/keybinds.kdl" >/dev/null
 upgrade_rofi_binds "$NIRI_DIR/config/keybinds.kdl"
 upgrade_local_bin_commands
 # keeping your own niri config: your keys stay, another shell's become Monolith's
-[ "$NIRI_MODE" = keep ] && merge_niri_keys "$PROJECT_ROOT"
+if [ "$NIRI_MODE" = keep ]; then merge_niri_keys "$PROJECT_ROOT" "$([ "$UPDATE_ONLY" = true ] && echo update)" || SETUP_FAILED+=(niri); fi
 declare -f pm_fix_keys >/dev/null && pm_fix_keys
+fi
 fi
 # the other desktops Monolith is set up on: their files written again too, with the keys picked for
 # each last time, so an update brings their fixes. Only the desktop picked here was, before: an
 # update from Umbriel left Hyprland's keys as an old version wrote them, with the first key of
 # each action alone (Super+Z, not Super+Space; #37, #48)
-if [ "$DESKTOP" != hyprland ] && hypr_switched && hypr_present; then step "Hyprland (Monolith is set up there too)"; hypr_safe_switch || true; fi
-if [ "$DESKTOP" != mango ] && mango_switched; then step "mango (Monolith is set up there too)"; mango_switch || true; fi
-if [ "$DESKTOP" != driftwm ] && drift_switched; then step "DriftWM (Monolith is set up there too)"; drift_switch "$DRIFT_KEYS" || true; fi
-if [ "$DESKTOP" != umbriel ] && umb_switched; then step "Umbriel (Monolith is set up there too)"; umb_switch "$UMB_KEYS" || true; fi
-if [ "$DESKTOP" != sway ] && sway_switched; then step "sway (Monolith is set up there too)"; sway_switch "$SWAY_KEYS" || true; fi
-# (the desktop chosen, so the next update starts from it)
-mkdir -p "$(dirname "$DESKTOP_SAVED_FILE")" && echo "$DESKTOP" > "$DESKTOP_SAVED_FILE"
+if set_up_there_too hyprland; then step "Hyprland (Monolith is set up there too)"; hypr_safe_switch || SETUP_FAILED+=(hyprland); fi
+if set_up_there_too mango; then step "mango (Monolith is set up there too)"; mango_switch || SETUP_FAILED+=(mango); fi
+if set_up_there_too driftwm; then step "DriftWM (Monolith is set up there too)"; drift_switch "$DRIFT_KEYS" || SETUP_FAILED+=(driftwm); fi
+if set_up_there_too umbriel; then step "Umbriel (Monolith is set up there too)"; umb_switch "$UMB_KEYS" || SETUP_FAILED+=(umbriel); fi
+if set_up_there_too sway; then step "sway (Monolith is set up there too)"; sway_switch "$SWAY_KEYS" || SETUP_FAILED+=(sway); fi
+# (the desktop chosen, so the next update starts from it; one that couldn't be installed isn't: the
+# one from before stays, and it's noted to be tried again (guess_desktop))
+mkdir -p "$(dirname "$DESKTOP_SAVED_FILE")"
+if compositor_present; then echo "$DESKTOP" > "$DESKTOP_SAVED_FILE"; rm -f "$DESKTOP_SAVED_FILE.failed"
+else echo "$DESKTOP" > "$DESKTOP_SAVED_FILE.failed"; fi
+# another shell, replaced: only now that Monolith is in its place and starts on this desktop. It went
+# first before, and an install that failed after it left no shell at all
+if [ "$OPT_REPLACE_SHELLS" = true ]; then
+    step "Other shells"
+    mapfile -t _here < <(printf '%s\n' "$OTHER_SHELLS_HERE_LIST" | sed '/^$/d')
+    if [ ${#_here[@]} -eq 0 ]; then :
+    elif [ -x "$NATIVE_BIN" ] && compositor_present && monolith_starts_on "$DESKTOP"; then remove_other_shells "${_here[@]}" || true
+    else install_warn "$(T "{} stays as it was: Monolith isn't set up on {}" "$OTHER_SHELLS_FOUND" "$(compositor_name)")"; fi
+fi
 # HDMI scaling (aquamarine on Hyprland, niri on niri, patched): chosen in the menu, or patched
 # again after an upgrade replaced it
 # (on niri it's one of niri's patches: all of them in one build, with the extras, below)
 if [ "$OPT_HDMI" = true ] && [ "$(hdmi_target)" = aquamarine ]; then
     hdmi_patched || step "HDMI scaling"
     install_hdmi_scaling "$PROJECT_ROOT"
-elif [ "$OPT_HDMI" != true ] && [ -f "$HDMI_STATE_FILE" ]; then
-    echo off > "$HDMI_STATE_FILE"
+elif [ "$OPT_HDMI" != true ]; then
+    patched_choice_off "$HDMI_STATE_FILE" hdmi_patched "HDMI scaling" "$([ "$(hdmi_target)" = aquamarine ] && echo aquamarine || echo niri)"
 fi
 # niri, patched (HDMI scaling, minimise buttons, windows across screens while dragged): every one
 # wanted in one build, or patched again after an upgrade replaced it
 if [ "$(hdmi_target)" = niri ] && niri_patches_wanted; then
     niri_all_patched || step "niri patches"
     install_niri_patches "$PROJECT_ROOT"
-elif [ -f "$NIRI_EXTRAS_STATE_FILE" ] && [ "$OPT_NIRI_EXTRAS" != true ]; then
-    echo off > "$NIRI_EXTRAS_STATE_FILE"
 fi
+[ "$OPT_NIRI_EXTRAS" = true ] || patched_choice_off "$NIRI_EXTRAS_STATE_FILE" niri_extras_patched "niri extras" niri
 # an older config (the classic shell's monolithd, its zoom script) moves over to this shell
 "$BIN_DIR/monolith" migrate
 
@@ -357,9 +501,10 @@ fi
 if [ "$OPT_SDDM" = true ]; then
     step "Login screen"
     setup_sddm "$PROJECT_ROOT" "$INSTALL_STATE" "$IS_REINSTALL"
-fi
 # (an update: the login theme's files brought up to date, when it's Monolith's)
-[ "$UPDATE_ONLY" = true ] && sddm_refresh_theme "$PROJECT_ROOT"
+elif [ "$INSTALL_STATE" = current ]; then
+    sddm_refresh_theme "$PROJECT_ROOT"
+fi
 
 if [ "$WALLPAPERS" != none ]; then
     step "Wallpapers"
@@ -369,14 +514,16 @@ if [ "$WALLPAPERS" != none ]; then
         more) install_wallpapers 20 5 ;;
         *) install_wallpapers 10 2 ;;
     esac
-else
-    # (an update: live wallpapers that couldn't be downloaded before)
-    retry_live_wallpapers || true
+elif [ "$UPDATE_ONLY" = true ]; then
+    # (an update: wallpapers that couldn't be downloaded before. Not when None was picked in the
+    # installer: they stay noted for the next update)
+    retry_wallpapers || true
 fi
 
 step "Settings"
-[ "$IS_REINSTALL" = true ] && rm -f "$SETTINGS_FILE" "$HOME/.config/monolith/next.json"
-init_settings "$PROJECT_ROOT" "$(get_wallpaper_dir)"
+init_settings "$PROJECT_ROOT" "$(get_wallpaper_dir)" || true
+# (the dock's first apps: the ones picked)
+app_dock
 # (the language picked on the installer's first page: Monolith's language too)
 wizard_save_language
 # (the login screen's background, picked in the installer's menu)
@@ -387,41 +534,50 @@ quiet_other_shells
 
 step "Services"
 setup_services
-write_version_state "$PROJECT_ROOT"
+# (the desktop in it: one that's there)
+if compositor_present; then write_version_state "$PROJECT_ROOT"
+else DESKTOP="$(desktop_saved)" write_version_state "$PROJECT_ROOT"; fi
 
 # switch over right away when we're inside a niri session (no reboot needed). niri only runs
 # spawn-at-startup at login, so a fresh install has to start the shell itself. In any other
-# session (Hyprland with Serpantinum, ...) Monolith waits until you log into niri.
-if [ -n "$WAYLAND_DISPLAY" ] && [ -n "$NIRI_SOCKET" ] && { [ "$UPDATE_ONLY" != true ] || [ "$SHELL_WAS_RUNNING" = true ]; }; then
-    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
-    MONOLITH_STARTED=true
+# session (Hyprland with Serpantinum, ...) Monolith waits until you log into niri. Another desktop
+# picked from inside niri: only a shell that ran here comes back.
+# start_shell DESKTOP: started, and looked for until it's there (STARTED_ON: where)
+start_shell() {
+    local log="$HOME/.cache/monolith/start.log" i
+    mkdir -p "${log%/*}"
+    "$BIN_DIR/monolith" start > "$log" 2>&1 < /dev/null
+    for i in {1..40}; do
+        # (there, and still there a moment later: not one that stops at once)
+        native_running && sleep 1 && native_running && { MONOLITH_STARTED=true; STARTED_ON="$1"; return 0; }
+        sleep 0.25
+    done
+    [ -s "$log" ] && sed 's/^/  /' "$log"
+    install_warn "$(T "Monolith's shell didn't start. Try again with: {}. What went wrong is in {}" "monolith start" "~/.local/state/monolith/shell.log")"
+}
+if [ -n "$WAYLAND_DISPLAY" ] && [ -n "$NIRI_SOCKET" ] && { [ "$SHELL_WAS_RUNNING" = true ] || { [ "$UPDATE_ONLY" != true ] && [ "$DESKTOP" = niri ]; }; }; then
+    start_shell niri
 # (Bedrock, Monolith's own: the shell this install stopped comes back straight away. A new
 # Bedrock itself waits for the next login)
 elif [ -n "${BEDROCK_SOCKET:-}" ] && [ "$SHELL_WAS_RUNNING" = true ]; then
-    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
-    MONOLITH_STARTED=true
+    start_shell bedrock
 # Hyprland with Monolith as its shell: the shell this install stopped comes back straight away (it
 # stayed gone until the next login after every update). Not when another shell is still running
 # this session (switching over happens at the next login)
 elif [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ] && [ "$SHELL_WAS_RUNNING" = true ] && hypr_switched; then
-    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
-    MONOLITH_STARTED=true
+    start_shell hyprland
 # (mango with Monolith as its shell: the same)
 elif [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ] && [ "$SHELL_WAS_RUNNING" = true ] && mango_switched; then
-    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
-    MONOLITH_STARTED=true
+    start_shell mango
 # (DriftWM with Monolith as its shell: the same)
 elif [ "${XDG_CURRENT_DESKTOP:-}" = driftwm ] && [ "$SHELL_WAS_RUNNING" = true ] && drift_switched; then
-    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
-    MONOLITH_STARTED=true
+    start_shell driftwm
 # (Umbriel with Monolith as its shell: the same)
 elif [ -n "${UMBRIEL_SOCKET:-}" ] && [ "$SHELL_WAS_RUNNING" = true ] && umb_switched; then
-    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
-    MONOLITH_STARTED=true
+    start_shell umbriel
 # (sway with Monolith as its shell: the same)
 elif [ -n "${SWAYSOCK:-}" ] && [ "$SHELL_WAS_RUNNING" = true ] && sway_switched; then
-    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
-    MONOLITH_STARTED=true
+    start_shell sway
 fi
 
 _wiz=$PROG_WIZ

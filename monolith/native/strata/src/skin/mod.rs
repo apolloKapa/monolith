@@ -27,6 +27,8 @@ pub fn look_of(conf: &serde_json::Value, style: &serde_json::Value) -> draw::Loo
     let picked = th["material"].as_str().unwrap_or("");
     let m = if picked == "none" || style["liquid"].as_bool() == Some(true) { "" } else if !picked.is_empty() { picked } else { style["material"].as_str().unwrap_or("") };
     let anim = th["animations"].as_bool() != Some(false) && th["a11y"]["motion"].as_bool() != Some(true);
+    // (Settings → Animations → No animations: the same picture, not moving)
+    let still = th["still"].as_bool() == Some(true);
     draw::Look {
         round: setting * style["radiusScale"].as_f64().unwrap_or(1.0) as f32 - 10.0,
         square,
@@ -41,7 +43,8 @@ pub fn look_of(conf: &serde_json::Value, style: &serde_json::Value) -> draw::Loo
         festive: style["festive"].as_bool() == Some(true),
         aero: style["aero"].as_bool() == Some(true),
         aqua: style["aqua"].as_bool() == Some(true),
-        animations: anim,
+        animations: anim && !still,
+        still: anim && still,
     }
 }
 
@@ -170,10 +173,10 @@ fn make(job: &Job, still: &mut Option<(String, Pixmap)>) -> Option<ColorImage> {
         let mut m = pm.as_mut();
         // the moving layers: the lava lamp, Cyberpunk's lines, Aqua's sea
         finish::lava(&mut m, 0.0, 0.0, fw, fh, accent, draw::clock_s());
-        if look.chamfer && look.animations {
+        if look.chamfer && (look.animations || look.still) {
             finish::cyber_scan(&mut m, 0.0, 0.0, fw, fh, s, accent);
         }
-        if look.aqua && look.animations {
+        if look.aqua && (look.animations || look.still) {
             aqua::water(&mut m, 0.0, 0.0, fw, fh, draw::corner_now(0.0, fw, fh), s, accent);
         }
     }
@@ -318,5 +321,20 @@ mod tests {
             println!("{name}: {ms:.1} ms a picture, {big:.1} ms maximised, {resize:.1} ms each resized frame");
             if !cfg!(debug_assertions) { assert!(ms < 25.0, "{name}: {ms:.1} ms"); }
         }
+    }
+}
+
+#[cfg(test)]
+mod still_tests {
+    /// No animations: nothing on the background moves, and what a style draws there stays (with the
+    /// shell's own Animations off it isn't drawn, as it was)
+    #[test]
+    fn no_animations_stands_still_with_the_same_picture() {
+        let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let of = |th: &str| super::look_of(&j(th), &j("{}"));
+        let (usual, still, off, both) = (of("{}"), of(r#"{"theme":{"still":true}}"#), of(r#"{"theme":{"animations":false}}"#), of(r#"{"theme":{"still":true,"animations":false}}"#));
+        assert!(usual.animations && !usual.still);
+        assert!(!still.animations && still.still);
+        assert!(!off.animations && !off.still && !both.animations && !both.still);
     }
 }

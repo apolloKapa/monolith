@@ -7,14 +7,28 @@
 # .sha256), else built here with cargo. Then its menu entry and icon. Your library, settings,
 # covers and prefixes (~/.config/vessel, ~/.local/share/vessel) are never touched here.
 
-VESSEL_BIN="$BIN_DIR/vessel"
 VESSEL_ASSET="vessel-x86_64-linux"
 # (the menu entry's first line: how an install of Monolith's is told from a Vessel of your own)
 VESSEL_MARK="# Made by Monolith (Vessel). monolith vessel remove takes it out."
 
 vessel_entry() { echo "${XDG_DATA_HOME:-$HOME/.local/share}/applications/vessel.desktop"; }
+vessel_ours() { grep -qsF "$VESSEL_MARK" "$(vessel_entry)"; }
+# (the program: where its own installer put it, when that was somewhere else (XDG_BIN_HOME), as
+# the menu entry says; the same as its get.sh does)
+vessel_program() {
+    local p=""
+    if vessel_ours; then
+        p="$(sed -n 's/^# program: //p' "$(vessel_entry)" | head -n 1)"
+        [ -n "$p" ] || p="$(sed -n 's/^Exec=\(\/.*\) %F$/\1/p' "$(vessel_entry)" | head -n 1)"
+    fi
+    case "$p" in /*/vessel) [ -f "$p" ] && [ -x "$p" ] && { echo "$p"; return; } ;; esac
+    echo "$BIN_DIR/vessel"
+}
+VESSEL_BIN="$(vessel_program)"
+# (there while its menu entry couldn't be made: the next update tries again)
+VESSEL_UNFINISHED="${STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/monolith}/vessel-unfinished"
 # Monolith's Vessel is here (its program and its marked menu entry): an update brings it up to date
-vessel_present() { [ -x "$VESSEL_BIN" ] && grep -qsF "$VESSEL_MARK" "$(vessel_entry)"; }
+vessel_present() { [ -x "$VESSEL_BIN" ] && { vessel_ours || [ -f "$VESSEL_UNFINISHED" ]; }; }
 # (Linux: it runs games through Proton and Wine, and reads /proc)
 vessel_installable() { [ "$(uname -s)" = Linux ]; }
 # what it uses from the system, Arch's names (the package maps turn them into the distro's):
@@ -23,9 +37,11 @@ vessel_packages() { echo "libarchive"; }
 
 # (a running Vessel keeps going on the old file: the new one goes next to it and is renamed over)
 vessel_put() {
-    local src="$1" tmp
-    mkdir -p "$BIN_DIR"
-    tmp="$(mktemp "$BIN_DIR/.vessel.XXXXXX")" || return 1
+    local src="$1" dir="${VESSEL_BIN%/*}" tmp
+    mkdir -p "$dir"
+    # (a Vessel of your own there, with a menu entry you made: kept beside it, as the entry is)
+    if [ -e "$(vessel_entry)" ] && ! vessel_present; then yours_keep "$VESSEL_BIN" || return 1; fi
+    tmp="$(mktemp "$dir/.vessel.XXXXXX")" || return 1
     cp "$src" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$VESSEL_BIN" || { rm -f "$tmp"; return 1; }
 }
 
@@ -34,6 +50,7 @@ vessel_download() {
     local version="$1" dir url ok=1 proto="--proto =https"
     [ "$(uname -m)" = x86_64 ] && [ "$(uname -s)" = Linux ] || return 1
     # (a glibc build: musl systems build their own)
+    declare -f pm_musl >/dev/null && pm_musl && return 1
     [ -f /etc/alpine-release ] && return 1
     [ "${APK_CHIMERA:-false}" = true ] && return 1
     [ -n "$version" ] || return 1
@@ -85,10 +102,13 @@ vessel_build() {
         if [ "$PM_NAME" = portage ]; then sudo emerge --ask=n --noreplace virtual/rust || return 1
         else pm_install_pkg rust || return 1; fi
     fi
+    if declare -f pm_rust_ready >/dev/null && ! pm_rust_ready 95; then return 1; fi
     # (a C compiler for the linker and the parts written in C: Fedora's, Void's and Alpine's Rust
     # don't always bring one)
     case "$PM_NAME" in
         dnf) dnf_install gcc >/dev/null || return 1 ;;
+        zypper) zypper_install gcc >/dev/null || return 1 ;;
+        apt) apt_install gcc pkgconf >/dev/null || return 1 ;;
         xbps) xbps_install gcc >/dev/null || return 1 ;;
         apk) if [ "${APK_CHIMERA:-false}" = true ]; then apk_install clang >/dev/null || return 1; else apk_install build-base >/dev/null || return 1; fi ;;
     esac
@@ -105,14 +125,25 @@ vessel_build() {
     return 1
 }
 
-# its menu entry and icon. Vessel makes entries of its own as you use it (vessel-open.desktop for
+# its menu entry and icon (a menu entry or icon of your own there is kept beside it, and comes back
+# when Vessel is taken out). Vessel makes entries of its own as you use it (vessel-open.desktop for
 # "open .exe files with Vessel", vessel-<id>.desktop for a game's shortcut): other files, left alone
 vessel_integrate() {
-    local src="$1/monolith/native/vessel" data="${XDG_DATA_HOME:-$HOME/.local/share}"
-    mkdir -p "$data/applications" "$data/icons/hicolor/scalable/apps"
-    # (the program by its full path: the app menu may not have ~/.local/bin in its PATH)
-    { echo "$VESSEL_MARK"; sed "s|^Exec=vessel |Exec=$VESSEL_BIN |" "$src/data/vessel.desktop"; } > "$(vessel_entry)"
-    cp "$src/vessel.svg" "$data/icons/hicolor/scalable/apps/vessel.svg"
+    local src="$1/monolith/native/vessel" data="${XDG_DATA_HOME:-$HOME/.local/share}" entry icon
+    entry="$(vessel_entry)"; icon="$data/icons/hicolor/scalable/apps/vessel.svg"
+    mkdir -p "${VESSEL_UNFINISHED%/*}" "$data/applications" "${icon%/*}"
+    # (noted till it's done)
+    vessel_ours || : > "$VESSEL_UNFINISHED"
+    if ! { { echo "$VESSEL_MARK"; menu_entry "$src/data/vessel.desktop" vessel "$VESSEL_BIN"; } > "$entry.new" && menu_entry_ok "$entry.new" \
+        && cp "$src/vessel.svg" "$icon.new" && cmp -s "$src/vessel.svg" "$icon.new" \
+        && { vessel_ours || { yours_keep "$entry" && { cmp -s "$icon" "$icon.new" || yours_keep "$icon"; }; }; } \
+        && mv -f "$icon.new" "$icon" && mv -f "$entry.new" "$entry"; }; then
+        rm -f "$entry.new" "$icon.new"
+        : > "$VESSEL_UNFINISHED"
+        install_warn "$(T "The menu entry of {} couldn't be made. Run the installer again to try once more." "Vessel")"
+        return 1
+    fi
+    rm -f "$VESSEL_UNFINISHED"
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$data/applications" >/dev/null 2>&1
     command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -f "$data/icons/hicolor/index.theme" ] \
         && gtk-update-icon-cache -q "$data/icons/hicolor" >/dev/null 2>&1
@@ -129,36 +160,12 @@ vessel_install() {
         echo -e "  ${C_GREEN:-}Vessel:${RESET:-} built and installed"
     elif [ -x "$VESSEL_BIN" ]; then
         echo -e "  ${C_RED:-}Vessel:${RESET:-} couldn't install this version's; the one already there stays"
+        FAILED_PKGS+=("Vessel")
         return 1
     else
         echo -e "  ${C_RED:-}Vessel:${RESET:-} couldn't download or build it; \`monolith vessel install\` tries again later"
+        FAILED_PKGS+=("Vessel")
         return 1
     fi
     vessel_integrate "$root"
-}
-
-# Vessel taken out: the program, its menu entry and icon. Your library, settings, covers and
-# prefixes stay; so do the shortcuts you made for your games (they work again once it's back).
-# A Vessel open now keeps going till you close it
-vessel_remove() {
-    local data="${XDG_DATA_HOME:-$HOME/.local/share}" conf="${XDG_CONFIG_HOME:-$HOME/.config}" entry open tmp
-    entry="$(vessel_entry)"
-    open="$data/applications/vessel-open.desktop"
-    # ("open .exe files with Vessel", when it starts this program: it would open nothing now.
-    # Out of the menu and of your defaults, so those files open in what else can)
-    if grep -qsF -e "Exec=$VESSEL_BIN --open" -e "Exec='$VESSEL_BIN' --open" "$open"; then
-        rm -f "$open"
-        if grep -qs 'vessel-open\.desktop' "$conf/mimeapps.list" && tmp="$(mktemp "$conf/.mimeapps.XXXXXX")"; then
-            awk '{ if (index($0, "vessel-open.desktop")) { gsub(/vessel-open\.desktop;?/, ""); if ($0 ~ /^[^=]*=$/) next } print }' \
-                "$conf/mimeapps.list" > "$tmp" && mv -f "$tmp" "$conf/mimeapps.list" || rm -f "$tmp"
-        fi
-    fi
-    rm -f "$VESSEL_BIN" "$BIN_DIR"/.vessel.*
-    # (a menu entry that isn't Monolith's, a Vessel of your own: left as it is)
-    if [ ! -f "$entry" ] || grep -qsF "$VESSEL_MARK" "$entry"; then
-        rm -f "$entry" "$data/icons/hicolor/scalable/apps/vessel.svg"
-    fi
-    rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/monolith-vessel-build"
-    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$data/applications" >/dev/null 2>&1
-    return 0
 }

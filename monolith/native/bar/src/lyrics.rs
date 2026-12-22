@@ -16,6 +16,14 @@ pub struct Lyrics {
     pub file: bool,
     /// lrclib couldn't be asked (no connection): nothing known about the song, not "it has none"
     pub unheard: bool,
+    /// the file they're out of, when they are (a translation may lie beside it)
+    pub path: String,
+    /// told while the lookup goes on: other lines may still take their place
+    pub more: bool,
+    /// the lines whose words' times are only worked out (`words_of`), not known
+    pub guessed: Vec<bool>,
+    /// the lines in other languages, as far as they were asked for (lyrtrans.rs)
+    pub tr: Vec<crate::lyrtrans::Set>,
 }
 
 /// a word of a line: when it's sung, its text, a space after it
@@ -44,8 +52,19 @@ impl Asked {
     pub fn other_length(&self, len: f64) -> bool { len > 0.0 && (self.len - len).abs() > 2.0 && self.times < 4 }
 }
 
-/// what a lookup's thread tells the shell: what lookup `.0` found, or that a file was picked for a song
-pub enum Told { Found(u64, Lyrics), Picked(crate::widgets::Media) }
+/// what a lookup's thread tells the shell: what lookup `.0` found, or that a file was picked for a song;
+/// or a song's lines in another language (whose lines: `Lyrics::stamp`)
+pub enum Told { Found(u64, Lyrics), Picked(crate::widgets::Media), Translated(u64, crate::lyrtrans::Set) }
+
+impl Lyrics {
+    /// which lines these are (a translation belongs to just these)
+    pub fn stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for (t, x) in &self.lines { (t.to_bits(), x).hash(&mut h); }
+        h.finish()
+    }
+}
 
 /// the shell's key for a song's picked file: djb2-xor over the UTF-16 of "artist\u{1}title"
 fn hash(t: &str) -> String {
@@ -508,7 +527,7 @@ fn picked(key: &str) -> Option<String> {
 /// lrclib.net asked (None: no answer, or not JSON)
 fn lrclib(path: &str) -> Option<serde_json::Value> {
     let u = format!("https://lrclib.net/api/{path}");
-    let o = Command::new("curl").args(["-sf", "--proto", "=https", "--tlsv1.2", "--max-time", "12", "-A", "monolith (https://github.com/apolloKapa/monolith)", &u]).output().ok()?;
+    let o = crate::net::curl().args(["-sf", "--proto", "=https", "--tlsv1.2", "--max-time", "12", "-A", "monolith (https://github.com/apolloKapa/monolith)", &u]).output().ok()?;
     serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()
 }
 
@@ -622,6 +641,7 @@ fn best_whole(lines: &[(f32, String)], uploads: &[Vec<Timed>]) -> Option<(Vec<(f
 /// pace the real ones show), so nothing is worked out again while drawing
 fn settle(l: &mut Lyrics) {
     let all: Vec<Vec<Word>> = (0..l.lines.len()).map(|i| words_of(l, i)).collect();
+    l.guessed = (0..l.lines.len()).map(|i| l.words.get(i).is_none_or(|w| w.is_empty())).collect();
     l.words = all;
 }
 
@@ -636,7 +656,7 @@ pub fn fetch(m: &crate::widgets::Media, tell: &mut dyn FnMut(Lyrics)) {
     let mut out = Lyrics { key: key_of(m), state: State::Missing, ..Default::default() };
     // (the song's name goes to lrclib.net: not when Settings has online lyrics off)
     let v: serde_json::Value = (*crate::settings::current()).clone();
-    let online = v["lyrics"]["online"].as_bool() != Some(false);
+    let online = v["lyrics"]["online"].as_bool() != Some(false) && !crate::net::off();
     // the file you picked, or the song's own .lrc
     let song = m.url.strip_prefix("file://").map(|u| percent_decode(u)).unwrap_or_default();
     let beside = std::path::Path::new(&song).with_extension("lrc");
@@ -650,6 +670,7 @@ pub fn fetch(m: &crate::widgets::Media, tell: &mut dyn FnMut(Lyrics)) {
             if out.lines.is_empty() { out.plain = t.trim().to_string(); }
             out.state = State::Ok;
             out.file = true;
+            out.path = f.to_string_lossy().into_owned();
             break;
         }
     }
@@ -680,7 +701,7 @@ pub fn fetch(m: &crate::widgets::Media, tell: &mut dyn FnMut(Lyrics)) {
     if enough || !online || (file && out.lines.is_empty()) { settle(&mut out); tell(out); return; }
     // (shown now with what there is; the song's other uploads asked for word times, and for
     // the lines themselves when this song's name had none)
-    if !out.lines.is_empty() { let mut now = out.clone(); settle(&mut now); tell(now); }
+    if !out.lines.is_empty() { let mut now = out.clone(); now.more = true; settle(&mut now); tell(now); }
     let artist = m.artist.split(", ").next().unwrap_or("");
     // (the name with the artist taken out of it, then as it is (cleaned): the first that finds
     // the song)

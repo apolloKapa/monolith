@@ -227,6 +227,8 @@ impl Card {
             }
             Phase::Fall | Phase::Slide => {
                 let falls = self.phase == Phase::Fall;
+                // (animations off: gone, not falling)
+                if scale <= 0.0 { self.fade = 0.0; return Step::Gone; }
                 if falls { self.vy += G * dt; self.rot += self.spin * dt; }
                 // (sliding: it slows as it goes, as something pushed along a table)
                 if !falls { self.vx *= (-dt * 2.5).exp(); }

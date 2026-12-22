@@ -72,7 +72,9 @@ fn umbriel(w: &Want, was: &Want) {
     // (Umbriel's own floating desktop: its stacking layout, with its title bars. Set for as long
     // as it runs; off, the config's own values again)
     if w.floating != was.floating { crate::umbriel::override_conf("layout.mode", w.floating.then_some("stacking")); }
-    if w.titlebars != was.titlebars { crate::umbriel::override_conf("appearance.title_bar.mode", w.titlebars.then_some("on")); }
+    // (title bars set for every window in Settings → Windows: they stay on every window (#64))
+    let every = w.titlebars && crate::prefs::umbriel_conf_now()["appearance.title_bar.mode"].as_str() == Some("forced");
+    if w.titlebars != was.titlebars && !every { crate::umbriel::override_conf("appearance.title_bar.mode", w.titlebars.then_some("on")); }
 }
 
 fn sway_file() -> std::path::PathBuf {

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""HDMI scaling on niri (Settings -> Displays): the borders niri with Monolith's underscan patch
-(monolith/patches/niri-underscan.patch) gives a screen, kept in ~/.config/aquamarine/underscan
-(lines of "NAME H V" in pixels; the same file the aquamarine patch reads on Hyprland).
+"""HDMI scaling on niri and Bedrock (Settings -> Displays): the borders niri with Monolith's
+underscan patch (monolith/patches/niri-underscan.patch) gives a screen, or Bedrock by itself, kept in
+~/.config/aquamarine/underscan (lines of "NAME H V" in pixels; the same file the aquamarine patch
+reads on Hyprland).
 
     underscan.py read              JSON: {"patched", "restart", "outputs": {name: {"pct", "max", "driver"}}}
     underscan.py set NAME PERCENT  the borders for that much smaller, then the screen off and on
-                                   (niri reads them as it turns a screen on)
-    underscan.py status            what HDMI scaling needs and has on this PC, in words (Hyprland
-                                   or niri), to see why it doesn't work
+                                   (niri reads them as it turns a screen on; Bedrock is told)
+    underscan.py status            what HDMI scaling needs and has on this PC, in words (Hyprland,
+                                   niri or Bedrock), to see why it doesn't work
 
 Only some graphics drivers can draw the picture smaller: amdgpu and radeon (AMD) and nouveau
 (NVIDIA's open driver). Intel's and NVIDIA's own don't have it, whatever the compositor does.
@@ -51,7 +52,39 @@ def lines():
     return out
 
 
+def bedrock():
+    """on Bedrock, Monolith's own compositor (its names can be left behind under another desktop)"""
+    if any(os.environ.get(k) for k in ("NIRI_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")):
+        return False
+    return bool(os.environ.get("BEDROCK_SOCKET")) or "bedrock" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower().split(":")
+
+
+def bedrock_bin():
+    own = os.path.expanduser("~/.local/bin/bedrock")
+    return own if os.access(own, os.X_OK) else shutil.which("bedrock")
+
+
+def bedrock_ask():
+    """Bedrock's screens with their borders, read from the file and set again as it's asked:
+    {name: {"can", "h", "v", "max_h", "max_v", "width", "height"}}. None: it doesn't know HDMI
+    scaling (an older one)"""
+    try:
+        r = subprocess.run([bedrock_bin() or "bedrock", "ipc", "underscan"], capture_output=True, text=True, timeout=5)
+        v = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def bedrock_outputs():
+    """its screens as niri lists them: the size is all that's needed here"""
+    return {n: {"modes": [{"width": o["width"], "height": o["height"]}], "current_mode": 0}
+            for n, o in (bedrock_ask() or {}).items() if isinstance(o, dict) and o.get("width") and o.get("height")}
+
+
 def outputs():
+    if bedrock():
+        return bedrock_outputs()
     r = subprocess.run(["niri", "msg", "-j", "outputs"], capture_output=True, text=True, timeout=5)
     try:
         return json.loads(r.stdout or "{}")
@@ -76,6 +109,10 @@ def patched():
             return b"aquamarine/underscan" in open(path, "rb").read()
         except OSError:
             return False
+    if bedrock():
+        if bedrock_ask() is not None:
+            return "yes"
+        return "restart" if has(bedrock_bin() or "") else "no"
     exe = shutil.which("niri")
     on_disk = bool(exe) and has(exe)
     try:
@@ -125,6 +162,11 @@ def main():
         with open(p + ".tmp", "w", encoding="utf-8") as f:
             f.write("".join("%s %d %d\n" % (n, hb, vb) for n, (hb, vb) in sorted(have.items())))
         os.replace(p + ".tmp", p)
+        if bedrock():
+            got = bedrock_ask()
+            err = (got or {}).get(name) or {}
+            print(json.dumps({"ok": got is not None and "err" not in err, **({"error": err["err"]} if "err" in err else {})}))
+            return
         # (niri sets them as a screen comes on: off and on again, if it's on)
         if o.get("current_mode") is not None:
             subprocess.run(["niri", "msg", "output", name, "off"], capture_output=True, timeout=5)
@@ -135,7 +177,8 @@ def main():
 
 def status():
     hypr = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
-    print("Compositor:", "Hyprland" if hypr else ("niri" if shutil.which("niri") else "unknown"))
+    rock = bedrock()
+    print("Compositor:", "Hyprland" if hypr else "Bedrock" if rock else ("niri" if shutil.which("niri") else "unknown"))
     hdmi = sorted(os.path.basename(c).split("-", 1)[1] for c in glob.glob("/sys/class/drm/card*-HDMI-*"))
     for n in hdmi:
         try:
@@ -153,18 +196,25 @@ def status():
         what = "aquamarine (Hyprland's display library)"
     else:
         state = patched()
-        what = "niri"
-    print("Patch:", {"yes": what + " with Monolith's patch is running",
-                     "restart": what + " is patched but the running one started before: log out and in",
-                     "no": what + " isn't patched: run `monolith install`, turn on \"HDMI scaling for TVs\" in its menu, then log out and in"}[state])
+        what = "Bedrock" if rock else "niri"
+    if rock:
+        print("Bedrock:", {"yes": "has HDMI scaling", "restart": "the one installed has HDMI scaling, the running one started before: log out and in",
+                           "no": "this version has no HDMI scaling yet: run `monolith install --update`, then log out and in"}[state])
+    else:
+        print("Patch:", {"yes": what + " with Monolith's patch is running",
+                         "restart": what + " is patched but the running one started before: log out and in",
+                         "no": what + " isn't patched: run `monolith install`, turn on \"HDMI scaling for TVs\" in its menu, then log out and in"}[state])
     have = lines()
     print("Borders (%s):" % path(), ", ".join("%s %dx%d px" % (n, h, v) for n, (h, v) in sorted(have.items())) or "none set")
+    if rock:
+        return
+    folder = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "monolith")
     try:
-        print("Chosen in the installer:", open(os.path.expanduser("~/.local/state/monolith/hdmi-scaling")).read().strip() or "no")
+        print("Chosen in the installer:", open(os.path.join(folder, "hdmi-scaling")).read().strip() or "no")
     except OSError:
         print("Chosen in the installer: no")
-    # (Arch: what the build said last, when it isn't patched)
-    log = os.path.expanduser("~/.local/state/monolith/hdmi-scaling.log")
+    # (Arch, Fedora: what the build said last, when it isn't patched)
+    log = os.path.join(folder, ("aquamarine" if hypr else "niri") + "-patched-build.log")
     if state != "yes" and os.path.exists(log):
         try:
             tail = open(log, encoding="utf-8", errors="replace").read().splitlines()[-12:]

@@ -239,5 +239,7 @@
  "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "Ο εκκινητής του Monolith για τα παιχνίδια και τις εφαρμογές που έχετε εκτός Steam, στα χρώματα και το στιλ σας. Τρέχει παιχνίδια Windows με Proton ή Wine, το καθένα στο δικό του prefix, κατεβάζει μόνος του το GE-Proton και κρατά εξώφυλλα και χρόνο παιχνιδιού.",
  "Install Vessel": "Εγκατάσταση του Vessel",
  "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "Εγκατεστημένο: ενημερώνεται μαζί με το Monolith. Ανενεργό: αυτή τη φορά μένει όπως είναι.",
- "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Ενεργό: εγκαθίσταται και βρίσκεται στο μενού εφαρμογών σας. Ανενεργό: δεν εγκαθίσταται· μπορείτε να το προσθέσετε αργότερα από Ρυθμίσεις → Πρόσθετα."
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Ενεργό: εγκαθίσταται και βρίσκεται στο μενού εφαρμογών σας. Ανενεργό: δεν εγκαθίσταται· μπορείτε να το προσθέσετε αργότερα από Ρυθμίσεις → Πρόσθετα.",
+ "Root's password": "Κωδικός του root",
+ "On openSUSE, sudo asks for root's password (yours, if you've changed that). Monolith needs it once, to install its packages and set up the login screen. It goes to sudo and nowhere else.": "Στο openSUSE το sudo ζητά τον κωδικό του root (τον δικό σου, αν το έχεις αλλάξει). Το Monolith τον χρειάζεται μία φορά, για να εγκαταστήσει τα πακέτα του και να ρυθμίσει την οθόνη σύνδεσης. Πηγαίνει στο sudo και πουθενά αλλού."
 }

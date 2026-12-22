@@ -8,8 +8,8 @@
 //! English (never blank). Words with something put in them use `{}` in both:
 //! `trf("{} selected", &[&n])`.
 //!
-//! `cargo test i18n` checks that every text the code asks for is in every catalogue, with the same
-//! `{}`s, and that no text drawn is left out of tr()/trf() (`python3 tools/i18n_check.py strata`
+//! `cargo test i18n` checks that every text the code asks for is in Spanish's catalogue (the first
+//! one finished; add a language to WHOLE once it is), that translations keep the same `{}`s, and that no text drawn is left out of tr()/trf() (`python3 tools/i18n_check.py strata`
 //! says the same from the Monolith folder).
 
 use std::collections::HashMap;
@@ -59,7 +59,7 @@ pub fn lang() -> String {
     if cfg!(test) {
         return "en".into();
     }
-    let conf = std::fs::read_to_string(crate::util::config_dir().join("monolith/next.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let conf = std::fs::read_to_string(crate::util::monolith_settings()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
     if let Some(want) = conf.as_ref().and_then(|c| c["general"]["language"].as_str()).filter(|w| !w.is_empty() && *w != "auto") {
         return of(want);
     }
@@ -112,6 +112,12 @@ fn ensure() {
 pub fn code() -> String {
     ensure();
     CAT.read().ok().and_then(|c| c.as_ref().map(|c| c.code.clone())).unwrap_or_else(|| "en".into())
+}
+
+/// whether `tag` ("es", "pt_BR") is the language spoken, when that isn't English
+pub fn speaks(tag: &str) -> bool {
+    let code = code();
+    code != "en" && of(tag) == code
 }
 
 /// `s` in the language spoken; `s` itself when there's no translation
@@ -204,11 +210,14 @@ mod tests {
         (keys, bare)
     }
 
-    /// what the code asks for is in en.json and in every other language, each translation keeping
-    /// the English's `{}`s; nothing drawn is left English by being outside tr() (#63)
+    /// the languages with every text translated; the others may lack some (those stay English)
+    const WHOLE: &[&str] = &["es"];
+
+    /// what the code asks for is in en.json, and in the languages that are complete; each
+    /// translation, in any of them, keeps the English's `{}`s; nothing drawn is left English by
+    /// being outside tr() (#63)
     #[test]
-    #[ignore = "translations stopped half-way on the owner's word (#63): run again once the catalogues are filled"]
-    fn i18n_every_text_in_every_language() {
+    fn i18n_every_text_is_translated() {
         let (keys, bare) = asked();
         assert!(keys.len() > 500, "the texts were read from the code ({})", keys.len());
         assert!(bare.is_empty(), "texts drawn without tr()/trf() (wrap them, or mark the line `// (not words)`):\n{}", bare.join("\n"));
@@ -223,7 +232,8 @@ mod tests {
             let c = load(text);
             for k in &keys {
                 match c.get(k).and_then(|v| v.as_str()) {
-                    None | Some("") => wrong.push(format!("{code}: no \"{k}\"")),
+                    None | Some("") if WHOLE.contains(code) => wrong.push(format!("{code}: no \"{k}\"")),
+                    None | Some("") => {}
                     Some(v) if holes(v) != k.matches("{}").count() => wrong.push(format!("{code}: \"{k}\" → \"{v}\": the {{}}s differ")),
                     _ => {}
                 }
@@ -237,8 +247,25 @@ mod tests {
         assert!(wrong.is_empty(), "{} catalogue problems:\n{}", wrong.len(), wrong.iter().take(80).cloned().collect::<Vec<_>>().join("\n"));
     }
 
+    /// a text a language lacks (an empty entry, or none) is said in English, not left blank
     #[test]
-    #[ignore = "translations stopped half-way on the owner's word (#63): run again once the catalogues are filled"]
+    fn i18n_what_is_missing_stays_english() {
+        for (code, _) in CATALOGUES {
+            assert!(read(code).values().all(|v| !v.trim().is_empty()), "{code} has a blank text");
+        }
+        assert_eq!(tr("no such text anywhere"), "no such text anywhere");
+        assert_eq!(trf("no such text: {}", &[&3]), "no such text: 3");
+        // (a job's title and its past tense go together: "Moviendo 3 elementos" → "Movido: …")
+        let es = read("es");
+        for v in ["Moving", "Copying", "Deleting", "Converting", "Extracting", "Installing", "Restoring", "Emptying", "Undoing", "Making"] {
+            let verb = &es[v];
+            for (k, x) in es.iter().filter(|(k, _)| k.starts_with(&format!("{v} ")) && !k.contains(": ") && *k != "Converting files") {
+                assert!(x.starts_with(verb.as_str()), "\"{k}\" → \"{x}\" doesn't start with \"{verb}\"");
+            }
+        }
+    }
+
+    #[test]
     fn i18n_languages_and_fill_ins() {
         assert_eq!(of("es_ES.UTF-8"), "es");
         assert_eq!(of("zh_CN.UTF-8"), "zh-CN");

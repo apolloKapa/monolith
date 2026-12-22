@@ -1,0 +1,245 @@
+{
+ "rotation": [
+  0,
+  360
+ ],
+ "font": {
+  "family": true
+ },
+ "radius": [
+  -1,
+  100
+ ],
+ "frame": {
+  "any": [
+   true,
+   [
+    "on",
+    "off",
+    ""
+   ]
+  ]
+ },
+ "background": {
+  "any": [
+   true,
+   [
+    "clear",
+    "normal",
+    "blur"
+   ]
+  ]
+ },
+ "opacity": [
+  0.05,
+  1
+ ],
+ "bgOpacity": [
+  0,
+  1
+ ],
+ "blurStrength": [
+  0,
+  1
+ ],
+ "shadow": [
+  "",
+  "off",
+  "soft",
+  "hard",
+  "strong",
+  "glow"
+ ],
+ "shadowDistance": [
+  0,
+  100
+ ],
+ "ringBars": [
+  1,
+  256
+ ],
+ "ringWidth": [
+  0.1,
+  64
+ ],
+ "discSize": [
+  1,
+  1024
+ ],
+ "ringRound": true,
+ "colorMode": [
+  "solid",
+  "gradient",
+  "digits"
+ ],
+ "gradDir": [
+  "down",
+  "up",
+  "left",
+  "right",
+  "downRight",
+  "upLeft",
+  "upRight",
+  "downLeft"
+ ],
+ "lyricsAlignment": [
+  "left",
+  "center",
+  "right"
+ ],
+ "lyricsStyle": [
+  "scroll",
+  "pop",
+  "slide",
+  "words",
+  "typewriter",
+  "mask"
+ ],
+ "showSeconds": true,
+ "showDate": true,
+ "hour12": true,
+ "mainColor": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ },
+ "secondColor": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ },
+ "accentColor": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ },
+ "shadowColor": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ },
+ "lyricsColor": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ },
+ "lyricsSungColor": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ },
+ "gradFrom": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ },
+ "gradTo": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ },
+ "digit1": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ },
+ "digit2": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ },
+ "digit3": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ },
+ "digit4": {
+  "colors": [
+   "black",
+   "white",
+   "text",
+   "primary",
+   "accent",
+   "secondary",
+   "tertiary",
+   "surface"
+  ]
+ }
+}

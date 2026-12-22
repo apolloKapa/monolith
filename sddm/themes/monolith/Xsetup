@@ -37,7 +37,17 @@ main=$(xrandr --query | awk '
     END {print m}')
 [ -n "$main" ] || exit 0
 
-xrandr --output "$main" --auto --primary --pos 0x0
+# (is this one showing a picture? its line then has its size and place: "DP-1 connected primary 3840x2160+0+0 ...")
+showing() { xrandr --query | awk -v o="$1" '$1 == o && $2 == "connected" && ($3 ~ /^[0-9]+x[0-9]+\+/ || $4 ~ /^[0-9]+x[0-9]+\+/) { f = 1 } END { exit !f }'; }
+
+# the others go off only once the main one is really on: a screen that couldn't be switched on (its
+# cable or the graphics card can't do its mode) left a laptop with its own panel off too, and no login
+# screen anywhere
+if ! xrandr --output "$main" --auto --primary --pos 0x0 || ! showing "$main"; then
+    for o in $outputs; do showing "$o" && exit 0; done
+    xrandr --auto
+    exit 0
+fi
 for o in $outputs; do
     [ "$o" = "$main" ] || xrandr --output "$o" --off
 done

@@ -14,9 +14,11 @@ pub struct Look {
     pub smooth: f32, pub blobs: bool, pub liquid: bool, pub festive: bool, pub aero: bool, pub aqua: bool,
     /// Settings → Animations (the shell's animations_on)
     pub animations: bool,
+    /// No animations: what would move is drawn, standing still (with only Animations off it isn't)
+    pub still: bool,
 }
 
-pub const PLAIN: Look = Look { round: 0.0, square: false, chamfer: false, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, animations: true };
+pub const PLAIN: Look = Look { round: 0.0, square: false, chamfer: false, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, animations: true, still: false };
 
 thread_local! {
     static LOOK: Cell<Look> = const { Cell::new(PLAIN) };
@@ -30,6 +32,7 @@ pub fn look() -> Look { LOOK.with(|c| c.get()) }
 /// a colour in the canvas's order (blue first), as the shell's draw::c
 pub fn c(r: u8, g: u8, b: u8, a: u8) -> Color { Color::from_rgba8(b, g, r, a) }
 pub fn animations_on() -> bool { look().animations }
+pub fn still() -> bool { look().still }
 fn clock_start() -> std::time::Instant { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); *T.get_or_init(std::time::Instant::now) }
 pub fn clock_s() -> f32 { clock_start().elapsed().as_secs_f32() }
 pub fn clock_ms() -> u64 { clock_start().elapsed().as_millis() as u64 }

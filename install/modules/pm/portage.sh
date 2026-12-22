@@ -21,10 +21,6 @@ while read -r _name _rest; do
 done < <(sed -e 's/#.*//' "$PORTAGE_MAP_FILE" | awk 'NF>1{n=$1; $1=""; sub(/^ /,""); print n, $0}')
 unset _name _rest
 
-pm_supports_os() {
-    grep -qsE '^ID(_LIKE)?="?[^"]*\bgentoo\b' "${OS_RELEASE:-/etc/os-release}"
-}
-
 # Arch name -> atoms ("" when there's nothing to install, "src:x" for a source build)
 portage_atoms() {
     local name="$1"
@@ -133,7 +129,9 @@ portage_write_conf() {
             "gui-wm/niri screencast dbus" \
             "# mango: X11 apps (Steam, games) in it" \
             "gui-wm/mangowm X" \
-            "media-gfx/imagemagick jpeg png webp svg" \
+            "media-gfx/imagemagick jpeg png webp svg xml" \
+            "# pavucontrol, on a profile without X: gtk asks cairo for X, and cairomm refuses that cairo" \
+            "dev-cpp/cairomm X" \
             "app-text/tessdata_fast l10n_en" \
             "media-sound/cava pipewire" \
             "# pictures as fastfetch's logo (Settings → Terminal greeting)" \
@@ -176,7 +174,9 @@ portage_enable_repo() {
     echo -e "\n\e[36m[ INFO ]\e[0m Adding the ::$repo overlay"
     sudo eselect repository enable "$repo" 2>/dev/null \
         || sudo eselect repository add "$repo" git "$url"
-    sudo emaint sync -r "$repo"
+    sudo emaint sync -r "$repo" && return 0
+    install_warn "$(T "Gentoo's ::{} overlay couldn't be added or downloaded: the packages that are only in it can't be installed. The installer tries again next time." "$repo")"
+    return 1
 }
 
 pm_prepare_repos() {
@@ -184,9 +184,25 @@ pm_prepare_repos() {
         || sudo emerge --ask=n --noreplace app-eselect/eselect-repository dev-vcs/git
     portage_enable_repo guru https://github.com/gentoo-mirror/guru.git
     portage_enable_repo librewolf https://codeberg.org/librewolf/gentoo.git
-    # (Hyprland as the desktop: Gentoo's own tree has none, ::hyproverlay has it and its portal)
-    [ "${DESKTOP:-}" = hyprland ] && portage_enable_repo hyproverlay https://codeberg.org/hyproverlay/hyproverlay.git
     portage_write_conf
+}
+
+# The overlay of the desktop picked, called once it is (deps.sh; pm_prepare_repos runs before the
+# menu). Hyprland: Gentoo's own tree has none, ::hyproverlay has it and its portal
+pm_prepare_desktop() {
+    [ "${DESKTOP:-}" = hyprland ] || return 0
+    pm_is_installed hyprland && pm_is_installed xdg-desktop-portal-hyprland && return 0
+    portage_atom_installed app-eselect/eselect-repository \
+        || sudo emerge --ask=n --noreplace app-eselect/eselect-repository dev-vcs/git
+    portage_enable_repo hyproverlay https://codeberg.org/hyproverlay/hyproverlay.git || return 1
+    portage_write_conf
+    # (each of the two there to be had, before anything is built)
+    local p a
+    for p in hyprland xdg-desktop-portal-hyprland; do
+        a="$(portage_atoms "$p")"
+        pm_is_installed "$p" || [ -n "$(portageq best_visible / ebuild "$a" 2>/dev/null)" ] \
+            || install_warn "$(T "Portage finds no {} it can install (from the ::hyproverlay overlay). What it says: emerge -pv {}" "$a" "$a")"
+    done
 }
 
 # Binary picks (Packages overview): with any package set to Binary, everything comes from Gentoo's
@@ -271,7 +287,8 @@ pm_bootstrap_helper() { return 0; }
 
 # Packages that are already installed don't pick up the USE flags Monolith sets until they're
 # rebuilt (util-linux's setpriv, for one, is part of every Gentoo system). Rebuild the installed
-# ones whose flags changed; --newuse leaves the rest alone.
+# ones whose flags changed; --newuse leaves the rest alone. 1 when that failed: pm_check_use, after
+# the packages, says which are still without
 pm_apply_use() {
     local f=/etc/portage/package.use/monolith atoms=() a
     [ -f "$f" ] || return 0
@@ -280,7 +297,51 @@ pm_apply_use() {
     done < <(sed -e 's/#.*//' "$f" | awk 'NF>1')
     [ ${#atoms[@]} -gt 0 ] || return 0
     echo -e "\e[36m[ INFO ]\e[0m Rebuilding packages whose USE flags Monolith changed (if any)"
-    portage_emerge --oneshot --update --newuse "${atoms[@]}" || true
+    portage_emerge --oneshot --update --newuse "${atoms[@]}" && return 0
+    echo -e "\e[33m[ WARN ]\e[0m the rebuild failed"
+    return 1
+}
+
+# the USE flags asked for in package.use/monolith that an installed package was built without, a
+# line per package: "atom flag flag". Flags its ebuild hasn't got don't count, nor do the ones
+# asked to be off (they only keep a build small)
+portage_use_lacking() {
+    local f=/etc/portage/package.use/monolith a flags fl d use iuse lack
+    [ -f "$f" ] || return 0
+    while read -r a flags; do
+        while IFS= read -r d; do
+            [ -f "$d/USE" ] && [ -f "$d/IUSE" ] || continue
+            use=" $(tr '\n' ' ' < "$d/USE") "; iuse=" $(tr '\n' ' ' < "$d/IUSE" | sed 's/\(^\| \)[+-]/\1/g') "
+            lack=""
+            for fl in $flags; do
+                case "$fl" in *:) break ;; -*) continue ;; esac
+                [[ "$iuse" == *" $fl "* && "$use" != *" $fl "* ]] && lack+=" $fl"
+            done
+            [ -n "$lack" ] && echo "$a$lack"
+        done < <(compgen -G "$PORTAGE_VDB/$a-[0-9]*")
+    done < <(sed -e 's/#.*//' "$f" | awk 'NF>1')
+}
+# (what of Monolith doesn't work without them)
+portage_use_for() {
+    case "$1" in
+        media-libs/lsp-plugins) echo "the equalizer" ;;
+        media-video/pipewire) echo "sound" ;;
+        sys-apps/util-linux) echo "the idle, lock and clipboard watchers" ;;
+        gui-wm/niri) echo "screen sharing on niri" ;;
+        gui-wm/mangowm) echo "X11 apps on mango" ;;
+        media-sound/cava) echo "the music visualizer" ;;
+        app-text/tessdata_fast) echo "text from the screen" ;;
+        media-gfx/imagemagick | app-misc/fastfetch) echo "some pictures" ;;
+        *) echo "what uses it" ;;
+    esac
+}
+pm_check_use() {
+    local a flags rc=0
+    while read -r a flags; do
+        rc=1
+        install_warn "$(T "{} is installed without {} (USE flags), so this doesn't work yet: {}. Rebuild it with: sudo emerge --oneshot --newuse {}" "$a" "$flags" "$(portage_use_for "$a")" "$a")"
+    done < <(portage_use_lacking)
+    return $rc
 }
 
 pm_full_upgrade() {

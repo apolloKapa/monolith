@@ -49,6 +49,9 @@ fn on_bedrock(_: &Value) -> bool { crate::umbriel::bedrock() }
 /// Hyprland (its hyprbars plugin) or Bedrock: a double click on a title bar maximises
 fn hypr_or_bedrock(_: &Value) -> bool { crate::hypr::here() || crate::umbriel::bedrock() }
 
+/// a window border is one colour here (niri and Hyprland can fade it into another)
+fn one_colour(_: &Value) -> bool { !crate::hypr::here() && !crate::niri_here() }
+
 /// sway has no opacity of its own for windows not focused
 fn not_sway(_: &Value) -> bool { !crate::sway::here() }
 
@@ -177,8 +180,11 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Styles", key: "theme.lava.strength", def: Lit::N(0.35), icon: "opacity", title: "Lava strength", desc: "How much of the blobs shows over the menu", ctl: Ctl::Number { from: 5.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Is("theme.lava.on", Lit::B(false), Lit::B(true)) },
     Row { page: "Styles", key: "theme.lava.softness", def: Lit::N(0.4), icon: "blur_on", title: "Lava softness", desc: "Crisp, gooey edges at the low end, a soft glow at the high end", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Is("theme.lava.on", Lit::B(false), Lit::B(true)) },
     Row { page: "Styles", key: "theme.lava.goo", def: Lit::N(1.0), icon: "join", title: "Lava stickiness", desc: "How readily blobs melt into one another when they meet", ctl: Ctl::Number { from: 0.0, to: 200.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Is("theme.lava.on", Lit::B(false), Lit::B(true)) },
-    Row { page: "Appearance", key: "theme.mode", def: Lit::S("dark"), icon: "dark_mode", title: "Dark or light", desc: "The shell's colours in dark or light (the style and colour theme are in Style & colours)", ctl: Ctl::Choice(&[(Lit::S("dark"), "Dark"), (Lit::S("light"), "Light")]), show: Show::Not("theme.autoMode", Lit::B(true), Lit::B(true)) },
-    Row { page: "Appearance", key: "theme.autoMode", def: Lit::B(false), icon: "routine", title: "Auto Dark/Light Mode", desc: "Follow sunrise and sunset at your location, with an offline clock fallback", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Appearance", key: "theme.mode", def: Lit::S("dark"), icon: "dark_mode", title: "Dark or light", desc: "The shell's colours in dark or light (the style and colour theme are in Style & colours)", ctl: Ctl::Choice(&[(Lit::S("dark"), "Dark"), (Lit::S("light"), "Light")]), show: Show::Always },
+    Row { page: "Appearance", key: "theme.autoMode", def: Lit::B(false), icon: "wb_sunny", title: "Switch by itself", desc: "Light by day and dark at night. One you pick yourself stays until the next change", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Appearance", key: "theme.autoWhen", def: Lit::S("sun"), icon: "schedule", title: "Switches at", desc: "The sun's times are those of the weather's place (General → You & weather); with none set, 07:00 and 20:00", ctl: Ctl::Choice(&[(Lit::S("sun"), "Sunrise and sunset"), (Lit::S("custom"), "My hours")]), show: Show::Is("theme.autoMode", Lit::B(false), Lit::B(true)) },
+    Row { page: "Appearance", key: "theme.autoLight", def: Lit::S("07:00"), icon: "light_mode", title: "Light from", desc: "", ctl: Ctl::Field { placeholder: "07:00" }, show: Show::All(&[Show::Is("theme.autoMode", Lit::B(false), Lit::B(true)), Show::Is("theme.autoWhen", Lit::S("sun"), Lit::S("custom"))]) },
+    Row { page: "Appearance", key: "theme.autoDark", def: Lit::S("20:00"), icon: "dark_mode", title: "Dark from", desc: "", ctl: Ctl::Field { placeholder: "20:00" }, show: Show::All(&[Show::Is("theme.autoMode", Lit::B(false), Lit::B(true)), Show::Is("theme.autoWhen", Lit::S("sun"), Lit::S("custom"))]) },
     Row { page: "Appearance", key: "theme.appsFollow", def: Lit::B(true), icon: "apps", title: "Apps follow dark or light", desc: "GTK apps, browsers and Qt apps (through the portal) switch with the shell", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Effects", key: "theme.transparency", def: Lit::B(true), icon: "opacity", title: "Transparency", desc: "Panels let the wallpaper show through", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Effects", key: "theme.panelOpacity", def: Lit::N(1.0), icon: "opacity", title: "Panel opacity", desc: "How solid the bar, menus, dock and pop-ups are. Below 100 % you see through them", ctl: Ctl::Number { from: 0.2, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Not("theme.transparency", Lit::B(true), Lit::B(false)) },
@@ -237,9 +243,9 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Windows", key: "niri-onoff:layout/border", def: Lit::B(false), icon: "border_outer", title: "Borders", desc: "A line around each window, brighter on the focused one", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Windows", key: "niri:layout/border|width", def: Lit::N(2.0), icon: "line_weight", title: "Border width", desc: "", ctl: Ctl::Number { from: 1.0, to: 50.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
     // (Umbriel: windows moved and resized with the mouse alone, no Super+R first (#54))
-    Row { page: "Windows", key: "niri:umbriel|layout", def: Lit::S("\"scrolling\""), icon: "dashboard", title: "How windows are laid out", desc: "Floating: every window at its own size and place, moved by its title bar and resized from its edges, as on a desktop", ctl: Ctl::Choice(&[(Lit::S("\"scrolling\""), "Scrolling"), (Lit::S("\"dwindle\""), "Tiling"), (Lit::S("\"master\""), "Main and stack"), (Lit::S("\"stacking\""), "Floating")]), show: Show::When(on_umbriel) },
+    Row { page: "Windows", key: "niri:umbriel|layout", def: Lit::S("scrolling"), icon: "dashboard", title: "How windows are laid out", desc: "Floating: every window at its own size and place, moved by its title bar and resized from its edges, as on a desktop", ctl: Ctl::Choice(&[(Lit::S("scrolling"), "Scrolling"), (Lit::S("dwindle"), "Tiling"), (Lit::S("master"), "Main and stack"), (Lit::S("stacking"), "Floating")]), show: Show::When(on_umbriel) },
     Row { page: "Windows", key: "niri-flag:umbriel|edge-resize", def: Lit::B(false), icon: "open_in_full", title: "Resize from the edges", desc: "Drag a window's edge, a corner or the gap beside it to resize it, without the Super key (floating windows always can)", ctl: Ctl::Toggle, show: Show::When(on_umbriel) },
-    Row { page: "Windows", key: "niri:umbriel|titlebars", def: Lit::S("\"off\""), icon: "web_asset", title: "Title bars", desc: "Umbriel's own bar on each window: drag it to move the window, double-click to make it big", ctl: Ctl::Choice(&[(Lit::S("\"off\""), "Off"), (Lit::S("\"on\""), "When apps don't draw one"), (Lit::S("\"forced\""), "On every window")]), show: Show::When(on_umbriel) },
+    Row { page: "Windows", key: "niri:umbriel|titlebars", def: Lit::S("off"), icon: "web_asset", title: "Title bars", desc: "Umbriel's own bar on each window: drag it to move the window, double-click to make it big", ctl: Ctl::Choice(&[(Lit::S("off"), "Off"), (Lit::S("on"), "When apps don't draw one"), (Lit::S("forced"), "On every window")]), show: Show::When(on_umbriel) },
     Row { page: "Windows", key: "windows.frameTheme", def: Lit::S("off"), icon: "border_style", title: "Frame theme", desc: "An ornament round each window, under it: gothic thorns, royal gold or neon lines", ctl: Ctl::Choice(&[(Lit::S("off"), "None"), (Lit::S("gothic"), "Gothic"), (Lit::S("royal"), "Royal"), (Lit::S("neon"), "Neon")]), show: Show::Always },
     Row { page: "Windows", key: "windows.frameWhich", def: Lit::S("all"), icon: "select_window", title: "Framed windows", desc: "", ctl: Ctl::Choice(&[(Lit::S("all"), "All of them"), (Lit::S("focused"), "The focused one")]), show: Show::Not("windows.frameTheme", Lit::S("off"), Lit::S("off")) },
     Row { page: "Windows", key: "windows.frameRoom", def: Lit::B(true), icon: "padding", title: "Make room for frames", desc: "Wider gaps between windows while a frame theme is on, so the frames show (your own gaps come back when it's off)", ctl: Ctl::Toggle, show: Show::All(&[Show::Hypr, Show::Not("windows.frameTheme", Lit::S("off"), Lit::S("off"))]) },
@@ -395,6 +401,12 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Search", key: "", def: Lit::Null, icon: "keyboard", title: "What you can type", desc: "Search: apps.  > runs a command.  : emojis.  / or ~ files.  Any page: just type to search.", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Appearance", key: "theme.font", def: Lit::S(""), icon: "font_download", title: "Font", desc: "Used everywhere in the shell", ctl: Ctl::DynChoice("fonts"), show: Show::Always },
     Row { page: "Appearance", key: "", def: Lit::Null, icon: "interests", title: "Icons", desc: "", ctl: Ctl::Buttons(&[Btn { label: "", icon: "add", act: "look.addicons", primary: false, danger: false }]), show: Show::Always },
+    Row { page: "Phone", key: "", def: Lit::Null, icon: "link", title: "Pair over Wi-Fi", desc: "Once for each phone (Android 11 and newer): asks for the address and the code under Pair device with pairing code", ctl: Ctl::Button { label: "Pair", act: "phone.pair" }, show: Show::Always },
+    Row { page: "Phone", key: "phone.address", def: Lit::S(""), icon: "wifi", title: "Address on Wi-Fi", desc: "The one Wireless debugging shows on the phone. Enter connects to it", ctl: Ctl::Field { placeholder: "192.168.1.40:37015" }, show: Show::Always },
+    Row { page: "Phone", key: "phone.size", def: Lit::N(0.0), icon: "high_quality", title: "Picture", desc: "Lighter is smoother over a slow Wi-Fi", ctl: Ctl::Choice(&[(Lit::N(0.0), "As sharp as the phone"), (Lit::N(1600.0), "Lighter"), (Lit::N(1024.0), "Lightest")]), show: Show::Always },
+    Row { page: "Phone", key: "phone.sound", def: Lit::B(true), icon: "volume_up", title: "Sound on this PC", desc: "The phone's sound comes out here while its screen is open (Android 11 and newer). Off: it stays on the phone", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Phone", key: "phone.watch", def: Lit::B(false), icon: "visibility", title: "Only look", desc: "The mouse and the keyboard don't reach the phone", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Phone", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith phone  ·  Phone screen in the launcher", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Devices", key: "wpctl:source", def: Lit::N(1.0), icon: "mic", title: "Microphone level", desc: "How loud you are to others", ctl: Ctl::Number { from: 0.0, to: 1.5, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
     Row { page: "Idle", key: "lock.animIn", def: Lit::S("theme"), icon: "lock", title: "Locking animation", desc: "How your desktop turns into the lock screen. The screen is locked first; this only plays on the locked screen", ctl: Ctl::Choice(LOCK_IN), show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "Idle", key: "lock.animOut", def: Lit::S("same"), icon: "lock_open", title: "Unlocking animation", desc: "Plays only after the right password or finger: the lock screen dissolves into your desktop", ctl: Ctl::Choice(LOCK_OUT), show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
@@ -459,10 +471,11 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Windows", key: "border:inactive:mode", def: Lit::S("solid"), icon: "tab_unselected", title: "Other windows' border", desc: "One colour, or fading from one to another", ctl: Ctl::Choice(&[(Lit::S("solid"), "Solid"), (Lit::S("fade"), "Fade")]), show: Show::Niri },
     Row { page: "Windows", key: "border:inactive:angle", def: Lit::N(180.0), icon: "gradient", title: "Fades to", desc: "And the direction it fades in", ctl: Ctl::Number { from: 0.0, to: 359.0, step: 1.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
     // (mango's borders are one colour each: the colour alone, no fade)
-    Row { page: "Windows", key: "border:active:solid", def: Lit::Null, icon: "select_window", title: "Focused window's border", desc: "Its colour", ctl: Ctl::Info, show: Show::Mango },
-    Row { page: "Windows", key: "border:inactive:solid", def: Lit::Null, icon: "tab_unselected", title: "Other windows' border", desc: "Their colour", ctl: Ctl::Info, show: Show::Mango },
+    Row { page: "Windows", key: "border:active:solid", def: Lit::Null, icon: "select_window", title: "Focused window's border", desc: "Its colour", ctl: Ctl::Info, show: Show::When(one_colour) },
+    Row { page: "Windows", key: "border:inactive:solid", def: Lit::Null, icon: "tab_unselected", title: "Other windows' border", desc: "Their colour", ctl: Ctl::Info, show: Show::When(one_colour) },
     Row { page: "Idle", key: "lock:perScreen", def: Lit::B(false), icon: "monitor", title: "Each screen its own lock screen", desc: "Every screen its own widgets and its own place for the password box (arranged in the lock screen's editor)", ctl: Ctl::Toggle, show: Show::When(many_screens) },
     Row { page: "Devices", key: "", def: Lit::Null, icon: "videocam", title: "Look through the camera", desc: "Opens your camera's picture in a window (mpv or ffplay)", ctl: Ctl::Button { label: "Show", act: "camera" }, show: Show::Always },
+    Row { page: "General", key: "internet.on", def: Lit::B(true), icon: "travel_explore", title: "Internet lookups", desc: "Privacy: off, Monolith itself asks the internet nothing", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 
@@ -711,7 +724,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let cur = get(&v, "profile.current").as_str().unwrap_or("").to_string();
         let list = crate::profiles::info_full();
         let row = |r: Row| intern_row(r);
-        let btns = |b: Vec<Btn>| -> &'static [Btn] { Box::leak(b.into_boxed_slice()) };
+        let mut cards = Vec::new();
         let mut out = vec![
             row(Row { page: "Profiles", key: "profile:save", def: Lit::S(""), icon: "add_circle", title: "Save these settings as a profile",
                 desc: if with_wall { "Everything: style, bar, dock, widgets, menus, sounds… and the wallpaper" } else { "Everything: style, bar, dock, widgets, menus, sounds… but not the wallpaper (switching keeps yours)" },
@@ -734,22 +747,18 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
                 Some(format!("{day} {} {y}, {}", crate::i18n::tr(mon), t.get(..5)?))
             })().unwrap_or_default();
             let desc = crate::i18n::trf("Saved {}{}{}", &[&(when), &(if *wall { "" } else { "   ·   keeps your wallpaper" }), &(if *full { "   ·   with shortcuts and desktop settings" } else { "" })]);
-            // (made once for each state of a profile: these are kept for the program's life)
-            static SEEN: std::sync::Mutex<Option<std::collections::HashMap<String, &'static [Btn]>>> = std::sync::Mutex::new(None);
-            let key = format!("{name}\u{1}{on}");
-            let b = *SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).entry(key).or_insert_with(|| btns(vec![
-                Btn { label: "Switch", icon: "", act: intern(&format!("profile.apply:{name}")), primary: !on, danger: false },
-                Btn { label: "Update", icon: "", act: intern(&format!("profile.update:{name}")), primary: false, danger: false },
-                Btn { label: "Publish", icon: "", act: if on { "community.publish" } else { intern(&format!("community.export:{name}")) }, primary: false, danger: false },
-                Btn { label: "", icon: "delete", act: intern(&format!("profile.remove:{name}")), primary: false, danger: true },
-            ]));
-            out.push(row(Row { page: "Profiles", key: "", def: Lit::Null, icon: if on { "check_circle" } else { "person_pin" }, title: intern(&if on { format!("{name}  (the one you're on)") } else { name.clone() }), desc: intern(&desc), ctl: Ctl::Buttons(b), show: Show::Always }));
+            // (its card, with its pictures: profshot.rs. Its name and words here too, for the search)
+            out.push(row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "person_pin", title: intern(name), desc: intern(&desc), ctl: Ctl::Custom(intern(&format!("profcard:{name}"))), show: Show::Always }));
+            let act = |a: &str| intern(&format!("{a}:{name}"));
+            cards.push(crate::profshot::Card { name: name.clone(), on, desc, acts: [("Switch", "", act("profile.apply")), ("Update", "", act("profile.update")),
+                ("Publish", "", if on { "community.publish" } else { act("community.publish") }), ("", "delete", act("profile.remove"))] });
         }
+        crate::profshot::set(cards);
         static SHARE: &[Btn] = &[Btn { label: "Publish…", icon: "share", act: "community.publish", primary: false, danger: false }, Btn { label: "Import…", icon: "file_open", act: "profile.shareimport", primary: false, danger: false }, Btn { label: "Export…", icon: "ios_share", act: "profile.shareexport", primary: true, danger: false }];
         static BACKUP: &[Btn] = &[Btn { label: "Back up…", icon: "download", act: "profile.export", primary: false, danger: false }];
         static RESTORE: &[Btn] = &[Btn { label: "Open…", icon: "folder_open", act: "profile.import", primary: false, danger: false }];
         out.extend([
-            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "share", title: "Share a profile", desc: "Export your look or import supported theme, bar and dock settings. Switching saves your previous look first.", ctl: Ctl::Buttons(SHARE), show: Show::Always }),
+            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "share", title: "Share a profile", desc: "Your whole look as one file: widgets, wallpaper, borders, glass, bar and dock. Import adds someone else's to your profiles; switching to it keeps yours to go back to.", ctl: Ctl::Buttons(SHARE), show: Show::Always }),
             row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith profile <name>   (e.g. a shortcut in Keyboard shortcuts › Apps that runs: monolith profile Gaming)", ctl: Ctl::Info, show: Show::Always }),
             row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "", title: "Backup", desc: "", ctl: Ctl::Head, show: Show::Always }),
             row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "upload_file", title: "Back up to a file", desc: "All your Monolith settings in one .json (to keep, or to take to another PC). What runs commands stays out: your idle actions and the terminal setting", ctl: Ctl::Buttons(BACKUP), show: Show::Always }),
@@ -796,8 +805,8 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let mut out = vec![intern_row(Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "add_alarm", title: "Add a time", desc: "Uses the wallpaper you have now; pick another one first to use that", ctl: Ctl::Button { label: "Add", act: "pl.add" }, show: Show::Always })];
         for (i, e) in pl["times"].as_array().into_iter().flatten().enumerate() {
             let file = e["path"].as_str().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
-            out.push(intern_row(Row { page: "WallPlaylist", key: intern(&format!("pltime:{i}")), def: Lit::S(""), icon: "alarm", title: intern(e["at"].as_str().unwrap_or("—")), desc: intern(&file), ctl: Ctl::Field { placeholder: "07:30" }, show: Show::Always }));
-            out.push(intern_row(Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "delete", title: intern(e["at"].as_str().unwrap_or("—")), desc: "Take this time away", ctl: Ctl::Button { label: "Remove", act: intern(&format!("pl.remove:{i}")) }, show: Show::Always }));
+            out.push(intern_row(Row { page: "WallPlaylist", key: intern(&format!("pltime:{i}")), def: Lit::S(""), icon: "alarm", title: intern(&crate::clockfmt::kept(e["at"].as_str().unwrap_or("—"))), desc: intern(&file), ctl: Ctl::Field { placeholder: "07:30" }, show: Show::Always }));
+            out.push(intern_row(Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "delete", title: intern(&crate::clockfmt::kept(e["at"].as_str().unwrap_or("—"))), desc: "Take this time away", ctl: Ctl::Button { label: "Remove", act: intern(&format!("pl.remove:{i}")) }, show: Show::Always }));
         }
         return out;
     }
@@ -1146,7 +1155,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
                 out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "contrast", title: "HDR", desc: "This screen can show HDR, but sway only does it with its Vulkan renderer. Start sway with WLR_RENDERER=vulkan (in its login entry), and the switch is here", ctl: Ctl::Info, show: Show::Always }));
             }
         }
-        // (HDMI: the picture drawn smaller for a TV that zooms in; niri with Monolith's patch)
+        // (HDMI: the picture drawn smaller for a TV that zooms in; niri with Monolith's patch, Bedrock)
         if name.starts_with("HDMI") {
             let us = underscan().lock().unwrap_or_else(|e| e.into_inner()).clone();
             let me = &us["outputs"][name.as_str()];
@@ -1158,7 +1167,9 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
                     ctl: Ctl::Number { from: 0.0, to: most.max(0.5), step: 0.5, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
             } else {
                 let why = if !driver_ok { crate::i18n::trf("Edges cut off on a TV? This graphics driver ({}) can't draw the picture smaller (only AMD's and nouveau can), so turn the zoom off on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel", &[&(driver)]) }
-                    else if us["restart"].as_bool() == Some(true) { crate::i18n::trf("Installed: log out and in to start using it ({} is still running the version from before)", &[&(if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else { "niri" })]) }
+                    else if us["restart"].as_bool() == Some(true) { crate::i18n::trf("Installed: log out and in to start using it ({} is still running the version from before)", &[&(if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else if crate::umbriel::bedrock() { "Bedrock" } else { "niri" })]) }
+                    // (Bedrock does it by itself: an older one is all that can be missing)
+                    else if crate::umbriel::bedrock() { crate::i18n::tr("Edges cut off on a TV? This Bedrock is from before HDMI scaling: update Monolith, then log out and in").to_string() }
                     else { crate::i18n::trf("Edges cut off on a TV? This needs {} with Monolith's HDMI scaling patch: turn on \"HDMI scaling\" in the installer's menu (monolith install). Until then, on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel", &[&(if crate::hypr::here() { "Hyprland's display library" } else { "niri" })]) };
                 out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "fit_screen", title: "HDMI scaling", desc: intern(&why), ctl: Ctl::Info, show: Show::Always }));
             }
@@ -1516,8 +1527,9 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     }
     if let Some(n) = r.key.strip_prefix("wscount:") { return num(workspaces().lock().unwrap_or_else(|e| e.into_inner()).1[n].as_f64().unwrap_or(0.0)); }
     if let Some(i) = r.key.strip_prefix("pltime:") {
-        return Value::String(v["wallpaper"]["playlist"]["times"][i.parse::<usize>().unwrap_or(0)]["at"].as_str().unwrap_or("").into());
+        return Value::String(crate::clockfmt::kept(v["wallpaper"]["playlist"]["times"][i.parse::<usize>().unwrap_or(0)]["at"].as_str().unwrap_or("")));
     }
+    if a_time(r.key) { return Value::String(crate::clockfmt::kept(get(v, r.key).as_str().or(r.def.json().as_str()).unwrap_or(""))); }
     if let Some(rest) = r.key.strip_prefix("idleact:") {
         let (i, what) = rest.split_once(':').unwrap_or(("0", ""));
         let a = &v["idle"]["actions"][i.parse::<usize>().unwrap_or(0)];
@@ -1602,7 +1614,7 @@ pub fn kb_switch_of(opts: &str) -> String { opts.split(',').map(|x| x.trim()).fi
 pub static KEYS_FIND: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// the niri config's values a page's rows need ("layout|gaps", "layout/border|on"…)
-fn niri_specs(rows: &[&Row]) -> Vec<String> {
+pub(crate) fn niri_specs(rows: &[&Row]) -> Vec<String> {
     let mut out = Vec::new();
     for r in rows {
         let k = r.key;
@@ -1729,7 +1741,9 @@ pub fn bedrock_anim(kind: &str, text: Option<&str>) -> bool {
 fn bedrock_has(key: &str) -> bool {
     if let Some(rest) = key.strip_prefix("anim:") { return rest == "preset" || rest.split(':').next().is_some_and(|k| BEDROCK_ANIMS.contains(&k)); }
     if key == "niri-off:animations" { return true; }
-    !is_niri_key(key) || BEDROCK_INPUT.contains(&key) || key.split_once(':').is_some_and(|x| x.1.starts_with("output \"") && !x.1.ends_with("|workspaces"))
+    // (its borders are one colour a side)
+    if matches!(key, "border:active:mode" | "border:inactive:mode" | "border:active:angle" | "border:inactive:angle") { return false; }
+    !is_niri_key(key) || BEDROCK_INPUT.contains(&key) || crate::winlook::BEDROCK_ROWS.contains(&key) || key.split_once(':').is_some_and(|x| x.1.starts_with("output \"") && !x.1.ends_with("|workspaces"))
 }
 
 fn bedrock_input_load() -> Value {
@@ -1889,7 +1903,7 @@ pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
                 "input/touchpad|accel-speed" => bedrock_pointer(&inp, "touchpad")["speed"].as_f64().map_or(Value::Null, |n| Value::String(format!("{n}"))),
                 // (a mouse is flat on Bedrock unless set otherwise)
                 "input/mouse|accel-profile" => if bedrock_pointer(&inp, "mouse")["accel_profile"].as_str() == Some("adaptive") { Value::Null } else { Value::String("\"flat\"".into()) },
-                _ => continue,
+                x => match crate::winlook::bedrock_spec(x) { Some(v) => v, None => continue },
             };
             m.insert(s.clone(), x);
         }
@@ -1927,7 +1941,7 @@ pub fn niri_write(key: &str, val: &Value) -> bool {
             // (Settings → Input's keyboard languages and switch keys (#13: these weren't kept on Bedrock))
             "niri-str:input/keyboard/xkb|layout" => inp["keyboard"]["layout"] = Value::from(val.as_str().unwrap_or("").trim()),
             "niri-opts:input/keyboard/xkb|options" => inp["keyboard"]["options"] = Value::from(val.as_str().unwrap_or("").trim()),
-            _ => return false,
+            _ => return crate::winlook::bedrock_row(key, val).unwrap_or(false),
         }
         return bedrock_input_save(&inp);
     }
@@ -2290,6 +2304,8 @@ impl Hit {
 /// what a click or a key asks of the shell
 pub enum Do { Nothing, Close, Write(&'static str, Value), Unset(&'static str), Act(&'static str) }
 
+/// a setting that is a time of day: shown and typed in your clock's way, kept as 21:00
+pub fn a_time(key: &str) -> bool { matches!(key, "nightlight.from" | "nightlight.to" | "theme.autoLight" | "theme.autoDark") }
 /// what a setting changes besides itself (the shell's handlers did these): (setting, new value or
 /// taken out)
 pub fn also(key: &str, val: &Value, v: &Value) -> Vec<(&'static str, Option<Value>)> {
@@ -2652,6 +2668,8 @@ impl Prefs {
 
     /// a click on `hit`
     pub fn press(&mut self, hit: Hit) -> Do {
+        // (a profile's picture, seen large and closed again)
+        if crate::profshot::press(&hit) { return Do::Nothing; }
         // (a colour picker: its button opens or closes it, its parts change the colour, a press
         // anywhere else closes it)
         match &hit {
@@ -2902,6 +2920,7 @@ impl Prefs {
     pub fn key(&mut self, sym: smithay_client_toolkit::seat::keyboard::Keysym, utf8: Option<&str>, ctrl: bool, shift: bool) -> Do {
         use smithay_client_toolkit::seat::keyboard::Keysym;
         use crate::typed::{edit, Edit};
+        if crate::profshot::key(sym) { return Do::Nothing; }
         if let Some(c) = &mut self.cpick {
             if let Some(text) = &mut c.typing {
                 match sym {
@@ -3018,6 +3037,7 @@ impl Prefs {
 
     /// the wheel: over the sidebar it, else the page
     pub fn wheel(&mut self, x: f32, dy: f32, notch: bool) {
+        if crate::profshot::is_big() { return; }
         // (a list open: the wheel goes through its choices when there are more than fit, and it
         // stays open either way; it went to the page under it, which closed the list)
         if let Some(i) = self.popup {
@@ -3552,7 +3572,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let text_room = (text_right - (px0 + 62.0)).max(80.0);
         // (what keys.py said of a change here, in place of the description)
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
-        let desc_t = said.clone().or_else(|| crate::pages::desc_of(r.key, &val)).or_else(|| crate::pages::desc(r.page, r.title, &st.v)).unwrap_or_else(|| r.desc.to_string());
+        let desc_t = said.clone().or_else(|| crate::still::says(r.page, r.key, r.title, &st.v)).or_else(|| crate::pages::desc_of(r.key, &val)).or_else(|| crate::pages::desc(r.page, r.title, &st.v)).unwrap_or_else(|| r.desc.to_string());
         let mut lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.0 * s, text_room * s, 6) };
         // (Edit colours: its words change with each colour set, its buttons with them. It keeps the
         // most lines it has had on this page, so the editor under it never moves as you pick)
@@ -4260,6 +4280,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         first.extend(hits);
         hits = first;
     }
+    crate::profshot::over(p, &mut pm, w as f32 / s, h as f32 / s, s, st);
     finish(&mut pm, progress);
     // (the page's controls only where the page is: not under the banner or the sidebar)
     hits.retain(|h| matches!(h.4, Hit::Close | Hit::Cat(_) | Hit::Tab(_) | Hit::Search | Hit::FindClear | Hit::Me | Hit::Result(_) | Hit::Pick(_) | Hit::PopBar | Hit::CpPart(_)) || (h.1 + h.3 > ptop && h.1 < page_bottom));
@@ -4271,6 +4292,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let (a, b) = (h.1.max(lo), (h.1 + h.3).min(hi));
         h.1 = a; h.3 = (b - a).max(0.0);
     }
+    crate::profshot::only(&mut hits, w as f32 / s, h as f32 / s);
     hits
 }
 
@@ -4562,7 +4584,7 @@ pub fn hypr_set_opts(pairs: &[(&str, String)]) -> bool {
     hypr_script("hypr_input.py", &a).is_some_and(|o| o.contains("\"ok\": true"))
 }
 
-fn hypr_script(name: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn hypr_script(name: &str, args: &[&str]) -> Option<String> {
     let d = crate::makepal::shell_dir()?;
     let mut c = if name.ends_with(".sh") { std::process::Command::new("sh") } else { std::process::Command::new("python3") };
     let o = c.arg(d.join("scripts").join(name)).args(args).stderr(std::process::Stdio::null()).output().ok()?;
@@ -5888,7 +5910,10 @@ pub fn umbriel_set(pairs: &[(&str, Value)]) -> bool {
     let vals: Vec<String> = pairs.iter().map(|(_, v)| v.to_string()).collect();
     let mut a = vec!["set"];
     for ((k, _), v) in pairs.iter().zip(&vals) { a.push(k); a.push(v); }
-    umbriel_script(&a).is_some_and(|o| o.contains("\"ok\": true"))
+    let ok = umbriel_script(&a).is_some_and(|o| o.contains("\"ok\": true"));
+    // (Desktop mode sets these two over the config while it's on: what's picked here counts (#64))
+    if ok { for (k, _) in pairs.iter().filter(|p| matches!(p.0, "layout.mode" | "appearance.title_bar.mode")) { crate::umbriel::override_conf(k, None); } }
+    ok
 }
 
 /// Monolith's Umbriel settings as they are (what `umbriel_conf.py read` says)
@@ -6255,5 +6280,27 @@ mod key_record_tests {
         assert!(key_hints(&st, 2, "bind:Super+B", None)[0].starts_with("Takes its keys away"));
         st.hover = None;
         assert!(key_hints(&st, 2, "bind:Super+B", None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod niri_choice_tests {
+    use super::*;
+    /// a picked option has to be one of the row's own once it's read back (value() takes the quotes
+    /// off): with quotes in the options, none showed as picked on Umbriel (#64)
+    #[test]
+    fn options_read_back_as_written() {
+        let mut n = 0;
+        for r in CUSTOM {
+            let (Some(spec), Ctl::Choice(o)) = (r.key.strip_prefix("niri:"), &r.ctl) else { continue };
+            if spec.starts_with("output ") { continue; }
+            for (l, _) in o.iter() {
+                let v = match l.json() { Value::String(t) => Value::String(format!("\"{}\"", t.trim_matches('"'))), v => Value::String(v.to_string()) };
+                let niri = [(spec.to_string(), v)].into_iter().collect();
+                assert_eq!(value(&Value::Null, &niri, r), l.json(), "{}", r.key);
+                n += 1;
+            }
+        }
+        assert!(n >= 7);
     }
 }

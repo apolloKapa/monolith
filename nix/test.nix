@@ -59,9 +59,9 @@ pkgs.testers.runNixOSTest {
     services.displayManager.autoLogin.enable = lib.mkForce false;
   };
 
-  # someone who ran niri before: a niri config of their own, without Monolith in it (niri writes
-  # one the first time it runs with none). The shell still starts, their config is kept in a
-  # backup, and Monolith's keys work
+  # someone with a niri config of their own, without Monolith in it. The shell still starts and
+  # their config stays; `monolith niri-config` changes to Monolith's (its keys work then), and
+  # `monolith niri-config restore` back
   nodes.before = { ... }: {
     imports = [ common ];
     systemd.tmpfiles.rules = [
@@ -198,8 +198,11 @@ pkgs.testers.runNixOSTest {
         before.sleep(5)
         before.succeed("test $(pgrep -u alice -x monolith-bar | wc -l) -eq 1")
 
-    with subtest("their config is kept, Monolith's is in use"):
-        before.wait_until_succeeds("grep -q include /home/alice/.config/niri/config.kdl", timeout=60)
+    with subtest("their config stays, until they ask for Monolith's"):
+        before.wait_until_succeeds("test -e /home/alice/.local/state/monolith/niri.seeded", timeout=60)
+        before.succeed("grep -q quit /home/alice/.config/niri/config.kdl")
+        before.succeed(alice("monolith niri-config"))
+        before.succeed("grep -q include /home/alice/.config/niri/config.kdl")
         before.succeed("grep -rq quit /home/alice/.config/niri_backup/*/config.kdl")
         before.succeed(alice("niri validate"))
         before.succeed("test $(ls /home/alice/Pictures/Wallpapers/*.jpg | wc -l) -eq 3")
@@ -208,6 +211,8 @@ pkgs.testers.runNixOSTest {
         before.wait_until_succeeds(alice("niri msg -j windows") + " | grep -q kitty", timeout=60)
         before.succeed(alice("monolith settings"))
         before.sleep(4)
+        before.succeed(alice("monolith niri-config restore"))
+        before.succeed("grep -q quit /home/alice/.config/niri/config.kdl")
         print(before.execute("tail -n 30 /home/alice/.local/state/monolith/shell.log 2>&1")[1])
         print(before.execute("journalctl -b --no-pager _UID=1000 | grep -i -E 'monolith' | tail -n 30")[1])
   '';

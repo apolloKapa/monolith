@@ -16,15 +16,17 @@ MANGO_DIR="$HOME/.config/mango"
 MANGO_BACKUP="$HOME/.config/mango.before-monolith"
 MANGO_MARK="monolith-off: "
 MANGO_MODULES="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+. "$MANGO_MODULES/keepsafe.sh"
 
 mango_present() { command -v mango >/dev/null 2>&1; }
 
-mango_switched() { [ -f "$MANGO_DIR/monolith/init.conf" ]; }
+# (Monolith's files are there, and a config of yours loads them: one put back from a copy may not)
+mango_switched() { [ -f "$MANGO_DIR/monolith/init.conf" ] && grep -qsE '^[[:space:]]*source[[:space:]]*=.*monolith/init\.conf' "$MANGO_DIR"/*.conf; }
 
 # Monolith's niri keymap: mango's own copy (shortcuts changed in Settings), the installed copy, or the repo's
 _mango_keymap() {
     local f
-    for f in "$MANGO_DIR/monolith/keymap.kdl" "$MANGO_MODULES/../niri-keybinds.kdl" "$MANGO_MODULES/../../config/niri/config/keybinds.kdl"; do
+    for f in "$MANGO_DIR/monolith/keymap.kdl" "$MANGO_MODULES/../niri-keybinds.kdl" "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$MANGO_MODULES/../../config/niri/config/keybinds.kdl"; do
         [ -f "$f" ] && { echo "$f"; return; }
     done
 }
@@ -48,11 +50,17 @@ _mango_conf() {
 
 # Monolith's files: start (at login, its environment, its menus' layer rules), keybinds, init
 _mango_write() {
-    local m="$HOME/.local/bin/monolith" d="$MANGO_DIR/monolith" src
+    local m="$HOME/.local/bin/monolith" d="$MANGO_DIR/monolith" src keys f yours=()
     # (a system package's, NixOS's: by its name, which is on every PATH there)
     [ -x "$m" ] || ! command -v monolith >/dev/null 2>&1 || m=monolith
-    mkdir -p "$d"
-    cat > "$d/start.conf" <<EOF
+    mkdir -p "$d" || return 1
+    # (the keys first, and only when they could be made: yours are turned off by now)
+    src="$(_mango_keymap)"
+    [ -n "$src" ] || return 1
+    while IFS= read -r -d '' f; do yours+=("$f"); done < <(find "$MANGO_DIR" -maxdepth 2 \( -name "*.conf" -o -name "*.toml" \) -not -path "$d/*" -print0 2>/dev/null)
+    keys="$(python3 "$MANGO_MODULES/mango_keys.py" "$src" "$m" "$d/my-keys.conf" "${yours[@]}")" || return 1
+    printf '%s\n' "$keys" | grep -q '^bind' || return 1
+    cat > "$d/start.conf" <<EOF || return 1
 # Monolith starting at login, and its environment. Rewritten on every update.
 # Qt apps (and the shell) take their icons and colours from qt6ct
 env=QT_QPA_PLATFORMTHEME,qt6ct
@@ -69,14 +77,12 @@ EOF
 # wins: Monolith leaves it out of its keybinds. Same format as mango's config, e.g.
 #   bind=SUPER,Return,spawn,foot
 EOF
-    src="$(_mango_keymap)"
     {
         echo "# Monolith's keys, the same layout as on niri. Rewritten on every update: keys of your own go"
         echo "# in my-keys.conf (a key you set there wins, and Monolith leaves it out of this file)."
         echo ""
-        if [ -n "$src" ]; then python3 "$MANGO_MODULES/mango_keys.py" "$src" "$m" "$d/my-keys.conf" $(find "$MANGO_DIR" -maxdepth 2 \( -name "*.conf" -o -name "*.toml" \) -not -path "$d/*" 2>/dev/null)
-        else echo "# (Monolith's keymap wasn't found: no keys)"; fi
-    } > "$d/keybinds.conf"
+        printf '%s\n' "$keys"
+    } > "$d/keybinds.conf.new" && mv "$d/keybinds.conf.new" "$d/keybinds.conf" || return 1
     # what Settings changes (Windows, Displays, Devices, the cursor): made once, from what niri had
     if [ ! -f "$d/settings.conf" ]; then
         src="$(_mango_conf)"
@@ -119,7 +125,11 @@ _mango_turn_off() {
     while IFS= read -r -d '' f; do
         case "$f" in "$MANGO_DIR/monolith/"*) continue ;; esac
         python3 - "$f" "$MANGO_MARK" "$MANGO_MODULES" "$MANGO_ADDED" <<'PY'
-import json, re, sys
+import json, os, re, sys
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
 path, mark, mods, added = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 sys.path.insert(0, mods)
 from merge_keys import autostart_off
@@ -130,22 +140,30 @@ def off(line):
     ind = line[:len(line) - len(line.lstrip())]
     return "%s# %s%s" % (ind, mark, line[len(ind):])
 
-def open_brackets(text):
-    """How many [ are still open (outside strings): a list that runs over lines."""
-    n, q = 0, ""
-    for ch in re.sub(r"\\.", "", text):
-        if q:
-            q = "" if ch == q else q
-        elif ch in "\"'":
-            q = ch
-        elif ch == "#":
-            break
-        elif ch == "[":
-            n += 1
-        elif ch == "]":
-            n -= 1
-    return n
+def toml(text):
+    """The text read as TOML, or None."""
+    try:
+        return tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError):
+        return None
 
+def commands(v):
+    return [v] if isinstance(v, str) else [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+def rest(conf):
+    """What must be the same before and after: everything but the keys, and the start-up commands
+    that aren't another shell's."""
+    c = {k: v for k, v in conf.items() if k not in ("bind", "keybind", "axisbind")}
+    for table in [c] + [v for v in c.values() if isinstance(v, dict)]:
+        for k in ("exec_once", "exec"):
+            if k in table:
+                table[k] = [x for x in commands(table[k]) if not autostart_off(x)]
+                if not table[k]:
+                    del table[k]
+    return {k: v for k, v in c.items() if v != {}}
+
+if path.endswith(".toml") and tomllib is None:
+    sys.exit("mango: reading config.toml needs Python 3.11 or newer")
 if path.endswith(".toml"):
     sec, i = "", 0
     while i < len(lines):
@@ -169,20 +187,26 @@ if path.endswith(".toml"):
         if not m:
             out.append(line)
             continue
-        stmt, depth = [line], open_brackets(m.group(3))
-        while depth > 0 and i < len(lines):
+        # (the statement: this line, and the ones after it that a list runs over. TOML's own reader
+        # says where it ends and what the commands are: a # or a quote inside one was misread,
+        # and the commands after it were lost)
+        stmt, got = [line], toml(line.strip())
+        while got is None and i < len(lines):
             stmt.append(lines[i])
-            depth += open_brackets(lines[i])
             i += 1
-        body = "\n".join([m.group(3)] + stmt[1:])
-        vals = [x[0] if x[0] else x[1] for x in re.findall(r'"((?:[^"\\]|\\.)*)"|\'([^\']*)\'', "\n".join(l.split(" #")[0] for l in body.split("\n")))]
+            got = toml("\n".join(stmt))
+        if got is None:
+            out.append(line)
+            i -= len(stmt) - 1
+            continue
+        vals = commands(got.get(m.group(2)))
         keep = [v for v in vals if not autostart_off(v)]
         if len(keep) == len(vals):
             out.extend(stmt)
             continue
         out.extend(off(l) for l in stmt)
         if keep:
-            out.append("%s%s = [%s]  %s" % (m.group(1), m.group(2), ", ".join(json.dumps(k) for k in keep), added))
+            out.append("%s%s = [%s]  %s" % (m.group(1), m.group(2), ", ".join(json.dumps(k, ensure_ascii=False) for k in keep), added))
         changed = True
 else:
     for line in lines:
@@ -192,8 +216,19 @@ else:
             changed = True
         out.append(line)
 if changed:
-    open(path, "w", encoding="utf-8").write("\n".join(out))
+    text = "\n".join(out)
+    # (nothing else may have changed: read before and after)
+    if path.endswith(".toml"):
+        before, after = toml("\n".join(lines)), toml(text)
+        if before is not None and (after is None or rest(before) != rest(after)):
+            sys.exit("mango: %s couldn't be changed safely" % path)
+    tmp = os.path.realpath(path) + ".monolith-new"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, os.stat(path).st_mode & 0o777)
+    os.replace(tmp, os.path.realpath(path))
 PY
+        [ $? -eq 0 ] || return 1
     done < <(find "$MANGO_DIR" \( -name "*.conf" -o -name "*.toml" \) -type f -print0)
 }
 
@@ -267,22 +302,21 @@ mango_switch() {
         echo -e "  ${C_YELLOW}mango:${RESET} mango isn't installed, nothing changed"
         return 1
     fi
-    mkdir -p "$MANGO_DIR"
+    ks_try "$MANGO_DIR" _mango_switch
+}
+_mango_switch() {
+    mkdir -p "$MANGO_DIR" || return 1
     if mango_switched; then
         # (an update: Monolith's files written again, so they bring its fixes)
-        _mango_turn_off
-        _mango_write
-        _mango_hook
+        _mango_turn_off && _mango_write && _mango_hook \
+            || { ks_warn "{}: Monolith's files couldn't be written, so your config is as it was." mango; return 1; }
         _mango_said_unknown
         echo -e "  ${C_CYAN}mango:${RESET} Monolith's files are up to date (${MANGO_DIR/#$HOME/\~}/monolith/)"
         return 0
     fi
-    # the whole folder, once (a later reinstall keeps the first, untouched copy); none: a note
-    # that there was none, so undo removes what Monolith made
-    if [ ! -e "$MANGO_BACKUP" ]; then
-        cp -a "$MANGO_DIR" "$MANGO_BACKUP" || { echo -e "  ${C_RED}mango:${RESET} couldn't back up $MANGO_DIR, nothing changed"; return 1; }
-        [ -n "$(ls -A "$MANGO_BACKUP")" ] || touch "$MANGO_BACKUP/.was-empty"
-    fi
+    # the whole folder first (an older backup is kept too)
+    ks_backup "$MANGO_DIR" "$MANGO_BACKUP" \
+        || { ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$MANGO_DIR")"; return 1; }
     if [ ! -f "$MANGO_DIR/config.conf" ]; then
         if [ -f "$MANGO_DIR/config.toml" ]; then
             # (a TOML config: config.conf is read before it, so it loads yours, then Monolith's;
@@ -295,9 +329,8 @@ mango_switch() {
             : > "$MANGO_DIR/config.conf"
         fi
     fi
-    _mango_turn_off
-    _mango_write
-    _mango_hook
+    _mango_turn_off && _mango_write && _mango_hook \
+        || { ks_warn "{}: Monolith's files couldn't be written, so your config is as it was." mango; return 1; }
     _mango_said_unknown
     echo -e "  ${C_GREEN}mango:${RESET} Monolith starts there from your next login. Its files: ${MANGO_DIR/#$HOME/\~}/monolith/"
     echo -e "  (your own keys go in monolith/my-keys.conf). Backup: ${MANGO_BACKUP/#$HOME/\~}. Undo: monolith mango off"
@@ -306,14 +339,16 @@ mango_switch() {
 # put mango's config back as it was before Monolith took over
 mango_undo() {
     if [ -d "$MANGO_BACKUP" ]; then
-        local keep="$HOME/.config/mango.with-monolith"
-        rm -rf "$keep"
-        mv "$MANGO_DIR" "$keep" || return 1
-        if [ -f "$MANGO_BACKUP/.was-empty" ]; then rm -rf "$MANGO_BACKUP"; mkdir -p "$MANGO_DIR"
-        else mv "$MANGO_BACKUP" "$MANGO_DIR"; fi
-        echo "(the config as Monolith left it is in ${keep/#$HOME/\~})"
+        ks_undo "$MANGO_DIR" "$MANGO_BACKUP" "$HOME/.config/mango.with-monolith" || { echo "mango's config couldn't be put back; nothing was changed." >&2; return 1; }
+        [ -n "$KS_KEPT" ] && echo "(the config as Monolith left it is in $(ks_short "$KS_KEPT"))"
     else
-        mango_switched || { echo "Monolith isn't set up as the mango shell."; return 0; }
+        [ -d "$MANGO_DIR/monolith" ] || { echo "Monolith isn't set up as the mango shell."; return 0; }
+        # (your own keys are in Monolith's folder: a copy of them first, the folder goes)
+        local keep=()
+        ks_has_lines "$MANGO_DIR/monolith/my-keys.conf" '#' && keep=("$MANGO_DIR/monolith/my-keys.conf")
+        ks_keep "$HOME/.config/mango.kept-from-monolith" "${keep[@]}" \
+            || { ks_warn "Your own keys ({}) couldn't be copied out of Monolith's folder, so it stays." "$(ks_short "$MANGO_DIR")/monolith/my-keys.conf" >&2; return 1; }
+        [ -n "$KS_KEPT" ] && echo "  mango: your own keys (my-keys.conf) are kept in $(ks_short "$KS_KEPT")" >&2
         rm -rf "$MANGO_DIR/monolith"
         sed -i "\|^source=$MANGO_DIR/monolith/init.conf$|d; /^# Monolith (its files: monolith\/; undo: monolith mango off)$/d" "$MANGO_DIR/config.conf" 2>/dev/null
         find "$MANGO_DIR" \( -name "*.conf" -o -name "*.toml" \) -type f -exec sed -i -E "/${MANGO_ADDED}\$/d; s/^([[:space:]]*)# ${MANGO_MARK}/\1/" {} +

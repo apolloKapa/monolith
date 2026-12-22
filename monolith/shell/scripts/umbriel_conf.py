@@ -8,6 +8,7 @@
     umbriel_conf.py screen NAME FIELD VALUE […]   a screen's mode ("2560x1440@143.912"), scale,
                                                   transform, position ([x, y]) or enabled kept, then build
     umbriel_conf.py keys                          the keys mode in use: monolith or own
+    umbriel_conf.py keep-edited                   a config.toml changed by hand copied aside (before `off`)
 
 Umbriel reads one file (~/.config/umbriel/config.toml, else the one it comes with) and reads it
 again by itself when it changes. A config of yours replaces the packaged one whole, and wins over
@@ -255,6 +256,13 @@ def base():
     return (load_toml(p), p) if p else ({}, None)
 
 
+def no_animations():
+    """Settings -> Animations -> No animations (the shell's settings, next.json)."""
+    v = load_json(os.path.join(os.path.expanduser("~"), ".config", "monolith", "next.json"), {})
+    t = v.get("theme") if isinstance(v.get("theme"), dict) else {}
+    return t.get("still") is True
+
+
 def made(mode):
     b, src = base()
     c = copy.deepcopy(b)
@@ -306,6 +314,10 @@ def made(mode):
     for k, v in mine.items():
         if k in KNOWN and not k.startswith("monolith."):
             put(c, k, v)
+    # (floating windows with no word on title bars: with them, or an app that draws none of its own
+    # can only be moved with a key held (#64))
+    if get(c, "layout.mode") == "stacking" and get(c, "appearance.title_bar.mode") is None:
+        put(c, "appearance.title_bar.mode", "on")
     # (workspace switching, as Settings has it)
     ws = mine.get("monolith.ws.style")
     if ws in ("slide", "fade", "off"):
@@ -325,6 +337,14 @@ def made(mode):
             c["effects"] = e
         a["workspaces"] = w
         c["animation"] = a
+    # (No animations: every one off, over all of that; what's set is kept in settings.json)
+    if no_animations():
+        an = c.get("animation") if isinstance(c.get("animation"), dict) else {}
+        for part in an.values():
+            if isinstance(part, dict) and "enabled" in part:
+                part["enabled"] = False
+        an["enabled"] = False
+        c["animation"] = an
     # (window opacity: two rules at the end, so they win; Monolith's Settings window stays solid,
     # it's glass of its own)
     f, u = mine.get("monolith.opacity.focused"), mine.get("monolith.opacity.unfocused")
@@ -354,6 +374,8 @@ def text_of(c, mode):
         "# Keys: %s. `monolith umbriel keys own` keeps Umbriel's own keys, `… keys monolith` Monolith's." % (
             "Monolith's, as on niri" if mode == "monolith" else "Umbriel's own, with Monolith's shell keys where they're free"),
         "# Undo all of it: monolith umbriel off",
+        # (the shell looks for this line: is the file as its switch is?)
+        *(["# No animations (Settings -> Animations) is on"] if no_animations() else []),
         "",
     ]
     return "\n".join(head + dump(c)).rstrip("\n") + "\n"
@@ -390,11 +412,15 @@ def check(text):
     return None
 
 
-def mode_now():
+def mode_file():
     try:
-        m = open(KEYS, encoding="utf-8").read().strip()
+        return open(KEYS, encoding="utf-8").read().strip()
     except OSError:
-        m = ""
+        return ""
+
+
+def mode_now():
+    m = mode_file()
     return m if m in ("monolith", "own") else "monolith"
 
 
@@ -544,8 +570,63 @@ def seed_workspaces(mine):
     return True
 
 
+def made_here(data):
+    """A config.toml Monolith made (its first line says so)."""
+    return data.startswith(b"# Made by Monolith")
+
+
+def keep_edited():
+    """A config.toml that isn't as Monolith made it (you changed it, or put one of yours back) copied
+    to monolith/config.toml.edited, an earlier copy there kept too. Its place, or None when there
+    was nothing to keep. A copy that can't be made raises: the file isn't replaced then."""
+    if not os.path.isfile(CONFIG):
+        return None
+    old = open(CONFIG, "rb").read()
+    was = open(BUILT).read().strip() if os.path.isfile(BUILT) else ""
+    if hashlib.sha256(old).hexdigest() == was or (not was and made_here(old)):
+        return None
+    if os.path.isfile(USER) and open(USER, "rb").read() == old:
+        return None
+    to, n = os.path.join(MINE, "config.toml.edited"), 1
+    while os.path.exists(to):
+        if open(to, "rb").read() == old:
+            return None
+        n += 1
+        to = os.path.join(MINE, "config.toml.edited-%d" % n)
+    with open(to + ".new", "wb") as f:
+        f.write(old)
+    if open(to + ".new", "rb").read() != old:
+        raise OSError("%s couldn't be written" % to)
+    os.replace(to + ".new", to)
+    return to
+
+
+def put_config(text, mode):
+    """config.toml and the keys mode it was made with, together: both only once the config was
+    accepted (the mode was written first, and a refused one came back with the next update)."""
+    try:
+        kept = keep_edited()
+        for path, body in ((CONFIG + ".monolith-tmp", text), (KEYS + ".new", mode + "\n")):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(body)
+        os.replace(CONFIG + ".monolith-tmp", CONFIG)
+        os.replace(KEYS + ".new", KEYS)
+        with open(BUILT, "w") as f:
+            f.write(hashlib.sha256(text.encode()).hexdigest() + "\n")
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "kept": kept} if kept else {"ok": True}
+
+
 def build(mode=None):
     os.makedirs(MINE, exist_ok=True)
+    # (a config.toml of yours and no my-config.toml: it's yours to keep, not a file to replace)
+    if not os.path.isfile(USER) and os.path.isfile(CONFIG):
+        data = open(CONFIG, "rb").read()
+        if not made_here(data):
+            with open(USER + ".new", "wb") as f:
+                f.write(data)
+            os.replace(USER + ".new", USER)
     # (the first time: Settings on niri carried over)
     before = load_json(SETTINGS, {})
     mine = json.loads(json.dumps(before))
@@ -558,15 +639,12 @@ def build(mode=None):
         # marked done so it isn't tried again, and built without it)
         before["seeded"] = before["seeded_workspaces"] = True
         save(before)
-        r = make(None)
+        r = make(mode)
     return r
 
 
 def make(mode=None):
-    if mode:
-        with open(KEYS, "w", encoding="utf-8") as f:
-            f.write(mode + "\n")
-    mode = mode_now()
+    mode = mode or mode_now()
     try:
         c = made(mode)
     except Exception as e:  # (a config of yours tomllib can't read: said, nothing written)
@@ -577,20 +655,10 @@ def make(mode=None):
     err = check(text)
     if err:
         return {"ok": False, "error": err}
-    if os.path.isfile(CONFIG):
-        old = open(CONFIG, "rb").read()
-        if old == text.encode():
-            return {"ok": True}
-        was = open(BUILT).read().strip() if os.path.isfile(BUILT) else ""
-        if was and hashlib.sha256(old).hexdigest() != was:
-            shutil.copyfile(CONFIG, os.path.join(MINE, "config.toml.edited"))
-    tmp = CONFIG + ".monolith-tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, CONFIG)
-    with open(BUILT, "w") as f:
-        f.write(hashlib.sha256(text.encode()).hexdigest() + "\n")
-    return {"ok": True}
+    # (the same already: not written again, Umbriel reads it anew each time it is)
+    if mode == mode_file() and os.path.isfile(CONFIG) and open(CONFIG, "rb").read() == text.encode():
+        return {"ok": True}
+    return put_config(text, mode)
 
 
 def parse(v):
@@ -621,6 +689,9 @@ def main():
         return out(build(mode))
     if cmd == "keys":
         return print(mode_now())
+    if cmd == "keep-edited":
+        keep_edited()
+        return out({"ok": True})
     if cmd == "read":
         try:
             b, _ = base()
@@ -631,6 +702,8 @@ def main():
         for k, d in KNOWN.items():
             v = mine.get(k, get(b, k))
             vals[k] = d if v is None else v
+        if vals["layout.mode"] == "stacking" and mine.get("appearance.title_bar.mode", get(b, "appearance.title_bar.mode")) is None:
+            vals["appearance.title_bar.mode"] = "on"
         vals["outputs"] = mine.get("outputs") if isinstance(mine.get("outputs"), dict) else {}
         return out(vals)
     if cmd == "screen":

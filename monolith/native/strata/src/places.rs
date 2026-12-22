@@ -55,13 +55,14 @@ fn user_dirs() -> Vec<(PathBuf, Vec<String>)> {
                 None => PathBuf::from(v),
             }).unwrap_or_else(|| home.join(def))
         };
+        // (the folders' names on the disk where no user-dirs.dirs says: never translated (#63))
         [
-            ("DESKTOP", tr("Desktop"), &["user-desktop", "folder-desktop", "folder"][..]),
-            ("DOCUMENTS", tr("Documents"), &["folder-documents", "folder"]),
-            ("DOWNLOAD", tr("Downloads"), &["folder-download", "folder-downloads", "folder"]),
-            ("MUSIC", tr("Music"), &["folder-music", "folder"]),
-            ("PICTURES", tr("Pictures"), &["folder-pictures", "folder-images", "folder"]),
-            ("VIDEOS", tr("Videos"), &["folder-videos", "folder-video", "folder"]),
+            ("DESKTOP", "Desktop", &["user-desktop", "folder-desktop", "folder"][..]), // (not words)
+            ("DOCUMENTS", "Documents", &["folder-documents", "folder"]), // (not words)
+            ("DOWNLOAD", "Downloads", &["folder-download", "folder-downloads", "folder"]), // (not words)
+            ("MUSIC", "Music", &["folder-music", "folder"]), // (not words)
+            ("PICTURES", "Pictures", &["folder-pictures", "folder-images", "folder"]), // (not words)
+            ("VIDEOS", "Videos", &["folder-videos", "folder-video", "folder"]), // (not words)
         ]
         .into_iter()
         .map(|(k, d, i)| (get(k, d), names(i)))
@@ -280,7 +281,7 @@ fn system_path(p: &Path) -> bool {
 /// removable ones), and the partitions that could be mounted. `lsblk` gives their names.
 pub fn drives() -> Vec<Drive> {
     let mounted = mounts();
-    let mut labels: Vec<(String, String, String, bool, Option<String>)> = Vec::new(); // (device, label, fs, removable, mount point)
+    let mut labels: Vec<(String, String, String, bool, Option<String>)> = Vec::new(); // (device, label (a line break first: made from its size), fs, removable, mount point)
     if let Ok(o) = std::process::Command::new("lsblk").args(["-J", "-o", "PATH,LABEL,SIZE,FSTYPE,MOUNTPOINT,RM,HOTPLUG,TYPE,PARTTYPE"]).stderr(std::process::Stdio::null()).output() {
         if let Ok(j) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
             fn walk(v: &serde_json::Value, out: &mut Vec<(String, String, String, bool, Option<String>)>) {
@@ -290,7 +291,8 @@ pub fn drives() -> Vec<Drive> {
                     // (the firmware's and the boot loader's own partitions are not places for files)
                     let own = ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "e3c9e316-0b5c-4db8-817d-f92df00215ae", "21686148-6449-6e6f-744e-656564454649", "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f", "0xef", "0x82"].contains(&s("parttype").to_lowercase().as_str());
                     if !s("fstype").is_empty() && !own {
-                        let label = if s("label").is_empty() { trf("{} drive", &[&(s("size"))]) } else { s("label") };
+                        // (without a label of its own: "20G drive", unless it is mounted: see below)
+                        let label = if s("label").is_empty() { format!("\n{}", trf("{} drive", &[&(s("size"))])) } else { s("label") };
                         out.push((s("path"), label, s("fstype"), b("rm") || b("hotplug"), d["mountpoint"].as_str().map(String::from)));
                     }
                     walk(&d["children"], out);
@@ -301,7 +303,7 @@ pub fn drives() -> Vec<Drive> {
     }
     // (no lsblk, as on FreeBSD: what udisks knows (bsdisks there); without it, the mounted ones)
     if labels.is_empty() && !util::has("lsblk") {
-        labels = crate::udisks::known().into_iter().filter(|f| !f.leave).map(|f| (f.device, f.name, String::new(), f.removable, f.mounted.map(|m| m.to_string_lossy().into_owned()))).collect();
+        labels = crate::udisks::known().into_iter().filter(|f| !f.leave).map(|f| (f.device, if f.named { f.name } else { format!("\n{}", f.name) }, String::new(), f.removable, f.mounted.map(|m| m.to_string_lossy().into_owned()))).collect();
     }
     let mut out: Vec<Drive> = Vec::new();
     for (point, _fs, dev) in &mounted {
@@ -312,7 +314,7 @@ pub fn drives() -> Vec<Drive> {
         let name = if point == Path::new("/") {
             tr("System").to_string()
         } else {
-            known.map(|l| l.1.clone()).filter(|n| !n.ends_with(" drive")).unwrap_or_else(|| point.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            known.map(|l| l.1.clone()).filter(|n| !n.starts_with('\n')).unwrap_or_else(|| point.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
         };
         out.push(Drive { name, device: if dev.starts_with("/dev/") { dev.clone() } else { String::new() }, mount: Some(point.clone()), removable: known.map(|l| l.3).unwrap_or_else(|| removable_by_name(dev, point)) });
     }
@@ -321,7 +323,7 @@ pub fn drives() -> Vec<Drive> {
         if skip_fs || point.is_some() || mounted.iter().any(|m| m.2 == dev) || (!removable && label == "EFI") {
             continue;
         }
-        out.push(Drive { name: label, device: dev, mount: None, removable });
+        out.push(Drive { name: label.trim_start_matches('\n').to_string(), device: dev, mount: None, removable });
     }
     // (phones and cameras by USB: "mtp:001,005", mounted by phones.rs)
     let phones = crate::phones::list();

@@ -2,7 +2,8 @@
 """Keep your own keybinds, with Monolith in place of another shell (the installer's "keep mine",
 on niri and on Hyprland).
 
-    merge_keys.py niri <niri config dir> <Monolith's niri keymap> <monolith command>
+    merge_keys.py niri <niri config dir> <Monolith's niri keymap> <monolith command> [--no-start]
+    merge_keys.py niri-undo <niri config dir>     Monolith's part out again, yours back (`monolith remove`)
     merge_keys.py hypr <hypr config dir> <Monolith's niri keymap> <monolith command> lua|conf
 
 Your binds are sorted into:
@@ -14,20 +15,26 @@ Your binds are sorted into:
   off       a shell's key with no Monolith counterpart: commented out ("monolith-off:")
 Then Monolith's own keys go on every key that's still free.
 
-niri: done in place in the config's .kdl files (switched binds rewritten, Monolith's added at the
-end of the binds block, marked). Hyprland: shell binds are commented out in your files and the
+niri: done in place in the .kdl files niri reads (config.kdl and what it includes): a switched bind is
+rewritten, yours kept in a comment above it ("monolith-was:", what niri-undo puts back), Monolith's are
+added at the end of the binds block, marked, and Monolith's start line at the end of config.kdl
+(--no-start, an update: only where it is already; another shell's start-up lines then stay on). When
+niri doesn't accept the result, every file goes back as it was (exit 1, with what niri said). Hyprland: shell binds are commented out in your files and the
 switched and added ones are printed for Monolith's own monolith.lua / monolith.conf.
 Prints a summary on stderr.
 """
 import os
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hypr_keys as hk  # noqa: E402
 
 MARK = "monolith-off: "
+WAS = "monolith-was: "      # (your bind, above the one Monolith put in its place)
 
 # anything belonging to a desktop shell, a bar or a shell's helper tools
 SHELL = re.compile(r"""(?ix)
@@ -133,10 +140,125 @@ def sig(mods, key):
 
 
 # ── niri ──
-def merge_niri(cfg_dir, keymap, monolith, add_keys=True):
-    files = [os.path.join(r, f) for r, _, fs in os.walk(cfg_dir) for f in fs if f.endswith(".kdl")]
-    used, have, home = set(), set(), None
+def kdl_code(text):
+    """The text with its comments and strings blanked out (as long as before): only code left, to
+    find blocks and their ends in."""
+    out, i = list(text), 0
+    rx = re.compile(r'//[^\n]*|/\*|(#+)"|"(?:[^"\\]|\\.)*"', re.S)
+    while True:
+        m = rx.search(text, i)
+        if not m:
+            return "".join(out)
+        end = m.end()
+        if m.group(0) == "/*":
+            depth = 1
+            while depth and end < len(text):
+                two = text[end:end + 2]
+                depth += {"/*": 1, "*/": -1}.get(two, 0)
+                end += 2 if two in ("/*", "*/") else 1
+        elif m.group(1):
+            end = text.find('"' + m.group(1), m.end())
+            end = len(text) if end < 0 else end + 1 + len(m.group(1))
+        for k in range(m.start(), end):
+            if out[k] != "\n":
+                out[k] = " "
+        i = end
+
+
+def niri_files(cfg_dir):
+    """The files niri reads: config.kdl and what it includes, in order, as [path, text] (one that
+    isn't read, an old copy in the folder, isn't among them)."""
+    got, seen = [], set()
+
+    def visit(path):
+        real = os.path.realpath(path)
+        if real in seen or not os.path.isfile(real):
+            return
+        seen.add(real)
+        text = open(path, encoding="utf-8").read()
+        got.append([path, text])
+        for line in text.split("\n"):
+            m = re.match(r'\s*include\s+(?:[a-z-]+=\S+\s+)*"([^"]+)"', line)
+            if m:
+                visit(os.path.normpath(os.path.join(os.path.dirname(path), m.group(1))))
+    visit(os.path.join(cfg_dir, "config.kdl"))
+    return got
+
+
+def niri_says(cfg_dir):
+    """None: niri accepts the config (or there's no niri to ask); else what it says."""
+    niri = shutil.which("niri")
+    if not niri:
+        return None
+    try:
+        r = subprocess.run([niri, "validate", "-c", os.path.join(cfg_dir, "config.kdl")], capture_output=True, text=True,
+                           env=dict(os.environ, NO_COLOR="1"), timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode == 0:
+        return None
+    said = [l.strip() for l in re.sub(r"\x1b\[[0-9;]*m", "", r.stderr + r.stdout).split("\n") if l.strip()]
+    # (its own words for what's wrong, after the lines that only say the config is)
+    return next((l for l in said if re.match(r"[×x] ", l) and "error parsing" not in l.lower()), said[-1] if said else "niri validate")
+
+
+def write_text(path, text):
+    """Written beside the file and renamed over it (over the file a link points to)."""
+    real = os.path.realpath(path)
+    tmp = real + ".monolith-new"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    if os.path.exists(real):
+        os.chmod(tmp, os.stat(real).st_mode & 0o777)
+    os.replace(tmp, real)
+
+
+def write_niri(cfg_dir, before, after, anyway=False):
+    """The changed files written ({path: text}); all of them back as they were when one can't be
+    written, or when niri refuses the result. A config it refuses already isn't touched (anyway: it is)."""
+    changed = [p for p in after if after[p] != before[p]]
+    if not changed:
+        return
+    said = niri_says(cfg_dir)
+    if said and not anyway:
+        sys.exit(said)
+    fine = not said
+    try:
+        for p in changed:
+            write_text(p, after[p])
+        said = niri_says(cfg_dir) if fine else None
+    except OSError as e:
+        said = str(e)
+    if said:
+        for p in changed:
+            try:
+                write_text(p, before[p])
+            except OSError:
+                pass
+        sys.exit(said)
+
+
+# Monolith's command in a niri config: its whole name, or where Monolith puts it
+NIRI_CMD = r'"(?:[^"]*/\.local/(?:bin|share/monolith/bin)/)?monolith(?: [^"|&;]*)?"'
+STARTS = re.compile(r"^\s*spawn(?:-sh)?-at-startup\s+(?:%s|\"[^\"]*monolithd)" % NIRI_CMD)
+
+
+def merge_niri(cfg_dir, keymap, monolith, add_keys=True, add_start=True):
+    files = niri_files(cfg_dir)
     counts = {"kept": 0, "switched": 0, "off": 0, "added": 0}
+    if not files:
+        return counts
+    before = dict(files)
+    top = os.path.abspath(cfg_dir) + os.sep
+    # (a file from outside the folder isn't in its backup: read, never changed)
+    mine = [p for p in before if os.path.abspath(p).startswith(top)]
+    used, have, after = set(), set(), {}
+    # (one that runs Monolith already: its keys aren't added a second time)
+    if any("monolith" in text for text in before.values()):
+        add_keys = False
+    started = any(STARTS.match(l) for text in before.values() for l in text.split("\n"))
+    # (another shell's start-up lines go only where Monolith starts in their place)
+    bars_off = started or add_start
     # Monolith's own keymap has keys that run a plain tool (its spare lock key runs swaylock
     # itself, in case the shell's lock can't come up). Such a line, on Monolith's key, is
     # Monolith's and stays: taken for another shell's, it was rewritten on the first update of
@@ -147,31 +269,37 @@ def merge_niri(cfg_dir, keymap, monolith, add_keys=True):
         c = hk.command_of(words, monolith)
         if c:
             own.add((sig(key.split("+")[:-1], key.split("+")[-1]), c))
-    for path in files:
-        lines = open(path, encoding="utf-8").read().split("\n")
-        changed = False
-        for i, line in enumerate(lines):
-            if line.strip().startswith("//"):
+    for path in before:
+        lines, code, out = before[path].split("\n"), kdl_code(before[path]).split("\n"), []
+        edit = path in mine
+        for line, bare in zip(lines, code):
+            out.append(line)
+            if not bare.strip():
                 continue
+            ind = re.match(r"\s*", line).group(0)
+            off = ind + "// " + MARK + line.strip()
             a = re.match(r"^(\s*)spawn(-sh)?-at-startup\s+(.*)$", line)
             if a:
                 try:
                     cmd = " ".join(shlex.split(a.group(3)))
                 except ValueError:
                     cmd = a.group(3)
-                if autostart_off(cmd):
-                    lines[i] = a.group(1) + "// " + MARK + line.strip()
+                if edit and bars_off and autostart_off(cmd):
+                    out[-1] = off
                     counts["autostart off"] = counts.get("autostart off", 0) + 1
-                    changed = True
                 continue
             m = hk.bind_re.match(line)
-            if not m:
-                continue
-            try:
-                words = shlex.split(m.group(3).strip())
-            except ValueError:
-                continue
+            words = None
+            if m:
+                try:
+                    words = shlex.split(m.group(3).strip())
+                except ValueError:
+                    pass
             if not words:
+                # (a bind over several lines: its key is taken)
+                o = re.match(r"^\s*((?:[A-Za-z0-9_]+\+)+[A-Za-z0-9_]+)(?:\s[^{]*)?\{\s*$", bare)
+                if o:
+                    used.add(sig(o.group(1).split("+")[:-1], o.group(1).split("+")[-1]))
                 continue
             k = sig(m.group(1).split("+")[:-1], m.group(1).split("+")[-1])
             cmd = hk.command_of(words, monolith)
@@ -179,35 +307,25 @@ def merge_niri(cfg_dir, keymap, monolith, add_keys=True):
                 used.add(k)
                 counts["kept"] += 1
                 continue
-            if lone_modifier((None, m.group(1).split("+")[-1])) and cmd and shellish(cmd):
-                lines[i] = re.match(r"\s*", line).group(0) + "// " + MARK + line.strip()
-                counts["off"] += 1
-                changed = True
-                continue
-            if cmd and shellish(cmd):
-                sub = intent(cmd)
-                ind = re.match(r"\s*", line).group(0)
+            if edit and cmd and shellish(cmd):
+                sub = None if lone_modifier((None, m.group(1).split("+")[-1])) else intent(cmd)
                 if sub:
                     if is_direct(sub):
-                        lines[i] = '%s%s%s { spawn-sh "%s"; }' % (ind, m.group(1), m.group(2), sub[1:])
+                        to = 'spawn-sh "%s"' % sub[1:]
                     else:
-                        args = " ".join('"%s"' % a for a in [monolith] + sub.split())
-                        lines[i] = "%s%s%s { spawn %s; }" % (ind, m.group(1), m.group(2), args)
+                        to = "spawn " + " ".join('"%s"' % x for x in [monolith] + sub.split())
+                    out[-1:] = [ind + "// " + WAS + line.strip(), "%s%s%s { %s; }" % (ind, m.group(1), m.group(2), to)]
                     counts["switched"] += 1
                     used.add(k); have.add(sub)
                 else:
-                    lines[i] = ind + "// " + MARK + line.strip()
+                    out[-1] = off
                     counts["off"] += 1
-                changed = True
                 continue
             used.add(k)
             counts["kept"] += 1
             if cmd and "monolith" in cmd:
                 have.add(re.sub(r"^\S*monolith\s+", "", cmd))
-            if home is None and re.match(r"^\s*binds\s*\{", "\n".join(lines[:i])) is None:
-                pass
-        if changed:
-            open(path, "w", encoding="utf-8").write("\n".join(lines))
+        after[path] = "\n".join(out)
     # Monolith's keys on the free ones, at the end of the binds block
     add = []
     for key, props, words, line in hk.niri_binds(keymap):
@@ -223,22 +341,87 @@ def merge_niri(cfg_dir, keymap, monolith, add_keys=True):
             continue
         used.add(k)
         add.append("    " + (line.strip() if not cmd else re.sub(r'spawn "monolith"', 'spawn "%s"' % monolith, line.strip())))
+    main = os.path.join(cfg_dir, "config.kdl")
     if add and add_keys:
-        target = next((p for p in files if re.search(r"^\s*binds\s*\{", open(p, encoding="utf-8").read(), re.M)), None)
-        if target:
-            text = open(target, encoding="utf-8").read()
-            m = re.search(r"^\s*binds\s*\{", text, re.M)
+        block = "\n    // Monolith's keys (added by its installer, on keys that were free)\n" + "\n".join(add) + "\n"
+        for p in mine:
+            code = kdl_code(after[p])
+            m = re.search(r"^[ \t]*binds\s*\{", code, re.M)
+            if not m:
+                continue
             depth, j = 0, m.end() - 1
-            while j < len(text):
-                depth += {"{": 1, "}": -1}.get(text[j], 0)
+            while j < len(code):
+                depth += {"{": 1, "}": -1}.get(code[j], 0)
                 if depth == 0:
                     break
                 j += 1
-            block = "\n    // Monolith's keys (added by its installer, on keys that were free)\n" + "\n".join(add) + "\n"
-            text = text[:j] + block + text[j:]
-            open(target, "w", encoding="utf-8").write(text)
-            counts["added"] = len(add)
+            after[p] = after[p][:j] + block + after[p][j:]
+            break
+        else:
+            after[main] = after[main].rstrip("\n") + "\n\nbinds {" + block + "}\n"
+        counts["added"] = len(add)
+    if add_start and not started:
+        after[main] = after[main].rstrip("\n") + '\n\n// Monolith (added by its installer): its shell, started at login\n' \
+            + 'spawn-at-startup "%s" "start" "--login"\n' % monolith
+        counts["start"] = 1
+    write_niri(cfg_dir, before, after)
     return counts
+
+
+def undo_niri(cfg_dir):
+    """Monolith's part out of your niri config, in every .kdl file of the folder: its start line, its
+    keys that run it and the comments above them go (niri's own actions stay, so there are keys left); the lines it turned off are on again, and the keys it
+    took over run what they ran before, where the line is still the one Monolith put there. Each changed
+    file is kept as <name>.before-uninstall. Returns how many were changed."""
+    files = [p for p, _ in niri_files(cfg_dir) if os.path.abspath(p).startswith(os.path.abspath(cfg_dir) + os.sep)]
+    for r, _, fs in os.walk(cfg_dir):
+        files += [os.path.join(r, f) for f in sorted(fs) if f.endswith(".kdl")]
+    # (keys an older version took over have no comment with yours above them: looked up in the
+    # copy from before that merge)
+    old = {}
+    for p, text in niri_files(os.path.abspath(cfg_dir) + ".before-monolith-keys"):
+        for line in text.split("\n"):
+            m = hk.bind_re.match(line)
+            if m:
+                old.setdefault(sig(m.group(1).split("+")[:-1], m.group(1).split("+")[-1]), line.strip())
+    bind = re.compile(r"^\s*[^{}\"]+(?:\"[^\"]*\"[^{}\"]*)*\{\s*spawn(?:-sh)?\s+%s[^{}]*\}\s*$" % NIRI_CMD)
+    before, after = {}, {}
+    for p in dict.fromkeys(files):
+        before[p] = text = open(p, encoding="utf-8").read()
+        lines, out, i = text.split("\n"), [], 0
+        while i < len(lines):
+            line, st = lines[i], lines[i].strip()
+            ind = re.match(r"\s*", line).group(0)
+            i += 1
+            if st.startswith("// " + MARK):
+                out.append(ind + st[len("// " + MARK):])
+            elif st.startswith("// " + WAS):
+                was = st[len("// " + WAS):]
+                nxt = lines[i].strip() if i < len(lines) else ""
+                w, now = hk.bind_re.match(was), hk.bind_re.match(nxt)
+                sub = intent(hk.command_of(shlex.split(w.group(3)), "monolith") or "") if w else None
+                if w and now and w.group(1) == now.group(1) and (bind.match(nxt) or (sub and is_direct(sub) and nxt.endswith('{ spawn-sh "%s"; }' % sub[1:]))):
+                    out.append(ind + was)
+                    i += 1
+                # (you changed that key since: yours as it is now)
+            elif STARTS.match(line) or bind.match(line):
+                m = hk.bind_re.match(line)
+                yours = old.get(sig(m.group(1).split("+")[:-1], m.group(1).split("+")[-1])) if m else None
+                w = hk.bind_re.match(yours) if yours else None
+                try:
+                    cmd = hk.command_of(shlex.split(w.group(3)), "monolith") if w else None
+                except ValueError:
+                    cmd = None
+                if cmd and shellish(cmd):
+                    out.append(ind + yours)
+            elif st not in ("// Monolith (added by its installer): its shell, started at login",):
+                out.append(line)
+        after[p] = "\n".join(out)
+    changed = [p for p in before if after[p] != before[p]]
+    for p in changed:
+        write_text(p + ".before-uninstall", before[p])
+    write_niri(cfg_dir, before, after, anyway=True)
+    return len(changed)
 
 
 # ── Hyprland ──
@@ -369,6 +552,10 @@ def user_files(cfg_dir, ext):
         if os.path.abspath(r) == os.path.abspath(cfg_dir):
             ds[:] = [d for d in ds if d != FOLDER]
         out += [os.path.join(r, f) for f in fs if f.endswith(ext) and not f.startswith("monolith")]
+    # (Hyprland started with a config from another place: that file too; hyprland.sh says which)
+    main = os.environ.get("MONOLITH_HYPR_ENTRY", "")
+    if main.endswith(ext) and os.path.isfile(main) and main not in out:
+        out.append(main)
     return out
 
 
@@ -806,10 +993,11 @@ if __name__ == "__main__":
     if kind == "hypr-off-all":
         sys.stderr.write("your keys turned off: %d\n" % off_all_hypr(sys.argv[2], sys.argv[3]))
         sys.exit(0)
+    if kind == "niri-undo":
+        print(undo_niri(sys.argv[2]))
+        sys.exit(0)
     if kind == "niri":
-        r = merge_niri(sys.argv[2], sys.argv[3], sys.argv[4], "--no-add" not in sys.argv)
-        if "--no-add" in sys.argv:
-            r["added"] = 0
+        r = merge_niri(sys.argv[2], sys.argv[3], sys.argv[4], "--no-add" not in sys.argv, "--no-start" not in sys.argv)
     else:
         r = merge_hypr(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
     r.setdefault("autostart off", 0)

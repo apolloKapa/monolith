@@ -30,34 +30,45 @@ done
 case "${MONOLITH_SDDM:-}" in yes) sddm_found=true ;; no) sddm_found=false ;; esac
 [ "$sddm_found" = true ] || die "SDDM isn't installed. Install it from your distribution first (or pick Login screen in: monolith install)."
 
-# the theme's files: beside this script (a checkout), else the installer's download, else
-# downloaded as `monolith install` does
-root=""
-for r in "$(dirname "$INSTALL_DIR")" "$CACHE_REPO"; do
-    [ -f "$r/sddm/themes/monolith/Main.qml" ] && { root="$r"; break; }
-done
+# the theme's files: beside this script (a checkout, or the installed Monolith's own copy). An older
+# install has none: the installer's download then, when it's the version that's installed,
+# else downloaded as `monolith install` does
+root=""; r="$(dirname "$INSTALL_DIR")"
+[ -f "$r/sddm/themes/monolith/Main.qml" ] && root="$r"
+have="$(head -n 1 "$r/version.txt" 2>/dev/null)"
+have_commit="$(sed -n 's/^MONOLITH_COMMIT="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$HOME/.local/state/monolith/version" 2>/dev/null)"
+cached="$(head -n 1 "$CACHE_REPO/monolith/version.txt" 2>/dev/null)"
+[ -f "$CACHE_REPO/sddm/themes/monolith/Main.qml" ] || cached=""
+if [ -z "$root" ] && [ -n "$cached" ] && [ "$cached" = "$have" ]; then
+    [ -n "$have_commit" ] && [ "$(git -C "$CACHE_REPO" rev-parse --short HEAD 2>/dev/null)" = "$have_commit" ] && root="$CACHE_REPO"
+fi
 
 echo "This puts Monolith's login theme in place. Your password is asked once."
 echo "SDDM's other settings, your display manager and its services stay as they are."
 ask "Continue?" || { echo "Nothing was changed."; exit 0; }
 
 if [ -z "$root" ]; then
-    command -v git >/dev/null 2>&1 || die "The login theme's files aren't on this computer, and git (to download them) isn't installed."
+    command -v git >/dev/null 2>&1 || [ -n "$cached" ] || die "The login theme's files aren't on this computer, and git (to download them) isn't installed."
+    got=false
     echo "Downloading Monolith's login theme ($REPO_SLUG, $MONOLITH_BRANCH)..."
     if [ -d "$CACHE_REPO/.git" ]; then
         git -C "$CACHE_REPO" remote set-url origin "https://github.com/$REPO_SLUG.git" 2>/dev/null
         GIT_TERMINAL_PROMPT=0 git -C "$CACHE_REPO" fetch --depth 1 origin "$MONOLITH_BRANCH" 2>/dev/null \
-            && git -C "$CACHE_REPO" reset --hard FETCH_HEAD >/dev/null
+            && git -C "$CACHE_REPO" reset --hard FETCH_HEAD >/dev/null && got=true
     elif [ ! -e "$CACHE_REPO" ]; then
-        GIT_TERMINAL_PROMPT=0 git clone --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$CACHE_REPO" 2>/dev/null
+        GIT_TERMINAL_PROMPT=0 git clone --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$CACHE_REPO" 2>/dev/null && got=true
     fi
-    [ -f "$CACHE_REPO/sddm/themes/monolith/Main.qml" ] && root="$CACHE_REPO" \
-        || die "Couldn't download the login theme. Nothing was changed."
+    [ -f "$CACHE_REPO/sddm/themes/monolith/Main.qml" ] || die "Couldn't download the login theme. Nothing was changed."
+    if [ "$got" != true ]; then
+        echo "Couldn't get the newest one (no connection?). The copy from last time is Monolith ${cached:-of an unknown version}'s${have:+; you have $have}."
+        ask "Use that one?" || { echo "Nothing was changed."; exit 0; }
+    fi
+    root="$CACHE_REPO"
 fi
 
 sudo -v || die "No password given. Nothing was changed."
-sddm_put_theme "$root" || die "The login theme couldn't be copied."
-sddm_theme_conf || die "SDDM couldn't be told to use it ($SDDM_ETC/sddm.conf.d/10-monolith.conf)."
+sddm_put_theme "$root" || die "The login theme couldn't be copied. The login screen you have stays as it is."
+sddm_theme_conf || die "The theme's files are in place, but SDDM couldn't be told to use it ($SDDM_ETC/sddm.conf.d/10-monolith.conf). The login screen you have stays."
 
 # another file SDDM reads after Monolith's may pick its own theme (KDE's kde_settings.conf,
 # sddm.conf): changed only when you say so, a copy kept
@@ -65,7 +76,7 @@ win="$(sddm_theme_winner)"
 wfile="${win%%	*}"; wtheme="${win#*	}"
 if [ -n "$win" ] && [ "$wtheme" != monolith ]; then
     echo
-    echo "SDDM reads $wfile after Monolith's settings, and it picks the theme \"$wtheme\"."
+    echo "SDDM reads $wfile after Monolith's settings, and it picks ${wtheme:+the theme }\"${wtheme:-its own theme}\"."
     if ask "Change it to Monolith's there? A copy of the file is kept first."; then
         keep="$(sddm_theme_take_over "$wfile")" && echo "Changed; the old file is kept as $keep" \
             || echo "Couldn't change it: set Current=monolith under [Theme] in $wfile yourself."
@@ -74,6 +85,11 @@ if [ -n "$win" ] && [ "$wtheme" != monolith ]; then
     fi
 fi
 
+# (what SDDM will really show, looked at again)
 echo
+if ! sddm_theme_active; then
+    echo -e "\e[33mMonolith's login theme is copied, but it isn't the one that shows:\e[0m SDDM is still set to another one, as said above."
+    exit 1
+fi
 echo -e "\e[32mMonolith's login theme is in place.\e[0m It shows the next time you log in."
 echo "Its settings: Settings → Lock & idle → Login screen."

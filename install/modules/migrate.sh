@@ -25,16 +25,21 @@ share_with_other_shell() {
     echo -e "  ${C_CYAN}other shell:${RESET} kitty and cava keep Serpantinum's colours"
 }
 
-# Another shell or bar started by systemd (a user service) or by XDG autostart: Monolith's niri and
-# Hyprland configs don't start it, but those do, and it ran next to Monolith (two bars, two
-# notification daemons). It's kept out of niri and Hyprland sessions only: a systemd drop-in
-# (ConditionEnvironment) or NotShowIn= on the autostart entry. Other desktops still start it, and
-# deleting the one file put there undoes it. Running now in a niri or Hyprland session: stopped.
+# Another shell or bar started by systemd (a user service) or by XDG autostart: the configs Monolith
+# makes don't start it, but those do, and it ran next to Monolith (two bars, two notification
+# daemons). It's kept out of the sessions of the desktops Monolith is set up on only: a systemd
+# drop-in (ConditionEnvironment) or NotShowIn= on the autostart entry. Other desktops still start it,
+# and deleting the one file put there undoes it. Running now in this session, when it's one of
+# those: stopped. Which it is is told by what it runs (other_shells.py), and what was changed is
+# noted for `monolith remove`: ~/.local/state/monolith/quieted, tabs between:
+#   unit       the drop-in's path
+#   autostart  the entry's path   the names Monolith added ("niri;Niri;")   copied (Monolith's copy of the system's) or edited
+# (the names uninstall.sh knows an entry of an older install by)
 OTHER_SHELLS_RX='noctalia|caelestia|illogical|end-4|dms|dankmaterial|inir|serpantinum|hyprpanel|waybar|ags|astal|eww|nwg-panel|nwg-dock|ironbar|yambar|swaync|mako|dunst|fnott|hyprpaper|swww|awww|swaybg|mpvpaper|wpaperd'
-OTHER_SHELL_PROC_RX='(^|/)(qs|quickshell) (-c|--config) *(noctalia|caelestia|ii|dms|illogical)|noctalia-shell|caelestia|(^|/)waybar( |$)|(^|/)ags( |$)|(^|/)hyprpanel|(^|/)dms run'
 
-# other shells' processes, recognised however they were started (shell/scripts/other_shells.py:
-# qs -c / --config / -p with Noctalia's, Caelestia's … config, their own programs)
+# other shells' processes, services and autostart entries, recognised by what they run
+# (shell/scripts/other_shells.py: qs -c / --config / -p with Noctalia's, Caelestia's … config, their
+# own programs)
 MIGRATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 other_shells_py() {
     local f
@@ -44,17 +49,6 @@ other_shells_py() {
     return 1
 }
 
-other_shell_cmd() {   # is this command line another shell's (and not Monolith's)?
-    local c="$1"
-    [[ "$c" == *monolith* ]] && return 1
-    grep -Eqi "(^|[^a-z0-9])($OTHER_SHELLS_RX)([^a-z0-9]|$)|(qs|quickshell) +(-c|--config)" <<<"$c"
-}
-
-in_monolith_session() {
-    case "${XDG_CURRENT_DESKTOP:-}" in *[Nn]iri*|*Hyprland*|*mango*) return 0 ;; esac
-    [ -n "${NIRI_SOCKET:-}" ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ]
-}
-
 # the desktops Monolith is the shell of: the one being set up, and the others it was set up on
 # before. Other shells are kept out of these sessions only: their own desktop (Serpantinum's
 # Hyprland while Monolith goes on niri) is left exactly as it was
@@ -62,85 +56,104 @@ monolith_desktops() {
     local out=" ${DESKTOP:-niri} "
     { declare -f hypr_switched >/dev/null && hypr_switched; } && out+="hyprland "
     { declare -f mango_switched >/dev/null && mango_switched; } && out+="mango "
-    grep -rqs monolith "${XDG_CONFIG_HOME:-$HOME/.config}/niri" 2>/dev/null && out+="niri "
+    { declare -f sway_switched >/dev/null && sway_switched; } && out+="sway "
+    { declare -f drift_switched >/dev/null && drift_switched; } && out+="driftwm "
+    { declare -f umb_switched >/dev/null && umb_switched; } && out+="umbriel "
+    # (Bedrock is Monolith's own: it starts nothing else)
+    { declare -f bedrock_present >/dev/null && bedrock_present; } && out+="bedrock "
+    other_shells_py monolith niri "${XDG_CONFIG_HOME:-$HOME/.config}/niri" 2>/dev/null && out+="niri "
     echo "$out"
+}
+# how a desktop calls itself in XDG_CURRENT_DESKTOP, a name each (what NotShowIn= goes by), and
+# whole, as systemd compares it (a login screen joins them: sway:wlroots)
+desktop_session_names() { case "$1" in niri) echo "niri Niri" ;; hyprland) echo Hyprland ;; mango) echo mango ;; sway) echo sway ;; driftwm) echo "driftwm DriftWM" ;; umbriel) echo "Umbriel umbriel" ;; bedrock) echo Bedrock ;; esac; }
+desktop_session_whole() { desktop_session_names "$1"; case "$1" in mango) echo mango:wlroots ;; sway) echo "sway:wlroots sway:wlroots:swayfx" ;; esac; }
+# the desktop this session is
+session_desktop() {
+    [ -n "${BEDROCK_SOCKET:-}" ] && { echo bedrock; return; }
+    case "${XDG_CURRENT_DESKTOP:-}" in
+        *[Bb]edrock*) echo bedrock ;; *[Nn]iri*) echo niri ;; *Hyprland*) echo hyprland ;; *mango*) echo mango ;;
+        *[Uu]mbriel*) echo umbriel ;; *[Dd]rift[Ww][Mm]*) echo driftwm ;; *sway*) echo sway ;;
+        "") if [ -n "${NIRI_SOCKET:-}" ]; then echo niri
+            elif [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then echo hyprland
+            elif [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ]; then echo mango
+            elif [ -n "${UMBRIEL_SOCKET:-}" ]; then echo umbriel
+            elif [ -n "${SWAYSOCK:-}" ]; then echo sway; fi ;;
+    esac
+}
+
+# a line in the list of what was changed, once
+_quiet_note() {
+    local f="${STATE_DIR:-$HOME/.local/state/monolith}/quieted"
+    mkdir -p "$(dirname "$f")" && { grep -qxF -- "$1" "$f" 2>/dev/null || printf '%s\n' "$1" >> "$f"; }
 }
 
 quiet_other_shells() {
-    local quieted=() mine conds="" names="" here=false
+    local quieted=() mine d n conds="" names="" here=false now conf="${XDG_CONFIG_HOME:-$HOME/.config}"
     mine="$(monolith_desktops)"
-    [[ "$mine" == *" niri "* ]] && { conds+=$'ConditionEnvironment=!XDG_CURRENT_DESKTOP=niri\nConditionEnvironment=!XDG_CURRENT_DESKTOP=Niri\n'; names+="niri;Niri;"; }
-    [[ "$mine" == *" hyprland "* ]] && { conds+=$'ConditionEnvironment=!XDG_CURRENT_DESKTOP=Hyprland\n'; names+="Hyprland;"; }
-    [[ "$mine" == *" mango "* ]] && { conds+=$'ConditionEnvironment=!XDG_CURRENT_DESKTOP=mango\n'; names+="mango;"; }
-    # (this session: one of Monolith's, so what runs in it now may be stopped)
-    case "${XDG_CURRENT_DESKTOP:-}" in
-        *[Nn]iri*) [[ "$mine" == *" niri "* ]] && here=true ;;
-        *Hyprland*) [[ "$mine" == *" hyprland "* ]] && here=true ;;
-        *mango*) [[ "$mine" == *" mango "* ]] && here=true ;;
-    esac
-    if [ -z "${XDG_CURRENT_DESKTOP:-}" ]; then
-        if [ -n "${NIRI_SOCKET:-}" ]; then [[ "$mine" == *" niri "* ]] && here=true
-        elif [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then [[ "$mine" == *" hyprland "* ]] && here=true
-        elif [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ]; then [[ "$mine" == *" mango "* ]] && here=true
-        fi
-    fi
-    # systemd user services
-    if command -v systemctl &>/dev/null && systemctl --user show-environment &>/dev/null; then
-        local unit exec dir
-        while read -r unit _; do
-            [ -n "$unit" ] || continue
-            exec="$(systemctl --user show -p ExecStart --value "$unit" 2>/dev/null)"
-            other_shell_cmd "$unit $exec" || continue
-            dir="$HOME/.config/systemd/user/$unit.d"
-            mkdir -p "$dir"
-            printf '%s\n%s\n%s' "# Monolith's installer: not started in the sessions where Monolith is the shell (other desktops" \
-                "# still start it). Delete this file and run \`systemctl --user daemon-reload\` to undo." "[Unit]" > "$dir/monolith-off.conf"
-            printf '\n%b' "$conds" >> "$dir/monolith-off.conf"
-            quieted+=("$unit (systemd)")
-            [ "$here" = true ] && systemctl --user stop "$unit" 2>/dev/null
-        done < <(systemctl --user list-unit-files --type=service --state=enabled --no-legend 2>/dev/null)
-        [ ${#quieted[@]} -gt 0 ] && systemctl --user daemon-reload 2>/dev/null
-    fi
-    # XDG autostart entries (yours, and the system's: a copy of those in yours)
-    local f name exec dst
-    for f in /etc/xdg/autostart/*.desktop "$HOME/.config/autostart/"*.desktop; do
-        [ -f "$f" ] || continue
-        exec="$(sed -n 's/^Exec=//p' "$f" | head -n 1)"
-        other_shell_cmd "$exec" || continue
-        name="$(basename "$f")"
-        dst="$HOME/.config/autostart/$name"
-        [ "$f" != "$dst" ] && { [ -f "$dst" ] || { mkdir -p "$HOME/.config/autostart"; cp "$f" "$dst"; }; }
-        # (only Monolith's desktops added; ones already there kept)
-        local miss="" n
-        for n in ${names//;/ }; do grep -Eq "^NotShowIn=(.*;)?$n;" "$dst" 2>/dev/null || miss+="$n;"; done
-        [ -n "$miss" ] || continue
-        if grep -q '^NotShowIn=' "$dst"; then
-            sed -i "s/^NotShowIn=\(.*\)\$/NotShowIn=\1;$miss/; s/;;/;/g" "$dst"
-        else
-            sed -i "/^\[Desktop Entry\]/a NotShowIn=$miss" "$dst"
-        fi
-        quieted+=("$name (autostart)")
+    for d in niri hyprland mango sway driftwm umbriel bedrock; do
+        [[ "$mine" == *" $d "* ]] || continue
+        for n in $(desktop_session_whole "$d"); do conds+="ConditionEnvironment=!XDG_CURRENT_DESKTOP=$n"$'\n'; done
+        for n in $(desktop_session_names "$d"); do names+="$n;"; done
     done
-    # running now in this niri / Hyprland session (started some other way): stopped
-    if [ "$here" = true ]; then
-        # (never a shell interpreter, whose command line can merely mention one, never anything of
-        # Monolith's, never this installer or what started it)
-        local pid comm cmd ancestors=" $$ " p=$$ stopped=()
-        while [ "$p" -gt 1 ] 2>/dev/null; do p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"; [ -n "$p" ] || break; ancestors+="$p "; done
-        for pid in $(pgrep -f -u "$(id -u)" -- "$OTHER_SHELL_PROC_RX" 2>/dev/null); do
-            [[ "$ancestors" == *" $pid "* ]] && continue
-            comm="$(ps -o comm= -p "$pid" 2>/dev/null)"
-            case "$comm" in bash|sh|dash|zsh|fish|python*|perl|sudo|"") continue ;; esac
-            cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)"
-            [[ "$cmd" == *monolith* ]] && continue
-            kill "$pid" 2>/dev/null && stopped+=("$comm")
+    [ -n "$names" ] || return 0
+    # (this session: one of Monolith's, so what runs in it now may be stopped)
+    now="$(session_desktop)"
+    [ -n "$now" ] && [[ "$mine" == *" $now "* ]] && here=true
+    # systemd user services
+    local unit state active pid dir list
+    if command -v systemctl &>/dev/null && systemctl --user show-environment &>/dev/null && list="$(other_shells_py units --wide 2>/dev/null)"; then
+        while IFS=$'\t' read -r unit _ _ state active pid; do
+            [ -n "$unit" ] && [[ "$state" == enabled* ]] || continue
+            dir="$conf/systemd/user/$unit.d"
+            if ! { mkdir -p "$dir" && printf '%s\n%s\n%s\n%s' "# Monolith's installer: not started in the sessions where Monolith is the shell (other desktops" \
+                "# still start it). Delete this file and run \`systemctl --user daemon-reload\` to undo." "[Unit]" "$conds" > "$dir/monolith-off.conf"; } 2>/dev/null; then
+                install_warn "$(T "{} couldn't be kept out of Monolith's sessions: {} can't be written" "$unit" "${dir/#$HOME/\~}")"
+                continue
+            fi
+            _quiet_note "unit"$'\t'"$dir/monolith-off.conf"
+            quieted+=("$unit (systemd)")
+            # (running in this session: another one's stays)
+            [ "$here" = true ] && [ "$active" = active ] && other_shells_py here "$pid" && systemctl --user stop "$unit" 2>/dev/null
+        done <<<"$list"
+        # (one kept out by an older version that isn't a shell at all, a clock or a backup of its folder: let back in)
+        for dir in "$conf"/systemd/user/*.service.d/monolith-off.conf; do
+            [ -f "$dir" ] || continue
+            unit="$(basename "$(dirname "$dir")" .d)"
+            grep -q "^$(printf '%s' "$unit" | sed 's/[.[*^$\\]/\\&/g')"$'\t' <<<"$list" && continue
+            systemctl --user cat "$unit" &>/dev/null || continue
+            rm -f "$dir"; rmdir "$(dirname "$dir")" 2>/dev/null
         done
-        # (and however else they were started: qs -n -c noctalia, qs -p …/noctalia-shell, …;
-        # this session's only. Serpantinum keeps running in its own sessions)
-        local more
-        more="$(other_shells_py stop --session --except Serpantinum 2>/dev/null)"
-        [ -n "$more" ] && stopped+=($more)
-        [ ${#stopped[@]} -gt 0 ] && quieted+=("running: ${stopped[*]}")
+        systemctl --user daemon-reload 2>/dev/null
+    fi
+    # XDG autostart entries: yours, and the system's you have none of the same name for (yours is
+    # what runs then), which get a copy in yours
+    local f dst added how
+    local -A seen=()
+    for f in "$conf/autostart/"*.desktop /etc/xdg/autostart/*.desktop /usr/local/etc/xdg/autostart/*.desktop; do
+        [ -f "$f" ] || continue
+        n="$(basename "$f")"
+        [ -z "${seen[$n]:-}" ] || continue
+        seen[$n]=1
+        other_shells_py entry "$f" --wide &>/dev/null || continue
+        dst="$conf/autostart/$n"; how=edited
+        [ "$f" = "$dst" ] || how=copied
+        if ! added="$(other_shells_py exclude "$f" "$dst" "$names" 2>/dev/null)"; then
+            install_warn "$(T "{} couldn't be kept out of Monolith's sessions: {} can't be written" "$n" "${dst/#$HOME/\~}")"
+            continue
+        fi
+        # (only Monolith's desktops added; ones already there kept)
+        [ -n "$added" ] || continue
+        _quiet_note "autostart"$'\t'"$dst"$'\t'"$added"$'\t'"$how"
+        quieted+=("$n (autostart)")
+    done
+    # running now in this session, started some other way: stopped. This session's only: one that
+    # can't be told to be isn't touched. (Serpantinum keeps running in its own sessions)
+    if [ "$here" = true ]; then
+        local stopped
+        stopped="$(other_shells_py stop --session --except Serpantinum 2>/dev/null)"
+        active="$(other_shells_py stop --session --wide --shell ags 2>/dev/null)"; stopped+="${active:+${stopped:+ }$active}"
+        [ -n "$stopped" ] && quieted+=("running: $stopped")
     fi
     [ ${#quieted[@]} -eq 0 ] && return 0
     echo -e "  ${C_CYAN}other shells:${RESET} kept out of Monolith's sessions (${names//;/ }): ${quieted[*]}"

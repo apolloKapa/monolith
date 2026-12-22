@@ -216,17 +216,15 @@ impl State {
         out
     }
 
-    /// a window of this app (to go to it)
     /// every window of an app (the dock's name for it, or a window's own app id)
     pub fn windows_of(&self, app: &str) -> Vec<u64> {
-        let mut ids: Vec<u64> = self.windows.iter().filter(|(_, w)| crate::deskwin::DeskWin::same_app(&w.2, app)).map(|(id, _)| *id).collect();
+        let mut ids: Vec<u64> = self.windows.iter().filter(|(_, w)| crate::appmatch::same(&w.2, app)).map(|(id, _)| *id).collect();
         ids.sort();
         ids
     }
+    /// a window of this app (to go to it)
     pub fn window_of(&self, app: &str) -> Option<u64> {
-        let a = app.to_lowercase();
-        let mut ids: Vec<u64> = self.windows.iter().filter(|(_, w)| w.2.to_lowercase() == a).map(|(id, _)| *id).collect();
-        ids.sort();
+        let ids = self.windows_of(app);
         // (the focused one's next, else the first)
         match self.focused.and_then(|f| ids.iter().position(|i| *i == f)) { Some(p) => ids.get(p + 1).or(ids.first()).copied(), None => ids.first().copied() }
     }
@@ -293,11 +291,21 @@ pub fn keep_out_video_bridge() {
         }
         for n in &names {
             let mine = format!("{cfg}/autostart/{n}");
+            let copied = !std::path::Path::new(&mine).exists();
             let text = std::fs::read_to_string(&mine).or_else(|_| std::fs::read_to_string(from.get(n).cloned().unwrap_or_default())).unwrap_or_default();
             if text.is_empty() { continue; }
             if let Some(t) = not_show_in(&text, &["niri", "Niri", "mango", "Hyprland"]) {
                 let _ = std::fs::create_dir_all(format!("{cfg}/autostart"));
-                let _ = std::fs::write(&mine, t);
+                if std::fs::write(&mine, &t).is_err() { continue; }
+                // (the names added, noted where the installer notes other shells' (migrate.sh): a
+                // desktop you kept it out of yourself stays when `monolith remove` undoes this)
+                let had = not_shown(&text);
+                let new: String = not_shown(&t).into_iter().filter(|x| !had.contains(x)).map(|x| x + ";").collect();
+                let state = std::env::var("XDG_STATE_HOME").ok().filter(|s| !s.is_empty()).unwrap_or(format!("{home}/.local/state")) + "/monolith";
+                let _ = std::fs::create_dir_all(&state);
+                if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(format!("{state}/quieted")) {
+                    let _ = writeln!(f, "autostart\t{mine}\t{new}\t{}", if copied { "copied" } else { "edited" });
+                }
             }
         }
         // (running now: stopped; looked for again for a minute, autostart can come later. After
@@ -344,6 +352,12 @@ fn stop_bridge_now() {
     }
 }
 
+/// the desktops in a .desktop file's NotShowIn= (in [Desktop Entry])
+fn not_shown(text: &str) -> Vec<String> {
+    text.lines().skip_while(|l| l.trim() != "[Desktop Entry]").skip(1).take_while(|l| !l.trim_start().starts_with('['))
+        .find_map(|l| l.trim().strip_prefix("NotShowIn=")).map(|v| v.split(';').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default()
+}
+
 /// a .desktop file's text with these desktops added to its NotShowIn= (in [Desktop Entry]), or
 /// None when they're all there already
 fn not_show_in(text: &str, desktops: &[&str]) -> Option<String> {
@@ -351,7 +365,7 @@ fn not_show_in(text: &str, desktops: &[&str]) -> Option<String> {
     let start = lines.iter().position(|l| l.trim() == "[Desktop Entry]")?;
     let end = lines.iter().skip(start + 1).position(|l| l.trim_start().starts_with('[')).map_or(lines.len(), |k| start + 1 + k);
     let at = (start + 1..end).find(|&k| lines[k].trim_start().starts_with("NotShowIn="));
-    let have: Vec<String> = at.map(|k| lines[k].trim().trim_start_matches("NotShowIn=").split(';').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default();
+    let have = not_shown(text);
     let miss: Vec<&str> = desktops.iter().copied().filter(|d| !have.iter().any(|h| h == d)).collect();
     if miss.is_empty() { return None; }
     let line = format!("NotShowIn={};", have.iter().map(String::as_str).chain(miss).collect::<Vec<_>>().join(";"));
@@ -370,6 +384,8 @@ mod bridge_tests {
         assert!(not_show_in(&b, &["niri", "Niri", "mango"]).is_none());
         let c = not_show_in("[Desktop Entry]\nNotShowIn=GNOME\nName=X\n", &["niri"]).unwrap();
         assert_eq!(c, "[Desktop Entry]\nNotShowIn=GNOME;niri;\nName=X\n");
+        assert_eq!(not_shown(&c), ["GNOME", "niri"]);
+        assert!(not_shown("[Desktop Entry]\nName=X\n[Desktop Action a]\nNotShowIn=KDE;\n").is_empty());
         assert!(bridge_name("xwaylandvideobridge", "") && bridge_name("/usr/bin/xwaylandvideobridge", "/usr/bin/xwaylandvideobridge"));
         assert!(bridge_name("/nix/store/abc-xwaylandvideobridge-0.4/bin/.xwaylandvideobridge-wrapped", "") && bridge_name("x", "/nix/store/abc/bin/.xwaylandvideobridge-wrapped"));
         assert!(!bridge_name("firefox", "/usr/lib/firefox/firefox") && !bridge_name("vim", "/usr/bin/vim"));

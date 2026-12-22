@@ -12,8 +12,8 @@ impl Drop for NightLight {
     fn drop(&mut self) { if let Some(mut c) = self.child.take() { let _ = c.kill(); let _ = c.wait(); } }
 }
 
-fn mins(t: &str) -> i64 { let mut p = t.split(':'); match (p.next().and_then(|h| h.parse::<i64>().ok()), p.next().and_then(|m| m.parse::<i64>().ok())) { (Some(h), Some(m)) => h * 60 + m, _ => -1 } }
-fn between(now: i64, a: i64, b: i64) -> bool { if a < 0 || b < 0 { return true; } if a <= b { now >= a && now < b } else { now >= a || now < b } }
+pub fn mins(t: &str) -> i64 { let mut p = t.split(':'); match (p.next().and_then(|h| h.parse::<i64>().ok()), p.next().and_then(|m| m.parse::<i64>().ok())) { (Some(h), Some(m)) => h * 60 + m, _ => -1 } }
+pub fn between(now: i64, a: i64, b: i64) -> bool { if a < 0 || b < 0 { return true; } if a <= b { now >= a && now < b } else { now >= a || now < b } }
 
 /// the sun's times at a place (degrees) on a day, in minutes of the local day: sunrise and sunset.
 /// None: it doesn't set or doesn't rise there that day, `Err(true)` when it stays up. The usual
@@ -34,6 +34,22 @@ pub fn sun(lat: f64, lon: f64, noon: i64, gmt: i64) -> Result<(i64, i64), bool> 
     let half = h.acos().to_degrees() / 360.0;
     let mins = |d: f64| { let utc = (d + 10957.5) * 1440.0 + gmt as f64 / 60.0; (utc.round() as i64).rem_euclid(1440) };
     Ok((mins(transit - half), mins(transit + half)))
+}
+
+/// the place set for the weather (degrees in it), an older Monolith's file too
+fn place(v: &serde_json::Value) -> serde_json::Value {
+    if v["weather"]["location"].is_object() { v["weather"]["location"].clone() } else {
+        std::fs::read_to_string(format!("{}/.config/monolith/settings.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).map(|x| x["general"]["location"].clone()).unwrap_or_default()
+    }
+}
+
+/// the sun's times today at the weather's place; none set: None
+pub fn sun_today(v: &serde_json::Value) -> Option<Result<(i64, i64), bool>> {
+    let loc = place(v);
+    let (la, lo) = loc["latitude"].as_f64().zip(loc["longitude"].as_f64())?;
+    let mut tm = crate::wellpage::local_day(0);
+    let noon = unsafe { libc::mktime(&mut tm) } as i64;
+    Some(sun(la, lo, noon, tm.tm_gmtoff as i64))
 }
 
 /// evening by the sun now (no place known: 20:00 to 07:00)
@@ -97,9 +113,7 @@ impl NightLight {
         let temp = n["temp"].as_u64().unwrap_or(4000);
         let schedule = n["schedule"].as_str().unwrap_or("always").to_string();
         let (from, to) = (n["from"].as_str().unwrap_or("21:00").to_string(), n["to"].as_str().unwrap_or("07:00").to_string());
-        let loc = if v["weather"]["location"].is_object() { v["weather"]["location"].clone() } else {
-            std::fs::read_to_string(format!("{}/.config/monolith/settings.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).map(|x| x["general"]["location"].clone()).unwrap_or_default()
-        };
+        let loc = place(&v);
         let hypr = crate::hypr::here() && Command::new("sh").args(["-c", "command -v hyprsunset"]).stdout(Stdio::null()).status().is_ok_and(|s| s.success());
         if hypr {
             // (hyprsunset: on while it's evening by the schedule; the warmth told to it as it changes)

@@ -305,7 +305,7 @@ MENU = {"launcher": "Open the launcher", "system": "Control center", "settings":
 MONO = ["msg toggle launcher", "msg toggle system", "msg toggle settings", "msg toggle network", "msg toggle sidebar", "msg toggle volume",
         "msg toggle music", "msg toggle calendar", "msg toggle notifications", "msg toggle clipboard", "msg toggle emoji",
         "msg toggle wallpaper", "msg toggle switcher", "msg toggle cheatsheet", "msg toggle wellbeing", "msg toggle power",
-        "msg toggle autohide", "whiteboard", "whiteboard over", "lock", "screenshot", "screenshot --edit", "screenshot --full", "screenshot --full --edit",
+        "msg toggle autohide", "whiteboard", "whiteboard over", "phone", "lock", "screenshot", "screenshot --edit", "screenshot --full", "screenshot --full --edit",
         "zoom in", "zoom out", "zoom toggle", "brightness up", "brightness down", "desk maximize", "desk show", "appimages", "restart"]
 ACTIONS = {"close-window": "Close the window", "center-column": "Centre the window", "switch-preset-column-width": "Next width", "fullscreen-window": "Fullscreen", "maximize-column": "Maximise",
            "toggle-window-floating": "Float or tile the window", "toggle-overview": "Overview", "quit": "Log out",
@@ -335,7 +335,7 @@ def describe_cmd(cmd):
             return "Whiteboard" + (" over your apps" if "over" in sub.split() else "")
         if sub.split()[:2] == ["desk", "show"]:
             return "Show the desktop (Desktop mode)"
-        return {"lock": "Lock the screen", "restart": "Restart the shell", "appimages": "AppImages", "desk": "Maximise (floating windows too)",
+        return {"lock": "Lock the screen", "phone": "Your phone's screen", "restart": "Restart the shell", "appimages": "AppImages", "desk": "Maximise (floating windows too)",
                 "brightness": "Brightness " + (sub.split()[1] if len(sub.split()) > 1 else ""),
                 "screenshot": "Screenshot" + (" of the whole screen" if "--full" in sub else " of an area") + (", edit it" if "--edit" in sub else ""),
                 "zoom": "Zoom " + (sub.split()[1] if len(sub.split()) > 1 else "")}.get(first, "Monolith: " + sub)
@@ -1155,7 +1155,7 @@ def norm(act):
 
 def old_dirs():
     """The kept copies of your niri config, newest first."""
-    dirs = glob.glob(os.path.join(CONF, "niri_backup", "*")) + [os.path.join(CONF, "niri.before-monolith-keys")]
+    dirs = glob.glob(os.path.join(CONF, "niri_backup", "*")) + glob.glob(os.path.join(CONF, "niri.before-monolith-keys*"))
 
     def when(d):
         m = re.search(r"(\d{8}_\d{6})", os.path.basename(d))

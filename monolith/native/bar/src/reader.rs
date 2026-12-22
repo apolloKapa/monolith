@@ -108,6 +108,7 @@ impl Short {
     fn say(&self) -> String {
         match self {
             Short::Folder(e) => crate::i18n::trf("The text reader's folder couldn't be made: {}", &[e]),
+            Short::Net if crate::net::off() => crate::i18n::tr("The text reader has to be fetched once, and Internet lookups are off (Settings → General)").into(),
             Short::Net => crate::i18n::tr("The text reader couldn't be fetched. Is this PC online?").into(),
         }
     }
@@ -119,7 +120,7 @@ fn fetch(ids: &[&str], say: &dyn Fn(u32, u32)) -> Result<(), Short> { fetch_in(&
 /// a model's file fetched to `part` (`far`: its bytes so far). Whether it came
 fn curl(m: &Model, part: &Path, far: &dyn Fn(u64)) -> bool {
     let url = format!("https://huggingface.co/PaddlePaddle/{}/resolve/{}/inference.onnx", m.repo, m.rev);
-    let Ok(mut c) = Command::new("curl").args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--connect-timeout", "10", "--max-time", "600", "--speed-limit", "1000", "--speed-time", "20", "-A", "Monolith", "-o"]).arg(part).arg(&url).stderr(Stdio::null()).spawn() else { return false };
+    let Ok(mut c) = crate::net::curl().args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--connect-timeout", "10", "--max-time", "600", "--speed-limit", "1000", "--speed-time", "20", "-A", "Monolith", "-o"]).arg(part).arg(&url).stderr(Stdio::null()).spawn() else { return false };
     loop {
         far(std::fs::metadata(part).map_or(0, |f| f.len()));
         match c.try_wait() { Ok(Some(s)) => return s.success(), Ok(None) => std::thread::sleep(std::time::Duration::from_millis(150)), Err(_) => return false }

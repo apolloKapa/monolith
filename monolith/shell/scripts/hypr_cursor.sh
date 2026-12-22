@@ -5,7 +5,9 @@
 #   hypr_cursor.sh <theme> <size>     hypr_cursor.sh read   (prints "theme size")
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 here=$(cd "$(dirname "$0")" && pwd)
-if [ -f "$cfg/hyprland.lua" ]; then kind=lua; else kind=conf; fi
+# (the format of the config Hyprland reads: asked where the file is written, so the two agree)
+kind=$(python3 "$here/hypr_files.py" kind 2>/dev/null)
+[ -n "$kind" ] || { if [ -f "$cfg/hyprland.lua" ]; then kind=lua; else kind=conf; fi; }
 # (in Monolith's folder, ~/.config/hypr/monolith/, loaded by its init: hypr_files.py; an older
 # setup had it beside the config)
 file="$cfg/monolith/cursor.$kind"

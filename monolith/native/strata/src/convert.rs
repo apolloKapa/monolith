@@ -100,7 +100,7 @@ pub fn tools() -> &'static Tools {
             ffmpeg,
             ffprobe: util::has("ffprobe"),
             encoders,
-            sevenz: first(&[tr("7zz"), "7z", tr("7za")]),
+            sevenz: first(&["7zz", "7z", "7za"]), // (not words)
             zip: util::has("zip"),
             unzip: util::has("unzip"),
             rar: util::has("rar"),
@@ -272,7 +272,7 @@ fn target(label: &str, ext: &str, group: Group, how: How, missing: Option<String
 
 fn need_ffmpeg(t: &Tools, encoder: &str) -> Option<String> {
     if !t.ffmpeg {
-        Some("needs ffmpeg".into())
+        Some(tr("needs ffmpeg").into())
     } else if !encoder.is_empty() && !t.encoders.contains(encoder) {
         Some(trf("this ffmpeg has no {}", &[&encoder]))
     } else {
@@ -310,7 +310,7 @@ fn song_video_targets(t: &Tools) -> Vec<Target> {
 
 /// what more a video can become: small enough to send, an animation, pictures, its subtitles
 fn video_more_targets(t: &Tools) -> Vec<Target> {
-    let small = if !t.ffprobe { Some("needs ffprobe".to_string()) } else if t.ffmpeg && !t.encoders.contains("libx264") { Some("this ffmpeg has no libx264".into()) } else { need_ffmpeg(t, "") };
+    let small = if !t.ffprobe { Some(tr("needs ffprobe").to_string()) } else if t.ffmpeg && !t.encoders.contains("libx264") { Some(trf("this ffmpeg has no {}", &[&"libx264"])) } else { need_ffmpeg(t, "") };
     vec![
         target(tr("MP4 under 10 MB (Discord)"), "mp4", Group::Video, How::Small, small),
         target(tr("Animated WebP"), "webp", Group::Video, How::AnimWebp, need_ffmpeg(t, "libwebp_anim")),
@@ -396,7 +396,7 @@ fn data_targets(t: &Tools, from: &[String]) -> Vec<Target> {
     list.into_iter()
         .map(|(l, e)| {
             let yaml = e == "yaml" || from.iter().any(|f| f == "yaml");
-            let why = if !t.python { Some("needs Python".to_string()) } else if yaml && !t.pyyaml { Some("needs PyYAML".into()) } else { None };
+            let why = if !t.python { Some(tr("needs Python").to_string()) } else if yaml && !t.pyyaml { Some(tr("needs PyYAML").into()) } else { None };
             target(l, e, Group::Data, How::Data, why)
         })
         .collect()
@@ -405,7 +405,7 @@ fn data_targets(t: &Tools, from: &[String]) -> Vec<Target> {
 fn ebook_targets(t: &Tools) -> Vec<Target> {
     [("EPUB", "epub"), (tr("MOBI (Kindle)"), "mobi"), (tr("AZW3 (Kindle)"), "azw3"), ("PDF", "pdf")]
         .into_iter()
-        .map(|(l, e)| target(l, e, Group::Ebook, How::Ebook, (!t.calibre).then(|| "needs Calibre (ebook-convert)".to_string())))
+        .map(|(l, e)| target(l, e, Group::Ebook, How::Ebook, (!t.calibre).then(|| tr("needs Calibre (ebook-convert)").to_string())))
         .collect()
 }
 
@@ -413,7 +413,7 @@ fn font_targets(t: &Tools) -> Vec<Target> {
     [("TTF", "ttf"), ("OTF", "otf"), ("WOFF", "woff"), (tr("WOFF2 (web)"), "woff2")]
         .into_iter()
         .map(|(l, e)| {
-            let why = if !t.python || !t.fonttools { Some("needs fontTools (python-fonttools)".to_string()) } else if e == "woff2" && !t.brotli { Some("needs brotli for Python".into()) } else { None };
+            let why = if !t.python || !t.fonttools { Some(tr("needs fontTools (python-fonttools)").to_string()) } else if e == "woff2" && !t.brotli { Some(tr("needs brotli for Python").into()) } else { None };
             target(l, e, Group::Font, How::Font, why)
         })
         .collect()
@@ -461,7 +461,7 @@ fn image_targets(t: &Tools, from: &[String]) -> Vec<Target> {
         .into_iter()
         .map(|(l, e)| {
             let ok = from.iter().all(|f| image_tool(t, f, e).is_some());
-            target(l, e, Group::Image, How::Image, (!ok).then(|| "needs ImageMagick".to_string()))
+            target(l, e, Group::Image, How::Image, (!ok).then(|| tr("needs ImageMagick").to_string()))
         })
         .collect()
 }
@@ -521,7 +521,7 @@ const ARCHIVE_KINDS: &[(&str, &str)] = &[("ZIP", "zip"), ("7z", "7z"), ("tar.gz"
 fn pack_missing(t: &Tools, ext: &str) -> Option<String> {
     match ext {
         "zip" => (t.sevenz.is_none() && !t.zip && t.tar != Some("bsdtar") && !util::has("bsdtar")).then(|| tr("needs 7z or zip").to_string()),
-        "7z" => t.sevenz.is_none().then(|| "needs 7z".to_string()),
+        "7z" => t.sevenz.is_none().then(|| tr("needs 7z").to_string()),
         "rar" => (!t.rar).then(|| tr("needs the rar program (RARLAB's; unrar only opens them)").to_string()),
         _ => t.tar.is_none().then(|| tr("needs tar").to_string()),
     }

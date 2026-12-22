@@ -15,11 +15,12 @@
 #   monolith welcome                             the welcome tour
 #   monolith dock                                the dock editor (or hold an app in the dock)
 #   monolith whiteboard [over]                   draw on the whole screen (over: on top of your apps)
+#   monolith phone [pair]                        your Android phone's screen in a window (scrcpy); pair: over Wi-Fi, once
 #   monolith widgets [lock]                      arrange the desktop's (or lock screen's) widgets
 #   monolith timer <minutes> | record [region]
 #   monolith sound-check                         sound without systemd: check it as at login, fix it if broken
 #   monolith set <setting> <json> | get <setting>
-#   monolith install [--update]                   update Monolith, or change the install's choices
+#   monolith install [--update] [--offline]       update Monolith, or change the install's choices (offline: the copy downloaded last time)
 #   monolith remove [--yes]                       take Monolith off this computer (asks first)
 #   monolith new wm                               Monolith on this PC's other desktops too (a menu; their shells removed or kept)
 #   monolith login-theme                          Monolith's login screen theme for the SDDM you have (asks first; only the theme)
@@ -27,7 +28,7 @@
 #   monolith vessel install | remove | open       Vessel, the launcher for games and apps outside Steam: installed, taken out, opened
 #   monolith pokes [tool | get]                   the Pokes Fastfetch preset's picture (a Pokémon); its sprite tool
 #   monolith migrate                              point an older niri config at this shell
-#   monolith niri-config                          Monolith's niri config into ~/.config/niri (yours backed up)
+#   monolith niri-config [restore]                Monolith's niri config into ~/.config/niri (yours backed up; restore: yours back)
 #   monolith session [pick | bedrock | niri | hyprland | sway | mango | driftwm | umbriel]  a desktop, from the text console (a list to pick from when more than one is here; Enter: the last one)
 #   monolith driftwm on|off|keys monolith|own    Monolith as the shell on DriftWM (its config made from yours)
 #   monolith umbriel on|off|keys monolith|own    Monolith as the shell on Umbriel (its config made from yours)
@@ -141,6 +142,22 @@ terminal_cmd() {
         command -v "${t%% *}" >/dev/null 2>&1 && { echo "$t"; return 0; }
     done
     return 1
+}
+# Strata's or Vessel's own installer from GitHub, run once it's all here: straight from curl into
+# sh, a download that failed ran nothing and was said to have worked
+fetched_get() {
+    f="$(mktemp "${TMPDIR:-/tmp}/monolith-get.XXXXXX")" || return 1
+    if curl -fsSL --proto '=https' --retry 2 --connect-timeout 15 -o "$f" "https://raw.githubusercontent.com/apolloKapa/monolith/main/monolith/native/$1/get.sh" \
+        && [ "$(head -n 1 "$f")" = "#!/bin/sh" ] && [ "$(tail -n 1 "$f")" = "exit 0" ]; then
+        shift
+        sh "$f" "$@"
+        r=$?
+    else
+        echo "Couldn't download the installer of $1 from GitHub (no connection?). Nothing was changed." >&2
+        r=1
+    fi
+    rm -f "$f"
+    return $r
 }
 # the pick the installer kept for a group (~/.config/monolith/app-picks)
 app_pick() { awk -v g="$1" '$1 == g { print $2; exit }' "${XDG_CONFIG_HOME:-$HOME/.config}/monolith/app-picks" 2>/dev/null; }
@@ -368,13 +385,14 @@ start() {
 #                    folder, when it has no pictures. Never again after that: deleted ones stay gone.
 #   kitty            Monolith's kitty.conf when you have none (the colours made from the wallpaper)
 #   fastfetch        Monolith's presets
-niri_seed() {
+niri_make() {
     src="$here/niri"
     # (the system's: Monolith's with this system's keyboard layout, see nix/module.nix)
     grep -qs '"monolith" "start"' /etc/niri/config/autostart.kdl && src=/etc/niri
     [ -f "$src/config.kdl" ] || return 1
-    # made beside it and moved in whole: niri reads the config the moment config.kdl appears, and
-    # a half-copied one (its included files still on their way) is an error across the screen
+    # made beside it and moved in whole ($new): niri reads the config the moment config.kdl
+    # appears, and a half-copied one (its included files still on their way) is an error across
+    # the screen
     new="$niri_conf.monolith-new"
     rm -rf "$new"
     mkdir -p "$(dirname "$niri_conf")" "$new" || return 1
@@ -390,55 +408,124 @@ niri_seed() {
         python3 "$here/install/modules/niri_fit.py" "$new" >/dev/null 2>&1
         niri validate -c "$new/config.kdl" >/dev/null 2>&1 || { rm -rf "$new"; return 1; }
     fi
-    if [ -d "$niri_conf" ]; then
-        # (a folder without a config.kdl: the included files first, config.kdl last)
-        mkdir -p "$niri_conf/config" && cp -r "$new/config/." "$niri_conf/config/" && mv "$new/config.kdl" "$niri_conf/config.kdl"
-        rm -rf "$new"
-    else
-        mv "$new" "$niri_conf"
+    return 0
+}
+# The folder $1 becomes ~/.config/niri. What's there goes to ~/.config/niri_backup/<date> ($bak;
+# empty: nothing was there), and comes back when this fails ($bak still set then: it couldn't)
+niri_swap() {
+    local b n
+    bak=""
+    if [ -e "$niri_conf" ] || [ -L "$niri_conf" ]; then
+        b="${niri_conf}_backup/$(date +%Y%m%d_%H%M%S)"; n=""
+        while [ -e "$b$n" ] || [ -L "$b$n" ]; do n="${n}+"; done
+        mkdir -p "${niri_conf}_backup" && mv "$niri_conf" "$b$n" || return 1
+        bak="$b$n"
     fi
-    [ -f "$niri_conf/config.kdl" ]
+    mv "$1" "$niri_conf" && return 0
+    # (only a part of $1 can be there now)
+    [ -n "$bak" ] && rm -rf "$niri_conf" && mv "$bak" "$niri_conf" && bak=""
+    return 1
+}
+# $new's files into a ~/.config/niri that has no config.kdl, config.kdl last. 2, and nothing
+# changed: files of yours are there under the same names (another config may use them)
+niri_fill() {
+    local f files put=""
+    files=$(cd "$new" && find . -type f ! -path ./config.kdl) || return 1
+    for f in $files; do
+        if [ -e "$niri_conf/$f" ] || [ -L "$niri_conf/$f" ]; then cmp -s "$new/$f" "$niri_conf/$f" || return 2; fi
+    done
+    for f in $files ./config.kdl; do
+        [ -e "$niri_conf/$f" ] && continue
+        put="$put $f"
+        mkdir -p "$(dirname "$niri_conf/$f")" && cp "$new/$f" "$niri_conf/$f.new" && mv "$niri_conf/$f.new" "$niri_conf/$f" && continue
+        for f in $put; do rm -f "$niri_conf/$f" "$niri_conf/$f.new"; done
+        return 1
+    done
+}
+# is $1 the config.kdl niri writes by itself the first time it runs with none, never changed
+# since? (niri carries that text in its program)
+niri_untouched() {
+    python3 - "$1" "$(readlink -f "$(command -v niri)")" <<'PY' 2>/dev/null
+import os, sys
+mine = open(sys.argv[1], "rb").read()
+d, n = os.path.split(sys.argv[2])
+for p in (os.path.join(d, n), os.path.join(d, "." + n + "-wrapped")):
+    if len(mine) > 1000 and os.path.isfile(p) and mine in open(p, "rb").read():
+        sys.exit(0)
+sys.exit(1)
+PY
 }
 # niri's config at the first login, where the system's niri setup is Monolith's (NixOS:
-# programs.monolith.niriConfig, the default). As the installer does it on other distros:
-# Monolith's goes into ~/.config/niri, and a config of your own that was there is kept in
-# ~/.config/niri_backup (niri writes a config.kdl the first time it runs with none, so most
-# people who tried niri before have one; with it niri had no Monolith keys). Once: put your
-# own back afterwards and it stays. Left alone: one that names Monolith already, and one that's
-# a link (kept by home-manager or the like).
+# programs.monolith.niriConfig, the default): Monolith's goes into ~/.config/niri when there's
+# none, or only the one niri writes by itself the first time it runs (most people who tried niri
+# before have that; with it niri had no Monolith keys; it's kept in ~/.config/niri_backup).
+# A config of your own stays, and how to change to Monolith's is said, once. Left alone without
+# a word: one that names Monolith already, and one that's a link (home-manager's or the like).
 niri_first() {
+    local say="" body=""
     [ -e "$state/niri.seeded" ] && return 0
     grep -qs '"monolith" "start"' /etc/niri/config/autostart.kdl || return 0
-    if [ ! -e "$niri_conf/config.kdl" ]; then
-        niri_seed || return 0
-    elif [ -L "$niri_conf" ] || [ -L "$niri_conf/config.kdl" ] || grep -rqs 'monolith' "$niri_conf/config.kdl" "$niri_conf/config" 2>/dev/null; then
+    if [ -L "$niri_conf" ] || [ -L "$niri_conf/config.kdl" ]; then
         :
-    else
-        bak="${niri_conf}_backup/$(date +%Y%m%d_%H%M%S)"
-        mkdir -p "${niri_conf}_backup" && mv "$niri_conf" "$bak" || return 0
-        if niri_seed; then
-            # (what its startup lines would have started at login: the clipboard's history)
-            clipboard_history 0
-            (sleep 8; notify-send -a Monolith "niri uses Monolith's config now" "Its keys and layout are Monolith's (Mod+Space: everything). Your own config is kept in $bak. To keep your own instead: programs.monolith.niriConfig = false; in your NixOS configuration.") >/dev/null 2>&1 &
-        else
-            mv "$bak" "$niri_conf"
+    elif [ ! -e "$niri_conf" ]; then
+        niri_make || return 0
+        niri_swap "$new" || { rm -rf "$new"; return 0; }
+    elif [ ! -e "$niri_conf/config.kdl" ]; then
+        niri_make || return 0
+        niri_fill; r=$?
+        rm -rf "$new"
+        case $r in
+            0) ;;
+            2) say="Your niri files are left as they are"
+               body="$niri_conf has files with the names of Monolith's, so its niri config isn't copied there (niri uses the system's). To put it there: monolith niri-config (yours are kept in ${niri_conf}_backup)." ;;
+            *) return 0 ;;
+        esac
+    elif grep -rqs 'monolith' "$niri_conf/config.kdl" "$niri_conf/config" 2>/dev/null; then
+        :
+    elif niri_untouched "$niri_conf/config.kdl"; then
+        niri_make || return 0
+        if ! niri_swap "$new"; then
+            rm -rf "$new"
+            [ -n "$bak" ] && login_note "niri's config couldn't be changed or put back: yours is in $bak"
+            return 0
         fi
+        printf '%s\n' "$bak" > "$state/niri.before"
+        # (what its startup lines would have started at login: the clipboard's history)
+        clipboard_history 0
+        say="niri uses Monolith's config now"
+        body="Its keys and layout are Monolith's (Mod+Space: everything). The one that was there is kept in $bak. To go back to it: monolith niri-config restore"
+    else
+        say="niri uses your own config"
+        body="Monolith's keys aren't in it. To change to Monolith's: monolith niri-config (yours is kept, and monolith niri-config restore brings it back)."
     fi
-    : > "$state/niri.seeded"
+    [ -n "$say" ] && (sleep 8; notify-send -a Monolith "$say" "$body") >/dev/null 2>&1 &
+    touch "$state/niri.seeded" 2>/dev/null
 }
+# a line about the login in the shell's log
+login_note() { echo "$(date '+%F %T') $1" >> "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/shell.log"; } 2>/dev/null
 # NixOS's programs.monolith.settings (/etc/monolith/settings.json): put into your settings at each
 # login, over what's there, so what the .nix file says is what you get; the rest stays as Settings
-# left it. Settings → About → Copy as Nix writes that text from the settings you have now (#27)
+# left it. Settings → About → Copy as Nix writes that text from the settings you have now (#27).
+# A next.json that's a link (home-manager's, a dotfiles folder's) stays one: written where it
+# points, or left alone when that can't be written. What couldn't be done is in the shell's log
 system_settings() {
     [ -f /etc/monolith/settings.json ] || return 0
-    python3 - /etc/monolith/settings.json "${XDG_CONFIG_HOME:-$HOME/.config}/monolith/next.json" <<'PY' >/dev/null 2>&1
-import json, os, sys
-src, dst = sys.argv[1], sys.argv[2]
+    # (always ~/.config's: the shell reads its settings there, whatever XDG_CONFIG_HOME says)
+    python3 - /etc/monolith/settings.json "$HOME/.config/monolith/next.json" "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/shell.log" <<'PY' >/dev/null 2>&1
+import json, os, sys, time
+src, dst, log = sys.argv[1:4]
+def stop(why):
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    with open(log, "a") as f:
+        f.write(time.strftime("%F %T ") + "programs.monolith.settings not applied: " + why + "\n")
+    sys.exit(0)
 try:
     want = json.load(open(src))
-except (OSError, ValueError):
-    sys.exit(0)
-if not isinstance(want, dict) or not want:
+except (OSError, ValueError) as e:
+    stop("%s: %s" % (src, e))
+if not isinstance(want, dict):
+    stop("%s has to be a set of settings, not a %s" % (src, type(want).__name__))
+if not want:
     sys.exit(0)
 try:
     have = json.load(open(dst))
@@ -458,15 +545,42 @@ before = json.dumps(have, sort_keys=True)
 merge(have, want)
 if json.dumps(have, sort_keys=True) == before:
     sys.exit(0)
-os.makedirs(os.path.dirname(dst), exist_ok=True)
+mode = 0o600
+if os.path.islink(dst):
+    link, dst = dst, os.path.realpath(dst)
+    if not (os.path.isfile(dst) and os.access(dst, os.W_OK) and os.access(os.path.dirname(dst), os.W_OK)):
+        stop("%s is a link to %s, which can't be written; set them where that file is made" % (link, dst))
+    mode = os.stat(dst).st_mode & 0o777
 tmp = dst + ".nix-tmp"
-fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w") as f:
-    json.dump(have, f, indent=2)
-    f.write("\n")
-os.replace(tmp, dst)
+try:
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        json.dump(have, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, dst)
+except OSError as e:
+    stop(str(e))
 PY
 }
+# the system's starter wallpapers into $1: the ones that aren't there yet, nothing of yours
+# replaced (a video in Live under the same name). Fails when one couldn't be copied
+seed_wallpapers() {
+    mkdir -p "$1" 2>/dev/null || return 1
+    find -L /etc/monolith/wallpapers -type f 2>/dev/null | {
+        ok=true
+        while IFS= read -r f; do
+            to="$1/${f#/etc/monolith/wallpapers/}"
+            if [ -e "$to" ] || [ -L "$to" ]; then
+                cmp -s "$f" "$to" || login_note "starter wallpaper left out, a file of yours has its name: $to"
+                continue
+            fi
+            mkdir -p "$(dirname "$to")" && cp -L --no-preserve=mode "$f" "$to.part" && mv "$to.part" "$to" || { rm -f "$to.part"; ok=false; }
+        done 2>/dev/null
+        $ok
+    }
+}
+# (each part is marked done when it worked, and tried again at the next login when it didn't)
 first_login() {
     packaged || return 0
     system_settings
@@ -476,34 +590,68 @@ first_login() {
     if [ ! -e "$state/wallpapers.seeded" ] && [ -d /etc/monolith/wallpapers ]; then
         dir=$("$(native_bin)" get wallpaper.dir 2>/dev/null | tr -d '"')
         case "$dir" in /*) ;; *) dir="$HOME/Pictures/Wallpapers" ;; esac
-        if [ -z "$(find "$dir" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) 2>/dev/null | head -n 1)" ]; then
-            mkdir -p "$dir" && cp -rL --no-preserve=mode /etc/monolith/wallpapers/. "$dir/" 2>/dev/null
+        # (wallpapers.part: a copy that didn't finish, so the pictures there may be its own)
+        if [ -e "$state/wallpapers.part" ] || [ -z "$(find "$dir" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) 2>/dev/null | head -n 1)" ]; then
+            touch "$state/wallpapers.part" 2>/dev/null
+            seed_wallpapers "$dir" && touch "$state/wallpapers.seeded" 2>/dev/null && rm -f "$state/wallpapers.part"
+        else
+            touch "$state/wallpapers.seeded" 2>/dev/null
         fi
-        : > "$state/wallpapers.seeded"
     fi
     if [ ! -e "$state/home.seeded" ]; then
         conf="${XDG_CONFIG_HOME:-$HOME/.config}"
-        if [ ! -e "$conf/kitty/kitty.conf" ] && [ -f "$here/kitty/kitty.conf" ]; then
-            mkdir -p "$conf/kitty" && cp -L --no-preserve=mode "$here/kitty/kitty.conf" "$conf/kitty/kitty.conf"
+        ok=true
+        # (kitty.seeded: a kitty.conf you delete stays gone while fastfetch's part is tried again)
+        if [ ! -e "$state/kitty.seeded" ] && [ ! -e "$conf/kitty/kitty.conf" ] && [ ! -L "$conf/kitty/kitty.conf" ] && [ -f "$here/kitty/kitty.conf" ]; then
+            { mkdir -p "$conf/kitty" && cp -L --no-preserve=mode "$here/kitty/kitty.conf" "$conf/kitty/kitty.conf.part" \
+                && mv "$conf/kitty/kitty.conf.part" "$conf/kitty/kitty.conf"; } 2>/dev/null || { rm -f "$conf/kitty/kitty.conf.part"; ok=false; }
         fi
-        python3 "$here/shell/scripts/fastfetch.py" seed >/dev/null 2>&1
-        : > "$state/home.seeded"
+        $ok && touch "$state/kitty.seeded" 2>/dev/null
+        python3 "$here/shell/scripts/fastfetch.py" seed >/dev/null 2>&1 || ok=false
+        $ok && touch "$state/home.seeded" 2>/dev/null
     fi
     return 0
 }
 # `monolith start --login` once a session, for a system package: there it's run by niri's config
 # (spawn-at-startup) AND by the system's own unit (NixOS: systemd's monolith.service, which starts
 # the shell whatever niri's config says). The first one does the login; the other finds this.
-# (The session's own name, a new one each login, in the runtime folder, which is emptied at logout.)
+# (The session's own name, a new one each login, in the runtime folder, which is emptied at logout:
+# a link that names the process doing the login, so it's made in one go. In /tmp when it can't be
+# made there, a full folder. It was taken for "already done" then, and nothing started at all.)
+#   0  this one does the login   1  another is at it, or the shell runs   2  done, but the shell
+#   isn't running (it couldn't start then, or was stopped): only the shell is started
 login_once() {
+    local d p mark
     packaged || return 0
     rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     id=$(printf '%s' "${NIRI_SOCKET:-${HYPRLAND_INSTANCE_SIGNATURE:-${MANGO_INSTANCE_SIGNATURE:-${DRIFTWM_SOCKET:-${SWAYSOCK:-${UMBRIEL_SOCKET:-${BEDROCK_SOCKET:-}}}}}}}" | tr -c 'A-Za-z0-9._-' '_')
     # (DriftWM: its socket's name is the session's)
     [ -z "$id" ] && on_drift && id=$(printf 'driftwm-%s' "${WAYLAND_DISPLAY##*/}" | tr -c 'A-Za-z0-9._-' '_')
-    [ -n "$id" ] && [ -d "$rt" ] || return 0
-    mkdir -p "$rt/monolith" 2>/dev/null
-    mkdir "$rt/monolith/login-$id" 2>/dev/null
+    [ -n "$id" ] || return 0
+    for d in "$rt/monolith" "/tmp/monolith-login-$(id -u)"; do
+        mkdir -p "$d" 2>/dev/null
+        [ -d "$d" ] && [ -O "$d" ] || continue
+        mark="$d/login-$id"
+        # (a folder: an older version's)
+        [ -d "$mark" ] || { ln -s "$$" "$mark" 2>/dev/null && return 0; }
+        [ -L "$mark" ] || [ -d "$mark" ] || continue
+        p=$(readlink "$mark" 2>/dev/null)
+        [ -n "$p" ] && kill -0 "$p" 2>/dev/null && case "$(proc_cmd "$p")" in *monolith*) return 1 ;; esac
+        running && return 1
+        return 2
+    done
+    login_note "no folder to note this login in ($rt can't be written); started all the same"
+    return 0
+}
+# at login: the shell seen running before this is over, or the other starter (above) would find
+# neither and start a second one. 5 s at most
+login_wait() {
+    packaged || return 0
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50; do
+        running && return 0
+        sleep 0.1
+    done
+    login_note "the shell didn't start at login: monolith start tries again"
 }
 
 # any copy of the shell (an installed one, a checkout)
@@ -735,13 +883,16 @@ start_sound() {
 
 case "$1" in
     start)
-        if [ "$2" = "--login" ]; then login_once || exit 0; fi
+        if [ "$2" = "--login" ]; then
+            login_once
+            case $? in 1) exit 0 ;; 2) set -- start ;; esac
+        fi
         t0=$(date +%s)
         session_bus
         [ "$2" = "--login" ] && start_sound
         # (before the shell: the wallpapers are there when it looks for one)
         [ "$2" = "--login" ] && first_login
-        start
+        start && [ "$2" = "--login" ] && login_wait
         keep_clipboard
         clipboard_history
         [ "$2" = "--login" ] && (reclaim_notifications "$t0") >/dev/null 2>&1 &
@@ -768,6 +919,14 @@ case "$1" in
                     "[preferred]" "default=gtk" "org.freedesktop.impl.portal.ScreenCast=wlr" "org.freedesktop.impl.portal.Screenshot=wlr" \
                     "org.freedesktop.impl.portal.Secret=gnome-keyring" "org.freedesktop.impl.portal.Inhibit=none" > "$c/xdg-desktop-portal/bedrock-portals.conf"
             fi
+            # (apps' global shortcuts (#66): Bedrock answers for them itself. The portal finds it by
+            # this file, and by a line in the one above: added to one Monolith made before, not to yours)
+            p="${XDG_DATA_HOME:-$HOME/.local/share}/xdg-desktop-portal/portals"
+            [ -f "$p/bedrock.portal" ] || { mkdir -p "$p" && printf '%s\n' "# Made by Monolith: apps' global shortcuts on Bedrock." \
+                "[portal]" "DBusName=org.freedesktop.impl.portal.desktop.bedrock" \
+                "Interfaces=org.freedesktop.impl.portal.GlobalShortcuts;" "UseIn=Bedrock" > "$p/bedrock.portal"; }
+            grep -qs "^# Made by Monolith" "$c/xdg-desktop-portal/bedrock-portals.conf" && ! grep -q "GlobalShortcuts" "$c/xdg-desktop-portal/bedrock-portals.conf" &&
+                printf '%s\n' "org.freedesktop.impl.portal.GlobalShortcuts=bedrock" >> "$c/xdg-desktop-portal/bedrock-portals.conf"
             if [ ! -f "$c/xdg-desktop-portal-wlr/Bedrock" ]; then
                 mkdir -p "$c/xdg-desktop-portal-wlr"
                 printf '%s\n' "# Made by Monolith: on Bedrock, what to share is picked in Monolith's picker." \
@@ -824,6 +983,12 @@ case "$1" in
         native_up || exit 1
         exec "$(native_bin)" msg "carry-save $(printf '%s\n' "$@" | grep -xE 'niri|hyprland|sway|mango|driftwm|umbriel|bedrock' | paste -sd ' ' -)"
         ;;
+    # (and forgotten again: a desktop that couldn't be set up after all, or you said No)
+    carry-drop)
+        shift
+        native_up || exit 1
+        exec "$(native_bin)" msg "carry-drop $(printf '%s\n' "$@" | grep -xE 'niri|hyprland|sway|mango|driftwm|umbriel|bedrock' | paste -sd ' ' -)"
+        ;;
     msg)
         # (Alt+Tab where the desktop has no switcher of its own: `monolith msg alttab`, `… back`.
         # Nothing said when the shell is down: it's a key held and pressed again and again)
@@ -854,7 +1019,9 @@ case "$1" in
         d=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/monolith-share.XXXXXX") || { say "no folder for the picker"; exit 1; }
         trap 'rm -rf "$d"' EXIT
         cat > "$d/list"
-        say "asked: $(tr '\n' '|' < "$d/list")"
+        # (windows' titles stay out of the log)
+        named() { sed 's/^Window: .*/Window/' "$1"; }
+        say "asked: $(named "$d/list" | tr '\n' '|')"
         k=0
         while IFS= read -r l; do
             case "$l" in "Monitor: "*) n=${l#Monitor: }; n=${n%% *}; command -v grim >/dev/null 2>&1 && timeout 3 grim -s 0.25 -o "$n" "$d/$k.png" 2>/dev/null ;; esac
@@ -866,7 +1033,7 @@ case "$1" in
         say "picker asked for"
         i=0
         while [ ! -f "$d/answer" ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i + 1)); done
-        [ -f "$d/answer" ] && say "answer: $(head -n 1 "$d/answer")" || say "no answer in 2 minutes"
+        [ -f "$d/answer" ] && say "answer: $(named "$d/answer" | head -n 1)" || say "no answer in 2 minutes"
         [ -f "$d/answer" ] && head -n 1 "$d/answer" | grep -v '^$'
         exit 0 ;;
     settings) ipc settings open "${2:-}" ;;
@@ -1030,6 +1197,23 @@ case "$1" in
         ;;
     dock) ipc dock edit ;;
     whiteboard|board) if [ "${2:-}" = over ]; then "$(native_bin)" msg whiteboard over; else "$(native_bin)" msg whiteboard; fi ;;
+    # (the shell finds the phone and shows it, or opens the page that says what's missing: phone.rs)
+    phone) case "${2:-}" in
+        "") exec "$(native_bin)" msg phone ;;
+        pair)
+            command -v adb >/dev/null || { echo "monolith phone: adb isn't installed (your distro's android-tools)" >&2; exit 1; }
+            echo "On the phone: Developer options, Wireless debugging, Pair device with pairing code."
+            printf 'The address it shows there (like 192.168.1.40:41234): '; read -r _a
+            printf 'The code: '; read -r _c
+            case "$_a" in ""|-*|*[!A-Za-z0-9.:%_[\]-]*) echo "That isn't an address." >&2; _a="" ;; esac
+            case "$_c" in ""|*[!0-9]*) echo "The code is digits only." >&2; _c="" ;; esac
+            _ok=1
+            [ -n "$_a" ] && [ -n "$_c" ] && adb pair "$_a" "$_c" && _ok=0 \
+                && echo "Paired. Now type the address on Wireless debugging's own page (another port) in Settings, Devices, Phone."
+            printf 'Press Enter to close'; read -r _
+            exit "$_ok" ;;
+        *) echo "monolith phone: pair, or nothing" >&2; exit 1 ;;
+        esac ;;
     widgets) ipc widgets edit "${2:-desktop}" ;;
     timer) case "${2:-0}" in *[!0-9]*) echo "monolith timer: minutes as a whole number, like 25" >&2; exit 1 ;; esac; ipc tasks timer "${2:-0}" ;;
     record-menu) ipc capture start video region false ;;
@@ -1077,7 +1261,7 @@ case "$1" in
             [ -f "$i" ] && exec sh "$i" "$a"
         done
         # (no copy here: the one on GitHub)
-        curl -fsSL --proto '=https' "https://raw.githubusercontent.com/apolloKapa/monolith/main/monolith/native/strata/get.sh" | sh -s -- "$a"
+        fetched_get strata "$a"
         exit $?
         ;;
     # Vessel, Monolith's launcher for the games and apps outside Steam, on its own (Settings →
@@ -1090,6 +1274,14 @@ case "$1" in
             # (by its full path first: a key's spawn may not have ~/.local/bin in its PATH)
             open)
                 shift 2
+                # (the one installed, where its menu entry says it is (XDG_BIN_HOME), then the usual place)
+                f="${XDG_DATA_HOME:-$HOME/.local/share}/applications/vessel.desktop"
+                p=""
+                if grep -qsF "# Made by Monolith (Vessel)." "$f"; then
+                    p="$(sed -n 's/^# program: //p' "$f" | head -n 1)"
+                    [ -n "$p" ] || p="$(sed -n 's/^Exec=\(\/.*\) %F$/\1/p' "$f" | head -n 1)"
+                fi
+                case "$p" in /*/vessel) [ -x "$p" ] && exec "$p" "$@" ;; esac
                 [ -x "$HOME/.local/bin/vessel" ] && exec "$HOME/.local/bin/vessel" "$@"
                 command -v vessel >/dev/null 2>&1 && exec vessel "$@"
                 echo "Vessel isn't installed: monolith vessel install" >&2; exit 1 ;;
@@ -1099,7 +1291,7 @@ case "$1" in
             [ -f "$i" ] && exec sh "$i" $a
         done
         # (no copy here: the one on GitHub)
-        curl -fsSL --proto '=https' "https://raw.githubusercontent.com/apolloKapa/monolith/main/monolith/native/vessel/get.sh" | sh -s -- $a
+        fetched_get vessel $a
         exit $?
         ;;
     # The Pokes Fastfetch preset's picture (Settings → Appearance → Fastfetchlings): your favourite
@@ -1123,7 +1315,7 @@ case "$1" in
         esac
         # (your favourite and shiny, from the settings; a name with anything but letters, digits
         # and - is left out)
-        conf="${XDG_CONFIG_HOME:-$HOME/.config}/monolith/next.json"
+        conf="$HOME/.config/monolith/next.json"
         fav=$(sed -n 's/.*"pokes"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9-]*\)".*/\1/p' "$conf" 2>/dev/null | head -n 1 | tr 'A-Z' 'a-z')
         shiny=$(grep -q '"pokesShiny"[[:space:]]*:[[:space:]]*true' "$conf" 2>/dev/null && echo 1)
         # (Settings' preview, MONOLITH_POKES_KEEP a file: the one drawn last time again, while the
@@ -1192,13 +1384,21 @@ case "$1" in
         fi
         shift
         for i in "$HOME/.local/share/monolith/install/uninstall.sh" "$here/../install/uninstall.sh"; do
-            # (a copy run from outside the folder it deletes)
-            [ -f "$i" ] && { t="$(mktemp -d)"; cp -r "$(dirname "$i")/." "$t/"; exec bash "$t/uninstall.sh" "$@"; }
+            [ -f "$i" ] || continue
+            # (a copy run from outside the folder it deletes, and gone again after it, whatever the
+            # answer was)
+            t="$(mktemp -d)" && cp -r "$(dirname "$i")/." "$t/" || { [ -n "$t" ] && rm -rf "$t"; echo "Couldn't copy the uninstaller to a temporary folder. Nothing was changed." >&2; exit 1; }
+            trap 'rm -rf "$t"' EXIT
+            trap 'exit 130' INT TERM HUP
+            bash "$t/uninstall.sh" "$@"
+            exit $?
         done
         echo "No uninstaller found: get it with the installer's files (monolith install --update), or run install/uninstall.sh from a copy of the repository." >&2; exit 1
         ;;
     # Monolith as the shell on Hyprland too (or not): changes ~/.config/hypr, with a backup
     hyprland)
+        # (the module is bash's: run by it, whatever /bin/sh is here)
+        if [ -z "$MONOLITH_BASH" ] && command -v bash >/dev/null 2>&1; then MONOLITH_BASH=1; export MONOLITH_BASH; exec bash "$0" "$@"; fi
         mod=""
         for i in "$here/install/modules/hyprland.sh" "$HOME/.local/share/monolith/install/modules/hyprland.sh" "$here/../install/modules/hyprland.sh"; do
             [ -f "$i" ] && { mod="$i"; break; }
@@ -1262,10 +1462,18 @@ case "$1" in
             for d in bedrock niri hyprland sway mango driftwm umbriel; do sess_has "$d" && here="$here $d"; done
             here="${here# }"
             [ -n "$here" ] || { echo "None of the desktops Monolith runs on is installed here. Run: monolith install" >&2; exit 1; }
-            # (the one picked last time; else the one the installer set Monolith up on; else the first)
-            def=$(head -n 1 "$sess_last" 2>/dev/null)
-            [ -n "$def" ] || def=$(sed -n 's/^SELECTED_COMPOSITORS="\{0,1\}\([a-z]*\).*/\1/p' "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/version" 2>/dev/null | head -n 1)
-            case " $here " in *" $def "*) ;; *) def="${here%% *}" ;; esac
+            # (the one picked last time; else the one the installer set Monolith up on (its record, or
+            # its note of the desktop; both were in ~/.local/state whatever XDG_STATE_HOME says
+            # before 8.1.0); else the first)
+            sess_dir="${XDG_STATE_HOME:-$HOME/.local/state}/monolith"
+            def="${here%% *}"
+            for d in "$(head -n 1 "$sess_last" 2>/dev/null)" \
+                $(sed -n 's/^SELECTED_COMPOSITORS="\{0,1\}\([a-z]*\).*/\1/p' "$sess_dir/version" 2>/dev/null | head -n 1) \
+                $(head -n 1 "$sess_dir/desktop" 2>/dev/null) \
+                $(sed -n 's/^SELECTED_COMPOSITORS="\{0,1\}\([a-z]*\).*/\1/p' "$HOME/.local/state/monolith/version" 2>/dev/null | head -n 1); do
+                [ -n "$d" ] || continue
+                case " $here " in *" $d "*) def=$d; break ;; esac
+            done
             # (a choice when there's more than one and someone is at the console: a number, or Enter
             # for the one picked last. MONOLITH_SESSION_ASK=0: never asked, the last one starts)
             if [ "$ask" = true ] || { [ "$here" != "$def" ] && [ -t 0 ] && [ -t 1 ] && [ "${MONOLITH_SESSION_ASK:-1}" != 0 ]; }; then
@@ -1440,15 +1648,31 @@ print(fit[0] if fit else min(order, key=lambda k: w[k]) if order else "full")' "
         ;;
     migrate) migrate ;;
     # Monolith's niri config in ~/.config/niri, where there's another one (or none): for a system
-    # package (NixOS), whose first login leaves a config of your own alone. Yours is kept beside it.
+    # package (NixOS), whose first login leaves a config of your own alone. Yours is kept beside it,
+    # and `niri-config restore` swaps the two back (what you changed since is kept too).
     niri-config)
         [ -f "$here/niri/config.kdl" ] || { echo "Monolith's niri config isn't part of this install: monolith install sets niri up" >&2; exit 1; }
-        if [ -e "$niri_conf" ]; then
-            bak="${niri_conf}_backup/$(date +%Y%m%d_%H%M%S)"
-            mkdir -p "${niri_conf}_backup" && mv "$niri_conf" "$bak" || { echo "Couldn't move $niri_conf out of the way" >&2; exit 1; }
-            echo "Your niri config is kept in $bak"
+        state="${XDG_STATE_HOME:-$HOME/.local/state}/monolith"
+        case "${2:-}" in
+            "") niri_make || { echo "Couldn't make Monolith's niri config; $niri_conf is as it was" >&2; exit 1; } ;;
+            restore)
+                new=$(cat "$state/niri.before" 2>/dev/null)
+                # (kept before this was noted: the newest one)
+                [ -n "$new" ] || new=$(ls -d "${niri_conf}_backup"/[0-9]* 2>/dev/null | tail -n 1)
+                [ -n "$new" ] && { [ -e "$new" ] || [ -L "$new" ]; } || { echo "No niri config of yours to bring back (the kept ones are in ${niri_conf}_backup)" >&2; exit 1; } ;;
+            *) echo "monolith niri-config [restore]" >&2; exit 1 ;;
+        esac
+        if ! niri_swap "$new"; then
+            [ "${2:-}" = restore ] || rm -rf "$new"
+            if [ -n "$bak" ]; then echo "Couldn't write $niri_conf: your niri config is in $bak, move it back to $niri_conf" >&2
+            else echo "Couldn't write $niri_conf; it's as it was" >&2; fi
+            exit 1
         fi
-        niri_seed || { echo "Couldn't write $niri_conf" >&2; exit 1; }
+        if [ -n "$bak" ]; then
+            mkdir -p "$state" && printf '%s\n' "$bak" > "$state/niri.before"
+            echo "The niri config that was there is kept in $bak (monolith niri-config restore: back to it)"
+        fi
+        if [ "${2:-}" = restore ]; then echo "Your niri config is back in $niri_conf"; exit 0; fi
         echo "Monolith's niri config is in $niri_conf (niri takes it at once; log out and in for its startup lines)"
         ;;
     version|--version|-v) echo "Monolith $(xargs < "$here/version.txt" 2>/dev/null || echo unknown)" ;;

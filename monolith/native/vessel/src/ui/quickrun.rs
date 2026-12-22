@@ -361,7 +361,8 @@ impl QuickRun {
             if self.tick() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            ctx.request_repaint();
+            // (No animations: the ring stands still, only looked whether it's up)
+            if super::still() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); } else { ctx.request_repaint(); }
         }
         super::paint_background(ui, &t, self.look.skin.as_ref(), &mut self.skin, ctx.content_rect(), self.clear);
         egui::CentralPanel::default()
@@ -481,7 +482,7 @@ impl QuickRun {
         let t = self.t;
         let ctx = ui.ctx().clone();
         let l = self.loading.as_ref().unwrap();
-        let time = ui.input(|i| i.time) as f32;
+        let time = if super::still() { 0.0 } else { ui.input(|i| i.time) as f32 };
         let avail = ui.available_size();
         ui.vertical_centered(|ui| {
             ui.add_space(((avail.y - 96.0 - 90.0) / 2.0).max(0.0));

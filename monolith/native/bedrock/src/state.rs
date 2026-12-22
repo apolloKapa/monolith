@@ -161,6 +161,8 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub commit_timing_manager_state: CommitTimingManagerState,
     /// the lock screen, idle times, what keeps the screen awake (lock.rs)
     pub extras: crate::lock::Extras<BackendData>,
+    pub shares: crate::share::Shares,
+    pub shortcuts: crate::shortcuts::Shortcuts,
     /// night light: who sets which screen's colours (gamma.rs)
     pub gamma: crate::gamma::GammaState,
 
@@ -852,6 +854,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         let commit_timing_manager_state = CommitTimingManagerState::new::<Self>(&dh);
         let extras = crate::lock::Extras::new(&dh, handle.clone());
         crate::screencopy::init::<BackendData>(&dh);
+        let shares = crate::share::init::<BackendData>(&dh);
         crate::outman::init::<BackendData>(&dh);
         crate::gamma::init::<BackendData>(&dh);
         TextInputManagerState::new::<Self>(&dh);
@@ -932,6 +935,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             fifo_manager_state,
             commit_timing_manager_state,
             extras,
+            shares,
+            shortcuts: Default::default(),
             gamma: Default::default(),
             dnd_icon: None,
             dnd_source: None,
@@ -1701,6 +1706,13 @@ pub trait Backend {
     ) -> Result<Vec<smithay::utils::Rectangle<i32, smithay::utils::Physical>>, String>
     where
         Self: Sized;
+    /// something done with the renderer apps' surfaces are drawn with (share.rs: a shared window)
+    fn gles(
+        state: &mut AnvilState<Self>,
+        f: &mut dyn FnMut(&mut smithay::backend::renderer::gles::GlesRenderer) -> Result<(), String>,
+    ) -> Result<(), String>
+    where
+        Self: Sized;
     /// one window drawn alone, at most `max` across and down: its RGBA pixels and size
     fn capture_window(
         _state: &mut AnvilState<Self>,
@@ -1739,5 +1751,13 @@ pub trait Backend {
         Self: Sized,
     {
         Err("not on this backend".into())
+    }
+    /// HDMI scaling (underscan.rs): each screen's borders read from its file again and set; what
+    /// each has and can take, by name (`can` false: its graphics driver has no such setting)
+    fn underscan(_state: &mut AnvilState<Self>) -> serde_json::Value
+    where
+        Self: Sized,
+    {
+        serde_json::json!({})
     }
 }

@@ -16,15 +16,19 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
 BIN="$BIN_DIR/vessel"
 ENTRY="$DATA/applications/vessel.desktop"
+ICON="$DATA/icons/hicolor/scalable/apps/vessel.svg"
 # (the menu entry's first line: how this install is told from a Vessel of your own; the same
 # words as Monolith's installer writes, install/modules/vessel.sh)
 MARK="# Made by Monolith (Vessel). monolith vessel remove takes it out."
 REMOVE=false
+ONLY_OURS=false
 for a in "$@"; do
     case "$a" in
         # (--default: taken as Strata's installer takes it; Vessel has nothing to be the default of)
         --default) ;;
         --remove | --uninstall) REMOVE=true ;;
+        # (with --remove: Monolith going altogether, which leaves a Vessel of your own as it is)
+        --ours) ONLY_OURS=true ;;
         -h | --help) sed -n '2,10p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "vessel: unknown option $a (--remove)" >&2; exit 2 ;;
     esac
@@ -33,24 +37,104 @@ done
 say() { printf '%s\n' "$*"; }
 [ "$(id -u)" = 0 ] && { say "Run this as yourself, not as root: Vessel goes in your own folders."; exit 1; }
 
+# ---- small tools (Vessel's and Strata's get.sh have the same ones) ----------------------------
+# program_of ENTRY NAME: the program an installed menu entry of ours starts (its "# program:"
+# line; an entry from before there was one: its Exec line), when it's still there
+program_of() {
+    [ -f "$1" ] || return 1
+    p="$(sed -n 's/^# program: //p' "$1" | head -n 1)"
+    [ -n "$p" ] || p="$(sed -n 's/^Exec=\(\/.*\) %[FU]$/\1/p' "$1" | head -n 1)"
+    case "$p" in /*/"$2") [ -f "$p" ] && [ -x "$p" ] && printf '%s\n' "$p" ;; *) return 1 ;; esac
+}
+# a program's path as a menu entry's Exec line wants it: quoted when it has to be, a % written
+# twice, a \ too (GLib can't find a program with a % in its path, so env starts that one)
+desktop_exec() {
+    e=""
+    case "$1" in *%*) case "$1" in *=*) ;; *) e="env " ;; esac ;; esac
+    case "$1" in
+        *[!A-Za-z0-9_@%+=:,./-]*) printf '%s"%s"' "$e" "$(printf '%s' "$1" | sed -e 's/%/%%/g' -e 's/["`$\\]/\\&/g' -e 's/\\/\\\\/g')" ;;
+        *) printf '%s%s' "$e" "$(printf '%s' "$1" | sed 's/%/%%/g')" ;;
+    esac
+}
+# a file of yours where one of ours goes: copied beside it first (back: put back when ours goes)
+keep() {
+    [ -e "$1" ] || return 0
+    k="$1.before-monolith"
+    if [ -e "$k" ]; then
+        cmp -s "$1" "$k" && return 0
+        k="$k.$(date +%Y%m%d%H%M%S)"
+    fi
+    cp -pRP "$1" "$k" && cmp -s "$1" "$k" && return 0
+    rm -f "$k"
+    say "Couldn't make a copy of your $1, so nothing was put in its place."
+    return 1
+}
+back() { if [ -e "$1.before-monolith" ]; then mv -f "$1.before-monolith" "$1" && say "Your own $1 is back."; fi; }
+# mime_drop ID [KEY WAS]: one app (its whole name) out of your lists of what opens what, the others
+# in their order. When it was the one in use for KEY, WAS (what was used before it) takes its place
+# (Monolith's installer has the same in install/modules/edit.sh)
+mime_drop() {
+    for m in "$CONF/mimeapps.list" "$CONF"/*-mimeapps.list; do
+        [ -f "$m" ] && grep -qF -e "$1" "$m" || continue
+        # (a link to one kept elsewhere stays a link)
+        m="$(readlink -f "$m" 2>/dev/null || printf '%s\n' "$m")"
+        if cp -p "$m" "$m.monolith-new" && MD_ID="$1" MD_KEY="${2:-}" MD_WAS="${3:-}" awk '
+            function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+            BEGIN { id = ENVIRON["MD_ID"]; key = ENVIRON["MD_KEY"]; was = ENVIRON["MD_WAS"] }
+            /^[ \t]*\[/ { sec = trim($0); print; next }
+            /^[ \t]*#/ || !index($0, "=") || !index($0, id) { print; next }
+            {
+                p = index($0, "="); n = split(substr($0, p + 1), v, ";")
+                first = ""; hit = 0; new = ";"; count = 0
+                for (i = 1; i <= n; i++) { v[i] = trim(v[i]); if (v[i] != "" && first == "") first = v[i]; if (v[i] == id) hit = 1 }
+                if (!hit) { print; next }
+                if (first == id && !done && key != "" && sec == "[Default Applications]" && trim(substr($0, 1, p - 1)) == key) {
+                    done = 1; m = split(was, w, ";")
+                    for (i = 1; i <= m; i++) { x = trim(w[i]); if (x != "" && x != id && !index(new, ";" x ";")) { new = new x ";"; count++ } }
+                }
+                for (i = 1; i <= n; i++) if (v[i] != "" && v[i] != id && !index(new, ";" v[i] ";")) { new = new v[i] ";"; count++ }
+                if (!count) next
+                new = substr(new, 2)
+                if (count == 1) new = substr(new, 1, length(new) - 1)
+                print substr($0, 1, p) new
+            }' "$m" > "$m.monolith-new" && mv -f "$m.monolith-new" "$m"; then :
+        else rm -f "$m.monolith-new"; say "Couldn't change $m: $1 is still in it."; fi
+    done
+}
+
+# (installed before, by this or by Monolith's installer: that program is the one meant, whatever
+# XDG_BIN_HOME says now. vessel-unfinished: Monolith's installer couldn't make its menu entry)
+UNFINISHED="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/vessel-unfinished"
+OURS=false
+if grep -qsF "$MARK" "$ENTRY"; then
+    OURS=true
+    if p="$(program_of "$ENTRY" vessel)"; then BIN="$p"; BIN_DIR="${p%/*}"; fi
+elif [ -f "$UNFINISHED" ]; then
+    OURS=true
+fi
+
 # ---- taking it out ---------------------------------------------------------------------------
 if [ "$REMOVE" = true ]; then
+    # (a Vessel of your own, or a menu entry you made for it: all of it left as it is)
+    if [ "$OURS" = false ]; then
+        if [ -e "$BIN" ]; then
+            [ "$ONLY_OURS" = false ] || { say "The Vessel in $BIN is your own, so it's left alone."; exit 0; }
+            say "The Vessel in $BIN wasn't put there by this installer (it has no menu entry that says so), so it's left alone. To delete it: rm \"$BIN\""
+            exit 1
+        fi
+        [ "$ONLY_OURS" = true ] || say "Vessel isn't installed."
+        exit 0
+    fi
     # ("open .exe files with Vessel", when it starts this program: it would open nothing now.
     # Out of the menu and of your defaults, so those files open in what else can)
     open="$DATA/applications/vessel-open.desktop"
-    if grep -qsF -e "Exec=$BIN --open" -e "Exec='$BIN' --open" "$open"; then
+    if grep -qsF -e "Exec=$(desktop_exec "$BIN") --open" -e "Exec=$BIN --open" -e "Exec=\"$BIN\" --open" -e "Exec='$BIN' --open" "$open"; then
         rm -f "$open"
-        m="$CONF/mimeapps.list"
-        if grep -qs 'vessel-open\.desktop' "$m"; then
-            awk '{ if (index($0, "vessel-open.desktop")) { gsub(/vessel-open\.desktop;?/, ""); if ($0 ~ /^[^=]*=$/) next } print }' "$m" > "$m.vessel-new" \
-                && mv -f "$m.vessel-new" "$m" || rm -f "$m.vessel-new"
-        fi
+        mime_drop vessel-open.desktop
     fi
-    rm -f "$BIN" "$BIN_DIR/.vessel.new"
-    # (a menu entry that isn't this installer's, a Vessel of your own: left as it is)
-    if [ ! -f "$ENTRY" ] || grep -qsF "$MARK" "$ENTRY"; then
-        rm -f "$ENTRY" "$DATA/icons/hicolor/scalable/apps/vessel.svg"
-    fi
+    rm -f "$BIN" "$BIN_DIR"/.vessel.* "$ENTRY" "$ICON" "$UNFINISHED"
+    # (what was there before Vessel was installed)
+    for f in "$BIN" "$ENTRY" "$ICON"; do back "$f"; done
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true
     say "Vessel is removed. Your library and settings stay in $CONF/vessel, your covers and prefixes in $DATA/vessel."
     exit 0
@@ -72,6 +156,8 @@ fetch() { # url file
 
 put() { # a new build in place, even over a running one (it keeps the old file until it closes)
     mkdir -p "$BIN_DIR"
+    # (a Vessel of your own there, with a menu entry you made: kept, as the entry is below)
+    if [ "$OURS" = false ] && [ -e "$ENTRY" ]; then keep "$BIN" || exit 1; fi
     cp "$1" "$BIN_DIR/.vessel.new" && chmod 755 "$BIN_DIR/.vessel.new" && mv -f "$BIN_DIR/.vessel.new" "$BIN"
 }
 
@@ -113,29 +199,32 @@ if [ "$got" = false ]; then
     git clone -q --depth 1 --filter=blob:none --sparse "https://github.com/$REPO.git" "$TMP/src"
     git -C "$TMP/src" sparse-checkout set monolith/native/vessel
     say "Building Vessel (a few minutes)…"
-    (cd "$TMP/src/monolith/native/vessel" && cargo build --release --locked)
-    put "$TMP/src/monolith/native/vessel/target/release/vessel"
+    # (its own folder for what it builds: cargo's may be set to somewhere else)
+    (cd "$TMP/src/monolith/native/vessel" && CARGO_TARGET_DIR="$TMP/target" cargo build --release --locked)
+    put "$TMP/target/release/vessel"
 fi
 
 # ---- its menu entry and icon -----------------------------------------------------------------
 # (Vessel makes entries of its own as you use it, vessel-open.desktop and a vessel-<id>.desktop
 # for each game's shortcut: other files, left alone)
-mkdir -p "$DATA/applications" "$DATA/icons/hicolor/scalable/apps"
-cat > "$ENTRY" <<EOF
+unfinished() { rm -f "$ENTRY.new" "$ICON.new"; say "Vessel is in $BIN, but its menu entry or icon couldn't be made (in $DATA). Put that right and run this again."; exit 1; }
+mkdir -p "$DATA/applications" "$DATA/icons/hicolor/scalable/apps" || unfinished
+cat > "$ENTRY.new" <<EOF || unfinished
 $MARK
+# program: $BIN
 [Desktop Entry]
 Type=Application
 Name=Vessel
 GenericName=Game launcher
 Comment=Play games and run apps from outside Steam with Proton, Wine or natively
-Exec=$BIN %F
+Exec=$(desktop_exec "$BIN") %F
 Icon=vessel
 Terminal=false
 Categories=Game;
 Keywords=games;launcher;proton;wine;ge-proton;exe;
 StartupWMClass=vessel
 EOF
-cat > "$DATA/icons/hicolor/scalable/apps/vessel.svg" <<'EOF'
+cat > "$ICON.new" <<'EOF' || unfinished
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
@@ -165,6 +254,13 @@ cat > "$DATA/icons/hicolor/scalable/apps/vessel.svg" <<'EOF'
   <path d="M19.2 29.5 A14 14 0 0 1 24.5 25" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round"/>
 </svg>
 EOF
+# (a menu entry or icon of your own there: kept beside it, and back when Vessel is taken out)
+if [ "$OURS" = false ]; then
+    keep "$ENTRY" || unfinished
+    cmp -s "$ICON" "$ICON.new" || keep "$ICON" || unfinished
+fi
+mv -f "$ICON.new" "$ICON" && mv -f "$ENTRY.new" "$ENTRY" || unfinished
+rm -f "$UNFINISHED"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -f "$DATA/icons/hicolor/index.theme" ] && gtk-update-icon-cache -q "$DATA/icons/hicolor" >/dev/null 2>&1 || true
 
@@ -178,4 +274,5 @@ for p in bsdtar:"archives dropped on it (libarchive)" winetricks:"extras in a ga
   ${p%%:*}: ${p#*:}"
 done
 [ -n "$missing" ] && say "Vessel does more with these (from your distro's packages):$missing"
+# (the last line stays "exit 0": `monolith vessel install` tells by it that a download is whole)
 exit 0

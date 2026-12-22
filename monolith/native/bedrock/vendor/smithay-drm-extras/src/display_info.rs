@@ -14,9 +14,8 @@
 //! println!("Manufacturer name: {}", info.make());
 //! ```
 //!
-//! Bedrock: with the `display-info` feature, libdisplay-info reads the EDID (Linux). Without it,
-//! the maker and model are read from the EDID here (FreeBSD: its libdisplay-info is 0.4, which
-//! the 0.3 binding refuses to build against).
+//! Bedrock: built without the `display-info` feature. The maker and model are read from the EDID
+//! here: libdisplay-info's binding takes 0.3 only, while Arch and FreeBSD have 0.4.
 
 use drm::control::{connector, Device as ControlDevice};
 #[cfg(feature = "display-info")]
@@ -63,7 +62,7 @@ impl Info {
             .iter()
             .map(|c| (1..=26).contains(c).then(|| (b'@' + *c as u8) as char))
             .collect();
-        let make = letters.map(|l| maker_name(&l).map(str::to_owned).unwrap_or(l));
+        let make = letters.map(|l| listed(&l).or_else(|| maker_name(&l).map(str::to_owned)).unwrap_or(l));
         // (the model: the "monitor name" descriptor; else the product code, as libdisplay-info does)
         let mut model = None;
         for d in data[54..126].chunks_exact(18) {
@@ -93,6 +92,22 @@ impl Info {
     pub fn model(&self) -> Option<String> {
         self.model.clone()
     }
+}
+
+/// the maker's name in the system's list (hwdata), where that's installed
+#[cfg(not(feature = "display-info"))]
+fn listed(code: &str) -> Option<String> {
+    let list = ["/usr/share/hwdata/pnp.ids", "/usr/local/share/hwdata/pnp.ids"]
+        .iter()
+        .find_map(|f| std::fs::read(f).ok())?;
+    in_list(&String::from_utf8_lossy(&list), code)
+}
+
+/// ("DEL<tab>Dell Inc." a line)
+#[cfg(not(feature = "display-info"))]
+fn in_list(list: &str, code: &str) -> Option<String> {
+    let name = list.lines().find_map(|l| l.strip_prefix(code)?.strip_prefix('\t'))?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// (the names libdisplay-info gives the commonest makers, from the PNP ID list)
@@ -130,7 +145,7 @@ fn maker_name(code: &str) -> Option<&'static str> {
 
 #[cfg(all(test, not(feature = "display-info")))]
 mod tests {
-    use super::Info;
+    use super::{in_list, Info};
 
     #[test]
     fn reads_maker_and_model() {
@@ -149,5 +164,8 @@ mod tests {
         e[75] = 0;
         assert_eq!(Info::parse_edid(&e).unwrap().model().as_deref(), Some("0xA0B1"));
         assert!(Info::parse_edid(&e[..100]).is_err());
+        let list = "DEK\tX\nDEL\tDell Inc.\nDEM\t\n";
+        assert_eq!(in_list(list, "DEL").as_deref(), Some("Dell Inc."));
+        assert!(in_list(list, "DEM").is_none() && in_list(list, "ZZZ").is_none());
     }
 }

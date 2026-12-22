@@ -22,7 +22,7 @@ pub fn missing() -> Option<String> {
     }
     let dirs = ["/var/lib/samba/usershares", "/var/lib/samba/usershare", "/usr/local/samba/var/locks/usershares"];
     if !dirs.iter().any(|d| Path::new(d).is_dir()) {
-        return Some("Samba's shares for users aren't set up: its usershares folder is missing (see “usershare path” in smb.conf).".into());
+        return Some(tr("Samba's shares for users aren't set up: its usershares folder is missing (see “usershare path” in smb.conf).").into());
     }
     None
 }

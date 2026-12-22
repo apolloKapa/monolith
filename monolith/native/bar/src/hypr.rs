@@ -20,7 +20,7 @@ fn dir() -> Option<String> {
 pub fn here() -> bool { dir().is_some() }
 
 /// one request to Hyprland's command socket, its answer
-fn ask(cmd: &str) -> Option<String> {
+pub(crate) fn ask(cmd: &str) -> Option<String> {
     let mut s = UnixStream::connect(format!("{}/.socket.sock", dir()?)).ok()?;
     s.write_all(cmd.as_bytes()).ok()?;
     let mut out = String::new();
@@ -223,6 +223,10 @@ pub fn listen(tx: Sender<Value>) {
     // (events come in bursts: one fresh look at most every 40 ms; while windows are framed, a
     // look every 33 ms, sent only when something in it changed)
     let d = dirty.clone();
+    // (a window opened: its app is looked at again a few times. An X11 app may say its class only
+    // after its window is there (Spotify), and Hyprland has no event for that (#65))
+    let opened = Arc::new(AtomicBool::new(false));
+    let fresh = opened.clone();
     let tx2 = tx.clone();
     std::thread::spawn(move || {
         let mut last = String::new();
@@ -236,8 +240,12 @@ pub fn listen(tx: Sender<Value>) {
         // being focused (Hyprland's events) makes it quick again at once, and a drag is followed
         // within 50 ms of its start)
         let pause = |moved_at: std::time::Instant| { let e = moved_at.elapsed(); Duration::from_millis(if e < Duration::from_secs(2) { 6 } else if e < Duration::from_secs(10) { 16 } else { 50 }) };
+        let mut again: Vec<std::time::Instant> = Vec::new();
         loop {
-            let asked = d.swap(false, Ordering::Relaxed);
+            if fresh.swap(false, Ordering::Relaxed) { let now = std::time::Instant::now(); again = [400, 1500, 5000].map(|ms| now + Duration::from_millis(ms)).to_vec(); }
+            let late = again.first().is_some_and(|t| *t <= std::time::Instant::now());
+            if late { again.remove(0); }
+            let asked = d.swap(false, Ordering::Relaxed) || late;
             if asked { moved_at = std::time::Instant::now(); }
             // (windows framed: only where the windows are, looked at every few ms (one small ask);
             // the whole look when that changed, or now and then. At 33 ms the frames trailed the
@@ -272,6 +280,7 @@ pub fn listen(tx: Sender<Value>) {
                 let Ok(line) = line else { break };
                 let ev = line.split(">>").next().unwrap_or("");
                 // (a config reload forgets what Desktop mode sent at runtime: said, to send it again)
+                if ev == "openwindow" { opened.store(true, Ordering::Relaxed); }
                 if ev == "configreloaded" { let _ = tx.send(json!({ "HyprConfigReloaded": {} })); }
                 if ev == "activelayout" || ev == "configreloaded" { if let Some(e) = layouts_event() { let _ = tx.send(e); } }
                 if matches!(ev, "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindow" | "activewindowv2" | "openwindow"

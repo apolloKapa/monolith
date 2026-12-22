@@ -698,8 +698,7 @@ fn emoji_file() -> Option<String> {
 
 /// Monolith's text font (Settings → Theme → Font), else the system's sans
 fn shell_font() -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    std::fs::read_to_string(format!("{home}/.config/monolith/next.json")).ok()
+    std::fs::read_to_string(crate::settings::path()).ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v["theme"]["font"].as_str().map(String::from))
         .filter(|f| !f.is_empty())
@@ -1065,6 +1064,10 @@ impl Painter {
         Some((want, self.src.iter().flatten().cloned().collect(), self.spare_fonts.keys().cloned().collect()))
     }
 
+    /// no font here has this character (asked for before, and looked for)
+    pub fn lacks(&self, ch: char) -> bool { matches!(self.spare.get(&ch), Some(None)) }
+    /// what the fonts were made for (pictures of text kept go by it)
+    pub fn font_stamp(&self) -> &str { &self.font_key }
     /// a character's font is still being read: what's drawn now lacks it (not to be kept)
     pub fn waiting(&self) -> bool { !self.spare_asked.is_empty() }
     /// `t` has a character whose font is still being read
@@ -1598,8 +1601,7 @@ pub fn look() -> Look {
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
         if at.is_some_and(|t| t.elapsed().as_millis() < 250) { return look; }
-        let path = format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default());
-        let t = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let t = std::fs::metadata(crate::settings::path()).and_then(|m| m.modified()).ok();
         let lean = crate::settings::lean();
         if at.is_none() || t != stamp || lean != look.lean {
             let v = crate::prefs::load();
@@ -2415,6 +2417,8 @@ impl Tween {
     /// sent to `to` over `secs` (0: at once) along `curve`; nothing if it's going there already
     pub fn go(&mut self, to: f32, secs: f32, curve: [f32; 4]) {
         if to == self.to { return; }
+        // (animations off: there at once, however long whoever sends it says)
+        let secs = if animations_on() { secs } else { 0.0 };
         *self = Tween { from: self.now(), to, at: std::time::Instant::now(), secs, curve };
     }
 }
@@ -2643,6 +2647,8 @@ pub fn mix_cols(from: &[u8], canvas: &mut [u8], w: usize, x0: usize, k: u32) {
         }
     }
 }
+/// "No animations" (Settings → Animations) is on
+pub fn still() -> bool { crate::settings::still() }
 /// whether animations are on (Settings → Animations)
 pub fn animations_on() -> bool { anim_prefs().0 }
 

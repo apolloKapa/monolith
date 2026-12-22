@@ -164,7 +164,7 @@ mod tests {
     fn pass(ctx: &Context, p: &mut Pops, t: f64, open: bool, pace: f32) -> usize {
         let input = egui::RawInput { time: Some(t), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
         let mut drawn = 0;
-        let _ = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             if open {
                 egui::Area::new(Id::unique("a-menu")).order(Order::Foreground).fixed_pos(egui::pos2(50.0, 50.0)).show(&ctx, |ui| {
@@ -175,6 +175,8 @@ mod tests {
             p.frame(&ctx, pace);
             drawn = p.gone.iter().map(|g| ctx.graphics(|gr| gr.get(g.layer).map_or(0, |l| l.all_entries().len()))).sum();
         });
+        // (no screen here to give the letters' pictures to: epaint panics on ones dropped unseen)
+        out.textures_delta.clear();
         drawn
     }
 

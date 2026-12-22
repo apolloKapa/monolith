@@ -20,6 +20,8 @@ fn bases() -> Vec<String> {
 
 /// the icon theme in use: GNOME's setting (GTK apps), else qt6ct's, else hicolor
 pub fn current() -> String {
+    // (a profile's picture is drawn with no desktop to ask: it's told)
+    if crate::settings::rehearsing() { return std::env::var("MONOLITH_ICON_THEME").ok().filter(|t| !t.is_empty()).unwrap_or_else(|| "hicolor".into()); }
     let gs = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "icon-theme"]).output().ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_matches('\'').to_string()).filter(|s| !s.is_empty());
     gs.or_else(|| {

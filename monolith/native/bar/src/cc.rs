@@ -20,7 +20,7 @@ pub const H: u32 = 636;
 
 /// its height on a tab (the shell's page grows and shrinks with what's on it)
 pub fn height(tab: usize) -> u32 {
-    match tab { 8 => (NAV_Y + crate::toolspage::H + 10.0) as u32, 7 => (NAV_Y + crate::wellpage::H + 10.0) as u32, 4 => (NAV_Y + 490.0 + 10.0) as u32, _ => H }
+    match tab { 8 => (NAV_Y + crate::toolspage::H + 10.0) as u32, 7 => (NAV_Y + crate::wellpage::H + 10.0) as u32, 4 if crate::calpage::orbit_on() => H, 4 => (NAV_Y + 490.0 + 10.0) as u32, _ => H }
 }
 
 /// what the Overview and Monitor tabs show
@@ -39,11 +39,13 @@ pub struct Extra<'a> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Tile(usize), Level(usize), LevelIcon(usize), Tab(usize), Prev, Play, Next, Expand, Power(usize), Avatar, Calendar,
     GameMode, GameSetting(usize), Kill, Lact, Steam, MonthPrev, MonthNext,
+    /// the Calendar page (#78): back to today, its look (Orbit: true), a day of the 42
+    MonthToday, CalLook(bool), CalDay(usize),
     /// Gaming (#61): a recent game's Play, a power profile picked
     Game(usize), Profile(usize) }
 
 /// a page's width (the shell's hub pages each have theirs; Gaming is a tab like the first three (#61)): 4 Calendar
-pub fn width(tab: usize) -> u32 { match tab { 8 => (crate::toolspage::W + 2.0 * PAD) as u32 + 1, 7 => (crate::wellpage::W + 2.0 * PAD) as u32 + 1, 4 => (780.0 + 2.0 * PAD) as u32 + 1, 5 => crate::netpage::W, 6 => crate::mediapage::W, _ => W } }
+pub fn width(tab: usize) -> u32 { match tab { 8 => (crate::toolspage::W + 2.0 * PAD) as u32 + 1, 7 => (crate::wellpage::W + 2.0 * PAD) as u32 + 1, 4 if crate::calpage::orbit_on() => W, 4 => (780.0 + 2.0 * PAD) as u32 + 1, 5 => crate::netpage::W, 6 => crate::mediapage::W, _ => W } }
 
 /// the Media page's height (with a song, or not)
 pub fn media_height(playing: bool) -> u32 { (NAV_Y + crate::mediapage::page_h(playing) + 10.0).ceil() as u32 }
@@ -82,7 +84,7 @@ pub struct View<'a> {
     pub hold: Option<(usize, f32)>,
     pub hint: Option<usize>,
     /// the Calendar page's month (0: this one)
-    pub month: i32,
+    pub cal: &'a std::cell::RefCell<crate::calpage::Cal>,
     /// the Network page: its data, state, where its controls went, the one hovered
     /// the Media page: what it shows, where its controls went
     pub media: Option<(crate::mediapage::View<'a>, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::mediapage::Hit)>>)>,
@@ -272,7 +274,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     if v.tab == 7 {
         if let Some((d, back, names, hov, wh)) = &v.well {
-            let name = |id: &str| names.iter().find(|(k, _)| k.eq_ignore_ascii_case(id) || k.to_lowercase().ends_with(&format!(".{}", id.to_lowercase()))).map(|(_, n)| n.clone()).unwrap_or_else(|| pretty_id(id));
+            let name = |id: &str| names.iter().find(|(k, _)| k.eq_ignore_ascii_case(&crate::appmatch::home(id))).map(|(_, n)| n.clone()).unwrap_or_else(|| pretty_id(id));
             *wh.borrow_mut() = crate::wellpage::draw(p, pm, y0 + NAV_Y, s, wf, d, *back, &name, *hov);
         }
         page_in(pm, &head_bg, y0 + NAV_Y, s, pg_k);
@@ -350,7 +352,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     if v.tab == 4 {
         let bg = if pg_moving { pm.data_mut().to_vec() } else { Vec::new() };
-        calendar(p, pm, y0 + NAV_Y, s, wf - 2.0 * PAD, v, &mut hits);
+        // (its look, at the title's other end (#78))
+        let t0 = (crate::draw::pad_in(16.0, wf, hf, PAD) + 8.0).max(19.0);
+        let left = crate::calpage::switch(p, pm, wf - t0, y0 + t0 + 16.0, s, v, &mut hits);
+        let opening = progress < 0.999 || v.motion.borrow().instant;
+        if pg_moving || opening { v.cal.borrow_mut().apart = false; }
+        if crate::calpage::orbit_on() {
+            let hx = t0 + 38.0 + p.width_k(name, 18.0 * s, 0) / s + 22.0;
+            crate::calpage::orbit(p, pm, (wf, hf, y0 + NAV_Y), hx, y0 + t0 + 16.0, left, s, v, opening, &mut hits);
+        } else { calendar(p, pm, y0 + NAV_Y, s, wf - 2.0 * PAD, v, opening, &mut hits); }
         page_in(pm, &bg, y0 + NAV_Y, s, pg_k);
         if progress < 0.999 {
             let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
@@ -757,7 +767,7 @@ fn head_row(p: &mut Painter, pm: &mut PixmapMut, v: &View, s: f32, y0: f32, wf: 
     Painter::pill(pm, (tx - 20.0) * s, (ty + 8.0) * s, s.max(1.0), (th - 16.0) * s, 0.0, p.colors.hair);
     // the time and the date on a line, how long it's been up under them
     let ((hh, mm, _), _, _) = crate::stats::clock_parts();
-    let time = clock_text(hh, mm);
+    let time = crate::clockfmt::hm(hh, mm);
     let r = tx - 38.0;
     let time_w = tnum_w(p, &time, 25.0 * s, 0) / s;
     let date_w = p.width_k(v.date, 12.0 * s, 0) / s;
@@ -796,13 +806,6 @@ fn head_row(p: &mut Painter, pm: &mut PixmapMut, v: &View, s: f32, y0: f32, wf: 
     let px = fit_px_k(p, &greet, 22.0, room, s, 5).max(16.0);
     let greet = p.fit(&greet, px * s, 5, room * s);
     p.text_k(pm, &greet, gx * s, (y0 + 57.0) * s, px * s, text, 5);
-}
-
-/// the time as the bar's clock has it: 24-hour, or 12-hour with AM / PM (Settings → Bar → Clock)
-fn clock_text(hh: u32, mm: u32) -> String {
-    if crate::settings::current()["bar"]["clock"]["hour12"].as_bool() == Some(true) {
-        format!("{}:{mm:02} {}", if hh % 12 == 0 { 12 } else { hh % 12 }, if hh < 12 { "AM" } else { "PM" })
-    } else { format!("{hh:02}:{mm:02}") }
 }
 
 /// small words in capitals a little apart (device units, as text_k): a card's or a figure's heading
@@ -1099,7 +1102,7 @@ pub fn slider(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f3
 
 /// a small heading in capitals, a little apart (a card's, a column's, a figure's)
 #[allow(clippy::too_many_arguments)]
-fn caps(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, room: f32, s: f32, col: Color) {
+pub fn caps(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, room: f32, s: f32, col: Color) {
     let t = crate::i18n::tr(t).to_uppercase();
     // (a long word a little smaller first, then cut)
     let w = spaced_w(p, &t, 9.5 * s, 0) / s;
@@ -1262,13 +1265,13 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: 
     let down: std::collections::VecDeque<f32> = m.net.iter().map(|r| r.0 / top).collect();
     spark_line(pm, &down, x + 160.0, y + 64.0, rx - x - 160.0, 125.0, secondary, s);
     hair(p, pm, lx, y + 202.0, rx - lx, s);
-    let ping = match e.pings.last().copied() { None => "…".to_string(), Some(v) if v < 0.0 => crate::i18n::tr("Offline").to_string(), Some(v) => format!("{} ms", v.round()) };
+    let ping = match e.pings.last().copied() { _ if crate::net::off() => crate::i18n::tr("Off").to_string(), None => "…".to_string(), Some(v) if v < 0.0 => crate::i18n::tr("Offline").to_string(), Some(v) => format!("{} ms", v.round()) };
     foot(p, pm, lx, y + 202.0, 92.0, s, &[("Received", if m.total.0 > 0 { bytes(m.total.0) } else { "—".into() }), ("Sent", if m.total.1 > 0 { bytes(m.total.1) } else { "—".into() }), ("Latency", ping)]);
     // the weather: now, then the next hours as five chips
     let (x, y, w, h) = (648.0, y0 + 90.0, 393.0, 166.0);
     panel(p, pm, x, y, w, h, s);
     let ((hh, mm, _), _, _) = crate::stats::clock_parts();
-    let note = e.weather.map(|w| w.city.clone()).filter(|c| !c.is_empty()).map_or(clock_text(hh, mm), |c| format!("{c} · {}", clock_text(hh, mm)));
+    let note = e.weather.map(|w| w.city.clone()).filter(|c| !c.is_empty()).map_or(crate::clockfmt::hm(hh, mm), |c| format!("{c} · {}", crate::clockfmt::hm(hh, mm)));
     let lx = head(p, pm, (x, y, w, h), s, "Weather", &note, 21.0);
     let rx = x + w - (lx - x);
     match e.weather {
@@ -1294,7 +1297,7 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: 
             let cw = (rx - lx - 4.0 * gap) / 5.0;
             let (cy, ch) = (y + 91.0, 61.0);
             let mut chips: Vec<(String, u32, f32)> = vec![(crate::i18n::tr("Now").to_string(), wt.code, wt.temp)];
-            chips.extend(wt.hours.iter().enumerate().filter(|(i, _)| i % 2 == 0).skip(1).take(4).map(|(_, h)| (h.0.clone(), h.2, h.1)));
+            chips.extend(wt.hours.iter().enumerate().filter(|(i, _)| i % 2 == 0).skip(1).take(4).map(|(_, h)| (crate::clockfmt::kept_hour(&h.0), h.2, h.1)));
             for (k, (label, code, temp)) in chips.iter().enumerate() {
                 let cx = lx + k as f32 * (cw + gap);
                 if k == 0 { crate::draw::capped(crate::draw::theme_corner(ch, 4.0) * s, || Painter::pill(pm, cx * s, cy * s, cw * s, ch * s, 10.0 * s, high)); }
@@ -1307,7 +1310,7 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: 
                 tnum(p, pm, &t, (cx + (cw - tw) / 2.0) * s, (cy + 48.0) * s, 12.0 * s, text, 0);
             }
         }
-        None => { p.text_k(pm, "Getting the weather…", lx * s, (y + 60.0) * s, 13.0 * s, sub, 0); }
+        None => { p.text_k(pm, if crate::net::off() { crate::net::OFF } else { "Getting the weather…" }, lx * s, (y + 60.0) * s, 13.0 * s, sub, 0); }
     }
     // this session: how long it's been up, this computer, the battery and the disks
     let (x, y, w, h) = (648.0, y0 + 270.0, 393.0, 348.0);
@@ -1326,7 +1329,7 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: 
             let now = libc::time(std::ptr::null_mut()) - t as libc::time_t;
             let mut tm: libc::tm = std::mem::zeroed();
             libc::localtime_r(&now, &mut tm);
-            clock_text(tm.tm_hour as u32, tm.tm_min as u32)
+            crate::clockfmt::hm(tm.tm_hour as u32, tm.tm_min as u32)
         };
         let l = format!("{} · {}", v.date, crate::i18n::trf("Up since {}", &[&boot]));
         let l = p.fit(&l, 11.0 * s, 0, iw * s);
@@ -1382,7 +1385,7 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: 
 /// same "T" went to the translator for Tuesday and Thursday, "S" for Saturday and Sunday, and a
 /// language can't tell them apart from that (#333)). The short names' first letters when they're
 /// all different, else their last ones (Chinese: 一 … 日), else the short names
-fn day_heads() -> [String; 7] {
+pub fn day_heads() -> [String; 7] {
     const SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     let short: Vec<String> = SHORT.iter().map(|d| crate::i18n::tr(d).to_string()).collect();
     if short.iter().zip(SHORT).all(|(a, b)| a == b) { return ["M", "T", "W", "T", "F", "S", "S"].map(String::from); }
@@ -1396,7 +1399,7 @@ fn day_heads() -> [String; 7] {
 }
 
 /// a head's size: `px`, smaller when it's wider than `room` (logical)
-fn fit_px(p: &mut Painter, t: &str, px: f32, room: f32, s: f32) -> f32 { fit_px_k(p, t, px, room, s, 0) }
+pub fn fit_px(p: &mut Painter, t: &str, px: f32, room: f32, s: f32) -> f32 { fit_px_k(p, t, px, room, s, 0) }
 fn fit_px_k(p: &mut Painter, t: &str, px: f32, room: f32, s: f32, k: u8) -> f32 {
     let w = p.width_k(t, px * s, k) / s;
     if w <= room || w <= 0.0 { px } else { (px * room / w).max(6.0) }
@@ -1595,7 +1598,7 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View) {
     spark_line(pm, &down, lx, gy, iw, gh, secondary, s);
     spark_plain(pm, &up, lx, gy, iw, gh, faint, s);
     hair(p, pm, lx, y + 222.0, iw, s);
-    let ping = match e.pings.last().copied() { None => "…".to_string(), Some(v) if v < 0.0 => crate::i18n::tr("Offline").to_string(), Some(v) => format!("{} ms", v.round()) };
+    let ping = match e.pings.last().copied() { _ if crate::net::off() => crate::i18n::tr("Off").to_string(), None => "…".to_string(), Some(v) if v < 0.0 => crate::i18n::tr("Offline").to_string(), Some(v) => format!("{} ms", v.round()) };
     foot(p, pm, lx, y + 222.0, iw / 3.0, s, &[("Received", if m.total.0 > 0 { bytes(m.total.0) } else { "—".into() }), ("Sent", if m.total.1 > 0 { bytes(m.total.1) } else { "—".into() }), ("Latency", ping)]);
     // the busiest processes: the threads and their states, then a row each by CPU
     let (x, y, w, h) = (648.0, y0 + 90.0, 393.0, 527.0);
@@ -1922,7 +1925,7 @@ pub fn disks() -> Vec<(String, u64, u64)> {
 pub fn ping() -> f32 {
     // (its words in English: "time=" is "tiempo=" in Spanish, and the card said Offline on any
     // system in another language (#51))
-    crate::reap::plain_words(&mut std::process::Command::new("ping")).args(["-c1", "-W2", "1.1.1.1"]).output().ok()
+    crate::reap::plain_words(&mut crate::net::program("ping")).args(["-c1", "-W2", "1.1.1.1"]).output().ok()
         .and_then(|o| String::from_utf8_lossy(&o.stdout).split("time=").nth(1).and_then(|t| t.split_whitespace().next()?.parse::<f32>().ok())).unwrap_or(-1.0)
 }
 
@@ -2280,128 +2283,41 @@ fn spark_line(pm: &mut PixmapMut, vals: &std::collections::VecDeque<f32>, x: f32
 
 // ── the Calendar page ──
 
-/// the days on a month's page: 42 from the Monday on or before its 1st (y, m 0-11, d), and its name
-fn month_cells(offset: i32) -> (Vec<(i32, i32, i32)>, String, (i32, i32, i32)) {
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let (ty, tm, td) = unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        (tm.tm_year + 1900, tm.tm_mon, tm.tm_mday)
-    };
-    let mi = ty * 12 + tm + offset;
-    let (y, m) = (mi.div_euclid(12), mi.rem_euclid(12));
-    let dim = |y: i32, m: i32| { let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m as usize] };
-    // (the 1st's weekday, Monday 0: Zeller's way)
-    let (yy, mm) = if m < 2 { (y - 1, m + 13) } else { (y, m + 1) };
-    let h = (1 + 13 * (mm + 1) / 5 + yy + yy / 4 - yy / 100 + yy / 400) % 7; // 0 Saturday
-    let start = (h + 5) % 7;
-    let mut out = Vec::new();
-    for i in 0..42 {
-        let mut d = 1 - start + i;
-        let (mut cy, mut cm) = (y, m);
-        if d < 1 { cm -= 1; if cm < 0 { cm = 11; cy -= 1; } d += dim(cy, cm); }
-        else if d > dim(y, m) { d -= dim(y, m); cm += 1; if cm > 11 { cm = 0; cy += 1; } }
-        out.push((cy, cm, d));
-    }
-    (out, format!("{} {y}", crate::i18n::tr(MONTHS[m as usize])), (ty, tm, td))
-}
-
-fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &View, opening: bool, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     let text = p.colors.text;
-    let accent = p.colors.accent;
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
-    let faint = alpha(text, 0.45);
     let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
-    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
-    let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
     let x0 = PAD;
     // the time and how far the day and the year are
     Painter::pill(pm, x0 * s, top * s, 300.0 * s, 330.0 * s, 20.0 * s, container);
-    let (hms, _, _) = crate::stats::clock_parts();
-    let (cells, title, today) = month_cells(v.month);
-    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let (wday, yday) = unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        (tm.tm_wday as usize, tm.tm_yday as u32 + 1)
-    };
     // (each card's content in from its corners as far as they need: Roundness)
     let lp = crate::draw::pad_in(20.0, 300.0, 330.0, 20.0);
-    let (cx, mut cy) = (x0 + lp, top + lp);
-    p.text_k(pm, crate::i18n::tr(DAYS[wday]), cx * s, (cy + 8.5) * s, 13.0 * s, sub, 0);
-    cy += 17.0 + 2.0;
-    // (12-hour when the bar's clock is: "8:33" with a small PM after it)
-    let h12 = crate::settings::current()["bar"]["clock"]["hour12"].as_bool().unwrap_or(false);
-    if h12 {
-        let t = format!("{}:{:02}", if hms.0 % 12 == 0 { 12 } else { hms.0 % 12 }, hms.1);
-        // (its digits fade as they change, the menu drawn each frame meanwhile)
-        crate::digitfade::scoped(Some(crate::digitfade::HUB), || crate::digitfade::text_k(p, pm, 0, &t, (cx - 2.0) * s, (cy + 42.0) * s, 64.0 * s, text, 0));
-        let tw = p.width_k(&t, 64.0 * s, 0) / s;
-        // (sitting low, on the line of the big digits)
-        p.text_k(pm, if hms.0 < 12 { "AM" } else { "PM" }, (cx - 2.0 + tw + 8.0) * s, (cy + 58.0) * s, 20.0 * s, sub, 0);
-    } else {
-        crate::digitfade::scoped(Some(crate::digitfade::HUB), || crate::digitfade::text_k(p, pm, 1, &format!("{:02}:{:02}", hms.0, hms.1), (cx - 2.0) * s, (cy + 42.0) * s, 64.0 * s, text, 0));
-    }
-    if crate::digitfade::moving() { v.motion.borrow_mut().moving = true; }
-    cy += 84.0 + 2.0;
-    p.text_k(pm, &format!("{} {} {}", today.2, crate::i18n::tr(MONTHS[today.1 as usize]), today.0), cx * s, (cy + 10.5) * s, 16.0 * s, text, 0);
-    let leap = (today.0 % 4 == 0 && today.0 % 100 != 0) || today.0 % 400 == 0;
-    let ydays = if leap { 366 } else { 365 };
-    let dayf = (hms.0 * 3600 + hms.1 * 60 + hms.2) as f32 / 86400.0;
-    let bars = [("Day", dayf, format!("{}%", (dayf * 100.0).round())), ("Year", yday as f32 / ydays as f32, format!("{yday} / {ydays}"))];
-    let mut by = top + 330.0 - lp - 2.0 * (6.0 + 14.5 + 4.0 + 6.0) - 6.0;
-    let iw = 300.0 - 2.0 * lp;
-    for (label, val, note) in bars.iter() {
-        by += 6.0 + 2.0;
-        p.text_k(pm, label, cx * s, (by + 7.0) * s, 11.0 * s, sub, 0);
-        let nw = p.width_k(note, 11.0 * s, 0) / s;
-        p.text_k(pm, note, (cx + iw - nw) * s, (by + 7.0) * s, 11.0 * s, sub, 0);
-        by += 14.5 + 4.0;
-        Painter::pill(pm, cx * s, by * s, iw * s, 6.0 * s, 3.0 * s, control);
-        Painter::pill(pm, cx * s, by * s, (iw * val).max(1.0) * s, 6.0 * s, 3.0 * s, accent);
-        by += 6.0;
-    }
+    let (cx, cy) = (x0 + lp, top + lp);
+    let (day, date) = crate::calpage::today_words();
+    p.text_k(pm, day, cx * s, (cy + 8.5) * s, 13.0 * s, sub, 0);
+    crate::calpage::clock(p, pm, cx, cy + 19.0 + 42.0, s, v);
+    p.text_k(pm, &date, cx * s, (cy + 19.0 + 86.0 + 10.5) * s, 16.0 * s, text, 0);
+    crate::calpage::bars(p, pm, cx, top + 330.0 - lp - 67.0, 300.0 - 2.0 * lp, s, 1.0);
     // the month
-    let mx = x0 + 300.0 + 12.0;
-    let mw = pw - 312.0;
-    Painter::pill(pm, mx * s, top * s, mw * s, 330.0 * s, 20.0 * s, container);
-    let mp = crate::draw::pad_in(20.0, mw, 330.0, 14.0);
-    let (ix, iy, iw) = (mx + mp, top + mp, mw - 2.0 * mp);
-    p.text_k(pm, &title, (ix + 6.0) * s, (iy + 17.0) * s, 16.0 * s, text, 5);
-    for (k, (ic, hit)) in [("chevron_left", Hit::MonthPrev), ("chevron_right", Hit::MonthNext)].iter().enumerate() {
-        let bx = ix + iw - 72.0 + k as f32 * 38.0;
-        Painter::pill(pm, bx * s, iy * s, 34.0 * s, 34.0 * s, 10.0 * s, if v.hover == Some(*hit) { control } else { high });
-        glyph(p, pm, ic, bx + 17.0, iy + 17.0, 20.0, text, s);
-        hits.push((bx, iy, 34.0, 34.0, *hit));
-    }
-    let gy = iy + 34.0 + 6.0;
-    let gh = 330.0 - 2.0 * mp - 34.0 - 6.0;
-    let cw = (iw - 12.0) / 7.0;
-    let head = 14.5;
-    let rh = (gh - head - 6.0 * 2.0) / 6.0;
-    for (i, l) in day_heads().iter().enumerate() {
-        let px = fit_px(p, l, 11.0, cw - 2.0, s);
-        let lw = p.width_k(l, px * s, 0) / s;
-        p.text_k(pm, l, (ix + i as f32 * (cw + 2.0) + (cw - lw) / 2.0) * s, (gy + head / 2.0) * s, px * s, sub, 0);
-    }
-    for (i, (y, m, d)) in cells.iter().enumerate() {
-        let (c, r) = (i % 7, i / 7);
-        let (x, yy) = (ix + c as f32 * (cw + 2.0), gy + head + 2.0 + r as f32 * (rh + 2.0));
-        let is_today = (*y, *m, *d) == today;
-        let in_month = *m == cells[15].1;
-        if is_today { Painter::pill(pm, x * s, yy * s, cw * s, rh * s, (rh / 2.0).min(12.0) * s, accent); }
-        let t = d.to_string();
-        let tw = p.width_k(&t, 13.0 * s, if is_today { 5 } else { 0 }) / s;
-        p.text_k(pm, &t, (x + (cw - tw) / 2.0) * s, (yy + rh / 2.0) * s, 13.0 * s, if is_today { p.colors.m("on_primary", (0, 0, 0), 1.0) } else if in_month { text } else { faint }, if is_today { 5 } else { 0 });
-    }
+    let month = (x0 + 300.0 + 12.0, top, pw - 312.0, 330.0);
+    crate::calpage::grid(p, pm, month, s, v, opening, hits);
+    weather(p, pm, top, s, pw, v);
+    crate::calpage::grid_tip(p, pm, (x0, top, pw, 490.0), month, s, v);
+}
+
+/// the grid page's weather, along its bottom
+fn weather(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &View) {
+    let text = p.colors.text;
+    let accent = p.colors.accent;
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
+    let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+    let x0 = PAD;
     // the weather: now, the next hours, the next days
     let wy = top + 330.0 + 10.0;
     Painter::pill(pm, x0 * s, wy * s, pw * s, 150.0 * s, 20.0 * s, container);
     let Some(w) = v.extra.weather else {
-        let t = "Getting the weather…";
+        let t = if crate::net::off() { crate::net::OFF } else { "Getting the weather…" };
         let tw = p.width_k(t, 13.0 * s, 0) / s;
         p.text_k(pm, t, (x0 + (pw - tw) / 2.0) * s, (wy + 75.0) * s, 13.0 * s, sub, 0);
         return;
@@ -2426,8 +2342,10 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
         let col_h = 13.0 + 4.0 + 22.0 + 4.0 + 17.0 + if rain > 0 { 4.0 + 13.0 } else { 0.0 };
         let mut yy = y + (112.0 - col_h) / 2.0;
         let mid_x = x + 27.0;
-        let tw = p.width_k(&h.0, 10.0 * s, 0) / s;
-        p.text_k(pm, &h.0, (mid_x - tw / 2.0) * s, (yy + 6.5) * s, 10.0 * s, sub, 0);
+        // (12-hour when the clock is (#72))
+        let at = crate::clockfmt::kept_hour(&h.0);
+        let tw = p.width_k(&at, 10.0 * s, 0) / s;
+        p.text_k(pm, &at, (mid_x - tw / 2.0) * s, (yy + 6.5) * s, 10.0 * s, sub, 0);
         yy += 13.0 + 4.0;
         glyph(p, pm, crate::desk::weather_icon(h.2, true), mid_x, yy + 11.0, 22.0, text, s);
         yy += 22.0 + 4.0;
@@ -2589,7 +2507,7 @@ mod look_tests {
             motion.borrow_mut().instant = true;
             let extra = super::Extra { weather: Some(&w), clips: &clips, info: &info, stats: Some(&st), disks: &disks, pings: &pings };
             let v = super::View { motion: &motion, pressed: None, data: &data, dnd: false, hover: None, drag: None, brightness: 0.25, avatar: None, user: "user", date: "Friday 18 December",
-                uptime: "5 h 18 min", layout: "", tab, extra, gaming: &gaming, awake: true, night: false, recording: if tab == 0 { Some(64) } else { None }, hold: None, hint: None, month: 0,
+                uptime: "5 h 18 min", layout: "", tab, extra, gaming: &gaming, awake: true, night: false, recording: if tab == 0 { Some(64) } else { None }, hold: None, hint: None, cal: &std::cell::RefCell::new(crate::calpage::Cal::off()),
                 media: None, tools: None, well: None, net: None };
             let (w_, h_) = (((super::width(tab) as f32) * s) as u32, ((super::height(tab) as f32) * s) as u32);
             let mut buf = vec![0u8; (w_ * h_ * 4) as usize];

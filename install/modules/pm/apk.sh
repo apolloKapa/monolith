@@ -39,13 +39,6 @@ while read -r _name _rest; do
 done < <(sed -e 's/#.*//' "$APK_MAP_FILE" | awk 'NF>1{n=$1; $1=""; sub(/^ /,""); print n, $0}')
 unset _name _rest
 
-# Alpine, or a distro made from it (postmarketOS); Chimera
-pm_supports_os() {
-    local f="${OS_RELEASE:-/etc/os-release}"
-    [ "$APK_CHIMERA" = true ] && return 0
-    grep -qsE '^ID(_LIKE)?="?[^"]*\b(alpine|postmarketos)\b' "$f" || command -v apk &>/dev/null
-}
-
 # (Chimera: GNU sed as sed, first on the PATH; the monolith command puts that folder first too)
 apk_gnubin() {
     [ "$APK_CHIMERA" = true ] || return 0
@@ -54,9 +47,20 @@ apk_gnubin() {
     case ":$PATH:" in *":$APK_GNUBIN:"*) ;; *) export PATH="$APK_GNUBIN:$PATH" ;; esac
 }
 
+# the system's own sudo, not the stand-in below: that one is on the PATH from an earlier run, or
+# since this file was read
+apk_real_sudo() {
+    local dir IFS=:
+    for dir in $PATH; do
+        [ "$dir" != "$APK_GNUBIN" ] && [ -x "$dir/sudo" ] && [ ! "$dir/sudo" -ef "$APK_GNUBIN/sudo" ] && return 0
+    done
+    return 1
+}
+
 # root through doas when there's no sudo: sudo's words carried over (-n kept; -v is a check)
 apk_root_shim() {
-    command -v sudo >/dev/null 2>&1 && [ "$(command -v sudo)" != "$APK_GNUBIN/sudo" ] && return 0
+    # (sudo installed since: the stand-in goes)
+    apk_real_sudo && { [ ! -e "$APK_GNUBIN/sudo" ] || rm -f "${APK_GNUBIN:?}/sudo"; return 0; }
     command -v doas >/dev/null 2>&1 || return 0
     mkdir -p "$APK_GNUBIN"
     cat > "$APK_GNUBIN/sudo" <<'SH'
@@ -81,12 +85,25 @@ SH
     case ":$PATH:" in *":$APK_GNUBIN:"*) ;; *) export PATH="$APK_GNUBIN:$PATH" ;; esac
 }
 
+# doas lets you in? By its own reading of its rules (doas -C, no password), when they can be read
+apk_doas_ready() {
+    command -v doas >/dev/null 2>&1 || return 1
+    doas -n true >/dev/null 2>&1 && return 0
+    local f unread=false
+    for f in /etc/doas.conf /etc/doas.d/*.conf; do
+        [ -f "$f" ] || continue
+        case "$(doas -C "$f" true 2>/dev/null)" in permit*) return 0 ;; deny) ;; *) unread=true ;; esac
+    done
+    # (rules only root can read: set up, then. Chimera's let the wheel group in)
+    [ "$unread" = true ] || return 1
+    [ "$APK_CHIMERA" != true ] || id -Gn | tr ' ' '\n' | grep -qx wheel
+}
+
 # neither sudo nor doas set up: nothing can be installed
 apk_need_root() {
     [ "$(id -u)" -eq 0 ] && return 0
-    command -v sudo >/dev/null 2>&1 && return 0
-    command -v doas >/dev/null 2>&1 && { [ -f /etc/doas.conf ] || [ -d /etc/doas.d ]; } \
-        && { [ "$APK_CHIMERA" != true ] || id -Gn | tr ' ' '\n' | grep -qx wheel; } && return 0
+    apk_real_sudo && return 0
+    apk_doas_ready && return 0
     printf '\n\e[31m[ ERROR ]\e[0m Monolith installs its packages with sudo or doas, and neither is set up here.\n' >&2
     if [ "$APK_CHIMERA" = true ]; then
         printf 'Chimera lets the wheel group use doas: as root (su -), run:  usermod -a -G wheel %s\n' "$(id -un)" >&2
@@ -197,31 +214,77 @@ apk_install() {
     return $rc
 }
 
+# apk's lists of what the repositories have, fetched again; its own error shown when that fails
+apk_update() {
+    local out
+    out="$(sudo apk update 2>&1)" && return 0
+    printf '%s\n' "$out" | tail -n 5
+    return 1
+}
+
 pm_prepare_repos() {
     apk_need_root
     apk_root_shim
     # (Chimera: its user repository too, where niri, librewolf and more are; a package turns it on)
     if [ "$APK_CHIMERA" = true ]; then
-        apk_pkg_installed chimera-repo-user || sudo apk add chimera-repo-user >/dev/null 2>&1 || true
-        sudo apk update >/dev/null 2>&1 || true
+        local why=""
+        # (its package comes from main, whose list a fresh system may not have yet)
+        apk_pkg_installed chimera-repo-user || sudo apk add chimera-repo-user >/dev/null 2>&1 \
+            || { apk_update; sudo apk add chimera-repo-user; } || why="chimera-repo-user couldn't be installed"
+        apk_update || [ -n "$why" ] || why="its package list couldn't be downloaded (apk update)"
+        # (niri is only there: the way to see it's really on)
+        [ -n "$why" ] || apk_available niri || why="its packages aren't found"
+        APK_AVAIL=()
         apk_gnubin
+        [ -n "$why" ] && install_warn "$(T "Chimera's user repository couldn't be turned on: {}. niri, SwayFX, LibreWolf and more come from it and can't be installed without it." "$why")"
         return 0
     fi
-    # (the community repository: most of what Monolith wants is there. setup-alpine leaves it
-    # commented out unless asked; it's the one next to main, same version)
-    local f=/etc/apk/repositories main
-    if [ -f "$f" ] && ! grep -qE '^[^#]*/community/?$' "$f"; then
-        main=$(grep -E '^[^#]*/main/?$' "$f" | head -n 1)
-        if [ -n "$main" ]; then
-            echo -e "\e[36m[ INFO ]\e[0m turning on Alpine's community repository"
-            if grep -qE "^#[[:space:]]*${main%/main*}/community/?$" "$f"; then
-                sudo sed -i -E "s|^#[[:space:]]*(${main%/main*}/community/?)$|\1|" "$f"
-            else
-                echo "${main%/main*}/community" | sudo tee -a "$f" >/dev/null
-            fi
-        fi
+    apk_community_on
+    apk_update || install_warn "The package lists couldn't be downloaded (apk update), so some packages may not be found. apk's own error is above, or in the install log."
+}
+
+# every repository apk reads, a line each, as "address/name": /etc/apk/repositories, and the folders
+# of .list files apk 3 has too, where a line can be an address and then its repositories' names
+# ("https://…/v3.23 main community"). A line with an @tag isn't one: it's only for packages asked for
+# by that tag
+apk_repo_lines() {
+    local files=() x
+    for x in /etc/apk/repositories /etc/apk/repositories.d/*.list /usr/lib/apk/repositories.d/*.list; do [ -f "$x" ] && files+=("$x"); done
+    [ ${#files[@]} -gt 0 ] || return 0
+    cat "${files[@]}" | awk '/^[[:space:]]*(#|@|set[[:space:]]|$)/ {next}
+        { i = 1; if ($1 ~ /^(ndx|v2|v3)$/) i = 2; u = $i; sub(/\/+$/, "", u)
+          if (i == NF) print u; else for (k = i + 1; k <= NF; k++) print u "/" $k }'
+}
+# Alpine's community repository, when it isn't on yet: its address (most of what Monolith wants is
+# there, and setup-alpine leaves it commented out unless asked). It's the one next to main, of the same
+# release, from whichever mirror. 1: it's on; 2: no main to go by
+apk_community_wanted() {
+    local main rel
+    main="$(apk_repo_lines | grep '/main$' | head -n 1)"
+    if [ -z "$main" ]; then apk_repo_lines | grep -q '/community$' && return 1; return 2; fi
+    main="${main%/main}"; rel="${main##*/}"
+    apk_repo_lines | grep '/community$' | awk -F/ -v r="$rel" '$(NF-1) == r {f = 1} END {exit !f}' && return 1
+    echo "$main/community"
+}
+apk_community_on() {
+    local f=/etc/apk/repositories want re
+    want="$(apk_community_wanted)"
+    case $? in
+        1) return 0 ;;
+        2) install_warn "Alpine's community repository couldn't be found or turned on (no main repository in apk's lists to go by). Many of Monolith's packages are only there: add it to /etc/apk/repositories, then run the installer again."
+           return 1 ;;
+    esac
+    echo -e "\e[36m[ INFO ]\e[0m turning on Alpine's community repository"
+    re="${want//./\\.}/?"
+    if grep -qsE "^#[[:space:]]*$re\$" "$f"; then
+        # (its own line, commented out: the # taken off)
+        sudo sed -i -E "s|^#[[:space:]]*($re)\$|\1|" "$f"
+    else
+        { [ ! -s "$f" ] || [ -z "$(tail -c 1 "$f")" ] || echo; echo "$want"; } | sudo tee -a "$f" >/dev/null
     fi
-    sudo apk update >/dev/null 2>&1 || true
+    apk_community_wanted >/dev/null || return 0
+    install_warn "Alpine's community repository couldn't be turned on in /etc/apk/repositories. Many of Monolith's packages are only there."
+    return 1
 }
 
 pm_bootstrap_install() {
@@ -270,15 +333,11 @@ pm_install_pkg() {
     esac
 }
 
-# a Flathub app, for you (for everyone when there's no session bus to do it for you)
+# a Flathub app, for you (pm.sh)
 apk_flatpak() {
-    local id="$1"
-    apk_flatpak_installed "$id" && return 0
+    apk_flatpak_installed "$1" && return 0
     command -v flatpak &>/dev/null || apk_install flatpak || return 1
-    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
-        && flatpak install --user -y --noninteractive flathub "$id" && return 0
-    sudo flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
-        && sudo flatpak install --system -y --noninteractive flathub "$id"
+    pm_flatpak_user "$1"
 }
 
 # --- what Alpine doesn't package, built from its source -------------------------------------------

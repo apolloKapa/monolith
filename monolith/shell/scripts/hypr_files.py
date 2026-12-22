@@ -11,6 +11,7 @@ hyprland.conf), which your main config includes with one line.
     borders     Settings -> Windows -> window borders                (rewritten by Settings)
     cursor      Settings -> Appearance -> Cursor                     (rewritten by Settings)
     animations  Settings -> Animations -> Workspace switching        (rewritten by Settings)
+    still       Settings -> Animations -> No animations              (there while it's on)
     my-keys     YOUR keys: never changed by Monolith; a key you set here wins (Monolith leaves
                 that key out of its own)
 
@@ -19,7 +20,16 @@ hyprland.conf), which your main config includes with one line.
     hypr_files.py migrate        older setups (monolith.lua, monolith-*.lua beside your config) moved in
     hypr_files.py remove         Monolith's folder and its include line taken out again
     hypr_files.py kind           lua or conf
+    hypr_files.py entry          the main config file Hyprland reads (an empty line: there is none yet)
+    hypr_files.py running        the main config the running Hyprland's log names (empty: it doesn't say)
+    hypr_files.py unhook         only its include line taken out
+    hypr_files.py loaded         0: that file loads Monolith's folder; 3: it doesn't
+
+The main config is hyprland.lua or hyprland.conf in ~/.config/hypr, or a file of another name or
+place when Hyprland was started with one (-c FILE): the running Hyprland's log says so, and one
+outside the usual place is remembered in monolith/entry.
 """
+import functools
 import os
 import re
 import subprocess
@@ -28,7 +38,8 @@ import sys
 CONF = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
 HYPR = os.path.join(CONF, "hypr")
 FOLDER = os.path.join(HYPR, "monolith")
-ORDER = ["start", "monitors", "input", "keybinds", "workspaces", "borders", "cursor", "animations", "my-keys"]
+ENTRY = os.path.join(FOLDER, "entry")
+ORDER = ["start", "monitors", "input", "keybinds", "workspaces", "borders", "cursor", "animations", "still", "my-keys"]
 HEADERS = {
     "start": "Monolith starting at login, and its environment. Rewritten on every update.",
     "keybinds": "Monolith's keys, in sections. Rewritten on every update: put keys of your own in my-keys.",
@@ -36,6 +47,7 @@ HEADERS = {
     "borders": "Window borders (Settings -> Windows). Rewritten by Settings.",
     "cursor": "The cursor (Settings -> Appearance). Rewritten by Settings.",
     "animations": "Switching workspaces (Settings -> Appearance). Rewritten by Settings.",
+    "still": "No animations (Settings -> Animations). Goes when that's switched off.",
     "monitors": "Screens (Settings -> Displays). Rewritten by Settings.",
     "input": "Mouse and touchpad (Settings -> Devices). Rewritten by Settings.",
 }
@@ -60,13 +72,29 @@ def running_config():
     return None
 
 
-def kind():
-    """lua or conf: what the running Hyprland loaded; else hyprland.lua if there is one (Hyprland
-    0.55+ prefers it), else hyprland.conf"""
+@functools.lru_cache(None)
+def main_config():
+    """The main config: what the running Hyprland loaded; else the one remembered from then; else
+    hyprland.lua if there is one (Hyprland 0.55+ prefers it), else hyprland.conf. One answer for its
+    format and its place both: the format was the running session's and the file the usual one, so
+    Lua lines went into a hyprland.conf, or into a file Hyprland never read."""
+    usual = [os.path.join(HYPR, "hyprland.lua"), os.path.join(HYPR, "hyprland.conf")]
     loaded = running_config()
-    if loaded:
-        return "lua" if loaded.endswith(".lua") else "conf"
-    return "lua" if os.path.exists(os.path.join(HYPR, "hyprland.lua")) or not os.path.exists(os.path.join(HYPR, "hyprland.conf")) else "conf"
+    if not loaded:
+        try:
+            with open(ENTRY, encoding="utf-8") as f:
+                loaded = f.read().strip()
+        except OSError:
+            pass
+    # (one that can't be changed, a system's own in /etc or /usr: the usual place instead)
+    if loaded and os.path.isfile(loaded) and os.access(os.path.dirname(os.path.abspath(loaded)), os.W_OK):
+        return next((u for u in usual if os.path.exists(u) and os.path.samefile(u, loaded)), os.path.abspath(loaded))
+    return usual[0] if os.path.exists(usual[0]) or not os.path.exists(usual[1]) else usual[1]
+
+
+def kind():
+    """lua or conf: the main config's."""
+    return "lua" if main_config().endswith(".lua") else "conf"
 
 
 def ext():
@@ -81,12 +109,46 @@ def comment():
     return "--" if kind() == "lua" else "#"
 
 
-def main_config():
-    return os.path.join(HYPR, "hyprland" + ext())
+def outside():
+    """The main config is somewhere else than in ~/.config/hypr."""
+    return os.path.dirname(os.path.realpath(main_config())) != os.path.realpath(HYPR) \
+        and os.path.dirname(main_config()) != HYPR
 
 
 def include_line():
-    return 'require("monolith/init")' if kind() == "lua" else "source = " + os.path.join(FOLDER, "init.conf")
+    if kind() != "lua":
+        return "source = " + os.path.join(FOLDER, "init.conf")
+    # (require looks beside the main config: from another place it's told where ~/.config/hypr is)
+    return ('package.path = "%s/?.lua;" .. package.path; ' % HYPR if outside() else "") + 'require("monolith/init")'
+
+
+LOADS = {"lua": re.compile(r"""^(?!\s*--).*\brequire\s*\(?\s*["']monolith(?:[/.]init)?["']"""),
+         "conf": re.compile(r"^\s*source\s*=.*/monolith(?:/init)?\.conf\s*(?:#.*)?$")}
+
+
+def loaded():
+    """Does the main config load Monolith's folder (or an older setup's monolith.lua)? Looked for in
+    the main config, and in your other files beside it (you may have moved the line)."""
+    files = [main_config()]
+    for r, ds, fs in os.walk(HYPR):
+        if r == HYPR:
+            ds[:] = [d for d in ds if d != "monolith"]
+        files += [os.path.join(r, f) for f in fs if f.endswith(ext()) and not f.startswith("monolith")]
+    texts = {}
+    for p in files:
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                texts[p] = f.read()
+        except OSError:
+            pass
+    for p, text in texts.items():
+        if any(LOADS[kind()].match(line) for line in text.split("\n")):
+            # (an old copy of a config left in the folder has the line too: only one that's named
+            # in another file counts)
+            name = os.path.splitext(os.path.basename(p))[0]
+            if p == main_config() or any(q != p and (name in t or "*" + ext() in t) for q, t in texts.items()):
+                return True
+    return False
 
 
 def atomic(p, text):
@@ -147,6 +209,10 @@ def rebuild():
         text = open(main, encoding="utf-8").read()
     except OSError:
         return
+    if outside():
+        atomic(ENTRY, main + "\n")
+    elif os.path.exists(ENTRY):
+        os.remove(ENTRY)
     if include_line() not in text.splitlines():
         atomic(main, text + ("" if text.endswith("\n") else "\n") + "\n" + include_line() + "\n")
 
@@ -202,12 +268,23 @@ def migrate():
     return moved
 
 
+def unhook():
+    """Monolith's line out of the main config (its folder stays)."""
+    # (the line comes out of every main config there is: one left in the format that isn't read
+    # now would load a folder that's gone once it is)
+    mains = {main_config(), os.path.join(HYPR, "hyprland.lua"), os.path.join(HYPR, "hyprland.conf")}
+    lines = {include_line(), 'require("monolith/init")', "source = " + os.path.join(FOLDER, "init.conf")}
+    for main in mains:
+        if os.path.exists(main):
+            text = open(main, encoding="utf-8").read()
+            new = "\n".join(l for l in text.split("\n") if l.strip() not in lines)
+            if new != text:
+                atomic(main, new)
+
+
 def remove():
     import shutil
-    main = main_config()
-    if os.path.exists(main):
-        text = open(main, encoding="utf-8").read()
-        atomic(main, "\n".join(l for l in text.split("\n") if l.strip() != include_line()))
+    unhook()
     shutil.rmtree(FOLDER, ignore_errors=True)
 
 
@@ -223,5 +300,13 @@ if __name__ == "__main__":
         remove()
     elif cmd == "kind":
         print(kind())
+    elif cmd == "entry":
+        print(main_config() if os.path.isfile(main_config()) else "")
+    elif cmd == "running":
+        print(running_config() or "")
+    elif cmd == "unhook":
+        unhook()
+    elif cmd == "loaded":
+        sys.exit(0 if loaded() else 3)
     else:
         sys.exit(__doc__)

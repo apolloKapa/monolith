@@ -111,6 +111,18 @@ fn monolith_style(id: &str) -> serde_json::Value {
     }
 }
 
+/// look.toml: what Settings → Windows (or a theme) set, each over config.toml's [look]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LookSaved {
+    pub gap_in: Option<i32>,
+    pub gap_out: Option<i32>,
+    pub border: Option<i32>,
+    pub border_active: Option<String>,
+    pub border_inactive: Option<String>,
+    pub corner_radius: Option<Corners>,
+}
+
 impl Default for LookConf {
     fn default() -> Self {
         LookConf {
@@ -291,6 +303,9 @@ pub struct Config {
     /// Settings → Animations: animations.toml beside this file (not read from config.toml)
     #[serde(skip)]
     pub animations: AnimSaved,
+    /// Settings → Windows: look.toml beside this file (not read from config.toml)
+    #[serde(skip)]
+    pub look_saved: LookSaved,
     /// each screen's settings, by its name
     pub output: BTreeMap<String, OutputConf>,
     /// Monolith's keys (monolith.toml beside config.toml, made by Monolith at each login): over
@@ -335,6 +350,15 @@ pub fn monolith_settings() -> Option<std::path::PathBuf> {
 }
 fn monolith_settings_of(home: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
     env_dir(home).map(|h| h.join(".config/monolith/next.json"))
+}
+
+/// Settings → Animations → No animations (theme.still in Monolith's settings): windows and
+/// workspaces go straight to where they end. What animations.toml says is kept for when it's off
+pub fn monolith_still() -> bool {
+    monolith_settings().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|t| still_in(&t))
+}
+fn still_in(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v["theme"]["still"].as_bool() == Some(true))
 }
 
 pub fn path() -> std::path::PathBuf {
@@ -415,6 +439,21 @@ fn assemble(p: &std::path::Path, live: Option<&Config>) -> Result<(Config, Vec<S
             live.map(|l| l.animations.clone()).unwrap_or_default()
         }
     };
+    // (gaps, borders and corners as set in Settings → Windows, or by a theme: look.toml, over [look])
+    c.look_saved = match read_toml(&p.with_file_name("look.toml")) {
+        Ok(l) => l.unwrap_or_default(),
+        Err(e) => {
+            bad.push(e);
+            live.map(|l| l.look_saved.clone()).unwrap_or_default()
+        }
+    };
+    let l = c.look_saved.clone();
+    if let Some(x) = l.gap_in { c.look.gap_in = x; }
+    if let Some(x) = l.gap_out { c.look.gap_out = x; }
+    if let Some(x) = l.border { c.look.border = x; }
+    if let Some(x) = l.border_active { c.look.border_active = x; }
+    if let Some(x) = l.border_inactive { c.look.border_inactive = x; }
+    if let Some(x) = l.corner_radius { c.look.corner_radius = x; }
     Ok((c, bad))
 }
 
@@ -825,6 +864,14 @@ mod files_tests {
         assert_eq!(monolith_settings_of(None), None);
     }
 
+    /// No animations is read from Monolith's own settings; anything unreadable is "no"
+    #[test]
+    fn no_animations_is_monoliths_own_setting() {
+        assert!(still_in(r#"{"theme": {"still": true, "animations": true}}"#));
+        assert!(!still_in(r#"{"theme": {"still": false, "animations": false}}"#));
+        assert!(!still_in(r#"{"theme": "#) && !still_in(""));
+    }
+
     /// input.toml, animations.toml or outputs.toml there but unreadable at a reload: what each
     /// last gave goes on, and the file is named. Gone, its settings are gone too (#1007)
     #[test]
@@ -878,6 +925,26 @@ mod files_tests {
         assert_eq!((c.input.mouse.speed, c.input.touchpad.speed, c.input.layout.clone()), (Some(0.1), None, None));
         assert_eq!(c.animations.open_ms, None);
         assert!(c.output.is_empty());
+        done(&p);
+    }
+
+    /// look.toml goes over config.toml's [look], a part it doesn't have stays config.toml's, and
+    /// one that can't be read leaves the windows as they are
+    #[test]
+    fn look_toml_goes_over_config_toml() {
+        let p = scratch("look");
+        std::fs::write(&p, "[look]\ngap_in = 3\nborder = 5\n").unwrap();
+        let f = p.with_file_name("look.toml");
+        std::fs::write(&f, "gap_in = 12\ngap_out = 20\nborder_active = \"#ff0000\"\ncorner_radius = \"monolith\"\n").unwrap();
+        let (live, bad) = assemble(&p, None).unwrap();
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!((live.look.gap_in, live.look.gap_out, live.look.border, live.look.border_active.as_str()), (12, 20, 5, "#ff0000"));
+        assert_eq!(live.look.corner_radius.fixed(), None);
+        std::fs::write(&f, "gap_in = ").unwrap();
+        let (c, bad) = assemble(&p, Some(&live)).unwrap();
+        assert_eq!((c.look.gap_in, bad.len()), (12, 1));
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(assemble(&p, Some(&live)).unwrap().0.look.gap_in, 3);
         done(&p);
     }
 

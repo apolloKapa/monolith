@@ -384,7 +384,7 @@ impl Painter {
     }
 
     /// how far a letter moves the pen on
-    fn advance(&mut self, ch: char, px: f32, k: u8) -> f32 { self.glyph_k(ch, px, k).map_or(0.0, |(m, _)| m.advance_width) }
+    pub(crate) fn advance(&mut self, ch: char, px: f32, k: u8) -> f32 { self.glyph_k(ch, px, k).map_or(0.0, |(m, _)| m.advance_width) }
 
     /// one letter of a text at `x`, at `scale` about its own middle, `dy` lower, `alpha` of itself.
     /// At scale 1 with no offset it falls exactly where text_k draws it.

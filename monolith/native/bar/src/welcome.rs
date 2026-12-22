@@ -972,7 +972,7 @@ fn chapter(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usiz
                     if ok > 0.01 { glyph_f(p, pm, "check_circle", x + cw - 22.0, ty + 22.0, 18.0 * (0.6 + 0.4 * out_back(ok)), alpha(c.accent, ok * a), s, true); }
                     // (the demo: a dot crossing a track the way menus would move)
                     if gi == 0 && cols == 3 && !out {
-                        if let Some((m, at)) = t.demo.filter(|d| d.0 == *pid) {
+                        if let Some((m, at)) = t.demo.filter(|d| d.0 == *pid && !crate::draw::still()) {
                             let e = (at.elapsed().as_secs_f32() * 1000.0) % 1500.0;
                             let q = seg(e, 150.0, 750.0);
                             let (k_, fa) = match m { "lively" => (crate::draw::out_back(q, 2.2), 1.0), "gentle" => (out_cubic(q), 1.0), _ => (1.0, in_out_sine(q)) };
@@ -1173,11 +1173,14 @@ fn dock_diagram(pm: &mut PixmapMut, kind: &str, x: f32, y: f32, w: f32, h: f32, 
 
 /// the settings a "how it moves" preset stands for
 pub fn moves_settings(id: &str) -> Vec<(&'static str, Value)> {
-    match id {
+    // (picked: something is to move)
+    let mut set: Vec<(&'static str, Value)> = match id {
         "calm" => vec![("theme.animations", true.into()), ("theme.a11y.motion", true.into())],
         "gentle" => vec![("theme.animations", true.into()), ("theme.a11y.motion", false.into()), ("theme.animIntensity", 0.4.into())],
         _ => vec![("theme.animations", true.into()), ("theme.a11y.motion", false.into()), ("theme.animIntensity", 1.0.into())],
-    }
+    };
+    set.push(("theme.still", false.into()));
+    set
 }
 
 /// the settings a "how heavy it is" preset stands for

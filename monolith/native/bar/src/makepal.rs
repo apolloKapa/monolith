@@ -341,7 +341,7 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
         format!("surface={}", opaque.hex()), format!("onSurface={}", text.hex()), format!("onSurfaceVariant={}", subtext.hex()),
         format!("container={}", container_high.over(opaque).hex()), format!("error={}", danger.hex()), format!("outline={}", hairline.over(opaque).hex()),
         format!("accent2={}", accent_container.over(opaque).hex()), format!("accent3={}", selected.over(opaque).hex()),
-        format!("look={}", v["login"]["background"].as_str().unwrap_or("wallpaper")), format!("animated={}", v["login"]["animated"].as_bool() != Some(false) && !in_vm()),
+        format!("look={}", v["login"]["background"].as_str().unwrap_or("wallpaper")), format!("animated={}", !crate::settings::is_still(v) && v["login"]["animated"].as_bool() != Some(false) && !in_vm()),
     ];
     let login = login_layout(v, login);
     // (Theme.corner(400, 6): Alt+Tab's corners)
@@ -416,6 +416,35 @@ fn matugen_kept(path: &str, mode: &str) -> bool {
     let ok = matugen(path, mode);
     if ok { let _ = std::fs::create_dir_all(format!("{}/matugen", state_dir())); let _ = std::fs::copy(&out, &k); made_from(&k); }
     ok
+}
+/// the colours in use made again in the other of dark and light, where they were made ahead (warm)
+fn other_mode(mode: &str) {
+    let from = std::fs::read_to_string(from_file()).unwrap_or_default();
+    let Some(k) = sibling(from.trim(), mode) else { return };
+    if !std::fs::metadata(&k).is_ok_and(|m| m.len() > 0) { return; }
+    let out = format!("{}/next-palette.json", state_dir());
+    let tmp = format!("{out}.kept");
+    if std::fs::copy(&k, &tmp).is_ok() && std::fs::rename(&tmp, &out).is_ok() { made_from(&k); }
+}
+/// the kept file of the same picture in `mode`, when `from` is the other one's
+fn sibling(from: &str, mode: &str) -> Option<String> {
+    let (want, had) = if mode == "light" { ("light", "dark") } else { ("dark", "light") };
+    Some(format!("{}-{want}.json", from.strip_suffix(&format!("-{had}.json"))?))
+}
+/// The colours of a profile being tried on (profshot.rs): the wallpaper's (`from`: the real state
+/// folder, where the ones made before are kept, only read) and the shell's palette from them.
+/// Nothing else follows: no app's colours, no login screen
+pub fn rehearse(v: &Value, from: &Path) {
+    if !crate::settings::rehearsing() { return; }
+    let Some(dir) = shell_dir() else { return };
+    let (path, mode) = (v["wallpaper"]["path"].as_str().unwrap_or(""), v["theme"]["mode"].as_str().unwrap_or("dark"));
+    let _ = std::fs::create_dir_all(format!("{}/matugen", state_dir()));
+    if !path.is_empty() {
+        let k = kept(path, mode);
+        if let Some(n) = Path::new(&k).file_name() { let _ = std::fs::copy(from.join("matugen").join(n), &k); }
+        matugen_kept(path, mode);
+    }
+    let _ = std::fs::write(format!("{}/shell-palette.json", state_dir()), compute(v, &dir).palette.to_string());
 }
 /// which picture (and dark or light) next-palette.json was made from: at the start it's made again
 /// when that isn't today's wallpaper (one changed while the shell was away, or restarting, kept the
@@ -502,8 +531,7 @@ fn matugen_to(path: &str, mode: &str, out: &str) -> bool {
 fn frame(src: &str, out: &str, small: bool) -> bool {
     let vf = if small { "thumbnail=30,scale=96:-2" } else { "thumbnail=30" };
     let vf = if is_video(src) { vf } else if small { "scale=96:-2" } else { "null" };
-    Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-i", src, "-vf", vf, "-frames:v", "1", out]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .status().is_ok_and(|s| s.success()) && std::fs::metadata(out).is_ok_and(|m| m.len() > 0)
+    crate::ff::done(Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-i", src, "-vf", vf, "-frames:v", "1", out]), crate::ff::STILL) && std::fs::metadata(out).is_ok_and(|m| m.len() > 0)
 }
 
 /// matugen 2's JSON (colors.dark.<role>, colors.light.<role>) as the newer one
@@ -641,10 +669,13 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
         let empty = std::fs::metadata(&pal_file).map(|m| m.len() == 0).unwrap_or(true);
         // (or made by an older Monolith, before a grey picture's colours were grey: none kept under today's key)
         let stale = !path.is_empty() && (!std::fs::metadata(kept(&path, &mode)).is_ok_and(|m| m.len() > 0) || !palette_is_from(&path, &mode));
-        if !((empty || stale) && !path.is_empty()) || matugen_kept(&path, &mode) { l.first = false; l.wall = key.clone(); }
+        if !((empty || stale) && !path.is_empty()) || matugen_kept(&path, &mode) { l.first = false; l.wall = key.clone(); } else { other_mode(&mode); }
     } else if key != l.wall && !path.is_empty() {
-        if matugen_kept(&path, &mode) { l.wall = key.clone(); }
+        // (a picture that isn't there: the last one's colours stay, but in the mode asked for.
+        // They stayed light under a dark profile, and the menus came out half and half)
+        if matugen_kept(&path, &mode) { l.wall = key.clone(); } else { other_mode(&mode); }
     }
+    if !l.first && path.is_empty() && key != l.wall { other_mode(&mode); l.wall = key.clone(); }
     if !path.is_empty() { warm(path.clone(), if mode == "light" { "dark".into() } else { "light".into() }); }
     let made = compute(&v, &dir);
     let text = serde_json::to_string_pretty(&made.palette).unwrap_or_default() + "\n";
@@ -721,6 +752,15 @@ mod own_colours {
         let r = |(d, l): (&str, &str)| json!({ "dark": { "color": d }, "light": { "color": l }, "default": { "color": d } });
         obj(json!({ "primary": r(primary), "surface": r(surface) }))
     }
+    #[test]
+    fn the_other_mode_of_the_same_picture() {
+        assert_eq!(super::sibling("/s/matugen/ab12-light.json", "dark").as_deref(), Some("/s/matugen/ab12-dark.json"));
+        assert_eq!(super::sibling("/s/matugen/ab12-dark.json", "light").as_deref(), Some("/s/matugen/ab12-light.json"));
+        // (already in that mode, or never made: nothing to do)
+        assert_eq!(super::sibling("/s/matugen/ab12-dark.json", "dark"), None);
+        assert_eq!(super::sibling("", "dark"), None);
+    }
+
     #[test]
     fn a_theme_edited_keeps_its_own_colours_where_none_was_changed() {
         let nord = obj(json!({ "base": "#2e3440", "text": "#d8dee9", "mauve": "#b48ead" }));

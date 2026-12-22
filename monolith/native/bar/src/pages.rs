@@ -97,6 +97,9 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             Some(t) if t.is_empty() => "The Pokes preset: a Pokémon beside your system info. It needs a sprite tool (pokemon-colorscripts, krabby or pokeget): till then it shows your distro's logo".into(),
             Some(t) => crate::i18n::trf("The Pokes preset: a Pokémon beside your system info, drawn by {}. Use it on its card below", &[&t]),
         },
+        ("General", "Internet lookups") => if crate::net::off() { "Off: Monolith itself asks the internet nothing: no weather, city, lyrics, covers, GitHub, wallpaper sites, update checks, translation or downloads. Your browser and apps, and updates you start yourself, aren't touched".into() }
+            else { "The weather, your city, lyrics, covers, GitHub, wallpaper sites, update checks, translation and downloads. Off: none of them, for privacy: Monolith itself then asks the internet nothing".into() },
+        ("General", "Weather refresh" | "Lyrics from the internet") | ("About", "Check automatically") if crate::net::off() => "Not now: Internet lookups are off (Settings → General)".into(),
         ("General", "Weather refresh") => { let n = num(v, "weather.interval", 20.0).round().clamp(1.0, 60.0) as i64; crate::i18n::trf("How often it looks again: every {} {}", &[&(n), &(if n == 1 { "minute" } else { "minutes" })]) }
         ("About", "Check automatically") => { let n = num(v, "updates.interval", 60.0).round().clamp(1.0, 60.0) as i64; crate::i18n::trf("In the background, every {} {}", &[&(n), &(if n == 1 { "minute" } else { "minutes" })]) }
         ("About", "Experimental features") => if on(v, "experimental.enabled", false) { "On: Desktop mode is in Settings → Desktop. Turning this off turns Desktop mode off too".into() } else { "Things still being made, like Desktop mode (a taskbar, a start menu and floating windows)".into() },
@@ -216,7 +219,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("Idle", "Password box on") => { let s = word(v, "lock.passwordScreen", ""); if s.is_empty() { "Every screen".into() } else { crate::i18n::trf("Only {}. You can type on any screen: the others show the dots and point you to it", &[&(s)]) } }
         ("Idle", "Run a command when you're away") => if on(v, "idle.enabled", false) { "After the time you set; the second command runs when you're back (optional)".into() } else { "These run only while When you're away is on".into() },
         ("Night", "Schedule") => match word(v, "nightlight.schedule", "always").as_str() {
-            "sun" => if get(v, "weather.location").is_object() { "From sunset to sunrise where you are" } else { "20:00 to 07:00 until your location is set (General → You & weather)" },
+            "sun" => if get(v, "weather.location").is_object() { "From sunset to sunrise where you are" } else { if crate::clockfmt::h12() { "8:00 PM to 7:00 AM until your location is set (General → You & weather)" } else { "20:00 to 07:00 until your location is set (General → You & weather)" } },
             "custom" => "Between the two times below",
             _ => "All day",
         }.into(),
@@ -224,6 +227,9 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("Search", "Hide apps from the launcher") => { let n = get(v, "search.hidden").as_array().map_or(0, |a| a.len()); format!("{}. {}", if n == 0 { crate::i18n::tr("None hidden now").to_string() } else { crate::i18n::trf("{} hidden now", &[&n]) }, crate::i18n::tr("Pick which apps show in Apps in the launcher, the next tab (or right-click one in the launcher → Hide)")) }
         ("Profiles", "Save these settings as a profile") => crate::i18n::trf("Everything: style, bar, dock, widgets, menus, sounds… {}", &[&(if on(v, "profiles.withWallpaper", true) { "and the wallpaper" } else { "but not the wallpaper (switching keeps yours)" })]),
         ("SysMon", "Clicking the bar's stats") => if on(v, "sysmon.dropdown", true) { "Drops down live graphs and the busiest apps (end one from there)".into() } else { "Opens the control center's Monitor".into() },
+        // (the times in the boxes are 12-hour when the clock is; either way is understood (#72))
+        ("Night", "Custom hours") if crate::clockfmt::h12() => "Times like 9:00 PM and 7:00 AM".into(),
+        ("Night", "From" | "To") if crate::clockfmt::h12() => "A time like 9:00 PM".into(),
         _ => return None,
     })
 }
@@ -294,12 +300,14 @@ pub fn version() -> String { crate::helper::shell_dir().and_then(|d| std::fs::re
 
 /// looks for a new version now (the card's button, and once when the page opens)
 pub fn about_check() {
+    // (nothing's asked with Internet lookups off, and the card says so (#70))
+    if crate::net::off() { redraw(); return; }
     if about(|a| { if a.state == "checking" { true } else { a.state = "checking".into(); false } }) { return; }
     redraw();
     let n = check_started();
     std::thread::spawn(move || {
         let Some(dir) = crate::helper::shell_dir() else { about(|a| a.state = "idle".into()); redraw(); return };
-        let out = std::process::Command::new("sh").arg(dir.join("scripts/updates.sh")).arg("check").arg(&dir).output();
+        let out = crate::net::script(dir.join("scripts/updates.sh")).arg("check").arg(&dir).output();
         // (a check that didn't start, or ended without a code: -1, a failure. It was taken as 0,
         // "Monolith is up to date", and the waiting update's changelog thrown away (#336))
         let (text, code) = out.map(|o| (String::from_utf8_lossy(&o.stdout).to_string(), o.status.code().unwrap_or(-1))).unwrap_or_else(|_| (String::new(), -1));
@@ -420,7 +428,7 @@ fn fetch_upcoming() -> Option<String> {
     let safe = |v: &str| v.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) && !v.contains("..");
     let slug = val("REPO_SLUG").filter(|v| safe(v)).unwrap_or_else(|| "apolloKapa/monolith".into());
     let branch = val("MONOLITH_BRANCH").filter(|v| safe(v)).unwrap_or_else(|| "main".into());
-    let o = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "20", &format!("https://raw.githubusercontent.com/{slug}/{branch}/monolith/native/bar/CHANGELOG.md")]).output().ok()?;
+    let o = crate::net::curl().args(["-fsSL", "--proto", "=https", "--max-time", "20", &format!("https://raw.githubusercontent.com/{slug}/{branch}/monolith/native/bar/CHANGELOG.md")]).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
 }
 
@@ -832,14 +840,14 @@ fn spec_rows(a: &About) -> Vec<(&'static str, String)> {
 pub fn about_now() -> About { about(|a| a.clone()) }
 pub fn about_ask(on: bool) { about(|a| a.asking = on); }
 
-fn tones(p: &Painter) -> (tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color) {
+pub fn tones(p: &Painter) -> (tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color) {
     let c = &p.colors;
     (c.m("surface_container", (20, 20, 20), 1.0), c.m("surface_container_high", (26, 26, 26), 1.0), c.m("surface_container_highest", (42, 42, 42), 1.0), c.text, c.m("on_surface_variant", (160, 160, 160), 1.0), c.accent)
 }
 fn fade(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
-fn wrap(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> { crate::prefs::wrap(p, t, px, room, 40) }
+pub fn wrap(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> { crate::prefs::wrap(p, t, px, room, 40) }
 /// a button in a part of a page: drawn, its place answered for; its width
-fn press(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, mid: f32, label: &str, icon: &str, primary: bool, hit: Hit, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, s: f32) -> f32 {
+pub fn press(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, mid: f32, label: &str, icon: &str, primary: bool, hit: Hit, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, s: f32) -> f32 {
     let w = crate::prefs::button_w(p, label, icon, s);
     if let Some(pm) = pm {
         let (_, _, highest, text, _, accent) = tones(p);
@@ -2971,6 +2979,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
     if kind == "startlogo" { return Some(start_logos(p, pm, x, y, _w, s, _st, _hits)); }
     // (a second or third power button's: "powerlook:2")
     if let Some(n) = kind.strip_prefix("powerlook") { return Some(power_looks(p, pm, x, y, _w, s, _st, _hits, n.trim_start_matches(':').parse().unwrap_or(1))); }
+    if let Some(name) = kind.strip_prefix("profcard:") { return Some(crate::profshot::card(p, pm, name, x, y, _w, s, _st, _hits)); }
     // a line across the page between two of its parts (prefs.rs: with_lines): a hairline, wavy
     // when the dividers are (Styles → Wavy lines), as the one between the sidebar's groups
     if kind == "line" {
@@ -3005,9 +3014,10 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             return Some(104.0);
         }
         "menu:intro" => {
-            let t = if on(&st.v, "theme.animations", true) { "How fast a Monolith menu (the launcher, Settings, the control centre…) opens and closes. Everything else keeps the speed in Speeds & windows. Opening never takes less than 130 ms, closing 100 ms: shorter than that it stops looking like movement. Point at the preview to play it." } else { "Animations are off (Speeds & windows), so menus appear at once." };
+            let t = if crate::settings::is_still(&st.v) { crate::i18n::tr("No animations is on (Speeds & windows), so nothing here moves. Your choices are kept for when it's off") } else if on(&st.v, "theme.animations", true) { "How fast a Monolith menu (the launcher, Settings, the control centre…) opens and closes. Everything else keeps the speed in Speeds & windows. Opening never takes less than 130 ms, closing 100 ms: shorter than that it stops looking like movement. Point at the preview to play it." } else { "Animations are off (Speeds & windows), so menus appear at once." };
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
         }
+        "ws:intro" if crate::settings::is_still(&st.v) => return part(p, pm, &format!("text:{}", crate::i18n::tr("No animations is on (Speeds & windows), so nothing here moves. Your choices are kept for when it's off")), x, y, w, s, st, hits),
         "ws:intro" => {
             let t = crate::i18n::trf("How workspaces move when you switch between them. Point at the preview to play it.{} The effects (Ripples, Frost, Pencil, Phosphor line, Fold, Dust, Shutter, Sheen, Glitch) slide the workspaces up and down with light over them going the same way; any of them goes with any style.", &[&(if crate::hypr::here() || std::env::var_os("NIRI_SOCKET").is_none() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." })]);
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
@@ -3402,7 +3412,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         "menu:stage" => {
             use std::cell::Cell;
             thread_local! { static SINCE: Cell<Option<std::time::Instant>> = const { Cell::new(None) }; }
-            if !on(&st.v, "theme.animations", true) { return Some(0.0); }
+            if !on(&st.v, "theme.animations", true) || crate::settings::is_still(&st.v) { return Some(0.0); }
             let hit = Hit::Set("noop", "menustage");
             let hov = st.hover.as_ref() == Some(&hit);
             let (tin, tout) = crate::draw::menu_timing();
@@ -3446,7 +3456,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             use std::cell::Cell;
             thread_local! { static SW: Cell<Swing> = const { Cell::new(Swing { p: 0.0, v: 0.0, target: 0.0, last: None, turned: None }) }; }
             let hit = Hit::Set("noop", "wsstage");
-            let hov = st.hover.as_ref() == Some(&hit);
+            // (No animations: the first workspace, still)
+            let hov = st.hover.as_ref() == Some(&hit) && !crate::settings::is_still(&st.v);
             let style = word(&st.v, "animations.workspaceSwitch.style", "slidevert");
             let (speed, feel) = (word(&st.v, "animations.workspaceSwitch.speed", "normal"), word(&st.v, "animations.workspaceSwitch.feel", "smooth"));
             let mut sw = SW.with(|c| c.get());
@@ -3511,7 +3522,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             thread_local! { static SINCE: Cell<Option<std::time::Instant>> = const { Cell::new(None) }; }
             let hit = Hit::Set("noop", "preview");
             let hov = st.hover.as_ref() == Some(&hit);
-            let anim_on = on(&st.v, "theme.animations", true);
+            let anim_on = on(&st.v, "theme.animations", true) && !crate::settings::is_still(&st.v);
             let speed = num(&st.v, "theme.animSpeed", 1.0).max(0.05) as f32;
             let pad = crate::draw::inset(crate::draw::theme_corner(72.0, 6.0), 12.0);
             let (pw_, far) = (104.0, w - 104.0 - pad);
@@ -3592,6 +3603,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             hits.push((x, y, w, h, Hit::Set("act", "wallpaper.pick")));
             return Some(h);
         }
+        "phone:card" => return Some(crate::phone::card(p, pm, x, y, w, s, st, hits)),
         "look:styles" => return Some(style_cards(p, pm, x, y, w, s, st, hits)),
         "look:themes" => return Some(theme_cards_all(p, pm, x, y, w, s, st, hits)),
         "look:icons" => return Some(theme_cards(p, pm, false, x, y, w, s, st, hits)),
@@ -3841,16 +3853,18 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 let (ow, oc) = crate::draw::outline(text, accent);
                 crate::prefs::boxed(pm, x, y, w, total, 18.0, if a.newer { acc_box } else { high }, ow, oc, s);
                 Painter::pill(pm, (x + 18.0) * s, (y + 18.0) * s, 52.0 * s, 52.0 * s, 10.0 * s, if a.newer { accent } else { highest });
-                let icon = if a.state == "checking" { "progress_activity" } else if a.newer { "upgrade" } else if a.state == "offline" { "cloud_off" } else if a.state == "failed" { "error" } else { "verified" };
+                let off = crate::net::off();
+                let icon = if a.state == "checking" { "progress_activity" } else if a.newer { "upgrade" } else if off { "cloud_off" } else if a.state == "offline" { "cloud_off" } else if a.state == "failed" { "error" } else { "verified" };
                 crate::cc::glyph_f(p, pm, icon, x + 18.0 + 26.0, y + 18.0 + 26.0, 28.0, if a.newer { on_accent } else { accent }, s, true);
                 let head = if a.state == "checking" { "Looking for updates…".to_string() }
                     else if a.newer { crate::i18n::trf("A new version is here{}", &[&(if !a.new_version.is_empty() && !["new", "git", mine.as_str()].contains(&a.new_version.as_str()) { format!(": {}", a.new_version) } else { String::new() })]) }
+                    else if off { crate::i18n::tr("Not looking for updates").to_string() }
                     else if a.state == "offline" { "Couldn't reach GitHub".to_string() } else if a.state == "failed" { crate::i18n::tr("Couldn't check for updates").to_string() } else { "Monolith is up to date".to_string() };
                 let mut sub_t = crate::i18n::trf("You have {}", &[&(if mine.is_empty() { "?" } else { &mine })]);
                 if a.newer && !a.log.is_empty() { sub_t += &format!("  ·  {} {} since", a.log.len(), if a.log.len() == 1 { "change" } else { "changes" }); }
                 // (after one that couldn't check: what's shown is from the last one that could, #924)
-                if !a.checked.is_empty() { sub_t += &if matches!(a.state.as_str(), "offline" | "failed") { format!("  ·  last checked {}", a.checked) } else { format!("  ·  checked {}", a.checked) }; }
-                if a.state == "offline" { sub_t += "  ·  check your connection"; }
+                if !a.checked.is_empty() { sub_t += &if matches!(a.state.as_str(), "offline" | "failed") { format!("  ·  last checked {}", crate::clockfmt::kept(&a.checked)) } else { format!("  ·  checked {}", crate::clockfmt::kept(&a.checked)) }; }
+                if off { sub_t += &format!("  ·  {}", crate::i18n::tr(crate::net::WHERE)); } else if a.state == "offline" { sub_t += "  ·  check your connection"; }
                 if a.newer && crate::helper::packaged() { sub_t += &format!("  ·  {}", crate::i18n::tr("It comes with your system's update")); }
                 let tx = x + 18.0 + 52.0 + 14.0;
                 p.text_k(pm, &head, tx * s, (mid - 10.0) * s, 19.0 * s, ink, 3);

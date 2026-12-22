@@ -248,6 +248,12 @@ impl Backend for UdevData {
         crate::screencopy::changed_gles(r.as_mut(), &state.space, output, pointer, tracker)
     }
 
+    fn gles(state: &mut AnvilState<UdevData>, f: &mut dyn FnMut(&mut GlesRenderer) -> Result<(), String>) -> Result<(), String> {
+        let primary = state.backend_data.primary_gpu;
+        let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
+        f(r.as_mut())
+    }
+
     fn capture_window(
         state: &mut AnvilState<UdevData>,
         w: &crate::shell::WindowElement,
@@ -359,6 +365,33 @@ impl Backend for UdevData {
             }
         }
         Ok(())
+    }
+
+    fn underscan(state: &mut AnvilState<UdevData>) -> serde_json::Value {
+        let mut out = serde_json::Map::new();
+        for (node, gpu) in &state.backend_data.backends {
+            for (info, crtc) in gpu.drm_scanner.crtcs() {
+                // (the ones that are on)
+                if !gpu.surfaces.contains_key(&crtc) { continue; }
+                let name = port_name(&state.backend_data.backends, *node, info);
+                let mut v = match crate::underscan::apply(gpu.drm_output_manager.device(), info.handle(), &name) {
+                    Ok(Some(b)) => serde_json::json!({ "can": true, "h": b.h, "v": b.v, "max_h": b.max_h, "max_v": b.max_v }),
+                    Ok(None) => serde_json::json!({ "can": false }),
+                    Err(e) => {
+                        warn!("{name}: HDMI scaling couldn't be set: {e}");
+                        serde_json::json!({ "can": true, "err": e })
+                    }
+                };
+                // (its size in pixels, which the borders are a part of)
+                let mode = state.space.outputs().chain(state.backend_data.mirrors.iter().map(|(o, _)| o)).find(|o| o.name() == name).and_then(|o| o.current_mode());
+                if let Some(m) = mode {
+                    v["width"] = m.size.w.into();
+                    v["height"] = m.size.h.into();
+                }
+                out.insert(name, v);
+            }
+        }
+        serde_json::Value::Object(out)
     }
 
     fn gamma_size(state: &mut AnvilState<UdevData>, output: &Output) -> Option<u32> {
@@ -1259,6 +1292,13 @@ impl AnvilState<UdevData> {
                         .map(|(i, _)| i)
                 })
                 .unwrap_or(preferred);
+
+            // (HDMI scaling: before the mode is set, so the picture comes up at its size)
+            match crate::underscan::apply(drm_device, connector.handle(), &output_name) {
+                Ok(Some(b)) if b.h > 0 || b.v > 0 => info!("{}: HDMI scaling, borders of {} x {}", output_name, b.h, b.v),
+                Ok(_) => {}
+                Err(e) => warn!("{}: HDMI scaling couldn't be set: {}", output_name, e),
+            }
 
             let drm_mode = connector.modes()[mode_id];
             let wl_mode = WlMode::from(drm_mode);

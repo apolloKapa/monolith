@@ -17,6 +17,10 @@ fn xdg(var: &str, def: &str) -> PathBuf {
 pub fn config_dir() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config")
 }
+/// the shell's settings: always ~/.config's, whatever XDG_CONFIG_HOME says (the shell reads them there)
+pub fn monolith_settings() -> PathBuf {
+    home().join(".config/monolith/next.json")
+}
 pub fn data_dir() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share")
 }

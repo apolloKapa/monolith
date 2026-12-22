@@ -24,8 +24,9 @@ source "$INSTALL_DIR/modules/wizard.sh"
 # (the apps to pick: their names and texts; nothing in it runs anything. Offered as on Arch)
 BIN_DIR=/nonexistent
 source "$INSTALL_DIR/modules/files.sh"
-source "$INSTALL_DIR/modules/vessel.sh"
+source "$INSTALL_DIR/modules/vessel.sh"; VESSEL_BIN=/nonexistent/vessel
 source "$INSTALL_DIR/modules/deps.sh"
+source "$INSTALL_DIR/modules/sddm.sh"
 APP_PICKS_FILE=/nonexistent/app-picks
 source "$INSTALL_DIR/modules/apps.sh"
 app_installed() { case "$2" in kitty | firefox | thunar) return 0 ;; esac; return 1; }
@@ -40,13 +41,15 @@ USER_NAME=you; OS_NAME="Example Linux"; CPU_INFO="Example CPU 8-Core"; GPU_INFO=
 PM_NAME=pacman; [ "$KIND" = gentoo ] && PM_NAME=portage
 pm_has_pkg() { return 0; }; APP_AVAIL=(); apps_load
 DESKTOP=bedrock; HYPR_KEYS=mine; DRIFT_KEYS=monolith; UMB_KEYS=monolith; SWAY_KEYS=monolith; NIRI_MODE=replace; WALLPAPERS=random
-OPT_SDDM=true; REPLACE_DM=true; SDDM_LOOK=wallpaper; SDDM_ANIM=true; SDDM_WAYLAND=true
+OPT_SDDM=true; REPLACE_DM=""; SDDM_LOOK=wallpaper; SDDM_ANIM=true; SDDM_WAYLAND=true
 OPT_HDMI=false; OPT_NIRI_EXTRAS=false; OPT_VESSEL=false; IS_REINSTALL=false; UPDATE_ONLY=false; MONOLITH_STARTED=false
 OTHER_SHELLS_FOUND="Waybar"; OTHER_SHELLS_ELSEWHERE=""; OPT_REPLACE_SHELLS=true
 FAILED_PKGS=()
-CURRENT_DM=gdm
+CURRENT_DM=gdm; OTHER_DMS=gdm; EARLY_DONE=()
 current_login_manager() { :; }
 other_shells_refresh() { case $DESKTOP in niri) OTHER_SHELLS_FOUND="Waybar" ;; *) OTHER_SHELLS_FOUND="" ;; esac; OPT_REPLACE_SHELLS=$([ -n "$OTHER_SHELLS_FOUND" ] && echo true || echo false); }
+update_plan() { IS_REINSTALL=false; if [ "$1" = on ]; then NIRI_MODE=keep OPT_SDDM=false WALLPAPERS=none OPT_REPLACE_SHELLS=false; else NIRI_MODE=replace OPT_SDDM=true WALLPAPERS=random; other_shells_refresh; fi; }
+other_shells_toggle() { OPT_REPLACE_SHELLS=$([ "$OPT_REPLACE_SHELLS" = true ] && echo false || echo true); }
 compositor_present() { [ "${DESKTOP:-niri}" = niri ]; }
 # (Bedrock: not installed yet, offered first, Linux)
 bedrock_present() { return 1; }
@@ -65,8 +68,10 @@ if [ "$KIND" = unavailable ]; then
     umb_installable() { return 1; }
     KIND=install
 fi
+portage_atoms() { :; }
 swayfx_offered() { case "$PM_NAME" in pacman | portage | xbps) return 0 ;; *) return 1 ;; esac; }
 hdmi_target() { case "${DESKTOP:-niri}" in hyprland) echo aquamarine ;; mango | bedrock) echo none ;; *) echo niri ;; esac; }
+patched_rebuild_possible() { return 0; }; wm_src_partial() { return 1; }
 hypr_present() { return 1; }; hypr_switched() { return 1; }; gpu_node_here() { return 0; }; vm_here() { return 1; }
 PKGS=(niri xwayland-satellite qt6-wayland python matugen jq git wl-clipboard pipewire wireplumber grim procps-ng
       slurp cliphist brightnessctl playerctl ffmpeg mpv imagemagick networkmanager bluez upower power-profiles-daemon

@@ -6,7 +6,7 @@
 //! only when Translate is pressed; never the picture.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 use tiny_skia::{Color, Pixmap};
@@ -116,9 +116,9 @@ pub fn blocks(lines: &[Line]) -> Vec<Block> {
 /// curl given `body` on its stdin (what's read off your screen doesn't show in the list of
 /// running programs), its answer as JSON
 fn post(args: &[&str], body: &str, local: bool) -> Result<Value, bool> {
-    let mut c = Command::new("curl");
+    let mut c = if local { crate::net::curl_here(11434, "/api/chat") } else { crate::net::curl() };
     c.args(["-sS", "-f", "-A", "Mozilla/5.0"]);
-    if local { c.args(["--proto", "=http", "--noproxy", "*", "--connect-timeout", "2", "--max-time", "180"]); } else { c.args(["--proto", "=https", "--tlsv1.2", "--connect-timeout", "6", "--max-time", "20"]); }
+    if local { c.args(["--connect-timeout", "2", "--max-time", "180"]); } else { c.args(["--proto", "=https", "--tlsv1.2", "--connect-timeout", "6", "--max-time", "20"]); }
     let mut c = c.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| false)?;
     if let Some(mut i) = c.stdin.take() { let _ = i.write_all(body.as_bytes()); }
     let o = c.wait_with_output().map_err(|_| false)?;
@@ -168,6 +168,8 @@ fn put(texts: &[String], to: &str, v: &Value) -> Result<(Vec<String>, String), S
 }
 
 fn google(texts: &[String], to: &str) -> Result<(Vec<String>, String), String> {
+    // (Ollama, on this computer, still translates (#70))
+    if crate::net::off() { return Err(crate::i18n::tr(crate::net::WHERE).to_string()); }
     let err = |said: bool| if said { crate::i18n::tr("The translator is busy. Try again in a little while").to_string() } else { crate::i18n::tr("The translator couldn't be reached. Is this PC online?").to_string() };
     let url = format!("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={to}&dt=t");
     let ask = |t: &str| post(&["--data-urlencode", "q@-", &url], t, false).map_err(err);
@@ -211,7 +213,7 @@ fn said(v: &Value) -> String { v[0].as_array().into_iter().flatten().filter_map(
 
 /// Ollama's models on this PC (none: it isn't running)
 pub fn models() -> Vec<String> {
-    let o = Command::new("curl").args(["-sf", "--proto", "=http", "--noproxy", "*", "--max-time", "2", "http://127.0.0.1:11434/api/tags"]).output().map(|o| o.stdout).unwrap_or_default();
+    let o = crate::net::curl_here(11434, "/api/tags").args(["-sf", "--max-time", "2"]).output().map(|o| o.stdout).unwrap_or_default();
     let v: Value = serde_json::from_slice(&o).unwrap_or(Value::Null);
     v["models"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str().map(String::from)).collect()
 }
@@ -228,7 +230,7 @@ fn ollama(texts: &[String], to: &str, model: &str) -> Result<(Vec<String>, Strin
             { "role": "user", "content": json!(texts).to_string() },
         ],
     });
-    let v = post(&["-H", "Content-Type: application/json", "--data-binary", "@-", "http://127.0.0.1:11434/api/chat"], &ask.to_string(), true).map_err(|said| if said { crate::i18n::trf("Ollama couldn't translate with {}", &[&model]) } else { crate::i18n::tr("Ollama isn't running, or has no model yet").to_string() })?;
+    let v = post(&["-H", "Content-Type: application/json", "--data-binary", "@-"], &ask.to_string(), true).map_err(|said| if said { crate::i18n::trf("Ollama couldn't translate with {}", &[&model]) } else { crate::i18n::tr("Ollama isn't running, or has no model yet").to_string() })?;
     let a: Value = serde_json::from_str(v["message"]["content"].as_str().unwrap_or("")).unwrap_or(Value::Null);
     let out: Vec<String> = a["out"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(|x| x.replace('\n', " ").trim().to_string())).collect();
     if out.len() != n { return Err(crate::i18n::trf("Ollama couldn't translate with {}", &[&model])); }

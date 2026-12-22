@@ -478,6 +478,12 @@ fn own_svg(name: &str) -> Option<String> {
     Some(format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="{d}" fill="none" stroke="#fff" stroke-width="{w}" stroke-linecap="round" stroke-linejoin="round"/></svg>"##))
 }
 
+/// a drawing of ours (the inside of an SVG 24 units on a side), `px` wide and tall
+pub(crate) fn drawn(inside: &str, px: u32) -> Option<Vec<u8>> {
+    let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">{inside}</svg>"##);
+    rasterise(svg.as_bytes(), true, px, "")
+}
+
 impl Icons {
     pub fn new(theme: &str, t: &Theme) -> Icons {
         Icons { theme: theme.to_string(), chain: chain_of(theme), paths: HashMap::new(), tex: HashMap::new(), ink: [t.text.r(), t.text.g(), t.text.b()], accent: [t.accent.r(), t.accent.g(), t.accent.b()], tint: 0, style: style_for(t), all: None }
@@ -646,6 +652,21 @@ impl Icons {
     pub fn forget_picture(&mut self, path: &str) {
         self.tex.retain(|k, _| !k.0.split('|').any(|n| n.split('#').next() == Some(path)));
         self.paths.retain(|k, _| !k.0.split('|').any(|n| n == path));
+    }
+
+    /// one of a side bar style's own drawings, white: tinted where it is put (side_icons.rs)
+    pub fn own_drawing(&mut self, ctx: &egui::Context, style: crate::side_icons::Style, what: crate::side_icons::What, px: u32) -> Option<TextureId> {
+        let inside = style.drawing(what)?;
+        let px = px.clamp(8, 256);
+        let key = (format!("own:{}:{what:?}", style.key()), px, false);
+        if let Some(t) = self.tex.get(&key) {
+            return t.as_ref().map(|t| t.id());
+        }
+        let made = drawn(&inside, px).map(|d| Self::upload(ctx, &key.0, px, &d));
+        let id = made.as_ref().map(|t| t.id());
+        self.room();
+        self.tex.insert(key, made);
+        id
     }
 
     /// a toolbar glyph: the set's symbolic icon for the first of these names, else our own for

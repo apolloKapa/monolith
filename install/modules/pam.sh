@@ -19,7 +19,15 @@ setup_pam_service() {
         return 0
     fi
 
-    for candidate in system-auth login; do
+    # (openSUSE: the system's own files are in /usr/lib/pam.d, /etc/pam.d has only what was changed;
+    # and what everything there checks a password with is split in two, common-auth and common-account)
+    local vendor=/usr/lib/pam.d account="" d
+    if [ ! -f "$pam_dir/system-auth" ]; then
+        for d in "$pam_dir" "$vendor"; do
+            [ -f "$d/common-auth" ] && [ -f "$d/common-account" ] && { base=common-auth; account=common-account; pam_dir="$d"; break; }
+        done
+    fi
+    [ -n "$base" ] || for candidate in system-auth login; do
         if [ -f "$pam_dir/$candidate" ]; then
             base="$candidate"
             break
@@ -32,7 +40,7 @@ setup_pam_service() {
         content+="-auth       sufficient   pam_fprintd.so"$'\n'
     fi
     content+="auth        include      $base"$'\n'
-    content+="account     include      $base"$'\n'
+    content+="account     include      ${account:-$base}"$'\n'
 
     if [ -f "$target" ] && [ "$(cat "$target" 2>/dev/null)" = "${content%$'\n'}" ]; then
         return 0

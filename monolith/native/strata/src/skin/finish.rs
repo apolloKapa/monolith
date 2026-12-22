@@ -1150,8 +1150,9 @@ pub fn festive(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32) {
         }
     }
     // snow falling, on menus: flakes drifting down and swaying a little
-    if super::draw::in_menu() && super::draw::animations_on() {
-        let t = super::draw::clock_s();
+    // (No animations: the flakes stay where they are)
+    if super::draw::in_menu() && (super::draw::animations_on() || super::draw::still()) {
+        let t = if super::draw::still() { 20.0 } else { super::draw::clock_s() };
         let count = ((w * h) / (s * s) / 5200.0).clamp(6.0, 90.0) as i32;
         for k in 0..count {
             let kf = k as f32;

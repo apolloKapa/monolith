@@ -5,11 +5,13 @@
 # The keys run `monolith terminal|browser|files|tasks`, which follow Settings (Search → Terminal app,
 # Default apps → Web browser / File manager) and, for the task manager, the pick kept in
 # ~/.config/monolith/app-picks ("group option" lines; the installer's next run starts from them too).
+# (next.json is always ~/.config/monolith's: the shell reads it there, whatever XDG_CONFIG_HOME says.)
 # What Monolith made the default is kept in ~/.local/state/monolith/app-defaults: a default you
 # change yourself afterwards stays, unless you pick another app here again.
 
 APP_GROUPS=(terminal browser files tasks)
 APP_PICKS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/monolith/app-picks"
+APP_NEXT_JSON="$HOME/.config/monolith/next.json"
 APP_DEFAULTS_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/app-defaults"
 
 # group;option;name;package (an Arch name, pm/*-map.txt turns it into the distro's; "a|b" the first
@@ -23,7 +25,7 @@ APP_CATALOG=(
     "terminal;wezterm;WezTerm;wezterm;org.wezfurlong.wezterm.desktop;wezterm start --"
     "terminal;konsole;Konsole;konsole;org.kde.konsole.desktop;konsole -e"
     "browser;librewolf;LibreWolf;librewolf|librewolf-bin;librewolf.desktop io.gitlab.librewolf-community.desktop;"
-    "browser;firefox;Firefox;firefox;firefox.desktop org.mozilla.firefox.desktop;"
+    "browser;firefox;Firefox;firefox;firefox.desktop firefox-esr.desktop org.mozilla.firefox.desktop;"
     "browser;brave;Brave;brave-bin;brave-browser.desktop com.brave.Browser.desktop;"
     "browser;brave-origin;Brave Origin;brave-origin-bin;brave-origin.desktop;"
     "browser;chromium;Chromium;chromium;chromium.desktop org.chromium.Chromium.desktop;"
@@ -223,7 +225,7 @@ app_cur() {
     case "$1" in
         files) app_user_default inode/directory ;;
         browser) app_user_default x-scheme-handler/https ;;
-        terminal) python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/monolith/next.json" 2>/dev/null <<'PY'
+        terminal) python3 - "$APP_NEXT_JSON" 2>/dev/null <<'PY'
 import json, sys
 try:
     v = json.load(open(sys.argv[1])).get("search", {}).get("terminal", "")
@@ -234,7 +236,13 @@ PY
         ;;
     esac
 }
+# (a settings file that can't be read is left as it is: writing over it lost all of them)
+next_json_unreadable() {
+    install_warn "$(T "Your settings file can't be read ({}): it was left as it is, and what you picked here isn't in it." "~/.config/monolith/next.json")"
+}
+# 0: it's the default now; 1: it isn't, and why is said
 app_write() {
+    local err=""
     mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}"
     case "$1" in
         files)
@@ -244,27 +252,40 @@ app_write() {
             if [ ! -f "$note" ] && mkdir -p "${note%/*}" 2>/dev/null; then
                 sed -n '/^\[Default Applications\]/,/^\[/{s/^inode\/directory=//p}' "$mime" 2>/dev/null | head -n 1 > "$note"
             fi
-            xdg-mime default "$2" inode/directory 2>/dev/null ;;
+            err="$(xdg-mime default "$2" inode/directory 2>&1)"
+            # (what counts is what folders open in now)
+            [ "$(app_cur files)" = "$2" ] || [ "$(xdg-mime query default inode/directory 2>/dev/null)" = "$2" ] && return 0
+            echo "  File manager: xdg-mime couldn't make ${2%.desktop} the default${err:+ ($err)}"
+            return 1 ;;
         browser) xdg-settings set default-web-browser "$2" 2>/dev/null \
-                     || xdg-mime default "$2" x-scheme-handler/http x-scheme-handler/https text/html 2>/dev/null ;;
-        terminal) python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/monolith/next.json" "$2" <<'PY'
+                     || err="$(xdg-mime default "$2" x-scheme-handler/http x-scheme-handler/https text/html 2>&1)" && return 0
+            echo "  Web browser: couldn't make ${2%.desktop} the default${err:+ ($err)}"
+            return 1 ;;
+        terminal) python3 - "$APP_NEXT_JSON" "$2" <<'PY'
 import json, os, sys
 path, cmd = sys.argv[1:3]
 try:
     data = json.load(open(path))
-except Exception:
+except FileNotFoundError:
     data = {}
+except (OSError, ValueError):
+    data = None
+if not isinstance(data, dict):
+    sys.exit(3)
 s = data.get("search") if isinstance(data.get("search"), dict) else {}
 s["terminal"] = cmd
 data["search"] = s
 os.makedirs(os.path.dirname(path), exist_ok=True)
+path = os.path.realpath(path)
 tmp = path + ".tmp"
-with open(tmp, "w") as f:
+with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
 os.replace(tmp, path)
 PY
-        ;;
+            local r=$?
+            [ $r = 3 ] && next_json_unreadable
+            return $r ;;
     esac
 }
 # would the current default be left as it is? (one that's there and of the right kind, which
@@ -274,8 +295,9 @@ app_keeps() {
     [ -n "$cur" ] || return 1
     [ "$cur" = "$last" ] && return 1
     case "$g" in
-        # (Thunar: what Monolith set up before Strata, so not counted as yours)
-        files) case "$cur" in thunar.desktop | Thunar.desktop | org.xfce.Thunar.desktop | strata.desktop) return 1 ;; esac
+        # (nothing noted yet, an install from before Monolith kept that: Thunar is what it set up
+        # before Strata, so it isn't counted as yours)
+        files) [ -n "$last" ] || case "$cur" in thunar.desktop | Thunar.desktop | org.xfce.Thunar.desktop | strata.desktop) return 1 ;; esac
                app_is_a "$cur" FileManager ;;
         browser) app_is_a "$cur" WebBrowser ;;
         # (a terminal that's not there any more doesn't count)
@@ -284,14 +306,16 @@ app_keeps() {
     esac
 }
 
-# the pick made the default (Mod+C/B/E and what opens links and folders follow it)
+# the pick made the default (Mod+C/B/E and what opens links and folders follow it); 1: it couldn't
+# be, so what you had is still the one used
 app_apply() {
     local g="$1" o="${APP_PICK[$1]:-none}" want cur last
     [ "$o" = none ] && return 0
     case "$g" in
-        terminal) want="$(app_field terminal "$o" 6)" ;;
+        terminal) want="$(app_field terminal "$o" 6)"
+                  command -v "${want%% *}" >/dev/null 2>&1 || { echo "  $(app_name "$g" "$o"): not found after installing; not made the default"; return 1; } ;;
         files | browser) command -v xdg-mime >/dev/null 2>&1 || return 0
-                         want="$(app_desktop_id "$g" "$o")" || { echo "  $(app_name "$g" "$o"): not found after installing; not made the default"; return 0; } ;;
+                         want="$(app_desktop_id "$g" "$o")" || { echo "  $(app_name "$g" "$o"): not found after installing; not made the default"; return 1; } ;;
         *) return 0 ;;
     esac
     cur="$(app_cur "$g")"; last="$(app_last "$g")"
@@ -300,16 +324,21 @@ app_apply() {
         echo "  $(app_group_title "$g"): ${cur%.desktop} stays (Settings changes it)"
         return 0
     fi
-    app_write "$g" "$want" && app_remember "$g" "$want"
-    return 0
+    if app_write "$g" "$want"; then app_remember "$g" "$want"; return 0; fi
+    # (the terminal: its settings file's trouble is said already)
+    [ "$g" = terminal ] || install_warn "$(T "{} is installed, but it couldn't be made the default. Pick it in Settings → Default apps." "$(app_name "$g" "$o" | cut -d, -f1)")"
+    return 1
 }
 
-# the dock's first apps (before you pin your own): the terminal, file manager and browser picked
+# the dock's first apps (before you pin your own): the terminal, file manager and browser picked.
+# After the settings are made (init_settings): a new install had none yet, and got the defaults
 app_dock() {
-    local f="$HOME/.config/monolith/settings.json" g o id file icon name entries=()
+    local f="$HOME/.config/monolith/settings.json" g o id ids="" file icon name entries=()
     [ -f "$f" ] || return 0
     for g in terminal files browser; do
-        o="${APP_PICK[$g]:-none}"; [ "$o" = none ] && continue
+        o="${APP_PICK[$g]:-none}"
+        [ "$g" = files ] && o="${APP_FELL_BACK:-$o}"
+        [ "$o" = none ] && continue
         id="$(app_desktop_id "$g" "$o")" || continue
         file="$(app_desktop_file "$id")"
         icon="$(sed -n 's/^Icon=//p' "$file" | head -n1)"
@@ -317,11 +346,23 @@ app_dock() {
         entries+=("${id%.desktop}" "$name" "${icon:-${id%.desktop}}")
     done
     [ ${#entries[@]} -gt 0 ] || return 0
-    python3 - "$f" "${entries[@]}" <<'PY' || true
+    # (yours: pinned in the shell (next.json), or a list from an old Monolith with other apps in it)
+    for o in "${APP_CATALOG[@]}"; do IFS=';' read -r _ _ _ _ id _ <<<"$o"; ids+=" $id"; done
+    python3 - "$f" "$APP_NEXT_JSON" "$ids" "${entries[@]}" <<'PY' || true
 import json, os, sys
-path, rest = sys.argv[1], sys.argv[2:]
+path, own, known, rest = sys.argv[1], sys.argv[2], sys.argv[3].split(), sys.argv[4:]
 data = json.load(open(path))
+try:
+    if "pinned" in json.load(open(own)).get("dock", {}):
+        sys.exit(0)
+except FileNotFoundError:
+    pass
+except Exception:
+    sys.exit(0)
 dock = data.get("dock") if isinstance(data.get("dock"), dict) else {}
+known = {k.removesuffix(".desktop") for k in known}
+if any(str(a.get("desktop_id", "")).removesuffix(".desktop") not in known for a in dock.get("apps") or [] if isinstance(a, dict)):
+    sys.exit(0)
 dock["apps"] = [{"name": rest[i + 1], "comment": "", "desktop_id": rest[i], "icon": rest[i + 2]} for i in range(0, len(rest), 3)]
 data["dock"] = dock
 tmp = path + ".tmp"
@@ -332,10 +373,27 @@ os.replace(tmp, path)
 PY
 }
 
-# the step, after the packages and the shell: Strata (built or downloaded), then the defaults
+# Strata couldn't be had: another file manager for now, as none at all would leave Mod+E doing
+# nothing. One that's here already, else Thunar (as before Strata), else the next one that installs.
+# APP_FELL_BACK: which; "none" (and 1) when there's none
+app_files_fallback() {
+    for APP_FELL_BACK in $(app_options files); do
+        [ "$APP_FELL_BACK" != strata ] && app_installed files "$APP_FELL_BACK" && return 0
+    done
+    for APP_FELL_BACK in thunar pcmanfm-qt nemo; do
+        app_available files "$APP_FELL_BACK" || continue
+        pm_install_pkg "$(app_field files "$APP_FELL_BACK" 4)" && app_installed files "$APP_FELL_BACK" && return 0
+    done
+    APP_FELL_BACK=none
+    return 1
+}
+
+# the step, after the packages and the shell: Strata (built or downloaded), then the defaults.
+# 1: there's no file manager
 install_apps() {
-    local project_root="$1" version
-    if [ "${APP_PICK[files]:-}" = strata ]; then
+    local project_root="$1" version picked="${APP_PICK[files]:-none}" touched="${APP_TOUCHED[files]:-}" r=0
+    APP_FELL_BACK=""
+    if [ "$picked" = strata ]; then
         version="$(repo_version "$project_root")"
         if strata_download "$version"; then
             echo -e "  ${C_GREEN:-}Strata:${RESET:-} installed ($version)"
@@ -344,19 +402,28 @@ install_apps() {
         elif [ -x "$STRATA_BIN" ]; then
             echo -e "  ${C_RED:-}Strata:${RESET:-} couldn't install this version's; the one already there stays"
         else
-            # (no file manager at all would leave Mod+E doing nothing: Thunar, as before Strata)
-            echo -e "  ${C_RED:-}Strata:${RESET:-} couldn't download or build it; Thunar instead"
-            APP_PICK[files]=thunar
-            pm_install_pkg thunar >/dev/null 2>&1 || true
+            # (only for now: the pick kept is Strata, so the next update tries it again. And only
+            # where you have no other default: this one isn't your pick)
+            FAILED_PKGS+=("Strata")
+            unset 'APP_TOUCHED[files]'
+            if app_files_fallback; then
+                echo -e "  ${C_RED:-}Strata:${RESET:-} couldn't download or build it; $(app_name files "$APP_FELL_BACK") instead, till an update can"
+            else
+                r=1
+                install_warn "$(T "No file manager could be installed, so Mod+E has nothing to open. Run the installer again and pick another one (Packages → File manager).")"
+            fi
+            APP_PICK[files]="$APP_FELL_BACK"
         fi
     fi
-    if [ "${APP_PICK[files]:-}" = strata ]; then strata_integrate "$project_root"
-    elif [ "${APP_PICK[files]:-none}" != none ]; then strata_unservice; fi
+    [ "${APP_PICK[files]:-}" = strata ] && strata_integrate "$project_root"
     local g
     for g in "${APP_GROUPS[@]}"; do app_apply "$g"; done
-    app_dock
+    # ("show in folder" goes with the folders: Strata's where they open in it)
+    if [ "$(app_cur files)" = strata.desktop ] && [ -x "$STRATA_BIN" ]; then strata_service "${touched:+picked}"
+    elif [ "${APP_PICK[files]:-none}" != strata ] && [ "${APP_PICK[files]:-none}" != none ]; then strata_unservice; fi
+    APP_PICK[files]="$picked"
     apps_save
-    return 0
+    return $r
 }
 
 apps_load

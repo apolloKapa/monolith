@@ -40,7 +40,7 @@ pub struct Entry {
     pub cats: String,
 }
 
-fn dirs() -> Vec<String> {
+pub fn dirs() -> Vec<String> {
     let home = std::env::var("HOME").unwrap_or_default();
     let mut v = vec![std::env::var("XDG_DATA_HOME").unwrap_or(format!("{home}/.local/share"))];
     v.extend(std::env::var("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into()).split(':').map(String::from));
@@ -57,7 +57,7 @@ pub fn load(kind: Kind) -> Vec<Entry> {
 /// your open windows (the focused one first), their app's icon; picking one goes to it
 fn windows() -> Vec<Entry> {
     let mut out = Vec::new();
-    let mk = |title: String, app: String, act: Do| Entry { cats: String::new(), id: String::new(), name: if title.is_empty() { app.clone() } else { title }, sub: app.clone(), keywords: String::new(), icon: app.to_lowercase(), glyph: None, act };
+    let mk = |title: String, app: String, act: Do| Entry { cats: String::new(), id: String::new(), name: if title.is_empty() { app.clone() } else { title }, sub: app.clone(), keywords: String::new(), icon: desktop_icon(&app).unwrap_or_else(|| app.to_lowercase()), glyph: None, act };
     if crate::hypr::here() {
         if let Ok(o) = Command::new("hyprctl").args(["clients", "-j"]).output() {
             let mut list: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).unwrap_or_default();
@@ -769,29 +769,12 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     rows
 }
 
-/// an app started by its desktop file's name (a pinned app); false when there's none
-/// an app's desktop file, by the name the dock knows it under: its file's name, or the last part
-/// of one ("librewolf" for io.gitlab.librewolf-community, as a window's app id often is). Yours
-/// before the system's
-pub fn desktop_file(id: &str) -> Option<(String, std::path::PathBuf)> {
-    let want = id.trim_end_matches(".desktop").to_lowercase();
-    if want.is_empty() { return None; }
-    let mut loose = None;
-    for d in dirs() {
-        let Ok(rd) = std::fs::read_dir(format!("{d}/applications")) else { continue };
-        for f in rd.flatten() {
-            let name = f.file_name().to_string_lossy().to_string();
-            let Some(stem) = name.strip_suffix(".desktop") else { continue };
-            let low = stem.to_lowercase();
-            if low == want { return Some((stem.to_string(), f.path())); }
-            if loose.is_none() && (low.ends_with(&format!(".{want}")) || want.ends_with(&format!(".{low}"))) { loose = Some((stem.to_string(), f.path())); }
-        }
-    }
-    loose
-}
+/// an app's desktop file, by the name the dock knows it under: its file's name, or a window's app
+/// id (appmatch.rs). Yours before the system's
+pub fn desktop_file(id: &str) -> Option<(String, std::path::PathBuf)> { crate::appmatch::file(id).map(|f| (f.id, f.path)) }
 
 /// a value of a desktop file's [Desktop Entry] group
-fn entry_value(text: &str, key: &str) -> Option<String> {
+pub fn entry_value(text: &str, key: &str) -> Option<String> {
     let mut inside = false;
     for line in text.lines() {
         let line = line.trim();
@@ -802,30 +785,9 @@ fn entry_value(text: &str, key: &str) -> Option<String> {
     None
 }
 
-/// the icon an app's desktop file names, by a window's app id: the file found by its name (as
-/// desktop_file), else the one that says the window is its own (StartupWMClass: "Code" for
+/// the icon an app's desktop file names, by its file's name or a window's app id ("Code" for
 /// code-oss.desktop, a browser's web app, a game). None: no such file, or it names no icon
-pub fn desktop_icon(id: &str) -> Option<String> {
-    if let Some(icon) = desktop_file(id).and_then(|f| entry_value(&std::fs::read_to_string(f.1).ok()?, "Icon")) { return Some(icon); }
-    class_file(id).and_then(|(_, text)| entry_value(&text, "Icon"))
-}
-
-/// the desktop file that says a window is its own (StartupWMClass), by the window's app id: its
-/// name and what it holds
-fn class_file(id: &str) -> Option<(String, String)> {
-    let want = id.trim_end_matches(".desktop");
-    if want.is_empty() { return None; }
-    for d in dirs() {
-        let Ok(rd) = std::fs::read_dir(format!("{d}/applications")) else { continue };
-        for f in rd.flatten() {
-            let name = f.file_name().to_string_lossy().to_string();
-            let Some(stem) = name.strip_suffix(".desktop") else { continue };
-            let Ok(text) = std::fs::read_to_string(f.path()) else { continue };
-            if text.contains("StartupWMClass") && entry_value(&text, "StartupWMClass").is_some_and(|c| c.eq_ignore_ascii_case(want)) { return Some((stem.to_string(), text)); }
-        }
-    }
-    None
-}
+pub fn desktop_icon(id: &str) -> Option<String> { entry_value(&std::fs::read_to_string(desktop_file(id)?.1).ok()?, "Icon") }
 
 /// an app's own actions, from its desktop file's "Desktop Action" groups (a browser's New Window
 /// and New Private Window, a file manager's…): each one's name and its command
@@ -852,12 +814,13 @@ pub fn actions(file: &std::path::Path) -> Vec<(String, String)> {
 pub fn run_entry(exec: &str, terminal: bool) { crate::sounds::play("launch"); run(exec, terminal); }
 pub fn run_exec(exec: &str) { crate::sounds::play("launch"); run(exec, false); }
 
+/// an app started by its desktop file's name (a pinned app), or by a window's app id (one pinned
+/// from its open window, or not pinned at all); false when there's none
 pub fn start(id: &str) -> bool {
     let all = apps();
-    if let Some(e) = all.iter().find(|e| e.id.eq_ignore_ascii_case(id)) { launch(e); return true; }
-    // (pinned from its open window, under the window's app id, which no file is named after: the
-    // file that says such windows are its own)
-    match class_file(id).and_then(|(stem, _)| all.iter().find(|e| e.id == stem)) { Some(e) => { launch(e); true } None => false }
+    let own = id.trim_end_matches(".desktop");
+    if let Some(e) = all.iter().find(|e| e.id.eq_ignore_ascii_case(own)) { launch(e); return true; }
+    match desktop_file(own).and_then(|(stem, _)| all.iter().find(|e| e.id == stem)) { Some(e) => { launch(e); true } None => false }
 }
 
 #[cfg(test)]

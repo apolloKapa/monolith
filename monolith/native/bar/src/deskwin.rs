@@ -324,15 +324,10 @@ impl DeskWin {
 
     // ── what it does ──
 
-    /// whether a window's app id is this app's (by name, either one ending in ".<the other>")
-    pub fn same_app(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b) || a.to_lowercase().ends_with(&format!(".{}", b.to_lowercase())) || b.to_lowercase().ends_with(&format!(".{}", a.to_lowercase()))
-}
-
     /// a taskbar app clicked (as TaskStrip.activate): none open, false (start it); a minimised one
     /// back; the one you're in down (only one) or on to its next window; else to its window
     pub fn activate(&mut self, app_id: &str) -> bool {
-        let mut wins: Vec<u64> = self.wins.iter().filter(|(_, w)| Self::same_app(w["app_id"].as_str().unwrap_or(""), app_id)).map(|(id, _)| *id).collect();
+        let mut wins: Vec<u64> = self.wins.iter().filter(|(_, w)| crate::appmatch::same(w["app_id"].as_str().unwrap_or(""), app_id)).map(|(id, _)| *id).collect();
         if wins.is_empty() { return false; }
         wins.sort();
         match self.focused.and_then(|f| wins.iter().position(|w| *w == f)) {

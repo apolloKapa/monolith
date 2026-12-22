@@ -7,9 +7,10 @@
 # What the installer does in a home (niri's config in ~/.config/niri where Settings can change it,
 # the wallpapers in ~/Pictures/Wallpapers, kitty's config) is done by `monolith start --login` at
 # the first login: see first_login in monolith/bin/monolith.
-# Your own ~/.config/niri/config.kdl, if you have one, is used as it is: add
-#   spawn-at-startup "monolith" "start" "--login"
-# to it then (or run `monolith niri-config` to change to Monolith's; yours is backed up).
+# Your own ~/.config/niri/config.kdl, if you have one, is used as it is (the shell starts all the
+# same); `monolith niri-config` changes to Monolith's, `monolith niri-config restore` back to yours.
+# Only the config niri writes by itself at its first run, never changed, is replaced (and kept in
+# ~/.config/niri_backup).
 self:
 { config, lib, pkgs, options, ... }:
 
@@ -53,15 +54,16 @@ let
   niriSetup = pkgs.runCommand "monolith-niri-setup" { } ''
     cp -r ${cfg.package}/share/monolith/niri $out
     chmod -R u+w $out
-    # (config.kdl too: with an older niri the package has everything in that one file)
-    for f in $out/config/input.kdl $out/config.kdl; do
+    # (config.kdl too: with an older niri the package has everything in that one file. No layout to
+    # put in: no loop, an empty one is a syntax error in Bash and stopped the system's build)
     ${lib.optionalString (xkb.layout != "" && safe xkb.layout) ''
-      sed -i 's|^\([[:space:]]*\)layout "[^"]*"|\1layout "${xkb.layout}"|' $f
-      ${lib.optionalString (xkb.variant != "" && safe xkb.variant) ''
-        grep -q '^[[:space:]]*variant ' $f || sed -i 's|^\([[:space:]]*\)layout "${xkb.layout}"|&\n\1variant "${xkb.variant}"|' $f
-      ''}
+      for f in $out/config/input.kdl $out/config.kdl; do
+        sed -i 's|^\([[:space:]]*\)layout "[^"]*"|\1layout "${xkb.layout}"|' $f
+        ${lib.optionalString (xkb.variant != "" && safe xkb.variant) ''
+          grep -q '^[[:space:]]*variant ' $f || sed -i 's|^\([[:space:]]*\)layout "${xkb.layout}"|&\n\1variant "${xkb.variant}"|' $f
+        ''}
+      done
     ''}
-    done
   '';
 
   wallpapers = pkgs.callPackage ./wallpapers.nix { };
@@ -108,7 +110,9 @@ in
       default = true;
       description = ''
         Monolith's niri setup as the system's default niri config (/etc/niri). niri reads it when
-        you have no ~/.config/niri/config.kdl of your own.
+        you have no ~/.config/niri/config.kdl of your own, and it's copied there at the first login
+        then. Turning this off doesn't change what's in your home: `monolith niri-config restore`
+        brings back a config of yours that was replaced.
       '';
     };
 
@@ -149,7 +153,8 @@ in
     };
 
     settings = lib.mkOption {
-      type = (pkgs.formats.json { }).type;
+      # (a set at the top: next.json is one, and a list here was dropped at login without a word)
+      type = lib.types.attrsOf (pkgs.formats.json { }).type;
       default = { };
       example = lib.literalExpression ''{ theme.style = "frame"; bar.position = "top"; general.language = "es"; }'';
       description = ''

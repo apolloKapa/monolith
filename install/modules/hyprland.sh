@@ -7,10 +7,11 @@
 # never changed), loaded by monolith/init with one line at the end of your main config
 # (shell/scripts/hypr_files.py). Hyprland reads hyprland.lua when there is one, else hyprland.conf.
 
-HYPR_DIR="$HOME/.config/hypr"
-HYPR_BACKUP="$HOME/.config/hypr.before-monolith"
+HYPR_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+HYPR_BACKUP="$HYPR_DIR.before-monolith"
 HYPR_MARK="monolith-off: "
 HYPR_MODULES="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+. "$HYPR_MODULES/keepsafe.sh"
 # Which keys Hyprland gets: "monolith" (Monolith's own layout, the same as on niri, made from its
 # niri keymap by hypr_keys.py; every other key in the config is turned off) or "mine" (your
 # config's keys stay; another shell's become Monolith's, merge_keys.py). Kept in the keybinds
@@ -38,7 +39,7 @@ hypr_keys_saved() {
 # Monolith's niri keymap: the installed copy, or the repo's
 hypr_keys_source() {
     local f
-    for f in "$HYPR_MODULES/../niri-keybinds.kdl" "$HYPR_MODULES/../../config/niri/config/keybinds.kdl"; do
+    for f in "$HYPR_MODULES/../niri-keybinds.kdl" "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$HYPR_MODULES/../../config/niri/config/keybinds.kdl"; do
         [ -f "$f" ] && { echo "$f"; return; }
     done
 }
@@ -51,26 +52,72 @@ hypr_present() {
     command -v Hyprland >/dev/null 2>&1 || command -v hyprland >/dev/null 2>&1 || [ -d "$HYPR_DIR" ]
 }
 
+# the main config Hyprland reads, and its format: hypr_files.py's answer, which writes the files too
+hypr_entry() { hypr_files entry 2>/dev/null; }
 hypr_kind() {
-    if [ -f "$HYPR_DIR/hyprland.lua" ]; then echo lua
-    elif [ -f "$HYPR_DIR/hyprland.conf" ]; then echo conf
-    else echo none; fi
+    case "$(hypr_entry)" in *.lua) echo lua ;; "") echo none ;; *) echo conf ;; esac
+}
+# the main config, when it's somewhere else than in ~/.config/hypr (Hyprland started with -c FILE)
+_hypr_outside() {
+    local e; e="$(hypr_entry)"
+    case "$e" in "" | "$HYPR_DIR"/*) return 1 ;; esac
+    echo "$e"
 }
 
-# already set up (by an earlier install: the folder, or an older version's monolith.lua)
-hypr_switched() {
+# Monolith's files are there (by an earlier install: the folder, or an older version's monolith.lua)
+hypr_files_here() {
     [ -f "$HYPR_DIR/monolith/init.lua" ] || [ -f "$HYPR_DIR/monolith/init.conf" ] \
         || [ -f "$HYPR_DIR/monolith.lua" ] || [ -f "$HYPR_DIR/monolith.conf" ]
+}
+# already set up: its files are there, and the config Hyprland reads loads them. (Hyprland's first
+# start writes itself a new config, and one put back from a copy has no line for Monolith: the
+# files alone passed for "set up", so nothing offered to load them again)
+hypr_switched() {
+    hypr_files_here || return 1
+    hypr_files loaded 2>/dev/null
+    [ $? -ne 3 ]
+}
+
+# No config yet (Hyprland just installed: it writes its own at its first start): the example
+# Hyprland comes with, the one it would write, so Monolith's line has a file to be in. Before, setting
+# up stopped here, and the first login was Hyprland's bare default desktop
+_hypr_first_config() {
+    local kind="" ver d ex="" b
+    b="$(command -v Hyprland 2>/dev/null || command -v hyprland 2>/dev/null)"
+    ver="$("$b" --version 2>/dev/null | sed -n 's/^Hyprland v\{0,1\}\([0-9]*\)\.\([0-9]*\).*/\1 \2/p' | head -n 1)"
+    # (0.55 and later read hyprland.lua)
+    if [ -n "$ver" ]; then
+        set -- $ver
+        if [ "$1" -gt 0 ] || [ "$2" -ge 55 ]; then kind=lua; else kind=conf; fi
+    fi
+    for d in "$(dirname "$b")/../share/hypr" /usr/share/hypr /usr/local/share/hypr; do
+        if [ -z "$kind" ]; then
+            if [ -f "$d/hyprland.lua" ]; then kind=lua; elif [ -f "$d/hyprland.conf" ]; then kind=conf; fi
+        fi
+        [ -n "$kind" ] && [ -f "$d/hyprland.$kind" ] && { ex="$d/hyprland.$kind"; break; }
+    done
+    kind="${kind:-lua}"
+    mkdir -p "$HYPR_DIR" || return 1
+    if [ -n "$ex" ]; then cat "$ex" > "$HYPR_DIR/hyprland.$kind"
+    elif [ "$kind" = lua ]; then echo "-- Your Hyprland config (Monolith's part is loaded at its end). https://wiki.hypr.land" > "$HYPR_DIR/hyprland.lua"
+    else printf '%s\n' "# Your Hyprland config (Monolith's part is loaded at its end). https://wiki.hypr.land" "monitor = , preferred, auto, auto" > "$HYPR_DIR/hyprland.conf"; fi
 }
 
 # start (Monolith at login, its environment) and keybinds (in sections), in Monolith's folder
 _hypr_write() {
-    local kind="$1" c m src
+    local kind="$1" c m src keys="" body mine
     m="$(hypr_monolith_cmd)"
     [ "$kind" = lua ] && c="--" || c="#"
     src="$(hypr_keys_source)"
+    # (the keys first: without them nothing else is written)
+    if [ -z "$src" ]; then :
+    elif [ "$(_hypr_keys_choice)" = monolith ]; then
+        keys="$(python3 "$HYPR_MODULES/merge_keys.py" layout "$HYPR_DIR" "$src" "$m" "$kind")" || return 1
+    else
+        keys="$(python3 "$HYPR_MODULES/merge_keys.py" hypr "$HYPR_DIR" "$src" "$m" "$kind" 2>/dev/null)" || return 1
+    fi
     if [ "$kind" = lua ]; then
-        hypr_files write start <<EOF
+        hypr_files write start <<EOF || return 1
 -- Monolith starting at login, and its environment. Rewritten on every update.
 -- Qt apps (and the shell) take their icons and colours from qt6ct
 hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")
@@ -88,7 +135,7 @@ hl.on("hyprland.start", function()
 end)
 EOF
     else
-        hypr_files write start <<EOF
+        hypr_files write start <<EOF || return 1
 # Monolith starting at login, and its environment. Rewritten on every update.
 env = QT_QPA_PLATFORMTHEME,qt6ct
 # no switching a screen into HDR when a fullscreen app asks for it (set it to 1 in my-keys to have it)
@@ -96,7 +143,7 @@ render:cm_auto_hdr = 0
 exec-once = $m start --login
 EOF
     fi
-    {
+    body="$({
         echo "$c Monolith's keys, in sections. Rewritten on every update: keys of your own go in my-keys"
         echo "$c (a key you set there wins, and Monolith leaves it out of this file)."
         echo "$c keys: $(_hypr_keys_choice)"
@@ -106,13 +153,17 @@ EOF
         elif [ "$(_hypr_keys_choice)" = monolith ]; then
             echo "$c Monolith's key layout, the same as on niri"
             echo ""
-            python3 "$HYPR_MODULES/merge_keys.py" layout "$HYPR_DIR" "$src" "$m" "$kind"
+            printf '%s\n' "$keys"
         else
             echo "$c Your config's keys stay as they are; another shell's are Monolith's now"
             echo ""
-            python3 "$HYPR_MODULES/merge_keys.py" hypr "$HYPR_DIR" "$src" "$m" "$kind" 2>/dev/null
+            printf '%s\n' "$keys"
         fi
-    } | _hypr_my_changes | hypr_files write keybinds
+    })"
+    # (your changes couldn't be put on them: the keys without them, rather than none)
+    mine="$(printf '%s\n' "$body" | _hypr_my_changes)" && [ -n "$mine" ] || mine="$body"
+    printf '%s\n' "$mine" | hypr_files write keybinds || return 1
+    hypr_files loaded
 }
 # the keys you changed in Settings, put back on the freshly made keybinds (shell/scripts/keys.py)
 _hypr_my_changes() {
@@ -129,14 +180,14 @@ _hypr_turn_off() {
     if [ "$kind" = lua ]; then c="-- "; ext="lua"; else c="# "; ext="conf"; fi
     # another shell's keys and start-up lines (its bar, notifications, wallpaper) go first, whatever
     # shell it is (the keys come back as Monolith's in Monolith's file)
-    [ -n "$(hypr_keys_source)" ] && python3 "$HYPR_MODULES/merge_keys.py" hypr "$HYPR_DIR" "$(hypr_keys_source)" "$(hypr_monolith_cmd)" "$kind" >/dev/null 2>&1
+    [ -z "$(hypr_keys_source)" ] || { python3 "$HYPR_MODULES/merge_keys.py" hypr "$HYPR_DIR" "$(hypr_keys_source)" "$(hypr_monolith_cmd)" "$kind" >/dev/null 2>&1 || return 1; }
     # Monolith's own key layout: every other key goes too (it would fire alongside), except mouse
     # drags and gestures; whole statements, never half of one (that would break the config).
     # Only when that layout is taken on (the first switch, or a change from your keys to it): a
     # key you added since is yours, and an update turned it off again (Monolith's keys leave it
     # free instead: merge_keys.py layout)
     if [ "$(_hypr_keys_choice)" = monolith ] && [ "${HYPR_KEEP_ADDED:-false}" != true ]; then
-        python3 "$HYPR_MODULES/merge_keys.py" hypr-off-all "$HYPR_DIR" "$kind" >/dev/null 2>&1
+        python3 "$HYPR_MODULES/merge_keys.py" hypr-off-all "$HYPR_DIR" "$kind" >/dev/null 2>&1 || return 1
     fi
     # (no keymap to merge with: Serpantinum's lines, the old way)
     if [ -z "$(hypr_keys_source)" ]; then
@@ -159,74 +210,115 @@ _hypr_turn_off() {
 }
 
 hypr_switch() {
-    local kind
+    local kind out saved=false
     kind="$(hypr_kind)"
     if [ "$kind" = none ]; then
-        echo -e "  ${C_YELLOW}Hyprland:${RESET} no hyprland.lua or hyprland.conf in $HYPR_DIR, nothing changed"
-        return 1
+        command -v Hyprland >/dev/null 2>&1 || command -v hyprland >/dev/null 2>&1 \
+            || { ks_warn "{} isn't installed, so Monolith isn't set up on it." Hyprland; return 1; }
+        mkdir -p "$HYPR_DIR" && ks_backup "$HYPR_DIR" "$HYPR_BACKUP" \
+            || { ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$HYPR_DIR")"; return 1; }
+        _hypr_first_config || { ks_warn "{}: Monolith's files couldn't be written, so your config is as it was." Hyprland; return 1; }
+        saved=true
+        kind="$(hypr_kind)"
     fi
+    # (a config somewhere else than ~/.config/hypr: its keys and start-up lines are looked at too)
+    unset MONOLITH_HYPR_ENTRY
+    out="$(_hypr_outside)" && export MONOLITH_HYPR_ENTRY="$out"
     if hypr_switched; then
         # (an older version's files move into the folder; Monolith's are written again, so an
         # update brings its fixes, and a changed key choice applies too)
         local choice keep=false; choice="$(_hypr_keys_choice)"
         [ "$choice" = monolith ] && [ "$(hypr_keys_saved)" = monolith ] && keep=true
-        hypr_files migrate
-        HYPR_KEEP_ADDED="$keep" HYPR_KEYS="$choice" _hypr_turn_off "$kind"
-        HYPR_KEYS="$choice" _hypr_write "$kind"
-        echo -e "  ${C_CYAN}Hyprland:${RESET} Monolith's files are up to date (${HYPR_DIR/#$HOME/\~}/monolith/)"
+        hypr_files migrate && HYPR_KEEP_ADDED="$keep" HYPR_KEYS="$choice" _hypr_turn_off "$kind" \
+            && HYPR_KEYS="$choice" _hypr_write "$kind" \
+            || { ks_warn "{}: Monolith's files couldn't be written, so your config is as it was." Hyprland; return 1; }
+        echo -e "  ${C_CYAN}Hyprland:${RESET} Monolith's files are up to date ($(ks_short "$HYPR_DIR")/monolith/)"
         return 0
     fi
-    # the whole folder, once (a later reinstall keeps the first, untouched copy)
-    if [ ! -e "$HYPR_BACKUP" ]; then
-        cp -a "$HYPR_DIR" "$HYPR_BACKUP" || { echo -e "  ${C_RED}Hyprland:${RESET} couldn't back up $HYPR_DIR, nothing changed"; return 1; }
+    # the whole folder first
+    if [ "$saved" = false ]; then
+        ks_backup "$HYPR_DIR" "$HYPR_BACKUP" \
+            || { ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$HYPR_DIR")"; return 1; }
     fi
-    _hypr_turn_off "$kind"
-    _hypr_write "$kind"
-    echo -e "  ${C_GREEN}Hyprland:${RESET} Monolith starts there from your next login. Its files: ${HYPR_DIR/#$HOME/\~}/monolith/"
-    echo -e "  (your own keys go in monolith/my-keys). Backup: ${HYPR_BACKUP/#$HOME/\~}. Undo: monolith hyprland off"
+    if [ -n "$out" ] && [ ! -e "$out.before-monolith" ] && ! ks_copy "$out" "$out.before-monolith"; then
+        ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$out")"; return 1
+    fi
+    hypr_files_here && hypr_files migrate
+    _hypr_turn_off "$kind" && _hypr_write "$kind" || { ks_warn "{}: Monolith's files couldn't be written, so your config is as it was." Hyprland; return 1; }
+    echo -e "  ${C_GREEN}Hyprland:${RESET} Monolith starts there from your next login. Its files: $(ks_short "$HYPR_DIR")/monolith/"
+    echo -e "  (your own keys go in monolith/my-keys). Backup: $(ks_short "$HYPR_BACKUP"). Undo: monolith hyprland off"
 }
 
-# hypr_switch, with a safety net: inside a Hyprland session, if Hyprland reports config errors
-# afterwards that it didn't have before, the config goes back to how it was a moment ago.
+# hypr_switch, with a safety net: when it doesn't work out, or when inside a Hyprland session
+# Hyprland reports config errors that it didn't have before, the config goes back to how it was a
+# moment ago. The copy for that is deleted only once it isn't needed any more.
 hypr_safe_switch() {
-    local snap before after rc
-    if [ -z "$HYPRLAND_INSTANCE_SIGNATURE" ] || ! command -v hyprctl >/dev/null 2>&1; then
-        hypr_switch; return
+    local snap="" before="" after="" rc live=false out bad=""
+    [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ] && command -v hyprctl >/dev/null 2>&1 && live=true
+    # (the running Hyprland's log doesn't say which file it read: the usual one is taken)
+    if [ "$live" = true ] && [ -f "$HYPR_DIR/hyprland.lua" ] && [ -f "$HYPR_DIR/hyprland.conf" ] && [ -z "$(hypr_files running 2>/dev/null)" ]; then
+        ks_warn "Hyprland: both hyprland.lua and hyprland.conf are in {}, and the running Hyprland doesn't say which one it reads. Monolith is set up in {}." "$(ks_short "$HYPR_DIR")" "$(basename "$(hypr_entry)")"
     fi
-    snap="$(mktemp -d)" && cp -a "$HYPR_DIR" "$snap/hypr" || { hypr_switch; return; }
-    before="$(hyprctl configerrors 2>/dev/null)"
+    out="$(_hypr_outside)"
+    if [ -d "$HYPR_DIR" ]; then
+        snap="$(mktemp -d "$HYPR_DIR.a-moment-ago-XXXXXX")" && ks_copy "$HYPR_DIR" "$snap/hypr" && { [ -z "$out" ] || ks_copy "$out" "$snap/main-config"; } || {
+            [ -n "$snap" ] && rm -rf "$snap"
+            ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$HYPR_DIR")"; return 1
+        }
+    fi
+    [ "$live" = true ] && before="$(hyprctl configerrors 2>/dev/null)"
     hypr_switch; rc=$?
-    hyprctl reload >/dev/null 2>&1
-    sleep 1.5
-    after="$(hyprctl configerrors 2>/dev/null)"
-    if [ "$after" != "$before" ] && [ -n "$(printf '%s' "$after" | tr -d '[:space:]')" ] && ! printf '%s' "$after" | grep -qix "no errors"; then
-        rm -rf "$HYPR_DIR" && cp -a "$snap/hypr" "$HYPR_DIR"
+    if [ "$rc" -eq 0 ] && [ "$live" = true ]; then
         hyprctl reload >/dev/null 2>&1
-        echo -e "  ${C_RED}Hyprland:${RESET} the new config had errors, so it was put back as it was:"
-        printf '%s\n' "$after" | head -5 | sed 's/^/    /'
-        rc=1
+        sleep 1.5
+        after="$(hyprctl configerrors 2>/dev/null)"
+        if [ "$after" != "$before" ] && [ -n "$(printf '%s' "$after" | tr -d '[:space:]')" ] && ! printf '%s' "$after" | grep -qix "no errors"; then
+            rc=1; bad="$(printf '%s\n' "$after" | sed '/^[[:space:]]*$/d' | head -n 1)"
+        fi
     fi
-    rm -rf "$snap"
+    if [ "$rc" -ne 0 ]; then
+        if [ -z "$snap" ]; then rm -rf "$HYPR_DIR"
+        elif ! ks_put_back "$snap/hypr" "$HYPR_DIR" || { [ -n "$out" ] && ! { cp -p "$snap/main-config" "$out.monolith-new" && mv "$out.monolith-new" "$out"; }; }; then
+            ks_warn "{} couldn't be put back as it was. A copy of it is in {}." "$(ks_short "$HYPR_DIR")" "$(ks_short "$snap")"
+            return 1
+        fi
+        [ "$live" = true ] && hyprctl reload >/dev/null 2>&1
+        [ -n "$bad" ] && ks_warn "Hyprland found an error in the new config, so yours was put back as it was: {}" "$bad"
+    fi
+    [ -n "$snap" ] && rm -rf "$snap"
     return $rc
 }
 
 # put Hyprland's config back as it was before Monolith took over
 hypr_undo() {
+    local out c
+    out="$(_hypr_outside)" || out=""
     if [ ! -d "$HYPR_BACKUP" ]; then
         # no backup (made by hand?): just remove Monolith's part and turn the lines it turned off back on
-        hypr_switched || { echo "Monolith isn't set up as the Hyprland shell."; return 0; }
+        hypr_files_here || [ -d "$HYPR_DIR/monolith" ] || { echo "Monolith isn't set up as the Hyprland shell."; return 0; }
+        # (your own keys are in Monolith's folder: a copy of them first, the folder goes)
+        local keep=()
+        for c in "$HYPR_DIR/monolith/my-keys.lua" "$HYPR_DIR/monolith/my-keys.conf"; do
+            case "$c" in *.lua) ks_has_lines "$c" '--' ;; *) ks_has_lines "$c" '#' ;; esac && keep+=("$c")
+        done
+        ks_keep "$HYPR_DIR.kept-from-monolith" "${keep[@]}" \
+            || { ks_warn "Your own keys ({}) couldn't be copied out of Monolith's folder, so it stays." "$(ks_short "$HYPR_DIR")/monolith/my-keys" >&2; return 1; }
+        [ -n "$KS_KEPT" ] && echo "  Hyprland: your own keys (my-keys) are kept in $(ks_short "$KS_KEPT")" >&2
+        hypr_files remove || return 1
         rm -f "$HYPR_DIR/monolith.lua" "$HYPR_DIR/monolith.conf"
-        hypr_files remove
         sed -i '/^require("monolith")$/d' "$HYPR_DIR/hyprland.lua" 2>/dev/null
         sed -i "\|^source = $HYPR_DIR/monolith.conf$|d" "$HYPR_DIR/hyprland.conf" 2>/dev/null
         find "$HYPR_DIR" \( -name "*.lua" -o -name "*.conf" \) -type f -exec sed -i -E "s/^([[:space:]]*)(-- |# )${HYPR_MARK}/\1/" {} +
         # (and a start-up call turned off inside a line: --[[ monolith-off: hl.exec_cmd("…") ]])
         find "$HYPR_DIR" -name "*.lua" -type f -exec sed -i -E 's/--\[\[ '"${HYPR_MARK}"'(([^]]|\][^]])*) \]\]/\1/g' {} +
     else
-        local keep="$HOME/.config/hypr.with-monolith"
-        rm -rf "$keep"
-        mv "$HYPR_DIR" "$keep" && mv "$HYPR_BACKUP" "$HYPR_DIR"
-        echo "(the config as Monolith left it is in ${keep/#$HOME/\~})"
+        # (a main config from another place: Monolith's line out of it while its folder is still here)
+        [ -z "$out" ] || hypr_files unhook || return 1
+        ks_undo "$HYPR_DIR" "$HYPR_BACKUP" "$HYPR_DIR.with-monolith" || { echo "Hyprland's config couldn't be put back; nothing was changed." >&2; return 1; }
+        [ -n "$KS_KEPT" ] && echo "(the config as Monolith left it is in $(ks_short "$KS_KEPT"))"
+        # (there was no config before Monolith: Hyprland makes its own again)
+        rmdir "$HYPR_DIR" 2>/dev/null
     fi
+    [ -z "$out" ] || sed -i -E -e "s/^([[:space:]]*)(-- |# )${HYPR_MARK}/\1/" -e 's/--\[\[ '"${HYPR_MARK}"'(([^]]|\][^]])*) \]\]/\1/g' "$out"
     echo "Hyprland's config is back as it was: your old shell starts there again from your next login."
 }

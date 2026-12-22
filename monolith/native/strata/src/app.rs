@@ -45,9 +45,10 @@ pub fn paths_said(n: usize) -> String {
 
 /// "Moving 3 things" once it is over: "Moved 3 things"
 pub fn done_text(title: &str) -> String {
-    for (doing, done) in [(tr("Moving"), tr("Moved")), (tr("Copying"), tr("Copied")), (tr("Deleting"), tr("Deleted")), (tr("Converting"), tr("Converted")), (tr("Extracting"), tr("Extracted")), (tr("Installing"), tr("Installed")), (tr("Restoring"), tr("Put back")), (tr("Emptying"), tr("Emptied")), (tr("Undoing"), tr("Undone")), (tr("Making"), tr("Made"))] {
+    // (the past tense a text of its own with the rest put in, so a language can set it apart)
+    for (doing, done) in [(tr("Moving"), words!("Moved{}")), (tr("Copying"), words!("Copied{}")), (tr("Deleting"), words!("Deleted{}")), (tr("Converting"), words!("Converted{}")), (tr("Extracting"), words!("Extracted{}")), (tr("Installing"), words!("Installed{}")), (tr("Restoring"), words!("Put back{}")), (tr("Emptying"), words!("Emptied{}")), (tr("Undoing"), words!("Undone{}")), (tr("Making"), words!("Made{}"))] {
         if let Some(rest) = title.strip_prefix(doing) {
-            return format!("{done}{rest}");
+            return trf(done, &[&rest]);
         }
     }
     trf("Done: {}", &[&title])
@@ -1442,7 +1443,7 @@ impl App {
                 let _ = tx.send(count_files(&f, 100_000, &st));
                 ctx.request_repaint();
             });
-            let to = crate::places::user_dir("PICTURES", tr("Pictures")).join(trf("Imported {}", &[&(&util::iso_time(util::now())[..10])]));
+            let to = crate::places::user_dir("PICTURES", "Pictures").join(trf("Imported {}", &[&(&util::iso_time(util::now())[..10])])); // (not words)
             self.dialog = Some(Dialog::Import { from, to, n: 0, other: 0, more: false, counting: Some(Counting { rx, stop }) });
         } else if let Some(crate::udisks::On::Program(p)) = crate::udisks::what_is_on(&at) {
             self.dialog = Some(Dialog::Autorun { program: p });
@@ -3133,6 +3134,7 @@ impl App {
         if self.watch.changed() {
             // (Monolith's language may be another now)
             crate::i18n::refresh();
+            self.sh.spots = places::fixed();
             self.retheme(ctx);
         }
         util::DATE_STYLE.store(self.sh.settings.date_style, Ordering::Relaxed);

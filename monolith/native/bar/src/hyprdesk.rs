@@ -136,6 +136,13 @@ fn build_bars_as(script: std::path::PathBuf, me: String, again: bool, newer: boo
     let id = build_id();
     let tried = format!("{}/hyprbars.tried", plugins_dir());
     if !again && std::fs::read_to_string(&tried).is_ok_and(|t| t.trim() == id.trim()) { return; }
+    // (the plugin's source comes from GitHub: not with Internet lookups off (#70). Said once, and
+    // built as soon as they're on again)
+    if crate::net::off() {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) { notice("Title bars can't be built now", crate::i18n::tr("Their source comes from the internet, and Internet lookups are off (Settings → General)"), false); }
+        return;
+    }
     if BUILDING.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
     let _ = std::fs::create_dir_all(plugins_dir());
     let _ = std::fs::write(&tried, &id);
@@ -143,7 +150,7 @@ fn build_bars_as(script: std::path::PathBuf, me: String, again: bool, newer: boo
     else if again { notice("Title bars come back when you log in again", "The Hyprland that's running has changed since they were built, and takes no others until it starts anew. They're being built again now: log out and back in, and windows get them", true); }
     else { notice("Setting up title bars", "Building them for this Hyprland: a minute or so, once. Windows get them when it's done", false); }
     std::thread::spawn(move || {
-        let out = std::process::Command::new("sh").arg(&script).stdin(std::process::Stdio::null()).output();
+        let out = crate::net::script(&script).stdin(std::process::Stdio::null()).output();
         BUILDING.store(false, std::sync::atomic::Ordering::Relaxed);
         match out {
             Ok(o) if o.status.success() => {
@@ -527,7 +534,7 @@ pub fn act(kind: &str, addr: &str, arg: i64) {
 /// it had a window
 pub fn activate(app_id: &str) -> bool {
     let clients: Value = std::process::Command::new("hyprctl").args(["clients", "-j"]).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
-    let mut mine: Vec<&Value> = clients.as_array().into_iter().flatten().filter(|c| c["class"].as_str().is_some_and(|k| crate::deskwin::DeskWin::same_app(k, app_id))).collect();
+    let mut mine: Vec<&Value> = clients.as_array().into_iter().flatten().filter(|c| c["class"].as_str().is_some_and(|k| crate::appmatch::same(k, app_id))).collect();
     if mine.is_empty() { return false; }
     mine.sort_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(999));
     let w = mine[0];

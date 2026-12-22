@@ -8,7 +8,7 @@
 
 DNF_MAP_FILE="$PM_MODULES_DIR/dnf-map.txt"
 
-PM_BOOTSTRAP_TOOLS=(fzf jq curl git pciutils unzip fontconfig python3)   # (python3: the full-screen installer, tui.py)
+PM_BOOTSTRAP_TOOLS=(fzf jq curl git pciutils unzip fontconfig python)   # (python: the full-screen installer, tui.py)
 PM_EXTRA_PKGS=()
 PM_SDDM_EXTRA_PKGS=()
 
@@ -21,14 +21,6 @@ unset _name _rest
 # dnf5 (Fedora 41 and later) or the older dnf: what to say to skip what can't be had
 DNF_SKIP=(--skip-broken)
 dnf --version 2>/dev/null | head -n 1 | grep -q dnf5 && DNF_SKIP=(--skip-unavailable --skip-broken)
-
-# Fedora, or a distro made from it (Nobara, Ultramarine...); not RHEL itself or its rebuilds (they
-# say "fedora" in ID_LIKE too, and have none of what Monolith runs on: no niri, no Hyprland)
-pm_supports_os() {
-    local f="${OS_RELEASE:-/etc/os-release}"
-    grep -qsE '^ID(_LIKE)?="?[^"]*\bfedora\b' "$f" \
-        && ! grep -qsE '^ID="?(rhel|centos|almalinux|rocky|ol|circle|eurolinux|navylinux|cloudlinux)"?$' "$f"
-}
 
 # Arch name -> what Fedora calls it ("" nothing to install; "src:x", "flatpak:id", "rpm@repo" as in
 # the map; "unknown:x" when the map doesn't know it)
@@ -150,6 +142,8 @@ dnf_install() {
 pm_prepare_repos() { return 0; }
 
 pm_bootstrap_install() {
+    local p
+    for p in "$@"; do pm_has_pkg "$p" || echo -e "\e[33m[ WARN ]\e[0m $p isn't in the package map (dnf-map.txt): not installed"; done
     dnf_split "$@"
     dnf_install "${DNF_RPMS[@]}"
 }
@@ -192,15 +186,9 @@ pm_install_pkg() {
 # a Flathub app, for you (Monolith's own Flathub remote: Fedora's preinstalled one may be its
 # filtered copy)
 dnf_flatpak() {
-    local id="$1"
-    dnf_flatpak_installed "$id" && return 0
+    dnf_flatpak_installed "$1" && return 0
     command -v flatpak &>/dev/null || dnf_install flatpak || return 1
-    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
-        && flatpak install --user -y --noninteractive flathub "$id" && return 0
-    # (for you it needs your session's D-Bus, which an install from a plain console may not have:
-    # then for everyone, which doesn't)
-    sudo flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
-        && sudo flatpak install --system -y --noninteractive flathub "$id"
+    pm_flatpak_user "$1"
 }
 
 # --- what Fedora doesn't package, built from its source and put in /usr/local/bin ---------------

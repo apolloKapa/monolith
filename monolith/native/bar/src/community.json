@@ -1,24 +1,3214 @@
 {
+  "alttab.theme": true,
+  "animations.workspaceSwitch.feel": [
+    "smooth",
+    "bouncy"
+  ],
+  "animations.workspaceSwitch.speed": [
+    "relaxed",
+    "normal",
+    "fast",
+    "fastest"
+  ],
+  "animations.workspaceSwitch.style": [
+    "slidevert",
+    "slide",
+    "slidefadevert",
+    "fade",
+    "fx",
+    "off",
+    "ripples",
+    "frost",
+    "pencil",
+    "phosphor",
+    "fold",
+    "dust",
+    "shutter",
+    "sheen",
+    "flow",
+    "snow",
+    "glitch"
+  ],
+  "bar.battery.look": [
+    "icon",
+    "cell",
+    "ring",
+    "text"
+  ],
+  "bar.battery.pctPlace": [
+    "beside",
+    "inside"
+  ],
+  "bar.battery.percent": true,
+  "bar.bt.count": true,
+  "bar.clock.date": true,
+  "bar.clock.dateLayout": [
+    "stacked",
+    "inline"
+  ],
+  "bar.clock.seconds": true,
+  "bar.clock.stackTime": true,
+  "bar.clock.theme": [
+    "digital",
+    "pill",
+    "segment",
+    "flip",
+    "dots",
+    "analog",
+    "words",
+    "binary"
+  ],
+  "bar.clock.weekday": true,
+  "bar.frameOutline": [
+    "style",
+    "off",
+    "accent",
+    "text",
+    "subtle"
+  ],
+  "bar.frameOutlineWidth": [
+    1,
+    8
+  ],
+  "bar.frameRadius": [
+    0,
+    60
+  ],
+  "bar.frameWidth": [
+    0,
+    40
+  ],
+  "bar.freeAt": {
+    "map": [
+      0,
+      1
+    ],
+    "key": "module",
+    "max": 48
+  },
+  "bar.gap": [
+    0,
+    30
+  ],
+  "bar.height": [
+    24,
+    96
+  ],
+  "bar.kb.full": true,
+  "bar.kb.icon": true,
+  "bar.length": [
+    0.2,
+    1
+  ],
+  "bar.lengthMode": [
+    "fit",
+    "percent",
+    "px"
+  ],
+  "bar.lengthPx": [
+    200,
+    7680
+  ],
+  "bar.look": [
+    "solid",
+    "glass"
+  ],
+  "bar.margin": [
+    0,
+    40
+  ],
+  "bar.media.art": true,
+  "bar.media.maxWidth": [
+    60,
+    600
+  ],
+  "bar.media.round": true,
+  "bar.media.text": [
+    "title",
+    "artist",
+    "both",
+    "none"
+  ],
+  "bar.mediaPeek": true,
+  "bar.minWidth": [
+    200,
+    2000
+  ],
+  "bar.minis": {
+    "each": {
+      "place": [
+        "top-left",
+        "top",
+        "top-right",
+        "left",
+        "right",
+        "bottom-left",
+        "bottom",
+        "bottom-right"
+      ],
+      "modules": {
+        "list": [
+          "cc",
+          "search",
+          "clock",
+          "weather",
+          "workspaces",
+          "media",
+          "title",
+          "live",
+          "tray",
+          "stats",
+          "notifications",
+          "network",
+          "sound",
+          "battery",
+          "keyboard",
+          "gaming",
+          "power",
+          "updates",
+          "bluetooth",
+          "visualizer",
+          "nightlight",
+          "awake",
+          "shuffle",
+          "start",
+          "taskbar",
+          "brightness",
+          "cpu",
+          "ram",
+          "disk",
+          "temp",
+          "launcher",
+          "settings",
+          "calendar",
+          "volume",
+          "spacer"
+        ],
+        "max": 16
+      },
+      "show": [
+        "bar",
+        "always",
+        "dodge",
+        "edge"
+      ],
+      "scale": [
+        0.6,
+        1.6
+      ],
+      "clear": true,
+      "on": [
+        0,
+        7
+      ]
+    },
+    "max": 16
+  },
+  "bar.modules": {
+    "zones": [
+      "outLeft",
+      "left",
+      "leftMid",
+      "center",
+      "midRight",
+      "right",
+      "outRight",
+      "free"
+    ],
+    "names": [
+      "cc",
+      "search",
+      "clock",
+      "weather",
+      "workspaces",
+      "media",
+      "title",
+      "live",
+      "tray",
+      "stats",
+      "notifications",
+      "network",
+      "sound",
+      "battery",
+      "keyboard",
+      "gaming",
+      "power",
+      "updates",
+      "bluetooth",
+      "visualizer",
+      "nightlight",
+      "awake",
+      "shuffle",
+      "start",
+      "taskbar",
+      "brightness",
+      "cpu",
+      "ram",
+      "disk",
+      "temp",
+      "launcher",
+      "settings",
+      "calendar",
+      "volume",
+      "spacer"
+    ]
+  },
+  "bar.notif.count": true,
+  "bar.opacity": [
+    0,
+    1
+  ],
+  "bar.outline": [
+    "style",
+    "off",
+    "accent",
+    "text",
+    "subtle"
+  ],
+  "bar.outlineWidth": [
+    1,
+    8
+  ],
+  "bar.pills": true,
+  "bar.position": [
+    "top",
+    "bottom",
+    "left",
+    "right"
+  ],
+  "bar.powerColour": {
+    "colors": [
+      "red",
+      "accent",
+      "text",
+      "own"
+    ]
+  },
+  "bar.powerColour2": {
+    "colors": [
+      "red",
+      "accent",
+      "text",
+      "own"
+    ]
+  },
+  "bar.powerColour3": {
+    "colors": [
+      "red",
+      "accent",
+      "text",
+      "own"
+    ]
+  },
+  "bar.powerColour4": {
+    "colors": [
+      "red",
+      "accent",
+      "text",
+      "own"
+    ]
+  },
+  "bar.powerColour5": {
+    "colors": [
+      "red",
+      "accent",
+      "text",
+      "own"
+    ]
+  },
+  "bar.powerColour6": {
+    "colors": [
+      "red",
+      "accent",
+      "text",
+      "own"
+    ]
+  },
+  "bar.powerColour7": {
+    "colors": [
+      "red",
+      "accent",
+      "text",
+      "own"
+    ]
+  },
+  "bar.powerColour8": {
+    "colors": [
+      "red",
+      "accent",
+      "text",
+      "own"
+    ]
+  },
+  "bar.powerColour9": {
+    "colors": [
+      "red",
+      "accent",
+      "text",
+      "own"
+    ]
+  },
+  "bar.powerLook": [
+    "alpine",
+    "almalinux",
+    "aosc",
+    "arch",
+    "archcraft",
+    "archlabs",
+    "arcolinux",
+    "artix",
+    "biglinux",
+    "cachyos",
+    "centos",
+    "coreos",
+    "crystal",
+    "debian",
+    "deepin",
+    "devuan",
+    "elementary",
+    "endeavouros",
+    "exherbo",
+    "fedora",
+    "fedora-inverse",
+    "garuda",
+    "gentoo",
+    "guix",
+    "hyperbola",
+    "kali",
+    "neon",
+    "kubuntu",
+    "linuxmint",
+    "linuxmint-inverse",
+    "locos",
+    "lxle",
+    "mageia",
+    "mandriva",
+    "manjaro",
+    "mx",
+    "nixos",
+    "nobara",
+    "opensuse",
+    "opensuse-tumbleweed",
+    "opensuse-leap",
+    "openwrt",
+    "parabola",
+    "parrot",
+    "pop",
+    "postmarketos",
+    "puppy",
+    "qubes",
+    "raspbian",
+    "rhel",
+    "rocky",
+    "sabayon",
+    "slackware",
+    "slackware-inverse",
+    "solus",
+    "tails",
+    "trisquel",
+    "ubuntu",
+    "ubuntu-inverse",
+    "vanilla",
+    "void",
+    "xerolinux",
+    "zorin",
+    "freebsd",
+    "freebsd-daemon",
+    "openbsd",
+    "illumos",
+    "steamos",
+    "tux",
+    "hyprland",
+    "sway",
+    "river",
+    "i3",
+    "bspwm",
+    "kde",
+    "gnome",
+    "xfce",
+    "cinnamon",
+    "mate",
+    "budgie",
+    "lxqt",
+    "wayland",
+    "power",
+    "distro",
+    "wm",
+    "monolith"
+  ],
+  "bar.powerLook2": [
+    "alpine",
+    "almalinux",
+    "aosc",
+    "arch",
+    "archcraft",
+    "archlabs",
+    "arcolinux",
+    "artix",
+    "biglinux",
+    "cachyos",
+    "centos",
+    "coreos",
+    "crystal",
+    "debian",
+    "deepin",
+    "devuan",
+    "elementary",
+    "endeavouros",
+    "exherbo",
+    "fedora",
+    "fedora-inverse",
+    "garuda",
+    "gentoo",
+    "guix",
+    "hyperbola",
+    "kali",
+    "neon",
+    "kubuntu",
+    "linuxmint",
+    "linuxmint-inverse",
+    "locos",
+    "lxle",
+    "mageia",
+    "mandriva",
+    "manjaro",
+    "mx",
+    "nixos",
+    "nobara",
+    "opensuse",
+    "opensuse-tumbleweed",
+    "opensuse-leap",
+    "openwrt",
+    "parabola",
+    "parrot",
+    "pop",
+    "postmarketos",
+    "puppy",
+    "qubes",
+    "raspbian",
+    "rhel",
+    "rocky",
+    "sabayon",
+    "slackware",
+    "slackware-inverse",
+    "solus",
+    "tails",
+    "trisquel",
+    "ubuntu",
+    "ubuntu-inverse",
+    "vanilla",
+    "void",
+    "xerolinux",
+    "zorin",
+    "freebsd",
+    "freebsd-daemon",
+    "openbsd",
+    "illumos",
+    "steamos",
+    "tux",
+    "hyprland",
+    "sway",
+    "river",
+    "i3",
+    "bspwm",
+    "kde",
+    "gnome",
+    "xfce",
+    "cinnamon",
+    "mate",
+    "budgie",
+    "lxqt",
+    "wayland",
+    "power",
+    "distro",
+    "wm",
+    "monolith"
+  ],
+  "bar.powerLook3": [
+    "alpine",
+    "almalinux",
+    "aosc",
+    "arch",
+    "archcraft",
+    "archlabs",
+    "arcolinux",
+    "artix",
+    "biglinux",
+    "cachyos",
+    "centos",
+    "coreos",
+    "crystal",
+    "debian",
+    "deepin",
+    "devuan",
+    "elementary",
+    "endeavouros",
+    "exherbo",
+    "fedora",
+    "fedora-inverse",
+    "garuda",
+    "gentoo",
+    "guix",
+    "hyperbola",
+    "kali",
+    "neon",
+    "kubuntu",
+    "linuxmint",
+    "linuxmint-inverse",
+    "locos",
+    "lxle",
+    "mageia",
+    "mandriva",
+    "manjaro",
+    "mx",
+    "nixos",
+    "nobara",
+    "opensuse",
+    "opensuse-tumbleweed",
+    "opensuse-leap",
+    "openwrt",
+    "parabola",
+    "parrot",
+    "pop",
+    "postmarketos",
+    "puppy",
+    "qubes",
+    "raspbian",
+    "rhel",
+    "rocky",
+    "sabayon",
+    "slackware",
+    "slackware-inverse",
+    "solus",
+    "tails",
+    "trisquel",
+    "ubuntu",
+    "ubuntu-inverse",
+    "vanilla",
+    "void",
+    "xerolinux",
+    "zorin",
+    "freebsd",
+    "freebsd-daemon",
+    "openbsd",
+    "illumos",
+    "steamos",
+    "tux",
+    "hyprland",
+    "sway",
+    "river",
+    "i3",
+    "bspwm",
+    "kde",
+    "gnome",
+    "xfce",
+    "cinnamon",
+    "mate",
+    "budgie",
+    "lxqt",
+    "wayland",
+    "power",
+    "distro",
+    "wm",
+    "monolith"
+  ],
+  "bar.powerLook4": [
+    "alpine",
+    "almalinux",
+    "aosc",
+    "arch",
+    "archcraft",
+    "archlabs",
+    "arcolinux",
+    "artix",
+    "biglinux",
+    "cachyos",
+    "centos",
+    "coreos",
+    "crystal",
+    "debian",
+    "deepin",
+    "devuan",
+    "elementary",
+    "endeavouros",
+    "exherbo",
+    "fedora",
+    "fedora-inverse",
+    "garuda",
+    "gentoo",
+    "guix",
+    "hyperbola",
+    "kali",
+    "neon",
+    "kubuntu",
+    "linuxmint",
+    "linuxmint-inverse",
+    "locos",
+    "lxle",
+    "mageia",
+    "mandriva",
+    "manjaro",
+    "mx",
+    "nixos",
+    "nobara",
+    "opensuse",
+    "opensuse-tumbleweed",
+    "opensuse-leap",
+    "openwrt",
+    "parabola",
+    "parrot",
+    "pop",
+    "postmarketos",
+    "puppy",
+    "qubes",
+    "raspbian",
+    "rhel",
+    "rocky",
+    "sabayon",
+    "slackware",
+    "slackware-inverse",
+    "solus",
+    "tails",
+    "trisquel",
+    "ubuntu",
+    "ubuntu-inverse",
+    "vanilla",
+    "void",
+    "xerolinux",
+    "zorin",
+    "freebsd",
+    "freebsd-daemon",
+    "openbsd",
+    "illumos",
+    "steamos",
+    "tux",
+    "hyprland",
+    "sway",
+    "river",
+    "i3",
+    "bspwm",
+    "kde",
+    "gnome",
+    "xfce",
+    "cinnamon",
+    "mate",
+    "budgie",
+    "lxqt",
+    "wayland",
+    "power",
+    "distro",
+    "wm",
+    "monolith"
+  ],
+  "bar.powerLook5": [
+    "alpine",
+    "almalinux",
+    "aosc",
+    "arch",
+    "archcraft",
+    "archlabs",
+    "arcolinux",
+    "artix",
+    "biglinux",
+    "cachyos",
+    "centos",
+    "coreos",
+    "crystal",
+    "debian",
+    "deepin",
+    "devuan",
+    "elementary",
+    "endeavouros",
+    "exherbo",
+    "fedora",
+    "fedora-inverse",
+    "garuda",
+    "gentoo",
+    "guix",
+    "hyperbola",
+    "kali",
+    "neon",
+    "kubuntu",
+    "linuxmint",
+    "linuxmint-inverse",
+    "locos",
+    "lxle",
+    "mageia",
+    "mandriva",
+    "manjaro",
+    "mx",
+    "nixos",
+    "nobara",
+    "opensuse",
+    "opensuse-tumbleweed",
+    "opensuse-leap",
+    "openwrt",
+    "parabola",
+    "parrot",
+    "pop",
+    "postmarketos",
+    "puppy",
+    "qubes",
+    "raspbian",
+    "rhel",
+    "rocky",
+    "sabayon",
+    "slackware",
+    "slackware-inverse",
+    "solus",
+    "tails",
+    "trisquel",
+    "ubuntu",
+    "ubuntu-inverse",
+    "vanilla",
+    "void",
+    "xerolinux",
+    "zorin",
+    "freebsd",
+    "freebsd-daemon",
+    "openbsd",
+    "illumos",
+    "steamos",
+    "tux",
+    "hyprland",
+    "sway",
+    "river",
+    "i3",
+    "bspwm",
+    "kde",
+    "gnome",
+    "xfce",
+    "cinnamon",
+    "mate",
+    "budgie",
+    "lxqt",
+    "wayland",
+    "power",
+    "distro",
+    "wm",
+    "monolith"
+  ],
+  "bar.powerLook6": [
+    "alpine",
+    "almalinux",
+    "aosc",
+    "arch",
+    "archcraft",
+    "archlabs",
+    "arcolinux",
+    "artix",
+    "biglinux",
+    "cachyos",
+    "centos",
+    "coreos",
+    "crystal",
+    "debian",
+    "deepin",
+    "devuan",
+    "elementary",
+    "endeavouros",
+    "exherbo",
+    "fedora",
+    "fedora-inverse",
+    "garuda",
+    "gentoo",
+    "guix",
+    "hyperbola",
+    "kali",
+    "neon",
+    "kubuntu",
+    "linuxmint",
+    "linuxmint-inverse",
+    "locos",
+    "lxle",
+    "mageia",
+    "mandriva",
+    "manjaro",
+    "mx",
+    "nixos",
+    "nobara",
+    "opensuse",
+    "opensuse-tumbleweed",
+    "opensuse-leap",
+    "openwrt",
+    "parabola",
+    "parrot",
+    "pop",
+    "postmarketos",
+    "puppy",
+    "qubes",
+    "raspbian",
+    "rhel",
+    "rocky",
+    "sabayon",
+    "slackware",
+    "slackware-inverse",
+    "solus",
+    "tails",
+    "trisquel",
+    "ubuntu",
+    "ubuntu-inverse",
+    "vanilla",
+    "void",
+    "xerolinux",
+    "zorin",
+    "freebsd",
+    "freebsd-daemon",
+    "openbsd",
+    "illumos",
+    "steamos",
+    "tux",
+    "hyprland",
+    "sway",
+    "river",
+    "i3",
+    "bspwm",
+    "kde",
+    "gnome",
+    "xfce",
+    "cinnamon",
+    "mate",
+    "budgie",
+    "lxqt",
+    "wayland",
+    "power",
+    "distro",
+    "wm",
+    "monolith"
+  ],
+  "bar.powerLook7": [
+    "alpine",
+    "almalinux",
+    "aosc",
+    "arch",
+    "archcraft",
+    "archlabs",
+    "arcolinux",
+    "artix",
+    "biglinux",
+    "cachyos",
+    "centos",
+    "coreos",
+    "crystal",
+    "debian",
+    "deepin",
+    "devuan",
+    "elementary",
+    "endeavouros",
+    "exherbo",
+    "fedora",
+    "fedora-inverse",
+    "garuda",
+    "gentoo",
+    "guix",
+    "hyperbola",
+    "kali",
+    "neon",
+    "kubuntu",
+    "linuxmint",
+    "linuxmint-inverse",
+    "locos",
+    "lxle",
+    "mageia",
+    "mandriva",
+    "manjaro",
+    "mx",
+    "nixos",
+    "nobara",
+    "opensuse",
+    "opensuse-tumbleweed",
+    "opensuse-leap",
+    "openwrt",
+    "parabola",
+    "parrot",
+    "pop",
+    "postmarketos",
+    "puppy",
+    "qubes",
+    "raspbian",
+    "rhel",
+    "rocky",
+    "sabayon",
+    "slackware",
+    "slackware-inverse",
+    "solus",
+    "tails",
+    "trisquel",
+    "ubuntu",
+    "ubuntu-inverse",
+    "vanilla",
+    "void",
+    "xerolinux",
+    "zorin",
+    "freebsd",
+    "freebsd-daemon",
+    "openbsd",
+    "illumos",
+    "steamos",
+    "tux",
+    "hyprland",
+    "sway",
+    "river",
+    "i3",
+    "bspwm",
+    "kde",
+    "gnome",
+    "xfce",
+    "cinnamon",
+    "mate",
+    "budgie",
+    "lxqt",
+    "wayland",
+    "power",
+    "distro",
+    "wm",
+    "monolith"
+  ],
+  "bar.powerLook8": [
+    "alpine",
+    "almalinux",
+    "aosc",
+    "arch",
+    "archcraft",
+    "archlabs",
+    "arcolinux",
+    "artix",
+    "biglinux",
+    "cachyos",
+    "centos",
+    "coreos",
+    "crystal",
+    "debian",
+    "deepin",
+    "devuan",
+    "elementary",
+    "endeavouros",
+    "exherbo",
+    "fedora",
+    "fedora-inverse",
+    "garuda",
+    "gentoo",
+    "guix",
+    "hyperbola",
+    "kali",
+    "neon",
+    "kubuntu",
+    "linuxmint",
+    "linuxmint-inverse",
+    "locos",
+    "lxle",
+    "mageia",
+    "mandriva",
+    "manjaro",
+    "mx",
+    "nixos",
+    "nobara",
+    "opensuse",
+    "opensuse-tumbleweed",
+    "opensuse-leap",
+    "openwrt",
+    "parabola",
+    "parrot",
+    "pop",
+    "postmarketos",
+    "puppy",
+    "qubes",
+    "raspbian",
+    "rhel",
+    "rocky",
+    "sabayon",
+    "slackware",
+    "slackware-inverse",
+    "solus",
+    "tails",
+    "trisquel",
+    "ubuntu",
+    "ubuntu-inverse",
+    "vanilla",
+    "void",
+    "xerolinux",
+    "zorin",
+    "freebsd",
+    "freebsd-daemon",
+    "openbsd",
+    "illumos",
+    "steamos",
+    "tux",
+    "hyprland",
+    "sway",
+    "river",
+    "i3",
+    "bspwm",
+    "kde",
+    "gnome",
+    "xfce",
+    "cinnamon",
+    "mate",
+    "budgie",
+    "lxqt",
+    "wayland",
+    "power",
+    "distro",
+    "wm",
+    "monolith"
+  ],
+  "bar.powerLook9": [
+    "alpine",
+    "almalinux",
+    "aosc",
+    "arch",
+    "archcraft",
+    "archlabs",
+    "arcolinux",
+    "artix",
+    "biglinux",
+    "cachyos",
+    "centos",
+    "coreos",
+    "crystal",
+    "debian",
+    "deepin",
+    "devuan",
+    "elementary",
+    "endeavouros",
+    "exherbo",
+    "fedora",
+    "fedora-inverse",
+    "garuda",
+    "gentoo",
+    "guix",
+    "hyperbola",
+    "kali",
+    "neon",
+    "kubuntu",
+    "linuxmint",
+    "linuxmint-inverse",
+    "locos",
+    "lxle",
+    "mageia",
+    "mandriva",
+    "manjaro",
+    "mx",
+    "nixos",
+    "nobara",
+    "opensuse",
+    "opensuse-tumbleweed",
+    "opensuse-leap",
+    "openwrt",
+    "parabola",
+    "parrot",
+    "pop",
+    "postmarketos",
+    "puppy",
+    "qubes",
+    "raspbian",
+    "rhel",
+    "rocky",
+    "sabayon",
+    "slackware",
+    "slackware-inverse",
+    "solus",
+    "tails",
+    "trisquel",
+    "ubuntu",
+    "ubuntu-inverse",
+    "vanilla",
+    "void",
+    "xerolinux",
+    "zorin",
+    "freebsd",
+    "freebsd-daemon",
+    "openbsd",
+    "illumos",
+    "steamos",
+    "tux",
+    "hyprland",
+    "sway",
+    "river",
+    "i3",
+    "bspwm",
+    "kde",
+    "gnome",
+    "xfce",
+    "cinnamon",
+    "mate",
+    "budgie",
+    "lxqt",
+    "wayland",
+    "power",
+    "distro",
+    "wm",
+    "monolith"
+  ],
+  "bar.powerSize": [
+    12,
+    32
+  ],
+  "bar.powerSize2": [
+    12,
+    32
+  ],
+  "bar.powerSize3": [
+    12,
+    32
+  ],
+  "bar.powerSize4": [
+    12,
+    32
+  ],
+  "bar.powerSize5": [
+    12,
+    32
+  ],
+  "bar.powerSize6": [
+    12,
+    32
+  ],
+  "bar.powerSize7": [
+    12,
+    32
+  ],
+  "bar.powerSize8": [
+    12,
+    32
+  ],
+  "bar.powerSize9": [
+    12,
+    32
+  ],
+  "bar.radius": {
+    "any": [
+      [
+        -1,
+        60
+      ],
+      true
+    ]
+  },
+  "bar.sectionGap": [
+    0,
+    120
+  ],
+  "bar.shape": [
+    "island",
+    "full"
+  ],
+  "bar.show": [
+    "always",
+    "dodge",
+    "edge"
+  ],
+  "bar.sound.sign": true,
+  "bar.soundPercent": true,
+  "bar.stats": {
+    "any": [
+      {
+        "list": [
+          "cpu",
+          "mem",
+          "temp",
+          "gpu",
+          "vram",
+          "gtemp"
+        ],
+        "max": 6
+      },
+      {
+        "icons": true,
+        "gap": [
+          0,
+          20
+        ]
+      }
+    ]
+  },
+  "bar.style": [
+    "solid",
+    "island",
+    "frame",
+    "floating",
+    "fill",
+    "modular"
+  ],
+  "bar.title.icon": [
+    "generic",
+    "app",
+    "none"
+  ],
+  "bar.title.maxWidth": [
+    60,
+    800
+  ],
+  "bar.title.text": [
+    "title",
+    "app",
+    "both"
+  ],
+  "bar.tray.gap": [
+    0,
+    16
+  ],
+  "bar.tray.size": [
+    10,
+    40
+  ],
+  "bar.vis.always": true,
+  "bar.vis.anchor": [
+    "bottom",
+    "middle",
+    "top"
+  ],
+  "bar.vis.bars": [
+    3,
+    48
+  ],
+  "bar.vis.colour": [
+    "accent",
+    "primary",
+    "secondary",
+    "tertiary",
+    "text",
+    "white"
+  ],
+  "bar.vis.colour2": [
+    "",
+    "accent",
+    "primary",
+    "secondary",
+    "tertiary",
+    "text",
+    "white"
+  ],
+  "bar.vis.dynamic": true,
+  "bar.vis.fade": true,
+  "bar.vis.height": [
+    6,
+    60
+  ],
+  "bar.vis.rest": {
+    "one": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      6
+    ]
+  },
+  "bar.vis.roundness": {
+    "one": [
+      0,
+      0.35,
+      0.7,
+      1
+    ]
+  },
+  "bar.vis.scale": {
+    "one": [
+      0.5,
+      0.75,
+      1,
+      1.25,
+      1.5
+    ]
+  },
+  "bar.vis.smoothing": {
+    "one": [
+      0,
+      40,
+      70,
+      120,
+      200
+    ]
+  },
+  "bar.vis.spacing": [
+    0,
+    12
+  ],
+  "bar.vis.style": [
+    "bars",
+    "smooth"
+  ],
+  "bar.vis.width": [
+    16,
+    300
+  ],
+  "bar.weather.desc": true,
+  "bar.weather.feels": true,
+  "bar.weather.icon": true,
+  "bar.weather.unit": true,
+  "bar.workspaces": [
+    "pills",
+    "dots",
+    "lines",
+    "rings",
+    "squares",
+    "numbers",
+    "numberPills",
+    "bubbles",
+    "stars",
+    "stockings"
+  ],
+  "bar.ws.anim": [
+    "worm",
+    "slide",
+    "bouncy",
+    "hop",
+    "fade",
+    "grow",
+    "none"
+  ],
+  "bar.ws.dividers": true,
+  "bar.ws.font": {
+    "family": true
+  },
+  "bar.ws.gap": [
+    -1,
+    16
+  ],
+  "bar.ws.hideEmpty": true,
+  "bar.ws.labels": [
+    "numbers",
+    "letters",
+    "small",
+    "roman"
+  ],
+  "bar.ws.ownRound": true,
+  "bar.ws.round": [
+    0,
+    100
+  ],
+  "calendar.look": [
+    "orbit",
+    "grid"
+  ],
+  "cava.autosens": true,
+  "cava.bars": {
+    "one": [
+      "12",
+      "16",
+      "24",
+      "32",
+      "36",
+      "48",
+      "64",
+      "96",
+      "128",
+      12,
+      16,
+      24,
+      32,
+      36,
+      48,
+      64,
+      96,
+      128
+    ]
+  },
+  "cava.eq1": {
+    "one": [
+      "0",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "3",
+      0,
+      0.25,
+      0.5,
+      0.75,
+      1,
+      1.5,
+      2,
+      3
+    ]
+  },
+  "cava.eq2": {
+    "one": [
+      "0",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "3",
+      0,
+      0.25,
+      0.5,
+      0.75,
+      1,
+      1.5,
+      2,
+      3
+    ]
+  },
+  "cava.eq3": {
+    "one": [
+      "0",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "3",
+      0,
+      0.25,
+      0.5,
+      0.75,
+      1,
+      1.5,
+      2,
+      3
+    ]
+  },
+  "cava.eq4": {
+    "one": [
+      "0",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "3",
+      0,
+      0.25,
+      0.5,
+      0.75,
+      1,
+      1.5,
+      2,
+      3
+    ]
+  },
+  "cava.eq5": {
+    "one": [
+      "0",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "3",
+      0,
+      0.25,
+      0.5,
+      0.75,
+      1,
+      1.5,
+      2,
+      3
+    ]
+  },
+  "cava.higherCutoff": {
+    "one": [
+      "4000",
+      "6000",
+      "8000",
+      "10000",
+      "12000",
+      "15000",
+      "18000",
+      "20000",
+      4000,
+      6000,
+      8000,
+      10000,
+      12000,
+      15000,
+      18000,
+      20000
+    ]
+  },
+  "cava.lowerCutoff": {
+    "one": [
+      "20",
+      "30",
+      "40",
+      "50",
+      "60",
+      "80",
+      "100",
+      "150",
+      "200",
+      20,
+      30,
+      40,
+      50,
+      60,
+      80,
+      100,
+      150,
+      200
+    ]
+  },
+  "cava.monstercat": {
+    "one": [
+      "0",
+      "1",
+      "1.5",
+      "2",
+      0,
+      1,
+      1.5,
+      2
+    ]
+  },
+  "cava.noiseReduction": {
+    "one": [
+      "0",
+      "20",
+      "40",
+      "60",
+      "77",
+      "90",
+      "100",
+      0,
+      20,
+      40,
+      60,
+      77,
+      90,
+      100
+    ]
+  },
+  "cava.overshoot": {
+    "one": [
+      "0",
+      "5",
+      "10",
+      "20",
+      "30",
+      "50",
+      0,
+      5,
+      10,
+      20,
+      30,
+      50
+    ]
+  },
+  "cava.reverse": true,
+  "cava.sensitivity": {
+    "one": [
+      "25",
+      "50",
+      "75",
+      "100",
+      "150",
+      "200",
+      "300",
+      "500",
+      25,
+      50,
+      75,
+      100,
+      150,
+      200,
+      300,
+      500
+    ]
+  },
+  "cava.waves": true,
+  "desktop.appsAt": [
+    "center",
+    "start"
+  ],
+  "desktop.edge": [
+    "dock",
+    "bar",
+    "bottom",
+    "top",
+    "left",
+    "right"
+  ],
+  "desktop.height": [
+    40,
+    72
+  ],
+  "desktop.icons.size": [
+    "small",
+    "medium",
+    "large"
+  ],
+  "desktop.length": [
+    0.2,
+    1
+  ],
+  "desktop.lengthMode": [
+    "fit",
+    "percent",
+    "px"
+  ],
+  "desktop.lengthPx": [
+    200,
+    7680
+  ],
+  "desktop.showDesk": true,
+  "desktop.startIcon": [
+    "distro",
+    "grid"
+  ],
+  "desktop.startLogo": [
+    "auto",
+    "alpine",
+    "almalinux",
+    "aosc",
+    "arch",
+    "archcraft",
+    "archlabs",
+    "arcolinux",
+    "artix",
+    "biglinux",
+    "cachyos",
+    "centos",
+    "coreos",
+    "crystal",
+    "debian",
+    "deepin",
+    "devuan",
+    "elementary",
+    "endeavouros",
+    "exherbo",
+    "fedora",
+    "fedora-inverse",
+    "garuda",
+    "gentoo",
+    "guix",
+    "hyperbola",
+    "kali",
+    "neon",
+    "kubuntu",
+    "linuxmint",
+    "linuxmint-inverse",
+    "locos",
+    "lxle",
+    "mageia",
+    "mandriva",
+    "manjaro",
+    "mx",
+    "nixos",
+    "nobara",
+    "opensuse",
+    "opensuse-tumbleweed",
+    "opensuse-leap",
+    "openwrt",
+    "parabola",
+    "parrot",
+    "pop",
+    "postmarketos",
+    "puppy",
+    "qubes",
+    "raspbian",
+    "rhel",
+    "rocky",
+    "sabayon",
+    "slackware",
+    "slackware-inverse",
+    "solus",
+    "tails",
+    "trisquel",
+    "ubuntu",
+    "ubuntu-inverse",
+    "vanilla",
+    "void",
+    "xerolinux",
+    "zorin",
+    "freebsd",
+    "freebsd-daemon",
+    "openbsd",
+    "illumos",
+    "steamos",
+    "tux",
+    "hyprland",
+    "sway",
+    "river",
+    "i3",
+    "bspwm",
+    "kde",
+    "gnome",
+    "xfce",
+    "cinnamon",
+    "mate",
+    "budgie",
+    "lxqt",
+    "wayland"
+  ],
+  "desktop.titlebarColor": [
+    "window",
+    "theme"
+  ],
+  "desktop.titlebarStyle": [
+    "monolith",
+    "square",
+    "dots",
+    "round",
+    "pill",
+    "minimal"
+  ],
+  "dock.border": true,
+  "dock.dots": true,
+  "dock.enabled": true,
+  "dock.exclusive": true,
+  "dock.glass": [
+    "theme",
+    "liquid"
+  ],
+  "dock.iconStyle": [
+    "normal",
+    "tinted",
+    "clear",
+    "dark"
+  ],
+  "dock.iconTint": {
+    "any": [
+      true,
+      {
+        "colors": [
+          ""
+        ]
+      }
+    ]
+  },
+  "dock.magnify": true,
+  "dock.margin": [
+    0,
+    200
+  ],
+  "dock.opacity": [
+    0,
+    1
+  ],
+  "dock.player": true,
+  "dock.position": [
+    "bottom",
+    "left",
+    "right",
+    "top"
+  ],
+  "dock.radius": {
+    "any": [
+      [
+        -1,
+        80
+      ],
+      true
+    ]
+  },
+  "dock.show": [
+    "always",
+    "dodge",
+    "empty",
+    "edge"
+  ],
+  "dock.size": [
+    24,
+    160
+  ],
+  "dock.spacing": [
+    0,
+    32
+  ],
+  "dock.start": [
+    "off",
+    "distro",
+    "grid"
+  ],
+  "lock.animIn": [
+    "theme",
+    "blur",
+    "fade",
+    "zoom",
+    "depth",
+    "ripple",
+    "sweep",
+    "iris",
+    "frost",
+    "dissolve",
+    "scan",
+    "glitch",
+    "glow",
+    "bubbles",
+    "instant"
+  ],
+  "lock.animLength": [
+    0.3,
+    3
+  ],
+  "lock.animOut": [
+    "same",
+    "theme",
+    "blur",
+    "fade",
+    "zoom",
+    "depth",
+    "ripple",
+    "sweep",
+    "iris",
+    "frost",
+    "dissolve",
+    "scan",
+    "glitch",
+    "glow",
+    "bubbles",
+    "instant"
+  ],
+  "lock.items": {
+    "items": {
+      "x": [
+        0,
+        1
+      ],
+      "y": [
+        0,
+        1
+      ],
+      "w": [
+        1,
+        8192
+      ],
+      "h": [
+        1,
+        8192
+      ],
+      "dh": [
+        0,
+        16384
+      ],
+      "on": [
+        0,
+        7
+      ],
+      "type": [
+        "clock",
+        "date",
+        "weather",
+        "media",
+        "visualizer",
+        "calendar",
+        "usage",
+        "cpu",
+        "ram",
+        "temp",
+        "disk",
+        "battery",
+        "github",
+        "notes",
+        "text",
+        "image",
+        "user",
+        "greeting",
+        "notifications",
+        "wellbeing",
+        "fingerprint"
+      ],
+      "face": [
+        "",
+        "digital",
+        "minimal",
+        "analog",
+        "material",
+        "materialAnalog",
+        "lumen",
+        "lockscreen",
+        "stretched",
+        "stacked",
+        "dot",
+        "cyber",
+        "words",
+        "flip",
+        "orbit",
+        "binary",
+        "day",
+        "full",
+        "compact",
+        "round",
+        "lyrics",
+        "simpleLyrics",
+        "karaoke",
+        "cover",
+        "controls",
+        "card",
+        "bars",
+        "continuous",
+        "month",
+        "rings",
+        "default",
+        "circle",
+        "cell",
+        "tall",
+        "rounded",
+        "rect",
+        "text",
+        "list",
+        "ring",
+        "week",
+        "apps",
+        "grid",
+        "staggered",
+        "honeycomb",
+        "diamond",
+        "pyramid",
+        "wave",
+        "zigzag"
+      ],
+      "opts": {
+        "showBars": true,
+        "ringRound": true,
+        "barColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black"
+          ]
+        },
+        "lyricsVignette": true,
+        "shadowDistance": [
+          0.0,
+          100
+        ],
+        "penWidth": [
+          8.0,
+          40.0
+        ],
+        "gradTo": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "digit1": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "lyricsSungColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "digit2": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "barColor2": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black"
+          ]
+        },
+        "showSeconds": true,
+        "showLabel": true,
+        "lyricsStyle": [
+          "scroll",
+          "pop",
+          "slide",
+          "words",
+          "typewriter",
+          "mask"
+        ],
+        "continuous": true,
+        "offDots": true,
+        "shadowColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "fullAt": {
+          "one": [
+            "goal",
+            "2",
+            "4",
+            "6",
+            "8",
+            "10",
+            "12",
+            2,
+            4,
+            6,
+            8,
+            10,
+            12
+          ]
+        },
+        "ringStyle": [
+          "bars",
+          "dots",
+          "wave",
+          "none"
+        ],
+        "showDate": true,
+        "gradFrom": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "opacity": [
+          0.05,
+          1.0
+        ],
+        "colorMode": [
+          "solid",
+          "gradient",
+          "digits"
+        ],
+        "digit3": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "lyricsOffset": [
+          -3.0,
+          3.0
+        ],
+        "showDigits": true,
+        "glitch": true,
+        "ringCard": true,
+        "ringBars": {
+          "any": [
+            {
+              "one": [
+                "16",
+                "24",
+                "32",
+                "48",
+                "64",
+                "96",
+                "128",
+                "180",
+                16,
+                24,
+                32,
+                48,
+                64,
+                96,
+                128,
+                180
+              ]
+            },
+            [
+              1,
+              256
+            ]
+          ]
+        },
+        "discSize": [
+          1,
+          1024
+        ],
+        "dynamicOpacity": true,
+        "smoothing": {
+          "one": [
+            "0",
+            "40",
+            "70",
+            "120",
+            "200",
+            0,
+            40,
+            70,
+            120,
+            200
+          ]
+        },
+        "ringGap": {
+          "one": [
+            "0",
+            "2",
+            "4",
+            "6",
+            "8",
+            "12",
+            "16",
+            0,
+            2,
+            4,
+            6,
+            8,
+            12,
+            16
+          ]
+        },
+        "lyricsAlignment": [
+          "left",
+          "center",
+          "right"
+        ],
+        "ringAlways": true,
+        "ringStart": [
+          "top",
+          "right",
+          "bottom",
+          "left"
+        ],
+        "rotation": [
+          0.0,
+          360
+        ],
+        "roundness": {
+          "one": [
+            "0",
+            "0.35",
+            "0.7",
+            "1",
+            0,
+            0.35,
+            0.7,
+            1
+          ]
+        },
+        "edgeFade": true,
+        "barWidth": {
+          "one": [
+            "2",
+            "3",
+            "4",
+            "6",
+            "8",
+            "10",
+            "12",
+            "16",
+            "20",
+            "24",
+            "32",
+            "40",
+            2,
+            3,
+            4,
+            6,
+            8,
+            10,
+            12,
+            16,
+            20,
+            24,
+            32,
+            40
+          ]
+        },
+        "showGoal": true,
+        "anchor": [
+          "bottom",
+          "top",
+          "middle"
+        ],
+        "background": {
+          "any": [
+            [
+              "blur",
+              "normal",
+              "clear"
+            ],
+            true
+          ]
+        },
+        "lyricsLines": [
+          0.0,
+          4.0
+        ],
+        "spinSpeed": {
+          "one": [
+            "0",
+            "0.5",
+            "1",
+            "2",
+            "4",
+            "13.33",
+            "18",
+            0,
+            0.5,
+            1,
+            2,
+            4,
+            13.33,
+            18
+          ]
+        },
+        "spinDir": [
+          "cw",
+          "ccw"
+        ],
+        "ringMirror": true,
+        "ringWidth": {
+          "any": [
+            {
+              "one": [
+                "0.3",
+                "0.6",
+                "0.85",
+                "1",
+                0.3,
+                0.6,
+                0.85,
+                1
+              ]
+            },
+            [
+              0.1,
+              64
+            ]
+          ]
+        },
+        "showCover": true,
+        "showGrooves": true,
+        "ringTurns": true,
+        "lyricsCover": [
+          "off",
+          "blur",
+          "picture"
+        ],
+        "goalLine": true,
+        "showTopApp": true,
+        "lyricsColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "secondColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "gradDir": [
+          "down",
+          "up",
+          "right",
+          "left",
+          "downRight",
+          "upLeft",
+          "upRight",
+          "downLeft"
+        ],
+        "showNoLyrics": true,
+        "barSpacing": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "6",
+            "8",
+            "10",
+            "12",
+            "16",
+            "20",
+            0,
+            1,
+            2,
+            3,
+            4,
+            6,
+            8,
+            10,
+            12,
+            16,
+            20
+          ]
+        },
+        "showWeek": true,
+        "labels": true,
+        "sineWave": true,
+        "lineThickness": [
+          3.0,
+          16.0
+        ],
+        "restHeight": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "6",
+            "8",
+            "12",
+            0,
+            1,
+            2,
+            3,
+            4,
+            6,
+            8,
+            12
+          ]
+        },
+        "heightScale": {
+          "one": [
+            "0.4",
+            "0.6",
+            "0.8",
+            "1",
+            "1.25",
+            "1.5",
+            0.4,
+            0.6,
+            0.8,
+            1,
+            1.25,
+            1.5
+          ]
+        },
+        "barCount": {
+          "one": [
+            "0",
+            "8",
+            "12",
+            "16",
+            "24",
+            "32",
+            "48",
+            "64",
+            "96",
+            "128",
+            "160",
+            0,
+            8,
+            12,
+            16,
+            24,
+            32,
+            48,
+            64,
+            96,
+            128,
+            160
+          ]
+        },
+        "fillOpacity": {
+          "one": [
+            "0",
+            "0.3",
+            "0.6",
+            "0.9",
+            "1",
+            0,
+            0.3,
+            0.6,
+            0.9,
+            1,
+            "0.4",
+            0.4
+          ]
+        },
+        "shadow": [
+          "",
+          "off",
+          "soft",
+          "strong",
+          "glow",
+          "hard"
+        ],
+        "iconSize": [
+          20.0,
+          100.0
+        ],
+        "apps": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            "6",
+            "8",
+            6,
+            8
+          ]
+        },
+        "blurStrength": [
+          0,
+          1.0
+        ],
+        "showDiff": true,
+        "showAverage": true,
+        "font": {
+          "family": true
+        },
+        "dotTone": [
+          "dark",
+          "light"
+        ],
+        "clickOpens": true,
+        "frame": {
+          "any": [
+            [
+              "",
+              "on",
+              "off"
+            ],
+            true
+          ]
+        },
+        "showTimes": true,
+        "hour12": true,
+        "showIcons": true,
+        "tileBorder": true,
+        "tileShape": [
+          "",
+          "squircle",
+          "rounded",
+          "circle",
+          "hexagon",
+          "none"
+        ],
+        "format": [
+          "png",
+          "jpg",
+          "webp",
+          "avif",
+          "bmp",
+          "pdf",
+          "tiff",
+          "mp3",
+          "m4a",
+          "ogg",
+          "opus",
+          "flac",
+          "wav",
+          "mp4",
+          "webm",
+          "mkv",
+          "mov",
+          "gif"
+        ],
+        "cornerSmoothing": [
+          0.0,
+          1.0
+        ],
+        "bgOpacity": [
+          0.0,
+          1.0
+        ],
+        "tileColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black"
+          ]
+        },
+        "tileOpacity": [
+          0.0,
+          1.0
+        ],
+        "columns": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "10",
+            "12",
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            10,
+            12
+          ]
+        },
+        "gap": [
+          0.0,
+          100.0
+        ],
+        "tileRadius": [
+          0.0,
+          50.0
+        ],
+        "labelColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black"
+          ]
+        },
+        "maxTile": [
+          32.0,
+          400.0
+        ],
+        "radius": [
+          -1,
+          100.0
+        ],
+        "accentColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "mainColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "digit4": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        }
+      }
+    }
+  },
+  "lock.password": {
+    "x": [
+      0,
+      1
+    ],
+    "y": [
+      0,
+      1
+    ]
+  },
+  "login.accent": {
+    "colors": [
+      ""
+    ]
+  },
+  "login.animated": true,
+  "login.background": [
+    "wallpaper",
+    "mono",
+    "colours",
+    "black"
+  ],
+  "login.blur": [
+    "none",
+    "soft",
+    "strong"
+  ],
+  "login.clock": [
+    "big",
+    "small",
+    "off"
+  ],
+  "login.date": true,
+  "login.dim": [
+    0,
+    100
+  ],
+  "login.layout": [
+    "left",
+    "center",
+    "right"
+  ],
+  "login.shape": [
+    "pill",
+    "rounded",
+    "square"
+  ],
+  "look.active": {
+    "a": {
+      "colors": []
+    },
+    "b": {
+      "colors": [
+        ""
+      ]
+    },
+    "angle": [
+      0,
+      360
+    ]
+  },
+  "look.animSet": [
+    "monolith",
+    "snappy",
+    "smooth",
+    "bouncy",
+    "niri"
+  ],
+  "look.animSpeed": [
+    0.1,
+    10
+  ],
+  "look.animations": true,
+  "look.border": true,
+  "look.borderWidth": [
+    0,
+    50
+  ],
+  "look.corners": {
+    "any": [
+      [
+        "theme"
+      ],
+      [
+        0,
+        100
+      ]
+    ]
+  },
+  "look.cursor": {
+    "family": true
+  },
+  "look.cursorSize": [
+    8,
+    128
+  ],
+  "look.desktopMode": true,
+  "look.focusRing": true,
+  "look.gaps": [
+    0,
+    200
+  ],
+  "look.gapsOuter": [
+    0,
+    200
+  ],
+  "look.icons": {
+    "family": true
+  },
+  "look.inactive": {
+    "a": {
+      "colors": []
+    },
+    "b": {
+      "colors": [
+        ""
+      ]
+    },
+    "angle": [
+      0,
+      360
+    ]
+  },
+  "look.passwordAt": {
+    "each": {
+      "x": [
+        0,
+        1
+      ],
+      "y": [
+        0,
+        1
+      ],
+      "on": [
+        0,
+        7
+      ]
+    },
+    "max": 8
+  },
+  "look.screens": {
+    "each": {
+      "w": [
+        200,
+        16384
+      ],
+      "h": [
+        200,
+        16384
+      ]
+    },
+    "max": 8
+  },
+  "look.still": true,
+  "look.version": {
+    "one": [
+      2
+    ]
+  },
+  "lyrics.look": [
+    "mask",
+    "list"
+  ],
+  "menus.barPlace": [
+    "off",
+    "start",
+    "center",
+    "end",
+    "left",
+    "right",
+    "bottom"
+  ],
+  "menus.barPlaces": {
+    "map": [
+      "off",
+      "start",
+      "center",
+      "end",
+      "left",
+      "right",
+      "bottom",
+      "same",
+      ""
+    ],
+    "key": "role",
+    "max": 32
+  },
+  "menus.edgeAt": {
+    "map": [
+      0,
+      1
+    ],
+    "key": "role",
+    "max": 32
+  },
+  "menus.edgeLen": {
+    "map": [
+      0.05,
+      1
+    ],
+    "key": "role",
+    "max": 32
+  },
+  "menus.edgeMotion": [
+    "slide",
+    "unroll"
+  ],
+  "menus.hangLook": [
+    "same",
+    "under"
+  ],
+  "menus.moved": {
+    "map": {
+      "x": [
+        -4000,
+        4000
+      ],
+      "y": [
+        -4000,
+        4000
+      ]
+    },
+    "key": "role",
+    "max": 32
+  },
+  "menus.position": [
+    "center",
+    "top-center",
+    "bottom",
+    "left",
+    "right",
+    "top-left",
+    "top-right",
+    "bottom-left",
+    "bottom-right",
+    "top"
+  ],
+  "menus.positions": {
+    "map": [
+      "center",
+      "top-center",
+      "bottom",
+      "left",
+      "right",
+      "top-left",
+      "top-right",
+      "bottom-left",
+      "bottom-right",
+      "",
+      "top",
+      "bar-start",
+      "bar-center",
+      "bar-end"
+    ],
+    "key": "role",
+    "max": 32
+  },
+  "menus.tabs": true,
+  "notifications.position": [
+    "top-left",
+    "top",
+    "top-right",
+    "left",
+    "right",
+    "bottom-left",
+    "bottom",
+    "bottom-right"
+  ],
+  "notifications.style": [
+    "island",
+    "corner"
+  ],
+  "notifications.throw": [
+    "theme",
+    "slide",
+    "fall",
+    "rip"
+  ],
+  "osd.orientation": [
+    "horizontal",
+    "vertical"
+  ],
+  "osd.x": [
+    0,
+    1
+  ],
+  "osd.y": [
+    0,
+    1
+  ],
+  "search.categories": true,
+  "search.favColumns": [
+    2,
+    12
+  ],
+  "search.favPlace": [
+    "top",
+    "bottom",
+    "left",
+    "right"
+  ],
+  "search.favSideColumns": [
+    1,
+    4
+  ],
+  "search.grid": true,
+  "search.gridColumns": [
+    3,
+    12
+  ],
+  "search.height": [
+    0,
+    1400
+  ],
+  "search.rows": [
+    1,
+    30
+  ],
+  "search.showFavorites": true,
+  "search.width": [
+    400,
+    1400
+  ],
+  "sidebar.parts": {
+    "list": [
+      "clock",
+      "-clock",
+      "weather",
+      "-weather",
+      "calendar",
+      "-calendar",
+      "player",
+      "-player",
+      "usage",
+      "-usage",
+      "notifications",
+      "-notifications",
+      "power",
+      "-power"
+    ],
+    "max": 24
+  },
+  "sidebar.scale": [
+    0.8,
+    1.3
+  ],
+  "sidebar.shape": [
+    "rounded",
+    "square",
+    "round"
+  ],
+  "theme.adjust": {
+    "map": {
+      "hue": [
+        -180,
+        360
+      ],
+      "saturation": [
+        -100,
+        100
+      ],
+      "brightness": [
+        -100,
+        100
+      ],
+      "contrast": [
+        -100,
+        100
+      ]
+    },
+    "key": "name",
+    "max": 4
+  },
+  "theme.aero.bubbles": true,
+  "theme.aero.effects": true,
+  "theme.aero.gloss": [
+    0,
+    1.5
+  ],
+  "theme.aero.rays": true,
+  "theme.aero.shimmer": true,
+  "theme.animIntensity": [
+    0,
+    1.5
+  ],
+  "theme.animSpeed": [
+    0.25,
+    3
+  ],
+  "theme.animations": true,
+  "theme.aqua.bubbles": true,
+  "theme.aqua.fish": true,
+  "theme.aqua.light": true,
+  "theme.blur": true,
+  "theme.blurStrength": [
+    1,
+    8
+  ],
+  "theme.christmas.knit": true,
+  "theme.christmas.lights": true,
+  "theme.christmas.snow": true,
+  "theme.continuousCorners": true,
+  "theme.cornerSmoothing": [
+    0.1,
+    1
+  ],
+  "theme.effects.edge": true,
+  "theme.effects.grain": true,
+  "theme.fluid.waves": true,
+  "theme.font": {
+    "family": true
+  },
+  "theme.fxSpeed": [
+    0.25,
+    3
+  ],
+  "theme.glass.frost": [
+    0,
+    1
+  ],
+  "theme.glass.material": [
+    "clear",
+    "tinted"
+  ],
+  "theme.goodbyeInk": [
+    "",
+    "white",
+    "accent",
+    "own"
+  ],
+  "theme.goodbyeInkHex": {
+    "colors": [
+      ""
+    ]
+  },
+  "theme.goodbyeStyle": [
+    "glow",
+    "quiet",
+    "tv",
+    "iris",
+    "blinds",
+    "pixels"
+  ],
+  "theme.lava.colours": [
+    "accent",
+    "sunset",
+    "ocean",
+    "aurora",
+    "candy",
+    "custom"
+  ],
+  "theme.lava.count": [
+    1,
+    14
+  ],
+  "theme.lava.custom": {
+    "swatches": 8
+  },
+  "theme.lava.goo": [
+    0,
+    2
+  ],
+  "theme.lava.on": true,
+  "theme.lava.size": [
+    0.3,
+    2.5
+  ],
+  "theme.lava.softness": [
+    0,
+    1
+  ],
+  "theme.lava.speed": [
+    0.1,
+    4
+  ],
+  "theme.lava.strength": [
+    0.05,
+    1
+  ],
+  "theme.material": [
+    "",
+    "none",
+    "concrete",
+    "paper",
+    "steel",
+    "lacquer"
+  ],
+  "theme.materialStrength": [
+    0.2,
+    1.5
+  ],
+  "theme.menuAnim": [
+    "zoom",
+    "pop",
+    "slide",
+    "drop",
+    "fade",
+    "unfold",
+    "dynamic"
+  ],
+  "theme.menuInSpeed": [
+    0.25,
+    4
+  ],
+  "theme.menuOutSpeed": [
+    0.25,
+    4
+  ],
   "theme.mode": [
     "dark",
     "light"
   ],
-  "theme.style": [
-    "aero",
-    "aqua",
-    "christmas",
-    "concrete",
-    "cyberpunk",
-    "doodle",
-    "fjord",
-    "fluid",
-    "industrial",
-    "liquid",
-    "luxe",
-    "material",
-    "paper",
-    "terminal"
-  ],
+  "theme.overrides": {
+    "map": {
+      "map": {
+        "colors": []
+      },
+      "key": "role",
+      "max": 80
+    },
+    "key": "name",
+    "max": 4
+  },
   "theme.palette": [
     "",
     "style",
@@ -73,8 +3263,8 @@
     "Iolite",
     "Jade",
     "Jasper",
-    "Kanagawa Dragon",
     "Kanagawa",
+    "Kanagawa Dragon",
     "Kodachrome",
     "Kunzite",
     "Lapis",
@@ -93,10 +3283,10 @@
     "Morganite",
     "Night Owl",
     "Nord",
+    "OLED",
     "OLED Ember",
     "OLED Mint",
     "OLED Violet",
-    "OLED",
     "Obsidian",
     "One Dark",
     "Onyx",
@@ -116,9 +3306,9 @@
     "Red Noir",
     "Rhodochrosite",
     "Rhodonite",
+    "Rose Pine",
     "Rose Pine Dawn",
     "Rose Pine Moon",
-    "Rose Pine",
     "Rouge",
     "Ruby",
     "Sapphire",
@@ -136,90 +3326,220 @@
     "Tanzanite",
     "Technicolor",
     "Titanium",
-    "Tokyo Storm",
     "Tokyo",
+    "Tokyo Storm",
     "Topaz",
     "Tourmaline",
     "Turquoise",
+    "Twilight",
     "Twilight Dark",
     "Twilight Light",
-    "Twilight",
     "VHS",
     "Vesper",
     "Zircon"
   ],
-  "theme.radius": [
-    0,
-    40
+  "theme.paletteFlip": [
+    "",
+    "style",
+    "wallpaper",
+    "Alexandrite",
+    "Amber",
+    "Amethyst",
+    "Ametrine",
+    "Andromeda",
+    "Aquamarine",
+    "Aventurine",
+    "Ayu Dark",
+    "Ayu Mirage",
+    "Benitoite",
+    "Beryl",
+    "Blood Moon",
+    "Bloodstone",
+    "Blueprint",
+    "Bronze",
+    "CRT Amber",
+    "Carbonfox",
+    "Carnelian",
+    "Charoite",
+    "Chrysocolla",
+    "Cinema",
+    "Cinnabar",
+    "Citrine",
+    "Cobalt2",
+    "Copper",
+    "Coral",
+    "Crimson",
+    "Cyberpunk",
+    "Darkroom",
+    "Dracula",
+    "DustFox",
+    "E-Ink",
+    "Ember",
+    "Emerald",
+    "Espresso",
+    "Everforest",
+    "Film",
+    "Flexoki Dark",
+    "Flexoki Light",
+    "Frappe",
+    "Garnet",
+    "GitHub Dark",
+    "GitHub Light",
+    "Gruvbox",
+    "Heliodor",
+    "Hematite",
+    "Horizon",
+    "Iolite",
+    "Jade",
+    "Jasper",
+    "Kanagawa",
+    "Kanagawa Dragon",
+    "Kodachrome",
+    "Kunzite",
+    "Lapis",
+    "Larimar",
+    "Latte",
+    "Macchiato",
+    "Malachite",
+    "Mariana",
+    "Material Darker",
+    "Material Ocean",
+    "Matugen",
+    "Minimalist",
+    "Mocha",
+    "Monokai",
+    "Moonstone",
+    "Morganite",
+    "Night Owl",
+    "Nord",
+    "OLED",
+    "OLED Ember",
+    "OLED Mint",
+    "OLED Violet",
+    "Obsidian",
+    "One Dark",
+    "Onyx",
+    "Opal",
+    "Oxblood",
+    "Palenight",
+    "Panda",
+    "PaperColor Light",
+    "Pearl",
+    "Peridot",
+    "Phosphor",
+    "Platinum",
+    "Poimandres",
+    "Polaroid",
+    "Pyrite",
+    "Quartz",
+    "Red Noir",
+    "Rhodochrosite",
+    "Rhodonite",
+    "Rose Pine",
+    "Rose Pine Dawn",
+    "Rose Pine Moon",
+    "Rouge",
+    "Ruby",
+    "Sapphire",
+    "Scarlet",
+    "Sepia",
+    "Shades of Purple",
+    "Silver Screen",
+    "Solarized",
+    "Sphene",
+    "Spinel",
+    "Sugilite",
+    "Sunburst",
+    "Sunstone",
+    "SynthWave '84",
+    "Tanzanite",
+    "Technicolor",
+    "Titanium",
+    "Tokyo",
+    "Tokyo Storm",
+    "Topaz",
+    "Tourmaline",
+    "Turquoise",
+    "Twilight",
+    "Twilight Dark",
+    "Twilight Light",
+    "VHS",
+    "Vesper",
+    "Zircon"
   ],
   "theme.panelOpacity": [
-    0.35,
+    0.2,
     1
   ],
-  "theme.blur": true,
-  "theme.shadow": true,
-  "theme.continuousCorners": true,
-  "theme.wavyLines": true,
-  "theme.animations": true,
-  "bar.height": [
-    24,
-    80
-  ],
-  "bar.style": [
-    "solid",
-    "island",
-    "frame",
-    "floating"
-  ],
-  "bar.position": [
-    "top",
-    "bottom",
-    "left",
-    "right"
-  ],
-  "bar.opacity": [
-    0.35,
-    1
-  ],
-  "dock.size": [
-    24,
-    96
-  ],
-  "dock.spacing": [
-    0,
-    32
-  ],
-  "dock.radius": [
-    0,
-    48
-  ],
-  "dock.opacity": [
-    0.35,
-    1
-  ],
-  "dock.position": [
-    "top",
-    "bottom",
-    "left",
-    "right"
-  ],
-  "dock.border": true,
-  "dock.enabled": true,
-  "dock.dots": true,
-  "dock.margin": [
-    0,
-    80
-  ],
-  "bar.frameWidth": [
-    0,
-    40
-  ],
-  "bar.radius": [
+  "theme.radius": [
     0,
     60
   ],
-  "bar.pills": true,
-  "widgets.hidden": true,
+  "theme.shadow": {
+    "old": true
+  },
+  "theme.shadow.colour": [
+    "black",
+    "accent",
+    "ink"
+  ],
+  "theme.shadow.distance": [
+    -20,
+    30
+  ],
+  "theme.shadow.on": true,
+  "theme.shadow.sideways": [
+    -20,
+    20
+  ],
+  "theme.shadow.softness": [
+    0,
+    1
+  ],
+  "theme.shadow.strength": [
+    0.1,
+    2
+  ],
+  "theme.smoothSailing": true,
+  "theme.style": [
+    "material",
+    "liquid",
+    "terminal",
+    "paper",
+    "fjord",
+    "doodle",
+    "cyberpunk",
+    "concrete",
+    "industrial",
+    "fluid",
+    "christmas",
+    "aero",
+    "aqua",
+    "luxe"
+  ],
+  "theme.transparency": true,
+  "theme.wavyLines": true,
+  "wallpaper.liveFit": [
+    "fill",
+    "fit",
+    "stretch"
+  ],
+  "wallpaper.transition": [
+    "none",
+    "fade",
+    "slide",
+    "wipe",
+    "grow",
+    "shuffle",
+    "random"
+  ],
+  "wallpaper.transitionMs": [
+    200,
+    3000
+  ],
+  "widgets.hidden": {
+    "old": true
+  },
   "widgets.items": {
     "items": {
       "x": [
@@ -240,162 +3560,471 @@
       ],
       "dh": [
         0,
-        8192
+        16384
+      ],
+      "on": [
+        0,
+        7
       ],
       "type": [
         "clock",
         "date",
-        "greeting",
         "weather",
-        "usage",
         "media",
         "visualizer",
+        "calendar",
+        "usage",
         "cpu",
         "ram",
         "temp",
         "disk",
         "battery",
-        "calendar"
+        "github",
+        "notes",
+        "text",
+        "image",
+        "user",
+        "greeting",
+        "notifications",
+        "wellbeing",
+        "apps",
+        "convert",
+        "download"
       ],
       "face": [
         "",
+        "digital",
+        "minimal",
+        "analog",
+        "material",
+        "materialAnalog",
+        "lumen",
+        "lockscreen",
+        "stretched",
+        "stacked",
         "dot",
         "cyber",
-        "stretched",
-        "lumen",
         "words",
         "flip",
         "orbit",
         "binary",
         "day",
-        "digital",
-        "minimal",
-        "stacked",
-        "lockscreen",
-        "analog",
-        "material",
-        "materialAnalog",
         "full",
         "compact",
-        "text",
-        "default",
         "round",
-        "controls",
-        "simpleLyrics",
         "lyrics",
+        "simpleLyrics",
         "karaoke",
         "cover",
+        "controls",
         "card",
         "bars",
         "continuous",
+        "month",
         "rings",
+        "default",
         "circle",
         "cell",
         "tall",
-        "month"
+        "rounded",
+        "rect",
+        "text",
+        "list",
+        "ring",
+        "week",
+        "apps",
+        "grid",
+        "staggered",
+        "honeycomb",
+        "diamond",
+        "pyramid",
+        "wave",
+        "zigzag"
       ],
       "opts": {
-        "rotation": [
-          0,
-          360
-        ],
-        "font": {
-          "family": true
-        },
-        "radius": [
-          -1,
-          100
-        ],
-        "frame": [
-          true,
-          false,
-          "on",
-          "off",
-          ""
-        ],
-        "background": [
-          true,
-          false,
-          "clear",
-          "normal",
-          "blur"
-        ],
-        "opacity": [
-          0.05,
-          1
-        ],
-        "bgOpacity": [
-          0,
-          1
-        ],
-        "blurStrength": [
-          0,
-          1
-        ],
-        "shadow": [
-          "",
-          "off",
-          "soft",
-          "hard",
-          "strong",
-          "glow"
-        ],
-        "shadowDistance": [
-          0,
-          100
-        ],
-        "ringBars": [
-          1,
-          256
-        ],
-        "ringWidth": [
-          0.1,
-          64
-        ],
-        "discSize": [
-          1,
-          1024
-        ],
+        "showBars": true,
         "ringRound": true,
-        "colorMode": [
-          "solid",
-          "gradient",
-          "digits"
+        "barColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black"
+          ]
+        },
+        "lyricsVignette": true,
+        "shadowDistance": [
+          0.0,
+          100
         ],
-        "gradDir": [
-          "down",
-          "up",
-          "left",
-          "right",
-          "downRight",
-          "upLeft",
-          "upRight",
-          "downLeft"
+        "penWidth": [
+          8.0,
+          40.0
         ],
-        "lyricsAlignment": [
-          "left",
-          "center",
-          "right"
-        ],
+        "gradTo": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "digit1": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "lyricsSungColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "digit2": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "barColor2": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black"
+          ]
+        },
+        "showSeconds": true,
+        "showLabel": true,
         "lyricsStyle": [
           "scroll",
           "pop",
           "slide",
           "words",
-          "typewriter"
+          "typewriter",
+          "mask"
         ],
-        "showSeconds": true,
-        "showDate": true,
-        "hour12": true,
-        "mainColor": {
+        "continuous": true,
+        "offDots": true,
+        "shadowColor": {
           "colors": [
-            "black",
-            "white",
+            "",
             "text",
-            "primary",
             "accent",
+            "primary",
             "secondary",
             "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "fullAt": {
+          "one": [
+            "goal",
+            "2",
+            "4",
+            "6",
+            "8",
+            "10",
+            "12",
+            2,
+            4,
+            6,
+            8,
+            10,
+            12
+          ]
+        },
+        "ringStyle": [
+          "bars",
+          "dots",
+          "wave",
+          "none"
+        ],
+        "showDate": true,
+        "gradFrom": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "opacity": [
+          0.05,
+          1.0
+        ],
+        "colorMode": [
+          "solid",
+          "gradient",
+          "digits"
+        ],
+        "digit3": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "lyricsOffset": [
+          -3.0,
+          3.0
+        ],
+        "showDigits": true,
+        "glitch": true,
+        "ringCard": true,
+        "ringBars": {
+          "any": [
+            {
+              "one": [
+                "16",
+                "24",
+                "32",
+                "48",
+                "64",
+                "96",
+                "128",
+                "180",
+                16,
+                24,
+                32,
+                48,
+                64,
+                96,
+                128,
+                180
+              ]
+            },
+            [
+              1,
+              256
+            ]
+          ]
+        },
+        "discSize": [
+          1,
+          1024
+        ],
+        "dynamicOpacity": true,
+        "smoothing": {
+          "one": [
+            "0",
+            "40",
+            "70",
+            "120",
+            "200",
+            0,
+            40,
+            70,
+            120,
+            200
+          ]
+        },
+        "ringGap": {
+          "one": [
+            "0",
+            "2",
+            "4",
+            "6",
+            "8",
+            "12",
+            "16",
+            0,
+            2,
+            4,
+            6,
+            8,
+            12,
+            16
+          ]
+        },
+        "lyricsAlignment": [
+          "left",
+          "center",
+          "right"
+        ],
+        "ringAlways": true,
+        "ringStart": [
+          "top",
+          "right",
+          "bottom",
+          "left"
+        ],
+        "rotation": [
+          0.0,
+          360
+        ],
+        "roundness": {
+          "one": [
+            "0",
+            "0.35",
+            "0.7",
+            "1",
+            0,
+            0.35,
+            0.7,
+            1
+          ]
+        },
+        "edgeFade": true,
+        "barWidth": {
+          "one": [
+            "2",
+            "3",
+            "4",
+            "6",
+            "8",
+            "10",
+            "12",
+            "16",
+            "20",
+            "24",
+            "32",
+            "40",
+            2,
+            3,
+            4,
+            6,
+            8,
+            10,
+            12,
+            16,
+            20,
+            24,
+            32,
+            40
+          ]
+        },
+        "showGoal": true,
+        "anchor": [
+          "bottom",
+          "top",
+          "middle"
+        ],
+        "background": {
+          "any": [
+            [
+              "blur",
+              "normal",
+              "clear"
+            ],
+            true
+          ]
+        },
+        "lyricsLines": [
+          0.0,
+          4.0
+        ],
+        "spinSpeed": {
+          "one": [
+            "0",
+            "0.5",
+            "1",
+            "2",
+            "4",
+            "13.33",
+            "18",
+            0,
+            0.5,
+            1,
+            2,
+            4,
+            13.33,
+            18
+          ]
+        },
+        "spinDir": [
+          "cw",
+          "ccw"
+        ],
+        "ringMirror": true,
+        "ringWidth": {
+          "any": [
+            {
+              "one": [
+                "0.3",
+                "0.6",
+                "0.85",
+                "1",
+                0.3,
+                0.6,
+                0.85,
+                1
+              ]
+            },
+            [
+              0.1,
+              64
+            ]
+          ]
+        },
+        "showCover": true,
+        "showGrooves": true,
+        "ringTurns": true,
+        "lyricsCover": [
+          "off",
+          "blur",
+          "picture"
+        ],
+        "goalLine": true,
+        "showTopApp": true,
+        "lyricsColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
             "surface"
           ]
         },
@@ -411,488 +4040,361 @@
             "surface"
           ]
         },
-        "accentColor": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "shadowColor": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "lyricsColor": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "lyricsSungColor": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "gradFrom": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "gradTo": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "digit1": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "digit2": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "digit3": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "digit4": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        }
-      }
-    }
-  },
-  "lock.items": {
-    "items": {
-      "x": [
-        0,
-        1
-      ],
-      "y": [
-        0,
-        1
-      ],
-      "w": [
-        1,
-        8192
-      ],
-      "h": [
-        1,
-        8192
-      ],
-      "dh": [
-        0,
-        8192
-      ],
-      "type": [
-        "clock",
-        "date",
-        "greeting",
-        "weather",
-        "usage",
-        "media",
-        "visualizer",
-        "cpu",
-        "ram",
-        "temp",
-        "disk",
-        "battery",
-        "calendar"
-      ],
-      "face": [
-        "",
-        "dot",
-        "cyber",
-        "stretched",
-        "lumen",
-        "words",
-        "flip",
-        "orbit",
-        "binary",
-        "day",
-        "digital",
-        "minimal",
-        "stacked",
-        "lockscreen",
-        "analog",
-        "material",
-        "materialAnalog",
-        "full",
-        "compact",
-        "text",
-        "default",
-        "round",
-        "controls",
-        "simpleLyrics",
-        "lyrics",
-        "karaoke",
-        "cover",
-        "card",
-        "bars",
-        "continuous",
-        "rings",
-        "circle",
-        "cell",
-        "tall",
-        "month"
-      ],
-      "opts": {
-        "rotation": [
-          0,
-          360
-        ],
-        "font": {
-          "family": true
-        },
-        "radius": [
-          -1,
-          100
-        ],
-        "frame": [
-          true,
-          false,
-          "on",
-          "off",
-          ""
-        ],
-        "background": [
-          true,
-          false,
-          "clear",
-          "normal",
-          "blur"
-        ],
-        "opacity": [
-          0.05,
-          1
-        ],
-        "bgOpacity": [
-          0,
-          1
-        ],
-        "blurStrength": [
-          0,
-          1
-        ],
-        "shadow": [
-          "",
-          "off",
-          "soft",
-          "hard",
-          "strong",
-          "glow"
-        ],
-        "shadowDistance": [
-          0,
-          100
-        ],
-        "ringBars": [
-          1,
-          256
-        ],
-        "ringWidth": [
-          0.1,
-          64
-        ],
-        "discSize": [
-          1,
-          1024
-        ],
-        "ringRound": true,
-        "colorMode": [
-          "solid",
-          "gradient",
-          "digits"
-        ],
         "gradDir": [
           "down",
           "up",
-          "left",
           "right",
+          "left",
           "downRight",
           "upLeft",
           "upRight",
           "downLeft"
         ],
-        "lyricsAlignment": [
-          "left",
-          "center",
-          "right"
+        "showNoLyrics": true,
+        "barSpacing": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "6",
+            "8",
+            "10",
+            "12",
+            "16",
+            "20",
+            0,
+            1,
+            2,
+            3,
+            4,
+            6,
+            8,
+            10,
+            12,
+            16,
+            20
+          ]
+        },
+        "showWeek": true,
+        "labels": true,
+        "sineWave": true,
+        "lineThickness": [
+          3.0,
+          16.0
         ],
-        "lyricsStyle": [
-          "scroll",
-          "pop",
-          "slide",
-          "words",
-          "typewriter"
+        "restHeight": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "6",
+            "8",
+            "12",
+            0,
+            1,
+            2,
+            3,
+            4,
+            6,
+            8,
+            12
+          ]
+        },
+        "heightScale": {
+          "one": [
+            "0.4",
+            "0.6",
+            "0.8",
+            "1",
+            "1.25",
+            "1.5",
+            0.4,
+            0.6,
+            0.8,
+            1,
+            1.25,
+            1.5
+          ]
+        },
+        "barCount": {
+          "one": [
+            "0",
+            "8",
+            "12",
+            "16",
+            "24",
+            "32",
+            "48",
+            "64",
+            "96",
+            "128",
+            "160",
+            0,
+            8,
+            12,
+            16,
+            24,
+            32,
+            48,
+            64,
+            96,
+            128,
+            160
+          ]
+        },
+        "fillOpacity": {
+          "one": [
+            "0",
+            "0.3",
+            "0.6",
+            "0.9",
+            "1",
+            0,
+            0.3,
+            0.6,
+            0.9,
+            1,
+            "0.4",
+            0.4
+          ]
+        },
+        "shadow": [
+          "",
+          "off",
+          "soft",
+          "strong",
+          "glow",
+          "hard"
         ],
-        "showSeconds": true,
-        "showDate": true,
+        "iconSize": [
+          20.0,
+          100.0
+        ],
+        "apps": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            "6",
+            "8",
+            6,
+            8
+          ]
+        },
+        "blurStrength": [
+          0,
+          1.0
+        ],
+        "showDiff": true,
+        "showAverage": true,
+        "font": {
+          "family": true
+        },
+        "dotTone": [
+          "dark",
+          "light"
+        ],
+        "clickOpens": true,
+        "frame": {
+          "any": [
+            [
+              "",
+              "on",
+              "off"
+            ],
+            true
+          ]
+        },
+        "showTimes": true,
         "hour12": true,
-        "mainColor": {
+        "showIcons": true,
+        "tileBorder": true,
+        "tileShape": [
+          "",
+          "squircle",
+          "rounded",
+          "circle",
+          "hexagon",
+          "none"
+        ],
+        "format": [
+          "png",
+          "jpg",
+          "webp",
+          "avif",
+          "bmp",
+          "pdf",
+          "tiff",
+          "mp3",
+          "m4a",
+          "ogg",
+          "opus",
+          "flac",
+          "wav",
+          "mp4",
+          "webm",
+          "mkv",
+          "mov",
+          "gif"
+        ],
+        "cornerSmoothing": [
+          0.0,
+          1.0
+        ],
+        "bgOpacity": [
+          0.0,
+          1.0
+        ],
+        "tileColor": {
           "colors": [
-            "black",
-            "white",
+            "",
             "text",
-            "primary",
             "accent",
+            "primary",
             "secondary",
             "tertiary",
-            "surface"
+            "white",
+            "black"
           ]
         },
-        "secondColor": {
+        "tileOpacity": [
+          0.0,
+          1.0
+        ],
+        "columns": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "10",
+            "12",
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            10,
+            12
+          ]
+        },
+        "gap": [
+          0.0,
+          100.0
+        ],
+        "tileRadius": [
+          0.0,
+          50.0
+        ],
+        "labelColor": {
           "colors": [
-            "black",
-            "white",
+            "",
             "text",
-            "primary",
             "accent",
+            "primary",
             "secondary",
             "tertiary",
-            "surface"
+            "white",
+            "black"
           ]
         },
+        "maxTile": [
+          32.0,
+          400.0
+        ],
+        "radius": [
+          -1,
+          100.0
+        ],
         "accentColor": {
           "colors": [
-            "black",
-            "white",
+            "",
             "text",
-            "primary",
             "accent",
+            "primary",
             "secondary",
             "tertiary",
+            "white",
+            "black",
             "surface"
           ]
         },
-        "shadowColor": {
+        "mainColor": {
           "colors": [
-            "black",
-            "white",
+            "",
             "text",
-            "primary",
             "accent",
+            "primary",
             "secondary",
             "tertiary",
-            "surface"
-          ]
-        },
-        "lyricsColor": {
-          "colors": [
-            "black",
             "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "lyricsSungColor": {
-          "colors": [
             "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "gradFrom": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "gradTo": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "digit1": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "digit2": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "digit3": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
             "surface"
           ]
         },
         "digit4": {
           "colors": [
-            "black",
-            "white",
+            "",
             "text",
-            "primary",
             "accent",
+            "primary",
             "secondary",
             "tertiary",
+            "white",
+            "black",
             "surface"
           ]
         }
       }
     }
   },
-  "lock.password": {
-    "x": [
-      0,
-      1
-    ],
-    "y": [
-      0,
-      1
-    ]
-  },
-  "bar.modules": {
-    "zones": [
-      "outLeft",
-      "left",
-      "leftMid",
-      "center",
-      "midRight",
-      "right",
-      "outRight",
-      "free"
-    ],
-    "names": [
-      "power",
-      "clock",
-      "workspaces",
-      "visualizer",
-      "media",
-      "tray",
-      "notifications",
-      "network",
-      "sound",
-      "battery",
-      "bluetooth",
-      "brightness",
-      "weather",
-      "cpu",
-      "ram",
-      "disk",
-      "temp",
-      "launcher",
-      "settings",
-      "calendar",
-      "volume",
-      "title",
-      "spacer"
-    ]
-  }
+  "widgets.shadow": [
+    "off",
+    "soft",
+    "strong"
+  ],
+  "windows.frameBar": true,
+  "windows.frameDock": true,
+  "windows.frameRoom": true,
+  "windows.frameTheme": [
+    "off",
+    "gothic",
+    "royal",
+    "neon"
+  ],
+  "windows.frameWhich": [
+    "all",
+    "focused"
+  ],
+  "windows.frameWidgets": true,
+  "windows.opacity": [
+    0.3,
+    1
+  ],
+  "windows.opacityUnfocused": [
+    0.3,
+    1
+  ]
 }

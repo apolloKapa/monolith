@@ -5,7 +5,30 @@
 
 /// the settings file's place (profiles read it as the shell writes it)
 pub fn path() -> std::path::PathBuf { file() }
-fn file() -> std::path::PathBuf { std::path::PathBuf::from(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())) }
+/// A profile only tried on, to have its picture drawn (profshot.rs, a process of its own): the
+/// settings file it works on and the scratch folder everything it writes has to stay in. Said
+/// once, before anything reads a setting; the shell itself never does
+static OTHER: std::sync::OnceLock<(std::path::PathBuf, std::path::PathBuf)> = std::sync::OnceLock::new();
+/// this process works in `scratch` from here on; false (nothing done) when its home, or any
+/// folder it keeps things in, is somewhere else
+pub fn rehearse(scratch: &std::path::Path) -> bool {
+    let Ok(root) = scratch.canonicalize() else { return false };
+    let inside = |v: &str| std::env::var_os(v).is_some_and(|d| std::path::Path::new(&d).canonicalize().is_ok_and(|d| d.starts_with(&root) && d != root));
+    if !["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"].iter().all(|v| inside(v)) { return false; }
+    OTHER.set((file(), root)).is_ok()
+}
+/// a profile is only being tried on: nothing outside the scratch folder may change (no compositor
+/// told, no program started for good)
+pub fn rehearsing() -> bool { OTHER.get().is_some() }
+/// profiles may be switched here: this is the shell, or a rehearsal whose settings file really is
+/// in its scratch folder
+pub fn may_switch() -> bool {
+    let Some((f, root)) = OTHER.get() else { return true };
+    let f = if f.exists() { f.canonicalize().ok() } else { f.parent().and_then(|d| d.canonicalize().ok()) };
+    f.is_some_and(|f| f.starts_with(root)) && std::env::var_os("XDG_CONFIG_HOME").is_some_and(|c| std::path::Path::new(&c).canonicalize().is_ok_and(|c| c.starts_with(root)))
+}
+
+fn file() -> std::path::PathBuf { if let Some((f, _)) = OTHER.get() { return f.clone(); } std::path::PathBuf::from(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())) }
 
 /// the settings as they are now, read again only when the file changed (its time and size): the
 /// bar, the menus and the widgets ask for them as they draw, and reading and parsing the file each
@@ -13,7 +36,8 @@ fn file() -> std::path::PathBuf { std::path::PathBuf::from(format!("{}/.config/m
 ///
 /// While game mode strips the shell down (lean), what's read here has every effect off: no
 /// animations, blur, transparency, shadows, textures, grain, lava, wavy lines or liquid glass.
-/// Nothing of that is written: the file keeps your settings, and Settings shows those (raw)
+/// Nothing of that is written: the file keeps your settings, and Settings shows those (raw).
+/// "No animations" (theme.still) works the same way: read here, theme.animations is off
 pub fn current() -> std::sync::Arc<serde_json::Value> { kept(true) }
 
 /// the settings as the file has them, game mode's stripping left out (what Settings shows)
@@ -27,6 +51,14 @@ pub fn lean() -> bool { LEAN.load(std::sync::atomic::Ordering::Relaxed) }
 /// game mode with "Tuck the island away" on: the bar away until its edge is touched
 pub fn set_tuck(on: bool) { TUCK.store(on, std::sync::atomic::Ordering::Relaxed); }
 pub fn tuck() -> bool { TUCK.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// "No animations" (Settings → Animations): everything goes straight to where it ends, and
+/// nothing else changes. Your choices for each animation stay in the file
+pub fn still() -> bool { is_still(&raw()) }
+pub fn is_still(v: &serde_json::Value) -> bool { v["theme"]["still"].as_bool() == Some(true) }
+/// what a style draws moving is drawn standing still (it isn't at all with only the shell's
+/// Animations off: someone who had those off keeps the picture they had)
+pub fn still_drawn() -> bool { let v = raw(); is_still(&v) && v["theme"]["animations"].as_bool() != Some(false) }
 
 /// what game mode turns off, as settings
 fn strip(v: &mut serde_json::Value, lean: bool, tuck: bool) {
@@ -85,8 +117,9 @@ fn kept(lean_too: bool) -> std::sync::Arc<serde_json::Value> {
     fresh(&mut k);
     let Some((_, raw, lean, ..)) = k.as_mut() else { return std::sync::Arc::new(serde_json::Value::Null) };
     let flags = (self::lean(), tuck());
-    if !lean_too || flags == (false, false) { return raw.clone(); }
-    if lean.as_ref().is_none_or(|(f, _)| *f != flags) { let mut v = (**raw).clone(); strip(&mut v, flags.0, flags.1); *lean = Some((flags, std::sync::Arc::new(v))); }
+    let still = is_still(raw);
+    if !lean_too || (flags == (false, false) && !still) { return raw.clone(); }
+    if lean.as_ref().is_none_or(|(f, _)| *f != flags) { let mut v = (**raw).clone(); if still { v["theme"]["animations"] = false.into(); } strip(&mut v, flags.0, flags.1); *lean = Some((flags, std::sync::Arc::new(v))); }
     lean.as_ref().map(|l| l.1.clone()).unwrap_or_else(|| raw.clone())
 }
 
