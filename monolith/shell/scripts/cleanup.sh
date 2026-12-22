@@ -3,8 +3,17 @@
 #   cleanup.sh status        one line per check that applies here: id<TAB>title<TAB>what it found
 #   cleanup.sh run ID        the cleaning itself (run inside a terminal; every step asks first)
 # Checks: depclean, distfiles, world (Portage); orphans, pkgcache, aurcache (pacman); orphans,
-# pkgcache (dnf); flatunused, flatdata (Flatpak).
+# pkgcache (dnf); orphans, pkgcache (apt); pkgcache (zypper); flatunused, flatdata (Flatpak).
 size() { du -sh "$1" 2>/dev/null | cut -f1; }
+
+# apt or zypper is this system's own (either can be installed on another distro, for containers)
+native() {
+    for o in emerge pacman dnf; do command -v $o >/dev/null && return 1; done
+    case "$1" in
+        apt) command -v apt-get >/dev/null && [ -s /var/lib/dpkg/status ] ;;
+        *) command -v zypper >/dev/null && ! native apt ;;
+    esac
+}
 
 status() {
     if command -v emerge >/dev/null; then
@@ -24,6 +33,12 @@ status() {
         c=/var/cache/libdnf5; [ -d "$c" ] || c=/var/cache/dnf
         printf 'pkgcache\tDownloaded packages\t%s in %s\n' "$(size "$c")" "$c"
     fi
+    if native apt; then
+        printf 'orphans\tUnneeded dependencies\t%s packages nothing needs\n' "$(LC_ALL=C apt-get -s autoremove 2>/dev/null | grep -c '^Remv ')"
+        printf 'pkgcache\tDownloaded packages\t%s in /var/cache/apt/archives\n' "$(size /var/cache/apt/archives)"
+    fi
+    # (what zypper calls unneeded has packages people picked in it: not offered)
+    native zypper && printf 'pkgcache\tDownloaded packages\t%s in /var/cache/zypp/packages\n' "$(size /var/cache/zypp/packages)"
     if command -v flatpak >/dev/null; then
         printf 'flatunused\tUnused Flatpak runtimes\t%s runtimes installed\n' "$(flatpak list --runtime --columns=application 2>/dev/null | grep -c .)"
         n=0; s=0
@@ -73,10 +88,13 @@ run() {
             if command -v pacman >/dev/null; then
                 o=$(pacman -Qdtq)
                 if [ -n "$o" ]; then root pacman -Rns $o; else echo "Nothing to remove."; fi
+            elif native apt; then root apt-get autoremove
             else root dnf autoremove; fi ;;
         pkgcache)
             if command -v pacman >/dev/null; then
                 if command -v paccache >/dev/null; then root paccache -rk2; else root pacman -Sc; fi
+            elif native apt; then ask "Delete the downloaded packages?" && root apt-get clean
+            elif native zypper; then ask "Delete the downloaded packages?" && root zypper clean
             else ask "Delete the downloaded packages?" && root dnf clean packages; fi ;;
         aurcache)
             found=0

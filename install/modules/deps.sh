@@ -1,50 +1,5 @@
 #!/usr/bin/env bash
 
-SUPPORTED_DISTROS=(
-    "arch"
-    "endeavouros"
-    "manjaro"
-    "cachyos"
-    "garuda"
-    "arcolinux"
-    "archcraft"
-    "artix"
-    "blackarch"
-    "rebornos"
-    "mabox"
-    "blendos"
-    "parch"
-    "parchlinux"
-    "biglinux"
-    "archlabs"
-    "archman"
-    "alci"
-    "bluestar"
-    "archbang"
-    "archex"
-    "archstrike"
-    "athena"
-    "athenaos"
-    "chimeraos"
-    "ctlos"
-    "crystal"
-    "hefftorlinux"
-    "instantos"
-    "nyarch"
-    "obarun"
-    "hyperbola"
-    "parabola"
-    "salientos"
-    "snal"
-    "steamos"
-    "holo"
-    "stormos"
-    "tearch"
-    "xerolinux"
-    "axyl"
-    "omarchy"
-)
-
 REQUIRED_PKGS=(
     "cava" "zbar" "tesseract" "tesseract-data-eng" "songrec" "pavucontrol" "alsa-utils"
     "wl-clipboard" "fd" "ripgrep"
@@ -56,6 +11,8 @@ REQUIRED_PKGS=(
     "ttf-jetbrains-mono" # a font the shell can write with, whatever the system's own default is (a Type 1 or
                          # bitmap default sans left the whole shell without a word in it); the terminal's font too
     "fontconfig"         # fc-match, fc-list: how the shell finds fonts
+    # (ffmpeg: run for one picture at a time, a video's still or a WebP. Off on the Packages page,
+    # only those go (#77))
     "ffmpeg" "unzip" "python-websockets" "python-jeepney" "python-pillow"
     "mpv"                # libmpv: live wallpapers played on the graphics card (about 1% of a core; ffmpeg's way without it)
     "grim" "playerctl" "satty" "xdg-desktop-portal-gtk" "slurp" "wmctrl" "power-profiles-daemon" "easyeffects" "lsp-plugins-lv2" "qt5-wayland" "qt5-quickcontrols" "qt5-quickcontrols2" "qt5-graphicaleffects" "qt6-wayland"
@@ -106,40 +63,121 @@ compositor_present() {
 compositor_name() { case "${DESKTOP:-niri}" in bedrock) echo Bedrock ;; hyprland) echo Hyprland ;; mango) echo mango ;; driftwm) echo DriftWM ;; umbriel) echo Umbriel ;; sway) echo sway ;; *) echo niri ;; esac; }
 compositor_packages() { case "${DESKTOP:-niri}" in bedrock) bedrock_packages ;; hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; driftwm) drift_packages ;; umbriel) umb_packages ;; sway) echo "$(sway_pkg) xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
 
+# the same, one a line, with the helpers that aren't a must (niri's screen sharing goes through GNOME's
+# portal): what `monolith new wm` installs a desktop with
+desktop_packages() { { compositor_packages; [ "${DESKTOP:-niri}" = niri ] && echo xdg-desktop-portal-gnome; } | tr -s ' \t' '\n' | sed '/^$/d'; }
+
 # sway is set up as SwayFX, sway with round corners (Monolith's corner radius), where the distro
-# has it: the AUR (Arch), GURU (Gentoo), Void. Alpine has none and Fedora only third-party COPRs:
-# plain sway there (square corners). SwayFX replaces sway (the same `sway` and `swaymsg`), so sway
-# is taken out just before it's installed, and put back if SwayFX can't be
-swayfx_offered() { case "${PM_NAME:-}" in pacman | portage | xbps | fbsd) return 0 ;; *) return 1 ;; esac; }
+# has it: the AUR (Arch), GURU (Gentoo), Void, Chimera, FreeBSD. Alpine, openSUSE and Debian have none and Fedora only
+# third-party COPRs: plain sway there (square corners). SwayFX replaces sway (the same `sway` and
+# `swaymsg`), so sway is taken out just before it's installed, and put back if SwayFX can't be
+swayfx_offered() {
+    [ "${PM_NAME:-}" = pacman ] && return 0
+    pm_has_pkg swayfx || return 1
+    # (Chimera: in its user repository, which has to be on)
+    [ "${PM_NAME:-}" != apk ] || apk_available swayfx
+}
 swayfx_here() { command -v sway >/dev/null 2>&1 && sway --version 2>/dev/null | grep -qi swayfx; }
 sway_pkg() { if swayfx_offered; then echo swayfx; else echo sway; fi; }
-# (before SwayFX goes in: plain sway out of its way)
+
+# Before SwayFX goes in: plain sway out of its way, once there's a copy of its package here
+# (SWAY_SPARE) to put back, and SwayFX is there to be had. 1: neither is sure, so sway stays and
+# SwayFX isn't tried. sway_swap_end afterwards, and when the installer ends early (pm_cleanup): with
+# no sway at all then, the copy goes back in
+SWAY_SPARE=""
 sway_make_room() {
     swayfx_here && return 0
     command -v sway >/dev/null 2>&1 || return 0
+    [ -z "$SWAY_SPARE" ] || return 0
+    # (not from a package of that name: nothing to take out)
     case "${PM_NAME:-}" in
+        # (Gentoo: only out of the world set; SwayFX's blocker takes it out as SwayFX goes in, built by then)
+        portage)
+            portage_atom_installed gui-wm/sway || return 0
+            SWAY_SPARE=portage
+            sudo emerge --ask=n --deselect gui-wm/sway >/dev/null 2>&1 || true
+            return 0 ;;
+        pacman) pm_is_installed sway || return 0 ;;
+        xbps) xbps_pkg_installed sway || return 0 ;;
+        fbsd) fbsd_installed sway || return 0 ;;
+        apk) apk_pkg_installed sway || return 0 ;;
+        *) return 0 ;;
+    esac
+    local dir
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/monolith-sway.XXXXXX")" || return 1
+    echo "  SwayFX takes sway's place: keeping a copy of sway's package first"
+    if ! sway_spare_get "$dir" || [ -z "$(ls -A "$dir")" ]; then rm -rf "${dir:?}"; return 1; fi
+    SWAY_SPARE="$dir"
+    case "$PM_NAME" in
         pacman) sudo pacman -Rdd --noconfirm sway >/dev/null 2>&1 || true ;;
-        # (Gentoo: out of the world set; SwayFX's blocker then takes it out as SwayFX goes in)
-        portage) sudo emerge --ask=n --deselect gui-wm/sway >/dev/null 2>&1 || true ;;
         xbps) sudo xbps-remove -Fy sway >/dev/null 2>&1 || true ;;
         fbsd) sudo pkg delete -fy sway >/dev/null 2>&1 || true ;;
+        apk) sudo apk del sway >/dev/null 2>&1 || true ;;
+    esac
+    return 0
+}
+# sway's package into the folder $1, and SwayFX asked for; 1 when either can't be had
+sway_spare_get() {
+    local f
+    case "$PM_NAME" in
+        pacman)
+            pm_sync && pm_bootstrap_helper || return 1
+            if command -v yay >/dev/null; then yay -Si swayfx; else paru -Si swayfx; fi >/dev/null 2>&1 || return 1
+            _pm_pacman -Sw --noconfirm sway >/dev/null || return 1
+            f="$(pacman "${PM_CONF_ARGS[@]}" -Sp --print-format '%l' sway 2>/dev/null | grep '^file://.*/sway-[0-9]' | head -n 1)"
+            f="${f#file://}"
+            [ -n "$f" ] || f="$(compgen -G '/var/cache/pacman/pkg/sway-[0-9]*.pkg.tar.*' | grep -v '\.sig$' | sort -V | tail -n 1)"
+            [ -n "$f" ] && cp "$f" "$1/" ;;
+        xbps)
+            # (-D: into xbps's own cache, where putting it back finds it)
+            xbps-query -MR swayfx >/dev/null 2>&1 && sudo xbps-install -SyfD sway >/dev/null && : > "$1/in-the-cache" ;;
+        fbsd)
+            # (swayfx downloaded, with what it needs; sway's package made from what's installed)
+            sudo pkg fetch -dy swayfx >/dev/null && sudo pkg create -o "$1" sway >/dev/null ;;
+        apk) apk_available swayfx && apk fetch -o "$1" sway >/dev/null ;;
     esac
 }
+sway_swap_end() {
+    [ -n "$SWAY_SPARE" ] || return 0
+    local dir="$SWAY_SPARE"
+    SWAY_SPARE=""
+    if [ "$dir" = portage ]; then
+        portage_atom_installed gui-wm/swayfx || sudo emerge --ask=n --noreplace gui-wm/sway >/dev/null 2>&1 || true
+        return 0
+    fi
+    if ! command -v sway >/dev/null 2>&1; then
+        echo -e "\n\e[33m[ WARN ]\e[0m SwayFX isn't in: putting plain sway back"
+        case "$PM_NAME" in
+            pacman) sudo pacman -U --noconfirm "$dir"/sway-*.pkg.tar.* ;;
+            xbps) sudo xbps-install -y sway ;;
+            fbsd) sudo pkg add "$dir"/sway-*.pkg ;;
+            # (by its name first: from a file, apk keeps it at that build)
+            apk) sudo apk add sway || sudo apk add "$dir"/sway-*.apk ;;
+        esac
+    fi
+    rm -rf "${dir:?}"
+    command -v sway >/dev/null 2>&1
+}
+swayfx_kept_sway() { install_warn "SwayFX couldn't be installed, so plain sway is there instead (windows with square corners)."; }
 
 # DriftWM: packaged only in the AUR (Arch: installed through yay or paru, as other AUR packages
 # are); on the other Linux systems built from its source (wmsrc.sh: the maps say src:driftwm), and
 # on the BSDs offered once it's there. X11 apps go through xwayland-satellite, screen sharing
 # through the wlroots portal
 wm_buildable() { declare -f wm_src_possible >/dev/null 2>&1 && wm_src_possible; }
-drift_installable() { command -v driftwm >/dev/null 2>&1 || wm_buildable; }
-drift_packages() { command -v driftwm >/dev/null 2>&1 || ! wm_buildable || printf 'driftwm '; echo "xwayland-satellite xdg-desktop-portal-wlr "; }
+# (not offered on Ubuntu, where building it isn't tried: its map says so)
+drift_buildable() { wm_buildable && [ "$(pkg_map_spec driftwm)" != none ]; }
+drift_installable() { command -v driftwm >/dev/null 2>&1 || drift_buildable; }
+drift_packages() { command -v driftwm >/dev/null 2>&1 || ! drift_buildable || printf 'driftwm '; echo "xwayland-satellite xdg-desktop-portal-wlr "; }
 
 # Umbriel: in Arch's own repositories (its own screen-sharing portal and Xwayland come with it),
 # Gentoo's GURU; on the other Linux systems built from its source (wmsrc.sh), on the BSDs offered
 # once it's there
-umb_installable() { command -v umbriel >/dev/null 2>&1 || wm_buildable; }
+# (Debian 13's libraries are too old to build it: its map says so)
+umb_buildable() { wm_buildable && [ "$(pkg_map_spec umbriel)" != none ]; }
+umb_installable() { command -v umbriel >/dev/null 2>&1 || umb_buildable; }
 # (xdg-desktop-portal-wlr: screen sharing there, see umb_portals in umbriel.sh)
-umb_packages() { command -v umbriel >/dev/null 2>&1 || ! wm_buildable || printf 'umbriel '; echo "xdg-desktop-portal-wlr "; }
+umb_packages() { command -v umbriel >/dev/null 2>&1 || ! umb_buildable || printf 'umbriel '; echo "xdg-desktop-portal-wlr "; }
 
 # the desktop Monolith was set up on last time (the installer writes it at the end)
 DESKTOP_SAVED_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/desktop"
@@ -176,6 +214,8 @@ guess_desktop() {
     fi
     if [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ] || hypr_switched \
         || { hypr_present && ! command -v niri >/dev/null 2>&1 && [ "${INSTALL_STATE:-}" != fresh ]; }; then echo hyprland; return; fi
+    # (Bedrock couldn't be installed last time, and there's no niri instead: Bedrock again)
+    if [ "$(cat "$DESKTOP_SAVED_FILE.failed" 2>/dev/null)" = bedrock ] && ! command -v niri >/dev/null 2>&1; then echo bedrock; return; fi
     # (Monolith set up before, on niri (from before the choice was saved): niri still)
     if [ "${INSTALL_STATE:-fresh}" != fresh ]; then echo niri; return; fi
     # (a new install: Bedrock, Monolith's own, where it runs (Linux); niri elsewhere)
@@ -186,16 +226,32 @@ desktop_here_now() { local keep=${DESKTOP:-} rc; DESKTOP=$1; compositor_present;
 
 FAILED_PKGS=()
 PM_BATCH_TRIED=false
-# a package this system has only as a build from its source ("src:" in its map)
-pkg_is_src() {
-    local spec=""
+# what this system's map says of a package (nothing on Arch, which has no map)
+pkg_map_spec() {
     case "${PM_NAME:-}" in
-        dnf) spec="$(dnf_spec "$1")" ;;
-        xbps) spec="$(xbps_spec "$1")" ;;
-        apk) spec="$(apk_spec "$1")" ;;
-        portage) spec="$(portage_atoms "$1")" ;;
+        dnf) dnf_spec "$1" ;;
+        zypper) zypper_spec "$1" ;;
+        apt) apt_spec "$1" ;;
+        xbps) xbps_spec "$1" ;;
+        apk) apk_spec "$1" ;;
+        portage) portage_atoms "$1" ;;
+        pkg) pkg_spec "$1" ;;
+        fbsd) fbsd_spec "$1" ;;
     esac
-    [[ "$spec" == src:* ]]
+}
+# a package this system has only as a build from its source ("src:" in its map)
+pkg_is_src() { [[ "$(pkg_map_spec "$1")" == src:* ]]; }
+# the ones this system can't have at all ("none" in its map) out of the array named $1, into
+# PKG_UNAVAILABLE: nothing to install, and no failure either
+PKG_UNAVAILABLE=()
+pkg_drop_unavailable() {
+    local -n _list="$1"
+    local _p _keep=()
+    PKG_UNAVAILABLE=()
+    for _p in "${_list[@]}"; do
+        if [ "$(pkg_map_spec "$_p")" = none ]; then PKG_UNAVAILABLE+=("$_p"); else _keep+=("$_p"); fi
+    done
+    _list=("${_keep[@]}")
 }
 
 # reads a package list file (one per line, # comments allowed)
@@ -242,6 +298,9 @@ pick_of_r() {
     # (the important ones: always installed, and on Gentoo always as binaries)
     if pkg_needed "$1"; then [ "$PM_NAME" = portage ] && REPLY=b || REPLY=c; return; fi
     REPLY="${PKG_PICK[$1]:-c}"; [ "$PM_NAME" != portage ] && [ "$REPLY" = b ] && REPLY=c
+    # (Artix: a service's start script, networkmanager-openrc, goes with its program: that one off,
+    # the script is too)
+    [[ "$1" =~ ^(.+)-(openrc|runit|dinit|s6)$ ]] && [ "${PKG_PICK[${BASH_REMATCH[1]}]:-c}" = x ] && REPLY=x
     return 0
 }
 pick_of() { pick_of_r "$1"; echo "$REPLY"; }
@@ -385,85 +444,88 @@ suppress_tty_sleep() {
     printf '\033[9;0]' 2>/dev/null || true
 }
 
-check_supported_os() {
-    if [ "$EUID" -eq 0 ]; then
-        echo "$(t "installer.os.error_root")" >&2
-        exit 1
-    fi
-
-    # (OpenBSD has no os-release: its backend knows it)
-    if { [ "$PM_NAME" = pkg ] || [ "$PM_NAME" = fbsd ]; } && pm_supports_os; then
-        return 0
-    fi
-    if [ -f "${OS_RELEASE:-/etc/os-release}" ]; then
-        local DETECTED_OS
-        DETECTED_OS=$(awk -F= '/^ID=/{gsub(/"/, "", $2); print $2}' "${OS_RELEASE:-/etc/os-release}")
-
-        for os in "${SUPPORTED_DISTROS[@]}"; do
-            if [ "$DETECTED_OS" = "$os" ]; then
-                return 0
-            fi
-        done
-
-        if declare -f pm_supports_os >/dev/null && pm_supports_os; then
-            return 0
-        fi
-
-        echo "$(t "installer.os.error_unsupported" "os=$DETECTED_OS")"
-        exit 1
-    else
-        echo "$(t "installer.os.error_not_found")"
-        exit 1
-    fi
-}
-
 bootstrap_installer_deps() {
     suppress_tty_sleep
     pm_prepare_repos
 
-    # PM_BOOTSTRAP_TOOLS mixes commands and packages (pciutils, fontconfig, base-devel),
-    # so check each the right way instead of `command -v` on a package name
     local missing=()
-    for tool in "${PM_BOOTSTRAP_TOOLS[@]}"; do
-        case "$tool" in
-            base-devel) { pacman -Q base-devel || pacman -Qg base-devel; } &>/dev/null || missing+=("$tool") ;;
-            pciutils) command -v lspci &>/dev/null || missing+=("$tool") ;;
-            fontconfig) command -v fc-cache &>/dev/null || missing+=("$tool") ;;
-            python) command -v python3 &>/dev/null || missing+=("$tool") ;;
-            *) command -v "$tool" &>/dev/null || missing+=("$tool") ;;
-        esac
-    done
-
-    if [ ${#missing[@]} -gt 0 ]; then
-        pm_bootstrap_install "${missing[@]}"
-    fi
-
+    mapfile -t missing < <(bootstrap_missing)
+    [ ${#missing[@]} -gt 0 ] && pm_bootstrap_install "${missing[@]}"
     pm_bootstrap_helper
+
+    # (looked for again, whatever the package manager answered)
+    mapfile -t missing < <(bootstrap_missing)
+    [ ${#missing[@]} -gt 0 ] || return 0
+    printf '\n\e[33m[ WARN ]\e[0m %s\n' "These couldn't be installed (why is above): ${missing[*]}. They're tried again with the other packages."
+    if ! command -v python3 &>/dev/null; then
+        echo "         Without Python the installer's full-screen pages can't be shown: its plain menu is, with the same choices."
+    fi
+    # (time to read it, before the menu takes the screen)
+    if [ "${UPDATE_ONLY:-false}" != true ] && [ -t 0 ]; then read -r -t 30 -p "         Enter goes on, Ctrl+C stops here: " || true; echo; fi
+    return 1
+}
+
+# the bootstrap tools that aren't here, one a line. PM_BOOTSTRAP_TOOLS mixes commands and packages
+# (pciutils, fontconfig, base-devel, the BSDs' GNU tools under g-names), so each is looked for the
+# right way instead of `command -v` on a package name
+bootstrap_missing() {
+    local tool cmd
+    for tool in "${PM_BOOTSTRAP_TOOLS[@]}"; do
+        cmd="$tool"
+        case "$tool" in
+            base-devel) { pacman -Q base-devel || pacman -Qg base-devel; } &>/dev/null || echo "$tool"; continue ;;
+            pciutils) cmd=lspci ;;
+            fontconfig) cmd=fc-cache ;;
+            python) cmd=python3 ;;
+            coreutils) cmd=gcp ;;
+            gnugrep) cmd=ggrep ;;
+            findutils) cmd=gfind ;;
+        esac
+        command -v "$cmd" &>/dev/null || echo "$tool"
+    done
+}
+
+# the font's main styles, in both its families: is the set in folder $1 a whole one?
+iosevka_whole() {
+    local fam st
+    for fam in IosevkaNerdFont IosevkaNerdFontPropo; do
+        for st in Regular Bold Italic BoldItalic; do [ -s "$1/$fam-$st.ttf" ] || return 1; done
+    done
+}
+# here, all of it: marked by the install that put every file in. One from before the mark (54 files)
+# counts by its main styles and how many there are, and is marked
+iosevka_here() {
+    local dir="$1" n
+    n=$(find "$dir" -name '*.ttf' 2>/dev/null | wc -l)
+    [ "$n" -gt 0 ] && [ -f "$dir/.monolith-complete" ] && return 0
+    [ "$n" -ge 50 ] && iosevka_whole "$dir" && : > "$dir/.monolith-complete"
 }
 
 install_fonts() {
     local target_fonts_dir="$HOME/.local/share/fonts/IosevkaNerdFont"
-    if [ ! -d "$target_fonts_dir" ] || [ -z "$(ls -A "$target_fonts_dir" 2>/dev/null | grep -i "\.ttf")" ]; then
+    if ! iosevka_here "$target_fonts_dir"; then
         local font_cache="${XDG_CACHE_HOME:-"$HOME/.cache"}/monolith-fonts"
-        mkdir -p "$font_cache" "$target_fonts_dir"
+        rm -rf "${font_cache:?}"
+        mkdir -p "$font_cache/new"
         echo -e "\n\e[36m[ INFO ]\e[0m Downloading Iosevka Nerd Font..."
-        if curl -# -L --connect-timeout 15 --retry 3 "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Iosevka.zip" -o "$font_cache/Iosevka.zip"; then
-            if [ -f "$font_cache/Iosevka.zip" ]; then
-                echo -e "\e[36m[ INFO ]\e[0m Unpacking fonts..."
-                unzip -qo "$font_cache/Iosevka.zip" -d "$font_cache/" 2>/dev/null || true
-                mv "$font_cache"/*.ttf "$target_fonts_dir/" 2>/dev/null || true
-                rm -f "$target_fonts_dir/"*Mono*.ttf 2>/dev/null || true
-                sudo mkdir -p /usr/share/fonts/IosevkaNerdFont
-                sudo cp -r "$target_fonts_dir/"* /usr/share/fonts/IosevkaNerdFont/ 2>/dev/null || true
-            fi
-        else
+        if ! curl -f -# -L --connect-timeout 15 --retry 3 "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Iosevka.zip" -o "$font_cache/Iosevka.zip"; then
             echo -e "\e[33m[ WARN ]\e[0m Failed to download fonts, skipping..."
+        else
+            echo -e "\e[36m[ INFO ]\e[0m Unpacking fonts..."
+            # (unpacked whole here, then moved: marked only once every file is in, so one stopped
+            # halfway is done again. Only these files' permissions are set, not your other fonts')
+            if unzip -qo "$font_cache/Iosevka.zip" -d "$font_cache/new" -x '*Mono*' \
+                && iosevka_whole "$font_cache/new" && chmod 644 "$font_cache"/new/*.ttf \
+                && mkdir -p "$target_fonts_dir" && chmod 755 "$target_fonts_dir" \
+                && mv -f "$font_cache"/new/*.ttf "$target_fonts_dir/" && : > "$target_fonts_dir/.monolith-complete"; then
+                sudo mkdir -p /usr/share/fonts/IosevkaNerdFont
+                sudo cp -r "$target_fonts_dir"/*.ttf /usr/share/fonts/IosevkaNerdFont/ 2>/dev/null || true
+            else
+                install_warn "The Iosevka font couldn't be unpacked whole (a broken download, or no room left). The next install or update tries again."
+            fi
         fi
-        rm -rf "$font_cache"
+        rm -rf "${font_cache:?}"
     fi
-
-    find "$HOME/.local/share/fonts" -type f -exec chmod 644 {} \; 2>/dev/null || true
-    find "$HOME/.local/share/fonts" -type d -exec chmod 755 {} \; 2>/dev/null || true
 
     if command -v fc-cache &>/dev/null; then
         fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true
@@ -522,10 +584,10 @@ sddm_packages() {
     printf '%s\n' sddm qt6-declarative qt6-svg "${PM_SDDM_EXTRA_PKGS[@]}"
     # (Fedora: the greeter's display server is a package of its own, pm/dnf.sh)
     if declare -f pm_sddm_pkgs >/dev/null; then pm_sddm_pkgs; return; fi
+    # (Xorg being there is no reason to leave it out: the login screen then ran on X11, picked or not)
     if [ "$SDDM_WAYLAND" = true ] \
         && ! find_sddm_binary kwin_wayland >/dev/null \
-        && ! find_sddm_binary weston >/dev/null \
-        && ! sddm_has_xorg; then
+        && ! find_sddm_binary weston >/dev/null; then
         echo weston
     fi
 }
@@ -534,18 +596,25 @@ install_dependencies() {
     local project_root="$1"
     local install_state="$2"
 
-    local target_list=()
+    # (the desktop's own repository, now that it's picked: Gentoo's Hyprland)
+    if declare -f pm_prepare_desktop >/dev/null; then pm_prepare_desktop || true; fi
+
+    local target_list=() pkg
     mapfile -t target_list < <(target_packages "$project_root" | awk '!seen[$0]++')
+    pkg_drop_unavailable target_list
+    [ ${#PKG_UNAVAILABLE[@]} -gt 0 ] && echo -e "\e[36m[ INFO ]\e[0m Not available for ${OS_NAME:-this system}, so left out: ${PKG_UNAVAILABLE[*]}"
 
     if [[ "$install_state" == "fresh" ]]; then
         pm_full_upgrade
     fi
 
     # Portage: installed packages pick up the USE flags Monolith needs
-    if declare -f pm_apply_use >/dev/null; then pm_apply_use; fi
+    if declare -f pm_apply_use >/dev/null; then pm_apply_use || true; fi
 
     local missing_raw
-    missing_raw=$(pm_missing_pkgs "${target_list[@]}")
+    if ! missing_raw=$(pm_missing_pkgs "${target_list[@]}"); then
+        install_warn "What's installed here already couldn't be looked up, so every package was asked for again. The package manager's own error is in the install log."
+    fi
 
     local MISSING_PKGS=()
     while IFS= read -r pkg; do
@@ -553,6 +622,10 @@ install_dependencies() {
     done <<< "$missing_raw"
 
     FAILED_PKGS=()
+    # (the desktop picked, neither here nor to be had)
+    for pkg in "${PKG_UNAVAILABLE[@]}"; do
+        case "$pkg" in niri | hyprland | mangowm | sway) compositor_present || FAILED_PKGS+=("$pkg") ;; esac
+    done
 
     if [ ${#MISSING_PKGS[@]} -eq 0 ]; then
         echo -e "\n\e[32m  $(t "installer.deps.all_installed")\e[0m\n"
@@ -568,7 +641,12 @@ install_dependencies() {
         if declare -f pm_prepare_downloads >/dev/null; then pm_prepare_downloads "${MISSING_PKGS[@]}" || true; fi
 
         if declare -f pm_install_batch >/dev/null; then
-            [[ " ${MISSING_PKGS[*]} " == *" swayfx "* ]] && sway_make_room
+            if [[ " ${MISSING_PKGS[*]} " == *" swayfx "* ]] && ! sway_make_room; then
+                swayfx_kept_sway
+                local kept=()
+                for pkg in "${MISSING_PKGS[@]}"; do [ "$pkg" = swayfx ] || kept+=("$pkg"); done
+                MISSING_PKGS=("${kept[@]}")
+            fi
             pm_install_batch "${MISSING_PKGS[@]}"
             MISSING_PKGS=("${PM_BATCH_LEFT[@]}")
             PM_BATCH_TRIED=true
@@ -579,7 +657,7 @@ install_dependencies() {
             echo -e "\e[34m::\e[0m \e[1m$(t "installer.deps.installing_pkg" "pkg=$pkg")\e[0m"
             echo -e "\e[36m=================================================================\e[0m"
 
-            [ "$pkg" = swayfx ] && sway_make_room
+            if [ "$pkg" = swayfx ] && ! sway_make_room; then swayfx_kept_sway; continue; fi
             # (a program built from its source was tried in the batch already: a second build would
             # take as long and fail the same way)
             if [ "$PM_BATCH_TRIED" = true ] && pkg_is_src "$pkg"; then
@@ -589,16 +667,18 @@ install_dependencies() {
             fi
             if pm_install_pkg "$pkg" "$SAFE_JOBS"; then
                 echo -e "\n\e[32m[ OK ] $(t "installer.deps.install_ok" "pkg=$pkg")\e[0m"
-            elif [ "$pkg" = swayfx ] && ! command -v sway >/dev/null 2>&1 && pm_install_pkg sway "$SAFE_JOBS"; then
+            elif [ "$pkg" = swayfx ] && { sway_swap_end; command -v sway >/dev/null 2>&1 || pm_install_pkg sway "$SAFE_JOBS"; }; then
                 # (SwayFX couldn't be installed: plain sway back, so there's a desktop to log in to)
-                echo -e "\n\e[33m[ WARN ] SwayFX couldn't be installed, so plain sway is (windows with square corners)\e[0m"
+                swayfx_kept_sway
             else
                 echo -e "\n\e[31m[ FAILED ] $(t "installer.deps.install_failed" "pkg=$pkg")\e[0m"
                 FAILED_PKGS+=("$pkg")
             fi
             sleep 0.2
         done
+        sway_swap_end || true
     fi
+    if declare -f pm_check_use >/dev/null; then pm_check_use || true; fi
 
     install_fonts
     configure_qt_icon_theme

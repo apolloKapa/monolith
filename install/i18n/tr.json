@@ -239,5 +239,7 @@
  "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "Steam dışındaki oyunların ve uygulamaların için Monolith'in başlatıcısı, senin renklerin ve tarzınla. Windows oyunlarını Proton veya Wine ile, her birini kendi önekinde çalıştırır, GE-Proton'u kendisi indirir, kapakları ve oyun süresini tutar.",
  "Install Vessel": "Vessel'i kur",
  "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "Kurulu: Monolith ile birlikte güncellenir. Kapalı: bu sefer olduğu gibi bırakılır.",
- "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Açık: kurulur ve uygulama menünde yer alır. Kapalı: kurulmaz; daha sonra Ayarlar → Ekstralar'dan eklenebilir."
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Açık: kurulur ve uygulama menünde yer alır. Kapalı: kurulmaz; daha sonra Ayarlar → Ekstralar'dan eklenebilir.",
+ "Root's password": "Root parolası",
+ "On openSUSE, sudo asks for root's password (yours, if you've changed that). Monolith needs it once, to install its packages and set up the login screen. It goes to sudo and nowhere else.": "openSUSE'de sudo, root parolasını sorar (bunu değiştirdiysen senin parolanı). Monolith paketlerini kurmak ve oturum açma ekranını ayarlamak için ona bir kez ihtiyaç duyar. Yalnızca sudo'ya gider."
 }

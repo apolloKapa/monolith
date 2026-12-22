@@ -78,6 +78,7 @@ fn settings(name: &str) -> serde_json::Value {
 fn imperial() -> bool { crate::settings::raw()["weather"]["unit"].as_str() == Some("imperial") }
 
 fn weather() -> Option<crate::desk::Weather> {
+    if crate::net::off() { return None; }
     let next = settings("next.json");
     // (asked in the unit picked: every number shown, the forecast's too, then is in it)
     let units = if next["weather"]["unit"].as_str() == Some("imperial") { "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch" } else { "" };
@@ -86,7 +87,7 @@ fn weather() -> Option<crate::desk::Weather> {
     let (lat, lon) = ((loc["latitude"].as_f64()? * 100.0).round() / 100.0, (loc["longitude"].as_f64()? * 100.0).round() / 100.0);
     let tz = loc["timezone"].as_str().unwrap_or("auto").to_string();
     let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone={}&current=temperature_2m,apparent_temperature,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&forecast_hours=24&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=6{units}", tz.replace('/', "%2F"));
-    let o = Command::new("curl").args(["-sf", "--proto", "=https", "--tlsv1.2", "--max-time", "15", &url]).output().ok()?;
+    let o = crate::net::curl().args(["-sf", "--proto", "=https", "--tlsv1.2", "--max-time", "15", &url]).output().ok()?;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
     let h = &v["hourly"];
     let hours = h["time"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| {
@@ -113,7 +114,7 @@ fn weather_wait(failed: u32, every: Duration) -> Duration {
 pub fn watch(tx: Sender<Status>) {
     // (the weather on a thread of its own: its answer can take 15 s when the network is slow or
     // not there yet, and the network and the volume waited behind it: after a boot they came late)
-    let (wtx, wrx) = std::sync::mpsc::channel::<crate::desk::Weather>();
+    let (wtx, wrx) = std::sync::mpsc::channel::<Option<crate::desk::Weather>>();
     std::thread::spawn(move || {
         let mut failed = 0u32;
         loop {
@@ -123,8 +124,11 @@ pub fn watch(tx: Sender<Status>) {
             let unit = imperial();
             let place = || crate::settings::raw()["weather"]["location"].to_string();
             let here = place();
+            let off = crate::net::off();
             match weather() {
-                Some(w) => { failed = 0; if wtx.send(w).is_err() { return; } }
+                Some(w) => { failed = 0; if wtx.send(Some(w)).is_err() { return; } }
+                // (Internet lookups off: the last weather taken away, it would only grow old (#70))
+                None if off => { failed = 0; if wtx.send(None).is_err() { return; } }
                 None => failed += 1,
             }
             // (waiting for the next look; the unit changed meanwhile: asked again at once, so °F
@@ -133,7 +137,7 @@ pub fn watch(tx: Sender<Status>) {
             while std::time::Instant::now() < until {
                 std::thread::sleep(Duration::from_secs(1));
                 // (and a new place: its weather at once, not when the next look was due (#126))
-                if imperial() != unit || place() != here { failed = 0; break; }
+                if imperial() != unit || place() != here || crate::net::off() != off { failed = 0; break; }
             }
         }
     });
@@ -153,11 +157,12 @@ pub fn watch(tx: Sender<Status>) {
             let net = match nm.as_mut().and_then(|n| n.net()) { Some(n) => n, None => { if nm_tries < 3 { nm_tries += 1; nm = Nm::new(); } net_nmcli() } };
             let mut now = Status { net, volume: vol, weather: st.weather.clone() };
             // (the weather that came meanwhile: the newest)
-            while let Ok(w) = wrx.try_recv() { now.weather = Some(w); }
+            while let Ok(w) = wrx.try_recv() { now.weather = w; }
             if now != st || first { first = false; st = now; if tx.send(st.clone()).is_err() { return; } }
             // (3 s, or as soon as the weather comes)
             if let Ok(w) = wrx.recv_timeout(Duration::from_secs(3)) {
-                st.weather = Some(w);
+                if st.weather == w { continue; }
+                st.weather = w;
                 if tx.send(st.clone()).is_err() { return; }
             }
         }

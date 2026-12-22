@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+# (ui.sh's and wizard.sh's, which come after this in the installer and take these two's place: for
+# what uses this file without them)
+declare -f T >/dev/null || T() { local out="$1"; shift; while [ $# -gt 0 ]; do out="${out/\{\}/"$1"}"; shift; done; printf '%s' "$out"; }
+declare -f install_warn >/dev/null || install_warn() { printf '  [ WARN ] %s\n' "$1"; }
+
 detect_init_system() {
     # (OpenBSD: rc.d, run with rcctl)
     [ "$(uname -s)" = OpenBSD ] && { echo rcctl; return; }
@@ -61,30 +66,77 @@ service_pick() {
 # runit can't switch a service on without starting it: the ones for later (the login screen) are
 # switched on at the very end, after the finish screen, or just before a restart
 SVC_LATER=()
+# (and the login managers SDDM takes over from, disable_system_service: off only once SDDM is there)
+SVC_LATER_OFF=()
 enable_later_services() {
     [ ${#SVC_LATER[@]} -gt 0 ] || return 0
-    local s sv on
+    local s sv on left=()
     read -r sv on <<< "$(runit_dirs)"
     for s in "${SVC_LATER[@]}"; do
-        [ -e "$on/$s" ] && continue
-        sudo -n ln -s "$sv/$s" "$on/$s" 2>/dev/null || sudo ln -s "$sv/$s" "$on/$s" 2>/dev/null \
-            || echo "  To start $s at boot: sudo ln -s $sv/$s $on/"
+        runit_on "$s" || left+=("$s")
     done
-    SVC_LATER=()
+    for s in "${SVC_LATER_OFF[@]}"; do
+        [ -e "$on/sddm" ] && [ -L "$on/$s" ] || continue
+        sudo -n rm -f "$on/$s" 2>/dev/null || sudo rm -f "$on/$s"
+    done
+    # (one that couldn't be stays in the list)
+    SVC_LATER=("${left[@]}")
+    [ ${#left[@]} -gt 0 ] || SVC_LATER_OFF=()
 }
+
+# a runit service switched on (its link; that starts it too). A link of that name pointing nowhere is
+# said and left: a new one can't go over it, and it may be yours. 1: it isn't on
+runit_on() {
+    local s="$1" sv on
+    read -r sv on <<< "$(runit_dirs)"
+    [ -e "$on/$s" ] && return 0
+    if [ -L "$on/$s" ]; then
+        install_warn "$(T "The service {} isn't switched on: {} points to {}, which isn't there. If that link isn't one you need, run: {}" \
+            "$s" "$on/$s" "$(readlink "$on/$s")" "sudo ln -sfn $sv/$s $on/$s")"
+        return 1
+    fi
+    sudo -n ln -s "$sv/$s" "$on/$s" 2>/dev/null || sudo ln -s "$sv/$s" "$on/$s" 2>/dev/null && return 0
+    install_warn "$(T "The service {} couldn't be switched on. To do it yourself: {}" "$s" "sudo ln -s $sv/$s $on/")"
+    return 1
+}
+
+# is there a service of this name to switch on? (one that isn't installed is nothing to report)
+unit_here() {
+    systemctl cat "$1.service" >/dev/null 2>&1 || [ -e "/usr/lib/systemd/system/$1.service" ] || [ -e "/etc/systemd/system/$1.service" ]
+}
+dinit_here() { [ -e "/etc/dinit.d/$1" ] || [ -e "/usr/lib/dinit.d/$1" ]; }
+
+# a dinit service set to start at boot, without starting it now: what `dinitctl enable` does, by hand.
+# The service file is in /etc/dinit.d, or in /usr/lib/dinit.d on Chimera. 1: it isn't set to
+dinit_boot_link() {
+    local s="$1" f="../$1"
+    [ -d /etc/dinit.d/boot.d ] && dinit_here "$s" || return 1
+    [ -e "/etc/dinit.d/$s" ] || f="/usr/lib/dinit.d/$s"
+    [ -e "/etc/dinit.d/boot.d/$s" ] || sudo ln -s "$f" "/etc/dinit.d/boot.d/$s" 2>/dev/null
+}
+
+# (what a service's command said, for the warnings: SVC, WHAT IT SAID)
+svc_warn_boot() { install_warn "$(T "The service {} couldn't be set to start at boot: {}" "$1" "$(head -n 1 <<< "${2:-?}")")"; }
+svc_warn_now() { install_warn "$(T "The service {} couldn't be started: {}" "$1" "$(head -n 1 <<< "${2:-?}")")"; }
 
 enable_system_service() {
     local svc="$1"
     local init_sys="$2"
-    local now=true
+    local now=true err
     [ "$3" = later ] && now=false
 
     case "$init_sys" in
         systemd)
-            if [ "$now" = true ]; then
-                sudo systemctl enable --now "$svc.service" 2>/dev/null || sudo systemctl enable -f "$svc.service" 2>/dev/null || sudo systemctl enable "$svc.service" 2>/dev/null || true
-            else
-                sudo systemctl enable "$svc.service" 2>/dev/null || sudo systemctl enable -f "$svc.service" 2>/dev/null || true
+            # (masked: you, or another program (TLP masks power-profiles-daemon), don't want it)
+            case "$(systemctl is-enabled "$svc.service" 2>/dev/null)" in masked*) return 0 ;; esac
+            if ! sudo systemctl enable "$svc.service" 2>/dev/null && ! err="$(sudo systemctl enable -f "$svc.service" 2>&1)"; then
+                unit_here "$svc" || return 0
+                svc_warn_boot "$svc" "$err"
+            fi
+            # (started on its own: a failed start was hidden behind the boot setting that worked. Not where
+            # systemd isn't running, a system being set up from a chroot)
+            if [ "$now" = true ] && [ -d /run/systemd/system ]; then
+                err="$(sudo systemctl start "$svc.service" 2>&1)" || svc_warn_now "$svc" "$err"
             fi
             ;;
         openrc)
@@ -102,16 +154,14 @@ enable_system_service() {
             [ "$now" = true ] && { sudo rc-service "$svc" start 2>/dev/null || true; }
             ;;
         dinit)
+            if [ "$now" = false ] && dinit_boot_link "$svc"; then return 0; fi
+            # (enable: at boot, and started now)
+            err="$(sudo dinitctl enable "$svc" 2>&1)" && return 0
+            dinit_here "$svc" || return 0
+            # (a start that works says nothing about the next boot: that's looked at on its own)
+            dinit_boot_link "$svc" || svc_warn_boot "$svc" "$err"
             if [ "$now" = true ]; then
-                sudo dinitctl enable "$svc" 2>/dev/null || sudo dinitctl start "$svc" 2>/dev/null || true
-            elif [ -d /etc/dinit.d/boot.d ]; then
-                # (at boot only: what `dinitctl enable` does, without the starting; the service
-                # file is in /etc/dinit.d, or in /usr/lib/dinit.d on Chimera)
-                local f="../$svc"
-                [ ! -e "/etc/dinit.d/$svc" ] && [ -e "/usr/lib/dinit.d/$svc" ] && f="/usr/lib/dinit.d/$svc"
-                [ -e "/etc/dinit.d/boot.d/$svc" ] || sudo ln -s "$f" "/etc/dinit.d/boot.d/$svc" 2>/dev/null || true
-            else
-                sudo dinitctl enable "$svc" 2>/dev/null || true
+                err="$(sudo dinitctl start "$svc" 2>&1)" || svc_warn_now "$svc" "$err"
             fi
             ;;
         runit)
@@ -119,7 +169,7 @@ enable_system_service() {
             read -r sv on <<< "$(runit_dirs)"
             if [ -d "$sv/$svc" ]; then
                 if [ "$now" = true ]; then
-                    [ -e "$on/$svc" ] || sudo ln -s "$sv/$svc" "$on/$svc" 2>/dev/null || true
+                    runit_on "$svc" || true
                 else
                     SVC_LATER+=("$svc")
                 fi
@@ -153,44 +203,55 @@ enable_system_service() {
     esac
 }
 
+# (a third argument "later": from the next boot on, the running one left alone. The login manager
+# that SDDM takes over from is: stopped now, the session the installer runs in would end with it)
 disable_system_service() {
     local svc="$1"
     local init_sys="$2"
+    local now=true
+    [ "$3" = later ] && now=false
 
     case "$init_sys" in
         systemd)
-            sudo systemctl disable --now "$svc.service" 2>/dev/null || sudo systemctl disable "$svc.service" 2>/dev/null || sudo systemctl disable "$svc" 2>/dev/null || true
+            { [ "$now" = true ] && sudo systemctl disable --now "$svc.service" 2>/dev/null; } || sudo systemctl disable "$svc.service" 2>/dev/null || sudo systemctl disable "$svc" 2>/dev/null || true
             ;;
         openrc)
-            sudo rc-service "$svc" stop 2>/dev/null || true
+            [ "$now" = true ] && { sudo rc-service "$svc" stop 2>/dev/null || true; }
             sudo rc-update del "$svc" default 2>/dev/null || true
             ;;
         dinit)
-            sudo dinitctl stop "$svc" 2>/dev/null || true
-            sudo dinitctl disable "$svc" 2>/dev/null || true
+            if [ "$now" = true ]; then
+                sudo dinitctl stop "$svc" 2>/dev/null || true
+                sudo dinitctl disable "$svc" 2>/dev/null || true
+            else
+                # (its boot link only: `dinitctl disable` stops what nothing else asks for)
+                sudo rm -f "/etc/dinit.d/boot.d/$svc" 2>/dev/null || true
+            fi
             ;;
         runit)
             local sv on
             read -r sv on <<< "$(runit_dirs)"
-            if [ -L "$on/$svc" ] || [ -d "$on/$svc" ]; then
+            if [ "$now" != true ]; then
+                SVC_LATER_OFF+=("$svc")
+            elif [ -L "$on/$svc" ] || [ -d "$on/$svc" ]; then
                 sudo sv down "$svc" >/dev/null 2>&1 || true
                 sudo rm -f "$on/$svc" 2>/dev/null || true
             fi
             ;;
         fbsdrc)
             { [ -e "/etc/rc.d/$svc" ] || [ -e "/usr/local/etc/rc.d/$svc" ]; } || return 0
-            sudo service "$svc" stop >/dev/null 2>&1 || true
+            [ "$now" = true ] && { sudo service "$svc" stop >/dev/null 2>&1 || true; }
             sudo sysrc "${svc}_enable=NO" >/dev/null 2>&1 || true
             ;;
         rcctl)
             [ -e "/etc/rc.d/$svc" ] || return 0
-            sudo rcctl stop "$svc" >/dev/null 2>&1 || true
+            [ "$now" = true ] && { sudo rcctl stop "$svc" >/dev/null 2>&1 || true; }
             sudo rcctl disable "$svc" 2>/dev/null || true
             ;;
         s6)
             if command -v s6 >/dev/null 2>&1; then
                 [ -d "/etc/s6/sv/$svc" ] || [ -d "/etc/s6/sv/$svc-srv" ] || return 0
-                sudo s6-rc -d change "$svc" >/dev/null 2>&1 || true
+                [ "$now" = true ] && { sudo s6-rc -d change "$svc" >/dev/null 2>&1 || true; }
                 sudo s6 set disable "$svc" >/dev/null 2>&1 || true
                 { sudo s6 set commit && sudo s6 live install; } >/dev/null 2>&1 || true
             else
@@ -277,14 +338,7 @@ setup_services() {
         local s
         for s in dbus seatd powerd; do enable_system_service "$s" fbsdrc; done
         fbsd_gpu_driver
-        # (the keyboard and mouse as evdev devices only, as the Handbook has it for libinput: X's
-        # login screen and the desktops read them there; set now and at every boot)
-        if [ "$(sysctl -n kern.evdev.rcpt_mask 2>/dev/null)" != 12 ]; then
-            sudo sysctl kern.evdev.rcpt_mask=12 >/dev/null 2>&1 || true
-        fi
-        if ! grep -qs '^kern.evdev.rcpt_mask=' /etc/sysctl.conf; then
-            echo 'kern.evdev.rcpt_mask=12' | sudo tee -a /etc/sysctl.conf >/dev/null || true
-        fi
+        fbsd_evdev_mask
         # (video: the graphics card and the backlight; operator: shutting down and restarting from
         # Monolith's menus, shutdown(8) being root's and operator's. From your next login)
         local g
@@ -297,80 +351,179 @@ setup_services() {
     fi
 
     enable_user_service "easyeffects" "$init_sys"
-    # NetworkManager next to another network service (OpenRC: dhcpcd, or netifrc's net.eth0 and
-    # the like) and the two fight over the connection. Not started now then: it takes over at the
-    # next boot, once you've taken the other one out (said how)
-    local others="" nm
-    # (its name: NetworkManager, or networkmanager on Alpine)
-    nm="$(service_pick "$init_sys" NetworkManager networkmanager)"
-    # (iwd isn't one: NetworkManager can use it for Wi-Fi. NetworkManager already set to start:
-    # sorted out before. Every runlevel looked at: Alpine's own, networking, is in boot)
-    if [ "$init_sys" = openrc ] && ! rc-update show 2>/dev/null | grep -qiE '^[[:space:]]*networkmanager[[:space:]]'; then
-        others=$(rc-update show 2>/dev/null | awk '$3 != "" {print $1 "@" $3}' | grep -E '^(dhcpcd|net\.[^l][^@]*|net\.l[^o][^@]*|connman|wpa_supplicant|networking)@' | tr '\n' ' ')
-    fi
-    # (Void: dhcpcd and wpa_supplicant are what a fresh install is online with)
-    local rsv ron
-    read -r rsv ron <<< "$(runit_dirs)"
-    if [ "$init_sys" = runit ] && [ ! -e "$ron/NetworkManager" ]; then
-        local o
-        for o in dhcpcd wpa_supplicant connmand; do [ -e "$ron/$o" ] && others+="$o "; done
-    fi
-    if [ -n "$others" ]; then
-        enable_system_service "$nm" "$init_sys" later
-        echo -e "  \e[33m[ WARN ]\e[0m NetworkManager (the network menu's) is set to start at boot, alongside $(echo "${others% }" | sed 's/@[^ ]*//g')."
-        echo -e "         Two network services fight over the connection: take the other one out with"
-        local o
-        if [ "$init_sys" = runit ]; then
-            for o in $others; do echo -e "         \e[1msudo rm $ron/$o\e[0m"; done
-        else
-            for o in $others; do echo -e "         \e[1msudo rc-update del ${o%@*} ${o#*@}\e[0m"; done
-        fi
-        echo -e "         (NetworkManager then keeps you online)"
+    # (switched off on the Packages page: one that's here already is left as it is, started or not.
+    # The same for power profiles and Bluetooth below)
+    svc_off() { declare -f pick_of >/dev/null && [ "$(pick_of "$1")" = x ]; }
+    if svc_off networkmanager; then
+        echo "  NetworkManager is switched off on the Packages page: its service is left as it is"
     else
-        enable_system_service "$nm" "$init_sys"
+        setup_network_service "$init_sys"
     fi
     # (Fedora 41 and later: tuned-ppd stands in for power-profiles-daemon, same D-Bus interface)
-    if [ -e /usr/lib/systemd/system/tuned-ppd.service ] && [ ! -e /usr/lib/systemd/system/power-profiles-daemon.service ]; then
+    if svc_off power-profiles-daemon; then :
+    elif [ -e /usr/lib/systemd/system/tuned-ppd.service ] && [ ! -e /usr/lib/systemd/system/power-profiles-daemon.service ]; then
         enable_system_service "tuned-ppd" "$init_sys"
     else
         enable_system_service "power-profiles-daemon" "$init_sys"
     fi
     # Bluetooth (the Bluetooth menu): bluez is installed, but its service is off by default on most
     # systems. Only on a PC with a Bluetooth adapter
-    if compgen -G "/sys/class/bluetooth/*" >/dev/null; then
+    if compgen -G "/sys/class/bluetooth/*" >/dev/null && ! svc_off bluez; then
         enable_system_service "$(service_pick "$init_sys" bluetooth bluetoothd)" "$init_sys"
     fi
 }
 
-# FreeBSD: the kernel's graphics driver for the card here (drm-kmod), in rc.conf's kld_list, and
-# loaded now. AMD: amdgpu; Intel: i915kms. A radeonkms already there (a card older than GCN, which
-# amdgpu doesn't take) is kept. NVIDIA's is its own package (nvidia-drm-kmod): said, not done
-fbsd_gpu_driver() {
-    local pci drv=""
-    pci=$(pciconf -lv 2>/dev/null | awk '/^vgapci/ {v=1; next} v && /vendor/ {print; v=0}')
-    case "$pci" in
-        *"Advanced Micro Devices"* | *AMD* | *ATI*) drv=amdgpu ;;
-        *Intel*) drv=i915kms ;;
-        *NVIDIA* | *nvidia*)
-            echo -e "  \e[33m[ WARN ]\e[0m NVIDIA graphics: install nvidia-drm-kmod and add nvidia-drm to kld_list in /etc/rc.conf (see the FreeBSD Handbook)"
-            return 0 ;;
-        *) return 0 ;;
+# Debian's own ways to be online, beside NetworkManager (its package starts by itself there):
+# connections named in /etc/network/interfaces, which NetworkManager leaves alone (what Debian's
+# installer writes when no desktop was picked), and systemd-networkd, which it would fight. Ubuntu's
+# NetworkManager keeps off what networkd does by itself. Only said: the connection is yours
+NET_IFACES="${MONOLITH_NET_IFACES:-/etc/network/interfaces}"
+net_debian_note() {
+    local names
+    names="$(cat "$NET_IFACES" "$NET_IFACES".d/* 2>/dev/null | awk '$1 == "iface" && $2 != "lo" && !s[$2]++ { printf "%s%s", (n++ ? ", " : ""), $2 }')"
+    if [ -n "$names" ]; then
+        install_warn "$(T "{} sets up {}, so the network menu can't change that (you stay online). To hand it over: put a # before its lines there, restart the PC, then pick the network in the menu (a Wi-Fi's password is in those lines)." "$NET_IFACES" "$names")"
+    elif systemctl is-enabled -q systemd-networkd.service 2>/dev/null && ! grep -qs '^ID=ubuntu' "$OS_RELEASE"; then
+        install_warn "$(T "NetworkManager (the network menu's) starts at the next boot, alongside {}: two network services fight over the connection. Take the other one out before you restart: {}" "systemd-networkd" "sudo systemctl disable systemd-networkd")"
+    fi
+}
+
+# NetworkManager (the network menu's) next to another network service (OpenRC: dhcpcd, or netifrc's
+# net.eth0 and the like; runit: dhcpcd and wpa_supplicant, what a fresh Void is online with) and the
+# two fight over the connection. Looked at on every run, and never started while the other one is
+# still set to: how to switch over is said
+setup_network_service() {
+    local init_sys="$1" others="" names nm sv on o cmd="" back=""
+    # (its name: NetworkManager, or networkmanager on Alpine)
+    nm="$(service_pick "$init_sys" NetworkManager networkmanager)"
+    read -r sv on <<< "$(runit_dirs)"
+    # (iwd isn't one: NetworkManager can use it for Wi-Fi. Every runlevel a service is in: Alpine's
+    # own, networking, is in boot, and one can be in several)
+    case "$init_sys" in
+        # (openSUSE set up as a server: wicked)
+        systemd) systemctl is-enabled -q wicked.service 2>/dev/null && ! systemctl is-enabled -q NetworkManager.service 2>/dev/null && others="wicked " ;;
+        openrc) others=$(rc-update show 2>/dev/null | awk '{for (i = 3; i <= NF; i++) if ($i != "|") print $1 "@" $i}' | grep -E '^(dhcpcd|net\.[^l][^@]*|net\.l[^o][^@]*|connman|wpa_supplicant|networking)@' | tr '\n' ' ') ;;
+        runit) for o in dhcpcd wpa_supplicant connmand; do [ -e "$on/$o" ] && others+="$o "; done ;;
     esac
-    case " $(sysrc -n kld_list 2>/dev/null) " in *" $drv "* | *" radeonkms "*) return 0 ;; esac
-    sudo sysrc "kld_list+=$drv" >/dev/null 2>&1 || true
-    sudo kldload "$drv" >/dev/null 2>&1 || true
+    if [ -z "$others" ]; then
+        enable_system_service "$nm" "$init_sys"
+        [ "${PM_NAME:-}" = apt ] && net_debian_note
+        return 0
+    fi
+    # (one "network" service on openSUSE, theirs or NetworkManager's: switching over takes the
+    # connection down, so it's yours to do)
+    if [ "$init_sys" = systemd ]; then
+        install_warn "$(T "NetworkManager (the network menu's) isn't switched on: {} keeps you online, and the two would fight over the connection. To switch over: {}. Offline after that? Back again with: {}" \
+            "wicked" "sudo systemctl disable --now wicked && sudo systemctl enable --now NetworkManager" "sudo systemctl disable --now NetworkManager && sudo systemctl enable --now wicked")"
+        return 0
+    fi
+    names="$(tr ' ' '\n' <<< "$others" | sed -e 's/@.*//' -e '/^$/d' | sort -u | tr '\n' ' ')"; names="${names% }"
+    if [ "$init_sys" = runit ]; then
+        for o in $others; do
+            cmd+="sudo rm $on/$o && "
+            back+=" && sudo ln -s $sv/$o $on/"
+        done
+        if [ -e "$on/$nm" ]; then
+            echo -e "  \e[33m[ WARN ]\e[0m NetworkManager runs alongside $names. Two network services fight over the connection: take the other one out with"
+            echo -e "         \e[1m${cmd% && }\e[0m"
+            return 0
+        fi
+        [ -d "$sv/$nm" ] || return 0
+        # (switching a service on starts it there: not even at the end, the choice is yours)
+        install_warn "$(T "NetworkManager (the network menu's) isn't switched on: {} keeps you online, and the two would fight over the connection. To switch over: {}. Offline after that? Back again with: {}" \
+            "$names" "${cmd}sudo ln -s $sv/$nm $on/" "sudo rm $on/$nm$back")"
+        return 0
+    fi
+    for o in $others; do cmd+="sudo rc-update del ${o%@*} ${o#*@} && "; done
+    enable_system_service "$nm" "$init_sys" later
+    if rc-service "$nm" status >/dev/null 2>&1; then
+        echo -e "  \e[33m[ WARN ]\e[0m NetworkManager runs alongside $names. Two network services fight over the connection: take the other one out with"
+        echo -e "         \e[1m${cmd% && }\e[0m"
+    else
+        install_warn "$(T "NetworkManager (the network menu's) starts at the next boot, alongside {}: two network services fight over the connection. Take the other one out before you restart: {}" "$names" "${cmd% && }")"
+    fi
+}
+
+# FreeBSD: the keyboard and mouse as evdev devices only, as the Handbook has it for libinput: X's
+# login screen and the desktops read them there; set now and at every boot. One you set yourself stays
+# (now too: it would be back at the next boot anyway), and what to change is said
+fbsd_evdev_mask() {
+    local conf=/etc/sysctl.conf kept
+    kept="$(sed -n 's/^[[:space:]]*kern\.evdev\.rcpt_mask[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$conf" 2>/dev/null | tail -n 1)"
+    case "$kept" in
+        "" | 12 | 0xc | 0xC) ;;
+        *)
+            install_warn "$(T "{} sets kern.evdev.rcpt_mask to {}; the desktops read the keyboard and mouse best with 12. Yours is kept. If they don't respond there: {}" \
+                "$conf" "$kept" "sudo sed -i .before-monolith 's/^[[:space:]]*kern\\.evdev\\.rcpt_mask.*/kern.evdev.rcpt_mask=12/' $conf")"
+            return 0 ;;
+    esac
+    [ "$(sysctl -n kern.evdev.rcpt_mask 2>/dev/null)" = 12 ] || sudo sysctl kern.evdev.rcpt_mask=12 >/dev/null 2>&1 || true
+    if [ -z "$kept" ]; then
+        # (a last line without its end isn't written on to)
+        { [ -s "$conf" ] && [ -n "$(tail -c 1 "$conf")" ] && echo; echo 'kern.evdev.rcpt_mask=12'; } | sudo tee -a "$conf" >/dev/null || true
+    fi
+    if [ "$(sysctl -n kern.evdev.rcpt_mask 2>/dev/null)" != 12 ] || ! grep -qs 'kern\.evdev\.rcpt_mask' "$conf"; then
+        install_warn "$(T "kern.evdev.rcpt_mask couldn't be set to 12 (now, and in {}): the keyboard and mouse may not respond in the desktop." "$conf")"
+    fi
+}
+
+# FreeBSD: the kernel's graphics drivers for the cards here (drm-kmod), each card looked at on its own
+# (a laptop with two): in rc.conf's kld_list, and loaded now when it isn't yet. AMD: amdgpu; Intel:
+# i915kms. A radeonkms already there (a card older than GCN, which amdgpu doesn't take) is kept.
+# NVIDIA's is its own package (nvidia-drm-kmod): said, not done
+fbsd_gpu_driver() {
+    local line drvs="" d list nv=false err
+    while IFS= read -r line; do
+        case "$line" in
+            *"Advanced Micro Devices"* | *AMD* | *ATI*) drvs+="amdgpu"$'\n' ;;
+            *Intel*) drvs+="i915kms"$'\n' ;;
+            *NVIDIA* | *nvidia*) nv=true ;;
+        esac
+    done < <(pciconf -lv 2>/dev/null | awk '/^[a-z]/ {v = /^vgapci/} v && /vendor/ {print}')
+    list=" $(sysrc -n kld_list 2>/dev/null) "
+    case "$list" in *" radeonkms "*) drvs="${drvs//amdgpu/radeonkms}" ;; esac
+    if [ "$nv" = true ] && [[ "$list" != *nvidia* ]]; then
+        install_warn "NVIDIA graphics: install nvidia-drm-kmod and add nvidia-drm to kld_list in /etc/rc.conf (see the FreeBSD Handbook)"
+    fi
+    for d in $(sort -u <<< "$drvs"); do
+        case "$list" in
+            *" $d "* | *"/$d.ko "*) ;;
+            *) err="$(sudo sysrc "kld_list+=$d" 2>&1)" || svc_warn_boot "$d" "$err" ;;
+        esac
+        # (in the list isn't loaded: one that failed before is tried again)
+        kldstat -q -n "$d" 2>/dev/null && continue
+        err="$(sudo kldload "$d" 2>&1)" \
+            || install_warn "$(T "The graphics driver {} couldn't be loaded, and the desktop needs it: {}. Install drm-kmod, then run the installer again." "$d" "$(head -n 1 <<< "$err")")"
+    done
+    return 0
 }
 
 # OpenBSD has no login screen of Monolith's: the desktop starts when you log in on the first
 # console (ttyC0), from ~/.profile, as the README said to do by hand. The other consoles
 # (Ctrl+Alt+F2 on) stay plain, a way in if the desktop won't start. Added once, between markers
-# `monolith remove` takes out; the desktop is the one picked (niri or mango)
+# `monolith remove` takes out; the desktop is the one picked, and while it isn't installed the
+# console stays a plain one (the login ended at once, back at "login:")
 openbsd_autostart() {
-    local prof="$HOME/.profile" wm=niri
-    [ "${DESKTOP:-niri}" = mango ] && wm=mango
-    if grep -q '^# >>> monolith autostart' "$prof" 2>/dev/null; then
-        # (picked again: the desktop it starts follows)
-        sed -i "s|monolith\" session [a-z]*\$|monolith\" session $wm|" "$prof"
+    local prof="$HOME/.profile" wm=niri r=0
+    case "${DESKTOP:-}" in mango | sway | driftwm | umbriel) wm=$DESKTOP ;; esac
+    # (edit.sh: 0 a whole block, 1 none, 2 one with a marker missing)
+    marked_block "$prof" '# >>> monolith autostart' '# <<< monolith autostart' || r=$?
+    if [ "$r" = 0 ]; then
+        # (picked again: the desktop it starts follows. Only Monolith's own line, between the markers)
+        grep -q "monolith\" session $wm\$" "$prof" && grep -q "command -v $wm >/dev/null 2>&1 && exec" "$prof" && return 0
+        WM="$wm" file_through "$prof" awk '
+            BEGIN { wm = ENVIRON["WM"] }
+            index($0, "# >>> monolith autostart") == 1 { inside = 1 }
+            index($0, "# <<< monolith autostart") == 1 { inside = 0 }
+            inside && /exec "\$HOME\/\.local\/bin\/monolith" session [a-z]+$/ {
+                sub(/(command -v [a-z]+ >\/dev\/null 2>&1 && )?exec "\$HOME\/\.local\/bin\/monolith" session [a-z]+$/, "")
+                print $0 "command -v " wm " >/dev/null 2>&1 && exec \"$HOME/.local/bin/monolith\" session " wm
+                next
+            }
+            { print }' && return 0
+    fi
+    if [ "$r" != 1 ]; then
+        install_warn "$(T "{} still starts the desktop picked before: Monolith's lines in it couldn't be changed. Look for \"monolith autostart\" there." "~/.profile")"
         return 0
     fi
     [ -f "$prof" ] && cp -n "$prof" "$prof.before-monolith"
@@ -378,7 +531,7 @@ openbsd_autostart() {
 
 # >>> monolith autostart (Monolith on the first console; \`monolith remove\` takes it out) >>>
 if [ "\$(tty)" = /dev/ttyC0 ] && [ -z "\$WAYLAND_DISPLAY" ] && [ -x "\$HOME/.local/bin/monolith" ]; then
-    exec "\$HOME/.local/bin/monolith" session $wm
+    command -v $wm >/dev/null 2>&1 && exec "\$HOME/.local/bin/monolith" session $wm
 fi
 # <<< monolith autostart <<<
 EOF

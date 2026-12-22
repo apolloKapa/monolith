@@ -34,13 +34,15 @@ import sys
 
 HOME = os.path.expanduser("~")
 CONF = os.environ.get("XDG_CONFIG_HOME") or HOME + "/.config"
+# (the shell's settings: always here, whatever XDG_CONFIG_HOME says)
+NEXT_JSON = HOME + "/.config/monolith/next.json"
 STATE = (os.environ.get("XDG_STATE_HOME") or HOME + "/.local/state") + "/monolith"
 START, END = "/* monolith colours: start (Settings -> App colours writes this block) */", "/* monolith colours: end */"
 
 
 def palette():
     try:
-        mode = json.load(open(CONF + "/monolith/next.json")).get("theme", {}).get("mode", "dark")
+        mode = json.load(open(NEXT_JSON)).get("theme", {}).get("mode", "dark")
     except (OSError, ValueError):
         mode = "dark"
     src = STATE + "/shell-palette.json"
@@ -108,7 +110,8 @@ def kitty(c, mode):
     os.makedirs(CONF + "/kitty", exist_ok=True)
     open(CONF + "/kitty/colors.conf", "w").write("\n".join(lines) + "\n")
     conf = CONF + "/kitty/kitty.conf"
-    if os.path.exists(conf) and not re.search(r"^\s*include\s+(\./|~/\.config/kitty/)?colors\.conf", open(conf).read(), re.M):
+    # (the whole name: "include colors.conf.old" is another file)
+    if os.path.exists(conf) and not re.search(r"^[ \t]*include[ \t]+(\./|~/\.config/kitty/|%s/kitty/)?colors\.conf[ \t\r]*$" % re.escape(CONF), open(conf).read(), re.M):
         open(conf, "a").write("\n# Monolith's colours (Settings -> App colours)\ninclude colors.conf\n")
     subprocess.run(["pkill", "-USR1", "-x", "kitty"], stderr=subprocess.DEVNULL)
     foot(bg, fg, c, norm, bright)
@@ -309,7 +312,7 @@ def grey_selection():
     """Settings → Colours → Grey selections: what's picked or under the pointer in apps a soft grey,
     not the accent (#35: a pink hover in Luciole)"""
     try:
-        return json.load(open(CONF + "/monolith/next.json")).get("apps", {}).get("greySelection") is True
+        return json.load(open(NEXT_JSON)).get("apps", {}).get("greySelection") is True
     except (OSError, ValueError, AttributeError):
         return False
 

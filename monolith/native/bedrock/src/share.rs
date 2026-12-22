@@ -1,0 +1,744 @@
+//! Screens and single windows shared (ext-image-copy-capture-v1 with ext-image-capture-source-v1
+//! and ext-foreign-toplevel-list-v1): what the screen-sharing portal (xdg-desktop-portal-wlr) needs
+//! to offer windows beside screens, and what newer grim takes its pictures with (#66).
+//!
+//! A window is drawn alone, off the screen: nothing lying over it, no border or title bar of
+//! Bedrock's, and it goes on when the window is covered or on another workspace. Which one is
+//! shared is picked in Monolith's picker (`monolith share-pick`); these protocols are not for
+//! sandboxed apps, which only have the portal.
+//!
+//! A frame is given when something changed since the one before (a second at most, so an app that
+//! joins late has a picture), never while the screen is locked.
+
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use smithay::{
+    backend::renderer::{
+        damage::OutputDamageTracker,
+        element::{surface::WaylandSurfaceRenderElement, AsRenderElements},
+        gles::GlesRenderer,
+    },
+    desktop::{space::SpaceElement, utils::surface_primary_scanout_output},
+    output::Output,
+    reexports::{
+        calloop::timer::{TimeoutAction, Timer},
+        wayland_protocols::ext::{
+            image_capture_source::v1::server::{
+                ext_foreign_toplevel_image_capture_source_manager_v1::{self as top_src, ExtForeignToplevelImageCaptureSourceManagerV1},
+                ext_image_capture_source_v1::{self, ExtImageCaptureSourceV1},
+                ext_output_image_capture_source_manager_v1::{self as out_src, ExtOutputImageCaptureSourceManagerV1},
+            },
+            image_copy_capture::v1::server::{
+                ext_image_copy_capture_cursor_session_v1::{self as cursor_v1, ExtImageCopyCaptureCursorSessionV1},
+                ext_image_copy_capture_frame_v1::{self as frame_v1, ExtImageCopyCaptureFrameV1, FailureReason},
+                ext_image_copy_capture_manager_v1::{self as manager_v1, ExtImageCopyCaptureManagerV1},
+                ext_image_copy_capture_session_v1::{self as session_v1, ExtImageCopyCaptureSessionV1},
+            },
+        },
+        wayland_server::{
+            backend::{ClientId, ObjectId},
+            protocol::{wl_buffer::WlBuffer, wl_shm},
+            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+        },
+    },
+    utils::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    wayland::{
+        commit_timing::CommitTimerBarrierStateUserData,
+        compositor::CompositorHandler,
+        fifo::FifoBarrierCachedState,
+        foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState},
+    },
+};
+
+use crate::{
+    render::CustomRenderElements,
+    screencopy::{changed_in, fill, pointer_elements, pointer_shot, read_back, served, PointerShot},
+    shell::WindowElement,
+    state::{AnvilState, Backend, ClientState},
+};
+
+/// how often a frame that waits for a change looks for one
+const LOOK: Duration = Duration::from_millis(8);
+/// the longest a frame waits: the same picture again then
+const LONGEST: Duration = Duration::from_secs(1);
+/// a window's new size is told once it held this long: each step of a resize would have the app
+/// receiving the share set its video up anew
+const SETTLED: Duration = Duration::from_millis(150);
+
+/// what is shared
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    Screen(Output),
+    Window(u64),
+    /// one that was gone already when it was asked for
+    Gone,
+}
+
+/// a capture going on
+struct Session {
+    res: ExtImageCopyCaptureSessionV1,
+    src: Source,
+    cursor: bool,
+    /// the size its frames must have, as it was told (0×0: not told yet)
+    told: Size<i32, BufferCoords>,
+    /// another size, and since when
+    turning: Option<(Size<i32, BufferCoords>, Instant)>,
+    /// what its last frame showed (with the scale it was made for)
+    tracker: Option<(OutputDamageTracker, f64)>,
+    /// a frame was given (it goes on after a locked screen; one that never began fails)
+    given: bool,
+    stopped: bool,
+    /// the app let go of it (a frame asked for before is still given)
+    ended: bool,
+    frame: Option<ExtImageCopyCaptureFrameV1>,
+    pending: Option<Pending>,
+    /// what redraw::changes said at the last look, and when that was
+    looked: (u64, Instant),
+    /// a hidden window told to draw on
+    nudged: Instant,
+}
+
+struct Pending {
+    frame: ExtImageCopyCaptureFrameV1,
+    buffer: WlBuffer,
+    since: Instant,
+}
+
+/// all of it: the list of windows apps are told of, and the captures
+pub struct Shares {
+    list: ForeignToplevelListState,
+    tops: HashMap<u64, ForeignToplevelHandle>,
+    sessions: Vec<Session>,
+    ticking: bool,
+}
+
+impl std::fmt::Debug for Shares {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shares").field("windows", &self.tops.len()).field("sessions", &self.sessions.len()).finish()
+    }
+}
+
+/// a window's number, kept with its handle
+struct WindowId(u64);
+
+fn not_sandboxed(client: &Client) -> bool {
+    client.get_data::<ClientState>().is_none_or(|c| c.security_context.is_none())
+}
+
+pub fn init<B: Backend + 'static>(dh: &DisplayHandle) -> Shares {
+    dh.create_global::<AnvilState<B>, ExtOutputImageCaptureSourceManagerV1, _>(1, ());
+    dh.create_global::<AnvilState<B>, ExtForeignToplevelImageCaptureSourceManagerV1, _>(1, ());
+    dh.create_global::<AnvilState<B>, ExtImageCopyCaptureManagerV1, _>(1, ());
+    Shares {
+        list: ForeignToplevelListState::new_with_filter::<AnvilState<B>>(dh, not_sandboxed),
+        tops: HashMap::new(),
+        sessions: Vec::new(),
+        ticking: false,
+    }
+}
+
+/// a window's title as others are told it: one line, no characters that turn the text round, not
+/// endless (the portal hands the choices on as lines: a title with a line of its own in it
+/// could pass for another choice)
+pub fn one_line(t: &str) -> String {
+    let turned = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}');
+    let s: String = t.chars().filter(|c| !turned(*c)).map(|c| if c.is_control() { ' ' } else { c }).take(200).collect();
+    s.trim().to_string()
+}
+
+impl<B: Backend + 'static> ForeignToplevelListHandler for AnvilState<B> {
+    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
+        &mut self.shares.list
+    }
+}
+smithay::delegate_foreign_toplevel_list!(@<B: Backend + 'static> AnvilState<B>);
+
+smithay::backend::renderer::element::render_elements! {
+    ShareElement<=GlesRenderer>;
+    Window=WaylandSurfaceRenderElement<GlesRenderer>,
+    Pointer=CustomRenderElements<GlesRenderer>,
+}
+
+/// a window's size as it's captured: its own box at its screen's scale (None: not drawn yet)
+fn window_size(geo: Size<i32, Logical>, scale: f64) -> Option<Size<i32, BufferCoords>> {
+    (geo.w > 0 && geo.h > 0).then(|| (((geo.w as f64 * scale).round() as i32).max(1), ((geo.h as f64 * scale).round() as i32).max(1)).into())
+}
+
+fn window_parts(renderer: &mut GlesRenderer, w: &WindowElement, scale: f64, screen: Option<&Output>, pointer: Option<PointerShot>) -> Vec<ShareElement> {
+    let mut l: Vec<ShareElement> = match (screen, pointer) {
+        (Some(o), Some(p)) => pointer_elements(renderer, o, p).into_iter().map(ShareElement::Pointer).collect(),
+        _ => Vec::new(),
+    };
+    // (the window's own box at the corner: what's round it (a GTK shadow) left out)
+    let geo = SpaceElement::geometry(&w.0);
+    let s = Scale::from(scale);
+    let at: Point<i32, Physical> = Point::<i32, Logical>::from((-geo.loc.x, -geo.loc.y)).to_physical_precise_round(s);
+    l.extend(AsRenderElements::<GlesRenderer>::render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(&w.0, renderer, at, s, 1.0).into_iter().map(ShareElement::Window));
+    l
+}
+
+impl Session {
+    fn stop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+        // (the frame first: whoever hears "stopped" may let go of everything at once)
+        if let Some(p) = self.pending.take() {
+            p.frame.failed(FailureReason::Stopped);
+        }
+        self.res.stopped();
+    }
+
+    /// the size (and kinds of buffer) its frames must have
+    fn tell(&mut self, size: Size<i32, BufferCoords>) {
+        self.told = size;
+        self.turning = None;
+        self.tracker = None;
+        self.res.buffer_size(size.w as u32, size.h as u32);
+        // (the first: no see-through parts, as most who receive a share want it)
+        self.res.shm_format(wl_shm::Format::Xrgb8888);
+        self.res.shm_format(wl_shm::Format::Argb8888);
+        self.res.done();
+    }
+
+    /// whether it needs looking after without being asked
+    fn waits(&self) -> bool {
+        !self.stopped && (self.pending.is_some() || self.turning.is_some() || self.told.w == 0)
+    }
+
+    fn over(&self) -> bool {
+        let owed = self.pending.as_ref().is_some_and(|p| p.frame.is_alive());
+        !owed && (self.ended || !self.res.is_alive())
+    }
+}
+
+impl<B: Backend + 'static> AnvilState<B> {
+    /// the list of windows other programs are told of as it is now: new ones, new titles, and
+    /// those gone, whose captures end
+    pub fn shares_sync(&mut self) {
+        let gone: Vec<u64> = self.shares.tops.keys().filter(|id| !self.wm.windows.contains_key(id)).copied().collect();
+        let screens: Vec<Output> = self.space.outputs().cloned().collect();
+        for s in &mut self.shares.sessions {
+            let lost = match &s.src {
+                Source::Window(id) => gone.contains(id) || !self.wm.windows.contains_key(id),
+                Source::Screen(o) => !screens.contains(o),
+                Source::Gone => true,
+            };
+            if lost {
+                s.stop();
+            }
+        }
+        self.shares.sessions.retain(|s| !s.over());
+        for id in gone {
+            if let Some(h) = self.shares.tops.remove(&id) {
+                self.shares.list.remove_toplevel(&h);
+            }
+        }
+        let now: Vec<(u64, String, String)> = self
+            .wm
+            .windows
+            .iter()
+            .map(|(id, w)| {
+                let (t, a) = crate::wm::window_names(w);
+                (*id, one_line(&t), one_line(&a))
+            })
+            .collect();
+        for (id, title, app) in now {
+            match self.shares.tops.get(&id) {
+                Some(h) => {
+                    let (t, a) = (h.title() != title, h.app_id() != app);
+                    if t {
+                        h.send_title(&title);
+                    }
+                    if a {
+                        h.send_app_id(&app);
+                    }
+                    if t || a {
+                        h.send_done();
+                    }
+                }
+                None => {
+                    let h = self.shares.list.new_toplevel::<Self>(title, app);
+                    h.user_data().insert_if_missing_threadsafe(|| WindowId(id));
+                    self.shares.tops.insert(id, h);
+                }
+            }
+        }
+    }
+
+    /// what a window is called in that list (the picker's lines have it: it tells the windows apart)
+    pub fn share_name(&self, id: u64) -> Option<String> {
+        self.shares.tops.get(&id).map(|h| h.identifier())
+    }
+
+    /// the screen a window is on, and its scale
+    fn share_screen(&self, w: &WindowElement) -> (Option<Output>, f64) {
+        let home = w.home();
+        let o = self.space.outputs().find(|o| Some(o.name()) == home).or_else(|| self.space.outputs().next()).cloned();
+        let k = o.as_ref().map_or(1.0, |o| o.current_scale().fractional_scale());
+        (o, k)
+    }
+
+    /// how big a source's frames are now: Err when it's gone, None when it has no picture yet
+    fn share_size(&self, src: &Source) -> Result<Option<Size<i32, BufferCoords>>, ()> {
+        match src {
+            Source::Screen(o) => {
+                if !self.space.outputs().any(|x| x == o) {
+                    return Err(());
+                }
+                Ok(o.current_mode().map(|m| (m.size.w, m.size.h).into()))
+            }
+            Source::Window(id) => {
+                let w = self.wm.windows.get(id).ok_or(())?;
+                Ok(window_size(SpaceElement::geometry(&w.0).size, self.share_screen(w).1))
+            }
+            Source::Gone => Err(()),
+        }
+    }
+
+    /// a window nobody sees (on another workspace, or covered) isn't told to draw, or once a second
+    /// at most: shared, it goes on, or the ones watching have a still picture
+    fn share_nudge(&mut self, w: &WindowElement, screen: &Output) {
+        let shown = self.space.outputs_for_element(w).contains(screen);
+        let mut drawn = false;
+        w.0.with_surfaces(|s, st| drawn |= surface_primary_scanout_output(s, st).is_some());
+        if shown && drawn {
+            return;
+        }
+        if !shown {
+            let until = self.clock.now();
+            #[allow(clippy::mutable_key_type)]
+            let mut clients: HashMap<ClientId, Client> = HashMap::new();
+            w.0.with_surfaces(|surface, states| {
+                let mut any = false;
+                if let Some(t) = states.data_map.get::<CommitTimerBarrierStateUserData>() {
+                    if let Ok(mut t) = t.lock() {
+                        t.signal_until(until);
+                        any = true;
+                    }
+                }
+                if let Some(b) = states.cached_state.get::<FifoBarrierCachedState>().current().barrier.take() {
+                    b.signal();
+                    any = true;
+                }
+                if any {
+                    if let Some(c) = surface.client() {
+                        clients.insert(c.id(), c);
+                    }
+                }
+            });
+            let dh = self.display_handle.clone();
+            for c in clients.into_values() {
+                self.client_compositor_state(&c).blocker_cleared(self, &dh);
+            }
+        }
+        w.0.send_frame(screen, self.clock.now(), Some(Duration::ZERO), |_, _| Some(screen.clone()));
+    }
+
+    /// the pointer in a shared window's picture, when it's on that window
+    fn share_pointer(&self, id: u64, w: &WindowElement, screen: &Output) -> Option<PointerShot> {
+        let p = pointer_shot(self, screen)?;
+        let pos = self.pointer.current_location();
+        if !self.window_under(pos).is_some_and(|(x, _)| crate::wm::win_id(&x) == id) {
+            return None;
+        }
+        let at = self.space.element_location(w)?;
+        Some(p.moved((pos - at.to_f64()).downscale(self.window_zoom(w))))
+    }
+
+    /// one capture looked after: its size told, its frame given when there's something new
+    fn share_look(&mut self, s: &mut Session) {
+        if s.stopped {
+            return;
+        }
+        if s.pending.as_ref().is_some_and(|p| !p.frame.is_alive()) {
+            s.pending = None;
+        }
+        let size = match self.share_size(&s.src) {
+            Err(()) => return s.stop(),
+            // (no picture of its own yet, or minimised by an app that draws nothing then: it waits)
+            Ok(None) => return,
+            Ok(Some(x)) => x,
+        };
+        if size == s.told {
+            s.turning = None;
+        } else if s.told.w == 0 {
+            s.tell(size);
+        } else {
+            match s.turning {
+                Some((to, since)) if to == size => {
+                    if since.elapsed() >= SETTLED || matches!(s.src, Source::Screen(_)) {
+                        s.tell(size);
+                        // (its buffer has the size from before: a new one is asked for)
+                        if let Some(p) = s.pending.take() {
+                            p.frame.failed(FailureReason::BufferConstraints);
+                        }
+                    }
+                }
+                _ => s.turning = Some((size, Instant::now())),
+            }
+        }
+        let Some(since) = s.pending.as_ref().map(|p| p.since) else { return };
+        if self.is_locked() {
+            // (nothing of the desktop is given while it's locked. A share that was going on waits
+            // and goes on after; a picture asked for now is refused, as before (screencopy.rs))
+            if !s.given {
+                if let Some(p) = s.pending.take() {
+                    p.frame.failed(FailureReason::Unknown);
+                }
+            }
+            return;
+        }
+        let window = match &s.src {
+            Source::Window(id) => self.wm.windows.get(id).cloned().map(|w| (*id, w)),
+            _ => None,
+        };
+        let screen = match (&s.src, &window) {
+            (Source::Screen(o), _) => Some(o.clone()),
+            (_, Some((_, w))) => self.share_screen(w).0,
+            _ => None,
+        };
+        if let (Some((_, w)), Some(o)) = (&window, &screen) {
+            if s.nudged.elapsed() >= Duration::from_millis(15) {
+                s.nudged = Instant::now();
+                self.share_nudge(w, o);
+            }
+        }
+        // (nothing was said to have changed since the last look: the picture isn't put together to
+        // be compared. Looked at anyway 5 times a second, as a resting screen is (redraw.rs))
+        let late = since.elapsed() >= LONGEST;
+        let changes = crate::redraw::changes();
+        if s.tracker.is_some() && !late && changes == s.looked.0 && !self.wm.animating() && s.looked.1.elapsed() < crate::redraw::IDLE_POLL {
+            return;
+        }
+        s.looked = (changes, Instant::now());
+
+        let told = s.told;
+        let whole = Rectangle::from_size(told);
+        let transform = match &s.src {
+            Source::Screen(o) => o.current_transform(),
+            _ => Transform::Normal,
+        };
+        let mut filled: Option<Result<(), String>> = None;
+        let buffer = s.pending.as_ref().map(|p| p.buffer.clone());
+        let mut into = |px: &[u8], size: Size<i32, BufferCoords>| {
+            if let Some(b) = &buffer {
+                filled = Some(fill(b, px, size, whole));
+            }
+            Ok(())
+        };
+        // what changed, in the buffer's pixels (empty: nothing), and then the picture
+        let drawn: Result<Vec<Rectangle<i32, BufferCoords>>, String> = match (&window, &screen) {
+            (Some((id, w)), screen) => {
+                let k = screen.as_ref().map_or(1.0, |o| o.current_scale().fractional_scale());
+                let psize: Size<i32, Physical> = (told.w, told.h).into();
+                if s.tracker.as_ref().is_none_or(|t| t.1 != k) {
+                    s.tracker = Some((OutputDamageTracker::new(psize, k, Transform::Normal), k));
+                }
+                let mut pointer = if s.cursor { screen.as_ref().and_then(|o| self.share_pointer(*id, w, o)) } else { None };
+                let tracker = &mut s.tracker.as_mut().expect("made above").0;
+                let mut boxes = Vec::new();
+                let r = B::gles(self, &mut |renderer| {
+                    let parts = window_parts(renderer, w, k, screen.as_ref(), pointer.take());
+                    let (d, _) = tracker.damage_output(1, &parts).map_err(|e| format!("{e:?}"))?;
+                    boxes = d.into_iter().flatten().map(|b| Rectangle::new((b.loc.x, b.loc.y).into(), (b.size.w, b.size.h).into())).collect();
+                    if boxes.is_empty() && !late {
+                        return Ok(());
+                    }
+                    let mut fresh = OutputDamageTracker::new(psize, k, Transform::Normal);
+                    read_back(renderer, told, &parts, [0.0; 4].into(), &mut fresh, &mut into)
+                });
+                r.map(|()| boxes)
+            }
+            (None, Some(o)) => {
+                let k = o.current_scale().fractional_scale();
+                let mut tracker = s.tracker.take().filter(|t| t.1 == k).map(|t| t.0).unwrap_or_else(|| OutputDamageTracker::from_output(o));
+                let p = if s.cursor { pointer_shot(self, o) } else { None };
+                let changed = B::capture_changed(self, o, p, &mut tracker).map(|c| changed_in(o, whole, c));
+                s.tracker = Some((tracker, k));
+                match changed {
+                    Ok(c) if c.is_empty() && !late => Ok(c),
+                    Ok(c) => {
+                        let p = if s.cursor { pointer_shot(self, o) } else { None };
+                        B::capture(self, o, p, &mut into).map(|()| c)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            (None, None) => return s.stop(),
+        };
+        let boxes = match drawn {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("share: couldn't draw {}: {e}", self.share_label(&s.src));
+                s.tracker = None;
+                if let Some(p) = s.pending.take() {
+                    p.frame.failed(FailureReason::Unknown);
+                }
+                return;
+            }
+        };
+        let Some(filled) = filled else { return }; // (nothing new: it goes on waiting)
+        let Some(p) = s.pending.take() else { return };
+        match filled {
+            Ok(()) => {
+                p.frame.transform(transform.into());
+                // (its first frame, or the same picture again after a second: all of it)
+                if !s.given || boxes.is_empty() {
+                    p.frame.damage(0, 0, told.w, told.h);
+                } else {
+                    for b in &boxes {
+                        p.frame.damage(b.loc.x, b.loc.y, b.size.w, b.size.h);
+                    }
+                }
+                let t = Duration::from(self.clock.now());
+                p.frame.presentation_time((t.as_secs() >> 32) as u32, t.as_secs() as u32, t.subsec_nanos());
+                p.frame.ready();
+                s.given = true;
+                served(&self.share_label(&s.src));
+            }
+            Err(e) => {
+                tracing::warn!("share: {}: {e}", self.share_label(&s.src));
+                s.tracker = None;
+                p.frame.failed(FailureReason::BufferConstraints);
+            }
+        }
+    }
+
+    /// what it's called in the log (no title: those are nobody's business there)
+    fn share_label(&self, src: &Source) -> String {
+        match src {
+            Source::Screen(o) => o.name(),
+            Source::Window(id) => format!("window {id}"),
+            Source::Gone => "nothing".into(),
+        }
+    }
+
+    /// every capture looked after; whether any still waits
+    fn shares_look(&mut self) -> bool {
+        let mut l = std::mem::take(&mut self.shares.sessions);
+        for s in &mut l {
+            self.share_look(s);
+        }
+        l.retain(|s| !s.over());
+        let waits = l.iter().any(|s| s.waits());
+        l.append(&mut self.shares.sessions);
+        self.shares.sessions = l;
+        waits
+    }
+
+    /// looked at now, and again and again while one waits (no timer goes while none does)
+    fn shares_go(&mut self) {
+        if !self.shares_look() || self.shares.ticking {
+            return;
+        }
+        self.shares.ticking = true;
+        let on = self.handle.insert_source(Timer::from_duration(LOOK), |_, _, state| {
+            if state.shares_look() {
+                // (nothing is given while it's locked: only looked at now and then)
+                TimeoutAction::ToDuration(if state.is_locked() { Duration::from_millis(250) } else { LOOK })
+            } else {
+                state.shares.ticking = false;
+                TimeoutAction::Drop
+            }
+        });
+        if on.is_err() {
+            self.shares.ticking = false;
+        }
+    }
+
+    /// the captures going on (ipc `shares`)
+    pub fn ipc_shares(&self) -> serde_json::Value {
+        serde_json::Value::Array(self.shares.sessions.iter().filter(|s| !s.stopped).map(|s| serde_json::json!({ "of": self.share_label(&s.src), "w": s.told.w, "h": s.told.h, "pointer": s.cursor })).collect())
+    }
+}
+
+macro_rules! manager_global {
+    ($t:ty) => {
+        impl<B: Backend + 'static> GlobalDispatch<$t, ()> for AnvilState<B> {
+            fn bind(_state: &mut Self, _dh: &DisplayHandle, _client: &Client, resource: New<$t>, _data: &(), data_init: &mut DataInit<'_, Self>) {
+                data_init.init(resource, ());
+            }
+            fn can_view(client: Client, _data: &()) -> bool {
+                not_sandboxed(&client)
+            }
+        }
+    };
+}
+manager_global!(ExtOutputImageCaptureSourceManagerV1);
+manager_global!(ExtForeignToplevelImageCaptureSourceManagerV1);
+manager_global!(ExtImageCopyCaptureManagerV1);
+
+impl<B: Backend + 'static> Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for AnvilState<B> {
+    fn request(_state: &mut Self, _client: &Client, _res: &ExtOutputImageCaptureSourceManagerV1, request: out_src::Request, _data: &(), _dh: &DisplayHandle, data_init: &mut DataInit<'_, Self>) {
+        if let out_src::Request::CreateSource { source, output } = request {
+            data_init.init(source, Output::from_resource(&output).map_or(Source::Gone, Source::Screen));
+        }
+    }
+}
+
+impl<B: Backend + 'static> Dispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for AnvilState<B> {
+    fn request(_state: &mut Self, _client: &Client, _res: &ExtForeignToplevelImageCaptureSourceManagerV1, request: top_src::Request, _data: &(), _dh: &DisplayHandle, data_init: &mut DataInit<'_, Self>) {
+        if let top_src::Request::CreateSource { source, toplevel_handle } = request {
+            let id = ForeignToplevelHandle::from_resource(&toplevel_handle).and_then(|h| h.user_data().get::<WindowId>().map(|w| w.0));
+            data_init.init(source, id.map_or(Source::Gone, Source::Window));
+        }
+    }
+}
+
+impl<B: Backend + 'static> Dispatch<ExtImageCaptureSourceV1, Source> for AnvilState<B> {
+    fn request(_state: &mut Self, _client: &Client, _res: &ExtImageCaptureSourceV1, _request: ext_image_capture_source_v1::Request, _data: &Source, _dh: &DisplayHandle, _data_init: &mut DataInit<'_, Self>) {}
+}
+
+impl<B: Backend + 'static> Dispatch<ExtImageCopyCaptureManagerV1, ()> for AnvilState<B> {
+    fn request(state: &mut Self, _client: &Client, manager: &ExtImageCopyCaptureManagerV1, request: manager_v1::Request, _data: &(), _dh: &DisplayHandle, data_init: &mut DataInit<'_, Self>) {
+        match request {
+            manager_v1::Request::CreateSession { session, source, options } => {
+                let res = data_init.init(session, ());
+                let WEnum::Value(options) = options else {
+                    manager.post_error(manager_v1::Error::InvalidOption, "unknown options");
+                    return;
+                };
+                let now = Instant::now();
+                state.shares.sessions.push(Session {
+                    res,
+                    src: source.data::<Source>().cloned().unwrap_or(Source::Gone),
+                    cursor: options.contains(manager_v1::Options::PaintCursors),
+                    told: Size::default(),
+                    turning: None,
+                    tracker: None,
+                    given: false,
+                    stopped: false,
+                    ended: false,
+                    frame: None,
+                    pending: None,
+                    looked: (0, now),
+                    nudged: now,
+                });
+                state.shares_go();
+            }
+            // (the pointer's picture on its own: not given. Whoever asks is told so by a session
+            // that's over at once, and has the pointer drawn into the frames instead)
+            manager_v1::Request::CreatePointerCursorSession { session, .. } => {
+                data_init.init(session, Mutex::new(false));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<B: Backend + 'static> Dispatch<ExtImageCopyCaptureCursorSessionV1, Mutex<bool>> for AnvilState<B> {
+    fn request(_state: &mut Self, _client: &Client, res: &ExtImageCopyCaptureCursorSessionV1, request: cursor_v1::Request, had: &Mutex<bool>, _dh: &DisplayHandle, data_init: &mut DataInit<'_, Self>) {
+        if let cursor_v1::Request::GetCaptureSession { session } = request {
+            let s = data_init.init(session, ());
+            if std::mem::replace(&mut *had.lock().unwrap_or_else(|e| e.into_inner()), true) {
+                res.post_error(cursor_v1::Error::DuplicateSession, "asked for twice");
+                return;
+            }
+            s.stopped();
+        }
+    }
+}
+
+/// a frame, from its making to its asking
+pub struct FrameData {
+    session: ObjectId,
+    asked: Mutex<(Option<WlBuffer>, bool)>,
+}
+
+impl<B: Backend + 'static> Dispatch<ExtImageCopyCaptureSessionV1, ()> for AnvilState<B> {
+    fn request(state: &mut Self, _client: &Client, res: &ExtImageCopyCaptureSessionV1, request: session_v1::Request, _data: &(), _dh: &DisplayHandle, data_init: &mut DataInit<'_, Self>) {
+        match request {
+            session_v1::Request::CreateFrame { frame } => {
+                let f = data_init.init(frame, FrameData { session: res.id(), asked: Mutex::new((None, false)) });
+                if let Some(s) = state.shares.sessions.iter_mut().find(|s| s.res == *res) {
+                    if s.frame.as_ref().is_some_and(|f| f.is_alive()) {
+                        res.post_error(session_v1::Error::DuplicateFrame, "the frame before is still there");
+                        return;
+                    }
+                    s.frame = Some(f);
+                }
+            }
+            session_v1::Request::Destroy => {
+                if let Some(s) = state.shares.sessions.iter_mut().find(|s| s.res == *res) {
+                    s.ended = true;
+                }
+                state.shares.sessions.retain(|s| !s.over());
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(state: &mut Self, _client: ClientId, _res: &ExtImageCopyCaptureSessionV1, _data: &()) {
+        state.shares.sessions.retain(|s| !s.over());
+    }
+}
+
+impl<B: Backend + 'static> Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for AnvilState<B> {
+    fn request(state: &mut Self, _client: &Client, frame: &ExtImageCopyCaptureFrameV1, request: frame_v1::Request, data: &FrameData, _dh: &DisplayHandle, _data_init: &mut DataInit<'_, Self>) {
+        let mut asked = data.asked.lock().unwrap_or_else(|e| e.into_inner());
+        let late = |f: &ExtImageCopyCaptureFrameV1| f.post_error(frame_v1::Error::AlreadyCaptured, "asked for already");
+        match request {
+            frame_v1::Request::AttachBuffer { buffer } => {
+                if asked.1 {
+                    return late(frame);
+                }
+                asked.0 = Some(buffer);
+            }
+            // (every frame is written whole, whatever the buffer had before)
+            frame_v1::Request::DamageBuffer { x, y, width, height } => {
+                if asked.1 {
+                    return late(frame);
+                }
+                if x < 0 || y < 0 || width <= 0 || height <= 0 {
+                    frame.post_error(frame_v1::Error::InvalidBufferDamage, "a box outside the buffer");
+                }
+            }
+            frame_v1::Request::Capture => {
+                if asked.1 {
+                    return late(frame);
+                }
+                asked.1 = true;
+                let Some(buffer) = asked.0.take() else {
+                    frame.post_error(frame_v1::Error::NoBuffer, "no buffer");
+                    return;
+                };
+                drop(asked);
+                match state.shares.sessions.iter_mut().find(|s| s.res.id() == data.session && !s.stopped) {
+                    Some(s) => {
+                        s.pending = Some(Pending { frame: frame.clone(), buffer, since: Instant::now() });
+                        state.shares_go();
+                    }
+                    None => frame.failed(FailureReason::Stopped),
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_are_one_line() {
+        assert_eq!(one_line("a\nMonitor: DP-1 x"), "a Monitor: DP-1 x");
+        assert_eq!(one_line("\u{202e}gnp.exe\u{2066}"), "gnp.exe");
+        assert_eq!(one_line("  Übung – 日本 \t"), "Übung – 日本");
+        assert_eq!(one_line(&"x".repeat(5000)).chars().count(), 200);
+    }
+
+    #[test]
+    fn window_sizes_follow_the_scale() {
+        assert_eq!(window_size((0, 40).into(), 1.0), None);
+        assert_eq!(window_size((801, 601).into(), 1.0), Some((801, 601).into()));
+        assert_eq!(window_size((801, 601).into(), 1.25), Some((1001, 751).into()));
+        assert_eq!(window_size((1, 1).into(), 0.25), Some((1, 1).into()));
+    }
+}

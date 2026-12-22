@@ -13,9 +13,10 @@
 #             Monolith's launcher).
 # Either way a key in your my-config.toml wins.
 
-DRIFT_DIR="$HOME/.config/driftwm"
-DRIFT_BACKUP="$HOME/.config/driftwm.before-monolith"
+DRIFT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/driftwm"
+DRIFT_BACKUP="$DRIFT_DIR.before-monolith"
 DRIFT_MODULES="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+. "$DRIFT_MODULES/keepsafe.sh"
 
 drift_present() { command -v driftwm >/dev/null 2>&1; }
 
@@ -33,10 +34,18 @@ _drift_conf() {
 drift_build() {
     local src r
     src="$(_drift_conf)"
-    [ -n "$src" ] || { echo "Monolith's drift_conf.py isn't here" >&2; return 1; }
+    [ -n "$src" ] || { KS_WHY="Monolith's files aren't here"; echo "Monolith's drift_conf.py isn't here" >&2; return 1; }
     r="$(python3 "$src" build "$@")"
-    case "$r" in *'"ok": true'*) return 0 ;; esac
-    echo "$r" | python3 -c 'import json,sys; print("DriftWM refused the config: " + json.load(sys.stdin).get("error", "?"))' 2>/dev/null >&2 || echo "$r" >&2
+    case "$r" in
+        *'"ok": true'*)
+            # (a config.toml changed by hand since it was made: kept, and where)
+            KS_KEPT="$(printf '%s' "$r" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("kept", ""))' 2>/dev/null)"
+            [ -n "$KS_KEPT" ] && ks_warn "{}: config.toml had changes made by hand; they are kept in {}." DriftWM "$(ks_short "$KS_KEPT")"
+            return 0 ;;
+    esac
+    KS_WHY="$(printf '%s' "$r" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("error", "?"))' 2>/dev/null)"
+    KS_WHY="${KS_WHY:-${r:-?}}"
+    echo "DriftWM refused the config: $KS_WHY" >&2
     return 1
 }
 
@@ -63,34 +72,38 @@ drift_switch() {
         echo -e "  ${C_YELLOW}DriftWM:${RESET} driftwm isn't installed, nothing changed"
         return 1
     fi
-    mkdir -p "$DRIFT_DIR"
+    ks_try "$DRIFT_DIR" _drift_switch "$mode"
+}
+_drift_switch() {
+    local mode="${1:-}"
+    mkdir -p "$DRIFT_DIR" || return 1
     if drift_switched; then
         # (an update: the config made again, so it brings Monolith's fixes)
-        drift_build ${mode:+--keys "$mode"} || return 1
+        drift_build ${mode:+--keys "$mode"} 2>/dev/null || { ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." DriftWM "$KS_WHY"; return 1; }
         echo -e "  ${C_CYAN}DriftWM:${RESET} Monolith's config is up to date (${DRIFT_DIR/#$HOME/\~}/config.toml, yours: monolith/my-config.toml)"
         return 0
     fi
-    # the whole folder, once (a later reinstall keeps the first, untouched copy); none: a note
-    # that there was none, so undo removes what Monolith made
-    if [ ! -e "$DRIFT_BACKUP" ]; then
-        cp -a "$DRIFT_DIR" "$DRIFT_BACKUP" || { echo -e "  ${C_RED}DriftWM:${RESET} couldn't back up $DRIFT_DIR, nothing changed"; return 1; }
-        [ -n "$(ls -A "$DRIFT_BACKUP")" ] || touch "$DRIFT_BACKUP/.was-empty"
+    # the whole folder first (an older backup is kept too)
+    ks_backup "$DRIFT_DIR" "$DRIFT_BACKUP" \
+        || { ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$DRIFT_DIR")"; return 1; }
+    mkdir -p "$DRIFT_DIR/monolith" || return 1
+    # (a my-config.toml from a setup that didn't work out, and a config.toml you changed since: yours
+    # as it is now is the one to start from, the older one stays beside it)
+    local my="$DRIFT_DIR/monolith/my-config.toml"
+    if [ -f "$my" ] && [ -f "$DRIFT_DIR/config.toml" ] && ! head -n 1 "$DRIFT_DIR/config.toml" | grep -q '^# Made by Monolith' \
+        && ! ks_same "$my" "$DRIFT_DIR/config.toml"; then
+        mv "$my" "$(ks_free "$my.earlier")" || return 1
     fi
-    mkdir -p "$DRIFT_DIR/monolith"
-    if [ ! -f "$DRIFT_DIR/monolith/my-config.toml" ]; then
+    if [ ! -f "$my" ]; then
         if [ -f "$DRIFT_DIR/config.toml" ]; then
-            cp "$DRIFT_DIR/config.toml" "$DRIFT_DIR/monolith/my-config.toml"
+            ks_copy "$DRIFT_DIR/config.toml" "$my" || { ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$DRIFT_DIR/config.toml")"; return 1; }
         else
             printf '%s\n' "# Your own DriftWM config (same format as config.toml: see \`driftwm --help\` and its docs)." \
                 "# Monolith makes ~/.config/driftwm/config.toml from this file and its own parts; a key bound" \
-                "# here wins over Monolith's. Made again at each login, or now with: monolith driftwm on" > "$DRIFT_DIR/monolith/my-config.toml"
+                "# here wins over Monolith's. Made again at each login, or now with: monolith driftwm on" > "$my" || return 1
         fi
     fi
-    if ! drift_build --keys "${mode:-monolith}"; then
-        rm -f "$DRIFT_DIR/monolith/keys"
-        echo -e "  ${C_RED}DriftWM:${RESET} nothing changed (your config is as it was)"
-        return 1
-    fi
+    drift_build --keys "${mode:-monolith}" 2>/dev/null || { ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." DriftWM "$KS_WHY"; return 1; }
     session_dbus_hint driftwm
     echo -e "  ${C_GREEN}DriftWM:${RESET} Monolith starts there from your next login. Your config is now ${DRIFT_DIR/#$HOME/\~}/monolith/my-config.toml"
     echo -e "  (edit that one). Keys: $([ "${mode:-monolith}" = own ] && echo "DriftWM's own" || echo "Monolith's") (monolith driftwm keys own|monolith). Backup: ${DRIFT_BACKUP/#$HOME/\~}. Undo: monolith driftwm off"
@@ -99,16 +112,26 @@ drift_switch() {
 # put DriftWM's config back as it was before Monolith took over
 drift_undo() {
     if [ -d "$DRIFT_BACKUP" ]; then
-        local keep="$HOME/.config/driftwm.with-monolith"
-        rm -rf "$keep"
-        mv "$DRIFT_DIR" "$keep" || return 1
-        if [ -f "$DRIFT_BACKUP/.was-empty" ]; then rm -rf "$DRIFT_BACKUP"; mkdir -p "$DRIFT_DIR"
-        else mv "$DRIFT_BACKUP" "$DRIFT_DIR"; fi
-        echo "(the config as Monolith left it is in ${keep/#$HOME/\~})"
+        ks_undo "$DRIFT_DIR" "$DRIFT_BACKUP" "$DRIFT_DIR.with-monolith" || { echo "DriftWM's config couldn't be put back; nothing was changed." >&2; return 1; }
+        [ -n "$KS_KEPT" ] && echo "(the config as Monolith left it is in $(ks_short "$KS_KEPT"))"
     else
-        drift_switched || { echo "Monolith isn't set up as the DriftWM shell."; return 0; }
-        # (no backup: yours back from my-config.toml)
-        if [ -f "$DRIFT_DIR/monolith/my-config.toml" ]; then cp "$DRIFT_DIR/monolith/my-config.toml" "$DRIFT_DIR/config.toml"; else rm -f "$DRIFT_DIR/config.toml"; fi
+        [ -d "$DRIFT_DIR/monolith" ] || { echo "Monolith isn't set up as the DriftWM shell."; return 0; }
+        # (no backup: yours back from my-config.toml. First what you changed by hand in config.toml,
+        # now and earlier, copied out of Monolith's folder: the folder goes)
+        local own=() my="$DRIFT_DIR/monolith/my-config.toml" new="$DRIFT_DIR/config.toml.monolith-new" src
+        src="$(_drift_conf)"
+        # (a config.toml that isn't Monolith's: you put your own back, and it stays; my-config.toml is kept)
+        if [ -f "$DRIFT_DIR/config.toml" ] && ! head -n 1 "$DRIFT_DIR/config.toml" | grep -q '^# Made by Monolith'; then own=("$my"); fi
+        { [ -z "$src" ] || python3 "$src" keep-edited >/dev/null 2>&1; } \
+            && ks_keep "$DRIFT_DIR.kept-from-monolith" "$DRIFT_DIR"/monolith/config.toml.edited* "$DRIFT_DIR"/monolith/my-config.toml.earlier* "${own[@]}" \
+            || { ks_warn "{}: your own changes couldn't be copied out of Monolith's folder, so {} stays." DriftWM "$(ks_short "$DRIFT_DIR/monolith")" >&2; return 1; }
+        [ -n "$KS_KEPT" ] && echo "  DriftWM: your own changes from Monolith's folder are kept in $(ks_short "$KS_KEPT")" >&2
+        if [ ${#own[@]} -gt 0 ]; then :
+        elif [ -f "$my" ]; then
+            rm -f "$new"
+            ks_copy "$my" "$new" && mv -f "$new" "$DRIFT_DIR/config.toml" \
+                || { ks_warn "{}: your config couldn't be put back. It is {}." DriftWM "$(ks_short "$my")" >&2; return 1; }
+        else rm -f "$DRIFT_DIR/config.toml"; fi
         rm -rf "$DRIFT_DIR/monolith"
     fi
     echo "DriftWM's config is back as it was: your old setup starts there again from your next login."

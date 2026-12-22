@@ -6,6 +6,9 @@
 //! - `{"cmd": "mirrors"}`; `{"cmd": "mirror", "output": "DP-2", "of": "DP-1"}` (`"of": ""`: its own again)
 //! - `{"cmd": "action", "action": "workspace-switch", "workspace": 2, "output": "DP-1"}`, and any
 //!   of the keys' actions: `{"cmd": "action", "action": "mode-next"}`, `"spawn kitty"`…
+//! - `{"cmd": "underscan"}`: HDMI scaling's file read and set again (underscan.rs); each screen's borders
+//! - `{"cmd": "shares"}`: the screens and windows being captured; `{"cmd": "app-shortcuts"}`: the keys
+//!   apps were given (shortcuts.rs; the window that asks about them answers with `app-shortcuts-…`)
 //! - `{"cmd": "subscribe", "events": ["windows", "workspaces", "outputs", "keyboard_layout", "mode"]}`:
 //!   each family as it is now, then again whenever it changes: `{"event": "windows", "data": […]}`
 //!
@@ -354,6 +357,16 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
             Ok(Value::Array(crate::config::binds_text(&state.wm.config).into_iter().map(|(k, a)| json!({ "key": k, "action": a })).chain(tap).collect()))
         }
         "mode" => Ok(json!({ "mode": state.wm.mode.name() })),
+        // (HDMI scaling: Settings wrote its file, or asks what the screens can do)
+        "underscan" => Ok(B::underscan(state)),
+        // (apps' global shortcuts: which have which, and what Monolith's window says that asks you
+        // about them (shortcuts.rs))
+        what if what.starts_with("app-shortcuts") => {
+            let what = what.to_string();
+            state.ipc_shortcuts(&what, req)
+        }
+        // (the captures of screens and windows going on (share.rs))
+        "shares" => Ok(state.ipc_shares()),
         // (its memory, in kB: mem.rs says what each number is)
         "mem" => Ok(crate::mem::report()),
         // (free memory handed back now, as when the desktop goes quiet: the kB)

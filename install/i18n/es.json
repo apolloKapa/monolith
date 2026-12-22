@@ -239,5 +239,7 @@
  "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "El lanzador de Monolith para los juegos y aplicaciones que tienes fuera de Steam, con tus colores y tu estilo. Ejecuta juegos de Windows con Proton o Wine, cada uno en su propio prefijo, descarga GE-Proton por sí mismo y guarda carátulas y tiempo de juego.",
  "Install Vessel": "Instalar Vessel",
  "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "Instalado: se actualiza junto con Monolith. Desactivado: esta vez se deja como está.",
- "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Activado: se instala y aparece en tu menú de aplicaciones. Desactivado: no se instala; Configuración → Extras puede añadirlo más tarde."
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "Activado: se instala y aparece en tu menú de aplicaciones. Desactivado: no se instala; Configuración → Extras puede añadirlo más tarde.",
+ "Root's password": "Contraseña de root",
+ "On openSUSE, sudo asks for root's password (yours, if you've changed that). Monolith needs it once, to install its packages and set up the login screen. It goes to sudo and nowhere else.": "En openSUSE, sudo pide la contraseña de root (la tuya, si lo has cambiado). Monolith la necesita una vez, para instalar sus paquetes y configurar la pantalla de inicio de sesión. Va a sudo y a ningún otro sitio."
 }

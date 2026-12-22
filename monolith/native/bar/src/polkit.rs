@@ -218,7 +218,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let accent = p.colors.accent;
     let danger = p.colors.m("error", (255, 180, 171), 1.0);
     // (shaken after a wrong password)
-    let dx = q.shake.map_or(0.0, |t| { let k = (t.elapsed().as_secs_f32() / 0.42).min(1.0); (k * std::f32::consts::PI * 6.0).sin() * 12.0 * (1.0 - k) });
+    let dx = q.shake.filter(|_| crate::draw::animations_on()).map_or(0.0, |t| { let k = (t.elapsed().as_secs_f32() / 0.42).min(1.0); (k * std::f32::consts::PI * 6.0).sin() * 12.0 * (1.0 - k) });
     let hair = p.colors.hair;
     Painter::outlined(&mut pm, dx * s, 0.0, wf * s, hf * s, 18.0 * s, p.colors.card(), s, crate::draw::rim(hair, p.colors.card()));
     crate::finish::glass_pane(&mut pm, (dx + 1.0) * s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s);

@@ -33,6 +33,9 @@ pub mod procinfo;
 pub mod memprof;
 pub mod screencopy;
 pub mod gamma;
+pub mod share;
+pub mod shortbus;
+pub mod shortcuts;
 pub mod shell;
 pub mod started;
 #[cfg(feature = "xwayland")]
@@ -42,6 +45,8 @@ pub mod xout;
 pub mod state;
 #[cfg(feature = "udev")]
 pub mod udev;
+#[cfg(feature = "udev")]
+pub mod underscan;
 #[cfg(feature = "winit")]
 pub mod winit;
 

@@ -1,0 +1,181 @@
+# Arch package name -> Debian package(s), for the apt backend (apt.sh). Ubuntu's are the same names.
+#   <arch name>  <deb> [<deb>...]       all of them (a|b: either one does; the first this release has is installed)
+#   <arch name>  -                      nothing to install (part of another package, or nothing in the shell uses it)
+#   <arch name>  src:<name>             not packaged: built from its source into /usr/local (apt.sh, wmsrc.sh)
+#   <arch name>  flatpak:<app id>       not packaged: the app from Flathub, installed for you (--user)
+#   <arch name>  <deb> ... ||<other>    these where the first of them is installed or the release has it, else what comes after ||
+#   <arch name>  none                   can't be had
+# Nothing is installed because another package only recommends it: what's needed of those is named here.
+# Checked against the package lists of Debian 13 (trixie), testing (forky), unstable (sid) and
+# Ubuntu 26.04 (resolute), 2026-12-22.
+
+# --- installer bootstrap ---
+fzf                       fzf
+jq                        jq
+curl                      curl
+git                       git
+pciutils                  pciutils
+unzip                     unzip
+fontconfig                fontconfig
+base-devel                build-essential pkgconf
+
+# --- asked for by apt.sh itself (PM_EXTRA_PKGS): a small install has neither ---
+dbus                      dbus-user-session libpam-systemd   # your own D-Bus and login session
+polkit                    polkitd pkexec
+
+# --- REQUIRED_PKGS ---
+mpv                       libmpv2              # libmpv alone: what plays live wallpapers
+kitty                     kitty
+cava                      cava
+zbar                      zbar-tools
+tesseract                 tesseract-ocr
+tesseract-data-eng        tesseract-ocr-eng
+songrec                   -                    # not in Debian; nothing in the shell calls it
+pavucontrol               pavucontrol
+alsa-utils                alsa-utils
+wl-clipboard              wl-clipboard
+fd                        fd-find              # (its command is called fdfind there; the shell doesn't call it)
+ripgrep                   ripgrep
+cliphist                  cliphist
+wl-clip-persist           src:wl-clip-persist  # Rust, its newest release from GitHub
+socat                     socat
+inotify-tools             inotify-tools
+pamixer                   pamixer
+brightnessctl             brightnessctl
+ddcutil                   ddcutil
+acpi                      acpi
+iw                        iw
+bluez                     bluez
+bluez-utils               -                    # bluetoothctl is in Debian's bluez
+libnotify                 libnotify-bin        # notify-send
+networkmanager            network-manager wpasupplicant wireless-regdb   # (Wi-Fi: only recommended there)
+lm_sensors                lm-sensors
+bc                        bc
+matugen                   src:matugen          # Rust, from crates.io: the colours from the wallpaper
+pipewire                  pipewire pipewire-bin rtkit   # pw-cli, pw-dump, pw-play; (rtkit: sound that doesn't stutter under load)
+wireplumber               wireplumber
+pipewire-pulse            pipewire-pulse
+pipewire-alsa             pipewire-alsa
+libpulse                  libpulse0 pulseaudio-utils   # pactl, paplay
+python                    python3
+imagemagick               imagemagick
+wget                      wget
+file                      file
+psmisc                    psmisc
+procps-ng                 procps               # pgrep, pkill
+ffmpeg                    ffmpeg
+python-websockets         python3-websockets
+python-jeepney            python3-jeepney
+python-pillow             python3-pil
+grim                      grim
+playerctl                 playerctl
+satty                     src:satty            # Rust (GTK 4), from crates.io: the screenshot editor
+xdg-desktop-portal-gtk    xdg-desktop-portal-gtk
+slurp                     slurp
+wmctrl                    wmctrl
+power-profiles-daemon     power-profiles-daemon|tuned-ppd   # (they conflict: the one that's there stays)
+easyeffects               easyeffects
+lsp-plugins-lv2           lsp-plugins-lv2
+qt5-wayland               qtwayland5
+qt5-quickcontrols         qml-module-qtquick-controls
+qt5-quickcontrols2        qml-module-qtquick-controls2
+qt5-graphicaleffects      qml-module-qtgraphicaleffects
+qt6-wayland               qt6-wayland
+qt5ct                     qt5ct
+qt6ct                     qt6ct
+adwaita-icon-theme        adwaita-icon-theme librsvg2-common   # (its icons are SVG)
+gpu-screen-recorder       -                    # not in Debian; wf-recorder records there
+wf-recorder               wf-recorder
+adw-gtk-theme             -                    # not in Debian
+wl-gammarelay-rs          src:wl-gammarelay-rs # Rust, from crates.io
+wlsunset                  wlsunset
+upower                    upower
+fastfetch                 fastfetch
+nano                      nano
+zenity                    zenity
+qadwaitadecorations-qt6   -                    # not in Debian
+xdg-utils                 xdg-utils
+
+# --- KEYBIND_PKGS ---
+niri                      src:niri             # not in Debian: built from its source (wmsrc.sh)
+xwayland-satellite        src:xwayland-satellite   # the same
+xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
+hyprland                  hyprland xwayland ||none   # testing and unstable; Debian 13 has none
+xdg-desktop-portal-hyprland xdg-desktop-portal-hyprland ||none
+mangowm                   src:mango            # not packaged: built from its source (wmsrc.sh); not on Debian 13 (apt.sh)
+driftwm                   src:driftwm          # not packaged: built from its source
+umbriel                   src:umbriel          # the same; not on Debian 13
+xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
+swaylock                  swaylock
+sway                      sway xwayland
+thunar                    thunar
+tumbler                   tumbler
+7zip                      7zip                 # Strata: zip/7z/rar
+poppler                   poppler-utils        # Strata: PDF previews
+udisks2                   udisks2              # Strata: drives
+gvfs-mtp                  gvfs-backends        # Strata: phones (MTP)
+gvfs-gphoto2              gvfs-backends        # Strata: cameras (PTP), in the same package
+libarchive                libarchive-tools     # Vessel: archives dropped on it (bsdtar)
+ffmpegthumbnailer         ffmpegthumbnailer
+mission-center            flatpak:io.missioncenter.MissionCenter
+librewolf                 flatpak:io.gitlab.librewolf-community
+librewolf-bin             flatpak:io.gitlab.librewolf-community
+wooz                      src:wooz             # C (meson), from its source
+ttf-jetbrains-mono        fonts-jetbrains-mono
+noto-fonts-cjk            fonts-noto-cjk
+breeze                    breeze-cursor-theme  # the pointer niri is set to (breeze_cursors)
+
+# --- login screen (sddm.sh) ---
+sddm                      sddm
+qt6-declarative           qml6-module-qtquick qml6-module-qtquick-window qt6-wayland
+qt6-svg                   qt6-svg-plugins
+weston                    weston
+xorg-server               xserver-xorg         # (sddm needs it there, so it comes with it)
+
+# --- other display managers (only looked up, to switch them off) ---
+gdm                       gdm3
+gdm3                      gdm3
+lightdm                   lightdm
+greetd                    greetd
+lxdm                      lxdm
+lxdm-gtk3                 none
+ly                        none
+emptty                    emptty
+
+# --- building Monolith's shell here (native.sh), when the release has no build for it ---
+# (Debian 13's own Rust is 1.85, too old for most of this; the newer one it packages for building
+# browsers takes its place, where it's there: testing's own is new enough)
+rust                      rustc-web cargo-web ||rustc cargo
+clang                     clang libclang-dev
+
+# --- the apps the keys open, picked on the Packages page (apps.sh) ---
+foot                      foot
+alacritty                 alacritty
+ghostty                   ghostty ||none
+wezterm                   none
+konsole                   konsole
+# (Ubuntu's own firefox and chromium packages only fetch the snaps: Flathub's there)
+firefox                   firefox-esr|firefox ||flatpak:org.mozilla.firefox
+brave-bin                 flatpak:com.brave.Browser
+brave-origin-bin          none
+chromium                  chromium chromium-sandbox ||flatpak:org.chromium.Chromium
+zen-browser-bin           flatpak:app.zen_browser.zen
+vivaldi                   flatpak:com.vivaldi.Vivaldi
+dolphin                   dolphin
+nautilus                  nautilus
+nemo                      nemo
+pcmanfm-qt                pcmanfm-qt
+gnome-system-monitor      gnome-system-monitor
+plasma-systemmonitor      plasma-systemmonitor
+btop                      btop
+
+# --- Bedrock, Monolith's compositor (bedrock.sh): the libraries it runs on (their headers only when it's built here) ---
+seatd                     libseat1
+libinput                  libinput10
+libdisplay-info           libdisplay-info3|libdisplay-info2   # (named by its version: testing has 3, Debian 13 has 2)
+mesa                      libgbm1 libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri mesa-vulkan-drivers
+pixman                    libpixman-1-0
+libxkbcommon              libxkbcommon0
+libdrm                    libdrm2
+wayland                   libwayland-server0
+xorg-xwayland             xwayland

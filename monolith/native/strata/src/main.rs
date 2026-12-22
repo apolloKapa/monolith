@@ -1,5 +1,8 @@
 //! Strata: a small file manager that wears the desktop's colours and icons, and converts files.
 
+// (settings.rs writes its long list in one json!())
+#![recursion_limit = "256"]
+
 #[macro_use]
 mod i18n;
 mod actions;
@@ -38,6 +41,7 @@ mod search;
 mod service;
 mod settings;
 mod share;
+mod side_icons;
 #[cfg(test)]
 mod shots;
 mod skin;
@@ -243,6 +247,9 @@ fn main() {
     let r = eframe::run_native("strata", options, Box::new(move |cc| {
         let mut app = app::App::new(&cc.egui_ctx, start);
         app.sh.presenting = presenting;
+        if pick.is_none() {
+            udisks::resume(&app.sh.settings);
+        }
         if let Some(ask) = pick {
             child_of(cc, &ask.parent);
             app.pick = Some(app::Pick::new(ask));

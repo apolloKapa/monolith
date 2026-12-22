@@ -353,7 +353,7 @@ pub fn ws<R>(f: impl FnOnce(&mut WsData) -> R) -> R { let mut g = WS.lock().unwr
 fn ws_dir() -> PathBuf { home().join(".cache/monolith/workshop") }
 
 fn curl(args: &[&str]) -> (i32, Vec<u8>) {
-    std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "25", "-A", "Mozilla/5.0 (X11; Linux x86_64) Monolith"]).args(args)
+    crate::net::curl().args(["-fsSL", "--proto", "=https", "--max-time", "25", "-A", "Mozilla/5.0 (X11; Linux x86_64) Monolith"]).args(args)
         .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map(|o| (o.status.code().unwrap_or(1), o.stdout)).unwrap_or((1, Vec::new()))
 }
 
@@ -461,9 +461,8 @@ fn thumbs(list: Vec<WsItem>, n: u64) {
                 // say, from this file alone: wall::picture_kind)
                 let kind = |f: &std::path::Path| { use std::io::Read; let mut head = [0u8; 32]; let n = std::fs::File::open(f).and_then(|mut x| x.read(&mut head)).unwrap_or(0); crate::wall::picture_kind_any(&head[..n]) };
                 if curl(&["--max-filesize", "30000000", "-o", &src_s, &url]).0 == 0 && kind(&src).is_some() {
-                    let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind(&src).unwrap_or("image2"), "-i"]).arg(&src)
-                        .args(["-frames:v", "1", "-vf", "thumbnail=30,scale='min(640,iw)':-2", "-q:v", "4"]).arg(&tmp)
-                        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+                    let ok = crate::ff::done(std::process::Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind(&src).unwrap_or("image2"), "-i"]).arg(&src)
+                        .args(["-frames:v", "1", "-vf", "thumbnail=30,scale='min(640,iw)':-2", "-q:v", "4"]).arg(&tmp), crate::ff::STILL);
                     if ok { let _ = std::fs::rename(&tmp, &jpg); }
                 }
                 let _ = std::fs::remove_file(&src);

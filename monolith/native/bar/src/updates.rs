@@ -97,7 +97,7 @@ impl Updates {
         self.last = Instant::now();
         self.next = Instant::now() + Duration::from_secs(every * 60);
         self.looked = true;
-        if v["updates"]["check"].as_bool() == Some(false) { return; }
+        if v["updates"]["check"].as_bool() == Some(false) || crate::net::off() { return; }
         let Some(dir) = shell_dir() else { return };
         // (installed by Nix: updated with the flake, never by itself)
         if dir.canonicalize().is_ok_and(|d| d.starts_with("/nix/store")) { return; }
@@ -114,7 +114,7 @@ pub static WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 pub static ABOUT_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn check(dir: &std::path::Path, n: u64) {
-    let Ok(o) = Command::new("sh").arg(dir.join("scripts/updates.sh")).arg("check").arg(dir).output() else { return };
+    let Ok(o) = crate::net::script(dir.join("scripts/updates.sh")).arg("check").arg(dir).output() else { return };
     let text = String::from_utf8_lossy(&o.stdout).to_string();
     // (the bar's dot, About and its changelog all from this one answer (#337); up to date:
     // the waiting update's changelog forgotten; offline (2) or failed: left as it was. An answer

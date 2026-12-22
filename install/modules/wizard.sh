@@ -27,7 +27,7 @@ tfill() {
     local IFS=$'\x1e' parts out a
     read -r -a parts <<<"$1"
     out=${parts[0]}
-    for a in "${parts[@]:1}"; do out=${out/\{\}/$a}; done
+    for a in "${parts[@]:1}"; do out=${out/\{\}/"$a"}; done
     printf '%s' "$out"
 }
 
@@ -131,10 +131,15 @@ wiz_next() {
 # the wallpaper choice's name
 wp_name() { case "$WALLPAPERS" in full) echo "All" ;; more) echo "20 + 5 live" ;; random) echo "10 + 2 live" ;; *) echo "None" ;; esac; }
 
-# leave? 0 when yes (nothing has been changed yet at any point the wizard asks this)
+# leave? 0 when yes (nothing has been changed yet at any point the wizard asks this, but for what
+# was needed to show these pages, asked about before them: ui.sh, early_ask)
 wiz_leave() {
+    local l
     rows_reset
-    row text "" "Nothing has been changed on this PC."
+    if [ ${#EARLY_DONE[@]} -gt 0 ]; then
+        row text "" "Nothing else has been changed on this PC. This was done before these pages, and stays:"
+        for l in "${EARLY_DONE[@]}"; do row text "" "$l"; done
+    else row text "" "Nothing has been changed on this PC."; fi
     row btn stay "Stay" "" primary "Back to where you were."
     row btn leave "Leave" "" plain "Close the installer."
     form leave "${1:-welcome}" "Leave the installer?" || return 0
@@ -162,7 +167,7 @@ wiz_welcome() {
     local cpu=${CPU_INFO// Processor/} gpu=${GPU_INFO#Advanced Micro Devices, Inc. } pm
     # (what's left of the card's id when its name was cut at the colon: " [1002")
     gpu=$(sed -E 's/ *\[[0-9a-f]{4}$//' <<<"$gpu")
-    case "$PM_NAME" in pacman) pm="pacman and the AUR" ;; portage) pm="Portage" ;; dnf) pm="dnf" ;; xbps) pm="xbps" ;; apk) pm="apk" ;; fbsd) pm="pkg" ;; pkg) pm="pkg_add" ;; *) pm=$PM_NAME ;; esac
+    case "$PM_NAME" in pacman) pm="pacman and the AUR" ;; portage) pm="Portage" ;; dnf) pm="dnf" ;; zypper) pm="zypper" ;; apt) pm="apt" ;; xbps) pm="xbps" ;; apk) pm="apk" ;; fbsd) pm="pkg" ;; pkg) pm="pkg_add" ;; *) pm=$PM_NAME ;; esac
     while true; do
         rows_reset
         row text "" "Monolith is a desktop: the bar, the menus, the settings, the lock screen and everything around them, on Bedrock, its own compositor, or on niri, Hyprland, sway, mango, DriftWM or Umbriel."
@@ -175,7 +180,8 @@ wiz_welcome() {
         row kv "" "Graphics" "$gpu"
         row kv "" "Packages from" "$pm"
         row gap
-        row good "" "Nothing on this PC is changed until you say so on the last page."
+        if [ ${#EARLY_DONE[@]} -gt 0 ]; then row good "" "Nothing more on this PC is changed until you say so on the last page."
+        else row good "" "Nothing on this PC is changed until you say so on the last page."; fi
         if [ "$INSTALL_STATE" = current ]; then
             row btn update "Update" "" primary "Bring Monolith up to date. Your settings and your choices stay as they are."
             row btn setup "Change the setup" "" plain "Go through the choices again: desktop, login screen, wallpapers, packages."
@@ -189,10 +195,10 @@ wiz_welcome() {
             back) return 2 ;;
             quit) return 3 ;;
             pick) case "$UI_ARG" in
-                    start) WIZ_MODE=install; IS_REINSTALL=false; return 0 ;;
-                    setup) WIZ_MODE=update; IS_REINSTALL=false; return 0 ;;
-                    reinstall) WIZ_MODE=reinstall; IS_REINSTALL=true; return 0 ;;
-                    update) WIZ_MODE=update; IS_REINSTALL=false; return 4 ;;
+                    start) WIZ_MODE=install; update_plan off; return 0 ;;
+                    setup) WIZ_MODE=update; update_plan off; return 0 ;;
+                    reinstall) WIZ_MODE=reinstall; update_plan off; IS_REINSTALL=true; return 0 ;;
+                    update) WIZ_MODE=update; update_plan on; WIZ_PKG_KEY=""; return 4 ;;
                     exit) return 3 ;;
                 esac ;;
         esac
@@ -209,17 +215,19 @@ desktop_missing() {
     case "$1" in hyprland) main=hyprland ;; mango) main=mangowm ;; sway) main=sway ;; niri) main=niri ;; *) return 1 ;; esac
     desktop_here "$1" && return 1
     # (only where a package map says it: Arch's AUR and Gentoo's overlays aren't asked here)
-    case "$PM_NAME" in xbps | pkg | fbsd | apk | dnf) ;; *) return 1 ;; esac
+    case "$PM_NAME" in xbps | pkg | fbsd | apk | dnf | zypper | apt) ;; *) return 1 ;; esac
     ! pm_has_pkg "$main"
 }
 # not packaged here, built from its source by the installer (DriftWM and Umbriel outside Arch, mango
-# on Fedora, Void and Chimera: wmsrc.sh)
+# on Fedora, openSUSE, Debian, Void and Chimera, niri on Debian: wmsrc.sh)
 desktop_built() {
     local main spec
-    case "$1" in mango) main=mangowm ;; driftwm | umbriel) main=$1 ;; *) return 1 ;; esac
+    case "$1" in mango) main=mangowm ;; driftwm | umbriel | niri) main=$1 ;; *) return 1 ;; esac
     desktop_here "$1" && return 1
     case "$PM_NAME" in
         dnf) spec="$(dnf_spec "$main")" ;;
+        zypper) spec="$(zypper_spec "$main")" ;;
+        apt) spec="$(apt_spec "$main")" ;;
         xbps) spec="$(xbps_spec "$main")" ;;
         apk) spec="$(apk_spec "$main")" ;;
         portage) spec="$(portage_atoms "$main")" ;;
@@ -326,12 +334,13 @@ wiz_desktop() {
 
 wiz_extras() {
     declare -f current_login_manager >/dev/null && current_login_manager
-    local dm=${CURRENT_DM:-}
+    local dm; dm="$(other_dms_named)"
     # (Strata off: the file manager it was, else the first other one there is)
     local files_other
     files_other=$(app_pick files)
     [ "$files_other" = strata ] && files_other=$(app_first files thunar dolphin nautilus nemo pcmanfm-qt)
     while true; do
+        sddm_wayland_offered || SDDM_WAYLAND=false
         rows_reset
         if app_available files strata; then
             row logo strata "Strata" "" "" \
@@ -364,15 +373,19 @@ wiz_extras() {
             row item replace "Other shells" "$([ "$OPT_REPLACE_SHELLS" = true ] && echo Remove || echo Keep)" word \
                 "$(T "{}: {}" "$OTHER_SHELLS_FOUND" "$([ "$OPT_REPLACE_SHELLS" = true ] && echo "Uninstalled, their files backed up, their keybinds become Monolith's." || echo "They stay installed, kept out of Monolith's sessions.")")"
         fi
+        [ -n "${OTHER_SHELLS_FOUND:-}" ] && [ -n "${OTHER_SHELLS_SHARED:-}" ] && row text "" "$(T "Another desktop starts it too: {}. Remove takes it from there as well." "$OTHER_SHELLS_SHARED")"
         [ -n "${OTHER_SHELLS_ELSEWHERE:-}" ] && row text "" "$(T "Left as they are (on another desktop): {}" "$OTHER_SHELLS_ELSEWHERE")"
         row gap
         row head "" "Login screen"
-        row item sddm "Monolith's login screen" "" "$(onoff "$OPT_SDDM")" \
-            "SDDM with Monolith's theme: your wallpaper and colours, a clock, your picture. What you see when the PC starts."
+        if ! sddm_offered; then
+            OPT_SDDM=false
+            row text "" "This system has no SDDM: log in on the first text console, and Monolith's desktop starts there."
+        else row item sddm "Monolith's login screen" "" "$(onoff "$OPT_SDDM")" \
+            "SDDM with Monolith's theme: your wallpaper and colours, a clock, your picture. What you see when the PC starts."; fi
         if [ "$OPT_SDDM" = true ]; then
-            if [ -n "$dm" ] && [ "$dm" != sddm ]; then
-                row item rdm "$(T "Turn off {}" "$dm")" "$([ "$REPLACE_DM" = true ] && echo Yes || echo No)" word \
-                    "$(T "Only one login screen can run: {} is switched off so Monolith's can start instead." "$dm")"
+            if [ -n "$dm" ]; then
+                row item rdm "$(T "Turn off {}" "$dm")" "$(replace_dm && echo Yes || echo No)" word \
+                    "$(replace_dm && T "Only one login screen can run: {} is switched off so Monolith's can start instead." "$dm" || T "{} stays your login screen. Monolith's theme is put in place for SDDM, which isn't started." "$dm")"
             fi
             local look
             case "$SDDM_LOOK" in mono) look="Monochrome" ;; colours) look="Your colours" ;; black) look="Black" ;; *) look="Your wallpaper" ;; esac
@@ -380,10 +393,11 @@ wiz_extras() {
                 "Your wallpaper, blurred. Monochrome: it in greys. Your colours: soft light in your theme's colours. Black: a dim glow of your accent."
             row item anim "Moving background" "" "$(onoff "$SDDM_ANIM")" \
                 "The background drifts and zooms very slowly. Off: it stays still."
-            row item way "Runs on" "$([ "$SDDM_WAYLAND" = true ] && echo Wayland || echo X11)" word \
-                "Wayland is newer and smoother. X11 works on more graphics drivers: pick it if the login screen stays black."
+            if ! sddm_wayland_offered; then row text "" "The login screen runs on X11 here (Wayland needs weston, which isn't installed)."
+            else row item way "Runs on" "$([ "$SDDM_WAYLAND" = true ] && echo Wayland || echo X11)" word \
+                "Wayland is newer and smoother. X11 works on more graphics drivers: pick it if the login screen stays black."; fi
         fi
-        if [ "$(hdmi_target)" != none ]; then
+        if [ "$(hdmi_target)" != none ] && patched_rebuild_possible; then
             row gap
             row head "" "Rebuilds (take a while)"
             row item hdmi "HDMI scaling for TVs" "" "$(onoff "$OPT_HDMI")" \
@@ -403,13 +417,14 @@ wiz_extras() {
                     strata) if [ "$(app_pick files)" = strata ]; then app_set files "$files_other"; else app_set files strata; fi ;;
                     vessel) OPT_VESSEL=$([ "$OPT_VESSEL" = true ] && echo false || echo true); WIZ_PKG_KEY="" ;;
                     wallpapers) WALLPAPERS=$(wiz_next "$WALLPAPERS" random more full none) ;;
-                    replace) OPT_REPLACE_SHELLS=$([ "$OPT_REPLACE_SHELLS" = true ] && echo false || echo true) ;;
+                    replace) other_shells_toggle ;;
                     sddm)
                         OPT_SDDM=$([ "$OPT_SDDM" = true ] && echo false || echo true); WIZ_PKG_KEY=""
-                        [ "$OPT_SDDM" = true ] && [ -n "$dm" ] && [ "$dm" != sddm ] && REPLACE_DM=true ;;
-                    rdm) REPLACE_DM=$([ "$REPLACE_DM" = true ] && echo false || echo true) ;;
-                    look) SDDM_LOOK=$(wiz_next "$SDDM_LOOK" wallpaper mono colours black) ;;
-                    anim) SDDM_ANIM=$([ "$SDDM_ANIM" = true ] && echo false || echo true) ;;
+                        # (what you picked about the other one stays picked)
+                        [ "$OPT_SDDM" = true ] && [ -n "$dm" ] && REPLACE_DM=${REPLACE_DM:-true} ;;
+                    rdm) REPLACE_DM=$(replace_dm && echo false || echo true) ;;
+                    look) SDDM_LOOK_PICKED=true; SDDM_LOOK=$(wiz_next "$SDDM_LOOK" wallpaper mono colours black) ;;
+                    anim) SDDM_ANIM_PICKED=true; SDDM_ANIM=$([ "$SDDM_ANIM" = true ] && echo false || echo true) ;;
                     way) SDDM_WAYLAND=$([ "$SDDM_WAYLAND" = true ] && echo false || echo true) ;;
                     hdmi) OPT_HDMI=$([ "$OPT_HDMI" = true ] && echo false || echo true) ;;
                     niriextras) OPT_NIRI_EXTRAS=$([ "$OPT_NIRI_EXTRAS" = true ] && echo false || echo true) ;;
@@ -426,14 +441,17 @@ wiz_extras() {
 WIZ_PKG_KEY=""
 declare -A WIZ_MISSING=() WIZ_HASBIN=() WIZ_APP_HERE=()
 WIZ_PKGS=()
+WIZ_NOPKG=()
 WIZ_BIN_KNOWN=false
 wiz_pkg_gather() {
-    local key="$DESKTOP $OPT_SDDM ${OPT_VESSEL:-false} ${APP_PICK[*]}"
+    local key="$DESKTOP $OPT_SDDM $SDDM_WAYLAND ${OPT_VESSEL:-false} ${APP_PICK[*]}"
     [ "$key" = "$WIZ_PKG_KEY" ] && return 0
     ui_send busy "Looking at what's installed" || return 1
     local names=() p missing_raw got=()
     mapfile -t names < <(all_target_packages "$PROJECT_ROOT" | awk '!seen[$0]++')
-    missing_raw=$(pm_missing_pkgs "${names[@]}")
+    # (the ones this system has no package for: said on the last page, not counted as to install)
+    if declare -f pkg_drop_unavailable >/dev/null; then pkg_drop_unavailable names; WIZ_NOPKG=("${PKG_UNAVAILABLE[@]}"); fi
+    missing_raw=$(pm_missing_pkgs "${names[@]}" 2>/dev/null)
     WIZ_MISSING=(); WIZ_HASBIN=(); WIZ_PKGS=(); WIZ_BIN_KNOWN=false
     while IFS= read -r p; do [[ -n "$p" ]] && WIZ_MISSING["$p"]=1; done <<<"$missing_raw"
     for p in "${names[@]}"; do [[ -n "${WIZ_MISSING[$p]:-}" ]] && WIZ_PKGS+=("$p"); done
@@ -502,7 +520,7 @@ wiz_packages() {
             case $m in c|b|x) PKG_PICK["$p"]=$m ;; esac
         done
         unset IFS
-        picks_save
+        # (kept in memory: install.sh saves them once you've said Install)
         # (other apps: their packages and helpers change, the page is made again from them)
         if [ "$apps_changed" = true ] && [ "$UI_PICK" = done ]; then WIZ_PKG_KEY=""; fi
     fi
@@ -537,7 +555,9 @@ wiz_review() {
         if [ "$OPT_SDDM" = true ]; then
             local look
             case "$SDDM_LOOK" in mono) look="Monochrome" ;; colours) look="Your colours" ;; black) look="Black" ;; *) look="Your wallpaper" ;; esac
-            row kv "" "Login screen" "$(T "{}, on {}" "$look" "$([ "$SDDM_WAYLAND" = true ] && echo Wayland || echo X11)")"
+            row kv "" "Login screen" "$(T "{}, on {}" "$look" "$(sddm_way_planned)")"
+            [ -n "$OTHER_DMS" ] && row kv "" "$(T "Turn off {}" "$(other_dms_named)")" "$(replace_dm && echo Yes || echo No)"
+        elif ! sddm_offered; then row kv "" "Login screen" "The first text console"
         else row kv "" "Login screen" "Off"; fi
         [ "${OPT_VESSEL:-false}" = true ] && row kv "" "Vessel" "On"
         row kv "" "Wallpapers" "$(wp_name)"
@@ -549,6 +569,11 @@ wiz_review() {
             row warn "" "Reinstall: your Monolith settings are backed up, then made fresh."
         elif [ "$WIZ_MODE" = update ]; then
             row good "" "Your settings stay as they are."
+        fi
+        if [ ${#WIZ_NOPKG[@]} -gt 0 ]; then
+            local nopkg; nopkg="$(printf '%s, ' "${WIZ_NOPKG[@]}")"
+            row text "" "$(T "Not packaged for {}, so left out: {}. What uses them isn't there or works in a simpler way." "${OS_NAME:-this system}" "${nopkg%, }")"
+            [[ " ${WIZ_NOPKG[*]} " == *" matugen "* ]] && row text "" "Without matugen, Monolith makes the colours from your wallpaper itself."
         fi
         row text "" "It asks for your password once, to install packages. Then it runs by itself."
         row btn install "$label" "" primary "Start now."
@@ -572,7 +597,13 @@ wiz_password() {
     [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 || return 0
     sudo -n true 2>/dev/null && return 0
     [ "$WIZ_PW_PLAIN" = true ] && return 0
-    ui_send auth "Your password" "Monolith needs it once, to install its packages and set up the login screen. It goes to sudo and nowhere else." || return 1
+    local title="Your password" text="Monolith needs it once, to install its packages and set up the login screen. It goes to sudo and nowhere else."
+    # (openSUSE's sudo asks for root's (#68))
+    if declare -F pm_sudo_asks_root >/dev/null && pm_sudo_asks_root; then
+        title="Root's password"
+        text="On openSUSE, sudo asks for root's password (yours, if you've changed that). Monolith needs it once, to install its packages and set up the login screen. It goes to sudo and nowhere else."
+    fi
+    ui_send auth "$title" "$text" || return 1
     # (plain: this sudo can't be asked from a page; the terminal asks, install.sh)
     case "$UI_PICK" in ok) return 0 ;; plain) WIZ_PW_PLAIN=true; return 0 ;; quit) return 3 ;; *) return 2 ;; esac
 }
@@ -587,7 +618,7 @@ wizard_run() {
             0) i=$(( i + 1 )); [ "${pages[$i]:-}" = review ] || quick=false ;;
             2) if [ "$quick" = true ]; then i=1; quick=false; elif (( i > 0 )); then i=$(( i - 1 )); fi ;;
             4) i=5; quick=true ;;
-            3) if wiz_leave "${pages[$i]}"; then wizard_stop; exit 0; fi
+            3) if wiz_leave "${pages[$i]}"; then wizard_stop; early_said; exit 0; fi
                [ "$WIZ_ON" = true ] || return 1 ;;
             *) return 1 ;;
         esac
@@ -603,22 +634,43 @@ completion_msgs() {
     DONE_KIND=(); DONE_TEXT=()
     local k
     msg() { DONE_KIND+=("$1"); DONE_TEXT+=("$2"); }
+    # (running on the desktop that was set up, or on the one you're logged in to now: STARTED_ON)
+    local started=false here=""
+    if [ "$MONOLITH_STARTED" = true ]; then
+        if [ "${STARTED_ON:-$DESKTOP}" = "$DESKTOP" ]; then started=true
+        else here=$(DESKTOP=$STARTED_ON; compositor_name); fi
+    fi
     if [ ${#FAILED_PKGS[@]} -gt 0 ]; then
         msg warn "$(T "These packages failed to install: {}" "${FAILED_PKGS[*]}")"
     fi
+    for k in "${INSTALL_WARNINGS[@]}"; do msg warn "$k"; done
+    # (a desktop that's here, but whose config couldn't be made or was refused: why is in the warnings
+    # above. One that isn't installed has its own words below)
+    local unset_here=false again
+    for k in "${SETUP_FAILED[@]}"; do
+        (DESKTOP=$k; compositor_present) || continue
+        [ "$k" = niri ] && again="monolith install" || again="monolith $k on"
+        msg warn "$(T "Monolith couldn't be set up on {} (what went wrong is above). To try again: {}" "$(DESKTOP=$k; compositor_name)" "$again")"
+        [ "$k" = "$DESKTOP" ] && unset_here=true
+    done
+    [ -n "$here" ] && msg good "$(T "Monolith is running again here, on {}." "$here")"
+    [ -n "${SETTINGS_BACKUP:-}" ] && msg text "$(T "Your settings from before are in {}. To have them back: Settings → Profiles → Bring back from a file, and pick next.json there." "${SETTINGS_BACKUP/#$HOME/\~}")"
     if [ "$UPDATE_ONLY" = true ]; then
         msg text "A restart makes sure everything (keybinds, login screen, services) uses the new version."
-    elif [ "$DESKTOP" = bedrock ] && [ "$MONOLITH_STARTED" = true ]; then
+    elif [ "$unset_here" = true ]; then :
+    elif [ "$DESKTOP" = bedrock ] && [ "$started" = true ]; then
         msg good "Monolith is running again on Bedrock, updated."
         msg text "A new Bedrock (when there is one) starts at your next login."
     elif [ "$DESKTOP" = bedrock ]; then
-        if bedrock_present; then
+        # (not on the login screen: bedrock_install has said so, in the warnings above)
+        if bedrock_present && ! bedrock_login_ok; then :
+        elif bedrock_present; then
             msg text "Log out and pick Bedrock on the login screen: it starts Monolith by itself."
             msg text "Super+Alt+P switches its layout: Tiling, Hyprland-style or Drift. Your other desktops are still on the login screen."
         else
             msg warn "Bedrock couldn't be downloaded or built (what went wrong is in the install log). Run the installer again, or pick another desktop."
         fi
-    elif [ "$DESKTOP" = sway ] && [ "$MONOLITH_STARTED" = true ]; then
+    elif [ "$DESKTOP" = sway ] && [ "$started" = true ]; then
         msg good "Monolith is running again on sway, updated."
         msg text "Your keys are in the welcome tour (monolith welcome). \`monolith sway off\` takes Monolith's part out of your sway config."
     elif [ "$DESKTOP" = sway ]; then
@@ -628,7 +680,7 @@ completion_msgs() {
         else
             msg warn "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run \`monolith sway on\`."
         fi
-    elif [ "$DESKTOP" = umbriel ] && [ "$MONOLITH_STARTED" = true ]; then
+    elif [ "$DESKTOP" = umbriel ] && [ "$started" = true ]; then
         msg good "Monolith is running again on Umbriel, updated."
         msg text "Your keys are in the welcome tour (monolith welcome). \`monolith umbriel off\` puts your old config back."
     elif [ "$DESKTOP" = umbriel ]; then
@@ -638,17 +690,17 @@ completion_msgs() {
         else
             msg warn "Umbriel isn't installed (it couldn't be installed). Install Umbriel, then run \`monolith umbriel on\`."
         fi
-    elif [ "$DESKTOP" = driftwm ] && [ "$MONOLITH_STARTED" = true ]; then
+    elif [ "$DESKTOP" = driftwm ] && [ "$started" = true ]; then
         msg good "Monolith is running again on DriftWM, updated."
         msg text "Your keys are in the welcome tour (monolith welcome). \`monolith driftwm off\` puts your old config back."
     elif [ "$DESKTOP" = driftwm ]; then
-        if command -v driftwm >/dev/null 2>&1; then
+        if command -v driftwm >/dev/null 2>&1 && ! wm_src_partial driftwm; then
             msg text "Log out and pick DriftWM on the login screen: Monolith starts there."
             msg text "Your DriftWM config is now ~/.config/driftwm/monolith/my-config.toml: edit that one. \`monolith driftwm off\` undoes the switch."
         else
             msg warn "DriftWM isn't installed (it couldn't be installed). Install DriftWM, then run \`monolith driftwm on\`."
         fi
-    elif [ "$DESKTOP" = mango ] && [ "$MONOLITH_STARTED" = true ]; then
+    elif [ "$DESKTOP" = mango ] && [ "$started" = true ]; then
         msg good "Monolith is running again on mango, updated."
         msg text "Your keys are in the welcome tour (monolith welcome). \`monolith mango off\` puts your old config back."
     elif [ "$DESKTOP" = mango ]; then
@@ -658,17 +710,17 @@ completion_msgs() {
         else
             msg warn "mango isn't installed (it couldn't be installed from your distribution's packages). Install mango (mangowm), then run \`monolith mango on\`."
         fi
-    elif [ "$DESKTOP" = hyprland ] && [ "$MONOLITH_STARTED" = true ]; then
+    elif [ "$DESKTOP" = hyprland ] && [ "$started" = true ]; then
         msg good "Monolith is running again on Hyprland, updated."
         msg text "Your keys are in the welcome tour (monolith welcome). \`monolith hyprland off\` puts your old config back."
     elif [ "$DESKTOP" = hyprland ]; then
         msg text "Log out of Hyprland and back in: Monolith starts there instead of your old shell."
         msg text "Your keys are in the welcome tour (monolith welcome). \`monolith hyprland off\` undoes the switch."
-    elif [ "$PM_NAME" = pkg ] && [ "$MONOLITH_STARTED" != true ]; then
+    elif [ "$PM_NAME" = pkg ] && [ "$started" != true ]; then
         # (OpenBSD: no login screen; and seatd's group counts from the next login)
         msg text "Log out, log in again on the text console and run \`monolith session\` to start the desktop."
         msg text "Super+Space opens the hub: search, settings and everything else."
-    elif [ "$MONOLITH_STARTED" = true ]; then
+    elif [ "$started" = true ]; then
         msg good "Monolith is running now. Next time you log in, pick niri for Monolith's keybinds and layout."
         msg text "Super+Space opens the hub: search, settings and everything else."
     else
@@ -738,13 +790,17 @@ wizard_save_language() {
     command -v python3 >/dev/null 2>&1 || return 0
     local f="$HOME/.config/monolith/next.json"
     mkdir -p "$(dirname "$f")"
-    python3 - "$f" "$INSTALL_LANG" "$LANG_PICKED" <<'PY' || true
+    python3 - "$f" "$INSTALL_LANG" "$LANG_PICKED" <<'PY' || { [ $? = 3 ] && next_json_unreadable; true; }
 import json, os, sys
 path, lang, picked = sys.argv[1:4]
 try:
     data = json.load(open(path))
-except Exception:
+except FileNotFoundError:
     data = {}
+except (OSError, ValueError):
+    data = None
+if not isinstance(data, dict):
+    sys.exit(3)  # (can't be read: left as it is, and said)
 general = data.get("general") if isinstance(data.get("general"), dict) else {}
 if picked == "true" or "language" not in general:
     # (English on a system in English: left to follow the system, as the shell's own default)

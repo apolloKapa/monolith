@@ -49,12 +49,13 @@ pub fn text(v: &Value) -> String {
     // (Qt apps take qt6ct's look, Monolith's colours, in this session)
     if qt_theme_unset() { env.push("    QT_QPA_PLATFORMTHEME \"qt6ct\"\n"); }
     if !env.is_empty() { t += &format!("\nenvironment {{\n{}}}\n", env.concat()); }
+    // (No animations: over your own `animations`, which stay as they are for when it's off)
+    if crate::settings::is_still(v) { t += "\n// Animations → No animations\nanimations {\n    off\n}\n"; }
     t
 }
 
-/// written when it says something else, and the include line added once (niri only)
-pub fn sync(v: &Value, accent: &str, danger: &str, corner: i64, scripts: &std::path::Path) {
-    if std::env::var_os("NIRI_SOCKET").is_none() || crate::hypr::here() { return; }
+/// Monolith's own file written again when it says something else
+pub fn write_shell(v: &Value) {
     let dir = niri_dir();
     let file = format!("{dir}/config/monolith-shell.kdl");
     let want = text(v);
@@ -63,6 +64,13 @@ pub fn sync(v: &Value, accent: &str, danger: &str, corner: i64, scripts: &std::p
         let _ = std::fs::write(&file, &want);
     }
     let _ = Command::new("sh").args(["-c", "f=\"$1/config.kdl\"; [ -f \"$f\" ] && ! grep -q 'config/monolith-shell.kdl' \"$f\" && printf '\\ninclude \"config/monolith-shell.kdl\"\\n' >> \"$f\"; true", "_", &dir]).status();
+}
+
+/// written when it says something else, and the include line added once (niri only)
+pub fn sync(v: &Value, accent: &str, danger: &str, corner: i64, scripts: &std::path::Path) {
+    if std::env::var_os("NIRI_SOCKET").is_none() || crate::hypr::here() { return; }
+    let dir = niri_dir();
+    write_shell(v);
     // Alt+Tab's highlight: the accent, the danger colour, the corners (unless switched off)
     if v["alttab"]["theme"].as_bool() == Some(false) { return; }
     let conf = scripts.join("niri_conf.py");
@@ -110,6 +118,8 @@ pub fn mango_sync(v: &Value, blur: bool) {
     }
     // (title bars: the apps' own, as mango draws none)
     if desk && v["desktop"]["titlebars"].as_bool() != Some(false) { lines.push("window_rule=allow_csd:1,app_id:.*".into()); }
+    // (No animations: over what Settings set for them, which is kept (mango_conf.py))
+    if crate::settings::is_still(v) { lines.extend(["animations=0".to_string(), "layer_animations=0".to_string()]); }
     let want = serde_json::json!({ "options": options, "lines": lines }).to_string();
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());

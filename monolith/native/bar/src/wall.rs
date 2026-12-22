@@ -11,7 +11,7 @@ use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
-fn settings() -> String { format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default()) }
+fn settings() -> std::path::PathBuf { crate::settings::path() }
 
 pub fn stamp() -> Option<SystemTime> { std::fs::metadata(settings()).ok()?.modified().ok() }
 
@@ -32,10 +32,19 @@ pub fn still_of(p: &str) -> String {
 pub fn make_still(video: &std::path::Path, out: &std::path::Path) -> bool {
     if let Some(d) = out.parent() { let _ = std::fs::create_dir_all(d); }
     let tmp = out.with_extension("part.jpg");
-    let ok = std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-i"]).arg(video).args(["-vf", "thumbnail=30", "-frames:v", "1"]).arg(&tmp)
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .status().is_ok_and(|s| s.success()) && std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0);
-    ok && std::fs::rename(&tmp, out).is_ok()
+    let ok = crate::ff::done(std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-i"]).arg(video).args(["-vf", "thumbnail=30", "-frames:v", "1"]).arg(&tmp), crate::ff::STILL)
+        && std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0);
+    let ok = ok && std::fs::rename(&tmp, out).is_ok();
+    if !ok { let _ = std::fs::remove_file(&tmp); }
+    ok
+}
+
+/// why a wallpaper (on the screen `output`) or a picture can't be shown, for a notification
+pub fn why_not(output: &str, path: &std::path::Path) -> String {
+    // (a video's still: the video's own name, not the still's)
+    let of = if path.to_string_lossy().contains("/live-thumbs/") { live_for(output) } else { None };
+    let f = of.as_deref().unwrap_or(path);
+    if crate::ff::needed_for(f) { crate::i18n::trf("{} needs ffmpeg, which isn't installed", &[&f.display()]) } else { crate::i18n::trf("{} couldn't be read", &[&f.display()]) }
 }
 
 /// a monitor's own wallpaper in `wallpaper` (settings keep "DP.1" as "DP_1": a dot would be a step
@@ -45,11 +54,32 @@ pub fn screen_own<'a>(w: &'a serde_json::Value, output: &str) -> Option<&'a str>
     w["screens"][output.replace('.', "_")].as_str().filter(|s| !s.is_empty()).or_else(|| w["screens"][output].as_str().filter(|s| !s.is_empty()))
 }
 
+/// a wallpaper shown on the desktop while it's only being looked at in the picker (#76): on these
+/// screens (none named: all of them), never written to the settings, gone when the picker is
+static TRYING: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+/// `p` tried on `screen` ("": every one), or nothing any more. True when that changed something
+pub fn try_on(what: Option<(&str, &std::path::Path)>) -> bool {
+    let new = what.map(|(s, p)| (s.to_string(), p.to_string_lossy().to_string()));
+    let mut t = TRYING.lock().unwrap_or_else(|e| e.into_inner());
+    if *t == new { return false; }
+    *t = new;
+    true
+}
+pub fn trying() -> bool { TRYING.lock().is_ok_and(|t| t.is_some()) }
+fn tried(output: &str) -> Option<String> { TRYING.lock().ok()?.as_ref().filter(|t| t.0.is_empty() || t.0 == output).map(|t| t.1.clone()) }
+/// a monitor's wallpaper as it's set (a video itself, not its still), whatever is being tried on it
+pub fn set_on(output: &str) -> Option<String> {
+    let v = crate::settings::current();
+    screen_own(&v["wallpaper"], output).or(v["wallpaper"]["path"].as_str()).filter(|p| !p.is_empty()).map(String::from)
+}
+
 /// the picture for a monitor (by its name)
 pub fn path_for(output: &str) -> Option<PathBuf> {
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;
-    let w = &v["wallpaper"];
-    let p = screen_own(w, output).or(w["path"].as_str())?.to_string();
+    let p = match tried(output) { Some(p) => p, None => {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;
+        let w = &v["wallpaper"];
+        screen_own(w, output).or(w["path"].as_str())?.to_string()
+    } };
     let lower = p.to_lowercase();
     if is_video(&lower) {
         // (a video: the still the shell made of it)
@@ -61,6 +91,7 @@ pub fn path_for(output: &str) -> Option<PathBuf> {
 
 /// the video (or animated picture) a monitor's wallpaper is, when it's one: played over its still
 pub fn live_for(output: &str) -> Option<PathBuf> {
+    if let Some(p) = tried(output) { return (is_live(&p) && std::path::Path::new(&p).is_file()).then(|| PathBuf::from(p)); }
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;
     let w = &v["wallpaper"];
     let p = screen_own(w, output).or(w["path"].as_str())?;
@@ -291,19 +322,17 @@ impl LiveCfg {
 
 /// a video's pictures a second (ffprobe), 30 at most and when it can't be told
 fn live_rate(src: &std::path::Path) -> f64 {
-    let o = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0"]).arg(src)
-        .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok();
-    let t = o.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let t = crate::ff::said(std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0"]).arg(src), crate::ff::FACT);
     let mut p = t.split('/');
     let (a, b) = (p.next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(0.0), p.next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(1.0));
     let r = if b > 0.0 { a / b } else { 0.0 };
     if r.is_finite() && r >= 1.0 { r.min(240.0) } else { 30.0 }
 }
 
-/// the video has sound
+/// the video has sound (asked by the shell itself: a file that never answers has none, it held the
+/// whole shell still)
 fn has_audio(src: &std::path::Path) -> bool {
-    std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0"]).arg(src)
-        .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().is_some_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+    !crate::ff::said(std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0"]).arg(src), crate::ff::FACT).is_empty()
 }
 
 /// the sound slowed or sped up as the picture (atempo takes 0.5 to 2 at a time)
@@ -473,8 +502,7 @@ fn via_ffmpeg(path: &PathBuf, kind: &str) -> Option<Pixmap> {
     // (a name of its own per try: two readers of one picture at once wrote over each other's)
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = out.with_extension(format!("{}-{}.part.png", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind, "-i"]).arg(path).args(["-frames:v", "1"]).arg(&tmp)
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    let ok = crate::ff::done(std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind, "-i"]).arg(path).args(["-frames:v", "1"]).arg(&tmp), crate::ff::STILL);
     if !ok || std::fs::rename(&tmp, &out).is_err() { let _ = std::fs::remove_file(&tmp); return None; }
     read(&out)
 }
@@ -540,6 +568,26 @@ pub(crate) fn picture_kind_any(b: &[u8]) -> Option<&'static str> {
 /// and 14 GB read): one named by a notification took the shell down with it
 pub(crate) fn too_big(bytes: &[u8]) -> bool {
     size_of(bytes).is_some_and(|(w, h)| w > 32768 || h > 32768 || w as u64 * h as u64 > 120_000_000)
+}
+
+/// a picture's size, from the start of its file (more of it when a long header comes first)
+pub fn pic_size(p: &std::path::Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).ok()?;
+    let mut b = Vec::new();
+    f.by_ref().take(128 << 10).read_to_end(&mut b).ok()?;
+    size_of(&b).or_else(|| webp_size(&b)).or_else(|| { f.take(16 << 20).read_to_end(&mut b).ok()?; size_of(&b) })
+}
+/// a WebP's (each of its three kinds says it in its own place)
+fn webp_size(b: &[u8]) -> Option<(u32, u32)> {
+    if b.len() < 30 || &b[..4] != b"RIFF" || &b[8..12] != b"WEBP" { return None; }
+    let n = |i: usize| b[i] as u32 | (b[i + 1] as u32) << 8 | (b[i + 2] as u32) << 16;
+    match &b[12..16] {
+        b"VP8X" => Some((n(24) + 1, n(27) + 1)),
+        b"VP8L" => { let v = n(21) | (b[24] as u32) << 24; Some(((v & 0x3fff) + 1, (v >> 14 & 0x3fff) + 1)) }
+        b"VP8 " => Some((n(26) & 0x3fff, n(27) >> 8 & 0x3fff)),
+        _ => None,
+    }
 }
 
 /// a picture's size from its first bytes (PNG's header, a JPEG's frame), None for anything else
@@ -740,6 +788,36 @@ pub fn blend(kind: &str, t: f32, old: &[u8], new: &[u8], out: &mut [u8], w: usiz
             sc.spawn(move || blend_rows(kind, t, old, new, part, w, h, i * rows));
         }
     });
+}
+
+#[cfg(test)]
+mod try_test {
+    use super::*;
+    /// one tried from the picker is what its screen shows, on that screen alone, till it's let go
+    #[test]
+    fn a_wallpaper_tried_is_shown_and_gone_again() {
+        let dir = std::env::temp_dir().join(format!("monolith-try-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pic, vid) = (dir.join("a.jpg"), dir.join("b.mp4"));
+        std::fs::write(&vid, b"x").unwrap();
+        assert!(try_on(Some(("TRY-1", &pic))) && !try_on(Some(("TRY-1", &pic))) && trying());
+        assert_eq!((path_for("TRY-1"), live_for("TRY-1"), tried("TRY-2")), (Some(pic.clone()), None, None));
+        assert!(try_on(Some(("TRY-1", &vid))));
+        assert_eq!(live_for("TRY-1"), Some(vid));
+        assert!(try_on(None) && !try_on(None) && !trying());
+        assert_eq!(tried("TRY-1"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_webp_says_its_size() {
+        let head = |kind: &[u8; 4], rest: &[u8]| { let mut b = b"RIFF\0\0\0\0WEBP".to_vec(); b.extend(kind); b.extend([0; 4]); b.extend(rest); b.resize(40, 0); b };
+        assert_eq!(webp_size(&head(b"VP8X", &[0, 0, 0, 0, 0xff, 0x0e, 0, 0x6f, 0x08, 0])), Some((3840, 2160)));
+        let v: u32 = 1919 | 1079 << 14;
+        let mut l = vec![0x2f]; l.extend(v.to_le_bytes());
+        assert_eq!(webp_size(&head(b"VP8L", &l)), Some((1920, 1080)));
+        assert_eq!(webp_size(&head(b"VP8 ", &[0, 0, 0, 0x9d, 0x01, 0x2a, 0x00, 0x05, 0xd0, 0x02])), Some((1280, 720)));
+        assert_eq!(webp_size(b"no"), None);
+    }
 }
 
 #[cfg(test)]

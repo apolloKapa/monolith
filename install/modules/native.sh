@@ -25,6 +25,7 @@ native_download() {
     # (the release's build is Linux's: OpenBSD and FreeBSD build their own below)
     [ "$(uname -s)" = Linux ] || return 1
     # (and a glibc one: musl systems (Alpine, Chimera, musl Void) build their own)
+    declare -f pm_musl >/dev/null && pm_musl && return 1
     [ -f /etc/alpine-release ] && return 1
     [ "${APK_CHIMERA:-false}" = true ] && return 1
     [ -n "$version" ] || return 1
@@ -84,13 +85,21 @@ native_build() {
         echo "  native shell: Rust is needed to build it; installing it"
         # (as the installer gets Rust elsewhere: pacman's rust, Portage's virtual/rust)
         if [ "$PM_NAME" = portage ]; then sudo emerge --ask=n --noreplace virtual/rust || return 1
+        # (OpenBSD: its room in /usr/local looked at first)
         else pm_install_pkg rust || return 1; fi
     fi
+    if declare -f pm_rust_ready >/dev/null && ! pm_rust_ready; then return 1; fi
     # (the libraries it links, xkbcommon and PAM: their headers come with the packages themselves
-    # on Arch and Gentoo; Fedora keeps them in -devel packages, with the C compiler for the build
+    # on Arch and Gentoo; Fedora, openSUSE and Debian keep them in packages of their own, with the C compiler for the build
     # scripts. No clang: PAM is called directly, not through bindings made at build time)
     if [ "$PM_NAME" = dnf ]; then
         dnf_install gcc pkgconf-pkg-config pam-devel libxkbcommon-devel >/dev/null || return 1
+    fi
+    if [ "$PM_NAME" = zypper ]; then
+        zypper_install gcc pkgconf-pkg-config pam-devel libxkbcommon-devel >/dev/null || return 1
+    fi
+    if [ "$PM_NAME" = apt ]; then
+        apt_install gcc pkgconf libpam0g-dev libxkbcommon-dev >/dev/null || return 1
     fi
     # (Void keeps them in -devel packages too; on musl Void this is the only way to the shell)
     if [ "$PM_NAME" = xbps ]; then
@@ -112,17 +121,7 @@ native_build() {
     # (OpenBSD: rust's package brings cargo; xkbcommon comes with the X sets. No PAM there: the lock
     # asks BSD Auth through monolith-auth, built below)
     if [ "$PM_NAME" = pkg ]; then
-        # (rust's package takes about 1.5 GB in /usr/local; OpenBSD's automatic disk layout gives a
-        # small disk a small /usr/local)
-        if ! pkg_installed rust; then
-            local free_kb
-            free_kb=$(df -k /usr/local 2>/dev/null | awk 'NR==2{print $4}')
-            if [ -n "$free_kb" ] && [ "$free_kb" -lt 1800000 ]; then
-                echo "  native shell: Rust needs about 1.8 GB free in /usr/local, and it has $((free_kb / 1024)) MB. Make room there (or grow it), then run the installer again."
-                return 1
-            fi
-        fi
-        pkg_install rust >/dev/null || return 1
+        pm_install_pkg rust >/dev/null || return 1
         pkg_build_auth_helper "$project_root" || echo "  native shell: monolith-auth couldn't be built; the lock screen can't check a password"
     fi
     target="${XDG_CACHE_HOME:-$HOME/.cache}/monolith-native-build"

@@ -296,6 +296,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     // (a screenshot's keys work over it all the same, as on KDE and GNOME: games (SDL,
                     // Wine) ask for every key in fullscreen, and Print did nothing there)
                     let raw = handle.raw_latin_sym_or_raw_current_sym().unwrap_or(keysym);
+                    let code = handle.raw_code();
+                    // (new keys for an app's shortcut waited for in Monolith's window: these)
+                    if data.shortcuts.recording() {
+                        let own = data.wm.binds.clone();
+                        if data.shortcuts.record(modifiers, raw, &own) {
+                            suppressed_keys.push(code);
+                            return FilterResult::Intercept(KeyAction::None);
+                        }
+                        return FilterResult::Forward;
+                    }
                     let shot = inhibited.then(|| data.bind_for(modifiers, raw)).flatten().filter(|a| crate::wm::always_bound(a));
                     if let Some(a) = shot {
                         suppressed_keys.push(handle.raw_code());
@@ -307,6 +317,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                             .filter(|a| !(matches!(a, KeyAction::Quit) && data.wm.quit_key_taken))
                             .or_else(|| data.bind_for(modifiers, raw).map(KeyAction::Wm));
 
+                        // (an app's global shortcut, one you allowed: told to that app alone)
+                        if action.is_none() && data.shortcuts.pressed(modifiers, raw, code.raw(), time as u64) {
+                            suppressed_keys.push(code);
+                            return FilterResult::Intercept(KeyAction::None);
+                        }
+
                         // (the key itself (its code), not the symbol it made: Super+Shift+1 made "!",
                         // and with Shift let go first its release made "1"; "!" stayed held back and
                         // a later Shift+1 reached the app without its release (#351))
@@ -317,11 +333,17 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         action
                             .map(FilterResult::Intercept)
                             .unwrap_or(FilterResult::Forward)
+                    } else if data.shortcuts.pressed(modifiers, raw, code.raw(), time as u64) {
+                        // (over a game that asked for every key too: muting yourself there is what
+                        // these are for, and you allowed the key)
+                        suppressed_keys.push(code);
+                        FilterResult::Intercept(KeyAction::None)
                     } else {
                         FilterResult::Forward
                     }
                 } else {
                     let code = handle.raw_code();
+                    data.shortcuts.released(code.raw(), time as u64);
                     let suppressed = suppressed_keys.contains(&code);
                     if suppressed {
                         suppressed_keys.retain(|k| *k != code);

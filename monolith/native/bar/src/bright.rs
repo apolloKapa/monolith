@@ -402,7 +402,8 @@ esac
         gone("no-get");
         ask.send(Ask::Up).unwrap();
         till("10 to 15", || read("mon") == "15 100" && level("DP-1") == Ok(15));
-        assert!(read("brightness.json").contains("\"DP-1\":15"));
+        // (written a moment after it's shown)
+        till("kept", || read("brightness.json").contains("\"DP-1\":15"));
         // (refused, and no word of what it has: not kept, not shown as if it had)
         put("no-set", ""); put("no-get", "");
         ask.send(Ask::One("DP-1".into(), 80)).unwrap();

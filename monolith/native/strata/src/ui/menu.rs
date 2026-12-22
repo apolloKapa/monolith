@@ -5,7 +5,7 @@
 use egui::containers::menu::{MenuState, SubMenu};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 
-use super::{UV, alpha, hint, text_job};
+use super::{Eases, UV, alpha, hint, text_job};
 use crate::app::Sh;
 use crate::theme::Theme;
 
@@ -342,7 +342,7 @@ impl egui::Widget for Row<'_> {
         }
         // (pointed at, reached with the keys, or its menu open beside it: lit, inside the menu's
         // edge and as round as the theme's rows)
-        let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), enabled && (resp.hovered() || resp.has_focus() || self.open), 0.08);
+        let lit = ui.ctx().ease_bool(resp.id.with("lit"), enabled && (resp.hovered() || resp.has_focus() || self.open), 0.08);
         if lit > 0.0 {
             let down = resp.is_pointer_button_down_on();
             let fill = if self.danger { alpha(self.ink, if down { 0.26 } else { 0.16 } * lit) } else { alpha(self.ink, if down { 0.15 } else { 0.09 } * lit) };

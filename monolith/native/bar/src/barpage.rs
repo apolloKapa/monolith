@@ -23,7 +23,7 @@ const ZONES: [&str; 8] = ["outLeft", "left", "leftMid", "center", "midRight", "r
 /// the modules with settings of their own: (id, name, icon)
 const TABS: &[(&str, &str, &str)] = &[("clock", "Clock", "schedule"), ("workspaces", "Workspaces", "view_week"), ("visualizer", "Visualiser", "graphic_eq"), ("stats", "System stats", "memory"),
     ("media", "Now playing", "music_note"), ("sound", "Sound", "volume_up"), ("weather", "Weather", "partly_cloudy_day"), ("title", "Window title", "title"),
-    ("notifications", "Notifications", "notifications"), ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("bluetooth", "Bluetooth", "bluetooth"), ("power", "Power button", "power_settings_new"), ("tray", "Tray", "apps")];
+    ("notifications", "Notifications", "notifications"), ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("bluetooth", "Bluetooth", "bluetooth"), ("awake", "Stay awake", "coffee"), ("power", "Power button", "power_settings_new"), ("tray", "Tray", "apps")];
 
 pub(crate) fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
@@ -198,6 +198,7 @@ pub fn rows() -> Vec<&'static Row> {
         }
         "weather" => {
             put(Some(bare("modpreview:weather")));
+            if crate::net::off() { put(Some(bare("note:No weather on the bar now: Internet lookups are off (Settings → General)"))); }
             put(Some(toggle("bar.weather.icon", true, "partly_cloudy_day", "Icon", "")));
             put(Some(toggle("bar.weather.feels", false, "thermostat", "Feels-like temperature", "Instead of the measured one")));
             put(Some(toggle("bar.weather.unit", false, "device_thermostat", "Show °C / °F", "Off: just °")));
@@ -231,6 +232,12 @@ pub fn rows() -> Vec<&'static Row> {
             put(Some(bare("modpreview:bluetooth")));
             put(Some(toggle("bar.bt.count", true, "tag", "Connected devices", "How many, beside the icon")));
             put(Some(toggle("bar.bt.hideOff", false, "visibility_off", "Hide when Bluetooth is off", "")));
+        }
+        "awake" => {
+            // (the same switch as Lock & idle's: looked for where the cup is, #71)
+            if !zones(&v).iter().flatten().any(|m| kind_of(m) == "awake") { put(Some(bare("note:Stay awake isn't on the bar now: drag it onto it above"))); }
+            put(Some(toggle(crate::awake::KEY, false, "coffee", "Stay awake from login", "On: Stay awake (the coffee cup on the bar) is switched on each time you log in. Off: only when you click it")));
+            if v["idle"]["enabled"].as_bool() != Some(true) { put(Some(bare("note:Nothing locks or sleeps by itself now: When you're away is off (Lock & idle)"))); }
         }
         "power" => {
             // (the same settings as Bar → Power button, where the module's own are looked for)

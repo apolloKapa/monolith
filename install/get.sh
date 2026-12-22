@@ -7,7 +7,7 @@ set -e
 main() {
     local slug="${REPO_SLUG:-apolloKapa/monolith}"
     local branch="${MONOLITH_BRANCH:-main}"
-    local dir
+    # (not a local: the trap runs after this function is over, and found it empty by then)
     dir="$(mktemp -d)"
     trap 'rm -rf "$dir"' EXIT
     mkdir -p "$dir/install"
@@ -23,7 +23,8 @@ main() {
     export REPO_SLUG="$slug" MONOLITH_BRANCH="$branch"
     if [ -t 0 ]; then
         bash "$dir/install/install.sh" "$@"
-    elif [ -r /dev/tty ]; then
+    # (opened, not just looked at: without a terminal it's there and can't be read)
+    elif { : < /dev/tty; } 2>/dev/null; then
         bash "$dir/install/install.sh" "$@" < /dev/tty
     else
         bash "$dir/install/install.sh" "$@"

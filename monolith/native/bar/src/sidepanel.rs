@@ -288,7 +288,7 @@ pub fn top_key(m: &crate::widgets::Media, art: Option<&tiny_skia::Pixmap>, weath
     let song_at = if m.title.is_empty() { 0 } else { m.pos as i64 };
     let hv = match hover { Some(Hit::Media(b)) => *b as i32, _ => -1 };
     format!("{}:{}|{}.{}.{}|{}|{}|{}|{}|{}|{:?}|{wt}|{hv}|{s}|{w}|{}", hms.0, hms.1, d.mday, d.mon, d.year, m.title, m.artist, m.playing, song_at, m.len as i64,
-        art.map(|a| a.data().as_ptr() as usize), crate::settings::get("bar.clock.hour12").as_bool().unwrap_or(false))
+        art.map(|a| a.data().as_ptr() as usize), crate::clockfmt::h12())
 }
 
 fn widget(kind: &str, face: &str, w: f32, h: f32) -> crate::widgets::Spec {
@@ -396,8 +396,7 @@ pub fn paint_top(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, ctx
             // the time and the date
             Part::Clock => {
                 let ((hh, mm, _), _, _) = crate::stats::clock_parts();
-                let h12 = crate::settings::get("bar.clock.hour12").as_bool().unwrap_or(false);
-                let time = if h12 { format!("{}:{mm:02} {}", if hh % 12 == 0 { 12 } else { hh % 12 }, if hh < 12 { "AM" } else { "PM" }) } else { format!("{hh:02}:{mm:02}") };
+                let time = crate::clockfmt::hm(hh, mm);
                 let d = crate::wfaces::today();
                 let date = format!("{}, {} {} {}", crate::wfaces::day(d.wday), d.mday, crate::wfaces::month(d.mon), d.year);
                 p.text_k(&mut pm, &time, (pad() + 6.0) * s, (y + 18.0) * s, 30.0 * s, fade(text, k), 5);

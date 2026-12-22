@@ -403,7 +403,7 @@ impl App {
                 "notes" => format!("{:?}", crate::wfaces::notes_stamp()),
                 "github" => format!("gh|{}|{}", crate::github::GEN.load(Ordering::Relaxed), settings::get("widgets.github.user")),
                 "user" => format!("user|{}", self.avatar.is_some()),
-                _ => format!("{}:{}|{:?}", hms.0, hms.1, weather.map(|w| (w.temp.round() as i32, w.code))),
+                _ => format!("{}:{}|{:?}|{}", hms.0, hms.1, weather.map(|w| (w.temp.round() as i32, w.code)), crate::clockfmt::h12()),
             };
             // (a hand that sweeps is drawn again 60 times a second, however often the screen is)
             let step = if sweeps && !scans { widgets::sweep_step((fit.w.min(fit.h) as i32 * sc) as f32) } else { Duration::from_millis(15) };
@@ -414,6 +414,7 @@ impl App {
             let Some(mut pix) = old.filter(|p| p.width() == lpw && p.height() == lph).or_else(|| Pixmap::new(lpw.max(1), lph.max(1))) else { continue };
             faces::SWEEP.store(sweeps, Ordering::Relaxed);
             // (the same looks as on the desktop; nothing plays or is pressed here, and nothing behind them is frosted)
+            let _rest = crate::lyrmask::still();
             let ctx = widgets::Ctx { fp, sys, weather, feed: &self.history, editing: false, frost: false, media: &media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels, hold: None };
             if rot != 0.0 {
                 if let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) {

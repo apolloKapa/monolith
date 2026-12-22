@@ -17,7 +17,13 @@ const KEEP: &[&str] = &["welcome", "launches", "updates", "notes", "software", "
     "wallpaper.favourites",
     // (game mode's switches with it: a profile saved while "Strip the shell down" was on turned
     // it on again when it was switched to, over your own "off", and the animations stopped (#39))
-    "gaming"];
+    "gaming",
+    // (No animations is about you, not a look: a profile or a theme never switches it)
+    "theme.still",
+    // (nor whether dark and light switch by themselves, and when)
+    "theme.autoMode", "theme.autoWhen", "theme.autoLight", "theme.autoDark",
+    // (Internet lookups off, for privacy: no profile, yours or somebody's, switches them on again)
+    "internet"];
 const PERSONAL: &[&str] = &["widgets.github.user", "weather.location", "general.avatar"];
 /// The settings that are commands the shell runs (what it does when you're away, the terminal it
 /// opens): yours alone, like the personal ones. They went into a profile and came out of one, so
@@ -39,6 +45,7 @@ const FILES: &[(&str, &str)] = &[
     ("keys-umbriel", "umbriel/monolith/keymap.kdl"),
     ("bedrock", "bedrock/config.toml"),
     ("bedrock-anims", "bedrock/animations.toml"),
+    ("bedrock-look", "bedrock/look.toml"),
 ];
 /// the files a full profile takes, as they are now (home written as ~)
 fn files_now() -> Value {
@@ -159,24 +166,52 @@ pub fn list() -> Vec<(String, std::path::PathBuf)> {
 /// the profiles with what Settings says of each: (name, when it was saved, whether it carries a wallpaper)
 pub fn info() -> Vec<(String, String, bool)> { info_full().into_iter().map(|(n, s, w, _)| (n, s, w)).collect() }
 /// the same, and whether each is a full one (with your shortcuts and desktop settings)
-pub fn info_full() -> Vec<(String, String, bool, bool)> {
+pub fn info_full() -> Vec<(String, String, bool, bool)> { info_kept().0 }
+/// the profiles' files, each with its name, when it changed and how long it is (for their pictures)
+pub fn files() -> Vec<(String, std::path::PathBuf, Option<std::time::SystemTime>, u64)> { info_kept().1 }
+type Files = Vec<(String, std::path::PathBuf, Option<std::time::SystemTime>, u64)>;
+fn info_kept() -> (Vec<(String, String, bool, bool)>, Files) {
     // (read again only when a profile file changed: Settings asks for it more than once a refresh,
     // and each time read every file twice (#545))
     type Info = Vec<(String, String, bool, bool)>;
-    static KEPT: std::sync::Mutex<Option<(Vec<(std::path::PathBuf, Option<std::time::SystemTime>, u64)>, Info)>> = std::sync::Mutex::new(None);
+    static KEPT: std::sync::Mutex<Option<(Vec<(std::path::PathBuf, Option<std::time::SystemTime>, u64)>, (Info, Files))>> = std::sync::Mutex::new(None);
     let mut stamp: Vec<(std::path::PathBuf, Option<std::time::SystemTime>, u64)> = std::fs::read_dir(dir()).into_iter().flatten().flatten()
         .map(|e| { let m = e.metadata().ok(); (e.path(), m.as_ref().and_then(|m| m.modified().ok()), m.map_or(0, |m| m.len())) }).collect();
     stamp.sort();
     if let Ok(k) = KEPT.lock() { if let Some((s, i)) = k.as_ref() { if *s == stamp { return i.clone(); } } }
-    let info = info_read();
+    let info = info_read(&stamp);
     if let Ok(mut k) = KEPT.lock() { *k = Some((stamp, info.clone())); }
     info
 }
-fn info_read() -> Vec<(String, String, bool, bool)> {
-    list().into_iter().map(|(n, p)| {
+#[allow(clippy::type_complexity)]
+fn info_read(stamp: &[(std::path::PathBuf, Option<std::time::SystemTime>, u64)]) -> (Vec<(String, String, bool, bool)>, Files) {
+    let all = list();
+    let files = all.iter().filter_map(|(n, p)| { let s = stamp.iter().find(|s| s.0 == *p)?; Some((n.clone(), p.clone(), s.1, s.2)) }).collect();
+    let info = all.into_iter().map(|(n, p)| {
         let v: Value = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         (n, v["saved"].as_str().unwrap_or("").to_string(), v["wallpaper"].as_bool() != Some(false), v["files"].as_object().is_some_and(|o| !o.is_empty()))
-    }).collect()
+    }).collect();
+    (info, files)
+}
+/// a profile's file as text for its picture: only the look (no shortcuts), its ~/… written out, as
+/// the picture is drawn with another home folder. None: it can't be read, or it's no profile
+pub fn for_picture(path: &std::path::Path, name: &str) -> Option<String> {
+    let mut j: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    if !(j["data"].is_object() || j["community"].is_object()) { return None; }
+    j.as_object_mut()?.remove("files");
+    j["name"] = name.into();
+    if j["data"].is_object() { j["data"] = untilde(&j["data"]); }
+    if j["localLayouts"].is_object() { j["localLayouts"] = untilde(&j["localLayouts"]); }
+    Some(j.to_string())
+}
+/// what stays yours whatever profile is on, and the wallpaper: what a picture of a profile is drawn
+/// over (never the rest of the look you're on)
+pub fn under_picture(now: &Value) -> Value {
+    let mut v = json!({});
+    for p in yours().filter(|p| !["launches", "notes", "quick.calcHistory", "quick.timerHistory", "profile", "idle.actions", "search.terminal"].contains(p)).chain(["wallpaper.path", "wallpaper.screens", "dock.pinned"]) {
+        if let Some(x) = get_path(now, p) { set_path(&mut v, p, x.clone()); }
+    }
+    v
 }
 
 /// your settings as they are in the file: None there yet is fine (nothing set), but one there that
@@ -215,12 +250,15 @@ fn now_text() -> String { std::process::Command::new("date").arg("-Iseconds").ou
 /// a file written whole or not at all (secure::write_private writes beside it, then puts it in place)
 fn write_whole(path: &std::path::Path, text: &str) -> bool { crate::secure::write_private(path, text.as_bytes()) }
 
-/// the look you're on written to a file for someone (Share a profile → Export)
+/// the look you're on written to a file for someone (Share a profile → Export): what a theme of
+/// the gallery carries and no more, with the wallpaper
 pub fn share_out(name: &str, path: &str) -> Result<String, String> {
-    let out = json!({ "monolith": "profile", "name": name, "saved": now_text(), "wallpaper": true, "data": snapshot(true)? });
-    let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
-    if !write_whole(std::path::Path::new(path), &text) { return Err(crate::i18n::trf("Couldn't write {}", &[&path])); }
-    Ok(crate::i18n::trf("Exported “{}” to {}", &[&name, &path.replacen(&home(), "~", 1)]))
+    let out = community::share::file(name)?;
+    if !write_whole(std::path::Path::new(path), &out.to_string()) { return Err(crate::i18n::trf("Couldn't write {}", &[&path])); }
+    let mut said = crate::i18n::trf("Exported “{}” to {}", &[&name, &path.replacen(&home(), "~", 1)]);
+    let has = crate::settings::raw()["wallpaper"]["path"].as_str().is_some_and(|p| !p.is_empty());
+    if has && out["wallpaper"] == false { said = format!("{said}. {}", crate::i18n::tr("The wallpaper isn't in it: that needs FFmpeg or cwebp.")); }
+    Ok(said)
 }
 
 /// your settings now saved as a profile (the look only)
@@ -240,6 +278,7 @@ fn save_as(name: &str, with_wall: bool, full: bool) -> Result<(), String> {
     let d = snapshot(with_wall)?;
     let mut out = json!({ "name": name, "saved": now_text(), "wallpaper": with_wall, "data": d });
     if full { out["files"] = files_now(); }
+    community::stamp(&mut out);
     let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
     // (this profile's own file; a new one's, unless another profile has it already: "Work+Play"
     // and "Work_Play" are both Work_Play.json, and one wrote over the other (#27))
@@ -285,6 +324,8 @@ pub fn save_layout(profile: &Value, lock: bool, rows: &[Value], pw: Option<&(Str
 /// switched to a profile: its look, your own things as they are; Ok says what else to know (a
 /// full one's shortcuts back, fonts it names that aren't installed here)
 pub fn apply(name: &str) -> Result<String, String> {
+    // (a profile tried on for its picture stays in its scratch folder, or isn't tried at all)
+    if !crate::settings::may_switch() { return Err("Not in its scratch folder".into()); }
     // (by its name only: never another profile whose file name looks the same, #27)
     let file = list().into_iter().find(|(n, _)| n == name).map(|x| x.1).ok_or_else(|| crate::i18n::trf("No profile called “{}”", &[&name]))?;
     let j: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| crate::i18n::trf("Couldn't read “{}”", &[&name]))?;
@@ -306,9 +347,11 @@ fn apply_data(j: &Value, label: Option<&str>, keep: bool) -> Result<String, Stri
     for p in kept { match get_path(&now, p) { Some(x) => set_path(&mut next, p, x.clone()), None => drop_path(&mut next, p) } }
     match label { Some(l) => set_path(&mut next, "profile.current", l.into()), None => drop_path(&mut next, "profile.current") }
     if !crate::settings::replace_all(&next) { return Err("Couldn't write the settings".into()); }
+    if label.is_some() { community::windows_back(j, &now["profile"]["current"]); }
     let mut said: Vec<String> = Vec::new();
     // (a full one's shortcuts and desktop settings: only ever in a profile saved here, see share_in)
-    let back = files_back(&j["files"]);
+    // (tried on for its picture: nobody's shortcuts are written)
+    let back = if crate::settings::rehearsing() { Vec::new() } else { files_back(&j["files"]) };
     if !back.is_empty() {
         // (Bedrock: Monolith's keys made again from the keymap, and its settings read again; niri
         // reads its file by itself; the others at the next login)
@@ -330,7 +373,8 @@ pub fn remove(name: &str) -> bool {
 }
 
 /// `monolith-bar profile [list | save <name> [--no-wallpaper] | apply <name> | remove <name>]`
-pub fn cli(args: &[String]) -> i32 {
+pub fn cli(args: &[String]) -> i32 { let r = cli_run(args); community::settle(); r }
+fn cli_run(args: &[String]) -> i32 {
     let say = |r: Result<(), String>, ok: &str| match r { Ok(()) => { println!("{ok}"); 0 } Err(e) => { eprintln!("{e}"); 1 } };
     match (args.first().map(String::as_str), args.get(1)) {
         (None | Some("list"), _) => { for (n, _) in list() { println!("{n}"); } 0 }

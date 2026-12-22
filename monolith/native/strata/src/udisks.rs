@@ -33,6 +33,8 @@ pub struct Fs {
     /// its other names (/dev/mapper/…, /dev/dm-0): lsblk may give either
     pub also: Vec<String>,
     pub name: String,
+    /// that name is its own label (else one made from its size)
+    pub named: bool,
     pub mounted: Option<PathBuf>,
     /// a stick, a card, a disk on USB
     pub removable: bool,
@@ -144,6 +146,7 @@ fn filesystems(c: &Connection) -> Result<Vec<Fs>, String> {
             path: path.to_string(),
             device: if device.is_empty() { also[0].clone() } else { device },
             also,
+            named: !label.is_empty(),
             name: if label.is_empty() { trf("{} drive", &[&(util::size_text(size))]) } else { label },
             mounted: many_bytes(fs, "MountPoints").into_iter().next().map(PathBuf::from),
             removable,
@@ -406,7 +409,9 @@ pub fn sync(s: &Settings) {
     if s.automount || s.automount_internal {
         let Ok(exe) = std::env::current_exe() else { return };
         let entry = format!(
-            "[Desktop Entry]\nType=Application\nName=Strata drive mounting\nComment=Mounts drives by themselves (Strata → Settings → Drives)\nExec=\"{}\" --automount\nIcon=strata\nNoDisplay=true\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            "[Desktop Entry]\nType=Application\nName={}\nComment={}\nExec=\"{}\" --automount\nIcon=strata\nNoDisplay=true\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            tr("Strata drive mounting"),
+            tr("Mounts drives by themselves (Strata → Settings → Drives)"),
             exe.to_string_lossy().replace('"', "\\\"")
         );
         if let Some(d) = f.parent() {
@@ -421,12 +426,20 @@ pub fn sync(s: &Settings) {
     }
 }
 
+/// the switch is on but nothing starts the helper: Strata was removed and installed again since (its
+/// settings stay, its login entry doesn't)
+pub fn resume(s: &Settings) {
+    if (s.automount || s.automount_internal) && !autostart_file().exists() {
+        sync(s);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn fs(removable: bool, mounted: bool, leave: bool) -> Fs {
-        Fs { path: "/x".into(), device: "/dev/sdb1".into(), also: vec!["/dev/sdb1".into()], name: "Stick".into(), mounted: mounted.then(|| PathBuf::from("/run/media/me/Stick")), removable, leave, id: "1234-ABCD".into() }
+        Fs { path: "/x".into(), device: "/dev/sdb1".into(), also: vec!["/dev/sdb1".into()], name: "Stick".into(), named: true, mounted: mounted.then(|| PathBuf::from("/run/media/me/Stick")), removable, leave, id: "1234-ABCD".into() }
     }
 
     #[test]

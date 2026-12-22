@@ -76,87 +76,356 @@ sddm_cursor_theme() {
     return 1
 }
 
+# --- the login managers (display managers) ---------------------------------------------------------
+# the ones looked for, by their service's name (discovery and setup go by this one list)
+LOGIN_MANAGERS=(gdm gdm3 lightdm sddm lxdm lxdm-gtk3 ly greetd emptty plasmalogin cosmic-greeter lemurs xdm slim)
+
+# has this system a service for login manager $1? ($2: detect_init_system's word)
+dm_service_here() {
+    local n="$1" d sv on
+    case "$2" in
+        systemd)
+            for d in /etc /run /usr/local/lib /usr/lib /lib; do [ -e "$d/systemd/system/$n.service" ] && return 0; done
+            return 1 ;;
+        # (Gentoo: one "display-manager" service for all of them, told which in its conf.d file)
+        openrc) [ -e "/etc/init.d/$n" ] || { [ -e /etc/init.d/display-manager ] && [ -f "/usr/bin/$n" ]; } ;;
+        dinit) [ -e "/etc/dinit.d/$n" ] || [ -e "/usr/lib/dinit.d/$n" ] ;;
+        runit) read -r sv on <<< "$(runit_dirs)"; [ -d "$sv/$n" ] ;;
+        s6) [ -d "/etc/s6/sv/$n" ] || [ -d "/etc/s6/sv/$n-srv" ] ;;
+        fbsdrc) [ -e "/etc/rc.d/$n" ] || [ -e "/usr/local/etc/rc.d/$n" ] ;;
+        *) return 1 ;;
+    esac
+}
+# Gentoo: the login manager its shared service runs
+dm_shared_name() { sed -n 's/^DISPLAYMANAGER="\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' /etc/conf.d/display-manager 2>/dev/null | tail -n 1; }
+
+# is login manager $1 set to start at boot?
+dm_at_boot() {
+    local n="$1" sv on
+    case "$2" in
+        systemd) case "$(systemctl is-enabled "$n.service" 2>/dev/null)" in enabled | enabled-runtime) return 0 ;; esac; return 1 ;;
+        openrc)
+            if [ ! -e "/etc/init.d/$n" ] && [ -e /etc/init.d/display-manager ]; then
+                [ "$(dm_shared_name)" = "$n" ] || return 1
+                n=display-manager
+            fi
+            rc-update show default 2>/dev/null | awk -v n="$n" '$1 == n { f = 1 } END { exit !f }' ;;
+        dinit) [ -e "/etc/dinit.d/boot.d/$n" ] || [ -L "/etc/dinit.d/boot.d/$n" ] ;;
+        runit) read -r sv on <<< "$(runit_dirs)"; [ -e "$on/$n" ] && [ ! -e "$sv/$n/down" ] ;;
+        s6) s6-rc-db contents default 2>/dev/null | grep -qxE "$n(-srv)?" ;;
+        fbsdrc)
+            [[ "$n" == *[!a-zA-Z0-9_]* ]] && return 1
+            case "$(sysrc -n "${n}_enable" 2>/dev/null)" in [Yy][Ee][Ss] | [Tt][Rr][Uu][Ee] | [Oo][Nn] | 1) return 0 ;; esac
+            return 1 ;;
+        *) return 1 ;;
+    esac
+}
+dm_running() { if [ "$2" = systemd ]; then systemctl is-active -q "$1.service" 2>/dev/null; else pgrep -x "$1" >/dev/null 2>&1; fi; }
+
+# openSUSE: one service for all of them (display-manager-legacy), which starts the one its
+# "alternatives" link picks. That one's name here while it's the one set to start, else ""
+DM_LEGACY=""
+# the service to switch for login manager $1
+dm_unit() { if [ -n "$DM_LEGACY" ] && [ "$1" = "$DM_LEGACY" ]; then echo display-manager-legacy; else echo "$1"; fi; }
+
+# Debian keeps the login manager's program in a file as well (and in debconf, what dpkg-reconfigure
+# shows). Every update of one of them points display-manager.service at what the file says: SDDM
+# switched on without it was switched back by the next update. NAME PROGRAM; 1: couldn't be written
+DM_DEFAULT_FILE="${MONOLITH_DM_DEFAULT_FILE:-/etc/X11/default-display-manager}"
+DM_UNIT_DIR="${MONOLITH_DM_UNIT_DIR:-/etc/systemd/system}"
+dm_debian_default() { head -n 1 "$DM_DEFAULT_FILE" 2>/dev/null; }
+dm_debian_set() {
+    local name="$1" prog="$2"
+    sudo mkdir -p "$(dirname "$DM_DEFAULT_FILE")" && printf '%s\n' "$prog" | sddm_put_file "$DM_DEFAULT_FILE" || return 1
+    printf '%s shared/default-x-display-manager select %s\n' "$name" "$name" | sudo debconf-set-selections >/dev/null 2>&1 || true
+    # (as their packages do it: GDM's service there can't be enabled, it's only ever linked)
+    if [ -e "/usr/lib/systemd/system/$name.service" ]; then
+        sudo ln -sfn "/usr/lib/systemd/system/$name.service" "$DM_UNIT_DIR/display-manager.service" || return 1
+        sudo systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
+# the login screen this PC starts now, in CURRENT_DM ("" when none), and in OTHER_DMS every one that
+# isn't SDDM and starts at boot (with two of them set to start, both are named)
+CURRENT_DM=""; OTHER_DMS=""
+current_login_manager() {
+    local init n f boot=" " run=""
+    init=$(detect_init_system)
+    DM_LEGACY=""
+    if [ "$init" = systemd ]; then
+        # (what "display-manager" stands for is what starts, whatever it's called)
+        n="$(readlink /etc/systemd/system/display-manager.service 2>/dev/null)"; n="${n##*/}"; n="${n%.service}"
+        if [ "$n" = display-manager-legacy ]; then
+            n="$(readlink -f /usr/lib/X11/displaymanagers/default-displaymanager 2>/dev/null)"; n="${n##*/}"
+            # (console: none of them)
+            [ "$n" = console ] && n=""
+            DM_LEGACY="$n"
+        fi
+        [ -n "$n" ] && boot+="$n "
+        # (Ly's newer versions: a service per console)
+        for f in /etc/systemd/system/*.wants/ly@*.service; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            n="${f##*/}"; n="${n%.service}"
+            [[ "$boot" == *" $n "* ]] || boot+="$n "
+        done
+    elif [ "$init" = openrc ] && [ -e /etc/init.d/display-manager ]; then
+        n="$(dm_shared_name)"
+        [ -n "$n" ] && dm_at_boot "$n" openrc && boot+="$n "
+    fi
+    for n in "${LOGIN_MANAGERS[@]}"; do
+        dm_service_here "$n" "$init" || continue
+        [[ "$boot" == *" $n "* ]] || { dm_at_boot "$n" "$init" && boot+="$n "; }
+        [ -z "$run" ] && dm_running "$n" "$init" && run="$n"
+    done
+    OTHER_DMS=""
+    for n in $boot; do [ "$n" = sddm ] || OTHER_DMS+="${OTHER_DMS:+ }$n"; done
+    # (one that runs with none set to start: its own way of starting isn't one known here)
+    [ "$boot" = " " ] && [ -n "$run" ] && [ "$run" != sddm ] && OTHER_DMS="$run"
+    CURRENT_DM="${OTHER_DMS%% *}"
+    if [ -z "$CURRENT_DM" ] && { [[ "$boot" == *" sddm "* ]] || [ "$run" = sddm ]; }; then CURRENT_DM=sddm; fi
+    return 0
+}
+# their names, to show
+other_dms_named() { echo "${OTHER_DMS// /, }"; }
+
+# the login manager that's here turned off for SDDM? What you picked (REPLACE_DM true or false).
+# Not picked: yes on a new install, where the login screen is part of what's set up; no on a PC that
+# has Monolith and still starts the other one
+replace_dm() {
+    case "${REPLACE_DM:-}" in true) return 0 ;; false) return 1 ;; esac
+    [ "${INSTALL_STATE:-fresh}" != current ]
+}
+
+# --- what the menus may offer ---
+# (OpenBSD has no SDDM: the desktop starts from the first console)
+sddm_offered() { [ "${PM_NAME:-}" != pkg ]; }
+# (FreeBSD: its packages bring X only, so Wayland is a choice only with weston or kwin there already)
+sddm_wayland_offered() {
+    [ "${PM_NAME:-}" != fbsd ] || find_sddm_binary weston >/dev/null || find_sddm_binary kwin_wayland >/dev/null
+}
+# the display server the login screen will really run on with these choices: Wayland or X11
+sddm_way_planned() {
+    local p
+    if [ "$SDDM_WAYLAND" = true ]; then
+        if find_sddm_binary weston >/dev/null || find_sddm_binary kwin_wayland >/dev/null; then echo Wayland; return; fi
+        for p in $(sddm_packages); do
+            case "$p" in weston | sddm-wayland-generic) [ "$(pick_of "$p")" = x ] || { echo Wayland; return; } ;; esac
+        done
+    fi
+    echo X11
+}
+
+# --- files under /etc -----------------------------------------------------------------------------
+# what was changed, for `monolith remove` (root's own file): lines of
+#   conf<tab>FILE<tab>ITS COPY<tab>the copy's checksum     FILE was moved aside
+#   theme<tab>FILE<tab>THEME                               FILE picked THEME before Monolith's
+#   dm<tab>NAME<tab>PROGRAM                                Debian: the login manager before SDDM
+SDDM_RECORD="$(dirname "$SDDM_LOOK_DIR")/sddm-changes"
+sddm_note_change() {
+    local IFS=$'\t'
+    sudo mkdir -p "$(dirname "$SDDM_RECORD")" && printf '%s\n' "$*" | sudo tee -a "$SDDM_RECORD" >/dev/null
+}
+sddm_sum() { sudo cat "$1" 2>/dev/null | cksum | tr ' ' ':'; }
+
+# standard input into FILE: written beside it, compared, then renamed over it (its owner and mode kept)
+sddm_put_file() {
+    local f tmp text
+    text="$(cat; printf x)"; text="${text%x}"
+    f="$(readlink -f "$1")"; [ -n "$f" ] || return 1
+    # (a name with a dot first: SDDM doesn't read those)
+    tmp="$(dirname "$f")/.$(basename "$f").monolith-new"
+    sudo rm -f "$tmp"
+    if if [ -e "$f" ]; then sudo cp -p "$f" "$tmp"; else sudo touch "$tmp" && sudo chmod 644 "$tmp"; fi \
+        && printf '%s' "$text" | sudo tee "$tmp" >/dev/null \
+        && printf '%s' "$text" | sudo cmp -s - "$tmp" \
+        && sudo mv -f "$tmp" "$f"; then return 0; fi
+    sudo rm -f "$tmp"
+    return 1
+}
+
+# a copy of FILE at NAME (or NAME-2, … when that's taken by another), compared; prints where it is
+sddm_keep_copy() {
+    local f="$1" to="$2" n=2
+    while sudo test -e "$to"; do
+        sudo cmp -s "$f" "$to" && { echo "$to"; return 0; }
+        to="$2-$n"; n=$((n + 1))
+    done
+    sudo cp -pL "$f" "$to" && sudo cmp -s "$f" "$to" && { echo "$to"; return 0; }
+    sudo rm -f "$to"
+    return 1
+}
+
+# Current= under [Theme] in one file; nothing (and 1) when the file doesn't say
+sddm_current_in() {
+    awk '/^[[:space:]]*\[/ { s = ($0 ~ /^[[:space:]]*\[Theme\]/) }
+         s && /^[[:space:]]*Current[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); v = $0; got = 1 }
+         END { if (got) print v; exit !got }' "$1" 2>/dev/null
+}
+# … set to THEME, the rest of the file as it was ("": the line taken out)
+sddm_set_current() {
+    local text
+    text="$(awk -v v="$2" '
+        /^[[:space:]]*\[/ { if (s && !done && v != "") { print "Current=" v; done = 1 }
+                            s = ($0 ~ /^[[:space:]]*\[Theme\]/); print; next }
+        s && /^[[:space:]]*Current[[:space:]]*=/ { if (v != "" && !done) { print "Current=" v; done = 1 }; next }
+        { print }
+        END { if (!done && v != "") { if (!s) print "[Theme]"; print "Current=" v } }' "$1")" || return 1
+    printf '%s\n' "$text" | sddm_put_file "$1"
+}
+
+# the theme SDDM will show and the file that picks it: the last Current= under [Theme] it reads,
+# sddm.conf.d's files in name order and then sddm.conf, which wins over them all.
+# "FILE<tab>THEME" (THEME empty: SDDM's own), or nothing when no file picks one
+sddm_theme_winner() {
+    local f t last=""
+    for f in "$SDDM_ETC"/sddm.conf.d/* "$SDDM_ETC/sddm.conf"; do
+        [ -f "$f" ] || continue
+        t="$(sddm_current_in "$f")" && last="$f	$t"
+    done
+    [ -z "$last" ] || printf '%s\n' "$last"
+}
+sddm_theme_active() { local w; w="$(sddm_theme_winner)"; [ -n "$w" ] && [ "${w#*	}" = monolith ]; }
+
+# --- the theme's files ----------------------------------------------------------------------------
+# folder NEW put in DEST's place by renaming; it didn't work: DEST is as it was
+sddm_swap_theme() {
+    local new="$1" dest="$2" old
+    old="$(dirname "$2")/.$(basename "$2").old"
+    sudo rm -rf "$old"
+    if [ -e "$dest" ] || [ -L "$dest" ]; then sudo mv "$dest" "$old" || return 1; fi
+    if ! sudo mv "$new" "$dest"; then
+        [ -e "$old" ] && sudo mv "$old" "$dest"
+        return 1
+    fi
+    sudo rm -rf "$old"
+    return 0
+}
+
 # an update (no Login screen step): Monolith's login theme, when it's the one installed, gets this
-# version's files. Only the theme's own files that changed are copied; your look (theme.conf.user,
-# a link to /var/lib/monolith/login), the fonts and SDDM's settings stay as they are. Without this
-# a fix to the login screen (its 12-hour clock in 7.1.9) only came with a full `monolith install`
+# version's files, all of them or none. Your look (theme.conf.user, a link to
+# /var/lib/monolith/login), the fonts and SDDM's settings stay as they are. Without this a fix to the
+# login screen (its 12-hour clock in 7.1.9) only came with a full `monolith install`. A theme SDDM is
+# set to show with files missing (an install that broke off) is put in place whole
 sddm_refresh_theme() {
-    local src="$1/sddm/themes/monolith" dest="${MONOLITH_SDDM_THEME_DIR:-$SDDM_SHARE/themes/monolith}" f mode n=0
-    [ -f "$dest/Main.qml" ] && [ -d "$src" ] || return 0
+    local src="$1/sddm/themes/monolith" dest="${MONOLITH_SDDM_THEME_DIR:-$SDDM_SHARE/themes/monolith}" new f mode n=0 ok=true
+    [ -f "$src/Main.qml" ] || return 0
+    if [ ! -f "$dest/Main.qml" ]; then
+        [ -e "$SDDM_ETC/sddm.conf.d/10-monolith.conf" ] || sddm_theme_active || return 0
+        if sddm_put_theme "$1"; then echo -e "  \e[36m[ INFO ]\e[0m Login screen theme repaired; it shows from your next login"; return 0; fi
+        install_warn "$(T "The login screen's theme has files missing and couldn't be repaired. Try: {}" "monolith login-theme")"
+        return 1
+    fi
     for f in Main.qml metadata.desktop theme.conf Xsetup; do
         [ -f "$src/$f" ] || continue
-        cmp -s "$src/$f" "$dest/$f" && continue
-        mode=644; [ -x "$src/$f" ] && mode=755
-        sudo install -m "$mode" "$src/$f" "$dest/$f" && n=$((n + 1))
+        cmp -s "$src/$f" "$dest/$f" && { [ "$f" != Xsetup ] || [ -x "$dest/$f" ]; } || n=$((n + 1))
     done
-    [ "$n" -gt 0 ] && echo -e "  \e[36m[ INFO ]\e[0m Login screen theme updated ($n file(s)); it shows from your next login"
-    return 0
+    [ "$n" -gt 0 ] || return 0
+    new="$(dirname "$dest")/.monolith.new"
+    sudo rm -rf "$new"
+    sudo cp -a "$dest" "$new" || ok=false
+    for f in Main.qml metadata.desktop theme.conf Xsetup; do
+        [ "$ok" = true ] && [ -f "$src/$f" ] || continue
+        mode=644; [ "$f" = Xsetup ] && mode=755
+        sudo install -m "$mode" "$src/$f" "$new/$f" && cmp -s "$src/$f" "$new/$f" || ok=false
+    done
+    if [ "$ok" = true ] && sddm_swap_theme "$new" "$dest"; then
+        echo -e "  \e[36m[ INFO ]\e[0m Login screen theme updated ($n file(s)); it shows from your next login"
+        return 0
+    fi
+    sudo rm -rf "$new"
+    install_warn "$(T "The login screen's theme couldn't be updated: the one you have stays. Try: {}" "monolith login-theme")"
+    return 1
 }
 
 # Monolith's login theme put in place: the theme's files, its fonts, and the folder your look is
 # handed to (yours, SDDM reads it) with the theme's link to it. setup_sddm's theme part, and what
 # `monolith login-theme` does (install/login-theme.sh). PROJECT_ROOT: a checkout, or the installed
-# copy (its icon font is under shell/ there)
+# copy (its icon font is under shell/ there). Made beside the theme that's there and compared before
+# it takes its place; 1: it didn't work, and what was there is as it was
 sddm_put_theme() {
     local project_root="$1" f
-    local src="$project_root/sddm/themes/monolith" dest="$SDDM_SHARE/themes/monolith"
-    [ -d "$src" ] || return 1
-    sudo mkdir -p "$dest"
-    sudo cp -r "$src/." "$dest/"
-    sudo chmod -R 755 "$dest"
+    local src="$project_root/sddm/themes/monolith" dest="$SDDM_SHARE/themes/monolith" new="$SDDM_SHARE/themes/.monolith.new"
+    [ -f "$src/Main.qml" ] || return 1
+    sudo rm -rf "$new"
+    if ! { sudo mkdir -p "$new" && sudo cp -r "$src/." "$new/" && sudo chmod -R 755 "$new"; }; then sudo rm -rf "$new"; return 1; fi
+    # the shell's icon font, for the theme's own buttons (loaded by the theme, not installed)
+    for f in "$project_root/monolith/shell/fonts/MonolithSymbols-Rounded.ttf" "$project_root/shell/fonts/MonolithSymbols-Rounded.ttf"; do
+        [ -f "$f" ] && { sudo mkdir -p "$new/font" && sudo cp "$f" "$new/font/" && sudo chmod 755 "$new/font/${f##*/}" 2>/dev/null || true; break; }
+    done
+    # your look, kept up to date by the shell (makepal.rs, scripts/login_sync.py): a folder you
+    # own that SDDM can read; the theme reads its settings through the link (without it: its own look)
+    sudo install -d -m 755 -o "$(id -un)" -g "$(id -gn)" "$SDDM_LOOK_DIR" \
+        || echo -e "  \e[33m[ WARN ]\e[0m $SDDM_LOOK_DIR couldn't be made: the login screen keeps its own look" >&2
+    sudo chmod 755 "$(dirname "$SDDM_LOOK_DIR")" 2>/dev/null || true
+    sudo ln -sfn "$SDDM_LOOK_DIR/theme.conf.user" "$new/theme.conf.user"
+    while IFS= read -r f; do
+        cmp -s "$src/$f" "$new/$f" || { sudo rm -rf "$new"; return 1; }
+    done < <(cd "$src" && find . -type f)
+    sddm_swap_theme "$new" "$dest" || { sudo rm -rf "$new"; return 1; }
     if [ -d "$src/font" ]; then
         sudo mkdir -p "$SDDM_FONTS"
         sudo cp -r "$src/font/"*.ttf "$SDDM_FONTS/" 2>/dev/null || true
         fc-cache -f "$(dirname "$SDDM_FONTS")" >/dev/null 2>&1 || true
     fi
-    # the shell's icon font, for the theme's own buttons (loaded by the theme, not installed)
-    for f in "$project_root/monolith/shell/fonts/MonolithSymbols-Rounded.ttf" "$project_root/shell/fonts/MonolithSymbols-Rounded.ttf"; do
-        [ -f "$f" ] && { sudo cp "$f" "$dest/font/" 2>/dev/null || true; break; }
-    done
-    # your look, kept up to date by the shell (makepal.rs, scripts/login_sync.py): a folder you
-    # own that SDDM can read; the theme reads its settings through the link
-    sudo install -d -m 755 -o "$(id -un)" -g "$(id -gn)" "$SDDM_LOOK_DIR"
-    sudo chmod 755 "$(dirname "$SDDM_LOOK_DIR")" 2>/dev/null || true
-    sudo ln -sfn "$SDDM_LOOK_DIR/theme.conf.user" "$dest/theme.conf.user"
+    return 0
+}
+
+# --- SDDM's settings ------------------------------------------------------------------------------
+# what 10-monolith.conf says: the theme, and with a display server given (wayland or x11, and
+# wayland's compositor) what SDDM runs on
+sddm_conf_text() {
+    local server="${1:-}" compositor="${2:-}" out cursor_theme cursor_size
+    printf '[Theme]\nCurrent=monolith\nThemeDir=%s\n' "$SDDM_SHARE/themes"
+    if out=$(sddm_cursor_theme); then
+        { read -r cursor_theme; read -r cursor_size; } <<< "$out"
+        printf 'CursorTheme=%s\nCursorSize=%s\n' "$cursor_theme" "$cursor_size"
+    fi
+    if [ "$server" = wayland ]; then
+        printf '\n[General]\nDisplayServer=wayland\nGreeterEnvironment=QT_WAYLAND_DISABLE_WINDOWDECORATION=1\nInputMethod=\n'
+        printf '\n[Wayland]\nCompositorCommand=%s\n' "$compositor"
+    elif [ "$server" = x11 ]; then
+        printf '\n[General]\nDisplayServer=x11\nInputMethod=\n'
+        printf '\n[X11]\n# %s\n' "the login screen on one monitor only (the biggest; none changed in a VM): see the theme's Xsetup"
+        printf 'DisplayCommand=%s\n' "$SDDM_SHARE/themes/monolith/Xsetup"
+    fi
 }
 
 # SDDM told to show Monolith's theme, and nothing else (`monolith login-theme`: the display
 # server, its compositor and the rest stay as they are; a full install's setup_sddm writes those
-# too). An 10-monolith.conf that's there already is kept as it is
+# too). A 10-monolith.conf that's there already is kept, and gets the theme's line when it has none
 sddm_theme_conf() {
-    local conf="$SDDM_ETC/sddm.conf.d/10-monolith.conf" out cursor_theme cursor_size
-    [ -e "$conf" ] && return 0
-    sudo mkdir -p "$SDDM_ETC/sddm.conf.d"
-    {
-        printf '[Theme]\nCurrent=monolith\nThemeDir=%s\n' "$SDDM_SHARE/themes"
-        if out=$(sddm_cursor_theme); then
-            { read -r cursor_theme; read -r cursor_size; } <<< "$out"
-            printf 'CursorTheme=%s\nCursorSize=%s\n' "$cursor_theme" "$cursor_size"
-        fi
-    } | sudo tee "$conf" > /dev/null
+    local conf="$SDDM_ETC/sddm.conf.d/10-monolith.conf"
+    [ "$(sddm_current_in "$conf")" = monolith ] && return 0
+    sudo mkdir -p "$SDDM_ETC/sddm.conf.d" || return 1
+    if [ -s "$conf" ]; then sddm_set_current "$conf" monolith; else sddm_conf_text | sddm_put_file "$conf"; fi
 }
 
-# the theme SDDM will show and the file that picks it: the last Current= under [Theme] it reads,
-# sddm.conf.d's files in name order and then sddm.conf, which wins over them all.
-# "FILE<tab>THEME", or nothing when no file picks one
-sddm_theme_winner() {
-    local f t last=""
-    for f in "$SDDM_ETC"/sddm.conf.d/* "$SDDM_ETC/sddm.conf"; do
-        [ -f "$f" ] || continue
-        t=$(awk '/^[[:space:]]*\[/ { s = ($0 ~ /^[[:space:]]*\[Theme\]/) }
-                 s && /^[[:space:]]*Current[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); v = $0; got = 1 }
-                 END { if (got) print v }' "$f")
-        [ -n "$t" ] && last="$f	$t"
-    done
-    printf '%s\n' "$last"
-}
-
-# Current= under [Theme] set to monolith in FILE (another file that SDDM reads after Monolith's),
-# a copy of it kept first beside sddm.conf.d, not in it (SDDM reads every file in there)
+# Current= under [Theme] set to monolith in FILE (another file that SDDM reads after Monolith's). A
+# copy of it is kept first beside sddm.conf.d, not in it (SDDM reads every file in there): the first
+# time as FILE.before-monolith, later ones with the date. Prints the copy made this time
 sddm_theme_take_over() {
-    local f="$1" keep="$SDDM_ETC/$(basename "$1").before-monolith"
-    [ -e "$keep" ] || sudo cp -a "$f" "$keep" || return 1
-    sudo sed -i '/^[[:space:]]*\[Theme\]/,/^[[:space:]]*\[/ s/^\([[:space:]]*Current[[:space:]]*=\).*/\1monolith/' "$f" && printf '%s\n' "$keep"
+    local f="$1" was keep="$SDDM_ETC/$(basename "$1").before-monolith"
+    [ -e "$keep" ] && ! sudo cmp -s "$f" "$keep" && keep="$keep.$(date +%Y%m%d_%H%M%S)"
+    keep="$(sddm_keep_copy "$f" "$keep")" || return 1
+    was="$(sddm_current_in "$f")"
+    sddm_note_change theme "$f" "$was" && sddm_set_current "$f" monolith && printf '%s\n' "$keep"
+}
+
+# a full install's settings: 10-monolith.conf written, and an sddm.conf (which would win over it)
+# moved aside, once its copy has been compared. SERVER COMPOSITOR ASIDE(true: sddm.conf too).
+# 1: nothing was changed
+sddm_write_conf() {
+    local conf="$SDDM_ETC/sddm.conf.d/10-monolith.conf" main="$SDDM_ETC/sddm.conf" keep=""
+    sudo mkdir -p "$SDDM_ETC/sddm.conf.d" || return 1
+    if [ "$3" = true ] && [ -f "$main" ]; then
+        keep="$(sddm_keep_copy "$main" "$main.backup.$(date +%Y%m%d_%H%M%S)")" || return 1
+        sddm_note_change conf "$main" "$keep" "$(sddm_sum "$keep")" && sudo rm -f "$main" || return 1
+        echo "  $main -> $keep"
+    fi
+    sddm_conf_text "$1" "$2" | sddm_put_file "$conf" && return 0
+    [ -n "$keep" ] && sudo cp -p "$keep" "$main"
+    return 1
 }
 
 setup_sddm() {
@@ -168,11 +437,17 @@ setup_sddm() {
         return 0
     fi
 
+    # (its package didn't install: nothing is touched, or the PC would start with no login screen)
+    if ! find_sddm_binary sddm >/dev/null; then
+        install_warn "SDDM isn't installed, so Monolith's login screen isn't set up. The one you have stays."
+        return 0
+    fi
+
     local sddm_display_server=""
     local sddm_compositor_cmd=""
     local backend_output=""
     if ! backend_output=$(resolve_sddm_backend "$SDDM_WAYLAND"); then
-        echo -e "  \e[33m[ WARN ]\e[0m $(t "installer.deploy.sddm_skipped")" >&2
+        install_warn "$(t "installer.deploy.sddm_skipped")"
         return 0
     fi
 
@@ -181,137 +456,195 @@ setup_sddm() {
         read -r sddm_compositor_cmd || true
     } <<< "$backend_output"
 
-    local is_update=false
+    local aside=true
     if [[ "$install_state" == "current" && "$is_reinstall" != "true" ]]; then
-        is_update=true
-    fi
-
-    local init_sys="generic"
-    if declare -f detect_init_system >/dev/null; then
-        init_sys=$(detect_init_system)
+        aside=false
     fi
 
     echo -e "\n\e[36m[ INFO ]\e[0m $(t "installer.deploy.configuring_sddm")"
 
-    if [ "$is_update" != true ] && [ "$REPLACE_DM" = true ]; then
-        local dms=("gdm" "gdm3" "lightdm" "lxdm" "lxdm-gtk3" "ly" "greetd" "emptty")
-        for dm in "${dms[@]}"; do
-            if declare -f pm_disable_display_manager >/dev/null; then
-                pm_disable_display_manager "$dm" "$init_sys"
-            elif declare -f disable_system_service >/dev/null; then
-                disable_system_service "$dm" "$init_sys"
-            fi
-            if pm_is_installed "$dm"; then
-                echo "  $(t "installer.deploy.disabling_dm" "dm=$dm")"
-                pm_remove_pkg "$dm"
-            fi
-        done
+    if ! sddm_put_theme "$project_root"; then
+        install_warn "Monolith's login theme couldn't be copied. The login screen you have stays."
+        return 0
     fi
-
-    sudo rm -rf $SDDM_SHARE/themes/monolith
-    sudo rm -f $SDDM_ETC/sddm.conf.d/10-monolith.conf
-
-    if [ "$is_update" != true ] && [ -f $SDDM_ETC/sddm.conf ]; then
-        sudo cp -a $SDDM_ETC/sddm.conf "$SDDM_ETC/sddm.conf.backup.$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
-        sudo rm -f $SDDM_ETC/sddm.conf
+    if ! sddm_write_conf "$sddm_display_server" "$sddm_compositor_cmd" "$aside"; then
+        install_warn "SDDM's settings couldn't be backed up or written. The login screen you have stays."
+        return 0
     fi
-
-    local sddm_theme_dest="$SDDM_SHARE/themes/monolith"
-    sddm_put_theme "$project_root" || true
-
-    sudo mkdir -p $SDDM_ETC/sddm.conf.d
-
-    if [ "$sddm_display_server" = "wayland" ]; then
-        cat <<EOF | sudo tee $SDDM_ETC/sddm.conf.d/10-monolith.conf > /dev/null
-[Theme]
-Current=monolith
-ThemeDir=$SDDM_SHARE/themes
-
-[General]
-DisplayServer=wayland
-GreeterEnvironment=QT_WAYLAND_DISABLE_WINDOWDECORATION=1
-InputMethod=
-
-[Wayland]
-CompositorCommand=$sddm_compositor_cmd
-EOF
-    else
-        cat <<EOF | sudo tee $SDDM_ETC/sddm.conf.d/10-monolith.conf > /dev/null
-[Theme]
-Current=monolith
-ThemeDir=$SDDM_SHARE/themes
-
-[General]
-DisplayServer=x11
-InputMethod=
-
-[X11]
-# the login screen on one monitor only (the biggest; none changed in a VM): see the theme's Xsetup
-DisplayCommand=$sddm_theme_dest/Xsetup
-EOF
+    local win
+    if ! sddm_theme_active; then
+        win="$(sddm_theme_winner)"
+        install_warn "$(T "{} picks another login theme after Monolith's settings. To use Monolith's: {}" "${win%%	*}" "monolith login-theme")"
     fi
+    sddm_switch_on
+}
 
-    local cursor_out cursor_theme cursor_size
-    if cursor_out=$(sddm_cursor_theme); then
-        { read -r cursor_theme; read -r cursor_size; } <<< "$cursor_out"
-        sudo sed -i "/^\[Theme\]/a CursorTheme=$cursor_theme\nCursorSize=$cursor_size" $SDDM_ETC/sddm.conf.d/10-monolith.conf
+# proven to start at boot? (runit switches it on at the very end of the install: queued, and there)
+sddm_set_to_start() {
+    case "$1" in
+        runit) dm_at_boot sddm runit || { dm_service_here sddm runit && [[ " ${SVC_LATER[*]} " == *" sddm "* ]]; } ;;
+        # (asked for again: both say 0 only when the set with sddm in it is whole)
+        s6) if command -v s6 >/dev/null 2>&1; then { sudo s6 set enable sddm && sudo s6 set commit; } >/dev/null 2>&1; else dm_at_boot sddm s6; fi ;;
+        *) dm_at_boot sddm "$1" ;;
+    esac
+}
+
+# SDDM set to start at boot, and only once that's certain the login manager that was, switched off (its
+# package stays). Told to keep that one: nothing about what starts is changed
+sddm_switch_on() {
+    local init dm conf_dm="" on=false
+    init=$(detect_init_system)
+    current_login_manager
+    if [ -n "$OTHER_DMS" ] && ! replace_dm; then
+        echo -e "  \e[36m[ INFO ]\e[0m Monolith's login theme is in place. $(other_dms_named) stays your login manager."
+        return 0
     fi
-
-    if declare -f pm_enable_display_manager >/dev/null; then
-        pm_enable_display_manager "sddm" "$init_sys"
-    elif declare -f enable_system_service >/dev/null; then
+    if dm_service_here sddm "$init"; then
+        [ -f /etc/conf.d/display-manager ] && conf_dm="$(cat /etc/conf.d/display-manager)"
         # (at the next boot: "Restart now" at the end; started now it took the screen mid-install)
-        enable_system_service "sddm" "$init_sys" later
-    else
-        case "$init_sys" in
-            systemd)
-                sudo systemctl enable --now sddm.service 2>/dev/null || sudo systemctl enable -f sddm.service 2>/dev/null || sudo systemctl enable sddm 2>/dev/null || true
-                ;;
-            openrc)
-                sudo rc-update add sddm default 2>/dev/null || true
-                sudo rc-service sddm start 2>/dev/null || true
-                ;;
-            dinit)
-                sudo dinitctl enable sddm 2>/dev/null || sudo dinitctl start sddm 2>/dev/null || true
-                ;;
-            runit)
-                if [ -d "/etc/sv/sddm" ]; then
-                    sudo ln -sf "/etc/sv/sddm" /var/service/ 2>/dev/null || true
-                fi
-                ;;
-            s6)
-                sudo s6-rc-bundle-update -b add default sddm 2>/dev/null || true
-                ;;
-            *)
-                sudo systemctl enable sddm.service -f 2>/dev/null || true
-                ;;
-        esac
+        enable_system_service sddm "$init" later
+        if sddm_set_to_start "$init"; then
+            on=true
+            for dm in $OTHER_DMS; do
+                echo "  $(t "installer.deploy.disabling_dm" "dm=$dm")"
+                disable_system_service "$(dm_unit "$dm")" "$init" later
+            done
+            # (switching the old one off took SDDM's with it? once more)
+            if [ -n "$OTHER_DMS" ] && ! sddm_set_to_start "$init"; then
+                enable_system_service sddm "$init" later
+                sddm_set_to_start "$init" || on=false
+            fi
+        fi
     fi
+    if [ "$on" = true ]; then
+        if [ "${PM_NAME:-}" = apt ]; then
+            local prog was
+            prog="$(find_sddm_binary sddm)"; was="$(dm_debian_default)"
+            if [ -n "$prog" ] && [ "$was" != "$prog" ]; then
+                [ -n "$was" ] && [ -n "$CURRENT_DM" ] && [ "$CURRENT_DM" != sddm ] && sddm_note_change dm "$CURRENT_DM" "$was"
+                dm_debian_set sddm "$prog" || install_warn "$(T "{} couldn't be written: the next update of a login manager's package may switch SDDM off again." "$DM_DEFAULT_FILE")"
+            fi
+        fi
+        echo -e "  \e[32m$(t "installer.deploy.sddm_success")\e[0m"
+        return 0
+    fi
+    if [ -n "$OTHER_DMS" ]; then
+        # the one that was, back as it was
+        disable_system_service sddm "$init" later
+        for dm in $OTHER_DMS; do enable_system_service "$(dm_unit "$dm")" "$init" later; done
+        [ "${PM_NAME:-}" = apt ] && [ -n "$(dm_debian_default)" ] && dm_debian_set "$CURRENT_DM" "$(dm_debian_default)"
+        [ -n "$conf_dm" ] && [ "$(cat /etc/conf.d/display-manager)" != "$conf_dm" ] && printf '%s\n' "$conf_dm" | sddm_put_file /etc/conf.d/display-manager
+        install_warn "$(T "SDDM couldn't be set to start at boot: {} stays your login screen." "$(other_dms_named)")"
+    else
+        install_warn "SDDM couldn't be set to start at boot. Switch its service on yourself, or log in on the text console."
+    fi
+    return 0
+}
 
-    echo -e "  \e[32m$(t "installer.deploy.sddm_success")\e[0m"
+# --- taken out again (`monolith remove`) ----------------------------------------------------------
+# sddm.conf put back from the copy the installer made, every file that picks Monolith's theme back
+# to the one it had, then the theme and Monolith's settings gone. Only what's on record is put
+# back; other copies in /etc are somebody else's
+sddm_undo() {
+    local dest="$SDDM_SHARE/themes/monolith" main="$SDDM_ETC/sddm.conf" kind f a b was keep="" sum="" found
+    say_ok() { if declare -f done_ >/dev/null; then done_ "$1"; else echo "  $1"; fi; }
+    say_note() { if declare -f note >/dev/null; then note "$1"; else echo "  $1"; fi; }
+    sudo rm -f "$SDDM_ETC/sddm.conf.d/10-monolith.conf"
+    if [ ! -e "$main" ]; then
+        # (moved aside more than once: the last one is the newest of your settings)
+        while IFS=$'\t' read -r kind f a b; do [ "$kind" = conf ] && [ "$f" = "$main" ] && { keep="$a"; sum="$b"; }; done < <(sudo cat "$SDDM_RECORD" 2>/dev/null)
+        if [ -z "$keep" ] && ! sudo test -e "$SDDM_RECORD"; then
+            # (an install from before the record: the copy it made is named by date and time. More than one: not guessed)
+            found=()
+            for f in "$main".backup.[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]; do [ -f "$f" ] && found+=("$f"); done
+            if [ ${#found[@]} -eq 1 ]; then keep="${found[0]}"; sum="$(sddm_sum "$keep")"
+            elif [ ${#found[@]} -gt 1 ]; then say_note "$main isn't there, and there are ${#found[@]} copies of it: ${found[*]}. If one is yours to use, copy it back"; fi
+        fi
+        if [ -n "$keep" ]; then
+            if sudo test -f "$keep" && [ "$(sddm_sum "$keep")" = "$sum" ] && sudo cp -p "$keep" "$main" && sudo cmp -s "$keep" "$main"; then
+                say_ok "$main put back as it was before Monolith (its copy stays: $keep)"
+            else say_note "$main couldn't be put back from $keep (gone, or changed since)"; fi
+        fi
+    fi
+    for f in "$SDDM_ETC"/sddm.conf.d/* "$main"; do
+        [ -f "$f" ] && [ "$(sddm_current_in "$f")" = monolith ] || continue
+        was=""
+        while IFS=$'\t' read -r kind a b; do [ "$kind" = theme ] && [ "$a" = "$f" ] && [ "$b" != monolith ] && was="$b"; done < <(sudo cat "$SDDM_RECORD" 2>/dev/null)
+        [ -n "$was" ] || was="$(sddm_current_in "$SDDM_ETC/$(basename "$f").before-monolith")"
+        # (a theme that's gone too: the line out, and SDDM shows its own)
+        [ -n "$was" ] && [ "$was" != monolith ] && [ -d "$SDDM_SHARE/themes/$was" ] || was=""
+        if sddm_set_current "$f" "$was"; then [ -n "$was" ] || was="SDDM's own theme"; say_ok "$f picks $was again"
+        else say_note "$f still picks Monolith's theme: set Current= under [Theme] there"; fi
+    done
+    # (Debian: the login manager from before SDDM, while it's still installed and SDDM is still the one
+    # picked. The first on record: what was there before Monolith)
+    b=""
+    while IFS=$'\t' read -r kind a f; do [ "$kind" = dm ] && [ -z "$b" ] && { was="$a"; b="$f"; }; done < <(sudo cat "$SDDM_RECORD" 2>/dev/null)
+    if [ -n "$b" ] && [[ "$(dm_debian_default)" == */sddm ]]; then
+        if [ -x "$b" ] && dm_service_here "$was" systemd && dm_debian_set "$was" "$b"; then say_ok "$was is your login screen again, from the next start of the PC"
+        else say_note "the login screen from before Monolith ($was) isn't installed any more: SDDM stays"; fi
+    fi
+    if [ -e "$dest" ]; then sudo rm -rf "$dest" && say_ok "login screen theme removed"; fi
+    sudo rm -f "$SDDM_RECORD"
+    unset -f say_ok say_note
+}
+
+# --- its look -------------------------------------------------------------------------------------
+# the login screen's background and movement as set before, into SDDM_LOOK and SDDM_ANIM.
+# SDDM_LOOK_KNOWN: read, or there's nothing to read yet; false (no python3, a damaged file): what's
+# shown is the default, and saving writes only what you picked (SDDM_LOOK_PICKED, SDDM_ANIM_PICKED)
+SDDM_LOOK_PICKED=false; SDDM_ANIM_PICKED=false
+sddm_look_load() {
+    local out f="$HOME/.config/monolith/next.json"
+    SDDM_LOOK=wallpaper; SDDM_ANIM=true; SDDM_LOOK_KNOWN=false
+    [ -e "$f" ] || { SDDM_LOOK_KNOWN=true; return 0; }
+    out="$(python3 -c '
+import json, sys
+l = json.load(open(sys.argv[1], encoding="utf-8")).get("login")
+l = l if isinstance(l, dict) else {}
+look = l.get("background", "wallpaper")
+print(look if look in ("wallpaper", "mono", "colours", "black") else "wallpaper", "false" if l.get("animated") is False else "true")
+' "$f" 2>/dev/null)" && [ -n "$out" ] || return 0
+    read -r SDDM_LOOK SDDM_ANIM <<< "$out"
+    SDDM_LOOK_KNOWN=true
 }
 
 # the login screen's background, picked in the installer, into Monolith's settings (login.background,
 # login.animated): the shell hands it to the login screen with the rest of your look
 # (core/LoginSync.qml, scripts/login_sync.py). After the settings are made, which a reinstall starts afresh
 sddm_save_look() {
-    local f="$HOME/.config/monolith/next.json"
+    local f="$HOME/.config/monolith/next.json" look="${SDDM_LOOK:-wallpaper}" anim="${SDDM_ANIM:-true}" rc
+    # (the ones you had couldn't be read when the menus came up: only what you picked there is written)
+    if [ "${SDDM_LOOK_KNOWN:-true}" != true ]; then
+        [ "$SDDM_LOOK_PICKED" = true ] || look=""
+        [ "$SDDM_ANIM_PICKED" = true ] || anim=""
+        [ -n "$look$anim" ] || return 0
+    fi
     mkdir -p "$(dirname "$f")"
-    python3 - "$f" "${SDDM_LOOK:-wallpaper}" "${SDDM_ANIM:-true}" <<'PY' || true
+    python3 - "$f" "$look" "$anim" <<'PY'
 import json, os, sys
 path, look, anim = sys.argv[1:4]
-try:
-    data = json.load(open(path))
-except Exception:
-    data = {}
+data = {}
+if os.path.exists(path):
+    # (settings that can't be read are left as they are, never written over: 3)
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+        assert isinstance(data, dict)
+    except Exception:
+        sys.exit(3)
 login = data.get("login") if isinstance(data.get("login"), dict) else {}
-login["background"] = look if look in ("wallpaper", "mono", "colours", "black") else "wallpaper"
-login["animated"] = anim != "false"
+if look:
+    login["background"] = look if look in ("wallpaper", "mono", "colours", "black") else "wallpaper"
+if anim:
+    login["animated"] = anim != "false"
 data["login"] = login
 tmp = path + ".tmp"
-with open(tmp, "w") as f:
+with open(tmp, "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
 os.replace(tmp, path)
 PY
+    rc=$?
+    [ "$rc" -ne 3 ] || next_json_unreadable
+    return 0
 }

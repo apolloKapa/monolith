@@ -146,6 +146,23 @@ pub fn window_shot(name: &str, w: u32, h: u32) -> Option<Vec<u8>> {
     bytes
 }
 
+/// Bedrock: the windows an app can be shown, by the name screen sharing has for each: (window, app)
+pub fn shared_windows() -> BTreeMap<String, (String, String)> {
+    let v = ask(&json!({ "cmd": "windows" })).unwrap_or_default();
+    v["windows"].as_array().or(v.as_array()).into_iter().flatten().filter_map(|w| {
+        let share = w["share"].as_str().filter(|x| !x.is_empty())?;
+        Some((share.to_string(), (w["id"].as_str()?.to_string(), w["app_id"].as_str().unwrap_or("").to_string())))
+    }).collect()
+}
+
+/// Bedrock: what the window about an app's shortcuts says (`app-shortcuts-answer`…), on a thread
+pub fn app_shortcuts(what: &'static str, fields: Value) {
+    if !bedrock() { return; }
+    let mut req = fields;
+    req["cmd"] = what.into();
+    std::thread::spawn(move || { let _ = ask(&req); });
+}
+
 /// one of Umbriel's actions with its fields (`window-close` and `{"window": "…"}`), on a thread:
 /// nothing waits for it
 pub fn act(action: &str, fields: Value) {

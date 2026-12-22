@@ -487,7 +487,9 @@ impl Wm {
         // (Settings → Animations: animations.toml, over [look] animation_ms; each kind its own)
         let a = &c.animations;
         let base = c.look.animation_ms.min(2000);
-        let pick = |x: Option<u64>, d: u64| if a.off { 0 } else { x.unwrap_or(d).min(3000) };
+        // (No animations: every one off, as set or not)
+        let off = a.off || config::monolith_still();
+        let pick = |x: Option<u64>, d: u64| if off { 0 } else { x.unwrap_or(d).min(3000) };
         self.anim_ms = pick(a.move_ms, base);
         self.open_ms = pick(a.open_ms, base);
         self.close_ms = pick(a.close_ms, base * 6 / 10);
@@ -1369,9 +1371,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.window_fx();
         self.lock_tick();
         self.focus_heal();
+        self.shortcuts_tick();
         if self.wm.ipc_dirty && self.wm.ipc_at.elapsed() >= Duration::from_millis(30) {
             self.wm.ipc_dirty = false;
             self.wm.ipc_at = Instant::now();
+            self.shares_sync();
             self.ipc_broadcast();
         }
         // (what a listener's socket couldn't take at once, sent on as it reads: it waited for the
@@ -1710,6 +1714,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             let told = match &self.wm.env_told {
                 Some(t) => t.clone(),
                 None => {
+                    // (before the first app: the portal looks for who answers it when it starts)
+                    self.shortcuts_start();
                     let t = self.share_env();
                     self.wm.env_told = Some(t.clone());
                     t
@@ -1939,6 +1945,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 self.spawn(arg)
             }
             "quit" | "exit" => self.running.store(false, Ordering::SeqCst),
+            // (an app's global shortcuts taken back: shortcuts.rs)
+            "forget-app-shortcuts" => self.shortcuts_forget(arg)?,
             // (the watchdog's test: the main loop held for 15 s; only with BEDROCK_WATCHDOG_TEST=1)
             "watchdog-test" if std::env::var("BEDROCK_WATCHDOG_TEST").is_ok_and(|v| v == "1") => {
                 std::thread::sleep(Duration::from_secs(15));
@@ -4170,6 +4178,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         "fullscreen": w.fullscreen, "minimized": w.minimized, "urgent": self.wm.attention.contains(&w.id), "visible": visible,
                         "x": r.loc.x, "y": r.loc.y, "w": r.size.w, "h": r.size.h,
                         "xwayland": e.is_x11(),
+                        // (its name in the list screen sharing picks from: the picker knows it again)
+                        "share": self.share_name(w.id),
                     }));
                 }
             }

@@ -107,6 +107,10 @@ impl Backend for WinitData {
         crate::screencopy::changed_gles(state.backend_data.backend.renderer(), &state.space, output, pointer, tracker)
     }
 
+    fn gles(state: &mut AnvilState<WinitData>, f: &mut dyn FnMut(&mut GlesRenderer) -> Result<(), String>) -> Result<(), String> {
+        f(state.backend_data.backend.renderer())
+    }
+
     fn capture_window(
         state: &mut AnvilState<WinitData>,
         w: &crate::shell::WindowElement,

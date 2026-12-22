@@ -108,7 +108,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, d: &
     let peak = hours.iter().enumerate().max_by_key(|x| x.1).filter(|x| *x.1 > 0).map(|x| x.0);
     let avg = average(d, &(back..back + 7).map(|b| day(b).0).collect::<Vec<_>>());
     let cmp = if prev == 0 { "Nothing the day before to compare with".to_string() } else if tot >= prev { format!("{} more than the day before", fmt(tot - prev)) } else { format!("{} less than the day before", fmt(prev - tot)) };
-    for (i, (icon, label, big, small)) in [("hourglass_bottom", "Screen time", fmt(tot), cmp), ("schedule", "Busiest hour", peak.map_or("—".into(), |h| format!("{h:02}:00")), "When you were at the screen most".into()), ("avg_pace", "Daily average", fmt(avg), "Over the last 7 days".into())].into_iter().enumerate() {
+    for (i, (icon, label, big, small)) in [("hourglass_bottom", "Screen time", fmt(tot), cmp), ("schedule", "Busiest hour", peak.map_or("—".into(), |h| crate::clockfmt::hour(h as u32)), "When you were at the screen most".into()), ("avg_pace", "Daily average", fmt(avg), "Over the last 7 days".into())].into_iter().enumerate() {
         let cx = x0 + i as f32 * (cw + 10.0);
         Painter::pill(pm, cx * s, y * s, cw * s, ch * s, 16.0 * s, high);
         // (in from the corners as far as they need (Roundness): the label, the number, the line
@@ -138,7 +138,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, d: &
         Painter::pill(pm, bx * s, (base - bh) * s, (step - 4.0) * s, bh * s, 3.0 * s, if *v == 0 { alpha(sub, 0.18) } else if Some(h) == peak { accent } else { alpha(accent, 0.55) });
     }
     for h in [0usize, 6, 12, 18, 23] {
-        let t = format!("{h:02}");
+        let t = if crate::clockfmt::h12() { crate::clockfmt::hour(h as u32) } else { format!("{h:02}") };
         let tw = p.width(&t, 10.0 * s) / s;
         p.text_k(pm, &t, (bx0 + h as f32 * step + (step - tw) / 2.0) * s, (base + 14.0) * s, 10.0 * s, sub, 0);
     }

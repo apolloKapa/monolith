@@ -13,35 +13,60 @@
 SWAY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/sway"
 SWAY_BACKUP="${XDG_CONFIG_HOME:-$HOME/.config}/sway.before-monolith"
 SWAY_MODULES="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+. "$SWAY_MODULES/keepsafe.sh"
 
 sway_present() { command -v sway >/dev/null 2>&1; }
 
-sway_switched() { [ -f "$SWAY_DIR/monolith/keys" ]; }
+# (Monolith's files are there, and the config loads them: one put back from a copy has no line for
+# them, and the files alone passed for "set up" while sway never read them)
+sway_switched() { [ -f "$SWAY_DIR/monolith/keys" ] && grep -qsE '^[[:space:]]*include[[:space:]].*/monolith/' "$SWAY_DIR/config"; }
 
-# Monolith's niri keymap (Settings' changes are in niri's own copy, when there is one)
+# Monolith's niri keymap (Settings' changes are in niri's own copy, when there is one). The installed
+# copy before the repo's: on the BSDs it's the one with their volume keys (pm_fix_keys)
 _sway_keymap() {
     local f
     for f in "${XDG_CONFIG_HOME:-$HOME/.config}/niri/config/keybinds.kdl" "$SWAY_MODULES/../niri-keybinds.kdl" \
-             "$SWAY_MODULES/../../config/niri/config/keybinds.kdl" "$HOME/.local/share/monolith/install/niri-keybinds.kdl"; do
+             "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$SWAY_MODULES/../../config/niri/config/keybinds.kdl"; do
         [ -f "$f" ] && { echo "$f"; return; }
     done
 }
 
 _sway_monolith() { echo "${BIN_DIR:-$HOME/.local/bin}/monolith"; }
 
-# sway's own check of the config as it is now (sway --validate); no sway: taken as fine
+# sway's own check of the config as it is now (sway --validate), SWAY_SAID being what it said.
+# 0: fine (or no sway to ask); 1: errors in the config; 2: it couldn't be checked
 # (it starts a backend first: a headless one, so it works from inside another desktop or a text
-# console; it answers 0 even when the config has errors, so they're read from what it says)
+# console; some versions answer 0 even when the config has errors, so they're read from what it says)
 _sway_check() {
+    SWAY_SAID=""
     sway_present || return 0
-    local out rt
+    local out rt rc errs='Error on line|Error\(s\) loading config|is a directory not a config file|Unable to (read|find) config'
     rt="${XDG_RUNTIME_DIR:-}"
-    [ -n "$rt" ] && [ -d "$rt" ] || { rt="$(mktemp -d)" || return 0; }
+    [ -n "$rt" ] && [ -d "$rt" ] || { rt="$(mktemp -d)" || return 2; }
     out="$(XDG_RUNTIME_DIR="$rt" WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-        sway --validate -c "$SWAY_DIR/config" 2>&1)"
+        sway --validate -c "$SWAY_DIR/config" 2>&1)"; rc=$?
     [ "$rt" != "${XDG_RUNTIME_DIR:-}" ] && rm -rf "$rt"
-    echo "$out" | grep -qE "Error on line|Error\(s\) loading config|is a directory not a config file|Unable to (read|find) config" || return 0
-    echo "$out" | grep -E "Error on line|Error\(s\)|is a directory" | sed 's/^[0-9:.]* *\[ERROR\] *\[[^]]*\] *//' | head -n 5 >&2
+    if echo "$out" | grep -qE "$errs"; then
+        SWAY_SAID="$(echo "$out" | grep -E "$errs" | sed 's/^[0-9:.]* *\[ERROR\] *\[[^]]*\] *//')"
+        return 1
+    fi
+    [ "$rc" -eq 0 ] && return 0
+    SWAY_SAID="$(echo "$out" | sed -e '/^[[:space:]]*$/d' -e 's/^[0-9:.]* *\[ERROR\] *\[[^]]*\] *//' | tail -n 1)"
+    SWAY_SAID="${SWAY_SAID:-sway --validate: $rc}"
+    return 2
+}
+# …after Monolith's change: only an error that wasn't there before ($1, what it said then) is
+# one of the change's (a line's number may have moved). Not checkable: said, and gone on
+_sway_accepts() {
+    local new
+    _sway_check
+    case $? in
+        0) return 0 ;;
+        2) ks_warn "sway's own check of its config couldn't run ({}), so the new one isn't checked." "$SWAY_SAID"; return 0 ;;
+    esac
+    new="$(printf '%s\n' "$SWAY_SAID" | sed 's/ on line [0-9]*//' | grep -vxF -f <(printf '%s\n' "$1" | sed 's/ on line [0-9]*//'))"
+    [ -n "$new" ] || return 0
+    KS_WHY="$(printf '%s\n' "$SWAY_SAID" | head -n 1)"
     return 1
 }
 
@@ -63,44 +88,33 @@ session_dbus_hint() {
 }
 
 sway_switch() {
-    local mode="${1:-}" km r
+    local mode="${1:-}"
     if ! sway_present; then
         echo -e "  ${C_YELLOW}sway:${RESET} sway isn't installed, nothing changed"
         return 1
     fi
+    ks_try "$SWAY_DIR" _sway_switch "$mode"
+}
+_sway_switch() {
+    local mode="${1:-}" km r before
     km="$(_sway_keymap)"
     [ -n "$km" ] || { echo -e "  ${C_RED}sway:${RESET} Monolith's keymap isn't here, nothing changed"; return 1; }
+    before=""; [ -f "$SWAY_DIR/config" ] && { _sway_check; before="$SWAY_SAID"; }
+    mode="${mode:-$(cat "$SWAY_DIR/monolith/keys" 2>/dev/null)}"
     if sway_switched; then
         # (an update: the keys made again, so they bring Monolith's changes)
-        mode="${mode:-$(cat "$SWAY_DIR/monolith/keys" 2>/dev/null)}"
-        r="$(python3 "$SWAY_MODULES/sway_conf.py" keys "$SWAY_DIR" "$(_sway_monolith)" "${mode:-monolith}" "$km")" || return 1
+        r="$(python3 "$SWAY_MODULES/sway_conf.py" keys "$SWAY_DIR" "$(_sway_monolith)" "${mode:-monolith}" "$km" 2>&1)" \
+            || { ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." sway "$(printf '%s\n' "$r" | tail -n 1)"; return 1; }
+        _sway_accepts "$before" || { ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." sway "$KS_WHY"; return 1; }
         echo -e "  ${C_CYAN}sway:${RESET} Monolith's part is up to date (${SWAY_DIR/#$HOME/\~}/monolith)"
         return 0
     fi
-    # the whole folder, once (a later reinstall keeps the first, untouched copy); none: a note that
-    # there was none, so undo removes what Monolith made
-    local fresh=false had=true
-    [ -e "$SWAY_DIR" ] || had=false
-    if [ ! -e "$SWAY_BACKUP" ]; then
-        mkdir -p "$SWAY_DIR"
-        cp -a "$SWAY_DIR" "$SWAY_BACKUP" || { echo -e "  ${C_RED}sway:${RESET} couldn't back up $SWAY_DIR, nothing changed"; return 1; }
-        [ -n "$(ls -A "$SWAY_BACKUP")" ] || touch "$SWAY_BACKUP/.was-empty"
-        fresh=true
-    fi
-    r="$(python3 "$SWAY_MODULES/sway_conf.py" on "$SWAY_DIR" "$(_sway_monolith)" "${mode:-monolith}" "$km")"
-    if [ $? -ne 0 ] || ! _sway_check; then
-        # (put back exactly: the folder as the backup just made has it (sway's default config copied
-        # in, when there was none, taken out again), the backup gone; else what Monolith changed undone)
-        if [ "$fresh" = true ]; then
-            rm -rf "$SWAY_DIR"
-            if [ -f "$SWAY_BACKUP/.was-empty" ]; then rm -rf "$SWAY_BACKUP"; [ "$had" = true ] && mkdir -p "$SWAY_DIR"
-            else mv "$SWAY_BACKUP" "$SWAY_DIR"; fi
-        else
-            python3 "$SWAY_MODULES/sway_conf.py" off "$SWAY_DIR" >/dev/null 2>&1
-        fi
-        echo -e "  ${C_RED}sway:${RESET} sway refused the config; nothing changed (your config is as it was)"
-        return 1
-    fi
+    # the whole folder first (an older backup is kept too)
+    mkdir -p "$SWAY_DIR" && ks_backup "$SWAY_DIR" "$SWAY_BACKUP" \
+        || { ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$SWAY_DIR")"; return 1; }
+    r="$(python3 "$SWAY_MODULES/sway_conf.py" on "$SWAY_DIR" "$(_sway_monolith)" "${mode:-monolith}" "$km" 2>&1)" \
+        || { ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." sway "$(printf '%s\n' "$r" | tail -n 1)"; return 1; }
+    _sway_accepts "$before" || { ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." sway "$KS_WHY"; return 1; }
     session_dbus_hint sway
     echo -e "  ${C_GREEN}sway:${RESET} Monolith starts there from your next login (${r#ok: })."
     echo -e "  Keys: $([ "${mode:-monolith}" = own ] && echo "your own" || echo "Monolith's") (monolith sway keys own|monolith). Backup: ${SWAY_BACKUP/#$HOME/\~}. Undo: monolith sway off"

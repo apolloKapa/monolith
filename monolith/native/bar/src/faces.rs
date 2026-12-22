@@ -77,7 +77,7 @@ pub fn inks(p: &Painter, n: &Now) -> (Color, Color, Color) {
 pub fn opt_on(o: &serde_json::Value, key: &str, d: bool) -> bool { o[key].as_bool().unwrap_or(d) }
 /// a clock's 12-hour time: its own setting, else the shell's (Bar → Clock → 12-hour time: a lock
 /// screen clock showed 24-hour while the bar showed 12)
-pub fn hour12(o: &serde_json::Value) -> bool { o["hour12"].as_bool().unwrap_or_else(|| crate::settings::get("bar.clock.hour12").as_bool() == Some(true)) }
+pub fn hour12(o: &serde_json::Value) -> bool { o["hour12"].as_bool().unwrap_or_else(crate::clockfmt::h12) }
 pub fn opt_num(o: &serde_json::Value, key: &str, d: f64) -> f64 { o[key].as_f64().or_else(|| o[key].as_str().and_then(|x| x.parse().ok())).unwrap_or(d) }
 pub fn opt_str<'a>(o: &'a serde_json::Value, key: &str, d: &'a str) -> &'a str { o[key].as_str().unwrap_or(d) }
 
@@ -839,7 +839,7 @@ pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: 
         let kk = (tl_h * 0.6).max(4.0);
         let ease = kk * 1.6;
         // (once round in 2.2 s, by the clock: it ran on by whole seconds, a jump a second)
-        let phase = (crate::draw::clock_s() % 2.2) * std::f32::consts::TAU / 2.2;
+        let phase = if crate::draw::still() { 0.0 } else { crate::draw::clock_s() % 2.2 } * std::f32::consts::TAU / 2.2;
         let len = x - sx0 - if endless { lwid / 2.0 } else { 0.0 };
         let mut pb = PathBuilder::new();
         let mut i = 0.0f32;
@@ -982,7 +982,7 @@ pub fn weather_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
     let room = (h - 2.0 * pad).max(0.0);
     let sized = |part: f32, lo: f32, hi: f32| (room * part).clamp(lo * s, hi * s);
     let Some(wt) = wt else {
-        let t = "Getting the weather…";
+        let t = if crate::net::off() { crate::net::OFF } else { "Getting the weather…" };
         let px = (room * 0.09).max(11.0 * s);
         let tw = p.width(t, px);
         p.text(pm, t, (w - tw) / 2.0, h / 2.0, px, sub, false);
@@ -1019,7 +1019,9 @@ pub fn weather_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
     let shown: Vec<&(String, f32, u32)> = wt.hours.iter().skip(from).take(if w / s >= 360.0 { 4 } else { 3 }).collect();
     let (hpx, ipx, tpx2) = (sized(0.085, 11.0, 18.0), sized(0.15, 20.0, 32.0), sized(0.065, 9.0, 13.0));
     let sp = (gutter * 0.9).max(6.0 * s);
-    let col_w: Vec<f32> = shown.iter().map(|hh| p.width_k(&hh.0, tpx2, 0).max(p.width_k(&format!("{}°", hh.1.round()), hpx, 0)).max(ipx)).collect();
+    // (12-hour when the clock is (#72))
+    let said: Vec<String> = shown.iter().map(|hh| crate::clockfmt::kept_hour(&hh.0)).collect();
+    let col_w: Vec<f32> = shown.iter().zip(&said).map(|(hh, t)| p.width_k(t, tpx2, 0).max(p.width_k(&format!("{}°", hh.1.round()), hpx, 0)).max(ipx)).collect();
     let total: f32 = col_w.iter().sum::<f32>() + sp * (shown.len().saturating_sub(1)) as f32;
     let mut x = rx + right_w - total;
     let (ha, hd) = p.metrics(hpx, 0);
@@ -1035,8 +1037,8 @@ pub fn weather_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
         let g = icon(weather_icon_name(hh.2, (6..20).contains(&at))).to_string();
         let gw = p.width_k(&g, ipx, 6);
         p.text_k(pm, &g, x + (cwid - gw) / 2.0, top + (ha - hd) + 4.0 * s + ipx / 2.0, ipx, tone(hh.2), 6);
-        let lw = p.width_k(&hh.0, tpx2, 0);
-        p.text_at(pm, &hh.0, x + (cwid - lw) / 2.0, top + (ha - hd) + 8.0 * s + ipx + ta, tpx2, sub, 0);
+        let lw = p.width_k(&said[k], tpx2, 0);
+        p.text_at(pm, &said[k], x + (cwid - lw) / 2.0, top + (ha - hd) + 8.0 * s + ipx + ta, tpx2, sub, 0);
         x += cwid + sp;
     }
 }
@@ -1362,6 +1364,11 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
     if !have && !opt_on(n.o, "showNoLyrics", true) { return out; }
     // (How lines come in: one line at a time, popping, sliding or word by word)
     let style = opt_str(n.o, "lyricsStyle", "scroll");
+    if have && style == "mask" {
+        let moving = crate::lyrmask::widget(p, pm, w, h, s, n, ly.unwrap().0);
+        LYRIC_MOVING.store(moving, std::sync::atomic::Ordering::Relaxed);
+        return out;
+    }
     if have && matches!(style, "pop" | "slide" | "words" | "typewriter") {
         let (l, cur) = ly.unwrap();
         lyric_pop(p, pm, w, h, s, n, l, cur, style, align);
@@ -1369,7 +1376,7 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
     }
     if !have {
         let loading = ly.is_none_or(|(l, _)| l.state == crate::lyrics::State::Loading);
-        let t = if loading { "Looking for lyrics…" } else { "No lyrics for this song" };
+        let t = if loading { "Looking for lyrics…" } else if crate::net::off() { "No lyrics: internet lookups are off" } else { "No lyrics for this song" };
         let px = (size * 0.8).clamp(11.0, 14.0);
         let show_pick = !loading && lh > 70.0;
         let total = 19.0 + if show_pick { 8.0 + 28.0 } else { 0.0 };

@@ -1,0 +1,171 @@
+# Arch package name -> openSUSE package(s), for the zypper backend (zypper.sh).
+#   <arch name>  <rpm> [<rpm>...]       all of them (a|b: either one does; the first openSUSE has is installed)
+#   <arch name>  -                      nothing to install (part of another package, or nothing in the shell uses it)
+#   <arch name>  src:<name>             not packaged for openSUSE: built from its source into /usr/local/bin (zypper.sh)
+#   <arch name>  <rpm>|src:<name>       packaged on some of them only (Tumbleweed before Slowroll): built where it isn't
+#   <arch name>  flatpak:<app id>       not packaged for openSUSE: the app from Flathub, installed for you (--user)
+# Checked against Tumbleweed's and Slowroll's own repository lists (repo-oss), 2026-12-22.
+
+# --- installer bootstrap ---
+fzf                       fzf
+jq                        jq
+curl                      curl
+git                       git-core
+pciutils                  pciutils
+unzip                     unzip
+fontconfig                fontconfig
+base-devel                gcc make pkgconf-pkg-config
+
+# --- REQUIRED_PKGS ---
+mpv                       libmpv2              # libmpv alone: what plays live wallpapers
+kitty                     kitty kitty-terminfo kitty-shell-integration   # (only recommended by kitty there)
+cava                      cava
+zbar                      zbar
+tesseract                 tesseract-ocr
+tesseract-data-eng        tesseract-ocr-traineddata-eng
+songrec                   -                    # not in openSUSE; nothing in the shell calls it
+pavucontrol               pavucontrol
+alsa-utils                alsa-utils
+wl-clipboard              wl-clipboard
+fd                        fd
+ripgrep                   ripgrep
+cliphist                  cliphist
+wl-clip-persist           src:wl-clip-persist  # Rust, its newest release from GitHub
+socat                     socat
+inotify-tools             inotify-tools
+pamixer                   pamixer
+brightnessctl             brightnessctl
+ddcutil                   ddcutil
+acpi                      acpi
+iw                        iw
+bluez                     bluez
+bluez-utils               -                    # bluetoothctl is in openSUSE's bluez
+libnotify                 libnotify-tools      # notify-send
+networkmanager            NetworkManager       # (Wi-Fi in it; it needs wpa_supplicant itself)
+lm_sensors                sensors
+bc                        bc
+matugen                   src:matugen          # Rust, from crates.io: the colours from the wallpaper
+pipewire                  pipewire pipewire-tools   # pw-cli, pw-dump, pw-play (openSUSE keeps them apart)
+wireplumber               wireplumber
+pipewire-pulse            pipewire-pulseaudio
+pipewire-alsa             pipewire-alsa
+libpulse                  libpulse0 pulseaudio-utils   # pactl, paplay (openSUSE keeps them apart)
+python                    python3              # (whichever Python is the system's own: python313 …)
+imagemagick               ImageMagick
+wget                      wget
+file                      file
+psmisc                    psmisc
+procps-ng                 procps               # pgrep, pkill
+ffmpeg                    ffmpeg               # (Packman's counts too, where you have it)
+python-websockets         python3-websockets
+python-jeepney            python3-jeepney
+python-pillow             python3-Pillow
+grim                      grim
+playerctl                 playerctl
+satty                     src:satty            # Rust (GTK 4), from crates.io: the screenshot editor
+xdg-desktop-portal-gtk    xdg-desktop-portal-gtk
+slurp                     slurp
+wmctrl                    wmctrl
+power-profiles-daemon     power-profiles-daemon|tuned-ppd   # (they conflict: the one that's there stays)
+easyeffects               easyeffects
+lsp-plugins-lv2           lv2-lsp-plugins
+qt5-wayland               libqt5-qtwayland
+qt5-quickcontrols         libqt5-qtquickcontrols
+qt5-quickcontrols2        libqt5-qtquickcontrols2
+qt5-graphicaleffects      libqt5-qtgraphicaleffects
+qt6-wayland               qt6-wayland
+qt5ct                     qt5ct
+qt6ct                     qt6ct
+adwaita-icon-theme        adwaita-icon-theme
+gpu-screen-recorder       gpu-screen-recorder
+wf-recorder               wf-recorder
+adw-gtk-theme             -                    # not in openSUSE
+wl-gammarelay-rs          src:wl-gammarelay-rs # Rust, from crates.io
+wlsunset                  wlsunset
+upower                    upower
+fastfetch                 fastfetch
+nano                      nano
+zenity                    zenity
+qadwaitadecorations-qt6   qt6-wayland-decoration-client-adwaita   # Qt's own Adwaita title bars (plugin "adwaita")
+xdg-utils                 xdg-utils
+
+# --- KEYBIND_PKGS ---
+niri                      niri
+xwayland-satellite        xwayland-satellite
+xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
+hyprland                  hyprland
+xdg-desktop-portal-hyprland xdg-desktop-portal-hyprland
+mangowm                   src:mango            # built with openSUSE's wlroots 0.20 (wmsrc.sh)
+driftwm                   src:driftwm          # not packaged: built from its source (wmsrc.sh)
+umbriel                   umbriel|src:umbriel  # in Tumbleweed; not in Slowroll yet
+xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
+swaylock                  swaylock
+sway                      sway sway-branding-upstream|sway-branding   # (openSUSE's own branding brings another panel and notifications)
+thunar                    thunar
+tumbler                   tumbler
+7zip                      7zip                 # Strata: zip/7z/rar
+poppler                   poppler-tools        # Strata: PDF previews
+udisks2                   udisks2              # Strata: drives
+gvfs-mtp                  gvfs-backends        # Strata: phones (MTP)
+gvfs-gphoto2              gvfs-backend-gphoto  # Strata: cameras (PTP)
+libarchive                bsdtar               # Vessel: archives dropped on it (bsdtar)
+ffmpegthumbnailer         ffmpegthumbnailer
+mission-center            flatpak:io.missioncenter.MissionCenter
+librewolf                 flatpak:io.gitlab.librewolf-community
+librewolf-bin             flatpak:io.gitlab.librewolf-community
+wooz                      src:wooz             # C (meson), from its source
+ttf-jetbrains-mono        jetbrains-mono-fonts
+noto-fonts-cjk            google-noto-sans-cjk-fonts
+breeze                    breeze6-cursors      # the pointer niri is set to (breeze_cursors)
+
+# --- login screen (sddm.sh) ---
+sddm                      sddm-qt6|sddm sddm-greeter-qt6 diffutils   # (diffutils: xdm, which comes with it, wants cmp, and on a small system took busybox's, which kept out the -devel packages for good); (Qt 6's; an SDDM built on Qt 5 stays, with Qt 6's greeter beside it)
+qt6-declarative           qt6-declarative-imports
+qt6-svg                   libQt6Svg6
+weston                    weston
+xorg-server               xorg-x11-server
+
+# --- other display managers (only looked up, to switch them off) ---
+gdm                       gdm
+lightdm                   lightdm
+greetd                    greetd
+gdm3                      none
+lxdm                      none
+lxdm-gtk3                 none
+ly                        none
+emptty                    none
+
+# --- building Monolith's shell here (native.sh), when the release has no build for it ---
+rust                      rust cargo
+clang                     clang clang-devel
+
+# --- the apps the keys open, picked on the Packages page (apps.sh) ---
+foot                      foot
+alacritty                 alacritty
+ghostty                   ghostty
+wezterm                   wezterm
+konsole                   konsole
+firefox                   MozillaFirefox
+brave-bin                 flatpak:com.brave.Browser
+brave-origin-bin          none
+chromium                  chromium
+zen-browser-bin           flatpak:app.zen_browser.zen
+vivaldi                   flatpak:com.vivaldi.Vivaldi
+dolphin                   dolphin
+nautilus                  nautilus
+nemo                      nemo
+pcmanfm-qt                pcmanfm-qt
+gnome-system-monitor      gnome-system-monitor
+plasma-systemmonitor      plasma6-systemmonitor
+btop                      btop
+
+# --- Bedrock, Monolith's compositor (bedrock.sh): the libraries it runs on (their headers only when it's built here) ---
+seatd                     libseat1
+libinput                  libinput10
+libdisplay-info           libdisplay-info-devel  # (the library's own package is named by its version: this one brings whichever it is)
+mesa                      libgbm1 Mesa-libEGL1 Mesa-dri
+pixman                    libpixman-1-0
+libxkbcommon              libxkbcommon0
+libdrm                    libdrm2
+wayland                   libwayland-server0
+xorg-xwayland             xwayland

@@ -239,5 +239,7 @@
  "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "Monolith 的启动器，用来运行 Steam 以外的游戏和应用，使用你的颜色和风格。它用 Proton 或 Wine 运行 Windows 游戏，每个游戏都有自己的前缀，会自动获取 GE-Proton，并记录封面和游戏时长。",
  "Install Vessel": "安装 Vessel",
  "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "已安装：随 Monolith 一起更新。关闭：这次保持原样。",
- "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "开启：会安装它，并出现在你的应用菜单中。关闭：不安装；以后可以在 设置 → 附加项 中添加。"
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "开启：会安装它，并出现在你的应用菜单中。关闭：不安装；以后可以在 设置 → 附加项 中添加。",
+ "Root's password": "root 密码",
+ "On openSUSE, sudo asks for root's password (yours, if you've changed that). Monolith needs it once, to install its packages and set up the login screen. It goes to sudo and nowhere else.": "在 openSUSE 上,sudo 会要求输入 root 密码(如果你改过设置,则是你自己的密码)。Monolith 只需要一次,用来安装软件包和设置登录界面。密码只交给 sudo。"
 }

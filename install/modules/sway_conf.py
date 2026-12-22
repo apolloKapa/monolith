@@ -44,24 +44,50 @@ def config_path(d):
     return os.path.join(d, "config")
 
 
+def braces(s):
+    """How many more { than } a line has, as sway counts them: none in a comment or in quotes."""
+    n, q = 0, ""
+    for i, ch in enumerate(s):
+        if q:
+            q = "" if ch == q else q
+        elif ch in "\"'":
+            q = ch
+        elif ch == "#" and (not s[:i].strip() or (s[i - 1] in " \t" and s[i + 1:i + 2] in ("", " ", "\t"))):
+            break
+        elif ch in "{}":
+            n += 1 if ch == "{" else -1
+    return n
+
+
+def block_end(lines, i):
+    """The last line of the block that begins on line i (its { there, or alone on the next line);
+    i itself for a line without one."""
+    depth, j = braces(lines[i]), i
+    if not depth and "{" not in lines[i] and i + 1 < len(lines) and lines[i + 1].strip() == "{":
+        depth, j = 1, i + 1
+    while depth > 0:
+        j += 1
+        if j == len(lines):
+            sys.exit("line %d of your sway config opens a block that never ends" % (i + 1))
+        depth += braces(lines[j])
+    return j
+
+
 def turn_off(lines):
     """bar blocks, other shells' exec lines and sway's own wallpaper (`output … bg …`: Monolith draws
     it, and sway refuses a config whose picture isn't there, as Gentoo's default is) commented out;
     how many."""
-    out, n, depth = [], 0, 0
-    for line in lines:
+    out, n, end = [], 0, -1
+    for i, line in enumerate(lines):
         s = line.strip()
-        if depth:
+        if i <= end:
             out.append(OFF + line)
-            depth += s.count("{") - s.count("}")
             continue
         if re.match(r"^bar\b", s) and not s.startswith("bar_"):
+            # ("bar {" on one line and its "}" later; "bar id mode …" is one line)
+            end = block_end(lines, i)
             out.append(OFF + line)
             n += 1
-            depth = s.count("{") - s.count("}")
-            # ("bar {" on one line and its "}" later; "bar id mode …" is one line)
-            if depth < 0:
-                depth = 0
             continue
         if re.match(r"^output\s+\S+\s+(bg|background)\s", s):
             out.append(OFF + line)
@@ -219,7 +245,7 @@ def keys_off(d, keys):
                 continue
         elif not line.startswith(OFF):
             # (a mode "resize" { … } block's keys are its own: left alone)
-            depth = max(0, depth + s.count("{") - s.count("}"))
+            depth = max(0, depth + braces(s))
         out.append(back)
     if out != lines:
         with open(cfg, "w", encoding="utf-8") as f:

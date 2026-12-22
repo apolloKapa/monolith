@@ -3,12 +3,15 @@
 # workspaces.kdl generated from the monitors on this machine.
 
 NIRI_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/niri"
+NIRI_MODULES="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+. "$NIRI_MODULES/keepsafe.sh"
 
+# 1: there is a config and it couldn't be copied, so it must not be replaced
 backup_niri_config() {
-    local dest="${NIRI_DIR}_backup/backup_$(date +%Y%m%d_%H%M%S)" f
+    local dest f
+    dest="$(ks_free "${NIRI_DIR}_backup/backup_$(date +%Y%m%d_%H%M%S)")"
     if [ -d "$NIRI_DIR" ] && [ -n "$(ls -A "$NIRI_DIR" 2>/dev/null)" ]; then
-        mkdir -p "$dest"
-        cp -a "$NIRI_DIR/." "$dest/"
+        ks_copy "$NIRI_DIR" "$dest" || return 1
         echo -e "  ${C_CYAN}niri:${RESET} old config (your keys too) backed up to $dest"
         return 0
     fi
@@ -22,6 +25,7 @@ backup_niri_config() {
         echo -e "  ${C_CYAN}niri:${RESET} the keys niri used before ($f) kept in $dest/config.kdl"
         return 0
     done
+    return 0
 }
 
 # outputs as JSON from the running niri, or nothing when niri isn't running (e.g. from a TTY)
@@ -181,31 +185,34 @@ PY
 }
 
 # "keep mine": your niri config's keys stay, another shell's become Monolith's (its launcher, lock,
-# screenshots...), its start-up lines (a bar, notifications, wallpaper) are turned off, and
-# Monolith's keys go on the keys that are free. A config that already runs Monolith is left alone.
-# Backed up first; if niri doesn't accept the result, the backup goes back.
+# screenshots...), its start-up lines (a bar, notifications, wallpaper) are turned off, Monolith's keys
+# go on the keys that are free, and it's started at login. A config that already runs Monolith only
+# gets another shell's leftovers changed. $2 = update: Monolith isn't added to a config that doesn't
+# start it (and that one's bar stays on). Backed up first (niri.before-monolith-keys, the first one kept);
+# if niri doesn't accept the result, nothing is changed.
 merge_niri_keys() {
-    local project_root="$1" keymap="$1/config/niri/config/keybinds.kdl" backup="$NIRI_DIR.before-monolith-keys"
-    [ -d "$NIRI_DIR" ] && [ -f "$keymap" ] || return 0
-    # A config that runs Monolith already: another shell's leftover keys (its menus, lock, panels)
-    # still become Monolith's, but Monolith's own keys aren't added a second time. (It used to be
-    # skipped altogether, and a shell's keys installed over, Noctalia's say, kept working next to
-    # Monolith.) The user's own keys are never touched: only lines that call another shell.
-    local extra=""
-    grep -rqs 'monolith' "$NIRI_DIR"/config.kdl "$NIRI_DIR"/config/*.kdl && extra="--no-add"
-    rm -rf "$backup"; cp -a "$NIRI_DIR" "$backup" || return 0
-    local summary
-    summary=$(python3 "$project_root/install/modules/merge_keys.py" niri "$NIRI_DIR" "$keymap" "$BIN_DIR/monolith" $extra 2>&1 >/dev/null)
-    if command -v niri >/dev/null 2>&1 && [ -f "$NIRI_DIR/config.kdl" ] && ! niri validate -c "$NIRI_DIR/config.kdl" >/dev/null 2>&1; then
-        rm -rf "$NIRI_DIR"; mv "$backup" "$NIRI_DIR"
-        echo -e "  ${C_YELLOW}niri:${RESET} your config is left as it was (merging Monolith's keys into it didn't validate)"
-        return 0
-    fi
-    diff -rq "$backup" "$NIRI_DIR" >/dev/null 2>&1 && { rm -rf "$backup"; return 0; }
+    local project_root="$1" keymap="$1/config/niri/config/keybinds.kdl" backup="$NIRI_DIR.before-monolith-keys" new summary
+    [ -f "$NIRI_DIR/config.kdl" ] && [ -f "$keymap" ] || return 0
+    new="$backup.new-$$"
+    ks_copy "$NIRI_DIR" "$new" || { ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$NIRI_DIR")"; return 1; }
+    summary=$(python3 "$NIRI_MODULES/merge_keys.py" niri "$NIRI_DIR" "$keymap" "$BIN_DIR/monolith" $([ "${2:-}" = update ] && echo --no-start) 2>&1 >/dev/null) || {
+        rm -rf "$new"
+        ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." niri "$(printf '%s\n' "$summary" | tail -n 1)"
+        return 1
+    }
+    if ks_same "$new" "$NIRI_DIR"; then rm -rf "$new"; return 0; fi
+    # (the copy from before the first merge stays: a later one gets a name with its date)
+    backup="$(ks_free "$backup")"
+    mv "$new" "$backup" || backup="$new"
     echo -e "  ${C_GREEN}niri:${RESET} your config, with Monolith in place of another shell: $summary"
     echo -e "        (backup: ${backup/#$HOME/\~})"
 }
 
+# Monolith's lines out of your niri config, what it turned off or took over back (`monolith remove`);
+# prints how many files were changed. 1: it couldn't (why is on stderr), and nothing was changed
+niri_undo() { python3 "$NIRI_MODULES/merge_keys.py" niri-undo "$NIRI_DIR"; }
+
+# 1: your config is still the one in place (why is said). 2: there was none, and niri refuses Monolith's
 setup_niri_config() {
     local project_root="$1"
     local mode="${2:-replace}"   # replace | keep
@@ -213,8 +220,6 @@ setup_niri_config() {
 
     if [ "$mode" = "keep" ] && [ -f "$NIRI_DIR/config.kdl" ]; then
         echo -e "  ${C_CYAN}niri:${RESET} keeping your existing config"
-        grep -q -e "monolithd" -e '/monolith" "start"' -r "$NIRI_DIR" 2>/dev/null || \
-            echo -e "  ${C_YELLOW}niri:${RESET} add  spawn-at-startup \"$HOME/.local/bin/monolith\" \"start\" \"--login\"  to it so the shell starts"
         return 0
     fi
 
@@ -222,39 +227,63 @@ setup_niri_config() {
     local own_startup
     own_startup="$(personal_startup_lines "$src")"
 
-    backup_niri_config
-    rm -rf "$NIRI_DIR"
-    mkdir -p "$NIRI_DIR/config"
-    cp -r "$src/." "$NIRI_DIR/"
+    backup_niri_config || { ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$NIRI_DIR")"; return 1; }
+    # (made beside it and asked about before it takes your config's place: a config niri refuses
+    # leaves you with its built-in one, without Monolith and without your keys)
+    local new="$NIRI_DIR.monolith-new" old="" why=""
+    if ! { rm -rf "$new" && mkdir -p "$new/config" && cp -r "$src/." "$new/"; }; then
+        rm -rf "$new"
+        ks_warn "{}: Monolith's files couldn't be written, so your config is as it was." niri
+        return 1
+    fi
     if [ -n "$own_startup" ]; then
-        printf '\n// your startup apps, kept from your previous niri config\n%s\n' "$own_startup" >> "$NIRI_DIR/config/autostart.kdl"
+        printf '\n// your startup apps, kept from your previous niri config\n%s\n' "$own_startup" >> "$new/config/autostart.kdl"
         echo -e "  ${C_CYAN}niri:${RESET} kept your startup apps: $(echo "$own_startup" | wc -l)"
     fi
 
-    set_niri_keyboard_layout "$NIRI_DIR/config/input.kdl"
+    set_niri_keyboard_layout "$new/config/input.kdl"
 
     local json=""
     json="$(niri_outputs_json)" || json=""
-    generate_niri_outputs "$json" > "$NIRI_DIR/config/output.kdl"
-    generate_niri_workspaces "$json" > "$NIRI_DIR/config/workspaces.kdl"
+    generate_niri_outputs "$json" > "$new/config/output.kdl"
+    generate_niri_workspaces "$json" > "$new/config/workspaces.kdl"
 
-    if command -v niri &>/dev/null && ! niri validate -c "$NIRI_DIR/config.kdl" >/dev/null 2>&1; then
+    if command -v niri &>/dev/null && ! niri validate -c "$new/config.kdl" >/dev/null 2>&1; then
         # An older niri: it refuses the WHOLE config for one option it doesn't know (and then runs
         # its built-in one: no Monolith keys, no shell). What it doesn't know is left out, and
         # with a niri that can't `include`, everything goes into one config.kdl (niri_fit.py)
-        local fit="" fit_dir
-        fit_dir="$(dirname "${BASH_SOURCE[0]}")"
-        if command -v python3 &>/dev/null && [ -f "$fit_dir/niri_fit.py" ]; then
-            fit="$(python3 "$fit_dir/niri_fit.py" "$NIRI_DIR" 2>&1 | head -n 3 | tr '\n' ' ')"
+        local fit=""
+        if command -v python3 &>/dev/null && [ -f "$NIRI_MODULES/niri_fit.py" ]; then
+            fit="$(python3 "$NIRI_MODULES/niri_fit.py" "$new" 2>&1 | head -n 3 | tr '\n' ' ')"
         else
-            flatten_niri_config
+            flatten_niri_config "$new"
             fit="this niri can't split its config into files, so it's all in config.kdl"
         fi
-        if ! niri validate -c "$NIRI_DIR/config.kdl" >/dev/null 2>&1; then
-            echo -e "  ${C_RED}niri:${RESET} the generated config doesn't validate, run: niri validate"
-            return 0
-        fi
-        [ -n "$fit" ] && echo -e "  ${C_YELLOW}niri:${RESET} $fit"
+        if ! why="$(NO_COLOR=1 niri validate -c "$new/config.kdl" 2>&1)"; then
+            why="$(printf '%s\n' "$why" | sed -e '/^[[:space:]]*$/d' -e 's/^[[:space:]]*//' | grep -E '^(×|x) ' | tail -n 1)"
+            why="${why:-niri validate -c $(ks_short "$NIRI_DIR/config.kdl")}"
+            if [ -f "$NIRI_DIR/config.kdl" ]; then
+                rm -rf "$new"
+                ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." niri "$why"
+                return 1
+            fi
+        elif [ -n "$fit" ]; then echo -e "  ${C_YELLOW}niri:${RESET} $fit"; fi
+    fi
+    if [ -e "$NIRI_DIR" ] || [ -L "$NIRI_DIR" ]; then
+        old="$(ks_free "$NIRI_DIR.replaced")"
+        mv "$NIRI_DIR" "$old" || { rm -rf "$new"; ks_warn "{}: Monolith's files couldn't be written, so your config is as it was." niri; return 1; }
+    fi
+    if ! mv "$new" "$NIRI_DIR"; then
+        [ -n "$old" ] && mv "$old" "$NIRI_DIR"
+        rm -rf "$new"
+        ks_warn "{}: Monolith's files couldn't be written, so your config is as it was." niri
+        return 1
+    fi
+    [ -n "$old" ] && rm -rf "$old"
+    if [ -n "$why" ]; then
+        # (there was no config before, so nothing better to go back to)
+        ks_warn "niri doesn't accept Monolith's config ({}). It is in {}." "$why" "$(ks_short "$NIRI_DIR")"
+        return 2
     fi
     echo -e "  ${C_GREEN}niri:${RESET} config written to $NIRI_DIR"
 }
@@ -279,18 +308,18 @@ set_niri_keyboard_layout() {
     echo -e "  ${C_CYAN}niri:${RESET} keyboard layout $layout${variant:+ ($variant)}"
 }
 
-# replaces each `include "x"` line in config.kdl with the contents of x
+# replaces each `include "x"` line in $1/config.kdl with the contents of x
 flatten_niri_config() {
-    local out="$NIRI_DIR/config.kdl.flat" line inc
+    local d="$1" out="$1/config.kdl.flat" line inc
     : > "$out"
     while IFS= read -r line; do
         if [[ "$line" =~ ^[[:space:]]*include[[:space:]]+\"([^\"]+)\" ]]; then
             inc="${BASH_REMATCH[1]}"
             printf '\n// ---- %s ----\n' "$inc" >> "$out"
-            cat "$NIRI_DIR/$inc" >> "$out" 2>/dev/null
+            cat "$d/$inc" >> "$out" 2>/dev/null
         else
             printf '%s\n' "$line" >> "$out"
         fi
-    done < "$NIRI_DIR/config.kdl"
-    mv "$out" "$NIRI_DIR/config.kdl"
+    done < "$d/config.kdl"
+    mv "$out" "$d/config.kdl"
 }

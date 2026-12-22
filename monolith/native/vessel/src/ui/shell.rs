@@ -39,7 +39,13 @@ pub struct Look {
     pub round: Option<ShellRound>,
     /// whether Monolith's colours were found at all (Settings offers to follow them then)
     pub monolith: bool,
+    /// Monolith's No animations is on: nothing moves here either, whatever theme is picked
+    pub still: bool,
 }
+
+static STILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// nothing moves (Monolith's Settings → Animations → No animations)
+pub fn still() -> bool { STILL.load(std::sync::atomic::Ordering::Relaxed) }
 
 fn hex(s: &str) -> Option<Color32> {
     let s = s.trim().trim_start_matches('#');
@@ -128,7 +134,8 @@ fn json(path: PathBuf) -> Option<serde_json::Value> {
 /// the shell's palette, the wallpaper's, and the shell's settings
 fn monolith_files() -> (PathBuf, PathBuf, PathBuf) {
     let st = home_dir("XDG_STATE_HOME", ".local/state").join("monolith");
-    (st.join("shell-palette.json"), st.join("next-palette.json"), PathBuf::from(util::config_home()).join("monolith/next.json"))
+    // (the settings: always ~/.config's, whatever XDG_CONFIG_HOME says: the shell reads them there)
+    (st.join("shell-palette.json"), st.join("next-palette.json"), PathBuf::from(util::home()).join(".config/monolith/next.json"))
 }
 
 /// the id of the style the shell is in
@@ -252,7 +259,9 @@ pub fn load_with(look: &str, theme: &str, accent: &str, round_follow: bool, roun
             t.radius = roundness.clamp(0.0, ROUND_MAX);
         }
     }
-    Look { theme: t, font, skin, round, monolith }
+    let still = json(monolith_files().2).is_some_and(|c| c["theme"]["still"].as_bool() == Some(true));
+    STILL.store(still, std::sync::atomic::Ordering::Relaxed);
+    Look { theme: t, font, skin, round, monolith, still }
 }
 
 /// Watches the shell's files by their dates. `changed` is asked every frame and looks about once

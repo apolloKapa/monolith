@@ -1833,7 +1833,7 @@ class App:
         if au["check"] is None and int((self.now - self.t0) * 2) % 2 == 0:
             fr.put(xx, y + 1, self.glyph("▏", "_"), TEXT)
         if not au["pw"] and au["check"] is None:
-            fr.put(x0 + sx + 3, y + 1, clip(tr("Your password"), bw - 6), DIM)
+            fr.put(x0 + sx + 3, y + 1, clip(tr(au["title"] or "Your password"), bw - 6), DIM)
         y += 4
         if au["check"] is not None:
             sp = self.glyph("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "|/-\\")

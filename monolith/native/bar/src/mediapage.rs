@@ -271,7 +271,7 @@ pub fn plain_scroll(d: f32) -> bool {
     PLAIN_SCROLL.with(|c| { let mut st = c.borrow_mut(); let n = (st.0 + d).clamp(0.0, st.1); let moved = n != st.0; st.0 = n; moved })
 }
 
-pub fn forget() { BACK.with(|b| *b.borrow_mut() = None); COVER.with(|c| *c.borrow_mut() = None); }
+pub fn forget() { BACK.with(|b| *b.borrow_mut() = None); COVER.with(|c| *c.borrow_mut() = None); LANGS.with(|c| c.set(false)); crate::lyrmask::forget(); }
 
 /// `src` laid over `dst` (both premultiplied, the same size)
 fn over(dst: &mut [u8], src: &[u8]) {
@@ -290,6 +290,8 @@ pub(crate) fn fmt(s: f64) -> String { let s = s.max(0.0) as u64; if s >= 3600 { 
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hit { Tab(usize), Shuffle, Prev, Play, Next, Repeat, Seek, Output, Player, EqToggle, Preset(usize), Band(usize), OutPick(usize), Volume, VolIcon, Balance, BalIcon, PickLyrics,
+    /// the Lyrics tab: its look (Mask, or List), the translation on or off, its languages shown, one picked (0: the shell's)
+    LyrLook(bool), LyrTranslate, LyrLangs, LyrLang(usize),
     /// the Apps tab: an app's sound (by its stream's number) set, muted
     AppVol(u32), AppMute(u32) }
 
@@ -923,48 +925,23 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
         _ => {
             let l = v.lyrics;
             if !l.lines.is_empty() {
-                // (the line sung at 44 % of the height in the tone, its neighbours smaller and
-                // fainter; the block fading out at its top and bottom instead of cut off there)
-                let cur = v.line.unwrap_or(0);
-                let mut rows: Vec<(usize, Vec<String>, f32, f32)> = Vec::new();
-                for i in cur.saturating_sub(6)..(cur + 7).min(l.lines.len()) {
-                    let d = (i as i64 - cur as i64).unsigned_abs() as f32;
-                    let px = if i == cur { 22.0 } else { 15.0 };
-                    let t = if l.lines[i].1.is_empty() { "♪".to_string() } else { l.lines[i].1.clone() };
-                    let r = crate::netpage::balanced(p, &t, px * s, bw * s);
-                    let hh = r.len() as f32 * px * 1.34 + 12.0;
-                    rows.push((i, r, hh, d));
-                }
-                let cy_cur: f32 = rows.iter().take_while(|r| r.0 < cur).map(|r| r.2).sum::<f32>() + rows.iter().find(|r| r.0 == cur).map_or(0.0, |r| r.2 / 2.0);
-                let mut y = by0 + bh * 0.44 - cy_cur;
-                let mut layer = crate::draw::scratch(pm.width(), pm.height());
-                if let Some(layer) = &mut layer {
-                    let mut lm = layer.as_mut();
-                    for (i, r, hh, d) in &rows {
-                        let on = *i == cur;
-                        let px = if on { 22.0 } else { 15.0 };
-                        let col = if on { tone } else { alpha(text, if *d <= 1.0 { 0.66 } else { 0.42 }) };
-                        let mut ly = y + 6.0;
-                        for t in r {
-                            let tw = p.width_k(t, px * s, if on { 5 } else { 0 }) / s;
-                            p.text_k(&mut lm, t, (bx0 + (bw - tw) / 2.0) * s, (ly + px * 0.66) * s, px * s, col, if on { 5 } else { 0 });
-                            ly += px * 1.34;
-                        }
-                        y += hh;
-                    }
-                    // (the fade: 40 px at the top and the bottom of the body)
-                    let (w, fh) = (lm.width() as usize, (40.0 * s) as usize);
-                    let (top_px, bot_px) = ((by0 * s).max(0.0) as usize, ((by0 + bh) * s) as usize);
-                    let hgt = lm.height() as usize;
-                    let data = lm.data_mut();
-                    for k in 0..fh {
-                        let a = ((k as f32 + 0.5) / fh as f32 * 256.0) as u32;
-                        for yy in [top_px + k, bot_px.saturating_sub(k + 1)] {
-                            if yy >= hgt { continue; }
-                            for b in &mut data[yy * w * 4..(yy + 1) * w * 4] { *b = (*b as u32 * a >> 8) as u8; }
-                        }
-                    }
-                    crate::draw::blit_clip(pm, &layer, 0.0, by0 * s, pm.width() as f32, bh * s);
+                let set = crate::settings::current();
+                let masked = set["lyrics"]["look"].as_str() == Some("mask");
+                let (tr_on, to) = crate::lyrtrans::tab(&set);
+                // (its look and the translation, on a row of their own over the words)
+                lyrics_row(p, pm, &mut mo, (bx0, by0, bw), s, v, (masked, tr_on, &to, crate::lyrtrans::local(&set)), (tone, text, sub), hits);
+                let (ly0, lh) = (by0 + 38.0, bh - 38.0);
+                if LANGS.with(|c| c.get()) { languages(p, pm, &mut mo, (bx0, ly0 + 4.0, bw, lh - 4.0), s, v, set["lyrics"]["translateTo"].as_str().unwrap_or("auto"), (tone, text), hits); }
+                else {
+                    let tr = l.tr.iter().find(|t| t.lang == to).map(|t| (t, tr_on));
+                    let at = v.pos as f32;
+                    let area = (bx0 * s, ly0 * s, bw * s, lh * s);
+                    let moving = if masked {
+                        let k = crate::lyrmask::Look { id: crate::lyrmask::TAB, x: (bx0 + 4.0) * s, y: area.1, w: (bw - 8.0) * s, h: area.3, s, big: 34.0 * s, near: 18.0 * s, around: 2, gap: 14.0 * s, align: 0, fade: 40.0 * s,
+                            sung: tone, ink: text, before: 0.38, after: 0.38, far: 0.24, tr_sung: 0.84, shade: false, steady: true, vignette: false };
+                        crate::lyrmask::mask(p, pm, &k, l, at, v.media.playing, tr)
+                    } else { crate::lyrmask::list(p, pm, area, s, l, at, v.media.playing, tone, text, tr) };
+                    if moving { mo.moving = true; }
                 }
             } else {
                 let loading = l.state == crate::lyrics::State::Loading;
@@ -972,7 +949,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                 // the first eight showed, joined by slashes, the rest out of reach (#156))
                 let lines: Vec<String> = if loading { crate::netpage::balanced(p, "Looking for lyrics…", 15.0 * s, bw * s) }
                     else if !l.plain.is_empty() { l.plain.lines().flat_map(|ln| if ln.trim().is_empty() { vec![String::new()] } else { crate::netpage::balanced(p, ln.trim(), 15.0 * s, bw * s) }).collect() }
-                    else { crate::netpage::balanced(p, "No lyrics found for this song", 15.0 * s, bw * s) };
+                    else { crate::netpage::balanced(p, if crate::net::off() { "No lyrics: internet lookups are off" } else { "No lyrics found for this song" }, 15.0 * s, bw * s) };
                 let show_button = !loading && l.state != crate::lyrics::State::None;
                 let total = 40.0 + 10.0 + lines.len() as f32 * 20.0 + if show_button { 10.0 + 40.0 } else { 0.0 };
                 let over = (total + 24.0 - bh).max(0.0);
@@ -1007,6 +984,79 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     match side.as_mut() { Some(t) => body(&mut t.as_mut()), None => body(whole) }
     let _ = ch_px;
     if let Some(t) = &side { crate::draw::blit_shift(whole, t, (x0 * s, (by0 - 6.0) * s, (x0 + pw) * s, whole.height() as f32), -off * 28.0 * s, (1.0 - off.abs().min(1.0)) * k_body); }
+}
+
+thread_local! {
+    /// the Lyrics tab shows the languages to translate to, in the words' place
+    static LANGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// the languages shown or put away; true: they were shown
+pub fn lyr_langs(on: bool) -> bool { LANGS.with(|c| c.replace(on)) }
+
+/// the row over the lyrics: List or Mask at the left; the translation's switch and language at the
+/// right, what it does with the words said beside it
+#[allow(clippy::too_many_arguments)]
+fn lyrics_row(p: &mut Painter, pm: &mut PixmapMut, mo: &mut crate::draw::Motion, (x, y, w): (f32, f32, f32), s: f32, v: &View, (masked, on, to, local): (bool, bool, &str, bool), (tone, text, sub): (Color, Color, Color), hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    use crate::draw::{mid as id, OUT_CUBIC};
+    let mut chip = |p: &mut Painter, pm: &mut PixmapMut, n: usize, x: f32, icon: Option<&str>, label: &str, on: bool, more: bool, hit: Hit| -> f32 {
+        let k = if on { 3 } else { 0 };
+        let tw = p.width_k(label, 12.0 * s, k) / s;
+        let cw = tw + 24.0 + if icon.is_some() { 21.0 } else { 0.0 } + if more { 18.0 } else { 0.0 };
+        let hk = mo.to(id("mlyr", n), (v.hover == Some(&hit)) as u8 as f32, 150.0, OUT_CUBIC);
+        let ok = mo.to(id("mlyron", n), on as u8 as f32, 180.0, OUT_CUBIC);
+        Painter::pill(pm, x * s, (y + 2.0) * s, cw * s, 30.0 * s, 13.0 * s, crate::draw::lerp(alpha(text, 0.05 + 0.06 * hk), alpha(tone, 0.22 + 0.05 * hk), ok));
+        let col = if on { text } else { sub };
+        let mut tx = x + 12.0;
+        if let Some(ic) = icon { glyph(p, pm, ic, tx + 7.5, y + 17.0, 15.0, if on { tone } else { sub }, s); tx += 21.0; }
+        p.text_k(pm, label, tx * s, (y + 17.0) * s, 12.0 * s, col, k);
+        if more { glyph(p, pm, "expand_more", tx + tw + 11.0, y + 17.0, 15.0, sub, s); }
+        hits.push((x, y + 2.0, cw, 30.0, hit));
+        cw
+    };
+    let mut lx = x;
+    lx += chip(p, pm, 0, lx, None, "List", !masked, false, Hit::LyrLook(false)) + 6.0;
+    lx += chip(p, pm, 1, lx, None, "Mask", masked, false, Hit::LyrLook(true)) + 16.0;
+    // (from the right: the language, then the switch)
+    let name = crate::translate::name(to);
+    let nw = p.width_k(&name, 12.0 * s, 0) / s + 24.0 + 18.0;
+    let tw = p.width_k("Translation", 12.0 * s, if on { 3 } else { 0 }) / s + 24.0 + 21.0;
+    let rx = x + w - nw;
+    chip(p, pm, 3, rx, None, &name, false, true, Hit::LyrLangs);
+    let tx = rx - 6.0 - tw;
+    chip(p, pm, 2, tx, Some("translate"), "Translation", on, false, Hit::LyrTranslate);
+    let note = if local { "Translated by Ollama, on this PC" } else { "Translation sends the words to Google's translator" };
+    let room = tx - 12.0 - lx;
+    if room < 60.0 { return; }
+    // (on two short rows when it's long in this language)
+    let lines = crate::netpage::balanced(p, note, 10.5 * s, room * s);
+    let n = lines.len().min(3) as f32;
+    for (i, t) in lines.iter().take(3).enumerate() {
+        let lw = p.width_k(t, 10.5 * s, 0) / s;
+        p.text_k(pm, t, (tx - 12.0 - lw) * s, (y + 17.0 + (i as f32 - (n - 1.0) / 2.0) * 13.0) * s, 10.5 * s, alpha(text, 0.55), 0);
+    }
+}
+
+/// the languages, six to a row, in the lyrics' place: the shell's own first
+#[allow(clippy::too_many_arguments)]
+fn languages(p: &mut Painter, pm: &mut PixmapMut, mo: &mut crate::draw::Motion, (x, y, w, h): (f32, f32, f32, f32), s: f32, v: &View, now: &str, (tone, text): (Color, Color), hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    use crate::draw::{mid as id, OUT_CUBIC};
+    let n = crate::translate::TO.len() + 1;
+    let (cols, gap) = (6usize, 6.0);
+    let rows = n.div_ceil(cols) as f32;
+    let (cw, ch) = ((w - gap * (cols as f32 - 1.0)) / cols as f32, ((h - gap * (rows - 1.0)) / rows).min(34.0));
+    let mine = crate::translate::TO.iter().position(|l| l.0 == now).map_or(0, |i| i + 1);
+    for i in 0..n {
+        let (cx, cy) = (x + (i % cols) as f32 * (cw + gap), y + (i / cols) as f32 * (ch + gap));
+        let on = i == mine;
+        let hk = mo.to(id("mlang", i), (v.hover == Some(&Hit::LyrLang(i))) as u8 as f32, 150.0, OUT_CUBIC);
+        Painter::pill(pm, cx * s, cy * s, cw * s, ch * s, 11.0 * s, if on { alpha(tone, 0.22) } else { alpha(text, 0.05 + 0.06 * hk) });
+        let name = if i == 0 { crate::i18n::tr("Automatic") } else { crate::translate::TO[i - 1].1 };
+        let k = if on { 3 } else { 0 };
+        let name = p.fit(name, 12.0 * s, k, (cw - 12.0) * s);
+        let tw = p.width_k(&name, 12.0 * s, k) / s;
+        p.text_k(pm, &name, (cx + (cw - tw) / 2.0) * s, (cy + ch / 2.0) * s, 12.0 * s, text, k);
+        hits.push((cx, cy, cw, ch, Hit::LyrLang(i)));
+    }
 }
 
 #[cfg(test)]

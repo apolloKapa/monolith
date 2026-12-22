@@ -8,7 +8,9 @@
 
 PKG_MAP_FILE="$PM_MODULES_DIR/pkg-map.txt"
 
-PM_BOOTSTRAP_TOOLS=(fzf jq curl git python bash coreutils)
+# (GNU grep, sed, find and awk first of all: OpenBSD's own grep has no --include or --exclude-dir,
+# which the searches through your desktops' configs use, and its errors read as "nothing found")
+PM_BOOTSTRAP_TOOLS=(fzf jq curl git python bash coreutils gnugrep gsed findutils gawk)
 PM_EXTRA_PKGS=(dbus seatd)
 PM_SDDM_EXTRA_PKGS=()
 # (doas can't be handed a password from the installer's page: the terminal asks)
@@ -19,8 +21,8 @@ while read -r _name _rest; do
     [ -n "$_name" ] && PKG_MAP["$_name"]="$_rest"
 done < <(sed -e 's/#.*//' "$PKG_MAP_FILE" | awk 'NF>1{n=$1; $1=""; sub(/^ /,""); print n, $0}')
 unset _name _rest
-
-pm_supports_os() { [ "$(uname -s)" = OpenBSD ]; }
+# (names the map doesn't need to know)
+PKG_MAP[gnugrep]=ggrep; PKG_MAP[gsed]=gsed; PKG_MAP[findutils]=findutils; PKG_MAP[gawk]=gawk
 
 # where the links to the GNU tools go (the monolith command looks there too). Not inside
 # ~/.local/share/monolith: the installer empties that folder when it copies the shell in, and the
@@ -224,8 +226,20 @@ pm_install_pkg() {
         "") return 0 ;;
         none) echo "$1 isn't available for OpenBSD"; return 1 ;;
         unknown:*) echo "No OpenBSD package known for $1"; return 1 ;;
-        *) pkg_split "$1"; pkg_install "${PKG_PKGS[@]}" && pm_is_installed "$1" ;;
+        *)
+            if [ "$1" = rust ]; then pkg_rust_room || return 1; fi
+            pkg_split "$1"; pkg_install "${PKG_PKGS[@]}" && pm_is_installed "$1" ;;
     esac
+}
+# Rust's package takes about 1.5 GB in /usr/local, and OpenBSD's automatic disk layout gives a small
+# disk a small /usr/local: looked at before it's downloaded
+pkg_rust_room() {
+    pkg_installed rust && return 0
+    local free_kb
+    free_kb=$(df -k /usr/local 2>/dev/null | awk 'NR==2{print $4}')
+    [ -n "$free_kb" ] && [ "$free_kb" -lt 1800000 ] || return 0
+    install_warn "$(T "Rust, which builds Monolith here, needs about 1.8 GB free in /usr/local, and it has {} MB. Make room there (or grow it), then run the installer again." "$((free_kb / 1024))")" >&2
+    return 1
 }
 
 # the lock screen's password check (BSD Auth only answers the auth group): monolith-auth, built

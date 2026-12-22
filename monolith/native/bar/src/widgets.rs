@@ -19,15 +19,13 @@ pub struct Spec { pub id: String, pub kind: String, pub face: String, pub screen
 
 /// the widgets as placed (the desktop's)
 pub fn load() -> Vec<Spec> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let v: serde_json::Value = std::fs::read_to_string(format!("{home}/.config/monolith/next.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v: serde_json::Value = std::fs::read_to_string(crate::settings::path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     parse(&v["widgets"]["items"], false)
 }
 
 /// the lock screen's widgets, where its password box goes (a share of the screen) and on which screen
 pub fn load_lock() -> (Vec<Spec>, Option<(f64, f64)>, String) {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let v: serde_json::Value = std::fs::read_to_string(format!("{home}/.config/monolith/next.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v: serde_json::Value = std::fs::read_to_string(crate::settings::path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let l = &v["lock"];
     let at = l["password"]["x"].as_f64().zip(l["password"]["y"].as_f64());
     // ("Media on the lock screen" off: its media widgets left off; the switch did nothing)
@@ -98,7 +96,7 @@ fn fetch_cover(url: &str, to: &std::path::Path) -> bool {
     let Some(dir) = to.parent() else { return false };
     crate::secure::private_dir(dir);
     let part = to.with_extension("part");
-    let ok = Command::new("curl").args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--max-time", "10", "--max-filesize", "8388608", "-o"]).arg(&part).arg("--").arg(url)
+    let ok = crate::net::curl().args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--max-time", "10", "--max-filesize", "8388608", "-o"]).arg(&part).arg("--").arg(url)
         .stdin(std::process::Stdio::null()).status().is_ok_and(|st| st.success())
         && std::fs::metadata(&part).is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= 8 * 1024 * 1024)
         && std::fs::rename(&part, to).is_ok();
@@ -653,14 +651,14 @@ pub fn well() -> crate::faces::Well {
     apps.truncate(5);
     let entries = crate::launcher::apps();
     let top = apps.into_iter().map(|(id, secs)| {
-        let e = entries.iter().find(|e| e.id.eq_ignore_ascii_case(&id)).or_else(|| entries.iter().find(|e| e.id.to_lowercase().ends_with(&format!(".{}", id.to_lowercase()))));
+        let e = { let own = crate::appmatch::home(&id); entries.iter().find(|e| e.id.eq_ignore_ascii_case(&own)) };
         (e.map(|e| e.name.clone()).unwrap_or(id.clone()), e.map(|e| e.icon.clone()).filter(|i| !i.is_empty()).unwrap_or(id.clone()), secs)
     }).collect();
     let back = (wday as i64 + 6) % 7;
     let labels = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
     let week = (0..7).map(|i| { let (k, _) = day_of(i - back); crate::faces::Day { label: labels[i as usize], secs: total(&k), today: i == back, future: i > back } }).collect();
     let goal = {
-        let n: serde_json::Value = std::fs::read_to_string(format!("{home}/.config/monolith/next.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let n: serde_json::Value = std::fs::read_to_string(crate::settings::path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         crate::settings::whole(&n["wellbeing"]["goal"]).unwrap_or(0) * 60
     };
     crate::faces::Well { total: total(&today), yesterday: total(&day_of(-1).0), top, week, goal }

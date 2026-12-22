@@ -274,7 +274,7 @@ pub fn day(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now)
     let (hh, mm, ss) = n.hms;
     let frac = (hh as f32 * 3600.0 + mm as f32 * 60.0 + ss as f32) / 86400.0;
     let h12 = crate::faces::hour12(n.o);
-    let t = if h12 { format!("{}:{:02} {}", match hh % 12 { 0 => 12, x => x }, mm, if hh < 12 { "AM" } else { "PM" }) } else { format!("{:02}:{:02}", hh, mm) };
+    let t = crate::clockfmt::hm_as(h12, hh, mm);
     let part = match hh { 5..=11 => "Morning", 12..=16 => "Afternoon", 17..=20 => "Evening", _ => "Night" };
     plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::themed(26.0));
     let pad = (h * 0.16).max(10.0 * s);

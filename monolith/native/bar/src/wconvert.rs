@@ -483,6 +483,8 @@ fn run(id: u64, cmd: &mut Command, mut line: impl FnMut(&str)) -> Result<(), Str
         crate::i18n::trf("Needs {}", &[&match prog.as_str() { "magick" => "ImageMagick", p => p }])
     } else { e.to_string() })?;
     let pid = child.id() as i32;
+    // (minutes of work: below everything else (#77))
+    crate::ff::lower(child.id());
     lock(&RUNNING).push((id, pid));
     // (Cancel pressed while it started)
     if stopped(id) { unsafe { libc::kill(-pid, libc::SIGTERM); } }
@@ -637,6 +639,7 @@ pub fn ytdlp_progress(l: &str) -> Option<f32> {
 }
 
 fn fetch_link(job: &Job, url: &str) -> Result<PathBuf, String> {
+    if crate::net::off() { return Err(crate::i18n::tr(crate::net::OFF).to_string()); }
     let to = fmt(job.fmt);
     let dl = downloads();
     let _ = std::fs::create_dir_all(&dl);
@@ -647,7 +650,7 @@ fn fetch_link(job: &Job, url: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let mut file: Option<PathBuf> = None;
     progress(job.id, None, "Starting");
-    let got = run(job.id, Command::new("yt-dlp").args(ytdlp_args_q(url, &work, to.id, job.quality)), |l| {
+    let got = run(job.id, crate::net::program("yt-dlp").args(ytdlp_args_q(url, &work, to.id, job.quality)), |l| {
         if let Some(f) = ytdlp_progress(l) { progress(job.id, Some(f), "Downloading"); }
         else if let Some(t) = l.strip_prefix("MONOTITLE ") { rename(job.id, t); }
         else if let Some(f) = l.strip_prefix("MONOFILE ") { file = Some(PathBuf::from(f)); }

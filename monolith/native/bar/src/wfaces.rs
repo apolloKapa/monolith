@@ -960,8 +960,12 @@ pub fn notes_stamp() -> (usize, u64) {
 pub fn notes_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
     plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
     let (text, subc, accent) = (p.colors.text, sub(p), p.colors.accent);
-    icon(p, pm, "sticky_note_2", 16.0 * s + 9.0 * s, 14.0 * s + 10.0 * s, 18.0 * s, accent, true);
-    p.text_k(pm, "Notes", 16.0 * s + 26.0 * s, 14.0 * s + 10.0 * s, 15.0 * s, text, 3);
+    // (a shared look's picture: any widget with your own things on it, its card and its name only)
+    let named = opt_str(n.o, "_name", "");
+    let (sign, name) = if named.is_empty() { ("sticky_note_2", "Notes") } else { (opt_str(n.o, "_icon", "widgets"), named) };
+    icon(p, pm, sign, 16.0 * s + 9.0 * s, 14.0 * s + 10.0 * s, 18.0 * s, accent, true);
+    p.text_k(pm, name, 16.0 * s + 26.0 * s, 14.0 * s + 10.0 * s, 15.0 * s, text, 3);
+    if !named.is_empty() { return; }
     notes_board(p, pm, 14.0 * s, 44.0 * s, w - 28.0 * s, h - 56.0 * s, 13.0 * s, s, text, subc);
 }
 
@@ -1753,7 +1757,7 @@ fn seek_row(p: &mut Painter, pm: &mut PixmapMut, n: &Now, x: f32, cw: f32, mid: 
             let amp = if m.playing { sh * 0.22 } else { 0.0 };
             let kk = (sh * 0.6).max(4.0 * s);
             let ease = kk * 1.6;
-            let phase = (crate::draw::clock_s() % 2.2) * std::f32::consts::TAU / 2.2;
+            let phase = if crate::draw::still() { 0.0 } else { crate::draw::clock_s() % 2.2 } * std::f32::consts::TAU / 2.2;
             let len = at - sx0;
             let mut pb = PathBuilder::new();
             let mut i = 0.0f32;

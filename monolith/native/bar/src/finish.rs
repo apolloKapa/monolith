@@ -622,6 +622,8 @@ pub fn waves(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, 
     let _part = crate::prof::Part::new(&crate::prof::BACK_NS);
     if !waves_on() || w < 200.0 || h < 120.0 { return; }
     use tiny_skia::{GradientStop, LinearGradient, Paint, PathBuilder, Point, SpreadMode, Transform};
+    // (animations off: they stand still, whatever else is drawn again)
+    let t = if crate::draw::animations_on() { t } else { 0.0 };
     let sw = |period: f32, ph: f32| (t * std::f32::consts::TAU / period + ph).sin();
     let a = |v: f32| Color::from_rgba(accent.red(), accent.green(), accent.blue(), v * k).unwrap_or(accent);
     // (a deeper tone of the accent for where a wave falls away)
@@ -2252,8 +2254,10 @@ pub fn festive(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32) {
         }
     }
     // snow falling, on menus: flakes drifting down and swaying a little
-    if crate::draw::in_menu() && crate::draw::animations_on() {
-        let t = crate::draw::clock_s();
+    // (No animations: the flakes stay where they are)
+    let moves = crate::draw::animations_on();
+    if crate::draw::in_menu() && (moves || crate::settings::still_drawn()) {
+        let t = if moves { crate::draw::clock_s() } else { 20.0 };
         let count = ((w * h) / (s * s) / 5200.0).clamp(6.0, 90.0) as i32;
         for k in 0..count {
             let kf = k as f32;

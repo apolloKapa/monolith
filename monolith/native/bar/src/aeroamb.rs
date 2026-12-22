@@ -40,22 +40,36 @@ pub struct Scene {
     lit_at: Option<f32>,
     /// the boxes the bubbles were in last frame (to be cleared where they were)
     pub last: Vec<(i32, i32, i32, i32)>,
+    /// drawn standing still (No animations) for this
+    stood: Option<Want>,
 }
 
 impl Scene {
     pub fn new(size: (u32, u32)) -> Scene {
         // (the light at a third of this (a sixth of the screen): it's all soft)
         let lsize = ((size.0 as usize / 3).max(1), (size.1 as usize / 3).max(1));
-        Scene { size, born: Instant::now(), light: vec![0.0; lsize.0 * lsize.1], lsize, lit_at: None, last: Vec::new() }
+        Scene { size, born: Instant::now(), light: vec![0.0; lsize.0 * lsize.1], lsize, lit_at: None, last: Vec::new(), stood: None }
     }
 
     /// the light's own picture size (a sixth of the screen: the compositor scales it up, it's all soft)
     pub fn light_size(&self) -> (u32, u32) { (self.lsize.0 as u32, self.lsize.1 as u32) }
 
+    /// the moment everything stands at with No animations
+    const STILL: f32 = 24.0;
+    /// how long it's been going, in seconds at the animations' speed
+    fn clock(&self) -> f32 {
+        if crate::draw::still() { return Self::STILL; }
+        self.born.elapsed().as_secs_f32() * crate::draw::anim_speed().clamp(0.2, 2.0)
+    }
+    /// No animations, and it's been drawn: nothing more to do until something changes
+    pub fn settled(&self, want: Want) -> bool { crate::draw::still() && self.stood == Some(want) }
+    pub fn stood(&mut self, want: Want) { self.stood = crate::draw::still().then_some(want); }
+
     /// whether the light looks different by now (the rays drift slowly: 5 times a second is
     /// plenty; the moving light at half the frame rate)
     pub fn light_due(&self, want: Want) -> bool {
         if !(want.rays || want.shimmer) { return false; }
+        if crate::draw::still() { return !self.settled(want); }
         let t = self.born.elapsed().as_secs_f32();
         let every = if want.shimmer { 3.0 / want.fps } else { 0.2 };
         self.lit_at.is_none_or(|at| t - at >= every)
@@ -63,10 +77,8 @@ impl Scene {
 
     /// the light now into `canvas` (light_size, premultiplied, the buffer's order)
     pub fn light_frame(&mut self, canvas: &mut [u8], want: Want) {
-        let t = self.born.elapsed().as_secs_f32();
-        let tt = t * crate::draw::anim_speed().clamp(0.2, 2.0);
-        self.light_now(tt, want);
-        self.lit_at = Some(t);
+        self.light_now(self.clock(), want);
+        self.lit_at = Some(self.born.elapsed().as_secs_f32());
         let col = [0.86f32, 0.97, 1.0]; // a warm white, B, G, R
         for (o, a) in canvas.chunks_exact_mut(4).zip(self.light.iter()) {
             o[0] = (col[0] * a * 255.0) as u8; o[1] = (col[1] * a * 255.0) as u8; o[2] = (col[2] * a * 255.0) as u8; o[3] = (a * 255.0) as u8;
@@ -79,7 +91,7 @@ impl Scene {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         if canvas.len() < w * h * 4 || w == 0 || h == 0 { return Vec::new(); }
         canvas[..w * h * 4].fill(0);
-        let tt = self.born.elapsed().as_secs_f32() * crate::draw::anim_speed().clamp(0.2, 2.0);
+        let tt = self.clock();
         let mut now = Vec::new();
         if want.bubbles {
             if let Some(mut pm) = PixmapMut::from_bytes(&mut canvas[..w * h * 4], w as u32, h as u32) {

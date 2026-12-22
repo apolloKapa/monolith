@@ -22,6 +22,9 @@ impl Drop for Secret { fn drop(&mut self) { wipe(&mut self.0); } }
 
 /// written whole or not at all, readable by you alone (0600); its folder made 0700 if it's new
 pub fn write_private(path: &Path, data: &[u8]) -> bool {
+    // (a link into a dotfiles folder stays one: written where it points, when that folder can be)
+    let real = linked_target(path);
+    let (asked, path) = (path, real.as_deref().unwrap_or(path));
     if let Some(dir) = path.parent() {
         if !dir.exists() && std::fs::create_dir_all(dir).is_ok() { let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)); }
     }
@@ -35,8 +38,16 @@ pub fn write_private(path: &Path, data: &[u8]) -> bool {
     // (an old file kept its mode through the rename of a new one: the new one's is 0600 already)
     let done = ok && std::fs::rename(&tmp, path).is_ok() || { let _ = std::fs::remove_file(&tmp); false };
     // (the settings written: read again at once by what asks next, not when it next looks)
-    if path.ends_with(".config/monolith/next.json") { crate::settings::changed(); }
+    if asked.ends_with(".config/monolith/next.json") { crate::settings::changed(); }
     done
+}
+
+/// where a linked file really is, if a new one can be put there (not the Nix store's)
+fn linked_target(path: &Path) -> Option<std::path::PathBuf> {
+    if !std::fs::symlink_metadata(path).ok()?.file_type().is_symlink() { return None; }
+    let real = std::fs::canonicalize(path).ok()?;
+    let dir = std::ffi::CString::new(real.parent()?.as_os_str().as_encoded_bytes()).ok()?;
+    (real.is_file() && unsafe { libc::access(dir.as_ptr(), libc::W_OK) } == 0).then_some(real)
 }
 
 /// a folder of Monolith's own made private (0700): its screen time, palette state
@@ -74,5 +85,26 @@ pub fn runtime_dir() -> std::path::PathBuf {
             if std::fs::DirBuilder::new().mode(0o700).create(&t).is_err() { t = std::env::temp_dir(); }
             t
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_linked_file_stays_a_link() {
+        let d = std::env::temp_dir().join(format!("monolith-secure-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("dots")).unwrap();
+        let (real, link) = (d.join("dots/next.json"), d.join("next.json"));
+        std::fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink("dots/next.json", &link).unwrap();
+        assert!(write_private(&link, b"new"));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"new");
+        // (one that points nowhere is replaced, as before)
+        std::fs::remove_file(&real).unwrap();
+        assert!(write_private(&link, b"again"));
+        assert_eq!(std::fs::read(&link).unwrap(), b"again");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

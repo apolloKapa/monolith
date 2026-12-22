@@ -90,6 +90,35 @@ pub fn text_of((m, k): &Combo) -> String {
     out
 }
 
+/// the keys with a name of their own on keyboards of other languages ("Supr", "Entf"); the
+/// catalogues have them as "key …", so that Home the key isn't Home the folder
+const NAMED: &[(&str, &str)] = &[
+    ("Shift", words!("key Shift")),
+    ("Space", words!("key Space")),
+    ("Enter", words!("key Enter")),
+    ("Delete", words!("key Delete")),
+    ("Insert", words!("key Insert")),
+    ("Backspace", words!("key Backspace")),
+    ("Escape", words!("key Escape")),
+    ("Home", words!("key Home")),
+    ("End", words!("key End")),
+    ("PageUp", words!("key PageUp")),
+    ("PageDown", words!("key PageDown")),
+    ("Comma", words!("key Comma")),
+    ("Period", words!("key Period")),
+];
+
+/// keys as shown: "Shift+Delete" → "Mayús+Supr" where that is what they are called (what is
+/// kept in the settings, and read back, stays in English)
+pub fn said(text: &str) -> String {
+    let name = |k: &str| -> String {
+        let Some((_, key)) = NAMED.iter().find(|n| n.0 == k) else { return k.to_string() };
+        let t = crate::i18n::tr(key);
+        t.strip_prefix("key ").unwrap_or(t).to_string()
+    };
+    text.split(", ").map(|c| c.split('+').map(name).collect::<Vec<_>>().join("+")).collect::<Vec<_>>().join(", ")
+}
+
 /// a command's keys as text: the ones set, else the first ones
 pub fn keys_text(set: &BTreeMap<String, String>, name: &str) -> String {
     set.get(name).cloned().unwrap_or_else(|| COMMANDS.iter().find(|c| c.0 == name).map(|c| c.2.to_string()).unwrap_or_default())
@@ -107,7 +136,7 @@ pub fn combos(set: &BTreeMap<String, String>, name: &str) -> Vec<Combo> {
 
 /// the shortcut to show beside a command in a menu (its first keys)
 pub fn hint(set: &BTreeMap<String, String>, name: &str) -> String {
-    combos(set, name).first().map(text_of).unwrap_or_default()
+    combos(set, name).first().map(|c| said(&text_of(c))).unwrap_or_default()
 }
 
 /// every (keys, command), the ones with the most modifiers first: egui lets Ctrl+Z through to a
@@ -146,6 +175,9 @@ mod tests {
                 assert_eq!(parse(&text_of(&c)), Some(c), "{k}");
             }
         }
+        // (shown with their names here, in English in the tests; an unknown one stays as it is)
+        assert_eq!(said("Ctrl+Shift+Z, Shift+Delete, F2"), "Ctrl+Shift+Z, Shift+Delete, F2");
+        assert_eq!(said(""), "");
         assert!(clashes(&BTreeMap::new()).is_empty(), "{:?}", clashes(&BTreeMap::new()));
         let mut set = BTreeMap::new();
         set.insert("redo".to_string(), "Ctrl+Z".to_string());

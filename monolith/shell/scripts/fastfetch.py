@@ -24,6 +24,7 @@ shell's colour (as the shell shows it: the wallpaper's or a colour theme's). The
     fastfetch.py logos             JSON: every logo name this fastfetch has, lower case
     fastfetch.py support           "yes" if this fastfetch can show pictures at all
     fastfetch.py seed              copy in the bundled presets that are missing (list does it too)
+    fastfetch.py intact            "yes" if fastfetch's config is still as Monolith wrote it
 """
 import hashlib
 import html
@@ -38,6 +39,8 @@ import unicodedata
 
 HOME = os.path.expanduser("~")
 CONF = os.environ.get("XDG_CONFIG_HOME") or HOME + "/.config"
+# (the shell's settings: always here, whatever XDG_CONFIG_HOME says)
+NEXT_JSON = HOME + "/.config/monolith/next.json"
 DIR = CONF + "/monolith/fastfetch"
 TARGET = CONF + "/fastfetch/config.jsonc"
 STATE_DIR = (os.environ.get("XDG_STATE_HOME") or HOME + "/.local/state") + "/monolith"
@@ -133,7 +136,7 @@ def keep_defaults():
     if env in ("0", "1"):
         return env == "1"
     try:
-        return json.load(open(CONF + "/monolith/next.json")).get("fastfetch", {}).get("defaultColors", False) is True
+        return json.load(open(NEXT_JSON)).get("fastfetch", {}).get("defaultColors", False) is True
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -915,7 +918,7 @@ def terminal_font():
 def terminal_name():
     """Your terminal (Settings → Launcher's terminal, else Monolith's), for the preview's
     "Terminal" line: run from the shell, fastfetch would see the shell there instead."""
-    for path, keys in ((CONF + "/monolith/next.json", ("search", "terminal")), (CONF + "/monolith/settings.json", ("launcher", "terminalCommand"))):
+    for path, keys in ((NEXT_JSON, ("search", "terminal")), (HOME + "/.config/monolith/settings.json", ("launcher", "terminalCommand"))):
         try:
             d = json.load(open(path))
             v = d.get(keys[0], {}).get(keys[1], "")
@@ -1018,6 +1021,14 @@ def main():
             write_target(a[1])
         except ValueError as e:
             sys.exit("“%s” can't be read (%s): the preset in use is kept" % (a[1], e))
+    elif a[0] == "intact":
+        # (asked by `monolith remove`: one you changed by hand isn't written over)
+        try:
+            cur = active()
+            same = bool(cur) and open(TARGET).read() == HEADER % (cur, path(cur)) + no_pretty_name(coloured(open(path(cur)).read()))
+        except (OSError, ValueError):
+            same = False
+        print("yes" if same else "no")
     elif a[0] == "render":
         cur = active()
         if cur and os.path.exists(path(cur)):

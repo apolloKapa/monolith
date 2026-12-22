@@ -392,6 +392,14 @@ pub fn apply_theme(ctx: &egui::Context, t: &Theme) {
     style.spacing.interact_size = vec2(40.0, 30.0);
     style.spacing.menu_margin = egui::Margin::same(6);
     style.spacing.combo_height = 320.0;
+    // (Monolith's No animations: menus, windows, checkboxes and scrolling are there at once)
+    if still() {
+        style.animation_time = 0.0;
+        style.scroll_animation = egui::style::ScrollAnimation::none();
+    } else {
+        let usual = egui::Style::default();
+        (style.animation_time, style.scroll_animation) = (usual.animation_time, usual.scroll_animation);
+    }
     style.spacing.scroll = egui::style::ScrollStyle::solid();
     style.spacing.scroll.bar_width = 8.0;
     style.text_styles.insert(egui::TextStyle::Body, body(13.5));
@@ -617,7 +625,7 @@ impl Btn {
             if let Some(time) = self.spin {
                 let side = if round { 16.0 } else { 15.0 };
                 let c = if round { rect.center() } else { pos2(x + side / 2.0, rect.center().y) };
-                ring(p, c, side, (time * 300.0) as f32 % 360.0, 110.0, fg, false);
+                ring(p, c, side, if still() { 0.0 } else { (time * 300.0) as f32 % 360.0 }, 110.0, fg, false);
                 x += spin_w;
             }
             if !(round && self.spin.is_some()) {
@@ -744,6 +752,27 @@ pub fn slide(ui: &mut Ui, t: &Theme, id: egui::Id, title: &str, v: &mut f32, max
     *v != was
 }
 
+pub use shell::still;
+
+/// how long an easing takes here: `secs`, or nothing with Monolith's No animations
+pub fn takes(secs: f32) -> f32 { if still() { 0.0 } else { secs } }
+
+/// a wheel's notch in pieces egui doesn't smooth (it eases anything 8 points or longer), with No
+/// animations: the page is where it goes to at once
+pub fn wheel_at_once(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if !still() { return; }
+    let line = ctx.options(|o| o.input_options.line_scroll_speed);
+    let old = std::mem::take(&mut raw.events);
+    for e in old {
+        let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, phase, source, modifiers } = e else { raw.events.push(e); continue };
+        let all = delta * line;
+        let n = (all.length() / 6.0).ceil().clamp(1.0, 200.0);
+        for _ in 0..n as usize {
+            raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: all / n, phase, source, modifiers });
+        }
+    }
+}
+
 /// a thin progress bar; None runs back and forth (busy, no amount known)
 pub fn progress(ui: &mut Ui, t: &Theme, frac: Option<f32>, width: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 10.0), Sense::hover());
@@ -758,11 +787,14 @@ pub fn progress(ui: &mut Ui, t: &Theme, frac: Option<f32>, width: f32) -> Respon
             }
         }
         None => {
-            let time = ui.input(|i| i.time) as f32;
+            // (No animations: in the middle, still)
+            let time = if still() { 0.0 } else { ui.input(|i| i.time) as f32 };
             let chunk = rect.width() * 0.3;
             let x = ((time * 0.8).sin() * 0.5 + 0.5) * (rect.width() - chunk);
             p.rect_filled(Rect::from_min_size(pos2(rect.min.x + x, rect.min.y), vec2(chunk, rect.height())), r, t.accent);
-            ui.ctx().request_repaint();
+            if !still() {
+                ui.ctx().request_repaint();
+            }
         }
     }
     resp

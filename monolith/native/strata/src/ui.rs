@@ -13,6 +13,7 @@ use crate::dir::{Entry, Place, SortBy};
 use crate::mime::{self, Kind};
 use crate::ops::Conflict;
 use crate::settings::{Look as Way, View};
+use crate::side_icons::{self, What};
 use crate::theme::{self, Colours, Theme, alpha, mix};
 use crate::{open, places, util};
 
@@ -70,6 +71,60 @@ struct Tw {
 /// with its Animations off (theme::apply puts it in egui's own animation time)
 fn pace(ctx: &egui::Context) -> f32 {
     ctx.global_style().animation_time / theme::MOVES
+}
+
+/// nothing moves: the shell's Animations off, or its No animations on
+pub fn still(ctx: &egui::Context) -> bool { ctx.global_style().animation_time <= 0.0 }
+
+/// egui's own easing over a set time: at once where nothing moves
+pub trait Eases {
+    fn ease_bool(&self, id: Id, on: bool, secs: f32) -> f32;
+    fn ease_value(&self, id: Id, to: f32, secs: f32) -> f32;
+}
+impl Eases for egui::Context {
+    fn ease_bool(&self, id: Id, on: bool, secs: f32) -> f32 { self.animate_bool_with_time(id, on, if still(self) { 0.0 } else { secs }) }
+    fn ease_value(&self, id: Id, to: f32, secs: f32) -> f32 { self.animate_value_with_time(id, to, if still(self) { 0.0 } else { secs }) }
+}
+
+/// a loading ring; where nothing moves it stands still, and asks for no frames
+fn spinner(ui: &Ui, size: f32, ink: Color32, rect: Rect) {
+    if !still(ui.ctx()) {
+        egui::Spinner::new().size(size).color(ink).paint_at(ui, rect);
+        return;
+    }
+    let r = rect.height().min(rect.width()) / 2.0 - 2.0;
+    let dots: Vec<egui::Pos2> = (0..=24).map(|i| rect.center() + r * egui::Vec2::angled(i as f32 / 24.0 * 240f32.to_radians())).collect();
+    ui.painter().add(egui::Shape::line(dots, Stroke::new(3.0, ink)));
+}
+/// the usual size and colour (egui's own)
+fn loading(ui: &mut Ui) {
+    let (size, ink) = (ui.spacing().interact_size.y, ui.visuals().strong_text_color());
+    spinner_here(ui, size, ink);
+}
+fn spinner_here(ui: &mut Ui, size: f32, ink: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    spinner(ui, size, ink, rect);
+}
+
+/// how far along a bar with no amount known is (0 to 1): back and forth, the middle where nothing moves
+fn to_and_fro(ui: &Ui) -> f32 {
+    if still(ui.ctx()) { 0.5 } else { ((ui.input(|i| i.time) * 1.4).sin() * 0.5 + 0.5) as f32 }
+}
+
+/// a wheel's notch in pieces egui doesn't smooth (it eases anything 8 points or longer): the page is
+/// where it goes to at once
+pub fn wheel_at_once(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if !still(ctx) { return; }
+    let line = ctx.options(|o| o.input_options.line_scroll_speed);
+    let old = std::mem::take(&mut raw.events);
+    for e in old {
+        let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, phase, source, modifiers } = e else { raw.events.push(e); continue };
+        let all = delta * line;
+        let n = (all.length() / 6.0).ceil().clamp(1.0, 200.0);
+        for _ in 0..n as usize {
+            raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: all / n, phase, source, modifiers });
+        }
+    }
 }
 
 fn tween(ctx: &egui::Context, id: Id, to: f32, secs: f32, c: [f32; 4]) -> f32 {
@@ -382,7 +437,7 @@ fn props_rights(ui: &mut Ui, t: &Theme, e: &[Entry], rights: &crate::app::Rights
     let mut guard = rights.lock().unwrap();
     let Some(seen) = guard.as_ref() else {
         ui.horizontal(|ui| {
-            ui.spinner();
+            loading(ui);
             ui.label(egui::RichText::new(tr("Looking at their rights…")).color(t.dim));
         });
         return;
@@ -530,7 +585,7 @@ fn share_wanted(sh: &Sh, dir: &Path) -> bool {
 fn send_menu(ui: &mut Ui, sh: &mut Sh, paths: &[PathBuf]) {
     menu::sub(ui, sh, ic::SEND, tr("Send to"), |ui, sh| {
         ui.set_min_width(190.0);
-        let desk = places::user_dir("DESKTOP", tr("Desktop"));
+        let desk = places::user_dir("DESKTOP", "Desktop"); // (not words)
         if desk.is_dir() && menu::item(ui, sh, ic::DESKTOP, tr("Desktop (as a link)")).clicked() {
             sh.act(Action::MakeLinks(paths.to_vec(), desk));
             ui.close();
@@ -660,7 +715,7 @@ fn git_menu(ui: &mut Ui, sh: &mut Sh, dir: &Path, paths: &[PathBuf]) {
 
 /// "New from a template": the files in ~/Templates (its folders as their own menus)
 fn templates_menu(ui: &mut Ui, sh: &mut Sh, id: PaneId) {
-    let dir = places::user_dir("TEMPLATES", tr("Templates"));
+    let dir = places::user_dir("TEMPLATES", "Templates"); // (not words)
     fn list(d: &Path) -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect()).unwrap_or_default();
         v.sort_by(|a, b| util::natural_cmp(&a.file_name().unwrap_or_default().to_string_lossy(), &b.file_name().unwrap_or_default().to_string_lossy()));
@@ -1301,7 +1356,7 @@ fn paint_picture(ui: &Ui, sh: &mut Sh, e: &Entry, rect: Rect, faded: bool) {
         // (a preview fades in over the icon when it is ready)
         let id = Id::unique(("preview", &e.path));
         if let Some((tex, size)) = sh.thumbs.get(ui.ctx(), e) {
-            let shown = ui.ctx().animate_bool_with_time(id, true, 0.25);
+            let shown = ui.ctx().ease_bool(id, true, 0.25);
             if shown < 1.0 {
                 icon_in(ui, sh, &entry_icons(sh, e), rect, tint.gamma_multiply(1.0 - shown), colour);
             }
@@ -1316,7 +1371,7 @@ fn paint_picture(ui: &Ui, sh: &mut Sh, e: &Entry, rect: Rect, faded: bool) {
             return;
         }
         if matches!(e.kind, Kind::Image | Kind::Video) {
-            ui.ctx().animate_bool_with_time(id, false, 0.25);
+            ui.ctx().ease_bool(id, false, 0.25);
         }
     }
     icon_in(ui, sh, &entry_icons(sh, e), rect, tint, colour);
@@ -1362,7 +1417,7 @@ fn background(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId, origin: Pos
     }
     // (the band fades in as the drag starts and out where it was let go, not there and gone at once)
     let held = pane.band.is_some() && bg.dragged_by(PointerButton::Primary);
-    let k = ui.ctx().animate_bool_with_time(ui.scope_id().with("band-fade"), held, 0.14);
+    let k = ui.ctx().ease_bool(ui.scope_id().with("band-fade"), held, 0.14);
     if let Some(band) = pane.band_last.filter(|_| k > 0.0) {
         let t = &sh.theme;
         let on_screen = band.translate(origin.to_vec2());
@@ -1399,7 +1454,7 @@ fn icons_view(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     let n = pane.shown.len();
     // (a new size grows or shrinks to it)
     // (each pane its own: side by side with two zooms, each kept pulling the other's along (#387))
-    let z = ui.ctx().animate_value_with_time(Id::unique(("zoom", pane.uid)), sh.settings.zoom, 0.12);
+    let z = ui.ctx().ease_value(Id::unique(("zoom", pane.uid)), sh.settings.zoom, 0.12);
     let avail = ui.available_size();
     let width = avail.x - 12.0;
     let cols = ((width / (z + 40.0).max(96.0)).floor() as usize).max(1);
@@ -1484,7 +1539,7 @@ fn icons_view(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
             if e.link && resp.hovered() {
                 resp.on_hover_text(if e.broken { tr("A link to something that is gone").to_string() } else { trf("A link to {}", &[&std::fs::read_link(&e.path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()]) });
             } else if pane.mixed() && resp.hovered() {
-                resp.on_hover_text(format!("In {}", e.path.parent().map(util::tilde).unwrap_or_default()));
+                resp.on_hover_text(trf("In {}", &[&e.path.parent().map(util::tilde).unwrap_or_default()]));
             }
         }
         // (arranged freely: what is dragged from here and let go here is put there. Only a drag
@@ -1564,7 +1619,7 @@ fn free_slots(n: usize, put: &dyn Fn(usize) -> Option<(f32, f32)>, grid: &dyn Fn
 fn compact_view(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     let n = pane.shown.len();
     let t = sh.theme.clone();
-    let z = ui.ctx().animate_value_with_time(Id::unique(("zoom", pane.uid)), sh.settings.zoom, 0.12);
+    let z = ui.ctx().ease_value(Id::unique(("zoom", pane.uid)), sh.settings.zoom, 0.12);
     let row_h = (24.0 + (z - 32.0) / 224.0 * 16.0).round();
     let ico = row_h - 6.0;
     let avail = ui.available_size();
@@ -1637,7 +1692,7 @@ fn list_view(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     let trash = pane.place == Place::Trash;
     let mixed = pane.mixed();
     let recent = pane.place == Place::Recent;
-    let z = ui.ctx().animate_value_with_time(Id::unique(("zoom", pane.uid)), sh.settings.zoom, 0.12);
+    let z = ui.ctx().ease_value(Id::unique(("zoom", pane.uid)), sh.settings.zoom, 0.12);
     let row_h = (26.0 + (z - 32.0) / 224.0 * 24.0).round();
     let ico = row_h - 8.0;
     let avail = ui.available_size();
@@ -1649,7 +1704,7 @@ fn list_view(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     // the headings: a click sorts by one, another click turns it round
     let (head, _) = ui.allocate_exact_size(vec2(avail.x, 26.0), Sense::hover());
     let mut x = head.left() + 6.0;
-    for (by, label, w, right) in [(SortBy::Name, tr("Name"), name_w + 12.0, false), (SortBy::Size, tr("Size"), size_w, true), (SortBy::Modified, if trash { tr("Deleted") } else if recent { tr("Opened") } else { tr("Modified") }, date_w, false), (SortBy::Type, if trash { tr("Was in") } else if mixed { "In" } else { tr("Type") }, type_w, false)] {
+    for (by, label, w, right) in [(SortBy::Name, tr("Name"), name_w + 12.0, false), (SortBy::Size, tr("Size"), size_w, true), (SortBy::Modified, if trash { tr("Deleted") } else if recent { tr("Opened") } else { tr("Modified") }, date_w, false), (SortBy::Type, if trash { tr("Was in") } else if mixed { tr("In") } else { tr("Type") }, type_w, false)] {
         if w <= 0.0 {
             continue;
         }
@@ -1801,6 +1856,15 @@ fn pane_ui(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     }
 }
 
+/// the top bar dragged where nothing is on it moves the window, as an app's own title bar does (#64)
+fn moves_window(ui: &Ui, r: &egui::Response) {
+    if r.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        ui.ctx().data_mut(|d| d.insert_temp(Id::unique("window-moved"), true));
+        ui.ctx().request_repaint();
+    }
+}
+
 /// the path as steps to click (a click beside them: type a path)
 fn path_bar(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId, rect: Rect) {
     let t = sh.theme.clone();
@@ -1859,7 +1923,8 @@ fn path_bar(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId, rect: Rect) {
         }
         return;
     }
-    let back = ui.interact(rect, Id::unique(("pathbar", id)), Sense::click());
+    let back = ui.interact(rect, Id::unique(("pathbar", id)), Sense::click_and_drag());
+    moves_window(ui, &back);
     // the steps: Home › Music › Album, or / › mnt › games
     let mut steps: Vec<(String, Option<PathBuf>)> = Vec::new();
     match &pane.place {
@@ -2169,12 +2234,12 @@ fn job_card(ui: &mut Ui, t: &Theme, j: &crate::ops::JobRef, more: bool, alone: b
         match f {
             Some(f) => {
                 // (it moves along smoothly, not in jumps)
-                let f = ui.ctx().animate_value_with_time(Id::unique(("job-bar", j.id)), f, 0.25);
+                let f = ui.ctx().ease_value(Id::unique(("job-bar", j.id)), f, 0.25);
                 p.rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * f).max(if f > 0.0 { bar.height() } else { 0.0 }), bar.height())), pill(t, 8.0), ink);
             }
             None => {
                 // (no telling how far: a piece that goes back and forth; still while it is paused)
-                let k = if paused { 0.5 } else { ((ui.input(|i| i.time) * 1.4).sin() * 0.5 + 0.5) as f32 };
+                let k = if paused { 0.5 } else { to_and_fro(ui) };
                 p.rect_filled(Rect::from_min_size(pos2(bar.left() + (bar.width() - 60.0) * k, bar.top()), vec2(60.0, bar.height())), pill(t, 8.0), ink);
             }
         }
@@ -2308,7 +2373,8 @@ fn tree_ui(ui: &mut Ui, sh: &mut Sh, id: PaneId, here: Option<&Path>, dir: &Path
     if names_all.is_empty() {
         names_all = places::folder_icons(dir);
     }
-    icon(ui, sh, &names_all, pic, Color32::WHITE);
+    let what = if dir == Path::new("/") { What::Computer } else { side_icons::of_folder(dir) };
+    side_icon(ui, sh, what, &names_all, pic, false);
     line(ui, pos2(pic.right() + 8.0, rect.center().y), name, 13.0, t.text, (rect.right() - pic.right() - 12.0).max(10.0), Align2::LEFT_CENTER);
     let on_arrow = resp.interact_pointer_pos().is_some_and(|p| p.x < arrow.right() + 2.0);
     if resp.clicked() {
@@ -2369,13 +2435,24 @@ fn tree_ui(ui: &mut Ui, sh: &mut Sh, id: PaneId, here: Option<&Path>, dir: &Path
             }
             None => {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-                egui::Spinner::new().size(12.0).color(t.dim).paint_at(ui, Rect::from_center_size(pos2(r.left() + 6.0 + (depth + 1) as f32 * 14.0 + 26.0, r.center().y), vec2(12.0, 12.0)));
+                spinner(ui, 12.0, t.dim, Rect::from_center_size(pos2(r.left() + 6.0 + (depth + 1) as f32 * 14.0 + 26.0, r.center().y), vec2(12.0, 12.0)));
             }
         }
     }
 }
 
-fn side_row(ui: &mut Ui, sh: &mut Sh, icons: &[String], name: &str, active: bool, dim: bool) -> Response {
+/// a side bar row's picture: the icon set's, or the style's own drawing in the words' colour (#73)
+fn side_icon(ui: &Ui, sh: &mut Sh, what: What, icons: &[String], pic: Rect, dim: bool) {
+    let px = (pic.width() * ui.ctx().pixels_per_point()).round() as u32;
+    match sh.icons.own_drawing(ui.ctx(), sh.settings.side_icons, what, px) {
+        Some(id) => {
+            ui.painter().image(id, pic, UV, if dim { sh.theme.dim } else { sh.theme.text });
+        }
+        None => icon(ui, sh, icons, pic, if dim { Color32::WHITE.gamma_multiply(0.5) } else { Color32::WHITE }),
+    }
+}
+
+fn side_row(ui: &mut Ui, sh: &mut Sh, what: What, icons: &[String], name: &str, active: bool, dim: bool) -> Response {
     let t = sh.theme.clone();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), SIDE_ROW), Sense::click());
     // (read out by its name, as a link)
@@ -2390,7 +2467,7 @@ fn side_row(ui: &mut Ui, sh: &mut Sh, icons: &[String], name: &str, active: bool
     }
     let rect = rect.translate(vec2(3.0 * over, 0.0));
     let pic = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(18.0, 18.0));
-    icon(ui, sh, icons, pic, if dim { Color32::WHITE.gamma_multiply(0.5) } else { Color32::WHITE });
+    side_icon(ui, sh, what, icons, pic, dim);
     line(ui, pos2(pic.right() + 10.0, rect.center().y), name, 13.5, if dim { t.dim } else { t.text }, rect.right() - pic.right() - 18.0, Align2::LEFT_CENTER);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -2534,7 +2611,7 @@ fn switch(ui: &mut Ui, t: &Theme, on: &mut bool, title: &str, about: &str, enabl
     if over > 0.0 {
         ui.painter().rect_filled(rect.expand2(vec2(8.0, 0.0)), round(t, 40.0), alpha(t.text, 0.05 * over));
     }
-    let k = ease(ui.ctx().animate_bool_with_time(resp.id.with("on"), *on, 0.18));
+    let k = ease(ui.ctx().ease_bool(resp.id.with("on"), *on, 0.18));
     let track = Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), vec2(42.0, 24.0));
     let off_fill = mix(t.bg, t.text, if t.dark { 0.18 } else { 0.22 });
     ui.painter().rect_filled(track, pill(t, 24.0), mix(off_fill, t.accent, k).gamma_multiply(dim));
@@ -2560,7 +2637,7 @@ fn segments(ui: &mut Ui, t: &Theme, id: Id, names: &[&str], now: usize) -> Optio
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     ui.painter().rect_filled(rect, round(t, h), mix(t.bg, t.text, 0.07));
     let seg = w / names.len() as f32;
-    let x = ui.ctx().animate_value_with_time(id.with("x"), now as f32 * seg, 0.2);
+    let x = ui.ctx().ease_value(id.with("x"), now as f32 * seg, 0.2);
     let pill = Rect::from_min_size(pos2(rect.left() + x, rect.top()), vec2(seg, h)).shrink(3.0);
     ui.painter().rect_filled(pill, round(t, pill.height()), alpha(t.accent, if t.dark { 0.34 } else { 0.24 }));
     let mut picked = None;
@@ -2573,7 +2650,51 @@ fn segments(ui: &mut Ui, t: &Theme, id: Id, names: &[&str], now: usize) -> Optio
         }
         let near = 1.0 - ((x - i as f32 * seg).abs() / seg).min(1.0);
         let c = mix(if resp.hovered() { t.text } else { t.dim }, t.text, near);
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, *n, FontId::proportional(13.0), c);
+        // (words too long for their part, in another language: smaller, then cut short (#63))
+        let room = seg - 12.0;
+        let mut g = ui.painter().layout_job(text_job(n, 13.0, c, f32::INFINITY, 1, false));
+        if g.size().x > room {
+            g = ui.painter().layout_job(text_job(n, (13.0 * room / g.size().x).max(11.0), c, room, 1, false));
+        }
+        ui.painter().galley(r.center() - g.size() / 2.0, g, c);
+    }
+    picked
+}
+
+/// the side bar's icon styles as cards, some of each one's icons on it: as many to a row as fit,
+/// so another style is one more card (#73)
+fn style_cards(ui: &mut Ui, t: &Theme, icons: &mut crate::icons::Icons, now: side_icons::Style) -> Option<side_icons::Style> {
+    let (gap, h) = (10.0, 70.0);
+    let w = ui.available_width();
+    let per = (((w + gap) / (190.0 + gap)).floor() as usize).clamp(1, side_icons::Style::ALL.len());
+    let cw = (w - gap * (per as f32 - 1.0)) / per as f32;
+    let mut picked = None;
+    for row in side_icons::Style::ALL.chunks(per) {
+        let (line_rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        for (i, st) in row.iter().enumerate() {
+            let r = Rect::from_min_size(line_rect.min + vec2(i as f32 * (cw + gap), 0.0), vec2(cw, h));
+            let resp = ui.interact(r, Id::unique(("side-style", st.key())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, *st == now, st.name()));
+            if resp.clicked() && *st != now {
+                picked = Some(*st);
+            }
+            let on = fade(ui, resp.id.with("on"), *st == now);
+            let over = fade(ui, resp.id.with("hover"), resp.hovered());
+            let cr = round(t, 40.0);
+            ui.painter().rect(r, cr, mix(mix(t.bg, t.text, 0.07 + 0.05 * over), t.accent, 0.22 * on), Stroke::new(1.5, alpha(t.accent, on)), StrokeKind::Inside);
+            let step = ((cw - 24.0) / side_icons::SAMPLE.len() as f32).min(30.0);
+            let left = r.center().x - step * side_icons::SAMPLE.len() as f32 / 2.0;
+            for (k, what) in side_icons::SAMPLE.iter().enumerate() {
+                let pic = Rect::from_center_size(pos2(left + (k as f32 + 0.5) * step, r.top() + 25.0), vec2(18.0, 18.0));
+                let px = (18.0 * ui.ctx().pixels_per_point()).round() as u32;
+                match icons.own_drawing(ui.ctx(), *st, *what, px) {
+                    Some(id) => { ui.painter().image(id, pic, UV, t.text); }
+                    None => if let Some(id) = icons.get_in(ui.ctx(), what.set_names(), px, None) { ui.painter().image(id, pic, UV, Color32::WHITE); },
+                }
+            }
+            let g = ui.painter().layout_job(text_job(st.name(), 13.0, mix(t.dim, t.text, on.max(over)), cw - 20.0, 1, false));
+            ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.bottom() - 12.0 - g.size().y), g, t.text);
+        }
     }
     picked
 }
@@ -2649,7 +2770,7 @@ fn titled(ui: &mut Ui, t: &Theme, title: &str, about: &str) {
 }
 
 /// Settings' pages, in the list at the left
-pub(crate) const SETTING_PAGES: [&str; 10] = [words!("Look"), words!("Icons"), words!("Panels"), words!("Files"), words!("Status bar"), words!("Toolbar"), words!("Converting"), words!("Drives"), words!("Menu items"), words!("Keys")];
+pub(crate) const SETTING_PAGES: [&str; 10] = [words!("Look"), words!("Icons"), words!("Panels"), words!("Files"), words!("Status bar"), words!("Toolbar"), words!("Conversion"), words!("Drives"), words!("Menu items"), words!("Keys")];
 
 /// Settings (the menu, Ctrl+,): a list of pages at the left, the one picked at the right
 fn settings_page(ui: &mut Ui, sh: &mut Sh) {
@@ -2671,14 +2792,14 @@ fn settings_page(ui: &mut Ui, sh: &mut Sh) {
                 if resp.clicked() {
                     page = i;
                 }
-                let k = ease(ui.ctx().animate_bool_with_time(resp.id.with("on"), i == page, 0.15));
+                let k = ease(ui.ctx().ease_bool(resp.id.with("on"), i == page, 0.15));
                 let over = fade(ui, resp.id.with("hover"), resp.hovered());
                 if k > 0.0 {
                     ui.painter().rect_filled(r, round(&t, 34.0), alpha(t.accent, (if t.dark { 0.30 } else { 0.20 }) * k));
                 } else if over > 0.0 {
                     ui.painter().rect_filled(r, round(&t, 34.0), alpha(t.text, 0.06 * over));
                 }
-                ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, tr(name), FontId::proportional(13.5), mix(t.dim, t.text, k.max(over * 0.6)));
+                line(ui, pos2(r.left() + 14.0, r.center().y), tr(name), 13.5, mix(t.dim, t.text, k.max(over * 0.6)), r.width() - 24.0, Align2::LEFT_CENTER);
             }
         });
         ui.add_space(10.0);
@@ -2786,6 +2907,13 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
                 ui.add_space(2.0);
                 ui.label(egui::RichText::new(tr("A colour you give a file (right-click → Highlight) is used for it either way.")).size(12.0).color(t.dim));
             });
+            section(ui, &t, tr("Side bar icons"), |ui| {
+                titled(ui, &t, tr("Style"), tr("Original: your icon set's own pictures. Lines: simple drawings in the colour of the text"));
+                if let Some(st) = style_cards(ui, &t, &mut sh.icons, s.side_icons) {
+                    s.side_icons = st;
+                    acts.push(Action::Save);
+                }
+            });
             section(ui, &t, tr("Icon set"), |ui| {
                 labelled(ui, tr("Icons from"), |ui| {
                     ui.label(egui::RichText::new(&sh.icons.theme).color(t.dim));
@@ -2882,6 +3010,11 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
             });
         }
         "Toolbar" => {
+            section(ui, &t, tr("Window"), |ui| {
+                if switch(ui, &t, &mut s.close_button, tr("Close button"), tr("An X at the far right of the toolbar that closes the window"), true) {
+                    acts.push(Action::Save);
+                }
+            });
             section(ui, &t, tr("Buttons"), |ui| {
                 ui.label(egui::RichText::new(tr("The buttons beside the path (going places at the left, the rest at the right). The arrows change their order.")).size(12.0).color(t.dim));
                 let mut order: Vec<&str> = s.tools.iter().filter_map(|x| crate::settings::TOOLS.iter().find(|(k, _)| k == x).map(|(k, _)| *k)).collect();
@@ -2927,7 +3060,7 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
                 }
             });
         }
-        "Converting" => {
+        "Conversion" => {
             section(ui, &t, tr("Converting files"), |ui| {
                 titled(ui, &t, tr("Quality"), tr("Pictures, sound and videos converted from the right-click menu"));
                 if let Some(q) = segments(ui, &t, Id::unique("set-quality"), &[tr("Smaller files"), tr("Balanced"), tr("Best")], s.quality as usize) {
@@ -3099,7 +3232,7 @@ fn keys_editor(ui: &mut Ui, t: &Theme, s: &mut crate::settings::Settings, record
     let clashes = crate::keys::clashes(&s.keys);
     for (keys, a, b) in &clashes {
         let says = |n: &'static str| -> &'static str { crate::keys::COMMANDS.iter().find(|c| c.0 == n).map(|c| tr(c.1)).unwrap_or(n) };
-        ui.label(egui::RichText::new(trf("{} is for both “{}” and “{}”: the first one gets it", &[&keys, &(says(a)), &(says(b))])).size(12.0).color(t.error));
+        ui.label(egui::RichText::new(trf("{} is for both “{}” and “{}”: the first one gets it", &[&(crate::keys::said(keys)), &(says(a)), &(says(b))])).size(12.0).color(t.error));
     }
     egui::Grid::new("keys").num_columns(2).spacing([14.0, 3.0]).striped(true).show(ui, |ui| {
         for (name, says, _) in crate::keys::COMMANDS {
@@ -3107,7 +3240,7 @@ fn keys_editor(ui: &mut Ui, t: &Theme, s: &mut crate::settings::Settings, record
             let now = crate::keys::keys_text(&s.keys, name);
             let on = *recording == Some(*name);
             ui.horizontal(|ui| {
-                let label = if on { tr("Press the keys…").to_string() } else if now.is_empty() { tr("(none)").to_string() } else { now.clone() };
+                let label = if on { tr("Press the keys…").to_string() } else if now.is_empty() { tr("(none)").to_string() } else { crate::keys::said(&now) };
                 if ui.add(egui::Button::new(egui::RichText::new(label).monospace().size(12.0)).selected(on).min_size(vec2(170.0, 0.0))).clicked() {
                     *recording = if on { None } else { Some(*name) };
                 }
@@ -3277,7 +3410,7 @@ impl App {
                     ui.add_space(8.0);
                 }
                 let on = here.as_ref() == Some(&s.place);
-                let resp = side_row(ui, sh, &s.icons, &s.name, on, false);
+                let resp = side_row(ui, sh, side_icons::of_place(&s.place), &s.icons, &s.name, on, false);
                 if on {
                     here_row = Some(resp.rect);
                 }
@@ -3330,10 +3463,12 @@ impl App {
             // (starred things, once there are any)
             if !sh.stars.is_empty() {
                 let on = here == Some(Place::Starred);
-                let resp = side_row(ui, sh, &[], tr("Starred"), on, false);
+                let resp = side_row(ui, sh, What::Starred, &[], tr("Starred"), on, false);
                 // (a star drawn: icon sets seldom have one)
-                let lean = tween(ui.ctx(), resp.id.with("hover"), (resp.hovered() && !on) as u8 as f32, 0.16, OUT_CUBIC);
-                star_shape(ui.painter(), pos2(resp.rect.left() + 20.0 + 3.0 * lean, resp.rect.center().y), 8.0, sh.theme.text, Color32::TRANSPARENT);
+                if sh.settings.side_icons == side_icons::Style::Set {
+                    let lean = tween(ui.ctx(), resp.id.with("hover"), (resp.hovered() && !on) as u8 as f32, 0.16, OUT_CUBIC);
+                    star_shape(ui.painter(), pos2(resp.rect.left() + 20.0 + 3.0 * lean, resp.rect.center().y), 8.0, sh.theme.text, Color32::TRANSPARENT);
+                }
                 if on {
                     here_row = Some(resp.rect);
                 }
@@ -3351,7 +3486,7 @@ impl App {
             // (the collection, once there is something in it)
             if !sh.collected.is_empty() {
                 let on = here == Some(Place::Collection);
-                let resp = side_row(ui, sh, &names(&["folder-documents", "folder-open", "folder"]), &trf("Collection ({})", &[&(sh.collected.len())]), on, false);
+                let resp = side_row(ui, sh, What::Collection, &names(&["folder-documents", "folder-open", "folder"]), &trf("Collection ({})", &[&(sh.collected.len())]), on, false);
                 if on {
                     here_row = Some(resp.rect);
                 }
@@ -3390,7 +3525,7 @@ impl App {
                     });
                 }
                 for (i, x) in sh.searches.clone().iter().enumerate() {
-                    let resp = side_row(ui, sh, &names(&["edit-find", "system-search", "folder-saved-search"]), &x.name, false, !x.dir.is_dir());
+                    let resp = side_row(ui, sh, What::Search, &names(&["edit-find", "system-search", "folder-saved-search"]), &x.name, false, !x.dir.is_dir());
                     let resp = resp.on_hover_text(trf(if x.below { "{} in {} and the folders inside" } else { "{} in {}" }, &[&(crate::search::describe(&x.text, &x.filters)), &(util::tilde(&x.dir))]));
                     if resp.clicked() {
                         sh.act(Action::RunSearch(id, i));
@@ -3436,17 +3571,17 @@ impl App {
                 });
             }
             for d in sh.drives.clone() {
-                let icons = if d.device.starts_with("mtp:") {
-                    names(&["phone", "smartphone", "multimedia-player", "drive-removable-media"])
+                let (what, icons) = if d.device.starts_with("mtp:") {
+                    (What::Phone, names(&["phone", "smartphone", "multimedia-player", "drive-removable-media"]))
                 } else if d.device.starts_with("ptp:") {
-                    names(&["camera-photo", "camera", "drive-removable-media"])
+                    (What::Camera, names(&["camera-photo", "camera", "drive-removable-media"]))
                 } else if d.removable {
-                    names(&["drive-removable-media", "media-removable", "drive-harddisk"])
+                    (What::Stick, names(&["drive-removable-media", "media-removable", "drive-harddisk"]))
                 } else {
-                    names(&["drive-harddisk", "drive-harddisk-system", "folder"])
+                    (What::Drive, names(&["drive-harddisk", "drive-harddisk-system", "folder"]))
                 };
                 let active = d.mount.as_ref().is_some_and(|m| here.as_ref().and_then(|h| h.dir()).is_some_and(|h| if m == Path::new("/") { !sh.spots.iter().chain(sh.bookmarks.iter()).any(|s| s.place.dir().is_some_and(|x| h.starts_with(x))) && !sh.drives.iter().any(|o| o.mount.as_ref().is_some_and(|om| om != m && h.starts_with(om))) } else { h.starts_with(m) }));
-                let resp = side_row(ui, sh, &icons, &d.name, active, d.mount.is_none());
+                let resp = side_row(ui, sh, what, &icons, &d.name, active, d.mount.is_none());
                 if active {
                     here_row = Some(resp.rect);
                 }
@@ -3457,7 +3592,7 @@ impl App {
                 let mut ejected = false;
                 let busy = !d.device.is_empty() && sh.drive_busy.as_deref() == Some(d.device.as_str());
                 if busy {
-                    egui::Spinner::new().size(14.0).color(sh.theme.dim).paint_at(ui, Rect::from_center_size(eject.center(), vec2(14.0, 14.0)));
+                    spinner(ui, 14.0, sh.theme.dim, Rect::from_center_size(eject.center(), vec2(14.0, 14.0)));
                 }
                 let shown = fade(ui, resp.id.with("eject"), can_eject && resp.hovered() && !busy);
                 if shown > 0.0 {
@@ -3503,14 +3638,14 @@ impl App {
             });
             for sv in sh.servers.clone() {
                 let active = sv.mount.as_ref().is_some_and(|m| here.as_ref().and_then(|h| h.dir()).is_some_and(|h| h.starts_with(m)));
-                let resp = side_row(ui, sh, &names(&["folder-remote", "network-server", "network-workgroup", "folder"]), &sv.name, active, sv.mount.is_none());
+                let resp = side_row(ui, sh, What::Server, &names(&["folder-remote", "network-server", "network-workgroup", "folder"]), &sv.name, active, sv.mount.is_none());
                 if active {
                     here_row = Some(resp.rect);
                 }
                 let busy = sh.net_busy.as_deref() == Some(sv.url.as_str());
                 let eject = Rect::from_center_size(pos2(resp.rect.right() - 16.0, resp.rect.center().y), vec2(24.0, 24.0));
                 if busy {
-                    egui::Spinner::new().size(14.0).color(sh.theme.dim).paint_at(ui, Rect::from_center_size(eject.center(), vec2(14.0, 14.0)));
+                    spinner(ui, 14.0, sh.theme.dim, Rect::from_center_size(eject.center(), vec2(14.0, 14.0)));
                 }
                 let mut ejected = false;
                 let shown = fade(ui, resp.id.with("eject"), sv.mount.is_some() && resp.hovered() && !busy);
@@ -3556,12 +3691,12 @@ impl App {
                     }
                 });
             }
-            let add = side_row(ui, sh, &names(&["network-server", "folder-remote", "network-workgroup", "folder"]), tr("Connect…"), false, true);
+            let add = side_row(ui, sh, What::Connect, &names(&["network-server", "folder-remote", "network-workgroup", "folder"]), tr("Connect…"), false, true);
             if add.clicked() {
                 sh.act(Action::ConnectAsk(String::new()));
             }
             add.on_hover_text(tr("Connect to a server: SFTP (SSH), SMB, FTP or WebDAV"));
-            let near = side_row(ui, sh, &names(&["network-workgroup", "network-wired", "network-server", "folder"]), tr("On the network…"), false, true);
+            let near = side_row(ui, sh, What::Nearby, &names(&["network-workgroup", "network-wired", "network-server", "folder"]), tr("On the network…"), false, true);
             if near.clicked() {
                 sh.act(Action::NearbyAsk);
             }
@@ -3569,7 +3704,7 @@ impl App {
             // Recent: at the bottom
             ui.add_space(10.0);
             let on = here == Some(Place::Recent);
-            let resp = side_row(ui, sh, &names(&["document-open-recent", "folder-recent", "appointment-recent", "folder"]), tr("Recent"), on, false);
+            let resp = side_row(ui, sh, What::Recent, &names(&["document-open-recent", "folder-recent", "appointment-recent", "folder"]), tr("Recent"), on, false);
             if on {
                 here_row = Some(resp.rect);
             }
@@ -3595,6 +3730,8 @@ impl App {
         let compare = self.tabs[self.tab].compare.as_ref().map_or((false, false), |c| (true, c.inside));
         let (tabs, sh) = (&mut self.tabs, &mut self.sh);
         let pane = &mut tabs[id.0].panes[id.1];
+        let empty = ui.interact(rect, Id::unique(("top-bar", id)), Sense::drag());
+        moves_window(ui, &empty);
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 8.0))).layout(Layout::left_to_right(Align::Center)));
         let ui = &mut child;
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -3636,7 +3773,7 @@ impl App {
         }
         ui.add_space(6.0);
         let can_deep = pane.place.dir().is_some();
-        let right_n = tools.iter().filter(|t| !nav(t)).count() + 1;
+        let right_n = tools.iter().filter(|t| !nav(t)).count() + 1 + sh.settings.close_button as usize;
         let right_w = right_n as f32 * 32.0 + if pane.filtering { 176.0 + 32.0 + if can_deep { 32.0 } else { 0.0 } } else { 0.0 } + 6.0;
         let path_w = (ui.available_width() - right_w).max(80.0);
         let (pr, _) = ui.allocate_exact_size(vec2(path_w, 30.0), Sense::hover());
@@ -3847,6 +3984,10 @@ impl App {
                 ui.close();
             }
         });
+        // (the X, for windows without a title bar: only when asked for (#75))
+        if sh.settings.close_button && glyph(ui, sh, &["window-close-symbolic", "window-close"], &tip(sh, tr("Close the window"), "quit"), true, false).clicked() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     fn tab_bar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -4539,12 +4680,12 @@ impl App {
             match j.fraction() {
                 Some(f) => {
                     // (it moves along smoothly, not in jumps)
-                    let f = ui.ctx().animate_value_with_time(Id::unique(("job", j.title.as_str())), f, 0.3);
+                    let f = ui.ctx().ease_value(Id::unique(("job", j.title.as_str())), f, 0.3);
                     ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * f, bar.height())), t.small(3.0), t.accent);
                 }
                 None => {
                     // (no telling how far: a piece that goes back and forth)
-                    let k = ((ui.input(|i| i.time) * 1.4).sin() * 0.5 + 0.5) as f32;
+                    let k = to_and_fro(ui);
                     ui.painter().rect_filled(Rect::from_min_size(pos2(bar.left() + (bar.width() - 30.0) * k, bar.top()), vec2(30.0, bar.height())), t.small(3.0), t.accent);
                 }
             }
@@ -4622,7 +4763,7 @@ impl App {
                 row(tr("Type"), if e.is_dir { tr("Folder").into() } else { mime::db().describe(&e.mime, &e.name) });
                 row(tr("Size"), if e.is_dir { e.count.map(|c| trf("{} things", &[&c])).unwrap_or_default() } else { util::size_text(e.size) });
                 row(tr("Modified"), util::time_text(e.mtime));
-                row("In", e.origin.as_ref().and_then(|o| o.parent()).or(e.path.parent()).map(util::tilde).unwrap_or_default());
+                row(tr("In"), e.origin.as_ref().and_then(|o| o.parent()).or(e.path.parent()).map(util::tilde).unwrap_or_default());
             }
             None => {
                 ui.add_space(30.0);
@@ -4992,7 +5133,7 @@ impl App {
                             let mut rows: Vec<(&str, String)> = Vec::new();
                             if let [one] = e.as_slice() {
                                 rows.push((tr("Type"), if one.is_dir { tr("Folder").into() } else { mime::db().describe(&one.mime, &one.name) }));
-                                rows.push(("In", one.origin.as_ref().and_then(|o| o.parent()).or(one.path.parent()).map(util::tilde).unwrap_or_default()));
+                                rows.push((tr("In"), one.origin.as_ref().and_then(|o| o.parent()).or(one.path.parent()).map(util::tilde).unwrap_or_default()));
                                 if one.link {
                                     rows.push((tr("Link to"), std::fs::read_link(&one.path).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()));
                                 }
@@ -5093,7 +5234,7 @@ impl App {
                         None => {
                             let doing = hunt.doing.lock().unwrap().clone();
                             ui.horizontal(|ui| {
-                                ui.add(egui::Spinner::new().size(14.0).color(t.dim));
+                                spinner_here(ui, 14.0, t.dim);
                                 ui.label(egui::RichText::new(trf("{}… ({} files)", &[&doing, &(hunt.seen.load(Ordering::Relaxed))])).color(t.dim));
                             });
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
@@ -5175,7 +5316,7 @@ impl App {
                         None => {
                             ui.label(egui::RichText::new(trf("What fills “{}”", &[&dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string())])).size(15.0));
                             ui.horizontal(|ui| {
-                                ui.add(egui::Spinner::new().size(14.0).color(t.dim));
+                                spinner_here(ui, 14.0, t.dim);
                                 ui.label(egui::RichText::new(trf("Measuring… ({} things)", &[&(survey.seen.load(Ordering::Relaxed))])).color(t.dim));
                             });
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
@@ -5506,7 +5647,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let ok = missing.is_none() && !clean.is_empty() && !*busy;
                         if *busy {
-                            ui.spinner();
+                            loading(ui);
                         }
                         if ui.add_enabled(ok, egui::Button::new(if *shared { tr("Save") } else { tr("Share it") })).clicked() {
                             act = Some(Action::Share(share.clone()));
@@ -5525,7 +5666,7 @@ impl App {
                         ui.label(egui::RichText::new(m).color(t.error));
                     } else if rx.is_some() {
                         ui.horizontal(|ui| {
-                            ui.spinner();
+                            loading(ui);
                             ui.label(egui::RichText::new(tr("Looking…")).color(t.dim));
                         });
                     } else if let Some(e) = error {
@@ -5931,7 +6072,7 @@ impl App {
                             act = Some(Action::Connect { url: c.url.trim().to_string(), password: std::mem::take(&mut c.password), keep: c.keep });
                         }
                         if c.busy {
-                            ui.spinner();
+                            loading(ui);
                         }
                         if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
@@ -5940,7 +6081,7 @@ impl App {
                     if let Some(Err(e)) = &parsed {
                         // (the share an SMB address still needs said at once: picked from Nearby,
                         // Connect stayed grey with no word why (#733))
-                        if c.error.is_none() && (!addr.has_focus() || e.contains("shared folder")) {
+                        if c.error.is_none() && (!addr.has_focus() || e == tr("An SMB address names a shared folder too: smb://server/share")) {
                             ui.label(egui::RichText::new(e).size(12.0).color(t.dim));
                         }
                     }
@@ -6138,12 +6279,12 @@ impl App {
         let (text, error, undo) = (toast.text.clone(), toast.error, toast.undo && !self.sh.undo.is_empty());
         let now = ctx.input(|i| i.time);
         let come = since(ctx, toast.at, 0.22);
-        let go = ease(((toast.until - now) as f32 / 0.25).clamp(0.0, 1.0));
+        let go = if still(ctx) { 1.0 } else { ease(((toast.until - now) as f32 / 0.25).clamp(0.0, 1.0)) };
         let k = come.min(go);
         if go < 1.0 {
             ctx.request_repaint();
         } else {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64((toast.until - 0.25 - now).max(0.0)));
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((toast.until - if still(ctx) { 0.0 } else { 0.25 } - now).max(0.0)));
         }
         let mut act = None;
         let mut close = false;
@@ -6261,7 +6402,7 @@ impl App {
             let big_icon = |ui: &mut Ui, sh: &mut Sh, at: Rect| paint_picture(ui, sh, &e, at, false);
             match &pv.shown {
                 crate::preview::Shown::Loading => {
-                    egui::Spinner::new().size(28.0).color(t.dim).paint_at(ui2, Rect::from_center_size(body.center(), vec2(28.0, 28.0)));
+                    spinner(ui2, 28.0, t.dim, Rect::from_center_size(body.center(), vec2(28.0, 28.0)));
                 }
                 crate::preview::Shown::Picture { tex, natural, .. } => {
                     let natural = natural.max(vec2(1.0, 1.0));
@@ -6522,6 +6663,13 @@ impl eframe::App for Window {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // (the button let go after a window's drag goes to the desktop, not here: said here too, or
+        // the next press was taken for the same one and did nothing (#64))
+        if ctx.data_mut(|d| d.remove_temp::<bool>(Id::unique("window-moved"))).is_some() {
+            let pos = ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default();
+            raw.events.insert(0, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        }
+        wheel_at_once(ctx, raw);
         self.0.raw_input(ctx, raw);
     }
 

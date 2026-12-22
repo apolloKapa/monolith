@@ -110,7 +110,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     let ha = crate::typed::hint(tid, st.query.is_empty());
     if ha > 0.01 { p.text_k(&mut pm, "Search apps", tx * s, (fy + fh / 2.0) * s, 13.5 * s, crate::typed::faded(sub, ha), 0); }
     // (the caret, blinking, and still while it moves; and a × to clear what's typed)
-    if crate::typed::moving() || (st.opened.elapsed().as_millis() / 530) % 2 == 0 { Painter::pill(&mut pm, (end + 2.0 * (1.0 - ha)) * s, (fy + 11.0) * s, 2.0 * s, (fh - 22.0) * s, 1.0 * s, accent); }
+    if crate::typed::moving() || crate::draw::still() || (st.opened.elapsed().as_millis() / 530) % 2 == 0 { Painter::pill(&mut pm, (end + 2.0 * (1.0 - ha)) * s, (fy + 11.0) * s, 2.0 * s, (fh - 22.0) * s, 1.0 * s, accent); }
     if !st.query.is_empty() {
         glyph_f(p, &mut pm, "close", fx + fw - 20.0, fy + fh / 2.0, 17.0, sub, s, false);
         hits.push((fx + fw - 38.0, fy, 38.0, fh, Hit::Clear));

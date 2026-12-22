@@ -28,8 +28,6 @@ for _p in gsed gnugrep findutils gawk sndio drm-kmod mesa-dri xwayland; do [[ -v
 FBSD_MAP["font-dejavu"]="dejavu"
 unset _p
 
-pm_supports_os() { [ "$(uname -s)" = FreeBSD ]; }
-
 # where the links to the GNU tools go (the monolith command looks there too). Not inside
 # ~/.local/share/monolith: the installer empties that folder when it copies the shell in
 FBSD_GNUBIN="${XDG_DATA_HOME:-$HOME/.local/share}/monolith-gnubin"

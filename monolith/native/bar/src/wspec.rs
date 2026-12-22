@@ -292,10 +292,18 @@ fn options_raw(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     }
     if t == "clock" || (t == "media" && id == "controls") { v.extend([col("mainColor", "Main colour"), col("accentColor", "Accent colour")]); }
     if matches!(t, "cpu" | "ram" | "temp" | "disk" | "battery") && id == "circle" { v.extend([tg("sineWave", "Wavy ring", true), sl("lineThickness", "Line thickness", 8.0, 3.0, 16.0, 1.0)]); }
-    if t == "media" && id == "simpleLyrics" { v.push(ch("lyricsStyle", "How lines come in", "scroll", &[("scroll", "Scroll"), ("pop", "Pop"), ("slide", "Slide"), ("words", "Word by word"), ("typewriter", "Typed")])); }
+    if t == "media" && id == "simpleLyrics" { v.push(dd("lyricsStyle", "How lines come in", "scroll", &[("scroll", "Scroll"), ("pop", "Pop"), ("slide", "Slide"), ("words", "Word by word"), ("typewriter", "Typed"), ("mask", "Mask")])); }
+    let masked = t == "media" && id == "simpleLyrics" && opts["lyricsStyle"].as_str() == Some("mask");
+    // (a translation under each line: where the words go is said right under its switch)
+    if masked {
+        let note = if crate::lyrtrans::local(&crate::settings::current()) { "Into (by Ollama, on this PC)" } else { "Into (the words go to Google's translator)" };
+        v.extend([tg("lyricsTranslate", "Translation under each line", false),
+            ddv("lyricsTranslateTo", note, "", std::iter::once((String::new(), "The shell's language".to_string())).chain(crate::translate::TO.iter().map(|l| (l.0.to_string(), l.1.to_string()))).collect()),
+            tg("lyricsVignette", "Soft shade behind the words", false)]);
+    }
     if t == "media" && matches!(id, "lyrics" | "simpleLyrics" | "karaoke") {
         if id != "karaoke" { v.push(sl("lyricsLines", "Lines before and after", if id == "lyrics" { 2.0 } else { 1.0 }, 0.0, 4.0, 1.0)); }
-        v.extend([ch("lyricsAlignment", "Alignment", if id == "karaoke" { "center" } else { "left" }, &[("left", "Left"), ("center", "Centre"), ("right", "Right")]),
+        v.extend([ch("lyricsAlignment", "Alignment", if id == "karaoke" || masked { "center" } else { "left" }, &[("left", "Left"), ("center", "Centre"), ("right", "Right")]),
             tg("showNoLyrics", "Say when there are no lyrics", true),
             col("lyricsColor", "Lyrics colour"), col("lyricsSungColor", "Colour of the line being sung"),
             sl("lyricsOffset", "Timing: later (+) or earlier (−), seconds", 0.0, -3.0, 3.0, 0.1),

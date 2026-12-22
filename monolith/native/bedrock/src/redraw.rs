@@ -15,6 +15,14 @@ pub const IDLE_POLL: Duration = Duration::from_millis(200);
 /// something may look different now: a client's request, input, an IPC command
 pub fn dirty() {
     DIRTY.store(true, Ordering::Relaxed);
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+}
+
+static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// how often that was said so far: the same number again, and nothing was since (share.rs)
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::Relaxed)
 }
 
 /// whether anything said so since the last ask

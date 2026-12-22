@@ -27,6 +27,7 @@ pub struct App {
 fn parse(id: &str, text: &str) -> Option<App> {
     let mut inside = false;
     let (mut name, mut exec, mut icon, mut mimes, mut dir) = (None, None, String::new(), Vec::new(), None);
+    let mut own = None;
     let (mut terminal, mut hidden, mut nodisplay, mut is_app) = (false, false, false, false);
     for l in text.lines() {
         let l = l.trim();
@@ -41,6 +42,8 @@ fn parse(id: &str, text: &str) -> Option<App> {
         let (k, v) = (k.trim(), v.trim());
         match k {
             "Name" => name = Some(v.to_string()),
+            // (its name in the language spoken, when it has one: "Name[es]=Visor de imágenes")
+            _ if own.is_none() && !v.is_empty() && k.strip_prefix("Name[").and_then(|x| x.strip_suffix(']')).is_some_and(crate::i18n::speaks) => own = Some(v.to_string()),
             "Exec" => exec = Some(v.to_string()),
             "Icon" => icon = v.to_string(),
             "Path" if !v.is_empty() => dir = Some(PathBuf::from(v)), // (not words)
@@ -55,7 +58,7 @@ fn parse(id: &str, text: &str) -> Option<App> {
     if !is_app || hidden {
         return None;
     }
-    Some(App { id: id.to_string(), name: name?, exec: exec?, icon, terminal, mimes, shown: !nodisplay, location: PathBuf::new(), dir })
+    Some(App { id: id.to_string(), name: own.or(name)?, exec: exec?, icon, terminal, mimes, shown: !nodisplay, location: PathBuf::new(), dir })
 }
 
 /// every app installed (yours shadow the system's of the same name). Read again when an app is
@@ -281,7 +284,7 @@ fn exec_argv_of(exec: &str, files: &[PathBuf], app: Option<&App>) -> Vec<String>
 
 /// the terminal to use, as words: Monolith's (Settings → Search), $TERMINAL, else one that is installed
 pub fn terminal_argv() -> Vec<String> {
-    let monolith = std::fs::read_to_string(util::config_dir().join("monolith/next.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|j| j["search"]["terminal"].as_str().map(String::from)).filter(|s| !s.trim().is_empty());
+    let monolith = std::fs::read_to_string(util::monolith_settings()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|j| j["search"]["terminal"].as_str().map(String::from)).filter(|s| !s.trim().is_empty());
     let named = monolith.or_else(|| std::env::var("TERMINAL").ok().filter(|s| !s.trim().is_empty()));
     if let Some(v) = named.map(|t| exec_argv(&t, &[])).filter(|v| v.first().is_some_and(|c| util::has(c))) {
         // (words after the program are how it runs a command: "kitty -e"; not wanted for a bare terminal)
@@ -528,6 +531,8 @@ mod tests {
         let a = parse("x.desktop", "[Desktop Entry]\nType=Application\nName=Viewer\nExec=viewer %f\nIcon=viewer\nMimeType=image/png;image/jpeg;\n[Desktop Action New]\nName=Other\nExec=other\n").unwrap();
         assert_eq!((a.name.as_str(), a.exec.as_str()), ("Viewer", "viewer %f"));
         assert_eq!(a.mimes, ["image/png", "image/jpeg"]);
+        // (its names in other languages aren't used when English is spoken, as in the tests)
+        assert_eq!(parse("x.desktop", "[Desktop Entry]\nType=Application\nName[es]=Visor\nName=Viewer\nExec=x\n").unwrap().name, "Viewer");
         assert!(parse("x.desktop", "[Desktop Entry]\nType=Application\nName=Gone\nExec=x\nHidden=true\n").is_none());
         assert!(parse("x.desktop", "[Desktop Entry]\nType=Link\nName=L\nURL=x\n").is_none());
     }

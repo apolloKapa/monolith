@@ -340,28 +340,28 @@ fn problems_os(paths: &[PathBuf], new: &[OsString]) -> Vec<Option<String>> {
         .map(|((p, n), t)| {
             let text = n.to_string_lossy();
             if text.trim().is_empty() {
-                return Some("no name".into());
+                return Some(tr("no name").into());
             }
             if text.contains('/') || n == "." || n == ".." {
-                return Some("can't have /".into());
+                return Some(tr("can't have /").into());
             }
             if n.len() > 255 {
-                return Some("too long".into());
+                return Some(tr("too long").into());
             }
             let t = t.as_ref()?;
             if t != p && n.to_str().is_some_and(|n| n.contains('\u{fffd}')) && p.file_name().is_some_and(|o| o.to_str().is_none()) {
-                return Some("its name has letters that can't be read: rename it on its own".into());
+                return Some(tr("its name has letters that can't be read: rename it on its own").into());
             }
             // (its folder goes by another name first, and it wasn't found after that (#791))
             if t != p && p.ancestors().skip(1).any(|a| moving.contains(a)) {
-                return Some("its folder is renamed too: do that one first".into());
+                return Some(tr("its folder is renamed too: do that one first").into());
             }
             if twice.contains(t) {
-                return Some("two get this name".into());
+                return Some(tr("two get this name").into());
             }
             // (taken by something not being renamed: one of these moving away frees its name)
             if t != p && !renamed.contains(t) && std::fs::symlink_metadata(t).is_ok() {
-                return Some("taken".into());
+                return Some(tr("taken").into());
             }
             None
         })

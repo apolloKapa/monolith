@@ -3,6 +3,10 @@
 //! runs `monolith share-pick`, which writes the choices to a folder (`list`, one per line as the
 //! portal gave them, and `N.png` a picture of each screen) and asks the shell to show this; the
 //! line picked goes back in `answer` (empty: nothing shared).
+//!
+//! The same window asks about an app's global shortcuts on Bedrock (#66): its folder has `shortcuts`
+//! instead of `list`, written by Bedrock (native/bedrock/src/shortcuts.rs), which also reads the new
+//! keys for one: nothing typed here is seen by the app.
 
 use tiny_skia::{Color, Pixmap, PixmapMut, PixmapPaint, Transform};
 
@@ -27,6 +31,8 @@ pub struct Item {
     pub kind: Kind,
     pub name: String,
     pub sub: String,
+    /// a window's own name for sharing (the portal gives it in brackets), two of one title told apart
+    ident: String,
     pub pic: Option<Pixmap>,
     /// a screen's place in the layout (logical x, y, width, height), as the compositor has it
     pub at: Option<(i32, i32, i32, i32)>,
@@ -51,7 +57,68 @@ pub struct State {
     /// when the asking command stops waiting (`monolith share-pick` waits 2 minutes, then takes its
     /// folder away): a pick after it went nowhere, unsaid (#747)
     until: std::time::Instant,
+    /// the windows' pictures and apps, as they come (asked for on a thread)
+    coming: Option<std::sync::mpsc::Receiver<(usize, String, Option<Pixmap>)>>,
+    /// an app's shortcuts to say yes to, instead of something to share
+    keys: Option<Keys>,
 }
+
+/// an app's shortcuts being asked about
+struct Keys {
+    app: String,
+    token: String,
+    rows: Vec<Key>,
+    /// the row whose new keys are waited for
+    recording: Option<usize>,
+    opened: std::time::Instant,
+    /// the file as it was last read, and until when it's looked at again (something was asked)
+    text: String,
+    read: std::time::Instant,
+    look_until: std::time::Instant,
+}
+
+#[derive(Clone, Default)]
+struct Key { about: String, keys: String, note: String, note_keys: String, note_app: String }
+
+/// (a row's own buttons, told apart by their number: the keys, then taking them away)
+const ROW_KEYS: usize = 100;
+const ROW_CLEAR: usize = 1100;
+
+impl Keys {
+    fn read(&mut self, dir: &std::path::Path) {
+        self.read = std::time::Instant::now();
+        let Ok(t) = std::fs::read_to_string(dir.join("shortcuts")) else { return };
+        if t == self.text { return; }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) else { return };
+        let word = |x: &serde_json::Value| x.as_str().unwrap_or("").to_string();
+        if self.text.is_empty() { self.app = app_name(&word(&v["app"])); }
+        self.token = word(&v["token"]);
+        self.recording = v["recording"].as_u64().map(|i| i as usize);
+        self.rows = v["items"].as_array().into_iter().flatten().map(|i| Key { about: word(&i["about"]), keys: word(&i["keys"]), note: word(&i["note"]), note_keys: word(&i["note_keys"]), note_app: app_name(&word(&i["note_app"])) }).collect();
+        self.text = t;
+    }
+    fn ask(&mut self, what: &'static str, mut fields: serde_json::Value) {
+        fields["token"] = self.token.clone().into();
+        self.look_until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        crate::umbriel::app_shortcuts(what, fields);
+    }
+    /// (not at once: a click or Enter meant for what was there before isn't a yes)
+    fn ready(&self) -> bool { self.opened.elapsed() >= std::time::Duration::from_millis(600) }
+}
+
+/// an app's name as the launcher has it, by the id it goes by (its desktop file's, exactly); else the id
+fn app_name(id: &str) -> String {
+    let named = || {
+        let (stem, f) = crate::launcher::desktop_file(id)?;
+        if !stem.eq_ignore_ascii_case(id) { return None; }
+        let t = std::fs::read_to_string(f).ok()?;
+        t.lines().skip_while(|l| l.trim() != "[Desktop Entry]").skip(1).take_while(|l| !l.starts_with('[')).find_map(|l| l.strip_prefix("Name=")).map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
+    };
+    named().unwrap_or_else(|| id.to_string())
+}
+
+/// whether the last window asked about shortcuts (what gone_note says)
+static ABOUT_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// how long the asking command waits (bin/monolith share-pick: 1200 × 0.1 s), a little less
 const WAIT: std::time::Duration = std::time::Duration::from_secs(115);
@@ -93,13 +160,55 @@ impl State {
                     for px in p.data_mut().chunks_exact_mut(4) { px.swap(0, 2); }
                     p
                 });
-                Some(Item { line: l.to_string(), kind, name, sub, pic, at: None })
+                let (sub, ident) = if kind == Kind::Window { (String::new(), sub) } else { (sub, String::new()) };
+                Some(Item { line: l.to_string(), kind, name, sub, ident, pic, at: None })
             })
             .collect::<Vec<_>>();
-        let mut st = State { dir: dir.to_path_buf(), items, tab: 0, chosen: None, main: None, hover: None, last_click: None, answered: false, mo: Motion::default(), scroll: 0.0, max_scroll: 0.0, until: std::time::Instant::now() + WAIT };
+        let now = std::time::Instant::now();
+        let keys = dir.join("shortcuts").exists().then(|| {
+            let mut k = Keys { app: String::new(), token: String::new(), rows: Vec::new(), recording: None, opened: now, text: String::new(), read: now, look_until: now };
+            k.read(dir);
+            k
+        });
+        ABOUT_KEYS.store(keys.is_some(), std::sync::atomic::Ordering::Relaxed);
+        let mut st = State { dir: dir.to_path_buf(), items, tab: 0, chosen: None, main: None, hover: None, last_click: None, answered: false, mo: Motion::default(), scroll: 0.0, max_scroll: 0.0, until: now + WAIT, coming: None, keys };
         if st.shown().is_empty() && !st.of(1).is_empty() { st.tab = 1; }
         st.chosen = st.first();
+        // (each window's app and picture: they come while the window opens)
+        let wins: Vec<(usize, String)> = st.items.iter().enumerate().filter(|(_, i)| !i.ident.is_empty()).map(|(k, i)| (k, i.ident.clone())).collect();
+        if !wins.is_empty() && crate::umbriel::bedrock() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            st.coming = Some(rx);
+            std::thread::spawn(move || {
+                let here = crate::umbriel::shared_windows();
+                for (k, ident) in wins {
+                    let Some((id, app)) = here.get(&ident) else { continue };
+                    let pic = crate::umbriel::window_shot(id, 640, 300).and_then(|b| crate::capture::ppm(&b)).map(|mut p| {
+                        for px in p.data_mut().chunks_exact_mut(4) { px.swap(0, 2); }
+                        p
+                    });
+                    if tx.send((k, app_name(app), pic)).is_err() { return; }
+                }
+            });
+        }
         st
+    }
+    /// what came since the last picture of it: a window's app and picture, the shortcuts changed
+    fn look(&mut self) {
+        while let Some(rx) = &self.coming {
+            match rx.try_recv() {
+                Ok((k, app, pic)) => if let Some(i) = self.items.get_mut(k) { i.sub = app; i.pic = pic; },
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(_) => self.coming = None,
+            }
+        }
+        if let Some(k) = &mut self.keys {
+            if (k.recording.is_some() || std::time::Instant::now() < k.look_until) && k.read.elapsed() > std::time::Duration::from_millis(40) { k.read(&self.dir); }
+        }
+    }
+    /// something still to come or being waited for: drawn again till then
+    fn waiting(&self) -> bool {
+        self.coming.is_some() || self.keys.as_ref().is_some_and(|k| k.recording.is_some() || !k.ready() || std::time::Instant::now() < k.look_until)
     }
     /// the card picked to begin with: the main screen, else the first one
     fn first(&self) -> Option<usize> {
@@ -141,6 +250,8 @@ impl State {
     }
     /// the arrow keys with the screens set out: the nearest screen that way (dx, dy each -1, 0, 1)
     pub fn step_dir(&mut self, dx: i32, dy: i32) {
+        // (an app's shortcuts: a key pressed on purpose before Enter says yes)
+        if let Some(k) = &self.keys { self.chosen = k.ready().then_some(0); return; }
         let Some(l) = self.layout(1000.0, 1000.0) else { self.step(dx + 2 * dy); return };
         let Some(c) = self.chosen.and_then(|c| l.iter().find(|r| r.0 == c)) else { return };
         let mid = |r: &(usize, f32, f32, f32, f32)| (r.1 + r.3 / 2.0, r.2 + r.4 / 2.0);
@@ -163,6 +274,18 @@ impl State {
     /// the cards on the tab shown
     pub fn shown(&self) -> Vec<usize> { self.of(self.tab) }
     pub fn set_tab(&mut self, t: usize) {
+        if let Some(k) = &mut self.keys {
+            match t {
+                ROW_CLEAR.. => k.ask("app-shortcuts-clear", serde_json::json!({ "item": t - ROW_CLEAR })),
+                ROW_KEYS.. => {
+                    let i = t - ROW_KEYS;
+                    // (again on the one being waited for: not after all)
+                    if k.recording == Some(i) { k.ask("app-shortcuts-record", serde_json::json!({})); } else { k.ask("app-shortcuts-record", serde_json::json!({ "item": i })); }
+                }
+                _ => self.chosen = k.ready().then_some(0),
+            }
+            return;
+        }
         if t > 1 || t == self.tab { return; }
         self.tab = t;
         self.scroll = 0.0;
@@ -176,7 +299,7 @@ impl State {
         moved
     }
     /// the asking command still waiting for the answer (its folder there, its time not up)
-    pub fn alive(&self) -> bool { !self.answered && std::time::Instant::now() < self.until && self.dir.join("list").exists() }
+    pub fn alive(&self) -> bool { !self.answered && std::time::Instant::now() < self.until && self.dir.join(if self.keys.is_some() { "shortcuts" } else { "list" }).exists() }
     /// the arrow keys: the next card that way
     pub fn step(&mut self, d: i32) {
         let s = self.shown();
@@ -190,16 +313,26 @@ impl State {
         if self.answered { return false; }
         let alive = self.alive();
         self.answered = true;
+        if let Some(k) = &mut self.keys {
+            // (gone already: Bedrock isn't asking any more)
+            if alive || !share { k.ask("app-shortcuts-answer", serde_json::json!({ "allow": share && alive })); }
+            return alive;
+        }
         if !alive { return false; }
         let line = if share { self.chosen.and_then(|c| self.items.get(c)).map(|i| i.line.clone()).unwrap_or_default() } else { String::new() };
         let tmp = self.dir.join("answer.tmp");
         std::fs::write(&tmp, line + "\n").is_ok() && std::fs::rename(&tmp, self.dir.join("answer")).is_ok()
     }
-    pub fn moving(&self) -> bool { self.mo.moving }
+    pub fn moving(&self) -> bool { self.mo.moving || self.waiting() }
 }
 
 /// the app asking to share stopped waiting before anything was picked: said so (#747)
 pub fn gone_note() {
+    if ABOUT_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
+        crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", crate::i18n::tr("No shortcuts were given"),
+            crate::i18n::tr("The app asking for them stopped waiting. Ask again from the app.")]).spawn());
+        return;
+    }
     crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Nothing was shared",
         "The app asking to share your screen stopped waiting. Ask again from the app."]).spawn());
 }
@@ -209,6 +342,7 @@ fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a)
 /// the window; where its buttons are (logical)
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mut State) -> Vec<(f32, f32, f32, f32, Hit)> {
     let mut hits = Vec::new();
+    st.look();
     st.mo.begin();
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
     pm.fill(Color::TRANSPARENT);
@@ -226,6 +360,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     crate::finish::panel(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, (r - 1.0).max(0.0) * s, s, accent);
     crate::finish::glass_pane(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, (r - 1.0).max(0.0) * s);
     let e = (crate::draw::pad_in(r, wl, hl, 18.0) - 18.0).max(0.0);
+
+    if st.keys.is_some() { return paint_keys(p, &mut pm, wl, hl, s, st, r, e); }
 
     // the title
     glyph_f(p, &mut pm, "screen_share", 34.0 + e, 36.0 + e, 24.0, accent, s, false);
@@ -255,7 +391,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     let gh = hl - gy - 76.0 - e;
     let cw = (gw - 12.0 * (COLS as f32 - 1.0)) / COLS as f32;
     if list.is_empty() {
-        let msg = if st.tab == 0 { "No screens to share" } else { "No windows can be shared here yet: share a screen instead" };
+        let msg = if st.tab == 0 { "No screens to share" } else if crate::umbriel::bedrock() { "No windows to share" } else { "No windows can be shared here yet: share a screen instead" };
         let mw = p.width(msg, 13.0 * s) / s;
         p.text_k(&mut pm, msg, (wl / 2.0 - mw / 2.0) * s, (gy + gh / 2.0) * s, 13.0 * s, sub, 0);
     }
@@ -389,6 +525,143 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     hits
 }
 
+/// `t` cut to `w` (logical px), with … when it was longer
+fn fitted(p: &mut Painter, t: &str, size: f32, w: f32, s: f32) -> String {
+    let t = crate::i18n::tr(t);
+    let mut n = t.to_string();
+    while p.width(&n, size * s) / s > w && n.chars().count() > 1 { n.pop(); }
+    if n != t { n.push('…'); }
+    n
+}
+
+/// an app's name in the title: a long one cut, or what it asks for fell off the end
+fn short(name: &str) -> String {
+    if name.chars().count() <= 28 { name.to_string() } else { name.chars().take(27).chain(['…']).collect() }
+}
+
+/// why a row has no key, or not the one asked for
+fn why(k: &Key) -> String {
+    use crate::i18n::trf;
+    match k.note.as_str() {
+        "own" => trf("{} is one of your own shortcuts already", &[&k.note_keys]),
+        "app" => trf("{} is used by {} already", &[&k.note_keys, &short(&k.note_app)]),
+        "twice" => trf("{} is on another row already", &[&k.note_keys]),
+        "typing" => trf("{} is a key you type with: add Ctrl, Alt or Super", &[&k.note_keys]),
+        _ => String::new(),
+    }
+}
+
+/// an app's shortcuts: each with its keys (a click: others), and yes or no
+#[allow(clippy::too_many_arguments)]
+fn paint_keys(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: &mut State, r: f32, e: f32) -> Vec<(f32, f32, f32, f32, Hit)> {
+    let mut hits = Vec::new();
+    let Some(k) = &st.keys else { return hits };
+    let c = &p.colors;
+    let (text, accent) = (c.text, c.accent);
+    let sub = c.m("on_surface_variant", (160, 160, 160), 1.0);
+    let container = c.m("surface_container", (20, 20, 20), 1.0);
+    let high = c.m("surface_container_high", (26, 26, 26), 1.0);
+    let highest = c.m("surface_container_highest", (42, 42, 42), 1.0);
+    let on_accent = c.m("on_primary", (0, 0, 0), 1.0);
+    let danger = c.m("error", (255, 180, 171), 1.0);
+
+    // the title
+    glyph_f(p, pm, "keyboard", 34.0 + e, 36.0 + e, 24.0, accent, s, false);
+    let title = if k.app.is_empty() { crate::i18n::tr("An app asks for global shortcuts").to_string() } else { crate::i18n::trf("{} asks for global shortcuts", &[&short(&k.app)]) };
+    let room = wl - 80.0 - 2.0 * e;
+    let title = fitted(p, &title, 17.0, room, s);
+    p.text_k(pm, &title, (56.0 + e) * s, (30.0 + e) * s, 17.0 * s, text, 5);
+    let line = fitted(p, "It's told when you press these keys, in any window. It sees no other keys", 12.0, room, s);
+    p.text_k(pm, &line, (56.0 + e) * s, (52.0 + e) * s, 12.0 * s, sub, 0);
+
+    // the rows
+    let (gx, gy) = (20.0 + e, 76.0 + e);
+    let (gw, gh) = (wl - 2.0 * gx, hl - (76.0 + e) - 76.0 - e);
+    let (rh, gap) = (56.0, 8.0);
+    st.max_scroll = (k.rows.len() as f32 * (rh + gap) - gap - gh).max(0.0);
+    // (one waiting for its keys kept in view)
+    if let Some(i) = k.recording {
+        let top = i as f32 * (rh + gap);
+        if top < st.scroll { st.scroll = top; }
+        if top + rh > st.scroll + gh { st.scroll = top + rh - gh; }
+    }
+    st.scroll = st.scroll.clamp(0.0, st.max_scroll);
+    let cr = 12.0_f32.min(r).min(rh / 2.0);
+    let pad = crate::draw::pad_in(cr, gw, rh, 14.0);
+    if let Some(mut layer) = Pixmap::new((gw * s).ceil() as u32, (gh * s).ceil() as u32) {
+        let mut lm = layer.as_mut();
+        let clip = |x: f32, y: f32, w: f32, h: f32| -> Option<(f32, f32, f32, f32)> {
+            let (t, b) = ((gy + y).max(gy), (gy + y + h).min(gy + gh));
+            (b - t >= 8.0).then_some((gx + x, t, w, b - t))
+        };
+        for (i, row) in k.rows.iter().enumerate() {
+            let y = i as f32 * (rh + gap) - st.scroll;
+            if y > gh { break; }
+            if y + rh < 0.0 { continue; }
+            let a = st.mo.arrive(id("sp-k", i), 0.0, 1.0, (i.min(12) * 25) as f32, 220.0, OUT_CUBIC);
+            let y = y + 8.0 * (1.0 - a);
+            Painter::pill(&mut lm, 0.0, y * s, gw * s, rh * s, cr * s, alpha(high, a));
+            // the keys, at the right: a click waits for others
+            let rec = k.recording == Some(i);
+            let label = if rec { crate::i18n::tr("Press the keys…").to_string() } else if row.keys.is_empty() { crate::i18n::tr("No keys").to_string() } else { row.keys.clone() };
+            let label = fitted(p, &label, 12.5, 230.0, s);
+            let lw = p.width(&label, 12.5 * s) / s;
+            let kw = (lw + 28.0).max(96.0);
+            let clear = !row.keys.is_empty() && !rec;
+            let kx = gw - pad - kw - 34.0;
+            let (ky, kh) = (y + (rh - 32.0) / 2.0, 32.0);
+            let hk = st.mo.to(id("sp-kh", i), (st.hover == Some(Hit::Tab(ROW_KEYS + i))) as u8 as f32, 140.0, OUT_CUBIC);
+            let on = st.mo.to(id("sp-kr", i), rec as u8 as f32, 160.0, OUT_CUBIC);
+            let kr = (kh / 2.0_f32).min(r);
+            Painter::pill(&mut lm, kx * s, ky * s, kw * s, kh * s, kr * s, alpha(crate::draw::lerp(crate::draw::lerp(container, highest, hk), accent, on), a));
+            let ink = if row.keys.is_empty() { sub } else { text };
+            p.text_k(&mut lm, &label, (kx + (kw - lw) / 2.0) * s, (ky + kh / 2.0) * s, 12.5 * s, alpha(crate::draw::lerp(ink, on_accent, on), a), 5);
+            if let Some((x, y, w, h)) = clip(kx, ky, kw, kh) { hits.push((x, y, w, h, Hit::Tab(ROW_KEYS + i))); }
+            if clear {
+                let xx = gw - pad - 26.0;
+                let hx = st.mo.to(id("sp-kx", i), (st.hover == Some(Hit::Tab(ROW_CLEAR + i))) as u8 as f32, 140.0, OUT_CUBIC);
+                Painter::pill(&mut lm, xx * s, (y + rh / 2.0 - 13.0) * s, 26.0 * s, 26.0 * s, 13.0_f32.min(r) * s, alpha(highest, hx * a));
+                glyph_f(p, &mut lm, "close", xx + 13.0, y + rh / 2.0, 16.0, alpha(crate::draw::lerp(sub, text, hx), a), s, false);
+                if let Some((x, y, w, h)) = clip(xx, y + rh / 2.0 - 13.0, 26.0, 26.0) { hits.push((x, y, w, h, Hit::Tab(ROW_CLEAR + i))); }
+            }
+            // what it does, as the app says it
+            let tw = kx - pad - 12.0;
+            let note = why(row);
+            let about = fitted(p, &row.about, 13.5, tw, s);
+            p.text_k(&mut lm, &about, pad * s, (y + if note.is_empty() { rh / 2.0 } else { 20.0 }) * s, 13.5 * s, alpha(text, a), 5);
+            if !note.is_empty() {
+                let note = fitted(p, &note, 11.5, tw, s);
+                p.text_k(&mut lm, &note, pad * s, (y + 39.0) * s, 11.5 * s, alpha(danger, a), 0);
+            }
+        }
+        pm.draw_pixmap((gx * s).round() as i32, (gy * s).round() as i32, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+
+    // no and yes
+    let (bh, by) = (40.0, hl - 58.0 - e);
+    let wide = |p: &mut Painter, t: &str| (p.width(crate::i18n::tr(t), 13.5 * s) / s + 40.0).max(110.0);
+    let (nw, yw) = (wide(p, "Don't allow"), wide(p, "Allow"));
+    let yx = wl - 20.0 - e - yw;
+    let nx = yx - 10.0 - nw;
+    let nh = st.mo.to(id("sp-cancel", 0), (st.hover == Some(Hit::Cancel)) as u8 as f32, 140.0, OUT_CUBIC);
+    let br = (bh / 2.0_f32).min(r);
+    Painter::pill(pm, nx * s, by * s, nw * s, bh * s, br * s, crate::draw::lerp(container, highest, nh));
+    let w = p.width(crate::i18n::tr("Don't allow"), 13.5 * s) / s;
+    p.text_k(pm, "Don't allow", (nx + (nw - w) / 2.0) * s, (by + bh / 2.0) * s, 13.5 * s, text, 5);
+    hits.push((nx, by, nw, bh, Hit::Cancel));
+    let ready = st.keys.as_ref().is_some_and(|k| k.ready());
+    let can = st.mo.to(id("sp-can", 0), ready as u8 as f32, 160.0, OUT_CUBIC);
+    let yh = st.mo.to(id("sp-share", 0), (st.hover == Some(Hit::Share)) as u8 as f32, 140.0, OUT_CUBIC);
+    Painter::pill(pm, yx * s, by * s, yw * s, bh * s, br * s, alpha(crate::draw::lerp(accent, text, yh * 0.15), 0.4 + 0.6 * can));
+    let w = p.width(crate::i18n::tr("Allow"), 13.5 * s) / s;
+    p.text_k(pm, "Allow", (yx + (yw - w) / 2.0) * s, (by + bh / 2.0) * s, 13.5 * s, on_accent, 5);
+    if ready { hits.push((yx, by, yw, bh, Hit::Share)); }
+    if st.chosen.is_some() { crate::prefs::boxed(pm, yx - 3.0, by - 3.0, yw + 6.0, bh + 6.0, br + 3.0, Color::TRANSPARENT, 2.0, accent, s); }
+    let hint = fitted(p, "Click a row's keys to change them", 11.5, nx - 34.0 - e, s);
+    p.text_k(pm, &hint, (24.0 + e) * s, (by + bh / 2.0) * s, 11.5 * s, sub, 0);
+    hits
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -423,6 +696,36 @@ mod tests {
         assert_eq!(name(&st), "DP-2");
         st.answer(false);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// an app's shortcuts (#66): read as Bedrock wrote them, and no yes by a key or click that was
+    /// under way when the window came
+    #[test]
+    fn shortcuts_are_asked_about() {
+        let dir = std::env::temp_dir().join(format!("monolith-sharepick-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("shortcuts"), r#"{"app":"discord","token":"t","recording":null,"items":[{"about":"Mute","keys":"Ctrl+Shift+M","note":"","note_keys":"","note_app":""},{"about":"Deafen","keys":"","note":"own","note_keys":"Super+D","note_app":""}]}"#).unwrap();
+        let mut st = super::State::load(&dir);
+        assert!(st.alive() && st.moving() && st.chosen.is_none());
+        let (w, h) = (super::W, super::H);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let mut p = crate::draw::Painter::new();
+        let hits = super::paint(&mut p, &mut buf, w, h, 1.0, &mut st);
+        let has = |hits: &[(f32, f32, f32, f32, super::Hit)], x| hits.iter().any(|k| k.4 == x);
+        assert!(!has(&hits, super::Hit::Share) && has(&hits, super::Hit::Cancel));
+        st.set_tab(1);
+        assert!(st.chosen.is_none());
+        std::thread::sleep(std::time::Duration::from_millis(650));
+        let hits = super::paint(&mut p, &mut buf, w, h, 1.0, &mut st);
+        assert!(has(&hits, super::Hit::Share));
+        // (each row's keys can be changed; only the one with keys can have them taken away)
+        assert!(has(&hits, super::Hit::Tab(super::ROW_KEYS)) && has(&hits, super::Hit::Tab(super::ROW_KEYS + 1)));
+        assert!(has(&hits, super::Hit::Tab(super::ROW_CLEAR)) && !has(&hits, super::Hit::Tab(super::ROW_CLEAR + 1)));
+        st.set_tab(1);
+        assert_eq!(st.chosen, Some(0));
+        // (Bedrock stopped asking: gone)
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!st.alive() && !st.answer(true));
     }
 
     /// (a look at it: drawn to $PICK_PNG from the folder $PICK_DIR)

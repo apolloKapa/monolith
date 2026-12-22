@@ -19,6 +19,8 @@ tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
 thiserror = "1"
 xcursor = "0.3.3"
 xkbcommon = "0.8.0"
+# (the maker and model of a screen are read from its EDID there, without libdisplay-info: its binding
+# takes one version of it only, and Arch, FreeBSD and the rest each have another)
 smithay-drm-extras = { path = "vendor/smithay-drm-extras", default-features = false }
 profiling = "1.0"
 serde = { version = "1", features = ["derive"] }
@@ -36,11 +38,9 @@ tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "
 # (libwayland 1.23+: a bigger buffer for each app, set in udev.rs/winit.rs)
 wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
 x11rb = { version = "0.13.0", default-features = false, features = ["composite"] }
-
-# (screens' names through libdisplay-info on Linux; FreeBSD's is 0.4, which the 0.3 binding won't
-# build against: smithay-drm-extras reads the maker and model from the EDID itself there)
-[target.'cfg(target_os = "linux")'.dependencies]
-smithay-drm-extras = { path = "vendor/smithay-drm-extras", features = ["display-info"] }
+# (the session bus: apps' global shortcuts, asked for through the desktop portal (src/shortcuts.rs);
+# the version and features the shell has)
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [dependencies.smithay]
 version = "0.7.0"

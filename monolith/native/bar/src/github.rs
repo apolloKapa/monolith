@@ -59,12 +59,12 @@ pub fn days() -> Seen {
     }); });
     let mut g = GOT.lock().unwrap_or_else(|e| e.into_inner());
     let stale = g.user != u || g.next.is_none_or(|t| Instant::now() >= t);
-    if !u.is_empty() && stale && !g.asking {
+    if !u.is_empty() && stale && !g.asking && !crate::net::off() {
         g.asking = true;
         let who = u.clone();
         std::thread::spawn(move || {
             let url = format!("https://github-contributions-api.jogruber.de/v4/{who}?y=last");
-            let out = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "15", &url]).output();
+            let out = crate::net::curl().args(["-fsSL", "--proto", "=https", "--max-time", "15", &url]).output();
             let parsed = out.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).and_then(|v| parse(&v));
             let mut g = GOT.lock().unwrap_or_else(|e| e.into_inner());
             g.asking = false;
@@ -93,6 +93,12 @@ pub fn days() -> Seen {
 /// goes up when new days come in (the widget's drawing depends on it)
 pub static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// asked for again at the next drawing (Internet lookups switched)
+pub fn again() {
+    GOT.lock().unwrap_or_else(|e| e.into_inner()).next = None;
+    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
 /// the widget: its title, the grid (as many recent weeks as fit), the total
@@ -109,7 +115,7 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &cr
     let (gx, gy) = (pad, pad + 30.0 * s);
     let (gw, gh) = (w - 2.0 * pad, h - gy - pad - bottom_room);
     if days.is_empty() {
-        let msg = if u.is_empty() { "" } else if loaded { "No contributions in the last year" } else if failed { "Couldn't reach GitHub" } else { "Loading…" };
+        let msg = if u.is_empty() { "" } else if loaded { "No contributions in the last year" } else if crate::net::off() { crate::net::OFF } else if failed { "Couldn't reach GitHub" } else { "Loading…" };
         let mw = p.width(msg, 12.0 * s);
         p.text(pm, msg, (w - mw) / 2.0, gy + gh / 2.0, 12.0 * s, sub, false);
         return;

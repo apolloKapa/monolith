@@ -94,7 +94,7 @@ fn in_buffer(transform: Transform, seen: Size<i32, Physical>, rect: Rectangle<i3
 
 /// what changed, as it's seen, in the pixels of the part asked for: a turned screen's were said as
 /// they're seen, and the app took the wrong ones for new (#815)
-fn changed_in(output: &Output, part: Rectangle<i32, BufferCoords>, changed: Vec<Rectangle<i32, Physical>>) -> Vec<Rectangle<i32, BufferCoords>> {
+pub(crate) fn changed_in(output: &Output, part: Rectangle<i32, BufferCoords>, changed: Vec<Rectangle<i32, Physical>>) -> Vec<Rectangle<i32, BufferCoords>> {
     let Some(mode) = output.current_mode() else { return Vec::new() };
     let transform = output.current_transform();
     let seen = transform.transform_size(mode.size);
@@ -297,7 +297,7 @@ fn serve<B: Backend + 'static>(state: &mut AnvilState<B>, frame: &ZwlrScreencopy
                     let t = std::time::Duration::from(state.clock.now());
                     let secs = t.as_secs();
                     frame.ready((secs >> 32) as u32, secs as u32, t.subsec_nanos());
-                    served(output);
+                    served(&output.name());
                 }
                 Err(e) => {
                     tracing::warn!("screencopy: {e}");
@@ -321,9 +321,17 @@ pub struct PointerShot {
     time: std::time::Duration,
 }
 
+impl PointerShot {
+    /// the same pointer at another place (in a window shared on its own: from its corner)
+    pub(crate) fn moved(mut self, at: Point<f64, Logical>) -> PointerShot {
+        self.at = at;
+        self
+    }
+}
+
 /// the pointer for a capture of `output`: none when it's on another screen, hidden (a game's), or
 /// the screen is locked
-fn pointer_shot<B: Backend + 'static>(state: &AnvilState<B>, output: &Output) -> Option<PointerShot> {
+pub(crate) fn pointer_shot<B: Backend + 'static>(state: &AnvilState<B>, output: &Output) -> Option<PointerShot> {
     let geo = state.space.output_geometry(output)?;
     let at = state.pointer.current_location();
     if !geo.to_f64().contains(at) || matches!(state.cursor_status, CursorImageStatus::Hidden) {
@@ -343,7 +351,7 @@ thread_local! {
     static BUFS: std::cell::RefCell<Vec<(String, usize, i32, MemoryRenderBuffer)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn pointer_elements(renderer: &mut GlesRenderer, output: &Output, p: PointerShot) -> Vec<CustomRenderElements<GlesRenderer>> {
+pub(crate) fn pointer_elements(renderer: &mut GlesRenderer, output: &Output, p: PointerShot) -> Vec<CustomRenderElements<GlesRenderer>> {
     let scale = Scale::from(output.current_scale().fractional_scale());
     let mut el = PointerElement::default();
     // (the tip's place as a fraction, rounded with the pointer's place as the screen's own pass
@@ -390,15 +398,15 @@ fn pointer_elements(renderer: &mut GlesRenderer, output: &Output, p: PointerShot
 
 /// frames given, said in the log every 10 s while a capture goes on (a screen share that
 /// showed one picture: whether Bedrock went on sending them, or what's after it stopped)
-fn served(output: &Output) {
+pub(crate) fn served(what: &str) {
     use std::sync::Mutex;
     use std::time::Instant;
     // (counted for each screen: two captures at once were said as one, of the last screen (#188))
     static SEEN: Mutex<Option<std::collections::HashMap<String, (Instant, u64)>>> = Mutex::new(None);
     let Ok(mut all) = SEEN.lock() else { return };
     let map = all.get_or_insert_with(Default::default);
-    let fresh = !map.contains_key(&output.name());
-    let seen = map.entry(output.name()).or_insert((Instant::now(), 0));
+    let fresh = !map.contains_key(what);
+    let seen = map.entry(what.to_string()).or_insert((Instant::now(), 0));
     let now = Instant::now();
     match seen {
         // (a capture after a quiet minute and more: a new one, said as it starts)
@@ -406,12 +414,12 @@ fn served(output: &Output) {
             *n += 1;
             let secs = now.duration_since(*since).as_secs_f64();
             if secs >= 10.0 {
-                tracing::info!("screencopy: {} frames of {} in {:.0} s", *n, output.name(), secs);
+                tracing::info!("screencopy: {} frames of {} in {:.0} s", *n, what, secs);
                 *seen = (now, 0);
             }
         }
         _ => {
-            tracing::info!("screencopy: capture of {} started", output.name());
+            tracing::info!("screencopy: capture of {} started", what);
             *seen = (now, 1);
         }
     }
@@ -419,7 +427,7 @@ fn served(output: &Output) {
 
 /// the part asked for, from the drawn screen (BGRA rows, as XRGB8888 is in memory) into the
 /// client's buffer
-fn fill(buffer: &WlBuffer, pixels: &[u8], size: Size<i32, BufferCoords>, rect: Rectangle<i32, BufferCoords>) -> Result<(), String> {
+pub(crate) fn fill(buffer: &WlBuffer, pixels: &[u8], size: Size<i32, BufferCoords>, rect: Rectangle<i32, BufferCoords>) -> Result<(), String> {
     let r = with_buffer_contents_mut(buffer, |ptr, len, d| {
         if d.width != rect.size.w || d.height != rect.size.h || d.stride < rect.size.w * 4 {
             return Err(format!("buffer {}x{} (stride {}), wanted {}x{}", d.width, d.height, d.stride, rect.size.w, rect.size.h));
@@ -459,10 +467,21 @@ pub fn capture_gles(
     let size: Size<i32, BufferCoords> = (mode.size.w, mode.size.h).into();
     let over = pointer.map(|p| pointer_elements(renderer, output, p)).unwrap_or_default();
     let (elements, clear) = crate::render::output_elements::<GlesRenderer>(output, space, over, renderer, false);
+    read_back(renderer, size, &elements, clear, &mut OutputDamageTracker::from_output(output), into)
+}
+
+/// `elements` drawn off the screen, `size` big, and the pixels (B, G, R, X in memory) handed to `into`
+pub(crate) fn read_back<E: smithay::backend::renderer::element::RenderElement<GlesRenderer>>(
+    renderer: &mut GlesRenderer,
+    size: Size<i32, BufferCoords>,
+    elements: &[E],
+    clear: smithay::backend::renderer::Color32F,
+    tracker: &mut OutputDamageTracker,
+    into: &mut dyn FnMut(&[u8], Size<i32, BufferCoords>) -> Result<(), String>,
+) -> Result<(), String> {
     let mut tex: GlesTexture = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, size).map_err(|e| e.to_string())?;
     let mut fb = renderer.bind(&mut tex).map_err(|e| e.to_string())?;
-    let mut tracker = OutputDamageTracker::from_output(output);
-    tracker.render_output(renderer, &mut fb, 0, &elements, clear).map_err(|e| format!("{e:?}"))?;
+    tracker.render_output(renderer, &mut fb, 0, elements, clear).map_err(|e| format!("{e:?}"))?;
     // (read back as the client's buffer has it (B, G, R, X in memory): its rows copied as they
     // are. The pixels were turned round one by one before, a quarter of a core and more for a
     // 1440p screen share at 60 frames a second. A driver that can't read that order: as before)

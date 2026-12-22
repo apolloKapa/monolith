@@ -6,6 +6,47 @@
 
 STRATA_BIN="$BIN_DIR/strata"
 STRATA_ASSET="strata-x86_64-linux"
+# (org.freedesktop.FileManager1, the "show in folder" browsers and the shell ask for: yours, in your
+# data folder, wins over Thunar's in the system's)
+STRATA_FM1="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services/org.freedesktop.FileManager1.service"
+
+# --- shared with vessel.sh (both get.sh have the same ones, in plain sh) ----------------------
+# a program's path as a menu entry's Exec line wants it: quoted when it has to be, a % written
+# twice, a \ too (GLib can't find a program with a % in its path, so env starts that one)
+desktop_exec() {
+    local e=""
+    [[ "$1" == *%* && "$1" != *=* ]] && e="env "
+    case "$1" in
+        *[!A-Za-z0-9_@%+=:,./-]*) printf '%s"%s"' "$e" "$(printf '%s' "$1" | sed -e 's/%/%%/g' -e 's/["`$\\]/\\&/g' -e 's/\\/\\\\/g')" ;;
+        *) printf '%s%s' "$e" "$(printf '%s' "$1" | sed 's/%/%%/g')" ;;
+    esac
+}
+# menu_entry TEMPLATE NAME PROGRAM: a program's .desktop file, with its full path in it (an app
+# that starts it may not have ~/.local/bin in its PATH) and a line that says which program it is
+menu_entry() {
+    local l exec
+    exec="$(desktop_exec "$3")"
+    echo "# program: $3"
+    while IFS= read -r l || [ -n "$l" ]; do
+        case "$l" in "Exec=$2 "*) l="Exec=$exec ${l#"Exec=$2 "}" ;; esac
+        printf '%s\n' "$l"
+    done < "$1"
+}
+# is this a menu entry an app menu can use? (whole, and starting something)
+menu_entry_ok() { grep -qx '\[Desktop Entry\]' "$1" && grep -q '^Name=.' "$1" && grep -q '^Exec=.' "$1"; }
+# a file of yours where one of ours goes: copied beside it first (yours_back: put back when ours goes)
+yours_keep() {
+    local k="$1.before-monolith"
+    [ -e "$1" ] || return 0
+    if [ -e "$k" ]; then
+        cmp -s "$1" "$k" && return 0
+        k="$k.$(date +%Y%m%d%H%M%S)"
+    fi
+    cp -pRP "$1" "$k" && cmp -s "$1" "$k" && return 0
+    rm -f "$k"
+    return 1
+}
+yours_back() { [ ! -e "$1.before-monolith" ] || mv -f "$1.before-monolith" "$1"; }
 
 # (a running Strata keeps going on the old file: the new one goes next to it and is renamed over)
 strata_put() {
@@ -20,6 +61,7 @@ strata_download() {
     local version="$1" dir url ok=1 proto="--proto =https"
     [ "$(uname -m)" = x86_64 ] && [ "$(uname -s)" = Linux ] || return 1
     # (a glibc build: musl systems build their own)
+    declare -f pm_musl >/dev/null && pm_musl && return 1
     [ -f /etc/alpine-release ] && return 1
     [ "${APK_CHIMERA:-false}" = true ] && return 1
     [ -n "$version" ] || return 1
@@ -76,9 +118,12 @@ strata_build() {
         if [ "$PM_NAME" = portage ]; then sudo emerge --ask=n --noreplace virtual/rust || return 1
         else pm_install_pkg rust || return 1; fi
     fi
+    if declare -f pm_rust_ready >/dev/null && ! pm_rust_ready 95; then return 1; fi
     # (a C compiler for the linker: Fedora's, Void's and Alpine's Rust don't always bring one)
     case "$PM_NAME" in
         dnf) dnf_install gcc >/dev/null || return 1 ;;
+        zypper) zypper_install gcc >/dev/null || return 1 ;;
+        apt) apt_install gcc >/dev/null || return 1 ;;
         xbps) xbps_install gcc >/dev/null || return 1 ;;
         apk) if [ "${APK_CHIMERA:-false}" = true ]; then apk_install clang >/dev/null || return 1; else apk_install build-base >/dev/null || return 1; fi ;;
         # (FreeBSD: cc is the base system's; rust brings cargo; the window needs Wayland's library
@@ -99,25 +144,48 @@ strata_build() {
     return 1
 }
 
-# its launcher entry, icon, and the "show in folder" service browsers and the shell call
-# (org.freedesktop.FileManager1: yours, in your data folder, wins over Thunar's in the system's)
+# its launcher entry and icon
 strata_integrate() {
-    local src="$1/monolith/native/strata/data" data="${XDG_DATA_HOME:-$HOME/.local/share}"
-    mkdir -p "$data/applications" "$data/icons/hicolor/scalable/apps" "$data/dbus-1/services"
-    # (the program by its full path: an app that opens a folder may not have ~/.local/bin in its PATH)
-    sed "s|^Exec=strata |Exec=$STRATA_BIN |" "$src/strata.desktop" > "$data/applications/strata.desktop"
-    cp "$src/strata.svg" "$data/icons/hicolor/scalable/apps/strata.svg"
-    printf '[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=%s --service\n' "$STRATA_BIN" \
-        > "$data/dbus-1/services/org.freedesktop.FileManager1.service"
+    local src="$1/monolith/native/strata/data" data="${XDG_DATA_HOME:-$HOME/.local/share}" entry
+    entry="$data/applications/strata.desktop"
+    mkdir -p "$data/applications" "$data/icons/hicolor/scalable/apps"
+    if ! { menu_entry "$src/strata.desktop" strata "$STRATA_BIN" > "$entry.new" && menu_entry_ok "$entry.new" && mv -f "$entry.new" "$entry" \
+        && cp "$src/strata.svg" "$data/icons/hicolor/scalable/apps/strata.svg"; }; then
+        rm -f "$entry.new"
+        install_warn "$(T "The menu entry of {} couldn't be made. Run the installer again to try once more." "Strata")"
+        return 1
+    fi
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$data/applications" >/dev/null 2>&1
     command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -f "$data/icons/hicolor/index.theme" ] \
         && gtk-update-icon-cache -q "$data/icons/hicolor" >/dev/null 2>&1
     return 0
 }
 
-# Strata's "show in folder" service out of the way (Thunar's, the system's, answers again)
+# a path as a D-Bus service's Exec line wants it (a shell's quotes)
+dbus_exec() {
+    case "$1" in
+        *[!A-Za-z0-9_@%+=:,./-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+# is the "show in folder" service there the one that starts Monolith's Strata?
+strata_serves() { grep -qsxF -e "Exec=$(dbus_exec "$STRATA_BIN") --service" -e "Exec=$STRATA_BIN --service" "$STRATA_FM1"; }
+
+# Strata answers "show in folder", where folders open in it. A service of your own stays, unless
+# you picked Strata on the installer's page ($1 = picked): then it's kept beside it, and comes back
+# with another file manager
+strata_service() {
+    if [ -e "$STRATA_FM1" ] && ! strata_serves; then
+        if [ "${1:-}" != picked ]; then echo "  Show in folder: your own service stays ($STRATA_FM1)"; return 0; fi
+        yours_keep "$STRATA_FM1" || { echo "  Show in folder: your own service couldn't be copied, so it stays"; return 1; }
+        echo "  Show in folder: Strata now; your own service is kept in $STRATA_FM1.before-monolith"
+    fi
+    mkdir -p "${STRATA_FM1%/*}" \
+        && printf '[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=%s --service\n' "$(dbus_exec "$STRATA_BIN")" > "$STRATA_FM1.new" \
+        && mv -f "$STRATA_FM1.new" "$STRATA_FM1"
+}
+# out of the way again (yours, else Thunar's, the system's, answers)
 strata_unservice() {
-    local f="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services/org.freedesktop.FileManager1.service"
-    grep -qs "strata --service" "$f" && rm -f "$f"
+    if strata_serves; then rm -f "$STRATA_FM1"; yours_back "$STRATA_FM1"; fi
     return 0
 }

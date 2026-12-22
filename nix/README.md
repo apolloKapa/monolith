@@ -41,23 +41,28 @@ other one); log in to **niri** there. Without a login screen, type `niri-session
 
 NixOS's configuration doesn't reach into your home, so what the installer does there on other
 distros is done by Monolith at your first login (`monolith start --login`, which the niri setup
-runs), each part once:
+runs), each part once (one that didn't work is tried again at the next login):
 
 - Monolith's niri config is copied to `~/.config/niri`, when you have none. There it can be
-  changed: Settings → Displays and → Keybinds write to it. niri takes it over at once.
+  changed: Settings → Displays and → Keybinds write to it. niri takes it over at once. The config
+  niri writes by itself the first time it runs counts as none while you haven't changed it (it's
+  kept in `~/.config/niri_backup/`).
 - the starter wallpapers are copied to `~/Pictures/Wallpapers`, when that folder has no pictures,
-  and the first one becomes your wallpaper. They're yours from then on; deleted ones don't come back.
+  and the first one becomes your wallpaper. They're yours from then on; deleted ones don't come
+  back. A file of yours with the same name is never replaced.
 - kitty gets Monolith's `kitty.conf` (when you have none) and fastfetch its presets.
 
-**If you already have `~/.config/niri/config.kdl`** (niri writes one the first time it runs with
-no config at all), niri uses yours, and Monolith's keys and startup line aren't in it. Either run
+**If you already have a `~/.config/niri/config.kdl` of your own**, it stays and niri uses it. The
+shell starts all the same, but Monolith's keys aren't in it (a notification says so once). To
+change to Monolith's:
 
 ```sh
-monolith niri-config
+monolith niri-config            # Monolith's; yours is kept in ~/.config/niri_backup/
+monolith niri-config restore    # yours again; Monolith's, with what you changed in it, is kept there
 ```
 
-which puts Monolith's config there (yours is kept in `~/.config/niri_backup/`), or add
-`spawn-at-startup "monolith" "start" "--login"` to your own.
+`programs.monolith.niriConfig = false;` only takes Monolith's out of `/etc/niri`; what's in your
+home stays as it is.
 
 ## Options
 
@@ -69,7 +74,12 @@ which puts Monolith's config there (yours is kept in `~/.config/niri_backup/`), 
 | `programs.monolith.browser` | `true` | LibreWolf, which Mod+B opens |
 | `programs.monolith.fileManager` | `"strata"` | the file manager Mod+E and folders open: `"strata"` (Monolith's own), `"thunar"` or `"none"` |
 | `programs.monolith.hyprland` | `false` | Hyprland too; run `monolith hyprland on` there once to make Monolith its shell |
+| `programs.monolith.settings` | `{ }` | Monolith's settings, as in `~/.config/monolith/next.json`, put into it at every login (Settings → About → Copy as Nix) |
 | `programs.monolith.package` | the flake's | another build of Monolith |
+
+At login a `next.json` that's a link (home-manager's) stays one: the settings go where it points. When the file it points to can't be
+written, `programs.monolith.settings` is left out for that user (a line in
+`~/.local/state/monolith/shell.log` says so): set them where that file is made.
 
 ## Stable NixOS
 

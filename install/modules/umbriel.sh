@@ -15,6 +15,7 @@
 UMB_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/umbriel"
 UMB_BACKUP="${XDG_CONFIG_HOME:-$HOME/.config}/umbriel.before-monolith"
 UMB_MODULES="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+. "$UMB_MODULES/keepsafe.sh"
 
 umb_present() { command -v umbriel >/dev/null 2>&1; }
 
@@ -32,10 +33,18 @@ _umb_conf() {
 umb_build() {
     local src r
     src="$(_umb_conf)"
-    [ -n "$src" ] || { echo "Monolith's umbriel_conf.py isn't here" >&2; return 1; }
+    [ -n "$src" ] || { KS_WHY="Monolith's files aren't here"; echo "Monolith's umbriel_conf.py isn't here" >&2; return 1; }
     r="$(python3 "$src" build "$@")"
-    case "$r" in *'"ok": true'*) return 0 ;; esac
-    echo "$r" | python3 -c 'import json,sys; print("Umbriel refused the config: " + json.load(sys.stdin).get("error", "?"))' 2>/dev/null >&2 || echo "$r" >&2
+    case "$r" in
+        *'"ok": true'*)
+            # (a config.toml changed by hand since it was made: kept, and where)
+            KS_KEPT="$(printf '%s' "$r" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("kept", ""))' 2>/dev/null)"
+            [ -n "$KS_KEPT" ] && ks_warn "{}: config.toml had changes made by hand; they are kept in {}." Umbriel "$(ks_short "$KS_KEPT")"
+            return 0 ;;
+    esac
+    KS_WHY="$(printf '%s' "$r" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("error", "?"))' 2>/dev/null)"
+    KS_WHY="${KS_WHY:-${r:-?}}"
+    echo "Umbriel refused the config: $KS_WHY" >&2
     return 1
 }
 
@@ -59,6 +68,9 @@ umb_portals() {
         if [ -n "$sys" ]; then
             echo "# (as $sys has it)"
             cat "$sys"
+        elif [ -f /usr/share/xdg-desktop-portal/portals/umbriel.portal ] || [ -f /usr/local/share/xdg-desktop-portal/portals/umbriel.portal ]; then
+            # (Umbriel's own portal: single windows and apps' global shortcuts too (#66))
+            printf '%s\n' "[preferred]" "default=umbriel;gtk" "org.freedesktop.impl.portal.Secret=gnome-keyring"
         else
             printf '%s\n' "[preferred]" "default=gtk" \
                 "org.freedesktop.impl.portal.ScreenCast=wlr" "org.freedesktop.impl.portal.Screenshot=wlr" \
@@ -77,36 +89,41 @@ umb_switch() {
         echo -e "  ${C_YELLOW}Umbriel:${RESET} umbriel isn't installed, nothing changed"
         return 1
     fi
-    mkdir -p "$UMB_DIR"
-    umb_portals
+    ks_try "$UMB_DIR" _umb_switch "$mode"
+}
+_umb_switch() {
+    local mode="${1:-}"
+    mkdir -p "$UMB_DIR" || return 1
     if umb_switched; then
         # (an update: the config made again, so it brings Monolith's fixes)
-        umb_build ${mode:+--keys "$mode"} || return 1
+        umb_build ${mode:+--keys "$mode"} 2>/dev/null || { ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." Umbriel "$KS_WHY"; return 1; }
+        umb_portals
         echo -e "  ${C_CYAN}Umbriel:${RESET} Monolith's config is up to date (${UMB_DIR/#$HOME/\~}/config.toml, yours: monolith/my-config.toml)"
         return 0
     fi
-    # the whole folder, once (a later reinstall keeps the first, untouched copy); none: a note
-    # that there was none, so undo removes what Monolith made
-    if [ ! -e "$UMB_BACKUP" ]; then
-        cp -a "$UMB_DIR" "$UMB_BACKUP" || { echo -e "  ${C_RED}Umbriel:${RESET} couldn't back up $UMB_DIR, nothing changed"; return 1; }
-        [ -n "$(ls -A "$UMB_BACKUP")" ] || touch "$UMB_BACKUP/.was-empty"
+    # the whole folder first (an older backup is kept too)
+    ks_backup "$UMB_DIR" "$UMB_BACKUP" \
+        || { ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$UMB_DIR")"; return 1; }
+    mkdir -p "$UMB_DIR/monolith" || return 1
+    # (a my-config.toml from a setup that didn't work out, and a config.toml you changed since: yours
+    # as it is now is the one to start from, the older one stays beside it)
+    local my="$UMB_DIR/monolith/my-config.toml"
+    if [ -f "$my" ] && [ -f "$UMB_DIR/config.toml" ] && ! head -n 1 "$UMB_DIR/config.toml" | grep -q '^# Made by Monolith' \
+        && ! ks_same "$my" "$UMB_DIR/config.toml"; then
+        mv "$my" "$(ks_free "$my.earlier")" || return 1
     fi
-    mkdir -p "$UMB_DIR/monolith"
-    if [ ! -f "$UMB_DIR/monolith/my-config.toml" ]; then
+    if [ ! -f "$my" ]; then
         if [ -f "$UMB_DIR/config.toml" ]; then
-            cp "$UMB_DIR/config.toml" "$UMB_DIR/monolith/my-config.toml"
+            ks_copy "$UMB_DIR/config.toml" "$my" || { ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$UMB_DIR/config.toml")"; return 1; }
         else
             printf '%s\n' "# Your own Umbriel config (same format as config.toml: see docs.noctalia.dev/umbriel)." \
                 "# Monolith makes ~/.config/umbriel/config.toml from this file and its own parts; a key bound" \
                 "# here wins over Monolith's. Made again at each login, or now with: monolith umbriel on" \
-                "# While this file has only comments, the config Umbriel comes with stands in for it." > "$UMB_DIR/monolith/my-config.toml"
+                "# While this file has only comments, the config Umbriel comes with stands in for it." > "$my" || return 1
         fi
     fi
-    if ! umb_build --keys "${mode:-monolith}"; then
-        rm -f "$UMB_DIR/monolith/keys"
-        echo -e "  ${C_RED}Umbriel:${RESET} nothing changed (your config is as it was)"
-        return 1
-    fi
+    umb_build --keys "${mode:-monolith}" 2>/dev/null || { ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." Umbriel "$KS_WHY"; return 1; }
+    umb_portals
     # (no D-Bus hint as for DriftWM: Umbriel's own start-umbriel starts a session bus when there's none)
     echo -e "  ${C_GREEN}Umbriel:${RESET} Monolith starts there from your next login. Your config is now ${UMB_DIR/#$HOME/\~}/monolith/my-config.toml"
     echo -e "  (edit that one). Keys: $([ "${mode:-monolith}" = own ] && echo "Umbriel's own" || echo "Monolith's") (monolith umbriel keys own|monolith). Backup: ${UMB_BACKUP/#$HOME/\~}. Undo: monolith umbriel off"
@@ -114,20 +131,30 @@ umb_switch() {
 
 # put Umbriel's config back as it was before Monolith took over
 umb_undo() {
-    umb_portals_off
     if [ -d "$UMB_BACKUP" ]; then
-        local keep="${XDG_CONFIG_HOME:-$HOME/.config}/umbriel.with-monolith"
-        rm -rf "$keep"
-        mv "$UMB_DIR" "$keep" || return 1
-        if [ -f "$UMB_BACKUP/.was-empty" ]; then rm -rf "$UMB_BACKUP"; mkdir -p "$UMB_DIR"
-        else mv "$UMB_BACKUP" "$UMB_DIR"; fi
-        echo "(the config as Monolith left it is in ${keep/#$HOME/\~})"
+        ks_undo "$UMB_DIR" "$UMB_BACKUP" "$UMB_DIR.with-monolith" || { echo "Umbriel's config couldn't be put back; nothing was changed." >&2; return 1; }
+        [ -n "$KS_KEPT" ] && echo "(the config as Monolith left it is in $(ks_short "$KS_KEPT"))"
     else
-        umb_switched || { echo "Monolith isn't set up as the Umbriel shell."; return 0; }
-        # (no backup: yours back from my-config.toml)
+        [ -d "$UMB_DIR/monolith" ] || { echo "Monolith isn't set up as the Umbriel shell."; return 0; }
+        # (no backup: yours back from my-config.toml. First what you changed by hand in config.toml,
+        # now and earlier, copied out of Monolith's folder: the folder goes)
+        local own=() my="$UMB_DIR/monolith/my-config.toml" new="$UMB_DIR/config.toml.monolith-new" src
+        src="$(_umb_conf)"
+        # (a config.toml that isn't Monolith's: you put your own back, and it stays; my-config.toml is kept)
+        if [ -f "$UMB_DIR/config.toml" ] && ! head -n 1 "$UMB_DIR/config.toml" | grep -q '^# Made by Monolith'; then own=("$my"); fi
+        { [ -z "$src" ] || python3 "$src" keep-edited >/dev/null 2>&1; } \
+            && ks_keep "$UMB_DIR.kept-from-monolith" "$UMB_DIR"/monolith/config.toml.edited* "$UMB_DIR"/monolith/my-config.toml.earlier* "${own[@]}" \
+            || { ks_warn "{}: your own changes couldn't be copied out of Monolith's folder, so {} stays." Umbriel "$(ks_short "$UMB_DIR/monolith")" >&2; return 1; }
+        [ -n "$KS_KEPT" ] && echo "  Umbriel: your own changes from Monolith's folder are kept in $(ks_short "$KS_KEPT")" >&2
         # (only comments in it: there was no config of yours, Umbriel's own comes back)
-        if [ -f "$UMB_DIR/monolith/my-config.toml" ] && grep -qv '^[[:space:]]*\(#.*\)\{0,1\}$' "$UMB_DIR/monolith/my-config.toml"; then cp "$UMB_DIR/monolith/my-config.toml" "$UMB_DIR/config.toml"; else rm -f "$UMB_DIR/config.toml"; fi
+        if [ ${#own[@]} -gt 0 ]; then :
+        elif ks_has_lines "$my" '#'; then
+            rm -f "$new"
+            ks_copy "$my" "$new" && mv -f "$new" "$UMB_DIR/config.toml" \
+                || { ks_warn "{}: your config couldn't be put back. It is {}." Umbriel "$(ks_short "$my")" >&2; return 1; }
+        else rm -f "$UMB_DIR/config.toml"; fi
         rm -rf "$UMB_DIR/monolith"
     fi
+    umb_portals_off
     echo "Umbriel's config is back as it was: your old setup starts there again from your next login."
 }

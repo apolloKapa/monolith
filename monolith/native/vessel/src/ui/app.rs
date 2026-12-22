@@ -220,6 +220,7 @@ pub struct VesselApp {
     pub tray: Option<crate::tray::Handle>,
     /// the theme egui was last given
     applied_theme: Option<Theme>,
+    applied_still: bool,
     was_minimized: bool,
     /// what the window is drawn with: Monolith's look where it is followed, else Vessel's theme
     look: super::shell::Look,
@@ -295,6 +296,7 @@ impl VesselApp {
             told_tray: false,
             tray: None,
             applied_theme: None,
+            applied_still: false,
             was_minimized: false,
         };
         app.reload();
@@ -537,8 +539,9 @@ impl VesselApp {
             self.look_from = from;
         }
         let t = self.look.theme;
-        if self.applied_theme != Some(t) {
+        if self.applied_theme != Some(t) || self.applied_still != self.look.still {
             self.applied_theme = Some(t);
+            self.applied_still = self.look.still;
             super::apply_theme(ctx, &t);
         }
         if self.look.font != self.font {
@@ -685,7 +688,8 @@ impl VesselApp {
             }
         }
         if self.launcher.any_starting() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+            // (its ring turns; with No animations it's only looked whether it's up)
+            ctx.request_repaint_after(std::time::Duration::from_millis(if super::still() { 200 } else { 30 }));
         }
         if !self.checked_update || !self.installers.is_empty() || !self.tasks.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -963,7 +967,7 @@ impl VesselApp {
             // (pointed at, the play button over it included: the cover lifts a little, its shadow
             // grows and the play button fades in; a running game keeps its button)
             let pointed = resp.hovered() || ui.rect_contains_pointer(rect.intersect(clip));
-            let lift = ui.ctx().animate_bool_with_time(resp.id.with("lift"), pointed, 0.14);
+            let lift = ui.ctx().animate_bool_with_time(resp.id.with("lift"), pointed, super::takes(0.14));
             let up = vec2(0.0, -3.0 * lift);
             let cover = rect.translate(up);
             if rect.intersects(clip) {
@@ -1035,7 +1039,7 @@ impl VesselApp {
         }
         self.hit.push((e.id.clone(), rect.intersect(clip)));
         let hovered = ui.rect_contains_pointer(rect.intersect(clip));
-        let lift = ui.ctx().animate_bool_with_time(resp.id.with("lift"), hovered, 0.14);
+        let lift = ui.ctx().animate_bool_with_time(resp.id.with("lift"), hovered, super::takes(0.14));
         // (a card: the style's frame line and hard shadow in Monolith's look; pointed at, a
         // little lighter with a shadow under it and the accent round it)
         let edge = t.card_stroke();
@@ -2526,6 +2530,10 @@ pub struct Wrapper(pub std::rc::Rc<std::cell::RefCell<VesselApp>>);
 impl eframe::App for Wrapper {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.0.borrow_mut().frame(ui);
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        super::wheel_at_once(ctx, raw);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

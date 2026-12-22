@@ -127,6 +127,10 @@ pub struct Settings {
     pub date_style: u8,
     /// icons in the theme's colour: 0 none, 1 folders, 2 every icon
     pub icon_tint: u8,
+    /// the side bar's icons: the icon set's, or a style of our own (#73)
+    pub side_icons: crate::side_icons::Style,
+    /// an X at the far right of the top bar that closes the window (#75)
+    pub close_button: bool,
     /// a camera or phone plugged in: its photos, offered to be copied into Pictures
     pub autorun_photos: bool,
     /// a video DVD or Blu-ray: played
@@ -147,7 +151,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::Icons, zoom: 64.0, hidden: false, sort: SortBy::Name, descending: false, folders_first: true, previews: true, colours: Colours::Auto, round_follow: true, roundness: crate::theme::ROUND_OWN, sidebar: 190.0, sidebar_shown: true, info: false, quality: 1, rest: true, single_click: false, automount: false, automount_internal: false, automount_open: false, automount_pick: false, automount_only: BTreeMap::new(), deep_search: true, archives_as_folders: true, folder_sizes: true, side_tree: false, per_folder: false, restore_tabs: false, tools: TOOLS_SHOWN.iter().map(|s| s.to_string()).collect(), status_size: true, status_bytes: false, status_type: true, status_date: false, date_style: 0, icon_tint: 2, autorun_photos: true, autorun_video: false, autorun_program: true, look_checker: false, look_keep_zoom: false, job_details: false, keys: BTreeMap::new(), saved_look: None }
+        Settings { view: View::Icons, zoom: 64.0, hidden: false, sort: SortBy::Name, descending: false, folders_first: true, previews: true, colours: Colours::Auto, round_follow: true, roundness: crate::theme::ROUND_OWN, sidebar: 190.0, sidebar_shown: true, info: false, quality: 1, rest: true, single_click: false, automount: false, automount_internal: false, automount_open: false, automount_pick: false, automount_only: BTreeMap::new(), deep_search: true, archives_as_folders: true, folder_sizes: true, side_tree: false, per_folder: false, restore_tabs: false, tools: TOOLS_SHOWN.iter().map(|s| s.to_string()).collect(), status_size: true, status_bytes: false, status_type: true, status_date: false, date_style: 0, icon_tint: 2, side_icons: crate::side_icons::Style::Set, close_button: false, autorun_photos: true, autorun_video: false, autorun_program: true, look_checker: false, look_keep_zoom: false, job_details: false, keys: BTreeMap::new(), saved_look: None }
     }
 }
 
@@ -183,8 +187,11 @@ impl Settings {
 
     /// the file read, without counting as what this window knows (the drive watcher reads it again and again)
     pub fn read() -> Settings {
+        std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map_or_else(Settings::default, |j| Settings::from_json(&j))
+    }
+
+    fn from_json(j: &Value) -> Settings {
         let d = Settings::default();
-        let Some(j) = std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return d };
         let b = |k: &str, def: bool| j[k].as_bool().unwrap_or(def);
         Settings {
             view: View::from_key(j["view"].as_str().unwrap_or("icons")),
@@ -221,6 +228,8 @@ impl Settings {
             status_date: b("statusDate", d.status_date),
             date_style: j["dateStyle"].as_u64().unwrap_or(0).min(3) as u8,
             icon_tint: j["iconTint"].as_u64().unwrap_or(2).min(2) as u8,
+            side_icons: crate::side_icons::Style::from_key(j["sideIcons"].as_str().unwrap_or("")),
+            close_button: b("closeButton", d.close_button),
             autorun_photos: b("autorunPhotos", d.autorun_photos),
             autorun_video: b("autorunVideo", d.autorun_video),
             autorun_program: b("autorunProgram", d.autorun_program),
@@ -310,6 +319,8 @@ impl Settings {
             "statusDate": self.status_date,
             "dateStyle": self.date_style,
             "iconTint": self.icon_tint,
+            "sideIcons": self.side_icons.key(),
+            "closeButton": self.close_button,
             "autorunPhotos": self.autorun_photos,
             "autorunVideo": self.autorun_video,
             "autorunProgram": self.autorun_program,
@@ -318,5 +329,23 @@ impl Settings {
             "jobDetails": self.job_details,
             "keys": self.keys,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// the side bar's icon style (#73) and the X (#75): off at first, kept once chosen
+    #[test]
+    fn the_icon_style_and_the_close_button_are_kept() {
+        let mut s = Settings::from_json(&json!({}));
+        assert!(!s.close_button && s.side_icons == crate::side_icons::Style::Set);
+        s.close_button = true;
+        s.side_icons = crate::side_icons::Style::Lines;
+        let back = Settings::from_json(&s.to_json());
+        assert!(back.close_button && back.side_icons == crate::side_icons::Style::Lines);
+        // (a style from a newer Strata: the usual one)
+        assert!(Settings::from_json(&json!({ "sideIcons": "neon" })).side_icons == crate::side_icons::Style::Set);
     }
 }

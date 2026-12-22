@@ -399,7 +399,7 @@ pub fn in_terminal(root: &Path, args: &str) -> Result<(), String> {
     if risky(root) {
         return Err(tr("This repository's own settings run programs: Strata leaves it alone").into());
     }
-    let script = format!("cd {} && git {} {args}; printf '\\n(Enter closes this)'; read x", crate::util::shell_quote(&root.to_string_lossy()), SAFE.join(" "));
+    let script = format!("cd {} && git {} {args}; printf '\\n%s' {}; read x", crate::util::shell_quote(&root.to_string_lossy()), SAFE.join(" "), crate::util::shell_quote(tr("(Enter closes this)")));
     argv.extend(["sh".to_string(), "-c".to_string(), script]);
     let mut c = Command::new(&argv[0]);
     c.args(&argv[1..]);

@@ -71,28 +71,38 @@ WALLPAPERS=random
 
 OPT_SDDM=true
 # another login screen theme is set up already (e.g. Serpantinum's): leave it unless asked
-_sddm_theme="$(grep -hs '^Current=' /etc/sddm.conf /etc/sddm.conf.d/*.conf /usr/local/etc/sddm.conf /usr/local/etc/sddm.conf.d/*.conf 2>/dev/null | tail -1 | cut -d= -f2)"
-[ -n "$_sddm_theme" ] && [ "$_sddm_theme" != monolith ] && OPT_SDDM=false
-unset _sddm_theme
+if declare -f sddm_theme_winner >/dev/null; then
+    _sddm_theme="$(sddm_theme_winner)"; _sddm_theme="${_sddm_theme#*	}"
+    [ -n "$_sddm_theme" ] && [ "$_sddm_theme" != monolith ] && OPT_SDDM=false
+    unset _sddm_theme
+fi
 # (OpenBSD has no sddm: the desktop starts from the console, `monolith session`)
 [ "${PM_NAME:-}" = pkg ] && OPT_SDDM=false
-REPLACE_DM=false
+# (true or false once you've picked; until then sddm.sh's replace_dm decides)
+REPLACE_DM=""
 SDDM_WAYLAND="$PM_SDDM_WAYLAND_DEFAULT"
 # the login screen's background (sddm.sh: sddm_save_look): your wallpaper, monochrome, your colours
 # or black, moving or still. As set before, on an update
+# (read once more by install.sh after python3 is there: without it these are the defaults)
 SDDM_LOOK=wallpaper
 SDDM_ANIM=true
-read -r SDDM_LOOK SDDM_ANIM < <(python3 - "$HOME/.config/monolith/next.json" 2>/dev/null <<'PY' || echo "wallpaper true"
-import json, sys
-try:
-    l = json.load(open(sys.argv[1])).get("login", {})
-except Exception:
-    l = {}
-look = l.get("background", "wallpaper")
-print(look if look in ("wallpaper", "mono", "colours", "black") else "wallpaper", "false" if l.get("animated") is False else "true")
-PY
-)
-[ -n "$SDDM_LOOK" ] || SDDM_LOOK=wallpaper; [ -n "$SDDM_ANIM" ] || SDDM_ANIM=true
+declare -f sddm_look_load >/dev/null && sddm_look_load
+
+# An update keeps what is there: your niri config, the login screen, other shells, the wallpapers.
+# The same for `monolith install --update`, the wizard's Update button and the plain menu of an
+# installed Monolith (where each can still be changed). `update_plan off` puts back what was chosen
+# before it (Change the setup, picked after Update)
+UPDATE_PLAN=()
+update_plan() {
+    IS_REINSTALL=false
+    if [ "$1" = on ]; then
+        [ ${#UPDATE_PLAN[@]} -gt 0 ] || UPDATE_PLAN=("$NIRI_MODE" "$OPT_SDDM" "$WALLPAPERS" "$OPT_REPLACE_SHELLS" "$REPLACE_DM")
+        NIRI_MODE=keep OPT_SDDM=false WALLPAPERS=none OPT_REPLACE_SHELLS=false REPLACE_DM=false
+    elif [ ${#UPDATE_PLAN[@]} -gt 0 ]; then
+        NIRI_MODE=${UPDATE_PLAN[0]} OPT_SDDM=${UPDATE_PLAN[1]} WALLPAPERS=${UPDATE_PLAN[2]} OPT_REPLACE_SHELLS=${UPDATE_PLAN[3]} REPLACE_DM=${UPDATE_PLAN[4]}
+        UPDATE_PLAN=()
+    fi
+}
 
 USER_NAME="${USER:-$(whoami)}"
 OS_NAME=$(grep '^PRETTY_NAME=' "${OS_RELEASE:-/etc/os-release}" 2>/dev/null | cut -d= -f2 | tr -d "\"'")
@@ -135,7 +145,7 @@ cleanup_terminal() {
         printf '\n%sEverything it printed: %s%s\n' "$DIM" "$PROG_LOG" "$RESET"
     fi
 }
-trap cleanup_terminal EXIT
+trap 'cleanup_terminal; pm_cleanup' EXIT
 trap 'cleanup_terminal; exit 130' INT TERM
 
 # the terminal's size, in $TR rows and $TC columns
@@ -378,48 +388,33 @@ read_key() {
     echo "$key"
 }
 
-# the login screen: Monolith's SDDM theme, the display manager that's there now, Wayland or X11
-# the login screen (display manager) this PC starts now, in CURRENT_DM ("" when none)
-current_login_manager() {
-    local current_dm="" dm
-    local dms=("gdm" "gdm3" "lightdm" "sddm" "lxdm" "lxdm-gtk3" "ly")
-    for dm in "${dms[@]}"; do
-        if systemctl is-enabled "$dm.service" &>/dev/null || systemctl is-active "$dm.service" &>/dev/null; then
-            current_dm="$dm"
-            break
-        fi
-    done
-    # OpenRC: Gentoo runs every display manager through one "display-manager" service and names it
-    # in /etc/conf.d/display-manager; other distros have a service per display manager
-    if [ -z "$current_dm" ] && [ -d /run/openrc ]; then
-        local conf_dm=""
-        [ -f /etc/conf.d/display-manager ] && conf_dm="$(sed -n 's/^DISPLAYMANAGER="\{0,1\}\([^"]*\)"\{0,1\}/\1/p' /etc/conf.d/display-manager | tail -1)"
-        if [ -n "$conf_dm" ] && rc-update show default 2>/dev/null | grep -qw display-manager; then
-            current_dm="$conf_dm"
-        else
-            for dm in "${dms[@]}"; do
-                if rc-update show default 2>/dev/null | grep -qw "$dm"; then current_dm="$dm"; break; fi
-            done
-        fi
-    fi
-    CURRENT_DM=$current_dm
-}
-
+# the login screen: Monolith's SDDM theme, the display manager that's there now (found by
+# current_login_manager, sddm.sh), Wayland or X11
 manage_sddm_menu() {
     current_login_manager
-    local current_dm=$CURRENT_DM
+    local current_dm=$CURRENT_DM others
+    others="$(other_dms_named)"
     local keep_cur=$MENU_CUR
     MENU_CUR=0
     while true; do
         menu_reset
-        if [ -n "$current_dm" ]; then menu_add text "You log in with $current_dm now."
+        if ! sddm_offered; then
+            menu_add text "This system has no SDDM: log in on the first text console, and"
+            menu_add text "Monolith's desktop starts there."
+            menu_add btn "Done" "" "Back to the main menu." done
+            menu_show "Login screen" 76
+            case "$MENU_PICK" in done|exit) break ;; esac
+            continue
+        fi
+        sddm_wayland_offered || SDDM_WAYLAND=false
+        if [ -n "$current_dm" ]; then menu_add text "You log in with ${others:-$current_dm} now."
         else menu_add text "No login screen (display manager) is set up now."; fi
         menu_add gap
         menu_add item "Monolith's login screen" "$(v_on "$OPT_SDDM")" \
             "SDDM with Monolith's theme: your wallpaper and colours, a clock, your picture. The login screen you see when the PC starts." sddm
-        if [ -n "$current_dm" ] && [ "$current_dm" != "sddm" ]; then
-            menu_add item "Turn off $current_dm" "$([ "$REPLACE_DM" = true ] && v_word Yes || printf '%sNo%s' "$DIM" "$RESET")" \
-                "Only one login screen can run: $current_dm is switched off so Monolith's can start instead." rdm
+        if [ -n "$others" ]; then
+            menu_add item "Turn off $others" "$(replace_dm && v_word Yes || printf '%sNo%s' "$DIM" "$RESET")" \
+                "$(replace_dm && echo "Only one login screen can run: $others is switched off so Monolith's can start instead. It stays installed." || echo "$others stays your login screen. Monolith's theme is put in place for SDDM, which isn't started.")" rdm
         fi
         local lookname
         case "$SDDM_LOOK" in mono) lookname="Monochrome" ;; colours) lookname="Your colours" ;; black) lookname="Black" ;; *) lookname="Your wallpaper" ;; esac
@@ -427,20 +422,20 @@ manage_sddm_menu() {
             "Your wallpaper, blurred; Monochrome: it in greys, the rest in greys and white; Your colours: soft light in your theme's colours; Black: a dim glow of your accent. Enter goes through them." look
         menu_add item "Moving background" "$(v_on "$SDDM_ANIM")" \
             "The background drifts and zooms very slowly (and shimmers with Your colours and Black). Off: it stays still." anim
-        menu_add item "Login screen runs on" "$([ "$SDDM_WAYLAND" = true ] && v_word Wayland || v_word X11)" \
-            "Wayland is newer and smoother; X11 works on more graphics drivers. If the login screen stays black, pick X11." way
+        if ! sddm_wayland_offered; then menu_add text "  It runs on X11 here (Wayland needs weston, which isn't installed)."
+        else menu_add item "Login screen runs on" "$([ "$SDDM_WAYLAND" = true ] && v_word Wayland || v_word X11)" \
+            "Wayland is newer and smoother; X11 works on more graphics drivers. If the login screen stays black, pick X11." way; fi
         menu_add btn "Done" "" "Back to the main menu." done
         menu_show "Login screen" 76
         case "$MENU_PICK" in
             sddm)
                 OPT_SDDM=$([ "$OPT_SDDM" = true ] && echo false || echo true)
-                if [ "$OPT_SDDM" = true ] && [ -n "$current_dm" ] && [ "$current_dm" != "sddm" ]; then
-                    REPLACE_DM=true
-                fi ;;
-            rdm) REPLACE_DM=$([ "$REPLACE_DM" = true ] && echo false || echo true) ;;
+                # (what you picked about the other one stays picked)
+                [ "$OPT_SDDM" = true ] && [ -n "$others" ] && REPLACE_DM=${REPLACE_DM:-true} ;;
+            rdm) REPLACE_DM=$(replace_dm && echo false || echo true) ;;
             way) SDDM_WAYLAND=$([ "$SDDM_WAYLAND" = true ] && echo false || echo true) ;;
-            look) case "$SDDM_LOOK" in wallpaper) SDDM_LOOK=mono ;; mono) SDDM_LOOK=colours ;; colours) SDDM_LOOK=black ;; *) SDDM_LOOK=wallpaper ;; esac ;;
-            anim) SDDM_ANIM=$([ "$SDDM_ANIM" = true ] && echo false || echo true) ;;
+            look) SDDM_LOOK_PICKED=true; case "$SDDM_LOOK" in wallpaper) SDDM_LOOK=mono ;; mono) SDDM_LOOK=colours ;; colours) SDDM_LOOK=black ;; *) SDDM_LOOK=wallpaper ;; esac ;;
+            anim) SDDM_ANIM_PICKED=true; SDDM_ANIM=$([ "$SDDM_ANIM" = true ] && echo false || echo true) ;;
             done|exit) break ;;
         esac
     done
@@ -460,7 +455,8 @@ show_package_overview() {
     local names=()
     mapfile -t names < <(all_target_packages "$PROJECT_ROOT" | awk '!seen[$0]++')
     local missing_raw
-    missing_raw=$(pm_missing_pkgs "${names[@]}")
+    pkg_drop_unavailable names
+    missing_raw=$(pm_missing_pkgs "${names[@]}" 2>/dev/null)
     declare -A is_missing
     while IFS= read -r p; do
         [[ -n "$p" ]] && is_missing["$p"]=1
@@ -663,7 +659,94 @@ show_package_overview() {
             ESC|[qQ]) break ;;
         esac
     done
-    picks_save
+    # (kept in memory: install.sh saves them once you've said Install)
+}
+
+# What went wrong without stopping the install (a service that wouldn't start, a rebuild left out):
+# printed now, and said again on the finish page (completion_msgs), as the install's own output is
+# only in its log then. One T sentence (wizard.sh); the same one is kept once
+INSTALL_WARNINGS=()
+install_warn() {
+    local w
+    printf '  %s[ WARN ]%s %s\n' "$C_YELLOW" "$RESET" "$(tfill "$1")"
+    for w in "${INSTALL_WARNINGS[@]}"; do [ "$w" = "$1" ] && return 0; done
+    INSTALL_WARNINGS+=("$1")
+}
+
+# --- before the menus ---------------------------------------------------------------------------
+# What bootstrap_installer_deps (deps.sh) is about to change, a T sentence a line: the menus need a few
+# tools, and the package lists they show may need a repository. Only looks
+early_changes() {
+    local tools=() x
+    mapfile -t tools < <(bootstrap_missing)
+    case "$PM_NAME" in
+        pacman)
+            command -v yay &>/dev/null || command -v paru &>/dev/null || tools+=("yay")
+            grep -qsE '^ID(_LIKE)?="?[^"]*\bartix\b' "$OS_RELEASE" && ! { _pm_extra_works && ! _pm_arch_keys_lacking; } \
+                && echo "$(T "Repository added: {}" "[extra] (/etc/pacman.conf)")" ;;
+        portage)
+            portage_atom_installed app-eselect/eselect-repository || tools+=("eselect-repository")
+            for x in guru librewolf; do [ -d "/var/db/repos/$x" ] || echo "$(T "Repository added: {}" "$x")"; done
+            [ -e /etc/portage/package.use/monolith ] || echo "$(T "Monolith's package settings written in {}" "/etc/portage")" ;;
+        xbps)
+            x="$(xbps-install -Mnu xbps 2>/dev/null)" && [ -z "$x" ] || echo "$(T "Brought up to date: {}" "xbps")" ;;
+        apk)
+            if [ "${APK_CHIMERA:-false}" = true ]; then
+                apk_pkg_installed chimera-repo-user || echo "$(T "Repository added: {}" "chimera-repo-user")"
+            elif apk_community_wanted >/dev/null; then
+                echo "$(T "Repository added: {}" "community (/etc/apk/repositories)")"
+            fi ;;
+    esac
+    [ ${#tools[@]} -eq 0 ] || echo "$(T "Installed: {}" "${tools[*]}")"
+}
+# those changes said first, and asked about (when there's someone to ask; an update was asked for
+# already). 1: not wanted. EARLY_DONE, set by early_settle after they're made: the ones that happened
+EARLY_WANT=(); EARLY_DONE=()
+early_ask() {
+    local l a=""
+    mapfile -t EARLY_WANT < <(early_changes)
+    [ ${#EARLY_WANT[@]} -gt 0 ] && [ "$UPDATE_ONLY" != true ] || return 0
+    printf '\n%sBefore its menus can be shown, Monolith'"'"'s installer needs this:%s\n' "$BOLD" "$RESET"
+    for l in "${EARLY_WANT[@]}"; do printf '  • %s\n' "$(tfill "$l")"; done
+    printf 'Everything else waits until you'"'"'ve made your choices.\n'
+    { : < /dev/tty; } 2>/dev/null || return 0
+    printf 'Go on? [Y/n] '
+    read -r a < /dev/tty || return 0
+    case "$a" in [Nn]*) return 1 ;; esac
+    return 0
+}
+early_settle() {
+    local l left
+    left="$(early_changes)"
+    EARLY_DONE=()
+    for l in "${EARLY_WANT[@]}"; do grep -qxF -- "$l" <<<"$left" || EARLY_DONE+=("$l"); done
+}
+# leaving: what was changed all the same, in the terminal
+early_said() {
+    local l
+    [ ${#EARLY_DONE[@]} -gt 0 ] || { [ -z "${1:-}" ] || echo "$1"; return 0; }
+    echo "Monolith wasn't installed. This was done before its menus, and stays:"
+    for l in "${EARLY_DONE[@]}"; do printf '  • %s\n' "$(tfill "$l")"; done
+}
+
+# Reinstall: your settings copied first, the copies compared, and only then the old ones gone
+# (init_settings makes fresh ones). A copy that didn't work: they stay as they are
+SETTINGS_BACKUP=""
+settings_reset() {
+    local dir="$HOME/.config/monolith/before-reinstall-$(date +%Y%m%d_%H%M%S)" f had=()
+    for f in "$SETTINGS_FILE" "$HOME/.config/monolith/next.json"; do [ -e "$f" ] && had+=("$f"); done
+    [ ${#had[@]} -gt 0 ] || return 0
+    if ! mkdir -p "$dir"; then f=""; else
+        for f in "${had[@]}"; do cp -pL "$f" "$dir/" && cmp -s "$f" "$dir/${f##*/}" || { f=""; break; }; done
+    fi
+    if [ -z "$f" ]; then
+        rm -rf "$dir"
+        install_warn "Your settings couldn't be backed up, so Reinstall left them as they are."
+        return 1
+    fi
+    rm -f "${had[@]}"
+    SETTINGS_BACKUP="$dir"
+    echo "  settings: the old ones are in $dir"
 }
 
 on_off() { [ "$1" = true ] && printf "%s[ON]%s" "$C_GREEN" "$RESET" || printf "%s[OFF]%s" "$DIM" "$RESET"; }
@@ -696,6 +779,7 @@ ask_compositor() {
 run_installer_ui() {
     tui_begin
     MENU_CUR=0
+    [ "$INSTALL_STATE" = current ] && update_plan on
     local cpu=${CPU_INFO// Processor/} gpu=${GPU_INFO#Advanced Micro Devices, Inc. }
     while true; do
         menu_reset
@@ -743,7 +827,7 @@ run_installer_ui() {
         menu_add gap
         menu_add head "Extras"
         menu_add item "Login screen" "$(v_on "$OPT_SDDM")" \
-            "Monolith's login screen (SDDM), with your wallpaper and colours. Enter for its options." sddm
+            "Monolith's login screen (SDDM), with your wallpaper and colours.$([ "$OPT_SDDM" = true ] && [ -n "$OTHER_DMS" ] && { replace_dm && echo " $(other_dms_named) is switched off for it." || echo " $(other_dms_named) stays the one that starts."; }) Enter for its options." sddm
         declare -f vessel_installable >/dev/null && vessel_installable && menu_add item "Vessel" "$(v_on "$OPT_VESSEL")" \
             "Monolith's launcher for the games and apps outside Steam (Proton, Wine or native), in your colours and style. $(vessel_present && echo "On: brought up to date along with Monolith. Off: left as it is this time." || echo "On: installed. Off: not installed; Settings → Extras can add it later.")" vessel
         local wp
@@ -754,14 +838,16 @@ run_installer_ui() {
         [ -n "${OTHER_SHELLS_ELSEWHERE:-}" ] && menu_add text "  Left as they are (on another desktop): $OTHER_SHELLS_ELSEWHERE"
         if [ -n "${OTHER_SHELLS_FOUND:-}" ]; then
             menu_add item "Other shells" "$([ "$OPT_REPLACE_SHELLS" = true ] && v_word Remove || v_word Keep)" \
-                "$OTHER_SHELLS_FOUND: $([ "$OPT_REPLACE_SHELLS" = true ] && echo "uninstalled, their files backed up, their keybinds become Monolith's." || echo "they stay installed, kept out of Monolith's sessions.")" replace
+                "$OTHER_SHELLS_FOUND: $([ "$OPT_REPLACE_SHELLS" = true ] && echo "uninstalled, their files backed up, their keybinds become Monolith's." || echo "they stay installed, kept out of Monolith's sessions.")${OTHER_SHELLS_SHARED:+ Another desktop starts it too: $OTHER_SHELLS_SHARED. Remove takes it from there as well.}" replace
         fi
 
-        menu_add gap
-        menu_add head "Rebuilds (take a while)"
-        [ "$(hdmi_target)" = none ] || menu_add item "HDMI scaling for TVs" "$(v_on "$OPT_HDMI")" \
-            "For a TV that cuts off the edges of the picture: rebuilds $(hdmi_target) with Monolith's patch, then Settings → Displays can shrink the picture to fit." hdmi
-        if [ "$DESKTOP" = niri ]; then
+        if [ "$(hdmi_target)" != none ] && patched_rebuild_possible; then
+            menu_add gap
+            menu_add head "Rebuilds (take a while)"
+            menu_add item "HDMI scaling for TVs" "$(v_on "$OPT_HDMI")" \
+                "For a TV that cuts off the edges of the picture: rebuilds $(hdmi_target) with Monolith's patch, then Settings → Displays can shrink the picture to fit." hdmi
+        fi
+        if [ "$DESKTOP" = niri ] && patched_rebuild_possible; then
             menu_add text "  niri extras add what niri lacks for Desktop mode: minimise buttons, windows"
             menu_add text "  tiled when dragged to an edge, shown on both screens while dragged across."
             menu_add text "  niri is built from source for them: the first build can take 10+ minutes."
@@ -800,7 +886,7 @@ run_installer_ui() {
             hdmi) OPT_HDMI=$([ "$OPT_HDMI" = true ] && echo false || echo true) ;;
             niriextras) OPT_NIRI_EXTRAS=$([ "$OPT_NIRI_EXTRAS" = true ] && echo false || echo true) ;;
             vessel) OPT_VESSEL=$([ "$OPT_VESSEL" = true ] && echo false || echo true) ;;
-            replace) OPT_REPLACE_SHELLS=$([ "$OPT_REPLACE_SHELLS" = true ] && echo false || echo true) ;;
+            replace) other_shells_toggle ;;
             packages) show_package_overview ;;
             niri) NIRI_MODE=$([ "$NIRI_MODE" = replace ] && echo keep || echo replace) ;;
             sddm) manage_sddm_menu ;;
@@ -808,7 +894,7 @@ run_installer_ui() {
                 WALLPAPERS=$(wiz_next "$WALLPAPERS" random more full none) ;;
             install) ask_compositor || continue; IS_REINSTALL=false; cleanup_terminal; clear; return 0 ;;
             reinstall) ask_compositor || continue; IS_REINSTALL=true; cleanup_terminal; clear; return 0 ;;
-            exit) cleanup_terminal; clear; exit 0 ;;
+            exit) cleanup_terminal; clear; early_said; exit 0 ;;
         esac
     done
 }

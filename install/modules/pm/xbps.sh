@@ -18,12 +18,6 @@ while read -r _name _rest; do
 done < <(sed -e 's/#.*//' "$XBPS_MAP_FILE" | awk 'NF>1{n=$1; $1=""; sub(/^ /,""); print n, $0}')
 unset _name _rest
 
-# Void (glibc or musl), or a distro made from it
-pm_supports_os() {
-    local f="${OS_RELEASE:-/etc/os-release}"
-    grep -qsE '^ID(_LIKE)?="?[^"]*\bvoid\b' "$f" || command -v xbps-install &>/dev/null
-}
-
 # musl Void: no prebuilt shell from the release (it's a glibc build); native.sh builds it then
 xbps_musl() { xbps-uhelper arch 2>/dev/null | grep -q musl; }
 
@@ -155,7 +149,10 @@ pm_install_batch() {
     for s in "${XBPS_NONE[@]}"; do echo -e "\e[33m[ WARN ]\e[0m $s isn't available for Void Linux"; done
     for s in "${srcs[@]}"; do xbps_src_installed "$s" || xbps_build_src "$s" "${SAFE_JOBS:-2}" || true; done
     for s in "${flatpaks[@]}"; do xbps_flatpak "$s" || true; done
-    mapfile -t PM_BATCH_LEFT < <(pm_missing_pkgs "$@")
+    # (what Void has no package for was said above, once: not tried again one by one and called a failure)
+    local left=() p
+    for p in $(pm_missing_pkgs "$@"); do [ "$(xbps_spec "$p")" = none ] || left+=("$p"); done
+    PM_BATCH_LEFT=("${left[@]}")
 }
 
 pm_install_pkg() {
@@ -171,15 +168,11 @@ pm_install_pkg() {
     esac
 }
 
-# a Flathub app, for you (for everyone when there's no session bus to do it for you)
+# a Flathub app, for you (pm.sh)
 xbps_flatpak() {
-    local id="$1"
-    xbps_flatpak_installed "$id" && return 0
+    xbps_flatpak_installed "$1" && return 0
     command -v flatpak &>/dev/null || xbps_install flatpak || return 1
-    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
-        && flatpak install --user -y --noninteractive flathub "$id" && return 0
-    sudo flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
-        && sudo flatpak install --system -y --noninteractive flathub "$id"
+    pm_flatpak_user "$1"
 }
 
 # --- what Void doesn't package, built from its source ---------------------------------------------

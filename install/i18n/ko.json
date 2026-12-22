@@ -239,5 +239,7 @@
  "Monolith's launcher for the games and apps you have outside Steam, in your colours and style. It runs Windows games with Proton or Wine, each in its own prefix, gets GE-Proton by itself, and keeps covers and playtime.": "Steam 밖에 있는 게임과 앱을 위한 Monolith의 런처. 내 색상과 스타일로 보입니다. Windows 게임을 Proton이나 Wine으로, 각각 자기 프리픽스에서 실행하고, GE-Proton을 알아서 받아 오며, 커버와 플레이 시간을 기록합니다.",
  "Install Vessel": "Vessel 설치",
  "Installed: brought up to date along with Monolith. Off: it's left as it is this time.": "설치됨: Monolith와 함께 업데이트됩니다. 끔: 이번에는 그대로 둡니다.",
- "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "켬: 설치되고 앱 메뉴에 나타납니다. 끔: 설치하지 않습니다. 나중에 설정 → 추가 기능에서 추가할 수 있습니다."
+ "On: installed, and it's in your app menu. Off: not installed; Settings → Extras can add it later.": "켬: 설치되고 앱 메뉴에 나타납니다. 끔: 설치하지 않습니다. 나중에 설정 → 추가 기능에서 추가할 수 있습니다.",
+ "Root's password": "root 비밀번호",
+ "On openSUSE, sudo asks for root's password (yours, if you've changed that). Monolith needs it once, to install its packages and set up the login screen. It goes to sudo and nowhere else.": "openSUSE에서는 sudo가 root 비밀번호를 묻습니다(설정을 바꿨다면 내 비밀번호). 패키지를 설치하고 로그인 화면을 설정하는 데 한 번 필요합니다. sudo에만 전달됩니다."
 }

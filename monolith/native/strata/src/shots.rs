@@ -799,6 +799,113 @@ fn translated() {
     b.right_click(at);
     b.wait(250);
     b.shot(&format!("t3-{code}-file-menu"));
+    b.close_menus();
+    // (the menu button's, the dialogs, and every page of Settings)
+    b.click(pos2(1100.0 - 23.0, 23.0));
+    b.wait(300);
+    b.shot(&format!("t4-{code}-main-menu"));
+    b.close_menus();
+    let pics: Vec<PathBuf> = (1..4).map(|i| home.join(format!("Pictures/photo-{i}.jpg"))).collect();
+    let id = b.app(|a| a.active());
+    let entry = b.app(|a| { let p = a.pane(id).unwrap(); (0..p.shown.len()).map(|i| p.entry(i).clone()).find(|e| e.name == "Pictures") }).unwrap();
+    let dialogs: Vec<(&str, Action)> = vec![
+        ("properties", Action::Properties(vec![entry])),
+        ("connect", Action::ConnectAsk(String::new())),
+        ("nearby", Action::NearbyAsk),
+        ("empty-trash", Action::EmptyTrashAsk),
+        ("delete", Action::DeleteAsk(pics.clone())),
+        ("pattern", Action::SelectPatternAsk(id)),
+        ("rename-many", Action::RenameMany(id, pics.clone())),
+        ("copies", Action::FindCopies(home.clone())),
+        ("fills", Action::WhatFills(id, home.clone())),
+        ("about", Action::About),
+        ("open-with", Action::OpenWithAsk(pics.clone(), "image/jpeg".into())),
+    ];
+    for (n, a) in dialogs {
+        b.act(a);
+        b.wait(700);
+        b.shot(&format!("t5-{code}-{n}"));
+        b.key(Modifiers::NONE, Key::Escape);
+        b.wait(250);
+        b.key(Modifiers::NONE, Key::Escape);
+        b.wait(150);
+    }
+    b.app(|a| a.sh.settings.automount = true);
+    b.key(Modifiers::COMMAND, Key::Comma);
+    b.wait(400);
+    for (i, page) in crate::ui::SETTING_PAGES.iter().enumerate() {
+        b.h.get_by_role_and_label(egui::accesskit::Role::Tab, crate::i18n::tr(page)).click();
+        b.wait(250);
+        b.shot(&format!("t6-{code}-{i}-{}", page.to_lowercase().replace(' ', "-")));
+    }
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(200);
+    // (a list, narrow: the columns' names)
+    b.act(Action::Split);
+    b.app(|a| a.sh.settings.view = View::List);
+    b.wait(300);
+    b.shot(&format!("t7-{code}-list"));
+}
+
+/// the side bar's icon styles picked in Settings → Icons (#73), and the toolbar's X (#75): off at
+/// first, on by its switch, at the far right, and it closes the window
+#[test]
+#[ignore]
+fn side_icons_and_close() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    std::fs::create_dir_all(home.join("Public")).unwrap();
+    std::fs::create_dir_all(home.join("Templates")).unwrap();
+    std::fs::write(home.join(".config/gtk-3.0/bookmarks"), ["Projects", "Public", "Templates", "Music/Night%20Drive"].map(|d| format!("file://{}/{d}\n", home.display())).concat()).unwrap();
+    let mut b = Bench::new(1100.0, 900.0, &out);
+    b.wait(200);
+    b.settled();
+    b.act(Action::Star(vec![home.join("Pictures")], true));
+    b.act(Action::Collect(vec![home.join("Pictures/photo-1.jpg")], true));
+    b.wait(600);
+    let closes = |b: &Bench| b.h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Close)));
+    b.shot("si0-original");
+    // (off: that corner has the menu button, no X)
+    assert!(b.h.query_by_label("Close the window (Ctrl+Q)").is_none());
+    for (round, dark) in [(0, true), (1, false)] {
+        if round == 1 {
+            b.act(Action::Colours(crate::theme::Colours::Light));
+            b.wait(300);
+        }
+        b.key(Modifiers::COMMAND, Key::Comma);
+        b.wait(300);
+        b.h.get_by_role_and_label(egui::accesskit::Role::Tab, "Icons").click();
+        b.wait(300);
+        b.h.get_by_role_and_label(egui::accesskit::Role::RadioButton, if round == 0 { "Lines" } else { "Original" }).click();
+        b.wait(400);
+        b.shot(&format!("si1-settings-dark-{dark}"));
+        assert_eq!(b.app(|a| a.sh.settings.side_icons), if round == 0 { crate::side_icons::Style::Lines } else { crate::side_icons::Style::Set });
+        b.h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Lines").click();
+        b.wait(200);
+        if round == 0 {
+            b.h.get_by_role_and_label(egui::accesskit::Role::Tab, "Toolbar").click();
+            b.wait(300);
+            b.h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Close button").click();
+            b.wait(300);
+            b.shot("si2-toolbar-page");
+        }
+        b.key(Modifiers::NONE, Key::Escape);
+        b.wait(400);
+        b.shot(&format!("si3-lines-dark-{dark}"));
+    }
+    // (the tree in the side bar, in the same style)
+    b.app(|a| a.sh.settings.side_tree = true);
+    b.wait(400);
+    b.shot("si4-tree");
+    assert!(!closes(&b));
+    let x = pos2(1100.0 - 23.0, 23.0);
+    b.h.event(Event::PointerMoved(x));
+    b.wait(900);
+    b.shot("si5-close-tip");
+    for pressed in [true, false] {
+        b.h.event(Event::PointerButton { pos: x, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        b.h.step();
+    }
+    assert!(closes(&b), "the X closes the window");
 }
 
 /// the shell's styles: square ones (Terminal, Concrete), barely round (Paper), the round ones;

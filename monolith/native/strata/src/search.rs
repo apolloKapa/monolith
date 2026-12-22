@@ -96,9 +96,9 @@ pub fn describe(text: &str, f: &Filters) -> String {
     }
     parts.extend(f.said().into_iter().map(|(_, s)| s.to_lowercase()));
     let mut out = parts.join(", ");
-    if let Some(first) = out.get(0..1) {
-        let up = first.to_uppercase();
-        out.replace_range(0..1, &up);
+    if let Some(first) = out.chars().next() {
+        let up = first.to_uppercase().to_string();
+        out.replace_range(0..first.len_utf8(), &up);
     }
     out
 }

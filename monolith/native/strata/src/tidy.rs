@@ -204,7 +204,12 @@ fn copy_like(p: &Path) -> bool {
     if stem.ends_with(" copy") || stem.ends_with("- copy") || stem.contains(" copy (") || stem.ends_with("_copy") {
         return true;
     }
-    stem.strip_suffix(')').and_then(|s| s.rsplit_once('(')).is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    // ("(2)", and Strata's own "(copy)", "(copy 2)", in the language spoken)
+    let word = tr("copy").to_lowercase();
+    stem.strip_suffix(')').and_then(|s| s.rsplit_once('(')).is_some_and(|(_, n)| {
+        let n = [word.as_str(), "copy"].iter().find_map(|w| n.strip_prefix(w)).map_or(n, |r| if r.is_empty() { "1" } else { r.trim_start() });
+        !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
+    })
 }
 
 // ---- what fills it ---------------------------------------------------------------------------
@@ -385,6 +390,8 @@ mod tests {
         assert!(got[1].files.iter().all(|f| f.file_name().unwrap() == "note.txt"));
         assert_eq!(got[0].files[0], d.join("song.mp3"), "the one kept isn't named like a copy");
         assert!(copy_like(Path::new("a/photo - Copy.jpg")) && copy_like(Path::new("photo (12).png")) && !copy_like(Path::new("Song (Live).mp3")) && !copy_like(Path::new("copyright.txt")));
+        // (what Strata's own Duplicate names them)
+        assert!(copy_like(Path::new("photo (copy).jpg")) && copy_like(Path::new("photo (copy 2).jpg")) && !copy_like(Path::new("photo (copy that).jpg")));
         let _ = std::fs::remove_dir_all(&d);
     }
 
