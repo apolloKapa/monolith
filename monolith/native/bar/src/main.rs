@@ -65,6 +65,7 @@ mod xbuttons;
 mod wengine;
 mod livegpu;
 mod nightlight;
+mod automode;
 mod playlist;
 mod polkit;
 mod prefs;
@@ -1744,6 +1745,7 @@ struct App {
     wb_idle_n: Option<ExtIdleNotificationV1>,
     updates: updates::Updates,
     nightlight: nightlight::NightLight,
+    automode: automode::AutoMode,
     playlist: playlist::Playlist,
     ticks: u64,
     /// app ids → names (the desktop entries), for what screen time says
@@ -2271,6 +2273,7 @@ fn main() {
         wb_idle_n: None,
         updates: updates::Updates::new(),
         nightlight: nightlight::NightLight::default(),
+        automode: automode::AutoMode::default(),
         playlist: playlist::Playlist::new(),
         ticks: 0,
         app_names: launcher::apps().into_iter().map(|e| (e.id, e.name)).collect(),
@@ -2915,6 +2918,7 @@ fn main() {
         // (game mode's bar tucked away and its overlay, as its switches say; the overlay's numbers)
         { let v = settings::raw(); app.game_extras(&v); }
         app.timer_tick();
+        app.automode.tick();
         // (the first start: the welcome tour, a moment after everything is up, as the shell does)
         // (the apps' icons found and drawn once, a few seconds in: the launcher's first opening
         // otherwise spent 200 ms on them and its animation was over before it showed)
@@ -12523,6 +12527,14 @@ impl App {
                 if key.starts_with("idle.") { self.setup_idle(); }
                 if key == "notifications.dnd" { self.set_dnd(value.as_bool() == Some(true)); }
                 if key.starts_with("nightlight.") { self.nightlight.tick(); }
+                if key == "theme.autoMode" {
+                    self.automode.mode_changed();
+                    self.automode.tick();
+                }
+                if key == "theme.mode" && crate::settings::raw()["theme"]["autoMode"].as_bool() == Some(true) {
+                    crate::settings::write("theme.autoMode", serde_json::Value::Bool(false));
+                    self.automode.mode_changed();
+                }
                 if key.starts_with("theme.") || key.starts_with("apps.") || key.starts_with("wallpaper.") { self.makepal.request(); }
                 // (the Pokes preset's Pokémon: its preview drawn again with the new one)
                 if key == "fastfetch.pokes" || key == "fastfetch.pokesShiny" { pages::ff_load(); }
