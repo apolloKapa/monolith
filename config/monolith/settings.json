@@ -72,6 +72,7 @@
     "btStyle": "button"
   },
   "theme": {
+    "autoMode": false,
     "fontFamily": "Google Sans Flex",
     "borderRadius": 10,
     "activePreset": "Matugen",
