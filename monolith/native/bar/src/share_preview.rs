@@ -380,6 +380,7 @@ fn desktop(
                     &mut Default::default(),
                     0.,
                     None,
+                    None,
                 );
             }
             panel(out, &pic, x, y, soft.as_ref());

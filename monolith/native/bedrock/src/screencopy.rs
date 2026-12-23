@@ -334,7 +334,7 @@ impl PointerShot {
 pub(crate) fn pointer_shot<B: Backend + 'static>(state: &AnvilState<B>, output: &Output) -> Option<PointerShot> {
     let geo = state.space.output_geometry(output)?;
     let at = state.pointer.current_location();
-    if !geo.to_f64().contains(at) || matches!(state.cursor_status, CursorImageStatus::Hidden) {
+    if !geo.to_f64().contains(at) || matches!(state.cursor_status, CursorImageStatus::Hidden) || state.extras.pointer_away {
         return None;
     }
     Some(PointerShot { status: state.cursor_status.clone(), at: at - geo.loc.to_f64(), time: state.clock.now().into() })
@@ -369,6 +369,11 @@ pub(crate) fn pointer_elements(renderer: &mut GlesRenderer, output: &Output, p: 
             let cs = output.current_scale().integer_scale().max(1);
             let (buf, hot) = THEME.with(|t| {
                 let mut t = t.borrow_mut();
+                // (another pointer picked: its pictures, not the ones kept)
+                if t.as_ref().is_some_and(|c| c.stale()) {
+                    *t = None;
+                    BUFS.with(|b| b.borrow_mut().clear());
+                }
                 let theme = t.get_or_insert_with(crate::cursor::Cursor::load);
                 theme.want(*icon);
                 // (as big as the screen draws it, when the theme hasn't the size for this scale (#948))

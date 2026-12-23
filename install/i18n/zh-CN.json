@@ -3,6 +3,8 @@
  "Packages": "软件包",
  "Review": "确认",
  "Install": "安装",
+ "There's no other one to pick here": "这里没有其他可选项",
+ "Enter keeps these and goes back": "按 Enter 保留这些并返回",
  "Done": "完成",
  "Nothing has been changed on this PC.": "这台电脑上没有任何改动。",
  "Stay": "留下",

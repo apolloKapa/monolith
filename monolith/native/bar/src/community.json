@@ -170,6 +170,7 @@
           "visualizer",
           "nightlight",
           "awake",
+          "osk",
           "shuffle",
           "start",
           "taskbar",
@@ -238,6 +239,7 @@
       "visualizer",
       "nightlight",
       "awake",
+      "osk",
       "shuffle",
       "start",
       "taskbar",
@@ -1780,6 +1782,54 @@
     0,
     200
   ],
+  "dock.moduleSize": [
+    0.6,
+    1.4
+  ],
+  "dock.modules": {
+    "zones": [
+      "before",
+      "after"
+    ],
+    "names": [
+      "cc",
+      "search",
+      "clock",
+      "weather",
+      "workspaces",
+      "media",
+      "title",
+      "live",
+      "tray",
+      "stats",
+      "notifications",
+      "network",
+      "sound",
+      "battery",
+      "keyboard",
+      "gaming",
+      "power",
+      "updates",
+      "bluetooth",
+      "visualizer",
+      "nightlight",
+      "awake",
+      "osk",
+      "shuffle",
+      "start",
+      "taskbar",
+      "brightness",
+      "cpu",
+      "ram",
+      "disk",
+      "temp",
+      "launcher",
+      "settings",
+      "calendar",
+      "volume",
+      "spacer"
+    ]
+  },
   "dock.opacity": [
     0,
     1
@@ -2976,6 +3026,17 @@
     0,
     1
   ],
+  "osk.fkeys": true,
+  "osk.float": true,
+  "osk.room": true,
+  "osk.size": [
+    0.5,
+    2.5
+  ],
+  "osk.tall": [
+    0.4,
+    2.5
+  ],
   "search.categories": true,
   "search.favColumns": [
     2,
@@ -3525,13 +3586,21 @@
     "stretch"
   ],
   "wallpaper.transition": [
-    "none",
+    "random",
     "fade",
     "slide",
     "wipe",
     "grow",
     "shuffle",
-    "random"
+    "diagonal",
+    "curtain",
+    "blinds",
+    "slices",
+    "sweep",
+    "drops",
+    "waves",
+    "dissolve",
+    "none"
   ],
   "wallpaper.transitionMs": [
     200,

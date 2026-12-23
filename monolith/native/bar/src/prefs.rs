@@ -87,9 +87,11 @@ pub enum Ctl {
     Arrange,
     /// several picked at once, as chips under the row ("stats", "captools", "scripts": multi_opts)
     Multi(&'static str),
-    /// a keyboard shortcut: its keys (click, then press new ones), × takes it away; the row's key
-    /// is "bind:<keys>" (or "bind-add": a new one, its command from the row before)
+    /// keys to press, one after the other (Keys on screen: "pad-add")
     Keybind,
+    /// a keyboard shortcut with every key it has (keyspage.rs): click one to press others, × takes it
+    /// away, + adds one; the row's key is "bind@<what it does>" (or "bind-add": a new one)
+    Keys,
 }
 
 /// one of a row's buttons: its words (none: its icon alone), what it does; filled with the accent
@@ -234,6 +236,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "General", key: "general.language", def: Lit::S("auto"), icon: "language", title: "Language", desc: "Monolith's words. System language follows your login's (LANG)", ctl: Ctl::Choice(LANGUAGES), show: Show::Always },
     Row { page: "General", key: "weather.unit", def: Lit::S("metric"), icon: "thermostat", title: "Temperature units", desc: "", ctl: Ctl::Choice(&[(Lit::S("metric"), "°C, km/h"), (Lit::S("imperial"), "°F, mph")]), show: Show::Always },
     Row { page: "General", key: "weather.interval", def: Lit::N(20.0), icon: "update", title: "Weather refresh", desc: "How often the weather is fetched", ctl: Ctl::Number { from: 1.0, to: 60.0, step: 1.0, scale: 1.0, unit: "min", zero: "" }, show: Show::Always },
+    Row { page: "General", key: "calendar.holidays", def: Lit::S("auto"), icon: "flag", title: "Public holidays", desc: "Marked in the calendars, from the country of the weather's place or the one picked here", ctl: Ctl::DynChoice("holidays"), show: Show::Always },
     Row { page: "General", key: "general.avatar", def: Lit::S(""), icon: "account_circle", title: "Your picture", desc: "On the lock screen. An image file", ctl: Ctl::Field { placeholder: "~/.face" }, show: Show::When(|_| false) },
     Row { page: "Desktop", key: "widgets.github.user", def: Lit::S(""), icon: "commit", title: "GitHub widget", desc: "Whose contributions it shows (a GitHub username)", ctl: Ctl::Field { placeholder: "your GitHub name" }, show: Show::Always },
     Row { page: "Desktop", key: "widgets.shadow", def: Lit::S("off"), icon: "shadow", title: "Widget shadows", desc: "", ctl: Ctl::Choice(&[(Lit::S("off"), "Off"), (Lit::S("soft"), "Soft"), (Lit::S("strong"), "Strong")]), show: Show::Always },
@@ -245,7 +248,9 @@ pub static CUSTOM: &[Row] = &[
     // (Umbriel: windows moved and resized with the mouse alone, no Super+R first (#54))
     Row { page: "Windows", key: "niri:umbriel|layout", def: Lit::S("scrolling"), icon: "dashboard", title: "How windows are laid out", desc: "Floating: every window at its own size and place, moved by its title bar and resized from its edges, as on a desktop", ctl: Ctl::Choice(&[(Lit::S("scrolling"), "Scrolling"), (Lit::S("dwindle"), "Tiling"), (Lit::S("master"), "Main and stack"), (Lit::S("stacking"), "Floating")]), show: Show::When(on_umbriel) },
     Row { page: "Windows", key: "niri-flag:umbriel|edge-resize", def: Lit::B(false), icon: "open_in_full", title: "Resize from the edges", desc: "Drag a window's edge, a corner or the gap beside it to resize it, without the Super key (floating windows always can)", ctl: Ctl::Toggle, show: Show::When(on_umbriel) },
-    Row { page: "Windows", key: "niri:umbriel|titlebars", def: Lit::S("off"), icon: "web_asset", title: "Title bars", desc: "Umbriel's own bar on each window: drag it to move the window, double-click to make it big", ctl: Ctl::Choice(&[(Lit::S("off"), "Off"), (Lit::S("on"), "When apps don't draw one"), (Lit::S("forced"), "On every window")]), show: Show::When(on_umbriel) },
+    Row { page: "Windows", key: "niri:umbriel|titlebars", def: Lit::S("off"), icon: "web_asset", title: "Title bars", desc: "Umbriel's own bar on each window: drag it to move the window, double-click to make it big", ctl: Ctl::Choice(&[(Lit::S("off"), "Off"), (Lit::S("on"), "When apps don't draw one"), (Lit::S("forced"), "On every window"), (Lit::S("strip"), "A thin strip to drag")]), show: Show::When(on_umbriel) },
+    // (what Umbriel does by itself, always: said, as nothing else showed it (#64))
+    Row { page: "Windows", key: "", def: Lit::Null, icon: "mouse", title: MOUSE_MOVE.0, desc: MOUSE_MOVE.1, ctl: Ctl::Info, show: Show::When(on_umbriel) },
     Row { page: "Windows", key: "windows.frameTheme", def: Lit::S("off"), icon: "border_style", title: "Frame theme", desc: "An ornament round each window, under it: gothic thorns, royal gold or neon lines", ctl: Ctl::Choice(&[(Lit::S("off"), "None"), (Lit::S("gothic"), "Gothic"), (Lit::S("royal"), "Royal"), (Lit::S("neon"), "Neon")]), show: Show::Always },
     Row { page: "Windows", key: "windows.frameWhich", def: Lit::S("all"), icon: "select_window", title: "Framed windows", desc: "", ctl: Ctl::Choice(&[(Lit::S("all"), "All of them"), (Lit::S("focused"), "The focused one")]), show: Show::Not("windows.frameTheme", Lit::S("off"), Lit::S("off")) },
     Row { page: "Windows", key: "windows.frameRoom", def: Lit::B(true), icon: "padding", title: "Make room for frames", desc: "Wider gaps between windows while a frame theme is on, so the frames show (your own gaps come back when it's off)", ctl: Ctl::Toggle, show: Show::All(&[Show::Hypr, Show::Not("windows.frameTheme", Lit::S("off"), Lit::S("off"))]) },
@@ -371,6 +376,34 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "terminal", title: "Fastfetchlings", desc: "The system info a new terminal shows (fastfetch). Pick a preset below; New makes your own. It takes the wallpaper's colours unless you keep fastfetch's own", ctl: Ctl::Buttons(&[Btn { label: "New", icon: "add", act: "fastfetch.new", primary: false, danger: false }, Btn { label: "Reload", icon: "refresh", act: "ff.reload", primary: false, danger: false }]), show: Show::Always },
     Row { page: "Osd", key: "osd.enabled", def: Lit::B(true), icon: "featured_video", title: "Show a pop-up", desc: "A small pill when you change the volume, keyboard layout, Caps Lock or Num Lock", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "QuickAccess", key: "", def: Lit::Null, icon: "draw", title: "Whiteboard", desc: "The Draw tool's drawing on the whole screen: its own page of settings", ctl: Ctl::Button { label: "Open", act: "go:whiteboard" }, show: Show::Always },
+    Row { page: "Hud", key: "gaming.overlay", def: Lit::B(false), icon: "speed", title: "Performance overlay", desc: "Over everything, clicks go through it. Works with game mode or without", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Hud", key: "", def: Lit::Null, icon: "info", title: "The frame rate can't be told here", desc: "Only Bedrock tells it to Monolith: those three stay off the overlay on another desktop, or until you log in again after updating", ctl: Ctl::Info, show: Show::When(no_frames) },
+    Row { page: "Hud", key: "", def: Lit::Null, icon: "open_with", title: "Where the overlay is", desc: "Drag it on the screen itself", ctl: Ctl::Buttons(&[Btn { label: "Move it", icon: "open_with", act: "hud.move", primary: true, danger: false }, Btn { label: "Back to its corner", icon: "restart_alt", act: "hud.back", primary: false, danger: false }]), show: Show::Always },
+    Row { page: "Hud", key: "gaming.hud.screen", def: Lit::S(""), icon: "monitor", title: "The overlay's screen", desc: "", ctl: Ctl::DynChoice("screens"), show: Show::When(many_screens) },
+    Row { page: "Hud", key: "gaming.hud.layout", def: Lit::S("list"), icon: "view_agenda", title: "Side by side or in rows", desc: "", ctl: Ctl::Choice(&[(Lit::S("list"), "In rows"), (Lit::S("line"), "Side by side")]), show: Show::Always },
+    Row { page: "Hud", key: "gaming.hud.size", def: Lit::N(1.0), icon: "open_in_full", title: "The overlay's size", desc: "", ctl: Ctl::Number { from: 50.0, to: 300.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Hud", key: "gaming.hud.opacity", def: Lit::N(0.85), icon: "opacity", title: "Behind the numbers", desc: "0%: only the numbers", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Hud", key: "gaming.hud.colour", def: Lit::S("accent"), icon: "palette", title: "The overlay's colour", desc: "The names' and the graph's", ctl: Ctl::Choice(&[(Lit::S("accent"), "Accent"), (Lit::S("primary"), "Primary"), (Lit::S("secondary"), "Secondary"), (Lit::S("tertiary"), "Tertiary"), (Lit::S("text"), "Text"), (Lit::S("white"), "White")]), show: Show::Always },
+    Row { page: "Hud", key: "gaming.hud.labels", def: Lit::B(true), icon: "label", title: "Names before the numbers", desc: "CPU, GPU…", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Pad", key: "gaming.keys", def: Lit::B(false), icon: "keyboard", title: "Keys on screen", desc: "The keys you pick, lit while you press them, and how many a second. For any game, with game mode or without. Nothing you type is kept", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Pad", key: "pad-add", def: Lit::Null, icon: "add", title: "Add a key", desc: "Click, then press them one after the other. Esc when you're done", ctl: Ctl::Keybind, show: Show::Always },
+    Row { page: "Pad", key: "", def: Lit::Null, icon: "mouse", title: "Add a mouse button", desc: "", ctl: Ctl::Buttons(&[Btn { label: "Left", icon: "", act: "pad.add.272", primary: false, danger: false }, Btn { label: "Right", icon: "", act: "pad.add.273", primary: false, danger: false }, Btn { label: "Middle", icon: "", act: "pad.add.274", primary: false, danger: false }, Btn { label: "Side 1", icon: "", act: "pad.add.275", primary: false, danger: false }, Btn { label: "Side 2", icon: "", act: "pad.add.276", primary: false, danger: false }]), show: Show::Always },
+    Row { page: "Pad", key: "", def: Lit::Null, icon: "view_agenda", title: "Start from", desc: "In place of the keys there are now", ctl: Ctl::Buttons(&[Btn { label: "osu!", icon: "", act: "pad.set.osu", primary: false, danger: false }, Btn { label: "4 keys", icon: "", act: "pad.set.4k", primary: false, danger: false }, Btn { label: "7 keys", icon: "", act: "pad.set.7k", primary: false, danger: false }, Btn { label: "WASD", icon: "", act: "pad.set.wasd", primary: false, danger: false }]), show: Show::Always },
+    Row { page: "Pad", key: "gaming.pad.numbers", def: Lit::Null, icon: "speed", title: "Numbers under the keys", desc: "KPS: keys a second", ctl: Ctl::Multi("padnums"), show: Show::Always },
+    Row { page: "Pad", key: "gaming.pad.under", def: Lit::S("count"), icon: "percent", title: "On each key", desc: "", ctl: Ctl::Choice(&[(Lit::S("count"), "Times pressed"), (Lit::S("kps"), "Its own KPS"), (Lit::S("none"), "Nothing")]), show: Show::Always },
+    Row { page: "Pad", key: "", def: Lit::Null, icon: "restart_alt", title: "Count from zero", desc: "Also: monolith overlay keys reset, for a shortcut of your own", ctl: Ctl::Button { label: "Reset", act: "pad.reset" }, show: Show::Always },
+    Row { page: "Pad", key: "", def: Lit::Null, icon: "open_with", title: "Where the keys are", desc: "Drag them on the screen itself", ctl: Ctl::Buttons(&[Btn { label: "Move them", icon: "open_with", act: "pad.move", primary: true, danger: false }, Btn { label: "Back to their corner", icon: "restart_alt", act: "pad.back", primary: false, danger: false }]), show: Show::Always },
+    Row { page: "Pad", key: "gaming.pad.screen", def: Lit::S(""), icon: "monitor", title: "The keys' screen", desc: "", ctl: Ctl::DynChoice("screens"), show: Show::When(many_screens) },
+    Row { page: "Pad", key: "gaming.pad.size", def: Lit::N(1.0), icon: "open_in_full", title: "The keys' size", desc: "", ctl: Ctl::Number { from: 50.0, to: 300.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Pad", key: "gaming.pad.opacity", def: Lit::N(0.85), icon: "opacity", title: "Behind the keys", desc: "0%: only the letters", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Pad", key: "gaming.pad.colour", def: Lit::S("accent"), icon: "palette", title: "The keys' colour", desc: "", ctl: Ctl::Choice(&[(Lit::S("accent"), "Accent"), (Lit::S("primary"), "Primary"), (Lit::S("secondary"), "Secondary"), (Lit::S("tertiary"), "Tertiary"), (Lit::S("text"), "Text"), (Lit::S("white"), "White")]), show: Show::Always },
+    Row { page: "Pad", key: "gaming.pad.trail", def: Lit::B(false), icon: "trending_up", title: "A trail from each key", desc: "Marks that rise while you hold it", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Input", key: "", def: Lit::Null, icon: "keyboard_hide", title: "Virtual keyboard", desc: "Keys on the screen for a mouse or a finger, typing into the app in use on your own keyboard layout. Also a module for the bar and the dock, and monolith keyboard for a keybind", ctl: Ctl::Button { label: "Open", act: "osk" }, show: Show::Always },
+    Row { page: "Input", key: "osk.size", def: Lit::N(1.0), icon: "open_in_full", title: "Virtual keyboard's size", desc: "Never wider than the screen. Or drag its edges and corners, with the resize button on the keyboard", ctl: Ctl::Number { from: 50.0, to: 250.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Input", key: "osk.tall", def: Lit::N(1.0), icon: "height", title: "Virtual keyboard's key height", desc: "Taller or flatter keys, for the same width", ctl: Ctl::Number { from: 40.0, to: 250.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Input", key: "osk.float", def: Lit::B(false), icon: "open_with", title: "Virtual keyboard floats", desc: "Move it anywhere by the line at its top. Off: at the bottom of the screen", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Input", key: "osk.room", def: Lit::B(true), icon: "dock_to_bottom", title: "Windows make room for it", desc: "Off: it covers what's under it", ctl: Ctl::Toggle, show: Show::Is("osk.float", Lit::B(false), Lit::B(false)) },
+    Row { page: "Input", key: "osk.fkeys", def: Lit::B(false), icon: "keyboard_command_key", title: "F keys on the virtual keyboard", desc: "A row with F1 to F12 and Print Screen", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Board", key: "", def: Lit::Null, icon: "draw", title: "Whiteboard", desc: "Draw, write and point things out on the whole screen: on paper, or over the apps you have open. The same drawing as Quick access's Draw tool", ctl: Ctl::Button { label: "Open", act: "whiteboard" }, show: Show::Always },
     Row { page: "Board", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith whiteboard  ·  monolith whiteboard over", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Board", key: "board.paper", def: Lit::S("theme"), icon: "wallpaper", title: "Background", desc: "Over your apps: no paper, you draw on top of what's open and can still use it", ctl: Ctl::Choice(&[(Lit::S("theme"), "Theme"), (Lit::S("white"), "White"), (Lit::S("black"), "Black"), (Lit::S("glass"), "Over your apps")]), show: Show::Always },
@@ -517,6 +550,10 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
             static TO: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
             TO.get_or_init(|| std::iter::once((Lit::S("auto"), "The shell's language")).chain(crate::translate::TO.iter().map(|l| (Lit::S(l.0), l.1))).collect())
         }
+        "holidays" => {
+            static H: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
+            H.get_or_init(|| [(Lit::S("auto"), "The weather's place"), (Lit::S("off"), "Off")].into_iter().chain(crate::holidays::COUNTRIES.iter().map(|c| (Lit::S(c.0), c.1))).collect())
+        }
         "ollama-models" => {
             static M: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
             M.get_or_init(|| std::iter::once((Lit::S(""), "The first one it has")).chain(crate::translate::models().into_iter().map(|m| { let m = leak(m); (Lit::S(m), m) })).collect())
@@ -623,58 +660,9 @@ pub(crate) fn intern_row(r: Row) -> &'static Row {
 }
 
 /// rows made from what's there now: each screen's on/off, mode and scale (niri)
-/// the shortcuts there are (scripts/keys.py list), and the page's tab they're read for
-fn keys() -> &'static Mutex<(String, Vec<Value>)> { static K: OnceLock<Mutex<(String, Vec<Value>)>> = OnceLock::new(); K.get_or_init(|| Mutex::new((String::new(), Vec::new()))) }
-/// the command a new shortcut will run (typed on the Add page)
-pub fn bind_cmd() -> &'static Mutex<String> { static C: OnceLock<Mutex<String>> = OnceLock::new(); C.get_or_init(|| Mutex::new(String::new())) }
-/// or one of Monolith's own it will do instead (what `monolith` runs after its name: "msg toggle settings")
-pub fn bind_mono() -> &'static Mutex<String> { static C: OnceLock<Mutex<String>> = OnceLock::new(); C.get_or_init(|| Mutex::new(String::new())) }
-/// the add row's list shows every app (not only those matching what's typed)
-pub static BIND_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 // (the modifiers held, bits Super, Ctrl, Alt, Shift, since a recording's last key: Prefs::rec_mods)
 thread_local! { static REC_MODS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
 
-/// Monolith's own shortcuts (scripts/keys.py monolith-list): what each runs, its name; read once
-fn mono_list() -> &'static [(String, String)] {
-    static M: OnceLock<Vec<(String, String)>> = OnceLock::new();
-    M.get_or_init(|| crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg("monolith-list").stderr(std::process::Stdio::null()).output().ok())
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["items"].as_array().cloned()).unwrap_or_default()
-        .iter().filter_map(|i| Some((i["sub"].as_str()?.to_string(), i["title"].as_str()?.to_string()))).collect())
-}
-/// the desktop's own actions (scripts/keys.py window-list: close the window, fullscreen, workspaces…):
-/// niri's word for each, its name; read once (none on a desktop without them)
-fn win_list() -> &'static [(String, String)] {
-    static M: OnceLock<Vec<(String, String)>> = OnceLock::new();
-    M.get_or_init(|| crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg("window-list").stderr(std::process::Stdio::null()).output().ok())
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["items"].as_array().cloned()).unwrap_or_default()
-        .iter().filter_map(|i| Some((i["name"].as_str()?.to_string(), i["title"].as_str()?.to_string()))).collect())
-}
-/// their dropdown, as Monolith's (picked: bind_mono holds "win:" and the action)
-fn win_opts(items: &[Value]) -> &'static [(Lit, &'static str)] {
-    let mut l = vec![(String::new(), "None".to_string())];
-    for (name, title) in win_list() {
-        let used = items.iter().any(|it| it["title"].as_str() == Some(title.as_str()) && it["off"].as_bool() != Some(true));
-        l.push((name.clone(), if used { format!("{title}  ·  used") } else { title.clone() }));
-    }
-    intern_opts(l)
-}
-/// the dropdown of them: "used" beside one that has keys already (the shortcuts as listed now)
-fn mono_opts(items: &[Value]) -> &'static [(Lit, &'static str)] {
-    let mut l = vec![(String::new(), "None: an app or a command".to_string())];
-    for (sub, title) in mono_list() {
-        let used = items.iter().any(|it| it["title"].as_str() == Some(title.as_str()) && it["off"].as_bool() != Some(true));
-        l.push((sub.clone(), if used { format!("{title}  ·  used") } else { title.clone() }));
-    }
-    intern_opts(l)
-}
-
-fn keys_load(tab: &str) {
-    let v = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg("list").stderr(std::process::Stdio::null()).output().ok())
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or_default();
-    *old_keys().lock().unwrap_or_else(|e| e.into_inner()) = v["old"].clone();
-    let items = v["items"].as_array().cloned().unwrap_or_default();
-    *keys().lock().unwrap_or_else(|e| e.into_inner()) = (tab.to_string(), items);
-}
 /// your shortcuts from before Monolith (keys.py list's "old": how many can be put back, from
 /// where, whether Undo can), and what the last Use or Undo said
 pub fn old_keys() -> &'static Mutex<Value> { static O: OnceLock<Mutex<Value>> = OnceLock::new(); O.get_or_init(|| Mutex::new(Value::Null)) }
@@ -683,14 +671,9 @@ pub static RESET_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 pub fn reset_keys_msg() -> &'static Mutex<String> { static O: OnceLock<Mutex<String>> = OnceLock::new(); O.get_or_init(|| Mutex::new(String::new())) }
 pub fn old_keys_msg() -> &'static Mutex<String> { static O: OnceLock<Mutex<String>> = OnceLock::new(); O.get_or_init(|| Mutex::new(String::new())) }
 
-/// a tab of the shortcuts: the section it shows ("" every one, "-" the ones in no other)
-fn keys_section(tab: &str) -> &'static str {
-    match tab { "keys-apps" => "Apps", "keys-monolith" => "Monolith", "keys-windows" => "Windows", "keys-sizes" => "Sizes", "keys-workspaces" => "Workspaces", "keys-monitors" => "Monitors",
-        "keys-media" => "Media, volume and brightness", "keys-screenshots" => "Screenshots", "keys-zoom" => "Zoom", "keys-session" => "Session", "keys-other" => "-", _ => "" }
-}
-const KEY_SECTIONS: &[&str] = &["Apps", "Monolith", "Windows", "Sizes", "Workspaces", "Monitors", "Media, volume and brightness", "Screenshots", "Zoom", "Session"];
-
 fn dyn_rows(page: &str) -> Vec<&'static Row> {
+    // (Gaming → Keys on screen: the picked key's own)
+    if page == "Pad" { return crate::hudpage::rows(page, &load()); }
     // Bar → Bar & dock per screen (hub/settings/BarScreens.qml): each screen, its bar and its dock
     if page == "BarScreens" {
         let mut out = vec![intern_row(Row { page: "BarScreens", key: "", def: Lit::Null, icon: "", title: "Pick where the bar and the dock show. Menus and notifications still open on every screen.", desc: "", ctl: Ctl::Head, show: Show::Always })];
@@ -919,91 +902,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         }
         return out;
     }
-    // (sway: its keys are in its own config, edited there; Settings opens it and lists what it has
-    // now. Niri's keys file isn't its: editing it here changed nothing. DriftWM's are made from a
-    // keymap of its own, which the usual editor below changes: scripts/keys.py)
-    if page == "Keybinds" && crate::sway::here() {
-        let q = KEYS_FIND.lock().map(|f| f.trim().to_lowercase()).unwrap_or_default();
-        let mut out = vec![
-            intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "edit_note", title: "Change your keybinds",
-                desc: "sway's keys are the bindsym lines in your sway config. Save the file, then Reload: sway reads it again",
-                ctl: Ctl::Buttons(&[Btn { label: "Reload", icon: "refresh", act: "wmkeys:reload", primary: false, danger: false }, Btn { label: "Open folder", icon: "folder_open", act: "wmkeys:folder", primary: false, danger: false }, Btn { label: "Open the file", icon: "open_in_new", act: "wmkeys:file", primary: true, danger: false }]), show: Show::Always }),
-            intern_row(Row { page: "Keybinds", key: "keys:find", def: Lit::S(""), icon: "search", title: "", desc: "", ctl: Ctl::Field { placeholder: "Find a shortcut: what it does, or its keys (super b)" }, show: Show::Always }),
-        ];
-        for (keys, what) in crate::launcher::wm_keys() {
-            let hay = format!("{} {}", what.to_lowercase(), keys.to_lowercase().replace('+', " "));
-            if !q.is_empty() && !q.replace('+', " ").split_whitespace().all(|w| hay.contains(w)) { continue; }
-            out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "keyboard", title: intern(&what), desc: intern(&keys), ctl: Ctl::Info, show: Show::Always }));
-        }
-        if out.len() == 2 { out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "search_off", title: "No shortcut matches", desc: "", ctl: Ctl::Info, show: Show::Always })); }
-        return out;
-    }
-    if page == "Keybinds" {
-        let k = keys().lock().unwrap_or_else(|e| e.into_inner());
-        let want = keys_section(&k.0);
-        let mut out = Vec::new();
-        let q = KEYS_FIND.lock().map(|f| f.trim().to_lowercase()).unwrap_or_default();
-        // (a box to find a shortcut by what it does, its section or its keys)
-        out.push(intern_row(Row { page: "Keybinds", key: "keys:find", def: Lit::S(""), icon: "search", title: "", desc: "", ctl: Ctl::Field { placeholder: "Find a shortcut: what it does, or its keys (super b)" }, show: Show::Always }));
-        if want.is_empty() && q.is_empty() {
-            let all = BIND_ALL.load(std::sync::atomic::Ordering::Relaxed);
-            out.push(intern_row(Row { page: "Keybinds", key: "bind-cmd", def: Lit::S(""), icon: "add", title: "Add a shortcut", desc: "An app (type its name and pick it) or a command", ctl: Ctl::FieldBtn { placeholder: "Type an app's name, or a command", label: if all { "Fewer" } else { "All apps" }, icon: "apps" }, show: Show::Always }));
-            out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("bind:apps"), show: Show::Always }));
-            out.push(intern_row(Row { page: "Keybinds", key: "bind-mono", def: Lit::S(""), icon: "dashboard", title: "Or one of Monolith's", desc: "Monolith's own shortcuts (\"used\": it has keys already)", ctl: Ctl::Choice(mono_opts(&k.1)), show: Show::Always }));
-            if !win_list().is_empty() {
-                out.push(intern_row(Row { page: "Keybinds", key: "bind-win", def: Lit::S(""), icon: "select_window", title: "Or a window action", desc: "The desktop's own: close the window, fullscreen, float, workspaces… (\"used\": it has keys already)", ctl: Ctl::Choice(win_opts(&k.1)), show: Show::Always }));
-            }
-            out.push(intern_row(Row { page: "Keybinds", key: "bind-add", def: Lit::S(""), icon: "add_circle", title: "Its keys", desc: "Click, then press the keys (with Super, Ctrl, Alt or Shift)", ctl: Ctl::Keybind, show: Show::Always }));
-            // (your keys from before Monolith, kept by the installer: put back with a button)
-            let o = old_keys().lock().map(|o| o.clone()).unwrap_or_default();
-            if o["count"].as_u64().unwrap_or(0) > 0 || o["undo"].as_bool() == Some(true) || !old_keys_msg().lock().map(|m| m.is_empty()).unwrap_or(true) {
-                out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("keys:old"), show: Show::Always }));
-            }
-            // (Monolith's own shortcuts back, after a confirm; not on Hyprland)
-            if o["hyprland"].as_bool() != Some(true) {
-                out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("keys:reset"), show: Show::Always }));
-            }
-        }
-        // (switching the keyboard's language: a keyboard option, not a shortcut, set here too. First
-        // in the list: at its end it sat under every shortcut, and only a few exact words found it)
-        let lang = format!("switch change keyboard keyboards language languages lang layout layouts input xkb toggle greek english {}", kb_switch_words());
-        if (want.is_empty() || want == "-") && (q.is_empty() || q.replace('+', " ").split_whitespace().all(|w| lang.contains(w))) {
-            out.push(intern_row(Row { page: "Keybinds", key: "kb:switch", def: Lit::S("none"), icon: "translate", title: "Switch keyboard language", desc: "Also in Devices › Keyboard & mouse", ctl: Ctl::Choice(KB_SWITCH), show: Show::Always }));
-        }
-        let mut mono_end: Option<usize> = None;
-        for it in &k.1 {
-            let (Some(key), Some(title)) = (it["key"].as_str(), it["title"].as_str()) else { continue };
-            let sec = it["section"].as_str().unwrap_or("");
-            let fits = want.is_empty() || sec == want || (want == "-" && !KEY_SECTIONS.contains(&sec));
-            if !fits { continue; }
-            if !q.is_empty() {
-                // (its keys as words: "Super + Shift + B" found by "super b", "shift+b", "super shift b")
-                let keys = it["label"].as_str().or(it["key"].as_str()).unwrap_or("").to_lowercase();
-                let hay = format!("{} {} {}", title.to_lowercase(), sec.to_lowercase(), keys.replace('+', " "));
-                if !q.replace('+', " ").split_whitespace().all(|w| hay.contains(w)) { continue; }
-            }
-            let icon = match sec { "Apps" => "apps", "Monolith" => "dashboard", "Windows" => "select_window", "Sizes" => "aspect_ratio", "Workspaces" => "view_carousel", "Monitors" => "monitor",
-                "Media, volume and brightness" => "volume_up", "Screenshots" => "screenshot_monitor", "Zoom" => "zoom_in", "Session" => "power_settings_new", _ => "keyboard" };
-            out.push(intern_row(Row { page: "Keybinds", key: intern(&format!("bind:{key}")), def: Lit::S(""), icon, title: intern(title), desc: if want.is_empty() { intern(sec) } else { "" }, ctl: Ctl::Keybind, show: Show::Always }));
-            if sec == "Monolith" { mono_end = Some(out.len()); }
-        }
-        // (Monolith's own that have no keys yet: there too, under the ones that have, to give keys to.
-        // Only those with keys were listed: one without (Sound, Calendar, the power menu) was found
-        // only in the "Or one of Monolith's" list at the top)
-        if want.is_empty() || want == "Monolith" {
-            let mut at = mono_end.unwrap_or(out.len());
-            for (sub, title) in mono_list() {
-                if k.1.iter().any(|it| it["title"].as_str() == Some(title.as_str())) { continue; }
-                if !q.is_empty() && !q.replace('+', " ").split_whitespace().all(|w| format!("{} monolith", title.to_lowercase()).contains(w)) { continue; }
-                out.insert(at, intern_row(Row { page: "Keybinds", key: intern(&format!("bind-new:{sub}")), def: Lit::S(""), icon: "dashboard", title: intern(title), desc: if want.is_empty() { "Monolith" } else { "" }, ctl: Ctl::Keybind, show: Show::Always }));
-                at += 1;
-            }
-        }
-        if !q.is_empty() && out.len() == 1 {
-            out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "search_off", title: "No shortcut matches", desc: "", ctl: Ctl::Info, show: Show::Always }));
-        }
-        return out;
-    }
+    if page == "Keybinds" { return crate::keyspage::rows(); }
     if page == "BarScreens" {
         // (each screen: the bar on it, the dock on it)
         let names: Vec<String> = Some(outputs())
@@ -1411,6 +1310,7 @@ pub fn multi_opts(src: &str) -> Vec<(String, String)> {
         "captools" => [("copy", "Copy  (Ctrl+C)"), ("edit", "Edit  (E)"), ("pin", "Pin on screen  (P)"), ("text", "Read text  (T)"), ("translate", "Translate  (L)"), ("qr", "QR code  (Q)")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         m if m.starts_with("minimods") => ["workspaces", "clock", "weather", "media", "visualizer", "stats", "gaming", "tray", "notifications", "network", "sound", "power", "title", "keyboard", "battery", "search", "nightlight", "awake", "shuffle"]
             .iter().map(|x| (x.to_string(), { let mut c = x.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() })).collect(),
+        "padnums" => crate::gamehud::NUMBERS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         "scripts" => crate::reader::SCRIPTS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         _ => Vec::new(),
     }
@@ -1425,6 +1325,7 @@ pub fn multi_on(v: &Value, key: &str) -> Vec<String> {
     match key {
         "capture.tools" => multi_opts("captools").into_iter().filter(|(id, _)| x[id.as_str()].as_bool() != Some(false)).map(|(id, _)| id).collect(),
         "capture.scripts" => crate::reader::scripts_on(v),
+        "gaming.pad.numbers" => crate::gamehud::Pad::of(v).numbers,
         _ => x.as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_else(|| vec!["cpu".into(), "temp".into()]),
     }
 }
@@ -1487,8 +1388,8 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(name) = r.key.strip_prefix("hide:bar|") { return (!get(v, "bar.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name)))).into(); }
     if let Some(name) = r.key.strip_prefix("hide:dock|") { return (!get(v, "dock.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name)))).into(); }
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
-    if let Some(k) = r.key.strip_prefix("bind:") { return Value::String(k.to_string()); }
-    if r.key == "bind-add" || r.key.starts_with("bind-new:") { return Value::String(String::new()); }
+    if matches!(r.key, "bind-mono" | "bind-win") { return Value::String(crate::keyspage::menu_value(r.key)); }
+    if matches!(r.key, "bind-add" | "pad-add" | "bind-cmd") || r.key.starts_with("bind@") { return Value::String(String::new()); }
     if r.key == "lock:perScreen" { return get(v, "lock.perScreen").as_bool().unwrap_or(false).into(); }
     if let Some(rest) = r.key.strip_prefix("border:") {
         let (side, what) = rest.split_once(':').unwrap_or(("active", "mode"));
@@ -1550,13 +1451,6 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         return Value::String(name.into());
     }
     if let Some(n) = r.key.strip_prefix("underscan:") { return num(underscan().lock().unwrap_or_else(|e| e.into_inner())["outputs"][n]["pct"].as_f64().unwrap_or(0.0)); }
-    if r.key == "bind-cmd" { return Value::String(bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clone()); }
-    if r.key == "bind-mono" || r.key == "bind-win" {
-        // (one string for both: a window action is "win:" and its name)
-        let m = bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let win = m.strip_prefix("win:");
-        return Value::String(if r.key == "bind-win" { win.unwrap_or("").to_string() } else if win.is_some() { String::new() } else { m });
-    }
     if r.key.starts_with("startup:") { return true.into(); }
     if r.key == "startup-add" { return Value::String(String::new()); }
     if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
@@ -1580,7 +1474,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "menus:barplace" { return Value::String(defapps().get("menus:bar").map_or(String::new(), |x| x.0.clone())); }
     if let Some(id) = r.key.strip_prefix("menuown:") { return Value::String(defapps().get(&format!("menus:ob:{id}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(id) = r.key.strip_prefix("menufloat:") { return Value::String(defapps().get(&format!("menus:of:{id}")).map_or(String::new(), |x| x.0.clone())); }
-    if r.key == "keys:find" { return Value::String(KEYS_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
+    if r.key == "keys:find" { return Value::String(crate::keyspage::FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if r.key == "apps:find" { return Value::String(crate::pages::APPS_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if r.key == "startup:find" { return Value::String(crate::pages::STARTUP_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if let Some(k) = r.key.strip_prefix("ovr:") { return Value::String(crate::pages::edit_theme(v).and_then(|t| t.2.get(k).and_then(|x| x.as_str()).map(String::from)).unwrap_or_default()); }
@@ -1605,13 +1499,11 @@ pub const KB_SWITCH: &[(Lit, &str)] = &[(Lit::S("grp:alt_shift_toggle"), "Alt + 
     (Lit::S("grp:alt_caps_toggle"), "Alt + Caps Lock"), (Lit::S("grp:rctrl_toggle"), "Right Ctrl"), (Lit::S("grp:ralt_toggle"), "Right Alt"), (Lit::S("grp:menu_toggle"), "Menu key"), (Lit::S("none"), "No keys")];
 /// the keys that can switch languages, as words ("alt shift caps lock …"): typed in Find a shortcut,
 /// they find the language row
-fn kb_switch_words() -> String { KB_SWITCH.iter().map(|(_, l)| l.to_lowercase().replace('+', " ")).collect::<Vec<_>>().join(" ") }
+pub fn kb_switch_words() -> String { KB_SWITCH.iter().map(|(_, l)| l.to_lowercase().replace('+', " ")).collect::<Vec<_>>().join(" ") }
 /// the keyboard's xkb options as the compositor has them (comma separated)
 pub fn kb_options(niri: &serde_json::Map<String, Value>) -> String { niri.get("input/keyboard/xkb|options").and_then(|x| x.as_str()).map(|t| t.trim_matches('"').to_string()).unwrap_or_default() }
 /// the keys picked to switch languages (a grp: option), "none" without
 pub fn kb_switch_of(opts: &str) -> String { opts.split(',').map(|x| x.trim()).find(|x| x.starts_with("grp:")).map_or("none".to_string(), String::from) }
-/// the keybinds page's search (Keyboard shortcuts → Find a shortcut)
-pub static KEYS_FIND: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// the niri config's values a page's rows need ("layout|gaps", "layout/border|on"…)
 pub(crate) fn niri_specs(rows: &[&Row]) -> Vec<String> {
@@ -2011,9 +1903,22 @@ pub fn backend_has(key: &str) -> bool {
     else { true }
 }
 
+/// a pointer theme's name that can be set: its folder's, without what would break out of a config
+/// line (quotes, a backslash, a slash). One with brackets in it couldn't be picked at all
+pub fn cursor_name_ok(n: &str) -> bool { !n.is_empty() && !n.starts_with('-') && n.chars().all(|c| c.is_alphanumeric() || " ._-+()[]@!~".contains(c)) }
+
+/// hypr_cursor.sh read's answer: (theme, size). The theme's name may have spaces: only its first
+/// word was taken, and a new size then set a theme that isn't there
+fn hypr_cursor_now(t: &str) -> (String, String) {
+    let t = t.trim_end_matches(['\n', '\r']);
+    let (a, b) = t.rsplit_once(' ').unwrap_or(("", t));
+    (a.trim().to_string(), b.trim().to_string())
+}
+pub fn hypr_cursor_theme() -> String { hypr_script("hypr_cursor.sh", &["read"]).map(|t| hypr_cursor_now(&t).0).unwrap_or_default() }
+
 /// the pointer's look (Appearance → Cursor, and carry.rs): each desktop's own setting, at the size it has
 pub fn cursor_set(name: &str) {
-    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || " ._-+".contains(c)) { return; }
+    if !cursor_name_ok(name) { return; }
     let size = niri_read(&["cursor|xcursor-size".to_string()]).get("cursor|xcursor-size").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.parse().ok()))).unwrap_or(24.0).round() as i64;
     if crate::hypr::here() { if let Some(d) = crate::makepal::shell_dir() { crate::reap::bg(std::process::Command::new("sh").arg(d.join("scripts/hypr_cursor.sh")).arg(name).arg(size.to_string()).spawn()); } }
     // (mango: its cursor_theme and cursor_size, and GTK's, by scripts/mango_conf.py)
@@ -2047,6 +1952,8 @@ fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
 
 /// how many screens there are (rows that are only for several)
 pub static SCREENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+/// Umbriel's own way to move and size any window, in Windows and in the shortcuts
+pub const MOUSE_MOVE: (&str, &str) = ("Move any window with the mouse", "Hold Super and drag anywhere on the window: the left button moves it, the right one resizes it. With no title bar too");
 fn on_umbriel(_: &Value) -> bool { crate::umbriel::real() }
 /// Monolith installed by its installer (not NixOS's: its desktops are set in the configuration there)
 fn not_packaged(_: &Value) -> bool { !std::path::Path::new("/etc/NIXOS").exists() }
@@ -2092,6 +1999,8 @@ mod login_state_tests {
         assert_eq!(login_state_of(false, false), LoginState::NoSddm);
     }
 }
+/// the frame rate can't be told to the performance overlay here (gamehudwin.rs)
+fn no_frames(_: &Value) -> bool { !crate::umbriel::bedrock() || crate::keyfeed::NO_FRAMES.load(std::sync::atomic::Ordering::Relaxed) }
 fn many_screens(_: &Value) -> bool { SCREENS.load(std::sync::atomic::Ordering::Relaxed) > 1 }
 /// (Theme.material: the one picked, else the style's own)
 fn has_material(v: &Value) -> bool {
@@ -2127,7 +2036,9 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
         return with_lines(crate::pages::sound_rows(&all, v).into_iter().filter(|r| shown(v, niri, &r.show)).collect());
     }
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
-    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else if crate::mango::here() { mango_has(r.key) && mango_shown(v, niri, r) } else if crate::drift::here() { drift_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::bedrock() { bedrock_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::here() { umbriel_has(r.key) && mango_shown(v, niri, r) } else if crate::sway::here() { sway_has(r.key) && mango_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
+    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else if crate::mango::here() { mango_has(r.key) && mango_shown(v, niri, r) } else if crate::drift::here() { drift_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::bedrock() { bedrock_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::here() { umbriel_has(r.key) && mango_shown(v, niri, r) } else if crate::sway::here() { sway_has(r.key) && mango_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri))
+        // (hidden by the desktop itself: these three have no such setting)
+        .filter(|r| !r.key.starts_with("input.hidePointer") || !(crate::drift::here() || crate::sway::here() || crate::umbriel::real())).collect();
     let rows = with_lines(in_order(page, have));
     rows.into_iter().map(wm_words).collect()
 }
@@ -2284,7 +2195,7 @@ fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static st
 // ── the window's state ──
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Search, Result(usize), Unbind(usize), Unkey(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo, Multi(usize, usize), Me, FindClear, Revert(usize), NumEdit(usize), Slide(usize), FieldGo(usize), Btn(usize, usize),
+pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Search, Result(usize), KeySet(usize, usize), KeyDrop(usize, usize), KeyAdd(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo, Multi(usize, usize), Me, FindClear, Revert(usize), NumEdit(usize), Slide(usize), FieldGo(usize), Btn(usize, usize),
     /// the pointer on a row, off its control (the row lights up, its icon tilts)
     Over(usize),
     /// a card or a chip that sets a setting to a value; a module's chip in the bar's zones (zone, place)
@@ -2297,7 +2208,7 @@ pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), Mo
 impl Hit {
     /// the row it's on (the page's rows: the pointer on any part of one is on it)
     pub fn row(&self) -> Option<usize> {
-        match self { Hit::Row(i) | Hit::Less(i) | Hit::More(i) | Hit::Opt(i, _) | Hit::Open(i) | Hit::Field(i) | Hit::Act(i) | Hit::Unbind(i) | Hit::Unkey(i) | Hit::Replace(i) | Hit::Multi(i, _) | Hit::Revert(i) | Hit::NumEdit(i) | Hit::Slide(i) | Hit::FieldGo(i) | Hit::Btn(i, _) | Hit::Over(i) => Some(*i), _ => None }
+        match self { Hit::Row(i) | Hit::Less(i) | Hit::More(i) | Hit::Opt(i, _) | Hit::Open(i) | Hit::Field(i) | Hit::Act(i) | Hit::KeySet(i, _) | Hit::KeyDrop(i, _) | Hit::KeyAdd(i) | Hit::Replace(i) | Hit::Multi(i, _) | Hit::Revert(i) | Hit::NumEdit(i) | Hit::Slide(i) | Hit::FieldGo(i) | Hit::Btn(i, _) | Hit::Over(i) => Some(*i), _ => None }
     }
 }
 
@@ -2369,9 +2280,15 @@ pub struct Prefs {
     pub recording: Option<usize>,
     /// a row to scroll into view on the next drawing (a new shortcut's keys being recorded)
     pub reveal: Option<usize>,
+    /// the setting a search result was picked for: its title, when, and the scroll it was given
+    /// (kept in view while the page above it is still growing, until you scroll; ringed for a moment)
+    pub found: Option<(&'static str, std::time::Instant, f32)>,
     /// what keys.py said of a change on a row: (row, the keys asked for, its words, whether
     /// another shortcut has them and could give them up)
     pub bind_msg: Option<(usize, String, String, bool)>,
+    /// the keys being changed for others (none: one more set), and the modifiers held meanwhile
+    pub rec_from: Option<String>,
+    pub rec_held: [bool; 4],
     /// the screens' layout being arranged (Display)
     pub arr: Arr,
     /// a choice's list open: its row
@@ -2417,6 +2334,8 @@ pub struct Prefs {
     res_gen: usize,
     /// the bar's modules being arranged: the one dragged, the zones as last drawn (barpage.rs)
     pub zdrag: Option<crate::barpage::ZDrag>,
+    /// how far down the Dock page's module editor its zones start (its words are above them)
+    pub dock_top: f32,
     /// a colour picker open, the part held (1 square, 2 hue, 3 opacity), its buttons' places, its card's room
     pub cpick: Option<crate::cpick::CPick>,
     /// each colour button's colour as a code, as drawn (a named one's as it shows: the picker opens at it)
@@ -2483,7 +2402,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, reveal: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_shown: POP_ROWS, pop_track: [0.0; 3], pop_bar: None, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cp_shown: Default::default(), cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
+        let mut p = Prefs { rec_from: None, rec_held: [false; 4], pending_scroll: false, found: None, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, reveal: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_shown: POP_ROWS, pop_track: [0.0; 3], pop_bar: None, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, dock_top: 0.0, cp_shown: Default::default(), cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
         p.refresh();
         p
     }
@@ -2509,7 +2428,7 @@ impl Prefs {
         // (niri's config: read for a page that has rows of it)
         let all: Vec<&'static Row> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == self.file()).collect();
         let mut all = all;
-        if self.file() == "Keybinds" { keys_load(self.tab); }
+        if self.file() == "Keybinds" { crate::keyspage::load(self.tab); }
         if self.file() == "Software" { crate::pages::software_load(); }
         if self.file() == "Fastfetch" { crate::pages::ff_load(); }
         if self.file() == "Workspaces" { workspaces_load(); }
@@ -2591,7 +2510,18 @@ impl Prefs {
         };
     }
 
+    /// a search result: its page, scrolled to the setting itself (it opened at the top, and a
+    /// setting further down looked as if it wasn't there)
+    pub fn go_to(&mut self, tab: &'static str, title: &'static str) {
+        self.go(tab);
+        if self.rows.iter().any(|r| r.title == title) { self.found = Some((title, std::time::Instant::now(), 0.0)); }
+    }
+
+    /// the bar's page at its modules' settings (a module on the dock clicked)
+    pub fn go_module(&mut self) { self.go_to("bar", "Module settings"); }
+
     fn go(&mut self, tab: &'static str) {
+        self.found = None;
         if tab != self.tab {
             // (your location hidden at once as the page is left)
             crate::pages::place_hide();
@@ -2610,6 +2540,8 @@ impl Prefs {
         self.bind_msg = None;
         self.popup = None;
         self.slide = None;
+        // (what was looked for on Keyboard shortcuts, or a new one never given its keys: not kept)
+        if self.file() == "Keybinds" { crate::keyspage::fresh(); }
         self.refresh();
     }
 
@@ -2693,11 +2625,11 @@ impl Prefs {
         // (keys being recorded, a press anywhere but on that row: no longer recording. Left on, what
         // was typed in a box next went into the shortcut)
         if let Some(j) = self.recording {
-            if !matches!(hit, Hit::Row(k) | Hit::Open(k) | Hit::Over(k) | Hit::Replace(k) if k == j) { self.recording = None; }
+            if !matches!(hit, Hit::Row(k) | Hit::Open(k) | Hit::Over(k) | Hit::Replace(k) | Hit::KeyAdd(k) | Hit::KeySet(k, _) | Hit::FieldGo(k) if k == j) { self.recording = None; }
         }
         // (one of the places found, picked while typing the city: that's the place, and what was
         // typed goes; looked up again, the pick was lost)
-        if matches!(hit, Hit::Set("weather:pick" | "bind:app", _)) { self.editing = None; }
+        if matches!(hit, Hit::Set("weather:pick" | "bind:pick", _)) { self.editing = None; }
         // (anywhere else than its list: the list closes; a text box loses its focus, kept)
         let commit = self.commit_field(&hit);
         // (its own row pressed again closes it too: what was open is remembered for that)
@@ -2715,7 +2647,7 @@ impl Prefs {
             }
             Hit::Me => { self.go("general"); Do::Nothing }
             Hit::FindClear => { self.query.clear(); self.searching = true; self.res_gen += 1; self.refresh(); Do::Nothing }
-            Hit::Revert(i) => self.rows.get(i).map_or(Do::Nothing, |r| if r.title == "The shell's look" { Do::Act("look.revert") } else if r.key == "menu:anim" { Do::Unset("theme.menuAnim") } else { Do::Unset(r.key) }),
+            Hit::Revert(i) => { self.rec_from = None; self.rows.get(i).map_or(Do::Nothing, |r| if r.title == "The shell's look" { Do::Act("look.revert") } else if r.key == "menu:anim" { Do::Unset("theme.menuAnim") } else { Do::Unset(r.key) }) }
             Hit::NumEdit(i) => {
                 if let Some(r) = self.rows.get(i).copied() {
                     if let Ctl::Number { from, scale, step, .. } = r.ctl {
@@ -2741,6 +2673,15 @@ impl Prefs {
             }
             Hit::Set(key, value) => Do::Write(key, value.into()),
             // (the button after a text box: what's typed is taken, as Enter does; commit_field did it)
+            // (find by pressing the keys; or what's looked for taken out)
+            Hit::FieldGo(i) if self.rows.get(i).is_some_and(|r| r.key == "keys:find") => {
+                let was = self.recording == Some(i);
+                let had = crate::keyspage::FIND.lock().is_ok_and(|mut f| { let had = !f.is_empty(); f.clear(); had });
+                self.editing = None; self.bind_msg = None; self.rec_from = None; self.rec_held = [false; 4];
+                self.recording = if had || was { None } else { Some(i) };
+                self.rows = rows_of(&self.v, &self.niri, self.file());
+                Do::Nothing
+            }
             Hit::FieldGo(i) => match self.rows.get(i).map(|r| r.key) { Some("weather:city") => Do::Act("location.ip"), Some("startup:find") => Do::Act("su.all"), Some("bind-cmd") => Do::Act("bind.allapps"), _ => Do::Nothing },
             Hit::Btn(i, k) => match self.rows.get(i).map(|r| r.ctl) { Some(Ctl::Buttons(list)) => list.get(k).map_or(Do::Nothing, |b| Do::Act(b.act)), _ => Do::Nothing },
             Hit::Tab(t) => { self.go(t); Do::Nothing }
@@ -2760,6 +2701,8 @@ impl Prefs {
                     Ctl::Gallery(_) | Ctl::Head | Ctl::Buttons(_) | Ctl::Custom(_) => Do::Nothing,
                     Ctl::Button { .. } => return self.press(Hit::Act(i)),
                     Ctl::Keybind => { self.bind_msg = None; self.recording = if self.recording == Some(i) { None } else { Some(i) }; Do::Nothing }
+                    // (its keys recorded: pressed again, it stops)
+                    Ctl::Keys => { if self.recording == Some(i) && matches!(hit, Hit::Open(_)) { self.rec_stop(); } Do::Nothing }
                     Ctl::Number { .. } | Ctl::Info | Ctl::Arrange | Ctl::Multi(_) => Do::Nothing,
                 }
             }
@@ -2797,11 +2740,28 @@ impl Prefs {
                 self.arr.dirty = false;
                 Do::Write("arrange", Value::Array(l))
             }
-            Hit::Unbind(i) => { self.recording = None; self.bind_msg = None; self.rows.get(i).map_or(Do::Nothing, |r| Do::Unset(r.key)) }
-            // (its keys taken away, the shortcut kept: "No keys", to be given keys again later)
-            Hit::Unkey(i) => { self.recording = None; self.bind_msg = None; self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "clear": true }))) }
-            // (the keys another shortcut has: it gives them up)
-            Hit::Replace(i) => match { self.recording = None; self.bind_msg.take() } { Some((j, keys, _, true)) if j == i => self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": true }))), _ => Do::Nothing },
+            // (a set of its keys: others pressed in its place; one set in another file: said)
+            Hit::KeySet(i, k) => {
+                let Some(r) = self.rows.get(i).copied() else { return Do::Nothing };
+                let g = crate::keyspage::group(r.key).unwrap_or_default();
+                self.bind_msg = None;
+                if g["keys"][k]["fixed"].as_str().is_some_and(|f| !f.is_empty()) {
+                    self.recording = None;
+                    self.bind_msg = Some((i, String::new(), crate::i18n::tr("Those keys aren't in Monolith's shortcuts: they're changed where they're set").to_string(), false));
+                } else { self.rec_from = g["keys"][k]["key"].as_str().map(String::from); self.rec_held = [false; 4]; self.recording = Some(i); }
+                Do::Nothing
+            }
+            Hit::KeyAdd(i) => { self.bind_msg = None; self.rec_from = None; self.rec_held = [false; 4]; self.recording = Some(i); Do::Nothing }
+            Hit::KeyDrop(i, k) => {
+                self.recording = None; self.bind_msg = None;
+                let Some(r) = self.rows.get(i).copied() else { return Do::Nothing };
+                crate::keyspage::group(r.key).and_then(|g| g["keys"][k]["key"].as_str().map(|k| Do::Write(r.key, serde_json::json!({ "drop": k })))).unwrap_or(Do::Nothing)
+            }
+            // (the keys another shortcut has: it gives them up. No keys said: its own were being put back)
+            Hit::Replace(i) => match { self.recording = None; self.bind_msg.take() } {
+                Some((j, keys, _, true)) if j == i => self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, if keys.is_empty() { serde_json::json!({ "restore": true, "replace": true }) } else { serde_json::json!({ "keys": keys, "from": self.rec_from, "replace": true }) })),
+                _ => Do::Nothing,
+            },
             Hit::Search => {
                 // (a double click: all of it selected, to type over, delete, copy)
                 let double = self.search_click.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400));
@@ -2810,7 +2770,7 @@ impl Prefs {
                 if double { crate::typed::select_all(&self.query); }
                 self.searching = true; Do::Nothing
             }
-            Hit::Result(i) => { if let Some((t, _, _)) = self.results.get(i).cloned() { self.go(t); } Do::Nothing }
+            Hit::Result(i) => { if let Some((t, title, _)) = self.results.get(i).cloned() { self.go_to(t, title); } Do::Nothing }
         }
     }
 
@@ -2847,20 +2807,58 @@ impl Prefs {
     pub fn record(&mut self, code: u32, sym: smithay_client_toolkit::seat::keyboard::Keysym, mods: [bool; 4]) -> Do {
         use smithay_client_toolkit::seat::keyboard::Keysym;
         let Some(i) = self.recording else { return Do::Nothing };
-        let name = if sym == Keysym::Escape { Some("Escape".to_string()) } else { key_name(code, sym) };
-        match rec_key(name.as_deref(), mods) {
+        // (a key for the screen: any but Esc, a modifier too, and still recording for the next)
+        if self.rows.get(i).is_some_and(|r| r.key == "pad-add") {
+            if sym == Keysym::Escape { self.recording = None; self.bind_msg = None; return Do::Nothing; }
+            return Do::Write("pad:add", serde_json::json!({ "code": code, "label": crate::hudpage::label(code, sym) }));
+        }
+        let name = if sym == Keysym::Escape { Some("Escape".to_string()) } else { crate::keyspage::key_of(code).or_else(|| key_name(code, sym)) };
+        self.record_key(i, name.as_deref(), mods)
+    }
+
+    /// the wheel turned with a modifier held while keys are recorded: a shortcut's too. Whether it was
+    /// taken
+    pub fn record_wheel(&mut self, dx: f32, dy: f32, mods: [bool; 4]) -> Option<Do> {
+        let i = self.recording?;
+        if self.rows.get(i).is_none_or(|r| r.key == "pad-add") || !(mods[0] || mods[1] || mods[2]) || dx == 0.0 && dy == 0.0 { return None; }
+        let n = if dy.abs() >= dx.abs() { if dy > 0.0 { "WheelScrollDown" } else { "WheelScrollUp" } } else if dx > 0.0 { "WheelScrollRight" } else { "WheelScrollLeft" };
+        Some(self.record_key(i, Some(n), mods))
+    }
+
+    /// no longer recording; a new one picked but given no keys goes
+    fn rec_stop(&mut self) {
+        let new = self.recording.take().and_then(|i| self.rows.get(i)).is_some_and(|r| r.key == "bind-add");
+        self.bind_msg = None;
+        self.rec_held = [false; 4];
+        if new { if let Ok(mut n) = crate::keyspage::NEW.lock() { *n = Default::default(); } self.rows = rows_of(&self.v, &self.niri, self.file()); }
+    }
+
+    fn record_key(&mut self, i: usize, name: Option<&str>, mods: [bool; 4]) -> Do {
+        // (looking for what has the keys: found, whatever they are)
+        if self.rows.get(i).is_some_and(|r| r.key == "keys:find") {
+            match rec_key(name, mods) {
+                RecKey::Wait => return Do::Nothing,
+                RecKey::Keys(k) | RecKey::Bare(k) => { if let Ok(mut f) = crate::keyspage::FIND.lock() { *f = crate::keyspage::said(&k); } }
+                _ => {}
+            }
+            self.recording = None;
+            REC_MODS.set(0);
+            self.rows = rows_of(&self.v, &self.niri, self.file());
+            return Do::Nothing;
+        }
+        match rec_key(name, mods) {
             RecKey::Wait => Do::Nothing,
             // (Esc: nothing changes; a note of keys already used goes too)
-            RecKey::Cancel => { self.recording = None; self.bind_msg = None; Do::Nothing }
+            RecKey::Cancel => { self.rec_stop(); Do::Nothing }
             // (Backspace or Delete alone: its keys taken away, the shortcut kept; a new one: nothing yet)
             RecKey::Clear => {
                 self.recording = None; self.bind_msg = None;
-                match self.rows.get(i) { Some(r) if r.key.starts_with("bind:") && !r.key.starts_with("bind:off:") => Do::Write(r.key, serde_json::json!({ "clear": true })), _ => Do::Nothing }
+                match (self.rows.get(i), self.rec_from.take()) { (Some(r), Some(k)) => Do::Write(r.key, serde_json::json!({ "drop": k })), _ => Do::Nothing }
             }
             RecKey::Keys(keys) => {
                 self.recording = None; self.bind_msg = None;
                 REC_MODS.set(0);
-                self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": false })))
+                self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "from": self.rec_from, "replace": false })))
             }
             // (still recording: said why on the row)
             RecKey::Bare(keys) => {
@@ -2877,6 +2875,7 @@ impl Prefs {
     /// that was said
     pub fn rec_mods(&mut self, mods: [bool; 4]) -> bool {
         let Some(i) = self.recording else { REC_MODS.set(0); return false };
+        if self.rows.get(i).is_some_and(|r| r.key == "pad-add") { REC_MODS.set(0); return false; }
         let bits = mods.iter().enumerate().fold(0u8, |b, (k, on)| if *on { b | 1 << k } else { b });
         if bits != 0 { REC_MODS.set(REC_MODS.get() | bits); return false; }
         let held = REC_MODS.replace(0);
@@ -2905,10 +2904,17 @@ impl Prefs {
         true
     }
 
-    /// a new shortcut's app, command or Monolith's own just picked: its keys recorded at once (no
-    /// click on "Set the keys" first), its row scrolled into view
-    pub fn record_new(&mut self) {
-        let Some(i) = self.rows.iter().position(|r| r.key == "bind-add") else { return };
+    /// a row of this page brought into view, ringed for a moment
+    pub fn show_row(&mut self, key: &str) {
+        if let Some(r) = self.rows.iter().find(|r| r.key == key) { self.found = Some((r.title, std::time::Instant::now(), self.scroll)); }
+    }
+
+    /// what a new shortcut does just picked: its keys recorded at once (no click first), its row
+    /// scrolled into view
+    pub fn record_new(&mut self, key: &str) {
+        let Some(i) = self.rows.iter().position(|r| r.key == key) else { return };
+        self.rec_from = None;
+        self.rec_held = [false; 4];
         self.editing = None;
         self.popup = None;
         self.bind_msg = None;
@@ -2947,7 +2953,7 @@ impl Prefs {
             // (the shortcuts found as it's typed: the box stays the page's first row)
             if finding {
                 let t = self.editing.as_ref().map(|e| e.1.clone());
-                if let Ok(mut f) = KEYS_FIND.lock() { *f = t.unwrap_or_default(); }
+                if let Ok(mut f) = crate::keyspage::FIND.lock() { *f = t.unwrap_or_default(); }
                 self.rows = rows_of(&self.v, &self.niri, self.file());
             }
             return Do::Nothing;
@@ -2972,7 +2978,7 @@ impl Prefs {
             // (the search: select all, copy, paste, delete as in any field)
             _ if !matches!(sym, Keysym::Escape | Keysym::Return | Keysym::KP_Enter) && { let r = edit(&mut self.query, sym, utf8, ctrl, shift, None, 200); if r == Edit::Changed { if self.query.is_empty() { self.res_gen += 1; } else { self.searching = true; } self.find(); } r != Edit::None } => Do::Nothing,
             // (Enter in the search: the first thing found)
-            Keysym::Return | Keysym::KP_Enter if !self.query.trim().is_empty() => { if let Some((t, _, _)) = self.results.first().cloned() { self.go(t); } Do::Nothing }
+            Keysym::Return | Keysym::KP_Enter if !self.query.trim().is_empty() => { if let Some((t, title, _)) = self.results.first().cloned() { self.go_to(t, title); } Do::Nothing }
             _ => {
                 // (typing anywhere searches)
                 if let Some(t) = utf8.filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) { self.query.push_str(t); self.searching = true; self.find(); }
@@ -3154,11 +3160,12 @@ pub(crate) fn button_w(p: &mut Painter, label: &str, icon: &str, s: f32) -> f32 
 fn row_changed(v: &Value, r: &Row) -> bool {
     if r.title == "The shell's look" { return !get(v, "theme.style").is_null() || !get(v, "theme.palette").is_null(); }
     if r.key == "menu:anim" { return !get(v, "theme.menuAnim").is_null(); }
+    if r.key.starts_with("bind@") { return crate::keyspage::changed(r.key); }
     if r.key == "theme.palette" { return !get(v, "theme.palette").is_null(); }
     if r.key == "widgets.imagePath" { return get(v, "widgets.imagePath").as_str().is_some_and(|x| !x.is_empty()); }
     // (rows the old pages built from a list had no dot)
     if r.key.starts_with("apps.") || r.key.starts_with("osd.show.") { return false; }
-    if r.key.is_empty() || r.key.starts_with("settings.") || r.key.contains(':') || r.key.starts_with("niri") || matches!(r.ctl, Ctl::Button { .. } | Ctl::Buttons(_) | Ctl::Info | Ctl::Head | Ctl::Keybind | Ctl::Arrange | Ctl::Custom(_)) { return false; }
+    if r.key.is_empty() || r.key.starts_with("settings.") || r.key.contains(':') || r.key.starts_with("niri") || matches!(r.ctl, Ctl::Button { .. } | Ctl::Buttons(_) | Ctl::Info | Ctl::Head | Ctl::Keybind | Ctl::Keys | Ctl::Arrange | Ctl::Custom(_)) { return false; }
     // (settings Settings keeps for itself, and ones other things answer for)
     if matches!(r.key, "profile.withWallpaper" | "lock.now" | "notifications.dnd" | "nightlight.enabled") { return false; }
     let x = get(v, r.key);
@@ -3204,7 +3211,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let bg_key = if crate::finish::snow_on() && crate::draw::animations_on() { format!("{bg_key} snow {}", (crate::draw::clock_s() * 30.0) as u64) } else { bg_key };
     // (Aqua Aero: its two settings change the background, still or not)
     let bg_key = if crate::draw::look().aqua { format!("{bg_key} aqua {} {}", crate::aqua::fish_on(), crate::aqua::light_on()) } else { bg_key };
-    let bg_key = if crate::finish::lava_on() { format!("{bg_key} lava {} {}", crate::settings::current()["theme"]["lava"], if crate::draw::animations_on() { crate::draw::clock_s().to_bits() } else { 0 }) } else { bg_key };
+    let bg_key = if crate::finish::lava_on() { format!("{bg_key} lava {} {}", crate::settings::current()["theme"]["lava"], if crate::draw::animations_on() { (crate::draw::clock_s() * 60.0) as u64 } else { 0 }) } else { bg_key };
     let cached = st.chrome.as_ref().is_some_and(|c| c.0 == bg_key && c.1.len() == canvas.len());
     if cached { if let Some(c) = &st.chrome { canvas.copy_from_slice(&c.1); } } else { canvas.fill(0); }
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
@@ -3475,6 +3482,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // a heading between groups of rows (ui/SectionHead.qml)
         if matches!(r.ctl, Ctl::Head) {
             y += 4.0;
+            // (sent here (a module on the dock clicked): at the top of the page, what's under it below)
+            if let Some((title, at, set)) = st.found.filter(|f| f.0 == r.title) {
+                if at.elapsed().as_millis() as f32 > FOUND_MS { st.found = None; } else if (st.scroll - set).abs() <= 0.5 {
+                    let want = (y + page_now - ptop - 8.0).max(0.0);
+                    if (want - st.scroll).abs() > 0.5 { st.scroll = want; }
+                    st.found = Some((title, at, st.scroll));
+                    st.motion.moving = true;
+                }
+            }
             if in_view(y, 32.0) {
                 let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + page_now - ptop).max(0.0) * 0.15).min(120.0), 280.0, OUT_CUBIC);
                 p.text_k(&mut pm, r.title, (px0 + 8.0) * s, (y + 16.0 + (1.0 - e) * 16.0 + shift_all) * s, 12.0 * s, alpha(sub, e * page_op), 5);
@@ -3490,7 +3506,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
                 let fk = st.motion.to(id("fld", rid), editing.is_some() as u8 as f32, 160.0, OUT_CUBIC);
                 let yy = y + shift_all;
-                boxed(&mut pm, px0, yy, pw.max(40.0), 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
+                let keys_btn = (r.key == "keys:find").then(|| ["Press the keys…", "Press keys", "Clear"].iter().map(|t| button_w(p, t, "keyboard", s)).fold(0.0, f32::max));
+                boxed(&mut pm, px0, yy, (pw - keys_btn.map_or(0.0, |w| w + 8.0)).max(40.0), 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
                 let shown_t = editing.clone().unwrap_or_else(|| val.as_str().unwrap_or("").to_string());
                 let empty = shown_t.is_empty();
                 let ph = if r.key == "look:themefilter" { format!("{} ({})", crate::i18n::tr(placeholder), crate::pages::theme_count()) } else { placeholder.to_string() };
@@ -3510,6 +3527,17 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         p.text_k(&mut pm, label, (cx + (cell - tw) / 2.0) * s, (yy + 20.0) * s, 11.0 * s, text, if (k == 1) == only { 5 } else { 0 });
                         hits.push((cx, y, cell, 40.0, hit));
                     }
+                    pw - wide - 8.0
+                } else if let Some(wide) = keys_btn {
+                    // (found by pressing its keys; or what was looked for taken out)
+                    let rec = st.recording == Some(i);
+                    let (label, icon) = if rec { ("Press the keys…", "keyboard") } else if empty { ("Press keys", "keyboard") } else { ("Clear", "close") };
+                    let hit = Hit::FieldGo(i);
+                    let k = st.motion.to(id("btnh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
+                    let dn = st.motion.to(id("btnd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
+                    let (fill, ink) = if rec { (accent, on_accent) } else { (highest, text) };
+                    button(p, &mut pm, px0 + pw - wide, yy + 20.0, wide, label, icon, fill, ink, k, dn, s);
+                    hits.push((px0 + pw - wide, y, wide, 40.0, hit));
                     pw - wide - 8.0
                 } else { pw };
                 let tid = id("typed-box", i);
@@ -3543,20 +3571,27 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let was = crate::prefs_order::ctl(r.page, r.title);
         let seg = match (r.ctl, was) { (Ctl::Choice(_), _) if r.key.starts_with("anim:") || r.key.starts_with("mini:") => false, (Ctl::Choice(_), Some(w)) if w.2 == b'S' => true, (Ctl::Choice(_), Some(w)) if w.2 == b'D' => false, (Ctl::Choice(o), _) => segmented(p, o, s), _ => false };
         let was_w = was.map(|w| w.3);
+        // (a shortcut: its keys laid out first, as many lines as they take)
+        let keys = matches!(r.ctl, Ctl::Keys).then(|| {
+            let g = crate::keyspage::group(r.key).unwrap_or_default();
+            let rec = (st.recording == Some(i) || st.bind_msg.as_ref().is_some_and(|m| m.0 == i && m.3)).then_some(st.rec_from.as_deref());
+            let room = (pw - 62.0 - 14.0 - 12.0 - 44.0 - p.width_k(r.title, 13.0 * s, 5) / s).max(pw * 0.45);
+            let (l, lines) = crate::keyspage::lay(p, &g, rec, room, s);
+            (g, l, lines, room)
+        });
         let ctl_w = match r.ctl {
             Ctl::Gallery(_) | Ctl::Info | Ctl::Head | Ctl::Multi(_) | Ctl::Custom(_) => 0.0,
             Ctl::Toggle => 52.0,
             Ctl::Number { .. } => was_w.unwrap_or(300.0),
-            // (Monolith's shortcuts: long names, and "used" after them)
-            Ctl::Choice(_) if r.key == "bind-mono" || r.key == "bind-win" => 370.0,
             Ctl::Choice(o) => was_w.unwrap_or(if seg { segmented_w(p, o, s) } else { 240.0 }),
             Ctl::DynChoice(_) => if r.key.starts_with("menuown:") { 196.0 } else { was_w.unwrap_or(240.0) },
             Ctl::Field { .. } => was_w.unwrap_or(240.0) + if r.key == "general.avatar" { 50.0 + 46.0 } else { 0.0 },
-            Ctl::FieldBtn { label, icon, .. } => 200.0 + 6.0 + button_w(p, label, icon, s),
+            Ctl::FieldBtn { label, icon, .. } => btn_field(r) + 6.0 + button_w(p, label, icon, s),
             Ctl::Button { label, .. } => { let b = crate::prefs_order::btn(r.page, r.title); button_w(p, b.map_or(label, |b| b.2), b.map_or("", |b| b.3), s) }
             Ctl::Buttons(list) => list.iter().map(|b| button_w(p, b.label, b.icon, s)).sum::<f32>() + 6.0 * (list.len().max(1) - 1) as f32,
             Ctl::Arrange => 190.0,
             Ctl::Keybind => 260.0,
+            Ctl::Keys => keys.as_ref().map_or(0.0, |k| k.3 - k.1.iter().map(|e| e.x).fold(k.3, f32::min)),
         };
         let place = crate::pages::place(r.key, &st.niri, pw);
         let ctl_w = place.as_ref().map_or(ctl_w, |pl| pl.w);
@@ -3584,7 +3619,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // (a shortcut's keys being recorded, or its buttons under the pointer: what to do, in place
         // of its words, only when it takes no more lines than they did (the row never changes height))
         let mut hinted = false;
-        if matches!(r.ctl, Ctl::Keybind) {
+        if matches!(r.ctl, Ctl::Keybind | Ctl::Keys) {
             let most = lines.len().max(if st.recording == Some(i) { 1 } else { 0 });
             for h in key_hints(st, i, r.key, said.as_deref()) {
                 let l = wrap(p, &h, 11.0 * s, text_room * s, 6);
@@ -3592,7 +3627,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             }
         }
         let texts_h = 17.0 + if lines.is_empty() { 0.0 } else { 2.0 + lines.len() as f32 * 15.0 };
-        let rh = (texts_h + 24.0).max(64.0);
+        let rh = match &keys { Some(k) => (texts_h + 22.0).max(56.0).max(k.2 as f32 * crate::keyspage::LINE + 14.0), None => (texts_h + 24.0).max(64.0) };
         // (a multi-pick: its chips in rows under the words, as many rows as they take)
         let multi: Vec<(String, String)> = if let Ctl::Multi(src) = r.ctl { multi_opts(src) } else { Vec::new() };
         // (the capture menu's tools: chips with icons in a box of their own under the row, as Capture.qml)
@@ -3613,6 +3648,23 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let want = reveal_to(row_y + page_now - ptop, rh, st.scroll, page_bottom - ptop);
             if (want - st.scroll).abs() > 0.5 { st.scroll = want; st.motion.moving = true; }
         }
+        // (a search result: the same, again as long as what's above it still grows (pictures and
+        // lists read in), unless you've scrolled since. Then the ring, below)
+        let mut found_k = 0.0;
+        if let Some((title, at, set)) = st.found.filter(|f| f.0 == r.title) {
+            let age = at.elapsed().as_millis() as f32;
+            if age > FOUND_MS { st.found = None; } else {
+                if (st.scroll - set).abs() <= 0.5 {
+                    // (well up the page, not at its bottom edge: what belongs to it is often below it)
+                    let (top, view) = (row_y + page_now - ptop, page_bottom - ptop);
+                    let want = if top + rh > st.scroll + view || top < st.scroll { (top - view * 0.22).max(0.0) } else { st.scroll };
+                    if (want - st.scroll).abs() > 0.5 { st.scroll = want; }
+                    st.found = Some((title, at, st.scroll));
+                }
+                found_k = ((FOUND_MS - age) / 500.0).clamp(0.0, 1.0);
+                st.motion.moving = true;
+            }
+        }
         if in_view(row_y - 30.0, rh + 60.0) {
             // (rising in: 16 px up into place as it fades in, later the further down the page it is)
             let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((row_y + page_now - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
@@ -3631,7 +3683,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 } else { p.text_k(&mut pm, pl.label, (slot_left - 72.0) * s, (y + ctl_mid) * s, 11.0 * s, sub, 0); }
             } else {
             // (a shortcut whose keys are being recorded: ringed in the accent)
-            let (ow, oc) = if st.recording == Some(i) { (ow.max(1.5), accent) } else { (ow, oc) };
+            let (ow, oc) = if st.recording == Some(i) { (ow.max(1.5), accent) } else if found_k > 0.0 { (ow.max(1.5), lerp(oc, accent, found_k)) } else { (ow, oc) };
             boxed(&mut pm, px0, y, pw, if boxed_chips { rh - pre } else { rh }, 12.0, lerp(high, highest, 0.55 * hk), ow, oc, s);
             let bk = st.motion.to(id("rowb", rid), hov as u8 as f32, 260.0, OUT_BACK);
             bubble(p, &mut pm, crate::pages::icon(r.page, r.title, &st.v).unwrap_or(r.icon), px0 + 31.0, y + ctl_mid, 38.0, 14.0, highest, text, s, -6.0 * bk, 1.0 + 0.1 * bk);
@@ -3968,7 +4020,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 }
                 // ui/Field.qml
                 Ctl::Field { placeholder } | Ctl::FieldBtn { placeholder, .. } => {
-                    let fw = if matches!(r.ctl, Ctl::FieldBtn { .. }) { 200.0 } else { ctl_w };
+                    let fw = if matches!(r.ctl, Ctl::FieldBtn { .. }) { btn_field(r) } else { ctl_w };
                     // (General → Your picture: the picture itself before the box)
                     // (and a + after the box: an image chosen in the file dialog)
                     let (cx, fw) = if r.key == "general.avatar" {
@@ -4021,44 +4073,20 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         hits.push((bx, mid - 20.0, bw, 40.0, hit));
                     }
                 }
+                Ctl::Keys => {
+                    if let Some((g, l, lines, room)) = &keys {
+                        let ink = crate::keyspage::Ink { well: container, cap: lerp(highest, text, 0.07), text, sub, accent, on_accent, danger };
+                        crate::keyspage::draw(p, &mut pm, i, g, l, px0 + pw - 14.0 - room, mid - (*lines as f32 * crate::keyspage::LINE - 6.0) / 2.0, st, &ink, &mut hits, s);
+                    }
+                }
                 Ctl::Keybind => {
                     let rec = st.recording == Some(i);
-                    let adding = r.key == "bind-add" || r.key.starts_with("bind-new:");
-                    let conflict = st.bind_msg.as_ref().filter(|m| m.0 == i && m.3).map(|m| m.1.clone());
-                    // (one whose keys were taken away: "No keys", and no button to take them away)
-                    let off = val.as_str().is_some_and(|v| v.starts_with("off:"));
-                    let chip_w = if adding { ctl_w } else if off { ctl_w - 40.0 } else { ctl_w - 80.0 };
-                    // (keys another shortcut has, still recording: Replace, or other keys pressed)
-                    let label = if conflict.is_some() { "Replace".to_string() } else if rec { "Press the keys…".to_string() }
-                        else if adding { "Set the keys".to_string() } else if off { "No keys".to_string() } else { val.as_str().unwrap_or("").replace('+', " + ") };
-                    let bg = if rec || conflict.is_some() { accent } else if st.hover == Some(Hit::Open(i)) || st.hover == Some(Hit::Replace(i)) { crate::draw::lerp(container, text, 0.08) } else { container };
-                    Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, chip_w * s, 36.0 * s, 10.0 * s, bg);
-                    let fg = if rec || conflict.is_some() { on_accent } else if off { sub } else { text };
-                    // (keys too long for the chip: tighter first (Super+Shift+Slash), then cut with "…";
-                    // letters were cut off with no sign of it: "Super + Shift + Slas")
-                    let room = chip_w - 24.0;
-                    let mut t = label;
-                    if p.width(&t, 12.5 * s) / s > room { t = t.replace(" + ", "+"); }
-                    if p.width(&t, 12.5 * s) / s > room {
-                        while !t.is_empty() && p.width(&format!("{t}…"), 12.5 * s) / s > room { t.pop(); }
-                        t.push('…');
-                    }
-                    let tw = p.width(&t, 12.5 * s) / s;
-                    p.text_k(&mut pm, &t, (cx + (chip_w - tw) / 2.0) * s, mid * s, 12.5 * s, fg, if rec || conflict.is_some() { 5 } else { 0 });
-                    hits.push((cx, mid - 18.0, chip_w, 36.0, if conflict.is_some() { Hit::Replace(i) } else { Hit::Open(i) }));
-                    if !adding && !off {
-                        // (take the keys away, keep the shortcut)
-                        let bx = cx + chip_w + 4.0;
-                        Painter::pill(&mut pm, bx * s, (mid - 18.0) * s, 36.0 * s, 36.0 * s, 10.0 * s, if st.hover == Some(Hit::Unkey(i)) { crate::draw::lerp(container, text, 0.08) } else { tiny_skia::Color::TRANSPARENT });
-                        glyph_f(p, &mut pm, "backspace", bx + 18.0, mid, 18.0, if st.hover == Some(Hit::Unkey(i)) { text } else { sub }, s, false);
-                        hits.push((bx, mid - 18.0, 36.0, 36.0, Hit::Unkey(i)));
-                    }
-                    if !adding {
-                        let bx = cx + ctl_w - 36.0;
-                        Painter::pill(&mut pm, bx * s, (mid - 18.0) * s, 36.0 * s, 36.0 * s, 10.0 * s, if st.hover == Some(Hit::Unbind(i)) { alpha(danger, 0.25) } else { tiny_skia::Color::TRANSPARENT });
-                        glyph_f(p, &mut pm, "close", bx + 18.0, mid, 18.0, if st.hover == Some(Hit::Unbind(i)) { danger } else { sub }, s, false);
-                        hits.push((bx, mid - 18.0, 36.0, 36.0, Hit::Unbind(i)));
-                    }
+                    let bg = if rec { accent } else if st.hover == Some(Hit::Open(i)) { crate::draw::lerp(container, text, 0.08) } else { container };
+                    Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, ctl_w * s, 36.0 * s, 10.0 * s, bg);
+                    let t = if rec { "Press the keys…" } else { "Add keys" };
+                    let tw = p.width_k(t, 12.5 * s, if rec { 5 } else { 0 }) / s;
+                    p.text_k(&mut pm, t, (cx + (ctl_w - tw) / 2.0) * s, mid * s, 12.5 * s, if rec { on_accent } else { text }, if rec { 5 } else { 0 });
+                    hits.push((cx, mid - 18.0, ctl_w, 36.0, Hit::Open(i)));
                 }
                 Ctl::Button { label, .. } => {
                     let hit = Hit::Act(i);
@@ -4111,7 +4139,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     st.max_scroll = (y + page_now - page_bottom + 8.0).max(0.0);
     crate::prof::mark("rows");
     // (put back where it was left, a page that's shorter now: at its end)
-    if st.scroll > st.max_scroll + 0.5 && !st.pending_scroll { st.scroll = st.max_scroll; }
+    if st.scroll > st.max_scroll + 0.5 && !st.pending_scroll {
+        // (a setting being gone to on a page that isn't all there yet: held at its end so far, and
+        // on from there as the rest comes in)
+        if let Some(f) = st.found.as_mut().filter(|f| (f.2 - st.scroll).abs() <= 0.5) { f.2 = st.max_scroll; }
+        st.scroll = st.max_scroll;
+    }
     st.pending_scroll = false;
     // (the rows that were only drawn to rise in don't answer yet; a row half under the banner neither)
     page_out.back(&mut pm, 0.0, wl * s);
@@ -4233,7 +4266,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let mut tt = o.1.to_string();
                     let room = (lw - 12.0 - 44.0) * s;
                     let fpx = if fonts { 14.0 } else { 12.0 };
-                    if p.width_k(&tt, fpx * s, if pick { 5 } else { 0 }) > room { while !tt.is_empty() && p.width(&format!("{tt}…"), fpx * s) > room { tt.pop(); } tt.push('…'); }
+                    // (too long: cut in the language it's shown in. The English was cut, and stayed English (#64))
+                    if p.width_k(&tt, fpx * s, if pick { 5 } else { 0 }) > room { tt = p.fit(&tt, fpx * s, if pick { 5 } else { 0 }, room); }
                     let own = match (&o.0, fonts) { (Lit::S(f), true) if !f.is_empty() => crate::draw::name_pic(f, 16.0 * s).flatten(), _ => None };
                     match own {
                         Some(pic) => crate::draw::put_name(&mut t, &pic, 18.0 * s, (oy + h1 / 2.0) * s, if pick { on_acc_box } else { text }, room),
@@ -4323,23 +4357,24 @@ fn finish(pm: &mut PixmapMut, progress: f32) {
 /// its buttons is under the pointer: the first of these that fits is shown (none: its own words)
 fn key_hints(st: &Prefs, i: usize, key: &str, said: Option<&str>) -> Vec<String> {
     let rec = st.recording == Some(i);
-    let fresh = key == "bind-add" || key.starts_with("bind-new:") || key.starts_with("bind:off:");
+    // (keys for the screen: any, one after the other)
+    if key == "pad-add" { return if rec { vec!["Press each key to add. Esc when you're done".into(), "Esc when you're done".into()] } else { Vec::new() }; }
     if let Some(m) = said {
         // (keys another shortcut has: other keys can be pressed at once, or Replace takes them)
         let can = st.bind_msg.as_ref().is_some_and(|b| b.0 == i && b.3);
         return if rec && can { vec![crate::i18n::trf("{}. Press other keys, or Replace", &[&m])] } else { Vec::new() };
     }
-    if rec {
-        let l: &[&str] = if fresh { &["Press the keys now, with Super, Ctrl, Alt or Shift. Esc cancels", "Press the keys now. Esc cancels", "Press the keys now"] }
-            else { &["Press the new keys. Backspace takes the keys away, Esc cancels", "Press the new keys. Esc cancels", "Press the new keys"] };
-        return l.iter().map(|t| t.to_string()).collect();
-    }
-    match &st.hover {
-        Some(Hit::Unkey(j)) if *j == i => vec!["Takes its keys away: the shortcut stays, with no keys".into(), "Takes its keys away".into()],
-        Some(Hit::Unbind(j)) if *j == i => vec!["Removes this shortcut".into()],
-        _ => Vec::new(),
-    }
+    if !rec { return Vec::new(); }
+    let l: &[&str] = if key == "bind-add" || st.rec_from.is_none() { &["Press the keys now, with Super, Ctrl, Alt or Shift. Esc cancels", "Press the keys now. Esc cancels", "Press the keys now"] }
+        else { &["Press the new keys. Backspace takes the keys away, Esc cancels", "Press the new keys. Esc cancels", "Press the new keys"] };
+    l.iter().map(|t| t.to_string()).collect()
 }
+
+/// how wide a text box with a button after it is
+fn btn_field(r: &Row) -> f32 { if r.key == "bind-cmd" { 250.0 } else { 200.0 } }
+
+/// how long a setting found by the search stays ringed
+const FOUND_MS: f32 = 2200.0;
 
 /// the scroll that shows a row (its top `top` on the page, `h` tall) whole in a view `view` tall
 /// now scrolled to `scroll`: as it is when it's already seen, else just far enough (12 to spare)
@@ -4624,7 +4659,7 @@ fn hypr_read(specs: &[String]) -> serde_json::Map<String, Value> {
                         _ => Value::Null,
                     }
                 }
-                "cursor|xcursor-size" => hypr_script("hypr_cursor.sh", &["read"]).and_then(|t| t.split_whitespace().last().map(String::from)).map_or(Value::Null, Value::String),
+                "cursor|xcursor-size" => hypr_script("hypr_cursor.sh", &["read"]).map(|t| hypr_cursor_now(&t).1).filter(|t| !t.is_empty()).map_or(Value::Null, Value::String),
                 s if s.starts_with("output \"") => {
                     let (name, what) = s[8..].split_once("\"|").unwrap_or(("", ""));
                     // (off: a screen there that isn't drawn; its mode and scale: what it has now, the rows' own)
@@ -4672,6 +4707,10 @@ pub fn pointer_hide_apply(on: bool, secs: f64) -> bool {
     }
     // (mango: whole seconds, 0 never)
     if crate::mango::here() { return mango_set(&[("cursor_hide_timeout", if on { format!("{}", secs.round().max(1.0) as u64) } else { "0".into() })]); }
+    // (Bedrock: its own look.toml. niri's config was written there, and nothing hid)
+    if crate::umbriel::bedrock() { return crate::winlook::bedrock_pointer_hide(if on { (secs * 1000.0).round() as i64 } else { 0 }); }
+    // (DriftWM, sway and Umbriel have no such setting, and niri's config isn't theirs)
+    if std::env::var_os("NIRI_SOCKET").is_none() { return false; }
     let Some(dir) = crate::makepal::shell_dir() else { return false };
     let nd = niri_dir();
     let mut c = std::process::Command::new("python3");
@@ -5170,8 +5209,7 @@ fn hypr_write(key: &str, val: &Value) -> bool {
             return hypr_script("hypr_borders.py", &["apply", &b.to_string()]).is_some();
         }
         "niri:cursor|xcursor-size" => {
-            let now = hypr_script("hypr_cursor.sh", &["read"]).unwrap_or_default();
-            let theme = now.split_whitespace().next().filter(|t| *t != now.split_whitespace().last().unwrap_or("")).map(String::from).or_else(|| std::env::var("XCURSOR_THEME").ok()).unwrap_or_else(|| "Adwaita".into());
+            let theme = Some(hypr_cursor_theme()).filter(|t| !t.is_empty()).or_else(|| std::env::var("XCURSOR_THEME").ok()).unwrap_or_else(|| "Adwaita".into());
             return hypr_script("hypr_cursor.sh", &[&theme, &format!("{}", val.as_f64().unwrap_or(24.0).round())]).is_some();
         }
         _ => {}
@@ -6117,7 +6155,7 @@ mod key_record_tests {
 
     fn rows() -> Vec<&'static Row> {
         let row = |key: &'static str, ctl: Ctl| intern_row(Row { page: "Keybinds", key, def: Lit::S(""), icon: "", title: "t", desc: "d", ctl, show: Show::Always });
-        vec![row("bind-cmd", Ctl::FieldBtn { placeholder: "", label: "All apps", icon: "apps" }), row("bind-add", Ctl::Keybind), row("bind:Super+B", Ctl::Keybind), row("bind:off:Super+C", Ctl::Keybind)]
+        vec![row("bind-cmd", Ctl::FieldBtn { placeholder: "", label: "All apps", icon: "apps" }), row("bind-add", Ctl::Keys), row("bind@b", Ctl::Keys), row("bind@c", Ctl::Keys)]
     }
     fn st() -> Prefs { let mut st = Prefs::new("menus"); st.rows = rows(); st }
 
@@ -6150,7 +6188,7 @@ mod key_record_tests {
     #[test]
     fn a_typing_key_alone_is_not_taken() {
         let mut st = st();
-        st.record_new();
+        st.record_new("bind-add");
         // (Space alone: nothing written, still recording, why said on the row)
         assert!(matches!(st.record(57, Keysym::space, [false; 4]), Do::Nothing));
         assert_eq!(st.recording, Some(1));
@@ -6163,7 +6201,7 @@ mod key_record_tests {
     #[test]
     fn keys_kept_by_the_desktop_are_said() {
         let mut st = st();
-        st.record_new();
+        st.record_new("bind-add");
         // (Super held and let go, no key came: the desktop kept it)
         assert!(!st.rec_mods([true, false, false, false]));
         assert!(st.rec_mods([false; 4]));
@@ -6179,12 +6217,12 @@ mod key_record_tests {
         assert!(!st.rec_mods([true, false, false, false]));
         assert!(!st.rec_mods([false; 4]));
         // (one of Monolith's shortcuts ran on the keys: still recording, said)
-        st.record_new();
+        st.record_new("bind-add");
         assert!(st.rec_taken());
         assert_eq!(st.recording, Some(1));
         assert!(st.bind_msg.as_ref().is_some_and(|m| m.0 == 1 && !m.3));
         // (the keyboard gone from Settings while recording: it stops, said)
-        st.record_new();
+        st.record_new("bind-add");
         assert!(st.rec_focus_lost());
         assert_eq!(st.recording, None);
         assert!(st.bind_msg.as_ref().is_some_and(|m| m.0 == 1));
@@ -6207,22 +6245,38 @@ mod key_record_tests {
     }
 
     #[test]
+    fn a_search_result_goes_to_the_setting() {
+        let mut st = st();
+        st.query = "hide the pointer".into();
+        st.find();
+        let (tab, title, _) = st.results.iter().find(|r| r.1.starts_with("Hide the pointer")).cloned().expect("found");
+        st.go_to(tab, title);
+        assert_eq!(st.tab, tab);
+        assert_eq!(st.found.map(|f| f.0), Some(title));
+        // (another page: no longer looked for)
+        st.go("General");
+        assert!(st.found.is_none());
+    }
+
+    #[test]
     fn a_new_shortcut_records_at_once() {
         let mut st = st();
         st.editing = Some((0, "fire".into()));
-        st.record_new();
+        st.record_new("bind-add");
         assert_eq!(st.recording, Some(1));
         assert_eq!(st.reveal, Some(1));
         assert!(st.editing.is_none());
         // (Esc: nothing written, no longer recording)
         assert!(matches!(st.record(1, Keysym::Escape, [false; 4]), Do::Nothing));
         assert_eq!(st.recording, None);
+        st.rows = rows();
         // (keys pressed: the new shortcut written with them)
-        st.record_new();
+        st.record_new("bind-add");
         match st.record(48, Keysym::from(0x62u32), [true, false, false, false]) { Do::Write("bind-add", v) => assert_eq!(v["keys"], "Super+B"), _ => panic!("no write") }
         assert_eq!(st.recording, None);
+        st.rows = rows();
         // (Backspace on the new one: nothing to take away, just stops)
-        st.record_new();
+        st.record_new("bind-add");
         assert!(matches!(st.record(14, Keysym::BackSpace, [false; 4]), Do::Nothing));
         assert_eq!(st.recording, None);
     }
@@ -6230,9 +6284,9 @@ mod key_record_tests {
     #[test]
     fn backspace_takes_the_keys_away() {
         let mut st = st();
-        st.recording = Some(2);
-        match st.record(14, Keysym::BackSpace, [false; 4]) { Do::Write("bind:Super+B", v) => assert_eq!(v["clear"], true), _ => panic!("no clear") }
-        // (one with no keys already: nothing)
+        (st.recording, st.rec_from) = (Some(2), Some("Super+B".into()));
+        match st.record(14, Keysym::BackSpace, [false; 4]) { Do::Write("bind@b", v) => assert_eq!(v["drop"], "Super+B"), _ => panic!("no drop") }
+        // (one more set of keys asked for: nothing to take)
         st.recording = Some(3);
         assert!(matches!(st.record(111, Keysym::Delete, [false; 4]), Do::Nothing));
     }
@@ -6240,7 +6294,8 @@ mod key_record_tests {
     #[test]
     fn a_press_elsewhere_stops_recording() {
         let mut st = st();
-        st.recording = Some(2);
+        st.press(Hit::KeyAdd(2));
+        assert_eq!((st.recording, st.rec_from.clone()), (Some(2), None));
         // (on its own row's background: still recording)
         st.press(Hit::Over(2));
         assert_eq!(st.recording, Some(2));
@@ -6248,12 +6303,37 @@ mod key_record_tests {
         st.press(Hit::Field(0));
         assert_eq!(st.recording, None);
         assert!(st.editing.is_some());
-        // (another shortcut's keys: that one records)
-        st.press(Hit::Open(1));
-        st.press(Hit::Open(2));
+        // (another shortcut's keys: that one records; its box pressed again: stops)
+        st.press(Hit::KeyAdd(3));
+        st.press(Hit::KeyAdd(2));
         assert_eq!(st.recording, Some(2));
-        // (its own again: stops)
         st.press(Hit::Open(2));
+        assert_eq!(st.recording, None);
+    }
+
+    #[test]
+    fn keys_given_up_are_asked_for_again() {
+        let mut st = st();
+        (st.recording, st.rec_from) = (Some(2), Some("Super+B".into()));
+        match st.record(49, Keysym::from(0x6eu32), [true, false, false, false]) { Do::Write("bind@b", v) => assert_eq!((v["keys"].as_str(), v["from"].as_str()), (Some("Super+N"), Some("Super+B"))), _ => panic!("no write") }
+        // (another shortcut's: said, still recording; Replace asks for the same change)
+        st.recording = Some(2);
+        st.bind_msg = Some((2, "Super+N".into(), "used".into(), true));
+        match st.press(Hit::Replace(2)) { Do::Write("bind@b", v) => assert_eq!((v["keys"].as_str(), v["from"].as_str(), v["replace"].as_bool()), (Some("Super+N"), Some("Super+B"), Some(true))), _ => panic!("no replace") }
+        // (its own keys put back, one of them taken since: that asked again)
+        assert!(matches!(st.press(Hit::Revert(2)), Do::Unset("bind@b")));
+        st.bind_msg = Some((2, String::new(), "used".into(), true));
+        match st.press(Hit::Replace(2)) { Do::Write("bind@b", v) => assert_eq!((v["restore"].as_bool(), v["replace"].as_bool()), (Some(true), Some(true))), _ => panic!("no restore") }
+    }
+
+    #[test]
+    fn the_wheel_is_a_key_too() {
+        let mut st = st();
+        assert!(st.record_wheel(0.0, 1.0, [true, false, false, false]).is_none());
+        st.press(Hit::KeyAdd(2));
+        // (by itself it scrolls the page)
+        assert!(st.record_wheel(0.0, 1.0, [false; 4]).is_none());
+        match st.record_wheel(0.0, -1.0, [true, true, false, false]) { Some(Do::Write("bind@b", v)) => assert_eq!(v["keys"], "Super+Ctrl+WheelScrollUp"), _ => panic!("no write") }
         assert_eq!(st.recording, None);
     }
 
@@ -6262,24 +6342,18 @@ mod key_record_tests {
         let mut st = st();
         st.recording = Some(1);
         assert!(key_hints(&st, 1, "bind-add", None)[0].starts_with("Press the keys now"));
-        st.recording = Some(2);
-        assert!(key_hints(&st, 2, "bind:Super+B", None)[0].contains("Backspace"));
+        (st.recording, st.rec_from) = (Some(2), Some("Super+B".into()));
+        assert!(key_hints(&st, 2, "bind@b", None)[0].contains("Backspace"));
         // (keys another shortcut has, still recording: which one, and what can be done)
         let said = "Super + B is already used in \u{201c}Browser\u{201d}".to_string();
         st.bind_msg = Some((2, "Super+B".into(), said.clone(), true));
-        let h = key_hints(&st, 2, "bind:Super+B", Some(&said));
+        let h = key_hints(&st, 2, "bind@b", Some(&said));
         assert!(h[0].contains("Browser") && h[0].contains("Replace"));
         // (in your own config: its words as keys.py said them)
         st.bind_msg = Some((2, "Super+B".into(), said.clone(), false));
-        assert!(key_hints(&st, 2, "bind:Super+B", Some(&said)).is_empty());
-        // (not recording: the buttons under the pointer)
+        assert!(key_hints(&st, 2, "bind@b", Some(&said)).is_empty());
         st.recording = None; st.bind_msg = None;
-        st.hover = Some(Hit::Unbind(2));
-        assert_eq!(key_hints(&st, 2, "bind:Super+B", None), vec!["Removes this shortcut".to_string()]);
-        st.hover = Some(Hit::Unkey(2));
-        assert!(key_hints(&st, 2, "bind:Super+B", None)[0].starts_with("Takes its keys away"));
-        st.hover = None;
-        assert!(key_hints(&st, 2, "bind:Super+B", None).is_empty());
+        assert!(key_hints(&st, 2, "bind@b", None).is_empty());
     }
 }
 

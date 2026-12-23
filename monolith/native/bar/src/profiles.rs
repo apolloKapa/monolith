@@ -8,6 +8,8 @@
 use serde_json::{json, Value};
 #[path = "community.rs"]
 pub mod community;
+#[path = "starter.rs"]
+pub mod starter;
 
 // (the timers' and stopwatch's history too: a profile brought back old runs over newer ones (#699))
 const KEEP: &[&str] = &["welcome", "launches", "updates", "notes", "software", "quick.calcHistory", "quick.timerHistory",
@@ -24,7 +26,7 @@ const KEEP: &[&str] = &["welcome", "launches", "updates", "notes", "software", "
     "theme.autoMode", "theme.autoWhen", "theme.autoLight", "theme.autoDark",
     // (Internet lookups off, for privacy: no profile, yours or somebody's, switches them on again)
     "internet"];
-const PERSONAL: &[&str] = &["widgets.github.user", "weather.location", "general.avatar"];
+const PERSONAL: &[&str] = &["widgets.github.user", "weather.location", "calendar.holidays", "general.avatar"];
 /// The settings that are commands the shell runs (what it does when you're away, the terminal it
 /// opens): yours alone, like the personal ones. They went into a profile and came out of one, so
 /// a profile from someone else could bring a command that ran by itself after a few idle minutes,
@@ -41,6 +43,7 @@ fn conf() -> String { std::env::var("XDG_CONFIG_HOME").ok().filter(|c| !c.is_emp
 /// that comes in has them taken out)
 const FILES: &[(&str, &str)] = &[
     ("keys-niri", "niri/config/keybinds.kdl"),
+    ("keys-bedrock", "bedrock/keymap.kdl"),
     ("keys-hyprland", "monolith/keys-hyprland.json"),
     ("keys-umbriel", "umbriel/monolith/keymap.kdl"),
     ("bedrock", "bedrock/config.toml"),
@@ -67,7 +70,9 @@ pub fn bedrock_rekey() {
         .find(|p| p.exists()).unwrap_or_else(|| std::path::PathBuf::from(format!("{h}/.local/share/monolith/install/modules/bedrock_keys.py")));
     std::thread::spawn(move || {
         if std::process::Command::new("python3").arg(&k).output().is_ok_and(|o| o.status.success()) {
-            let _ = std::process::Command::new("bedrock").args(["msg", "reload-config"]).output();
+            // (over its socket: by its name it was only found with ~/.local/bin in the PATH, and the new
+            // keys then waited for the next login)
+            crate::umbriel::act("reload-config", serde_json::json!({}));
         }
     });
 }
@@ -95,8 +100,14 @@ fn files_back(files: &Value) -> Vec<&'static str> {
     let (c, h) = (conf(), home());
     let mut done = Vec::new();
     let Some(o) = files.as_object() else { return done };
+    let bedrock = crate::umbriel::bedrock();
     for (k, rel) in FILES {
-        let Some(t) = o.get(*k).and_then(|x| x.as_str()) else { continue };
+        let mut from = o.get(*k);
+        // (saved before 8.1.1, when Bedrock's shortcuts were kept in niri's file: to its own now.
+        // On Bedrock niri's own config isn't written)
+        if bedrock && *k == "keys-bedrock" && from.is_none() { from = o.get("keys-niri").filter(|t| t.as_str().is_some_and(|t| t.contains("monolith\" \""))); }
+        if bedrock && *k == "keys-niri" { continue; }
+        let Some(t) = from.and_then(|x| x.as_str()) else { continue };
         let t = if h.is_empty() { t.to_string() } else { t.replace("~/", &format!("{h}/")) };
         let f = format!("{c}/{rel}");
         let now = std::fs::read_to_string(&f).unwrap_or_default();

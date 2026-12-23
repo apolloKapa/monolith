@@ -350,6 +350,17 @@ impl Ws {
         }
     }
 
+    /// a tile taken to the start or the end of the strip, one place at a time (Tiling's tree with it)
+    pub fn move_to_end(&mut self, id: u64, mode: Mode, last: bool) {
+        loop {
+            let l = self.tiled_ids(mode);
+            let Some(i) = l.iter().position(|x| *x == id) else { return };
+            let to = if last { i + 1 } else { i.wrapping_sub(1) };
+            let Some(other) = l.get(to).copied() else { return };
+            self.swap_tiles(id, other);
+        }
+    }
+
     /// (a window minimised, floating for a while (Desktop mode, Super+R) or hidden by Show
     /// Desktop keeps its leaf, and the splits their sizes: only one gone from the workspace leaves
     /// the tree. They were taken out, and came back into new splits at half and half (#144, #395))
@@ -762,8 +773,41 @@ pub fn next_width(w: f64) -> f64 {
     STEPS.iter().copied().find(|s| *s > w + 0.01).unwrap_or(STEPS[0])
 }
 
+/// the same the other way
+pub fn prev_width(w: f64) -> f64 {
+    const STEPS: [f64; 4] = [1.0, 2.0 / 3.0, 0.5, 1.0 / 3.0];
+    STEPS.iter().copied().find(|s| *s < w - 0.01).unwrap_or(STEPS[0])
+}
+
+/// the workspace a key names ("3", "next", "prev"), from 1, seen from the one shown (from 0): the
+/// ends stay where they are
+pub fn which_workspace(arg: &str, now: usize) -> Option<usize> {
+    match arg {
+        "next" => Some((now + 2).min(WORKSPACES)),
+        "prev" | "previous" => Some(now.max(1)),
+        n => n.parse().ok().filter(|n| (1..=WORKSPACES).contains(n)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keys_for_ends_widths_and_workspaces() {
+        use super::*;
+        let mut ws = Ws::default();
+        for i in 1..=4 { ws.wins.push(Win::new(i)); }
+        ws.wins[1].floating = true;
+        ws.move_to_end(3, Mode::Tiling, false);
+        assert_eq!(ws.tiled_ids(Mode::Tiling), [3, 1, 4]);
+        ws.move_to_end(3, Mode::Tiling, true);
+        assert_eq!(ws.tiled_ids(Mode::Tiling), [1, 4, 3]);
+        // (a floating one isn't on the strip)
+        ws.move_to_end(2, Mode::Tiling, true);
+        assert_eq!(ws.tiled_ids(Mode::Tiling), [1, 4, 3]);
+        assert_eq!((prev_width(0.5), prev_width(1.0 / 3.0), prev_width(1.0)), (1.0 / 3.0, 1.0, 2.0 / 3.0));
+        assert_eq!((which_workspace("next", 0), which_workspace("prev", 0), which_workspace("next", WORKSPACES - 1), which_workspace("3", 7), which_workspace("0", 1)), (Some(2), Some(1), Some(WORKSPACES), Some(3), None));
+    }
+
     /// a floating window from a bigger screen lands wholly on the smaller one (#19)
     #[test]
     fn floats_fit_a_smaller_screen() {

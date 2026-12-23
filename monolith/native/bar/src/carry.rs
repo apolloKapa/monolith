@@ -241,7 +241,7 @@ pub fn apply_pending() {
             // (Bedrock says no cursor size: its look alone, GTK's size left as it is. The size it
             // didn't say was taken as 24 and written to GTK (#671))
             if let Some(c) = val.as_str() {
-                let fine = !c.is_empty() && c.chars().all(|c| c.is_alphanumeric() || " ._-+".contains(c));
+                let fine = crate::prefs::cursor_name_ok(c);
                 if fine { cursor_theme_here(c); }
                 tally("cursor", fine);
             }
@@ -313,7 +313,7 @@ pub fn cursor_theme_here(c: &str) { if crate::umbriel::bedrock() { cursor_theme(
 
 /// the cursor's look alone (niri's setting and GTK's), its size left as it is
 fn cursor_theme(name: &str) {
-    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || " ._-+".contains(c)) { return; }
+    if !crate::prefs::cursor_name_ok(name) { return; }
     crate::prefs::niri_write("niri:cursor|xcursor-theme", &Value::String(format!("\"{name}\"")));
     crate::reap::bg(std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-theme", name]).spawn());
 }

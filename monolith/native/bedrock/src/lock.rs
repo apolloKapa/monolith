@@ -70,6 +70,11 @@ pub struct Extras<B: Backend + 'static> {
     /// the pointer moved by hand since Bedrock started: screens coming on no longer put it on the
     /// main one
     pub pointer_moved: bool,
+    /// when the pointer was last used, whether it's hidden for having stood still (look.toml's
+    /// cursor_hide_ms), and whether a timer is waiting to do that
+    pub pointer_used: std::time::Instant,
+    pub pointer_away: bool,
+    pub pointer_timer: bool,
     /// the mouse buttons held, by device: the same button held on two mice is one press for
     /// the apps and grabs, let go when the last lets go of it (#731)
     pub buttons_held: std::collections::HashSet<(String, u32)>,
@@ -109,6 +114,9 @@ impl<B: Backend + 'static> Extras<B> {
             idle_inhibit: IdleInhibitManagerState::new::<AnvilState<B>>(dh),
             inhibitors: Vec::new(),
             pointer_moved: false,
+            pointer_used: std::time::Instant::now(),
+            pointer_away: false,
+            pointer_timer: false,
             buttons_held: Default::default(),
             keys_held: Default::default(),
             device_screens: Default::default(),

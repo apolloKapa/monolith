@@ -174,7 +174,11 @@ def user_keys(path):
     return keys
 
 
-def translate(path, monolith, mode, mine=None):
+def translate(path, monolith, mode, mine=None, kept=None):
+    """sway's bindsym lines.
+
+    kept: a list, given the key (as the keymap has it) of every shortcut that made it: Settings shows
+    only those, and says so when a new one didn't."""
     global MONOLITH
     MONOLITH = monolith
     yours = user_keys(mine)
@@ -215,6 +219,8 @@ def translate(path, monolith, mode, mine=None):
             had = yours.get(s)
             if had is not None and not REPLACEABLE.match(had[0]):
                 continue
+        if kept is not None:
+            kept.append(key)
         flags = []
         if re.search(r"allow-when-locked\s*=\s*true", props or ""):
             flags.append("--locked")

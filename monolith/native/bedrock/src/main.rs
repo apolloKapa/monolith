@@ -36,11 +36,13 @@ fn first_in_line() {
     }
     #[cfg(target_os = "linux")]
     unsafe {
-        let p = libc::sched_param { sched_priority: libc::sched_get_priority_min(libc::SCHED_RR) };
-        if libc::sched_setscheduler(0, libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, &p) != 0 {
+        // (the kernel asked itself, with the one number it reads: musl's sched_param has more in it, so
+        // Bedrock didn't build on Alpine, Chimera or Void with musl, and its sched_setscheduler
+        // only ever says no)
+        let policy = |policy: libc::c_int, priority: libc::c_int| libc::syscall(libc::SYS_sched_setscheduler, 0, policy | libc::SCHED_RESET_ON_FORK, &priority as *const libc::c_int);
+        if policy(libc::SCHED_RR, 1) != 0 {
             // (no real-time allowed: a better place among the ordinary ones, if that is)
-            let p = libc::sched_param { sched_priority: 0 };
-            if libc::sched_setscheduler(0, libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK, &p) == 0 {
+            if policy(libc::SCHED_OTHER, 0) == 0 {
                 libc::setpriority(libc::PRIO_PROCESS, 0, -10);
             }
         }

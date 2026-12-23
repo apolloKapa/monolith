@@ -159,6 +159,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 return KeyAction::None;
             }
         }
+        // (keys shown on the screen: the ones asked for, never what's typed at the lock screen)
+        if !self.is_locked() {
+            self.wm.ipc.key(keycode.raw().saturating_sub(8), state == KeyState::Pressed);
+        }
         let serial = SCOUNTER.next_serial();
         let time = Event::time_msec(&evt);
         let mut suppressed_keys = self.suppressed_keys.clone();
@@ -184,57 +188,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 .unwrap_or(KeyAction::None);
         }
 
-        for layer in self.layer_shell_state.layer_surfaces().rev() {
-            let data = with_states(layer.wl_surface(), |states| {
-                *states.cached_state.get::<LayerSurfaceCachedState>().current()
-            });
-            if data.keyboard_interactivity == KeyboardInteractivity::Exclusive
-                && (data.layer == WlrLayer::Top || data.layer == WlrLayer::Overlay)
-            {
-                let surface = self.space.outputs().find_map(|o| {
-                    let map = layer_map_for_output(o);
-                    let cloned = map.layers().find(|l| l.layer_surface() == &layer).cloned();
-                    cloned
-                });
-                // (a menu that takes the keyboard (the launcher, a prompt): it gets the keys, but
-                // Bedrock's own shortcuts are still looked at first below, as on niri and Hyprland.
-                // Handing it every key, as Anvil did, left no shortcut working while one was open)
-                // (one with no picture is hidden: it doesn't take the keys)
-                let shown = smithay::backend::renderer::utils::with_renderer_surface_state(layer.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false);
-                if let Some(surface) = surface.filter(|_| shown) {
-                    let want: crate::focus::KeyboardFocusTarget = surface.into();
-                    if keyboard.current_focus().as_ref() != Some(&want) {
-                        keyboard.set_focus(self, Some(want), serial);
-                    }
-                    break;
-                };
-            }
-        }
+        self.menu_keys(serial);
 
-        // (an app may ask for every key, Bedrock's shortcuts too: a game or a VM. Only the focused
-        // window's ask counts, and only while it's fullscreen: Anvil took the window under the
-        // pointer's, granted to anything, and an Electron app (Discord) asking left most Super
-        // keys dead on the desktop)
-        let inhibited = self
-            .wm
-            .focused
-            .and_then(|id| self.wm.windows.get(&id).cloned())
-            .filter(|w| self.wm.win(crate::wm::win_id(w)).is_some_and(|x| x.fullscreen))
-            .and_then(|window| {
-                let surface = window.wl_surface()?;
-                self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface)
-            })
-            .map(|inhibitor| inhibitor.is_active())
-            .unwrap_or(false)
-            // (Monolith's own menus too: Settings asks while it records a shortcut's keys, and
-            // Bedrock ran the shortcut instead, so no key that had one could be picked)
-            || match keyboard.current_focus() {
-                Some(crate::focus::KeyboardFocusTarget::LayerSurface(l)) => self
-                    .seat
-                    .keyboard_shortcuts_inhibitor_for_surface(l.wl_surface())
-                    .is_some_and(|i| i.is_active()),
-                _ => false,
-            };
+        let inhibited = self.keys_held_back();
 
         let action = keyboard
             .input(self, keycode, state, serial, time, |data, modifiers, handle| {
@@ -420,9 +376,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 return;
             }
         }
+        if !self.is_locked() {
+            self.wm.ipc.key(button, wl_pointer::ButtonState::Pressed == state);
+        }
 
         // (Super with the left or right button: the window moved or resized, not clicked)
         self.extras.idle.notify_activity(&self.seat);
+        self.pointer_used();
         // (a click: a Super tap is no tap any more)
         self.super_tap = None;
         // (debug-keys: what a press finds, so "Super+drag does nothing" can be told apart)
@@ -479,6 +439,37 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             },
         );
         pointer.frame(self);
+    }
+
+    /// a menu that takes all the keys (the launcher, a prompt) and is shown has them. Asked at each key
+    /// and each frame: a virtual keyboard's keys go straight to what has the focus, and with this asked
+    /// at a real key alone they went to the window behind the menu
+    pub(crate) fn menu_keys(&mut self, serial: Serial) {
+        let Some(keyboard) = self.seat.get_keyboard() else { return };
+        for layer in self.layer_shell_state.layer_surfaces().rev() {
+            let data = with_states(layer.wl_surface(), |states| {
+                *states.cached_state.get::<LayerSurfaceCachedState>().current()
+            });
+            if data.keyboard_interactivity != KeyboardInteractivity::Exclusive || !matches!(data.layer, WlrLayer::Top | WlrLayer::Overlay) {
+                continue;
+            }
+            // (Bedrock's own shortcuts are still looked at first while it's open, as on niri and
+            // Hyprland. Handing it every key, as Anvil did, left no shortcut working)
+            // (one with no picture is hidden: it doesn't take the keys)
+            let shown = smithay::backend::renderer::utils::with_renderer_surface_state(layer.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false);
+            let surface = self.space.outputs().find_map(|o| {
+                let map = layer_map_for_output(o);
+                let cloned = map.layers().find(|l| l.layer_surface() == &layer).cloned();
+                cloned
+            });
+            if let Some(surface) = surface.filter(|_| shown) {
+                let want: crate::focus::KeyboardFocusTarget = surface.into();
+                if keyboard.current_focus().as_ref() != Some(&want) {
+                    keyboard.set_focus(self, Some(want), serial);
+                }
+                break;
+            }
+        }
     }
 
     fn update_keyboard_focus(&mut self, location: Point<f64, Logical>, serial: Serial) {
@@ -694,8 +685,37 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         under.map(|(s, l)| (s, l.to_f64()))
     }
 
+    /// Whether whoever has the keyboard asked for every key, so no shortcut runs
+    fn keys_held_back(&self) -> bool {
+        // (an app may ask for every key, Bedrock's shortcuts too: a game or a VM. Only the focused
+        // window's ask counts, and only while it's fullscreen: Anvil took the window under the
+        // pointer's, granted to anything, and an Electron app (Discord) asking left most Super
+        // keys dead on the desktop)
+        self
+            .wm
+            .focused
+            .and_then(|id| self.wm.windows.get(&id).cloned())
+            .filter(|w| self.wm.win(crate::wm::win_id(w)).is_some_and(|x| x.fullscreen))
+            .and_then(|window| {
+                let surface = window.wl_surface()?;
+                self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface)
+            })
+            .map(|inhibitor| inhibitor.is_active())
+            .unwrap_or(false)
+            // (Monolith's own menus too: Settings asks while it records a shortcut's keys, and
+            // Bedrock ran the shortcut instead, so no key that had one could be picked)
+            || match self.seat.get_keyboard().and_then(|k| k.current_focus()) {
+                Some(crate::focus::KeyboardFocusTarget::LayerSurface(l)) => self
+                    .seat
+                    .keyboard_shortcuts_inhibitor_for_surface(l.wl_surface())
+                    .is_some_and(|i| i.is_active()),
+                _ => false,
+            }
+    }
+
     fn on_pointer_axis<B: InputBackend>(&mut self, evt: B::PointerAxisEvent) {
         self.extras.idle.notify_activity(&self.seat);
+        self.pointer_used();
         self.super_tap = None;
         let horizontal_amount = evt
             .amount(input::Axis::Horizontal)
@@ -706,11 +726,25 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let horizontal_amount_discrete = evt.amount_v120(input::Axis::Horizontal);
         let vertical_amount_discrete = evt.amount_v120(input::Axis::Vertical);
 
+        // (a shortcut on the wheel first: yours, or one of Monolith's that Bedrock doesn't do itself)
+        let mods = self.seat.get_keyboard().map(|k| k.modifier_state()).unwrap_or_default();
+        // (keys held back: Settings recording a shortcut, which is to see the wheel too, or a game that
+        // took the keys. Super and the wheel changed workspace instead of being recorded)
+        let held = (mods.logo || mods.ctrl || mods.alt) && self.keys_held_back();
+        let mut own = !held;
+        if !held && (mods.logo || mods.ctrl || mods.alt) && !self.is_locked() {
+            match self.wm_wheel_key(&mods, horizontal_amount, vertical_amount) {
+                Some(true) => return,
+                // (taken away: the app's own scrolling)
+                Some(false) => own = false,
+                None => {}
+            }
+        }
+
         // (Canvas, as DriftWM: Super and the wheel anywhere, or the wheel on empty canvas, zoom
         // about the pointer; two fingers on a touchpad over empty canvas (or with Super) pan it,
         // coasting when lifted. Super+Shift and the wheel still pan)
-        let mods = self.seat.get_keyboard().map(|k| k.modifier_state()).unwrap_or_default();
-        if self.wm.mode == crate::layout::Mode::Drift && !self.is_locked() && !(mods.logo && mods.shift) {
+        if own && self.wm.mode == crate::layout::Mode::Drift && !self.is_locked() && !(mods.logo && mods.shift) {
             let p = self.pointer.current_location();
             let empty = self.window_under(p).is_none()
                 && self.space.output_under(p).next().is_some_and(|o| {
@@ -729,7 +763,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
             }
         }
-        if mods.logo && !self.is_locked() {
+        if own && mods.logo && !self.is_locked() {
             // (Shift: sideways, by the wheel's own sideways part when it has one (#880))
             let side = if horizontal_amount != 0.0 { horizontal_amount } else { vertical_amount };
             let (dx, dy) = if mods.shift { (side * 4.0, 0.0) } else { (horizontal_amount * 4.0, vertical_amount * 4.0) };
@@ -1008,9 +1042,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         output: &Output,
     ) {
         self.extras.idle.notify_activity(&self.seat);
+        self.pointer_used();
         let output_geo = self.space.output_geometry(output).unwrap();
 
-        let pos = evt.position_transformed(output_geo.size) + output_geo.loc.to_f64();
+        let mut pos = evt.position_transformed(output_geo.size) + output_geo.loc.to_f64();
+        // (tests only: BEDROCK_TEST_SECOND_SCREEN=span, the window's width is both screens', so
+        // the pointer can cross onto the one that isn't shown)
+        if std::env::var("BEDROCK_TEST_SECOND_SCREEN").is_ok_and(|v| v == "span") {
+            pos.x *= 2.0;
+        }
         let serial = SCOUNTER.next_serial();
 
         let pointer = self.pointer.clone();
@@ -1303,6 +1343,7 @@ impl AnvilState<UdevData> {
 
     fn on_pointer_move<B: InputBackend>(&mut self, _dh: &DisplayHandle, evt: B::PointerMotionEvent) {
         self.extras.idle.notify_activity(&self.seat);
+        self.pointer_used();
         self.extras.pointer_moved = true;
         self.mouse_image_back();
         let mut pointer_location = self.pointer.current_location();
@@ -1436,6 +1477,7 @@ impl AnvilState<UdevData> {
         evt: B::PointerMotionAbsoluteEvent,
     ) {
         self.extras.idle.notify_activity(&self.seat);
+        self.pointer_used();
         self.extras.pointer_moved = true;
         self.mouse_image_back();
         let serial = SCOUNTER.next_serial();

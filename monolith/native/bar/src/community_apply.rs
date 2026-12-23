@@ -217,10 +217,12 @@ pub(in crate::profiles) fn switch(name: &str, data: &Value, wall: Option<&Value>
     }
     set_path(&mut next, "profile.current", name.into());
     let live = !crate::settings::rehearsing();
-    let backup = if live { keep_now(&now)? } else { String::new() };
+    // (one of the tour's own looks: the tour puts back what was there itself)
+    let starter = entry["starter"].is_string();
+    let backup = if live && !starter { keep_now(&now)? } else { String::new() };
     if !crate::settings::replace_all(&next) { return Err("Cannot write settings".into()); }
     windows(look_in(data));
-    if !live { return Ok(String::new()); }
+    if !live || starter { return Ok(String::new()); }
     let first = match desk {
         None => tr("It has no desktop layout: your widgets were kept.").to_string(),
         Some(0) => tr("It has no widgets on the desktop.").to_string(),

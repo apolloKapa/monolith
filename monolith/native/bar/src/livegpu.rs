@@ -12,7 +12,7 @@
 //! transition played backwards, the picture under it showing through, then it ends). Its input
 //! closing (the shell gone or done with it) ends it. How it plays comes in MONOLITH_LIVE_CFG
 //! (wall::LiveCfg as JSON), and MONOLITH_LIVE_IN ("<kind> <ms>") has it come in over what's under
-//! it with the wallpaper's transition (fade, slide, wipe, grow, shuffle).
+//! it with the wallpaper's transition (wall::TRANSITIONS).
 //! It says "ready" once its first picture is on the screen, "shown" once it's all in.
 
 #![allow(non_camel_case_types, clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
@@ -213,11 +213,43 @@ impl Mpv {
 }
 
 // ── OpenGL ES, for the transitions: mpv draws into a texture, drawn onto the screen through a
-// little shader that fades it or shapes it (a slide, a wipe, a circle, tiles) ──
+// little shader that fades it or shapes it (a slide, a wipe, a circle, tiles, drops, …) ──
 
 const VS: &str = "attribute vec2 p; varying vec2 uv; void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }\0";
-const FS: &str = "precision mediump float; varying vec2 uv; uniform sampler2D t; uniform float k; uniform float kind; uniform float asp;
+const FS: &str = "#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 uv; uniform sampler2D t; uniform float k; uniform float kind; uniform float asp;
 float ease(float x) { return x < 0.5 ? 4.0 * x * x * x : 1.0 - pow(-2.0 * x + 2.0, 3.0) / 2.0; }
+float speck(vec2 c) { vec3 q = fract(vec3(c.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float cloud(vec2 c) {
+    vec2 i = floor(c); vec2 f = fract(c); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(speck(i), speck(i + vec2(1.0, 0.0)), f.x), mix(speck(i + vec2(0.0, 1.0)), speck(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float drop(vec2 z, vec3 at) { return at.z + length((z - at.xy) * vec2(asp, 1.0) / max(asp, 1.0)) * 1.6; }
+// (when the video gets to a place, 0 first to 1 last: the same shapes as wall.rs turn_at, z down from the top)
+float turn(vec2 z) {
+    if (kind < 5.5) return (z.x + z.y) * 0.5;
+    if (kind < 6.5) return abs(z.x - 0.5) * 2.0;
+    if (kind < 7.5) { float q = z.x * 12.0; float i = min(floor(q), 11.0); return (q - i) * 0.5 + i / 11.0 * 0.5; }
+    if (kind < 8.5) { float q = (z.x * asp + (z.y - 0.5) * 0.35 + 0.175) / (asp + 0.35) * 9.0; float i = clamp(floor(q), 0.0, 8.0); return (mod(i, 2.0) < 0.5 ? z.y : 1.0 - z.y) * 0.6 + i / 8.0 * 0.4; }
+    if (kind < 9.5) { float x = (z.x - 0.5) * asp; float y = 0.5 - z.y; float g = (abs(x) + abs(y) < 0.00001 ? 0.0 : atan(x, y)) / 6.2831853; return g < 0.0 ? g + 1.0 : g; }
+    if (kind < 10.5) { float d = 9.0;
+        d = min(d, drop(z, vec3(0.22, 0.3, 0.0)));
+        d = min(d, drop(z, vec3(0.74, 0.62, 0.08)));
+        d = min(d, drop(z, vec3(0.48, 0.86, 0.17)));
+        d = min(d, drop(z, vec3(0.88, 0.14, 0.24)));
+        d = min(d, drop(z, vec3(0.08, 0.8, 0.3)));
+        d = min(d, drop(z, vec3(0.52, 0.22, 0.36)));
+        d = min(d, drop(z, vec3(0.97, 0.93, 0.42)));
+        return d / (0.42 + 0.30 * min(asp, 1.0 / asp)); }
+    if (kind < 11.5) { float x = z.x * asp; float y = 1.0 - z.y; return (y + 0.055 * sin(x * 6.0 + y * 4.0) + 0.025 * sin(x * 13.0 + 2.0) + 0.08) / 1.16; }
+    vec2 c = vec2(z.x * asp, z.y);
+    return (cloud(c * 6.0) * 0.7 + cloud(c * 19.0 + vec2(40.0, 0.0)) * 0.3 - 0.12) / 0.76;
+}
+float soft() { return kind < 5.5 ? 0.2 : kind < 6.5 ? 0.12 : kind < 7.5 ? 0.08 : kind < 10.5 ? 0.05 : kind < 11.5 ? 0.06 : 0.16; }
 void main() {
     float e = ease(clamp(k, 0.0, 1.0));
     vec2 q = uv; float a = 1.0;
@@ -225,12 +257,14 @@ void main() {
     else if (kind < 1.5) { float off = 1.0 - e; q.x = uv.x - off; a = q.x >= 0.0 ? 1.0 : 0.0; }
     else if (kind < 2.5) { float f = 0.22; float edge = e * (1.0 + f); a = clamp((edge - uv.x) / f, 0.0, 1.0); }
     else if (kind < 3.5) { vec2 d = (uv - 0.5) * vec2(asp, 1.0); float big = length(vec2(asp, 1.0) * 0.5); float f = 0.16 * min(asp, 1.0); float r = e * (big + f); a = clamp((r - length(d)) / f, 0.0, 1.0); }
-    else { vec2 g = floor(vec2(uv.x * 12.0, uv.y * 12.0 / asp)); float n = fract(sin(dot(g, vec2(12.9898, 78.233))) * 43758.5453); a = clamp((k - n * 0.7) / 0.3, 0.0, 1.0); }
+    else if (kind < 4.5) { vec2 g = floor(vec2(uv.x * 12.0, uv.y * 12.0 / asp)); float n = fract(sin(dot(g, vec2(12.9898, 78.233))) * 43758.5453); a = clamp((k - n * 0.7) / 0.3, 0.0, 1.0); }
+    else { float f = soft(); a = clamp((e * (1.0 + f) - clamp(turn(vec2(uv.x, 1.0 - uv.y)), 0.0, 1.0)) / f, 0.0, 1.0); }
     vec4 c = texture2D(t, q);
     gl_FragColor = vec4(c.rgb * a, a);
 }\0";
 
-pub fn kind_no(name: &str) -> f32 { match name { "slide" => 1.0, "wipe" => 2.0, "grow" => 3.0, "shuffle" => 4.0, _ => 0.0 } }
+/// a transition's number in the shader: its place among them all
+pub fn kind_no(name: &str) -> f32 { crate::wall::TRANSITIONS.iter().position(|t| *t == name).unwrap_or(0) as f32 }
 
 struct Gl {
     _lib: Option<Lib>,

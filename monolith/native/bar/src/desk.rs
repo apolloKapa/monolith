@@ -62,7 +62,7 @@ pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
     pub apps_first: bool }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Bt, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard, Title, ShowDesk, Updates,
+pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Bt, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard, Osk, Title, ShowDesk, Updates,
     /// the dock's player's buttons (#62): 0 previous, 1 play/pause, 2 next
     Player(u8) }
 

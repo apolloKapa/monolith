@@ -111,7 +111,10 @@ personal_startup_lines() {
 upgrade_local_bin_commands() {
     local f bin="$HOME/.local/bin"
     for f in "$NIRI_DIR"/config.kdl "$NIRI_DIR"/config/*.kdl; do
-        [ -f "$f" ] || continue
+        # (only a file with something to change, and a linked one where it really is: `sed -i` put a
+        # plain file in a link's place)
+        { [ -f "$f" ] && grep -qE '^[[:space:]]*spawn-at-startup "monolith" "start"|spawn "monolith"' "$f"; } || continue
+        f="$(readlink -f "$f")"
         sed -i \
             -e "s|^\\([[:space:]]*\\)spawn-at-startup \"monolith\" \"start\"|\\1spawn-at-startup \"$bin/monolith\" \"start\"|" \
             -e "s|spawn \"monolith\"|spawn \"$bin/monolith\"|g" \

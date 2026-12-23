@@ -3,6 +3,8 @@
  "Packages": "패키지",
  "Review": "확인",
  "Install": "설치",
+ "There's no other one to pick here": "여기에는 다른 선택지가 없습니다",
+ "Enter keeps these and goes back": "Enter를 누르면 이대로 두고 돌아갑니다",
  "Done": "완료",
  "Nothing has been changed on this PC.": "이 PC에서 아무것도 변경되지 않았습니다.",
  "Stay": "머무르기",

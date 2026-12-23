@@ -11,8 +11,6 @@ REQUIRED_PKGS=(
     "ttf-jetbrains-mono" # a font the shell can write with, whatever the system's own default is (a Type 1 or
                          # bitmap default sans left the whole shell without a word in it); the terminal's font too
     "fontconfig"         # fc-match, fc-list: how the shell finds fonts
-    # (ffmpeg: run for one picture at a time, a video's still or a WebP. Off on the Packages page,
-    # only those go (#77))
     "ffmpeg" "unzip" "python-websockets" "python-jeepney" "python-pillow"
     "mpv"                # libmpv: live wallpapers played on the graphics card (about 1% of a core; ffmpeg's way without it)
     "grim" "playerctl" "satty" "xdg-desktop-portal-gtk" "slurp" "wmctrl" "power-profiles-daemon" "easyeffects" "lsp-plugins-lv2" "qt5-wayland" "qt5-quickcontrols" "qt5-quickcontrols2" "qt5-graphicaleffects" "qt6-wayland"
@@ -481,7 +479,9 @@ bootstrap_missing() {
             gnugrep) cmd=ggrep ;;
             findutils) cmd=gfind ;;
         esac
-        command -v "$cmd" &>/dev/null || echo "$tool"
+        # (the program itself: install.sh has a function called git, which `command -v` took for it,
+        # and git was never installed)
+        type -P "$cmd" &>/dev/null || echo "$tool"
     done
 }
 

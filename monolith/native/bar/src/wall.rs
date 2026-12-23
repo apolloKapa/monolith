@@ -32,19 +32,11 @@ pub fn still_of(p: &str) -> String {
 pub fn make_still(video: &std::path::Path, out: &std::path::Path) -> bool {
     if let Some(d) = out.parent() { let _ = std::fs::create_dir_all(d); }
     let tmp = out.with_extension("part.jpg");
-    let ok = crate::ff::done(std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-i"]).arg(video).args(["-vf", "thumbnail=30", "-frames:v", "1"]).arg(&tmp), crate::ff::STILL)
+    let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-i"]).arg(video).args(["-vf", "thumbnail=30", "-frames:v", "1"]).arg(&tmp).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
         && std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0);
     let ok = ok && std::fs::rename(&tmp, out).is_ok();
     if !ok { let _ = std::fs::remove_file(&tmp); }
     ok
-}
-
-/// why a wallpaper (on the screen `output`) or a picture can't be shown, for a notification
-pub fn why_not(output: &str, path: &std::path::Path) -> String {
-    // (a video's still: the video's own name, not the still's)
-    let of = if path.to_string_lossy().contains("/live-thumbs/") { live_for(output) } else { None };
-    let f = of.as_deref().unwrap_or(path);
-    if crate::ff::needed_for(f) { crate::i18n::trf("{} needs ffmpeg, which isn't installed", &[&f.display()]) } else { crate::i18n::trf("{} couldn't be read", &[&f.display()]) }
 }
 
 /// a monitor's own wallpaper in `wallpaper` (settings keep "DP.1" as "DP_1": a dot would be a step
@@ -73,12 +65,30 @@ pub fn set_on(output: &str) -> Option<String> {
     screen_own(&v["wallpaper"], output).or(v["wallpaper"]["path"].as_str()).filter(|p| !p.is_empty()).map(String::from)
 }
 
+/// the settings' wallpaper part as the file has it this moment: read again only when the file is
+/// another one (its number, size or time). It was read and parsed for every picture of every menu
+/// and widget of Liquid glass, a tenth of a ms each, only to know which wallpaper is behind it
+fn wall_part() -> Option<std::sync::Arc<serde_json::Value>> {
+    use std::os::unix::fs::MetadataExt;
+    type Is = (PathBuf, u64, u64, i64, i64);
+    static KEPT: std::sync::Mutex<Option<(Is, std::sync::Arc<serde_json::Value>)>> = std::sync::Mutex::new(None);
+    let file = settings();
+    let is = |m: std::fs::Metadata| -> Is { (PathBuf::from(&file), m.ino(), m.len(), m.mtime(), m.mtime_nsec()) };
+    let now = is(std::fs::metadata(&file).ok()?);
+    if let Some(k) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|k| k.0 == now) { return Some(k.1.clone()); }
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
+    let part = std::sync::Arc::new(v["wallpaper"].take());
+    // (written this very moment: it may be written again with the same time and size. Not kept yet)
+    let age = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) - (now.3 as f64 + now.4 as f64 / 1e9);
+    if age.abs() > 0.05 && std::fs::metadata(&file).is_ok_and(|m| is(m) == now) { *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, part.clone())); }
+    Some(part)
+}
+
 /// the picture for a monitor (by its name)
 pub fn path_for(output: &str) -> Option<PathBuf> {
     let p = match tried(output) { Some(p) => p, None => {
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;
-        let w = &v["wallpaper"];
-        screen_own(w, output).or(w["path"].as_str())?.to_string()
+        let w = wall_part()?;
+        screen_own(&w, output).or(w["path"].as_str())?.to_string()
     } };
     let lower = p.to_lowercase();
     if is_video(&lower) {
@@ -92,9 +102,8 @@ pub fn path_for(output: &str) -> Option<PathBuf> {
 /// the video (or animated picture) a monitor's wallpaper is, when it's one: played over its still
 pub fn live_for(output: &str) -> Option<PathBuf> {
     if let Some(p) = tried(output) { return (is_live(&p) && std::path::Path::new(&p).is_file()).then(|| PathBuf::from(p)); }
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;
-    let w = &v["wallpaper"];
-    let p = screen_own(w, output).or(w["path"].as_str())?;
+    let w = wall_part()?;
+    let p = screen_own(&w, output).or(w["path"].as_str())?;
     (is_live(p) && std::path::Path::new(p).is_file()).then(|| PathBuf::from(p))
 }
 
@@ -322,17 +331,16 @@ impl LiveCfg {
 
 /// a video's pictures a second (ffprobe), 30 at most and when it can't be told
 fn live_rate(src: &std::path::Path) -> f64 {
-    let t = crate::ff::said(std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0"]).arg(src), crate::ff::FACT);
+    let t = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0"]).arg(src).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let mut p = t.split('/');
     let (a, b) = (p.next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(0.0), p.next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(1.0));
     let r = if b > 0.0 { a / b } else { 0.0 };
     if r.is_finite() && r >= 1.0 { r.min(240.0) } else { 30.0 }
 }
 
-/// the video has sound (asked by the shell itself: a file that never answers has none, it held the
-/// whole shell still)
+/// the video has sound
 fn has_audio(src: &std::path::Path) -> bool {
-    !crate::ff::said(std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0"]).arg(src), crate::ff::FACT).is_empty()
+    !std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0"]).arg(src).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default().is_empty()
 }
 
 /// the sound slowed or sped up as the picture (atempo takes 0.5 to 2 at a time)
@@ -478,11 +486,18 @@ pub fn decode(path: &PathBuf) -> Option<Pixmap> {
         // (only a picture, read as the kind its first bytes say it is: see `picture_kind`)
         return via_ffmpeg(path, picture_kind(&bytes)?);
     }
-    let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
-    let mut d = JpegDecoder::new_with_options(ZCursor::new(&bytes), opts);
-    let got = d.decode().ok().and_then(|data| { let info = d.info()?; Pixmap::from_vec(data, IntSize::from_wh(info.width as u32, info.height as u32)?) });
-    got.or_else(|| via_ffmpeg(path, "jpeg_pipe"))
+    jpeg_whole(&bytes).or_else(|| via_ffmpeg(path, "jpeg_pipe"))
 }
+
+pub(crate) fn jpeg_whole(bytes: &[u8]) -> Option<Pixmap> {
+    let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut d = JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
+    let data = d.decode().ok()?;
+    let info = d.info()?;
+    Pixmap::from_vec(data, IntSize::from_wh(info.width as u32, info.height as u32)?)
+}
+/// a small JPEG already in memory (the picker's copies), to be shown at `w` x `h`
+pub(crate) fn jpeg_for(bytes: &[u8], w: u32, h: u32) -> Option<Pixmap> { decode_scaled(bytes, w, h).or_else(|| jpeg_whole(bytes)) }
 
 /// a picture made a PNG by ffmpeg (once: kept by its name and time), and read
 fn via_ffmpeg(path: &PathBuf, kind: &str) -> Option<Pixmap> {
@@ -502,7 +517,7 @@ fn via_ffmpeg(path: &PathBuf, kind: &str) -> Option<Pixmap> {
     // (a name of its own per try: two readers of one picture at once wrote over each other's)
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = out.with_extension(format!("{}-{}.part.png", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let ok = crate::ff::done(std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind, "-i"]).arg(path).args(["-frames:v", "1"]).arg(&tmp), crate::ff::STILL);
+    let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind, "-i"]).arg(path).args(["-frames:v", "1"]).arg(&tmp).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
     if !ok || std::fs::rename(&tmp, &out).is_err() { let _ = std::fs::remove_file(&tmp); return None; }
     read(&out)
 }
@@ -529,6 +544,107 @@ pub fn turn() -> Turn {
     HELD.with(|h| h.set(true));
     Turn(Some(g))
 }
+
+/// `f` without waiting for the turn: for the picker's cards, which count what they read themselves
+/// (wallthumb). They stood in one line with the desktop's own picture, each waiting for the other (#83)
+pub fn aside<R>(f: impl FnOnce() -> R) -> R {
+    let was = HELD.with(|h| h.replace(true));
+    let r = f();
+    HELD.with(|h| h.set(was));
+    r
+}
+
+/// about how much memory reading a picture for `w` x `h` takes, from the start of its file
+pub fn takes(p: &std::path::Path, w: u32, h: u32) -> u64 {
+    use std::io::Read;
+    let mut b = Vec::new();
+    let len = std::fs::metadata(p).map_or(0, |m| m.len());
+    let _ = std::fs::File::open(p).and_then(|f| f.take(128 << 10).read_to_end(&mut b));
+    let all = pic_size(p).map(|(w, h)| w as u64 * h as u64);
+    len + match all {
+        // (a PNG is read whole, 4 bytes a pixel; one with 16 bits a colour takes twice that beside it)
+        Some(n) if b.starts_with(&[0x89, b'P', b'N', b'G']) => n * if b.get(24) == Some(&16) { 12 } else { 5 },
+        Some(n) if b.starts_with(&[0xFF, 0xD8]) => {
+            let (sw, sh) = size_of(&b).unwrap_or((w, h));
+            let s = [8u64, 4, 2].into_iter().find(|&s| sw as u64 / s >= w as u64 && sh as u64 / s >= h as u64).unwrap_or(1);
+            n / (s * s) * 8 + if progressive(&b) { n * 6 } else { 0 }
+        }
+        // (the other kinds: made a PNG by ffmpeg first)
+        Some(n) => n * 6,
+        None => 100 << 20,
+    }
+}
+/// a JPEG sent in several passes: all of it is in memory till the last one
+fn progressive(b: &[u8]) -> bool {
+    let mut i = 2;
+    while i + 4 < b.len() && b[i] == 0xFF {
+        if (0xC0..=0xCF).contains(&b[i + 1]) && ![0xC4, 0xC8, 0xCC].contains(&b[i + 1]) { return b[i + 1] == 0xC2; }
+        i += 2 + u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
+    }
+    // (its header is longer than what was looked at: the larger guess)
+    true
+}
+
+// ── the screens' pictures while the picker is open ──
+
+/// a picture at a screen's size, as it's shown (B, G, R, A). Shared: what's on, what it fades from
+/// and what's kept are one copy
+pub type Frame = std::sync::Arc<Vec<u8>>;
+/// what the kept ones may take together (four of a 4K screen's), and how many they are at most
+const KEEP: usize = 136 << 20;
+const KEEP_N: usize = 8;
+struct Seen { path: PathBuf, stamp: Option<crate::wallthumb::Stamp>, size: (u32, u32), px: Frame }
+/// the last pictures the desktop showed, the newest last, while the picker's open: going back to
+/// one, and the one a change starts from, aren't read again (#83). None: the picker's closed
+static SEEN: std::sync::Mutex<Option<Vec<Seen>>> = std::sync::Mutex::new(None);
+fn seen<R>(f: impl FnOnce(&mut Option<Vec<Seen>>) -> R) -> R { f(&mut SEEN.lock().unwrap_or_else(|e| e.into_inner())) }
+/// kept from now on, or (`false`) all let go
+pub fn keep_seen(on: bool) { let old = seen(|s| if on { s.get_or_insert_with(Vec::new); None } else { s.take() }); drop(old); }
+pub fn keeping() -> bool { seen(|s| s.is_some()) }
+/// a kept one, if the file is still what it was read from
+pub fn seen_at(path: &std::path::Path, size: (u32, u32)) -> Option<Frame> {
+    let stamp = crate::wallthumb::Stamp::of(path);
+    seen(|s| {
+        let s = s.as_mut()?;
+        let e = s.remove(s.iter().position(|e| e.size == size && e.path == path)?);
+        if e.stamp != stamp { return None; }
+        let px = e.px.clone();
+        s.push(e);
+        Some(px)
+    })
+}
+/// a kept one of any size (Liquid glass's copy is made from it)
+pub fn seen_any(path: &std::path::Path) -> Option<(Frame, (u32, u32))> { seen(|s| s.as_ref()?.iter().rev().find(|e| e.path == path).map(|e| (e.px.clone(), e.size))) }
+fn see(path: &std::path::Path, stamp: Option<crate::wallthumb::Stamp>, size: (u32, u32), px: &Frame) {
+    seen(|s| {
+        let Some(s) = s.as_mut() else { return };
+        s.retain(|e| e.size != size || e.path != path);
+        s.push(Seen { path: path.to_path_buf(), stamp, size, px: px.clone() });
+        // (the oldest go, by how much they all are)
+        let mut all: usize = s.iter().map(|e| e.px.len()).sum();
+        while (all > KEEP || s.len() > KEEP_N) && !s.is_empty() { all -= s.remove(0).px.len(); }
+    });
+}
+/// how many of a screen this size may be kept
+pub fn seen_room((w, h): (u32, u32)) -> usize { (KEEP / (w as usize * h as usize * 4).max(1)).min(KEEP_N) }
+/// the picture for a screen: a kept one, else read (the turn is the caller's), and kept
+pub fn frame(path: &PathBuf, (w, h): (u32, u32)) -> Option<Frame> {
+    if let Some(px) = seen_at(path, (w, h)) { return Some(px); }
+    let stamp = crate::wallthumb::Stamp::of(path);
+    let px = Frame::new(render(path, w, h)?);
+    see(path, stamp, (w, h), &px);
+    Some(px)
+}
+
+/// what each screen last asked for. A reading that waited its turn looks here first: one for a
+/// picture nobody waits for any more isn't begun
+static WANT: std::sync::Mutex<Vec<(String, PathBuf, (u32, u32))>> = std::sync::Mutex::new(Vec::new());
+pub fn want(screen: &str, path: &std::path::Path, size: (u32, u32)) {
+    let mut w = WANT.lock().unwrap_or_else(|e| e.into_inner());
+    w.retain(|x| x.0 != screen);
+    w.push((screen.to_string(), path.to_path_buf(), size));
+}
+pub fn wanted(screen: &str, path: &std::path::Path, size: (u32, u32)) -> bool { WANT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|x| x.0 == screen && x.1 == path && x.2 == size) }
 
 thread_local! { static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
@@ -683,21 +799,146 @@ pub fn render_pixmap(src: &Pixmap, w: u32, h: u32) -> Option<Pixmap> {
 
 // ── one wallpaper giving way to the next (Settings → Wallpaper → Transition) ──
 
-/// the transitions there are (wallpaper.transition; "random" picks one of them each time)
-pub const TRANSITIONS: &[&str] = &["fade", "slide", "wipe", "grow", "shuffle"];
+/// the transitions there are (wallpaper.transition; "random", as it comes, goes through all of
+/// them in a shuffled order). The live wallpapers have the same ones (livegpu.rs)
+pub const TRANSITIONS: &[&str] = &["fade", "slide", "wipe", "grow", "shuffle", "diagonal", "curtain", "blinds", "slices", "sweep", "drops", "waves", "dissolve"];
 
-/// the transition wanted and how long it takes, None with it (or animations) off
-pub fn transition(v: &serde_json::Value) -> Option<(&'static str, f32)> {
-    if !crate::draw::animations_on() { return None; }
+/// is there one at all (off, or with animations off, there isn't)
+pub fn transition_on(v: &serde_json::Value) -> bool { crate::draw::animations_on() && v["wallpaper"]["transition"].as_str() != Some("none") }
+
+/// the transition to `what` and how long it takes, None with it (or animations) off. Shuffled:
+/// each comes once before any comes again, never the same twice in a row, and the screens
+/// changing to one wallpaper together all do it the same way
+pub fn transition(v: &serde_json::Value, what: &str) -> Option<(&'static str, f32)> {
+    if !transition_on(v) { return None; }
     let w = &v["wallpaper"];
     let ms = w["transitionMs"].as_f64().unwrap_or(700.0).clamp(100.0, 5000.0) as f32;
-    let kind = match w["transition"].as_str().unwrap_or("fade") {
-        "none" => return None,
-        "random" => { let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as usize / 1000).unwrap_or(0); TRANSITIONS[n % TRANSITIONS.len()] }
+    let kind = match w["transition"].as_str().unwrap_or("random") {
+        // (shapes sweeping over the whole screen are what Reduce motion is there to stop)
+        "random" if crate::draw::reduced_motion() => "fade",
+        "random" => {
+            static DECK: std::sync::Mutex<Option<Deck>> = std::sync::Mutex::new(None);
+            let mut d = DECK.lock().unwrap_or_else(|e| e.into_inner());
+            d.get_or_insert_with(Deck::new).deal(what, std::time::Instant::now())
+        }
         k => TRANSITIONS.iter().copied().find(|t| *t == k).unwrap_or("fade"),
     };
     Some((kind, ms))
 }
+
+/// the shuffled transitions still to come, and the last one dealt: what it was for, and when
+struct Deck { left: Vec<&'static str>, last: Option<(&'static str, String, std::time::Instant)>, seed: u64 }
+impl Deck {
+    fn new() -> Deck {
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+        Deck { left: Vec::new(), last: None, seed }
+    }
+    fn roll(&mut self) -> usize {
+        self.seed = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 8) as usize
+    }
+    fn deal(&mut self, what: &str, now: std::time::Instant) -> &'static str {
+        // (the other screens, a moment later: a big picture takes a while to read)
+        if let Some((k, _, _)) = self.last.as_ref().filter(|l| l.1 == what && now.duration_since(l.2).as_secs_f32() < 4.0) { return k; }
+        if self.left.is_empty() {
+            self.left = TRANSITIONS.to_vec();
+            for i in (1..self.left.len()).rev() { let j = self.roll() % (i + 1); self.left.swap(i, j); }
+            // (the next one dealt is the last of them: not the one just seen)
+            let n = self.left.len();
+            if n > 1 && self.last.as_ref().is_some_and(|l| l.0 == self.left[n - 1]) { self.left.swap(0, n - 1); }
+        }
+        let k = self.left.pop().unwrap_or("fade");
+        self.last = Some((k, what.to_string(), now));
+        k
+    }
+}
+
+/// how soft the edge of a transition with a shape of its own is, None for those drawn another way
+/// (fade, slide, wipe, grow, shuffle: blend_rows)
+fn soft(kind: &str) -> Option<f32> {
+    Some(match kind { "diagonal" => 0.2, "curtain" => 0.12, "blinds" => 0.08, "slices" => 0.05, "sweep" => 0.05, "drops" => 0.05, "waves" => 0.06, "dissolve" => 0.16, _ => return None })
+}
+
+/// where drops fall: across, down (shares of the screen), and when
+const DROPS: [(f32, f32, f32); 7] = [(0.22, 0.30, 0.0), (0.74, 0.62, 0.08), (0.48, 0.86, 0.17), (0.88, 0.14, 0.24), (0.08, 0.80, 0.30), (0.52, 0.22, 0.36), (0.97, 0.93, 0.42)];
+
+/// a number from 0 to 1 for a corner of the dissolve's grid
+fn speck(x: i32, y: i32) -> f32 {
+    let mut z = (x as u32 as u64 | (y as u32 as u64) << 32).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z ^= z >> 29; z = z.wrapping_mul(0xBF58_476D_1CE4_E5B9); z ^= z >> 32;
+    (z & 0xffff) as f32 / 65535.0
+}
+fn cloud(x: f32, y: f32) -> f32 {
+    let (i, j) = (x.floor(), y.floor());
+    let (u, v) = (x - i, y - j);
+    let (u, v) = (u * u * (3.0 - 2.0 * u), v * v * (3.0 - 2.0 * v));
+    let (i, j) = (i as i32, j as i32);
+    let (a, b) = (speck(i, j) * (1.0 - u) + speck(i + 1, j) * u, speck(i, j + 1) * (1.0 - u) + speck(i + 1, j + 1) * u);
+    a * (1.0 - v) + b * v
+}
+
+/// when the new one gets to a place (`u` across, `v` down, 0 to 1; `asp`: how much wider than tall
+/// the screen is), 0 first to 1 last. The live wallpapers' shader has the same (livegpu.rs)
+fn turn_at(kind: &str, u: f32, v: f32, asp: f32) -> f32 {
+    let d = match kind {
+        // corner to corner
+        "diagonal" => (u + v) * 0.5,
+        // opening from the middle
+        "curtain" => (u - 0.5).abs() * 2.0,
+        // slats across the screen, each opening a little after the one before it
+        "blinds" => { let q = u * 12.0; let i = q.floor().min(11.0); (q - i) * 0.5 + i / 11.0 * 0.5 }
+        // leaning slices as the picker's, falling and rising in turn
+        "slices" => {
+            let q = (u * asp + (v - 0.5) * 0.35 + 0.175) / (asp + 0.35) * 9.0;
+            let i = q.floor().clamp(0.0, 8.0);
+            (if i as i32 % 2 == 0 { v } else { 1.0 - v }) * 0.6 + i / 8.0 * 0.4
+        }
+        // a clock's hand, once round from the top
+        "sweep" => { let a = ((u - 0.5) * asp).atan2(0.5 - v) / std::f32::consts::TAU; if a < 0.0 { a + 1.0 } else { a } }
+        // drops falling here and there, each spreading
+        "drops" => {
+            let big = asp.max(1.0);
+            DROPS.iter().map(|&(x, y, at)| { let (dx, dy) = ((u - x) * asp / big, (v - y) / big); at + (dx * dx + dy * dy).sqrt() * 1.6 }).fold(9.0, f32::min) / (0.42 + 0.30 * asp.min(1.0 / asp))
+        }
+        // water rising
+        "waves" => { let (x, y) = (u * asp, 1.0 - v); (y + 0.055 * (x * 6.0 + y * 4.0).sin() + 0.025 * (x * 13.0 + 2.0).sin() + 0.08) / 1.16 }
+        // clouds of it, here and there
+        "dissolve" => { let (x, y) = (u * asp, v); (cloud(x * 6.0, y * 6.0) * 0.7 + cloud(x * 19.0 + 40.0, y * 19.0) * 0.3 - 0.12) / 0.76 }
+        _ => 0.0,
+    };
+    d.clamp(0.0, 1.0)
+}
+
+/// the steps a place's turn is counted in
+const STEPS: usize = 4096;
+/// every pixel's turn for a transition with a shape of its own (nothing for the others): worked
+/// out once for the change, looked up in each of its pictures
+pub fn turns(kind: &str, w: usize, h: usize) -> Vec<u16> {
+    if soft(kind).is_none() || w == 0 || h == 0 { return Vec::new(); }
+    let asp = w as f32 / h as f32;
+    let mut out = vec![0u16; w * h];
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 8);
+    // (the ones with no hard edge in them that take the longest: four pixels at a time, nobody sees)
+    let by = if matches!(kind, "sweep" | "drops" | "waves" | "dissolve") { 2 } else { 1 };
+    let rows = h.div_ceil(threads).max(1).next_multiple_of(2);
+    std::thread::scope(|sc| {
+        for (i, part) in out.chunks_mut(rows * w).enumerate() {
+            sc.spawn(move || for (r, two) in part.chunks_mut(w * by).enumerate() {
+                let v = ((i * rows + r * by) as f32 + 0.5) / h as f32;
+                let (row, under) = two.split_at_mut(w);
+                for (x, o) in row.chunks_mut(by).enumerate() { o.fill((turn_at(kind, ((x * by) as f32 + 0.5) / w as f32, v, asp) * (STEPS - 1) as f32) as u16); }
+                if !under.is_empty() { under.copy_from_slice(row); }
+            });
+        }
+    });
+    out
+}
+
+/// slow, fast, slow
+fn ease(t: f32) -> f32 { if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 } }
 
 /// `a` towards `b` by `k` 256ths
 #[inline]
@@ -707,12 +948,27 @@ fn mix(dst: &mut [u8], a: &[u8], b: &[u8], k: u32) {
 }
 
 /// rows `y0..` of a frame of the change (`dst`: those rows of it), `t` from 0 to 1
-fn blend_rows(kind: &str, t: f32, old: &[u8], new: &[u8], dst: &mut [u8], w: usize, h: usize, y0: usize) {
+/// (`map`: each pixel's turn, `lut`: how far in each turn is now; both empty for the ones without)
+#[allow(clippy::too_many_arguments)]
+fn blend_rows(kind: &str, t: f32, old: &[u8], new: &[u8], dst: &mut [u8], w: usize, h: usize, y0: usize, map: &[u16], lut: &[u16]) {
     let stride = w * 4;
-    let ease = |t: f32| if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
     for (r, row) in dst.chunks_exact_mut(stride).enumerate() {
         let y = y0 + r;
         let (o, n) = (&old[y * stride..(y + 1) * stride], &new[y * stride..(y + 1) * stride]);
+        // (a shape of its own: pixels all in or not in yet copied, a run of them at a time)
+        if !lut.is_empty() {
+            let m = &map[y * w..(y + 1) * w];
+            let mut x = 0;
+            while x < w {
+                let k = lut[m[x] as usize & (STEPS - 1)];
+                if k == 0 || k == 256 {
+                    let from = x;
+                    while x < w && lut[m[x] as usize & (STEPS - 1)] == k { x += 1; }
+                    row[from * 4..x * 4].copy_from_slice(&if k == 0 { o } else { n }[from * 4..x * 4]);
+                } else { mix(&mut row[x * 4..x * 4 + 4], &o[x * 4..x * 4 + 4], &n[x * 4..x * 4 + 4], k as u32); x += 1; }
+            }
+            continue;
+        }
         match kind {
             // the new one comes in from the right, pushing the old one out
             "slide" => {
@@ -777,15 +1033,21 @@ fn blend_rows(kind: &str, t: f32, old: &[u8], new: &[u8], dst: &mut [u8], w: usi
 }
 
 /// a frame of the change from `old` to `new` (each `w` x `h`, four bytes a pixel) into `out`, `t`
-/// from 0 to 1. On a few threads: a 4K frame is 33 MB to go through
-pub fn blend(kind: &str, t: f32, old: &[u8], new: &[u8], out: &mut [u8], w: usize, h: usize) {
+/// from 0 to 1 (`map`: what `turns` made for it). On a few threads: a 4K frame is 33 MB to go through
+#[allow(clippy::too_many_arguments)]
+pub fn blend(kind: &str, t: f32, old: &[u8], new: &[u8], out: &mut [u8], w: usize, h: usize, map: &[u16]) {
     let stride = w * 4;
+    let lut: Vec<u16> = match soft(kind).filter(|_| map.len() >= w * h) {
+        Some(f) => { let e = ease(t.clamp(0.0, 1.0)) * (1.0 + f); (0..STEPS).map(|i| (((e - i as f32 / (STEPS - 1) as f32) / f).clamp(0.0, 1.0) * 256.0).round() as u16).collect() }
+        None => Vec::new(),
+    };
+    let lut = &lut[..];
     if stride == 0 || old.len() < stride * h || new.len() < stride * h || out.len() < stride * h { return; }
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 6);
     let rows = h.div_ceil(threads).max(1);
     std::thread::scope(|sc| {
         for (i, part) in out[..stride * h].chunks_mut(rows * stride).enumerate() {
-            sc.spawn(move || blend_rows(kind, t, old, new, part, w, h, i * rows));
+            sc.spawn(move || blend_rows(kind, t, old, new, part, w, h, i * rows, map, lut));
         }
     });
 }
@@ -893,12 +1155,85 @@ mod transition_test {
             let old: Vec<u8> = (0..w * h * 4).map(|i| (i % 251) as u8).collect();
             let new: Vec<u8> = (0..w * h * 4).map(|i| 255 - (i % 239) as u8).collect();
             for kind in super::TRANSITIONS {
+                let map = super::turns(kind, w, h);
+                assert_eq!(map.is_empty(), super::soft(kind).is_none(), "{kind}");
                 let mut out = vec![0u8; w * h * 4];
-                super::blend(kind, 0.0, &old, &new, &mut out, w, h);
+                super::blend(kind, 0.0, &old, &new, &mut out, w, h, &map);
                 assert_eq!(out, old, "{kind} {w}x{h} at 0");
-                super::blend(kind, 1.0, &old, &new, &mut out, w, h);
+                super::blend(kind, 1.0, &old, &new, &mut out, w, h, &map);
                 assert_eq!(out, new, "{kind} {w}x{h} at 1");
-                for t in [0.1, 0.33, 0.5, 0.77, 0.95] { super::blend(kind, t, &old, &new, &mut out, w, h); }
+                for t in [0.1, 0.33, 0.5, 0.77, 0.95] { super::blend(kind, t, &old, &new, &mut out, w, h, &map); }
+            }
+        }
+    }
+    /// shuffled: all of them before one comes again, never the same twice in a row; the screens
+    /// changing to one wallpaper together get the same
+    #[test]
+    fn shuffled_goes_through_them_all() {
+        let mut d = super::Deck::new();
+        let now = std::time::Instant::now();
+        let mut last = "";
+        for round in 0..40 {
+            let mut seen = std::collections::HashSet::new();
+            for i in 0..super::TRANSITIONS.len() {
+                let what = format!("{round}-{i}");
+                let k = d.deal(&what, now);
+                assert_ne!(k, last, "the same one twice");
+                assert!(seen.insert(k), "{k} again before the rest");
+                assert_eq!(d.deal(&what, now), k, "another screen");
+                last = k;
+            }
+        }
+        // (the same wallpaper put on again later: a new one)
+        assert_ne!(d.deal("39-12", now + std::time::Duration::from_secs(9)), last);
+    }
+    /// each shape uses the whole time: some of it in early, some late, and moving all along
+    #[test]
+    fn shapes_fill_the_whole_time() {
+        for (w, h) in [(640usize, 360usize), (360, 640), (860, 360)] {
+            for kind in super::TRANSITIONS.iter().filter(|k| super::soft(k).is_some()) {
+                let mut m = super::turns(kind, w, h);
+                m.sort_unstable();
+                let at = |p: f32| m[((m.len() - 1) as f32 * p) as usize] as f32 / (super::STEPS - 1) as f32;
+                eprintln!("{kind} {w}x{h}: {:.2} {:.2} {:.2} {:.2} {:.2}", at(0.0), at(0.1), at(0.5), at(0.9), at(1.0));
+                assert!(at(0.0) < 0.08 && at(1.0) > 0.9, "{kind} {w}x{h}");
+                assert!(at(0.98) < 1.0 && at(0.02) >= 0.0 && at(0.04) > 0.0, "{kind} {w}x{h}: a lot of it at once");
+                assert!((0.25..0.75).contains(&at(0.5)), "{kind} {w}x{h}");
+            }
+        }
+    }
+    /// how long a picture of each takes at 2560x1440 (cargo test -- --ignored --nocapture)
+    #[test]
+    #[ignore]
+    fn transition_speed() {
+        let (w, h) = (2560usize, 1440usize);
+        let (old, new) = (vec![40u8; w * h * 4], vec![200u8; w * h * 4]);
+        let mut out = vec![0u8; w * h * 4];
+        for kind in super::TRANSITIONS {
+            let a = std::time::Instant::now();
+            let map = super::turns(kind, w, h);
+            let made = a.elapsed();
+            let a = std::time::Instant::now();
+            for i in 0..40 { super::blend(kind, i as f32 / 39.0, &old, &new, &mut out, w, h, &map); }
+            eprintln!("{kind:9} its map {:5.1} ms, {:4.2} ms a picture", made.as_secs_f32() * 1000.0, a.elapsed().as_secs_f32() * 25.0);
+        }
+    }
+    /// pictures of each on its way, to look at (MONOLITH_TRANS_OUT=a folder)
+    #[test]
+    #[ignore]
+    fn transition_pictures() {
+        let Some(dir) = std::env::var_os("MONOLITH_TRANS_OUT") else { return };
+        let (w, h) = (320usize, 180usize);
+        let paint = |c: [u8; 3]| (0..w * h).flat_map(|i| { let k = 0.6 + 0.4 * ((i / w) as f32 / h as f32); [(c[2] as f32 * k) as u8, (c[1] as f32 * k) as u8, (c[0] as f32 * k) as u8, 255] }).collect::<Vec<u8>>();
+        let (old, new) = (paint([40, 60, 110]), paint([250, 170, 90]));
+        for kind in super::TRANSITIONS {
+            let map = super::turns(kind, w, h);
+            for (i, t) in [0.3f32, 0.42, 0.5, 0.58, 0.7].iter().enumerate() {
+                let mut out = vec![0u8; w * h * 4];
+                super::blend(kind, *t, &old, &new, &mut out, w, h, &map);
+                for p in out.chunks_exact_mut(4) { p.swap(0, 2); }
+                let pm = tiny_skia::Pixmap::from_vec(out, tiny_skia::IntSize::from_wh(w as u32, h as u32).unwrap()).unwrap();
+                pm.save_png(std::path::Path::new(&dir).join(format!("{kind}-{i}.png"))).unwrap();
             }
         }
     }
@@ -1088,5 +1423,70 @@ mod odd_pictures_tests {
             let px = super::decode(&std::path::PathBuf::from(format!("{d}/{f}"))).unwrap_or_else(|| panic!("{f} not read"));
             assert_eq!((px.width(), px.height()), (64, 48), "{f}");
         }
+    }
+}
+
+#[cfg(test)]
+mod seen_tests {
+    use super::*;
+    /// what the picker's preview keeps: used while the file's the same, bounded by how much it is
+    /// altogether, the ones last shown kept, nothing kept once the picker's closed
+    #[test]
+    fn the_pictures_kept_for_browsing_are_bounded_and_let_go() {
+        let dir = std::env::temp_dir().join(format!("monolith-seen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |i: usize| dir.join(format!("{i}.png"));
+        for i in 0..3 { let mut p = Pixmap::new(40, 20).unwrap(); p.fill(tiny_skia::Color::from_rgba8(i as u8 * 90, 10, 200, 255)); p.save_png(at(i)).unwrap(); }
+        // (closed: read, not kept)
+        assert!(frame(&at(0), (32, 16)).is_some() && !keeping() && seen_at(&at(0), (32, 16)).is_none());
+        keep_seen(true);
+        let a = frame(&at(0), (32, 16)).unwrap();
+        assert_eq!(a[..4], [200, 10, 0, 255]);
+        assert!(std::sync::Arc::ptr_eq(&a, &frame(&at(0), (32, 16)).unwrap()));
+        assert!(seen_at(&at(0), (16, 16)).is_none() && seen_any(&at(0)).is_some_and(|s| s.1 == (32, 16)));
+        // (the file replaced: read again)
+        std::fs::copy(at(1), at(0)).unwrap();
+        assert!(seen_at(&at(0), (32, 16)).is_none());
+        assert_eq!(frame(&at(0), (32, 16)).unwrap()[..4], [200, 10, 90, 255]);
+        // (four 4K ones have room, not five; the one looked at last stays)
+        keep_seen(false);
+        keep_seen(true);
+        let big = (3840, 2160);
+        assert_eq!(seen_room(big), 4);
+        let px = Frame::new(vec![0; 3840 * 2160 * 4]);
+        let none = |i: usize| PathBuf::from(format!("/nowhere/{i}"));
+        for i in 0..4 { see(&none(i), None, big, &px); }
+        assert!(seen_at(&none(0), big).is_some());
+        see(&none(4), None, big, &px);
+        assert_eq!([0, 1, 2, 3, 4].map(|i| seen_at(&none(i), big).is_some()), [true, false, true, true, true]);
+        keep_seen(false);
+        assert!(!keeping() && seen_at(&none(0), big).is_none() && std::sync::Arc::strong_count(&px) == 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// a reading that waited its turn knows whether anybody still wants it
+    #[test]
+    fn only_the_newest_wish_of_a_screen_counts() {
+        let (a, b) = (PathBuf::from("a"), PathBuf::from("b"));
+        want("WANT-1", &a, (4, 4));
+        want("WANT-2", &a, (4, 4));
+        want("WANT-1", &b, (4, 4));
+        assert!(!wanted("WANT-1", &a, (4, 4)) && wanted("WANT-1", &b, (4, 4)) && wanted("WANT-2", &a, (4, 4)));
+        assert!(!wanted("WANT-1", &b, (5, 4)) && !wanted("WANT-3", &a, (4, 4)));
+    }
+
+    /// what a picture takes to read: a progressive JPEG all of itself, a baseline one its small size
+    #[test]
+    fn a_picture_says_what_it_takes() {
+        let dir = std::env::temp_dir().join(format!("monolith-takes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jpg = |kind: u8, w: u16, h: u16| { let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, kind, 0, 11, 8]; b.extend(h.to_be_bytes()); b.extend(w.to_be_bytes()); b.extend([3, 0, 0, 0, 0, 0, 0, 0]); b };
+        let f = dir.join("a.jpg");
+        let mb = |b: Vec<u8>| { std::fs::write(&f, b).unwrap(); takes(&f, 1536, 864) >> 20 };
+        assert_eq!(mb(jpg(0xC0, 3840, 2160)), 15);
+        assert!(mb(jpg(0xC2, 3840, 2160)) > 50);
+        assert!(mb(jpg(0xC2, 8688, 5792)) > 192);
+        assert!(mb(jpg(0xC0, 7680, 4320)) < 20);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

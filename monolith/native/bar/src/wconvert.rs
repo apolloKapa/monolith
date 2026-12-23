@@ -43,6 +43,8 @@ pub fn choices() -> Vec<(String, String)> {
 }
 
 // its buttons (main.rs hands them to `press`)
+/// a finished job's ×: GONE + its row (the lowest of them all)
+pub const GONE: u8 = 180;
 pub const PASTE: u8 = 200;
 pub const FOLDER: u8 = 201;
 pub const CLEAR: u8 = 202;
@@ -54,7 +56,7 @@ pub const ON: u8 = 208;
 pub const STOP: u8 = 209;
 /// a format's chip: CHIP + its place in FORMATS
 pub const CHIP: u8 = 210;
-/// a job's button (Cancel, its folder, gone): ROW + its row
+/// a job's button (Cancel, or its folder): ROW + its row
 pub const ROW: u8 = 240;
 
 // ── the jobs ──
@@ -483,8 +485,6 @@ fn run(id: u64, cmd: &mut Command, mut line: impl FnMut(&str)) -> Result<(), Str
         crate::i18n::trf("Needs {}", &[&match prog.as_str() { "magick" => "ImageMagick", p => p }])
     } else { e.to_string() })?;
     let pid = child.id() as i32;
-    // (minutes of work: below everything else (#77))
-    crate::ff::lower(child.id());
     lock(&RUNNING).push((id, pid));
     // (Cancel pressed while it started)
     if stopped(id) { unsafe { libc::kill(-pid, libc::SIGTERM); } }
@@ -715,6 +715,7 @@ pub fn press(widget: &str, o: &Value, b: u8) -> Option<&'static str> {
         }
         b if b >= CHIP && ((b - CHIP) as usize) < FORMATS.len() && b < ROW => return Some(FORMATS[(b - CHIP) as usize].id),
         b if b >= ROW => row_press(widget, b),
+        b if (GONE..PASTE).contains(&b) => row_gone(widget, b),
         _ => {}
     }
     None
@@ -729,6 +730,22 @@ fn round(r: f32) -> f32 { if crate::draw::look().square { 0.0 } else { r } }
 fn place_name(p: &Path) -> String {
     let d = p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if d.is_empty() { "Saved".into() } else { format!("In {d}") }
+}
+
+/// the buttons at the right of a widget's title, ending at `at` (right, middle): × in the corner,
+/// which clears the finished jobs off the list (never their files), then `btns`. × keeps its place
+/// with nothing to clear, fainter: gone, the button beside it would move under the pointer
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn head_buttons(p: &mut Painter, pm: &mut PixmapMut, btns: &[(&str, u8)], jobs: &[Job], at: (f32, f32), s: f32, n: &Now, out: &mut Buttons) {
+    let (text, (right, mid)) = (p.colors.text, at);
+    let mut bx = right - 28.0;
+    for (g, id) in std::iter::once(&("close", CLEAR)).chain(btns) {
+        let can = *id != CLEAR || any_finished(jobs);
+        if can && n.hover == Some(*id) { Painter::pill(pm, bx * s, (mid - 14.0) * s, 28.0 * s, 28.0 * s, round(14.0) * s, alpha(text, 0.12)); }
+        icon(p, pm, g, (bx + 14.0) * s, mid * s, 18.0 * s, alpha(text, if can { 0.85 } else { 0.3 }), false);
+        if can { out.push((bx, mid - 14.0, 28.0, 28.0, *id)); }
+        bx -= 30.0;
+    }
 }
 
 /// the widget (`w` × `h` px, `s` px to the logical px); its buttons' boxes (logical)
@@ -747,15 +764,7 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     let mid = 27.0;
     icon(p, pm, "swap_horiz", (pad + 9.0) * s, mid * s, 20.0 * s, accent, true);
     p.text_k(pm, "Convert", (pad + 26.0) * s, mid * s, 15.0 * s, text, 3);
-    let mut bx = lw - pad - 28.0;
-    let mut btns = vec![("content_paste", PASTE), ("folder_open", FOLDER)];
-    if jobs.iter().any(|j| j.state.finished()) { btns.push(("clear_all", CLEAR)); }
-    for (g, id) in btns {
-        if hov(id) { Painter::pill(pm, bx * s, (mid - 14.0) * s, 28.0 * s, 28.0 * s, round(14.0) * s, alpha(text, 0.12)); }
-        icon(p, pm, g, (bx + 14.0) * s, mid * s, 18.0 * s, alpha(text, 0.85), false);
-        out.push((bx, mid - 14.0, 28.0, 28.0, id));
-        bx -= 30.0;
-    }
+    head_buttons(p, pm, &[("content_paste", PASTE), ("folder_open", FOLDER)], &jobs, (lw - pad, mid), s, n, &mut out);
 
     // pictures, sound or video; under it that group's formats
     let (ty, th) = (48.0, 26.0);
@@ -862,8 +871,8 @@ pub(crate) fn pager_press(widget: &str, b: u8) {
 }
 
 /// a widget's jobs, the one running first, then the newest first, in the box `at` (left, top,
-/// wide, high): each with its name, what's happening, how far, and its button (Cancel, its folder,
-/// gone); under them, when there are more than fit, the page and its arrows, and Cancel all. The
+/// wide, high): each with its name, what's happening, how far, and its buttons (Cancel; or its
+/// folder and ×); under them, when there are more than fit, the page and its arrows, and Cancel all. The
 /// Convert widget's and the Download widget's
 pub(crate) fn job_rows(p: &mut Painter, pm: &mut PixmapMut, jobs: &[Job], at: (f32, f32, f32, f32), s: f32, n: &Now, widget: &str, out: &mut Buttons) {
     let (ax, ay, mut aw, ah) = at;
@@ -914,19 +923,24 @@ pub(crate) fn job_rows(p: &mut Painter, pm: &mut PixmapMut, jobs: &[Job], at: (f
             State::Stopped => ("close", subc),
         };
         icon(p, pm, g, (ax + 10.0) * s, mid * s, 18.0 * s, gc, matches!(j.state, State::Done(_) | State::Failed(_)));
-        // (its button at the right: Cancel while it's to come, its folder once made, else ×)
+        // (its buttons at the right: Cancel while it's to come; then ×, and its folder once made)
         let id = ROW + k as u8;
+        let gone = GONE + k as u8;
+        let done = matches!(j.state, State::Done(_));
         let working = matches!(j.state, State::Waiting | State::Working(..));
-        let bw = if working { p.width_k(crate::i18n::tr("Cancel"), 11.0 * s, 3) / s + 18.0 } else { 26.0 };
+        let bw = if working { p.width_k(crate::i18n::tr("Cancel"), 11.0 * s, 3) / s + 18.0 } else if done { 54.0 } else { 26.0 };
         let bxx = ax + aw - bw;
         if working {
             Painter::outlined(pm, bxx * s, (mid - 12.0) * s, bw * s, 24.0 * s, round(12.0) * s, alpha(text, if hov(id) { 0.14 } else { 0.04 }), s, alpha(text, 0.22));
             p.text_k(pm, "Cancel", (bxx + 9.0) * s, mid * s, 11.0 * s, text, 3);
         } else {
-            if hov(id) { Painter::pill(pm, bxx * s, (mid - 13.0) * s, 26.0 * s, 26.0 * s, round(13.0) * s, alpha(text, 0.12)); }
-            icon(p, pm, if matches!(j.state, State::Done(_)) { "folder_open" } else { "close" }, (bxx + 13.0) * s, mid * s, 16.0 * s, alpha(text, 0.8), false);
+            for (g, id, x) in [("folder_open", id, bxx), ("close", gone, ax + aw - 26.0)].into_iter().skip(!done as usize) {
+                if hov(id) { Painter::pill(pm, x * s, (mid - 13.0) * s, 26.0 * s, 26.0 * s, round(13.0) * s, alpha(text, 0.12)); }
+                icon(p, pm, g, (x + 13.0) * s, mid * s, 16.0 * s, alpha(text, 0.8), false);
+                out.push((x, mid - 13.0, 26.0, 26.0, id));
+            }
         }
-        out.push((bxx, mid - 13.0, bw, 26.0, id));
+        if working { out.push((bxx, mid - 13.0, bw, 26.0, id)); }
         ids.push(j.id);
         // its name, and what's happening under it
         let (tx, room) = (ax + 26.0, (aw - 26.0 - bw - 8.0).max(10.0));
@@ -977,17 +991,27 @@ pub(crate) fn clipboard() -> String {
         String::from_utf8_lossy(&t).into_owned()
     }).unwrap_or_default()
 }
-/// a job's button pressed (`b`: ROW + its row): Cancel, its folder, or gone
+/// the job in a widget's row `k`, as last drawn
+fn in_row(widget: &str, k: usize) -> Option<Job> {
+    let id = lock(&ROWS).iter().find(|r| r.0 == widget).and_then(|r| r.1.get(k).copied())?;
+    lock(&JOBS).iter().find(|j| j.id == id).cloned()
+}
+/// a finished job's × pressed (`b`: GONE + its row): off the list. What it made stays where it is
+pub(crate) fn row_gone(widget: &str, b: u8) {
+    let Some(job) = in_row(widget, (b - GONE) as usize).filter(|j| j.state.finished()) else { return };
+    lock(&JOBS).retain(|j| j.id != job.id);
+    changed();
+}
+/// a job's button pressed (`b`: ROW + its row): Cancel, or its folder
 pub(crate) fn row_press(widget: &str, b: u8) {
-    let id = lock(&ROWS).iter().find(|r| r.0 == widget).and_then(|r| r.1.get((b - ROW) as usize).copied());
-    let Some(job) = id.and_then(|id| lock(&JOBS).iter().find(|j| j.id == id).cloned()) else { return };
+    let Some(job) = in_row(widget, (b - ROW) as usize) else { return };
     match job.state {
         State::Waiting | State::Working(..) => stop(job.id),
         State::Done(p) => if let Some(d) = p.parent() { open(d) },
-        _ => { lock(&JOBS).retain(|j| j.id != job.id); changed(); }
+        _ => {}
     }
 }
-/// a widget's finished jobs let go
+/// a widget's finished jobs let go (the list only: their files stay)
 pub(crate) fn clear(widget: &str) { lock(&JOBS).retain(|j| j.widget != widget || !j.state.finished()); note(widget, None); changed(); }
 pub(crate) fn folder(widget: &str) { open(&last_dir(widget)); }
 
@@ -1143,6 +1167,55 @@ mod tests {
     }
     fn row_or_page(kind: &str, widget: &str, b: u8) {
         if kind == "convert" { press(widget, &Value::Null, b); } else { crate::wdownload::press(widget, &Value::Null, b); }
+    }
+
+    /// × beside a finished one takes that one off the list, × in the corner all of them; the files
+    /// stay, and so does what's still running
+    #[test]
+    fn the_crosses_clear_the_list_and_keep_the_files() {
+        let media = crate::widgets::Media::default();
+        let c = crate::widgets::Ctx { sys: Default::default(), weather: None, feed: &[], editing: false, frost: false, media: &media, art: None, hover: None, notes: 0, volume: 0.5, avatar: None, lyrics: None, levels: &[], hold: None, fp: Default::default() };
+        let mut p = Painter::new();
+        let dir = std::env::temp_dir().join(format!("monolith-cross-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (kind, w, h) in [("download", 340u32, 470u32), ("convert", 340, 380), ("convert", 250, 380)] {
+            let me = format!("cross-{kind}-{w}");
+            let file = |k: u64| dir.join(format!("Holiday {k}.mp4"));
+            for k in 1..=3 { std::fs::write(file(k), b"film").unwrap(); }
+            let job = |k: u64, state: State| Job { id: 9400 + k, widget: me.clone(), name: format!("Holiday clip {k}"), src: Src::Link("https://a.example/x".into()), fmt: "mp4", state, quality: None };
+            {
+                let mut j = lock(&JOBS);
+                j.extend((1..=3).map(|k| job(k, State::Done(file(k)))));
+                j.push(job(4, State::Working(Some(0.4), "Downloading")));
+            }
+            let spec = crate::widgets::Spec { id: me.clone(), kind: kind.into(), face: "default".into(), screen: String::new(), x: 0.0, y: 0.0, w, h, opts: serde_json::json!({ "background": "normal", "format": "mp4" }), dh: 0.0 };
+            let mut draw = |name: &str| {
+                let mut buf = vec![0u8; (w * h * 4 * 4) as usize];
+                let b = crate::widgets::paint(&mut p, &mut buf, w * 2, h * 2, 2.0, &spec, &c);
+                if let Ok(dir) = std::env::var("CONVERT_SHOTS") { let _ = tiny_skia::PixmapRef::from_bytes(&buf, w * 2, h * 2).unwrap().to_owned().save_png(format!("{dir}/{me}{name}.png")); }
+                b
+            };
+            let left = || lock(&JOBS).iter().filter(|j| j.widget == me).map(|j| j.id).collect::<Vec<_>>();
+            let b = draw("-1");
+            let has = |b: &Buttons, id: u8| b.iter().any(|x| x.4 == id);
+            // (the first row still runs: its Cancel, no ×)
+            assert!(has(&b, ROW) && !has(&b, GONE) && has(&b, ROW + 1) && has(&b, GONE + 1), "{me}: {b:?}");
+            // (the corner is ×'s)
+            let x = b.iter().find(|x| x.4 == CLEAR).unwrap();
+            assert!(b.iter().filter(|y| y.1 < 40.0).all(|y| y.0 <= x.0), "{me}: {b:?}");
+            for (k, x) in b.iter().enumerate() { for y in &b[k + 1..] { assert!(x.0 + x.2 <= y.0 + 0.5 || y.0 + y.2 <= x.0 + 0.5 || x.1 + x.3 <= y.1 + 0.5 || y.1 + y.3 <= x.1 + 0.5, "{me}: {x:?} {y:?}"); } }
+            row_or_page(kind, &me, GONE);
+            assert_eq!(left(), [9401, 9402, 9403, 9404], "{me}: the running one has no ×");
+            row_or_page(kind, &me, GONE + 1);
+            assert_eq!(left(), [9401, 9402, 9404], "{me}");
+            draw("-2");
+            row_or_page(kind, &me, CLEAR);
+            assert_eq!(left(), [9404], "{me}");
+            assert!(!has(&draw("-3"), CLEAR), "{me}");
+            for k in 1..=3 { assert_eq!(std::fs::read(file(k)).unwrap(), b"film"); }
+            lock(&JOBS).retain(|j| j.widget != me);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

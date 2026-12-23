@@ -39,7 +39,7 @@ except Exception: pass'
 if git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
     case "$1" in
         check)
-            git -C "$dir" fetch -q 2>/dev/null || exit 2                # (unreachable: the last answer stands, #924)
+            git -C "$dir" fetch -q 2>/dev/null || { curl -sS -o /dev/null --max-time 20 https://github.com/robots.txt 2>/dev/null && exit 3; exit 2; }                # (unreachable: the last answer stands, #924)
             n=$(git -C "$dir" rev-list --count HEAD..@{u} 2>/dev/null) && [ "$n" = 0 ] && exit 0   # (up to date)
             [ "${n:-0}" -gt 0 ] && echo "@git $(git -C "$dir" rev-parse --short @{u})" && git -C "$dir" log -z --format=%B HEAD..@{u} 2>/dev/null | python3 -c "$changes" raw
             ;;
@@ -51,14 +51,25 @@ fi
 REPO_SLUG=apolloKapa/monolith; MONOLITH_BRANCH=main
 [ -f "$src" ] && . "$src"
 # the branch it follows; one that isn't on GitHub (any more) means main
-branch_head() { git_auth ls-remote "https://github.com/$REPO_SLUG.git" "refs/heads/$1" 2>/dev/null | cut -c1-40; }
+# (with your git settings, then without them: one that sends GitHub over SSH, or a proxy that's gone,
+# said "check your connection" on a PC that was online; then without git at all)
+branch_head() {
+    u="https://github.com/$REPO_SLUG.git"
+    h=$(git_auth ls-remote "$u" "refs/heads/$1" 2>/dev/null | cut -c1-40)
+    [ -n "$h" ] || h=$(GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.version=HTTP/1.1 ls-remote "$u" "refs/heads/$1" 2>/dev/null | cut -c1-40)
+    [ -n "$h" ] || h=$(curl -fsSL --max-time 20 "$u/info/refs?service=git-upload-pack" 2>/dev/null | tr -d '\000' | sed -n "s|^....\([0-9a-f]\{40\}\) refs/heads/$1\$|\1|p" | head -n 1)
+    printf '%s' "$h"
+}
+# GitHub answers (it's not the connection)
+github_answers() { curl -sS -o /dev/null --connect-timeout 10 --max-time 20 https://github.com/robots.txt 2>/dev/null; }
 
 case "$1" in
     check)
         have=$(sed -n 's/^MONOLITH_COMMIT="\(.*\)"/\1/p' "$state" 2>/dev/null)
         remote=$(branch_head "$MONOLITH_BRANCH")
         if [ -z "$remote" ] && [ "$MONOLITH_BRANCH" != main ]; then MONOLITH_BRANCH=main; remote=$(branch_head main); fi
-        [ -z "$remote" ] && exit 2                                   # offline, or GitHub unreachable
+        # (2: GitHub can't be reached; 3: it can, so it's something else, not the connection)
+        if [ -z "$remote" ]; then github_answers && exit 3; exit 2; fi
         [ -n "$have" ] && [ "$(printf %s "$remote" | cut -c1-${#have})" = "$have" ] && exit 0   # up to date
         # the same newest version as the last look: what it said then (checking every minute, the
         # list of changes, from GitHub's API, would run out of its 60 requests an hour)
@@ -83,7 +94,8 @@ case "$1" in
         ;;
     update)
         # the installer's update (it uses the new version's own steps), on the branch that exists
-        if [ -z "$(branch_head "$MONOLITH_BRANCH")" ] && [ -f "$src" ]; then
+        # (only when GitHub says that branch is gone, not when it couldn't be asked)
+        if [ "$MONOLITH_BRANCH" != main ] && [ -z "$(branch_head "$MONOLITH_BRANCH")" ] && [ -n "$(branch_head main)" ] && [ -f "$src" ]; then
             sed -i 's/^MONOLITH_BRANCH=.*/MONOLITH_BRANCH="main"/' "$src"
         fi
         exec "$dir/../bin/monolith" installer --update

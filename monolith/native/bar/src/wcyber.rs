@@ -296,15 +296,19 @@ pub fn calendar(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: 
         let tw = p.width_k(l, px, cd.bold);
         p.text_k(pm, l, cd.x + i as f32 * cw + (cw - tw) / 2.0, cd.y + ch / 2.0, px, cd.edge, cd.bold);
     }
+    let hol = crate::holidays::of_month(d.year, d.mon as u32 + 1);
     for i in first..first + days {
         let day = (i - first + 1) as u32;
         let (cx, cy) = (cd.x + (i % 7) as f32 * cw + cw / 2.0, cd.y + (1 + i / 7) as f32 * ch + ch / 2.0);
         let now = day == d.mday;
         if now { Painter::pill_plain(pm, cx - cw * 0.43, cy - ch * 0.43, cw * 0.86, ch * 0.86, 0.0, cd.neon); }
+        // (a public holiday (#84): framed in the hot colour)
+        let off = hol >> day & 1 == 1;
+        if off { Painter::edge_only(pm, cx - cw * 0.43, cy - ch * 0.43, cw * 0.86, ch * 0.86, 0.0, (cd.line * 1.2).max(1.5 * s), cd.hot); }
         let t = day.to_string();
         let k = if now { cd.bold } else { cd.semi };
         let tw = p.width_k(&t, px, k);
-        p.text_k(pm, &t, cx - tw / 2.0, cy, px, if now { c(DARK.0, DARK.1, DARK.2, 255) } else if i % 7 >= 5 { cd.dim } else { cd.ink }, k);
+        p.text_k(pm, &t, cx - tw / 2.0, cy, px, if now { c(DARK.0, DARK.1, DARK.2, 255) } else if off { cd.hot } else if i % 7 >= 5 { cd.dim } else { cd.ink }, k);
     }
 }
 

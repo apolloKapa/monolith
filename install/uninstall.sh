@@ -513,7 +513,7 @@ done
 rm -f "$DATA/applications/monolith-appimages.desktop" "$DATA/applications/monolith-settings.desktop" "$DATA/applications/monolith-theme.desktop" "$DATA/applications/monolith-phone.desktop"
 # Bedrock, Monolith's compositor: the program and its start script (a Bedrock session running now
 # keeps going till you log out), the keys Monolith made for it and its screen-sharing files.
-# Your own ~/.config/bedrock/config.toml stays
+# Your own ~/.config/bedrock/config.toml stays, and keymap.kdl (it is only there with keys you changed)
 rm -f "$BIN/bedrock" "$BIN"/.bedrock.* "$BIN/start-bedrock" "$CONF/bedrock/monolith.toml"
 for f in "$CONF/xdg-desktop-portal/bedrock-portals.conf" "$CONF/xdg-desktop-portal-wlr/Bedrock" "$DATA/xdg-desktop-portal/portals/bedrock.portal"; do
     grep -qs "Made by Monolith" "$f" && rm -f "$f"

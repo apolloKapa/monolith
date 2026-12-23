@@ -241,7 +241,7 @@ fn toml_part(text: &str, part: &str) -> Map<String, Value> {
 
 /// how Bedrock's windows look: its own, config.toml's [look] over it, look.toml's over that
 fn bedrock() -> Value {
-    let mut b = json!({ "gap_in": 6, "gap_out": 10, "border": 2, "border_active": "#89b4fa", "border_inactive": "#45475a", "corner_radius": "monolith" });
+    let mut b = json!({ "gap_in": 6, "gap_out": 10, "border": 2, "border_active": "#89b4fa", "border_inactive": "#45475a", "corner_radius": "monolith", "cursor_theme": "", "cursor_size": 0 });
     let f = look_file();
     let texts = [(std::fs::read_to_string(f.with_file_name("config.toml")).unwrap_or_default(), "look"), (std::fs::read_to_string(&f).unwrap_or_default(), "")];
     for (t, part) in texts { for (k, v) in toml_part(&t, part) { if b.get(&k).is_some() { b[k] = v; } } }
@@ -258,7 +258,7 @@ fn bedrock_set(new: &Map<String, Value>) -> bool {
     for (k, v) in &all {
         match v {
             Value::Number(_) => out.push_str(&format!("{k} = {v}\n")),
-            Value::String(t) if t.chars().all(|c| c.is_ascii_alphanumeric() || c == '#') => out.push_str(&format!("{k} = \"{t}\"\n")),
+            Value::String(t) if !t.contains(['"', '\\', '\n']) => out.push_str(&format!("{k} = \"{t}\"\n")),
             _ => {}
         }
     }
@@ -270,16 +270,22 @@ fn bedrock_set(new: &Map<String, Value>) -> bool {
 }
 
 /// Settings → Windows on Bedrock: the rows it has
-pub const BEDROCK_ROWS: &[&str] = &["niri:layout|gaps", "niri-onoff:layout/border", "niri:layout/border|width", "niri:window-rule|geometry-corner-radius"];
+pub const BEDROCK_ROWS: &[&str] = &["niri:layout|gaps", "niri-onoff:layout/border", "niri:layout/border|width", "niri:window-rule|geometry-corner-radius", "niri:cursor|xcursor-size"];
 /// one of niri's words for them, as Bedrock has it (None: not one of these)
 pub fn bedrock_spec(spec: &str) -> Option<Value> {
-    if !matches!(spec, "layout|gaps" | "layout/border|width" | "layout/border|on" | "layout/border|off" | "layout/border|active-color" | "layout/border|inactive-color" | "layout/border|active-gradient" | "layout/border|inactive-gradient" | "window-rule|geometry-corner-radius") { return None; }
+    if !matches!(spec, "cursor|xcursor-theme" | "cursor|xcursor-size" | "layout|gaps" | "layout/border|width" | "layout/border|on" | "layout/border|off" | "layout/border|active-color" | "layout/border|inactive-color" | "layout/border|active-gradient" | "layout/border|inactive-gradient" | "window-rule|geometry-corner-radius") { return None; }
     let b = bedrock();
     let wide = b["border"].as_i64().unwrap_or(2);
     let text = |k: &str| Value::String(format!("\"{}\"", b[k].as_str().unwrap_or("")));
     let flag = |on: bool| if on { Value::Bool(true) } else { Value::Null };
     Some(match spec {
         "layout|gaps" => Value::String(b["gap_in"].to_string()),
+        // (none picked: what the login gave Bedrock, and the shell with it)
+        "cursor|xcursor-theme" => {
+            let t = b["cursor_theme"].as_str().filter(|t| !t.is_empty()).map(String::from).or_else(|| std::env::var("XCURSOR_THEME").ok()).unwrap_or_default();
+            Value::String(format!("\"{t}\""))
+        }
+        "cursor|xcursor-size" => Value::String(b["cursor_size"].as_i64().filter(|n| *n > 0).map(|n| n.to_string()).or_else(|| std::env::var("XCURSOR_SIZE").ok()).unwrap_or_else(|| "24".into())),
         "layout/border|width" => Value::String(wide.max(1).to_string()),
         "layout/border|on" => flag(wide > 0),
         "layout/border|off" => flag(wide <= 0),
@@ -292,12 +298,33 @@ pub fn bedrock_spec(spec: &str) -> Option<Value> {
         _ => Value::Null,
     })
 }
+/// the pointer for an app started from the shell on Bedrock (XCURSOR_THEME, XCURSOR_SIZE): the
+/// one picked. The shell's own environment has the one from the login
+pub fn bedrock_cursor_env() -> Vec<(&'static str, String)> {
+    if !crate::umbriel::bedrock() { return Vec::new(); }
+    let of = |s: &str| bedrock_spec(s).and_then(|v| v.as_str().map(|t| t.trim_matches('"').to_string())).filter(|t| !t.is_empty());
+    [("XCURSOR_THEME", of("cursor|xcursor-theme")), ("XCURSOR_SIZE", of("cursor|xcursor-size"))].into_iter().filter_map(|(k, v)| Some((k, v?))).collect()
+}
+
+/// Input → Hide the pointer when it's still, on Bedrock (ms; 0: never)
+pub fn bedrock_pointer_hide(ms: i64) -> bool { bedrock_set(&Map::from_iter([("cursor_hide_ms".to_string(), json!(ms))])) }
+
 pub fn bedrock_row(key: &str, val: &Value) -> Option<bool> {
     let n = json!(val.as_f64().unwrap_or(0.0).round() as i64);
     let one = |k: &str, v: Value| Map::from_iter([(k.to_string(), v)]);
     Some(match key {
         "niri:layout|gaps" => bedrock_set(&Map::from_iter([("gap_in".to_string(), n.clone()), ("gap_out".to_string(), n)])),
         "niri:layout/border|width" => bedrock_set(&one("border", n)),
+        // (Appearance → Cursor. Neither did anything on Bedrock: only GTK apps were told)
+        "niri:cursor|xcursor-theme" => {
+            let t = val.as_str().unwrap_or("").trim_matches('"').to_string();
+            crate::prefs::cursor_name_ok(&t) && bedrock_set(&one("cursor_theme", json!(t)))
+        }
+        "niri:cursor|xcursor-size" => {
+            let n = n.as_i64().unwrap_or(24).clamp(8, 128);
+            crate::reap::bg(std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-size", &n.to_string()]).spawn());
+            bedrock_set(&one("cursor_size", json!(n)))
+        }
         "niri-onoff:layout/border" => bedrock_set(&one("border", json!(if val.as_bool() == Some(true) { 2 } else { 0 }))),
         "niri:window-rule|geometry-corner-radius" => bedrock_set(&one("corner_radius", n)),
         _ => return None,

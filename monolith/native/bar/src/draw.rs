@@ -33,6 +33,8 @@ pub struct Painter {
     color_emoji: Option<Vec<u8>>,
     /// each colour emoji at a size, scaled once: its picture, where it sits from the pen, its advance
     emoji_pics: HashMap<(char, u32), Option<(tiny_skia::Pixmap, f32, f32, f32)>>,
+    /// the emojis of the emoji menu at a size, the ones joined from several too (flags, families)
+    emoji_whole: HashMap<(String, u32), Option<tiny_skia::Pixmap>>,
     /// the text font's heaviest weight (the shell's Font.Black / Bold text)
     bold: Option<Font>,
     /// the text font's semi-bold (the shell's "strong" labels)
@@ -722,6 +724,70 @@ fn font_key() -> String {
     format!("{}|{}|{}", v["theme"]["font"], v["theme"]["style"], look().chamfer)
 }
 
+/// the colour font's glyph for an emoji of several signs: its glyphs joined as the font says
+/// (a flag's two letters, faces with "in clouds", families). None when it doesn't join them all
+fn emoji_glyph(face: &ttf_parser::Face, s: &str) -> Option<ttf_parser::GlyphId> {
+    use ttf_parser::gsub::SubstitutionSubtable as Sub;
+    let mut g: Vec<ttf_parser::GlyphId> = s.chars().filter(|c| *c != '\u{fe0f}').map(|c| face.glyph_index(c)).collect::<Option<_>>()?;
+    if g.len() > 1 {
+        let gsub = face.tables().gsub?;
+        for lookup in gsub.lookups {
+            for st in lookup.subtables.into_iter::<Sub>() {
+                let Sub::Ligature(l) = st else { continue };
+                let mut i = 0;
+                while i < g.len() {
+                    if let Some(set) = l.coverage.get(g[i]).and_then(|c| l.ligature_sets.get(c)) {
+                        if let Some(lig) = set.into_iter().find(|lig| g[i + 1..].len() >= lig.components.len() as usize && lig.components.into_iter().zip(&g[i + 1..]).all(|(a, b)| a == *b)) {
+                            let n = lig.components.len() as usize;
+                            g.splice(i..=i + n, [lig.glyph]);
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            if g.len() == 1 { break; }
+        }
+    }
+    (g.len() == 1).then(|| g[0])
+}
+
+/// a glyph's picture from the colour font at `px`: the picture, its left and top from the pen and
+/// the baseline, how far the pen moves on
+fn emoji_raster(face: &ttf_parser::Face, gid: ttf_parser::GlyphId, px: f32) -> Option<(tiny_skia::Pixmap, f32, f32, f32)> {
+    let img = face.glyph_raster_image(gid, (px * 2.0).max(16.0) as u16)?;
+    if img.format != ttf_parser::RasterImageFormat::PNG { return None; }
+    // (Noto's pictures are palette PNGs: expanded to full colour, 8 bits)
+    let mut dec = png::Decoder::new(std::io::Cursor::new(img.data));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = dec.read_info().ok()?;
+    let mut buf = vec![0u8; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    let (w, h) = (info.width, info.height);
+    // (to the canvases' order, blue first, and premultiplied)
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    match info.color_type {
+        png::ColorType::Rgba => for c in buf[..(w * h * 4) as usize].chunks_exact(4) { let a = c[3] as u32; rgba.extend_from_slice(&[(c[2] as u32 * a / 255) as u8, (c[1] as u32 * a / 255) as u8, (c[0] as u32 * a / 255) as u8, c[3]]); },
+        png::ColorType::Rgb => for c in buf[..(w * h * 3) as usize].chunks_exact(3) { rgba.extend_from_slice(&[c[2], c[1], c[0], 255]); },
+        png::ColorType::GrayscaleAlpha => for c in buf[..(w * h * 2) as usize].chunks_exact(2) { let v = (c[0] as u32 * c[1] as u32 / 255) as u8; rgba.extend_from_slice(&[v, v, v, c[1]]); },
+        png::ColorType::Grayscale => for c in buf[..(w * h) as usize].iter() { rgba.extend_from_slice(&[*c, *c, *c, 255]); },
+        _ => return None,
+    }
+    let mut src = tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w, h)?)?;
+    // (the strike's pixels per em to ours)
+    let k = px / img.pixels_per_em.max(1) as f32;
+    // (halved while it's over twice too big: smooth, not rough from skipped pixels)
+    while src.width() as f32 > w as f32 * k * 2.0 && src.width() > 2 && src.height() > 2 {
+        let mut half = tiny_skia::Pixmap::new(src.width() / 2, src.height() / 2)?;
+        half.draw_pixmap(0, 0, src.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_scale(0.5, 0.5), None);
+        src = half;
+    }
+    let (sw, sh) = (((w as f32) * k).round().max(1.0) as u32, ((h as f32) * k).round().max(1.0) as u32);
+    let mut out = tiny_skia::Pixmap::new(sw, sh)?;
+    out.draw_pixmap(0, 0, src.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, tiny_skia::Transform::from_scale(sw as f32 / src.width() as f32, sh as f32 / src.height() as f32), None);
+    let adv = face.glyph_hor_advance(gid).map_or(sw as f32, |a| a as f32 * px / face.units_per_em() as f32);
+    Some((out, img.x as f32 * k, (img.y as f32 + h as f32) * k, adv))
+}
+
 impl Painter {
     pub fn new() -> Self {
         // (the icon font is part of the program: it needs nothing of the Quickshell shell's)
@@ -734,6 +800,7 @@ impl Painter {
             emoji: None,
             color_emoji: None,
             emoji_pics: HashMap::new(),
+            emoji_whole: HashMap::new(),
             bold: None,
             nerd: None,
             nerd_metrics: None,
@@ -876,7 +943,29 @@ impl Painter {
         if on && self.emoji.is_none() { self.emoji = emoji_file().and_then(|p| load(&p)); }
         if on && self.color_emoji.is_none() { self.color_emoji = color_emoji_file().and_then(|p| std::fs::read(p).ok()); }
         if !on && self.emoji.is_some() { self.emoji = None; self.glyphs.retain(|k, _| k.2 != 2); self.glyph_bytes = self.glyphs.values().map(|g| g.1.len() + 48).sum(); }
-        if !on && self.color_emoji.is_some() { self.color_emoji = None; self.emoji_pics.clear(); }
+        if !on && self.color_emoji.is_some() { self.color_emoji = None; self.emoji_pics.clear(); self.emoji_whole.clear(); }
+    }
+
+    /// an emoji in the middle of (cx, cy), `px` tall, whole: one joined from several signs (a flag
+    /// from its two letters, "heart on fire") is its own picture. Without the colour font, or a
+    /// picture for it: its first sign, as text
+    pub fn emoji_at(&mut self, pm: &mut PixmapMut, s: &str, cx: f32, cy: f32, px: f32, col: Color) {
+        let key = (s.to_string(), (px * 4.0) as u32);
+        if !self.emoji_whole.contains_key(&key) {
+            let made = self.color_emoji.as_ref().and_then(|bytes| {
+                let face = ttf_parser::Face::parse(bytes, 0).ok()?;
+                let gid = emoji_glyph(&face, s)?;
+                emoji_raster(&face, gid, px).map(|x| x.0)
+            });
+            self.emoji_whole.insert(key.clone(), made);
+        }
+        if let Some(Some(pic)) = self.emoji_whole.get(&key) {
+            pm.draw_pixmap((cx - pic.width() as f32 / 2.0).round() as i32, (cy - pic.height() as f32 / 2.0).round() as i32, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            return;
+        }
+        let first: String = s.chars().take(1).collect();
+        let w = self.width_k(&first, px, 2);
+        self.text_k(pm, &first, cx - w / 2.0, cy, px, col, 2);
     }
 
     /// an emoji's colour picture at `px` (scaled from the font's PNG once, then kept): the picture,
@@ -887,32 +976,7 @@ impl Painter {
             let made = self.color_emoji.as_ref().and_then(|bytes| {
                 let face = ttf_parser::Face::parse(bytes, 0).ok()?;
                 let gid = face.glyph_index(ch)?;
-                let img = face.glyph_raster_image(gid, (px * 2.0).max(16.0) as u16)?;
-                if img.format != ttf_parser::RasterImageFormat::PNG { return None; }
-                // (Noto's pictures are palette PNGs: expanded to full colour, 8 bits)
-                let mut dec = png::Decoder::new(std::io::Cursor::new(img.data));
-                dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-                let mut r = dec.read_info().ok()?;
-                let mut buf = vec![0u8; r.output_buffer_size()?];
-                let info = r.next_frame(&mut buf).ok()?;
-                let (w, h) = (info.width, info.height);
-                // (to the canvases' order, blue first, and premultiplied)
-                let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-                match info.color_type {
-                    png::ColorType::Rgba => for c in buf[..(w * h * 4) as usize].chunks_exact(4) { let a = c[3] as u32; rgba.extend_from_slice(&[(c[2] as u32 * a / 255) as u8, (c[1] as u32 * a / 255) as u8, (c[0] as u32 * a / 255) as u8, c[3]]); },
-                    png::ColorType::Rgb => for c in buf[..(w * h * 3) as usize].chunks_exact(3) { rgba.extend_from_slice(&[c[2], c[1], c[0], 255]); },
-                    png::ColorType::GrayscaleAlpha => for c in buf[..(w * h * 2) as usize].chunks_exact(2) { let v = (c[0] as u32 * c[1] as u32 / 255) as u8; rgba.extend_from_slice(&[v, v, v, c[1]]); },
-                    png::ColorType::Grayscale => for c in buf[..(w * h) as usize].iter() { rgba.extend_from_slice(&[*c, *c, *c, 255]); },
-                    _ => return None,
-                }
-                let src = tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w, h)?)?;
-                // (the strike's pixels per em to ours)
-                let k = px / img.pixels_per_em.max(1) as f32;
-                let (sw, sh) = (((w as f32) * k).round().max(1.0) as u32, ((h as f32) * k).round().max(1.0) as u32);
-                let mut out = tiny_skia::Pixmap::new(sw, sh)?;
-                out.draw_pixmap(0, 0, src.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, tiny_skia::Transform::from_scale(sw as f32 / w as f32, sh as f32 / h as f32), None);
-                let adv = face.glyph_hor_advance(gid).map_or(sw as f32, |a| a as f32 * px / face.units_per_em() as f32);
-                Some((out, img.x as f32 * k, (img.y as f32 + h as f32) * k, adv))
+                emoji_raster(&face, gid, px)
             });
             self.emoji_pics.insert(key, made);
         }
@@ -3778,4 +3842,24 @@ pub fn rows(data: &mut [u8], stride: usize, f: impl Fn(usize, &mut [u8]) + Sync)
             sc.spawn(move || part.chunks_exact_mut(stride).enumerate().for_each(|(i, r)| f(j * per + i, r)));
         }
     });
+}
+
+#[cfg(test)]
+mod emoji_tests {
+    use super::*;
+    /// every emoji of the menu is one picture in the colour font: the joined ones were drawn as
+    /// their first sign, the flags as a letter each
+    #[test]
+    fn joined_emojis_are_whole() {
+        let Some(bytes) = color_emoji_file().and_then(|p| std::fs::read(p).ok()) else { eprintln!("no colour emoji font here"); return };
+        let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
+        let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../shell/core/emoji.js")).unwrap();
+        let list = crate::emojigrid::parse(&js);
+        assert!(list.len() > 1500);
+        let missing: Vec<&str> = list.iter().filter(|e| emoji_glyph(&face, &e.0).is_none()).map(|e| e.0.as_str()).collect();
+        eprintln!("{} of {} without a picture: {missing:?}", missing.len(), list.len());
+        assert!(missing.len() * 20 < list.len());
+        let flags: Vec<_> = ["🇪🇸", "🇬🇷", "🇩🇪"].iter().map(|f| emoji_glyph(&face, f)).collect();
+        assert!(flags.iter().all(|f| f.is_some()) && flags[0] != flags[1] && flags[1] != flags[2]);
+    }
 }

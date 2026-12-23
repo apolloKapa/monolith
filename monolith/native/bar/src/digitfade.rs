@@ -94,6 +94,10 @@ pub fn fade(u: f32) -> (f32, f32, f32, f32) {
     (1.0 - out, out * 0.22, inn, (1.0 - inn) * 0.22)
 }
 
+/// `off` of its way (a share of its size, as `fade` gives it) in px, no more than there's `room` for:
+/// with none left under a clock as tall as its widget, the new digits came up from outside it, cut off
+pub fn way(off: f32, size: f32, room: f32) -> f32 { off * size.min(room.max(0.0) / 0.22) }
+
 /// a colour's alpha times `a`
 pub fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 

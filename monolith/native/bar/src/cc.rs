@@ -18,9 +18,12 @@ const TOP_Y: f32 = 90.0;
 const LX: f32 = 22.0;
 pub const H: u32 = 636;
 
+/// the Calendar page's size in each of its looks
+pub fn cal_size(orbit: bool) -> (u32, u32) { if orbit { (W, H) } else { ((780.0 + 2.0 * PAD) as u32 + 1, (NAV_Y + 490.0 + 10.0) as u32) } }
+
 /// its height on a tab (the shell's page grows and shrinks with what's on it)
 pub fn height(tab: usize) -> u32 {
-    match tab { 8 => (NAV_Y + crate::toolspage::H + 10.0) as u32, 7 => (NAV_Y + crate::wellpage::H + 10.0) as u32, 4 if crate::calpage::orbit_on() => H, 4 => (NAV_Y + 490.0 + 10.0) as u32, _ => H }
+    match tab { 8 => (NAV_Y + crate::toolspage::H + 10.0) as u32, 7 => (NAV_Y + crate::wellpage::H + 10.0) as u32, 4 => cal_size(crate::calpage::orbit_on()).1, _ => H }
 }
 
 /// what the Overview and Monitor tabs show
@@ -38,14 +41,15 @@ pub struct Extra<'a> {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Tile(usize), Level(usize), LevelIcon(usize), Tab(usize), Prev, Play, Next, Expand, Power(usize), Avatar, Calendar,
-    GameMode, GameSetting(usize), Kill, Lact, Steam, MonthPrev, MonthNext,
-    /// the Calendar page (#78): back to today, its look (Orbit: true), a day of the 42
-    MonthToday, CalLook(bool), CalDay(usize),
+    GameMode, GameSetting(usize), HudEdit(usize), Kill, Lact, Steam, MonthPrev, MonthNext,
+    /// the Calendar page (#78): back to today, its look (Orbit: true), a day of the 42, the public
+    /// holidays' setting (#84)
+    MonthToday, CalLook(bool), CalDay(usize), CalHolidays,
     /// Gaming (#61): a recent game's Play, a power profile picked
     Game(usize), Profile(usize) }
 
 /// a page's width (the shell's hub pages each have theirs; Gaming is a tab like the first three (#61)): 4 Calendar
-pub fn width(tab: usize) -> u32 { match tab { 8 => (crate::toolspage::W + 2.0 * PAD) as u32 + 1, 7 => (crate::wellpage::W + 2.0 * PAD) as u32 + 1, 4 if crate::calpage::orbit_on() => W, 4 => (780.0 + 2.0 * PAD) as u32 + 1, 5 => crate::netpage::W, 6 => crate::mediapage::W, _ => W } }
+pub fn width(tab: usize) -> u32 { match tab { 8 => (crate::toolspage::W + 2.0 * PAD) as u32 + 1, 7 => (crate::wellpage::W + 2.0 * PAD) as u32 + 1, 4 => cal_size(crate::calpage::orbit_on()).0, 5 => crate::netpage::W, 6 => crate::mediapage::W, _ => W } }
 
 /// the Media page's height (with a song, or not)
 pub fn media_height(playing: bool) -> u32 { (NAV_Y + crate::mediapage::page_h(playing) + 10.0).ceil() as u32 }
@@ -55,7 +59,7 @@ pub fn net_height(content: f32) -> u32 { (NAV_Y + content.min(600.0) + 10.0).cei
 
 /// game mode and its settings, as the Gaming page shows them
 #[derive(Clone, Default)]
-pub struct Gaming { pub active: bool, pub overlay: bool, pub lean: bool, pub hide_island: bool, pub armed: bool, pub focused_app: String }
+pub struct Gaming { pub active: bool, pub overlay: bool, pub keys: bool, pub lean: bool, pub hide_island: bool, pub armed: bool, pub focused_app: String }
 
 pub struct View<'a> {
     /// what moves by itself on it (tiles, tabs, buttons: the shell's Behaviors), and what's held
@@ -182,6 +186,40 @@ fn page_k(v: &View) -> (f32, bool) {
     // (a calm rise: the standard curve, a little longer and a little less far (#61))
     let k = mo.to(id("ccpg", 0), 1.0, 380.0, STANDARD);
     (k, k < 0.999)
+}
+
+/// what's on `pm` now, only `k` of it over what was there before; along its right and bottom sides
+/// (`rim` wide) what was there
+fn blend_from(pm: &mut PixmapMut, was: &[u8], k: f32, rim: usize) {
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    let a = (k.clamp(0.0, 1.0) * 256.0) as u16;
+    let (row, n) = (w * 4, w.saturating_sub(rim) * 4);
+    for (y, (d, b)) in pm.data_mut().chunks_exact_mut(row).zip(was.chunks_exact(row)).enumerate() {
+        if y + rim >= h { d.copy_from_slice(b); continue; }
+        d[n..].copy_from_slice(&b[n..]);
+        if a < 256 { for (px, &b) in d[..n].iter_mut().zip(&b[..n]) { *px = ((b as u16 * (256 - a) + *px as u16 * a) >> 8) as u8; } }
+    }
+}
+/// `src` from the left top, `k` as solid as it is, cut `rim` before `pm` ends; `split`: what's right
+/// of the first in it, the second further to the left, as solid as the third
+fn blit_faded(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, k: f32, rim: usize, split: Option<(usize, usize, f32)>) {
+    let a = (k.clamp(0.0, 1.0) * 256.0) as u32;
+    let (dw, dh, sw) = (pm.width() as usize, pm.height() as usize, src.width() as usize);
+    let end = dw.saturating_sub(rim);
+    // (each piece: from where in the source, to where, how wide)
+    let (cut, by, ka) = split.map_or((sw, 0, 0.0), |t| (t.0.min(sw), t.1, t.2));
+    let to = cut.saturating_sub(by);
+    let pieces = [(0, 0, cut.min(end), a), (cut, to, (sw - cut).min(end.saturating_sub(to)), (ka.clamp(0.0, 1.0) * 256.0) as u32)];
+    for (d, o) in pm.data_mut().chunks_exact_mut(dw * 4).zip(src.data().chunks_exact(sw * 4)).take(dh.saturating_sub(rim)) {
+        for (from, to, n, a) in pieces {
+            if a == 0 || n == 0 { continue; }
+            for (d, o) in d[to * 4..(to + n) * 4].chunks_exact_mut(4).zip(o[from * 4..(from + n) * 4].chunks_exact(4)) {
+                let oa = o[3] as u32 * a >> 8;
+                if oa == 0 { continue; }
+                for c in 0..4 { d[c] = ((o[c] as u32 * a >> 8) + d[c] as u32 * (255 - oa) / 255).min(255) as u8; }
+            }
+        }
+    }
 }
 
 /// the page drawn over `bg` (the panel as it was before the page) coming in: faint and a little
@@ -329,6 +367,26 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         crate::netpage::draw(p, &mut layer.as_mut(), y0 + NAV_Y - want, s, wf - 2.0 * PAD, d, st, nhov, &mut hh, true, pos);
                     }
                 }
+                // (everywhere the keyboard can go, from the page's top; what it's on scrolled to, once)
+                let mut top = y0 + NAV_Y - st.scroll.get().clamp(0.0, st.max_scroll.get());
+                let keep = |hh: &Vec<crate::netpage::Spot>, top: f32| *st.spots.borrow_mut() = hh.iter().map(|t| (t.0, t.1 - top, t.2, t.3, t.4.clone())).collect();
+                keep(&hh, top);
+                if !st.focus_seen.replace(true) {
+                    let at = st.focus.as_ref().and_then(|f| st.spots.borrow().iter().find(|t| &t.4 == f).map(|t| (t.1, t.1 + t.3)));
+                    if let Some((a, b)) = at {
+                        let sc = st.scroll.get();
+                        let want = if b + 10.0 - sc > ph { b + 10.0 - ph } else if a - 10.0 < sc { a - 10.0 } else { sc }.clamp(0.0, st.max_scroll.get());
+                        if (want - sc).abs() > 0.5 {
+                            st.scroll.set(want);
+                            top = y0 + NAV_Y - want;
+                            layer.fill(tiny_skia::Color::TRANSPARENT);
+                            hh.clear();
+                            crate::netpage::draw(p, &mut layer.as_mut(), top, s, wf - 2.0 * PAD, d, st, nhov, &mut hh, true, pos);
+                            keep(&hh, top);
+                        }
+                    }
+                }
+                crate::netpage::ring(p, &mut layer.as_mut(), st, top, wf - 2.0 * PAD, s);
                 let (vt, vb) = (y0 + NAV_Y, y0 + NAV_Y + ph);
                 hh.retain_mut(|t| { let (a, b) = (t.1.max(vt), (t.1 + t.3).min(vb)); t.3 = b - a; t.1 = a; b > a });
                 if off.abs() > 0.004 {
@@ -356,11 +414,46 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let t0 = (crate::draw::pad_in(16.0, wf, hf, PAD) + 8.0).max(19.0);
         let left = crate::calpage::switch(p, pm, wf - t0, y0 + t0 + 16.0, s, v, &mut hits);
         let opening = progress < 0.999 || v.motion.borrow().instant;
-        if pg_moving || opening { v.cal.borrow_mut().apart = false; }
-        if crate::calpage::orbit_on() {
+        let q = v.cal.borrow_mut().morph_now(pg_moving || opening);
+        if pg_moving || opening || q.is_some() { v.cal.borrow_mut().apart = false; }
+        let orb = crate::calpage::orbit_on();
+        let mut page = |p: &mut Painter, pm: &mut PixmapMut, orb: bool, wf: f32, hf: f32, left: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>| if orb {
+            let t0 = (crate::draw::pad_in(16.0, wf, hf, PAD) + 8.0).max(19.0);
             let hx = t0 + 38.0 + p.width_k(name, 18.0 * s, 0) / s + 22.0;
-            crate::calpage::orbit(p, pm, (wf, hf, y0 + NAV_Y), hx, y0 + t0 + 16.0, left, s, v, opening, &mut hits);
-        } else { calendar(p, pm, y0 + NAV_Y, s, wf - 2.0 * PAD, v, opening, &mut hits); }
+            crate::calpage::orbit(p, pm, (wf, hf, y0 + NAV_Y), hx, y0 + t0 + 16.0, left, s, v, opening, hits);
+        } else { calendar(p, pm, y0 + NAV_Y, s, wf - 2.0 * PAD, v, opening, hits); };
+        if let Some(q) = q {
+            // (one look becoming the other: the page coming in and the one going, each at its own
+            // size whatever the box is on its way there, and between them the days from their places
+            // on the one to those on the other)
+            use crate::calpage::Bare;
+            let (gs, os) = (cal_size(false), cal_size(true));
+            let of = |orb: bool| { let z = if orb { os } else { gs }; (z.0 as f32, z.1 as f32) };
+            if v.cal.borrow().wants_old() {
+                let (ow, oh) = of(!orb);
+                if let Some(mut lay) = tiny_skia::Pixmap::new((ow * s).ceil() as u32, (oh * s).ceil() as u32) {
+                    v.cal.borrow_mut().set_bare(Bare::Old);
+                    crate::finish::glass_canvas(lay.width(), lay.height());
+                    page(p, &mut lay.as_mut(), !orb, ow, oh, left, &mut Vec::new());
+                    crate::finish::glass_canvas(w, h);
+                    if let Some(o) = v.cal.borrow_mut().old() { *o = Some(lay); }
+                }
+            }
+            v.cal.borrow_mut().set_bare(Bare::New);
+            let under = pm.data_mut().to_vec();
+            let (nw, nh) = of(orb);
+            page(p, pm, orb, nw, nh, left + nw - wf, &mut hits);
+            let (ka, kb) = if orb { (crate::calpage::orbit_a(q), crate::calpage::grid_a(q)) } else { (crate::calpage::grid_a(q), crate::calpage::orbit_a(q)) };
+            // (nothing of either over the panel's rim, where the box isn't as big as they are)
+            let rim = (8.0 * s).round() as usize;
+            blend_from(pm, &under, ka, rim);
+            // (Orbit's column goes along with the box's right side, and is gone before it's over the days)
+            let (ow, col) = (of(!orb).0, crate::calpage::column_x(os.0 as f32));
+            let split = if orb { None } else { Some((((col - 6.0) * s) as usize, ((ow - wf).max(0.0) * s).round() as usize, crate::calpage::grid_a((1.0 - q) * 1.7))) };
+            if let Some(Some(o)) = v.cal.borrow_mut().old() { blit_faded(pm, o, kb, rim, split); }
+            let pw = gs.0 as f32 - 2.0 * PAD;
+            crate::calpage::days(p, pm, month_card(y0 + NAV_Y, pw), (os.0 as f32, os.1 as f32, y0 + NAV_Y), q, s, v.cal);
+        } else { page(p, pm, orb, wf, hf, left, &mut hits); }
         page_in(pm, &bg, y0 + NAV_Y, s, pg_k);
         if progress < 0.999 {
             let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
@@ -521,14 +614,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     Painter::outlined_plain(pm, 666.0 * s, (my + 16.0) * s, tag_w * s, 25.0 * s, 12.5 * s, Color::TRANSPARENT, s.max(1.0), p.colors.hair);
     glyph(p, pm, if has { "equalizer" } else { "music_off" }, 666.0 + 18.0, my + 28.5, 14.0, sub, s);
     spaced(p, pm, &tag, (666.0 + 30.0) * s, (my + 28.5) * s, 10.0 * s, sub, 5);
-    // (the record behind the sleeve: the song's cover as its face; it slides out turning as the
-    // menu opens, the tab comes up or a new song starts, turns slowly while it plays, stays where
-    // it is paused, and is tucked away with nothing playing)
-    let (cvx, cvy, cv) = (666.0, my + 54.0, 204.0);
+    // (nothing playing: the sleeve in the middle of the card, the record tucked away in it. A song
+    // playing as the menu opens: the sleeve glides from the middle to the side and the record
+    // comes out of it, turning slowly; paused, it runs down to a stop where it is)
+    let (cvy, cv) = (my + 54.0, 204.0);
     let rd = 196.0;
     let song_now = playing.map(|m| (m.1.clone(), m.0));
-    let (k, turn) = disc_motion(mo, pg_moving, progress, song_now.as_ref());
-    let (rcx, rcy) = (crate::draw::lerp_f(cvx + cv / 2.0, 892.0, k), cvy + cv / 2.0);
+    let (aside, k, turn) = disc_motion(mo, pg_moving, progress, song_now.as_ref());
+    let cvx = crate::draw::lerp_f(mx + (mw - cv) / 2.0, 666.0, aside);
+    let (rcx, rcy) = (cvx + cv / 2.0 + 124.0 * k, cvy + cv / 2.0);
     if k > 0.002 { record(p, pm, rcx, rcy, rd, turn, has, s, control, container); }
     DISC_BOX.with(|c| c.set([rcx - rd / 2.0 - 2.0, rcy - rd / 2.0 - 2.0, rd + 4.0, rd + 4.0]));
     crate::draw::capped(crate::draw::theme_corner(cv, 4.0) * s, || Painter::pill(pm, cvx * s, cvy * s, cv * s, cv * s, 14.0 * s, control));
@@ -546,10 +640,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let title = playing.map(|m| if m.1.is_empty() { "Unknown".to_string() } else { m.1.clone() }).unwrap_or_else(|| "Nothing playing".into());
     let artist = playing.map(|m| m.2.clone()).unwrap_or_else(|| "Play something and it shows up here".into());
     let room = mw - 36.0;
+    // (the words go with the sleeve: under its middle, then along the card's side)
     let t = p.fit(&title, 20.0 * s, 5, room * s);
-    p.text_k(pm, &t, 666.0 * s, (my + 288.0) * s, 20.0 * s, text, 5);
+    let tw = p.width_k(&t, 20.0 * s, 5) / s;
+    p.text_k(pm, &t, crate::draw::lerp_f(mx + (mw - tw) / 2.0, 666.0, aside) * s, (my + 288.0) * s, 20.0 * s, text, 5);
     let t = p.fit(&artist, 12.0 * s, 0, room * s);
-    p.text_k(pm, &t, 666.0 * s, (my + 312.0) * s, 12.0 * s, sub, 0);
+    let tw = p.width_k(&t, 12.0 * s, 0) / s;
+    p.text_k(pm, &t, crate::draw::lerp_f(mx + (mw - tw) / 2.0, 666.0, aside) * s, (my + 312.0) * s, 12.0 * s, sub, 0);
     // (where the song is: shown, a line with a knob, and the times under it)
     let (pos, len) = song();
     let (sx, sy, sw) = (666.0, my + 342.0, 356.0);
@@ -629,9 +726,10 @@ pub fn set_song(pos: f64, len: f64) { SONG.with(|c| c.set((pos, len))); }
 fn song() -> (f64, f64) { SONG.with(|c| c.get()) }
 
 /// the record on Controls' media card: where it's turned to (degrees), when that was, the song it
-/// was out for, the menu's last opening (`progress`), and whether it's waiting to slide out (#61)
+/// was out for, the menu's last opening (`progress`), whether it's waiting to slide out (#61), how
+/// fast it turns now (1 its playing speed), whether it's out at the side, a new song to slide out for
 #[derive(Default)]
-struct Disc { angle: f32, at: Option<std::time::Instant>, title: Option<String>, last_p: f32, pending: bool }
+struct Disc { angle: f32, at: Option<std::time::Instant>, title: Option<String>, last_p: f32, pending: bool, speed: f32, out: bool, fresh: bool }
 thread_local! {
     static DISC: std::cell::RefCell<Disc> = std::cell::RefCell::new(Disc { pending: true, ..Default::default() });
     /// where it was drawn last (logical): the box a turning-only picture damages
@@ -644,6 +742,10 @@ static TURNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 pub static SPIN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static SPIN_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn disc_turning() -> bool { TURNING.load(std::sync::atomic::Ordering::Relaxed) }
+/// the menu's being opened: the sleeve in the middle again, to go from there once it's in (the
+/// opening's picture is drawn whole, at its end: `progress` alone never told, and the record
+/// came out only the first time the menu was opened)
+pub fn disc_rest() { DISC.with(|d| d.borrow_mut().pending = true); }
 pub fn disc_box() -> [f32; 4] { DISC_BOX.with(|c| c.get()) }
 /// a turning-only picture may damage just the record's box: all but one a second (the clock or a
 /// figure that changed meanwhile gets there with that one)
@@ -652,35 +754,53 @@ pub fn spin_partial() -> bool {
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 30 != 0
 }
 
-/// how far out the record is (0 behind the sleeve, 1 at its place) and how it's turned (degrees).
-/// Out again, turning as it comes, when the menu opens, the page comes up (`page_in`) or another
-/// song starts; tucked away with nothing playing; animations off or reduced: just there, still
-fn disc_motion(mo: &mut crate::draw::Motion, page_in: bool, progress: f32, song: Option<&(String, bool)>) -> (f32, f32) {
+/// how fast the record turns (1: its playing speed), `dt` seconds on: it runs up to its speed as a
+/// song starts, and runs down to a stop as it's paused, as a real one does
+fn disc_speed(now: f32, playing: bool, dt: f32) -> f32 {
+    let (goal, tau) = if playing { (1.0, 0.35) } else { (0.0, 0.6) };
+    let v = goal + (now - goal) * (-dt / tau).exp();
+    if (v - goal).abs() < 0.015 { goal } else { v }
+}
+
+/// where the sleeve is (0 the middle of the card, 1 the side), how far out of it the record is (0
+/// in it, 1 at its place) and how it's turned (degrees). In the middle with nothing playing. A song
+/// playing: to the side and out, turning as it comes, when the menu opens or the page comes up
+/// (`page_in`); another song: out of the sleeve again. Paused while it's out: it stays there and
+/// runs down; the menu opened with the song paused: in the middle until it plays. Animations off
+/// or reduced: just there, still
+fn disc_motion(mo: &mut crate::draw::Motion, page_in: bool, progress: f32, song: Option<&(String, bool)>) -> (f32, f32, f32) {
     use std::sync::atomic::Ordering::Relaxed;
-    let id = crate::draw::mid("ccdisc", 0);
+    let (id, aside) = (crate::draw::mid("ccdisc", 0), crate::draw::mid("ccdisc", 1));
     let calm = !crate::draw::animations_on() || crate::draw::motion().reduced;
+    let playing = song.is_some_and(|s| s.1);
     DISC.with(|d| {
         let mut d = d.borrow_mut();
         // (opening: its progress rising; closing (falling) leaves it be)
         if (progress < 0.999 && progress >= d.last_p) || page_in { d.pending = true; }
+        if d.pending { d.out = false; d.speed = playing as u8 as f32; }
         d.last_p = progress;
-        if let Some((t, _)) = song { if d.title.as_ref() != Some(t) { d.title = Some(t.clone()); d.pending = true; } }
-        let goal = song.is_some() as u8 as f32;
-        let k = if calm { mo.set(id, goal); goal }
-            // (the menu still coming in, or its picture made for that: behind the sleeve till it's in)
-            else if d.pending && (mo.instant || progress < 0.999) { 0.0 }
+        if let Some((t, _)) = song { if d.title.as_ref() != Some(t) { d.fresh = d.title.is_some() && d.out; d.title = Some(t.clone()); } }
+        d.out = song.is_some() && (playing || d.out);
+        let goal = d.out as u8 as f32;
+        let (a, k) = if calm { d.pending = false; d.fresh = false; mo.set(id, goal); mo.set(aside, goal); (goal, goal) }
+            // (the menu still coming in, or its picture made for that: in the middle till it's in)
+            else if d.pending && (mo.instant || progress < 0.999) { (0.0, 0.0) }
             else {
-                if d.pending { mo.set(id, 0.0); d.pending = false; }
-                mo.to(id, goal, 650.0, crate::draw::OUT_CUBIC)
+                if d.pending { mo.set(id, 0.0); mo.set(aside, 0.0); d.pending = false; d.fresh = false; }
+                if std::mem::take(&mut d.fresh) { mo.set(id, 0.0); }
+                (mo.to(aside, goal, 750.0, crate::draw::STANDARD), mo.to(id, goal, 750.0, crate::draw::STANDARD))
             };
         let now = std::time::Instant::now();
         let dt = d.at.map_or(0.0, |t| now.duration_since(t).as_secs_f32()).min(0.1);
         d.at = Some(now);
-        let playing = song.is_some_and(|s| s.1);
-        if playing && !calm && !mo.instant { d.angle = (d.angle + dt * 36.0 * crate::draw::anim_speed().max(0.2)) % 360.0; }
-        TURNING.store(playing && !calm && k >= 0.999, Relaxed);
-        // (sliding out: a turn and a half more, unwinding to where it's been turning)
-        (k, if calm { 0.0 } else { d.angle - 540.0 * (1.0 - k) })
+        if !calm && !mo.instant {
+            d.speed = disc_speed(d.speed, playing, dt);
+            d.angle = (d.angle + dt * 36.0 * d.speed * crate::draw::anim_speed().max(0.2)) % 360.0;
+        }
+        // (running down counts as turning: drawn till it stands)
+        TURNING.store((playing || d.speed > 0.0) && !calm && k >= 0.999, Relaxed);
+        // (sliding out: a turn more, unwinding to where it's been turning)
+        (a, k, if calm { 0.0 } else { d.angle - 360.0 * (1.0 - k) })
     })
 }
 
@@ -2092,9 +2212,10 @@ fn ago(t: i64) -> String {
     match days { 0 => crate::i18n::tr("today").to_string(), 1 => crate::i18n::tr("yesterday").to_string(), 2..=13 => crate::i18n::trf("{} days ago", &[&days]), 14..=59 => crate::i18n::trf("{} weeks ago", &[&(days / 7)]), _ => crate::i18n::trf("{} months ago", &[&(days / 30)]) }
 }
 
-const GAME_SETTINGS: [(&str, &str); 3] = [("Performance overlay", "CPU and GPU in a corner, over everything"),
+const GAME_SETTINGS: [(&str, &str); 4] = [("Performance overlay", "Frame rate, CPU and GPU over everything"),
     ("Strip the shell down", "In game mode: no animations, blur, transparency, shadows or effects (Hyprland's too)"),
-    ("Tuck the island away", "While game mode is on")];
+    ("Tuck the island away", "While game mode is on"),
+    ("Keys on screen", "Your keys and how many a second")];
 
 /// the Gaming tab (#61), as the concept lays it out: game mode at the top with the power profile;
 /// the games you played last, each with Play; how the computer is doing beside them; game mode's
@@ -2240,20 +2361,32 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: &m
     let (lx, rx) = (x + ins, x + w - ins);
     caps(p, pm, "While playing", lx, y + 19.0, 200.0, s, sub);
     for (i, (title, d)) in GAME_SETTINGS.iter().enumerate() {
-        let ty = y + 81.0 + i as f32 * 55.5;
+        let ty = y + 63.0 + i as f32 * 56.0;
         if i > 0 { hair(p, pm, lx, ty - 27.0, rx - lx, s); }
         let hk = mo.to(id("gset", i), (v.hover == Some(Hit::GameSetting(i))) as u8 as f32, 150.0, OUT_CUBIC);
         if hk > 0.003 { Painter::pill(pm, (lx - 8.0) * s, (ty - 22.0) * s, (rx - lx + 16.0) * s, 50.0 * s, 10.0 * s, alpha(text, 0.05 * hk)); }
-        let t = p.fit(title, 13.0 * s, 0, (rx - lx - 60.0) * s);
+        // (the two overlays: a button to what's on them)
+        let edit = matches!(i, 0 | 3);
+        let room = rx - lx - if edit { 98.0 } else { 60.0 };
+        let t = p.fit(title, 13.0 * s, 0, room * s);
         p.text_k(pm, &t, lx * s, ty * s, 13.0 * s, text, 0);
         // ("(Hyprland's too)" only on Hyprland: cut off the translated words' last bracket elsewhere)
         let dt = crate::i18n::tr(d);
         let dt = if d.ends_with("(Hyprland's too)") && !crate::hypr::here() { dt.rfind(" (").filter(|_| dt.ends_with(')')).map_or(dt, |i| &dt[..i]) } else { dt };
-        let dt = p.fit(dt, 10.5 * s, 0, (rx - lx - 60.0) * s);
+        let dt = p.fit(dt, 10.5 * s, 0, room * s);
         p.text_k(pm, &dt, lx * s, (ty + 18.0) * s, 10.5 * s, sub, 0);
-        let on = [g.overlay, g.lean, g.hide_island][i];
+        let on = [g.overlay, g.lean, g.hide_island, g.keys][i];
         let k = mo.to(id("gsetk", i), on as u8 as f32, 220.0, STANDARD);
         switch(p, pm, rx - 44.0, ty - 3.0, 44.0, 24.0, k, s);
+        if edit {
+            let hit = Hit::HudEdit(i);
+            let hk = mo.to(id("gedit", i), (v.hover == Some(hit)) as u8 as f32, 150.0, OUT_CUBIC);
+            let bx = rx - 44.0 - 40.0;
+            if hk > 0.003 { Painter::pill(pm, bx * s, (ty - 11.0) * s, 32.0 * s, 32.0 * s, 10.0 * s, alpha(text, 0.1 * hk)); }
+            glyph_f(p, pm, "tune", bx + 16.0, ty + 5.0, 18.0, crate::draw::lerp(sub, text, hk), s, false);
+            hits.push((bx, ty - 13.0, 36.0, 36.0, hit));
+        }
+        // (after the button: the first one under the pointer is the one clicked)
         hits.push((lx - 8.0, ty - 22.0, rx - lx + 16.0, 50.0, Hit::GameSetting(i)));
     }
     let _ = high;
@@ -2283,6 +2416,8 @@ fn spark_line(pm: &mut PixmapMut, vals: &std::collections::VecDeque<f32>, x: f32
 
 // ── the Calendar page ──
 
+/// the grid's card on its page (`pw` wide between the panel's sides)
+fn month_card(top: f32, pw: f32) -> (f32, f32, f32, f32) { (PAD + 300.0 + 12.0, top, pw - 312.0, 330.0) }
 fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &View, opening: bool, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     let text = p.colors.text;
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
@@ -2299,7 +2434,7 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
     p.text_k(pm, &date, cx * s, (cy + 19.0 + 86.0 + 10.5) * s, 16.0 * s, text, 0);
     crate::calpage::bars(p, pm, cx, top + 330.0 - lp - 67.0, 300.0 - 2.0 * lp, s, 1.0);
     // the month
-    let month = (x0 + 300.0 + 12.0, top, pw - 312.0, 330.0);
+    let month = month_card(top, pw);
     crate::calpage::grid(p, pm, month, s, v, opening, hits);
     weather(p, pm, top, s, pw, v);
     crate::calpage::grid_tip(p, pm, (x0, top, pw, 490.0), month, s, v);
@@ -2444,6 +2579,71 @@ mod pretty_tests {
         assert_eq!(super::pretty_id("org.gnome.Nautilus"), "Nautilus");
         assert_eq!(super::pretty_id("firefox"), "firefox");
         assert_eq!(super::pretty_id("steam_app_123"), "steam_app_123");
+    }
+}
+
+#[cfg(test)]
+mod disc_tests {
+    use super::*;
+
+    /// the record runs down when the song's paused: never at once, never faster again, and to a
+    /// standstill (nothing left drawing); and up to its speed again
+    #[test]
+    fn the_record_runs_down_and_up() {
+        let (mut v, mut t, dt) = (1.0f32, 0.0f32, 1.0 / 30.0);
+        while v > 0.0 { let n = disc_speed(v, false, dt); assert!(n < v && v - n < 0.12, "{v} → {n}"); v = n; t += dt; assert!(t < 4.0); }
+        assert!(t > 1.0, "stopped in {t} s");
+        t = 0.0;
+        while v < 1.0 { let n = disc_speed(v, true, dt); assert!(n > v); v = n; t += dt; assert!(t < 3.0); }
+    }
+
+    /// where the sleeve and the record go: the middle with nothing playing, the side while a song
+    /// plays, still there when it's paused, the middle again once it's gone
+    #[test]
+    fn the_sleeve_goes_to_the_side_and_back() {
+        if !crate::draw::animations_on() || crate::draw::motion().reduced { return; }
+        let mut mo = crate::draw::Motion::default();
+        let wait = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+        let long = (crate::draw::ms(750.0) * 1000.0) as u64 + 60;
+        let song = |playing| Some(("A song".to_string(), playing));
+        let mut go = |mo: &mut crate::draw::Motion, p: f32, s: Option<(String, bool)>| disc_motion(mo, false, p, s.as_ref());
+        // (the menu coming in with a song on: in the middle till it's there, then it goes)
+        assert_eq!(go(&mut mo, 0.2, song(true)).0, 0.0);
+        assert_eq!(go(&mut mo, 0.6, song(true)).1, 0.0);
+        go(&mut mo, 1.0, song(true)); wait(long / 3);
+        let (a, k, _) = go(&mut mo, 1.0, song(true));
+        assert!(a > 0.0 && a < 1.0 && k > 0.0 && k < 1.0, "{a} {k}");
+        wait(long);
+        assert_eq!(go(&mut mo, 1.0, song(true)).0, 1.0);
+        assert!(disc_turning());
+        // (paused: there, and turning on for a moment)
+        let (a, k, t0) = go(&mut mo, 1.0, song(false));
+        assert!(a == 1.0 && k == 1.0 && disc_turning());
+        wait(40);
+        let t1 = go(&mut mo, 1.0, song(false)).2;
+        assert!(t1 > t0, "{t0} {t1}");
+        for _ in 0..80 { wait(33); go(&mut mo, 1.0, song(false)); }
+        assert!(!disc_turning());
+        let still = go(&mut mo, 1.0, song(false)).2;
+        wait(40);
+        assert_eq!(go(&mut mo, 1.0, song(false)).2, still);
+        // (nothing playing any more: back to the middle)
+        go(&mut mo, 1.0, None); wait(long);
+        assert_eq!(go(&mut mo, 1.0, None).0, 0.0);
+        // (opened again with a song on, its picture made whole first: from the middle again)
+        go(&mut mo, 1.0, song(true)); wait(long); go(&mut mo, 1.0, song(true));
+        mo.instant = true;
+        assert_eq!(go(&mut mo, 1.0, song(true)).0, 1.0);
+        disc_rest();
+        assert_eq!(go(&mut mo, 1.0, song(true)).0, 0.0);
+        mo.instant = false;
+        assert!(go(&mut mo, 1.0, song(true)).0 < 0.1); wait(long);
+        assert_eq!(go(&mut mo, 1.0, song(true)).0, 1.0);
+        // (opened with it paused: in the middle; then played: off it goes)
+        disc_rest(); go(&mut mo, 1.0, song(false)); wait(long);
+        assert_eq!(go(&mut mo, 1.0, song(false)).0, 0.0);
+        go(&mut mo, 1.0, song(true)); wait(long);
+        assert_eq!(go(&mut mo, 1.0, song(true)).0, 1.0);
     }
 }
 

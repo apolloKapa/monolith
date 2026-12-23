@@ -114,7 +114,9 @@ bedrock_build() {
     if [ -r /proc/meminfo ]; then mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
     else mem_kb=$(( $(sysctl -n hw.physmem 2>/dev/null || echo 0) / 1024 )); fi
     [ "${mem_kb:-0}" -gt 0 ] && [ "$mem_kb" -lt 6291456 ] && lowmem=true
+    # (without the debug information, as the ready-made one: it was 120 to 190 MB of the program)
     if (cd "$src" && set -o pipefail \
+        && export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=true \
         && if [ "$lowmem" = true ]; then export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16; fi \
         && CARGO_TARGET_DIR="$target" cargo build --release --locked 2>&1 | tail -n 3); then
         [ -x "$target/release/bedrock" ] && bedrock_put "$target/release/bedrock" && return 0
@@ -217,6 +219,6 @@ bedrock_install() {
     fi
     # (Monolith's keys for it, from its keymap: made again at each login too, by `monolith start --login`)
     python3 "$root/install/modules/bedrock_keys.py" >/dev/null 2>&1 || true
-    declare -f session_dbus_hint >/dev/null && session_dbus_hint bedrock
+    # (no session_dbus_hint here: start-bedrock makes the D-Bus session itself where there's none)
     return $rc
 }

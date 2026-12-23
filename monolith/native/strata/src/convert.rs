@@ -29,8 +29,6 @@ pub struct Tools {
     pub sevenz: Option<&'static str>,
     pub zip: bool,
     pub unzip: bool,
-    pub rar: bool,
-    pub unrar: bool,
     pub tar: Option<&'static str>,
     pub magick: Option<&'static str>,
     pub office: Option<&'static str>,
@@ -103,8 +101,6 @@ pub fn tools() -> &'static Tools {
             sevenz: first(&["7zz", "7z", "7za"]), // (not words)
             zip: util::has("zip"),
             unzip: util::has("unzip"),
-            rar: util::has("rar"),
-            unrar: util::has("unrar"),
             tar: first(&["tar", "bsdtar"]),
             magick: first(&["magick", "convert"]),
             office: first(&["libreoffice", "soffice"]),
@@ -522,7 +518,8 @@ fn pack_missing(t: &Tools, ext: &str) -> Option<String> {
     match ext {
         "zip" => (t.sevenz.is_none() && !t.zip && t.tar != Some("bsdtar") && !util::has("bsdtar")).then(|| tr("needs 7z or zip").to_string()),
         "7z" => t.sevenz.is_none().then(|| tr("needs 7z").to_string()),
-        "rar" => (!t.rar).then(|| tr("needs the rar program (RARLAB's; unrar only opens them)").to_string()),
+        // (looked for now: installed since Strata started, it's there without starting it again (#82))
+        "rar" => (!crate::rar::here()).then(crate::rar::missing),
         _ => t.tar.is_none().then(|| tr("needs tar").to_string()),
     }
 }
@@ -2326,7 +2323,7 @@ pub fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
     if tarred && t.tar.is_some() {
         c = Command::new(t.tar.unwrap());
         c.arg("-xf").arg(archive).arg("-C").arg(into);
-    } else if ext == "rar" && t.unrar {
+    } else if ext == "rar" && util::has("unrar") {
         c = Command::new("unrar");
         let mut d = into.as_os_str().to_os_string();
         d.push("/");

@@ -531,7 +531,7 @@ fn matugen_to(path: &str, mode: &str, out: &str) -> bool {
 fn frame(src: &str, out: &str, small: bool) -> bool {
     let vf = if small { "thumbnail=30,scale=96:-2" } else { "thumbnail=30" };
     let vf = if is_video(src) { vf } else if small { "scale=96:-2" } else { "null" };
-    crate::ff::done(Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-i", src, "-vf", vf, "-frames:v", "1", out]), crate::ff::STILL) && std::fs::metadata(out).is_ok_and(|m| m.len() > 0)
+    Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-i", src, "-vf", vf, "-frames:v", "1", out]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) && std::fs::metadata(out).is_ok_and(|m| m.len() > 0)
 }
 
 /// matugen 2's JSON (colors.dark.<role>, colors.light.<role>) as the newer one

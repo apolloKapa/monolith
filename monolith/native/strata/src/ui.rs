@@ -393,6 +393,14 @@ fn target_button(ui: &mut Ui, sh: &mut Sh, t: &Target) -> bool {
                 None => b.clicked(),
             }
         }
+        // (RAR without its program: not only greyed, pressed it says how to get it (#82))
+        Some(why) if t.ext == "rar" => {
+            if menu::Item::new(ic::NONE, &t.label).wants(tr("Get it…")).show(ui, sh).on_hover_text(why).clicked() {
+                sh.act(Action::RarAsk);
+                ui.close();
+            }
+            false
+        }
         Some(why) => {
             // (greyed, and it says why when pointed at: the menu stays narrow)
             menu::Item::new(ic::NONE, &t.label).on(false).show(ui, sh).on_disabled_hover_text(why);
@@ -794,9 +802,9 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         sh.act(Action::Open(id, sel.clone()));
         ui.close();
     }
-    let (apps, mime_type, targets) = {
+    let (apps, mime_type, targets, wallpaper) = {
         let m = sh.menu_for(&sel);
-        (m.apps.clone(), m.mime.clone(), m.targets.clone())
+        (m.apps.clone(), m.mime.clone(), m.targets.clone(), m.wallpaper)
     };
     if !mime_type.is_empty() {
         menu::sub(ui, sh, ic::OPEN_WITH, tr("Open with"), |ui, sh| {
@@ -832,6 +840,11 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     }
     if one && menu::item_keys(ui, sh, ic::LOOK, tr("Quick look"), "look").clicked() {
         sh.act(Action::Look(id));
+        ui.close();
+    }
+    // (only with Monolith here: the wallpaper is its own (#81))
+    if wallpaper && menu::item(ui, sh, ic::WALLPAPER, tr("Use as wallpaper")).clicked() {
+        sh.act(Action::Wallpaper(paths[0].clone()));
         ui.close();
     }
 
@@ -1856,9 +1869,22 @@ fn pane_ui(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
     }
 }
 
-/// the top bar dragged where nothing is on it moves the window, as an app's own title bar does (#64)
+/// the top bar dragged where nothing is on it moves the window, as an app's own title bar does (#64).
+/// Dragged: moved with the button held, not pressed (`r` must sense clicks too: one that senses
+/// drags alone is dragged from the press on, also from the press of a button lying on it. Back and
+/// Forward had the desktop pick the window up, smaller and see-through, and put it back)
 fn moves_window(ui: &Ui, r: &egui::Response) {
-    if r.drag_started_by(egui::PointerButton::Primary) {
+    let held = Id::unique("window-pressed-bare");
+    let (pressed, from, now) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.press_origin(), i.pointer.latest_pos()));
+    if pressed && r.contains_pointer() {
+        // (on the bar itself, or on something lying on it that is pressed by itself)
+        let under: Vec<Id> = ui.ctx().interaction_snapshot(|s| s.hovered.iter().copied().filter(|w| *w != r.id).collect());
+        let bare = !under.into_iter().any(|w| ui.ctx().read_response(w).is_some_and(|o| o.sense.interactive()));
+        ui.data_mut(|d| d.insert_temp(held, bare.then_some(r.id)));
+    }
+    let far = from.zip(now).is_some_and(|(a, b)| a.distance(b) > 6.0);
+    if r.dragged_by(egui::PointerButton::Primary) && far && ui.data(|d| d.get_temp::<Option<Id>>(held)).flatten() == Some(r.id) {
+        ui.data_mut(|d| d.remove_temp::<Option<Id>>(held));
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         ui.ctx().data_mut(|d| d.insert_temp(Id::unique("window-moved"), true));
         ui.ctx().request_repaint();
@@ -3730,7 +3756,7 @@ impl App {
         let compare = self.tabs[self.tab].compare.as_ref().map_or((false, false), |c| (true, c.inside));
         let (tabs, sh) = (&mut self.tabs, &mut self.sh);
         let pane = &mut tabs[id.0].panes[id.1];
-        let empty = ui.interact(rect, Id::unique(("top-bar", id)), Sense::drag());
+        let empty = ui.interact(rect, Id::unique(("top-bar", id)), Sense::click_and_drag());
         moves_window(ui, &empty);
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 8.0))).layout(Layout::left_to_right(Align::Center)));
         let ui = &mut child;
@@ -4816,7 +4842,7 @@ impl App {
                 Dialog::Conflict { .. } => 600.0,
                 Dialog::Copies { .. } => 560.0,
                 Dialog::Settings => (ctx.content_rect().width() - 80.0).clamp(560.0, 900.0),
-                Dialog::Collection { .. } => 480.0,
+                Dialog::Collection { .. } | Dialog::Rar => 480.0,
                 _ if wide => 470.0,
                 _ => 380.0,
             });
@@ -5745,8 +5771,11 @@ impl App {
                         }
                     });
                 }
-                Dialog::OpenWith { paths, mime, filter, always } => {
+                Dialog::OpenWith { paths, mime, filter, always, none } => {
                     ui.label(egui::RichText::new(tr("Open with")).size(15.0));
+                    if *none {
+                        ui.label(egui::RichText::new(tr("No app opens this kind of file yet. Pick one:")).size(12.5).color(self.sh.theme.dim));
+                    }
                     let field = ui.add(egui::TextEdit::singleline(filter).hint_text(tr("Find an app")).desired_width(f32::INFINITY));
                     if !field.has_focus() && filter.is_empty() {
                         field.request_focus();
@@ -5769,7 +5798,7 @@ impl App {
                         }
                     });
                     if !mime.is_empty() {
-                        ui.checkbox(always, trf("Always for {}", &[&(mime::db().describe(mime, ""))]));
+                        ui.checkbox(always, trf("Always for {}", &[&(open::said(mime, paths))]));
                     }
                     if let Some(a) = chosen {
                         act = Some(if *always && !mime.is_empty() { Action::OpenWithAlways(a.id.clone(), paths.clone(), mime.clone()) } else { Action::OpenWith(a.id.clone(), paths.clone()) });
@@ -5784,11 +5813,46 @@ impl App {
                     ui.label(tr("A small file manager that wears your desktop's colours and icons, and converts files into other formats."));
                     let tl = convert::tools();
                     let have = |b: bool, n: &str| format!("{} {n}", if b { "✓" } else { "–" });
-                    ui.label(egui::RichText::new(trf("Converters here:  {}   {}   {}   {}   {}   {}", &[&(have(tl.ffmpeg, "ffmpeg")), &(have(tl.magick.is_some(), "ImageMagick")), &(have(tl.sevenz.is_some(), "7z")), &(have(tl.rar, "rar")), &(have(tl.office.is_some(), "LibreOffice")), &(have(tl.pandoc, "pandoc"))])).color(t.dim).size(12.0));
+                    ui.label(egui::RichText::new(trf("Converters here:  {}   {}   {}   {}   {}   {}", &[&(have(tl.ffmpeg, "ffmpeg")), &(have(tl.magick.is_some(), "ImageMagick")), &(have(tl.sevenz.is_some(), "7z")), &(have(crate::rar::here(), "rar")), &(have(tl.office.is_some(), "LibreOffice")), &(have(tl.pandoc, "pandoc"))])).color(t.dim).size(12.0));
                     ui.label(egui::RichText::new(trf("Colours: {}   ·   Icons: {}", &[&t.from, &self.sh.icons.theme])).color(t.dim).size(12.0));
                     ui.label(egui::RichText::new(trf("Your own converters: {}", &[&"~/.config/strata/converters.json"])).color(t.dim).size(12.0));
                     if ui.button(tr("Close")).clicked() || enter {
                         answer = Some(None);
+                    }
+                }
+                Dialog::Rar => {
+                    ui.label(egui::RichText::new(tr("RAR archives")).size(15.0));
+                    if crate::rar::here() {
+                        ui.label(tr("The rar program is here now: RAR is ready in the Compress to menu."));
+                        if ui.button(tr("Close")).clicked() || enter {
+                            answer = Some(None);
+                        }
+                    } else {
+                        ui.label(tr("RAR belongs to RARLAB, and only their own program, rar, can make these archives. It isn't free software, so it doesn't come with the system. WinRAR and Wine aren't needed."));
+                        let get = crate::rar::get();
+                        ui.label(&get.say);
+                        if let Some(c) = &get.command {
+                            egui::Frame::new().fill(alpha(t.text, 0.07)).corner_radius(t.corner(28.0).round() as u8).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(egui::Label::new(egui::RichText::new(c).monospace().size(12.5)).selectable(true));
+                            });
+                        }
+                        ui.label(egui::RichText::new(tr("To open .rar files, 7-Zip or unrar is enough. Between your own computers, 7z packs about as tight.")).size(12.0).color(t.dim));
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(c) = &get.command {
+                                if ui.button(tr("Open in a terminal…")).on_hover_text(tr("It shows the command there: nothing runs until you press Enter")).clicked() {
+                                    act = Some(Action::RarGet(c.clone()));
+                                }
+                                if ui.button(tr("Copy the command")).clicked() {
+                                    act = Some(Action::CopyText(c.clone(), tr("The command is copied").to_string()));
+                                }
+                            }
+                            if ui.button(tr("Close")).clicked() || enter {
+                                answer = Some(None);
+                            }
+                        });
+                        // (installed meanwhile: seen here too)
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                     }
                 }
                 Dialog::EmptyCollection => {

@@ -100,14 +100,14 @@ SH
 pm_fix_keys() {
     local f conf="${XDG_CONFIG_HOME:-$HOME/.config}"
     # (the terminal key on foot: FreeBSD's kitty needs the Linux layer (linux_base, linux64))
-    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl"; do
+    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl" "$conf/bedrock/keymap.kdl"; do
         [ -f "$f" ] && grep -q 'spawn "kitty"' "$f" || continue
         sed -i -e 's/spawn "kitty"/spawn "foot"/' -e 's/Open a Terminal: kitty/Open a Terminal: foot/' "$f"
     done
     for f in "$conf"/mango/monolith/*.conf; do
         [ -f "$f" ] && grep -q 'spawn,kitty$' "$f" && sed -i 's/spawn,kitty$/spawn,foot/' "$f"
     done
-    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl"; do
+    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl" "$conf/bedrock/keymap.kdl"; do
         [ -f "$f" ] && grep -q 'wpctl set-' "$f" || continue
         sed -i -e 's|"wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"|"mixer -q vol.mute=^"|' \
             -e 's|"wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"|"mixer -q vol.volume=-0.05"|' \

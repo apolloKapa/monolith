@@ -243,6 +243,9 @@ next_json_unreadable() {
 # 0: it's the default now; 1: it isn't, and why is said
 app_write() {
     local err=""
+    # (Flatpak's apps too: a Flatpak put in just now isn't on the list before the next login, and
+    # xdg-utils from 1.2.2 on refuse a default they can't find. Only for the commands run here)
+    local -x XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share:/var/lib/flatpak/exports/share"
     mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}"
     case "$1" in
         files)

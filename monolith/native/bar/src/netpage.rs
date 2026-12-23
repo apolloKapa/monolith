@@ -332,7 +332,61 @@ pub struct State { pub tab: usize, pub open: Option<String>, pub asking: bool, p
     /// scrolled how far, how far it can go (set as it's drawn), the row opened as last drawn and
     /// where that row is in the page (from its top). The page stopped at 600 px with no way to
     /// the rows under that (#430)
-    pub scroll: std::cell::Cell<f32>, pub max_scroll: std::cell::Cell<f32>, pub open_seen: std::cell::RefCell<Option<String>>, pub open_span: std::cell::Cell<(f32, f32)> }
+    pub scroll: std::cell::Cell<f32>, pub max_scroll: std::cell::Cell<f32>, pub open_seen: std::cell::RefCell<Option<String>>, pub open_span: std::cell::Cell<(f32, f32)>,
+    /// what the keyboard is on (None: the mouse is used), whether it's been scrolled to, and
+    /// everything there is to go to, from the page's top, seen or not
+    pub focus: Option<Hit>, pub focus_seen: std::cell::Cell<bool>, pub spots: std::cell::RefCell<Vec<Spot>> }
+
+/// something on the page that can be clicked, and where
+pub type Spot = (f32, f32, f32, f32, Hit);
+
+/// a key on the page: a step, on to the next thing (Tab), the ends
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Step { Up, Down, Left, Right, Next, Back, First, Last }
+
+/// the same thing, though what it does now is another (a cable's switch: on, then off)
+fn same(a: &Hit, b: &Hit) -> bool { match (a, b) { (Hit::Wired(x, _), Hit::Wired(y, _)) => x == y, _ => a == b } }
+
+/// where a key goes from `at`. None: nowhere that way (Left and Right: the tab beside then)
+pub fn step(spots: &[Spot], at: Option<&Hit>, s: Step) -> Option<Hit> {
+    let mid = |t: &Spot| (t.0 + t.2 / 2.0, t.1 + t.3 / 2.0);
+    // (the tabs: Left and Right turn them. A row's top is the row, however far it's opened)
+    let mut l: Vec<&Spot> = spots.iter().filter(|t| !matches!(t.4, Hit::Tab(_))).collect();
+    l.sort_by(|a, b| { let ((ax, ay), (bx, by)) = (mid(a), mid(b)); if (ay - by).abs() < 6.0 { ax.total_cmp(&bx) } else { ay.total_cmp(&by) } });
+    let first = || l.iter().find(|t| matches!(t.4, Hit::Row(_) | Hit::BtRow(_))).or(l.first()).map(|t| t.4.clone());
+    let Some(i) = at.and_then(|h| l.iter().position(|t| same(&t.4, h))) else {
+        return match s { Step::Left | Step::Right => None, Step::Up | Step::Back | Step::Last => l.last().map(|t| t.4.clone()), _ => first() };
+    };
+    let (x, y) = mid(l[i]);
+    let gone = |t: &&&Spot| t.4.clone();
+    match s {
+        Step::Next => l.get((i + 1) % l.len()).map(|t| t.4.clone()),
+        Step::Back => l.get((i + l.len() - 1) % l.len()).map(|t| t.4.clone()),
+        Step::First => l.first().map(|t| t.4.clone()),
+        Step::Last => l.last().map(|t| t.4.clone()),
+        Step::Left => l.iter().rev().find(|t| (mid(t).1 - y).abs() < 6.0 && mid(t).0 < x - 1.0).as_ref().map(gone),
+        Step::Right => l.iter().find(|t| (mid(t).1 - y).abs() < 6.0 && mid(t).0 > x + 1.0).as_ref().map(gone),
+        // (the next line that way, and on it the one nearest)
+        Step::Up | Step::Down => {
+            let d = if s == Step::Down { 1.0 } else { -1.0 };
+            let line = l.iter().map(|t| (mid(t).1 - y) * d).filter(|v| *v > 6.0).fold(f32::MAX, f32::min);
+            l.iter().filter(|t| ((mid(t).1 - y) * d - line).abs() < 6.0).min_by(|a, b| (mid(a).0 - x).abs().total_cmp(&(mid(b).0 - x).abs())).as_ref().map(gone)
+        }
+    }
+}
+
+/// what's gone to by the keyboard, ringed. `top`: the page's top as drawn (scrolled)
+pub fn ring(p: &Painter, pm: &mut PixmapMut, st: &State, top: f32, pw: f32, s: f32) {
+    let l = st.spots.borrow();
+    let Some(t) = st.focus.as_ref().and_then(|f| l.iter().find(|t| same(&t.4, f))) else { return };
+    // (typing a password: its field shows where the keys go)
+    if st.asking && st.open.is_some() { return; }
+    // (a row whole, its arrow too; around a button, a little off it: it may be the ring's colour)
+    let row = matches!(t.4, Hit::Row(_) | Hit::BtRow(_));
+    let (w, o) = (if row { pw } else { t.2 }, if row { 0.0 } else { 4.0 });
+    let r = if t.3 <= 32.0 { t.3 / 2.0 } else { 10.0 } + o;
+    Painter::ring_plain(pm, (t.0 - o) * s, (top + t.1 - o) * s, (w + 2.0 * o) * s, (t.3 + 2.0 * o) * s, r * s, 2.0 * s, p.colors.accent);
+}
 
 impl State {
     /// the wheel on the page: true when it moved
@@ -352,8 +406,11 @@ impl State {
         self.open = None;
         self.asking = false;
         self.error = None;
+        self.focus = None;
         crate::secure::wipe(&mut self.pw);
     }
+    /// the keyboard on this now
+    pub fn focus_on(&mut self, h: Hit) { self.focus = Some(h); self.focus_seen.set(false); }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -696,7 +753,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                     if d.bt.iter().any(|b| b.paired) {
                         y += gap + 2.0;
                         if paint {
-                            let t = "Right-click a paired device to forget it";
+                            let t = if st.focus.is_some() { "Enter connects  ·  Delete forgets a paired device" } else { "Right-click a paired device to forget it" };
                             let tw = p.width_k(t, 11.0 * s, 0) / s;
                             p.text_k(pm, t, (x0 + (pw - tw) / 2.0) * s, (y + 7.0) * s, 11.0 * s, sub, 0);
                         }
@@ -779,6 +836,50 @@ pflog0: flags=141<UP,RUNNING,PROMISC> mtu 33136\n\tgroups: pflog\n";
         assert_eq!(ips, vec![("em0".to_string(), "10.0.2.15".to_string()), ("iwm0".into(), "192.168.1.5".into())]);
         assert_eq!(nets.len(), 1);
         assert_eq!((nets[0].ssid.as_str(), nets[0].strength), ("My Home", 64));
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    /// where the keys go, on the page as it's really drawn
+    fn spots(d: &Data, st: &State) -> Vec<Spot> {
+        let (mut p, mut pm, mut out) = (Painter::new(), tiny_skia::Pixmap::new(480, 900).unwrap(), Vec::new());
+        draw(&mut p, &mut pm.as_mut(), 0.0, 1.0, 440.0, d, st, None, &mut out, true, st.tab as f32);
+        out
+    }
+    fn walk(l: &[Spot], from: Option<Hit>, steps: &[Step]) -> Option<Hit> { let mut at = from; for s in steps { at = step(l, at.as_ref(), *s).or(at); } at }
+
+    #[test]
+    fn the_keys_go_everywhere() {
+        use Step::*;
+        let bt = |a: &str, paired| Bt { addr: a.into(), name: a.into(), known: true, paired, ..Default::default() };
+        let d = Data { bt_read: true, bt_adapter: true, bt_on: true, bt: vec![bt("A", true), bt("B", false), bt("C", false)], ..Default::default() };
+        let l = spots(&d, &State { tab: 2, ..Default::default() });
+        // (the first press: the first device; up from it: finding new ones, then the switch)
+        assert_eq!(walk(&l, None, &[Down]), Some(Hit::BtRow("A".into())));
+        assert_eq!(walk(&l, None, &[Down, Down, Down, Down]), Some(Hit::BtRow("C".into())));
+        assert_eq!(walk(&l, None, &[Down, Up]), Some(Hit::Discover));
+        assert_eq!(walk(&l, None, &[Down, Up, Up, Up]), Some(Hit::BtSwitch));
+        assert_eq!(step(&l, Some(&Hit::BtRow("A".into())), Right), None);
+        assert_eq!(walk(&l, None, &[Last, Next]), Some(Hit::BtSwitch));
+        // Wi-Fi: a saved network's arrow beside it, its buttons under it once it's opened
+        let net = |s: &str, active, saved| Net { ssid: s.into(), strength: 70, secure: true, security: "WPA2".into(), active, saved, ..Default::default() };
+        let d = Data { read: true, listed: true, wifi_on: true, devices: vec![Dev { name: "wlan0".into(), kind: "wifi".into(), state: "connected".into(), conn: "home".into() }], nets: vec![net("home", true, true), net("cafe", false, false)], ..Default::default() };
+        let l = spots(&d, &State::default());
+        let row = |s: &str| Some(Hit::Row(s.into()));
+        assert_eq!(walk(&l, None, &[Down]), row("home"));
+        assert_eq!(walk(&l, None, &[Down, Right]), Some(Hit::Expand("home".into())));
+        assert_eq!(walk(&l, None, &[Down, Right, Down]), row("cafe"));
+        assert_eq!(walk(&l, None, &[Down, Down, Up]), row("home"));
+        let l = spots(&d, &State { open: Some("home".into()), ..Default::default() });
+        assert!(matches!(walk(&l, None, &[Down, Down]), Some(Hit::Forget(_))) , "{:?}", walk(&l, None, &[Down, Down]));
+        assert_eq!(walk(&l, None, &[Down, Down, Right]), Some(Hit::Disconnect));
+        assert_eq!(walk(&l, None, &[Down, Down, Down]), row("cafe"));
+        // (a cable's switch is the same one after it's been used)
+        assert!(same(&Hit::Wired("eth0".into(), true), &Hit::Wired("eth0".into(), false)));
+        // (nothing there: nowhere to go)
+        assert_eq!(walk(&spots(&Data::default(), &State::default()), None, &[Down, Next, Up]), None);
     }
 }
 

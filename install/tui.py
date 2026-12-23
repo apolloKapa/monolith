@@ -51,6 +51,8 @@ ACCENT = 0xF2F2F2   # white: the installer's one colour (titles, the current ste
 PINK, VIOLET, CYAN = ACCENT, ACCENT, 0xCDD2DA
 GREEN, YELLOW, RED = 0x9FD49A, 0xE6CF7E, 0xF08A8A
 INK = 0x121314
+# (a page's cards: the picked one, and the one the arrows are on)
+WHITE, ON_GREY = 0xFFFFFF, 0x9EA2AA
 GRAD = (ACCENT, ACCENT)
 # (the focused row's and buttons' fills, the cards' fills)
 SEL_BG, BTN_BG, CARD_ON, CARD_OFF = 0x2A2D33, 0x202227, 0x262930, 0x1A1B1F
@@ -822,7 +824,7 @@ class App:
                 if len(x) >= 4:
                     rows.append({"kind": "p", "name": x[0], "missing": x[1] == "m", "mode": x[2], "was": x[2], "ok": x[3], "fixed": x[3].startswith("!")})
         # ("open": the group of apps showing all its choices; the others show the picked one alone)
-        self.pk = {"title": title, "sub": sub, "modes": ms, "rows": rows, "cur": 0, "top": 0, "msg": "", "find": None, "typing": False, "open": None}
+        self.pk = {"title": title, "sub": sub, "modes": ms, "rows": rows, "cur": 0, "top": 0, "msg": "", "find": None, "typing": False, "open": None, "btn": False}
         self.pk["cur"] = self.pk_step(self.pk_view(), -1, 1)
         self.page = Page("packages", "packages", title, sub, "", [])
         self.mode_after_intro("form")
@@ -887,13 +889,19 @@ class App:
         codes = [m[0] for m in pk["modes"]]
         pk["msg"] = ""
         if pk["find"] is not None and pk["typing"]:
-            # (typing what to find: letters narrow the list, Enter keeps it, Esc lets it go)
+            # (typing what to find: letters narrow the list, Esc lets it go. Enter does what it does
+            # on the marked one: it only left the search, which looked like nothing)
+            act = False
             if k == "esc":
                 pk["find"] = None
             elif k == "enter":
                 pk["typing"] = False
+                act = bool(pk["find"])
                 if not pk["find"]:
                     pk["find"] = None
+            elif k in ("tab", "btab"):
+                pk["typing"] = False
+                act = True
             elif k == "back":
                 pk["find"] = pk["find"][:-1]
             elif len(k) == 1 and k.isprintable():
@@ -901,13 +909,34 @@ class App:
             elif k in ("up", "down"):
                 pk["typing"] = False
             pk["cur"] = 0
-            if k not in ("up", "down"):
+            if act:
+                pk["cur"] = self.pk_step(view, -1, 1)
+                if k == "enter" and not any(x["kind"] != "h" for x in view):
+                    pk["msg"] = "Nothing found"
+                    return
+            elif k not in ("up", "down"):
                 return
         cur = pk["cur"]
         r = view[cur] if 0 <= cur < n else None
         if r is not None and r["kind"] == "h":
             r = None
-        if k in ("up", "k", "down", "j"):
+        # (the Done button under the list: Tab from anywhere, or Down past the last row)
+        if k in ("tab", "btab"):
+            pk["btn"] = not pk["btn"]
+            return
+        if pk["btn"]:
+            if k in ("enter", " "):
+                self.pk_done("done")
+                return
+            if k in ("down", "j", "left", "right", "h", "l"):
+                return
+            if k not in ("esc", "back", "q", "Q", "ctrl-c"):
+                pk["btn"] = False
+                if k in ("up", "k"):
+                    return
+        if k in ("down", "j") and (n == 0 or self.pk_step(view, cur, 1) == cur):
+            pk["btn"] = True
+        elif k in ("up", "k", "down", "j"):
             pk["cur"] = self.pk_step(view, cur, -1 if k in ("up", "k") else 1)
             # (out of an open group of apps: it closes, its picked one stays)
             if pk["open"] is not None:
@@ -930,6 +959,12 @@ class App:
             if not r["sel"]:
                 self.pk_pick(r)
                 pk["open"] = None
+            elif not self.pk_others(r):
+                pk["msg"] = "There's no other one to pick here"
+            elif pk["find"]:
+                # (found by its name: the search let go, its group's choices shown)
+                pk["find"] = None
+                pk["open"] = r["group"]
             else:
                 pk["open"] = None if pk["open"] == r["group"] else r["group"]
             self.pk_follow(r)
@@ -940,13 +975,13 @@ class App:
             nxt = group[(at + (1 if k in ("right", "l") else -1)) % len(group)]
             self.pk_pick(nxt)
             self.pk_follow(nxt if pk["open"] != r["group"] else r)
-        elif k == " ":
-            pk["cur"] = self.pk_step(view, min(n - 1, cur + 10) - 1, 1)
-        elif k in ("left", "right", "h", "l") and r:
+        elif k in ("left", "right", "h", "l", "enter", " ") and r:
+            # (Enter and Space change it too, to its next choice: Enter left the page, which looked
+            # like it did nothing)
             if r["fixed"]:
                 self.pk_set(r, r["mode"])
             else:
-                step = 1 if k in ("right", "l") else -1
+                step = -1 if k in ("left", "h") else 1
                 i = codes.index(r["mode"]) if r["mode"] in codes else 0
                 for _ in codes:
                     i = (i + step) % len(codes)
@@ -970,16 +1005,22 @@ class App:
             pk["find"] = ""
             pk["typing"] = True
             pk["cur"] = 0
-        elif k in ("enter", "esc", "back"):
-            if k != "enter" and pk["find"] is not None:
+        elif k in ("esc", "back"):
+            if pk["find"] is not None:
                 pk["find"] = None
                 pk["cur"] = 0
+                pk["btn"] = False
                 return
-            changed = [x["name"] + "=" + x["mode"] for x in pk["rows"] if x["kind"] == "p" and x["mode"] != x["was"]]
-            changed += ["@" + x["group"] + "=" + x["opt"] for x in pk["rows"] if x["kind"] == "a" and x["sel"] and not x["was_sel"]]
-            self.reply(("done" if k == "enter" else "back") + F + R.join(changed))
+            self.pk_done("back")
         elif k in ("q", "Q", "ctrl-c"):
             self.reply("quit")
+
+    def pk_done(self, word):
+        """the page left (Done, or Esc), with what was changed on it"""
+        pk = self.pk
+        changed = [x["name"] + "=" + x["mode"] for x in pk["rows"] if x["kind"] == "p" and x["mode"] != x["was"]]
+        changed += ["@" + x["group"] + "=" + x["opt"] for x in pk["rows"] if x["kind"] == "a" and x["sel"] and not x["was_sel"]]
+        self.reply(word + F + R.join(changed))
 
     # ---- the password ------------------------------------------------------------------------
     def key_auth(self, k):
@@ -1665,13 +1706,15 @@ class App:
                 yy = y0
                 on, sel, off = c.id == p.focus, c.value == "1", c.extra == "off"
                 bg = CARD_ON if on else CARD_OFF
-                edge = PINK if on else (VIOLET if sel else BORDER)
+                # (the picked one pure white, the one the arrows are on a bit grey: both were the
+                # same white, and which one was picked couldn't be told while moving about)
+                edge = WHITE if sel else (ON_GREY if on else BORDER)
                 if off:
                     edge, bg = mix(PANEL, BORDER, 0.5), PANEL
                 fr.box(x, yy, each, hgt, edge, bg, self.term.safe)
                 mark = self.glyph("● ", "(x) ") if sel else self.glyph("○ ", "( ) ")
-                xx = fr.put(x + 2, yy + 1, mark, GREEN if sel else DIM, bg, 1)
-                fr.put(xx, yy + 1, clip(self.tr(c.label), each - 6), DIM if off else TEXT, bg, 1)
+                xx = fr.put(x + 2, yy + 1, mark, WHITE if sel else (ON_GREY if on else DIM), bg, 1)
+                fr.put(xx, yy + 1, clip(self.tr(c.label), each - 6), DIM if off else WHITE if sel else ON_GREY if on else MUTED, bg, 1)
                 tag = self.tr(c.vkind)
                 if tag:
                     fr.put(x + 2, yy + 2, clip(tag, each - 4), YELLOW if c.extra in ("warn", "off") else CYAN, bg)
@@ -1715,7 +1758,7 @@ class App:
         if pk["find"] is not None:
             fr.put(x0, y + 1, "/ " + pk["find"] + (self.glyph("▏", "_") if pk["typing"] else ""), PINK)
         y += 2
-        page = max(3, y0 + ch - 4 - y)
+        page = max(3, y0 + ch - 6 - y)
         cur = max(0, min(n - 1, pk["cur"]))
         pk["cur"] = cur
         if cur < pk["top"]:
@@ -1729,7 +1772,7 @@ class App:
         for i in range(pk["top"], min(n, pk["top"] + page)):
             r = view[i]
             yy = y + i - pk["top"]
-            on = i == cur
+            on = i == cur and not pk["btn"]
             bg = SEL_BG if on else None
             if r["kind"] == "h":
                 # a group's heading: its name, then what it's for, along a rule
@@ -1784,15 +1827,22 @@ class App:
             ty = (page - th) * pk["top"] // max(1, n - page)
             for k in range(page):
                 fr.put(x0 + cw_ + 1, y + k, self.glyph("┃" if ty <= k < ty + th else "│", "|"), VIOLET if ty <= k < ty + th else mix(PANEL, BORDER, 0.6))
+        # the button that leaves the page
+        lab = " " + tr("Done") + " "
+        self.button(fr, Row(["btn", "done", "Done", "", "primary"]), lab, x0 + max(0, (cw_ - width(lab) - 2) // 2), y0 + ch - 5, pk["btn"])
         by = y0 + ch - 3
         fr.put(x0, by, self.glyph("─", "-") * cw_, mix(PANEL, BORDER, 0.7))
         cr = view[cur] if 0 <= cur < n else None
         if pk["msg"]:
             fr.put(x0 + 1, by + 1, clip(tr(pk["msg"]), cw_ - 2), YELLOW)
+        elif pk["btn"]:
+            fr.put(x0 + 1, by + 1, clip(tr("Enter keeps these and goes back"), cw_ - 2), mix(CYAN, TEXT, 0.35))
         elif cr is not None and cr["kind"] == "a":
             arrows = "←→" if not self.term.safe else "left/right"
             if not cr["sel"]:
                 say = tr("Enter picks this one")
+            elif not self.pk_others(cr):
+                say = tr("There's no other one to pick here")
             elif pk["open"] == cr["group"]:
                 say = tr("Enter hides the others")
             else:
@@ -1803,7 +1853,7 @@ class App:
             pos = sum(1 for r in view[:cur + 1] if r["kind"] != "h")
             tot = sum(1 for r in view if r["kind"] != "h")
             fr.put(x0 + 1, by + 1, clip("%d/%d   %s" % (pos if n else 0, tot, tr("{} sets this one, {} all of them" + A + keys + A + keys.upper())), cw_ - 2), mix(CYAN, TEXT, 0.35))
-        self.hints(fr, [("↑↓" if not self.term.safe else "up/down", "package"), ("←→" if not self.term.safe else "left/right", "change"), ("/", "find"), ("⏎" if not self.term.safe else "Enter", "done"), ("esc", "back")])
+        self.hints(fr, [("↑↓" if not self.term.safe else "up/down", "package"), ("←→" if not self.term.safe else "left/right", "change"), ("⏎" if not self.term.safe else "Enter", "change"), ("/", "find"), ("tab", "done"), ("esc", "back")])
 
     def draw_auth(self, fr):
         x0, y0, cw_, ch = self.area(fr)

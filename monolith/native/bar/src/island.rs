@@ -207,7 +207,7 @@ impl Spec {
 pub struct Data {
     pub cpu: u32, pub mem: u32, pub gpu: u32, pub temp: f32,
     pub notes: usize, pub dnd: bool, pub net: String, pub volume: Option<(f32, bool)>,
-    pub game: bool, pub night: bool, pub awake: bool,
+    pub game: bool, pub night: bool, pub awake: bool, pub osk: bool,
     pub hms: (u32, u32, u32), pub date: (String, String),
     pub weather: Option<Weather>,
     pub ws: Vec<crate::niri::Workspace>,
@@ -418,7 +418,7 @@ impl Data {
     /// three with windows), a song, a battery at 72 %…
     pub fn sample() -> Data {
         let (hms, d1, d2) = crate::stats::clock_parts();
-        Data { cpu: 12, mem: 48, gpu: 30, temp: 52.0, notes: 2, dnd: false, net: "wifi".into(), volume: Some((0.6, false)), game: false, night: false, awake: false, hms, date: (d1, d2),
+        Data { cpu: 12, mem: 48, gpu: 30, temp: 52.0, notes: 2, dnd: false, net: "wifi".into(), volume: Some((0.6, false)), game: false, night: false, awake: false, osk: false, hms, date: (d1, d2),
             weather: Some(Weather { temp: 18.0, code: 2, day: true, feels: 16.0, city: String::new(), hours: Vec::new(), rain: Vec::new(), days: Vec::new() }),
             ws: (1..=4u64).map(|i| crate::niri::Workspace { id: 1_000_000 + i, idx: i, output: None, active: i == 2, focused: i == 2, has_windows: i <= 3 }).collect(),
             title: "Notes — Text editor".into(), media: "Song title".into(), layout: "English (US)".into(), battery: Some((0.72, false)), apps: Vec::new(), tray: 0, vram: 24, gtemp: 55.0,
@@ -1061,6 +1061,7 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
         "search" | "cc" => glyph(p, pm, if name == "cc" { "tune" } else { "search" }, false, text, if name == "cc" { Hit::Power } else { Hit::Start }, hits),
         "nightlight" => glyph(p, pm, "nightlight", d.night, if d.night { accent } else { text }, Hit::Night, hits),
         "awake" => glyph(p, pm, "coffee", d.awake, if d.awake { accent } else { text }, Hit::Awake, hits),
+        "osk" => glyph(p, pm, "keyboard_hide", d.osk, if d.osk { accent } else { text }, Hit::Osk, hits),
         "shuffle" => glyph(p, pm, "shuffle", false, text, Hit::Shuffle, hits),
         // (Desktop mode's taskbar ends in it, as Windows' does: the desktop shown, the windows back)
         "showdesk" => {
@@ -1747,26 +1748,23 @@ mod glide_test {
 pub fn island_bg(pm: &mut PixmapMut, spec: &Spec, x0: f32, wf: f32, hf: f32, s: f32, fill: Color) {
     let (w, h) = (pm.width(), pm.height());
     let r = bar_round(hf / s) * s;
-    let e = ear(spec) * s;
+    // (whole pixels: the body's side and the ear beside it meet at one, with no seam between)
+    let e = (ear(spec) * s).round();
     let (bx, bw) = (x0 + e, wf - 2.0 * e);
     if bw < 2.0 { return; }
     // (hanging from the edge: the corners there square, the others round)
     // (one shape, its edge's corners past the surface: drawn twice, a see-through fill darkened)
-    // (Liquid glass: the same shape as glass bending the wallpaper, its ears frosted, the
-    // fill a tint over it)
+    // (Liquid glass: the same shape, ears and all, as glass bending the wallpaper, the fill a tint
+    // over it)
     if crate::draw::look().liquid && crate::finish::glass_live() {
         // (the canvas the glass had put back after: in Settings' preview of the bar, the cards
         // drawn after it were taken for another picture and came out flat)
         let was = crate::finish::glass_canvas_now();
         crate::finish::glass_canvas(w, h);
         let gy = if spec.bottom { 0.0 } else { -2.0 * r };
-        crate::draw::capped(r.max(0.0), || { crate::finish::glass_card(pm, bx, gy, bw, hf + 2.0 * r, r, 1.0, None); });
+        let ears = (e >= 1.0).then_some(crate::finish::Ears { e, edge: if spec.bottom { hf } else { 2.0 * r }.round(), up: !spec.bottom });
+        crate::draw::capped(r.max(0.0), || { crate::finish::glass_eared(pm, x0, gy, wf, hf + 2.0 * r, r, 1.0, None, ears); });
         crate::finish::glass_canvas_back(was);
-        let ey = if spec.bottom { hf - e } else { 0.0 };
-        ear_px(pm, x0, ey, e.floor(), false, !spec.bottom, Color::WHITE);
-        ear_px(pm, x0 + wf - e.floor(), ey, e.floor(), true, !spec.bottom, Color::WHITE);
-        crate::finish::glass_atop(pm, x0, ey, e.floor(), e.ceil());
-        crate::finish::glass_atop(pm, x0 + wf - e.floor(), ey, e.floor(), e.ceil());
     }
     // (its corners on the edge two radii past it: a smooth corner's curve runs on further than one
     // radius, and its end dipped into the top rows beside each ear, a sliver the outline then
@@ -1999,6 +1997,62 @@ pub fn paint_mini(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
 
 // ── down a side of the screen (the taskbar on the left or the right) ──
 
+/// what a module that's an icon and a number shows down a side: its icon (none: only the text),
+/// filled in or not, the text, and its colour (1 the accent, 2 dimmed). None: an icon alone, or nothing
+fn upright_number(name: &str, spec: &Spec, d: &Data) -> Option<(&'static str, bool, String, u8)> {
+    match name {
+        "sound" if spec.opt("soundPercent").as_bool() != Some(false) => {
+            let (v, muted) = d.volume.unwrap_or((0.0, true));
+            let ic = if muted || v == 0.0 { "volume_off" } else if v < 0.4 { "volume_down" } else { "volume_up" };
+            Some((ic, true, format!("{}{}", (v * 100.0).round(), if spec.on("sound.sign", false) { "%" } else { "" }), if muted { 2 } else { 0 }))
+        }
+        "notifications" if d.notes > 0 && spec.on("notif.count", true) =>
+            Some((if d.dnd { "notifications_paused" } else { "notifications_unread" }, true, d.notes.to_string(), !d.dnd as u8)),
+        "bluetooth" if d.bt.is_some_and(|b| b.0 && b.1 > 0) && spec.on("bt.count", true) => Some(("bluetooth_connected", true, d.bt.map_or(0, |b| b.1).to_string(), 0)),
+        "keyboard" if !d.layout.is_empty() => {
+            let t = if spec.on("kb.full", false) { d.layout.clone() } else { d.layout.chars().take(2).collect::<String>().to_uppercase() };
+            Some((if spec.on("kb.icon", true) { "keyboard" } else { "" }, false, t, 0))
+        }
+        _ => None,
+    }
+}
+/// an arc from the top, clockwise, `f` of the way round
+fn level_arc(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, w: f32, f: f32, col: Color) {
+    let sweep = std::f32::consts::TAU * f.clamp(0.0, 1.0);
+    if sweep < 0.02 { return; }
+    let n = (sweep / 0.1).ceil().max(2.0) as usize;
+    let mut pb = tiny_skia::PathBuilder::new();
+    for i in 0..=n {
+        let a = -std::f32::consts::FRAC_PI_2 + sweep * i as f32 / n as f32;
+        let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+        if i == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
+    }
+    let Some(path) = pb.finish() else { return };
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color(col);
+    paint.anti_alias = true;
+    pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: w, line_cap: tiny_skia::LineCap::Round, ..Default::default() }, tiny_skia::Transform::identity(), None);
+}
+/// a module's pill down a side: a step off the bar's colour that shows on a dark one, the clock's
+/// with a little of the accent, the power button's of its red
+fn pill_v(p: &Painter, name: &str) -> Color {
+    let base = p.colors.m("surface_container_high", (40, 40, 44), 1.0);
+    let c = match crate::barpage::kind_of(name) {
+        "clock" => blend(base, p.colors.accent, 0.16),
+        "power" => blend(base, p.colors.m("error", (255, 180, 171), 1.0), 0.14),
+        _ => blend(base, p.colors.text, 0.055),
+    };
+    alpha(c, 0.94)
+}
+/// what of a bar down a side is its own to draw on: how wide, and its middle across. The line along
+/// its inside (Frame) or all round it is left out: laid out over the whole width, everything stood
+/// off to the line's side, the pills against it
+fn side_inner(p: &Painter, spec: &Spec, wf: f32, s: f32) -> (f32, f32) {
+    let (edge, ew, _) = outline_of(p, spec, s);
+    let ew = if edge.alpha() > 0.003 { ew } else { 0.0 };
+    if spec.style == "frame" { (wf - ew, if spec.side == 1 { (wf - ew) / 2.0 } else { (wf + ew) / 2.0 }) } else { (wf - 2.0 * (ew - s).max(0.0), wf / 2.0) }
+}
+
 /// a module on a bar down a side, from `y` down, its middle across at `cx`: drawn when `pm` is
 /// given; how tall it is (0: nothing to show). `hits` gets its range along the bar (down it).
 /// The ones that are lists (the apps, the tray, the workspaces) go one under the other, the wide
@@ -2075,12 +2129,18 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
             // (the hour over the minutes, the day and the month small under them when the date's on)
             let o = crate::barclock::Opts::load(&spec.opts);
             let hour = if o.h12 { match d.hms.0 % 12 { 0 => 12, h => h } } else { d.hms.0 };
-            let px = (across * 0.36).clamp(12.0 * s, 18.0 * s);
-            let mut cy = y + 5.0 * s;
-            centred(p, pm.as_deref_mut(), &format!("{hour:02}"), cy + px * 0.55, px, text, 5);
-            cy += px * 1.05;
-            centred(p, pm.as_deref_mut(), &format!("{:02}", d.hms.1), cy + px * 0.55, px, accent, 5);
-            cy += px * 1.1;
+            let px = (across * 0.46).clamp(12.0 * s, 22.0 * s);
+            let mut cy = y + 7.0 * s;
+            // (each digit fades into the next, as along a bar (still where nothing asks for it: a dock's))
+            let digits = |p: &mut Painter, pm: Option<&mut PixmapMut>, tag: u32, n: u32, mid: f32, col: Color| {
+                let t = format!("{n:02}");
+                let w = p.width_k(&t, px, 5);
+                if let Some(pm) = pm { crate::digitfade::text_k(p, pm, tag, &t, cx - w / 2.0, mid, px, col, 5); }
+            };
+            digits(p, pm.as_deref_mut(), 40, hour, cy + px * 0.5, text);
+            cy += px * 1.08;
+            digits(p, pm.as_deref_mut(), 41, d.hms.1, cy + px * 0.5, accent);
+            cy += px * 1.0 + 2.0 * s;
             // (the seconds, and AM / PM with 12-hour time, small under them: on a side bar they
             // weren't shown at all (#481, #482))
             if o.seconds { centred(p, pm.as_deref_mut(), &format!("{:02}", d.hms.2), cy + px * 0.4, px * 0.7, dim, 5); cy += px * 0.85; }
@@ -2099,7 +2159,8 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
             let items: Vec<_> = all.iter().filter(|a| spec.stats.iter().any(|w| w == a.0)).collect();
             if items.is_empty() { return 0.0; }
             let icons = spec.on("stats.icons", true);
-            let tpx = 10.0 * s;
+            // (as big as the widest it may show fits, "99%")
+            let tpx = 10.0 * s * ((across - 12.0 * s) / p.width_k("99%", 10.0 * s, 0).max(1.0)).min(1.0);
             let mut cy = y + 5.0 * s;
             for (k, (_, ic, t)) in items.iter().enumerate() {
                 if icons { centred(p, pm.as_deref_mut(), &icon(ic).to_string(), cy + 7.5 * s, 15.0 * s, dim, 1); cy += 16.0 * s; }
@@ -2121,33 +2182,76 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
             cy - y
         }
         "media" => {
-            // (#62: down a side, the cover and play/pause under it)
+            // (#62: down a side, the cover and play/pause under it, a rim of the pill round both; how
+            // far in the song is, a ring round the cover)
             let Some(pl) = &d.pl else { return 0.0 };
-            let c = (across / s - 14.0).clamp(16.0, 30.0) * s;
+            let edge = if spec.pills { 3.5 * s } else { 0.0 };
+            let c = ((across - 8.0 * s - 2.0 * edge) / s).clamp(14.0, 34.0) * s;
+            let round = spec.on("media.round", true);
+            let ring = if round && pl.there && pl.frac.is_some() && c >= 19.0 * s { 3.0 * s } else { 0.0 };
+            let y0 = y + edge;
             if let Some(pm) = pm.as_deref_mut() {
-                let r = if spec.on("media.round", true) { c / 2.0 } else { (c * 0.24).min(6.0 * s) };
-                Painter::pill(pm, cx - c / 2.0, y, c, c, r, p.colors.m("surface_container_highest", (42, 42, 42), 1.0));
-                let drawn = pl.there && spec.on("media.art", true) && PL_ART.with(|a| a.borrow().as_ref().map(|art| cover_at(pm, art, cx - c / 2.0, y, c, r)).is_some());
-                if !drawn { centred(p, Some(pm), &icon("music_note").to_string(), y + c / 2.0, 16.0 * s, accent, 1); }
+                let cc = c - 2.0 * ring;
+                let r = if round { cc / 2.0 } else { (cc * 0.24).min(6.0 * s) };
+                Painter::pill(pm, cx - cc / 2.0, y0 + ring, cc, cc, r, p.colors.m("surface_container_highest", (42, 42, 42), 1.0));
+                let drawn = pl.there && spec.on("media.art", true) && PL_ART.with(|a| a.borrow().as_ref().map(|art| cover_at(pm, art, cx - cc / 2.0, y0 + ring, cc, r)).is_some());
+                if !drawn { centred(p, Some(pm), &icon("music_note").to_string(), y0 + c / 2.0, 15.0 * s, accent, 1); }
+                if let Some(f) = pl.frac.filter(|_| ring > 0.0) {
+                    let (lw, rr) = (1.8 * s, c / 2.0 - 0.9 * s);
+                    crate::faces::ring(pm, cx, y0 + c / 2.0, rr, lw, alpha(dim, 0.28));
+                    level_arc(pm, cx, y0 + c / 2.0, rr, lw, f, accent);
+                }
             }
-            hits.push((y / s, (y + c) / s, Hit::Media));
-            if !pl.there { return c; }
-            let by = y + c + 4.0 * s;
+            hits.push((y / s, (y0 + c) / s, Hit::Media));
+            if !pl.there { return c + 2.0 * edge; }
+            let by = y0 + c + 4.0 * s;
             if let Some(pm) = pm.as_deref_mut() {
-                let dd = c * 0.9;
-                Painter::pill(pm, cx - dd / 2.0, by + (c - dd) / 2.0, dd, dd, dd / 2.0, accent);
-                crate::cc::glyph_f(p, pm, if pl.playing { "pause" } else { "play_arrow" }, cx / s, (by + c / 2.0) / s, (dd / s * 0.6).clamp(12.0, 20.0), p.colors.m("on_primary", (0, 0, 0), 1.0), s, true);
+                Painter::pill(pm, cx - c / 2.0, by, c, c, c / 2.0, accent);
+                crate::cc::glyph_f(p, pm, if pl.playing { "pause" } else { "play_arrow" }, cx / s, (by + c / 2.0) / s, (c / s * 0.62).clamp(12.0, 20.0), p.colors.m("on_primary", (0, 0, 0), 1.0), s, true);
             }
-            hits.push((by / s, (by + c) / s, Hit::Player(1)));
-            c * 2.0 + 4.0 * s
+            hits.push(((y0 + c + 2.0 * s) / s, (by + c + edge) / s, Hit::Player(1)));
+            c * 2.0 + 4.0 * s + 2.0 * edge
+        }
+        // (an icon and a number: the number under it. As along a bar they were squeezed into the
+        // width, too small to read)
+        "sound" | "notifications" | "bluetooth" | "keyboard" if upright_number(name, spec, d).is_some() => {
+            let Some((ic, lit, t, tint)) = upright_number(name, spec, d) else { return 0.0 };
+            let ink = match tint { 1 => accent, 2 => dim, _ => text };
+            let tpx = 10.5 * s;
+            // (a whole layout's name as big as fits)
+            let tw = p.width_k(&t, tpx, 3);
+            let tpx = tpx * ((across - 10.0 * s) / tw.max(1.0)).min(1.0);
+            let mut cy = y + 6.0 * s;
+            if !ic.is_empty() { centred(p, pm.as_deref_mut(), &icon(ic).to_string(), cy + 9.0 * s, 18.0 * s, ink, if lit { 6 } else { 1 }); cy += 20.0 * s; }
+            centred(p, pm.as_deref_mut(), &t, cy + 5.5 * s, tpx, if tint == 2 { dim } else { text }, 3);
+            cy += 11.0 * s + 6.0 * s;
+            hits.push((y / s, cy / s, match name { "sound" => Hit::Sound, "notifications" => Hit::Notes, "bluetooth" => Hit::Bt, _ => Hit::Keyboard }));
+            cy - y
+        }
+        "battery" if d.battery.is_some() && spec.word("battery.look", "icon") != "text" && spec.on("battery.percent", true) && spec.word("battery.pctPlace", "beside") != "inside" => {
+            // (its icon, cell or ring as picked, its number under it)
+            let mut bare = spec.clone();
+            if !bare.opts["battery"].is_object() { bare.opts["battery"] = serde_json::json!({}); }
+            bare.opts["battery"]["percent"] = false.into();
+            let mh = 22.0;
+            let mw = module(p, None, id, 0.0, 0.0, s, mh * s, &bare, d, tray, &[], &mut Vec::new());
+            let mut cy = y + 5.0 * s;
+            module(p, pm.as_deref_mut(), id, cx - mw / 2.0, cy + 10.0 * s, s, mh * s, &bare, d, tray, levels, &mut Vec::new());
+            cy += 21.0 * s;
+            centred(p, pm.as_deref_mut(), &format!("{}", (d.battery.map_or(0.0, |b| b.0) * 100.0).round()), cy + 5.5 * s, 10.5 * s, text, 3);
+            cy += 11.0 * s + 6.0 * s;
+            hits.push((y / s, cy / s, Hit::Power));
+            cy - y
         }
         _ => {
             // (as along a bar, in a row of its own; smaller where it's wider than the bar)
             let mh = 30.0f32.min(spec.height as f32 - 10.0);
             let mw = module(p, None, id, 0.0, 0.0, 1.0, mh, spec, d, tray, &[], &mut Vec::new());
             if mw <= 0.0 { return 0.0; }
-            let k = ((across / s - 6.0) / mw).min(1.0);
-            let (sk, h) = (s * k, mh * s * k.max(0.75));
+            // (one icon: as big as it is along a bar, in a round of its own)
+            let one = (28.0..=34.0).contains(&mw);
+            let k = if one { 1.0 } else { ((across / s - 8.0) / mw).min(1.0) };
+            let (sk, h) = (s * k, if one { (across - 8.0 * s).clamp(24.0 * s, 44.0 * s) } else { mh * s * k.max(0.75) });
             let mut own = Vec::new();
             module(p, pm, id, cx - mw * sk / 2.0, y + h / 2.0, sk, mh * sk, spec, d, tray, levels, &mut own);
             if let Some(hit) = own.first().map(|t| t.2) { hits.push((y / s, (y + h) / s, hit)); }
@@ -2168,18 +2272,28 @@ fn zone_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, mods: &[String], y: f
         first = false;
         if let Some(pm) = pm.as_deref_mut() {
             let w = across - 8.0 * s;
-            if spec.pills { Painter::pill(pm, cx - w / 2.0, cy, w, h, (w.min(h) / 2.0).min(12.0 * s), p.colors.m("surface_container_high", (40, 40, 44), 0.9)); }
+            let r = (w.min(h) / 2.0).min(22.0 * s);
+            if spec.pills { Painter::pill(pm, cx - w / 2.0, cy, w, h, r, pill_v(p, m)); }
             // (lit under the pointer, as along a bar)
             if d.bar_id != usize::MAX && !matches!(crate::barpage::kind_of(m), "workspaces" | "tray" | "taskbar") {
                 let inside = d.hover.is_some_and(|a| a * s >= cy && a * s <= cy + h);
                 let k = HOVER.with(|hv| hv.borrow_mut().to(crate::draw::mid("barmod", d.bar_id * 100_000 + 50_000 + cy as usize), inside as u8 as f32, 220.0, crate::draw::OUT_CUBIC));
-                if k > 0.003 { Painter::pill(pm, cx - w / 2.0, cy, w, h, 10.0 * s, alpha(p.colors.m("surface_container_high", (26, 26, 26), 1.0), k)); }
+                if k > 0.003 { Painter::pill(pm, cx - w / 2.0, cy, w, h, r, alpha(if spec.pills { p.colors.text } else { p.colors.m("surface_container_high", (26, 26, 26), 1.0) }, if spec.pills { 0.09 * k } else { k })); }
             }
             module_v(p, Some(pm), m, cy, cx, s, across, spec, d, tray, levels, hits);
         }
         cy += h;
     }
     cy - y
+}
+
+/// the dock's modules (dock.rs): one after another along it from `at`, their middle across at `mid`;
+/// how long they are, in `s`'s px (drawn when `pm` is given). Down a side they're the upright ones,
+/// a title and the visualiser left out as on a bar there
+#[allow(clippy::too_many_arguments)]
+pub fn dock_zone(p: &mut Painter, pm: Option<&mut PixmapMut>, mods: &[String], at: f32, mid: f32, s: f32, vert: bool, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], levels: &[f32], hits: &mut Vec<(f32, f32, Hit)>) -> f32 {
+    if vert { zone_v(p, pm, mods, at, mid, s, (spec.height as f32 - 2.0) * s, spec, d, tray, levels, hits) }
+    else { zone(p, pm, mods, at, mid, s, (spec.height as f32 - 10.0) * s, spec, d, tray, levels, hits) }
 }
 
 const SIDE_PAD: f32 = 10.0;
@@ -2195,7 +2309,7 @@ fn side_groups(spec: &Spec) -> [Vec<String>; 5] {
 /// how long a bar down a side is on a screen this tall (logical): as its length says, never
 /// shorter than what's on it, never longer than the screen less a little
 pub fn side_len(p: &mut Painter, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], screen_h: f64) -> u32 {
-    let across = spec.height as f32;
+    let (across, _) = side_inner(p, spec, spec.height as f32, 1.0);
     let hs: Vec<f32> = side_groups(spec).iter().map(|g| zone_v(p, None, g, 0.0, 0.0, 1.0, across, spec, d, tray, &[], &mut Vec::new())).collect();
     let used = hs.iter().filter(|h| **h > 0.0).count();
     let content = (2.0 * SIDE_PAD + hs.iter().sum::<f32>() + used.saturating_sub(1) as f32 * spec.section_gap) as f64;
@@ -2235,19 +2349,28 @@ pub fn paint_side(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     }
     crate::draw::capped(r.max(0.0), || crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, wf.min(hf) / 2.0, s, p.colors.accent));
     let groups = side_groups(spec);
-    let cx = wf / 2.0;
+    let (across, cx) = side_inner(p, spec, wf, s);
+    // (its clock's digits fade as they change; a preview's don't)
+    let clock = (d.bar_id != usize::MAX).then(|| crate::digitfade::bar(d.bar_id) ^ (1 << 38));
     // (more on it than the screen is tall: everything a little smaller, so nothing is cut off)
     let full = s;
     let s = {
-        let hs: Vec<f32> = groups.iter().map(|g| zone_v(p, None, g, 0.0, cx, s, wf, spec, d, tray, levels, &mut Vec::new())).collect();
+        let hs: Vec<f32> = groups.iter().map(|g| zone_v(p, None, g, 0.0, cx, s, across, spec, d, tray, levels, &mut Vec::new())).collect();
         let need = 2.0 * SIDE_PAD * s + hs.iter().sum::<f32>() + hs.iter().filter(|h| **h > 0.0).count().saturating_sub(1) as f32 * spec.section_gap * s;
         if need > hf { s * (hf / need).max(0.4) } else { s }
     };
-    let hs: Vec<f32> = groups.iter().map(|g| zone_v(p, None, g, 0.0, cx, s, wf, spec, d, tray, levels, &mut Vec::new())).collect();
+    let hs: Vec<f32> = groups.iter().map(|g| zone_v(p, None, g, 0.0, cx, s, across, spec, d, tray, levels, &mut Vec::new())).collect();
     let pad = SIDE_PAD * s;
     let top = pad;
-    let mid = ((hf - hs[2]) / 2.0).round();
     let end = hf - pad - hs[4];
+    // (the middle in the middle while there's room; pushed along by a long start or end, never under
+    // one: the clock lay under the stats)
+    let mid = {
+        let g = spec.section_gap.min(8.0) * s;
+        let lo = top + if hs[0] > 0.0 { hs[0] + g } else { 0.0 } + if hs[1] > 0.0 { hs[1] + g } else { 0.0 };
+        let hi = end - hs[2] - if hs[4] > 0.0 { g } else { 0.0 } - if hs[3] > 0.0 { hs[3] + g } else { 0.0 };
+        ((hf - hs[2]) / 2.0).min(hi).max(lo).round()
+    };
     let before = (((top + hs[0]) + (if hs[2] > 0.0 { mid } else { end })) / 2.0 - hs[1] / 2.0).round();
     let after = (((if hs[2] > 0.0 { mid + hs[2] } else { top + hs[0] }) + end) / 2.0 - hs[3] / 2.0).round();
     let mut at = [top, before, mid, after, end];
@@ -2259,7 +2382,7 @@ pub fn paint_side(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     }
     for k in 0..5 {
         if hs[k] <= 0.0 { continue; }
-        zone_v(p, Some(&mut pm), &groups[k], at[k], cx, s, wf, spec, d, tray, levels, &mut hits);
+        crate::digitfade::scoped(clock, || zone_v(p, Some(&mut pm), &groups[k], at[k], cx, s, across, spec, d, tray, levels, &mut hits));
     }
     // (what's on it is found in the screen's own measure)
     let k = s / full;
@@ -2536,4 +2659,89 @@ mod star_test {
         assert!(off.iter().all(|o| o.1.abs() < 1.6), "the lit star's place, off by: {off:?}");
     }
     fn sample_of(p: &mut Painter, pm: &mut PixmapMut, mid: f32, s: f32, spec: &Spec, d: &Data) { module(p, Some(pm), "workspaces", 0.0, mid, s, (spec.height as f32 - 10.0) * s, spec, d, &[], &[], &mut Vec::new()); }
+}
+
+/// the bar down a side: laid out in the middle of what its line leaves
+#[cfg(test)]
+mod side_tests {
+    use super::*;
+    use serde_json::json;
+    fn data() -> Data {
+        let mut d = Data::sample();
+        d.bar_id = usize::MAX;
+        d.net = "signal_wifi_4_bar".into(); d.volume = Some((0.56, false)); d.battery = Some((0.72, false)); d.layout = "English".into();
+        d.notes = 3; d.bt = Some((true, 1)); d.hms = (0, 38, 12);
+        d
+    }
+    fn bar(b: serde_json::Value) -> Spec { Spec::of(&json!({ "bar": b })) }
+    fn draw(p: &mut Painter, spec: &Spec, d: &Data, h: u32, s: u32) -> (tiny_skia::Pixmap, Vec<(f32, f32, Hit)>) {
+        let (w, h) = (spec.height * s, h * s);
+        let mut px = tiny_skia::Pixmap::new(w, h).unwrap();
+        let hits = paint_side(p, px.data_mut(), w, h, s as f32, spec, d, &[], &[]);
+        (px, hits)
+    }
+    // (the line took its room from one side only: everything stood off to it, the pills against it)
+    #[test]
+    fn a_side_bar_is_centred_beside_its_line() {
+        let mut p = Painter::new();
+        for (side, line) in [("left", 4.0), ("right", 4.0), ("left", 1.0), ("right", 8.0)] {
+            let spec = bar(json!({"style": "frame", "position": side, "outline": "accent", "outlineWidth": line, "pills": true, "modules": {"center": ["search"]}}));
+            let (px, _) = draw(&mut p, &spec, &data(), 400, 2);
+            let (w, y) = (px.width(), 200 * 2 - 20);
+            let at = |x: u32| { let c = px.pixel(x, y).unwrap(); (c.red(), c.green(), c.blue()) };
+            let ground = at(if side == "left" { 1 } else { w - 2 });
+            let lw = (line * 2.0) as u32;
+            let (a, z) = if side == "left" { (0, w - lw) } else { (lw, w) };
+            let first = (a..z).find(|x| at(*x) != ground).unwrap();
+            let last = (a..z).rev().find(|x| at(*x) != ground).unwrap();
+            let (l, r) = (first - a, z - 1 - last);
+            assert!(l.abs_diff(r) <= 1 && l >= 4, "{side} {line}: {l} px one side, {r} the other");
+        }
+    }
+    // (nothing runs into the next, and what's clicked lies where it's drawn)
+    #[test]
+    fn a_side_bar_measures_as_it_draws() {
+        let mut p = Painter::new();
+        let spec = bar(json!({"style": "solid", "position": "left", "lengthMode": "fit", "pills": true, "modules": {"left": ["cc", "media", "sound"], "center": ["clock"], "right": ["battery", "notifications", "keyboard", "bluetooth", "power"]}}));
+        let d = data();
+        let long = side_len(&mut p, &spec, &d, &[], 2000.0);
+        let (_, hits) = draw(&mut p, &spec, &d, long, 1);
+        assert_eq!(hits.len(), 10, "{hits:?}");
+        for h in hits.windows(2) { assert!(h[0].1 <= h[1].0 + 0.01, "{h:?}"); }
+        assert!(hits.last().unwrap().1 <= long as f32 && hits[0].0 >= 0.0);
+    }
+    // (a long end pushes the middle along, not over it)
+    #[test]
+    fn the_middle_keeps_clear_of_a_long_end() {
+        let mut p = Painter::new();
+        let spec = bar(json!({"style": "frame", "position": "left", "pills": true, "modules": {"left": ["cc"], "center": ["clock"], "right": ["stats", "battery", "keyboard", "bluetooth", "notifications", "network", "sound", "power"]}}));
+        let (_, hits) = draw(&mut p, &spec, &data(), 560, 1);
+        let mut at: Vec<(f32, f32)> = hits.iter().map(|h| (h.0, h.1)).collect();
+        at.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for w in at.windows(2) { assert!(w[0].1 <= w[1].0 + 0.6, "{w:?}"); }
+        // (with room, it's in the very middle)
+        let (_, hits) = draw(&mut p, &spec, &data(), 1400, 1);
+        let c = hits.iter().find(|h| matches!(h.2, Hit::Clock)).unwrap();
+        assert!(((c.0 + c.1) / 2.0 - 700.0).abs() <= 1.0, "{c:?}");
+    }
+    /// a sheet of looks to go over by eye: SHEET=file.png cargo test side_sheet -- --ignored
+    #[test]
+    #[ignore]
+    fn side_sheet() {
+        let mut p = Painter::new();
+        let mods = json!({"left": ["cc", "search", "workspaces", "media"], "center": ["clock"], "right": ["stats", "battery", "keyboard", "bluetooth", "notifications", "network", "sound", "power"]});
+        let looks = [json!({"style": "frame", "position": "left", "outline": "accent", "outlineWidth": 4, "pills": true, "gap": 10}), json!({"style": "frame", "position": "right", "outline": "accent", "outlineWidth": 2, "pills": true}),
+            json!({"style": "solid", "position": "left", "pills": true, "gap": 6}), json!({"style": "island", "position": "left", "pills": false, "gap": 6}), json!({"style": "frame", "position": "left", "outline": "off", "pills": true, "height": 52, "gap": 8}),
+            json!({"style": "frame", "position": "left", "pills": true, "height": 30, "gap": 4})];
+        let (s, h) = (2u32, 860u32);
+        let mut all = tiny_skia::Pixmap::new(looks.len() as u32 * 80 * s, h * s).unwrap();
+        all.fill(Color::from_rgba8(150, 160, 185, 255));
+        for (k, l) in looks.iter().enumerate() {
+            let mut l = l.clone();
+            l["modules"] = mods.clone(); l["workspaces"] = "stars".into(); l["clock"] = json!({"hour12": false});
+            let (px, _) = draw(&mut p, &bar(l), &data(), h - 20, s);
+            all.draw_pixmap((k as u32 * 80 * s + 20) as i32, 20, px.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+        }
+        all.save_png(std::env::var("SHEET").unwrap()).unwrap();
+    }
 }

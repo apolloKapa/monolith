@@ -29,7 +29,10 @@ pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacit
     pub joined: bool,
     /// a music player after the apps (Dock → Player in the dock, #62): None off; Some("") whatever
     /// is playing, else that player's name (Dock → Which player)
-    pub player: Option<String> }
+    pub player: Option<String>,
+    /// the bar's modules in the dock (dock.modules, Dock → Modules): the ones before the apps and
+    /// the ones after them; how big they are (1: made for the dock's size)
+    pub before: Vec<String>, pub after: Vec<String>, pub mod_size: f32 }
 
 impl Spec {
     pub fn load() -> Spec {
@@ -66,6 +69,9 @@ impl Spec {
             glass: d["glass"].as_str() == Some("liquid") && !crate::draw::look().liquid,
             start: match d["start"].as_str() { Some("distro") => Some(false), Some("grid") => Some(true), _ => None },
             player: (d["player"].as_bool() == Some(true)).then(|| crate::widgets::follow_of(&v)),
+            before: crate::barpage::dock_zones(&v).swap_remove(0),
+            after: crate::barpage::dock_zones(&v).swap_remove(1),
+            mod_size: n("moduleSize", 1.0).clamp(0.6, 1.4) as f32,
         }
     }
     /// where a dragged app lands (arranging): its slot, dragged `d` px from slot `f`
@@ -86,6 +92,38 @@ impl Spec {
     pub fn player_len(&self) -> f32 {
         let c = self.cell;
         if self.vert() { PL_GAP + c + 4.0 + self.btn() } else { PL_GAP + c + 10.0 + text_w(c) + 6.0 + 3.0 * self.btn() + 4.0 }
+    }
+    /// it has any of the bar's modules
+    pub fn has_mods(&self) -> bool { !self.before.is_empty() || !self.after.is_empty() }
+    /// one of these kinds is among them
+    pub fn has_mod(&self, kinds: &[&str]) -> bool { self.before.iter().chain(&self.after).any(|m| kinds.contains(&crate::barpage::kind_of(m))) }
+    /// how much bigger than on the bar its modules are drawn: a bar's icon is 18 px on 40, the
+    /// dock's cell sets the size here
+    pub fn mod_k(&self) -> f32 { (self.cell / 42.0 * self.mod_size).clamp(0.5, 3.0) }
+    /// the bar's settings as its modules here are drawn with: as tall as a cell, whatever the bar's
+    /// height (its options, the clock's theme and the rest, are the bar's)
+    pub fn mod_spec(&self) -> crate::island::Spec {
+        let mut sp = crate::island::Spec::load();
+        sp.height = (self.cell / self.mod_k()).round() as u32 + 10;
+        sp.bottom = self.edge == "bottom";
+        sp.side = match self.edge.as_str() { "left" => 1, "right" => 2, _ => 0 };
+        sp
+    }
+    /// the room its modules take before and after the apps (logical), `lens` how long each group is
+    /// itself: a thin line in a gap between them and the apps; `cells`: there's something else on it
+    pub fn mod_room(lens: (f32, f32), cells: bool) -> (f32, f32) {
+        let (b, a) = lens;
+        (if b > 0.0 { b + if cells || a > 0.0 { PL_GAP } else { 0.0 } } else { 0.0 }, if a > 0.0 { a + if cells { PL_GAP } else { 0.0 } } else { 0.0 })
+    }
+    /// the capsule's size with the player `k` of the way in and `mods` px of modules; `n` 0 with
+    /// modules on it: no empty cell
+    pub fn size_all(&self, n: usize, k: f32, mods: f32) -> (u32, u32) {
+        if n == 0 && self.start.is_none() && mods > 0.0 {
+            let pl = if k > 0.0 { self.player_len() * k.min(1.0) } else { 0.0 };
+            return ((16.0 + mods + pl).ceil() as u32, (self.cell + 16.0).ceil() as u32);
+        }
+        let (a, c) = self.size_with(n, k);
+        ((a as f32 + mods).ceil() as u32, c)
     }
     /// the capsule's size with the player `k` of the way in (0 none … 1 whole, as it slides open)
     pub fn size_with(&self, n: usize, k: f32) -> (u32, u32) {
@@ -111,6 +149,17 @@ fn text_w(cell: f32) -> f32 { (cell * 2.4).clamp(96.0, 240.0) }
 /// under the pointer (0 previous, 1 play/pause, 2 next)
 pub struct Player<'a> { pub title: String, pub artist: String, pub playing: bool, pub art: Option<&'a Pixmap>, pub frac: Option<f32>, pub there: bool, pub hover: Option<u8> }
 
+/// the bar's modules as the dock draws them: the settings, what they show, the tray's icons, the
+/// sound's levels; how much room there is for each group just now (on its way to `Spec::mod_room`)
+pub struct Mods<'a> { pub spec: &'a crate::island::Spec, pub data: &'a crate::island::Data, pub tray: &'a [Option<&'a Pixmap>], pub levels: &'a [f32], pub room: (f32, f32), pub settled: bool }
+
+/// how long each group of modules is (logical, 0: nothing of it to show)
+pub fn mod_lens(p: &mut Painter, spec: &Spec, md: &crate::island::Spec, data: &crate::island::Data, tray: &[Option<&Pixmap>]) -> (f32, f32) {
+    let k = spec.mod_k();
+    let mut one = |l: &[String]| (crate::island::dock_zone(p, None, l, 0.0, 0.0, 1.0, spec.vert(), md, data, tray, &[], &mut Vec::new()) * k).ceil();
+    (one(&spec.before), one(&spec.after))
+}
+
 pub fn icon_by_id(id: &str, px: u32) -> Option<Pixmap> { crate::desk::icon_by_id(id, px) }
 
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -119,8 +168,11 @@ fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a)
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edit { pub on: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)> }
 
+/// the dock's colour when it's part of the Frame's frame: the frame's, all but solid
+pub fn joined_card(c: &crate::palette::Colors, spec: &Spec) -> Color { let f = c.frame(); Color::from_rgba(f.red(), f.green(), f.blue(), spec.opacity.clamp(0.98, 1.0)).unwrap_or(f) }
+
 #[allow(clippy::too_many_arguments)]
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32], mo: &mut crate::draw::Motion, t: f32, pl: Option<(&Player, f32)>) -> Vec<(f32, f32, Hit)> {
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32], mo: &mut crate::draw::Motion, t: f32, pl: Option<(&Player, f32)>, md: Option<&Mods>) -> Vec<(f32, f32, Hit)> {
     use crate::draw::{mid as id, OUT_BACK, OUT_CUBIC};
     let moving = crate::draw::anim_speed() > 0.0;
     canvas.fill(0);
@@ -133,7 +185,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let sz = |a: f32, c: f32| if vert { (c, a) } else { (a, c) };
     let r = if spec.radius >= 0.0 { (spec.radius * s).min(wf.min(hf) / 2.0) } else { (wf.min(hf) / 2.0).min(22.0 * s) };
     // (the frame's own fill, as draw_frame has it: its colour as solid as said, whatever the style's panels are)
-    let card = if spec.joined { let f = p.colors.frame(); Color::from_rgba(f.red(), f.green(), f.blue(), spec.opacity.clamp(0.98, 1.0)).unwrap_or(f) } else { alpha(p.colors.card(), spec.opacity) };
+    let card = if spec.joined { joined_card(&p.colors, spec) } else { alpha(p.colors.card(), spec.opacity) };
     let edge = p.colors.hair;
     // (one piece with the frame: the frame's colour, its edge side square, past the edge it meets)
     if spec.joined {
@@ -158,7 +210,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     if !spec.joined { crate::finish::glass_pane(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0)); }
     let cell = spec.cell * s;
     let hi = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
-    let mut x = 8.0 * s;
+    // (the modules before the apps take their room first)
+    let mut x = 8.0 * s + md.map_or(0.0, |m| m.room.0) * s;
     let y = 8.0 * s;
     let slot = cell + spec.spacing * s;
     let target = ed.drag.map(|(f, d)| spec.drop_index(f, d / s, ed.pinned_n));
@@ -266,8 +319,54 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         let (cx, cy) = at(x + cell / 2.0, y + cell / 2.0);
         crate::cc::glyph_f(p, &mut pm, "check", cx / s, cy / s, 26.0 * tail, p.colors.m("on_primary", (0, 0, 0), 1.0), s, true);
         hits.push((x / s, (x + cell) / s, Hit::Done));
+        x += slot;
+    }
+    // (the bar's modules either side: Dock → Modules. Not clicked while the apps are arranged)
+    if let Some(m) = md {
+        let cells = !apps.is_empty() || spec.start.is_some() || ed.on;
+        let end = if cells { x - spec.spacing * s } else { x } + pl.filter(|_| !ed.on).map_or(0.0, |q| spec.player_len() * q.1.min(1.0)) * s;
+        let mut found = Vec::new();
+        modules(p, &mut pm, spec, m, end, cells || pl.is_some(), s, (wf, hf, r), &mut found);
+        if !ed.on { hits.extend(found); }
     }
     hits
+}
+
+/// the bar's modules in the dock: one group ending where the apps start, the other from `end` on,
+/// each with a thin line between it and the apps. On the way to another length (a module come or
+/// gone) nothing of them goes past the capsule's round ends
+#[allow(clippy::too_many_arguments)]
+fn modules(p: &mut Painter, pm: &mut PixmapMut, spec: &Spec, m: &Mods, end: f32, cells: bool, s: f32, (wf, hf, r): (f32, f32, f32), hits: &mut Vec<(f32, f32, Hit)>) {
+    let k = spec.mod_k();
+    let vert = spec.vert();
+    let lens = mod_lens(p, spec, m.spec, m.data, m.tray);
+    let want = Spec::mod_room(lens, cells);
+    let mid = 8.0 * s + spec.cell * s / 2.0;
+    let mut sheet = if m.settled { None } else { Pixmap::new(pm.width(), pm.height()) };
+    let hair = p.colors.hair;
+    let mut draw = |pm: &mut PixmapMut| {
+        let line = |pm: &mut PixmapMut, at: f32| {
+            let (a, c, l, t) = (at - 0.5 * s, 8.0 * s + spec.cell * s * 0.22, s.max(1.0), spec.cell * s * 0.56);
+            if vert { Painter::pill_plain(pm, c, a, t, l, 0.0, hair); } else { Painter::pill_plain(pm, a, c, l, t, 0.0, hair); }
+        };
+        for (list, len, at, gap) in [(&spec.before, lens.0, 8.0 * s + (m.room.0 - want.0) * s, want.0 - lens.0), (&spec.after, lens.1, end + (want.1 - lens.1) * s, want.1 - lens.1)] {
+            if len <= 0.0 { continue; }
+            let mut own = Vec::new();
+            crate::island::dock_zone(p, Some(pm), list, at, mid, s * k, vert, m.spec, m.data, m.tray, m.levels, &mut own);
+            hits.extend(own.into_iter().map(|(a, z, h)| (a * k, z * k, h)));
+            if gap > 0.0 { line(pm, if std::ptr::eq(list, &spec.before) { at + (len + gap / 2.0) * s } else { at - gap / 2.0 * s }); }
+        }
+    };
+    match &mut sheet {
+        None => draw(pm),
+        Some(off) => {
+            draw(&mut off.as_mut());
+            let mut shape = Pixmap::new(off.width(), off.height());
+            if let Some(sh) = &mut shape { Painter::pill(&mut sh.as_mut(), s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), Color::WHITE); }
+            let mask = shape.map(|sh| tiny_skia::Mask::from_pixmap(sh.as_ref(), tiny_skia::MaskType::Alpha));
+            pm.draw_pixmap(0, 0, off.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), mask.as_ref());
+        }
+    }
 }
 
 /// the player (#62) from `x0` along (the end of the last app): a thin line in the gap, the cover
@@ -443,7 +542,7 @@ mod tests {
     fn spec(edge: &str, player: Option<&str>) -> Spec {
         Spec { enabled: true, cell: 56.0, spacing: 4.0, opacity: 1.0, border: true, dots: true, margin: 12, radius: -1.0, running: true, hidden: Vec::new(), exclusive: false,
             show: "always".into(), hide_delay: 400, on_top: false, top: false, edge: edge.into(), scope: "all".into(), own_screen: false, max_apps: 0,
-            icon_look: "normal".into(), icon_tint: None, glass: false, start: None, joined: false, player: player.map(String::from) }
+            icon_look: "normal".into(), icon_tint: None, glass: false, start: None, joined: false, player: player.map(String::from), before: Vec::new(), after: Vec::new(), mod_size: 1.0 }
     }
 
     // (#62: the player adds its length as it opens, none when shut, and the dock is as it was then)
@@ -464,6 +563,29 @@ mod tests {
         assert!(v.player_len() >= v.cell + PL_GAP);
         // (small and big docks: the song's room within its bounds)
         for c in [24.0, 56.0, 128.0] { let w = text_w(c); assert!((96.0..=240.0).contains(&w)); }
+    }
+
+    // (its modules: their own room and a gap to the apps, no gap with nothing to keep apart; without
+    // any the dock is exactly as it was)
+    #[test]
+    fn module_room() {
+        let mut s = spec("bottom", None);
+        assert_eq!(s.size_all(5, 0.0, 0.0), s.size(5));
+        assert_eq!(Spec::mod_room((0.0, 0.0), true), (0.0, 0.0));
+        assert_eq!(Spec::mod_room((40.0, 0.0), true), (40.0 + PL_GAP, 0.0));
+        assert_eq!(Spec::mod_room((40.0, 0.0), false), (40.0, 0.0));
+        assert_eq!(Spec::mod_room((40.0, 30.0), false), (40.0 + PL_GAP, 30.0));
+        let (w, h) = s.size_all(5, 0.0, 54.0);
+        assert_eq!((w, h), (s.size(5).0 + 54, s.size(5).1));
+        assert_eq!(s.size_all(0, 0.0, 60.0).0, 76, "modules alone: no empty cell");
+        // (as tall as a cell whatever its size: the light under the pointer fills it)
+        for c in [24.0, 40.0, 56.0, 96.0, 128.0] {
+            s.cell = c;
+            for z in [0.6, 1.0, 1.4] { s.mod_size = z; let k = s.mod_k(); assert!(k * 18.0 <= c, "an icon fits: {c} {z}"); }
+        }
+        assert!(!s.has_mods());
+        s.after = vec!["power#2".into()];
+        assert!(s.has_mods() && s.has_mod(&["power"]) && !s.has_mod(&["media"]));
     }
 
     #[test]

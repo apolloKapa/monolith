@@ -55,7 +55,10 @@ KEY_NAMES = [
     "Focus the screen up", "Focus the screen down", "Move the window to the screen left",
     "Move the window to the screen right", "Move the window to the screen up",
     "Move the window to the screen down", "Focus first", "Focus last", "Your own actions", "Mouse",
-    "Touchpad",
+    "Touchpad", "Centre the window", "Change how windows are arranged", "Keys on screen: count from zero",
+    "Open a Terminal", "Switch windows, without the pictures", "Task manager", "Wellbeing (screen time)",
+    "Whiteboard over your apps", "Your phone's screen", "Your mango config (config.conf)",
+    "Your sway config", "Your Bedrock config (config.toml)",
 ]
 
 

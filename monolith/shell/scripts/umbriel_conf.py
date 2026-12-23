@@ -285,16 +285,18 @@ def made(mode):
     km = keymap()
     if MODULES and km:
         sys.path.insert(0, MODULES)
-        from umbriel_keys import translate, norm, stock, DEFAULTS
+        from umbriel_keys import translate, norm, stock, stock_keys
         mod_key = str(gen.get("mod_key", "Super"))
-        t = translate(km, m, mode, src)["keybinds"]
-        defaults = {norm(k, mod_key): (k, v) for k, v in DEFAULTS.items()}
+        t = translate(km, m, mode, src)
+        gone = {norm(k, mod_key) for k in t["gone"]}
+        t = t["keybinds"]
+        defaults = stock_keys(mod_key)
         ours = {norm(k, mod_key) for k in t}
         kept = {}
         for k, v in keys.items():
             sig = norm(k, mod_key)
             # (Umbriel's own on a key Monolith uses, or one starting Noctalia: Monolith's goes there)
-            if stock(k, v, defaults, mod_key) and (sig in ours or re.match(r"^spawn\s+noctalia\b", str(v.get("action", "") if isinstance(v, dict) else v))):
+            if stock(k, v, defaults, mod_key) and (sig in ours | gone or re.match(r"^spawn\s+noctalia\b", str(v.get("action", "") if isinstance(v, dict) else v))):
                 continue
             kept[k] = v
         have = {norm(k, mod_key) for k in kept}
@@ -318,6 +320,16 @@ def made(mode):
     # can only be moved with a key held (#64))
     if get(c, "layout.mode") == "stacking" and get(c, "appearance.title_bar.mode") is None:
         put(c, "appearance.title_bar.mode", "on")
+    # ("strip", Monolith's word: a bar as thin as Umbriel makes one, with no title and no buttons,
+    # on every window. A window with no bar of its own is moved by it, without the look of one (#64))
+    if get(c, "appearance.title_bar.mode") == "strip":
+        put(c, "appearance.title_bar.mode", "forced")
+        put(c, "appearance.title_bar.height", 16)
+        put(c, "appearance.title_bar.buttons", [])
+        # (Umbriel has no way to leave the title out, and draws a see-through one black: the title
+        # in the bar's own colour, so nothing of it shows)
+        for k, own in (("", "#292933FF"), ("_unfocused", "#1A1A1FFF")):
+            put(c, "colors.title_bar.text" + k, get(c, "colors.title_bar.background" + k) or own)
     # (workspace switching, as Settings has it)
     ws = mine.get("monolith.ws.style")
     if ws in ("slide", "fade", "off"):

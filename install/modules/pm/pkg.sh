@@ -83,12 +83,12 @@ SH
 # (install.sh): every copy Monolith keeps of them, and the keys mango was given from them
 pm_fix_keys() {
     local f conf="${XDG_CONFIG_HOME:-$HOME/.config}"
-    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl"; do
+    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl" "$conf/bedrock/keymap.kdl"; do
         [ -f "$f" ] && grep -q 'spawn "kitty"' "$f" || continue
         sed -i -e 's/spawn "kitty"/spawn "foot"/' -e 's/Open a Terminal: kitty/Open a Terminal: foot/' "$f"
     done
     # (the volume keys on sndio, OpenBSD's sound: wpctl is PipeWire's, which doesn't run there)
-    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl"; do
+    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl" "$conf/bedrock/keymap.kdl"; do
         [ -f "$f" ] && grep -q 'wpctl set-' "$f" || continue
         sed -i -e 's|"wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"|"sndioctl -q output.mute=!"|' \
             -e 's|"wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"|"sndioctl -q output.level=-0.05"|' \

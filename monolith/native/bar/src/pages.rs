@@ -97,6 +97,17 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             Some(t) if t.is_empty() => "The Pokes preset: a Pokémon beside your system info. It needs a sprite tool (pokemon-colorscripts, krabby or pokeget): till then it shows your distro's logo".into(),
             Some(t) => crate::i18n::trf("The Pokes preset: a Pokémon beside your system info, drawn by {}. Use it on its card below", &[&t]),
         },
+        // (the country said only while the place itself is, or when you picked it)
+        ("General", "Public holidays") => match word(v, "calendar.holidays", "auto").as_str() {
+            "off" => "The calendars don't mark them".into(),
+            "auto" if !place_set(v) => "Marked in the calendars once Location above is set. Or pick a country".into(),
+            "auto" => match crate::holidays::country(v) {
+                Some(cc) if place_shown() => crate::i18n::trf("Marked in the calendars: {}", &[&crate::i18n::tr(crate::holidays::name(cc))]),
+                Some(_) => "Marked in the calendars: those of the country the weather is in".into(),
+                None => "Not known for the country the weather is in: pick one to mark its own".into(),
+            },
+            cc => crate::i18n::trf("Marked in the calendars: {}", &[&crate::i18n::tr(crate::holidays::name(cc))]),
+        },
         ("General", "Internet lookups") => if crate::net::off() { "Off: Monolith itself asks the internet nothing: no weather, city, lyrics, covers, GitHub, wallpaper sites, update checks, translation or downloads. Your browser and apps, and updates you start yourself, aren't touched".into() }
             else { "The weather, your city, lyrics, covers, GitHub, wallpaper sites, update checks, translation and downloads. Off: none of them, for privacy: Monolith itself then asks the internet nothing".into() },
         ("General", "Weather refresh" | "Lyrics from the internet") | ("About", "Check automatically") if crate::net::off() => "Not now: Internet lookups are off (Settings → General)".into(),
@@ -105,7 +116,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("About", "Experimental features") => if on(v, "experimental.enabled", false) { "On: Desktop mode is in Settings → Desktop. Turning this off turns Desktop mode off too".into() } else { "Things still being made, like Desktop mode (a taskbar, a start menu and floating windows)".into() },
         ("Appearance", "Font") => crate::i18n::trf("Used everywhere in the shell{}. + adds fonts from files", &[&(if word(v, "theme.font", "").is_empty() { format!(" ({})", crate::i18n::trf("the style's own, {}", &[&crate::draw::style_value("font").as_str().unwrap_or("JetBrains Mono")])) } else { String::new() })]),
         ("Appearance", "Icons") => { let now = themes_now().icon_theme; crate::i18n::trf("The icon pack apps and the shell use{}. The shell restarts for a moment to load a new one. + adds one from a folder", &[&(if now.is_empty() { String::new() } else { format!(" ({})", crate::i18n::trf("now {}", &[&now])) })]) }
-        ("Appearance", "Cursor") => { let now = themes_now().cursor_theme; crate::i18n::trf("Theme and size, for {} and apps{}. + adds one from a folder", &[&(if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else { "niri" }), &(if now.is_empty() { String::new() } else { format!(" ({})", crate::i18n::trf("now {}", &[&now])) })]) }
+        ("Appearance", "Cursor") => { let now = themes_now().cursor_theme; crate::i18n::trf("Theme and size, for {} and apps{}. + adds one from a folder", &[&crate::prefs::wm_name().unwrap_or("niri"), &(if now.is_empty() { String::new() } else { format!(" ({})", crate::i18n::trf("now {}", &[&now])) })]) }
         ("Animations", "Speed") => { let x = num(v, "theme.animSpeed", 1.0); if (x - 1.0).abs() < 1e-9 { "1 × is normal. Higher is faster, lower is slower".into() } else { crate::i18n::trf("Animations take {} × as long as normal ({})", &[&(times(x)), &(if x > 1.0 { "faster" } else { "slower" })]) } }
         ("Wallpaper", "Pick a wallpaper") => crate::i18n::trf("{} pictures and videos, for every screen", &[&crate::wallpick::list().len()]),
         ("Styles", "Edit colours") => {
@@ -879,6 +890,8 @@ pub fn colour_slot(key: &str) -> Option<(&'static str, bool, bool)> {
         "bar.vis.colour" => Some(("colour:bar.vis.colour", false, false)),
         "bar.vis.colour2" => Some(("colour:bar.vis.colour2", false, false)),
         "bar.powerColour" => Some(("colour:bar.powerColour", false, false)),
+        "gaming.hud.colour" => Some(("colour:gaming.hud.colour", false, false)),
+        "gaming.pad.colour" => Some(("colour:gaming.pad.colour", false, false)),
         // (a second or third power button's own: "bar.powerColour2")
         k if k.strip_prefix("bar.powerColour").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => Some((crate::prefs::intern(&format!("colour:{k}")), false, false)),
         // (a code typed in a box: the picker before it)
@@ -1728,7 +1741,7 @@ pub fn bar_default(v: &Value) -> String {
 /// what's typed to find an app, the hidden ones only
 pub static APPS_FIND: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 pub static APPS_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-fn all_apps() -> Vec<crate::launcher::Entry> {
+pub fn all_apps() -> Vec<crate::launcher::Entry> {
     use std::cell::RefCell;
     thread_local! { static A: RefCell<Option<(std::time::Instant, Vec<crate::launcher::Entry>)>> = const { RefCell::new(None) }; }
     A.with(|a| { let mut a = a.borrow_mut(); if a.as_ref().is_none_or(|x| x.0.elapsed().as_secs() > 20) { *a = Some((std::time::Instant::now(), crate::launcher::apps())); } a.as_ref().map(|x| x.1.clone()).unwrap_or_default() })
@@ -1809,7 +1822,7 @@ fn software_now() -> Software { if !software(|s| std::mem::replace(&mut s.asked,
 pub fn startup_count() -> usize { let sw = software_now(); sw.apps.iter().filter(|a| a.3 && !sw.elsewhere.contains(&a.0)).count() }
 
 /// an app's icon `px` big (from the icon theme, kept)
-fn app_icon(p: &Painter, name: &str, px: u32) -> Option<tiny_skia::Pixmap> {
+pub fn app_icon(p: &Painter, name: &str, px: u32) -> Option<tiny_skia::Pixmap> {
     use std::cell::RefCell;
     thread_local! { static IC: RefCell<Option<crate::icons::Icons>> = const { RefCell::new(None) }; }
     IC.with(|c| { let mut c = c.borrow_mut(); let ic = c.get_or_insert_with(|| crate::icons::Icons::new(&p.colors.text_hex)); if let Some(x) = ic.get(name, px).cloned() { return Some(x); } ic.get("application-x-executable", px).cloned() })
@@ -1838,43 +1851,6 @@ fn bind_pick_in(typed: &str, apps: &[(String, String, String)]) -> Option<String
     if let Some(a) = apps.iter().find(|a| a.1.to_lowercase() == q) { return Some(a.0.clone()); }
     let mut found = apps.iter().filter(|a| a.1.to_lowercase().contains(&q) || a.2.to_lowercase().contains(&q) || a.0.to_lowercase().contains(&q));
     match (found.next(), found.next()) { (Some(a), None) => Some(a.0.clone()), _ => None }
-}
-
-/// under "Add a shortcut": the apps matching what's typed (or all of them), each a row to pick
-fn bind_apps(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
-    let typed = st.rows.iter().position(|r| r.key == "bind-cmd").and_then(|i| st.editing.as_ref().filter(|e| e.0 == i).map(|e| e.1.clone()));
-    let all = crate::prefs::BIND_ALL.load(std::sync::atomic::Ordering::Relaxed);
-    let q = typed.clone().unwrap_or_default().trim().to_lowercase();
-    if !all && q.is_empty() { return 0.0; }
-    let list: Vec<crate::launcher::Entry> = all_apps().into_iter().filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.keywords.to_lowercase().contains(&q) || a.id.to_lowercase().contains(&q)).collect();
-    let picked = crate::prefs::bind_cmd().lock().map(|c| c.clone()).unwrap_or_default();
-    let mut pm = pm;
-    let (_, high, highest, text, sub, accent) = tones(p);
-    if list.is_empty() {
-        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, "No app by that name: what's typed is run as a command", (x + 6.0) * s, (y + 9.0) * s, 11.5 * s, sub, 0); }
-        return 18.0;
-    }
-    let shown = if all { list.len() } else { list.len().min(8) };
-    for (k, a) in list.iter().take(shown).enumerate() {
-        let yy = y + k as f32 * 48.0;
-        let hit = Hit::Set("bind:app", crate::prefs::intern(&a.id));
-        let hov = st.hover.as_ref() == Some(&hit);
-        let on = !picked.is_empty() && app_command(&a.id).as_deref() == Some(picked.as_str());
-        if let Some(pm) = pm.as_deref_mut() {
-            crate::prefs::boxed(pm, x, yy, w, 42.0, 12.0, if hov { highest } else { high }, 0.0, high, s);
-            if let Some(ic) = app_icon(p, &a.icon, (24.0 * s).round() as u32) { pm.draw_pixmap(((x + 14.0) * s).round() as i32, ((yy + 9.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
-            p.text_k(pm, &a.name, (x + 50.0) * s, (yy + 21.0) * s, 13.0 * s, text, if on { 5 } else { 0 });
-            if on { crate::cc::glyph_f(p, pm, "check", x + w - 28.0, yy + 21.0, 18.0, accent, s, false); }
-            else if hov { let pw = p.width("Pick", 11.5 * s) / s; p.text_k(pm, "Pick", (x + w - 14.0 - pw) * s, (yy + 21.0) * s, 11.5 * s, sub, 0); }
-        }
-        hits.push((x, yy, w, 42.0, hit));
-    }
-    let mut h = shown as f32 * 48.0;
-    if list.len() > shown {
-        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &crate::i18n::trf("{} more: type more of the name, or All apps", &[&(list.len() - shown)]), (x + 6.0) * s, (y + h + 7.0) * s, 11.0 * s, sub, 0); }
-        h += 18.0;
-    }
-    (h - 6.0).max(0.0)
 }
 
 /// the apps found (or all of them, or the ones that start), each a row with its icon and its switch
@@ -2089,7 +2065,7 @@ pub fn themes_load(kind: &'static str) {
             let l = list("cursors");
             // (the theme in use: Hyprland's, or niri's config)
             let now = if crate::hypr::here() {
-                std::process::Command::new("sh").arg(dir.join("scripts/hypr_cursor.sh")).arg("read").output().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string()).unwrap_or_default()
+                crate::prefs::hypr_cursor_theme()
             } else {
                 // (niri's config, or mango's: niri_read gives mango's cursor_theme in niri's shape)
                 crate::prefs::niri_read(&["cursor|xcursor-theme".to_string()]).get("cursor|xcursor-theme").and_then(|v| v.as_str().map(|t| t.trim_matches('"').to_string())).unwrap_or_default()
@@ -3391,7 +3367,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         "mini:screens" => return Some(mini_screens(p, pm, x, y, w, s, st, hits)),
         "snd:packs" => return Some(sound_packs(p, pm, x, y, w, s, st, hits)),
         "su:list" => return Some(startup_list(p, pm, x, y, w, s, st, hits)),
-        "bind:apps" => return Some(bind_apps(p, pm, x, y, w, s, st, hits)),
+        "bind:apps" => return Some(crate::keyspage::add_list(p, pm, x, y, w, s, st, hits)),
         "apps:list" => return Some(apps_list(p, pm, x, y, w, s, st, hits)),
         "ff:cards" => return Some(ff_cards(p, pm, x, y, w, s, st, hits)),
         "edit:whole" => return Some(if EDITING.load(std::sync::atomic::Ordering::Relaxed) { edit_whole(p, pm, x, y, w, s, st, hits) } else { 0.0 }),

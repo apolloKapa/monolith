@@ -4,6 +4,15 @@ MONOLITH IS IN BETA AT THE MOMENT!
 
 **Pick your distro. Pick your window manager. Keep your desktop :3**
 
+![The desktop: the bar, widgets and the dock](docs/media/desktop.jpg)
+
+| | |
+|---|---|
+| ![The control center](docs/media/control-center.jpg) | ![The calendar, with public holidays and the weather](docs/media/calendar.jpg) |
+| ![The wallpaper picker](docs/media/wallpapers.jpg) | ![Settings: the modules on the dock](docs/media/dock-modules.jpg) |
+
+![The virtual keyboard, in the Liquid Glass style](docs/media/virtual-keyboard.jpg)
+
 > **What Monolith is:** a desktop shell, one program written from scratch in Rust (`monolith-bar`) that draws the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper itself, straight to Wayland. It runs on top of a compositor: **Bedrock**, its own (the installer's default), or niri, Hyprland, sway, mango, DriftWM or Umbriel.
 >
 > **What it isn't:** the shell itself is **not a window manager** (windows are Bedrock's, niri's, Hyprland's and so on), and it is **not a Quickshell config**. Versions before 7.0.0 (2026) were a Quickshell/QML shell; that was replaced completely, and Monolith now needs neither Quickshell nor Qt. Anything describing it as a Quickshell shell is about the old version.
@@ -91,8 +100,6 @@ Then it:
 
 fastfetch always gets Monolith's look; the config that was there before is kept as `~/.config/fastfetch/config.jsonc.pre-monolith`. The installer also makes kitty show it when it opens: fish gets `~/.config/fish/conf.d/monolith-fastfetch.fish`, bash/zsh a marked block at the end of `~/.bashrc`/`~/.zshrc` (skipped if your shell already runs fastfetch; remove it and updates won't add it back).
 
-ffmpeg can be left out too (Packages → tools): Monolith runs the same without it, except that video wallpapers and WebP, AVIF or GIF pictures show no preview, and files can't be converted to sound or video. It's only started when there's something to make (a picture, or a conversion you asked for), at low priority.
-
 There's no telemetry in the installer or the shell.
 
 ### Install on OpenBSD
@@ -104,7 +111,7 @@ OpenBSD packages niri and mango (not Hyprland), so Monolith runs on those two th
 3. then, as your user: `git clone https://github.com/apolloKapa/monolith ~/monolith && ~/monolith/install.sh`
 
 What's different from Linux:
-- **Packages** come from `pkg_add`. Apps OpenBSD doesn't package (Mission Center, cava, matugen, SongRec, Bluetooth, NetworkManager) are left out and said so. The network menu shows your cards, the Wi-Fi network you're on and your addresses (from `ifconfig`); joining a network is root's there (`doas ifconfig iwm0 join NAME wpakey KEY`, or `/etc/hostname.iwm0`). OpenBSD has no Bluetooth, and no GPU readings for the stats.
+- **Packages** come from `pkg_add`. Apps OpenBSD doesn't package (Mission Center, cava, matugen, SongRec, Bluetooth, NetworkManager) are left out and said so. Screen sharing isn't there either: OpenBSD has no package for the part it needs. The network menu shows your cards, the Wi-Fi network you're on and your addresses (from `ifconfig`); joining a network is root's there (`doas ifconfig iwm0 join NAME wpakey KEY`, or `/etc/hostname.iwm0`). OpenBSD has no Bluetooth, and no GPU readings for the stats.
 - **The shell's program is built on your PC** with the `rust` package (a few minutes): the ready-made build is Linux's.
 - **The lock screen** checks your password with BSD Auth through a small helper, `/usr/local/libexec/monolith-auth` (set-group-ID `auth`, as OpenBSD's own screen lockers are; it only checks the password of the user who runs it).
 - **Services**: D-Bus (`messagebus`), `apmd` (battery, sleep) and `seatd` are turned on with rcctl, and you're added to the `_seatd` group and the `_shutdown` group (for Shut down and Restart in the menus; it allows nothing else). Both count from your next login.
@@ -224,7 +231,7 @@ After editing a niri file, `niri validate` tells you if something's wrong.
 |---|---|
 | Launcher (`Mod+Z` / `Mod+Space`) | your apps (the ones you open most come first, favourites, an optional grid and category tabs), `>` a command in your terminal, `:` emojis, `/` or `~` files, a calculator. The same kind of list: the **clipboard** history (text and pictures), **emojis**, the **power** menu, every **keybind**, every open **window** |
 | Control center (`Mod+D`) | tabs: **Controls** (volume, mic and brightness, tiles for Wi-Fi, Bluetooth, do not disturb, night light, stay awake, airplane mode, power mode, keyboard layout and recording, now playing, lock / suspend / log out / restart / power off), **Overview** (weather, this month, the clipboard, this PC), **Monitor** (CPU, memory, GPU and temperatures, disks, ping), **Gaming**, **Calendar**, **Network**, **Media**, **Wellbeing**, **Tools** |
-| Gaming | game mode: performance power profile, do not disturb, screen kept awake, and optionally the shell stripped down (its animations, blur, transparency, shadows and effects off; on Hyprland, Hyprland's own too), the bar tucked away and a small performance overlay. It survives a shell restart and puts everything back when it's off. Also ending a stuck program, LACT and Steam |
+| Gaming | game mode: performance power profile, do not disturb, screen kept awake, and optionally the shell stripped down (its animations, blur, transparency, shadows and effects off; on Hyprland, Hyprland's own too), and the bar tucked away. It survives a shell restart and puts everything back when it's off. With or without it: a performance overlay (frame rate, CPU, GPU, memory… what you pick, where you drag it) and your keys on screen with keys a second. Also ending a stuck program, LACT and Steam |
 | Calendar | the month, the weather now, by hour and by day |
 | Network (`Mod+N`) | Wi-Fi (connect, forget, passwords), Ethernet, Bluetooth devices (connect, pair, forget) |
 | Media (`Mod+X`) | the player, synced lyrics, an equaliser (EasyEffects), the output, volume and left/right balance |
@@ -484,7 +491,11 @@ Settings works on Umbriel too: Displays (kept as `[output.NAME]` tables), Keyboa
 | `monolith capture-in <seconds> [screen]` | the capture menu after a countdown |
 | `monolith edit-image <file>` / `pin-image <file>` | a picture in the screenshot editor / pinned over the windows |
 | `monolith record-menu` | the capture menu, set to video |
+| `monolith overlay [show\|hide\|move]` | the performance overlay over any game; move: drag it where you want it |
+| `monolith overlay keys [show\|hide\|reset]` | your keys on screen, with keys a second; reset: count from zero |
+| `monolith keyboard [show\|hide]` | the virtual keyboard, for a mouse or a finger |
 | `monolith wallpaper [next]` | the next wallpaper (the playlist's, else a random picture) |
+| `monolith wallpaper set <file>` | that picture or video as the wallpaper (Strata's *Use as wallpaper* does the same) |
 | `monolith profile [name]` | switch to a saved profile (no name: list them) |
 | `monolith widgets [lock]` / `dock` | arrange the desktop's (or lock screen's) widgets / edit the dock |
 | `monolith appimages` / `welcome` | the AppImages window / the welcome tour |
@@ -547,6 +558,14 @@ If you install from a private fork, the update check goes through the GitHub CLI
 - **Wrong monitor layout:** Settings → Displays, or run `monolith install` from inside niri, or edit `~/.config/niri/config/output.kdl`, then `niri validate`.
 - **Lock screen won't accept your password:** check `/etc/pam.d/monolith` exists (the installer adds it). If you're ever stuck, switch to a TTY (Ctrl+Alt+F3), log in, and run `monolith stop`.
 - **Stuck in game mode's power profile after a crash:** turn game mode on and off again (it remembers what to put back), or `powerprofilesctl set balanced`.
+
+## Support
+
+Monolith is free and stays free. If you like it, you can [leave a tip on Ko-fi](https://ko-fi.com/apollokappa). Thank you!
+
+## Contributors
+
+- [@tqe0](https://github.com/tqe0): automatic light mode by day and dark mode by night ([#74](https://github.com/apolloKapa/monolith/pull/74))
 
 ## License
 

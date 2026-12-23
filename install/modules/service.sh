@@ -388,6 +388,29 @@ net_debian_note() {
     fi
 }
 
+# systemd: what keeps this PC online while NetworkManager isn't running (systemd-networkd, iwd, dhcpcd,
+# connman, netctl: how a hand-made Arch often is), a line each; nothing: it's offline, or nobody's
+# known. NetworkManager was started beside them, and its wpa_supplicant took the Wi-Fi card from iwd:
+# the connection dropped in the middle of an install, the Wi-Fi's settings as good as ever
+NET_RUN="${MONOLITH_NET_RUN:-/run/systemd/netif/links}"
+net_systemd_others() {
+    local u dev ix
+    dev="$( { ip route show default; ip -6 route show default; } 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)"
+    [ -n "$dev" ] || return 0
+    while read -r u _; do
+        case "$u" in
+            '') ;;
+            systemd-networkd.service)
+                # (it runs on many systems with nothing to look after: only when this connection is its)
+                ix="$(cat "/sys/class/net/$dev/ifindex" 2>/dev/null)"
+                grep -qs '^ADMIN_STATE=configur' "$NET_RUN/${ix:-none}" && printf '%s\n' systemd-networkd.socket "$u" ;;
+            *) printf '%s\n' "$u" ;;
+        esac
+    done < <(systemctl list-units --plain --no-legend --state=active 'systemd-networkd.service' 'iwd.service' 'dhcpcd.service' 'dhcpcd@*.service' 'connman.service' 'netctl@*.service' 'netctl-auto@*.service' 'wpa_supplicant@*.service' 2>/dev/null)
+}
+# (NetworkManager told to use iwd for Wi-Fi: the two get on)
+net_uses_iwd() { grep -rqsE '^[[:space:]]*wifi\.backend[[:space:]]*=[[:space:]]*iwd' /etc/NetworkManager /usr/lib/NetworkManager /run/NetworkManager; }
+
 # NetworkManager (the network menu's) next to another network service (OpenRC: dhcpcd, or netifrc's
 # net.eth0 and the like; runit: dhcpcd and wpa_supplicant, what a fresh Void is online with) and the
 # two fight over the connection. Looked at on every run, and never started while the other one is
@@ -402,9 +425,33 @@ setup_network_service() {
     case "$init_sys" in
         # (openSUSE set up as a server: wicked)
         systemd) systemctl is-enabled -q wicked.service 2>/dev/null && ! systemctl is-enabled -q NetworkManager.service 2>/dev/null && others="wicked " ;;
+        # (Chimera's own is dhcpcd)
+        dinit) for o in dhcpcd connmand connman; do [ -e "${MONOLITH_DINIT_BOOT:-/etc/dinit.d/boot.d}/$o" ] && others+="$o "; done
+            dinitctl is-started "$nm" >/dev/null 2>&1 && others="" ;;
         openrc) others=$(rc-update show 2>/dev/null | awk '{for (i = 3; i <= NF; i++) if ($i != "|") print $1 "@" $i}' | grep -E '^(dhcpcd|net\.[^l][^@]*|net\.l[^o][^@]*|connman|wpa_supplicant|networking)@' | tr '\n' ' ') ;;
         runit) for o in dhcpcd wpa_supplicant connmand; do [ -e "$on/$o" ] && others+="$o "; done ;;
     esac
+    if [ "$init_sys" = systemd ] && [ -z "$others" ]; then
+        names="$(net_systemd_others | tr '\n' ' ')"; names="${names% }"
+        if ! systemctl is-active -q NetworkManager.service 2>/dev/null; then
+            if [ -n "$names" ]; then
+                o="${names//.service/}"; o="${o//systemd-networkd.socket /}"
+                install_warn "$(T "NetworkManager (the network menu's) isn't switched on: {} keeps you online, and the two would fight over the connection. To switch over: {}. Offline after that? Back again with: {}" \
+                    "${o// /, }" "sudo systemctl disable --now $names && sudo systemctl enable --now NetworkManager" "sudo systemctl disable --now NetworkManager && sudo systemctl enable --now $names")"
+                return 0
+            fi
+        # (both at once, as an earlier install could leave them)
+        elif [ -n "$names" ] && ! { [ "$names" = iwd.service ] && net_uses_iwd; } && [ "${PM_NAME:-}" != apt ]; then
+            o="${names//.service/}"; o="${o//systemd-networkd.socket /}"
+            install_warn "$(T "NetworkManager runs alongside {}: two network services fight over the connection, and it can drop. Take the other one out with: {}. A Wi-Fi set up there is picked again in the network menu." "${o// /, }" "sudo systemctl disable --now $names")"
+        fi
+    fi
+    if [ "$init_sys" = dinit ] && [ -n "$others" ]; then
+        names="${others% }"
+        install_warn "$(T "NetworkManager (the network menu's) isn't switched on: {} keeps you online, and the two would fight over the connection. To switch over: {}. Offline after that? Back again with: {}" \
+            "$names" "sudo dinitctl disable $names && sudo dinitctl enable $nm" "sudo dinitctl disable $nm && sudo dinitctl enable $names")"
+        return 0
+    fi
     if [ -z "$others" ]; then
         enable_system_service "$nm" "$init_sys"
         [ "${PM_NAME:-}" = apt ] && net_debian_note

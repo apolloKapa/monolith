@@ -9,6 +9,11 @@
 //! - `{"cmd": "underscan"}`: HDMI scaling's file read and set again (underscan.rs); each screen's borders
 //! - `{"cmd": "shares"}`: the screens and windows being captured; `{"cmd": "app-shortcuts"}`: the keys
 //!   apps were given (shortcuts.rs; the window that asks about them answers with `app-shortcuts-…`)
+//! - `{"cmd": "fps"}`: how often the window in use draws: `fps`, `ms` and the last frames' times (counted
+//!   only while something asks)
+//! - `{"cmd": "watch-keys", "codes": [30, 272]}`: those keys and mouse buttons alone (the kernel's
+//!   numbers) told as they're pressed and let go, for keys shown on the screen: `{"event": "key",
+//!   "code": 30, "down": true}`. Never while locked; no codes: no more of it
 //! - `{"cmd": "subscribe", "events": ["windows", "workspaces", "outputs", "keyboard_layout", "mode"]}`:
 //!   each family as it is now, then again whenever it changes: `{"event": "windows", "data": […]}`
 //!
@@ -16,7 +21,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithay::reexports::calloop::{generic::Generic, Interest, LoopHandle, Mode as CMode, PostAction};
@@ -28,6 +33,63 @@ pub struct Ipc {
     pub path: Option<String>,
     pub subscribers: Vec<Sub>,
     pub sent: crate::wm::Sent,
+    /// who's told of which keys (watch-keys)
+    pub keys: Vec<(Sub, Vec<u32>)>,
+    pub frames: Frames,
+}
+
+/// the most keys one may ask to be told of: some to show on the screen, never the whole keyboard
+const MAX_KEYS: usize = 32;
+
+/// the pictures the window in use drew lately: which of its surfaces, when
+#[derive(Debug, Default)]
+pub struct Frames {
+    asked: Option<Instant>,
+    /// the window they're of
+    win: Option<u64>,
+    seen: std::collections::VecDeque<(u32, Instant)>,
+}
+
+impl Frames {
+    /// something asked in the last seconds: worth counting
+    pub fn on(&self) -> bool {
+        self.asked.is_some_and(|t| t.elapsed() < Duration::from_secs(4))
+    }
+
+    pub fn drew(&mut self, win: u64, surface: u32, at: Instant) {
+        if self.win != Some(win) {
+            self.win = Some(win);
+            self.seen.clear();
+        }
+        self.seen.push_back((surface, at));
+        while self.seen.len() > 6000 || self.seen.front().is_some_and(|f| at.duration_since(f.1) > Duration::from_secs(2)) {
+            self.seen.pop_front();
+        }
+    }
+
+    /// asked for: the last second's, of the surface that draws most (a game's own; a window can
+    /// have others round it)
+    pub fn say(&mut self, focused: Option<u64>, now: Instant) -> Value {
+        self.asked = Some(now);
+        if focused != self.win {
+            self.win = focused;
+            self.seen.clear();
+        }
+        let mut by: std::collections::HashMap<u32, Vec<Instant>> = Default::default();
+        for (s, t) in &self.seen {
+            if now.duration_since(*t) <= Duration::from_secs(1) {
+                by.entry(*s).or_default().push(*t);
+            }
+        }
+        let Some(v) = by.into_values().max_by_key(|v| v.len()).filter(|v| v.len() > 1) else {
+            return json!({ "fps": 0.0, "ms": 0.0, "times": [] });
+        };
+        let span = v[v.len() - 1].duration_since(v[0]).as_secs_f64();
+        let fps = if span > 0.0 { (v.len() - 1) as f64 / span } else { 0.0 };
+        let times: Vec<f64> = v.windows(2).map(|w| (w[1].duration_since(w[0]).as_secs_f64() * 1e5).round() / 100.0).collect();
+        let last = &times[times.len().saturating_sub(120)..];
+        json!({ "fps": (fps * 10.0).round() / 10.0, "ms": if fps > 0.0 { (1e5 / fps).round() / 100.0 } else { 0.0 }, "times": last })
+    }
 }
 
 impl Ipc {
@@ -49,10 +111,22 @@ impl Ipc {
 }
 
 impl Ipc {
+    /// a key or a mouse button went down or up: told to those who asked for that one
+    pub fn key(&mut self, code: u32, down: bool) {
+        if self.keys.is_empty() {
+            return;
+        }
+        let line = format!("{}\n", json!({ "event": "key", "code": code, "down": down }));
+        self.keys.retain_mut(|(sub, codes)| if codes.contains(&code) { sub.send(line.as_bytes()) } else { true });
+    }
+
     /// the rest of what subscribers' sockets couldn't take before (one that's gone: dropped)
     pub fn flush_waiting(&mut self) {
         if self.subscribers.iter().any(|s| !s.pending.is_empty()) {
             self.subscribers.retain_mut(|s| s.flush());
+        }
+        if self.keys.iter().any(|k| !k.0.pending.is_empty()) {
+            self.keys.retain_mut(|k| k.0.flush());
         }
     }
 }
@@ -197,7 +271,10 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                             let mut chunk = [0u8; 4096];
                             // (the connection closed: its subscription goes with it, not left
                             // holding the socket till an event it wants comes (#557))
-                            let gone = |state: &mut AnvilState<B>| state.wm.ipc.subscribers.retain(|x| x.conn != conn);
+                            let gone = |state: &mut AnvilState<B>| {
+                                state.wm.ipc.subscribers.retain(|x| x.conn != conn);
+                                state.wm.ipc.keys.retain(|x| x.0.conn != conn);
+                            };
                             // (its sending side closed after a whole request: that one still
                             // answered, then the connection let go. It was dropped unread (#56))
                             let mut ended = false;
@@ -259,6 +336,23 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                                         if ok {
                                             state.wm.ipc.subscribers.push(sub);
                                         }
+                                    }
+                                    continue;
+                                }
+                                // (the keys to tell of, in place of the ones before)
+                                if req["cmd"] == "watch-keys" {
+                                    let mut codes: Vec<u32> = req["codes"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()).map(|v| v as u32).collect();
+                                    codes.sort_unstable();
+                                    codes.dedup();
+                                    state.wm.ipc.keys.retain(|x| x.0.conn != conn);
+                                    if codes.len() > MAX_KEYS {
+                                        reply(stream, format!("{}\n", json!({ "err": format!("{MAX_KEYS} keys at most") })).as_bytes());
+                                        continue;
+                                    }
+                                    reply(stream, format!("{}\n", json!({ "ok": codes })).as_bytes());
+                                    if let (false, Ok(c)) = (codes.is_empty(), stream.try_clone()) {
+                                        subscribed = true;
+                                        state.wm.ipc.keys.push((Sub::new(c, Vec::new(), conn), codes));
                                     }
                                     continue;
                                 }
@@ -378,9 +472,13 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
             smithay::input::pointer::CursorImageStatus::Named(i) => i.name(),
             smithay::input::pointer::CursorImageStatus::Surface(_) => "surface",
             smithay::input::pointer::CursorImageStatus::Hidden => "hidden",
-        } })),
+        }, "theme": crate::cursor::in_use().0, "size": crate::cursor::in_use().1, "away": state.extras.pointer_away })),
         // (where the pointer is and what it's on: for a report that its picture is wrong)
         "pointer" => Ok(state.ipc_pointer()),
+        "fps" => {
+            let win = state.wm.focused;
+            Ok(state.wm.ipc.frames.say(win, Instant::now()))
+        }
         "version" => Ok(json!({ "name": "bedrock", "version": env!("CARGO_PKG_VERSION") })),
         "focused-window" => {
             let w = state.ipc_windows();
@@ -484,5 +582,56 @@ pub fn client(args: &[String]) -> i32 {
         if !sub {
             return 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_of_the_window_in_use_and_its_busiest_surface() {
+        let mut f = Frames::default();
+        let t0 = Instant::now();
+        assert!(!f.on());
+        assert_eq!(f.say(Some(1), t0)["fps"], 0.0);
+        assert!(f.on());
+        for i in 0..=144u64 {
+            f.drew(1, 7, t0 + Duration::from_micros(i * 6944));
+            if i % 10 == 0 {
+                f.drew(1, 8, t0 + Duration::from_micros(i * 6944));
+            }
+        }
+        let v = f.say(Some(1), t0 + Duration::from_secs(1));
+        assert!((v["fps"].as_f64().unwrap() - 144.0).abs() < 0.5, "{v}");
+        assert!((v["ms"].as_f64().unwrap() - 6.94).abs() < 0.05, "{v}");
+        assert_eq!(v["times"].as_array().unwrap().len(), 120);
+        // (another window in use: none of the last one's)
+        assert_eq!(f.say(Some(2), t0 + Duration::from_secs(1))["fps"], 0.0);
+        // (nothing drawn for a while: not the old number)
+        f.drew(2, 7, t0);
+        assert_eq!(f.say(Some(2), t0 + Duration::from_secs(3))["fps"], 0.0);
+    }
+
+    #[test]
+    fn only_the_keys_asked_for_are_told() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        a.set_nonblocking(true).unwrap();
+        b.set_nonblocking(true).unwrap();
+        let mut ipc = Ipc::default();
+        ipc.keys.push((Sub::new(a, Vec::new(), 1), vec![30, 272]));
+        ipc.key(31, true);
+        ipc.key(30, true);
+        ipc.key(272, false);
+        let mut buf = [0u8; 512];
+        let n = b.read(&mut buf).unwrap();
+        let said = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert_eq!(said.lines().count(), 2, "{said}");
+        assert!(said.contains("30") && said.contains("272") && !said.contains("31"));
+        // (gone: forgotten)
+        drop(b);
+        ipc.key(30, true);
+        ipc.key(30, false);
+        assert!(ipc.keys.is_empty());
     }
 }

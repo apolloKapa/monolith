@@ -1050,7 +1050,8 @@ impl AnvilState<UdevData> {
         // draws: asked of the 100 % ones, a pointer that only moves in its bigger sizes stood
         // still on a 200 % screen once that rested (#946))
         let cscale = output.current_scale().integer_scale().max(1) as u32;
-        if matches!(&self.cursor_status, CursorImageStatus::Named(icon) if self.backend_data.pointer_image.animated(icon.name(), cscale))
+        if !self.extras.pointer_away
+            && matches!(&self.cursor_status, CursorImageStatus::Named(icon) if self.backend_data.pointer_image.animated(icon.name(), cscale))
             && self.space.output_geometry(output).is_some_and(|g| g.to_f64().contains(self.pointer.current_location()))
         {
             return true;
@@ -1926,6 +1927,12 @@ impl AnvilState<UdevData> {
 
         let start = Instant::now();
 
+        // (another pointer picked in the settings: its pictures from here on)
+        if self.backend_data.pointer_image.stale() {
+            self.backend_data.pointer_image = crate::cursor::Cursor::load();
+            self.backend_data.pointer_images.clear();
+        }
+
         // TODO get scale from the rendersurface when supporting HiDPI
         // (the shape asked for: an app's through cursor-shape, or Bedrock's own resize arrows)
         let shape = match &self.cursor_status {
@@ -1978,6 +1985,8 @@ impl AnvilState<UdevData> {
                 buffer
             });
 
+        // (still for as long as the settings say: not drawn till it moves)
+        let mut away = CursorImageStatus::Hidden;
         let result = render_surface(
             surface,
             &mut renderer,
@@ -1989,7 +1998,7 @@ impl AnvilState<UdevData> {
             hotspot.into(),
             &mut self.backend_data.pointer_element,
             &self.dnd_icon,
-            &mut self.cursor_status,
+            if self.extras.pointer_away { &mut away } else { &mut self.cursor_status },
             self.show_window_preview,
         );
         let mut rest = false;

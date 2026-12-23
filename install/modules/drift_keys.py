@@ -22,7 +22,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hypr_keys import niri_binds, command_of  # noqa: E402
+from hypr_keys import niri_binds, command_of, shipped  # noqa: E402
 
 # DriftWM 0.22's own keybindings (config.reference.toml)
 DEFAULTS = {
@@ -133,7 +133,11 @@ def user_keys(path):
     return {k: v for k, v in keys.items() if isinstance(v, str)}, str(conf.get("mod_key", "super"))
 
 
-def translate(path, monolith, mode, mine=None):
+def translate(path, monolith, mode, mine=None, kept=None, whole=True):
+    """The keybindings as JSON has them.
+
+    kept: a list, given the key (as the keymap has it) of every shortcut that made it: Settings shows
+    only those, and says so when a new one didn't."""
     global MONOLITH
     MONOLITH = monolith
     yours, mod_key = user_keys(mine) if mine else ({}, "super")
@@ -181,11 +185,25 @@ def translate(path, monolith, mode, mine=None):
                 continue
             if d:
                 trigger = d[0]
+        if kept is not None:
+            kept.append(key)
         out[trigger] = got
+        # (Print with Alt is another key to DriftWM: the keyboard's old SysRq. Alt + Print, a screenshot
+        # to draw on, did nothing)
+        if parts[-1].lower() == "print" and "alt" in trigger.lower().split("+"):
+            out[trigger.rsplit("+", 1)[0] + "+Sys_Req"] = got
     env = {}
     if mode == "own":
         env["LAUNCHER"] = monolith + " msg toggle launcher"
-    return {"keybindings": out, "env": env}
+    # (a key Monolith's keymap has, but yours no longer (taken away in Settings): DriftWM's own there
+    # is off too, or the key would go on doing something)
+    gone = []
+    if whole and shipped() and mode == "monolith":
+        ours = translate(shipped(), monolith, mode, mine, None, False)["keybindings"]
+        gone = [k for k in ours if norm(k, mod_key) not in seen]
+        gone = [k for k in gone if norm(k, mod_key) in defaults]
+        out.update({k: "none" for k in gone})
+    return {"keybindings": out, "env": env, "gone": gone}
 
 
 if __name__ == "__main__":

@@ -3,6 +3,8 @@
  "Packages": "Пакеты",
  "Review": "Обзор",
  "Install": "Установка",
+ "There's no other one to pick here": "Здесь больше нечего выбрать",
+ "Enter keeps these and goes back": "Enter сохраняет выбор и возвращает назад",
  "Done": "Готово",
  "Nothing has been changed on this PC.": "На этом компьютере ничего не изменено.",
  "Stay": "Остаться",

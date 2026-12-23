@@ -37,6 +37,7 @@ pub mod ic {
     pub const PASTE: I = &["edit-paste-symbolic"];
     pub const DUPLICATE: I = &["edit-duplicate-symbolic", "document-duplicate-symbolic", "edit-copy-symbolic"];
     pub const PATH: I = &["edit-copy-path-symbolic", "edit-copy-symbolic"];
+    pub const WALLPAPER: I = &["preferences-desktop-wallpaper-symbolic", "image-x-generic-symbolic", "folder-pictures-symbolic"];
     pub const LINK: I = &["insert-link-symbolic", "link-symbolic", "emblem-symbolic-link-symbolic"];
     pub const SEND: I = &["document-send-symbolic", "send-to-symbolic", "mail-send-symbolic"];
     pub const RENAME: I = &["document-edit-symbolic", "edit-rename-symbolic", "edit-symbolic"];
@@ -250,6 +251,7 @@ pub struct Item<'a> {
     /// a tick (false) or a dot (true) in the picture column, and whether it is on
     mark: Option<(bool, bool)>,
     danger: bool,
+    faint: bool,
     on: bool,
     arrow: bool,
     open: bool,
@@ -257,7 +259,7 @@ pub struct Item<'a> {
 
 impl<'a> Item<'a> {
     pub fn new(icons: ic::I, label: &'a str) -> Item<'a> {
-        Item { icons, pic: None, label, keys: String::new(), mark: None, danger: false, on: true, arrow: false, open: false }
+        Item { icons, pic: None, label, keys: String::new(), mark: None, danger: false, faint: false, on: true, arrow: false, open: false }
     }
 
     /// the keys of a command, at the row's right
@@ -268,6 +270,14 @@ impl<'a> Item<'a> {
 
     pub fn pic(mut self, names: Vec<String>) -> Self {
         self.pic = Some(names);
+        self
+    }
+
+    /// a few words at its right, where its keys would be, and its own words dimmed: something that
+    /// isn't here yet, but the row says more when it's pressed
+    pub fn wants(mut self, words: &str) -> Self {
+        self.keys = words.to_string();
+        self.faint = true;
         self
     }
 
@@ -292,7 +302,7 @@ impl<'a> Item<'a> {
         lead(ui, sh);
         let bare = rows(ui, |s| s.bare) && self.mark.is_none();
         let (text, dim, error, r) = (sh.theme.text, sh.theme.dim, sh.theme.error, row_round(&sh.theme));
-        let ink = if self.danger { error } else { text };
+        let ink = if self.danger { error } else if self.faint { dim } else { text };
         let px = (PIC * ui.ctx().pixels_per_point()).round() as u32;
         let tex = match (&self.pic, bare || self.mark.is_some()) {
             (_, true) => None,

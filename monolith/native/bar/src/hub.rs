@@ -68,7 +68,6 @@ fn read() -> Data {
         d.mic = v.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0.0);
         d.mic_muted = v.contains("MUTED");
     }
-    d.profile = profile_get();
     d.layout = if crate::hypr::here() {
         run("hyprctl", &["devices", "-j"]).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
             .and_then(|v| v["keyboards"].as_array()?.iter().find(|k| k["main"].as_bool() == Some(true)).or(v["keyboards"].as_array()?.first()).and_then(|k| k["active_keymap"].as_str().map(String::from)))
@@ -80,6 +79,8 @@ fn read() -> Data {
     d.wifi = crate::bus::wifi_on().or_else(|| run("nmcli", &["-t", "radio", "wifi"]).map(|s| s == "enabled"));
     let adapter = std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false);
     d.bluetooth = if !adapter { None } else { run("bluetoothctl", &["show"]) }.filter(|s| s.contains("Powered:")).map(|s| s.contains("Powered: yes"));
+    // (last: the ones above can take a second each, and this one's picked right here)
+    d.profile = profile_read();
     d
 }
 
@@ -162,18 +163,71 @@ pub fn profile_get() -> String {
     run("powerprofilesctl", &["get"]).unwrap_or_default()
 }
 
-/// the power profile set (on a thread of its own)
+/// the profile last asked for and which asking it was, while it's on its way (None: it's in)
+static ASKED: std::sync::Mutex<(u64, Option<String>)> = std::sync::Mutex::new((0, None));
+
+/// what a reading begun at asking `since` says the profile is: one asked for while (or after) it
+/// was read is the truer. The look a second behind put the old one back for a moment after a
+/// click, and the next click went on from that one
+fn profile_said(read: String, since: u64) -> String {
+    let g = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    match &g.1 { Some(want) => want.clone(), None if g.0 != since => String::new(), None => read }
+}
+
+/// the profile now, for the control center (empty while it can't be told: asked again)
+fn profile_read() -> String {
+    for _ in 0..3 {
+        let since = ASKED.lock().unwrap_or_else(|e| e.into_inner()).0;
+        let said = profile_said(profile_get(), since);
+        if !said.is_empty() { return said; }
+    }
+    String::new()
+}
+
+/// the power profile set (on a thread of its own, one at a time: of clicks in a row the last one
+/// counts). Not taken: said, and what it really is shows again
 pub fn profile_set(profile: String) {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let me = { let mut g = ASKED.lock().unwrap_or_else(|e| e.into_inner()); g.0 += 1; g.1 = Some(profile.clone()); g.0 };
     std::thread::spawn(move || {
-        if let Ok(conn) = zbus::blocking::Connection::system() {
-            for (name, path) in PPD {
-                let Some(p) = ppd_props(&conn, name, path) else { continue };
-                let Ok(iface) = zbus::names::InterfaceName::try_from(name) else { continue };
-                if p.set(iface, "ActiveProfile", zbus::zvariant::Value::from(profile.as_str())).is_ok() { return; }
-            }
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        if ASKED.lock().unwrap_or_else(|e| e.into_inner()).0 != me { return; }
+        let why = profile_put(&profile).err();
+        {
+            let mut g = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+            if g.0 != me { return; }
+            // (a reading under way now is of before)
+            *g = (me + 1, None);
         }
-        let _ = Command::new("powerprofilesctl").args(["set", &profile]).status();
+        if let Some(why) = why {
+            eprintln!("monolith-bar: the power profile wasn't set to {profile}: {why}");
+            crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-error", crate::i18n::tr("The power mode wasn't changed"), &crate::secure::cap(why.to_string(), 160)]).spawn());
+        }
     });
+}
+
+fn profile_put(profile: &str) -> Result<(), String> {
+    let mut why = String::new();
+    match zbus::blocking::Connection::system() {
+        Ok(conn) => for (name, path) in PPD {
+            let Some(p) = ppd_props(&conn, name, path) else { continue };
+            let Ok(iface) = zbus::names::InterfaceName::try_from(name) else { continue };
+            match p.set(iface, "ActiveProfile", zbus::zvariant::Value::from(profile)) {
+                Ok(()) => return Ok(()),
+                // (the first one's answer: the second is the same service's old name)
+                Err(e) => if why.is_empty() { why = e.to_string(); },
+            }
+        },
+        Err(e) => why = e.to_string(),
+    }
+    if crate::launcher::on_path("powerprofilesctl") {
+        match crate::reap::plain_words(&mut Command::new("powerprofilesctl")).args(["set", profile]).output() {
+            Ok(o) if o.status.success() => return Ok(()),
+            Ok(o) => { let e = String::from_utf8_lossy(&o.stderr).trim().to_string(); if !e.is_empty() { why = e.lines().last().unwrap_or("").to_string(); } }
+            Err(e) => why = e.to_string(),
+        }
+    }
+    Err(why)
 }
 
 pub fn blur_rects(w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
@@ -196,6 +250,23 @@ pub fn blur_rects(w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
 
 #[cfg(test)]
 mod tests {
+    /// a reading from before a click never puts the old profile back
+    #[test]
+    fn a_picked_profile_outlives_older_readings() {
+        let put = |g: u64, w: Option<&str>| *super::ASKED.lock().unwrap() = (g, w.map(String::from));
+        put(4, None);
+        assert_eq!(super::profile_said("balanced".into(), 4), "balanced");
+        put(5, Some("power-saver"));
+        assert_eq!(super::profile_said("balanced".into(), 4), "power-saver");
+        assert_eq!(super::profile_said("balanced".into(), 5), "power-saver");
+        // (in: one read before that isn't believed, one after is)
+        put(6, None);
+        assert_eq!(super::profile_said("balanced".into(), 5), "");
+        assert_eq!(super::profile_said("power-saver".into(), 6), "power-saver");
+        put(0, None);
+    }
+
+
     /// the D-Bus reading agrees with powerprofilesctl (where there's a daemon)
     #[test]
     fn profile_matches_cli() {

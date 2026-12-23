@@ -112,7 +112,7 @@ wm_src_tag() {
 wm_src_get() {
     local name="$1" url="$2" to="$3" tag
     if ! tag="$(wm_src_tag "$url")"; then
-        echo "  $name: its releases couldn't be looked up (no connection to ${url%/*}?); nothing built"
+        echo "  $name: its releases couldn't be looked up (${url%/*} didn't answer git); nothing built"
         return 1
     fi
     if [ -n "$tag" ]; then echo "  ($name $tag)"; else echo "  $name: no release found, so its newest source is built, which may be unfinished"; fi

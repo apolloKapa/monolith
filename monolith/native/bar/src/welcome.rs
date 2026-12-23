@@ -30,14 +30,14 @@ use crate::cc::glyph_f;
 use crate::draw::{mid as id, Motion, Painter, OUT_CUBIC};
 use crate::i18n::{tr, trf};
 
-pub const STEPS: usize = 8;
+pub const STEPS: usize = 9;
 /// the chapters, as the rail lists them
-const CHAPTERS: [(&str, &str); STEPS] = [("waving_hand", "Welcome"), ("language", "Language"), ("palette", "Your look"), ("view_carousel", "Your bar"),
+const CHAPTERS: [(&str, &str); STEPS] = [("waving_hand", "Welcome"), ("language", "Language"), ("person_pin", "Profile"), ("palette", "Your look"), ("view_carousel", "Your bar"),
     ("dock_to_bottom", "The dock"), ("tune", "Feel"), ("keyboard", "Keys"), ("check_circle", "Ready")];
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hit { Skip, Back, Next, Dot(usize), Mode(&'static str), Style(String), Wallpaper, Bar(&'static str), DockOn, DockShow(&'static str), Settings, Done,
-    Lang(&'static str), Moves(&'static str), Perf(&'static str) }
+    Lang(&'static str), Starter(&'static str), Moves(&'static str), Perf(&'static str) }
 
 pub const BARS: &[(&str, &str, &str)] = &[("island", "Island", "One pill hanging from the top"), ("fill", "Fill", "A bar along the top edge"),
     ("frame", "Frame", "The bar and a border round the screen"), ("solid", "Solid", "One floating bar"), ("modular", "Modular", "Each section on its own pill")];
@@ -82,6 +82,13 @@ pub struct Tour { pub step: usize, pub keys: Vec<(usize, String)>, pub back: Opt
     pub damage: Option<Vec<(i32, i32, i32, i32)>>,
     /// the pointer on a "how it moves" card since: its little demo plays while it's there
     demo: Option<(&'static str, Instant)>,
+    /// all the settings from before the first starting profile was picked here ("No profile" puts the
+    /// look back), and the profile the last pick was kept as, when it wasn't there before
+    pub before: Option<Value>, pub kept: Option<String>,
+    /// the profiles' pictures at the size they're shown
+    shots: Vec<(&'static str, Pixmap)>,
+    /// the profile the settings were on, and which of the starting ones that is
+    on: Option<(String, &'static str)>,
     /// the bar chapter's preview and style cards are Settings' own (barpage.rs): what they keep
     bar: Option<Box<crate::prefs::Prefs>> }
 
@@ -98,7 +105,7 @@ impl Tour {
         let who = std::env::var("USER").unwrap_or_default();
         let who = { let mut c = who.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() };
         Tour { step: 0, keys, back: None, who, opened: Instant::now(), closing: None, intro: None, turn: None, done_at: None, entered: Instant::now() - std::time::Duration::from_secs(5),
-            mo: Motion::default(), was_moving: false, bg: None, wall: None, out_layer: None, sig: None, last_hits: Vec::new(), skip: false, damage: None, demo: None, bar: None }
+            mo: Motion::default(), was_moving: false, bg: None, wall: None, out_layer: None, sig: None, last_hits: Vec::new(), skip: false, damage: None, demo: None, before: None, kept: None, shots: Vec::new(), on: None, bar: None }
     }
     /// the intro plays (from the first page, with animations on)
     pub fn play_intro(&mut self) { if crate::draw::anim_speed() > 0.0 { self.intro = Some(Instant::now()); self.step = 0; self.entered = Instant::now(); } }
@@ -115,6 +122,8 @@ impl Tour {
         self.demo = None;
         if step == STEPS - 1 { self.done_at = Some(Instant::now()); }
     }
+    /// what's behind changed (another look, another wallpaper): drawn anew
+    pub fn relook(&mut self, back: Option<Pixmap>) { self.back = back; self.bg = None; self.wall = None; self.sig = None; self.out_layer = None; }
     pub fn close(&mut self) { if self.closing.is_none() { self.closing = Some(Instant::now()); } }
     /// gone once it's faded out
     pub fn gone(&self) -> bool { self.closing.is_some_and(|c| c.elapsed().as_secs_f32() * 1000.0 >= ms(420.0)) || (self.closing.is_some() && crate::draw::anim_speed() <= 0.0) }
@@ -199,8 +208,8 @@ fn build_bg(p: &Painter, wall: Option<&[u8]>, w: u32, h: u32) -> Vec<u8> {
     let su = [surface.red() as f32, surface.green() as f32, surface.blue() as f32];
     let ac = [acc.red() as f32, acc.green() as f32, acc.blue() as f32];
     let te = [ter.red() as f32, ter.green() as f32, ter.blue() as f32];
-    // (BGRA in the buffer: blue first)
-    let (su, ac, te) = ([su[2], su[1], su[0]], [ac[2], ac[1], ac[0]], [te[2], te[1], te[0]]);
+    // (the shell's colours are kept blue first, as the buffer is (draw::c): turned round once more,
+    // a teal desktop had an olive backdrop)
     let (hx, hy, hrx, hry) = (wf * 0.5, hf * 1.04, wf * 0.78, hf * 0.5);
     let (tx, ty, tr_) = (wf * 0.1, hf * 0.05, wf * 0.42);
     // (no light of the accent in it: the welcome is flat, no glows)
@@ -455,8 +464,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, t: &mut
     // (the intro in it too: its last frame keeps no places to click, and the first after it,
     // nothing else having moved, was the same picture, never drawn: Begin, the language and Skip
     // didn't answer a click at all)
-    let sig = format!("{key}|{}|{:?}|{:?}|{}|{}|{}|{sheen_on}|{finale}|{intro}", t.step, hover, crate::settings::stamp(), crate::i18n::lang(), crate::pages::pictures_gen(),
-        if t.step == 3 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) } else { 0 });
+    let sig = format!("{key}|{}|{}|{:?}|{:?}|{}|{}|{}|{sheen_on}|{finale}|{intro}", p.font_stamp(), t.step, hover, crate::settings::stamp(), crate::i18n::lang(), crate::pages::pictures_gen(),
+        if t.step == 4 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) } else { 0 });
     let anim = intro || fade < 1.0 || t.closing.is_some() || t.turn.is_some() || t.was_moving || sheen_on || finale || t.demo.is_some()
         || since(Some(t.entered), 900.0) < 1.0 || crate::finish::lava_on()
         // (a font for some of its letters still being read: drawn again when it's there)
@@ -811,7 +820,66 @@ fn chapter(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usiz
             }
         }
         2 => {
-            let y = head(p, pm, c, g, 2, "Your look", "A style changes everything at once: shapes, colours, motion. The colours can come from your wallpaper.", ent, s);
+            // a whole look to start from, or none
+            let y = head(p, pm, c, g, 2, "Start from a profile", "A whole look in one go: the bar, the dock, the widgets, colours and motion. Pick one and it's on. The next steps change it as you like.", ent, s);
+            let list: Vec<(&'static str, &str, &str, Option<&'static crate::profiles::starter::Starter>)> = std::iter::once(("", "No profile", "Monolith as it comes, to make your own", None))
+                .chain(crate::profiles::starter::ALL.iter().map(|x| (x.id, x.name, x.about, Some(x)))).collect();
+            // (asked again only when the profile you're on changed: it reads the profiles)
+            let named = v["profile"]["current"].as_str().unwrap_or("");
+            if t.on.as_ref().is_none_or(|o| o.0 != named) { t.on = Some((named.into(), crate::profiles::starter::on(v).unwrap_or(""))); }
+            let cur = t.on.as_ref().map_or("", |o| o.1);
+            let cols = if g.sw > 620.0 { 3 } else { 2 };
+            let rows = list.len().div_ceil(cols);
+            let gap = 14.0;
+            // (as big as fits both ways, the picture's shape kept: its name and a line or two under it)
+            let words = if (foot_top - y) / rows as f32 > 190.0 { 62.0 } else { 34.0 };
+            let ch = (foot_top - y - gap * (rows as f32 - 1.0)) / rows as f32;
+            let cw = ((g.sw - gap * (cols as f32 - 1.0)) / cols as f32).min((ch - words - 12.0).max(40.0) * 16.0 / 9.0 + 12.0);
+            let ph = (cw - 12.0) * 9.0 / 16.0;
+            let ch = ph + 12.0 + words;
+            let r = crate::draw::theme_corner(56.0, 0.0);
+            let (iw, ih) = (((cw - 12.0) * s).round() as u32, (ph * s).round() as u32);
+            for (k, (pid, name, about, st)) in list.into_iter().enumerate() {
+                let (col, row) = (k % cols, k / cols);
+                let a = rise(ent, 3 + k);
+                let (x, y0) = (g.sx + col as f32 * (cw + gap), y + row as f32 * (ch + gap));
+                let yy = y0 + lift(a);
+                let h = Hit::Starter(pid);
+                let hk = ease!("welh starter", k, hov(&h) as u8 as f32, 150.0);
+                let ok = ease!("welo starter", k, (cur == pid) as u8 as f32, 240.0);
+                tile(pm, x, yy, cw, ch, r, ok, hk, c, a, s);
+                let pr = (r - 6.0).max(if crate::draw::look().square { 0.0 } else { 4.0 });
+                match st {
+                    Some(st) => {
+                        if !t.shots.iter().any(|q| q.0 == pid && q.1.width() == iw && q.1.height() == ih) {
+                            t.shots.retain(|q| q.0 != pid);
+                            if let (Some(pic), Some(mut to)) = (crate::wall::jpeg_whole(st.picture), Pixmap::new(iw.max(1), ih.max(1))) {
+                                to.draw_pixmap(0, 0, pic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, Transform::from_scale(iw as f32 / pic.width() as f32, ih as f32 / pic.height() as f32), None);
+                                // (the screen's own order of the colours: blue first)
+                                for px in to.data_mut().chunks_exact_mut(4) { px.swap(0, 2); }
+                                t.shots.push((pid, to));
+                            }
+                        }
+                        if let Some(q) = t.shots.iter().find(|q| q.0 == pid) { crate::profshot::stamp_on(pm, &q.1, ((x + 6.0) * s).round(), ((yy + 6.0) * s).round(), pr * s, a); }
+                    }
+                    None => {
+                        Painter::pill(pm, (x + 6.0) * s, (yy + 6.0) * s, (cw - 12.0) * s, ph * s, pr * s, alpha(c.acc_soft, a * 0.6));
+                        glyph_f(p, pm, "desktop_windows", x + cw / 2.0, yy + 6.0 + ph / 2.0, (ph * 0.34).min(48.0), alpha(c.accent, a), s, false);
+                    }
+                }
+                let tw = cw - 24.0 - 22.0 * ok;
+                let nm = elided(p, name, 14.0 * s, tw * s, 5);
+                p.text_k(pm, &nm, (x + 12.0) * s, (yy + ph + 23.0) * s, 14.0 * s, alpha(c.text, a), 5);
+                if words > 40.0 {
+                    let mut ly = yy + ph + 42.0;
+                    for l in wrap(p, about, 12.0 * s, (cw - 24.0) * s, 0).into_iter().take(2) { p.text_k(pm, &l, (x + 12.0) * s, ly * s, 12.0 * s, alpha(c.sub, a), 0); ly += 16.0; }
+                }
+                if ok > 0.01 { glyph_f(p, pm, "check_circle", x + cw - 22.0, yy + ph + 23.0, 18.0 * (0.6 + 0.4 * out_back(ok)), alpha(c.accent, ok * a), s, true); }
+                hits.push((x, y0, cw, ch, h));
+            }
+        }
+        3 => {
+            let y = head(p, pm, c, g, 3, "Your look", "A style changes everything at once: shapes, colours, motion. The colours can come from your wallpaper.", ent, s);
             // dark or light, and a wallpaper
             let a = rise(ent, 3);
             let yy = y + lift(a);
@@ -865,9 +933,9 @@ fn chapter(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usiz
                 hits.push((x, yy, cw, ch, h));
             }
         }
-        3 => {
+        4 => {
             // your real bar on a little screen, and the five styles: Settings' own parts
-            let y = head(p, pm, c, g, 3, "Your bar", "Five ways to wear it. This is your real bar, as it looks right now.", ent, s);
+            let y = head(p, pm, c, g, 4, "Your bar", "Five ways to wear it. This is your real bar, as it looks right now.", ent, s);
             let a = rise(ent, 3);
             let st = t.bar.get_or_insert_with(|| Box::new(crate::prefs::Prefs::new("bar")));
             st.v = v.clone();
@@ -892,8 +960,8 @@ fn chapter(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usiz
             }
             for h in their { if let crate::prefs::Hit::Set("bar.style", b) = h.4 { hits.push((h.0, h.1, h.2, h.3, Hit::Bar(b))); } }
         }
-        4 => {
-            let y = head(p, pm, c, g, 4, "The dock", "Your apps along the bottom. Hold an app (or the dock) for a moment to move apps, add or remove them.", ent, s);
+        5 => {
+            let y = head(p, pm, c, g, 5, "The dock", "Your apps along the bottom. Hold an app (or the dock) for a moment to move apps, add or remove them.", ent, s);
             let a = rise(ent, 3);
             let on = get("dock.enabled").as_bool() != Some(false);
             let ok = ease!("weldock", 0, on as u8 as f32, 240.0);
@@ -933,8 +1001,8 @@ fn chapter(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usiz
                 if on { hits.push((x, gy + row as f32 * (ch + gap), cw, ch, h)); }
             }
         }
-        5 => {
-            let y = head(p, pm, c, g, 5, "Feel", "How Monolith moves, and how much it asks of your PC. Both are presets: Settings has every detail.", ent, s);
+        6 => {
+            let y = head(p, pm, c, g, 6, "Feel", "How Monolith moves, and how much it asks of your PC. Both are presets: Settings has every detail.", ent, s);
             // the presets picked now, from the settings they set
             let th = &v["theme"];
             let mv = if th["a11y"]["motion"].as_bool() == Some(true) { "calm" } else if th["animIntensity"].as_f64().unwrap_or(1.0) >= 0.75 { "lively" } else { "gentle" };
@@ -989,9 +1057,9 @@ fn chapter(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usiz
                 yy += if cols == 3 { ch + 22.0 } else { 3.0 * (ch + 8.0) + 14.0 };
             }
         }
-        6 => {
-            let comp = if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else if crate::drift::here() { "DriftWM" } else if crate::umbriel::here() { "Umbriel" } else if crate::sway::here() { "sway" } else { "niri" };
-            let y = head(p, pm, c, g, 6, "Keys", &trf("The keys worth knowing (yours, from {}'s config), and a few things to try.", &[&comp]), ent, s);
+        7 => {
+            let comp = crate::prefs::wm_name().unwrap_or("niri");
+            let y = head(p, pm, c, g, 7, "Keys", &trf("The keys worth knowing (yours, from {}'s config), and a few things to try.", &[&comp]), ent, s);
             let cols = if g.sw > 820.0 { 2 } else { 1 };
             let gap = 28.0;
             let cw = (g.sw - gap * (cols as f32 - 1.0)) / cols as f32;
@@ -1200,9 +1268,13 @@ mod test {
     /// portrait), in English and in Japanese, without a panic; nothing outside the screen to click
     #[test]
     fn pages_draw_at_every_size() {
+        // (side by side: each waits for what eases on every page)
+        std::thread::scope(|sc| for size in [(1280u32, 720u32), (1366, 768), (1920, 1080), (2560, 1440), (3440, 1440), (1080, 1920), (800, 600)] { sc.spawn(move || pages_at(size)); });
+    }
+    fn pages_at((w, h): (u32, u32)) {
         let mut p = Painter::new();
         let v = crate::prefs::load();
-        for (w, h) in [(1280u32, 720u32), (1366, 768), (1920, 1080), (2560, 1440), (3440, 1440), (1080, 1920), (800, 600)] {
+        {
             let mut t = Tour::new();
             // (open 12 s: between the first page's sheens, which move)
             t.opened = Instant::now() - std::time::Duration::from_secs(12);
@@ -1218,7 +1290,7 @@ mod test {
                 // (a frame with nothing changed and nothing moving isn't drawn again)
                 // (once what eases has come to rest: the rail sliding in, the dots)
                 let at = Instant::now();
-                while !t.skip && at.elapsed().as_millis() < 2500 { let _ = paint(&mut p, &mut canvas, w, h, 1.0, &mut t, &v, None); }
+                while !t.skip && at.elapsed().as_millis() < 2500 { std::thread::sleep(std::time::Duration::from_millis(8)); let _ = paint(&mut p, &mut canvas, w, h, 1.0, &mut t, &v, None); }
                 // (a test has no thread finding fonts for letters its font lacks: drawn while it waits)
                 assert!(t.skip || p.waiting(), "{w}x{h} page {step}: still drawn with nothing changed");
             }

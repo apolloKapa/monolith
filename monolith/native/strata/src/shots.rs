@@ -270,6 +270,108 @@ fn convert_menus() {
     }
 }
 
+/// "Use as wallpaper" (#81) with a stand-in for Monolith's command, and RAR without its program,
+/// then with it (#82)
+#[test]
+#[ignore]
+fn wallpaper_and_rar() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let program = |p: &Path, text: &str| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let bin = std::env::var("PATH").unwrap().split(':').map(PathBuf::from).find(|p| p.ends_with("fake")).expect("the scratch folder's own programs");
+    let _ = std::fs::remove_file(bin.join("rar"));
+    assert!(!crate::rar::here(), "this needs a PATH without rar");
+    // (what it was asked, a NUL after each word; how it answers is read from a file)
+    program(&home.join(".local/bin/monolith"), "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$HOME/asked\"\n. \"$HOME/answer\"\n"); // (not words)
+    let answer = |t: &str| std::fs::write(home.join("answer"), t).unwrap();
+    let pics = home.join("Wallpapers");
+    std::fs::create_dir_all(&pics).unwrap();
+    let names = ["-rf plain.jpg", "it's \"mine\" $(touch ruined).jpg", "two\nlines.jpg"];
+    for n in names {
+        std::fs::copy(home.join("Pictures/photo-1.jpg"), pics.join(n)).unwrap();
+    }
+    std::fs::copy(home.join("Videos/holiday.mp4"), pics.join("film.mp4")).unwrap();
+    std::fs::write(pics.join("notes.txt"), "words").unwrap();
+    let mut b = Bench::new(1040.0, 1000.0, &out);
+    b.wait(200);
+    b.settled();
+    b.go(&pics);
+    b.wait(400);
+    let menu_for = |b: &mut Bench, name: &str, shot: &str| {
+        b.close_menus();
+        let at = b.at(name);
+        b.right_click(at);
+        b.wait(300);
+        if !shot.is_empty() {
+            b.shot(shot);
+        }
+    };
+    // (as soon as it's said: a toast goes again by itself)
+    let used = |b: &mut Bench| {
+        b.app(|a| a.sh.toast = None);
+        b.h.get_by_label("Use as wallpaper").click();
+        b.until("Monolith answered", |a| a.sh.toast.is_some());
+        b.app(|a| a.sh.toast.as_ref().map(|t| (t.text.clone(), t.error))).unwrap()
+    };
+    answer("echo ok");
+    // (each name whole, as one word)
+    for (k, n) in names.iter().chain(&["film.mp4"]).enumerate() {
+        let _ = std::fs::remove_file(home.join("asked"));
+        menu_for(&mut b, n, if k == 0 { "w1-menu" } else { "" });
+        let said = used(&mut b);
+        let asked = std::fs::read_to_string(home.join("asked")).unwrap();
+        assert_eq!(asked, format!("wallpaper\0set\0--\0{}\0", pics.join(n).display()));
+        assert_eq!(said, (format!("“{n}” is your wallpaper now"), false));
+        if k == 0 {
+            b.shot("w2-done");
+        }
+    }
+    assert!(!home.join("ruined").exists() && !pics.join("ruined").exists());
+    // (the shell isn't there, a file it refuses, an older Monolith)
+    for (says, want) in [("exit 3", "Monolith didn't answer"), ("echo 'too large' >&2; exit 1", "Couldn't use it as wallpaper: too large"), ("exit 0", "update it")] {
+        answer(says);
+        menu_for(&mut b, "film.mp4", "");
+        let t = used(&mut b);
+        assert!(t.1 && t.0.contains(want), "{t:?}");
+        if says == "exit 3" {
+            b.shot("w3-no-answer");
+        }
+    }
+    // not for a text, nor without Monolith
+    menu_for(&mut b, "notes.txt", "");
+    assert!(b.h.query_by_label("Use as wallpaper").is_none());
+    b.h.get_by_label("Compress to").hover();
+    b.wait(500);
+    b.shot("r1-menu");
+    b.h.get_by_label("RAR").click();
+    b.wait(600);
+    b.shot("r2-dialog");
+    assert!(b.app(|a| matches!(a.dialog, Some(Dialog::Rar))));
+    // installed while that is open
+    program(&bin.join("rar"), "#!/bin/sh\n"); // (not words)
+    b.wait(1500);
+    b.shot("r3-here-now");
+    b.h.get_by_label("Close").click();
+    b.wait(400);
+    menu_for(&mut b, "notes.txt", "");
+    b.h.get_by_label("Compress to").hover();
+    b.wait(500);
+    b.shot("r4-menu");
+    b.h.get_by_label("RAR").click();
+    b.wait(500);
+    assert!(b.app(|a| a.dialog.is_none()), "RAR is made now, nothing asked");
+    std::fs::remove_file(bin.join("rar")).unwrap();
+    b.key(Modifiers::NONE, Key::Escape);
+    // (Monolith's settings gone: it isn't on this computer, whatever is called monolith)
+    std::fs::remove_file(util::monolith_settings()).unwrap();
+    menu_for(&mut b, "film.mp4", "w4-no-monolith");
+    assert!(b.h.query_by_label("Use as wallpaper").is_none());
+}
+
 /// icons in the theme's colour: none, folders, every icon; and the setting
 #[test]
 #[ignore]
@@ -2940,4 +3042,99 @@ fn film() {
     b.h.key_press(Key::Escape);
     reel(&mut b, "dialog-off", 10);
     let _ = std::fs::remove_dir_all(&work);
+}
+
+/// a button on the top bar never moves the window, the empty bar dragged does; and an app chosen
+/// for a file is the one a double-click opens it with from then on
+#[test]
+#[ignore]
+fn arrows_and_chosen_apps() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let moves = |b: &Bench| b.h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
+    let mut b = Bench::new_dt(1000.0, 680.0, &out, 0.016);
+    b.wait(100);
+    b.go(&home.join("Pictures"));
+    b.go(&home.join("Documents"));
+    // each arrow, pressed, held for a second and moved a little: gone to, the window left alone
+    for (name, to) in [("Back", "Pictures"), ("Forward", "Documents"), ("Up a folder", "")] {
+        let at = b.h.get_by_label_contains(name).rect().center();
+        b.h.event(Event::PointerMoved(at));
+        b.wait(60);
+        for pressed in [true, false] {
+            b.h.event_modifiers(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }, Modifiers::NONE);
+            for _ in 0..12 {
+                b.h.step();
+                assert!(!moves(&b), "{name} moved the window");
+            }
+        }
+        b.settled();
+        let here = b.app(|a| a.tabs[0].panes[0].place.dir().unwrap().to_path_buf());
+        assert_eq!(here, home.join(to), "{name}");
+    }
+    // (an arrow dragged far off: still not the window)
+    let drag = |b: &mut Bench, from: Pos2| {
+        let mut moved = 0;
+        b.h.event(Event::PointerMoved(from));
+        b.wait(60);
+        b.h.event_modifiers(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }, Modifiers::NONE);
+        b.h.step();
+        assert!(!moves(b), "pressed only");
+        for k in 1..=20 {
+            b.h.event(Event::PointerMoved(from + vec2(4.0 * k as f32, 0.0)));
+            b.h.step();
+            moved += moves(b) as i32;
+        }
+        b.h.event_modifiers(Event::PointerButton { pos: from + vec2(80.0, 0.0), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }, Modifiers::NONE);
+        b.wait(60);
+        moved
+    };
+    let back = b.h.get_by_label_contains("Back").rect().center();
+    assert_eq!(drag(&mut b, back), 0, "dragged from an arrow");
+    // the bar itself, in its margin and in the empty part of the path: moved, once
+    assert_eq!(drag(&mut b, pos2(back.x, 3.0)), 1, "the bar's margin");
+    assert_eq!(drag(&mut b, pos2(700.0, back.y)), 1, "the path's empty part");
+
+    // ---- the app chosen for a file
+    let ran = home.join("ran");
+    let run = home.join("fake-open.sh");
+    std::fs::write(&run, format!("#!/bin/sh\necho \"$1\" >> '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let apps = home.join(".local/share/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(apps.join("fake-open.desktop"), format!("[Desktop Entry]\nType=Application\nName=Fake opener\nExec={} %f\n", run.display())).unwrap();
+    let docs = home.join("Documents");
+    std::fs::write(docs.join("thing.qqz"), [1u8, 0, 2]).unwrap();
+    std::fs::copy(home.join("Downloads/papers.zip"), docs.join("letter.docx")).unwrap();
+    b.go(&docs);
+    b.wait(2500);
+    let read = || std::fs::read_to_string(&ran).unwrap_or_default();
+    let entry = |n: &str| crate::dir::entry_of(&docs.join(n)).unwrap();
+    // no app for it: asked, and what is chosen is kept
+    b.act(Action::Open((0, 0), vec![entry("thing.qqz")]));
+    b.wait(100);
+    assert!(b.app(|a| matches!(&a.dialog, Some(Dialog::OpenWith { always: true, none: true, .. }))), "asked which app");
+    b.shot("o01-asked");
+    let pick = |b: &mut Bench| {
+        b.h.event(Event::Text("fake op".into()));
+        b.wait(100);
+        b.shot("o03-found");
+        b.h.get_by_label_contains("Fake opener").click();
+        b.wait(600);
+    };
+    pick(&mut b);
+    assert_eq!(read().lines().count(), 1, "opened: {}", read());
+    b.act(Action::Open((0, 0), vec![entry("thing.qqz")]));
+    b.wait(600);
+    assert!(b.app(|a| a.dialog.is_none()), "not asked again");
+    assert_eq!(read().lines().count(), 2, "opened with the app chosen: {}", read());
+    // a type xdg-open has another name for (a zip to it): the choice is found all the same
+    b.act(Action::OpenWithAsk(vec![docs.join("letter.docx")], entry("letter.docx").mime));
+    b.wait(100);
+    b.shot("o02-another-app");
+    pick(&mut b);
+    b.act(Action::Open((0, 0), vec![entry("letter.docx")]));
+    b.wait(600);
+    assert_eq!(read().lines().filter(|l| l.ends_with("letter.docx")).count(), 2, "{}", read());
+    let list = std::fs::read_to_string(home.join(".config/mimeapps.list")).unwrap();
+    assert!(list.contains("wordprocessingml.document=fake-open.desktop") && list.contains("application/octet-stream=fake-open.desktop"), "{list}");
 }

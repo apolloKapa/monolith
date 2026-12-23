@@ -16,7 +16,7 @@ pub const MODS: &[(&str, &str, &str)] = &[("cc", "Control center", "page_info"),
     ("tray", "Tray", "apps"), ("stats", "System stats", "memory"), ("notifications", "Notifications", "notifications"), ("network", "Network", "wifi"), ("sound", "Sound", "volume_up"),
     ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("gaming", "Game mode", "sports_esports"), ("power", "Power", "power_settings_new"),
     ("updates", "Monolith updates", "upgrade"), ("bluetooth", "Bluetooth", "bluetooth"), ("visualizer", "Visualizer", "graphic_eq"), ("nightlight", "Night light", "nightlight"),
-    ("awake", "Stay awake", "coffee"), ("shuffle", "Shuffle wallpaper", "shuffle"), ("start", "Start menu", "grid_view"), ("taskbar", "Taskbar apps", "apps")];
+    ("awake", "Stay awake", "coffee"), ("osk", "Virtual keyboard", "keyboard_hide"), ("shuffle", "Shuffle wallpaper", "shuffle"), ("start", "Start menu", "grid_view"), ("taskbar", "Taskbar apps", "apps")];
 
 const ZONES: [&str; 8] = ["outLeft", "left", "leftMid", "center", "midRight", "right", "outRight", "free"];
 
@@ -55,6 +55,13 @@ fn ws_tile_spec(bar: &mut Value, tile: &'static str) {
     let (st, labels) = ws_tile_parts(tile);
     bar["workspaces"] = st.into();
     if let Some(l) = labels { if !(l == "letters" && bar["ws"]["labels"] == "small") { bar["ws"]["labels"] = l.into(); } }
+}
+
+/// the dock's modules as set (dock.modules): the ones before its apps, the ones after them. Its apps
+/// are the dock itself: no second taskbar in it
+pub fn dock_zones(v: &Value) -> Vec<Vec<String>> {
+    let m = &v["dock"]["modules"];
+    ["before", "after"].map(|k| m[k].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| !DOCK_NOT.contains(&kind_of(x)) && MODS.iter().any(|q| q.0 == kind_of(x))).map(String::from).collect()).into()
 }
 
 /// (a power button's tab says which one too: "power#2")
@@ -402,6 +409,7 @@ fn layout(p: &mut Painter, v: &Value, w: f32, s: f32) -> (Vec<ZBox>, f32) {
 /// the modules of a zone as the editor lists them (8: the ones not on the bar)
 fn zone_list(v: &Value, zi: usize) -> Vec<String> {
     // (the menus on the screen's edges: 40 and on, edgepage.rs)
+    if zi >= crate::hudpage::ON { return crate::hudpage::list(v, zi); }
     if zi >= 40 { return crate::edgepage::list(v, zi); }
     // (the desktop's menu: 20 its tiles, 21 its rows, 28 what's not in it, and always a line to add)
     if zi >= 30 {
@@ -416,6 +424,7 @@ fn zone_list(v: &Value, zi: usize) -> Vec<String> {
             u
         } };
     }
+    if zi >= 10 { let z = dock_zones(v); return if zi < D_ALL { z[zi - 10].clone() } else { dock_pool(&z) }; }
     let z = zones(v);
     if zi < 8 { return z[zi].clone(); }
     pool(&z)
@@ -443,13 +452,17 @@ pub fn zone_over(st: &Prefs) -> Option<usize> { st.zdrag.as_ref().filter(|d| d.m
 pub fn zone_release(st: &mut Prefs) -> crate::prefs::Do {
     use crate::prefs::Do;
     let Some(d) = st.zdrag.take() else { return Do::Nothing };
+    if d.from >= crate::hudpage::ON { return crate::hudpage::release(st, d); }
     if d.from >= 40 { return crate::edgepage::release(st, d); }
     if d.from >= 30 { return tray_release(st, d); }
     if d.from >= 20 { return menu_release(st, d); }
+    if d.from >= 10 { return dock_release(st, d); }
     if !d.moved {
         let kind = kind_of(&d.key);
         // (a power button's chip: that one's settings, each has its own)
         let tab = if kind == "power" && d.from < 8 { d.key.as_str() } else { kind };
+        // (the keyboard's are on the Input page)
+        if kind == "osk" { return Do::Write("dock:chip", tab.into()); }
         return if TABS.iter().any(|t| t.0 == kind) { Do::Write("settings.barModuleTab", tab.into()) } else { Do::Nothing };
     }
     let mut z = zones(&st.v);
@@ -479,7 +492,7 @@ pub fn zone_release(st: &mut Prefs) -> crate::prefs::Do {
         }
         Some(b) if b.zone < 7 => {
             // (its place among them: after every one that's before the pointer, a row at a time)
-            let mut i = b.chips.iter().filter(|c| { let (cx, cy) = (c[0] + c[2] / 2.0, c[1] + c[3] / 2.0); cy < d.at.1 - c[3] / 2.0 || ((cy - d.at.1).abs() <= c[3] / 2.0 && cx < d.at.0) }).count();
+            let mut i = drop_place(b, d.at);
             if b.zone == d.from && d.index < i { i -= 1; }
             let l = &mut z[b.zone];
             l.insert(i.min(l.len()), d.key.clone());
@@ -523,6 +536,7 @@ pub(crate) fn wrap(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> 
 #[allow(clippy::too_many_arguments)]
 pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: f32, w: f32, s: f32, st: &mut Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
     let mut pm = pm;
+    if let Some(h) = crate::hudpage::part(p, pm.as_deref_mut(), kind, x, y, w, s, st, hits) { return h; }
     if let Some(h) = crate::pages::part(p, pm.as_deref_mut(), kind, x, y, w, s, st, hits) { return h; }
     let t = tones(p);
     if let Some(text) = kind.strip_prefix("note:") {
@@ -698,35 +712,11 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                         else if !hot { let tw = p.width(msg, 11.0 * s) / s; if tw < bw - 8.0 { p.text_k(pm, msg, (bx + (bw - tw) / 2.0) * s, (by + bh / 2.0 + 8.0) * s, 11.0 * s, t.sub, 0); } }
                     }
                 }
-                for (k, (c, id)) in b.chips.iter().zip(&list).enumerate() {
-                    let (mut cx, mut cy, cw) = (x + c[0], y + c[1], c[2]);
-                    let moving = dragging.as_ref().is_some_and(|d| d.from == b.zone && d.index == k);
-                    let hit = Hit::Chip(b.zone, k);
-                    if let Some(pm) = pm.as_deref_mut() {
-                        // (put somewhere else, or the ones beside it making room: it glides there,
-                        // a touch past and back; its place in the editor, so scrolling the page moves it at once)
-                        // (the box of all of them has its own: the same module's on the bar too)
-                        let n = mod_n(id) + if b.zone == 8 { 5000 } else { 0 };
-                        cx = x + st.motion.to(crate::draw::mid("chipx", n), c[0], 380.0, crate::draw::SPRINGY);
-                        cy = y + st.motion.to(crate::draw::mid("chipy", n), c[1], 380.0, crate::draw::SPRINGY);
-                        // (the one being carried: left faint where it was; under the pointer: lit)
-                        let a = 1.0 - 0.7 * st.motion.to(crate::draw::mid("chipghost", n), moving as u8 as f32, 140.0, crate::draw::OUT_CUBIC);
-                        let hov = st.hover.as_ref() == Some(&hit) && dragging.is_none();
-                        let hk = st.motion.to(crate::draw::mid("chiphov", n), hov as u8 as f32, 160.0, crate::draw::OUT_CUBIC);
-                        let base = if b.zone == 8 { t.control } else { t.high };
-                        edged(pm, cx, cy, cw, 36.0, 10.0, alpha(crate::draw::lerp(base, crate::draw::lerp(t.high, t.text, 0.08), hk), a), 1.0, alpha(t.ring, a), s);
-                        let icon = mod_name(id).1;
-                        glyph_f(p, pm, icon, cx + 12.0 + 8.5, cy + 18.0, 17.0, alpha(t.accent, a), s, false);
-                        let mut label = chip_label(id);
-                        let room = (cw - 12.0 - 23.0 - 10.0) * s;
-                        label = p.fit(&label, 12.0 * s, 0, room);
-                        p.text_k(pm, &label, (cx + 12.0 + 23.0) * s, (cy + 18.0) * s, 12.0 * s, alpha(t.text, a), 0);
-                    }
-                    hits.push((cx, cy, cw, 36.0, hit));
-                }
+                zone_chips(p, pm.as_deref_mut(), b, &list, b.zone == 8, x, y, s, st, &t, dragging.as_ref(), hits);
             }
             h
         }
+        "dockzones" => dock_editor(p, pm, x, y, w, s, st, hits),
         _ => {
             // a module by itself on a little bar, twice its size
             let Some(module) = kind.strip_prefix("modpreview:") else { return 0.0 };
@@ -746,6 +736,141 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             h
         }
     }
+}
+
+/// a zone's chips (the Bar's editor and the Dock's); `all`: the box of every module there is
+#[allow(clippy::too_many_arguments)]
+fn zone_chips(p: &mut Painter, mut pm: Option<&mut PixmapMut>, b: &ZBox, list: &[String], all: bool, x: f32, y: f32, s: f32, st: &mut Prefs, t: &Tones, dragging: Option<&ZDrag>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    for (k, (c, id)) in b.chips.iter().zip(list).enumerate() {
+        let (mut cx, mut cy, cw) = (x + c[0], y + c[1], c[2]);
+        let moving = dragging.is_some_and(|d| d.from == b.zone && d.index == k);
+        let hit = Hit::Chip(b.zone, k);
+        if let Some(pm) = pm.as_deref_mut() {
+            // (put somewhere else, or the ones beside it making room: it glides there,
+            // a touch past and back; its place in the editor, so scrolling the page moves it at once)
+            // (the box of all of them has its own: the same module's on the bar too)
+            let n = mod_n(id) + if all { 5000 } else { 0 };
+            cx = x + st.motion.to(crate::draw::mid("chipx", n), c[0], 380.0, crate::draw::SPRINGY);
+            cy = y + st.motion.to(crate::draw::mid("chipy", n), c[1], 380.0, crate::draw::SPRINGY);
+            // (the one being carried: left faint where it was; under the pointer: lit)
+            let a = 1.0 - 0.7 * st.motion.to(crate::draw::mid("chipghost", n), moving as u8 as f32, 140.0, crate::draw::OUT_CUBIC);
+            let hov = st.hover.as_ref() == Some(&hit) && dragging.is_none();
+            let hk = st.motion.to(crate::draw::mid("chiphov", n), hov as u8 as f32, 160.0, crate::draw::OUT_CUBIC);
+            let base = if all { t.control } else { t.high };
+            edged(pm, cx, cy, cw, 36.0, 10.0, alpha(crate::draw::lerp(base, crate::draw::lerp(t.high, t.text, 0.08), hk), a), 1.0, alpha(t.ring, a), s);
+            glyph_f(p, pm, mod_name(id).1, cx + 12.0 + 8.5, cy + 18.0, 17.0, alpha(t.accent, a), s, false);
+            let label = p.fit(&chip_label(id), 12.0 * s, 0, (cw - 12.0 - 23.0 - 10.0) * s);
+            p.text_k(pm, &label, (cx + 12.0 + 23.0) * s, (cy + 18.0) * s, 12.0 * s, alpha(t.text, a), 0);
+        }
+        hits.push((cx, cy, cw, 36.0, hit));
+    }
+}
+
+// ── the dock's modules (Settings → Dock → Modules): dragged about as the bar's are. Zones 10 before
+// the apps, 11 after them, 12 every module there is ──
+
+const D_ALL: usize = 12;
+/// what's offered for the dock: the bar's modules, less the apps and the start button, which the dock
+/// has itself
+fn dock_pool(z: &[Vec<String>]) -> Vec<String> { pool(z).into_iter().filter(|m| !DOCK_NOT.contains(&m.as_str())).collect() }
+const DOCK_NOT: &[&str] = &["taskbar", "start"];
+
+fn dock_editor(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &mut Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let t = tones(p);
+    let z = dock_zones(&st.v);
+    let all = dock_pool(&z);
+    let words = crate::i18n::tr("The bar's modules, on the dock too: drag them before or after your apps, and back here to take them off. They look as they're set up for the bar; click one to see its settings.");
+    let lines = wrap(p, words, 11.0 * s, w * s);
+    let top = 8.0 + lines.len() as f32 * 15.0;
+    // (the dock itself behind its two zones, the apps between them)
+    let apps_w = 92.0f32;
+    let zw = (w - 16.0 - apps_w - 12.0) / 2.0;
+    let mut boxes = Vec::new();
+    let mut zh = 64.0f32;
+    for (i, l) in z.iter().enumerate() {
+        let ws: Vec<f32> = l.iter().map(|m| chip_w(p, m, s).min(zw - 16.0)).collect();
+        let (at, fh) = flow(&ws, zw - 16.0, 6.0, 36.0);
+        zh = zh.max(fh + 34.0);
+        let bx = 8.0 + i as f32 * (zw + apps_w + 12.0);
+        boxes.push(ZBox { zone: 10 + i, rect: [bx, top + 8.0, zw, 0.0], chips: at.iter().zip(&ws).map(|(a, cw)| [bx + 8.0 + a.0, top + 32.0 + a.1, *cw, 36.0]).collect() });
+    }
+    for b in &mut boxes { b.rect[3] = zh; }
+    let ay = top + zh + 26.0;
+    let ws: Vec<f32> = all.iter().map(|m| chip_w(p, m, s)).collect();
+    let (at, fh) = flow(&ws, w - 16.0, 6.0, 36.0);
+    let th = fh.max(20.0) + 40.0;
+    st.dock_top = top + 8.0;
+    boxes.push(ZBox { zone: D_ALL, rect: [0.0, ay, w, th], chips: at.iter().zip(&ws).map(|(a, cw)| [8.0 + a.0, ay + 30.0 + a.1, *cw, 36.0]).collect() });
+    let over = zone_over(st);
+    let dragging = st.zdrag.as_ref().filter(|d| d.moved).cloned();
+    st.zgeo = boxes.iter().map(|b| ZBox { zone: b.zone, rect: [b.rect[0] + x, b.rect[1] + y, b.rect[2], b.rect[3]], chips: b.chips.iter().map(|c| [c[0] + x, c[1] + y, c[2], c[3]]).collect() }).collect();
+    if let Some(pm) = pm.as_deref_mut() {
+        for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, x * s, (y + 8.0 + i as f32 * 15.0) * s, 11.0 * s, t.sub, 0); }
+        Painter::pill(pm, x * s, (y + top) * s, w * s, (zh + 16.0) * s, 18.0 * s, t.frame);
+        // (the apps: three stand-ins and their name)
+        let (mx, my) = (x + w / 2.0, y + top + 8.0 + zh / 2.0);
+        for k in 0..3 { edged(pm, mx - 41.0 + k as f32 * 29.0, my - 20.0, 24.0, 24.0, 8.0, t.high, 1.0, t.ring, s); }
+        let l = p.fit(crate::i18n::tr("Your apps"), 10.0 * s, 0, (apps_w - 4.0) * s);
+        let tw = p.width(&l, 10.0 * s) / s;
+        p.text_k(pm, &l, (mx - tw / 2.0) * s, (my + 16.0) * s, 10.0 * s, t.sub, 0);
+    }
+    for b in &boxes {
+        let (bx, by, bw, bh) = (x + b.rect[0], y + b.rect[1], b.rect[2], b.rect[3]);
+        let hot = over == Some(b.zone);
+        let list = if b.zone == D_ALL { &all } else { &z[b.zone - 10] };
+        if let Some(pm) = pm.as_deref_mut() {
+            let hk = st.motion.to(crate::draw::mid("zonehot", b.zone), hot as u8 as f32, 160.0, crate::draw::OUT_CUBIC);
+            edged(pm, bx, by, bw, bh, 14.0, crate::draw::lerp(t.container, crate::draw::lerp(t.container, t.accent, 0.14), hk), 1.0 + hk, crate::draw::lerp(t.ring, t.accent, hk), s);
+            let label = crate::i18n::tr(match b.zone { 10 => "Before the apps", 11 => "After the apps",
+                _ => if dragging.as_ref().is_some_and(|d| d.from != D_ALL) { "Drop here to take it off the dock" } else { "All modules: drag one onto the dock to add it, as many of each as you like" } });
+            let label = p.fit(label, 10.0 * s, 0, (bw - 24.0) * s);
+            p.text_k(pm, &label, (bx + 12.0) * s, (by + if b.zone == D_ALL { 16.0 } else { 13.0 }) * s, 10.0 * s, t.sub, 0);
+            if list.is_empty() && !hot {
+                let msg = crate::i18n::tr("Drop modules here");
+                let tw = p.width(msg, 11.0 * s) / s;
+                if tw < bw - 8.0 { p.text_k(pm, msg, (bx + (bw - tw) / 2.0) * s, (by + bh / 2.0 + 8.0) * s, 11.0 * s, t.sub, 0); }
+            }
+        }
+        zone_chips(p, pm.as_deref_mut(), b, list, b.zone == D_ALL, x, y, s, st, &t, dragging.as_ref(), hits);
+    }
+    ay + th
+}
+
+/// the place among a zone's chips a drop at (x, y) goes: after every one that's before the pointer,
+/// a row at a time
+fn drop_place(b: &ZBox, (x, y): (f32, f32)) -> usize {
+    b.chips.iter().filter(|c| { let (cx, cy) = (c[0] + c[2] / 2.0, c[1] + c[3] / 2.0); cy < y - c[3] / 2.0 || ((cy - y).abs() <= c[3] / 2.0 && cx < x) }).count()
+}
+
+fn dock_release(st: &mut Prefs, d: ZDrag) -> crate::prefs::Do {
+    use crate::prefs::Do;
+    if !d.moved {
+        let kind = kind_of(&d.key);
+        let tab = if kind == "power" && d.from < D_ALL { d.key.as_str() } else { kind };
+        return if kind == "osk" || TABS.iter().any(|t| t.0 == kind) { Do::Write("dock:chip", tab.into()) } else { Do::Nothing };
+    }
+    let mut z = dock_zones(&st.v);
+    let target = zone_at(st, d.at.0, d.at.1).filter(|b| b.zone < D_ALL).cloned();
+    if target.is_none() && d.from == D_ALL { return Do::Nothing; }
+    if d.from < D_ALL && d.index < z[d.from - 10].len() { z[d.from - 10].remove(d.index); }
+    let key = if d.from == D_ALL { fresh_id(&z, &d.key) } else { d.key.clone() };
+    // (let go: its chip glides to its place from where the pointer left it)
+    if let (Some(b), Some(g)) = (&target, st.zgeo.iter().find(|b| b.zone == D_ALL)) {
+        let w = st.zgeo.iter().find(|b| b.zone == d.from).and_then(|b| b.chips.get(d.index)).map_or(100.0, |c| c[2]);
+        let top = st.zgeo.iter().find(|q| q.zone == 10).map_or(b.rect[1], |q| q.rect[1]);
+        // (zone 10 sits 8 in, and `lines` and 8 down: the editor's own corner)
+        let (ox, oy) = (g.rect[0], top - st.dock_top);
+        st.motion.set(crate::draw::mid("chipx", mod_n(&key)), d.at.0 - w / 2.0 - ox);
+        st.motion.set(crate::draw::mid("chipy", mod_n(&key)), d.at.1 - 18.0 - oy);
+        st.motion.set(crate::draw::mid("chipghost", mod_n(&key)), 0.0);
+    }
+    if let Some(b) = &target {
+        let mut i = drop_place(b, d.at);
+        if b.zone == d.from && d.index < i { i -= 1; }
+        let l = &mut z[b.zone - 10];
+        l.insert(i.min(l.len()), key);
+    }
+    Do::Write("dock.modules", serde_json::json!({ "before": z[0], "after": z[1] }))
 }
 
 // ── the desktop's right-click menu, as it looks: its tiles and rows dragged about (zones 20, 21),
@@ -1154,6 +1279,7 @@ pub fn drag_chip(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &mut Prefs) {
     let k = st.motion.to(crate::draw::mid("chiplift", 0), on as u8 as f32, 160.0, crate::draw::OUT_BACK);
     let Some(d) = st.zdrag.as_ref().filter(|d| d.moved) else { return };
     let t = tones(p);
+    if d.from >= crate::hudpage::ON { let d = d.clone(); crate::hudpage::carried(p, pm, st, &d, s); return; }
     if d.from >= 40 { let d = d.clone(); crate::edgepage::drag_chip(p, pm, s, k, st, &d); return; }
     if d.from >= 30 {
         // (a tray app: its own icon and name)
@@ -1198,6 +1324,21 @@ mod tile_tests {
 #[cfg(test)]
 mod copy_tests {
     use super::*;
+
+    // (the dock's: what isn't a module, or what the dock has itself, is left out)
+    #[test]
+    fn the_docks_modules() {
+        let v = serde_json::json!({ "dock": { "modules": { "before": ["cc", "taskbar", "nonsense", "power#2"], "after": ["clock", "start"] } } });
+        assert_eq!(dock_zones(&v), vec![vec!["cc".to_string(), "power#2".into()], vec!["clock".to_string()]]);
+        assert_eq!(dock_zones(&serde_json::json!({})), vec![Vec::<String>::new(), vec![]]);
+        let all = dock_pool(&dock_zones(&v));
+        assert!(all.iter().any(|m| m == "tray") && !all.iter().any(|m| m == "taskbar" || m == "start"));
+        assert_eq!(zone_list(&v, 10), vec!["cc", "power#2"]);
+        assert_eq!(zone_list(&v, D_ALL), all);
+        // (dropped between two chips of a row, and in the row under them)
+        let b = ZBox { zone: 11, rect: [0.0; 4], chips: vec![[0.0, 0.0, 50.0, 36.0], [56.0, 0.0, 50.0, 36.0], [0.0, 42.0, 50.0, 36.0]] };
+        assert_eq!((drop_place(&b, (52.0, 18.0)), drop_place(&b, (200.0, 18.0)), drop_place(&b, (5.0, 60.0)), drop_place(&b, (200.0, 60.0))), (1, 2, 2, 3));
+    }
 
     #[test]
     fn a_module_can_be_on_the_bar_more_than_once() {

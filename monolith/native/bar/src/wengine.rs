@@ -461,8 +461,8 @@ fn thumbs(list: Vec<WsItem>, n: u64) {
                 // say, from this file alone: wall::picture_kind)
                 let kind = |f: &std::path::Path| { use std::io::Read; let mut head = [0u8; 32]; let n = std::fs::File::open(f).and_then(|mut x| x.read(&mut head)).unwrap_or(0); crate::wall::picture_kind_any(&head[..n]) };
                 if curl(&["--max-filesize", "30000000", "-o", &src_s, &url]).0 == 0 && kind(&src).is_some() {
-                    let ok = crate::ff::done(std::process::Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind(&src).unwrap_or("image2"), "-i"]).arg(&src)
-                        .args(["-frames:v", "1", "-vf", "thumbnail=30,scale='min(640,iw)':-2", "-q:v", "4"]).arg(&tmp), crate::ff::STILL);
+                    let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind(&src).unwrap_or("image2"), "-i"]).arg(&src)
+                        .args(["-frames:v", "1", "-vf", "thumbnail=30,scale='min(640,iw)':-2", "-q:v", "4"]).arg(&tmp).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
                     if ok { let _ = std::fs::rename(&tmp, &jpg); }
                 }
                 let _ = std::fs::remove_file(&src);

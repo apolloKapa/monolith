@@ -42,6 +42,68 @@ struct Flip { idx: usize, from: Geo, cx: f32, cy: f32, at: Instant }
 #[derive(Default)]
 struct Rail { of: Option<PathBuf>, to: Option<PathBuf>, at: Option<Instant>, quick: bool }
 
+/// the cards on their way from one view, tab or filter to another: where each was and what it wore,
+/// and the panes and the strip as they were
+pub(super) struct Switch { from: std::collections::HashMap<usize, (Geo, f32, f32)>, worn: std::collections::HashMap<usize, Worn>, strip: Option<Strip>, was: View, at: Instant, begun: bool, pub(super) panes: Option<Rc<Vec<u8>>> }
+/// what a card has besides its picture: how dark its shadow is, its ring, its badges. Without it,
+/// they were gone in one picture as the cards set off
+#[derive(Clone)]
+pub(super) struct Worn { shade: f32, ring: (f32, Color), badges: Vec<Badge> }
+/// a badge: which, from which of the card's corners (-1, 1) and how far, how solid
+#[derive(Clone)]
+struct Badge { key: String, side: (f32, f32), off: (f32, f32), op: f32 }
+/// the strip under the cards as it was last drawn, its pane with it (canvas px: x, y, w, h)
+pub(super) struct Strip { at: [i32; 4], px: Vec<u8> }
+impl Strip {
+    fn of(pm: &mut PixmapMut, at: [i32; 4], old: Option<Strip>) -> Option<Strip> {
+        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        let (x0, y0, x1, y1) = (at[0].clamp(0, w), at[1].clamp(0, h), (at[0] + at[2]).clamp(0, w), (at[1] + at[3]).clamp(0, h));
+        if x1 <= x0 || y1 <= y0 { return None; }
+        let mut px = old.map(|o| o.px).unwrap_or_default();
+        px.clear();
+        for y in y0..y1 { let i = (y * w) as usize * 4; px.extend_from_slice(&pm.data_mut()[i + x0 as usize * 4..i + x1 as usize * 4]); }
+        Some(Strip { at: [x0, y0, x1 - x0, y1 - y0], px })
+    }
+    /// it laid back where it was, so solid (`k`), what's there now under it
+    fn lay(&self, pm: &mut PixmapMut, k: f32) {
+        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        let [x, y, sw, sh] = self.at;
+        let k = (k.clamp(0.0, 1.0) * 256.0) as u32;
+        if k == 0 || x + sw > w || y + sh > h { return; }
+        for (j, row) in self.px.chunks_exact(sw as usize * 4).enumerate() {
+            let i = ((y + j as i32) * w + x) as usize * 4;
+            for (o, p) in pm.data_mut()[i..i + sw as usize * 4].chunks_exact_mut(4).zip(row.chunks_exact(4)) { o.copy_from_slice(&lerp2(u32::from_le_bytes([o[0], o[1], o[2], o[3]]), u32::from_le_bytes([p[0], p[1], p[2], p[3]]), k).to_le_bytes()); }
+        }
+    }
+}
+/// how long that takes (ms), and how: off gently, then into place
+const SWITCH: f32 = 460.0;
+const GLIDE: [f32; 4] = [0.32, 0.0, 0.12, 1.0];
+impl Switch {
+    pub(super) fn k(&self) -> f32 { if self.begun { part(self.at, 0.0, SWITCH, GLIDE) } else { 0.0 } }
+    fn over(&self) -> bool { self.begun && over(self.at, 0.0, SWITCH) }
+    /// drawn once more. It sets off after its first picture, which takes the longest (the grid's
+    /// cards are made in it): the way was well begun by then
+    fn drawn(mut self, st: &mut State) -> Option<Switch> {
+        if self.over() { return None; }
+        if !self.begun {
+            (self.begun, self.at) = (true, Instant::now());
+            st.tab_k = Tween::at(0.0);
+            st.tab_k.go(1.0, draw::ms(SWITCH), draw::OUT_CUBIC);
+        }
+        Some(self)
+    }
+    pub(super) fn has(&self, idx: usize) -> bool { self.from.contains_key(&idx) }
+    pub(super) fn cards(&self) -> impl Iterator<Item = usize> + '_ { self.from.keys().copied() }
+}
+/// where the cards are (each one's shape and its middle) and what they wear
+pub(super) type Places = (std::collections::HashMap<usize, (Geo, f32, f32)>, std::collections::HashMap<usize, Worn>);
+/// a card so far along from `a` to `b`
+fn between(a: &Geo, b: &Geo, k: f32) -> Geo {
+    let m = |a: f32, b: f32| mix(a, b, k);
+    Geo { w: m(a.w, b.w), h: m(a.h, b.h), rot: m(a.rot, b.rot), lean: m(a.lean, b.lean), sy: m(a.sy, b.sy), dim: m(a.dim, b.dim), op: m(a.op, b.op), r: m(a.r, b.r) }
+}
+
 pub struct Gal {
     pub view: View,
     pub filter: Filter,
@@ -77,12 +139,25 @@ pub struct Gal {
     pop: Option<(usize, bool, Instant)>,
     rail: Rail,
     flip: Option<Flip>,
+    /// out of the way of the wallpaper coming in: since when, back since when, and which time this is
+    aside: Option<(Instant, Option<Instant>, u64)>, asides: u64,
     toast: Option<(String, Instant)>,
     /// the folder being read again (the ring pressed)
     refresh: Option<Instant>,
     sprites: std::collections::HashMap<String, Pixmap>,
+    /// another way of showing them was picked: each card on its way from where it was
+    pub(super) switch: Option<Switch>,
+    /// the parts of the picker that are new in this picture (canvas px: x, y, w, h); None: all of it
+    pub fresh: Option<Vec<[i32; 4]>>,
+    /// nothing but the cards, their strip and the rail was drawn anew the last time
+    pub(super) calm: bool,
+    /// how many cards from the middle still show (the row goes round when there are enough of them
+    /// that none is on it twice)
+    room: usize,
     /// where each card is on the picker now, for what grows out of it
     places: std::collections::HashMap<usize, (Geo, f32, f32)>,
+    worn: std::collections::HashMap<usize, Worn>,
+    strip: Option<Strip>,
     /// something still moves; draw again after so many ms (a ring turning, a note going)
     pub moving: bool,
     pub again: Option<u64>,
@@ -95,6 +170,8 @@ pub struct Gal {
     pub play_asked: Option<usize>,
     /// what's asked for on the desktop while browsing: the screen, the wallpaper
     pub desk_asked: Option<(String, PathBuf)>,
+    /// the panes as last drawn (logical): the blur behind them
+    pub panes: Vec<[f32; 4]>,
     /// when it's drawn again by itself next
     look_at: Option<Instant>,
 }
@@ -103,15 +180,19 @@ impl Gal {
     pub fn new(view: View, desk: bool) -> Gal {
         Gal { view, filter: Filter::All, hue: None, search: None, typing: false, desk, shown: Rc::new(Vec::new()), made_of: None, stamp: 0, favs: Default::default(), past: Vec::new(),
             at: Tween::at(0.0), skew: Tween::at(0.0), grab: None, film: Tween::at(0.0), films: Default::default(), mc: Motion::default(), mr: Motion::default(), ms: Motion::default(), press: None,
-            reveal: (Instant::now(), 0.0), came: Default::default(), leave: None, pop: None, rail: Rail::default(), flip: None, toast: None, refresh: None, sprites: Default::default(), places: Default::default(),
-            moving: false, again: None, cols: 5, tint: None, veil: None, play_asked: None, desk_asked: None, look_at: None }
+            reveal: (Instant::now(), 0.0), came: Default::default(), leave: None, pop: None, worn: Default::default(), strip: None, rail: Rail::default(), flip: None, aside: None, asides: 0, toast: None, refresh: None, sprites: Default::default(), switch: None, fresh: None, calm: false, room: usize::MAX / 4, places: Default::default(),
+            moving: false, again: None, cols: 5, tint: None, veil: None, play_asked: None, desk_asked: None, panes: Vec::new(), look_at: None }
     }
     /// the cards still coming in (the picker's opening is drawn frame by frame then)
     pub fn revealing(&self) -> bool { self.view != View::Grid && self.reveal.0.elapsed().as_secs_f32() < draw::ms(500.0) }
     /// a ring turns while what's asked for is still being read
     pub fn turning(&self) -> bool { self.refresh.is_some() || (self.hue.is_some() && crate::wallinfo::progress().is_some()) }
     /// the list is another one: what's kept by a place in it is let go
-    pub(super) fn relisted(&mut self) { self.films.clear(); self.came.clear(); self.places.clear(); self.shown = Rc::new(Vec::new()); (self.leave, self.pop, self.flip) = (None, None, None); self.touch(); }
+    pub(super) fn relisted(&mut self) { self.films.clear(); self.came.clear(); self.places.clear(); self.shown = Rc::new(Vec::new()); (self.leave, self.pop, self.flip) = (None, None, None); self.switch = None; self.touch(); }
+    pub(super) fn places_now(&self) -> Places { (self.places.clone(), self.worn.clone()) }
+    pub(super) fn places_put(&mut self, p: &Places) { self.places.clone_from(&p.0); self.worn.clone_from(&p.1); }
+    /// the cards on their way from another view (none: nothing is)
+    pub(super) fn switch_cards(&self) -> impl Iterator<Item = usize> + '_ { self.switch.iter().flat_map(|w| w.cards()) }
     /// so many ms till it's to be drawn again by itself; None: nothing to wait for, or already waited for
     pub fn next_look(&mut self) -> Option<u64> {
         let ms = self.again?;
@@ -183,7 +264,13 @@ impl State {
             self.gal.at = Tween::at(new as f32);
             self.gal.film = Tween::at(f32::NAN);
             self.gal.leave = None;
-            if !first { self.gal.reveal = (Instant::now(), new as f32); self.scroll[tab] = 0.0; self.scroll_to[tab] = 0.0; if self.gal.view == View::Grid { self.keyed |= new > 0; } }
+            if !first {
+                // (another tab, filter or search: the ones in both go to their new places, the
+                // rest leave where they were. All of them were gone at once)
+                self.glide(self.gal.view);
+                let long_ago = self.gal.switch.is_some().then(|| Instant::now().checked_sub(std::time::Duration::from_secs(60))).flatten();
+                self.gal.reveal = (long_ago.unwrap_or_else(Instant::now), new as f32);
+                if self.gal.switch.is_some() { self.tab_from = self.tab; self.tab_k = Tween::at(0.0); self.tab_k.go(1.0, draw::ms(SWITCH), draw::OUT_CUBIC); } self.scroll[tab] = 0.0; self.scroll_to[tab] = 0.0; if self.gal.view == View::Grid { self.keyed |= new > 0; } }
         }
         self.gal.shown = Rc::new(v);
         self.gal.made_of = Some(key);
@@ -192,11 +279,22 @@ impl State {
     /// the wallpaper you're on (the middle one; in the grid, the one picked)
     pub fn focus(&self) -> Option<usize> { self.gal.shown.get(self.sel[self.tab]).copied() }
     pub fn staged(&self) -> bool { !self.online && self.gal.view != View::Grid }
-    /// so many cards on (or back), as far as there are; `glide`: over that long, evenly (an arrow held)
+    /// the row goes round: after the last card comes the first
+    fn loops(&self) -> bool { self.staged() && self.gal.shown.len() > self.gal.room * 2 + 2 }
+    /// the card `raw` places along from the first: past either end, the row turned by as many cards
+    /// as it has (it looks the same), else as far as there are
+    fn round_to(&mut self, raw: i64) -> usize {
+        let n = self.gal.shown.len().max(1);
+        if !self.loops() { return raw.clamp(0, n as i64 - 1) as usize; }
+        let to = raw.rem_euclid(n as i64);
+        if to != raw { self.gal.at = Tween::at(self.gal.at.now() + (to - raw) as f32); }
+        to as usize
+    }
+    /// so many cards on (or back), round and round, or as far as there are; `glide`: over that long, evenly (an arrow held)
     pub fn step(&mut self, d: i64, glide: Option<f32>) {
         let n = self.sync().len();
         if n == 0 { return; }
-        let to = (self.sel[self.tab] as i64 + d).clamp(0, n as i64 - 1) as usize;
+        let to = self.round_to(self.sel[self.tab] as i64 + d);
         self.sel[self.tab] = to;
         let len = if self.gal.view == View::Classic { 400.0 } else { 320.0 };
         match glide { Some(secs) => self.gal.at.go(to as f32, secs, [0.0, 0.0, 1.0, 1.0]), None => {
@@ -231,19 +329,28 @@ impl State {
         self.gal.filter = f;
         self.sync();
     }
+    /// each card goes from where it is now to where it's shown next (view `was` was the one till now)
+    fn glide(&mut self, was: View) {
+        let g = &mut self.gal;
+        g.switch = (draw::animations_on() && !draw::reduced_motion() && !self.online && !g.places.is_empty()).then(|| Switch { from: std::mem::take(&mut g.places), worn: std::mem::take(&mut g.worn), strip: g.strip.take(), was, at: Instant::now(), begun: false, panes: super::panes_now() });
+    }
     /// another view, on the same wallpaper
     pub fn show_as(&mut self, v: View) {
         if v == self.gal.view { return; }
-        self.gal.view = v;
+        let was = std::mem::replace(&mut self.gal.view, v);
+        self.gal.grab = None;
+        // (each card goes from where it is to where it's shown there, also when it was still on its way)
+        self.glide(was);
         let at = self.sel[self.tab] as f32;
         self.gal.at = Tween::at(at);
         self.gal.film = Tween::at(f32::NAN);
         self.gal.reveal = (Instant::now(), at);
+        if self.gal.switch.is_some() { if let Some(t) = Instant::now().checked_sub(std::time::Duration::from_secs(60)) { self.gal.reveal.0 = t; } }
         self.keyed = v == View::Grid;
         // (the grid comes in where it stands, not from a side)
         self.tab_from = self.tab;
         self.tab_k = Tween::at(0.0);
-        self.tab_k.go(1.0, draw::ms(250.0), draw::OUT_CUBIC);
+        self.tab_k.go(1.0, draw::ms(if self.gal.switch.is_some() { SWITCH } else { 250.0 }), draw::OUT_CUBIC);
     }
     /// the live wallpaper that plays in its card: the one pointed at, or the middle one once the
     /// cards are still (not with motion reduced: only when it's pointed at then)
@@ -259,6 +366,12 @@ impl State {
         if !self.gal.desk || self.online || self.gal.grab.is_some() { return None; }
         let p = self.list.get(self.focus()?)?;
         (self.now_on.as_deref() != Some(p.to_string_lossy().as_ref())).then(|| p.clone())
+    }
+    /// the one `by` places on from the one you're on, a picture (what's likely tried next)
+    pub fn desk_ahead(&self, by: i64) -> Option<PathBuf> {
+        if !self.gal.desk || self.online { return None; }
+        let at = usize::try_from(self.sel[self.tab] as i64 + by).ok()?;
+        self.gal.shown.get(at).and_then(|i| self.list.get(*i)).filter(|p| !moving(p)).cloned()
     }
     pub fn refresh(&mut self) { self.gal.refresh = Some(Instant::now()); }
 
@@ -291,23 +404,25 @@ impl State {
         let dt = (since(g.at) * 1000.0).max(1.0);
         g.at = Instant::now();
         let end = n.saturating_sub(1) as f32;
+        let round = n > self.gal.room * 2 + 2;
         g.v = 0.72 * g.v + 0.28 * (-dx / g.pitch / dt);
-        let p = rubber(g.from - (x - g.x0) / g.pitch, end);
+        let p = g.from - (x - g.x0) / g.pitch;
+        let p = if round { p } else { rubber(p, end) };
         let v = g.v;
         self.gal.at = Tween::at(p);
-        self.sel[self.tab] = p.round().clamp(0.0, end) as usize;
+        self.sel[self.tab] = if round { p.round().rem_euclid(n as f32) as usize } else { p.round().clamp(0.0, end) as usize };
         self.gal.skew = Tween::at(if draw::reduced_motion() || draw::anim_speed() <= 0.0 { 0.0 } else { (v * 2600.0 / 15.0).clamp(-1.0, 1.0) });
         true
     }
     /// let go: thrown on to where it was heading, or (not moved) the click it was
     pub fn drop_grab(&mut self) -> Option<Hit> {
         let g = self.gal.grab.take()?;
-        if !g.moved { let at = self.gal.at.now(); let to = self.sel[self.tab] as f32; self.gal.at = Tween::at(at); self.gal.at.go(to, draw::ms(320.0), draw::OUT_CUBIC); return g.hit; }
-        if g.film { return None; }
         let n = self.gal.shown.len();
+        if !g.moved { let at = self.gal.at.now(); let to = self.sel[self.tab] as f32; let at = if self.loops() { nearest(at, to, n) } else { at }; self.gal.at = Tween::at(at); self.gal.at.go(to, draw::ms(320.0), draw::OUT_CUBIC); return g.hit; }
+        if g.film { return None; }
         // (held still a moment before it was let go: not thrown)
         let v = if since(g.at) > 0.08 || draw::reduced_motion() || draw::anim_speed() <= 0.0 { 0.0 } else { g.v };
-        let to = landing(self.gal.at.now(), v, n);
+        let to = if self.loops() { let raw = (self.gal.at.now() + v * 200.0).round() as i64; self.round_to(raw) } else { landing(self.gal.at.now(), v, n) };
         self.sel[self.tab] = to;
         let len = if self.gal.view == View::Classic { 400.0 } else { 320.0 };
         let far = (to as f32 - self.gal.at.now()).abs().sqrt().clamp(1.0, 1.8);
@@ -317,6 +432,8 @@ impl State {
     }
 }
 
+/// `at` on a row of `n` that goes round, the way to it that's nearest `to`
+fn nearest(at: f32, to: f32, n: usize) -> f32 { at + ((to - at) / n.max(1) as f32).round() * n as f32 }
 /// a row pulled past its first or last card gives way less and less far
 fn rubber(p: f32, end: f32) -> f32 { if p < 0.0 { p * 0.34 } else if p > end { end + (p - end) * 0.34 } else { p } }
 /// the card a row let go at `at`, moving at `v` cards a ms, stops on
@@ -326,36 +443,61 @@ fn landing(at: f32, v: f32, n: usize) -> usize { (at + v * 200.0).round().clamp(
 
 /// a card: how big, turned (radians), leaning (its tangent), stretched, how bright, how solid, its corner
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Geo { w: f32, h: f32, rot: f32, lean: f32, sy: f32, dim: f32, op: f32, r: f32 }
+pub(super) struct Geo { w: f32, h: f32, rot: f32, lean: f32, sy: f32, dim: f32, op: f32, r: f32 }
 
 fn smooth(k: f32) -> f32 { let k = k.clamp(0.0, 1.0); k * k * (3.0 - 2.0 * k) }
 
-/// the large card's height on a stage `w` x `h`
-fn card_h(w: f32, h: f32) -> f32 { (h * 0.62).clamp(120.0, 420.0).max((h * 0.62).min(200.0)).min(w * 0.62 * 9.0 / 16.0) }
+/// the middle card's height on a stage `w` x `h`: as large as leaves the ones beside it their room
+/// (the classic row's is 864 on a 1440p screen: the size its pictures' copies have)
+fn card_h(kind: View, w: f32, h: f32) -> f32 {
+    let (tall, wide) = if kind == View::Classic { (0.88, 0.384) } else { (0.80, 0.60 * 9.0 / 16.0) };
+    (h * tall).min(w * wide).min(1300.0)
+}
 
 /// the gallery's card `t` cards from the middle: how far across from it, and how it looks
 fn gallery(t: f32, ch: f32) -> (f32, Geo) {
     let a = t.abs();
     let (cw, sw, sh) = (ch * 16.0 / 9.0, ch * 0.74, ch * 0.84);
-    let (half, pitch) = (cw / 2.0 + sw * 0.28, sw * 0.96);
-    let x = if a <= 1.0 { a * half } else { half + (a - 1.0) * pitch * 0.96 };
-    let e = smooth(a);
-    (x * t.signum(), Geo { w: mix(cw, sw, e), h: mix(ch, sh, e), rot: t.clamp(-1.0, 1.0) * 15f32.to_radians(), lean: 0.0, sy: 1.0, dim: 1.0 - a.min(1.0) * 0.45, op: (1.35 - a * 0.5).clamp(0.0, 1.0), r: 14.0 })
-}
-/// the classic wheel's: all leaning, getting smaller as they go
-fn classic(t: f32, ch: f32) -> (f32, Geo) {
-    let a = t.abs();
-    let item = ch * 0.84 * 0.74;
-    let (cw, sw) = (item * 1.5, item * 0.48);
-    let (half, pitch) = (cw / 2.0 + sw * 0.42, sw * 0.92);
+    let (half, pitch) = (cw / 2.0 + sw * 0.34, sw);
     let x = if a <= 1.0 { a * half } else { half + (a - 1.0) * pitch };
     let e = smooth(a);
-    let past = (a - 1.0).max(0.0);
-    let (w, h) = (mix(cw, sw, e) * 0.88f32.powf(past).max(0.58), ch * if a <= 1.0 { mix(1.0, 0.96, e) } else { 0.96 * 0.90f32.powf(past).max(0.62) });
-    (x * t.signum(), Geo { w, h, rot: 0.0, lean: -(19.29f32.to_radians().tan()), sy: 1.0, dim: 1.0 - a.min(1.0) * 0.45, op: (1.35 - a * 0.5).clamp(0.0, 1.0), r: (16.0 - 3.0 * a).max(6.0) })
+    (x * t.signum(), Geo { w: mix(cw, sw, e), h: mix(ch, sh, e), rot: t.clamp(-1.0, 1.0) * 15f32.to_radians(), lean: 0.0, sy: 1.0, dim: 1.0 - a.min(1.0) * 0.45, op: 1.0, r: 14.0 })
+}
+/// between two of the classic row's cards
+const SPLIT: f32 = 12.0;
+/// how much the classic row's cards lean (its tangent)
+const LEAN: f32 = -0.35;
+/// the classic row's: one beside the other from end to end, all as tall, leaning; the middle one
+/// wide, the others slices of their pictures
+fn classic(t: f32, ch: f32) -> (f32, Geo) {
+    let (cw, sw) = (ch * 1.22, ch * 0.21);
+    let wide = |a: f32| mix(cw, sw, smooth(a));
+    let half = (cw + sw) / 2.0 + SPLIT;
+    // (the gap stays the same while they grow and shrink: each is put beside the one before it)
+    fn far(a: f32, half: f32, sw: f32, wide: &impl Fn(f32) -> f32) -> f32 {
+        if a <= 1.0 { a * half } else if a <= 2.0 { (a - 1.0) * half + (wide(a - 1.0) + sw) / 2.0 + SPLIT } else { let n = (a - 1.0).floor(); far(a - n, half, sw, wide) + n * (sw + SPLIT) }
+    }
+    let a = t.abs();
+    (far(a, half, sw, &wide) * t.signum(), Geo { w: wide(a), h: ch, rot: 0.0, lean: LEAN, sy: 1.0, dim: 1.0 - a.min(1.0) * 0.34 - (a - 1.0).clamp(0.0, 4.0) * 0.05, op: 1.0, r: 16.0 })
+}
+/// how many cards from the middle still show some of themselves on a stage that wide
+fn in_view(kind: View, ch: f32, w: f32) -> f32 {
+    let geo = |t: f32| if kind == View::Classic { classic(t, ch) } else { gallery(t, ch) };
+    let mut n = 1.0;
+    while n < 24.0 { let (x, g) = geo(n); if x - (g.w * g.rot.cos().abs() + g.h * (g.rot.sin().abs() + g.lean.abs())) / 2.0 > w / 2.0 { break; } n += 1.0; }
+    n
 }
 
 // ── the cards' pixels ──
+
+/// a whole kept picture copied onto the canvas
+pub(super) fn copy_all(pm: &mut PixmapMut, from: &[u8]) {
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    let row = w as usize * 4;
+    let mut b = Batch::default();
+    b.add(Some(Job { y0: 0, y1: h, wide: w, f: Box::new(move |y, out| out.copy_from_slice(&from[y * row..(y + 1) * row])) }));
+    b.draw(pm);
+}
 
 /// from a card's own measure (its middle 0, 0) to the canvas
 #[derive(Clone, Copy, Debug)]
@@ -384,7 +526,37 @@ fn within(c0: f32, d: f32, lim: f32) -> (f32, f32) {
 
 /// how a card is laid: its picture (cut to fill), the colour under it and how much of the picture
 /// has come, how bright, how solid, its corner (cut straight when `cut`), its ring (thick, its colour)
-pub(super) struct Look<'a> { pic: Option<&'a Pixmap>, under: Color, come: f32, dim: f32, op: f32, r: f32, cut: bool, ring: Option<(f32, Color)> }
+/// `up`: its picture stays upright and as it is, whatever way the card leans (Some(true): on whole
+/// pixels too, for one standing still)
+pub(super) struct Look<'a> { pic: Option<&'a Pixmap>, under: Color, come: f32, dim: f32, op: f32, r: f32, cut: bool, ring: Option<(f32, Color)>, up: Option<bool> }
+
+/// one part of a picture of the cards: the rows it's on, and what draws its pixels of one of them
+struct Job<'a> { y0: i32, y1: i32, wide: i32, f: Box<dyn Fn(usize, &mut [u8]) + Send + Sync + 'a> }
+/// the parts, in the order they're laid. Drawn together, a few rows at a time on several cores: each
+/// card used to start threads of its own, ten times a picture
+#[derive(Default)]
+struct Batch<'a>(Vec<Job<'a>>);
+impl<'a> Batch<'a> {
+    fn add(&mut self, j: Option<Job<'a>>) { self.0.extend(j); }
+    fn draw(&mut self, pm: &mut PixmapMut) {
+        const BAND: usize = 8;
+        let jobs = std::mem::take(&mut self.0);
+        let (Some(y0), Some(y1)) = (jobs.iter().map(|j| j.y0).min(), jobs.iter().map(|j| j.y1).max()) else { return };
+        let stride = pm.width() as usize * 4;
+        let area: i64 = jobs.iter().map(|j| (j.y1 - j.y0) as i64 * j.wide as i64).sum();
+        let bands = std::sync::Mutex::new(pm.data_mut()[y0 as usize * stride..y1 as usize * stride].chunks_mut(BAND * stride).enumerate());
+        let work = || loop {
+            let next = bands.lock().unwrap_or_else(|e| e.into_inner()).next();
+            let Some((b, part)) = next else { return };
+            for (i, row) in part.chunks_exact_mut(stride).enumerate() {
+                let y = y0 + (b * BAND + i) as i32;
+                for j in &jobs { if y >= j.y0 && y < j.y1 { (j.f)(y as usize, row); } }
+            }
+        };
+        let more = if area < 200_000 { 0 } else { std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 8) - 1 };
+        std::thread::scope(|sc| { for _ in 0..more { sc.spawn(work); } work(); });
+    }
+}
 
 const LO: u32 = 0x00ff_00ff;
 #[inline(always)]
@@ -404,7 +576,20 @@ fn run<const DIM: bool, const OVER: bool>(out: &mut [u8], src: &[u8], pw: usize,
     let last = (out.len() / 4).saturating_sub(1) as i64;
     let (ex, ey) = (sx as i64 + su as i64 * last, sy as i64 + sv as i64 * last);
     assert!(sx >= 0 && sy >= 0 && ex >= 0 && ey >= 0 && ((sx as i64).max(ex) >> 16) as usize + 1 < pw && (((sy as i64).max(ey) >> 16) as usize + 2) * pw * 4 <= src.len());
-    // SAFETY: both ends of the run (a straight line) were just checked, so all between them are in too
+    #[cfg(target_arch = "x86_64")]
+    if out.len() >= 64 && pw < 1 << 14 && src.len() < 1 << 30 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has it; both ends of the run were just checked
+        let done = unsafe { run8::<DIM, OVER>(out, src, pw, (sx, sy), (su, sv), dim, op) };
+        let left = &mut out[done * 4..];
+        if left.is_empty() { return; }
+        (sx, sy) = (sx.wrapping_add(su.wrapping_mul(done as i32)), sy.wrapping_add(sv.wrapping_mul(done as i32)));
+        return run1::<DIM, OVER>(left, src, pw, (sx, sy), (su, sv), dim, op);
+    }
+    run1::<DIM, OVER>(out, src, pw, (sx, sy), (su, sv), dim, op);
+}
+/// one pixel after another (its caller has made sure that they're all in `src`)
+fn run1<const DIM: bool, const OVER: bool>(out: &mut [u8], src: &[u8], pw: usize, (mut sx, mut sy): (i32, i32), (su, sv): (i32, i32), dim: u32, op: u32) {
+    // SAFETY: both ends of the run (a straight line) were checked by `run`, so all between them are in too
     let g = |i: usize| unsafe { (src.as_ptr().add(i) as *const u32).read_unaligned() };
     let below = pw * 4;
     for p in out.chunks_exact_mut(4) {
@@ -418,15 +603,77 @@ fn run<const DIM: bool, const OVER: bool>(out: &mut [u8], src: &[u8], pw: usize,
     }
 }
 
+/// the same, eight pixels at a time and the very same colours; how many it did (the rest, less than
+/// eight, are the caller's). Turned and scaled cards were most of a picture of the picker
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn run8<const DIM: bool, const OVER: bool>(out: &mut [u8], src: &[u8], pw: usize, (sx, sy): (i32, i32), (su, sv): (i32, i32), dim: u32, op: u32) -> usize {
+    use std::arch::x86_64::*;
+    let n = out.len() / 32;
+    let lo = _mm256_set1_epi32(0x00ff_00ff);
+    let steps = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    let (mut x, mut y) = (_mm256_add_epi32(_mm256_set1_epi32(sx), _mm256_mullo_epi32(steps, _mm256_set1_epi32(su))), _mm256_add_epi32(_mm256_set1_epi32(sy), _mm256_mullo_epi32(steps, _mm256_set1_epi32(sv))));
+    let (dx, dy) = (_mm256_set1_epi32(su.wrapping_mul(8)), _mm256_set1_epi32(sv.wrapping_mul(8)));
+    let (wide, byte, whole) = (_mm256_set1_epi32(pw as i32), _mm256_set1_epi32(255), _mm256_set1_epi16(256));
+    // (each channel in 16 bits: 255 * 256 is as large as it gets)
+    let both = |k: __m256i| _mm256_or_si256(k, _mm256_slli_epi32::<16>(k));
+    let mix = |a: __m256i, b: __m256i, k: __m256i| {
+        let j = _mm256_sub_epi16(whole, k);
+        let l = _mm256_srli_epi16::<8>(_mm256_add_epi16(_mm256_mullo_epi16(_mm256_and_si256(a, lo), j), _mm256_mullo_epi16(_mm256_and_si256(b, lo), k)));
+        let h = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_srli_epi16::<8>(a), j), _mm256_mullo_epi16(_mm256_srli_epi16::<8>(b), k));
+        _mm256_or_si256(l, _mm256_andnot_si256(lo, h))
+    };
+    let (at, below) = (src.as_ptr() as *const i32, src.as_ptr().add(pw * 4) as *const i32);
+    let (dimk, opk) = (_mm256_set1_epi16(dim as i16), _mm256_set1_epi16(op as i16));
+    let (rgb, alpha) = (_mm256_set1_epi32(0x00ff_ffff), _mm256_set1_epi32(0xff00_0000u32 as i32));
+    let one = _mm256_set1_epi32(1);
+    for p in out.chunks_exact_mut(32) {
+        let i = _mm256_add_epi32(_mm256_mullo_epi32(_mm256_srai_epi32::<16>(y), wide), _mm256_srai_epi32::<16>(x));
+        let i1 = _mm256_add_epi32(i, one);
+        let (kx, ky) = (both(_mm256_and_si256(_mm256_srli_epi32::<8>(x), byte)), both(_mm256_and_si256(_mm256_srli_epi32::<8>(y), byte)));
+        let top = mix(_mm256_i32gather_epi32::<4>(at, i), _mm256_i32gather_epi32::<4>(at, i1), kx);
+        let low = mix(_mm256_i32gather_epi32::<4>(below, i), _mm256_i32gather_epi32::<4>(below, i1), kx);
+        let mut c = mix(top, low, ky);
+        if DIM {
+            let l = _mm256_srli_epi16::<8>(_mm256_mullo_epi16(_mm256_and_si256(c, lo), dimk));
+            let h = _mm256_andnot_si256(lo, _mm256_mullo_epi16(_mm256_srli_epi16::<8>(c), dimk));
+            c = _mm256_or_si256(_mm256_and_si256(_mm256_or_si256(l, h), rgb), _mm256_and_si256(c, alpha));
+        }
+        if OVER { c = mix(_mm256_loadu_si256(p.as_ptr() as *const __m256i), c, opk); }
+        _mm256_storeu_si256(p.as_mut_ptr() as *mut __m256i, c);
+        x = _mm256_add_epi32(x, dx); y = _mm256_add_epi32(y, dy);
+    }
+    n * 8
+}
+
+/// a run of a picture that's upright and at its own size, `kx` 256ths of a pixel along: only its
+/// neighbour on the row to look at (a row of these is what the compiler does several pixels of at once)
+fn slide<const DIM: bool, const OVER: bool>(out: &mut [u8], src: &[u8], kx: u32, dim: u32, op: u32) {
+    let n = out.len();
+    let g = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    for ((p, a), b) in out.chunks_exact_mut(4).zip(src[..n].chunks_exact(4)).zip(src[4..n + 4].chunks_exact(4)) {
+        let mut c = lerp2(g(a), g(b), kx);
+        if DIM { c = scale3(c, dim); }
+        if OVER { c = lerp2(g(p), c, op); }
+        p.copy_from_slice(&c.to_le_bytes());
+    }
+}
+
 /// a card laid onto the canvas, inside `clip` (x0, y0, x1, y1)
 pub(super) fn lay_card(pm: &mut PixmapMut, clip: [i32; 4], m: &Aff, w: f32, h: f32, k: &Look) {
-    if k.op <= 0.003 || w < 1.0 || h < 1.0 { return; }
+    let mut b = Batch::default();
+    b.add(card_job((pm.width() as i32, pm.height() as i32), clip, m, w, h, k));
+    b.draw(pm);
+}
+/// the same, to be drawn with others (on a canvas of `(cw, ch)`)
+fn card_job<'a>((cw, ch): (i32, i32), clip: [i32; 4], m: &Aff, w: f32, h: f32, k: &Look<'a>) -> Option<Job<'a>> {
+    if k.op <= 0.003 || w < 1.0 || h < 1.0 { return None; }
+    let (m, cut, opf, up) = (*m, k.cut, k.op.clamp(0.0, 1.0), k.up);
     let (hw, hh) = (w / 2.0, h / 2.0);
     let (bx0, by0, bx1, by1) = m.bounds(hw + 1.0, hh + 1.0);
-    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
     let (x0, x1) = ((bx0.floor() as i32).max(clip[0]).max(0), (bx1.ceil() as i32).min(clip[2]).min(cw));
     let (y0, y1) = ((by0.floor() as i32).max(clip[1]).max(0), (by1.ceil() as i32).min(clip[3]).min(ch));
-    if x1 <= x0 || y1 <= y0 { return; }
+    if x1 <= x0 || y1 <= y0 { return None; }
     let inv = m.back();
     let r = k.r.min(hw).min(hh).max(0.0);
     let (rw, rc) = k.ring.map_or((0.0, [0.0f32; 4]), |(t, c)| (t, [c.red() * 255.0, c.green() * 255.0, c.blue() * 255.0, c.alpha()]));
@@ -435,19 +682,23 @@ pub(super) fn lay_card(pm: &mut PixmapMut, clip: [i32; 4], m: &Aff, w: f32, h: f
     let dim = (k.dim.clamp(0.0, 1.0) * 256.0).round() as u32;
     let op = (k.op.clamp(0.0, 1.0) * 256.0).round() as u32;
     // (the picture cut to fill the card: its pixels a card's pixel is)
-    let (src, pw, ph) = k.pic.map_or((&[][..], 1i32, 1i32), |p| (p.data(), p.width() as i32, p.height() as i32));
-    let q = 1.0 / (w / pw as f32).max(h / ph as f32);
+    let (src, pw, ph): (&'a [u8], i32, i32) = k.pic.map_or((&[][..], 1i32, 1i32), |p| (p.data(), p.width() as i32, p.height() as i32));
+    // (an upright one covers all that its leaning card does)
+    // (turned as the card is, never leaning)
+    let flat = (m.a * m.a + m.b * m.b).max(1e-6);
+    let (over, tall) = if up.is_some() { ((m.a * m.c + m.b * m.d).abs() / flat * h, (m.a * m.d - m.b * m.c).abs() / flat * h) } else { (0.0, h) };
+    let q = 1.0 / ((w + over) / pw as f32).max(tall / ph as f32);
     let q = if (q - 1.0).abs() < 0.0015 { 1.0 } else { q };
     let fx = |f: f32| (f * 65536.0) as i32;
-    let (su, sv) = (fx(inv[0] * q), fx(inv[2] * q));
+    let (su, sv) = if up.is_some() { (fx(m.a / flat * q), fx(-m.b / flat * q)) } else { (fx(inv[0] * q), fx(inv[2] * q)) };
     let (mx, my) = (((pw - 1) << 16) - 1, ((ph - 1) << 16) - 1);
-    let sdf = |u: f32, v: f32| -> f32 {
+    let sdf = move |u: f32, v: f32| -> f32 {
         let (qx, qy) = (u.abs() - hw, v.abs() - hh);
-        if k.cut { return qx.max(qy).max((qx + qy + r) * std::f32::consts::FRAC_1_SQRT_2); }
+        if cut { return qx.max(qy).max((qx + qy + r) * std::f32::consts::FRAC_1_SQRT_2); }
         let (ax, ay) = (qx + r, qy + r);
         (ax.max(0.0).hypot(ay.max(0.0))) + ax.max(ay).min(0.0) - r
     };
-    let texel = |sx: i32, sy: i32| -> u32 {
+    let texel = move |sx: i32, sy: i32| -> u32 {
         let (sx, sy) = (sx.clamp(0, mx.max(0)), sy.clamp(0, my.max(0)));
         let i = ((sy >> 16) * pw + (sx >> 16)) as usize * 4;
         let j = i + if ph > 1 { pw as usize * 4 } else { 0 };
@@ -457,28 +708,32 @@ pub(super) fn lay_card(pm: &mut PixmapMut, clip: [i32; 4], m: &Aff, w: f32, h: f
         if kx == 0 && ky == 0 { return g(i); }
         lerp2(lerp2(g(i), g(i + e), kx), lerp2(g(j), g(j + e), kx), ky)
     };
-    let body = |sx: i32, sy: i32| -> u32 {
+    let body = move |sx: i32, sy: i32| -> u32 {
         let c = if come == 0 { under } else if come >= 256 { texel(sx, sy) } else { lerp2(under, texel(sx, sy), come) };
         if dim >= 256 { c } else { scale3(c, dim) }
     };
-    let stride = cw as usize * 4;
-    let data = &mut pm.data_mut()[y0 as usize * stride..y1 as usize * stride];
-    draw::rows(data, stride, |j, row| {
-        let py = y0 as f32 + j as f32 + 0.5 - m.y;
+    Some(Job { y0, y1, wide: x1 - x0, f: Box::new(move |y, row| {
+        let py = y as f32 + 0.5 - m.y;
         let (u0, v0) = ((0.5 - m.x) * inv[0] + py * inv[1], (0.5 - m.x) * inv[2] + py * inv[3]);
         let (a, b) = (within(u0, inv[0], hw + 0.5), within(v0, inv[2], hh + 0.5));
         let (l, e) = ((a.0.max(b.0).ceil().max(x0 as f32)) as i32, (a.1.min(b.1).floor().min(x1 as f32 - 1.0)) as i32 + 1);
         if e <= l { return; }
         let from = |x: i32| -> (f32, f32) { (u0 + inv[0] * x as f32, v0 + inv[2] * x as f32) };
-        let tex = |u: f32, v: f32| -> (i32, i32) { (fx(u * q + pw as f32 / 2.0 - 0.5), fx(v * q + ph as f32 / 2.0 - 0.5)) };
+        let tex = |x: i32, u: f32, v: f32| -> (i32, i32) {
+            let Some(whole) = up else { return (fx(u * q + pw as f32 / 2.0 - 0.5), fx(v * q + ph as f32 / 2.0 - 0.5)) };
+            let dx = x as f32 + 0.5 - m.x;
+            let (sx, sy) = ((dx * m.a + py * m.b) / flat * q + pw as f32 / 2.0 - 0.5, (py * m.a - dx * m.b) / flat * q + ph as f32 / 2.0 - 0.5);
+            let plain = su == 65536 && sv == 0;
+            (fx(if whole && plain { sx.round() } else { sx }), fx(if plain { sy.round() } else { sy }))
+        };
         // an edge's pixel: how much of it is the card, and how much of that its ring
         let edge = |x: i32, row: &mut [u8]| -> bool {
             let (u, v) = from(x);
             let d = sdf(u, v);
             if d < -(rw + 1.0) { return false; }
-            let cov = (0.5 - d).clamp(0.0, 1.0) * k.op.clamp(0.0, 1.0);
+            let cov = (0.5 - d).clamp(0.0, 1.0) * opf;
             if cov > 0.0 {
-                let (sx, sy) = tex(u, v);
+                let (sx, sy) = tex(x, u, v);
                 let c = body(sx, sy).to_le_bytes();
                 let g = if rw > 0.0 { (d + rw + 0.5).clamp(0.0, 1.0) * rc[3] } else { 0.0 };
                 let p = &mut row[x as usize * 4..x as usize * 4 + 4];
@@ -494,7 +749,7 @@ pub(super) fn lay_card(pm: &mut PixmapMut, clip: [i32; 4], m: &Aff, w: f32, h: f
         if z <= i { return; }
         // the solid middle
         let (u, v) = from(i);
-        let (mut sx, mut sy) = tex(u, v);
+        let (mut sx, mut sy) = tex(i, u, v);
         let out = &mut row[i as usize * 4..z as usize * 4];
         // (a run whose both ends are inside the picture is inside it all along: read without a
         // check for each pixel, which was half of a frame on a 4K screen)
@@ -502,6 +757,17 @@ pub(super) fn lay_card(pm: &mut PixmapMut, clip: [i32; 4], m: &Aff, w: f32, h: f
         let (ex, ey) = (sx as i64 + su as i64 * last as i64, sy as i64 + sv as i64 * last as i64);
         let inside = |a: i64, b: i64, m: i32| a.min(b) >= 0 && a.max(b) < m as i64;
         let straight = su == 65536 && sv == 0 && sx & 0xffff == 0 && sy & 0xffff == 0;
+        if come >= 256 && su == 65536 && sv == 0 && sy & 0xffff == 0 && sx >= 0 && ex < mx as i64 && sy >= 0 && sy >> 16 < ph && !(straight && dim >= 256 && op >= 256) {
+            let s = &src[((sy >> 16) * pw + (sx >> 16)) as usize * 4..];
+            let kx = (sx >> 8 & 255) as u32;
+            match (dim >= 256, op >= 256) {
+                (true, true) => slide::<false, false>(out, s, kx, 256, 256),
+                (true, false) => slide::<false, true>(out, s, kx, 256, op),
+                (false, true) => slide::<true, false>(out, s, kx, dim, 256),
+                (false, false) => slide::<true, true>(out, s, kx, dim, op),
+            }
+            return;
+        }
         if come >= 256 && pw > 1 && ph > 1 && !straight && inside(sx as i64, ex, mx) && inside(sy as i64, ey, my) {
             match (dim >= 256, op >= 256) {
                 (true, true) => run::<false, false>(out, src, pw as usize, (sx, sy), (su, sv), 256, 256),
@@ -526,25 +792,28 @@ pub(super) fn lay_card(pm: &mut PixmapMut, clip: [i32; 4], m: &Aff, w: f32, h: f
                 sx = sx.wrapping_add(su); sy = sy.wrapping_add(sv);
             }
         }
-    });
+    }) })
 }
 
 /// a small picture with see-through parts (a badge) laid with a card, its middle at `u`, `v` of it, `z` times its size
 #[allow(clippy::too_many_arguments)]
-fn lay_badge(pm: &mut PixmapMut, clip: [i32; 4], m: &Aff, u: f32, v: f32, z: f32, pic: &Pixmap, op: f32, dim: f32) {
-    if op <= 0.003 || z <= 0.02 { return; }
+fn badge_job<'a>((cw, ch): (i32, i32), clip: [i32; 4], m: &Aff, (u, v): (f32, f32), z: f32, pic: &Pixmap, op: f32, dim: f32) -> Option<Job<'a>> {
+    if op <= 0.003 || z <= 0.02 { return None; }
     let (cx, cy) = m.at(u, v);
-    let m = Aff { x: cx, y: cy, a: m.a * z, b: m.b * z, c: m.c * z, d: m.d * z };
+    // (turned as its card is, not bent as a leaning one)
+    let m = if m.b == 0.0 { Aff { x: cx, y: cy, a: m.a * z, b: 0.0, c: 0.0, d: m.a * z } } else { Aff { x: cx, y: cy, a: m.a * z, b: m.b * z, c: m.c * z, d: m.d * z } };
     let (pw, ph) = (pic.width() as i32, pic.height() as i32);
     let (bx0, by0, bx1, by1) = m.bounds(pw as f32 / 2.0, ph as f32 / 2.0);
-    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
     let (x0, x1) = ((bx0.floor() as i32).max(clip[0]).max(0), (bx1.ceil() as i32).min(clip[2]).min(cw));
     let (y0, y1) = ((by0.floor() as i32).max(clip[1]).max(0), (by1.ceil() as i32).min(clip[3]).min(ch));
     let inv = m.back();
+    if x1 <= x0 || y1 <= y0 { return None; }
+    let pic = pic.clone();
+    Some(Job { y0, y1, wide: x1 - x0, f: Box::new(move |y, row| {
     let src = pic.data();
+    let y = y as i32;
     let g = |x: i32, y: i32, c: usize| -> f32 { if x < 0 || y < 0 || x >= pw || y >= ph { 0.0 } else { src[((y * pw + x) as usize) * 4 + c] as f32 } };
-    let data = pm.data_mut();
-    for y in y0..y1 { for x in x0..x1 {
+    for x in x0..x1 {
         let (dx, dy) = (x as f32 + 0.5 - m.x, y as f32 + 0.5 - m.y);
         let (sx, sy) = (dx * inv[0] + dy * inv[1] + pw as f32 / 2.0 - 0.5, dx * inv[2] + dy * inv[3] + ph as f32 / 2.0 - 0.5);
         if sx <= -1.0 || sy <= -1.0 || sx >= pw as f32 || sy >= ph as f32 { continue; }
@@ -553,35 +822,62 @@ fn lay_badge(pm: &mut PixmapMut, clip: [i32; 4], m: &Aff, u: f32, v: f32, z: f32
         let (ix, iy) = (ix as i32, iy as i32);
         let s: [f32; 4] = std::array::from_fn(|c| mix(mix(g(ix, iy, c), g(ix + 1, iy, c), kx), mix(g(ix, iy + 1, c), g(ix + 1, iy + 1, c), kx), ky) * op);
         if s[3] < 0.5 { continue; }
-        let p = &mut data[((y * cw + x) as usize) * 4..((y * cw + x) as usize) * 4 + 4];
+        let p = &mut row[x as usize * 4..x as usize * 4 + 4];
         let left = 1.0 - s[3] / 255.0;
         for c in 0..3 { p[c] = (s[c] * dim + p[c] as f32 * left).round().min(255.0) as u8; }
         p[3] = (s[3] + p[3] as f32 * left).round().min(255.0) as u8;
-    } }
+    }
+    }) })
+}
+
+/// what's written over a grid's card, laid on it `w` wide while it's upright: its nearest pixels,
+/// what's clear passed over (it's as large as the card, and there are twenty of them)
+fn over_job<'a>((cw, ch): (i32, i32), clip: [i32; 4], m: &Aff, w: f32, pic: &'a Pixmap, op: f32) -> Option<Job<'a>> {
+    if op <= 0.003 || m.b != 0.0 || m.c != 0.0 { return None; }
+    let (pw, ph) = (pic.width() as i32, pic.height() as i32);
+    let z = m.a * w / pw as f32;
+    let (left, top) = (m.x - pw as f32 * z / 2.0, m.y - ph as f32 * z / 2.0);
+    let (x0, x1) = ((left.ceil() as i32).max(clip[0]).max(0), ((left + pw as f32 * z).floor() as i32).min(clip[2]).min(cw));
+    let (y0, y1) = ((top.ceil() as i32).max(clip[1]).max(0), ((top + ph as f32 * z).floor() as i32).min(clip[3]).min(ch));
+    if x1 <= x0 || y1 <= y0 || z <= 0.02 { return None; }
+    let k = (op.clamp(0.0, 1.0) * 256.0) as u32;
+    let by = (65536.0 / z) as i64;
+    let from = ((x0 as f32 + 0.5 - left) / z * 65536.0) as i64;
+    let src = pic.data();
+    Some(Job { y0, y1, wide: x1 - x0, f: Box::new(move |y, row| {
+        let sy = (((y as f32 + 0.5 - top) / z) as i32).clamp(0, ph - 1) as usize * pw as usize;
+        let mut sx = from;
+        for o in row[x0 as usize * 4..x1 as usize * 4].chunks_exact_mut(4) {
+            let i = (sy + ((sx >> 16) as usize).min(pw as usize - 1)) * 4;
+            sx += by;
+            let p = &src[i..i + 4];
+            if p[3] == 0 { continue; }
+            let a = 256 - (p[3] as u32 * k + 127) / 255;
+            for (o, p) in o.iter_mut().zip(p) { *o = ((*p as u32 * k + *o as u32 * a) >> 8).min(255) as u8; }
+        }
+    }) })
 }
 
 /// the soft shadow under a card, `down` px lower: how dark at each distance from the card's
 /// middle is worked out once along each side, not for each pixel. Nothing under the card itself
 /// when it covers it (`whole`: its corner; what's skipped stays inside that)
 #[allow(clippy::too_many_arguments)]
-fn lay_shadow(pm: &mut PixmapMut, clip: [i32; 4], m: &Aff, w: f32, h: f32, soft: f32, down: f32, dark: f32, whole: Option<f32>) {
-    if dark <= 0.004 { return; }
+fn shadow_job<'a>((cw, ch): (i32, i32), clip: [i32; 4], m: &Aff, w: f32, h: f32, soft: f32, down: f32, dark: f32, whole: Option<f32>) -> Option<Job<'a>> {
+    if dark <= 0.004 { return None; }
+    let m = *m;
     let (hw, hh) = (w / 2.0, h / 2.0);
-    let sm = Aff { y: m.y + down, ..*m };
+    let sm = Aff { y: m.y + down, ..m };
     let reach = soft * 1.5;
     let (bx0, by0, bx1, by1) = sm.bounds(hw + reach, hh + reach);
-    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
     let (x0, x1) = ((bx0.floor() as i32).max(clip[0]).max(0), (bx1.ceil() as i32).min(clip[2]).min(cw));
     let (y0, y1) = ((by0.floor() as i32).max(clip[1]).max(0), (by1.ceil() as i32).min(clip[3]).min(ch));
-    if x1 <= x0 || y1 <= y0 { return; }
+    if x1 <= x0 || y1 <= y0 { return None; }
     // (a smooth step as wide as the shadow is soft: near enough a blurred edge)
     let table = |half: f32| -> Vec<u32> { (0..(half + reach) as usize + 2).map(|i| { let k = ((half + reach - i as f32) / (2.0 * reach)).clamp(0.0, 1.0); (k * k * k * (k * (k * 6.0 - 15.0) + 10.0) * 4096.0) as u32 }).collect() };
     let (tu, tv) = (table(hw), table(hh));
     let inv = m.back();
-    let stride = cw as usize * 4;
-    let data = &mut pm.data_mut()[y0 as usize * stride..y1 as usize * stride];
-    draw::rows(data, stride, |j, row| {
-        let py = y0 as f32 + j as f32 + 0.5 - sm.y;
+    Some(Job { y0, y1, wide: x1 - x0, f: Box::new(move |y, row| {
+        let py = y as f32 + 0.5 - sm.y;
         let (u0, v0) = ((0.5 - m.x) * inv[0] + py * inv[1], (0.5 - m.x) * inv[2] + py * inv[3]);
         // (the card's own middle on this row)
         let (cu, cv) = (u0 + down * inv[1], v0 + down * inv[3]);
@@ -606,7 +902,7 @@ fn lay_shadow(pm: &mut PixmapMut, clip: [i32; 4], m: &Aff, w: f32, h: f32, soft:
                 p.copy_from_slice(&(c | al << 24).to_le_bytes());
             }
         }
-    });
+    }) })
 }
 
 /// a picture made smaller, cut to fill `w` x `h`: each pixel the middling of all it stands for
@@ -633,6 +929,8 @@ fn shrink(pic: &Pixmap, w: u32, h: u32) -> Option<Pixmap> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Lay {
     pub edge: f32, pub hx: f32,
+    /// the header's top
+    pub top: f32,
     pub bar_y: f32, pub row_y: f32, pub row_h: f32, pub labels: bool,
     pub y: f32, pub h: f32,
     pub rail: f32,
@@ -641,16 +939,52 @@ pub(super) struct Lay {
 }
 pub(super) const HEAD: f32 = 54.0;
 const BAR: f32 = 48.0;
+/// between one pane and the next
+const GAP: f32 = 10.0;
 pub(super) fn lay(wl: f32, hl: f32, edge: f32) -> Lay {
     let small = hl < 560.0;
-    let (row_h, labels) = if small { (38.0, false) } else { (54.0, true) };
-    let row_y = HEAD + BAR + if small { 0.0 } else { 2.0 };
-    let y = row_y + row_h + 2.0;
-    let h = hl - edge - y;
+    let (row_h, labels) = if small { (38.0, false) } else { (58.0, true) };
+    let top = if small { 6.0 } else { edge };
+    let gap = if small { 4.0 } else { GAP };
+    let bar_y = top + HEAD + gap;
+    let row_y = bar_y + BAR + gap;
+    let y = row_y + row_h + gap;
+    let h = hl - if small { 6.0 } else { edge } - y;
     let rail = if wl >= 1180.0 { 268.0 } else if wl >= 900.0 { 228.0 } else { 200.0 };
     let x = edge + rail + 12.0;
-    let (film_h, thumb) = if h < 330.0 { (54.0, (64.0, 36.0)) } else { (78.0, (96.0, 54.0)) };
-    Lay { edge, hx: edge + 6.0, bar_y: HEAD, row_y, row_h, labels, y, h, rail, x, w: wl - edge - x, stage_h: h - film_h, film_h, thumb }
+    // (the strip's pane: what the keys do in a line above it, where there's room for one)
+    let (film_h, thumb) = if h < 330.0 { (54.0, (64.0, 36.0)) } else { (94.0, (96.0, 54.0)) };
+    Lay { edge, hx: edge + 16.0, top, bar_y, row_y, row_h, labels, y, h, rail, x, w: wl - edge - x, stage_h: h - film_h, film_h, thumb }
+}
+
+/// a shop's room (Wallhaven, the Workshop): all of it under the header
+pub(super) fn shop(l: &Lay, wl: f32, hl: f32) -> [f32; 4] { let y = l.top + HEAD + GAP; [l.edge, y, wl - 2.0 * l.edge, hl - l.edge.min(l.top) - y] }
+
+/// what lies on a pane, the picker being clear round it: the header, the filters, the row under
+/// them (what's at its left end, and the views), the rail, the strip
+pub(super) fn panes(p: &mut Painter, st: &mut State, l: &Lay, wl: f32, s: f32) -> Vec<[f32; 4]> {
+    let mut v = vec![[l.edge, l.top, wl - 2.0 * l.edge, HEAD]];
+    if st.online { v.push(shop(l, wl, l.y + l.h + l.top)); st.gal.panes = v.clone(); return v; }
+    let (fx, fw) = filters_at(p, st, l, wl, s);
+    v.push([fx, l.bar_y, fw, BAR]);
+    let r = row(p, st, l, wl, s);
+    // (as tall as its buttons ask, in line with the preview's)
+    let my = l.row_y + 5.0 + if l.labels { 18.0 } else { 14.0 };
+    v.push([l.edge, my - 19.0, r.left_end - l.edge, 38.0]);
+    v.push([r.right, l.row_y, wl - l.edge - r.right, l.row_h]);
+    v.push([l.edge, l.y, l.rail, l.h]);
+    // (nothing to show: the words about it stand on one)
+    if st.gal.shown.is_empty() { let (w, h) = ((l.w - 24.0).min(520.0), (l.h - 12.0).min(250.0)); v.push([l.x + (l.w - w) / 2.0, l.y + l.h / 2.0 - h / 2.0 - 10.0, w, h]); }
+    else if st.staged() { v.push([l.x, l.y + l.stage_h, l.w, l.film_h]); }
+    v.retain(|b| b[2] > 20.0 && b[3] > 10.0);
+    st.gal.panes = v.clone();
+    // (what's behind the strip's pane is blurred from half way in, till half way out: the pane
+    // hardly shows by then)
+    if let Some(w) = st.gal.switch.as_ref().filter(|w| (w.was == View::Grid) != (st.gal.view == View::Grid)) {
+        let strip = [l.x, l.y + l.stage_h, l.w, l.film_h];
+        if w.k() < 0.5 { if st.staged() { st.gal.panes.retain(|b| *b != strip); } else { st.gal.panes.push(strip); } }
+    }
+    v
 }
 
 type Hits = Vec<(f32, f32, f32, f32, Hit)>;
@@ -710,7 +1044,7 @@ fn hid(kind: &str, h: Hit) -> u64 { mid(&format!("{kind}{h:?}"), 0) }
 pub(super) fn header(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, l: &Lay, wl: f32, s: f32, hits: &mut Hits) {
     let (hov, press) = (st.hover, st.gal.press);
     let mo = &mut st.gal.mc;
-    let my = HEAD / 2.0;
+    let my = l.top + HEAD / 2.0;
     // (from the right: close, dark or light)
     let hot = |mo: &mut Motion, h: Hit| mo.to(hid("h", h), (hov == Some(h)) as u8 as f32, 160.0, EFFECT);
     let down = |mo: &mut Motion, h: Hit| 1.0 - 0.02 * mo.to(hid("p", h), (press == Some(h)) as u8 as f32, 120.0, EFFECT);
@@ -746,7 +1080,7 @@ pub(super) fn header(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut St
         let k = hot(mo, *hit).max(if i == on { 1.0 } else { 0.0 });
         p.text_k(pm, name, x * s, my * s, 12.0 * s, draw::lerp(t.sub, t.text, k), if i == on { 5 } else { 0 });
         if i == on { under = (x - x0 - 1.0, ws[i] + 2.0); }
-        hits.push((x - gap / 2.0, 0.0, ws[i] + gap, HEAD, *hit));
+        hits.push((x - gap / 2.0, l.top, ws[i] + gap, HEAD, *hit));
         x += ws[i] + gap;
     }
     let (ux, uw) = (mo.to(mid("line", 0), under.0, 320.0, QUINT), mo.to(mid("line", 1), under.1, 320.0, QUINT));
@@ -759,18 +1093,24 @@ pub(super) fn header(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut St
 fn screens_of(cx: &Ctx) -> Vec<(String, Hit)> { let mut v: Vec<(String, Hit)> = cx.screens.iter().enumerate().map(|(i, n)| (n.clone(), Hit::Aim(i + 1))).collect(); v.push((crate::i18n::tr("All").to_string(), Hit::Aim(0))); v }
 fn aim_at(cx: &Ctx) -> usize { if cx.aim == 0 { cx.screens.len() } else { cx.aim - 1 } }
 
-/// the filters: all, favourites, history, video, the colours, the search, and how the reading goes
-#[allow(clippy::too_many_arguments)]
-pub(super) fn filters(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, l: &Lay, wl: f32, s: f32, hits: &mut Hits) {
-    let (hov, press, tab) = (st.hover, st.gal.press, st.tab);
+/// how the filters' row stands now: how tight it is, how far open its search and its ring are, where
+/// it begins
+struct FilterRow { names: Vec<f32>, fit: (f32, f32, f32, bool), open: bool, again: bool, hide: bool, sw: f32, pw: f32, sg: f32, pg: f32, x0: f32, reading: Option<(usize, usize)> }
+/// (its place on the picker, for its pane: x and width)
+fn filters_at(p: &mut Painter, st: &mut State, l: &Lay, wl: f32, s: f32) -> (f32, f32) {
+    let f = filter_row(p, st, l, wl, s);
+    let colours = 8.0 * (f.fit.1 + f.fit.2) * if f.hide { 1.0 - f.sw } else { 1.0 };
+    let names: f32 = f.names.iter().map(|w| if f.fit.3 { 34.0 } else { w + f.fit.0 } + f.fit.2).sum();
+    (f.x0, 20.0 + names + colours + 34.0 + f.fit.2 + 34.0 + f.sg + f.pg)
+}
+fn filter_row(p: &mut Painter, st: &mut State, l: &Lay, wl: f32, s: f32) -> FilterRow {
     let room = wl - 2.0 * l.edge;
     let g = &mut st.gal;
     let mo = &mut g.mc;
     let reading = crate::wallinfo::progress();
     let again = g.refresh.is_some_and(|r| since(r) < 1.2);
-    if g.refresh.is_some() && !again && reading.is_none() { g.refresh = None; }
     // (open while you wait for it: a colour picked before the folder's all read, or read again)
-    let open = again || g.refresh.is_some() || (g.hue.is_some() && reading.is_some());
+    let open = again || (g.refresh.is_some() && reading.is_some()) || (g.hue.is_some() && reading.is_some());
     let sw = mo.to(mid("search", 0), g.search.is_some() as u8 as f32, 320.0, QUINT);
     let pw = mo.to(mid("read", 0), open as u8 as f32, 280.0, QUINT);
     // how it fits: roomy, tighter, the words of the filters as icons
@@ -787,8 +1127,18 @@ pub(super) fn filters(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut S
     let w = base - 8.0 * (fit.1 + fit.2) + colours + sg + pg;
     // (what opens grows to the right, so what's under the pointer stays there, while there's room)
     let x0 = ((wl - base) / 2.0).min(wl - l.edge - w).max(l.edge);
-    let (y0, my) = (l.bar_y, l.bar_y + BAR / 2.0);
-    Painter::outlined_plain(pm, x0 * s, y0 * s, w * s, BAR * s, 14.0 * s, fade(t.text, 0.035), (t.ow.max(1.0) * s).max(1.0), if t.ow > 0.0 { t.oc } else { fade(t.text, 0.08) });
+    FilterRow { names, fit, open, again, hide, sw, pw, sg, pg, x0, reading }
+}
+
+/// the filters: all, favourites, history, video, the colours, the search, and how the reading goes
+#[allow(clippy::too_many_arguments)]
+pub(super) fn filters(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, l: &Lay, wl: f32, s: f32, hits: &mut Hits) {
+    let (hov, press, tab) = (st.hover, st.gal.press, st.tab);
+    let FilterRow { names, fit, open, again, hide, sw, pw, sg, pg, x0, reading } = filter_row(p, st, l, wl, s);
+    let g = &mut st.gal;
+    if g.refresh.is_some() && !again && reading.is_none() { g.refresh = None; }
+    let mo = &mut g.mc;
+    let my = l.bar_y + BAR / 2.0;
     let mut x = x0 + 10.0;
     let lit = if g.filter == Filter::All && tab == 1 { Filter::Video } else { g.filter };
     for (i, (f, name, icon)) in FILTERS.iter().enumerate() {
@@ -887,6 +1237,27 @@ fn ring(pm: &mut PixmapMut, cx: f32, cy: f32, d: f32, from: f32, sweep: f32, c: 
     }
 }
 
+/// the live tab's own buttons, and the desktop preview's
+const LIVE_B: [(&str, &str, Hit); 3] = [("add", "Add video…", Hit::LiveAdd), ("folder_open", "Open folder", Hit::LiveOpen), ("travel_explore", "Wallpaper Engine", Hit::LiveWe)];
+const DESK: &str = "Preview on the desktop";
+/// how the row under the filters stands: what it says at its left end and where that ends, where the
+/// right part begins and the views in it, and which buttons have room for their names
+struct Row { count: String, left_end: f32, right: f32, left: f32, named: bool, desk_named: bool }
+fn row(p: &mut Painter, st: &State, l: &Lay, wl: f32, s: f32) -> Row { row_of(p, st.gal.shown.len(), st.tab == 1, l, wl, s) }
+fn row_of(p: &mut Painter, n: usize, live: bool, l: &Lay, wl: f32, s: f32) -> Row {
+    let tw = if l.labels { 64.0 } else { 48.0 };
+    let left = wl - l.hx - 3.0 * tw - 16.0;
+    let count = if n == 1 { crate::i18n::tr("1 wallpaper").to_string() } else { crate::i18n::trf("{} wallpapers", &[&n]) };
+    let x = l.hx + p.width_k(&count, 10.0 * s, 0) / s + 16.0;
+    let dw = small_w(p, DESK, s);
+    // (what's wide gives way as there's less room: the names of the live tab's buttons, then the preview's)
+    let full: f32 = LIVE_B.iter().map(|b| small_w(p, b.1, s) + 8.0).sum::<f32>() + 34.0;
+    let named = !live || x + full + dw + 24.0 + 40.0 <= left;
+    let lw = if live { if named { full } else { 4.0 * 42.0 - 8.0 } } else { 0.0 };
+    let desk_named = x + lw + dw + 24.0 + 40.0 <= left;
+    Row { count, left_end: x + if live { lw } else { 0.0 }, right: left - 16.0 - if desk_named { dw } else { small_w(p, "", s) } - 16.0, left, named, desk_named }
+}
+
 /// under the filters: how many there are, the live tab's buttons, the desktop preview, the three views
 #[allow(clippy::too_many_arguments)]
 pub(super) fn views(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, l: &Lay, wl: f32, s: f32, hits: &mut Hits) {
@@ -896,10 +1267,12 @@ pub(super) fn views(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
     let g = &mut st.gal;
     let mo = &mut g.mc;
     let (tw, th) = if l.labels { (64.0, 36.0) } else { (48.0, 28.0) };
-    let ty = l.row_y + if l.labels { 2.0 } else { 5.0 };
+    let ty = l.row_y + if l.labels { 5.0 } else { 5.0 };
     let my = ty + th / 2.0;
-    let mut x = wl - l.hx - 3.0 * tw - 16.0;
+    let r = row_of(p, n, live, l, wl, s);
+    let mut x = r.left;
     let left = x;
+    let at = mo.to(mid("vs", 0), match g.view { View::Classic => 0.0, View::Gallery => 1.0, View::Grid => 2.0 }, SWITCH * 0.8, GLIDE);
     for (i, (v, name)) in [(View::Classic, "Classic"), (View::Gallery, "Gallery"), (View::Grid, "Grid")].into_iter().enumerate() {
         let hit = Hit::View(v);
         let on = mo.to(mid("vo", i), (g.view == v) as u8 as f32, 200.0, EFFECT);
@@ -907,9 +1280,10 @@ pub(super) fn views(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
         let z = 1.0 - 0.03 * mo.to(mid("vp", i), (press == Some(hit)) as u8 as f32, 120.0, EFFECT);
         let (bw, bh) = (tw * z, th * z);
         let (bx, by) = (x + (tw - bw) / 2.0, ty + (th - bh) / 2.0);
-        Painter::outlined_plain(pm, bx * s, by * s, bw * s, bh * s, 12.0 * s, fade(t.text, 0.04 + 0.05 * hot), (1.0 + on) * s, draw::lerp(fade(t.text, 0.12 + 0.1 * hot), t.accent, on));
+        Painter::outlined_plain(pm, bx * s, by * s, bw * s, bh * s, 12.0 * s, fade(t.text, 0.04 + 0.05 * hot), s, fade(t.text, 0.12 + 0.1 * hot));
         let (hi, lo) = (draw::lerp(fade(t.text, 0.55), t.accent, on), fade(t.text, 0.28));
-        let (cx, cy, u) = (x + tw / 2.0, ty + th / 2.0, th / 36.0);
+        // (its little picture swells a bit as it's picked)
+        let (cx, cy, u) = (x + tw / 2.0, ty + th / 2.0, th / 36.0 * (1.0 + 0.16 * (on * std::f32::consts::PI).sin()));
         match v {
             View::Classic => for (dx, w, h, c) in [(-14.0, 6.0, 16.0, lo), (0.0, 12.0, 22.0, hi), (14.0, 6.0, 16.0, lo)] { slab(pm, cx + dx * u, cy, w * u, h * u, 0.0, -0.35, c, s); },
             View::Gallery => for (dx, w, h, r, c) in [(-12.0, 12.0, 16.0, -12.0, lo), (12.0, 12.0, 16.0, 12.0, lo), (0.0, 16.0, 20.0, 0.0, hi)] { slab(pm, cx + dx * u, cy, w * u, h * u, r, 0.0, c, s); },
@@ -919,23 +1293,17 @@ pub(super) fn views(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
         hits.push((x, ty, tw, th + if l.labels { 14.0 } else { 0.0 }, hit));
         x += tw + 8.0;
     }
+    Painter::outlined_plain(pm, (left + at * (tw + 8.0)) * s, ty * s, tw * s, th * s, 12.0 * s, fade(t.accent, 0.08), 2.0 * s, t.accent);
     // (from the left: how many, then the live tab's own)
     let mut x = l.hx;
-    let count = if n == 1 { crate::i18n::tr("1 wallpaper").to_string() } else { crate::i18n::trf("{} wallpapers", &[&n]) };
-    x = p.text_k(pm, &count, x * s, my * s, 10.0 * s, t.sub, 0) / s + 16.0;
-    let desk = "Preview on the desktop";
-    let dw = small_w(p, desk, s);
-    // (what's wide gives way as there's less room: the names of the live tab's buttons, then the preview's)
-    let live_b = [("add", "Add video…", Hit::LiveAdd), ("folder_open", "Open folder", Hit::LiveOpen), ("travel_explore", "Wallpaper Engine", Hit::LiveWe)];
-    let full: f32 = live_b.iter().map(|b| small_w(p, b.1, s) + 8.0).sum::<f32>() + 34.0;
-    let named = !live || x + full + dw + 24.0 <= left;
-    let desk_named = x + if live { if named { full } else { 4.0 * 42.0 } } else { 0.0 } + dw + 24.0 <= left;
+    x = p.text_k(pm, &r.count, x * s, my * s, 10.0 * s, t.sub, 0) / s + 16.0;
+    let named = r.named;
     if live {
-        for (icon, label, hit) in live_b { x += small_button(p, pm, t, mo, hov, press, x, my, icon, if named { label } else { "" }, false, hit, s, hits) + 8.0; }
+        for (icon, label, hit) in LIVE_B { x += small_button(p, pm, t, mo, hov, press, x, my, icon, if named { label } else { "" }, false, hit, s, hits) + 8.0; }
         // (the gear: sound, pausing and this wallpaper's own frame rate, quality and the rest)
         small_button(p, pm, t, mo, hov, press, x, my, "settings", "", side, Hit::LiveTune, s, hits);
     }
-    let label = if desk_named { desk } else { "" };
+    let label = if r.desk_named { DESK } else { "" };
     let w = small_w(p, label, s);
     small_button(p, pm, t, mo, hov, press, left - 16.0 - w, my, if g.desk { "visibility" } else { "visibility_off" }, label, g.desk, Hit::Desk, s, hits);
 }
@@ -975,7 +1343,8 @@ fn playlist_words() -> (bool, String) {
     (true, if m >= 60 && m % 60 == 0 { crate::i18n::trf("Every {} h", &[&(m / 60)]) } else { crate::i18n::trf("Every {} min", &[&m]) })
 }
 /// the changes from one wallpaper to the next, as Settings names them
-pub const TURNS: [(&str, &str); 7] = [("none", "None"), ("fade", "Fade"), ("slide", "Slide"), ("wipe", "Wipe"), ("grow", "Grow"), ("shuffle", "Shuffle"), ("random", "Random")];
+pub const TURNS: [(&str, &str); 15] = [("random", "Shuffled"), ("fade", "Fade"), ("slide", "Slide"), ("wipe", "Wipe"), ("grow", "Grow"), ("shuffle", "Tiles"), ("diagonal", "Diagonal"), ("curtain", "Curtain"), ("blinds", "Blinds"),
+    ("slices", "Slices"), ("sweep", "Clock hand"), ("drops", "Drops"), ("waves", "Rising water"), ("dissolve", "Dissolve"), ("none", "None")];
 
 /// what the rail says depends on (nothing of it moving: it's kept as drawn)
 pub(super) fn rail_key(st: &State, cx: &Ctx) -> String {
@@ -989,7 +1358,6 @@ pub(super) fn rail_key(st: &State, cx: &Ctx) -> String {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rail(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, l: &Lay, s: f32, hits: &mut Hits) {
     let (x0, y0, w, h) = (l.edge, l.y, l.rail, l.h);
-    Painter::outlined_plain(pm, x0 * s, y0 * s, w * s, h * s, 16.0 * s, fade(t.text, 0.045), (t.ow.max(1.0) * s).max(1.0), if t.ow > 0.0 { t.oc } else { fade(t.text, 0.09) });
     let focus = st.focus();
     // whose words these are: they fade out, and the next ones come in one after another. Passed by
     // quickly (an arrow held), they're simply the next one's
@@ -1136,8 +1504,8 @@ pub(super) fn rail(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Stat
     if show[2] {
         let (a, d) = next();
         label(p, pm, labels[2], y + d, a);
-        let cur = v["wallpaper"]["transition"].as_str().unwrap_or("fade");
-        let i = TURNS.iter().position(|q| q.0 == cur).unwrap_or(1);
+        let cur = v["wallpaper"]["transition"].as_str().unwrap_or("random");
+        let i = TURNS.iter().position(|q| q.0 == cur).unwrap_or(0);
         let hot = st.gal.mr.to(mid("rt", 0), (hov == Some(Hit::Trans)) as u8 as f32, 160.0, EFFECT);
         let name = p.fit(TURNS[i].1, 10.5 * s, mono, vw * s);
         let e = p.text_k(pm, &name, vx * s, (y + d) * s, 10.5 * s, fade(draw::lerp(t.text, t.accent, hot), a), mono) / s;
@@ -1251,35 +1619,81 @@ fn badge(p: &mut Painter, t: &Tones, kept: &mut std::collections::HashMap<String
     key
 }
 
+/// how far in from its pane's ends the strip stops
+const STRIP_IN: f32 = 14.0;
+
+/// the cards' room fading out at both ends (`d` px): they ran into a straight cut there, over the
+/// desktop. Nothing else is drawn there yet
+fn fade_ends(pm: &mut PixmapMut, clip: [i32; 4], d: f32) {
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    let (x0, y0, x1, y1) = (clip[0].clamp(0, w), clip[1].clamp(0, h), clip[2].clamp(0, w), clip[3].clamp(0, h));
+    let n = (d as i32).min((x1 - x0) / 2).max(0);
+    if n < 2 { return; }
+    let by: Vec<u32> = (0..n).map(|i| (smooth((i as f32 + 0.5) / n as f32) * 256.0) as u32).collect();
+    for row in pm.data_mut().chunks_exact_mut(w as usize * 4).take(y1 as usize).skip(y0 as usize) {
+        for (i, k) in by.iter().enumerate() { for x in [x0 as usize + i, x1 as usize - 1 - i] {
+            let c = &mut row[x * 4..x * 4 + 4];
+            if c[3] != 0 { for v in c { *v = (*v as u32 * k >> 8) as u8; } }
+        } }
+    }
+}
+
+/// something over the picker is coming or going: a card growing out over it, or a note
+pub(super) fn noted(st: &State) -> bool { st.gal.switch.is_some() || st.gal.flip.is_some() || st.gal.toast.is_some() }
+/// where the cards and the strip are drawn (canvas px: x, y, w, h), their shadows with them
+pub(super) fn moving_parts(l: &Lay, st: &State, s: f32) -> [[i32; 4]; 2] {
+    let (mid, half) = (l.y + l.stage_h / 2.0, card_h(st.gal.view, l.w, l.stage_h) * 0.54 + 80.0);
+    [(l.y.max(mid - half), (l.y + l.stage_h).min(mid + half)), (l.y + l.stage_h, l.y + l.h)].map(|(a, b)| {
+        let (x, y) = (((l.x - 3.0) * s).floor() as i32, (a * s).floor() as i32);
+        [x, y, ((l.x + l.w + 3.0) * s).ceil() as i32 - x, (b * s).ceil() as i32 - y]
+    })
+}
+
+/// what's new in a picture of a switch: the row with the views' buttons, and the cards' whole room
+pub(super) fn switch_parts(l: &Lay, wl: f32, s: f32) -> [[i32; 4]; 2] {
+    let px = |x: f32, y: f32, x1: f32, y1: f32| { let (a, b) = ((x * s).floor() as i32, (y * s).floor() as i32); [a, b, (x1 * s).ceil() as i32 - a, (y1 * s).ceil() as i32 - b] };
+    [px(0.0, l.row_y - 8.0, wl, l.y.max(l.row_y + l.row_h + 4.0)), px(l.x - 3.0, l.y - 2.0, l.x + l.w + 3.0, l.y + l.h + 2.0)]
+}
+
 /// the cards and the strip under them
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, l: &Lay, s: f32, hits: &mut Hits, want: &mut Vec<usize>) {
     let shown = st.sync();
     let n = shown.len();
     st.gal.places.clear();
-    if n == 0 { nothing(p, pm, t, st, (l.x, l.y, l.w, l.h), s); st.thumbs.clear(); st.gal.leave = None; return; }
+    st.gal.worn.clear();
+    if n == 0 { nothing(p, pm, t, st, (l.x, l.y, l.w, l.h), s); fly(pm, t, st, l, s, cx.dark); if st.gal.switch.is_none() { st.thumbs.clear(); } st.gal.leave = None; return; }
     let (sw, sh) = (l.w, l.stage_h);
-    let ch = card_h(sw, sh);
-    let look = draw::look();
     let kind = st.gal.view;
+    // (on whole pixels: the classic row's pictures are copied, not worked out again)
+    let ch = (card_h(kind, sw, sh) * s).round() / s;
+    let look = draw::look();
     let geo = |d: f32| if kind == View::Classic { classic(d, ch) } else { gallery(d, ch) };
-    let limit = if kind == View::Classic { 3.2 } else { 2.6 };
-    st.pitch = if kind == View::Classic { let i = ch * 0.84 * 0.74; i * 0.75 + i * 0.48 * 1.34 } else { ch * 0.74 * 1.96 + 40.0 };
+    let limit = in_view(kind, ch, sw);
+    st.gal.room = limit as usize + 1;
     let at = st.gal.at.now();
-    let now_on = at.round().clamp(0.0, n as f32 - 1.0) as usize;
     let goal = st.sel[st.tab].min(n - 1);
+    let round = st.loops();
+    // (a card's place, wherever on the round it is; and the one it's going to, as far round as the row is)
+    let place = |i: i64| -> Option<usize> { if round { Some(i.rem_euclid(n as i64) as usize) } else { (0..n as i64).contains(&i).then_some(i as usize) } };
+    let aim = if round { goal as i64 - ((goal as f32 - at) / n as f32).round() as i64 * n as i64 } else { goal as i64 };
+    let now_on = if round { at.round().rem_euclid(n as f32) as usize % n } else { at.round().clamp(0.0, n as f32 - 1.0) as usize };
+    // (a pull moves the cards as far as the pointer went)
+    st.pitch = geo(1.0).0;
     // (the pictures: the one it's going to first, its neighbours, the rest in view; large for the
     // ones near the middle, at the size they're shown)
     let cwpx = ((ch * 16.0 / 9.0 * s).round() as u32, (ch * s).round() as u32);
     big_size(cwpx);
     let mut keep: std::collections::HashSet<usize> = Default::default();
-    for d in [0i64, 1, -1, 2, -2, 3, -3] {
+    let far = limit as i64 + 1;
+    for d in std::iter::once(0).chain((1..=far).flat_map(|d| [d, -d])) {
         for from in [goal, now_on] {
-            let i = from as i64 + d;
-            if i < 0 || i >= n as i64 { continue; }
-            let k = shown[i as usize];
+            let Some(i) = place(from as i64 + d) else { continue };
+            let k = shown[i];
             keep.insert(k);
-            if d.abs() <= 2 { keep.insert(k | BIG_KEY); if !st.thumbs.contains_key(&(k | BIG_KEY)) && !want.contains(&(k | BIG_KEY)) { want.push(k | BIG_KEY); } }
+            // (one of another view's size is made anew once they're there)
+            if d.abs() < far && st.gal.switch.is_none() && st.thumbs.get(&(k | BIG_KEY)).and_then(Option::as_ref).is_some_and(|x| (x.width(), x.height()) != super::big_now()) && !want.contains(&(k | BIG_KEY)) { want.push(k | BIG_KEY); }
+            if d.abs() < far { keep.insert(k | BIG_KEY); if !st.thumbs.contains_key(&(k | BIG_KEY)) && !want.contains(&(k | BIG_KEY)) { want.push(k | BIG_KEY); } }
         }
     }
     let clip = [((l.x - 2.0) * s) as i32, (l.y * s) as i32, ((l.x + sw + 2.0) * s).ceil() as i32, ((l.y + sh) * s).ceil() as i32];
@@ -1291,8 +1705,7 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
     let gone = gone.filter(|g| !g.3);
     // (the farthest first, the middle one last, over them)
     let mut order: Vec<(f32, usize, f32)> = Vec::new();
-    let (a, b) = ((at - limit - 1.0).floor().max(0.0) as usize, ((at + limit + 1.0).ceil() as usize).min(n - 1));
-    for i in a..=b { let push = gone.map_or(0.0, |g| if i as f32 >= g.1 { 1.0 - g.2 } else { 0.0 }); order.push((i as f32 + push - at, shown[i], 1.0)); }
+    for i in (at - limit - 1.0).floor() as i64..=(at + limit + 1.0).ceil() as i64 { let Some(j) = place(i) else { continue }; let push = gone.map_or(0.0, |g| if i as f32 >= g.1 { 1.0 - g.2 } else { 0.0 }); order.push((i as f32 + push - at, shown[j], 1.0)); }
     if let Some((i, g, k, _)) = gone { order.push((g - at, i, 1.0 - k)); }
     order.retain(|o| o.0.abs() < limit);
     order.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
@@ -1302,6 +1715,21 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
     let play = st.preview.as_ref().map(|q| q.0);
     if st.gal.veil.map(|v| v.0) != play { st.gal.veil = play.map(|i| (i, Instant::now())); }
     let mut moves = st.gal.at.moving() || st.gal.skew.moving() || st.gal.leave.is_some();
+    let switch = st.gal.switch.take();
+    let sk = switch.as_ref().map_or(1.0, Switch::k);
+    if let Some(w) = &switch { moves = true; for i in w.cards() { keep.insert(i); keep.insert(i | BIG_KEY); } }
+    let still = !moves && st.gal.grab.is_none();
+    let size = (pm.width() as i32, pm.height() as i32);
+    let mut jobs = Batch::default();
+    // (the ones that aren't shown here go where they were; from the grid, over the strip's room too)
+    let from_grid = switch.as_ref().is_some_and(|w| w.was == View::Grid);
+    let clip = if from_grid { [clip[0], clip[1], clip[2], ((l.y + l.h) * s).ceil() as i32] } else { clip };
+    if let Some(w) = &switch {
+        for (&i, (g, x, y)) in &w.from {
+            if order.iter().any(|o| o.1 == i) { continue; }
+            leaving(&mut jobs, size, clip, t, Left { pic: st.thumbs.get(&(i | BIG_KEY)).and_then(Option::as_ref).or_else(|| st.thumbs.get(&i).and_then(Option::as_ref)), worn: w.worn.get(&i), sprites: &st.gal.sprites, over: st.overlays.get(&i).map(|o| &o.1), dark: cx.dark }, g, (*x, *y), sk, s);
+        }
+    }
     for (d, idx, left) in order {
         let (gx, mut g) = geo(d);
         // (coming in one after another from the middle one)
@@ -1310,16 +1738,23 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
         if k < 1.0 { moves = true; }
         g.op *= k * left;
         if g.op <= 0.004 { continue; }
-        let z = (0.97 + 0.03 * k) * (0.6 + 0.4 * left);
+        // (the classic row's come in from a little further out: at another size they'd be worked out anew)
+        let z = if left >= 1.0 && (k >= 1.0 || kind == View::Classic) { 1.0 } else { (0.97 + 0.03 * k) * (0.6 + 0.4 * left) };
         g.lean += (lean * 15f32).to_radians().tan();
-        g.sy = 1.0 + lean.abs() * 0.03;
+        let up = if switch.is_some() { Some(false) } else { (kind == View::Classic).then_some(still) };
+        if up.is_none() { g.sy = 1.0 + lean.abs() * 0.03; }
+        // (on its way here from where the other view had it)
+        let was = switch.as_ref().and_then(|w| w.from.get(&idx));
+        if switch.is_some() { if let Some(w) = was { g = between(&w.0, &g, sk); } else { g.op *= sk; } }
         let (mut wpx, mut hpx) = (g.w * s, g.h * s);
+        let gx = if k < 1.0 && kind == View::Classic { gx + d.signum() * (d.abs() > 0.01) as u8 as f32 * draw::travel(36.0) * (1.0 - k) } else { gx };
         let (mut x, mut y) = ((mx + gx) * s, my * s);
-        if g.rot == 0.0 && g.lean == 0.0 && z == 1.0 && g.sy == 1.0 {
+        if let Some(w) = was { (x, y) = (mix(w.1 * s, x, sk), mix(w.2 * s, y, sk)); }
+        if switch.is_some() { } else if g.rot == 0.0 && g.lean == 0.0 && z == 1.0 && g.sy == 1.0 {
             // (straight: on whole pixels, its picture copied as it is)
             (wpx, hpx) = (wpx.round(), hpx.round());
             (x, y) = ((x - wpx / 2.0).round() + wpx / 2.0, (y - hpx / 2.0).round() + hpx / 2.0);
-        }
+        } else if up.is_some() { y = (y - hpx / 2.0).round() + hpx / 2.0; }
         let m = Aff::of(x, y, &g, z);
         let near = 1.0 - smooth(d.abs());
         // its picture: the large one, or the strip's till that's there; it comes in softly
@@ -1329,83 +1764,112 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
         let current = cx.current == Some(st.list[idx].to_string_lossy().as_ref());
         let r = draw::corner_now(g.r * s, wpx, hpx);
         let (cut, r) = chamfer(&look, r, wpx, hpx, s);
-        if shadows && d.abs() < 1.7 { lay_shadow(pm, clip, &m, wpx, hpx, 40.0 * s, 16.0 * s, if cx.dark { 0.5 } else { 0.26 } * g.op, (g.op > 0.995).then_some(r)); }
+        // (one beside the other: only the middle one is over the rest)
+        let lift = |v: View| match v { View::Classic => near, View::Gallery => 1.0, View::Grid => 0.0 };
+        let lift = if shadows && d.abs() < 1.7 { lift(kind) } else { 0.0 };
+        let old = switch.as_ref().and_then(|w| w.worn.get(&idx));
+        let lift = old.map_or(lift, |o| mix(o.shade, lift, sk));
+        if lift > 0.0 { jobs.add(shadow_job(size, clip, &m, wpx, hpx, 40.0 * s, 16.0 * s, if cx.dark { 0.5 } else { 0.26 } * g.op * lift, (g.op > 0.995 || switch.is_some()).then_some(r))); }
         let ring = draw::lerp(fade(t.text, 0.12), if current { t.accent } else { fade(t.accent, 0.6) }, near);
         let ring = if current && near < 1.0 { draw::lerp(fade(t.accent, 0.7), t.accent, near) } else { ring };
-        lay_card(pm, clip, &m, wpx, hpx, &Look { pic, under: t.container, come, dim: g.dim, op: g.op, r, cut, ring: Some(((1.5 + 0.5 * near) * s, ring)) });
+        let ring = ((1.5 + 0.5 * near) * s, ring);
+        let ring = old.map_or(ring, |o| (mix(o.ring.0, ring.0, sk), draw::lerp(o.ring.1, ring.1, sk)));
+        let mut worn = Worn { shade: lift, ring, badges: Vec::new() };
+        jobs.add(card_job(size, clip, &m, wpx, hpx, &Look { pic, under: t.container, come, dim: g.dim, op: g.op, r, cut, ring: Some(ring), up }));
+        // (from the grid: its badges come in as it grows)
+        let badges = if from_grid { sk } else { 1.0 };
         // (its video playing in it, coming in over its still)
         if let Some((_, pv)) = st.preview.as_ref().filter(|q| q.0 == idx) {
             let k = st.gal.veil.map_or(1.0, |v| part(v.1, 0.0, 200.0, EFFECT));
             if k < 1.0 { moves = true; }
-            lay_card(pm, clip, &m, wpx, hpx, &Look { pic: Some(pv), under: t.container, come: 1.0, dim: g.dim, op: g.op * k, r, cut, ring: Some(((1.5 + 0.5 * near) * s, ring)) });
+            jobs.add(card_job(size, clip, &m, wpx, hpx, &Look { pic: Some(pv), under: t.container, come: 1.0, dim: g.dim, op: g.op * k, r, cut, ring: Some(ring), up }));
         }
         let live = moving(&st.list[idx]);
         if pic.is_none() {
             // (nothing to show yet, or it can't be read: said in the middle one)
             let bad = st.thumbs.get(&(idx | BIG_KEY)).is_some_and(|q| q.is_none());
-            // (a video has no still yet, or none can be made of it: only ffmpeg can (#77))
-            let needs = bad && crate::ff::needed_for(&st.list[idx]);
-            let bad = needs || (bad && !live);
-            if near > 0.6 { crate::cc::glyph_f(p, pm, if live { "movie" } else if bad { "broken_image" } else { "image" }, x / s, y / s - if bad { 10.0 } else { 0.0 }, 34.0, fade(t.faint, g.op), s, false);
-                if bad { let why = if needs { crate::i18n::trf("Needs {}", &[&"ffmpeg"]) } else { "Can't show this picture".to_string() }; words(p, pm, &why, x / s, y / s + 22.0, g.w - 20.0, 11.0, 0, fade(t.faint, g.op), s); } }
+            let bad = bad && !live;
+            if near > 0.6 { jobs.draw(pm); crate::cc::glyph_f(p, pm, if live { "movie" } else if bad { "broken_image" } else { "image" }, x / s, y / s - if bad { 10.0 } else { 0.0 }, 34.0, fade(t.faint, g.op), s, false);
+                if bad { words(p, pm, "Can't show this picture", x / s, y / s + 22.0, g.w - 20.0, 11.0, 0, fade(t.faint, g.op), s); } }
         }
         let pop = st.gal.pop.filter(|q| q.0 == idx);
         let bounce = |badge: bool| pop.filter(|q| q.1 == badge && !over(q.2, 0.0, 360.0)).map_or(1.0, |q| { let k = (since(q.2) / draw::ms(360.0).max(0.001)).clamp(0.0, 1.0); if badge { draw::curve(POP, k) } else { 1.0 + 0.42 * (k * std::f32::consts::PI).sin() * (1.0 - k * 0.3) } });
         if pop.is_some_and(|q| !over(q.2, 0.0, 360.0)) { moves = true; }
         if current {
             let key = badge(p, t, &mut st.gal.sprites, "check", s);
-            if let Some(b) = st.gal.sprites.get(&key) { lay_badge(pm, clip, &m, -wpx / 2.0 + badge_at(11.0, r, cut, s), -hpx / 2.0 + badge_at(11.0, r, cut, s), bounce(true), b, g.op, g.dim); }
+            if let Some(b) = st.gal.sprites.get(&key) { let o = badge_at(11.0, r, cut, s); jobs.add(badge_job(size, clip, &m, (-wpx / 2.0 + o, -hpx / 2.0 + o), bounce(true), b, g.op * badges, g.dim)); worn.badges.push(Badge { key: key.clone(), side: (-1.0, -1.0), off: (o, o), op: badges }); }
         }
         if live {
             let gif = st.list[idx].extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"));
             let key = badge(p, t, &mut st.gal.sprites, if gif { "GIF" } else { "LIVE" }, s);
-            if let Some(b) = st.gal.sprites.get(&key) { let (bw, bh) = (b.width() as f32 / 2.0, b.height() as f32 / 2.0); if wpx > bw * 3.0 { lay_badge(pm, clip, &m, -wpx / 2.0 + badge_at(9.0, r, cut, s) - 9.0 * s + bw, hpx / 2.0 - badge_at(9.0, r, cut, s) + 9.0 * s - bh, 1.0, b, g.op, g.dim); } }
+            if let Some(b) = st.gal.sprites.get(&key) { let (bw, bh) = (b.width() as f32 / 2.0, b.height() as f32 / 2.0); if wpx > bw * 3.0 { let o = badge_at(9.0, r, cut, s) - 9.0 * s; jobs.add(badge_job(size, clip, &m, (-wpx / 2.0 + o + bw, hpx / 2.0 - o - bh), 1.0, b, g.op * badges, g.dim)); worn.badges.push(Badge { key: key.clone(), side: (-1.0, 1.0), off: (o + bw, -o - bh), op: badges }); } }
         }
         let (bx, by, ex, ey) = m.bounds(wpx / 2.0, hpx / 2.0);
         let i = (d + at).round() as i64;
-        if left >= 1.0 && k > 0.5 { hits.push(((bx / s).max(l.x), by / s, (ex / s).min(l.x + sw) - (bx / s).max(l.x), (ey - by) / s, if i == goal as i64 { Hit::Card(idx) } else { Hit::Step(i - goal as i64) })); }
+        if left >= 1.0 && k > 0.5 {
+            let hit = if i == aim { Hit::Card(idx) } else { Hit::Step(i - aim) };
+            // (a leaning one in steps down its side: its box reaches well over the ones beside it)
+            let n = if up.is_some() { (hpx / s / 16.0).ceil().max(1.0) } else { 1.0 };
+            for j in 0..n as usize {
+                let (x0, x1) = if up.is_some() { let c = m.at(0.0, ((j as f32 + 0.5) / n - 0.5) * hpx).0; (c - wpx / 2.0, c + wpx / 2.0) } else { (bx, ex) };
+                let (x0, x1) = ((x0 / s).max(l.x), (x1 / s).min(l.x + sw));
+                if x1 > x0 { hits.push((x0, (by + (ey - by) * j as f32 / n) / s, x1 - x0, (ey - by) / n / s, hit)); }
+            }
+        }
         if near > 0.5 && left >= 1.0 {
             // (the star, on the middle one)
             let hot = st.gal.ms.to(mid("star", 0), (st.hover == Some(Hit::Star(idx))) as u8 as f32, 160.0, EFFECT);
             let down = st.gal.ms.to(mid("star", 1), (st.gal.press == Some(Hit::Star(idx))) as u8 as f32, 100.0, EFFECT);
             let key = badge(p, t, &mut st.gal.sprites, if st.gal.favs.contains(&idx) { "starred" } else { "star" }, s);
             let (u, v) = (wpx / 2.0 - badge_at(13.0, r, cut, s), -hpx / 2.0 + badge_at(13.0, r, cut, s));
-            if let Some(b) = st.gal.sprites.get(&key) { lay_badge(pm, clip, &m, u, v, (1.0 + 0.15 * hot) * (1.0 - 0.2 * down) * bounce(false), b, g.op * ((near - 0.5) * 2.0), g.dim); }
+            if let Some(b) = st.gal.sprites.get(&key) { jobs.add(badge_job(size, clip, &m, (u, v), (1.0 + 0.15 * hot) * (1.0 - 0.2 * down) * bounce(false), b, g.op * badges * ((near - 0.5) * 2.0), g.dim)); worn.badges.push(Badge { key: key.clone(), side: (1.0, -1.0), off: (-badge_at(13.0, r, cut, s), badge_at(13.0, r, cut, s)), op: badges * (near - 0.5) * 2.0 }); }
             let (q, w) = m.at(u, v);
-            if i == goal as i64 { hits.push((q / s - 16.0, w / s - 16.0, 32.0, 32.0, Hit::Star(idx))); }
+            if i == aim { hits.push((q / s - 16.0, w / s - 16.0, 32.0, 32.0, Hit::Star(idx))); }
         }
         st.gal.places.insert(idx, (g, x / s, y / s));
+        st.gal.worn.insert(idx, worn);
     }
     if st.gal.ms.moving { moves = true; }
-    // (what the keys and the pointer do here)
-    if sh - ch > 60.0 && st.gal.toast.is_none() {
+    jobs.draw(pm);
+    drop(jobs);
+    fade_ends(pm, clip, 56.0 * s * if from_grid { sk } else { 1.0 });
+    // (the strip comes in, or the one that was there turns into it)
+    let strip = switch.as_ref().and_then(|w| w.strip.as_ref());
+    let fresh = if from_grid && strip.is_none() { sk } else { 1.0 };
+    // (what the keys and the pointer do here, on the strip's pane)
+    if l.film_h > 80.0 {
         let tip = if st.gal.desk { "Browse to try them on the desktop · Enter or Apply keeps one" } else { "Drag, scroll or use the arrows · Enter or Apply puts it on" };
-        words(p, pm, tip, mx, l.y + sh - 16.0, sw - 24.0, 10.0, 0, fade(t.sub, 0.85), s);
+        words(p, pm, tip, mx, l.y + sh + 14.0, sw - 24.0, 10.0, 0, fade(t.sub, fresh), s);
     }
 
     // ── the strip ──
     let (tw, th) = l.thumb;
     let step = tw + 8.0;
     let all = n as f32 * step - 8.0;
+    // (inside its pane, clear of the corners)
+    let (lx, sw) = (l.x + STRIP_IN, sw - 2.0 * STRIP_IN);
     let max = (all - sw).max(0.0);
     let to = if all <= sw { -(sw - all) / 2.0 } else { (goal as f32 * step + tw / 2.0 - sw / 2.0).clamp(0.0, max) };
+    // (from one end to the other, or far along: only its last stretch is gone over)
+    let away = st.gal.film.now() - to;
+    if away.abs() > sw * 2.5 { st.gal.film = Tween::at(to + away.signum() * sw * 0.6); }
     if st.gal.film.goal().is_nan() { st.gal.film = Tween::at(to); } else { st.gal.film.go(to, draw::ms(420.0), QUINT); }
     if st.gal.film.moving() { moves = true; }
     let off = st.gal.film.now();
-    let fy = l.y + sh + (l.film_h - th) - 6.0;
-    let fclip = [(l.x * s) as i32, ((l.y + sh) * s) as i32, ((l.x + sw) * s).ceil() as i32, ((l.y + l.h) * s).ceil() as i32];
+    let fy = l.y + sh + if l.film_h > 80.0 { l.film_h - th - 10.0 } else { (l.film_h - th) / 2.0 };
+    let fclip = [(lx * s) as i32, ((l.y + sh) * s) as i32, ((lx + sw) * s).ceil() as i32, ((l.y + l.h) * s).ceil() as i32];
     let (a, b) = (((off / step).floor().max(0.0)) as usize, ((((off + sw) / step).ceil().max(0.0)) as usize).min(n));
     let (tpw, tph) = ((tw * s).round() as u32, (th * s).round() as u32);
     // (the ones by the middle first, then outwards: they're asked for in this order)
     let mut asks: Vec<usize> = (a.saturating_sub(3)..(b + 3).min(n)).collect();
     asks.sort_by_key(|i| i.abs_diff(goal));
     for i in asks { let k = shown[i]; keep.insert(k); let made = st.gal.films.get(&k).is_some_and(|f| f.0 >> 1 == tpw as u64 && f.0 & 1 == 1); if !made && !st.thumbs.contains_key(&k) { want.push(k); } }
-    if all > sw { hits.push((l.x, l.y + sh, sw, l.film_h, Hit::FilmBar)); }
+    if all > sw { hits.push((lx, l.y + sh, sw, l.film_h, Hit::FilmBar)); }
     for i in a..b {
         let idx = shown[i];
         let push = gone.map_or(0.0, |g| if i as f32 >= g.1 { 1.0 - g.2 } else { 0.0 });
-        let x = l.x + (i as f32 + push) * step - off;
-        let near = (1.0 - (i as f32 - at).abs()).clamp(0.0, 1.0);
+        let x = lx + (i as f32 + push) * step - off;
+        let near = (1.0 - (i as f32 - if round { nearest(at, i as f32, n) } else { at }).abs()).clamp(0.0, 1.0);
         let hit = Hit::Film(i);
         let hot = if st.hover == Some(hit) || near < 1.0 { st.gal.ms.to(mid("film", i), (st.hover == Some(hit)) as u8 as f32, 160.0, EFFECT) } else { 0.0 };
         let y = fy - 3.0 * near - 2.0 * hot * (1.0 - near);
@@ -1423,22 +1887,137 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
         let (cut, r) = chamfer(&look, draw::corner_now(9.0 * s, wpx, hpx), wpx, hpx, s);
         let current = cx.current == Some(st.list[idx].to_string_lossy().as_ref());
         let ring = if near > 0.0 { Some((2.0 * s, fade(t.accent, near))) } else if current { Some((1.5 * s, fade(t.accent, 0.55))) } else { None };
-        lay_card(pm, fclip, &m, wpx, hpx, &Look { pic, under: t.container, come, dim: 0.86 + 0.14 * near.max(hot), op: k, r, cut, ring });
-        if moving(&st.list[idx]) && k > 0.9 { crate::cc::glyph_f(p, pm, "movie", x + tw - 12.0, y + th - 11.0, 12.0, fade(Color::WHITE, 0.9), s, true); }
-        let hx = x.max(l.x);
-        let hw = (x + tw).min(l.x + sw) - hx;
+        lay_card(pm, fclip, &m, wpx, hpx, &Look { pic, under: t.container, come, dim: 0.86 + 0.14 * near.max(hot), op: k * fresh, r, cut, ring, up: None });
+        if moving(&st.list[idx]) && k > 0.9 && fresh > 0.9 { crate::cc::glyph_f(p, pm, "movie", x + tw - 12.0, y + th - 11.0, 12.0, fade(Color::WHITE, 0.9), s, true); }
+        let hx = x.max(lx);
+        let hw = (x + tw).min(lx + sw) - hx;
         if hw > 2.0 { hits.push((hx, fy - 4.0, hw, th + 8.0, hit)); }
     }
+    if let Some(o) = strip { o.lay(pm, 1.0 - sk); }
+    let room = { let (x, y) = ((l.x * s) as i32, ((l.y + sh) * s) as i32); [x, y, ((l.x + l.w) * s).ceil() as i32 - x, ((l.y + l.h) * s).ceil() as i32 - y] };
+    st.gal.strip = Strip::of(pm, room, st.gal.strip.take());
     if st.gal.ms.moving { moves = true; }
     // (what's far from view let go)
     let lo = goal.min(now_on).saturating_sub(40);
     let hi = (goal.max(now_on) + 40).min(n);
-    let near: std::collections::HashSet<usize> = shown[lo..hi].iter().copied().collect();
+    let mut near: std::collections::HashSet<usize> = shown[lo..hi].iter().copied().collect();
+    near.extend(keep.iter().map(|k| k & !BIG_KEY));
     st.thumbs.retain(|k, v| if *k >= BIG_KEY { keep.contains(k) } else { v.is_none() || keep.contains(k) });
     st.gal.films.retain(|k, _| near.contains(k));
     st.gal.came.retain(|k, _| near.contains(k));
-    st.tiles.clear(); st.overlays.clear();
+    st.tiles.clear();
+    st.gal.switch = switch.and_then(|w| w.drawn(st));
+    // (the names on the grid's cards leave with them)
+    if st.gal.switch.is_none() { st.overlays.clear(); }
     st.gal.moving |= moves;
+}
+
+/// what's drawn of a card that leaves
+struct Left<'a, 'b> { pic: Option<&'a Pixmap>, worn: Option<&'b Worn>, sprites: &'b std::collections::HashMap<String, Pixmap>, over: Option<&'a Pixmap>, dark: bool }
+/// what a card wears, `k` of it: its badges, and what's written over it in the grid (`over`)
+#[allow(clippy::too_many_arguments)]
+fn wear<'a>(jobs: &mut Batch<'a>, size: (i32, i32), clip: [i32; 4], c: &Left<'a, '_>, m: &Aff, (w, h): (f32, f32), op: f32, dim: f32) {
+    if let Some(o) = c.over { jobs.add(over_job(size, clip, m, w, o, op)); }
+    for b in c.worn.iter().flat_map(|w| &w.badges) {
+        if let Some(q) = c.sprites.get(&b.key) { jobs.add(badge_job(size, clip, m, (b.side.0 * w / 2.0 + b.off.0, b.side.1 * h / 2.0 + b.off.1), 1.0, q, op * b.op, dim)); }
+    }
+}
+/// a card that isn't shown where the others go: it fades where it was, with all it had
+#[allow(clippy::too_many_arguments)]
+fn leaving<'a>(jobs: &mut Batch<'a>, size: (i32, i32), clip: [i32; 4], t: &Tones, c: Left<'a, '_>, g: &Geo, (x, y): (f32, f32), k: f32, s: f32) {
+    let (w, h) = (g.w * s, g.h * s);
+    let left = (1.0 - k) * (1.0 - k);
+    if left <= 0.012 { return; }
+    let m = Aff::of(x * s, y * s, g, 0.94 + 0.06 * left);
+    let (cut, r) = chamfer(&draw::look(), draw::corner_now(g.r * s, w, h), w, h, s);
+    if let Some(o) = c.worn.filter(|o| o.shade > 0.0) { jobs.add(shadow_job(size, clip, &m, w, h, 40.0 * s, 16.0 * s, if c.dark { 0.5 } else { 0.26 } * g.op * left * o.shade, Some(r))); }
+    jobs.add(card_job(size, clip, &m, w, h, &Look { pic: c.pic, under: t.container, come: 1.0, dim: g.dim, op: g.op * left, r, cut, ring: c.worn.map(|o| o.ring), up: Some(false) }));
+    wear(jobs, size, clip, &c, &m, (w, h), g.op * left, g.dim);
+}
+/// into the grid: the cards shown till now, on their way to their places in it (the grid itself
+/// leaves them out till they're there), and the strip under them leaving
+pub(super) fn fly(pm: &mut PixmapMut, t: &Tones, st: &mut State, l: &Lay, s: f32, dark: bool) {
+    let Some(w) = st.gal.switch.take() else { st.gal.strip = None; return };
+    let k = w.k();
+    let size = (pm.width() as i32, pm.height() as i32);
+    let clip = [((l.x - 2.0) * s) as i32, (l.y * s) as i32, ((l.x + l.w + 2.0) * s).ceil() as i32, ((l.y + l.h) * s).ceil() as i32];
+    if let Some(o) = &w.strip { o.lay(pm, 1.0 - k); st.gal.strip = Strip::of(pm, o.at, st.gal.strip.take()); }
+    let mut jobs = Batch::default();
+    // (the large one last, over the others)
+    let mut from: Vec<_> = w.from.iter().collect();
+    from.sort_by(|a, b| a.1.0.w.total_cmp(&b.1.0.w).then(b.1.1.total_cmp(&a.1.1)).then(a.0.cmp(b.0)));
+    for (&i, (g, x, y)) in from {
+        let pic = st.thumbs.get(&(i | BIG_KEY)).and_then(Option::as_ref).or_else(|| st.thumbs.get(&i).and_then(Option::as_ref));
+        let old = w.worn.get(&i);
+        let c = Left { pic, worn: old, sprites: &st.gal.sprites, over: st.overlays.get(&i).map(|o| &o.1), dark };
+        let Some(to) = st.gal.places.get_mut(&i) else { leaving(&mut jobs, size, clip, t, c, g, (*x, *y), k, s); continue };
+        let now = (between(g, &to.0, k), mix(*x, to.1, k), mix(*y, to.2, k));
+        *to = now;
+        let (g, x, y) = now;
+        let (wp, hp) = (g.w * s, g.h * s);
+        let r = draw::corner_now(g.r * s, wp, hp);
+        let (cut, r) = chamfer(&draw::look(), r, wp, hp, s);
+        let m = Aff::of(x * s, y * s, &g, 1.0);
+        // (its shadow goes, its ring turns into the one it has there)
+        let shade = old.map_or(0.0, |o| o.shade * (1.0 - k));
+        let end = st.gal.worn.get(&i).map_or((1.5 * s, fade(t.text, 0.12)), |o| o.ring);
+        let ring = old.map_or(end, |o| (mix(o.ring.0, end.0, k), draw::lerp(o.ring.1, end.1, k)));
+        if shade > 0.0 { jobs.add(shadow_job(size, clip, &m, wp, hp, 40.0 * s, 16.0 * s, if dark { 0.5 } else { 0.26 } * g.op * shade, Some(r))); }
+        jobs.add(card_job(size, clip, &m, wp, hp, &Look { pic, under: t.container, come: 1.0, dim: g.dim, op: g.op, r, cut, ring: Some(ring), up: Some(false) }));
+        wear(&mut jobs, size, clip, &c, &m, (wp, hp), g.op * (1.0 - k), g.dim);
+        st.gal.worn.insert(i, Worn { shade, ring, badges: old.map_or_else(Vec::new, |o| o.badges.iter().map(|b| Badge { op: b.op * (1.0 - k), ..b.clone() }).collect()) });
+    }
+    jobs.draw(pm);
+    drop(jobs);
+    // (the row's soft ends draw in to the edges)
+    if w.was != View::Grid { fade_ends(pm, [clip[0], clip[1], clip[2], ((l.y + l.stage_h) * s).ceil() as i32], 56.0 * s * (1.0 - k)); }
+    st.gal.moving = true;
+    st.gal.switch = w.drawn(st);
+    if st.gal.switch.is_none() { st.gal.strip = None; }
+}
+/// where the grid's cards are, moved along (it was drawn on a picture of its own)
+pub(super) fn places_from(st: &mut State, x: f32) { for p in st.gal.places.values_mut() { p.1 += x; } }
+pub(super) fn places_clear(st: &mut State) { st.gal.places.clear(); st.gal.worn.clear(); }
+/// a picture laid at (x, y), so solid, between the columns `clip`, on several cores
+pub(super) fn lay_flat(pm: &mut PixmapMut, pic: &Pixmap, x: i32, y: i32, op: f32, clip: (i32, i32)) {
+    let (w, h, pw) = (pm.width() as i32, pm.height() as i32, pic.width() as i32);
+    let (c0, c1) = (clip.0.max(0).max(x), clip.1.min(w).min(x + pw));
+    let (y0, y1) = (y.max(0), (y + pic.height() as i32).min(h));
+    let k = (op.clamp(0.0, 1.0) * 256.0) as u32;
+    if c1 <= c0 || y1 <= y0 || k == 0 { return; }
+    let src = pic.data();
+    let mut j = Batch::default();
+    j.add(Some(Job { y0, y1, wide: c1 - c0, f: Box::new(move |row, out| {
+        let from = ((row as i32 - y) * pw + c0 - x) as usize * 4;
+        for (o, p) in out[c0 as usize * 4..c1 as usize * 4].chunks_exact_mut(4).zip(src[from..].chunks_exact(4)) {
+            if p[3] == 0 { continue; }
+            let a = 256 - (p[3] as u32 * k + 127) / 255;
+            for (o, p) in o.iter_mut().zip(p) { *o = ((*p as u32 * k + *o as u32 * a) >> 8).min(255) as u8; }
+        }
+    }) }));
+    j.draw(pm);
+}
+/// the panes on their way from the other view's to this one's
+/// (on `rows`, the only ones they differ on: rows_apart)
+pub(super) fn copy_between(pm: &mut PixmapMut, a: &[u8], b: &[u8], k: f32, rows: (i32, i32)) {
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    let row = w as usize * 4;
+    if a.len() != b.len() || b.len() != row * h as usize || rows.1 <= rows.0 { return; }
+    let k = (k.clamp(0.0, 1.0) * 256.0) as u32;
+    let mut j = Batch::default();
+    j.add(Some(Job { y0: rows.0.max(0), y1: rows.1.min(h), wide: w, f: Box::new(move |y, out| {
+        let (a, b) = (&a[y * row..(y + 1) * row], &b[y * row..(y + 1) * row]);
+        if a == b { out.copy_from_slice(b); return; }
+        for ((o, a), b) in out.chunks_exact_mut(4).zip(a.chunks_exact(4)).zip(b.chunks_exact(4)) { o.copy_from_slice(&lerp2(u32::from_le_bytes([a[0], a[1], a[2], a[3]]), u32::from_le_bytes([b[0], b[1], b[2], b[3]]), k).to_le_bytes()); }
+    }) }));
+    j.draw(pm);
+}
+
+/// from which row to which two pictures as large as each other differ (0, 0: nowhere)
+pub(super) fn rows_apart(a: &[u8], b: &[u8], row: usize) -> (i32, i32) {
+    let off = |y: &usize| a[y * row..(y + 1) * row] != b[y * row..(y + 1) * row];
+    let n = a.len().min(b.len()) / row.max(1);
+    match ((0..n).find(off), (0..n).rev().find(off)) { (Some(i), Some(j)) => (i as i32, j as i32 + 1), _ => (0, 0) }
 }
 
 /// nothing to show: why, and what to do about it
@@ -1468,6 +2047,9 @@ pub(super) fn grid_empty(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &St
 /// a grid's card noted where it is, for what grows out of it
 pub(super) fn place(st: &mut State, idx: usize, x: f32, y: f32, w: f32, h: f32) { st.gal.places.insert(idx, (Geo { w, h, rot: 0.0, lean: 0.0, sy: 1.0, dim: 1.0, op: 1.0, r: 16.0 }, x + w / 2.0, y + h / 2.0)); }
 
+/// a grid's card's ring (px, its colour)
+pub(super) fn ringed(st: &mut State, idx: usize, w: f32, c: Color) { st.gal.worn.insert(idx, Worn { shade: 0.0, ring: (w, c), badges: Vec::new() }); }
+
 /// over everything: the card growing over the picker as it's put on, and the note of where it went
 #[allow(clippy::too_many_arguments)]
 pub(super) fn over_all(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, l: &Lay, wl: f32, hl: f32, s: f32) {
@@ -1480,14 +2062,16 @@ pub(super) fn over_all(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut 
             let g = Geo { w: mix(f.from.w, wl, k).min(wl), h: mix(f.from.h, hl, k).min(hl), rot: f.from.rot * (1.0 - k), lean: f.from.lean * (1.0 - k), sy: 1.0, dim: 1.0, op: 1.0 - out, r: 0.0 };
             let (cx, cy) = (mix(f.cx, wl / 2.0, k.min(1.0)), mix(f.cy, hl / 2.0, k.min(1.0)));
             let (w, h) = (g.w * s, g.h * s);
-            // (its corner on the way to the picker's own, which it never leaves)
-            let end = draw::corner_now(24.0 * s, wl * s, hl * s);
+            // (its corners straightening on the way: it ends as the screen does)
+            let end = 0.0;
             let r = mix(draw::corner_now(16.0 * s, f.from.w * s, f.from.h * s), end, k.clamp(0.0, 1.0));
             let m = Aff::of(cx * s, cy * s, &g, 1.0);
-            lay_card(pm, [0, 0, i32::MAX, i32::MAX], &m, w, h, &Look { pic, under: t.container, come: 1.0, dim: 1.0, op: g.op, r, cut: draw::look().chamfer, ring: None });
+            lay_card(pm, [0, 0, i32::MAX, i32::MAX], &m, w, h, &Look { pic, under: t.container, come: 1.0, dim: 1.0, op: g.op, r, cut: draw::look().chamfer, ring: None, up: (f.from.rot == 0.0).then_some(false) });
             st.gal.moving = true;
         }
     }
+    if st.gal.asiding() { st.gal.moving = true; }
+    let st_staged = st.staged();
     if let Some((text, when)) = &st.gal.toast {
         const STAY: f32 = 1.9;
         let e = since(*when);
@@ -1498,7 +2082,7 @@ pub(super) fn over_all(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut 
         let text = p.fit(text, 11.0 * s, 0, (wl - 120.0) * s);
         let tw = p.width_k(&text, 11.0 * s, 0) / s;
         let (w, h) = (tw + 50.0, 34.0);
-        let (x, y) = ((l.x + l.w / 2.0 - w / 2.0).clamp(12.0, (wl - w - 12.0).max(12.0)), hl - 70.0 - h - 34.0 + dy);
+        let (x, y) = ((l.x + l.w / 2.0 - w / 2.0).clamp(12.0, (wl - w - 12.0).max(12.0)), if st_staged { l.y + l.stage_h } else { hl - l.edge } - h - 14.0 + dy);
         let mut ground = t.high; ground.set_alpha(a);
         Painter::outlined_plain(pm, x * s, y * s, w * s, h * s, 12.0 * s, ground, s.max(1.0), fade(if t.ow > 0.0 { t.oc } else { t.text }, if t.ow > 0.0 { a } else { 0.14 * a }));
         crate::cc::glyph_f(p, pm, "check", x + 20.0, y + h / 2.0, 15.0, fade(t.accent, a), s, false);
@@ -1507,6 +2091,45 @@ pub(super) fn over_all(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut 
         // (then left alone till it's time for it to go)
         else { let ms = (((STAY - e) - a_out) * 1000.0).max(1.0) as u64; st.gal.again = Some(st.gal.again.unwrap_or(ms).min(ms)); }
     }
+}
+
+/// how long it takes to get out of the wallpaper's way, and to come back
+const ASIDE: (f32, f32) = (170.0, 260.0);
+const EVEN: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+impl Gal {
+    /// out of the way while a wallpaper fills the screen; the number says which time (is_aside)
+    pub fn step_aside(&mut self) -> u64 {
+        self.asides += 1;
+        self.flip = None;
+        // (aside already, or on its way back: from as faint as it is now)
+        let from = 1.0 - self.here();
+        let now = Instant::now();
+        let at = now.checked_sub(std::time::Duration::from_secs_f32(from * draw::ms(ASIDE.0))).unwrap_or(now);
+        self.aside = Some((at, None, self.asides));
+        self.asides
+    }
+    /// still out of the way since that time
+    pub fn is_aside(&self, time: u64) -> bool { self.aside.is_some_and(|a| a.2 == time && a.1.is_none()) }
+    /// back again, with the note of what was put on; false if it wasn't away
+    pub fn step_back(&mut self) -> bool {
+        let from = self.here();
+        let Some(a) = self.aside.as_mut().filter(|a| a.1.is_none()) else { return false };
+        let now = Instant::now();
+        a.1 = Some(now.checked_sub(std::time::Duration::from_secs_f32(from * draw::ms(ASIDE.1))).unwrap_or(now));
+        if let Some(t) = &mut self.toast { t.1 = now; }
+        if let Some(p) = self.pop.as_mut().filter(|p| p.1) { p.2 = now; }
+        true
+    }
+    /// how much of it is there: 1, less on its way out and back, 0 out of the way
+    pub fn here(&mut self) -> f32 {
+        match self.aside {
+            None => 1.0,
+            Some((at, None, _)) => 1.0 - part(at, 0.0, ASIDE.0, EVEN),
+            Some((_, Some(b), _)) => { let k = part(b, 0.0, ASIDE.1, EVEN); if k >= 1.0 { self.aside = None; } k }
+        }
+    }
+    /// on its way out or back
+    fn asiding(&self) -> bool { self.aside.is_some_and(|(at, back, _)| back.is_some() || !over(at, 0.0, ASIDE.0)) }
 }
 
 /// what moves in the header or the rail starts to be counted
@@ -1553,11 +2176,41 @@ mod tests {
             // (one after another outwards, the same on both sides)
             let mut last = 0.0;
             for i in 1..30 { let d = i as f32 / 10.0; let (r, a) = geo(d, 300.0); let (l, b) = geo(-d, 300.0); assert!(r > last && (r + l).abs() < 0.01 && a.w == b.w && a.rot == -b.rot, "{d}"); last = r; }
-            assert!(geo(2.7, 300.0).1.op < 0.01);
         }
         let g = gallery(1.0, 300.0).1;
         assert!((g.w - 222.0).abs() < 0.01 && (g.h - 252.0).abs() < 0.01 && (g.rot.to_degrees() - 15.0).abs() < 0.01 && (g.dim - 0.55).abs() < 0.01);
         assert!((gallery(0.0, 300.0).1.w - 533.33).abs() < 0.01);
+    }
+
+    /// the classic row's cards never lie over each other, and the space between them stays the same
+    /// while they pass
+    #[test]
+    fn the_classic_row_has_no_gaps() {
+        for f in 0..=20 {
+            let f = f as f32 / 20.0;
+            let v: Vec<_> = (-4..=4).map(|i| classic(i as f32 - f, 800.0)).collect();
+            for p in v.windows(2) { let gap = (p[1].0 - p[1].1.w / 2.0) - (p[0].0 + p[0].1.w / 2.0); assert!((gap - SPLIT).abs() < 0.05, "{f}: {gap}"); }
+        }
+    }
+
+    /// a leaning card's picture isn't bent, and the quick way over it is the careful one
+    #[test]
+    fn a_leaning_card_s_picture_stays_upright() {
+        let mut pic = Pixmap::new(160, 60).unwrap();
+        for (i, x) in pic.data_mut().chunks_exact_mut(4).enumerate() { x.copy_from_slice(&[(i % 160) as u8, (i / 160) as u8 * 4, 77, 255]); }
+        let draw = |at: f32, dim: f32, still: bool| {
+            let mut out = plain(200, 80, [0, 0, 0, 255]);
+            let m = Aff { x: 100.0 + at, y: 40.0, a: 1.0, b: 0.0, c: -0.35, d: 1.0 };
+            lay_card(&mut out.as_mut(), [0, 0, 200, 80], &m, 80.0, 60.0, &Look { pic: Some(&pic), under: Color::BLACK, come: 1.0, dim, op: 1.0, r: 0.0, cut: false, ring: None, up: Some(still) });
+            out
+        };
+        let whole = draw(0.0, 1.0, true);
+        for y in [14usize, 39, 66] { for x in 85..115usize { let g = &whole.data()[(y * 200 + x) * 4..][..4]; assert_eq!(g, [x as u8 - 20, (y as u8 - 10) * 4, 77, 255], "{x},{y}"); } }
+        // (half a pixel on: the middling of the two; dimmed: half as bright)
+        let half = draw(0.5, 0.5, false);
+        for x in 90..110usize { let g = half.data()[(40 * 200 + x) * 4]; assert!((g as f32 - (x as f32 - 20.5) / 2.0).abs() <= 1.0, "{x}: {g}"); }
+        // (standing still it's on whole pixels wherever it is)
+        let g = draw(0.5, 1.0, true); assert!((90..110usize).all(|x| { let v = g.data()[(40 * 200 + x) * 4]; v as usize == x - 20 || v as usize == x - 21 }));
     }
 
     #[test]
@@ -1578,15 +2231,85 @@ mod tests {
         assert!((rubber(10.0, 9.0) - 9.34).abs() < 0.001);
     }
 
+    /// a picture laid over another: its own where it's solid, the one under it where it's clear
+    #[test]
+    fn a_flat_picture_covers_what_it_should() {
+        let mut out = plain(40, 20, [10, 20, 30, 255]);
+        let mut top = plain(20, 10, [200, 100, 50, 255]);
+        for p in top.data_mut().chunks_exact_mut(4).take(40) { p.copy_from_slice(&[0, 0, 0, 0]); }
+        lay_flat(&mut out.as_mut(), &top, 15, 5, 1.0, (0, 30));
+        let px = |o: &Pixmap, x: usize, y: usize| o.data()[(y * 40 + x) * 4..][..4].to_vec();
+        assert_eq!((px(&out, 16, 5), px(&out, 31, 9), px(&out, 14, 9), px(&out, 16, 15)), (vec![10, 20, 30, 255], vec![10, 20, 30, 255], vec![10, 20, 30, 255], vec![10, 20, 30, 255]));
+        assert!(px(&out, 20, 9).iter().zip([200u8, 100, 50, 255]).all(|(a, b)| a.abs_diff(b) <= 1), "{:?}", px(&out, 20, 9));
+        let mut half = plain(40, 20, [10, 20, 30, 255]);
+        lay_flat(&mut half.as_mut(), &top, 15, 5, 0.5, (0, 40));
+        assert!(px(&half, 20, 9).iter().zip([105u8, 60, 40, 255]).all(|(a, b)| a.abs_diff(b) <= 1), "{:?}", px(&half, 20, 9));
+    }
+
+    /// a card between two views is one of them at each end, and one turned and leaning still shows
+    /// nothing but its picture
+    #[test]
+    fn a_card_goes_from_one_view_to_another() {
+        let (a, b) = (classic(1.0, 300.0).1, gallery(1.0, 300.0).1);
+        assert_eq!((between(&a, &b, 0.0), between(&a, &b, 1.0)), (a, b));
+        let pic = plain(320, 180, [200, 100, 50, 255]);
+        for k in [0.0f32, 0.3, 0.6, 1.0] {
+            let g = between(&a, &b, k);
+            let mut out = plain(500, 500, [0, 0, 0, 0]);
+            lay_card(&mut out.as_mut(), [0, 0, 500, 500], &Aff::of(250.0, 250.0, &g, 1.0), g.w, g.h, &Look { pic: Some(&pic), under: Color::WHITE, come: 1.0, dim: 1.0, op: 1.0, r: 0.0, cut: false, ring: None, up: Some(false) });
+            let whole = out.data().chunks_exact(4).filter(|p| p[3] == 255).inspect(|p| assert!(p[0].abs_diff(200) <= 1 && p[1].abs_diff(100) <= 1)).count() as f32;
+            assert!((whole / (g.w * g.h) - 1.0).abs() < 0.03, "{k}: {whole} of {}", g.w * g.h);
+        }
+    }
+
+    /// a card leaving, and the strip under the cards: in the first picture as they were, in the last gone
+    #[test]
+    fn what_leaves_starts_as_it_was_and_ends_as_nothing() {
+        let mut out = plain(60, 40, [10, 20, 30, 255]);
+        let kept = Strip::of(&mut out.as_mut(), [10, 20, 40, 15], None).unwrap();
+        for (k, want) in [(1.0f32, 10u8), (0.0, 200), (0.5, 105)] {
+            let mut now = plain(60, 40, [200, 200, 200, 255]);
+            kept.lay(&mut now.as_mut(), k);
+            let at = |x: usize, y: usize| now.data()[(y * 60 + x) * 4];
+            assert_eq!((at(9, 25), at(50, 25), at(20, 19), at(20, 35)), (200, 200, 200, 200), "only its own room");
+            assert!(at(10, 20).abs_diff(want) <= 1 && at(49, 34).abs_diff(want) <= 1, "{k}: {}", at(10, 20));
+        }
+        // (one that's nearly gone isn't drawn at all; one just setting off is all there)
+        let (l, badge) = (Geo { w: 20.0, h: 20.0, rot: 0.0, lean: 0.0, sy: 1.0, dim: 1.0, op: 1.0, r: 0.0 }, std::collections::HashMap::new());
+        let (pic, over) = (plain(20, 20, [200, 0, 0, 255]), plain(20, 20, [0, 90, 0, 255]));
+        for (k, want) in [(0.0f32, [0u8, 90, 0, 255]), (0.95, [0, 0, 0, 0])] {
+            let mut out = plain(40, 40, [0, 0, 0, 0]);
+            let mut j = Batch::default();
+            let t = super::super::tones(&crate::draw::Painter::new());
+            leaving(&mut j, (40, 40), [0, 0, 40, 40], &t, Left { pic: Some(&pic), worn: None, sprites: &badge, over: Some(&over), dark: true }, &l, (20.0, 20.0), k, 1.0);
+            j.draw(&mut out.as_mut());
+            assert_eq!(out.data()[(20 * 40 + 20) * 4..][..4], want, "{k}");
+        }
+    }
+
+    /// a row that goes round takes the short way
+    #[test]
+    fn a_round_row_takes_the_short_way() {
+        assert_eq!((nearest(-0.3, 9.0, 10), nearest(9.4, 0.0, 10), nearest(4.0, 6.0, 10), nearest(23.0, 2.0, 10)), (9.7, -0.6000004, 4.0, 3.0));
+    }
+
     #[test]
     fn everything_has_a_place_on_any_screen() {
-        for (w, h) in [(600.0, 420.0), (720.0, 500.0), (944.0, 668.0), (1200.0, 620.0), (1286.0, 668.0), (1560.0, 860.0)] {
+        for (w, h) in [(600.0, 420.0), (720.0, 500.0), (944.0, 668.0), (1200.0, 620.0), (1286.0, 668.0), (1560.0, 860.0), (1280.0, 720.0), (1366.0, 768.0), (1707.0, 960.0), (1920.0, 1080.0), (1080.0, 1920.0), (2560.0, 1440.0), (3440.0, 1440.0), (3840.0, 2160.0)] {
             for edge in [12.0, 24.0] {
                 let l = lay(w, h, edge);
                 assert!(l.w > 300.0 && l.stage_h > 120.0 && l.h > 200.0, "{w}x{h}: {l:?}");
-                assert!((l.x + l.w - (w - edge)).abs() < 0.01 && (l.y + l.h - (h - edge)).abs() < 0.01);
-                let ch = card_h(l.w, l.stage_h);
-                assert!(ch * 1.04 < l.stage_h && ch * 16.0 / 9.0 < l.w, "{w}x{h}: {ch} in {l:?}");
+                assert!((l.x + l.w - (w - edge)).abs() < 0.01 && (l.y + l.h - (h - if h < 560.0 { 6.0 } else { edge })).abs() < 0.01);
+                // (one under the other, nothing on top of anything)
+                assert!(l.top + HEAD <= l.bar_y && l.bar_y + BAR <= l.row_y && l.row_y + l.row_h <= l.y && l.edge + l.rail < l.x, "{w}x{h}: {l:?}");
+                assert!(l.stage_h + l.film_h <= l.h + 0.01 && l.thumb.1 + 8.0 <= l.film_h, "{w}x{h}: {l:?}");
+                for kind in [View::Classic, View::Gallery] {
+                    let ch = card_h(kind, l.w, l.stage_h);
+                    assert!(ch > 90.0 && ch * 1.04 < l.stage_h && ch * 16.0 / 9.0 < l.w, "{w}x{h}: {ch} in {l:?}");
+                    // (from end to end: with the first card out of view past the room's side)
+                    let n = in_view(kind, ch, l.w);
+                    assert!((2.0..24.0).contains(&n), "{w}x{h}: {n}");
+                }
             }
         }
     }
@@ -1598,6 +2321,22 @@ mod tests {
         assert_eq!((View::of(Some("flow")), View::of(None)), (View::Gallery, View::Gallery));
     }
 
+    /// the cards fade out at both ends of their room alone, evenly, and only there
+    #[test]
+    fn the_cards_room_fades_out_at_its_ends() {
+        let mut p = plain(100, 20, [200, 100, 50, 255]);
+        fade_ends(&mut p.as_mut(), [10, 5, 90, 15], 20.0);
+        let a = |x: usize, y: usize| p.data()[(y * 100 + x) * 4 + 3];
+        for y in [0, 4, 15, 19] { for x in 0..100 { assert_eq!(a(x, y), 255); } }
+        assert!(a(10, 8) < 8 && a(89, 8) < 8 && a(9, 8) == 255 && a(90, 8) == 255);
+        for i in 0..19 { assert!(a(10 + i, 8) <= a(11 + i, 8) && a(10 + i, 8) == a(89 - i, 8)); }
+        assert!((30..70).all(|x| a(x, 8) == 255));
+        // (no room at all, or some of it off the picture: nothing drawn past it)
+        fade_ends(&mut p.as_mut(), [-20, -5, 140, 60], 20.0);
+        fade_ends(&mut p.as_mut(), [50, 5, 50, 15], 20.0);
+    }
+
+    fn lay_shadow(pm: &mut PixmapMut, clip: [i32; 4], m: &Aff, w: f32, h: f32, (soft, down): (f32, f32), dark: f32, whole: Option<f32>) { let mut b = Batch::default(); b.add(shadow_job((pm.width() as i32, pm.height() as i32), clip, m, w, h, soft, down, dark, whole)); b.draw(pm); }
     fn plain(w: u32, h: u32, c: [u8; 4]) -> Pixmap { let mut p = Pixmap::new(w, h).unwrap(); for x in p.data_mut().chunks_exact_mut(4) { x.copy_from_slice(&c); } p }
 
     #[test]
@@ -1606,7 +2345,7 @@ mod tests {
         for (i, x) in pic.data_mut().chunks_exact_mut(4).enumerate() { x.copy_from_slice(&[(i % 40) as u8 * 5, (i / 40) as u8 * 9, 77, 255]); }
         let mut out = plain(60, 40, [1, 2, 3, 255]);
         let m = Aff { x: 30.0, y: 20.0, a: 1.0, b: 0.0, c: 0.0, d: 1.0 };
-        lay_card(&mut out.as_mut(), [0, 0, 60, 40], &m, 40.0, 20.0, &Look { pic: Some(&pic), under: Color::BLACK, come: 1.0, dim: 1.0, op: 1.0, r: 0.0, cut: false, ring: None });
+        lay_card(&mut out.as_mut(), [0, 0, 60, 40], &m, 40.0, 20.0, &Look { pic: Some(&pic), under: Color::BLACK, come: 1.0, dim: 1.0, op: 1.0, r: 0.0, cut: false, ring: None, up: None });
         for y in 0..40usize { for x in 0..60usize {
             let got = &out.data()[(y * 60 + x) * 4..][..4];
             if (10..50).contains(&x) && (10..30).contains(&y) { for c in 0..4 { assert!(got[c].abs_diff(pic.data()[((y - 10) * 40 + x - 10) * 4 + c]) <= 1, "{x},{y}"); } } else { assert_eq!(got, [1, 2, 3, 255], "{x},{y}"); }
@@ -1619,7 +2358,7 @@ mod tests {
         for (rot, lean, op) in [(0.26f32, 0.0f32, 1.0f32), (-0.26, 0.0, 0.5), (0.0, -0.35, 1.0), (0.2, 0.3, 0.7)] {
             let mut out = plain(120, 90, [0, 0, 0, 255]);
             let g = Geo { w: 64.0, h: 36.0, rot, lean, sy: 1.02, dim: 0.5, op, r: 8.0 };
-            lay_card(&mut out.as_mut(), [20, 0, 100, 90], &Aff::of(60.0, 45.0, &g, 1.0), 64.0, 36.0, &Look { pic: Some(&pic), under: Color::BLACK, come: 1.0, dim: 0.5, op, r: 8.0, cut: false, ring: None });
+            lay_card(&mut out.as_mut(), [20, 0, 100, 90], &Aff::of(60.0, 45.0, &g, 1.0), 64.0, 36.0, &Look { pic: Some(&pic), under: Color::BLACK, come: 1.0, dim: 0.5, op, r: 8.0, cut: false, ring: None, up: None });
             let px = |x: usize, y: usize| out.data()[(y * 120 + x) * 4..][..4].to_vec();
             let want = [100.0 * op, 50.0 * op, 25.0 * op];
             for c in 0..3 { assert!((px(60, 45)[c] as f32 - want[c]).abs() <= 2.0, "{rot} {lean}: {:?}", px(60, 45)); }
@@ -1656,13 +2395,45 @@ mod tests {
             let (x, g) = gallery(d, 378.0);
             let m = Aff::of(1800.0 + x * 2.0, 950.0, &g, 1.0);
             let (w, h) = (g.w * 2.0, g.h * 2.0);
-            if shadow { lay_shadow(&mut out.as_mut(), clip, &m, w, h, 80.0, 32.0, 0.5 * g.op, (g.op > 0.995).then_some(28.0)); }
-            if card { lay_card(&mut out.as_mut(), clip, &m, w, h, &Look { pic: Some(&pic), under: Color::BLACK, come: 1.0, dim: g.dim, op: g.op, r: 28.0, cut: false, ring: Some((3.0, Color::WHITE)) }); }
+            if shadow { lay_shadow(&mut out.as_mut(), clip, &m, w, h, (80.0, 32.0), 0.5 * g.op, (g.op > 0.995).then_some(28.0)); }
+            if card { lay_card(&mut out.as_mut(), clip, &m, w, h, &Look { pic: Some(&pic), under: Color::BLACK, come: 1.0, dim: g.dim, op: g.op, r: 28.0, cut: false, ring: Some((3.0, Color::WHITE)), up: None }); }
         };
         for (name, c, s) in [("cards", true, false), ("shadows", false, true), ("both", true, true)] {
             let mut v: Vec<f32> = (0..60).map(|_| { let t = Instant::now(); go(&mut out, c, s); since(t) * 1000.0 }).collect();
             v.sort_by(f32::total_cmp);
             println!("{name}: median {:.1} ms, worst {:.1}", v[30], v[59]);
+        }
+    }
+
+    /// a whole picture's cards on a 1440p screen, moving and still, both ways of showing them
+    #[test]
+    #[ignore]
+    fn stage_speed() {
+        let mut out = plain(2560, 1440, [20, 20, 24, 255]);
+        let clip = [290, 205, 2550, 1300];
+        for kind in [View::Classic, View::Gallery] {
+            let ch = card_h(kind, 2250.0, 1100.0).round();
+            let pic = plain((ch * 16.0 / 9.0).round() as u32, ch as u32, [200, 100, 50, 255]);
+            for (name, f) in [("still", 0.0f32), ("moving", 0.37)] {
+                let mut v: Vec<f32> = (0..80).map(|_| {
+                    let t = Instant::now();
+                    let n = in_view(kind, ch, 2250.0) as i32;
+                    let mut b = Batch::default();
+                    let mut all: Vec<f32> = (-n..=n).map(|i| i as f32 - f).collect();
+                    all.sort_by(|a, b| b.abs().total_cmp(&a.abs()));
+                    for d in all {
+                        let (x, g) = if kind == View::Classic { classic(d, ch) } else { gallery(d, ch) };
+                        let m = Aff::of(1420.0 + x, 750.0, &g, 1.0);
+                        let (size, up) = ((2560, 1440), (kind == View::Classic).then_some(f == 0.0));
+                        if d.abs() < 1.7 { b.add(shadow_job(size, clip, &m, g.w, g.h, 40.0, 16.0, 0.5, Some(g.r))); }
+                        b.add(card_job(size, clip, &m, g.w, g.h, &Look { pic: Some(&pic), under: Color::BLACK, come: 1.0, dim: g.dim, op: g.op, r: g.r, cut: false, ring: Some((1.5, Color::WHITE)), up }));
+                    }
+                    b.draw(&mut out.as_mut());
+                    since(t) * 1000.0
+                }).collect();
+                v.sort_by(f32::total_cmp);
+                println!("{} {name}: median {:.2} ms, worst {:.2}", kind.name(), v[40], v[79]);
+            }
         }
     }
 
@@ -1674,14 +2445,41 @@ mod tests {
             let m = Aff::of(200.0, 150.0, &g, 1.0);
             let draw = |whole| {
                 let mut o = plain(400, 300, [200, 200, 200, 255]);
-                lay_shadow(&mut o.as_mut(), [0, 0, 400, 300], &m, 240.0, 140.0, 40.0, 16.0, 0.5, whole);
-                lay_card(&mut o.as_mut(), [0, 0, 400, 300], &m, 240.0, 140.0, &Look { pic: None, under: Color::BLACK, come: 0.0, dim: 1.0, op: 1.0, r, cut: false, ring: None });
+                lay_shadow(&mut o.as_mut(), [0, 0, 400, 300], &m, 240.0, 140.0, (40.0, 16.0), 0.5, whole);
+                lay_card(&mut o.as_mut(), [0, 0, 400, 300], &m, 240.0, 140.0, &Look { pic: None, under: Color::BLACK, come: 0.0, dim: 1.0, op: 1.0, r, cut: false, ring: None, up: None });
                 o
             };
             let (a, b) = (draw(Some(r)), draw(None));
             let off: Vec<(usize, usize, u8)> = a.data().iter().zip(b.data()).enumerate().filter(|(_, (x, y))| x.abs_diff(**y) > 2).map(|(i, (x, y))| (i / 4 % 400, i / 1600, x.abs_diff(*y))).collect();
             assert!(off.is_empty(), "{r} {rot}: {} off, {:?}", off.len(), &off[..off.len().min(6)]);
         } }
+    }
+
+    #[test]
+    fn eight_at_a_time_is_the_same_as_one() {
+        let (pw, ph) = (97usize, 61usize);
+        let mut seed = 7u32;
+        let mut next = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        let src: Vec<u8> = (0..pw * ph * 4).map(|_| next() as u8).collect();
+        for (n, at, step) in [(16usize, (0i32, 0i32), (65536i32, 0i32)), (57, (3000, 70000), (90123, 21001)), (83, (5 << 16, 40 << 16), (51234, -23456)), (64, (90 << 16, 3 << 16), (-65000, 33000))] {
+            for (dim, op) in [(256u32, 256u32), (171, 256), (256, 90), (33, 201), (0, 1)] {
+                let was: Vec<u8> = (0..n * 4).map(|_| next() as u8).collect();
+                let (mut a, mut b) = (was.clone(), was);
+                run::<true, true>(&mut a, &src, pw, at, step, dim, op); run1::<true, true>(&mut b, &src, pw, at, step, dim, op);
+                assert_eq!(a, b, "{n} {at:?} {step:?} {dim} {op}");
+                run::<false, false>(&mut a, &src, pw, at, step, dim, op); run1::<false, false>(&mut b, &src, pw, at, step, dim, op);
+                assert_eq!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn rows_two_pictures_differ_on() {
+        let a = vec![0u8; 80];
+        let mut b = a.clone();
+        assert_eq!(rows_apart(&a, &b, 8), (0, 0));
+        (b[17], b[43]) = (1, 1);
+        assert_eq!(rows_apart(&a, &b, 8), (2, 6));
     }
 
     #[test]

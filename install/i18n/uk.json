@@ -3,6 +3,8 @@
  "Packages": "Пакунки",
  "Review": "Підсумок",
  "Install": "Встановлення",
+ "There's no other one to pick here": "Тут більше нема з чого вибирати",
+ "Enter keeps these and goes back": "Enter зберігає вибір і повертає назад",
  "Done": "Готово",
  "Nothing has been changed on this PC.": "На цьому комп'ютері нічого не змінено.",
  "Stay": "Залишитися",

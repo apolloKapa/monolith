@@ -141,8 +141,15 @@ zypper_run() {
 # in one transaction; the ones in ZYPPER_BARE in one of their own, before it. One name that isn't
 # there, or a conflict, stops zypper as a whole: then without the unknown ones, then each on its own,
 # so the rest still goes in
+# (busybox's diffutils, which small installs and the container images come with, keeps the real one
+# out, and with it sddm and the -devel packages: every such install failed. Swapped in one go)
+zypper_diffutils() {
+    rpm -q busybox-diffutils >/dev/null 2>&1 || return 0
+    zypper_run install -- diffutils -busybox-diffutils || true
+}
 zypper_install() {
     local bare=() rest=() p rc=0
+    [ $# -eq 0 ] || zypper_diffutils
     for p in "$@"; do if [[ "$ZYPPER_BARE" == *" $p "* ]]; then bare+=("$p"); else rest+=("$p"); fi; done
     [ ${#bare[@]} -eq 0 ] || zypper_install_set --no-recommends "${bare[@]}" || rc=1
     [ ${#rest[@]} -eq 0 ] || zypper_install_set "" "${rest[@]}" || rc=1

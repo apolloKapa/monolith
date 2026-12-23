@@ -176,6 +176,11 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
         // picture (a dmabuf's fence, a syncobj point) or its time came (commit-timing). Those
         // later ones come from no client request, so they say so here (crate::redraw))
         crate::redraw::dirty();
+        // (a new picture in it: read before the handler takes it. Only while the frame rate is asked for)
+        let drew = self.wm.ipc.frames.on()
+            && with_states(surface, |states| {
+                matches!(states.cached_state.get::<SurfaceAttributes>().current().buffer, Some(BufferAssignment::NewBuffer(_)))
+            });
         on_commit_buffer_handler::<Self>(surface);
         self.backend_data.early_import(surface);
 
@@ -186,6 +191,9 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
             }
             if let Some(window) = self.window_for_surface(&root) {
                 window.0.on_commit();
+                if let Some(id) = self.wm.focused.filter(|id| drew && crate::wm::win_id(&window) == *id) {
+                    self.wm.ipc.frames.drew(id, surface.id().protocol_id(), std::time::Instant::now());
+                }
                 // (Desktop mode: a new window placed once its first picture says its size; the
                 // post-commit hook runs before the picture is taken in, so it's here as well)
                 if self.wm.desk.on {

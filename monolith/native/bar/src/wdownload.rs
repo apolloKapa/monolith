@@ -137,6 +137,7 @@ pub fn press(widget: &str, o: &Value, b: u8) -> Option<(&'static str, Value)> {
             else if let Some(k) = RATES.get(i) { return Some(("bitrate", Value::from(*k))); }
         }
         b if b >= cv::ROW => cv::row_press(widget, b),
+        b if (cv::GONE..PASTE).contains(&b) => cv::row_gone(widget, b),
         _ => {}
     }
     None
@@ -196,19 +197,11 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     let hov = |id: u8| n.hover == Some(id);
     let over = cv::is_over(widget);
 
-    // the title; the folder and clear at its right
+    // the title; × and the folder at its right
     let mid = 27.0;
     icon(p, pm, "download", (pad + 9.0) * s, mid * s, 20.0 * s, accent, true);
     p.text_k(pm, "Download", (pad + 26.0) * s, mid * s, 15.0 * s, text, 3);
-    let mut bx = lw - pad - 28.0;
-    let mut btns = vec![("folder_open", FOLDER)];
-    if cv::any_finished(&jobs) { btns.push(("clear_all", CLEAR)); }
-    for (g, id) in btns {
-        if hov(id) { Painter::pill(pm, bx * s, (mid - 14.0) * s, 28.0 * s, 28.0 * s, cv::rounded(14.0) * s, alpha(text, 0.12)); }
-        icon(p, pm, g, (bx + 14.0) * s, mid * s, 18.0 * s, alpha(text, 0.85), false);
-        out.push((bx, mid - 14.0, 28.0, 28.0, id));
-        bx -= 30.0;
-    }
+    cv::head_buttons(p, pm, &[("folder_open", FOLDER)], &jobs, (lw - pad, mid), s, n, &mut out);
 
     // the link's box: the link that waits (with × to take it off), else "Paste a link"
     let (fy, fh) = (46.0, 34.0);
