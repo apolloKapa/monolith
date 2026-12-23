@@ -192,6 +192,8 @@ impl State {
     pub fn window_list(&self) -> Vec<(u64, String, String, i64)> {
         self.windows.iter().filter(|(_, w)| w.1.is_some()).map(|(id, w)| (*id, w.2.clone(), w.0.clone(), self.hist.get(id).copied().unwrap_or(1_000_000))).collect()
     }
+    /// the number of the workspace a window's on
+    pub fn workspace_of(&self, id: u64) -> Option<u64> { let ws = self.windows.get(&id)?.1?; self.workspaces.iter().find(|w| w.id == ws).map(|w| w.idx) }
     pub fn focused_id(&self) -> Option<u64> { self.focused }
     pub fn window_count(&self) -> usize { self.windows.len() }
     pub fn has_window(&self, id: u64) -> bool { self.windows.contains_key(&id) }

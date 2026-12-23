@@ -1,6 +1,7 @@
 //! The Calendar page's month, in its two looks (#78): the grid, and Orbit: the month as a small solar
 //! system, a ring for each week, a planet for each day, today the Sun, a moon round the days with events
-//! (ics.rs). Which look, the month shown, the day picked and everything that moves is kept in `Cal`;
+//! (ics.rs), public holidays in a colour of their own (holidays.rs, #84). Which look, the month shown,
+//! the day picked and everything that moves is kept in `Cal`;
 //! the keys, the wheel and the Today button work in both. Lengths and curves as the proposal has them,
 //! colours and corners the theme's.
 //!
@@ -112,8 +113,16 @@ impl Ring {
 /// the month shown, on its way out: since when, and how turned and solid the dial was then
 struct Out { at: Instant, rot: f32, a: f32 }
 
+/// one look becoming the other, in ms: every day goes from its square to its planet, or back
+const MORPH: f32 = 560.0;
+/// since when, how far towards Orbit it was then (0 the grid, 1 Orbit), and the page that goes, as it was
+struct Morph { at: Instant, from: f32, old: Option<tiny_skia::Pixmap> }
+
 /// a tooltip going away: whose, since when, how solid it was
 type TipWas = Option<(usize, Instant, f32)>;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Bare { No, New, Old }
 
 pub struct Cal {
     /// the month asked for and the one drawn (months from this one)
@@ -152,11 +161,19 @@ pub struct Cal {
     /// what's on the days shown (of which reading, which month)
     on: HashMap<Day, Vec<Item>>,
     on_of: Option<(u64, i32, Day)>,
+    /// the public holidays on them (of which country, language and month)
+    hol: HashMap<Day, String>,
+    hol_of: Option<(String, Day)>,
     /// how big each planet is now, and where the dial is (its left top, its scale): for `live` and the pointer
     size: [f32; 42],
     place: Option<(f32, f32, f32)>,
     /// where its tooltip may be: beside the column
     room: (f32, f32, f32, f32),
+    morph: Option<Morph>,
+    /// drawn without its days (`days` draws them on their way): the page coming, or the one going
+    bare: Bare,
+    /// how much of `live` shows
+    veil: f32,
     /// (set around a drawing whose moving parts are painted apart, by `live`)
     pub apart: bool,
     /// the page without what moves at rest
@@ -174,7 +191,7 @@ impl Cal {
         let focus = (t - first_cell(0)).clamp(0, 41) as usize;
         Cal { month: 0, shown: 0, dir: 1.0, out: None, came: None, entrance: true, waiting: true, title: None, sel: t, sel_at: None, picked: false, told: t, told_at: None, told_was: None,
             focus, keys: false, ring: Ring { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, at: None }, hover: None, tip: None, tip_at: None, tip_was: None, fly: None, pulse: None, home: false, wheel: 0.0, wheel_at: None,
-            on: HashMap::new(), on_of: None, size: [1.0; 42], place: None, room: (0.0, 0.0, 0.0, 0.0), apart: false, base: Vec::new(), turn: 0, feed: Arc::new(AtomicBool::new(false)) }
+            on: HashMap::new(), on_of: None, hol: HashMap::new(), hol_of: None, size: [1.0; 42], place: None, room: (0.0, 0.0, 0.0, 0.0), morph: None, bare: Bare::No, veil: 1.0, apart: false, base: Vec::new(), turn: 0, feed: Arc::new(AtomicBool::new(false)) }
     }
     /// the page coming up: the events' files looked at while it shows
     pub fn new() -> Cal {
@@ -188,6 +205,7 @@ impl Cal {
     fn day(&self, i: usize) -> Day { first_cell(self.shown) + i as i64 }
     fn cell(&self, d: Day) -> Option<usize> { usize::try_from(d - first_cell(self.shown)).ok().filter(|i| *i < 42) }
     fn events(&self, d: Day) -> &[Item] { self.on.get(&d).map_or(&[], |l| l.as_slice()) }
+    fn holiday(&self, d: Day) -> Option<&str> { self.hol.get(&d).map(|n| n.as_str()) }
 
     // ── what's asked of it ──
 
@@ -197,14 +215,16 @@ impl Cal {
         if to == self.month { return; }
         let (said, _, a) = self.title_now();
         self.dir = if to > self.month { 1.0 } else { -1.0 };
-        self.title = Some((Instant::now(), said, a));
+        // (the looks still changing: after that)
+        let when = Instant::now() + self.morph_left();
+        self.title = Some((when, said, a));
         // (the same day of it, or its last)
         let (y, m) = month_of(to);
         self.sel = day_of(y, m, civil(self.sel).2.min(month_len(y, m)));
         self.month = to;
         self.home = false;
         self.set_tip(None);
-        if self.out.is_none() { let (rot, a) = if orbit_on() { self.turn_now() } else { (0.0, self.slide_now().1) }; self.out = Some(Out { at: Instant::now(), rot, a }); }
+        if self.out.is_none() { let (rot, a) = if orbit_on() { self.turn_now() } else { (0.0, self.slide_now().1) }; self.out = Some(Out { at: when, rot, a }); }
     }
     /// back to today: the Sun flies there from another month
     pub fn to_today(&mut self) {
@@ -267,15 +287,42 @@ impl Cal {
         self.go(by);
         true
     }
-    /// the look switched: the month comes in anew, in the other one
+    // ── one look becoming the other ──
+
+    /// how far towards Orbit it is now, while it changes. Turned back half-way, it goes back from there
+    fn morph_q(&self) -> Option<f32> {
+        let m = self.morph.as_ref()?;
+        let t = el(Some(m.at)) / MORPH;
+        let q = if orbit_on() { m.from + t } else { m.from - t };
+        (0.0..=1.0).contains(&q).then_some(q)
+    }
+    fn morph_left(&self) -> std::time::Duration {
+        let left = self.morph_q().map_or(0.0, |q| if orbit_on() { 1.0 - q } else { q });
+        std::time::Duration::from_secs_f32(left * MORPH / 1000.0 / crate::draw::anim_speed().max(0.05))
+    }
+    /// before a drawing: how far it is, None when it's there. `not`: the menu itself is on its way, no change of looks
+    pub fn morph_now(&mut self, not: bool) -> Option<f32> {
+        let q = self.morph_q().filter(|_| !not && !calm());
+        if q.is_none() { self.morph = None; self.bare = Bare::No; self.veil = 1.0; }
+        q
+    }
+    /// the page that goes isn't drawn yet; it, drawn; and it taken for a drawing and put back
+    pub fn wants_old(&self) -> bool { self.morph.as_ref().is_some_and(|m| m.old.is_none()) }
+    pub fn old(&mut self) -> Option<&mut Option<tiny_skia::Pixmap>> { self.morph.as_mut().map(|m| &mut m.old) }
+    pub fn set_bare(&mut self, b: Bare) { self.bare = b; }
+
+    /// the look switched (the setting is already the new one): its days go to their places in it
     pub fn relook(&mut self) {
+        // (on its way already: the setting says the other way now, so what it was is worked out so)
+        let from = self.morph.take().map(|m| { let t = el(Some(m.at)) / MORPH; if orbit_on() { m.from - t } else { m.from + t } }.clamp(0.0, 1.0)).unwrap_or(if orbit_on() { 0.0 } else { 1.0 });
+        self.morph = (!calm()).then(|| Morph { at: Instant::now(), from, old: None });
         self.shown = self.month;
         self.out = None;
         self.title = None;
         self.entrance = true;
         self.waiting = false;
-        self.came = if orbit_on() { now() } else { None };
-        self.pulse = self.came;
+        (self.came, self.pulse, self.sel_at) = (None, None, None);
+        self.fly = None;
         self.place = None;
         self.set_tip(None);
         self.focus = self.cell(self.sel).unwrap_or(0);
@@ -313,13 +360,17 @@ impl Cal {
             (self.came, self.title, self.sel_at, self.told_at, self.told_was, self.tip_was, self.fly, self.pulse) = (None, None, None, None, None, None, None, None);
             self.waiting = false;
         } else if self.out.as_ref().is_some_and(|o| el(Some(o.at)) >= 250.0) { self.arrive(); self.came = now(); }
-        if hover != self.hover { self.hover = hover; if self.out.is_none() { self.set_tip(hover); } }
+        // (the days on their way: nothing said of the one under the pointer yet)
+        if self.morph.is_some() { self.hover = None; }
+        else if hover != self.hover { self.hover = hover; if self.out.is_none() { self.set_tip(hover); } }
         if self.fly.is_some_and(|f| el(Some(f.0)) >= 720.0) { self.fly = None; self.pulse = now(); }
         let of = (crate::ics::GEN.load(Ordering::Relaxed), self.shown, first_cell(self.shown));
         if self.on_of != Some(of) {
             self.on = crate::ics::book().map(|b| crate::ics::days(&b.events, of.2, of.2 + 41, &crate::ics::here)).unwrap_or_default();
             self.on_of = Some(of);
         }
+        let of = (crate::holidays::stamp(), of.2);
+        if self.hol_of.as_ref() != Some(&of) { self.hol = crate::holidays::days(of.1, of.1 + 41); self.hol_of = Some(of); }
     }
     /// the month asked for is the one drawn from here
     fn arrive(&mut self) {
@@ -369,7 +420,7 @@ impl Cal {
     /// something on it is on its way: drawn every frame till it's there
     fn busy(&self) -> bool {
         let orbit = orbit_on();
-        self.out.is_some() || el(self.came) < if orbit { 960.0 } else { 420.0 } || self.title.is_some_and(|t| el(Some(t.0)) < 600.0) || el(self.sel_at) < 260.0 || el(self.told_at) < 720.0
+        self.morph.is_some() || self.out.is_some() || el(self.came) < if orbit { 960.0 } else { 420.0 } || self.title.is_some_and(|t| el(Some(t.0)) < 600.0) || el(self.sel_at) < 260.0 || el(self.told_at) < 720.0
             || el(self.tip_at) < 190.0 || self.tip_was.is_some_and(|t| el(Some(t.1)) < 150.0) || (orbit && (self.fly.is_some() || el(self.pulse) < 620.0))
     }
 }
@@ -395,14 +446,15 @@ fn mid_text(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, y: f32, px: f3
     p.text_k(pm, t, x - w / 2.0, y, px, c, k);
 }
 
-struct Inks { text: Color, sub: Color, accent: Color, on: Color, card: Color, high: Color, control: Color }
+struct Inks { hol: Color, text: Color, sub: Color, accent: Color, on: Color, card: Color, high: Color, control: Color }
 fn inks(p: &Painter) -> Inks {
     let c = &p.colors;
-    Inks { text: c.text, sub: c.m("on_surface_variant", (160, 160, 160), 1.0), accent: c.accent, on: c.m("on_primary", (0, 0, 0), 1.0), card: c.m("surface_container", (5, 5, 5), 1.0),
+    Inks { hol: crate::holidays::ink(c), text: c.text, sub: c.m("on_surface_variant", (160, 160, 160), 1.0), accent: c.accent, on: c.m("on_primary", (0, 0, 0), 1.0), card: c.m("surface_container", (5, 5, 5), 1.0),
         high: c.m("surface_container_high", (26, 26, 26), 1.0), control: c.m("surface_container_highest", (42, 42, 42), 1.0) }
 }
 
-/// the two looks' switch, at the right of the page's title: the grid, the dial. Its left edge
+/// the two looks' switch, at the right of the page's title: the grid, the dial; before it the public
+/// holidays' button (to their setting, its flag in their colour while they're shown). Its left edge
 #[allow(clippy::too_many_arguments)]
 pub fn switch(p: &mut Painter, pm: &mut PixmapMut, right: f32, mid: f32, s: f32, v: &crate::cc::View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
     let c = inks(p);
@@ -428,7 +480,13 @@ pub fn switch(p: &mut Painter, pm: &mut PixmapMut, right: f32, mid: f32, s: f32,
         }
         hits.push((sx(i as f32), y, seg, h, Hit::CalLook(i == 1)));
     }
-    x
+    let fx = x - 8.0 - h;
+    let hk = mo.to(id("calflag", 0), (v.hover == Some(Hit::CalHolidays)) as u8 as f32, 150.0, OUT_CUBIC);
+    Painter::outlined(pm, fx * s, y * s, h * s, h * s, 10.0 * s, lerp(c.high, c.control, hk), s.max(1.0), p.colors.hair);
+    let on = crate::holidays::country(&crate::settings::current()).is_some();
+    crate::cc::glyph_f(p, pm, "flag", fx + h / 2.0, mid, 18.0, lerp(if on { c.hol } else { c.sub }, c.text, hk * 0.5), s, on);
+    hits.push((fx, y, h, h, Hit::CalHolidays));
+    fx
 }
 
 /// the button back to today: there only while another month is shown
@@ -499,6 +557,88 @@ pub fn clock(p: &mut Painter, pm: &mut PixmapMut, x: f32, mid: f32, s: f32, v: &
 
 // ── the grid ──
 
+/// the days' squares on the month's card: where the inside begins, a square's size
+struct Cells { ix: f32, iy: f32, iw: f32, gy: f32, cw: f32, rh: f32 }
+const HEAD: f32 = 14.5;
+impl Cells {
+    fn of((mx, top, mw, mh): (f32, f32, f32, f32)) -> Cells {
+        let mp = crate::draw::pad_in(20.0, mw, mh, 14.0);
+        let iw = mw - 2.0 * mp;
+        let gh = mh - 2.0 * mp - 34.0 - 6.0;
+        Cells { ix: mx + mp, iy: top + mp, iw, gy: top + mp + 40.0, cw: (iw - 12.0) / 7.0, rh: (gh - HEAD - 6.0 * 2.0) / 6.0 }
+    }
+    fn at(&self, i: usize) -> (f32, f32) { (self.ix + (i % 7) as f32 * (self.cw + 2.0), self.gy + HEAD + 2.0 + (i / 7) as f32 * (self.rh + 2.0)) }
+    fn r(&self) -> f32 { (self.rh / 2.0).min(12.0) }
+}
+
+fn smooth(x: f32) -> f32 { let t = x.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+/// how solid each look's page is that far towards Orbit
+pub fn grid_a(q: f32) -> f32 { 1.0 - smooth(q / 0.68) }
+pub fn orbit_a(q: f32) -> f32 { smooth((q - 0.2) / 0.65) }
+
+/// the 42 days between the grid (`month`: its card) and Orbit (`page`: its page's size and top), `q`
+/// of the way there: one a little after another, each on a bend round the dial's middle. What lives
+/// on Orbit comes in at the end
+pub fn days(p: &mut Painter, pm: &mut PixmapMut, month: (f32, f32, f32, f32), page: (f32, f32, f32), q: f32, s: f32, cal: &RefCell<Cal>) {
+    let mut cal = cal.borrow_mut();
+    let cal = &mut *cal;
+    let c = inks(p);
+    let g = Cells::of(month);
+    let ((ox, oy, k), _) = dial_at(page);
+    let u = k * s;
+    let t = today().0;
+    let this = month_of(cal.shown).1;
+    let far = |i: usize| { let d = (i / 7) as f32 * 0.035 + (i % 7) as f32 * 0.012; curve([0.5, 0.0, 0.35, 1.0], (q - d) / 0.75) };
+    // (today over the others)
+    let order = (0..42).filter(|i| cal.day(*i) != t).chain(cal.cell(t));
+    for i in order {
+        let d = cal.day(i);
+        let z = far(i);
+        let (gx, gy) = { let (x, y) = g.at(i); ((x + g.cw / 2.0) * s, (y + g.rh / 2.0) * s) };
+        let (at, way) = spot(i, -48.0 * (1.0 - z));
+        let mix = |a: f32, b: f32| lerp_f(a, b, z);
+        let (x, y) = (mix(gx, ox * s + at.0 * u), mix(gy, oy * s + at.1 * u));
+        let sib = civil(d).1 != this;
+        let hol = cal.holiday(d).is_some();
+        let n = civil(d).2.to_string();
+        let ev = cal.events(d).len();
+        // (a square's box closing in on its planet)
+        let bx = |r_to: f32, less: f32| { let (w, h) = (mix((g.cw - less) * s, 2.0 * r_to), mix((g.rh - less) * s, 2.0 * r_to)); (x - w / 2.0, y - h / 2.0, w, h, mix((g.r() - less / 2.0).max(2.0) * s, r_to)) };
+        if d == t {
+            if hol { let b = bx(SUN_R * u, 3.0); Painter::outlined(pm, b.0, b.1, b.2, b.3, b.4, alpha(lerp(c.high, c.hol, 0.2), 1.0 - z), 1.5 * s, alpha(c.hol, 1.0 - z)); }
+            let b = bx(SUN_R * u, if hol { 9.0 } else { 0.0 });
+            Painter::pill_plain(pm, b.0, b.1, b.2, b.3, b.4, c.accent);
+            mid_text(p, pm, &n, x, y, mix(13.0 * s, 10.5 * u), c.on, 5);
+        } else {
+            let da = if sib { 0.45 } else { 1.0 };
+            if hol { let b = bx(8.0 * u, 0.0); Painter::outlined(pm, b.0, b.1, b.2, b.3, b.4, alpha(lerp(c.high, c.hol, 0.2), da * (1.0 - z)), 1.5 * s, alpha(c.hol, 0.75 * da * (1.0 - z))); }
+            if hol { disc(pm, x, y, 8.0 * u * z, alpha(c.hol, da)); } else if d < t { disc(pm, x, y, 7.0 * u * z, alpha(lerp(c.sub, c.text, 0.45), da * z)); } else { hoop(pm, x, y, 7.0 * u * z, 1.5 * u * z, alpha(c.sub, da * z)); }
+            let ink = if hol { c.hol } else { c.text };
+            mid_text(p, pm, &n, x + way.0 * NUM_T * u * z, y + way.1 * NUM_T * u * z, mix(13.0 * s, 11.0 * u), alpha(ink, if sib { mix(if hol { 0.6 } else { 0.45 }, 0.55) } else { 1.0 }), if hol || z > 0.5 { 5 } else { 0 });
+        }
+        // (its events: the square's dots, the planet's number)
+        if ev > 0 {
+            let da = if sib && d != t { 0.45 } else { 1.0 };
+            let e = ev.min(3);
+            for j in 0..e { disc(pm, x + (j as f32 - (e - 1) as f32 / 2.0) * 6.0 * s * (1.0 - z), y + (g.rh / 2.0 - 5.0) * s * (1.0 - z), 1.8 * s * (1.0 - z), alpha(if d == t { c.on } else { c.accent }, da * (1.0 - z))); }
+            badge(p, pm, (x + way.0 * BADGE_T * u * z, y + way.1 * BADGE_T * u * z), u * z, ev, da * z, &c);
+        }
+    }
+    // (the Sun's light, the moons, the ring round the day picked)
+    cal.veil = smooth((q - 0.7) / 0.3);
+    if cal.veil > 0.004 {
+        let was = cal.place.replace((ox, oy, k));
+        live(p, pm, s, cal);
+        cal.place = was;
+    }
+}
+/// how many events a planet has, beside it
+fn badge(p: &mut Painter, pm: &mut PixmapMut, (x, y): (f32, f32), u: f32, n: usize, a: f32, c: &Inks) {
+    disc(pm, x, y, 6.6 * u, alpha(c.card, a));
+    hoop(pm, x, y, 6.6 * u, u, alpha(c.accent, 0.6 * a));
+    mid_text(p, pm, &if n > 9 { "9+".to_string() } else { n.to_string() }, x, y, if n > 9 { 7.0 } else { 8.5 } * u, alpha(c.accent, a), 3);
+}
+
 /// the grid's card: the month's name, today and the chevrons, the 42 days
 #[allow(clippy::too_many_arguments)]
 pub fn grid(p: &mut Painter, pm: &mut PixmapMut, (mx, top, mw, mh): (f32, f32, f32, f32), s: f32, v: &crate::cc::View, opening: bool, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
@@ -510,38 +650,41 @@ pub fn grid(p: &mut Painter, pm: &mut PixmapMut, (mx, top, mw, mh): (f32, f32, f
     let c = inks(p);
     let faint = alpha(c.text, 0.45);
     Painter::pill(pm, mx * s, top * s, mw * s, mh * s, 20.0 * s, c.card);
-    let mp = crate::draw::pad_in(20.0, mw, mh, 14.0);
-    let (ix, iy, iw) = (mx + mp, top + mp, mw - 2.0 * mp);
+    let g = Cells::of((mx, top, mw, mh));
+    let Cells { ix, iy, iw, gy, cw, rh } = g;
     let (said, dx, a) = cal.title_now();
     p.text_k(pm, &month_name(said), (ix + 6.0 + dx) * s, (iy + 17.0) * s, 16.0 * s, alpha(c.text, a), 5);
     chevrons(p, pm, ix + iw - 72.0, iy, 4.0, false, s, v, hits);
     today_chip(p, pm, ix + iw - 72.0 - 8.0, iy + 17.0, true, s, cal, v, hits);
-    let gy = iy + 34.0 + 6.0;
-    let gh = mh - 2.0 * mp - 34.0 - 6.0;
-    let cw = (iw - 12.0) / 7.0;
-    let head = 14.5;
-    let rh = (gh - head - 6.0 * 2.0) / 6.0;
     for (i, l) in crate::cc::day_heads().iter().enumerate() {
         let px = crate::cc::fit_px(p, l, 11.0, cw - 2.0, s);
         let lw = p.width_k(l, px * s, 0) / s;
-        p.text_k(pm, l, (ix + i as f32 * (cw + 2.0) + (cw - lw) / 2.0) * s, (gy + head / 2.0) * s, px * s, c.sub, 0);
+        p.text_k(pm, l, (ix + i as f32 * (cw + 2.0) + (cw - lw) / 2.0) * s, (gy + HEAD / 2.0) * s, px * s, c.sub, 0);
     }
     let (dx, a) = cal.slide_now();
     let t = today().0;
     let this = month_of(cal.shown).1;
-    let r = (rh / 2.0).min(12.0);
-    let at = |i: usize| (ix + (i % 7) as f32 * (cw + 2.0), gy + head + 2.0 + (i / 7) as f32 * (rh + 2.0));
+    let r = g.r();
+    let at = |i: usize| g.at(i);
     for i in 0..42 {
         let d = cal.day(i);
         let (x, y) = at(i);
+        if cal.bare != Bare::No { hits.push((x, y, cw + 2.0, rh + 2.0, Hit::CalDay(i))); continue; }
         let x = x + dx;
         let is = d == t;
-        if is { Painter::pill(pm, x * s, y * s, cw * s, rh * s, r * s, alpha(c.accent, a)); }
+        // (another month's days are dim)
+        let da = if civil(d).1 == this { a } else { a * 0.45 };
+        let hol = cal.holiday(d).is_some();
+        // (a holiday: its own colour round it and in it; today as well: the ring round today's own, in
+        // a little so the picked day's fits round it)
+        let o = if is { 1.5 } else { 0.0 };
+        if hol { Painter::outlined(pm, (x + o) * s, (y + o) * s, (cw - 2.0 * o) * s, (rh - 2.0 * o) * s, (r - o).max(2.0) * s, alpha(lerp(c.high, c.hol, 0.2), da), 1.5 * s, alpha(c.hol, if is { da } else { 0.75 * da })); }
+        if is { let k = if hol { 4.5 } else { 0.0 }; Painter::pill(pm, (x + k) * s, (y + k) * s, (cw - 2.0 * k) * s, (rh - 2.0 * k) * s, (r - k).max(2.0) * s, alpha(c.accent, a)); }
         let hk = v.motion.borrow_mut().to(id("calday", i), (cal.hover == Some(i) && !is) as u8 as f32, 150.0, OUT_CUBIC);
-        if hk > 0.01 { Painter::pill(pm, x * s, y * s, cw * s, rh * s, r * s, alpha(c.high, a * hk)); }
+        if hk > 0.01 { Painter::pill(pm, x * s, y * s, cw * s, rh * s, r * s, if hol { alpha(c.hol, 0.18 * a * hk) } else { alpha(c.high, a * hk) }); }
         let n = civil(d);
-        let col = alpha(if is { c.on } else if n.1 == this { c.text } else { faint }, a);
-        let k = if is { 5 } else { 0 };
+        let col = if is { alpha(c.on, a) } else if hol { alpha(c.hol, if n.1 == this { a } else { a * 0.6 }) } else { alpha(if n.1 == this { c.text } else { faint }, a) };
+        let k = if is || hol { 5 } else { 0 };
         let n = n.2.to_string();
         let tw = p.width_k(&n, 13.0 * s, k) / s;
         p.text_k(pm, &n, (x + (cw - tw) / 2.0) * s, (y + rh / 2.0) * s, 13.0 * s, col, k);
@@ -568,11 +711,10 @@ pub fn grid(p: &mut Painter, pm: &mut PixmapMut, (mx, top, mw, mh): (f32, f32, f
 /// the grid's tooltip, over everything: only a day that has something on it says it
 pub fn grid_tip(p: &mut Painter, pm: &mut PixmapMut, page: (f32, f32, f32, f32), (mx, top, mw, mh): (f32, f32, f32, f32), s: f32, v: &crate::cc::View) {
     let cal = v.cal.borrow();
-    let mp = crate::draw::pad_in(20.0, mw, mh, 14.0);
-    let (ix, iy, iw) = (mx + mp, top + mp, mw - 2.0 * mp);
-    let (cw, rh) = ((iw - 12.0) / 7.0, (mh - 2.0 * mp - 40.0 - 14.5 - 12.0) / 6.0);
-    let has = |i: &usize| !cal.events(cal.day(*i)).is_empty();
-    tips(p, pm, s, &cal, page, &|i| (ix + (i % 7) as f32 * (cw + 2.0) + cw / 2.0, iy + 40.0 + 16.5 + (i / 7) as f32 * (rh + 2.0) + rh / 2.0, cw / 2.0 - 8.0, 8.0), &has);
+    if cal.bare != Bare::No { return; }
+    let g = Cells::of((mx, top, mw, mh));
+    let has = |i: &usize| { let d = cal.day(*i); !cal.events(d).is_empty() || cal.holiday(d).is_some() };
+    tips(p, pm, s, &cal, page, &|i| { let (x, y) = g.at(i); (x + g.cw / 2.0, y + g.rh / 2.0, g.cw / 2.0 - 8.0, 8.0) }, &has);
 }
 
 // ── the tooltip ──
@@ -603,7 +745,11 @@ fn tip(p: &mut Painter, pm: &mut PixmapMut, s: f32, cal: &Cal, i: usize, a: f32,
     let dw = p.width_k(&date, 11.5 * s, 5) / s;
     let widest = rows.iter().map(|r| tcol + p.width_k(&r.1, 10.5 * s, 0) / s).fold(dw, f32::max);
     let n = rows.len() as f32 + more.is_some() as u8 as f32;
-    let h0 = 18.0 + 15.0 + 15.0 + if n > 0.0 { 6.0 + n * 17.0 } else { 0.0 };
+    // (the holiday's name before what's on it)
+    let hol = cal.holiday(d).map(String::from);
+    let widest = hol.iter().map(|h| 13.0 + p.width_k(h, 11.0 * s, 5) / s).fold(widest, f32::max);
+    let hh = if hol.is_some() { 18.0 } else { 0.0 };
+    let h0 = 18.0 + 15.0 + 15.0 + hh + if n > 0.0 { 6.0 + n * 17.0 } else { 0.0 };
     let guess = widest.clamp(164.0, 240.0);
     let pad = crate::draw::pad_in(8.0, guess + 24.0, h0, 11.0);
     let (w, h) = (guess + 2.0 * pad, h0 - 18.0 + 2.0 * (pad - 2.0));
@@ -624,6 +770,12 @@ fn tip(p: &mut Painter, pm: &mut PixmapMut, s: f32, cal: &Cal, i: usize, a: f32,
     let t = format!("{} · {}", week_words(d), count_words(ev.len()));
     let t = p.fit(&t, 10.0 * s, 0, room * s);
     p.text_k(pm, &t, tx * s, ty * s, 10.0 * s, alpha(c.sub, a), 0);
+    if let Some(h) = &hol {
+        ty += hh;
+        disc(pm, (tx + 3.5) * s, ty * s, 3.5 * s, alpha(c.hol, a));
+        let h = p.fit(h, 11.0 * s, 5, (room - 13.0) * s);
+        p.text_k(pm, &h, (tx + 13.0) * s, ty * s, 11.0 * s, alpha(c.hol, a), 5);
+    }
     ty += 6.0;
     for (when, what) in &rows {
         ty += 17.0;
@@ -656,14 +808,10 @@ pub fn orbit(p: &mut Painter, pm: &mut PixmapMut, (wf, hf, top): (f32, f32, f32)
     today_chip(p, pm, cx + 80.0, mid, false, s, cal, v, hits);
     let keys = format!("← → ↑ ↓ · {} · T · {} · D · N · Esc", tr("Enter"), tr("PgUp / PgDn"));
     let kw = p.width_k(&keys, 10.0 * s, 0) / s;
-    if left - 14.0 - kw > cx + 80.0 + 110.0 { p.text_k(pm, &keys, (left - 14.0 - kw) * s, mid * s, 10.0 * s, alpha(c.sub, 0.85), 0); }
+    if cal.bare != Bare::Old && left - 14.0 - kw > cx + 80.0 + 110.0 { p.text_k(pm, &keys, (left - 14.0 - kw) * s, mid * s, 10.0 * s, alpha(c.sub, 0.85), 0); }
 
     // the dial, in what's left of the column at the right
-    let (x0, x1) = (22.0, wf - 22.0);
-    let col = 300.0f32.min((x1 - x0) * 0.45);
-    let (rw, rh) = (x1 - x0 - col - 20.0, hf - top - 10.0);
-    let k = rw.min(rh).min(DIAL).max(120.0) / DIAL;
-    let (ox, oy) = (x0 + (rw - DIAL * k) / 2.0, top + (rh - DIAL * k) / 2.0);
+    let ((ox, oy, k), (x0, x1, col, rw, rh)) = dial_at((wf, hf, top));
     cal.place = Some((ox, oy, k));
     cal.room = (x0 - 6.0, top, rw + 12.0, rh);
     dial(p, pm, (ox, oy, k), s, cal, v, &c);
@@ -673,8 +821,21 @@ pub fn orbit(p: &mut Painter, pm: &mut PixmapMut, (wf, hf, top): (f32, f32, f32)
 
     // what moves by itself: painted here, or by the shell over the page kept without it (App::cal_tick)
     let ring = cal.ring.follow(spot(cal.focus, 0.0).0);
-    if !cal.apart { live(p, pm, s, cal); }
+    if !cal.apart && cal.bare == Bare::No { live(p, pm, s, cal); }
     if ring || cal.busy() { v.motion.borrow_mut().moving = true; }
+}
+
+/// where the column at the right begins, on a page that wide
+pub fn column_x(wf: f32) -> f32 { let (_, (_, x1, col, _, _)) = dial_at((wf, 636.0, 66.0)); x1 - col }
+/// where the dial is on a page that wide and tall (its left top, its scale), and what's around it: the
+/// page's two sides, the column's width, the room left of it
+#[allow(clippy::type_complexity)]
+fn dial_at((wf, hf, top): (f32, f32, f32)) -> ((f32, f32, f32), (f32, f32, f32, f32, f32)) {
+    let (x0, x1) = (22.0, wf - 22.0);
+    let col = 300.0f32.min((x1 - x0) * 0.45);
+    let (rw, rh) = (x1 - x0 - col - 20.0, hf - top - 10.0);
+    let k = rw.min(rh).min(DIAL).max(120.0) / DIAL;
+    ((x0 + (rw - DIAL * k) / 2.0, top + (rh - DIAL * k) / 2.0, k), (x0, x1, col, rw, rh))
 }
 
 fn dial(p: &mut Painter, pm: &mut PixmapMut, (ox, oy, k): (f32, f32, f32), s: f32, cal: &mut Cal, v: &crate::cc::View, c: &Inks) {
@@ -708,11 +869,14 @@ fn dial(p: &mut Painter, pm: &mut PixmapMut, (ox, oy, k): (f32, f32, f32), s: f3
         let to = ((i % 7) as f32 + frac) * 360.0 / 7.0 * curve(OUT_CUBIC, since / 900.0);
         if to > 0.4 { arc(pm, mx, my, (R0 + (i / 7) as f32 * DR) * u, -90.0 + rot, to, 3.0 * u, c.accent, lerp(c.accent, Color::WHITE, 0.35), a); }
     }
+    if cal.bare != Bare::No { cal.size = [1.0; 42]; return; }
     let this = month_of(cal.shown).1;
     for i in 0..42 {
         // (the planets grow in one after another; a hovered one is bigger)
         let grown = if cal.waiting { 0.0 } else { curve(OUT_QUINT, (since - ((i / 7) as f32 * 40.0 + (i % 7) as f32 * 12.0).min(400.0)) / 460.0) };
-        let hk = v.motion.borrow_mut().to(id("calday", i), if cal.hover == Some(i) { 1.35 } else { 1.0 }, 250.0, OUT_QUINT);
+        // (a name of its own: with the squares' (0 at rest) every planet was gone the moment the
+        // looks had changed, and grew in again; the squares all lit up)
+        let hk = v.motion.borrow_mut().to(id("calplanet", i), if cal.hover == Some(i) { 1.35 } else { 1.0 }, 250.0, OUT_QUINT);
         let z = grown * hk;
         cal.size[i] = z;
         let d = cal.day(i);
@@ -721,15 +885,14 @@ fn dial(p: &mut Painter, pm: &mut PixmapMut, (ox, oy, k): (f32, f32, f32), s: f3
         let sib = civil(d).1 != this;
         let da = a * if sib { 0.45 } else { 1.0 };
         if d != t {
-            if d < t { disc(pm, x, y, 7.0 * u * z, alpha(lerp(c.sub, c.text, 0.45), da)); } else { hoop(pm, x, y, 7.0 * u * z, 1.5 * u * z, alpha(c.sub, da)); }
-            mid_text(p, pm, &civil(d).2.to_string(), x + way.0 * NUM_T * u * z, y + way.1 * NUM_T * u * z, 11.0 * u * z, alpha(c.text, a * if sib { 0.55 } else { 1.0 }), 5);
+            // (a holiday's in its own colour, full, past or not; its number too)
+            let hol = cal.holiday(d).is_some();
+            if hol { disc(pm, x, y, 8.0 * u * z, alpha(c.hol, da)); } else if d < t { disc(pm, x, y, 7.0 * u * z, alpha(lerp(c.sub, c.text, 0.45), da)); } else { hoop(pm, x, y, 7.0 * u * z, 1.5 * u * z, alpha(c.sub, da)); }
+            mid_text(p, pm, &civil(d).2.to_string(), x + way.0 * NUM_T * u * z, y + way.1 * NUM_T * u * z, 11.0 * u * z, alpha(if hol { c.hol } else { c.text }, a * if sib { 0.55 } else { 1.0 }), 5);
         }
         let n = cal.events(d).len();
         if n > 0 {
-            let (bx, by) = (x + way.0 * BADGE_T * u * z, y + way.1 * BADGE_T * u * z);
-            disc(pm, bx, by, 6.6 * u * z, alpha(c.card, da));
-            hoop(pm, bx, by, 6.6 * u * z, u * z, alpha(c.accent, 0.6 * da));
-            mid_text(p, pm, &if n > 9 { "9+".to_string() } else { n.to_string() }, bx, by, if n > 9 { 7.0 } else { 8.5 } * u * z, alpha(c.accent, da), 3);
+            badge(p, pm, (x + way.0 * BADGE_T * u * z, y + way.1 * BADGE_T * u * z), u * z, n, da, c);
         }
     }
 }
@@ -820,6 +983,17 @@ fn told(p: &mut Painter, pm: &mut PixmapMut, (x, y, w, bottom): (f32, f32, f32, 
     let n = p.fit(&count_words(ev.len()), 10.5 * s, 0, (w - ww - 8.0) * s);
     p.text_k(pm, &n, (x + ww + 8.0) * s, my * s, 10.5 * s, alpha(c.sub, k), 0);
     let mut ey = y + 74.0;
+    // (a holiday: its name, before what's on it)
+    if let Some(h) = cal.holiday(d) {
+        let (k, dy) = row(3);
+        let (ip, my) = (crate::draw::pad_in(10.0, w, 32.0, 10.0), ey + 16.0 + dy);
+        Painter::outlined(pm, x * s, (ey + dy) * s, w * s, 32.0 * s, 10.0 * s, alpha(lerp(c.high, c.hol, 0.2), k), s.max(1.0), alpha(c.hol, 0.6 * k));
+        crate::cc::glyph_f(p, pm, "flag", x + ip + 7.0, my, 16.0, alpha(c.hol, k), s, true);
+        let px = crate::cc::fit_px(p, h, 12.5, w - 2.0 * ip - 21.0, s);
+        let t = p.fit(h, px * s, 5, (w - 2.0 * ip - 21.0) * s);
+        p.text_k(pm, &t, (x + ip + 21.0) * s, my * s, px * s, alpha(c.text, k), 5);
+        ey += 38.0;
+    }
     // (no files at all: where they'd go, on one line)
     if ev.is_empty() {
         if crate::ics::book().is_some_and(|b| b.files == 0) {
@@ -857,6 +1031,7 @@ pub fn live(p: &mut Painter, pm: &mut PixmapMut, s: f32, cal: &Cal) -> Vec<(f32,
     let px = |(x, y): (f32, f32)| (ox * s + x * u, oy * s + y * u);
     let mut touch = |(x, y): (f32, f32), r: f32| boxes.push((ox + (x - r) * k - 1.0, oy + (y - r) * k - 1.0, 2.0 * r * k + 2.0, 2.0 * r * k + 2.0));
     let (rot, a) = cal.turn_now();
+    let a = a * cal.veil;
     let (t, _) = today();
     let clock = if still { 0.0 } else { crate::draw::clock_ms() as f32 % 1_800_000.0 };
     let sun_i = cal.cell(t);
@@ -888,7 +1063,7 @@ pub fn live(p: &mut Painter, pm: &mut PixmapMut, s: f32, cal: &Cal) -> Vec<(f32,
         touch(at, 18.5);
     }
     // the Sun: at its day, flying there, or resting in the middle
-    let sa = cal.sun_a();
+    let sa = cal.sun_a() * cal.veil;
     let mut at = cal.sun_at(rot);
     if let Some((since, from)) = cal.fly {
         let k = curve(OUT_QUINT, (el(Some(since)) - 120.0) / 600.0);
@@ -906,7 +1081,10 @@ pub fn live(p: &mut Painter, pm: &mut PixmapMut, s: f32, cal: &Cal) -> Vec<(f32,
     }
     if sa > 0.01 {
         let z = if still { 1.0 } else { 1.0 + 0.02 * (1.0 - curve(OUT_QUINT, el(cal.pulse) / 600.0)) } * sun_i.map_or(1.0, |i| if cal.hover == Some(i) || cal.size[i] > 1.0 { cal.size[i].max(1.0) } else { 1.0 });
+        // (today a holiday: its colour round the ball)
+        let hol = cal.fly.is_none() && sun_i.is_some() && cal.holiday(t).is_some();
         sun(p, pm, px(at), u, z, sa, if still { 0.5 } else { 0.5 - 0.5 * (clock / 1300.0 * std::f32::consts::TAU).cos() }, &c, civil(t).2);
+        if hol { let (x, y) = px(at); hoop(pm, x, y, (SUN_R + 2.6) * z * u, 2.2 * u, alpha(c.hol, sa)); }
         touch(at, SUN_R * 1.4 + 46.0);
     }
     tips(p, pm, s, cal, cal.room, &|i| { let q = spot(i, 0.0).0; (ox + q.0 * k, oy + q.1 * k, 8.0, 8.0) }, &|_| true);
@@ -1016,6 +1194,46 @@ mod tests {
     }
 
     #[test]
+    fn a_look_turned_back_goes_from_where_it_was() {
+        // (the setting says which way: the grid, in a scratch HOME)
+        if orbit_on() || calm() { return; }
+        let mut c = Cal::off();
+        c.relook();
+        assert!(c.morph_now(false).is_some_and(|q| q > 0.9), "from Orbit to the grid it begins at Orbit");
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let q = c.morph_now(false).unwrap();
+        assert!(q < 0.95);
+        // (a month asked for meanwhile: once the days are in their places)
+        c.go(1);
+        c.poll(false, None);
+        assert_eq!((c.shown, c.month), (0, 1));
+        assert!(c.out.as_ref().unwrap().at > Instant::now());
+        // (the menu closing: no change of looks any more)
+        assert!(c.morph_now(true).is_none() && c.morph.is_none() && c.veil == 1.0);
+    }
+
+    /// what a square and what a planet keep of the pointer over them mean different things (0 and 1 at
+    /// rest): under one name, each look began with the other's as they changed
+    #[test]
+    fn the_looks_keep_their_own_motions() {
+        let code = include_str!("calpage.rs");
+        let names = |from: &str, to: &str| -> Vec<String> {
+            let a = code.find(from).unwrap();
+            let part = &code[a..a + code[a..].find(to).unwrap()];
+            part.split("id(\"").skip(1).map(|x| x[..x.find('"').unwrap()].to_string()).collect()
+        };
+        let (grid, dial) = (names("\npub fn grid(", "\npub fn grid_tip("), names("\nfn dial(", "\n/// a stretch of a ring"));
+        assert!(!grid.is_empty() && !dial.is_empty());
+        assert!(grid.iter().all(|n| !dial.contains(n)), "{grid:?} {dial:?}");
+    }
+
+    #[test]
+    fn the_looks_cross_without_a_gap() {
+        assert_eq!((grid_a(0.0), orbit_a(0.0), grid_a(1.0), orbit_a(1.0)), (1.0, 0.0, 0.0, 1.0));
+        for i in 0..=100 { let q = i as f32 / 100.0; assert!(grid_a(q) + orbit_a(q) > 0.55, "{q}"); }
+    }
+
+    #[test]
     fn the_ring_gets_there() {
         let mut r = Ring { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, at: None };
         let mut n = 0;
@@ -1075,6 +1293,14 @@ mod tests {
         shot("fly-1", None, 520);
         shot("fly-2", None, 80);
         shot("home", None, 1400);
+        // (today a holiday as well, and one with events, #84)
+        let (now, e) = (today().0, crate::ics::Item { sec: Some(36000), title: "Family lunch".into() });
+        cal.borrow_mut().hol.insert(now, tr("Independence Day").into());
+        for d in [now, now + 3] { cal.borrow_mut().on.insert(d, vec![e.clone()]); }
+        cal.borrow_mut().pick(t);
+        shot("holiday-today", Some(Hit::CalDay(t)), 1200);
+        cal.borrow_mut().pick(t + 3);
+        shot("holiday-events", Some(Hit::CalDay(t + 3)), 1200);
         // (what the parts that move at rest cost: one picture of them)
         let c = cal.borrow();
         if c.place.is_some() {

@@ -618,6 +618,42 @@ fn edge_sdf(x: f32, y: f32, w: f32, h: f32, r: f32, ed: Edge) -> f32 {
     body.min(ear(0.0, 0.0)).min(ear(w - e, w))
 }
 
+/// the bars' shadows as they were last worked out (how much of it is at each pixel), a few of them
+type EdgeKey = (u32, u32, [u32; 9], bool);
+thread_local! { static EDGES: std::cell::RefCell<Vec<(EdgeKey, Vec<f32>)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+/// that bar's shape blurred: `gw` x `gh` cells, each `k` logical px, the bar `p` in from the corner
+#[allow(clippy::too_many_arguments)]
+fn edge_blur(gw: usize, gh: usize, k: f32, w: f32, h: f32, r: f32, p: f32, sigma: f32, ed: Edge) -> Vec<f32> {
+    let mut cov = vec![0.0f32; gw * gh];
+    for y in 0..gh { for x in 0..gw {
+        let mut n = 0u32;
+        for sy in 0..3 { for sx in 0..3 {
+            let (px, py) = ((x as f32 + (sx as f32 + 0.5) / 3.0) * k, (y as f32 + (sy as f32 + 0.5) / 3.0) * k);
+            if edge_sdf(px - p, py - p, w, h, r, ed) < 0.0 { n += 1; }
+        } }
+        cov[y * gw + x] = n as f32 / 9.0;
+    } }
+    let sg = (sigma / k).max(0.3);
+    let rad = (sg * 3.0).ceil() as i32;
+    let kern: Vec<f32> = (-rad..=rad).map(|i| (-(i * i) as f32 / (2.0 * sg * sg)).exp()).collect();
+    let sum: f32 = kern.iter().sum();
+    let mut tmp = vec![0.0f32; gw * gh];
+    // (across: nothing past the picture's sides)
+    for y in 0..gh { for x in 0..gw as i32 {
+        let mut a = 0.0;
+        for (j, kv) in kern.iter().enumerate() { let xx = x + j as i32 - rad; if xx >= 0 && xx < gw as i32 { a += cov[y * gw + xx as usize] * kv; } }
+        tmp[y * gw + x as usize] = a / sum;
+    } }
+    // (down: the picture's first and last rows go on past it, as the bar does past the edge)
+    for y in 0..gh as i32 { for x in 0..gw {
+        let mut a = 0.0;
+        for (j, kv) in kern.iter().enumerate() { let yy = (y + j as i32 - rad).clamp(0, gh as i32 - 1); a += tmp[yy as usize * gw + x] * kv; }
+        cov[y as usize * gw + x] = a / sum;
+    } }
+    cov
+}
+
 /// the same again, or with `edge` the shadow of a bar at a screen's edge in its real shape (its
 /// ears and all: the shadow goes round its corners and up its sides, nothing cut off)
 #[allow(clippy::too_many_arguments)]
@@ -636,36 +672,34 @@ pub fn paint_shape(out: &mut [u8], bw: u32, bh: u32, k: f32, w: f32, h: f32, r: 
     let (ox, oy) = (p + hx - l.dx, p + hy - l.dy);
     // (a bar at an edge, soft: its shape really blurred. Measured from its outline alone, as a box's
     // is, the thin tips of its ears cast as much as its whole body: dark in the hollows under them)
-    let blurred: Option<Vec<f32>> = edge.filter(|_| !l.hard).map(|ed| {
-        let (gw, gh) = (bw as usize, bh as usize);
-        let mut cov = vec![0.0f32; gw * gh];
-        for y in 0..gh { for x in 0..gw {
-            let mut n = 0u32;
-            for sy in 0..3 { for sx in 0..3 {
-                let (px, py) = ((x as f32 + (sx as f32 + 0.5) / 3.0) * k, (y as f32 + (sy as f32 + 0.5) / 3.0) * k);
-                if edge_sdf(px - p, py - p, w, h, r, ed) < 0.0 { n += 1; }
-            } }
-            cov[y * gw + x] = n as f32 / 9.0;
+    // (blurred at a quarter of the size, as it's soft, and read smoothly between: only its cut along
+    // the bar is as fine as the picture. Kept with that cut, for the next step of a fade)
+    if let Some(ed) = edge.filter(|_| !l.hard && cut.is_none()) {
+        let key = (bw, bh, [k, w, h, r, p, sigma, l.dx, l.dy, ed.e].map(f32::to_bits), ed.bottom);
+        let lay = |m: &[f32], out: &mut [u8]| for (o, c) in out.chunks_exact_mut(4).zip(m) {
+            let v = (a * c * 255.0).round() as u32;
+            o.copy_from_slice(&[(l.rgb.2 as u32 * v / 255) as u8, (l.rgb.1 as u32 * v / 255) as u8, (l.rgb.0 as u32 * v / 255) as u8, v as u8]);
+        };
+        if EDGES.with(|e| e.borrow().iter().find(|e| e.0 == key).map(|e| lay(&e.1, out)).is_some()) { return; }
+        let g = (4.0 / k).max(1.0);
+        let (gw, gh) = ((bw as f32 / g).ceil() as usize + 1, (bh as f32 / g).ceil() as usize + 1);
+        let soft = edge_blur(gw, gh, k * g, w, h, r, p, sigma, ed);
+        let at = |x: usize, y: usize| soft[y.min(gh - 1) * gw + x.min(gw - 1)];
+        let mut m = vec![0.0f32; (bw * bh) as usize];
+        for y in 0..bh as usize { for x in 0..bw as usize {
+            let (px, py) = ((x as f32 + 0.5) * k, (y as f32 + 0.5) * k);
+            let outside = (edge_sdf(px - (ox - hx), py - (oy - hy), w, h, r, ed) / k + 0.5).clamp(0.0, 1.0);
+            if outside <= 0.0 { continue; }
+            let (gx, gy) = (((x as f32 + 0.5) / g - 0.5).max(0.0), ((y as f32 + 0.5) / g - 0.5).max(0.0));
+            let (ix, iy, fx, fy) = (gx as usize, gy as usize, gx.fract(), gy.fract());
+            let c = (at(ix, iy) * (1.0 - fx) + at(ix + 1, iy) * fx) * (1.0 - fy) + (at(ix, iy + 1) * (1.0 - fx) + at(ix + 1, iy + 1) * fx) * fy;
+            m[y * bw as usize + x] = c * outside;
         } }
-        let sg = (sigma / k).max(0.3);
-        let rad = (sg * 3.0).ceil() as i32;
-        let kern: Vec<f32> = (-rad..=rad).map(|i| (-(i * i) as f32 / (2.0 * sg * sg)).exp()).collect();
-        let sum: f32 = kern.iter().sum();
-        let mut tmp = vec![0.0f32; gw * gh];
-        // (across: nothing past the picture's sides)
-        for y in 0..gh { for x in 0..gw as i32 {
-            let mut a = 0.0;
-            for (j, kv) in kern.iter().enumerate() { let xx = x + j as i32 - rad; if xx >= 0 && xx < gw as i32 { a += cov[y * gw + xx as usize] * kv; } }
-            tmp[y * gw + x as usize] = a / sum;
-        } }
-        // (down: the picture's first and last rows go on past it, as the bar does past the edge)
-        for y in 0..gh as i32 { for x in 0..gw {
-            let mut a = 0.0;
-            for (j, kv) in kern.iter().enumerate() { let yy = (y + j as i32 - rad).clamp(0, gh as i32 - 1); a += tmp[yy as usize * gw + x] * kv; }
-            cov[y as usize * gw + x] = a / sum;
-        } }
-        cov
-    });
+        lay(&m, out);
+        EDGES.with(|e| { let mut e = e.borrow_mut(); if e.len() >= 4 { e.remove(0); } e.push((key, m)); });
+        return;
+    }
+    let blurred: Option<Vec<f32>> = edge.filter(|_| !l.hard).map(|ed| edge_blur(bw as usize, bh as usize, k, w, h, r, p, sigma, ed));
     let sdf = |px: f32, py: f32, cx: f32, cy: f32| {
         if let Some(ed) = edge { return edge_sdf(px - (cx - hx), py - (cy - hy), w, h, r, ed); }
         let (qx, qy) = ((px - cx).abs() - (hx - r), (py - cy).abs() - (hy - r));
@@ -801,7 +835,9 @@ fn frame_any(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha:
     // nothing can stretch it)
     // (a shape's own (a widget's digits, its words): a logical pixel a cell. At a quarter the
     // shadow was cut out under the shape a 4 px block at a time, and showed steps all round it)
-    let k = if l.hard || !stretches || mask.is_some() { 1.0 } else { 4.0 };
+    // (nor a bar's at an edge: cut out in 4 px blocks and stretched, it began a pixel or two away from
+    // the bar's outline, a pale line all along it on a light wallpaper)
+    let k = if l.hard || !stretches || mask.is_some() || edge.is_some() { 1.0 } else { 4.0 };
     let (bw, bh) = ((((w + 2.0 * p) / k).ceil() as u32).max(1), (((h + 2.0 * p) / k).ceil() as u32).max(1));
     // (where its picture's top left is under the box at rest; and now, under a menu drawn smaller
     // or moved: only with a viewport to stretch it by)
@@ -997,6 +1033,32 @@ mod tests {
         let b = Edge { e: 20.0, bottom: true };
         assert!(edge_sdf(15.0, 37.0, w, h, r, b) < 0.0, "a bottom bar has its ears at the bottom");
         assert!(edge_sdf(3.0, 25.0, w, h, r, b) > 0.0);
+    }
+
+    /// the shadow of a bar at a screen's edge begins at its outline, all along it: no pale gap, and
+    /// nothing of it under the bar; the same again when it's painted a second time
+    #[test]
+    fn a_bars_shadow_begins_at_its_outline() {
+        let (w, h, r, p) = (300.0f32, 40.0f32, 18.0f32, 30.0f32);
+        let l = Look { dx: 0.0, dy: 4.0, blur: 24.0, rgb: (0, 0, 0), alpha: 0.6, hard: false };
+        let (bw, bh) = ((w + 2.0 * p) as u32, (h + 2.0 * p) as u32);
+        for bottom in [false, true] {
+            let ed = Edge { e: 16.0, bottom };
+            let paint = |a: f32| { let mut o = vec![0u8; (bw * bh * 4) as usize]; paint_shape(&mut o, bw, bh, 1.0, w, h, r, p, &l, a, None, Some(ed)); o };
+            let out = paint(1.0);
+            assert_eq!(out, paint(1.0));
+            let half = paint(0.5);
+            for y in 0..bh as usize { for x in 0..bw as usize {
+                let d = edge_sdf(x as f32 + 0.5 - p, y as f32 + 0.5 - (p - 4.0), w, h, r, ed);
+                let v = out[(y * bw as usize + x) * 4 + 3];
+                if d <= -0.5 { assert_eq!(v, 0, "under the bar at {x},{y}"); }
+                assert!(half[(y * bw as usize + x) * 4 + 3].abs_diff(v / 2) <= 1);
+            } }
+            // (straight out from the middle of its free side: strongest right beside it)
+            let at = |i: usize| { let y = if bottom { (p - 4.0) as usize - 1 - i } else { (p - 4.0 + h) as usize + i }; out[(y * bw as usize + bw as usize / 2) * 4 + 3] };
+            assert!(at(0) > 40, "{}", at(0));
+            for i in 0..10 { assert!(at(i) >= at(i + 1), "{bottom} {i}: {} {}", at(i), at(i + 1)); }
+        }
     }
 }
 

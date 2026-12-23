@@ -95,6 +95,7 @@ swayfx                    swayfx
 thunar                    thunar
 tumbler                   none
 7zip                      7-zip|p7zip                        # Strata: zip/7z/rar
+libarchive                -                                  # (bsdtar is part of FreeBSD itself)
 poppler                   poppler-utils                      # Strata: PDF previews
 udisks2                   bsdisks                            # Strata: drives (udisks' D-Bus service for FreeBSD; Strata lists mounts without it)
 gvfs-mtp                  none                               # Strata: phones (MTP)

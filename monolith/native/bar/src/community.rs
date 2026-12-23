@@ -212,6 +212,8 @@ fn validate(data: &Value) -> Result<(), String> {
 
 /// a theme with the whole look in it (made by 8.1.0 or later): what it doesn't name is as it comes
 /// in Monolith. An older one names only part of a look, and leaves the rest as you have it
+/// every setting a look can change (whole ones: `switch`)
+pub(crate) fn look_keys() -> Vec<String> { catalog().as_object().unwrap().iter().filter(|(k, r)| !k.starts_with("look.") && r.get("old").is_none()).map(|(k, _)| k.clone()).collect() }
 pub(crate) fn whole(fields: &Value) -> bool { fields["look.version"].as_u64() == Some(2) }
 
 /// the look of a profile, as a shared theme carries it. A saved profile can have local paths,

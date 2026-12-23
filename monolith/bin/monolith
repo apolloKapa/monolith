@@ -6,6 +6,7 @@
 #   monolith screenshot [--full] [--edit]     the capture overlay (--full alone: whole screen now)
 #   monolith record-menu                      the capture overlay, set to video
 #   monolith wallpaper [next]                 the next wallpaper (the playlist's, else a random one)
+#   monolith wallpaper set <file>             that picture or video as the wallpaper
 #   monolith profile [name]                   switch to a saved profile (no name: list them)
 #   monolith capture-in <seconds> [screen]    the capture overlay after a countdown
 #   monolith edit-image <file>                a picture in the screenshot editor
@@ -14,6 +15,9 @@
 #   monolith brightness up | down | <0-100>      screen brightness (backlight or DDC/CI monitors)
 #   monolith welcome                             the welcome tour
 #   monolith dock                                the dock editor (or hold an app in the dock)
+#   monolith keyboard [show|hide]                the virtual keyboard, for a mouse or a finger
+#   monolith overlay [show|hide|move]            the performance overlay: on or off, or drag it where you want it
+#   monolith overlay keys [show|hide|reset]      your keys on screen with KPS; reset: count from zero
 #   monolith whiteboard [over]                   draw on the whole screen (over: on top of your apps)
 #   monolith phone [pair]                        your Android phone's screen in a window (scrcpy); pair: over Wi-Fi, once
 #   monolith widgets [lock]                      arrange the desktop's (or lock screen's) widgets
@@ -295,6 +299,7 @@ native_msg() {
         music|media) "$(native_bin)" msg media ;;
         wellbeing|screentime) "$(native_bin)" msg wellbeing ;;
         whiteboard|board) "$(native_bin)" msg whiteboard ;;
+        keyboard|osk) "$(native_bin)" msg keyboard ;;
         autohide) "$(native_bin)" msg autohide ;;
         autostart) "$(native_bin)" msg settings software ;;
         *) "$(native_bin)" msg page "$(page_for "$1")" ;;
@@ -676,7 +681,10 @@ page_for() {
 # opened wooz at 1x on Mod+Ctrl+Z), or called the trial command (monolith-next); this moves those lines over. Nothing else changes.
 migrate() {
     for f in "$niri_conf"/config.kdl "$niri_conf"/config/*.kdl; do
-        [ -f "$f" ] || continue
+        # (only a file with one of those lines, and a linked one where it really is: `sed -i` put a
+        # plain file in a link's place, and wrote every file again at each update)
+        [ -f "$f" ] && grep -qE 'monolithd|monolith-next|monolith/src/scripts/zoom|wooz --mouse-track|"brightnessctl" "set" "5%|"BRI[-+]"' "$f" || continue
+        f=$(readlink -f "$f")
         sed -i \
             -e 's|"bash" "-c" "\$HOME/.local/share/monolith/src/scripts/zoom.sh \([a-z]*\)"|"'"$HOME"'/.local/bin/monolith" "zoom" "\1"|' \
             -e 's|"[^"]*/bin/monolith-next" "zoom|"'"$HOME"'/.local/bin/monolith" "zoom|' \
@@ -690,7 +698,7 @@ migrate() {
     done
     # the trial left two login lines; keep one
     f="$niri_conf/config/autostart.kdl"
-    [ -f "$f" ] && awk '!(/spawn-at-startup ".*\/monolith" "start" "--login"/ && seen++)' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+    [ -f "$f" ] && [ "$(grep -c 'spawn-at-startup ".*/monolith" "start" "--login"' "$f")" -gt 1 ] && f=$(readlink -f "$f") && awk '!(/spawn-at-startup ".*\/monolith" "start" "--login"/ && seen++)' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
     return 0
 }
 
@@ -1171,6 +1179,17 @@ case "$1" in
                 if (z < 1.02) z = 1; if (z > 10) z = 10; print z }')
             exec hyprctl keyword cursor:zoom_factor "$z" >/dev/null
         fi
+        # Umbriel (1.0 on): its own zoom, live, around the mouse. How far in is counted here, for the toggle
+        if real_umbriel; then
+            state="${XDG_RUNTIME_DIR:-/tmp}/monolith-zoom-umbriel"
+            cur=$(cat "$state" 2>/dev/null); cur=${cur:-0}
+            case "$2" in
+                in) umbriel msg zoom-in >/dev/null 2>&1 && { echo $((cur + 1)) > "$state"; exit 0; } ;;
+                out) umbriel msg zoom-out >/dev/null 2>&1 && { echo $((cur > 0 ? cur - 1 : 0)) > "$state"; exit 0; } ;;
+                *)  if [ "$2" = off ] || [ "$cur" -gt 0 ]; then umbriel msg zoom-reset >/dev/null 2>&1 && { echo 0 > "$state"; exit 0; }
+                    else umbriel msg zoom-in >/dev/null 2>&1 && umbriel msg zoom-in >/dev/null 2>&1 && umbriel msg zoom-in >/dev/null 2>&1 && { echo 3 > "$state"; exit 0; }; fi ;;
+            esac
+        fi
         # niri: wooz: a zoomable picture of the screen around the mouse. Each step opens it again at the
         # next zoom (keys can't reach it while it's open: the compositor takes Mod+Ctrl+scroll,
         # and a pretend key press closes it); the last step out closes it. Inside it, plain scroll
@@ -1196,6 +1215,12 @@ case "$1" in
         exec wooz --zoom-in "$pct%" --mouse-track --invert-scroll 9>&-
         ;;
     dock) ipc dock edit ;;
+    keyboard|osk) case "${2:-}" in show|hide) "$(native_bin)" msg keyboard "$2" ;; *) "$(native_bin)" msg keyboard ;; esac ;;
+    overlay) case "${2:-} ${3:-}" in
+        " "|"show "|"hide "|"move ") "$(native_bin)" msg overlay ${2:+"$2"} ;;
+        "keys "|"keys show"|"keys hide"|"keys reset") "$(native_bin)" msg overlay keys ${3:+"$3"} ;;
+        *) echo "monolith overlay [show|hide|move], or monolith overlay keys [show|hide|reset]" >&2; exit 1 ;;
+        esac ;;
     whiteboard|board) if [ "${2:-}" = over ]; then "$(native_bin)" msg whiteboard over; else "$(native_bin)" msg whiteboard; fi ;;
     # (the shell finds the phone and shows it, or opens the page that says what's missing: phone.rs)
     phone) case "${2:-}" in
@@ -1217,7 +1242,17 @@ case "$1" in
     widgets) ipc widgets edit "${2:-desktop}" ;;
     timer) case "${2:-0}" in *[!0-9]*) echo "monolith timer: minutes as a whole number, like 25" >&2; exit 1 ;; esac; ipc tasks timer "${2:-0}" ;;
     record-menu) ipc capture start video region false ;;
-    wallpaper) ipc wallpaper "${2:-next}" ${3:+"$3"} ;;
+    # (`wallpaper set FILE`: handed over as it is, whatever is in its name; it answers itself, so
+    # Strata's "Use as wallpaper" can say how it went. #81)
+    wallpaper)
+        if [ "${2:-}" = set ]; then
+            shift 2
+            [ "${1:-}" = -- ] && shift
+            [ $# -eq 1 ] && [ -n "$1" ] || { echo "usage: monolith wallpaper set <picture or video>" >&2; exit 1; }
+            b="$(native_bin)" || { echo "monolith wallpaper set: Monolith's shell isn't installed" >&2; exit 1; }
+            exec "$b" msg wallpaper set "$1"
+        fi
+        ipc wallpaper "${2:-next}" ${3:+"$3"} ;;
     profile) if [ -n "$2" ]; then ipc profile apply "$2"; else ipc profile list; fi ;;
     # (seconds as a number: "abc" failed its sleep and took the picture at once)
     capture-in) case "${2:-3}" in *[!0-9.]*|.|'') echo "monolith capture-in: seconds as a number, like 5" >&2; exit 1 ;; esac

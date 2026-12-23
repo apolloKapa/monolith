@@ -18,7 +18,8 @@ from hypr_keys import niri_binds, command_of  # noqa: E402
 MODS = {"Mod": "SUPER", "Super": "SUPER", "Ctrl": "CTRL", "Control": "CTRL", "Shift": "SHIFT", "Alt": "ALT"}
 # niri's key names as xkb's (mango finds a key by its xkb name)
 KEYS = {"Slash": "slash", "Comma": "comma", "Period": "period", "Minus": "minus", "Equal": "equal",
-        "BracketLeft": "bracketleft", "BracketRight": "bracketright", "Space": "space", "Tab": "Tab"}
+        "BracketLeft": "bracketleft", "BracketRight": "bracketright", "Space": "space", "Tab": "Tab",
+        "Semicolon": "semicolon", "Apostrophe": "apostrophe", "Grave": "grave", "Backslash": "backslash"}
 WHEEL = {"WheelScrollDown": "DOWN", "WheelScrollUp": "UP", "WheelScrollLeft": "LEFT", "WheelScrollRight": "RIGHT"}
 
 
@@ -127,8 +128,11 @@ def taken(path):
     return out
 
 
-def translate(path, monolith, mine=()):
-    """[(line, section)] for every niri bind mango can do (but the keys `mine`, files, bind)."""
+def translate(path, monolith, mine=(), kept=None):
+    """[(line, section)] for every niri bind mango can do (but the keys `mine`, files, bind).
+
+    kept: a list, given the key (as the keymap has it) of every shortcut that made it: Settings shows
+    only those, and says so when a new one didn't."""
     global MONOLITH
     MONOLITH = monolith
     out, secs, seen = [], {}, set()
@@ -158,6 +162,8 @@ def translate(path, monolith, mine=()):
         if sig in seen:
             continue
         seen.add(sig)
+        if kept is not None:
+            kept.append(key)
         mod = "+".join(mods) or "NONE"
         if k in WHEEL:
             out.append(("axisbind=%s,%s,%s" % (mod, WHEEL[k], got), secs.get(raw, "")))

@@ -518,7 +518,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     let art_id = v.art.map(|a| (a.data().as_ptr() as usize, a.width(), a.height()));
     let card = p.colors.card;
     let see = p.colors.see;
-    let key = format!("{art_id:?} {} {} {panel:?} {s} {top} {:?} {card:?} {see} {}", pm.width(), pm.height(), tone.to_color_u8(), look.square);
+    let key = format!("{art_id:?} {} {} {panel:?} {s} {top} {:?} {card:?} {see} {}", pm.width(), pm.height(), tone.to_color_u8(), look.square) + &crate::joined::stamp();
     BACK.with(|b| {
         let mut b = b.borrow_mut();
         if b.as_ref().is_none_or(|k| k.0 != key) {
@@ -557,6 +557,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                         let r = (cs / 2.0 + e) * s;
                         Painter::pill_plain(&mut lm, ccx - r, ccy - r, 2.0 * r, 2.0 * r, if look.square { 20.0 * s } else { r }, alpha(tone, 0.10 / 12.0 * 1.6));
                     }
+                    crate::joined::feather(&mut layer, s);
                     bm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
                 }
                 (key.clone(), back)

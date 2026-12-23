@@ -316,7 +316,7 @@ impl App {
             if let Some(e) = pace_id.as_ref().and_then(|id| self.pace.get_mut(id)) { e.0 = None; }
             if !ls.wait {
                 ls.wait = true;
-                let left = Duration::from_micros(16_200).saturating_sub(ls.drawn_at.elapsed());
+                let left = crate::LIVE_STEP.saturating_sub(ls.drawn_at.elapsed());
                 let _ = self.handle.insert_source(Timer::from_duration(left), move |_, _, app: &mut App| {
                     if let Some(ls) = app.lock.as_mut().and_then(|l| l.surfaces.get_mut(i)) { ls.wait = false; }
                     app.draw_lock(i);
@@ -401,6 +401,7 @@ impl App {
                 "visualizer" => format!("{:?}", self.levels),
                 "notifications" | "greeting" => format!("{}|{:?}|{}:{}", self.history.len(), self.history.first().map(|n| n.id), hms.0, hms.1),
                 "notes" => format!("{:?}", crate::wfaces::notes_stamp()),
+                "calendar" => format!("{}|{}", crate::stats::long_date(), crate::holidays::stamp()),
                 "github" => format!("gh|{}|{}", crate::github::GEN.load(Ordering::Relaxed), settings::get("widgets.github.user")),
                 "user" => format!("user|{}", self.avatar.is_some()),
                 _ => format!("{}:{}|{:?}|{}", hms.0, hms.1, weather.map(|w| (w.temp.round() as i32, w.code)), crate::clockfmt::h12()),

@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 /// behave (not how they look), and what the shell keeps for itself
 const HOME: &[&str] = &[
     // (this PC and who uses it)
-    "about.", "apps.", "audio.", "audioprof.", "awake.", "binds.", "clip.", "daily.", "defapp:", "device.", "displays.", "eq.", "experimental.", "fastfetch.", "gaming.",
+    "about.", "apps.", "audio.", "audioprof.", "awake.", "binds.", "calendar.holidays", "clip.", "daily.", "defapp:", "device.", "displays.", "eq.", "experimental.", "fastfetch.", "gaming.", "hud.", "pad.", "pad-add", "pad:",
     "general.", "github.", "idle.", "input.", "internet.", "kb:", "launches", "lyrics.files", "lyrics.online", "lyrics.translate", "lyrics.translateTo", "media.", "network.", "nightlight.",
     "notes", "phone.", "profile", "settings.", "software", "status.", "updates.", "weather.", "wellbeing.", "welcome", "hypr.", "niri-", "niri:", "wpctl:", "quick:", "weather:", "wscount:",
     // (what the desktop does, not how it looks)
@@ -204,6 +204,7 @@ pub fn catalogue() -> Value {
         ("bar.battery.look", words(&["icon", "cell", "ring", "text"])), ("bar.battery.percent", json!(true)), ("bar.battery.pctPlace", words(&["beside", "inside"])),
         ("bar.kb.icon", json!(true)), ("bar.kb.full", json!(true)), ("bar.bt.count", json!(true)), ("bar.tray.size", json!([10, 40])), ("bar.tray.gap", json!([0, 16])),
         ("bar.modules", json!({ "zones": ZONES, "names": mods() })),
+        ("dock.modules", json!({ "zones": ["before", "after"], "names": mods() })),
         ("bar.freeAt", json!({ "map": [0, 1], "key": "module", "max": 48 })),
         // (the mini bars; which screen one is on goes as its number, `on`, never its name)
         ("bar.minis", json!({ "each": { "place": ["top-left", "top", "top-right", "left", "right", "bottom-left", "bottom", "bottom-right"], "modules": { "list": mods(), "max": 16 },

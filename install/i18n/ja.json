@@ -3,6 +3,8 @@
  "Packages": "パッケージ",
  "Review": "確認",
  "Install": "インストール",
+ "There's no other one to pick here": "ここには他の選択肢がありません",
+ "Enter keeps these and goes back": "Enter でこの内容にして戻ります",
  "Done": "完了",
  "Nothing has been changed on this PC.": "このPCでは何も変更されていません。",
  "Stay": "とどまる",

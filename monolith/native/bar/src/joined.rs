@@ -56,25 +56,79 @@ fn word(edge: u8) -> &'static str { match edge { 1 => "bottom", 2 => "left", 3 =
 
 // ── the card, drawn as part of the frame ──
 
-thread_local! { static CARD: std::cell::Cell<Option<(u8, Color)>> = const { std::cell::Cell::new(None) }; }
+// (its edge, its fill; how far the frame's corners are from the menu's start and its end, for `feather`)
+thread_local! { static CARD: std::cell::Cell<Option<Laid>> = const { std::cell::Cell::new(None) }; }
+#[derive(Clone, Copy)]
+struct Laid { edge: u8, fill: Color, d: Drawn, /// the menu's box in its picture (px), once `boxed` was given it
+    area: Option<(f32, f32, f32, f32)> }
 /// while it's held, a menu's card is the frame's: its fill, no outline of its own, square where it
 /// meets the frame (its far corners are cut by Drawn::finish)
-pub struct Card(Option<(u8, Color)>);
+pub struct Card(Option<Laid>);
 impl Drop for Card { fn drop(&mut self) { CARD.with(|c| c.set(self.0)); } }
-pub fn card(d: Option<Drawn>) -> Card { Card(CARD.with(|c| c.replace(d.map(|d| (d.join.edge, d.fill))))) }
+pub fn card(d: Option<Drawn>) -> Card { Card(CARD.with(|c| c.replace(d.map(|d| Laid { edge: d.join.edge, fill: d.fill, d, area: None })))) }
 /// for what keeps a drawn card: which card it is
-pub fn stamp() -> String { CARD.with(|c| c.get()).map_or(String::new(), |(e, f)| format!(" joined {e} {f:?}")) }
+pub fn stamp() -> String { CARD.with(|c| c.get()).map_or(String::new(), |l| format!(" joined {} {:?} {:?}", l.edge, l.fill, (l.d.at, l.d.n, l.d.join))) }
 /// the card laid: the whole canvas in the frame's colour. False: not joined, the menu draws its own
 pub fn lay(pm: &mut PixmapMut) -> bool {
-    let Some((_, fill)) = CARD.with(|c| c.get()) else { return false };
-    pm.fill(fill);
+    let Some(l) = CARD.with(|c| c.get()) else { return false };
+    pm.fill(l.fill);
     true
+}
+/// how strong a colour of the menu's own (the Media page's wash of the cover, the lava lamp) is at
+/// each column and each row of its picture, `w`×`h` px, `s` px to its measure: fading out towards the
+/// frame, so the menu goes on into it. The frame round it has none: they ended in a hard edge there,
+/// and in a square corner under the frame's curves. None: not joined, whole everywhere
+pub fn fades(w: usize, h: usize, s: f32) -> Option<(Vec<f32>, Vec<f32>)> {
+    let l = CARD.with(|c| c.get())?;
+    let (x, y, bw, bh) = l.area.unwrap_or((0.0, 0.0, w as f32, h as f32));
+    let sh = l.d.shape((x / s, y / s, bw / s, bh / s), s);
+    let (from, to) = (crate::quick::ear() * 0.4 * s, crate::quick::ear() * 3.0 * s);
+    let ramp = |v: f32| { let k = ((v - from) / (to - from)).clamp(0.0, 1.0); k * k * (3.0 - 2.0 * k) };
+    let line = |n: usize, (a, z): (f32, f32), start: bool, end: bool| -> Vec<f32> {
+        (0..n).map(|i| { let v = i as f32 + 0.5; (if start { ramp(v - a) } else { 1.0 }) * if end { ramp(z - v) } else { 1.0 } }).collect()
+    };
+    // (the edge it comes out of, and in a corner the frame's side there)
+    let (across, along) = ((x, x + bw), (y, y + bh));
+    Some(if l.edge < 2 { (line(w, across, sh.c0, sh.c1), line(h, along, l.edge == 0, l.edge == 1)) } else { (line(w, across, l.edge == 2, l.edge == 3), line(h, along, sh.c0, sh.c1)) })
+}
+/// a whole picture of such a colour faded so
+pub fn feather(pic: &mut tiny_skia::Pixmap, s: f32) {
+    let (w, h) = (pic.width() as usize, pic.height() as usize);
+    let Some((across, along)) = fades(w, h, s) else { return };
+    for (row, ky) in pic.data_mut().chunks_exact_mut(w * 4).zip(&along) {
+        for (px, kx) in row.chunks_exact_mut(4).zip(&across) {
+            let k = kx * ky;
+            if k < 1.0 { for b in px { *b = (*b as f32 * k).round() as u8; } }
+        }
+    }
+}
+/// `f` draws such a colour straight on the menu's picture: what's under it kept near the frame, and
+/// laid back over it as much as it fades there (only those edges looked at)
+pub fn faded(pm: &mut PixmapMut, f: impl FnOnce(&mut PixmapMut)) {
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    let Some((across, along)) = CARD.with(|c| c.get()).and_then(|l| fades(w, h, l.d.sc)) else { f(pm); return };
+    // (each row's stretches that fade: all of it in the rows by the frame, else its two ends)
+    let a = across.iter().take_while(|k| **k < 1.0).count();
+    let z = across.iter().skip(a).position(|k| *k < 1.0).map_or(w, |i| a + i);
+    let parts = |y: usize| if along[y] < 1.0 { [(0, w), (w, w)] } else { [(0, a), (z, w)] };
+    let mut under = Vec::new();
+    for y in 0..h { for (x0, x1) in parts(y) { under.extend_from_slice(&pm.data_mut()[(y * w + x0) * 4..(y * w + x1) * 4]); } }
+    f(pm);
+    let data = pm.data_mut();
+    let mut at = 0;
+    for y in 0..h { for (x0, x1) in parts(y) {
+        for x in x0..x1 {
+            let k = (across[x] * along[y] * 256.0) as i32;
+            for i in (y * w + x) * 4..(y * w + x) * 4 + 4 { let u = under[at] as i32; data[i] = (u + ((data[i] as i32 - u) * k >> 8)) as u8; at += 1; }
+        }
+    } }
 }
 /// the box a menu's finishes go on (px, corner `r`): on past the frame's edge when it's joined, so
 /// they have no corner and no rim there
 pub fn boxed(x: f32, y: f32, w: f32, h: f32, r: f32) -> (f32, f32, f32, f32) {
     let more = 2.0 * r + 8.0;
-    match CARD.with(|c| c.get()).map(|c| c.0) {
+    CARD.with(|c| if let Some(mut l) = c.get() { l.area = Some((x, y, w, h)); c.set(Some(l)); });
+    match CARD.with(|c| c.get()).map(|c| c.edge) {
         Some(0) => (x, y - more, w, h + more),
         Some(1) => (x, y, w, h + more),
         Some(2) => (x - more, y, w + more, h),
@@ -101,8 +155,12 @@ impl Mouth {
         if d.fill.alpha() > 0.995 || d.line.is_none() { self.shut(); return; }
         let sh = Drawn { sc: 1.0, ..*d }.shape(rect, d.z);
         let (a, b) = (d.at + sh.u0 - sh.e, d.at + sh.u1 + sh.e);
+        self.span(screen, d.join.edge, a, b);
+    }
+    /// open from `a` to `b` along `edge` of `screen` (logical), whatever comes out there
+    pub fn span(&mut self, screen: wayland_client::backend::ObjectId, edge: u8, a: f32, b: f32) {
         if self.0 == 0 { TURN.with(|t| { let (n, g) = t.get(); t.set((n + 1, g)); self.0 = n + 1; }); }
-        let now = (self.0, screen, d.join.edge, a, b);
+        let now = (self.0, screen, edge, a, b);
         OPEN.with(|o| {
             let mut o = o.borrow_mut();
             if o.contains(&now) { return; }
@@ -111,7 +169,7 @@ impl Mouth {
             turned();
         });
     }
-    fn shut(&mut self) {
+    pub fn shut(&mut self) {
         OPEN.with(|o| { let mut o = o.borrow_mut(); let n = o.len(); o.retain(|x| x.0 != self.0); if o.len() != n { turned(); } });
     }
 }
@@ -362,6 +420,34 @@ fn line(pm: &mut PixmapMut, edge: &str, base: f32, sh: &Shape, w: f32, col: Colo
 #[cfg(test)]
 mod test {
     use super::*;
+
+    // (a menu in the frame's top left corner: its colours are gone at the frame's two sides, whole
+    // in the middle and at its own sides)
+    #[test]
+    fn a_menus_own_colours_fade_into_the_frame() {
+        let j = Join { edge: 2, base: 40.0, lo: 28.0, hi: 28.0, fr: 20.0, corner: true };
+        let d = |at: f32| Drawn { k: 1.0, a: 1.0, fill: Color::BLACK, line: None, r: 16.0, join: j, at, n: 1400.0, z: 1.0, sc: 1.0 };
+        let _c = card(Some(d(8.0)));
+        let mut pic = tiny_skia::Pixmap::new(700, 600).unwrap();
+        pic.fill(Color::WHITE);
+        feather(&mut pic, 1.0);
+        let at = |x: u32, y: u32| pic.pixel(x, y).unwrap().alpha();
+        assert_eq!((at(0, 300), at(350, 0), at(699, 2)), (0, 0, 0), "clear at the frame");
+        assert_eq!((at(350, 300), at(699, 300), at(350, 599)), (255, 255, 255), "whole elsewhere");
+        // (and drawn straight on the menu, over what's there)
+        let mut pic = tiny_skia::Pixmap::new(700, 600).unwrap();
+        pic.fill(Color::BLACK);
+        faded(&mut pic.as_mut(), |pm| pm.fill(Color::WHITE));
+        let at = |x: u32, y: u32| pic.pixel(x, y).unwrap().red();
+        assert_eq!((at(0, 300), at(350, 0), at(699, 2), at(350, 300), at(699, 300), at(350, 599)), (0, 0, 0, 255, 255, 255));
+        drop(_c);
+        // (away from the corner: only at the edge it comes out of)
+        let _c = card(Some(d(400.0)));
+        let (x, y) = fades(700, 600, 1.0).unwrap();
+        assert!(x[0] < 0.01 && x[350] == 1.0 && y.iter().all(|k| *k == 1.0));
+        drop(_c);
+        assert!(fades(700, 600, 1.0).is_none(), "a menu that floats keeps them whole");
+    }
 
     fn j(edge: u8, corner: bool) -> Join { Join { edge, base: if edge == 0 { 45.0 } else { 10.0 }, lo: 30.0, hi: 30.0, fr: 20.0, corner } }
     fn d(join: Join, at: f32, n: f32, k: f32, op: f32) -> Drawn {

@@ -55,6 +55,11 @@ pub struct LookConf {
     /// Monolith's Roundness, as its menus have it (square with its square styles), followed live
     #[serde(alias = "radius")]
     pub corner_radius: Corners,
+    /// the pointer's theme and size (none: XCURSOR_THEME and XCURSOR_SIZE, as the login set them)
+    pub cursor_theme: Option<String>,
+    pub cursor_size: Option<u32>,
+    /// the pointer hidden after so long without moving (ms; 0: never)
+    pub cursor_hide_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -121,6 +126,9 @@ pub struct LookSaved {
     pub border_active: Option<String>,
     pub border_inactive: Option<String>,
     pub corner_radius: Option<Corners>,
+    pub cursor_theme: Option<String>,
+    pub cursor_size: Option<u32>,
+    pub cursor_hide_ms: Option<u64>,
 }
 
 impl Default for LookConf {
@@ -133,6 +141,9 @@ impl Default for LookConf {
             border_inactive: "#45475a".into(),
             animation_ms: 400,
             corner_radius: Corners::Word("monolith".into()),
+            cursor_theme: None,
+            cursor_size: None,
+            cursor_hide_ms: 0,
         }
     }
 }
@@ -454,6 +465,9 @@ fn assemble(p: &std::path::Path, live: Option<&Config>) -> Result<(Config, Vec<S
     if let Some(x) = l.border_active { c.look.border_active = x; }
     if let Some(x) = l.border_inactive { c.look.border_inactive = x; }
     if let Some(x) = l.corner_radius { c.look.corner_radius = x; }
+    if l.cursor_theme.is_some() { c.look.cursor_theme = l.cursor_theme; }
+    if l.cursor_size.is_some() { c.look.cursor_size = l.cursor_size; }
+    if let Some(x) = l.cursor_hide_ms { c.look.cursor_hide_ms = x; }
     Ok((c, bad))
 }
 
@@ -538,6 +552,10 @@ fn lower(sym: u32) -> u32 {
     }
 }
 
+/// the wheel's four ways, as keys of their own past every keysym there is
+const WHEEL: [&str; 4] = ["wheelup", "wheeldown", "wheelleft", "wheelright"];
+const WHEEL_SYM: u32 = 0xffff_0000;
+
 /// a key with the modifiers held for it
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Combo {
@@ -576,12 +594,26 @@ impl Combo {
             k if k.len() == 1 => k.to_string(),
             _ => key.to_string(),
         };
+        // (the wheel, in niri's words or Umbriel's: with Super, Ctrl or Alt only, it's every app's)
+        if let Some(i) = WHEEL.iter().position(|w| name.to_ascii_lowercase().replace("scroll", "") == *w) {
+            c.sym = WHEEL_SYM + i as u32;
+            return (c.logo || c.ctrl || c.alt).then_some(c);
+        }
         let sym = xkb::keysym_from_name(&name, xkb::KEYSYM_CASE_INSENSITIVE);
         if sym.raw() == 0 {
             return None;
         }
         c.sym = lower(sym.raw());
         Some(c)
+    }
+
+    pub fn is_wheel(&self) -> bool {
+        self.sym >= WHEEL_SYM
+    }
+
+    /// the wheel turned that way (0 up, 1 down, 2 left, 3 right) with these held
+    pub fn wheel(m: &ModifiersState, way: u32) -> Combo {
+        Combo { logo: m.logo, shift: m.shift, ctrl: m.ctrl, alt: m.alt, sym: WHEEL_SYM + way }
     }
 
     pub fn matches(&self, m: &ModifiersState, sym: Keysym) -> bool {
@@ -684,7 +716,8 @@ pub fn binds(c: &Config) -> Vec<(Combo, String)> {
             continue;
         };
         all.retain(|(dk, _)| Combo::parse(dk) != Some(combo));
-        if a.trim() != "none" {
+        // (the wheel's "none" is kept: what Bedrock does with Super and the wheel by itself is off)
+        if a.trim() != "none" || combo.is_wheel() {
             all.push((k.clone(), a.clone()));
         }
     }
@@ -726,6 +759,20 @@ mod tests {
         assert!(!b.iter().any(|(k, _)| *k == q));
         let r = Combo::parse("Super+Return").unwrap();
         assert_eq!(b.iter().find(|(k, _)| *k == r).unwrap().1, "spawn foot");
+    }
+
+    #[test]
+    fn the_wheel_is_a_key_too() {
+        let m = |f: fn(&mut ModifiersState)| { let mut m = ModifiersState::default(); f(&mut m); m };
+        let c = Combo::parse("Super+Ctrl+WheelScrollUp").unwrap();
+        assert_eq!(c, Combo::wheel(&m(|m| { m.logo = true; m.ctrl = true; }), 0));
+        assert_eq!(Combo::parse("Mod+WheelDown").unwrap(), Combo::wheel(&m(|m| m.logo = true), 1));
+        // (alone, or with Shift: every app's scrolling)
+        assert!(Combo::parse("WheelScrollUp").is_none() && Combo::parse("Shift+WheelScrollUp").is_none());
+        let mut conf = Config::default();
+        conf.monolith_keys.insert("Super+WheelScrollDown".into(), "none".into());
+        assert!(binds(&conf).iter().any(|(c, a)| c.is_wheel() && a == "none"));
+        assert!(!binds_text(&conf).iter().any(|(k, _)| k.contains("Wheel")));
     }
 
     #[test]
@@ -940,6 +987,11 @@ mod files_tests {
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!((live.look.gap_in, live.look.gap_out, live.look.border, live.look.border_active.as_str()), (12, 20, 5, "#ff0000"));
         assert_eq!(live.look.corner_radius.fixed(), None);
+        // (the pointer: the login's until one is picked in Settings → Appearance → Cursor)
+        assert_eq!((live.look.cursor_theme.as_deref(), live.look.cursor_size, live.look.cursor_hide_ms), (None, None, 0));
+        std::fs::write(&f, "gap_in = 12\ncursor_theme = \"Some Theme (Big)\"\ncursor_size = 32\ncursor_hide_ms = 3000\n").unwrap();
+        let (live, _) = assemble(&p, Some(&live)).unwrap();
+        assert_eq!((live.look.cursor_theme.as_deref(), live.look.cursor_size, live.look.cursor_hide_ms), (Some("Some Theme (Big)"), Some(32), 3000));
         std::fs::write(&f, "gap_in = ").unwrap();
         let (c, bad) = assemble(&p, Some(&live)).unwrap();
         assert_eq!((c.look.gap_in, bad.len()), (12, 1));

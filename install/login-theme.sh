@@ -50,6 +50,8 @@ ask "Continue?" || { echo "Nothing was changed."; exit 0; }
 if [ -z "$root" ]; then
     command -v git >/dev/null 2>&1 || [ -n "$cached" ] || die "The login theme's files aren't on this computer, and git (to download them) isn't installed."
     got=false
+    # (a second try without your own git settings: one that sends GitHub over SSH or a proxy that's gone fails)
+    git() { GIT_TERMINAL_PROMPT=0 command git "$@" || env GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.version=HTTP/1.1 "$@"; }
     echo "Downloading Monolith's login theme ($REPO_SLUG, $MONOLITH_BRANCH)..."
     if [ -d "$CACHE_REPO/.git" ]; then
         git -C "$CACHE_REPO" remote set-url origin "https://github.com/$REPO_SLUG.git" 2>/dev/null
@@ -60,7 +62,7 @@ if [ -z "$root" ]; then
     fi
     [ -f "$CACHE_REPO/sddm/themes/monolith/Main.qml" ] || die "Couldn't download the login theme. Nothing was changed."
     if [ "$got" != true ]; then
-        echo "Couldn't get the newest one (no connection?). The copy from last time is Monolith ${cached:-of an unknown version}'s${have:+; you have $have}."
+        echo "Couldn't get the newest one from GitHub. The copy from last time is Monolith ${cached:-of an unknown version}'s${have:+; you have $have}."
         ask "Use that one?" || { echo "Nothing was changed."; exit 0; }
     fi
     root="$CACHE_REPO"

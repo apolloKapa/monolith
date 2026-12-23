@@ -70,7 +70,7 @@ Strata uses the tools that are installed and greys out what it can't do, saying 
 | Pictures | built in for the common formats; ImageMagick or `ffmpeg` for the rest |
 | ZIP, 7z | `7z` (or `zip` / `bsdtar`) |
 | tar.gz, tar.xz, tar.zst | `tar` |
-| RAR | `rar` to make them, `unrar` or `7z` to open them |
+| RAR | `rar` to make them (RARLAB's own, not free software: *Compress to* → *RAR* says where your system has it), `unrar` or `7z` to open them |
 | Documents (DOCX, ODT, PDF, …) | LibreOffice, and `pandoc` for Markdown and EPUB |
 | PDF pages and text, splitting and joining PDFs | poppler (`pdftoppm`, `pdftotext`, `pdfseparate`, `pdfunite`) |
 | Text from pictures and scans (OCR) | `tesseract` and its language data |

@@ -178,7 +178,7 @@ pub fn drag_chip(p: &mut Painter, pm: &mut PixmapMut, s: f32, k: f32, st: &Prefs
 fn menu_size(page: &str) -> (f32, f32) {
     match page {
         "quick" => (1060.0, 640.0), "notifications" => (440.0, 620.0), "network" => (520.0, 600.0), "windows" => (900.0, 520.0),
-        "keys" => (900.0, 620.0), "settings" => (1160.0, 760.0), "search" | "clipboard" => (680.0, 560.0), _ => (760.0, 560.0),
+        "keys" => (1020.0, 680.0), "settings" => (1160.0, 760.0), "search" | "clipboard" => (680.0, 560.0), _ => (760.0, 560.0),
     }
 }
 

@@ -8,6 +8,7 @@ action becomes Hyprland's nearest one (columns are windows, a column's workspace
 actions with no Hyprland counterpart (niri's column presets, tabbed columns, screen casts) are
 left out. Lua dispatchers follow Hyprland 0.55's hl.dsp names.
 """
+import os
 import re
 import shlex
 import sys
@@ -18,6 +19,7 @@ WORDS = {"left": "left", "right": "right", "up": "up", "down": "down"}
 KEYS = {"Slash": "slash", "Comma": "comma", "Period": "period", "Minus": "minus", "Equal": "equal",
         "BracketLeft": "bracketleft", "BracketRight": "bracketright", "Page_Down": "Next", "Page_Up": "Prior",
         "Escape": "Escape", "Space": "SPACE", "Tab": "TAB", "Delete": "Delete",
+        "Semicolon": "semicolon", "Apostrophe": "apostrophe", "Grave": "grave", "Backslash": "backslash",
         "WheelScrollDown": "mouse_down", "WheelScrollUp": "mouse_up",
         "WheelScrollLeft": "mouse_left", "WheelScrollRight": "mouse_right"}
 MODS = {"Mod": "SUPER", "Super": "SUPER", "Ctrl": "CTRL", "Control": "CTRL", "Shift": "SHIFT", "Alt": "ALT"}
@@ -152,6 +154,15 @@ def niri_binds(path, sections=None):
             if sections is not None:
                 sections[line.rstrip("\n")] = cur
     return out
+
+
+def shipped():
+    """The keymap Monolith comes with, or None."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for f in (os.path.join(here, "..", "niri-keybinds.kdl"), os.path.join(here, "..", "..", "config", "niri", "config", "keybinds.kdl")):
+        if os.path.isfile(f):
+            return os.path.normpath(f)
+    return None
 
 
 def command_of(words, monolith):

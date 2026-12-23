@@ -73,7 +73,7 @@ fn umbriel(w: &Want, was: &Want) {
     // as it runs; off, the config's own values again)
     if w.floating != was.floating { crate::umbriel::override_conf("layout.mode", w.floating.then_some("stacking")); }
     // (title bars set for every window in Settings → Windows: they stay on every window (#64))
-    let every = w.titlebars && crate::prefs::umbriel_conf_now()["appearance.title_bar.mode"].as_str() == Some("forced");
+    let every = w.titlebars && crate::prefs::umbriel_conf_now()["appearance.title_bar.mode"].as_str().is_some_and(|m| m == "forced" || m == "strip");
     if w.titlebars != was.titlebars && !every { crate::umbriel::override_conf("appearance.title_bar.mode", w.titlebars.then_some("on")); }
 }
 

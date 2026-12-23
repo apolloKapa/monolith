@@ -38,6 +38,8 @@ repo_version() {
 }
 
 repo_commit() {
+    # (downloaded without git: install.sh's get_archive wrote it down)
+    [ ! -d "$1/.git" ] && [ -s "$1/.commit" ] && { head -n 1 "$1/.commit"; return; }
     git -C "$1" rev-parse --short HEAD 2>/dev/null || echo "local"
 }
 

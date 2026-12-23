@@ -15,21 +15,63 @@ pub struct Cursor {
     sets: Vec<(String, Vec<Image>)>,
     theme: CursorTheme,
     size: u32,
+    /// which pick it was loaded for (`stale`)
+    turn: u64,
+}
+
+/// the theme and size picked in the settings (None: the login's), and how many times that changed
+static PICKED: std::sync::Mutex<(Option<String>, Option<u32>)> = std::sync::Mutex::new((None, None));
+static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// the pointer's theme and size set (look.toml, config.toml's [look]); true: it's another now.
+/// They were read once, from the login's XCURSOR_THEME: a pointer picked in Monolith's settings
+/// never showed on Bedrock, not even after the next login
+pub fn pick(theme: Option<&str>, size: Option<u32>) -> bool {
+    let new = (theme.map(str::trim).filter(|t| !t.is_empty()).map(String::from), size.filter(|s| *s > 0).map(|s| s.clamp(8, 256)));
+    let mut now = PICKED.lock().unwrap_or_else(|e| e.into_inner());
+    if *now == new {
+        return false;
+    }
+    *now = new;
+    TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
+/// the theme and size in use: the settings', else the login's. Apps are started with them
+pub fn in_use() -> (String, u32) {
+    let (theme, size) = PICKED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    (
+        theme.or_else(|| env("XCURSOR_THEME")).unwrap_or_else(|| "default".into()),
+        size.or_else(|| env("XCURSOR_SIZE").and_then(|s| s.parse().ok()).filter(|s| *s > 0)).unwrap_or(24),
+    )
+}
+
+/// the arrow by the names themes give it (older ones have only left_ptr)
+fn arrow(theme: &CursorTheme) -> Result<Vec<Image>, Error> {
+    load_icon(theme, "default").or_else(|e| load_icon(theme, "left_ptr").map_err(|_| e))
 }
 
 impl Cursor {
-    pub fn load() -> Cursor {
-        let name = std::env::var("XCURSOR_THEME")
-            .ok()
-            .unwrap_or_else(|| "default".into());
-        let size = std::env::var("XCURSOR_SIZE")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(24);
+    /// another pointer was picked since this one was loaded
+    pub fn stale(&self) -> bool {
+        self.turn != TURN.load(std::sync::atomic::Ordering::Relaxed)
+    }
 
-        let theme = CursorTheme::load(&name);
-        let icons = load_icon(&theme, "default")
-            .map_err(|err| warn!("Unable to load xcursor: {}, using fallback cursor", err))
+    pub fn load() -> Cursor {
+        let turn = TURN.load(std::sync::atomic::Ordering::Relaxed);
+        let (name, size) = in_use();
+        // (one that isn't installed, or was removed: the login's, then a common one, rather than
+        // the plain built-in arrow)
+        let login = std::env::var("XCURSOR_THEME").unwrap_or_default();
+        let theme = [name.as_str(), login.as_str(), "default", "Adwaita", "breeze_cursors", "Breeze_Light"]
+            .into_iter()
+            .filter(|n| !n.is_empty())
+            .map(CursorTheme::load)
+            .find(|t| arrow(t).is_ok())
+            .unwrap_or_else(|| CursorTheme::load(&name));
+        let icons = arrow(&theme)
+            .map_err(|err| warn!("Unable to load xcursor {name:?}: {}, using fallback cursor", err))
             .unwrap_or_else(|_| {
                 vec![Image {
                     size: 32,
@@ -43,7 +85,7 @@ impl Cursor {
                 }]
             });
 
-        Cursor { sets: vec![("default".into(), icons)], theme, size }
+        Cursor { sets: vec![("default".into(), icons)], theme, size, turn }
     }
 
     /// a shape's pictures ready (from the theme, by its name or one of its other names; the
@@ -217,18 +259,29 @@ mod tests {
         }
     }
 
+    /// a pointer picked in the settings is loaded once, and the login's is back when it's taken out
+    #[test]
+    fn a_picked_pointer_is_used() {
+        let t0 = TURN.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(pick(Some("  Some Theme (Big) "), Some(4)));
+        assert_eq!(in_use(), ("Some Theme (Big)".to_string(), 8));
+        assert!(!pick(Some("Some Theme (Big)"), Some(8)), "the same again isn't a change");
+        assert!(pick(Some(""), Some(0)), "empty and 0: the login's");
+        assert_eq!(TURN.load(std::sync::atomic::Ordering::Relaxed), t0 + 2);
+    }
+
     /// frames by the size they're for, and frames with no time still (#423, #424)
     #[test]
     fn frames_by_nominal_size() {
         let set = vec![img(24, 32, 50, 1), img(48, 32, 50, 2), img(24, 40, 50, 3)];
         let got: Vec<u8> = nearest_images(24, &set).map(|i| i.pixels_rgba[0]).collect();
         assert_eq!(got, vec![1, 3]);
-        let c = Cursor { sets: vec![("default".into(), vec![img(24, 32, 0, 1), img(24, 32, 0, 2)])], theme: CursorTheme::load("default"), size: 24 };
+        let c = Cursor { sets: vec![("default".into(), vec![img(24, 32, 0, 1), img(24, 32, 0, 2)])], theme: CursorTheme::load("default"), size: 24, turn: 0 };
         assert!(!c.animated("default", 1));
     }
 
     fn theme_of(images: Vec<Image>, size: u32) -> Cursor {
-        Cursor { sets: vec![("default".into(), images)], theme: CursorTheme::load("default"), size }
+        Cursor { sets: vec![("default".into(), images)], theme: CursorTheme::load("default"), size, turn: 0 }
     }
 
     /// whether the pointer moves by itself is a question for the frames that are drawn: the ones

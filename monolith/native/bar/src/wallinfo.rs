@@ -209,7 +209,7 @@ fn facts(p: &Path) -> Option<(u64, u64)> { let m = std::fs::metadata(p).ok()?; S
 
 /// a video's own size
 fn video_size(p: &Path) -> (u32, u32) {
-    let t = crate::ff::said(std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"]).arg(p), crate::ff::FACT);
+    let t = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"]).arg(p).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let mut n = t.split(',').filter_map(|x| x.trim().parse::<u32>().ok());
     (n.next().unwrap_or(0), n.next().unwrap_or(0))
 }
@@ -223,7 +223,9 @@ fn look(p: &Path, whole: bool) -> Option<Info> {
     // (a video whose still isn't made yet: asked again when it is)
     let (w, h) = if video { if whole { video_size(p) } else { (0, 0) } } else { crate::wall::pic_size(&pic).unwrap_or((0, 0)) };
     // (small: a JPEG is read at an eighth, and a few hundred points of it say as much as all of it)
-    let small = crate::wall::decode_for(&pic, 96, 60)?;
+    // (from the picker's own copy when it made one. Not in turn with the desktop's picture, which
+    // waited for this thread though it gives way to everything: only a huge one is (#83))
+    let small = crate::wallthumb::small(&pic, 96, 60).or_else(|| if crate::wall::takes(&pic, 96, 60) < 64 << 20 { crate::wall::aside(|| crate::wall::decode_for(&pic, 96, 60)) } else { crate::wall::decode_for(&pic, 96, 60) })?;
     let (sw, sh) = (small.width() as usize, small.height() as usize);
     let d = small.data();
     let (nx, ny) = (36usize, 22usize);
@@ -293,6 +295,8 @@ fn run() {
                 crate::wallpick::redraw();
                 return;
             };
+            // (the cards' pictures first: this one is then read from its small copy)
+            for _ in 0..100 { if !crate::wallthumb::busy() { break; } std::thread::sleep(std::time::Duration::from_millis(30)); }
             // (known from before: only what's missing)
             let had = store(|s| s.map.get(&p).copied()).filter(|i| facts(&p) == Some((i.mtime, i.bytes)));
             let got = match had { Some(mut i) if shown && i.w == 0 => { (i.w, i.h) = video_size(&p); Some(i) } Some(i) => Some(i), None => look(&p, shown) };

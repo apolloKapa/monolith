@@ -157,7 +157,7 @@ pub fn shot(ident: &str, w: u32, h: u32, radius: f32) -> Option<tiny_skia::Pixma
 }
 
 /// a box with round corners (quarter circles, as the frames are drawn)
-fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
     let k = r * 0.447_715_25;
     let mut pb = tiny_skia::PathBuilder::new();

@@ -368,9 +368,10 @@ pub fn run_winit() {
             }
             // (the host's arrow for a named shape alone: an app's own cursor is drawn here, and one
             // hidden (a video, a game) hides the host's too: it stayed over it (#425))
-            let cursor_visible = matches!(state.cursor_status, CursorImageStatus::Named(_));
+            let away = state.extras.pointer_away;
+            let cursor_visible = !away && matches!(state.cursor_status, CursorImageStatus::Named(_));
 
-            pointer_element.set_status(state.cursor_status.clone());
+            pointer_element.set_status(if away { CursorImageStatus::Hidden } else { state.cursor_status.clone() });
 
             #[cfg(feature = "debug")]
             let fps = state.backend_data.fps.avg().round() as u32;

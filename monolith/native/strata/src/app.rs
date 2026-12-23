@@ -561,6 +561,11 @@ pub enum Action {
     Extract(Vec<PathBuf>, PathBuf),
     /// .ttf / .otf files put in your fonts folder
     InstallFonts(Vec<PathBuf>),
+    /// a picture or a video as Monolith's wallpaper (#81)
+    Wallpaper(PathBuf),
+    /// how to get the rar program; its command, in a terminal (#82)
+    RarAsk,
+    RarGet(String),
     Bookmark(PathBuf, bool),
     Mount(String),
     Unmount(String),
@@ -860,13 +865,24 @@ pub enum Dialog {
     /// a picture on the clipboard, to be saved here as a file: its name and kind picked first
     PastePicture { dest: PathBuf, img: Arc<image::RgbaImage>, tex: egui::TextureHandle, name: String, webp: bool, fresh: bool },
     Properties(Props),
-    OpenWith { paths: Vec<PathBuf>, mime: String, filter: String, always: bool },
+    OpenWith {
+        paths: Vec<PathBuf>,
+        mime: String,
+        filter: String,
+        /// the choice kept for the type (on from the start: chosen once, it was asked for again
+        /// each time, the box to tick unseen)
+        always: bool,
+        /// asked because a file was opened that has no app yet
+        none: bool,
+    },
     About,
     Settings,
     RenameMany(RenameMany),
     Connect(Connect),
     ClearRecent,
     EmptyCollection,
+    /// RAR picked with no rar program here: what it takes (#82)
+    Rar,
     /// the collection copied into a folder, or (`pack`: the kinds, the one picked, the name) made
     /// into an archive there. `bytes`: its files together, `folders`: how many folders are in it;
     /// `same`: the ones that get another name, worked out for `same_for` (the folder typed)
@@ -958,6 +974,10 @@ pub struct MenuCache {
     pub targets: Vec<Target>,
     pub apps: Vec<&'static open::App>,
     pub mime: String,
+    /// it can be the wallpaper, and there's a Monolith to show it
+    pub wallpaper: bool,
+    /// the rar program was here (the RAR row changes as it's installed)
+    rar: bool,
 }
 
 /// what the folders selected hold, looked up on a thread when their menu opens
@@ -1071,12 +1091,15 @@ impl Sh {
     /// what the selection can be opened with and turned into
     pub fn menu_for(&mut self, sel: &[Entry]) -> &MenuCache {
         let key: Vec<PathBuf> = sel.iter().map(|e| e.path.clone()).collect();
-        if self.menu.as_ref().is_none_or(|m| m.key != key) {
+        if self.menu.as_ref().is_none_or(|m| m.key != key || (!m.rar && crate::rar::here())) {
+            let wallpaper = matches!(sel, [e] if !e.is_dir && crate::wallpaper::can(&e.path)) && crate::wallpaper::monolith().is_some();
             // (a file of no known type is any data: Open with still offered for it (#608))
-            let of = |e: &Entry| if e.mime.is_empty() && !e.is_dir { "application/octet-stream".to_string() } else { e.mime.clone() };
+            // (…or text, when that is what is in it: a few of them read, not a folder full)
+            let few = sel.len() <= 20;
+            let of = |e: &Entry| if e.is_dir { e.mime.clone() } else if few { open::type_of(&e.path, &e.mime) } else if e.mime.is_empty() { "application/octet-stream".to_string() } else { e.mime.clone() };
             let mime = sel.first().map(of).unwrap_or_default();
             let same = !mime.is_empty() && sel.iter().all(|e| of(e) == mime && !e.is_dir);
-            self.menu = Some(MenuCache { key, targets: convert::targets_for(sel), apps: if same { open::apps_for(&mime) } else { Vec::new() }, mime: if same { mime } else { String::new() } });
+            self.menu = Some(MenuCache { key, targets: convert::targets_for(sel), apps: if same { open::apps_for(&mime) } else { Vec::new() }, mime: if same { mime } else { String::new() }, wallpaper, rar: crate::rar::here() });
         }
         self.menu.as_ref().unwrap()
     }
@@ -1193,6 +1216,8 @@ pub struct App {
     rename_jobs: HashMap<u64, (u64, u64)>,
     /// fonts being installed: the window's own fonts asked for again once they are (#675)
     font_jobs: HashSet<u64>,
+    /// what Monolith says about a wallpaper
+    wall_rx: Option<Receiver<Result<String, String>>>,
     /// Samba asked, away from the window: what for, and its answer with the list after it (#740)
     shares_rx: Option<Receiver<(ShareDid, Result<Vec<share::Share>, String>)>>,
     /// the tabs closed, the last one last (this window only; kept in memory)
@@ -1208,7 +1233,7 @@ impl App {
         let icons = Icons::new(&theme::icon_theme(), &theme);
         let font = theme.font.clone();
         let sh = Sh { settings, theme, icons, thumbs: Thumbs::new(ctx), clip: Clip::default(), actions: Vec::new(), spots: places::fixed(), bookmarks: places::bookmarks(), drives: Vec::new(), menu: None, inside: None, jobs: Vec::new(), undo: Vec::new(), toast: None, drive_busy: None, udisks: None, pickable: Vec::new(), stars: recent::starred(), stars_stamp: recent::starred_stamp(), collected: crate::gathered::all(), collected_stamp: crate::gathered::stamp(), servers: Vec::new(), net_busy: None, sizes: Sizes::new(ctx), redo: Vec::new(), marks: Marks::load(), folders: Folders::load(), customs: crate::actions::load(), repos: Repos::new(ctx), shares: Vec::new(), tree: Tree::new(), drop_ask: None, drag_secondary: false, drop_moving: None, drop_taken: false, admin: unsafe { libc::geteuid() } == 0, editing: None, recording: None, finished: Vec::new(), jobs_open: false, jobs_pop: false, jobs_hid: std::collections::HashSet::new(), jobs_cards: Vec::new(), other: None, closed: 0, presenting: false, searches: Vec::new(), searches_stamp: None, searches_bad: None, tab_list: false, tab_find: String::new() };
-        let mut app = App { go_after: HashMap::new(), archive_opened: None, tabs: Vec::new(), tab: 0, sh, dialog: None, loader: dir::Loader::new(), watcher: dir::Watcher::new(ctx), watch: theme::Watch::new(), next_gen: 1, handled: HashSet::new(), drives_rx: None, drives_at: -100.0, drives_changed: crate::places::watch_drives(ctx), drive_rx: None, drive_from: None, net_from: None, drive_moved: Vec::new(), net_moved: Vec::new(), net_req: 0, net_rx: None, servers_rx: None, connected: Vec::new(), preview: None, dialog_at: 0.0, dialog_shown: false, font, title: String::new(), first: true, frame_look: None, tabs_kept: None, tabs_away: Vec::new(), pick: None, size_sort_at: 0.0, moves_seen: String::new(), drop_answer: None, keeps_tabs: true, tabs_retry: 0.0, dragout: None, drag_out_sent: false, drag_own_dropped: false, drag_called_off: false, drag_in: false, pops: Default::default(), skin: crate::skin::Skin::default(), copy_rx: None, undoing: HashMap::new(), picture_rx: None, reveal_jobs: HashMap::new(), rename_jobs: HashMap::new(), font_jobs: HashSet::new(), shares_rx: None, closed: Vec::new() };
+        let mut app = App { go_after: HashMap::new(), archive_opened: None, tabs: Vec::new(), tab: 0, sh, dialog: None, loader: dir::Loader::new(), watcher: dir::Watcher::new(ctx), watch: theme::Watch::new(), next_gen: 1, handled: HashSet::new(), drives_rx: None, drives_at: -100.0, drives_changed: crate::places::watch_drives(ctx), drive_rx: None, drive_from: None, net_from: None, drive_moved: Vec::new(), net_moved: Vec::new(), net_req: 0, net_rx: None, servers_rx: None, connected: Vec::new(), preview: None, dialog_at: 0.0, dialog_shown: false, font, title: String::new(), first: true, frame_look: None, tabs_kept: None, tabs_away: Vec::new(), pick: None, size_sort_at: 0.0, moves_seen: String::new(), drop_answer: None, keeps_tabs: true, tabs_retry: 0.0, dragout: None, drag_out_sent: false, drag_own_dropped: false, drag_called_off: false, drag_in: false, pops: Default::default(), skin: crate::skin::Skin::default(), copy_rx: None, undoing: HashMap::new(), picture_rx: None, reveal_jobs: HashMap::new(), rename_jobs: HashMap::new(), font_jobs: HashSet::new(), wall_rx: None, shares_rx: None, closed: Vec::new() };
         app.sh.read_searches();
         // (nothing asked for: the tabs open at the last close, when Settings says so)
         let mut front = 0;
@@ -2072,6 +2097,8 @@ impl App {
                 // the selection, so an archive gone into as a folder took the last file's place (#990))
                 let mut started: Vec<PathBuf> = Vec::new();
                 let mut failed: Option<String> = None;
+                // (files no app is known for: asked about, the ones of the first one's type)
+                let mut asked: (String, Vec<PathBuf>) = Default::default();
                 for e in entries {
                     if e.is_dir {
                         if first_dir {
@@ -2092,8 +2119,19 @@ impl App {
                         self.perform(Action::OpenArchive(id, e.path.clone()), ctx);
                         self.archive_opened = None;
                     } else if opened < 20 {
+                        let mime = open::type_of(&e.path, &e.mime);
+                        let app = open::opener(&mime);
+                        if app.is_none() && (asked.1.is_empty() || asked.0 == mime) {
+                            asked.0 = mime;
+                            asked.1.push(e.path);
+                            continue;
+                        }
                         opened += 1;
-                        match open::with_token(token.clone(), || open::open(&e.path)) {
+                        let go = || match app {
+                            Some(app) => open::open_with(app, std::slice::from_ref(&e.path)).1.map_or(Ok(()), Err),
+                            None => open::open(&e.path),
+                        };
+                        match open::with_token(token.clone(), go) {
                             Ok(()) => started.push(e.path),
                             Err(err) => {
                                 failed.get_or_insert(err);
@@ -2111,6 +2149,9 @@ impl App {
                 }
                 if !started.is_empty() {
                     std::thread::spawn(move || recent::add(&started));
+                }
+                if !asked.1.is_empty() {
+                    self.dialog = Some(Dialog::OpenWith { paths: asked.1, mime: asked.0, filter: String::new(), always: true, none: true });
                 }
             }
             Action::OpenWithAlways(app_id, paths, mime) => {
@@ -2145,7 +2186,7 @@ impl App {
                     }
                 }
             }
-            Action::OpenWithAsk(paths, mime) => self.dialog = Some(Dialog::OpenWith { paths, mime, filter: String::new(), always: false }),
+            Action::OpenWithAsk(paths, mime) => self.dialog = Some(Dialog::OpenWith { paths, mime, filter: String::new(), always: true, none: false }),
             Action::Run(path) => {
                 if let Err(e) = open::with_token(self.token(), || open::run(&path)) {
                     self.toast(e, true, ctx);
@@ -2533,6 +2574,22 @@ impl App {
                 let j = crate::fonts::install(ctx, paths);
                 self.font_jobs.insert(j.id);
                 self.job(j);
+            }
+            Action::Wallpaper(path) => {
+                // (on a thread: Monolith answers once it's on)
+                let (tx, rx) = channel();
+                let ctx2 = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::wallpaper::set(&path));
+                    ctx2.request_repaint();
+                });
+                self.wall_rx = Some(rx);
+            }
+            Action::RarAsk => self.dialog = Some(Dialog::Rar),
+            Action::RarGet(command) => {
+                if let Err(e) = open::terminal_ask(&command) {
+                    self.toast(e, true, ctx);
+                }
             }
             Action::Bookmark(path, add) => {
                 let r = if add { places::add_bookmark(&path) } else { places::remove_bookmark(&path) };
@@ -3393,6 +3450,15 @@ impl App {
                         }
                     }
                     Err(Some(why)) => self.toast(trf("Couldn't copy: {}", &[&why]), true, ctx),
+                }
+            }
+        }
+        if let Some(rx) = &self.wall_rx {
+            if let Ok(r) = rx.try_recv() {
+                self.wall_rx = None;
+                match r {
+                    Ok(said) => self.toast(said, false, ctx),
+                    Err(why) => self.toast(why, true, ctx),
                 }
             }
         }

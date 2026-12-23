@@ -269,6 +269,9 @@ def opacity(target, focused, unfocused):
 
 def main():
     cmd, target = sys.argv[1:3]
+    # (on Bedrock niri's config is niri's: whatever asks, it's only read there)
+    if cmd not in ("get", "json") and os.environ.get("BEDROCK_SOCKET") and not os.environ.get("NIRI_SOCKET"):
+        sys.exit("niri_conf.py: on Bedrock, niri's config isn't changed")
     if cmd == "opacity":
         opacity(target, sys.argv[3], sys.argv[4])
         return

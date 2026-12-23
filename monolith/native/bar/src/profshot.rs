@@ -298,6 +298,12 @@ fn fresh(side: &Value, stamp: &Value, day: u64) -> bool {
         None => side["wall"].as_str().is_none_or(|w| side["wallstat"] == stat_of(w)),
     }
 }
+/// the wallpaper a profile names (none: it keeps yours, or has its own in its file)
+fn wanted_wall(file: &Path) -> Option<String> {
+    let j: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let p = j["data"]["wallpaper"]["path"].as_str().filter(|p| !p.is_empty() && !j["community"].is_object())?;
+    Some(match p.strip_prefix("~/") { Some(r) => format!("{}/{r}", std::env::var("HOME").unwrap_or_default()), None => p.to_string() })
+}
 fn today() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86400) }
 fn file_of(key: &str, lock: bool, small: bool) -> PathBuf { dir().join(format!("{key}-{}{}.jpg", if lock { "lock" } else { "home" }, if small { "-small" } else { "" })) }
 
@@ -321,7 +327,12 @@ fn make(name: &str, file: &Path, screens: &[(String, i32, i32)], stamp: &Value) 
         Ok(said)
     })();
     let side = match done {
-        Ok(said) => json!({ "from": stamp, "wall": said["wall"], "wallstat": said["wall"].as_str().map(stat_of), "size": said["size"] }),
+        Ok(said) => {
+            // (a wallpaper that isn't there now, on a drive not plugged in: which one it was, so
+            // the picture is made again once it's back. A video's was never looked for again)
+            let wall = said["wall"].as_str().map(str::to_string).or_else(|| wanted_wall(file));
+            json!({ "from": stamp, "wall": wall, "wallstat": wall.as_deref().map(stat_of), "size": said["size"] })
+        }
         Err(e) => {
             eprintln!("monolith-bar: no picture of the profile “{name}”: {e}");
             for lock in [false, true] { for small in [false, true] { let _ = std::fs::remove_file(file_of(&key, lock, small)); } }
@@ -659,7 +670,7 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     b.finish()
 }
 /// a picture in rounded corners, `k` of it seen
-fn stamp_on(pm: &mut PixmapMut, pic: &Pixmap, x: f32, y: f32, r: f32, k: f32) {
+pub(crate) fn stamp_on(pm: &mut PixmapMut, pic: &Pixmap, x: f32, y: f32, r: f32, k: f32) {
     let Some(path) = rounded(x, y, pic.width() as f32, pic.height() as f32, r) else { return };
     let paint = tiny_skia::Paint { anti_alias: true, shader: tiny_skia::Pattern::new(pic.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, k.clamp(0.0, 1.0), tiny_skia::Transform::from_translate(x, y)), ..Default::default() };
     pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
@@ -735,6 +746,25 @@ pub fn is_big() -> bool { shelf(|s| s.big.is_some()) }
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// a wallpaper that wasn't there when the picture was made: made again once it is
+    #[test]
+    fn a_wallpaper_that_comes_back_is_drawn() {
+        let d = std::env::temp_dir().join(format!("monolith-shot-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (f, wall) = (d.join("p.json"), d.join("w.mp4"));
+        std::fs::write(&f, json!({ "data": { "wallpaper": { "path": wall } } }).to_string()).unwrap();
+        let w = wanted_wall(&f).unwrap();
+        assert_eq!(w, wall.to_string_lossy());
+        let side = json!({ "from": 1, "wall": w, "wallstat": stat_of(&w) });
+        assert!(fresh(&side, &json!(1), 0));
+        std::fs::write(&wall, "x").unwrap();
+        assert!(!fresh(&side, &json!(1), 0));
+        std::fs::write(&f, json!({ "data": {} }).to_string()).unwrap();
+        assert_eq!(wanted_wall(&f), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
 
     /// what `monolith-bar look` does, for the tests (try_on starts this test alone)
     #[test]

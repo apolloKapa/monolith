@@ -12,9 +12,9 @@ use crate::draw::{c, Painter};
 pub const W: u32 = 560;
 pub const ROWS: usize = 8;
 pub const ROW: f32 = 50.0;
-const FIELD: f32 = 50.0;
+pub const FIELD: f32 = 50.0;
 /// the menu's margin: 12, more as Roundness makes its window's corners cut in
-fn pad() -> f32 { crate::draw::pad_in(24.0, 2000.0, 2000.0, 12.0) }
+pub fn pad() -> f32 { crate::draw::pad_in(24.0, 2000.0, 2000.0, 12.0) }
 /// the menu's height (as tall as its margin needs)
 pub fn h() -> u32 { (pad() * 2.0 + FIELD + 8.0 + ROW * ROWS as f32) as u32 }
 
@@ -51,13 +51,22 @@ pub fn dirs() -> Vec<String> {
 
 /// a list's entries
 pub fn load(kind: Kind) -> Vec<Entry> {
-    match kind { Kind::Apps => apps(), Kind::Clipboard => clipboard(), Kind::Emoji => emoji(), Kind::Power => power(), Kind::Keys => keys(), Kind::Windows => windows() }
+    match kind { Kind::Apps => apps(), Kind::Clipboard => clipboard(), Kind::Emoji => emoji(), Kind::Power => power(), Kind::Keys => crate::keygrid::load(), Kind::Windows => windows() }
 }
 
 /// your open windows (the focused one first), their app's icon; picking one goes to it
 fn windows() -> Vec<Entry> {
     let mut out = Vec::new();
-    let mk = |title: String, app: String, act: Do| Entry { cats: String::new(), id: String::new(), name: if title.is_empty() { app.clone() } else { title }, sub: app.clone(), keywords: String::new(), icon: desktop_icon(&app).unwrap_or_else(|| app.to_lowercase()), glyph: None, act };
+    // (each with its window's id in `id`: its picture, its workspace (wingrid.rs); the app by its
+    // name, "Firefox", its id to search by)
+    let mut seen: std::collections::HashMap<String, (String, String)> = Default::default();
+    let mut mk = |id: u64, title: String, app: String, act: Do| {
+        let (name, icon) = seen.entry(app.clone()).or_insert_with(|| {
+            let text = desktop_file(&app).and_then(|f| std::fs::read_to_string(f.1).ok()).unwrap_or_default();
+            (entry_value(&text, "Name").filter(|n| !n.is_empty()).unwrap_or_else(|| app.clone()), entry_value(&text, "Icon").unwrap_or_else(|| app.to_lowercase()))
+        }).clone();
+        Entry { cats: String::new(), id: id.to_string(), name: if title.is_empty() { name.clone() } else { title }, sub: name, keywords: app, icon, glyph: None, act }
+    };
     if crate::hypr::here() {
         if let Ok(o) = Command::new("hyprctl").args(["clients", "-j"]).output() {
             let mut list: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).unwrap_or_default();
@@ -67,7 +76,7 @@ fn windows() -> Vec<Entry> {
                 // (an address is hex, nothing else: it goes into a command)
                 let addr = c["address"].as_str().unwrap_or("").to_string();
                 let Some(id) = addr.strip_prefix("0x").and_then(|h| u64::from_str_radix(h, 16).ok()) else { continue };
-                out.push(mk(c["title"].as_str().unwrap_or("").into(), c["class"].as_str().unwrap_or("").into(),
+                out.push(mk(id, c["title"].as_str().unwrap_or("").into(), c["class"].as_str().unwrap_or("").into(),
                     Do::Cmd(vec!["sh".into(), "-c".into(), "hyprctl dispatch \"hl.dsp.focus({ window = 'address:$1' })\" | grep -q ok || hyprctl dispatch focuswindow \"address:$1\"".into(), "_".into(), format!("0x{id:x}")])));
             }
         }
@@ -79,7 +88,7 @@ fn windows() -> Vec<Entry> {
         list.sort_by_key(|w| !w.3);
         for (id, app, title, _) in list {
             if crate::niri::helper_window(&app) { continue; }
-            out.push(mk(title, app, Do::Cmd(vec!["driftwm".into(), "msg".into(), "focus".into(), "--id".into(), id.saturating_sub(1).to_string()])));
+            out.push(mk(id, title, app, Do::Cmd(vec!["driftwm".into(), "msg".into(), "focus".into(), "--id".into(), id.saturating_sub(1).to_string()])));
         }
         return out;
     }
@@ -92,7 +101,7 @@ fn windows() -> Vec<Entry> {
             let Some(name) = crate::umbriel::window_name(id) else { continue };
             // (Bedrock answers Umbriel's actions on its own socket, through its own command)
             let prog = if crate::umbriel::bedrock() { "bedrock" } else { "umbriel" };
-            out.push(mk(title, app, Do::Cmd(vec![prog.into(), "msg".into(), "window-focus".into(), name])));
+            out.push(mk(id, title, app, Do::Cmd(vec![prog.into(), "msg".into(), "window-focus".into(), name])));
         }
         return out;
     }
@@ -102,7 +111,7 @@ fn windows() -> Vec<Entry> {
         list.sort_by_key(|w| !w.3);
         for (id, app, title, _) in list {
             if crate::niri::helper_window(&app) { continue; }
-            out.push(mk(title, app, Do::Cmd(vec!["swaymsg".into(), format!("[con_id={id}] focus")])));
+            out.push(mk(id, title, app, Do::Cmd(vec!["swaymsg".into(), format!("[con_id={id}] focus")])));
         }
         return out;
     }
@@ -112,7 +121,7 @@ fn windows() -> Vec<Entry> {
         list.sort_by_key(|w| !w.3);
         for (id, app, title, _) in list {
             if crate::niri::helper_window(&app) { continue; }
-            out.push(mk(title, app, Do::Cmd(vec!["mmsg".into(), "dispatch".into(), "focusid".into(), format!("client,{id}")])));
+            out.push(mk(id, title, app, Do::Cmd(vec!["mmsg".into(), "dispatch".into(), "focusid".into(), format!("client,{id}")])));
         }
         return out;
     }
@@ -122,7 +131,7 @@ fn windows() -> Vec<Entry> {
         for w in list {
             if crate::niri::helper_window(w["app_id"].as_str().unwrap_or("")) { continue; }
             let id = w["id"].as_u64().unwrap_or(0);
-            out.push(mk(w["title"].as_str().unwrap_or("").into(), w["app_id"].as_str().unwrap_or("").into(),
+            out.push(mk(id, w["title"].as_str().unwrap_or("").into(), w["app_id"].as_str().unwrap_or("").into(),
                 Do::Cmd(vec!["niri".into(), "msg".into(), "action".into(), "focus-window".into(), "--id".into(), id.to_string()])));
         }
     }
@@ -161,7 +170,7 @@ pub fn wm_keys() -> Vec<(String, String)> {
     keys().into_iter().map(|e| (e.sub, e.name)).collect()
 }
 
-fn keys() -> Vec<Entry> {
+pub(crate) fn keys() -> Vec<Entry> {
     let mut out = Vec::new();
     let mk = |keys: String, what: String| Entry { cats: String::new(), id: String::new(), name: what, sub: keys, keywords: String::new(), icon: String::new(), glyph: Some(("\u{e312}".into(), 1)), act: Do::Nothing };
     if crate::hypr::here() {
@@ -241,7 +250,13 @@ fn keys() -> Vec<Entry> {
     if crate::umbriel::real() {
         let get = |k: &str| Command::new("umbriel").args(["config", "get", k, "--json"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).map(|v| v["value"].clone()).unwrap_or_default();
         let modk = match get("general.mod_key").as_str().unwrap_or("Super").to_lowercase().as_str() { "alt" => "Alt", "ctrl" | "control" => "Ctrl", "shift" => "Shift", _ => "Super" };
-        if let Some(binds) = get("keybinds").as_object() {
+        // (the mouse's own, always there in Umbriel, unless a key of yours took the button (#64))
+        let binds = get("keybinds");
+        let taken = |b: &str| binds.as_object().is_some_and(|m| m.keys().any(|k| { let k = k.to_lowercase(); k == format!("mod+{b}") || k == format!("{}+{b}", modk.to_lowercase()) }));
+        for (b, name, what) in [("mouseleft", "MouseLeft", "Drag the window with the mouse"), ("mouseright", "MouseRight", "Resize the window with the mouse")] {
+            if !taken(b) { out.push(mk(format!("{modk}+{name}"), crate::i18n::tr(what).to_string())); }
+        }
+        if let Some(binds) = binds.as_object() {
             for (t, v) in binds {
                 let Some(a) = v.as_str().or_else(|| v["action"].as_str()) else { continue };
                 let keys: Vec<String> = t.split('+').map(|p| match p.to_lowercase().as_str() {
@@ -474,20 +489,12 @@ fn clip_pic(id: &str) -> Option<tiny_skia::Pixmap> {
     })
 }
 
-/// the shell's emoji list (core/emoji.js: [emoji, name, group, short names, tags])
+/// the shell's emoji list (core/emoji.js), each with its group in `cats` (emojigrid.rs's lists)
 fn emoji() -> Vec<Entry> {
     let Some(dir) = crate::makepal::shell_dir() else { return Vec::new() };
     let Ok(js) = std::fs::read_to_string(dir.join("core/emoji.js")) else { return Vec::new() };
-    let Some(start) = js.find("var list = ") else { return Vec::new() };
-    let rest = &js[start + 11..];
-    let Some(end) = rest.find("];") else { return Vec::new() };
-    let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(&rest[..end + 1]) else { return Vec::new() };
-    list.iter().filter_map(|e| {
-        let ch = e[0].as_str()?.to_string();
-        Some(Entry { cats: String::new(), id: String::new(), name: e[1].as_str()?.to_string(), sub: String::new(), icon: String::new(),
-            keywords: format!("{} {}", e[3].as_str().unwrap_or(""), e[4].as_str().unwrap_or("")),
-            glyph: Some((ch.clone(), 2)), act: Do::Copy(ch) })
-    }).collect()
+    crate::emojigrid::parse(&js).into_iter().map(|(ch, name, group, short, tags)| Entry { cats: group.to_string(), id: String::new(), name, sub: String::new(), icon: String::new(),
+        keywords: format!("{short} {tags}"), glyph: Some((ch.clone(), 2)), act: Do::Copy(ch) }).collect()
 }
 
 fn power() -> Vec<Entry> {
@@ -627,12 +634,12 @@ fn run(exec: &str, terminal: bool) {
     let mut argv = exec_argv(exec);
     if argv.is_empty() { return; }
     if terminal { let mut t = terminal_argv(); t.append(&mut argv); argv = t; }
-    crate::reap::bg(Command::new("setsid").arg("-f").args(&argv)
+    crate::reap::bg(Command::new("setsid").arg("-f").args(&argv).envs(crate::winlook::bedrock_cursor_env())
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
 }
 
 /// an app's colour: the same for a name every time
-fn tint(name: &str) -> tiny_skia::Color {
+pub fn tint(name: &str) -> tiny_skia::Color {
     const T: [(u8, u8, u8); 6] = [(198, 191, 255), (255, 180, 171), (166, 218, 149), (240, 198, 116), (138, 206, 255), (244, 172, 220)];
     let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
     let (r, g, b) = T[(h % 6) as usize];
@@ -651,6 +658,42 @@ pub struct View<'a> {
     pub hover: Option<usize>,
 }
 
+/// a list's window: its panel, `dy` down as it comes in
+pub fn sheet(p: &Painter, pm: &mut PixmapMut, dy: f32, s: f32) {
+    let (wf, hf) = (pm.width() as f32, pm.height() as f32);
+    // (out of the Frame's frame: in its colour, square and with no rim where they meet)
+    if !crate::joined::lay(pm) {
+        Painter::pill(pm, 0.0, dy, wf, hf - dy, 24.0 * s, p.colors.edge);
+        Painter::pill(pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s, p.colors.panel);
+    }
+    let (bx, by, bw, bh) = crate::joined::boxed(s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s);
+    crate::finish::panel(pm, bx, by, bw, bh, 23.0 * s, s, p.colors.accent);
+    crate::finish::glass_pane(pm, bx, by, bw, bh, 23.0 * s);
+    crate::finish::lava(pm, bx, by, bw, bh, p.colors.accent, crate::draw::clock_s());
+    crate::finish::waves(pm, bx, by, bw, bh, p.colors.accent, crate::draw::clock_s(), 0.8);
+}
+
+/// a list's search field at (x, y), `fw` wide (pixels), with how many match at its end
+pub fn field(p: &mut Painter, pm: &mut PixmapMut, kind: Kind, query: &str, n: usize, (fx, fy, fw): (f32, f32, f32), s: f32) {
+    let (text, dim) = (p.colors.text, p.colors.dim);
+    Painter::pill(pm, fx, fy, fw, FIELD * s, 18.0 * s, p.colors.soft);
+    let mid = fy + FIELD * s / 2.0;
+    p.text(pm, "\u{e8b6}", fx + 14.0 * s, mid, 22.0 * s, dim, true);
+    let tx = fx + 48.0 * s;
+    // (the cursor before the hint while nothing's typed, after the text once something is)
+    let hint = match kind { Kind::Apps => "Search your apps", Kind::Clipboard => "Search what you copied", Kind::Emoji => "Search emojis", Kind::Power => "Lock, log out, restart…", Kind::Keys => "Search your keybinds", Kind::Windows => "Go to a window" };
+    // (what's typed arrives letter by letter and the cursor glides after it: typed.rs)
+    let tid = crate::draw::mid("typed-list", kind as usize);
+    let shown = crate::typed::fit_end(p, query, 15.0 * s, fx + fw - 20.0 * s - tx);
+    let end = p.typed(pm, tid, &shown, tx, mid, 15.0 * s, text, 0);
+    let ha = crate::typed::hint(tid, query.is_empty());
+    if ha > 0.01 { p.text(pm, hint, tx + 6.0 * s, mid, 15.0 * s, crate::typed::faded(dim, ha), false); }
+    Painter::pill(pm, end + 2.0 * s * (1.0 - ha), mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
+    let count = format!("{n}");
+    let cw = p.width(&count, 12.0 * s);
+    p.text(pm, &count, fx + fw - cw - 16.0 * s, mid, 12.0 * s, dim, false);
+}
+
 /// the panel at `progress` (0..1, it fades and grows in); returns each row's box (logical) and index
 pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, usize)> {
     let _bubbly = crate::draw::bubbly_for(p.colors.accent);
@@ -661,37 +704,13 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (text, dim) = (p.colors.text, p.colors.dim);
     let ink = c(29, 26, 46, 255);   // (on the letter tiles' own colours)
-    let (wf, hf) = (w as f32, h as f32);
+    let wf = w as f32;
     let dy = (1.0 - progress) * 14.0 * s;
-    // (out of the Frame's frame: in its colour, square and with no rim where they meet)
-    if !crate::joined::lay(&mut pm) {
-        Painter::pill(&mut pm, 0.0, dy, wf, hf - dy, 24.0 * s, p.colors.edge);
-        Painter::pill(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s, p.colors.panel);
-    }
-    let (bx, by, bw, bh) = crate::joined::boxed(s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s);
-    crate::finish::panel(&mut pm, bx, by, bw, bh, 23.0 * s, s, p.colors.accent);
-    crate::finish::glass_pane(&mut pm, bx, by, bw, bh, 23.0 * s);
-    crate::finish::lava(&mut pm, bx, by, bw, bh, p.colors.accent, crate::draw::clock_s());
-    crate::finish::waves(&mut pm, bx, by, bw, bh, p.colors.accent, crate::draw::clock_s(), 0.8);
+    sheet(p, &mut pm, dy, s);
 
     // the search field
     let (fx, fy, fw) = (pad() * s, dy + pad() * s, wf - 2.0 * pad() * s);
-    Painter::pill(&mut pm, fx, fy, fw, FIELD * s, 18.0 * s, p.colors.soft);
-    let mid = fy + FIELD * s / 2.0;
-    p.text(&mut pm, "\u{e8b6}", fx + 14.0 * s, mid, 22.0 * s, dim, true);
-    let tx = fx + 48.0 * s;
-    // (the cursor before the hint while nothing's typed, after the text once something is)
-    let hint = match v.kind { Kind::Apps => "Search your apps", Kind::Clipboard => "Search what you copied", Kind::Emoji => "Search emojis", Kind::Power => "Lock, log out, restart…", Kind::Keys => "Search your keybinds", Kind::Windows => "Go to a window" };
-    // (what's typed arrives letter by letter and the cursor glides after it: typed.rs)
-    let tid = crate::draw::mid("typed-list", v.kind as usize);
-    let shown = crate::typed::fit_end(p, v.query, 15.0 * s, fx + fw - 20.0 * s - tx);
-    let end = p.typed(&mut pm, tid, &shown, tx, mid, 15.0 * s, text, 0);
-    let ha = crate::typed::hint(tid, v.query.is_empty());
-    if ha > 0.01 { p.text(&mut pm, hint, tx + 6.0 * s, mid, 15.0 * s, crate::typed::faded(dim, ha), false); }
-    Painter::pill(&mut pm, end + 2.0 * s * (1.0 - ha), mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
-    let count = format!("{}", v.results.len());
-    let cw = p.width(&count, 12.0 * s);
-    p.text(&mut pm, &count, fx + fw - cw - 16.0 * s, mid, 12.0 * s, dim, false);
+    field(p, &mut pm, v.kind, v.query, v.results.len(), (fx, fy, fw), s);
 
     // the results: on a layer cut to the list's room, shifted by the part of a row scrolled away
     // (it glides: a wheel notch moved a whole row at once before)
@@ -728,10 +747,8 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
             Painter::pill(pm, fx + 16.0 * s, rm - 11.0 * s, 22.0 * s, 22.0 * s, 11.0 * s, col);
         } else if let Some((g, k)) = &e.glyph {
             if *k == 1 { Painter::pill(pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, p.colors.soft); }
-            let gx = fx + 27.0 * s - if *k == 2 { 13.0 } else { 11.0 } * s;
-            // (an emoji joined from several, "heart on fire": its first, the renderer joins none)
-            let g: String = if *k == 2 { g.chars().take(1).collect() } else { g.clone() };
-            p.text_k(pm, &g, gx, rm, if *k == 2 { 24.0 } else { 20.0 } * s, text, *k);
+            if *k == 2 { p.emoji_at(pm, g, fx + 27.0 * s, rm, 24.0 * s, text); }
+            else { p.text_k(pm, g, fx + 16.0 * s, rm, 20.0 * s, text, *k); }
         } else if let Some(ic) = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz)).flatten() {
             crate::draw::blit_over(pm, ic, (fx + 10.0 * s) as i32, (rm - 17.0 * s) as i32, None);
         } else {
@@ -1149,12 +1166,14 @@ fn cut_to(p: &mut Painter, t: &str, px: f32, room: f32) -> String {
 /// an app's icon, centred at (cx, cy), `px` across; a letter tile without one
 pub fn app_icon(p: &mut Painter, icons: &mut crate::icons::Icons, pm: &mut PixmapMut, e: &Entry, cx: f32, cy: f32, px: f32, s: f32) {
     let isz = px.round() as u32;
-    if let Some((g, k)) = &e.glyph {
-        let size = if *k == 2 { px * 0.9 } else { px * 0.8 };
-        let g: String = if *k == 2 { g.chars().take(1).collect() } else { g.clone() };
-        let w = p.width_k(&g, size, *k);
+    if let Some((g, 2)) = &e.glyph {
+        let col = p.colors.text;
+        p.emoji_at(pm, g, cx, cy, px * 0.9, col);
+    } else if let Some((g, k)) = &e.glyph {
+        let size = px * 0.8;
+        let w = p.width_k(g, size, *k);
         let col = if *k == 1 { p.colors.accent } else { p.colors.text };
-        p.text_k(pm, &g, cx - w / 2.0, cy, size, col, *k);
+        p.text_k(pm, g, cx - w / 2.0, cy, size, col, *k);
     } else if let Some(ic) = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz)).flatten() {
         crate::draw::blit_over(pm, ic, (cx - px / 2.0).round() as i32, (cy - px / 2.0).round() as i32, None);
     } else {

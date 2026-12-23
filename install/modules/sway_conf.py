@@ -269,6 +269,12 @@ def write_part(d, monolith, mode, keymap):
         look = niri_look()
         f.write(look_text(look) + cursor_line())
     seed_settings(part, look)
+    return write_keys(d, monolith, mode, keymap)
+
+
+def write_keys(d, monolith, mode, keymap):
+    """keys.conf alone (Settings changed a shortcut)."""
+    part = os.path.join(d, "monolith")
     # (your keys read with Monolith's earlier turn-offs back on, so `own` sees what you bound)
     keys_off(d, [])
     keys = sway_keys.translate(keymap, monolith, mode, config_path(d))

@@ -117,9 +117,11 @@ pub(crate) fn inked(p: &mut Painter, pm: &mut PixmapMut, n: &Now, s: &str, x: f3
             Some((was, u)) => {
                 let (oa, lift, na, drop) = crate::digitfade::fade(u);
                 let mut b2 = [0u8; 4];
-                if oa > 0.0 { p.text_at(pm, was.encode_utf8(&mut b2), cx, base - lift * px, px, alpha(cc, oa), k); }
+                // (only as far as there's room for in the picture)
+                let (up, down) = (base - px * 0.76, pm.height() as f32 - base - px * 0.03);
+                if oa > 0.0 { p.text_at(pm, was.encode_utf8(&mut b2), cx, base - crate::digitfade::way(lift, px, up), px, alpha(cc, oa), k); }
                 let end = cx + p.width_k(now, px, k);
-                if na > 0.0 { p.text_at(pm, now, cx, base + drop * px, px, alpha(cc, na), k); }
+                if na > 0.0 { p.text_at(pm, now, cx, base + crate::digitfade::way(drop, px, down), px, alpha(cc, na), k); }
                 cx = end;
             }
         }
@@ -318,8 +320,10 @@ pub fn clock_material(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f
                 let (oa, lift, na, drop) = crate::digitfade::fade(u);
                 let wb = boxes[was.to_digit(10).unwrap_or(0) as usize];
                 let wx = x0 + (i % 2) as f32 * cw + (cw - wb.1 * px / probe) / 2.0 - wb.0 * px / probe;
-                if oa > 0.0 { draw(p, pm, &was.to_string(), wx, base - lift * px, oa); }
-                if na > 0.0 { draw(p, pm, &t, x, base + drop * px, na); }
+                // (the digits fill the widget: each moves only as far as it stays inside)
+                let (up, down) = (base - ch - 1.0, h - base - px * 0.045 - 1.0);
+                if oa > 0.0 { draw(p, pm, &was.to_string(), wx, base - crate::digitfade::way(lift, px, up), oa); }
+                if na > 0.0 { draw(p, pm, &t, x, base + crate::digitfade::way(drop, px, down), na); }
             }
         }
     }
@@ -933,16 +937,20 @@ pub fn calendar_month(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f3
         let tw = p.width_k(l, 11.0 * z, 3);
         p.text_k(pm, l, gx + i as f32 * cw + (cw - tw) / 2.0, gy + ch / 2.0, 11.0 * z, subc, 3);
     }
+    let (hol, hink) = (crate::holidays::of_month(d.year, d.mon as u32 + 1), crate::holidays::ink(&p.colors));
     for i in 0..first + days as usize {
         if i < first { continue; }
         let day = (i - first + 1) as u32;
+        let off = hol >> day & 1 == 1;
         let (cx, cy) = (gx + (i % 7) as f32 * cw + cw / 2.0, gy + (1 + i / 7) as f32 * ch + ch / 2.0);
         let now = day == d.mday;
         if now { let r = (cw.min(ch) - 2.0 * z) / 2.0; Painter::pill(pm, cx - r, cy - r, 2.0 * r, 2.0 * r, rnd(r), accent); }
+        // (a public holiday: a ring in its colour (#84); today's lies round today's own)
+        if off { let r = (cw.min(ch) - 2.0 * z) / 2.0 + if now { 0.8 * z } else { 0.0 }; Painter::edge_only(pm, cx - r, cy - r, 2.0 * r, 2.0 * r, rnd(r), 1.4 * z, hink); }
         let t = day.to_string();
-        let k = if now { 3 } else { 0 };
+        let k = if now || off { 3 } else { 0 };
         let tw = p.width_k(&t, 12.0 * z, k);
-        p.text_k(pm, &t, cx - tw / 2.0, cy, 12.0 * z, if now { on } else { text }, k);
+        p.text_k(pm, &t, cx - tw / 2.0, cy, 12.0 * z, if now { on } else if off { hink } else { text }, k);
     }
 }
 
@@ -2241,5 +2249,32 @@ mod vis_tests {
                 assert!(near(at(&up, w, x, y), at(&t, bw, tx, ty)), "quarter {q}: ({x},{y}) {:?} is {:?} at ({tx},{ty})", at(&up, w, x, y), at(&t, bw, tx, ty));
             } }
         }
+    }
+}
+
+#[cfg(test)]
+mod room_test {
+    // (the Material clock fills its widget: the minutes' new digits came up from below its foot, cut
+    // off there)
+    #[test]
+    fn a_changing_digit_stays_in_the_widget() {
+        if crate::digitfade::dur() <= 0.0 { return; }
+        let mut p = crate::draw::Painter::new();
+        let (w, h) = (300u32, 266u32);
+        let media = crate::widgets::Media::default();
+        let now = |hms| crate::faces::Now { hms, user: "u", notes: 0, media: &media, art: None, hover: None, avatar: None, volume: 0.5, levels: &[], hold: None, o: crate::faces::no_opts(), frost: false, sys: Default::default(), weather: None, feed: &[], editing: false, fp: Default::default() };
+        let mut seen = 0;
+        for (n, m) in [(0u32, 39u32), (1, 40)] {
+            for _ in 0..if n == 0 { 1 } else { 6 } {
+                let mut px = tiny_skia::Pixmap::new(w, h).unwrap();
+                let mut pm = px.as_mut();
+                crate::digitfade::scoped(Some(crate::digitfade::widget(900)), || super::clock_material(&mut p, &mut pm, w as f32, h as f32, 1.0, &now((0, m, 0))));
+                let foot = (0..w).map(|x| px.pixel(x, h - 1).unwrap().alpha()).max().unwrap();
+                // (its shadow, faint, is all that reaches there, as at rest)
+                assert!(foot <= 40, "ink at the widget's foot: {foot}");
+                if n == 1 { seen += crate::digitfade::moving() as u32; std::thread::sleep(std::time::Duration::from_millis(60)); }
+            }
+        }
+        assert!(seen > 2, "the change was drawn on its way");
     }
 }

@@ -25,7 +25,8 @@ sway_switched() { [ -f "$SWAY_DIR/monolith/keys" ] && grep -qsE '^[[:space:]]*in
 # copy before the repo's: on the BSDs it's the one with their volume keys (pm_fix_keys)
 _sway_keymap() {
     local f
-    for f in "${XDG_CONFIG_HOME:-$HOME/.config}/niri/config/keybinds.kdl" "$SWAY_MODULES/../niri-keybinds.kdl" \
+    # (sway's own copy first: where Settings keeps the shortcuts changed on sway)
+    for f in "$SWAY_DIR/monolith/keymap.kdl" "${XDG_CONFIG_HOME:-$HOME/.config}/niri/config/keybinds.kdl" "$SWAY_MODULES/../niri-keybinds.kdl" \
              "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$SWAY_MODULES/../../config/niri/config/keybinds.kdl"; do
         [ -f "$f" ] && { echo "$f"; return; }
     done

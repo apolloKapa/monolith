@@ -113,12 +113,87 @@ pm_detect || die "$PM_WHY"
 PROJECT_ROOT="$(dirname "$INSTALL_DIR")"
 # git that never stops to ask for a password; uses the GitHub CLI login when there is one
 # (needed while the repo is private)
+# (GIT_PLAIN: without your own git settings, get_monolith below. A function, so nothing the installer
+# starts, the shell and the terminals opened from it, gets git without them)
+GIT_PLAIN="${MONOLITH_GIT_PLAIN:-false}"
+git() {
+    if [ "$GIT_PLAIN" = true ]; then env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.version=HTTP/1.1 "$@"
+    else command git "$@"; fi
+}
 gitx() {
     if command -v gh &>/dev/null && gh auth status &>/dev/null; then
         GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
     else
         GIT_TERMINAL_PROMPT=0 git "$@"
     fi
+}
+
+# The newest Monolith into $CACHE_REPO. One try with git was all there was, and whatever went wrong was
+# said to be the connection: a git set up to reach GitHub over SSH or through a proxy that's gone, a
+# full disk, a moment's hiccup. So: tried again, by turns with your git settings and without them (and
+# over HTTP/1.1, which gets through where HTTP/2 is cut off), then as a plain download without git.
+# GET_ERR: what was said on the way
+GET_ERR=""
+get_git() {
+    if [ -d "$CACHE_REPO/.git" ]; then
+        # (the copy from last time may come from another repo: Monolith v2 after the public one)
+        git -C "$CACHE_REPO" remote set-url origin "https://github.com/$REPO_SLUG.git"
+        gitx -C "$CACHE_REPO" fetch -q --depth 1 origin "$MONOLITH_BRANCH" \
+            && git -C "$CACHE_REPO" reset -q --hard FETCH_HEAD && return 0
+    fi
+    rm -rf "$CACHE_REPO.new"
+    gitx clone -q --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$CACHE_REPO.new" && get_place
+}
+get_place() { rm -rf "$CACHE_REPO" && mv "$CACHE_REPO.new" "$CACHE_REPO"; }
+# (GitHub's archive of the branch; which commit it is, is written in it: repo_commit reads .commit)
+get_archive() {
+    command -v curl >/dev/null 2>&1 || return 1
+    local f="$CACHE_REPO.tar.gz" ok=1 id
+    rm -rf "$CACHE_REPO.new"
+    if mkdir -p "$CACHE_REPO.new" && curl -fsSL --proto '=https' --retry 3 --connect-timeout 15 -o "$f" "https://codeload.github.com/$REPO_SLUG/tar.gz/refs/heads/$MONOLITH_BRANCH" \
+        && tar -xzf "$f" -C "$CACHE_REPO.new" --strip-components=1 && [ -f "$CACHE_REPO.new/install/install.sh" ]; then
+        id="$(gzip -dc "$f" 2>/dev/null | command git get-tar-commit-id 2>/dev/null | cut -c1-8)"
+        printf '%s\n' "${id:-local}" > "$CACHE_REPO.new/.commit" && get_place && ok=0
+    fi
+    rm -rf "$f" "$CACHE_REPO.new"
+    return $ok
+}
+# does GitHub answer at all? 2: can't tell (no curl yet)
+github_answers() {
+    command -v curl >/dev/null 2>&1 || return 2
+    curl -sS -o /dev/null --connect-timeout 10 --max-time 20 https://github.com/robots.txt
+}
+get_monolith() {
+    local n err first="$GIT_PLAIN"
+    mkdir -p "${CACHE_REPO%/*}"
+    err="$(mktemp)" || err=/dev/null
+    for n in 1 2 3 4; do
+        case "$n" in 1 | 3) GIT_PLAIN=$first ;; *) GIT_PLAIN=true ;; esac
+        if get_git 2>> "$err"; then
+            [ "$err" = /dev/null ] || rm -f "$err"
+            export MONOLITH_GIT_PLAIN="$GIT_PLAIN"
+            return 0
+        fi
+        rm -rf "$CACHE_REPO.new"
+        # (no answer from GitHub at all, twice: no use going on)
+        if [ "$n" -ge 2 ]; then github_answers 2>> "$err"; [ $? -ne 0 ] && [ $? -ne 2 ] && break; fi
+        [ "$n" = 1 ] && echo "That didn't work; trying again..."
+        sleep "$n"
+    done
+    GIT_PLAIN=true; export MONOLITH_GIT_PLAIN=true
+    if get_archive 2>> "$err"; then [ "$err" = /dev/null ] || rm -f "$err"; return 0; fi
+    GET_ERR="$(grep -iE '^(fatal|error|curl|tar|rm|mv|mkdir|ssh)|denied|space left|could not|unable to' "$err" 2>/dev/null | tail -n 1)"
+    [ "$err" = /dev/null ] || rm -f "$err"
+    return 1
+}
+# why it couldn't be had: the connection only when it's the connection
+get_why() {
+    if github_answers 2>/dev/null; then
+        echo "Couldn't download the newest Monolith. Your connection is fine: GitHub answers. What went wrong:"
+    else
+        echo "Couldn't reach GitHub to get the newest Monolith. What was said:"
+    fi
+    echo "  ${GET_ERR:-(nothing)}"
 }
 
 # the copy downloaded last time, when GitHub can't be asked for a newer one: only when you say so (it
@@ -139,8 +214,28 @@ use_old_copy() {
     return 1
 }
 
+# One install at a time: two (Settings' update and one in a terminal) empty each other's download and
+# build folders. A note left by one that has ended doesn't count. (no flock on the BSDs; the newer
+# installer this one hands over to keeps its number)
+only_one() {
+    local f="${XDG_CACHE_HOME:-$HOME/.cache}/monolith/installing" pid="" cmd=""
+    mkdir -p "${f%/*}" 2>/dev/null
+    ( set -C; echo $$ > "$f" ) 2>/dev/null && return 0
+    read -r pid < "$f" 2>/dev/null
+    case "$pid" in '' | *[!0-9]* | $$) ;; *)
+        if [ -r "/proc/$pid/cmdline" ]; then cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)"
+        else cmd="$(ps -ww -o command= -p "$pid" 2>/dev/null)"; fi
+        case "$cmd" in *install.sh*) return 1 ;; esac ;;
+    esac
+    echo $$ > "$f" 2>/dev/null
+    return 0
+}
+only_one || die "Monolith is being installed or updated in another window already. Let that one finish first."
+
 if [ ! -d "$PROJECT_ROOT/monolith/shell" ]; then
-    if ! command -v git &>/dev/null; then
+    # (type -P: the program. `command -v` finds the function git above, so a PC without git was
+    # taken for one that has it)
+    if ! type -P git &>/dev/null; then
         case "$PM_NAME" in
             pacman) sudo pacman -Syu --noconfirm --needed git ;;
             portage) sudo emerge --ask=n --noreplace dev-vcs/git ;;
@@ -155,27 +250,14 @@ if [ ! -d "$PROJECT_ROOT/monolith/shell" ]; then
             fbsd) { command -v sudo >/dev/null && sudo pkg install -y git; } || doas pkg install -y git ;;
             pkg) { command -v sudo >/dev/null && sudo pkg_add git; } || doas pkg_add git ;;
         esac
-        command -v git &>/dev/null || die "Monolith needs git to download itself, and it couldn't be installed. Install git, then run this again."
+        type -P git &>/dev/null || die "Monolith needs git to download itself, and it couldn't be installed. Install git, then run this again."
     fi
     if [ "$OFFLINE" = true ]; then
         use_old_copy || die "There's no copy from last time to install (or it wasn't wanted). Nothing was changed."
-    elif [ -d "$CACHE_REPO/.git" ]; then
-        echo "Updating $REPO_SLUG ($MONOLITH_BRANCH)..."
-        # (the copy from last time may come from another repo: Monolith v2 after the public one)
-        git -C "$CACHE_REPO" remote set-url origin "https://github.com/$REPO_SLUG.git" 2>/dev/null
-        gitx -C "$CACHE_REPO" fetch --depth 1 origin "$MONOLITH_BRANCH" 2>/dev/null \
-            && git -C "$CACHE_REPO" reset --hard FETCH_HEAD >/dev/null \
-            || { rm -rf "$CACHE_REPO.new" \
-                && gitx clone --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$CACHE_REPO.new" 2>/dev/null \
-                && rm -rf "$CACHE_REPO" && mv "$CACHE_REPO.new" "$CACHE_REPO"; } \
-            || { rm -rf "$CACHE_REPO.new"
-                echo "Couldn't get the newest Monolith from GitHub (no connection?)."
-                use_old_copy || die "Nothing was changed. Try again later; \`monolith install --offline\` installs the copy from last time."; }
     else
-        echo "Downloading $REPO_SLUG ($MONOLITH_BRANCH)..."
-        rm -rf "$CACHE_REPO"
-        gitx clone --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$CACHE_REPO" 2>/dev/null \
-            || die "Couldn't download $REPO_SLUG. If the repo is private, run 'gh auth login' first."
+        if [ -d "$CACHE_REPO" ]; then echo "Updating $REPO_SLUG ($MONOLITH_BRANCH)..."; else echo "Downloading $REPO_SLUG ($MONOLITH_BRANCH)..."; fi
+        get_monolith || { get_why
+            use_old_copy || die "Nothing was changed. Try again later; \`monolith install --offline\` installs the copy from last time, when there is one."; }
     fi
     PROJECT_ROOT="$CACHE_REPO"
     INSTALL_DIR="$CACHE_REPO/install"
@@ -401,12 +483,10 @@ if [ "$DESKTOP" = bedrock ]; then
     # Monolith's keys made for it. It starts Monolith by itself; other desktops are left as they are
     step "Bedrock"
     bedrock_install "$PROJECT_ROOT" "$TARGET_VERSION" || FAILED_PKGS+=("Bedrock")
-    upgrade_local_bin_commands
 elif [ "$DESKTOP" = hyprland ]; then
     # Monolith as Hyprland's shell (backs up ~/.config/hypr; `monolith hyprland off` undoes it)
     step "Hyprland"
     hypr_safe_switch || SETUP_FAILED+=(hyprland)
-    upgrade_local_bin_commands
 elif [ "$DESKTOP" = mango ]; then
     # Monolith as mango's shell (backs up ~/.config/mango; `monolith mango off` undoes it)
     step "mango"
@@ -415,7 +495,6 @@ elif [ "$DESKTOP" = mango ]; then
     wm_settle mangowm
     mango_switch || SETUP_FAILED+=(mango)
     declare -f pm_fix_keys >/dev/null && pm_fix_keys
-    upgrade_local_bin_commands
 elif [ "$DESKTOP" = driftwm ]; then
     # Monolith as DriftWM's shell (backs up ~/.config/driftwm; `monolith driftwm off` undoes it)
     step "DriftWM"
@@ -424,7 +503,6 @@ elif [ "$DESKTOP" = driftwm ]; then
     if wm_src_partial driftwm || { ! compositor_present && [ "$PM_NAME" = pacman ]; }; then wm_build_src driftwm || true; fi
     wm_settle driftwm
     drift_switch "$DRIFT_KEYS" || SETUP_FAILED+=(driftwm)
-    upgrade_local_bin_commands
 elif [ "$DESKTOP" = umbriel ]; then
     # Monolith as Umbriel's shell (backs up ~/.config/umbriel; `monolith umbriel off` undoes it)
     step "Umbriel"
@@ -432,13 +510,11 @@ elif [ "$DESKTOP" = umbriel ]; then
     compositor_present || { [ "$PM_NAME" = pacman ] && wm_build_src umbriel; } || true
     wm_settle umbriel
     umb_switch "$UMB_KEYS" || SETUP_FAILED+=(umbriel)
-    upgrade_local_bin_commands
 elif [ "$DESKTOP" = sway ]; then
     # Monolith as sway's shell (backs up ~/.config/sway; `monolith sway off` undoes it)
     step "sway"
     compositor_present || wm_settle "$(sway_pkg)"
     sway_switch "$SWAY_KEYS" || SETUP_FAILED+=(sway)
-    upgrade_local_bin_commands
 else
 step "niri"
 setup_niri_config "$PROJECT_ROOT" "$NIRI_MODE"; _niri=$?
@@ -494,7 +570,8 @@ if [ "$(hdmi_target)" = niri ] && niri_patches_wanted; then
 fi
 [ "$OPT_NIRI_EXTRAS" = true ] || patched_choice_off "$NIRI_EXTRAS_STATE_FILE" niri_extras_patched "niri extras" niri
 # an older config (the classic shell's monolithd, its zoom script) moves over to this shell
-"$BIN_DIR/monolith" migrate
+# (niri's files alone: a desktop that isn't niri leaves them be)
+[ "$DESKTOP" != niri ] || "$BIN_DIR/monolith" migrate
 
 # (OpenBSD: no sddm to set up, whatever was picked)
 [ "$PM_NAME" = pkg ] && OPT_SDDM=false

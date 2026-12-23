@@ -292,7 +292,8 @@ need_repo() {
     PROJECT_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/monolith-installer"
     echo "  Downloading Monolith's files ($REPO_SLUG)…"
     rm -rf "$PROJECT_ROOT"
-    GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$PROJECT_ROOT" 2>/dev/null
+    GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$PROJECT_ROOT" 2>/dev/null \
+        || GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.version=HTTP/1.1 clone -q --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$PROJECT_ROOT" 2>/dev/null
 }
 
 # Bedrock's release to download: this Monolith's, from the installed copy or from a checkout
@@ -400,6 +401,7 @@ for d in "${SETUP[@]}"; do
                 # (not in a config of yours that stayed)
                 if [ $r -ne 1 ]; then
                     upgrade_screenshot_binds "$NIRI_DIR/config/keybinds.kdl" >/dev/null 2>&1
+                    upgrade_local_bin_commands >/dev/null 2>&1
                     declare -f pm_fix_keys >/dev/null && pm_fix_keys
                 fi
                 # (the setup's own result: the extra key steps above don't decide it)
@@ -409,7 +411,6 @@ for d in "${SETUP[@]}"; do
             fi ;;
     esac && wm_done "$d" || FAILED+=("$(wm_name "$d")")
 done
-declare -f upgrade_local_bin_commands >/dev/null && upgrade_local_bin_commands >/dev/null 2>&1
 
 # your settings, saved by the shell for the desktops set up just now (written there at the first
 # login). Only once they are: asked for before that, a set-up that failed left them waiting, and a

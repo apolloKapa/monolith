@@ -322,6 +322,28 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
 
 #[cfg(test)]
 mod tests {
+    // (a menu's moving background drawn in strips is the one drawn whole)
+    #[test]
+    fn strips_are_the_whole_picture() {
+        let accent = tiny_skia::Color::from_rgba8(180, 160, 255, 255);
+        let paint = |n: usize, lava: bool| {
+            let mut m = tiny_skia::Pixmap::new(700, 503).unwrap();
+            m.fill(tiny_skia::Color::from_rgba8(24, 22, 34, 200));
+            super::in_bands_of(&mut m.as_mut(), n, |pm, y0| if lava { super::lava_whole(pm, 1.0, 1.0 - y0, 698.0, 520.0, accent, 7.3) } else { super::waves_whole(pm, 1.0, 1.0 - y0, 698.0, 520.0, accent, 7.3, 0.8) });
+            m
+        };
+        let (lava, waves) = (paint(1, true), paint(1, false));
+        for n in [2, 3, 5] {
+            assert!(lava.data() == paint(n, true).data(), "{n} strips: the lava differs");
+            // (the waves' edges are smoothed by tiny-skia, which rounds a hair differently where a
+            // path is cut: a few levels, here and there, never a line)
+            let off: Vec<(usize, u8)> = waves.data().iter().zip(paint(n, false).data()).map(|(a, b)| a.abs_diff(*b)).enumerate().filter(|d| d.1 > 1).collect();
+            assert!(off.iter().all(|d| d.1 <= 10) && off.len() < 1000, "{n} strips: {} off", off.len());
+            let mut row = [0; 503];
+            for d in &off { row[d.0 / (700 * 4)] += 1; }
+            assert!(row.iter().all(|r| *r < 40), "{n} strips: a seam");
+        }
+    }
     #[test]
     fn tones_stay_near_the_fill() {
         for k in 0..4u8 {
@@ -365,6 +387,33 @@ fn lava_colours(l: &serde_json::Value, accent: Color) -> Vec<[f32; 3]> {
 pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t: f32) {
     let _part = crate::prof::Part::new(&crate::prof::BACK_NS);
     if !lava_on() || w < 8.0 || h < 8.0 { return; }
+    let t = if crate::draw::animations_on() { t } else { 0.0 };
+    // (a menu out of the Frame's frame: fading out towards it, where the frame has none)
+    crate::joined::faded(pm, |pm| in_bands(pm, |pm, y0| lava_whole(pm, x, y - y0, w, h, accent, t)));
+}
+/// a menu's moving background is drawn whole for each of its frames, and is most of what one costs
+/// (Settings: 8 ms of 14): in strips, several at once, each a picture of its own (`y0`: its first
+/// row in the menu). Small ones on their own: starting the threads would take as long
+fn in_bands(pm: &mut PixmapMut, f: impl Fn(&mut PixmapMut, f32) + Sync) {
+    static HANDS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let hands = *HANDS.get_or_init(|| (std::thread::available_parallelism().map_or(1, |n| n.get()) / 2).clamp(1, 6));
+    let (w, h) = (pm.width(), pm.height());
+    in_bands_of(pm, if w * h < 120_000 { 1 } else { hands }, f);
+}
+fn in_bands_of(pm: &mut PixmapMut, n: usize, f: impl Fn(&mut PixmapMut, f32) + Sync) {
+    if n < 2 { return f(pm, 0.0); }
+    let (w, h) = (pm.width(), pm.height());
+    let rows = (h as usize).div_ceil(n);
+    std::thread::scope(|sc| {
+        let mut strips = pm.data_mut().chunks_mut(rows * w as usize * 4).enumerate();
+        let first = strips.next();
+        let draw = |(i, d): (usize, &mut [u8])| { let hh = (d.len() / (w as usize * 4)) as u32; if let Some(mut p) = PixmapMut::from_bytes(d, w, hh) { f(&mut p, (i * rows) as f32); } };
+        for s in strips { sc.spawn(move || draw(s)); }
+        // (the first one here: a thread less)
+        if let Some(s) = first { draw(s); }
+    });
+}
+fn lava_whole(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t: f32) {
     let v = crate::settings::current();
     let l = &v["theme"]["lava"];
     let n = |key: &str, d: f64| l[key].as_f64().unwrap_or(d) as f32;
@@ -375,7 +424,7 @@ pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t
     let soft = n("softness", 0.4).clamp(0.0, 1.0);
     let goo = n("goo", 1.0).clamp(0.0, 2.0);
     let cols = lava_colours(l, accent);
-    let t = if crate::draw::animations_on() { t * speed } else { 0.0 };
+    let t = t * speed;
     // the blobs: each its own lane across, rising and sinking slowly, swaying, breathing
     let base_r = w.min(h) * 0.16 * size;
     let blobs: Vec<(f32, f32, f32, [f32; 3])> = (0..count).map(|i| {
@@ -393,12 +442,15 @@ pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t
     // the field at a quarter of the size
     let q = 4.0f32;
     let (gw, gh) = (((w / q).ceil() as usize).max(2) + 1, ((h / q).ceil() as usize).max(2) + 1);
-    let mut grid = vec![[0f32; 4]; gw * gh];
+    // (only its rows that this picture shows)
+    let row_at = |py: f32| (((py - y) / q).clamp(0.0, (gh - 1) as f32 - 0.001)) as usize;
+    let (g0, g1) = (row_at(0.0), row_at(pm.height() as f32) + 1);
+    let mut grid = vec![[0f32; 4]; gw * (g1 + 1 - g0)];
     // (sticky lava melts together sooner: the edge is where the field crosses a lower line, each
     // blob made smaller to match, so one on its own is as big as it was)
     let th = 1.0 / (1.0 + 0.9 * goo);
     let blobs: Vec<(f32, f32, f32, [f32; 3])> = blobs.into_iter().map(|(bx, by, r, c)| (bx, by, r * r * th, c)).collect();
-    for gy in 0..gh { for gx in 0..gw {
+    for gy in g0..=g1 { for gx in 0..gw {
         let (px, py) = (x + gx as f32 * q, y + gy as f32 * q);
         let mut f = 0.0; let mut c = [0f32; 3];
         for (bx, by, r2, col) in &blobs {
@@ -411,7 +463,7 @@ pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t
         let a = ((f / th - (1.0 - e)) / (2.0 * e)).clamp(0.0, 1.0);
         let a = a * a * (3.0 - 2.0 * a);
         let inv = if f > 0.0 { 1.0 / f } else { 0.0 };
-        grid[gy * gw + gx] = [c[0] * inv, c[1] * inv, c[2] * inv, a * strength];
+        grid[(gy - g0) * gw + gx] = [c[0] * inv, c[1] * inv, c[2] * inv, a * strength];
     } }
     // stretched over the box (smoothly), laid only where the panel is (source-atop): each row of
     // the field blended once, then across it in steps of 1/q with whole numbers
@@ -435,6 +487,7 @@ pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t
         let fy = ((py as f32 - y) / q).clamp(0.0, (gh - 1) as f32 - 0.001);
         let (iy, ty) = (fy as usize, (fy.fract() * 256.0) as i32);
         let mut any = false;
+        let iy = iy - g0;
         for gx in 0..gw {
             let (a, b) = (pre[iy * gw + gx], pre[(iy + 1) * gw + gx]);
             for c in 0..4 { row[gx][c] = a[c] + (((b[c] - a[c]) * ty) >> 8); }
@@ -621,9 +674,14 @@ pub fn waves_on() -> bool { crate::draw::look().blobs && crate::settings::curren
 pub fn waves(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t: f32, k: f32) {
     let _part = crate::prof::Part::new(&crate::prof::BACK_NS);
     if !waves_on() || w < 200.0 || h < 120.0 { return; }
-    use tiny_skia::{GradientStop, LinearGradient, Paint, PathBuilder, Point, SpreadMode, Transform};
+    // (a menu out of the Frame's frame: fading out towards it, where the frame has none)
     // (animations off: they stand still, whatever else is drawn again)
     let t = if crate::draw::animations_on() { t } else { 0.0 };
+    crate::joined::faded(pm, |pm| in_bands(pm, |pm, y0| waves_whole(pm, x, y - y0, w, h, accent, t, k)));
+}
+#[allow(clippy::too_many_arguments)]
+fn waves_whole(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t: f32, k: f32) {
+    use tiny_skia::{GradientStop, LinearGradient, Paint, PathBuilder, Point, SpreadMode, Transform};
     let sw = |period: f32, ph: f32| (t * std::f32::consts::TAU / period + ph).sin();
     let a = |v: f32| Color::from_rgba(accent.red(), accent.green(), accent.blue(), v * k).unwrap_or(accent);
     // (a deeper tone of the accent for where a wave falls away)
@@ -704,9 +762,9 @@ struct Ctx { bd: Arc<Backdrop>, ox: f32, oy: f32, s: f32, canvas: std::cell::Cel
 type FinalKey = (usize, i32, i32, usize, u32, u8);
 thread_local! {
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
-    static SHAPES: RefCell<Vec<((u32, u32, u32, u32, u32), std::rc::Rc<Shape>)>> = const { RefCell::new(Vec::new()) };
+    static SHAPES: RefCell<Vec<((u32, u32, u32, u32, u32, Option<(u32, u32, bool)>), std::rc::Rc<Shape>, std::time::Instant)>> = const { RefCell::new(Vec::new()) };
     /// panes that stayed put, whole: (what for) -> pixels, least lately used first
-    static FINALS: RefCell<Vec<(FinalKey, std::rc::Rc<Shape>, std::rc::Rc<Vec<u8>>)>> = const { RefCell::new(Vec::new()) };
+    static FINALS: RefCell<Vec<(FinalKey, std::rc::Rc<Shape>, std::rc::Rc<Vec<u8>>, std::time::Instant)>> = const { RefCell::new(Vec::new()) };
     /// panes asked for once (kept whole the second time: one that moves every frame never is)
     static SEEN: RefCell<std::collections::VecDeque<FinalKey>> = const { RefCell::new(std::collections::VecDeque::new()) };
 }
@@ -748,6 +806,19 @@ pub fn glass_free() {
     let had = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|m| !m.is_empty());
     if had { GLASS_GEN.fetch_add(1, AtOrd::Relaxed); }
     SHAPES.with(|s| s.borrow_mut().clear()); FINALS.with(|s| s.borrow_mut().clear()); SEEN.with(|s| s.borrow_mut().clear());
+}
+
+/// the panes and lenses nothing was drawn with for a while, let go (asked once a second). Settings
+/// or the picker, closed, left up to 24 MB of theirs for the rest of the session. What stays on
+/// screen (the bar, the dock, the widgets) is drawn oftener than that, or made again in a moment
+pub fn glass_idle() {
+    const KEEP: std::time::Duration = std::time::Duration::from_secs(75);
+    let gone = FINALS.with(|f| { let mut f = f.borrow_mut(); let n = f.len(); f.retain(|e| e.3.elapsed() < KEEP); if f.is_empty() { f.shrink_to_fit(); } n - f.len() })
+        + SHAPES.with(|c| { let mut c = c.borrow_mut(); let n = c.len(); c.retain(|e| e.2.elapsed() < KEEP); n - c.len() });
+    if gone > 0 {
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
+    }
 }
 
 /// while it's held, glass is drawn on a picture of its own (`canvas` px) that will be laid at
@@ -938,7 +1009,7 @@ pub fn carry_end(name: &str, origin: (i32, i32), scale: f32) -> Option<Recipe> {
         let g = [wv[0].saturating_sub(b[0]), wv[1].saturating_sub(b[1]), wv[2].saturating_sub(b[2])];
         if g == [0, 0, 0] { continue; }
         let (x, y) = ((i % w) as f32, (i / w) as f32);
-        // (no pane noted there, glass_atop's: it looks straight behind itself)
+        // (no pane noted there: it looks straight behind itself)
         let own = Look { at: [((origin.0 as f32 + (x + 0.5) / s) * BK * 16.0) as i32, ((origin.1 as f32 + (y + 0.5) / s) * BK * 16.0) as i32], w: 1.0, ..Default::default() };
         let (la, lb) = match &tap { Some(t) if t.a[i].w > 0.0 => (t.a[i], t.b[i]), _ => (own, Look::default()) };
         // (over black a look saw its `add`, over white 255, a straight line between: the white
@@ -1276,7 +1347,13 @@ pub fn glass_ctx(name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32
             // (the shell starts the wallpaper's reading at once when the picker changes it, within
             // a second when the setting was changed from outside: that long it's waited for. The
             // glass shows the wallpaper it had meanwhile, as the screen does)
-            if wait_wall { for _ in 0..24 { std::thread::sleep(std::time::Duration::from_millis(50)); if !wanted() { return; } } }
+            if wait_wall { for _ in 0..24 {
+                // (the picker's open and the screen shows it already: made from that one)
+                if let Some((px, (pw, ph))) = crate::wall::seen_any(&path) { glass_from(&name, &path, &px, pw, ph); }
+                if !wanted() { return; }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                if !wanted() { return; }
+            } }
             let turn = crate::wall::turn();
             if !wanted() { return; }
             // (a video's still made here when there's none: only the wallpaper picker made them)
@@ -1362,11 +1439,17 @@ struct Shape { w: usize, h: usize, rows: Vec<Row>, bev: Vec<Bev>, fxs: f32, fys:
 /// the wallpaper copy's px to a logical px
 const BK: f32 = 1.0;
 
-fn make_shape(w: usize, h: usize, r: f32, s: f32, sm: f32) -> Shape {
-    let (hx, hy) = (w as f32 / 2.0 / s, h as f32 / 2.0 / s);
+/// the curves that join a bar to the screen's edge, each end (px of the shape): how big, how far down
+/// the shape that edge is, and whether the shape hangs from it (else it stands on it). `w` counts them
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ears { pub e: f32, pub edge: f32, pub up: bool }
+
+fn make_shape(w: usize, h: usize, r: f32, s: f32, sm: f32, ears: Option<Ears>) -> Shape {
+    let ew = ears.map_or(0.0, |k| k.e);
+    let (hx, hy) = ((w as f32 / 2.0 - ew) / s, h as f32 / 2.0 / s);
     // (the outline: continuous corners when they're on, as every box, line and fill of the shell
     // has them. The glass kept plain round ones: a card's outline and its glass parted at each corner)
-    let corner_sn = { let (e, n) = crate::draw::smooth_corner(r.min(w as f32 / 2.0).min(h as f32 / 2.0).max(0.0), (w.min(h)) as f32 / 2.0, sm); (e / s, n) };
+    let corner_sn = { let bw = w as f32 - 2.0 * ew; let (e, n) = crate::draw::smooth_corner(r.min(bw / 2.0).min(h as f32 / 2.0).max(0.0), bw.min(h as f32) / 2.0, sm); (e / s, n) };
     let r = (r / s).min(hx).min(hy).max(0.0);
     // (a wide bevel, bending hard, a clear prism and a bright rim: with a narrow, gentle one the
     // edges hardly showed it was glass)
@@ -1409,11 +1492,23 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32, sm: f32) -> Shape {
         while xx < w {
             if xb > xa && xx == xa { xx = xb; continue; }
             let px = (xx as f32 + 0.5 - w as f32 / 2.0) / s;
-            let sdf = crate::draw::box_sdf(px, py, 0.0, 0.0, hx, hy, r, false, corner_sn);
+            // (beside the screen's edge the side isn't straight: it's the ear's curve, so its light and
+            // its bend run along that and out to the edge. The body had its own straight side there: a
+            // bright line down through where each ear joins it, and no light on the ears at all)
+            let ear = ears.and_then(|k| {
+                let (e, t) = (k.e / s, (if k.up { yy as f32 + 0.5 - k.edge } else { k.edge - yy as f32 - 0.5 }) / s);
+                (e > 0.0 && t < e).then(|| {
+                    let (dx, dt) = (hx + e - px.abs(), e - t.max(0.0));
+                    let far = (dx * dx + dt * dt).sqrt().max(0.001);
+                    (if dx > 0.0 { far - e } else { -e }, dx / far, if k.up { dt / far } else { -dt / far })
+                })
+            });
+            let v = hy - py.abs();
+            let sdf = match ear { Some((u, ..)) => (-u).max(-v), None => crate::draw::box_sdf(px, py, 0.0, 0.0, hx, hy, r, false, corner_sn) };
             let cover = (0.5 - sdf * s).clamp(0.0, 1.0);
             if cover <= 0.0 { xx += 1; continue; }
-            let (d, nx, ny) = lean(hx - px.abs(), hy - py.abs());
-            let (nx, ny) = (nx * px.signum(), ny * py.signum());
+            let (d, nx, ny) = lean(ear.map_or(hx - px.abs(), |e| e.0), v);
+            let (nx, ny) = match ear { Some((_, ax, ay)) => (nx * ax * px.signum(), nx * ay + ny * py.signum()), None => (nx * px.signum(), ny * py.signum()) };
             let slope = if d < zr { let dd = d.max(0.35); ((zr - dd) / (dd * (2.0 * zr - dd)).sqrt()).min(3.0) } else { 0.0 };
             let depth = { let t = (d / zr).min(1.0); t * t * (3.0 - 2.0 * t) };
             let pull = 14.0 * refract * slope * (zr / 40.0);
@@ -1448,19 +1543,21 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32, sm: f32) -> Shape {
         if xb <= xa { xa = xe; xb = xe; }
         rows.push(Row { xs: xs.min(xa) as u16, xa: xa as u16, xb: xb as u16, xe: xe.max(xb) as u16, at });
     }
+    // (grown as it was filled: up to twice what it holds)
+    bev.shrink_to_fit();
     Shape { w, h, rows, bev, fxs: 1.0, fys: 1.0, add_flat }
 }
 
-fn shape_for(w: usize, h: usize, r: f32, s: f32) -> std::rc::Rc<Shape> {
+fn shape_for(w: usize, h: usize, r: f32, s: f32, ears: Option<Ears>) -> std::rc::Rc<Shape> {
     let sm = crate::draw::look().smooth;
-    let key = (w as u32, h as u32, r.to_bits(), s.to_bits(), sm.to_bits());
+    let key = (w as u32, h as u32, r.to_bits(), s.to_bits(), sm.to_bits(), ears.map(|k| (k.e.to_bits(), k.edge.to_bits(), k.up)));
     SHAPES.with(|c| {
         let mut c = c.borrow_mut();
-        if let Some(i) = c.iter().position(|e| e.0 == key) { let e = c.remove(i); let v = e.1.clone(); c.push(e); return v; }
-        let v = std::rc::Rc::new(make_shape(w, h, r, s, sm));
+        if let Some(i) = c.iter().position(|e| e.0 == key) { let mut e = c.remove(i); let v = e.1.clone(); e.2 = std::time::Instant::now(); c.push(e); return v; }
+        let v = std::rc::Rc::new(make_shape(w, h, r, s, sm, ears));
         // (a few MB of lenses at most)
         while c.len() > 96 || c.iter().map(|e| e.1.bev.len() * 10).sum::<usize>() > 12_000_000 { c.remove(0); }
-        c.push((key, v.clone()));
+        c.push((key, v.clone(), std::time::Instant::now()));
         v
     })
 }
@@ -1593,7 +1690,11 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
 /// the pane (x, y, w, h, corners r: canvas px) as glass bending the wallpaper behind it, as solid
 /// as `op`; where it was drawn (at whole px: x, y, w, h), or None when there's no wallpaper to bend
 /// here (none ready, or this isn't the surface's own canvas: a picture kept and moved about)
-pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op: f32, tint: Option<Color>) -> Option<(f32, f32, f32, f32)> {
+pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op: f32, tint: Option<Color>) -> Option<(f32, f32, f32, f32)> { glass_eared(pm, x, y, w, h, r, op, tint, None) }
+
+/// the same with curves joining it to the screen's edge (the island bar), one lens with them
+#[allow(clippy::too_many_arguments)]
+pub fn glass_eared(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op: f32, tint: Option<Color>, ears: Option<Ears>) -> Option<(f32, f32, f32, f32)> {
     let (cw, ch) = (pm.width(), pm.height());
     let (bd, ox, oy, s) = CTX.with(|c| {
         let c = c.borrow();
@@ -1603,8 +1704,10 @@ pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op
     })?;
     let (x0, y0, wi, hi) = (x.round() as i32, y.round() as i32, w.round() as i32, h.round() as i32);
     if wi < 4 || hi < 4 || wi > 16000 || hi > 16000 { return None; }
-    let r = crate::draw::corner_now(r, wi as f32, hi as f32).min(wi as f32 / 2.0).min(hi as f32 / 2.0).max(0.0);
-    let sh = shape_for(wi as usize, hi as usize, r, s);
+    let bw = wi as f32 - 2.0 * ears.map_or(0.0, |k| k.e);
+    if bw < 4.0 { return None; }
+    let r = crate::draw::corner_now(r, bw, hi as f32).min(bw / 2.0).min(hi as f32 / 2.0).max(0.0);
+    let sh = shape_for(wi as usize, hi as usize, r, s, ears);
     let done = Some((x0 as f32, y0 as f32, wi as f32, hi as f32));
     let (cw, ch) = (cw as i32, ch as i32);
     // (the card's colour over the glass, with it: its bytes as the canvas has them)
@@ -1622,7 +1725,7 @@ pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op
     // each of its pixels looks is seen)
     let tapped = PROBE.with(|p| p.borrow().is_some());
     if tapped { lay(pm.data_mut(), cw, ch, x0, y0, &sh, &bd, ox, oy, s, op, true, tn); return done; }
-    let kept = FINALS.with(|f| { let mut f = f.borrow_mut(); f.iter().position(|e| e.0 == key).map(|i| { let e = f.remove(i); let v = e.2.clone(); f.push(e); v }) });
+    let kept = FINALS.with(|f| { let mut f = f.borrow_mut(); f.iter().position(|e| e.0 == key).map(|i| { let mut e = f.remove(i); let v = e.2.clone(); e.3 = std::time::Instant::now(); f.push(e); v }) });
     let pix = match kept {
         Some(v) => v,
         None => {
@@ -1634,7 +1737,7 @@ pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op
             FINALS.with(|f| {
                 let mut f = f.borrow_mut();
                 while !f.is_empty() && f.iter().map(|e| e.2.len()).sum::<usize>() + v.len() > 12_000_000 { f.remove(0); }
-                f.push((key, sh.clone(), v.clone()));
+                f.push((key, sh.clone(), v.clone(), std::time::Instant::now()));
             });
             v
         }
@@ -1664,26 +1767,6 @@ pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op
         }
     }
     done
-}
-
-/// what's already drawn in a box of the canvas (px) turned to frosted glass, as solid as it was (a
-/// shape that isn't a rounded box: the island's ears); nothing without a wallpaper to show
-pub fn glass_atop(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32) {
-    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
-    let Some((bd, ox, oy, s)) = CTX.with(|c| c.borrow().as_ref().map(|c| (c.bd.clone(), c.ox, c.oy, c.s))) else { return };
-    let (x0, y0, x1, y1) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw), ((y + h).ceil() as i32).min(ch));
-    let data = pm.data_mut();
-    for py in y0..y1 {
-        let sy = (((oy + (py as f32 + 0.5) / s) * BK) as i32).clamp(0, bd.h as i32 - 1) as usize;
-        for px in x0..x1 {
-            let i = ((py * cw + px) * 4) as usize;
-            let a = data[i + 3] as u32;
-            if a == 0 { continue; }
-            let sx = (((ox + (px as f32 + 0.5) / s) * BK) as i32).clamp(0, bd.w as i32 - 1) as usize;
-            let j = (sy * bd.w + sx) * 3;
-            for c in 0..3 { data[i + c] = (bd.px[j + c] as u32 * a / 255) as u8; }
-        }
-    }
 }
 
 /// the Cyberpunk style's static on a panel (the shell's ui/PanelFx + panelfx.frag): a light line
@@ -2601,5 +2684,42 @@ mod colour_tests {
         let l = serde_json::json!({ "colours": "custom", "custom": "#\u{20ac}abc #ff0000, #\u{e9}\u{e9}\u{e9}" });
         let got = super::lava_colours(&l, tiny_skia::Color::from_rgba8(1, 2, 3, 255));
         assert_eq!(got, vec![[0.0, 0.0, 255.0]]);
+    }
+}
+
+#[cfg(test)]
+mod ear_tests {
+    use super::*;
+    /// a bar in Liquid glass with its ears: no bright line down where an ear joins it, light on the
+    /// ears' own outline, both sides the same shape, at the top of the screen and at the bottom
+    #[test]
+    fn a_glass_bars_ears_are_one_with_it() {
+        let (w, h, e) = (400usize, 60usize, 30.0f32);
+        for up in [true, false] {
+            let edge = if up { 0.0 } else { h as f32 };
+            let sh = make_shape(w, h, 24.0, 1.0, 0.0, Some(Ears { e, edge, up }));
+            // (how much of a pixel is glass, and the light on it)
+            let at = |x: usize, i: usize| {
+                let r = &sh.rows[if up { i } else { h - 1 - i }];
+                let (x, xs, xa, xb, xe, at) = (x, r.xs as usize, r.xa as usize, r.xb as usize, r.xe as usize, r.at as usize);
+                if x < xs || x >= xe { return (0i32, 0i32); }
+                if x >= xa && x < xb { return (255, 0); }
+                let b = &sh.bev[at + if x < xa { x - xs } else { xa - xs + x - xb }];
+                (b.cover as i32, b.add as i32)
+            };
+            for i in 2..16 {
+                for x in 24..36 {
+                    let (a, b) = (at(x, i), at(x + 1, i));
+                    if a.0 == 255 && b.0 == 255 && at(x - 3, i).0 == 255 { assert!((a.1 - b.1).abs() <= 16, "{up}: a line at {x},{i}: {a:?} {b:?}"); }
+                }
+                // (the brightest of the ear: near its own outline, not at the seam)
+                let first = (0..w).find(|x| at(*x, i).0 > 0).unwrap();
+                let rim = (first..first + 4).map(|x| at(x, i).1).max().unwrap();
+                assert!(rim > at(first + 12, i).1, "{up}: no light on the ear's outline in row {i}");
+                let want = e - (e * e - (e - i as f32 - 0.5).powi(2)).sqrt();
+                assert!((first as f32 - (e - want)).abs() < 2.5, "{up}: row {i} begins at {first}");
+            }
+            for i in 0..h { for x in 0..w / 2 { assert!((at(x, i).0 - at(w - 1 - x, i).0).abs() <= 2, "{up}: {x},{i} isn't as its other side"); } }
+        }
     }
 }

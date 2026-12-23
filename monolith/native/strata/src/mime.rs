@@ -32,6 +32,8 @@ pub struct Db {
     /// had no type and no Open with (#608)
     globs: Vec<(String, bool, String)>,
     generic: HashMap<String, String>,
+    /// what each type is made of: a .docx a zip, a .md text
+    made_of: HashMap<String, Vec<String>>,
     said: Mutex<HashMap<String, Option<String>>>,
 }
 
@@ -62,7 +64,16 @@ impl Db {
         let (mut exts, mut names, mut generic) = (HashMap::new(), HashMap::new(), HashMap::new());
         let (mut exts_cs, mut names_cs, mut globs): (HashMap<String, String>, HashMap<String, String>, Vec<(String, bool, String)>) = (HashMap::new(), HashMap::new(), Vec::new());
         // (your own first, then the system's; in each file the heavier patterns come first)
+        let mut made_of: HashMap<String, Vec<String>> = HashMap::new();
         for d in util::data_dirs() {
+            if let Ok(t) = std::fs::read_to_string(d.join("mime/subclasses")) {
+                for (a, b) in t.lines().filter_map(|l| l.split_once(' ')) {
+                    let v = made_of.entry(a.to_string()).or_default();
+                    if !v.iter().any(|x| x == b.trim()) {
+                        v.push(b.trim().to_string());
+                    }
+                }
+            }
             if let Ok(t) = std::fs::read_to_string(d.join("mime/globs2")) {
                 for l in t.lines().filter(|l| !l.starts_with('#')) {
                     let mut it = l.splitn(4, ':');
@@ -92,7 +103,16 @@ impl Db {
         for (e, m) in BUILT_IN {
             exts.entry(e.to_string()).or_insert_with(|| m.to_string());
         }
-        Db { exts, names, exts_cs, names_cs, globs, generic, said: Mutex::new(HashMap::new()) }
+        Db { exts, names, exts_cs, names_cs, globs, generic, made_of, said: Mutex::new(HashMap::new()) }
+    }
+
+    /// the types a type is made of (any text type of text/plain, whether that is said or not)
+    pub fn made_of(&self, mime: &str) -> Vec<String> {
+        let mut v = self.made_of.get(mime).cloned().unwrap_or_default();
+        if mime.starts_with("text/") && mime != "text/plain" && !v.iter().any(|m| m == "text/plain") {
+            v.push("text/plain".into());
+        }
+        v
     }
 
     /// the type of a file from its name ("" when its name says nothing)

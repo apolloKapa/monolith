@@ -152,34 +152,95 @@ fn read_apps(dirs: &[PathBuf]) -> Vec<App> {
     out
 }
 
-/// the app chosen for a type (mimeapps.list: yours, then the system's)
-pub fn default_for(mime: &str) -> Option<&'static App> {
-    let mut files = vec![util::config_dir().join("mimeapps.list")];
-    for d in util::data_dirs() {
-        files.push(d.join("applications/mimeapps.list"));
-        files.push(d.join("applications/defaults.list"));
-    }
-    for f in files {
-        let Ok(text) = std::fs::read_to_string(f) else { continue };
-        let mut inside = false;
-        for l in text.lines() {
-            let l = l.trim();
-            if l.starts_with('[') {
-                inside = l == "[Default Applications]";
-            } else if inside {
-                if let Some((k, v)) = l.split_once('=') {
-                    if k.trim() == mime {
-                        for id in v.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-                            if let Some(a) = apps().iter().find(|a| a.id == id) {
-                                return Some(a);
-                            }
-                        }
-                    }
-                }
-            }
+/// the apps an ini list names for a type, in its order: `under` its group's heading
+fn named(text: &str, under: &str, mime: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut v: Vec<String> = Vec::new();
+    for l in text.lines() {
+        let l = l.trim();
+        if l.starts_with('[') {
+            inside = l == under;
+        } else if let Some((_, ids)) = l.split_once('=').filter(|(k, _)| inside && k.trim() == mime) {
+            v.extend(ids.split(';').map(str::trim).filter(|s| !s.is_empty()).map(String::from));
         }
     }
-    None
+    v
+}
+
+fn app_of(id: &str) -> Option<&'static App> {
+    apps().iter().copied().find(|a| a.id == id)
+}
+
+/// the app chosen for a type (mimeapps.list: yours, then the system's; in each place the one of
+/// this desktop alone, "kde-mimeapps.list", before the one for all)
+pub fn default_for(mime: &str) -> Option<&'static App> {
+    let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').filter(|d| !d.is_empty() && !d.contains('/')).map(str::to_lowercase).collect();
+    let mut files = Vec::new();
+    let mut both = |dir: PathBuf| {
+        files.extend(desktops.iter().map(|d| dir.join(format!("{d}-mimeapps.list")))); // (not words)
+        files.push(dir.join("mimeapps.list"));
+    };
+    both(util::config_dir());
+    for d in util::data_dirs() {
+        both(d.join("applications"));
+    }
+    files.extend(util::data_dirs().into_iter().map(|d| d.join("applications/defaults.list")));
+    files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).find_map(|t| named(&t, "[Default Applications]", mime).iter().find_map(|id| app_of(id)))
+}
+
+/// the app a double-click opens a type with: the one chosen for it, else one that says it opens it
+/// (in the desktop's own order), else the same for the kind it is made of (a .docx is a zip, a .md
+/// is text). None: no app is known, and which one is asked.
+/// (Looked up here by the type the choice is saved under. xdg-open works the type out by what is in
+/// the file: a .docx was a zip to it and a .md plain text, so an app chosen for those was never used)
+pub fn opener(mime: &str) -> Option<&'static App> {
+    let mut types = vec![mime.to_string()];
+    let mut i = 0;
+    while i < types.len() && types.len() < 24 {
+        for m in crate::mime::db().made_of(&types[i]) {
+            if m != "application/octet-stream" && !types.contains(&m) {
+                types.push(m);
+            }
+        }
+        i += 1;
+    }
+    types.iter().find_map(|m| {
+        let listed = || util::data_dirs().iter().filter_map(|d| std::fs::read_to_string(d.join("applications/mimeinfo.cache")).ok()).find_map(|t| named(&t, "[MIME Cache]", m).iter().find_map(|id| app_of(id)));
+        default_for(m).or_else(listed).or_else(|| apps().iter().copied().find(|a| a.mimes.iter().any(|x| x == m)))
+    })
+}
+
+/// a file's type: by its name, else text when that is what is in it, else any data
+pub fn type_of(path: &Path, by_name: &str) -> String {
+    if !by_name.is_empty() {
+        return by_name.into();
+    }
+    // (a file only: a pipe would be waited on for ever)
+    let head = || {
+        use std::io::Read;
+        std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() > 0)?;
+        let mut v = Vec::new();
+        std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut v).ok()?;
+        Some(v)
+    };
+    let text = head().is_some_and(|v| {
+        !v.contains(&0)
+            && match std::str::from_utf8(&v) {
+                Ok(_) => true,
+                // (a letter cut in two by the end of what was read)
+                Err(e) => e.error_len().is_none(),
+            }
+    });
+    if text { "text/plain" } else { "application/octet-stream" }.into()
+}
+
+/// a type as it is said: the database's words, else the ending of the files it is about
+pub fn said(mime: &str, files: &[PathBuf]) -> String {
+    if mime == "application/octet-stream" {
+        return tr("files of an unknown type").into();
+    }
+    let name = files.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::mime::db().describe(mime, &name)
 }
 
 /// the apps that say they open a type: the chosen one first
@@ -301,6 +362,29 @@ pub fn terminal_here(dir: &Path) -> Result<(), String> {
     util::spawn_detached(&mut c).map_err(|e| trf("Couldn't start {}: {}", &[&prog, &e]))
 }
 
+/// a terminal that shows this command and runs it once Enter is pressed there: nothing is installed
+/// before you've seen what does it, and a password is asked for by the command itself (#82)
+pub fn terminal_ask(command: &str) -> Result<(), String> {
+    let argv = terminal_argv();
+    let Some(prog) = argv.first() else { return Err(tr("No terminal app was found").into()) };
+    let mut c = Command::new(prog);
+    c.args(&argv[1..]).args(runs(prog)).args(["sh", "-c", ASKED, "sh", command, tr("This installs rar, RARLAB's program:"), tr("Press Enter to run it, or close this window to leave it."), tr("Press Enter to close this window.")]).current_dir(util::home());
+    util::spawn_detached(&mut c).map_err(|e| trf("Couldn't start {}: {}", &[&prog, &e]))
+}
+
+const ASKED: &str = r#"printf '%s\n\n    %s\n\n%s ' "$2" "$1" "$3"; read -r _ || exit 0; sh -c "$1"; printf '\n%s ' "$4"; read -r _"#;
+
+/// how each terminal is given a command to run
+fn runs(prog: &str) -> &'static [&'static str] {
+    match prog.rsplit('/').next().unwrap_or(prog) {
+        "kitty" | "foot" | "footclient" | "xdg-terminal-exec" => &[],
+        "wezterm" => &["start", "--"],
+        "gnome-terminal" | "ptyxis" | "kgx" => &["--"],
+        "xfce4-terminal" => &["-x"],
+        _ => &["-e"],
+    }
+}
+
 /// the token the apps started next are given: the desktop's word that your click or key here opened
 /// them, so that one that runs already may come forward with the file
 static TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -417,8 +501,42 @@ pub fn run(path: &Path) -> Result<(), String> {
 /// this app from now on for a type
 pub fn set_default(app: &App, mime: &str) -> Result<(), String> {
     // (the window waits here: not for ever)
-    let ok = crate::util::status_within(Command::new("xdg-mime").args(["default", &app.id, mime]), std::time::Duration::from_secs(5)).is_some_and(|s| s.success());
-    if ok { Ok(()) } else { Err(tr("Couldn't make it the default (needs xdg-mime)").into()) }
+    let _ = crate::util::status_within(Command::new("xdg-mime").args(["default", &app.id, mime]), std::time::Duration::from_secs(5));
+    if default_for(mime).is_some_and(|a| a.id == app.id) {
+        return Ok(());
+    }
+    // (no xdg-mime here, or it wrote where the choice isn't read from: written by Strata itself)
+    let f = util::config_dir().join("mimeapps.list");
+    // (a list that is a link, into a folder of dotfiles: what it points at is written, not the link)
+    let f = std::fs::canonicalize(&f).unwrap_or(f);
+    util::edit_file(&f, |t| Ok(Some(with_default(&t, &app.id, mime))))?;
+    if default_for(mime).is_some_and(|a| a.id == app.id) { Ok(()) } else { Err(tr("Couldn't make it the default").into()) }
+}
+
+/// a mimeapps.list with this app chosen for a type, all else in it as it was
+fn with_default(text: &str, id: &str, mime: &str) -> String {
+    let line = format!("{mime}={id}");
+    let mut out: Vec<String> = Vec::new();
+    let (mut inside, mut done) = (false, false);
+    for l in text.lines() {
+        if l.trim().starts_with('[') {
+            inside = l.trim() == "[Default Applications]";
+            out.push(l.into());
+            if inside && !done {
+                out.push(line.clone());
+                done = true;
+            }
+        } else if !(inside && l.split_once('=').is_some_and(|(k, _)| k.trim() == mime)) {
+            out.push(l.into());
+        }
+    }
+    if !done {
+        if out.last().is_some_and(|l| !l.is_empty()) {
+            out.push(String::new());
+        }
+        out.extend(["[Default Applications]".to_string(), line]);
+    }
+    out.join("\n") + "\n"
 }
 
 #[cfg(test)]
@@ -438,6 +556,38 @@ mod tests {
     }
 
     use super::*;
+
+    /// an app chosen for a type is written among the others, in place of the one before
+    #[test]
+    fn a_choice_is_written_into_the_list() {
+        assert_eq!(with_default("", "a.desktop", "text/x"), "[Default Applications]\ntext/x=a.desktop\n");
+        let was = "[Added Associations]\ntext/x=b.desktop;\n\n[Default Applications]\ntext/y=y.desktop\ntext/x=b.desktop\n";
+        let now = with_default(was, "a.desktop", "text/x");
+        assert_eq!(now, "[Added Associations]\ntext/x=b.desktop;\n\n[Default Applications]\ntext/x=a.desktop\ntext/y=y.desktop\n");
+        assert_eq!(named(&now, "[Default Applications]", "text/x"), ["a.desktop"]);
+        assert_eq!(named(&now, "[Default Applications]", "text/z"), Vec::<String>::new());
+        assert_eq!(with_default("[Added Associations]\nq=r\n", "a.desktop", "t"), "[Added Associations]\nq=r\n\n[Default Applications]\nt=a.desktop\n");
+    }
+
+    /// a file whose name says nothing is text when text is in it
+    #[test]
+    fn what_is_in_a_nameless_file_says_its_type() {
+        let d = std::env::temp_dir().join(format!("strata-type-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = |n: &str, b: &[u8]| {
+            std::fs::write(d.join(n), b).unwrap();
+            d.join(n)
+        };
+        assert_eq!(type_of(&f("a", "héllo\n".as_bytes()), ""), "text/plain");
+        assert_eq!(type_of(&f("b", &[1, 0, 2]), ""), "application/octet-stream");
+        assert_eq!(type_of(&f("c", &[0xff, 0xfe, 0x41]), ""), "application/octet-stream");
+        assert_eq!(type_of(&f("d", &[1, 0, 2]), "image/png"), "image/png");
+        let mut cut = "é".repeat(3000).into_bytes();
+        cut.insert(0, b'a');
+        assert_eq!(type_of(&f("e", &cut), ""), "text/plain", "a letter cut in two");
+        assert_eq!(type_of(&d.join("none"), ""), "application/octet-stream");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// an app started once for each file: the ones it took before one failed are said, not
     /// lost with the error (#989)

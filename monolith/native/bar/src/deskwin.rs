@@ -627,7 +627,8 @@ fn bars(want: bool) {
 
 /// niri's prefer-no-csd on (apps leave out their own title bars), written only when it isn't there
 fn no_csd(conf: &std::path::Path, niri_dir: &str) {
-    if crate::hypr::here() { return; }
+    // (only on niri: on Bedrock and the others too, niri's config was changed at each start)
+    if std::env::var_os("NIRI_SOCKET").is_none() { return; }
     let r = Command::new("python3").arg(conf).args(["json", niri_dir, "-|prefer-no-csd"]).output();
     let has = r.ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).is_some_and(|j| !j["-|prefer-no-csd"].is_null());
     if !has { let _ = Command::new("python3").arg(conf).args(["flag", niri_dir, "-", "prefer-no-csd", "on"]).status(); }

@@ -35,6 +35,7 @@ mod places;
 mod pops;
 mod preview;
 mod gathered;
+mod rar;
 mod recent;
 mod rename;
 mod search;
@@ -55,6 +56,7 @@ mod tree;
 mod udisks;
 mod ui;
 mod util;
+mod wallpaper;
 
 use std::path::PathBuf;
 

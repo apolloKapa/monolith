@@ -307,8 +307,8 @@ pub fn stretched(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now, m
             None => if let Some(path) = shape(ch, 0.0) { stroke(pm, &path, col, pen); },
             Some((was, u)) => {
                 let (oa, lift, na, drop) = crate::digitfade::fade(u);
-                if oa > 0.0 { if let Some(path) = shape(was, -lift * tall * 0.35) { stroke(pm, &path, alpha(col, oa), pen); } }
-                if na > 0.0 { if let Some(path) = shape(ch, drop * tall * 0.35) { stroke(pm, &path, alpha(col, na), pen); } }
+                if oa > 0.0 { if let Some(path) = shape(was, -crate::digitfade::way(lift, tall * 0.35, y - 1.0)) { stroke(pm, &path, alpha(col, oa), pen); } }
+                if na > 0.0 { if let Some(path) = shape(ch, crate::digitfade::way(drop, tall * 0.35, y - 1.0)) { stroke(pm, &path, alpha(col, na), pen); } }
             }
         }
         x += dw + gap;
@@ -740,6 +740,7 @@ pub fn record(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
         } else {
             let bw = (std::f32::consts::TAU * r_in / count as f32 * opt_num(o, "ringWidth", 0.6) as f32).max(1.2);
             let dots = style == "dots";
+            let cap = if opt_on(o, "ringRound", false) { LineCap::Round } else { LineCap::Butt };
             // (the ones of the same height-shade go in one path: 16 shades, so a frame draws a few
             // paths, not one for each)
             let mut shades: Vec<Option<PathBuilder>> = (0..17).map(|_| None).collect();
@@ -751,7 +752,6 @@ pub fn record(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
                 if dots { pb.push_circle(cx + sx * r1, cy + sy * r1, (bw / 2.0).max(1.0)); }
                 else { pb.move_to(cx + sx * r_in, cy + sy * r_in); pb.line_to(cx + sx * r1, cy + sy * r1); }
             }
-            let cap = if opt_on(o, "ringRound", false) { LineCap::Round } else { LineCap::Butt };
             for (q, pb) in shades.into_iter().enumerate() {
                 let Some(path) = pb.and_then(|pb| pb.finish()) else { continue };
                 let mut paint = Paint::default();
@@ -765,28 +765,28 @@ pub fn record(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
     let d = disc_r * 2.0;
     // the disc (its cover, round) and what lies on it (grooves, label) are drawn once and kept: a
     // frame of the turning record is the bars, the disc turned, the rest laid over
-    let (cover, top) = record_layers(p, n, disc_r, has_art, opt_on(o, "showGrooves", true), opt_on(o, "showLabel", true));
     let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
     let (x0, y0) = ((cx - disc_r).round() as i32, (cy - disc_r).round() as i32);
-    if let Some(cv) = &cover {
-        // (turned only when it's moved half a degree: kept between, so most frames copy it. A
-        // song without a cover has only the note on it, which stays upright; with the cover left
-        // off by choice the plain record turns all the same)
-        if n.art.is_some() && on_air && turn != 0.0 {
-            let q = ((turn * 2.0).round() / 2.0) % 360.0;
-            let stamp = cv.data().as_ptr() as usize;
-            let turned = TURNED.with(|t| t.borrow().as_ref().filter(|k| k.0 == q && k.1.width() == cv.width() && k.2 == stamp).map(|k| k.1.clone()));
-            let turned = turned.or_else(|| {
-                let mut out = Pixmap::new(cv.width(), cv.height())?;
-                let r = cv.width() as f32 / 2.0;
-                out.draw_pixmap(0, 0, cv.as_ref(), &paint, Transform::from_rotate_at(q, r, r), None);
-                TURNED.with(|t| *t.borrow_mut() = Some((q, out.clone(), stamp)));
-                Some(out)
-            });
-            if let Some(tv) = &turned { blit_over(pm, tv, x0, y0); }
-        } else { blit_over(pm, cv, x0, y0); }
+    let layers = record_layers(p, n, disc_r, has_art, opt_on(o, "showGrooves", true), opt_on(o, "showLabel", true));
+    if let (Some(cv), Some(tp)) = &*layers {
+        // (turned only when it's moved half a degree, and kept whole, what lies on it laid in: most
+        // frames only copy it. A song without a cover has only the note on it, which stays upright;
+        // with the cover left off by choice the plain record turns all the same)
+        let q = if n.art.is_some() && on_air && turn != 0.0 { ((turn * 2.0).round() / 2.0) % 360.0 } else { 0.0 };
+        let stamp = std::rc::Rc::as_ptr(&layers) as usize;
+        let whole = TURNED.with(|t| t.borrow().as_ref().filter(|k| k.0 == q && k.2 == stamp).map(|k| k.1.clone()));
+        let whole = whole.or_else(|| {
+            let mut out = Pixmap::new(cv.width(), cv.height())?;
+            let r = cv.width() as f32 / 2.0;
+            if q == 0.0 { out.data_mut().copy_from_slice(cv.data()); }
+            else { out.draw_pixmap(0, 0, cv.as_ref(), &paint, Transform::from_rotate_at(q, r, r), None); }
+            blit_over(&mut out.as_mut(), tp, 0, 0);
+            let out = std::rc::Rc::new(out);
+            TURNED.with(|t| *t.borrow_mut() = Some((q, out.clone(), stamp)));
+            Some(out)
+        });
+        if let Some(v) = &whole { blit_over(pm, v, x0, y0); }
     }
-    if let Some(tp) = &top { blit_over(pm, tp, x0, y0); }
     vec![((cx - disc_r) / s, (cy - disc_r) / s, d / s, d / s, PLAY)]
 }
 
@@ -1463,16 +1463,17 @@ fn blit_over(pm: &mut PixmapMut, src: &Pixmap, x: i32, y: i32) { crate::draw::bl
 
 thread_local! {
     /// the cover turned last: (its angle, the picture)
-    static TURNED: std::cell::RefCell<Option<(f32, Pixmap, usize)>> = const { std::cell::RefCell::new(None) };
+    static TURNED: std::cell::RefCell<Option<(f32, std::rc::Rc<Pixmap>, usize)>> = const { std::cell::RefCell::new(None) };
     /// the record's kept layers: (what they were made for, the disc, what's on it)
-    static RECORD: std::cell::RefCell<Option<(String, Option<Pixmap>, Option<Pixmap>)>> = const { std::cell::RefCell::new(None) };
+    static RECORD: std::cell::RefCell<Option<(String, std::rc::Rc<RecordLayers>)>> = const { std::cell::RefCell::new(None) };
 }
 
+type RecordLayers = (Option<Pixmap>, Option<Pixmap>);
 /// the record's disc (the cover cut round, or the empty one) and its grooves and label, each a
 /// picture the disc's size, made again only when the cover, size or colours change
-fn record_layers(p: &mut Painter, n: &Now, disc_r: f32, has_art: bool, grooves: bool, label: bool) -> (Option<Pixmap>, Option<Pixmap>) {
+fn record_layers(p: &mut Painter, n: &Now, disc_r: f32, has_art: bool, grooves: bool, label: bool) -> std::rc::Rc<RecordLayers> {
     let key = format!("{has_art} {grooves} {label} {} {:?} {:?} {:?}", disc_r, n.art.map(|a| (a.data().as_ptr() as usize, a.width(), a.height())).unwrap_or_default(), p.colors.accent, p.colors.text);
-    if let Some(hit) = RECORD.with(|r| r.borrow().as_ref().filter(|k| k.0 == key).map(|k| (k.1.clone(), k.2.clone()))) { return hit; }
+    if let Some(hit) = RECORD.with(|r| r.borrow().as_ref().filter(|k| k.0 == key).map(|k| k.1.clone())) { return hit; }
     let size = (disc_r * 2.0).ceil().max(1.0) as u32;
     let d = disc_r * 2.0;
     let (cx, cy) = (disc_r, disc_r);
@@ -1519,8 +1520,11 @@ fn record_layers(p: &mut Painter, n: &Now, disc_r: f32, has_art: bool, grooves: 
         circle(pm, cx, cy, ir * 0.38, c(13, 14, 21, 255));
         }
     }
-    RECORD.with(|r| *r.borrow_mut() = Some((key, cover.clone(), top.clone())));
-    (cover, top)
+    let made = std::rc::Rc::new((cover, top));
+    // (what was turned was made from the ones before: their place in memory may be this one's now)
+    TURNED.with(|t| *t.borrow_mut() = None);
+    RECORD.with(|r| *r.borrow_mut() = Some((key, made.clone())));
+    made
 }
 
 #[cfg(test)]

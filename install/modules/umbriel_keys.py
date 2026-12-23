@@ -17,10 +17,11 @@ do the same thing as on niri. A key in your own config always wins.
 import json
 import os
 import re
+import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hypr_keys import niri_binds, command_of  # noqa: E402
+from hypr_keys import niri_binds, command_of, shipped  # noqa: E402
 
 # Umbriel 1.0's packaged keybinds (examples/config.toml), the ones a key of Monolith's can land on
 DEFAULTS = {
@@ -182,6 +183,26 @@ def user_keys(path):
     return keys, str(gen.get("mod_key", "Super"))
 
 
+def packaged():
+    """The config Umbriel comes with (umbriel_conf.py looks in the same places), or None."""
+    exe = shutil.which("umbriel")
+    places = [os.path.join(os.path.dirname(os.path.realpath(exe)), "..", "share", "umbriel")] if exe else []
+    places += [os.path.join(d, "umbriel") for d in (os.environ.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":")] + ["/usr/local/share/umbriel", "/usr/share/umbriel"]
+    return next((f for f in (os.path.join(p, "config.toml") for p in places) if os.path.isfile(f)), None)
+
+
+def stock_keys(mod_key="Super"):
+    """Umbriel's own keys: {the key as one spelling: (as written, what each version of it does…)}. The
+    ones above, and the ones in the config this Umbriel comes with: newer ones (Super and the wheel,
+    Super + Alt + Left) were taken for yours, and Monolith's on them never worked."""
+    out = {}
+    pk = user_keys(packaged())[0] if packaged() else {}
+    for k, v in list(DEFAULTS.items()) + list(pk.items()):
+        sig = norm(k, mod_key)
+        out[sig] = (k,) + (out[sig][1:] if sig in out else ()) + (" ".join(action_of(v).split()),)
+    return out
+
+
 def action_of(v):
     """A keybind's action, whether it's written as a string or as a table."""
     if isinstance(v, dict):
@@ -193,7 +214,7 @@ def stock(chord, v, defaults, mod_key):
     """A key of your config that is Umbriel's own as it comes, or one that starts Noctalia."""
     a = action_of(v)
     d = defaults.get(norm(chord, mod_key))
-    return bool(REPLACEABLE.match(a)) or (d is not None and " ".join(d[1].split()) == a)
+    return bool(REPLACEABLE.match(a)) or (d is not None and " ".join(a.split()) in d[1:])
 
 
 def chord_of(key):
@@ -215,11 +236,15 @@ def options(props):
     return o
 
 
-def translate(path, monolith, mode, mine=None):
+def translate(path, monolith, mode, mine=None, kept=None, whole=True):
+    """The keybinds as JSON has them.
+
+    kept: a list, given the key (as the keymap has it) of every shortcut that made it: Settings shows
+    only those, and says so when a new one didn't."""
     global MONOLITH
     MONOLITH = monolith
     yours, mod_key = user_keys(mine) if mine else ({}, "Super")
-    defaults = {norm(k, mod_key): (k, v) for k, v in DEFAULTS.items()}
+    defaults = stock_keys(mod_key)
     # (your keys win, but not a key as Umbriel comes with it (a config copied from its packaged one
     # has them all) nor one starting Noctalia: those are Umbriel's, not yours)
     taken = {norm(k, mod_key) for k, v in yours.items() if not stock(k, v, defaults, mod_key)}
@@ -260,6 +285,8 @@ def translate(path, monolith, mode, mine=None):
                 continue
             if d:
                 chord = d[0]
+        if kept is not None:
+            kept.append(key)
         o = options(props)
         out[chord] = dict(action=got, **o) if o else got
     # (Umbriel's Super tap opens Noctalia's launcher: Monolith's, unless your config says)
@@ -274,7 +301,13 @@ def translate(path, monolith, mode, mine=None):
         if sig is not None and sig not in taken and sig not in seen:
             seen.add(sig)
             out[chord] = "spawn %s msg %s" % (monolith, word)
-    return {"keybinds": out}
+    # (a key Monolith's keymap has, but yours no longer (taken away in Settings): Umbriel's own there
+    # is off too, or the key would go on doing something)
+    gone = []
+    if whole and shipped() and mode == "monolith":
+        ours = translate(shipped(), monolith, mode, mine, None, False)["keybinds"]
+        gone = [k for k in ours if norm(k, mod_key) not in seen]
+    return {"keybinds": out, "gone": gone}
 
 
 if __name__ == "__main__":
