@@ -831,7 +831,10 @@ pub fn list(p: &mut Painter, pm: &mut PixmapMut, area: (f32, f32, f32, f32), s: 
     })
 }
 
-/// the same, for the desktop widget: sizes from its own, its settings (the Simple lyrics widget)
+/// does this lyrics widget show the Mask look? (Simple lyrics and Karaoke can, #87)
+pub fn picked(face: &str, o: &serde_json::Value) -> bool { matches!(face, "simpleLyrics" | "karaoke") && o["lyricsStyle"].as_str() == Some("mask") }
+
+/// the same, for the desktop widget: sizes from its own, its settings (the Simple lyrics and Karaoke widgets)
 #[allow(clippy::too_many_arguments)]
 pub fn widget(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &crate::faces::Now, l: &Lyrics) -> bool {
     use crate::faces::{opt_col, opt_num, opt_on, opt_str};

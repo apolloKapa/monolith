@@ -23,7 +23,7 @@ pub fn cal_size(orbit: bool) -> (u32, u32) { if orbit { (W, H) } else { ((780.0 
 
 /// its height on a tab (the shell's page grows and shrinks with what's on it)
 pub fn height(tab: usize) -> u32 {
-    match tab { 8 => (NAV_Y + crate::toolspage::H + 10.0) as u32, 7 => (NAV_Y + crate::wellpage::H + 10.0) as u32, 4 => cal_size(crate::calpage::orbit_on()).1, _ => H }
+    match tab { 9 => 430, 10 => 460, 8 => (NAV_Y + crate::toolspage::H + 10.0) as u32, 7 => (NAV_Y + crate::wellpage::H + 10.0) as u32, 4 => cal_size(crate::calpage::orbit_on()).1, _ => H }
 }
 
 /// what the Overview and Monitor tabs show
@@ -49,7 +49,7 @@ pub enum Hit { Tile(usize), Level(usize), LevelIcon(usize), Tab(usize), Prev, Pl
     Game(usize), Profile(usize) }
 
 /// a page's width (the shell's hub pages each have theirs; Gaming is a tab like the first three (#61)): 4 Calendar
-pub fn width(tab: usize) -> u32 { match tab { 8 => (crate::toolspage::W + 2.0 * PAD) as u32 + 1, 7 => (crate::wellpage::W + 2.0 * PAD) as u32 + 1, 4 => cal_size(crate::calpage::orbit_on()).0, 5 => crate::netpage::W, 6 => crate::mediapage::W, _ => W } }
+pub fn width(tab: usize) -> u32 { match tab { 9 | 10 => 480, 8 => (crate::toolspage::W + 2.0 * PAD) as u32 + 1, 7 => (crate::wellpage::W + 2.0 * PAD) as u32 + 1, 4 => cal_size(crate::calpage::orbit_on()).0, 5 => crate::netpage::W, 6 => crate::mediapage::W, _ => W } }
 
 /// the Media page's height (with a song, or not)
 pub fn media_height(playing: bool) -> u32 { (NAV_Y + crate::mediapage::page_h(playing) + 10.0).ceil() as u32 }
@@ -94,6 +94,8 @@ pub struct View<'a> {
     pub media: Option<(crate::mediapage::View<'a>, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::mediapage::Hit)>>)>,
     /// the Wellbeing page: the screen time, how many days back, the apps' names, the one hovered, where its controls went
     /// Tools: its state, the timer, the notes, what's under the pointer, its controls
+    /// the Convert and Download menus: their settings, what's under the pointer, their buttons
+    pub tool: Option<(&'a serde_json::Value, Option<u8>, &'a std::cell::RefCell<crate::faces::Buttons>)>,
     pub tools: Option<(&'a crate::toolspage::Tools, crate::toolspage::Timer, &'a [crate::toolspage::Note], Option<crate::toolspage::Hit>, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::toolspage::Hit)>>)>,
     pub well: Option<(&'a serde_json::Value, i64, &'a [(String, String)], Option<crate::wellpage::Hit>, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::wellpage::Hit)>>)>,
     pub net: Option<(&'a crate::netpage::Data, &'a crate::netpage::State, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::netpage::Hit)>>, Option<&'a crate::netpage::Hit>)>,
@@ -292,6 +294,28 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (the Fluid style's Controls page is laid out as its concept: controls_fluid draws all of it)
     let fluid_controls = crate::draw::look().blobs && v.tab == 0;
     // (Controls, Overview, Monitor and Gaming: one header row of their own, head_row (#61))
+    if v.tab >= 9 {
+        // (Convert, Download: as their widgets are, on the menu's own panel; in from its corners as far as Roundness needs)
+        if let Some((o, hover, th)) = v.tool {
+            let song = crate::widgets::Media::default();
+            let n = crate::faces::Now { hms: (0, 0, 0), user: "", notes: 0, media: &song, art: None, hover, avatar: None, volume: 0.0, levels: &[], hold: None, o, frost: false, sys: Default::default(), weather: None, feed: &[], editing: false, fp: Default::default() };
+            let by = (crate::draw::pad_in(16.0, wf, hf, 14.0) - 14.0).max(4.0);
+            let (iw, ih) = (((wf - 2.0 * by) * s) as u32, ((hf - 2.0 * by) * s) as u32);
+            if let Some(mut inner) = tiny_skia::Pixmap::new(iw.max(1), ih.max(1)) {
+                let mut m = inner.as_mut();
+                let mut l = if v.tab == 9 { crate::wconvert::inside(p, &mut m, iw as f32, ih as f32, s, &n, crate::wconvert::MENU) }
+                    else { crate::wdownload::inside(p, &mut m, iw as f32, ih as f32, s, &n, crate::wconvert::MENU_DOWN) };
+                for b in &mut l { b.0 += by; b.1 += by; }
+                *th.borrow_mut() = l;
+                pm.draw_pixmap((by * s) as i32, ((y0 + by) * s) as i32, inner.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            }
+        }
+        if progress < 0.999 {
+            let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+            for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+        }
+        return hits;
+    }
     if v.tab >= 4 {
         // (in from the panel's corner as far as it needs: Roundness)
         let t0 = (crate::draw::pad_in(16.0, wf, hf, PAD) + 8.0).max(19.0);
@@ -2249,7 +2273,8 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: &m
     let st_w = p.width_k(&st_t, 10.0 * s, 0) / s + 16.0;
     Painter::outlined_plain(pm, (tx + t_w + 8.0) * s, (y + 18.0) * s, st_w * s, 17.0 * s, 8.5 * s, Color::TRANSPARENT, s.max(1.0), if g.active { accent } else { p.colors.hair });
     centered(p, pm, &st_t, tx + t_w + 8.0 + st_w / 2.0, y + 26.5, 10.0, if g.active { accent } else { sub }, 0, s);
-    let what = if g.active { "Performance profile, do not disturb, the screen stays awake" } else { "Off: everything as you set it" };
+    let fast = crate::hub::profile_has(&v.data.profiles, "performance");
+    let what = if g.active && !fast { "Do not disturb, the screen stays awake" } else if g.active { "Performance profile, do not disturb, the screen stays awake" } else { "Off: everything as you set it" };
     let t = p.fit(what, 11.0 * s, 0, (rx - 60.0 - tx) * s);
     p.text_k(pm, &t, tx * s, (y + 46.0) * s, 11.0 * s, sub, 0);
     switch(p, pm, rx - 46.0, y + 23.0, 46.0, 26.0, ok, s);
@@ -2263,19 +2288,21 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: &m
     let (sx, sy, sh) = (lx + pw_ + 16.0, y + 103.0, 34.0);
     let total: f32 = segw.iter().sum::<f32>() + 8.0;
     crate::draw::capped(crate::draw::theme_corner(sh, 4.0) * s, || Painter::outlined_plain(pm, sx * s, sy * s, total * s, sh * s, 10.0 * s, Color::TRANSPARENT, s.max(1.0), p.colors.hair));
-    let pick = ["power-saver", "balanced", "performance"].iter().position(|q| *q == prof);
+    let pick = crate::hub::PROFILES.iter().position(|q| *q == prof);
     let mut cx = sx + 4.0;
     for (i, n) in names.iter().enumerate() {
         let on = pick == Some(i);
-        let hk = mo.to(id("gprof", i), (v.hover == Some(Hit::Profile(i)) && !on && pick.is_some()) as u8 as f32, 150.0, OUT_CUBIC);
+        // (one this PC doesn't have: there, but faint and not to press)
+        let can = pick.is_some() && crate::hub::profile_has(&v.data.profiles, crate::hub::PROFILES[i]);
+        let hk = mo.to(id("gprof", i), (v.hover == Some(Hit::Profile(i)) && !on && can) as u8 as f32, 150.0, OUT_CUBIC);
         if on { crate::draw::capped(crate::draw::theme_corner(sh - 8.0, 2.0) * s, || Painter::pill(pm, cx * s, (sy + 4.0) * s, segw[i] * s, (sh - 8.0) * s, 7.0 * s, control)); }
         else if hk > 0.003 { Painter::pill(pm, cx * s, (sy + 4.0) * s, segw[i] * s, (sh - 8.0) * s, 7.0 * s, alpha(text, 0.06 * hk)); }
-        centered(p, pm, n, cx + segw[i] / 2.0, sy + sh / 2.0, 11.0, if pick.is_none() { faint } else if on { text } else { sub }, if on { 5 } else { 0 }, s);
-        if pick.is_some() { hits.push((cx, sy, segw[i], sh, Hit::Profile(i))); }
+        centered(p, pm, n, cx + segw[i] / 2.0, sy + sh / 2.0, 11.0, if on { text } else if !can { faint } else { sub }, if on { 5 } else { 0 }, s);
+        if can { hits.push((cx, sy, segw[i], sh, Hit::Profile(i))); }
         cx += segw[i];
     }
-    if pick.is_none() {
-        let t = p.fit("Needs power-profiles-daemon", 10.0 * s, 0, (rx - sx - total - 12.0) * s);
+    if pick.is_none() || !fast {
+        let t = p.fit(if pick.is_none() { "Needs power-profiles-daemon" } else { "This PC has no Performance mode" }, 10.0 * s, 0, (rx - sx - total - 12.0) * s);
         p.text_k(pm, &t, (sx + total + 12.0) * s, (sy + sh / 2.0) * s, 10.0 * s, faint, 0);
     }
     // the games you played last
@@ -2700,18 +2727,26 @@ mod look_tests {
         let disks = vec![("/".to_string(), 500u64 << 30, 212u64 << 30), ("/home".into(), 1000u64 << 30, 640u64 << 30), ("/mnt/games".into(), 256u64 << 30, 240u64 << 30)];
         let pings = vec![14.0, 15.0, 13.0, 22.0, 14.0, -1.0, 16.0, 15.0, 14.0];
         let data = crate::hub::Data { volume: 0.62, mic: 0.35, wifi: Some(true), bluetooth: Some(false), profile: "balanced".into(), layout: "English (US)".into(),
+            // (CC_MODES="balanced power-saver": a PC without Performance)
+            profiles: std::env::var("CC_MODES").map(|m| m.split(' ').map(String::from).collect()).unwrap_or_default(),
             media: Some((true, "Black Is the New Black".into(), "Some Artist".into())), ..Default::default() };
         let gaming = super::Gaming { active: true, overlay: true, lean: true, ..Default::default() };
-        for tab in [0usize, 1, 2, 3] {
+        let (cv_o, cv_b) = (serde_json::json!({}), std::cell::RefCell::new(crate::faces::Buttons::new()));
+        for tab in [0usize, 1, 2, 3, 9, 10] {
             let motion = std::cell::RefCell::new(crate::draw::Motion::default());
             motion.borrow_mut().instant = true;
             let extra = super::Extra { weather: Some(&w), clips: &clips, info: &info, stats: Some(&st), disks: &disks, pings: &pings };
             let v = super::View { motion: &motion, pressed: None, data: &data, dnd: false, hover: None, drag: None, brightness: 0.25, avatar: None, user: "user", date: "Friday 18 December",
                 uptime: "5 h 18 min", layout: "", tab, extra, gaming: &gaming, awake: true, night: false, recording: if tab == 0 { Some(64) } else { None }, hold: None, hint: None, cal: &std::cell::RefCell::new(crate::calpage::Cal::off()),
-                media: None, tools: None, well: None, net: None };
+                media: None, tool: (tab >= 9).then_some((&cv_o, None, &cv_b)), tools: None, well: None, net: None };
             let (w_, h_) = (((super::width(tab) as f32) * s) as u32, ((super::height(tab) as f32) * s) as u32);
             let mut buf = vec![0u8; (w_ * h_ * 4) as usize];
             super::paint(&mut p, &mut buf, w_, h_, s, 1.0, &v);
+            // (Convert, Download: their buttons, all of them inside the menu)
+            if tab >= 9 {
+                let b = cv_b.borrow();
+                assert!(b.len() > 5 && b.iter().all(|b| b.0 >= 0.0 && b.1 >= 0.0 && b.0 + b.2 <= w_ as f32 / s && b.1 + b.3 <= h_ as f32 / s), "{b:?}");
+            }
             // (Controls: the record sliding out, a moment in and at its place)
             if tab == 0 {
                 motion.borrow_mut().instant = false;

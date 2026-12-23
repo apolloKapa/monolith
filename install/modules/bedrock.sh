@@ -133,8 +133,24 @@ bedrock_shared_start() {
 $BEDROCK_SESSION_MARK
 # Starts the Bedrock of the account that logs in
 [ -x "\$HOME/.local/bin/start-bedrock" ] && exec "\$HOME/.local/bin/start-bedrock" "\$@"
-echo "Bedrock isn't installed for \$(id -un). Install it from another desktop or a text console: monolith install" >&2
-exit 1
+said="Bedrock isn't installed for \$(id -un). Install it from another desktop or a text console: monolith install"
+echo "\$said" >&2
+# (from a login screen: said on the session's own text screen for some seconds, or the login screen
+# just came back with nothing said. Text mode asked for while it waits: the screen is in picture mode)
+if [ -t 0 ] && ! [ -t 2 ] && (: >&0) 2>/dev/null; then
+    printf '\\033[2J\\033[H\\n%s\\n\\nBack to the login screen in 10 seconds.\\n' "\$said" >&0
+    if [ "\$(uname -s)" = Linux ] && command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import fcntl, time
+for _ in range(20):
+    try: fcntl.ioctl(0, 0x4B3A, 0)
+    except OSError: pass
+    time.sleep(0.5)' 2>/dev/null || sleep 10
+    else
+        sleep 10
+    fi
+fi
+# (not 1: SDDM takes that code for a wrong password and brings no login screen back)
+exit 2
 EOF
 }
 

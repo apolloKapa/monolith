@@ -101,6 +101,8 @@ niri                      src:niri             # not in Debian: built from its s
 xwayland-satellite        src:xwayland-satellite   # the same
 xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
 hyprland                  hyprland xwayland ||none   # testing and unstable; Debian 13 has none
+hyprland-guiutils         hyprland-guiutils ||none   # its dialogs; Hyprland warns at every login without it
+hyprland-dev              hyprland-dev g++ make pkgconf libgles-dev libpango1.0-dev ||none   # Desktop mode's title bars are built on the PC (hyprbars.sh)
 xdg-desktop-portal-hyprland xdg-desktop-portal-hyprland ||none
 mangowm                   src:mango            # not packaged: built from its source (wmsrc.sh); not on Debian 13 (apt.sh)
 driftwm                   src:driftwm          # not packaged: built from its source
@@ -179,3 +181,9 @@ libxkbcommon              libxkbcommon0
 libdrm                    libdrm2
 wayland                   libwayland-server0
 xorg-xwayland             xwayland
+
+# --- video decoding on the graphics card (deps.sh: video_decode_packages; by the cards lspci finds) ---
+# (Debian and Ubuntu only recommend these, so a small install decodes every video on the processor)
+libva-mesa-driver         mesa-va-drivers ||none         # AMD (and nouveau)
+intel-media-driver        intel-media-va-driver ||none   # Intel, 2014's Broadwell and newer
+libva-intel-driver        i965-va-driver ||none          # Intel before that

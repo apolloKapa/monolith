@@ -21,6 +21,8 @@ KEYS = {"Slash": "slash", "Comma": "comma", "Period": "period", "Minus": "minus"
         "BracketLeft": "bracketleft", "BracketRight": "bracketright", "Space": "space", "Tab": "Tab",
         "Semicolon": "semicolon", "Apostrophe": "apostrophe", "Grave": "grave", "Backslash": "backslash"}
 WHEEL = {"WheelScrollDown": "DOWN", "WheelScrollUp": "UP", "WheelScrollLeft": "LEFT", "WheelScrollRight": "RIGHT"}
+# a mouse's other buttons (mousebind=)
+BUTTON = {"MouseMiddle": "btn_middle", "MouseBack": "btn_side", "MouseForward": "btn_extra"}
 
 
 def action(name, args):
@@ -67,8 +69,10 @@ def action(name, args):
         return "resizewin,%+d,%+d" % (x, y)
     if name == "switch-layout":
         return "switch_keyboard_layout"
+    # (niri asks before it quits; mango's quit is at once, so one slip of Super+M ended the
+    # session and every app in it. Monolith's power menu asks: Log out is one of its choices)
     if name == "quit":
-        return "quit"
+        return "spawn," + MONOLITH + " msg toggle power"
     # niri's own windows: mango's overview, Monolith's cheat sheet
     if name == "toggle-overview":
         return "toggleoverview"
@@ -158,7 +162,7 @@ def translate(path, monolith, mine=(), kept=None):
         parts = key.split("+")
         mods = [MODS[p] for p in parts[:-1] if p in MODS]
         k = parts[-1]
-        sig = (frozenset(mods), KEYS.get(k, k).lower())
+        sig = (frozenset(mods), BUTTON.get(k, KEYS.get(k, k)).lower())
         if sig in seen:
             continue
         seen.add(sig)
@@ -167,6 +171,9 @@ def translate(path, monolith, mine=(), kept=None):
         mod = "+".join(mods) or "NONE"
         if k in WHEEL:
             out.append(("axisbind=%s,%s,%s" % (mod, WHEEL[k], got), secs.get(raw, "")))
+            continue
+        if k in BUTTON:
+            out.append(("mousebind=%s,%s,%s" % (mod, BUTTON[k], got), secs.get(raw, "")))
             continue
         locked = "allow-when-locked=true" in props
         # (a key that shouldn't repeat while held: once per press)

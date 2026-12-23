@@ -924,7 +924,9 @@ struct HubWin {
     mp_wave: Option<(Instant, [f32; 10])>,
     wb_back: i64, wb_data: serde_json::Value, wb_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, wellpage::Hit)>>, wb_hover: Option<wellpage::Hit>,
     /// Tools: the page's state, its notes, what's under the pointer, its controls
-    tl: toolspage::Tools, tl_notes: Vec<toolspage::Note>, tl_hover: Option<toolspage::Hit>, tl_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, toolspage::Hit)>> }
+    tl: toolspage::Tools, tl_notes: Vec<toolspage::Note>, tl_hover: Option<toolspage::Hit>, tl_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, toolspage::Hit)>>,
+    /// Convert, Download (#86): what's under the pointer, their buttons
+    cv_hover: Option<u8>, cv_hits: std::cell::RefCell<faces::Buttons> }
 
 /// the settings, open
 /// the capture menu: what's frozen and picked, a full-screen surface on every monitor
@@ -2545,6 +2547,7 @@ fn main() {
         if let channel::Event::Msg(()) = e {
             for i in 0..app.widgets.len() { if matches!(app.widgets[i].spec.kind.as_str(), "convert" | "download") { app.draw_widget(i); } }
             app.widedit_live();
+            if app.hub.as_ref().is_some_and(|h| h.tab >= 9) { app.draw_hub(); }
         }
     }).expect("convert source");
     // (the launcher's file search done on its thread: the list again, if that's still what's typed (#472))
@@ -2797,6 +2800,19 @@ fn main() {
                 app.desk_due();
             }
             let reloaded = e.get("HyprConfigReloaded").is_some();
+            if let Some(d) = e.get("HyprDeskEvent") {
+                if !hyprdesk::lua_minimize() && d["what"] == "minimized" {
+                    if d["arg"].as_str().is_some_and(|x| x.ends_with(",1")) { hyprdesk::conf::minimised(&prefs::load(), d["addr"].as_str().unwrap_or("")); }
+                } else {
+                    let v = prefs::load();
+                    match d["what"].as_str() {
+                        Some("openwindow") => app.hyprdesk.opened(&v, d["addr"].as_str().unwrap_or("")),
+                        Some("activespecial") if d["arg"].as_str().is_some_and(|x| x.starts_with(&format!("special:{}", hyprdesk::MIN))) => { std::thread::spawn(move || { hyprdesk::conf::special_shown(&v); hyprdesk::special_shown_lua(&v); }); }
+                        _ => {}
+                    }
+                }
+                return;
+            }
             let wins = app.niri.window_count();
             let focus_was = app.niri.focused;
             app.niri.apply(e);
@@ -2811,6 +2827,7 @@ fn main() {
                 // (the gaps the frames widened: back to the config's, so widened again)
                 if app.frames_room.is_some() { app.frames_room = None; app.frames_sync(); }
                 let v = prefs::load();
+                app.hyprdesk.reloaded();
                 app.hyprdesk.sync(&v, &app.painter.colors, true);
                 // (the window bindings switched off for an open menu came back with the config)
                 let want = app.menus_open();
@@ -6590,7 +6607,7 @@ impl App {
             // (the panel with its sheet of parts out: Settings → Notifications → Side panel)
             "sidebar edit" | "side edit" | "panel edit" => self.open_side_edit(out),
             "gaming" => cc(self, 3), "calendar" | "clock" => cc(self, 4), "network" => cc(self, 5), "media" | "music" => cc(self, 6),
-            "wellbeing" => cc(self, 7), "tools" | "notes" => cc(self, 8),
+            "wellbeing" => cc(self, 7), "tools" | "notes" => cc(self, 8), "convert" => cc(self, 9), "download" => cc(self, 10),
             "wallpaper" | "wallpapers" => self.toggle_picker(out),
             "capture" => self.capture_after_delay(false),
             "settings" => self.open_settings(out, ""),
@@ -6962,7 +6979,7 @@ impl App {
             net: netpage::State::default(), net_data: self.net_last.clone(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
             mp_tab: 0, mp_player: mediapage::Player::default(), mp_sound: sound::Data::default(), mp_eq: mediapage::Eq::default(), mp_out_open: false, mp_feed: Arc::new(AtomicBool::new(false)), mp_press: None, mp_visit: 0, mp_was: false,
             mp_hits: std::cell::RefCell::new(Vec::new()), mp_hover: None, mp_tone: None, mp_drag: None, mp_wave: None, wb_back: 0, wb_data: serde_json::Value::Null, wb_hits: Default::default(), wb_hover: None,
-            tl: Default::default(), tl_notes: Vec::new(), tl_hover: None, tl_hits: Default::default() });
+            tl: Default::default(), tl_notes: Vec::new(), tl_hover: None, tl_hits: Default::default(), cv_hover: None, cv_hits: Default::default() });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
         hub::watch(self.hub_tx.clone(), self.hub_feed.clone());
@@ -7127,7 +7144,8 @@ impl App {
         let mv = (h.tab == 6).then(|| mediapage::View { media: &self.media, pos: mpos.min(if self.media.len > 0.0 { self.media.len } else { f64::MAX }), art: self.media_art.as_ref().map(|a| &a.1),
             tone: h.mp_tone.as_ref().map_or(self.painter.colors.accent, |t| t.1), player: &h.mp_player, sound: &h.mp_sound, eq: &h.mp_eq, eq_shown, tab: h.mp_tab, lyrics: &self.lyrics, line: mline,
             balance: mbal, out_open: h.mp_out_open, hover: h.mp_hover.as_ref(), pressed: h.mp_press.as_ref(), motion: &h.motion, visit: h.mp_visit });
-        let view = cc::View { motion: &h.motion, pressed: h.pressed, tools: (h.tab == 8).then_some((&h.tl, self.timer, &h.tl_notes[..], h.tl_hover, &h.tl_hits)), well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), cal: &h.cal, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
+        let cv_opts = if h.tab >= 9 { settings::get(wconvert::menu_key(h.tab)) } else { serde_json::Value::Null };
+        let view = cc::View { motion: &h.motion, pressed: h.pressed, tool: (h.tab >= 9).then_some((&cv_opts, h.cv_hover, &h.cv_hits)), tools: (h.tab == 8).then_some((&h.tl, self.timer, &h.tl_notes[..], h.tl_hover, &h.tl_hits)), well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), cal: &h.cal, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
         let still_mode = draw::still_mode(&h.p.still, canvas.len(), progress, self.in_frame);
         // (the Calendar page's Orbit: what moves on it by itself is painted last, over the page (#78))
         let orbit = h.tab == 4 && calpage::orbit_on();
@@ -7953,8 +7971,11 @@ impl App {
             settings::write("notifications.dnd", true.into());
             self.awake = true;
             self.setup_idle();
-            hub::profile_set("performance".into());
-            self.hub_data.profile = "performance".into();
+            // (a PC without Performance keeps the mode it's in)
+            if hub::profile_has(&hub::profiles_here(), "performance") {
+                hub::profile_set("performance".into());
+                self.hub_data.profile = "performance".into();
+            }
         } else if !on {
             if let Some(b) = self.game.take() {
                 self.set_dnd(b.dnd);
@@ -8287,9 +8308,7 @@ impl App {
                 if self.hub_data.bluetooth.is_some() { hub::act("bluetoothctl", vec!["power".into(), radio(!off)]); self.hub_data.bluetooth = Some(!off); }
             }
             Tile(6) => {
-                let order = ["power-saver", "balanced", "performance"];
-                let next = order[(order.iter().position(|p| *p == self.hub_data.profile).map_or(0, |i| i + 1)) % 3];
-                self.power_pick(next);
+                self.power_pick(hub::profile_next(&self.hub_data.profiles, &self.hub_data.profile));
             }
             Tile(7) => if mango::here() { mango::next_layout() } else if drift::here() { drift::next_layout() } else if umbriel::here() { umbriel::next_layout() } else if sway::here() { sway::next_layout() } else if hypr::here() { hub::act("hyprctl", vec!["switchxkblayout".into(), "all".into(), "next".into()]) } else { hub::act("niri", vec!["msg".into(), "action".into(), "switch-layout".into(), "next".into()]) },
             Tile(8) => { self.toggle_recording(); }
@@ -8344,7 +8363,7 @@ impl App {
             Expand => { self.hub_tab(6); return; }
             // (Gaming: a recent game started by Steam; the power profile picked)
             Game(i) => { if let Some(id) = cc::game_id(i) { crate::reap::bg(std::process::Command::new("steam").arg(format!("steam://rungameid/{id}")).spawn()); self.close_hub(); return; } }
-            Profile(i) => self.power_pick(["power-saver", "balanced", "performance"][i.min(2)]),
+            Profile(i) => self.power_pick(hub::PROFILES[i.min(2)]),
             MonthPrev | MonthNext | MonthToday | CalDay(_) => if let Some(h) = &self.hub { let mut c = h.cal.borrow_mut(); match hit { MonthPrev => c.step(-1), MonthNext => c.step(1), CalDay(i) => c.pick(i), _ => c.to_today() } }
             CalLook(orbit) => { self.cal_look(orbit); return; }
             CalHolidays => { let out = self.hub.as_ref().map(|h| h.p.output.clone()); self.close_hub(); if let Some(o) = out { self.open_settings(&o, "general"); if let Some(w) = &mut self.settings_win { w.st.go_to("general", "Public holidays"); } self.draw_settings(); } return; }
@@ -10126,6 +10145,15 @@ impl App {
             crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "Timer done", &format!("{} min are up", (self.timer.total as f64 / 60.0).round())]).spawn());
         }
         if self.hub.as_ref().is_some_and(|h| h.tab == 8) { self.draw_hub(); }
+    }
+
+    /// a button of the Convert or Download menu (a format or quality picked: kept as the menu's own)
+    fn press_tool(&mut self, b: u8) {
+        let Some(t) = self.hub.as_ref().map(|h| h.tab) else { return };
+        let (key, o) = (wconvert::menu_key(t), settings::get(wconvert::menu_key(t)));
+        let picked = if t == 10 { wdownload::press(wconvert::MENU_DOWN, &o, b) } else { wconvert::press(wconvert::MENU, &o, b).map(|f| ("format", serde_json::Value::from(f))) };
+        if let Some((k, v)) = picked { settings::write(&format!("{key}.{k}"), v); }
+        self.draw_hub();
     }
 
     fn press_tools(&mut self, hit: toolspage::Hit) {
@@ -13673,7 +13701,7 @@ impl App {
             let at = pos - off;
             let words = w.spec.face == "karaoke" || (w.spec.face == "simpleLyrics" && matches!(w.spec.opts["lyricsStyle"].as_str(), Some("words" | "typewriter")));
             let line = lyrics::index_at(&self.lyrics.lines, at);
-            if w.spec.face != "karaoke" && w.spec.opts["lyricsStyle"].as_str() == Some("mask") { out.push(self.mask_tick(line, at, &mut next)); continue; }
+            if lyrmask::picked(&w.spec.face, &w.spec.opts) { out.push(self.mask_tick(line, at, &mut next)); continue; }
             out.push((line, if words { line.map_or(0, |i| lyrics::words_due(&self.lyrics, i, at)) } else { 0 }));
             if self.media.playing { if let Some(t) = lyrics::next_after(&self.lyrics, line, at, words) { let d = t - at; next = Some(next.map_or(d, |n: f64| n.min(d))); } }
         }
@@ -13699,7 +13727,7 @@ impl App {
     /// there yet: asked for, one at a time, on a thread. Once a song: what came, or didn't, stays
     fn lyrics_translate(&mut self) {
         if self.lyrics_translating || self.lyrics.more || self.lyrics.lines.is_empty() || self.lyrics.state != lyrics::State::Ok { return; }
-        let mut want: Vec<String> = self.widgets.iter().filter(|w| w.spec.kind == "media" && w.spec.face == "simpleLyrics").filter_map(|w| lyrtrans::widget(&w.spec.opts)).collect();
+        let mut want: Vec<String> = self.widgets.iter().filter(|w| w.spec.kind == "media" && lyrmask::picked(&w.spec.face, &w.spec.opts)).filter_map(|w| lyrtrans::widget(&w.spec.opts)).collect();
         if self.lyrics_tab() { let (on, to) = lyrtrans::tab(&settings::current()); if on { want.push(to); } }
         let Some(to) = want.into_iter().find(|t| !self.lyrics.tr.iter().any(|s| s.lang == *t)) else { return };
         self.lyrics.tr.push(lyrtrans::Set { lang: to.clone(), waiting: true, lines: vec![None; self.lyrics.lines.len()] });
@@ -13937,7 +13965,7 @@ impl App {
             Some(w) if w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics" | "karaoke") => {
                 let at = self.song_now() - faces::opt_num(&w.spec.opts, "lyricsOffset", 0.0);
                 let l = lyrics::index_at(&self.lyrics.lines, at);
-                (l, if w.spec.face == "simpleLyrics" && w.spec.opts["lyricsStyle"].as_str() == Some("mask") { l.map_or(0, |k| lyrmask::due(&self.lyrics, k, at)) } else if w.spec.face == "karaoke" || matches!(w.spec.opts["lyricsStyle"].as_str(), Some("words" | "typewriter")) { l.map_or(0, |k| lyrics::words_due(&self.lyrics, k, at)) } else { 0 })
+                (l, if lyrmask::picked(&w.spec.face, &w.spec.opts) { l.map_or(0, |k| lyrmask::due(&self.lyrics, k, at)) } else if w.spec.face == "karaoke" || matches!(w.spec.opts["lyricsStyle"].as_str(), Some("words" | "typewriter")) { l.map_or(0, |k| lyrics::words_due(&self.lyrics, k, at)) } else { 0 })
             }
             _ => (self.lyric_now(), 0),
         };
@@ -19475,7 +19503,7 @@ impl App {
                             _ => false,
                         };
                         let stats_page = settings::get("sysmon.dropdown").as_bool() == Some(false);
-                        let want_tab = match hit { desk::Hit::Clock => Some(4), desk::Hit::Net | desk::Hit::Bt => Some(5), desk::Hit::Gaming => Some(3), desk::Hit::Stats if stats_page => Some(2), _ => None };
+                        let want_tab = match hit { desk::Hit::Clock => Some(4), desk::Hit::Net | desk::Hit::Bt => Some(5), desk::Hit::Gaming => Some(3), desk::Hit::Convert => Some(9), desk::Hit::Download => Some(10), desk::Hit::Stats if stats_page => Some(2), _ => None };
                         // (the Network page open on Wi-Fi and Bluetooth clicked, or the other way round: its tab turns)
                         let net_sub = match hit { desk::Hit::Bt => Some(2), desk::Hit::Net => Some(0), _ => None };
                         if let (Some(5), Some(want)) = (hub_tab, net_sub) {
@@ -19589,6 +19617,10 @@ impl App {
                                 None => {}
                             }
                         }
+                    }
+                    else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab >= 9) {
+                        let hit = self.hub.as_ref().and_then(|h| h.cv_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
+                        if let Some(b) = hit { self.press_tool(b); }
                     }
                     else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 8) {
                         let hit = self.hub.as_ref().and_then(|h| h.tl_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
@@ -19751,6 +19783,8 @@ impl App {
                         match found {
                             Some((desk::Hit::Workspace(wid), _)) => { island::ws_tap(wid); if hypr::here() { hypr::focus_workspace(wid) } else if mango::here() { mango::focus_workspace(wid) } else if drift::here() { drift::focus_workspace(wid) } else if umbriel::here() { umbriel::focus_workspace(wid) } else if sway::here() { sway::focus_workspace(wid) } else { niri::focus_workspace(wid) } }
                             Some((desk::Hit::Clock, out)) => self.bar_page(&out, 4),
+                            Some((desk::Hit::Convert, out)) => self.bar_page(&out, 9),
+                            Some((desk::Hit::Download, out)) => self.bar_page(&out, 10),
                             Some((desk::Hit::Net, out)) => { self.bar_page(&out, 5); if let Some(h) = &mut self.hub { if h.net.tab == 2 { h.net.to_tab(0); } } self.draw_hub(); }
                             Some((desk::Hit::Bt, out)) => { self.bar_page(&out, 5); if let Some(h) = &mut self.hub { h.net.to_tab(2); } self.draw_hub(); }
                             Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Sound, out)) => self.toggle_hub(&out),
@@ -19924,6 +19958,10 @@ impl App {
                     if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 8) {
                         let hit = self.hub.as_ref().and_then(|h| h.tl_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
                         if let Some(h) = &mut self.hub { if h.tl_hover != hit { h.tl_hover = hit; self.draw_hub(); } }
+                    }
+                    if on_hub && self.hub.as_ref().is_some_and(|h| h.tab >= 9) {
+                        let hit = self.hub.as_ref().and_then(|h| h.cv_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
+                        if let Some(h) = &mut self.hub { if h.cv_hover != hit { h.cv_hover = hit; self.draw_hub(); } }
                     }
                     if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 7) {
                         let hit = self.hub.as_ref().and_then(|h| h.wb_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
@@ -20104,6 +20142,11 @@ impl App {
                     let (d, notch) = draw::wheel_px(&vertical);
                     if let Some(w) = &mut self.appimg_win { w.st.glide.to = w.st.scroll; w.st.glide.by(d, notch, 0.0, w.st.max_scroll); w.st.scroll = w.st.glide.to; }
                     self.draw_appimages();
+                }
+                // (one of the mouse's other buttons while a shortcut's keys are pressed: its key (#85))
+                PointerEventKind::Press { button: b @ 0x112..=0x116, .. } if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.recording.is_some()) => {
+                    let mods = self.mods4;
+                    if let Some(d) = self.settings_win.as_mut().and_then(|w| w.st.record_button(b, mods)) { self.settings_do(d); self.draw_settings(); }
                 }
                 // (the wheel with Super, Ctrl or Alt while a shortcut's keys are pressed: its keys)
                 PointerEventKind::Axis { vertical, horizontal, .. } if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.recording.is_some()) && (self.mods4[0] || self.mods4[1] || self.mods4[2]) => {
@@ -20453,6 +20496,8 @@ impl App {
     /// where files held over a surface would go
     fn drop_target(&self, surface: &wl_surface::WlSurface) -> Option<DropTo> {
         if self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface && w.p.closing.is_none()) { return Some(DropTo::AppImages); }
+        // (the Convert and Download menus)
+        if let Some(h) = self.hub.as_ref().filter(|h| h.tab >= 9 && h.p.layer.wl_surface() == surface && h.p.closing.is_none()) { return Some(DropTo::Convert(if h.tab == 10 { wconvert::MENU_DOWN } else { wconvert::MENU }.into())); }
         // (a Convert widget: each widget is its own surface)
         if let Some(w) = self.widgets.iter().find(|w| w.layer.wl_surface() == surface && matches!(w.spec.kind.as_str(), "convert" | "download")) { return Some(DropTo::Convert(w.spec.id.clone())); }
         self.icon_drop_into(surface).map(|(_, to)| to)
@@ -20460,6 +20505,8 @@ impl App {
 
     /// files or links dropped on a Convert widget: made into the format it has picked
     fn convert_dropped(&mut self, item: &str, text: &str) {
+        if item == wconvert::MENU_DOWN { wdownload::dropped(item, text); return; }
+        if item == wconvert::MENU { wconvert::add(item, wconvert::format_of(&settings::get(wconvert::menu_key(9))), text); return; }
         // (the Download widget: the link waits on it until Download is pressed)
         if self.widgets.iter().any(|w| w.spec.id == item && w.spec.kind == "download") { wdownload::dropped(item, text); return; }
         let to = self.widgets.iter().find(|w| w.spec.id == item).map_or_else(|| wconvert::fmt(wconvert::DEFAULT), |w| wconvert::format_of(&w.spec.opts));
@@ -20504,7 +20551,17 @@ impl DataDeviceHandler for App {
         self.icon_drop_hover(None);
         wconvert::hover(None);
     }
-    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice, _: f64, _: f64) {}
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, dev: &wl_data_device::WlDataDevice, x: f64, y: f64) {
+        // (a file or a link held over the bar's Convert or Download: its menu opens, to drop it there.
+        // Opened first by hand, the click that picks up the file would close it)
+        let Some(offer) = self.data_dev.as_ref().filter(|d| d.inner() == dev).and_then(|d| d.data().drag_offer()) else { return };
+        let up = island::Spec::of(&prefs::load()).side != 0;
+        let Some((t, out)) = self.bars.iter().find(|b| b.layer.wl_surface() == &offer.surface).and_then(|b| {
+            let at = if up { y } else { x };
+            b.hits.iter().find(|(a, z, _)| at >= *a as f64 && at <= *z as f64).and_then(|h| match h.2 { desk::Hit::Convert => Some(9), desk::Hit::Download => Some(10), _ => None }).map(|t| (t, b.output.clone()))
+        }) else { return };
+        if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some() || h.tab != t) { self.bar_page(&out, t); }
+    }
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {}
     fn drop_performed(&mut self, conn: &Connection, _: &QueueHandle<Self>, dev: &wl_data_device::WlDataDevice) {
         if let Some(w) = &mut self.appimg_win { w.st.drop_hover = false; }
@@ -20897,7 +20954,7 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_callback::WlCallback, App> 
 /// a hub tab's menu name, as the shell's settings call it (menus.moved.<name>)
 fn hub_page(tab: usize) -> &'static str {
     // (Gaming is one of the control center's tabs (#61): its place, its join and its moves the control center's)
-    match tab { 4 => "calendar", 5 => "network", 6 => "media", 7 => "wellbeing", 8 => "tools", _ => "quick" }
+    match tab { 4 => "calendar", 5 => "network", 6 => "media", 7 => "wellbeing", 8 => "tools", 9 => "convert", 10 => "download", _ => "quick" }
 }
 
 /// where a menu goes on its screen (its top and left margins): in the middle, moved by where you
@@ -21155,7 +21212,7 @@ fn mem_mark(tag: &str) {
 }
 
 fn hub_tab_page(tab: usize) -> &'static str {
-    match tab { 3 => "gaming", 4 => "calendar", 5 => "network", 6 => "media", 7 => "wellbeing", 8 => "tools", _ => "quick" }
+    match tab { 3 => "gaming", 4 => "calendar", 5 => "network", 6 => "media", 7 => "wellbeing", 8 => "tools", 9 => "convert", 10 => "download", _ => "quick" }
 }
 
 /// how much smaller the big menus are shown on this screen: they're made for a screen of 1200 by
@@ -21877,7 +21934,7 @@ fn module_box(bars: &[Bar], output: &wl_output::WlOutput, tab: usize, island: Op
     let b = bars.iter().find(|b| &b.output == output)?;
     let (sw, sh) = (b.wall.size.0 as f32, b.wall.size.1 as f32);
     if sw <= 0.0 { return None; }
-    let wants = |h: &desk::Hit| match tab { 0..=2 => matches!(h, desk::Hit::Power), 3 => matches!(h, desk::Hit::Gaming), 4 => matches!(h, desk::Hit::Clock), 5 => matches!(h, desk::Hit::Net | desk::Hit::Bt), 6 => matches!(h, desk::Hit::Media), _ => false };
+    let wants = |h: &desk::Hit| match tab { 0..=2 => matches!(h, desk::Hit::Power), 3 => matches!(h, desk::Hit::Gaming), 4 => matches!(h, desk::Hit::Clock), 5 => matches!(h, desk::Hit::Net | desk::Hit::Bt), 6 => matches!(h, desk::Hit::Media), 9 => matches!(h, desk::Hit::Convert), 10 => matches!(h, desk::Hit::Download), _ => false };
     if !b.hidden && !b.tucked && b.configured {
         if let Some((a, z, _)) = b.hits.iter().find(|(_, _, h)| wants(h)) {
             let spec = island?;

@@ -311,6 +311,12 @@ _mango_switch() {
         _mango_turn_off && _mango_write && _mango_hook \
             || { ks_warn "{}: Monolith's files couldn't be written, so your config is as it was." mango; return 1; }
         _mango_said_unknown
+        # (a config made from mango's default by an older Monolith: its bare middle click goes now,
+        # and at once in a running mango)
+        if [ -n "$(_mango_bare_click_off)" ]; then
+            [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ] && command -v mmsg >/dev/null 2>&1 && mmsg dispatch reload_config >/dev/null 2>&1
+            echo -e "  ${C_CYAN}mango:${RESET} a middle click reaches your apps again (mango's default had it maximise the window; turned off in config.conf)"
+        fi
         echo -e "  ${C_CYAN}mango:${RESET} Monolith's files are up to date (${MANGO_DIR/#$HOME/\~}/monolith/)"
         return 0
     fi
@@ -329,11 +335,26 @@ _mango_switch() {
             : > "$MANGO_DIR/config.conf"
         fi
     fi
+    _mango_bare_click_off >/dev/null
     _mango_turn_off && _mango_write && _mango_hook \
         || { ks_warn "{}: Monolith's files couldn't be written, so your config is as it was." mango; return 1; }
     _mango_said_unknown
     echo -e "  ${C_GREEN}mango:${RESET} Monolith starts there from your next login. Its files: ${MANGO_DIR/#$HOME/\~}/monolith/"
     echo -e "  (your own keys go in monolith/my-keys.conf). Backup: ${MANGO_BACKUP/#$HOME/\~}. Undo: monolith mango off"
+}
+
+# mango's default config binds a bare middle click to "maximise" (mousebind=NONE,btn_middle,…): the
+# click then never reaches an app (no paste, no closing a browser tab, no link in a new tab) and
+# the window under it jumps to full size and back. Turned off with the mark, but only in a config
+# Monolith itself made from mango's default (nothing was there before: the backup says so). A
+# config of your own keeps every mouse bind it has. Says "changed" when it turned one off.
+_mango_bare_click_off() {
+    local c="$MANGO_DIR/config.conf"
+    [ -f "$MANGO_BACKUP/.was-empty" ] && [ -f "$c" ] || return 0
+    grep -qiE '^[[:space:]]*mousebind[[:space:]]*=[[:space:]]*none[[:space:]]*,' "$c" || return 0
+    sed -E "s/^([[:space:]]*mousebind[[:space:]]*=[[:space:]]*[Nn][Oo][Nn][Ee][[:space:]]*,.*)$/# ${MANGO_MARK}\\1/" "$c" > "$c.monolith-new" \
+        && cat "$c.monolith-new" > "$c" && echo changed
+    rm -f "$c.monolith-new"
 }
 
 # put mango's config back as it was before Monolith took over

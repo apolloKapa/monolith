@@ -3,6 +3,40 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.1.2 (24 December 2026)
+### Debian and Ubuntu
+- Installing on Debian with Hyprland from backports: Satty and Bedrock failed to build, and sound (PipeWire) and the screen-sharing portal weren't installed, because Debian offered libraries that don't fit the newer ones from backports. With no Bedrock there, the login screen had nothing of Monolith's to log in to. The installer now takes the matching ones.
+- Hyprland no longer says that hyprland-guiutils isn't installed: the installer adds it.
+- When Debian can't give a package, the installer says why.
+- Bedrock comes ready-made on Debian too. The ready-made one needed a newer system than Debian 13, so it was built on your PC, which took minutes.
+### Desktop mode on Hyprland
+- With Hyprland's older config (hyprland.conf: Ubuntu 26.04's Hyprland, and any setup not moved to hyprland.lua) Desktop mode gave you the taskbar and nothing else. Windows float now, with title bars, their remembered sizes, minimising and Show desktop. Tiling by dragging to an edge and the title bar's right-click menu need hyprland.lua.
+- Title bars couldn't be built on Debian: the parts for it weren't installed, and Debian's libraries are newer than the ones its Hyprland was made with. The installer adds the parts (Fedora and openSUSE too), and the build uses what fits your Hyprland.
+- Title bars had no buttons on Hyprland 0.55, and red errors showed.
+- Turning Desktop mode off after the shell had started again left windows floating.
+### Bedrock
+- On a PC with no graphics driver that draws (a virtual machine without 3D, or a card whose driver or firmware is missing), logging in to Bedrock threw you straight back to the login screen. It draws on the processor there now: slower, but a desktop, and a notification says so.
+- When Bedrock stops as soon as it starts, it tries once more in safe mode (drawn by the processor), and a notification says what went wrong. If that fails too, the reason stays on the screen for 20 seconds before the login screen comes back. Before, nothing was said.
+- With SDDM the screen could stay black after Bedrock failed to start, with no login screen till a restart.
+- Picking Bedrock on the login screen from an account it isn't installed for says so on screen.
+### mango
+- A middle click was taken by mango and made the window bigger instead of reaching the app: no pasting in a terminal, no closing a tab with it. On a config Monolith made, that click is the app's again (with Super it still does mango's thing). A config of your own isn't touched.
+- Super+M, Super+Shift+E and Ctrl+Alt+Delete ended the session at once, with everything open in it. They open the power menu now.
+- Settings → Displays did nothing for a screen that has a rule in your own keys file. That rule is switched off when you set the screen in Settings.
+- Desktop mode put every window on the same spot. They open one a little beside the other now.
+### Live wallpapers
+- A live wallpaper could take most of a gigabyte of memory when the graphics card wasn't decoding the video: the decoder started one worker for every processor core, each holding its own pictures. It uses as many as the video needs now. A 4K 60 one went from 585 MB to about 330, a 4K 30 one to 250, a 1080p one to 150. The small preview in the wallpaper picker went from 500 MB to about 200.
+- The installer adds the video drivers that let the graphics card decode (Debian, Ubuntu, Void, Alpine, Fedora, openSUSE: a small install had none). With them a 4K wallpaper takes about 180 MB and hardly any processor time.
+- Settings → Wallpaper says when the processor is decoding the video.
+### Fixed
+- Some icons were missing, with an empty circle in their place: the sun beside "Switch by itself" in Settings → Appearance, and eleven more (#88).
+### Power modes
+- On a PC without a Performance mode, picking it jumped straight back. Only the modes your PC has are offered now, and the control center's Gaming page says which one is missing. Game mode doesn't ask for it there either.
+### New
+- Convert and Download on the bar and the dock: two modules that open them in a menu. On the bar, holding a file or a link over the icon opens it too, to drop it there. Settings → Bar → Layout & modules, or Dock → Modules (#86).
+- Mouse buttons as shortcuts: the buttons at your mouse's side can open an app, close a window or do any other shortcut. Settings → Keyboard shortcuts: press the button where it asks for the keys. Devices → Keyboard & mouse has a button to it. The middle button works with Super, Ctrl or Alt. On Umbriel the side ones need one of those too; DriftWM can't do it (#85).
+- The Karaoke lyrics widget has the Mask look, with the translation under each line, its language and the soft shade, as Simple lyrics has: How lines come in → Mask (#87).
+
 ## 8.1.1 (23 December 2026)
 ### Installing and updating
 - Installs and updates no longer stop with "no connection?" while your connection is fine. A git setting of yours (GitHub over SSH, an old proxy, a wrong certificate path) was enough to make the download fail, and any failure was called a network error. Now it tries again without those settings, then downloads Monolith without git, and if it still can't, it says what really went wrong.
@@ -182,8 +216,3 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 - Choose Direct in the gallery and confirm Switch theme, or import a downloaded .monolith.json through Profiles & backup. Monolith saves your previous look before switching.
 - Shared widget layouts carry positions, sizes, supported fonts and colours. Moving a widget in an imported layout saves its position locally. Themes with missing or empty layouts keep your existing widgets.
 - On Hyprland, the touchpad tap-to-click setting now uses tap_to_click in Lua and keeps its original spelling in hyprland.conf.
-
-## 8.0.11 (19 December 2026)
-- Bedrock: changing a shortcut in Settings to keys Bedrock already had a shortcut on didn't work: Bedrock ran that shortcut instead. It now lets Monolith's menus hold the keys while Settings records them.
-- Bedrock: minimising a window animates: it shrinks and fades into the bar (towards its spot on the taskbar), and brought back (taskbar, Alt+Tab, Show Desktop) it grows out of the same spot to its place. Fullscreen and maximised windows too; follows Settings → Animations (closing's time and curve to put away, opening's to bring back; animations off: at once as before).
-- Notifications: one that went by itself (or was closed) just as the others' surface was changing size vanished at once, the cards under it jumping up, instead of sliding off.

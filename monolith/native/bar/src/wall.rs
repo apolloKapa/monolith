@@ -138,6 +138,10 @@ pub struct Live { pub src: PathBuf, pub size: (u32, u32), pub turn: u32, pub bac
 
 /// the graphics card player failed once (no libmpv, no EGL, …): the older way from then on
 pub static GPU_BAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Who decodes the live wallpaper, as its player last said: 0 not known yet, 1 the graphics card,
+/// 2 the processor (Settings then says so: it takes more memory and processor time)
+pub static DECODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub fn live_on_cpu(_: &serde_json::Value) -> bool { DECODE.load(std::sync::atomic::Ordering::Relaxed) == 2 }
 
 /// a GPU player (livegpu.rs): one for each video played the same way, on as many screens as show
 /// it. The same video on two screens is decoded once (two players cost twice the video engine's
@@ -240,6 +244,7 @@ pub fn play_gpu(src: PathBuf, w: u32, h: u32, scale: i32, turn: u32, name: Strin
             for l in std::io::BufReader::new(out).lines() {
                 let Ok(l) = l else { break };
                 if let Some(e) = l.strip_prefix("fail ") { why = e.to_string(); }
+                if let Some(d) = l.strip_prefix("decode ") { DECODE.store(if matches!(d.trim(), "" | "no") { 2 } else { 1 }, Ordering::Relaxed); }
                 // (all in on a screen: told to the shell as a one-byte picture)
                 if let Some((n, id)) = l.strip_prefix("shown ").and_then(who) { let _ = tx.send((n, id, vec![1])); }
             }
@@ -330,13 +335,46 @@ impl LiveCfg {
 }
 
 /// a video's pictures a second (ffprobe), 30 at most and when it can't be told
-fn live_rate(src: &std::path::Path) -> f64 {
-    let t = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0"]).arg(src).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    let mut p = t.split('/');
+fn live_rate(src: &std::path::Path) -> f64 { live_info(src).map(|i| i.2).unwrap_or(30.0) }
+
+/// A video's picture size and its pictures a second (ffprobe), kept by the file's size and date:
+/// asked for each time a player starts
+pub fn live_info(src: &std::path::Path) -> Option<(u32, u32, f64)> {
+    type Key = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
+    static KEPT: std::sync::Mutex<Vec<(Key, (u32, u32, f64))>> = std::sync::Mutex::new(Vec::new());
+    let md = std::fs::metadata(src).ok()?;
+    let key: Key = (src.to_path_buf(), md.len(), md.modified().ok());
+    if let Some(v) = KEPT.lock().ok().and_then(|k| k.iter().find(|e| e.0 == key).map(|e| e.1)) { return Some(v); }
+    let t = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate", "-of", "default=nw=1"]).arg(src).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).ok()?;
+    let v = live_info_of(&t)?;
+    if let Ok(mut k) = KEPT.lock() { k.retain(|e| e.0 .0 != key.0); if k.len() >= 64 { k.remove(0); } k.push((key, v)); }
+    Some(v)
+}
+
+/// ffprobe's "width=…", "height=…", "avg_frame_rate=a/b" lines as a size and a rate
+fn live_info_of(t: &str) -> Option<(u32, u32, f64)> {
+    let get = |k: &str| t.lines().find_map(|l| l.trim().strip_prefix(k).and_then(|v| v.strip_prefix('=')).map(|v| v.trim().to_string()));
+    let (w, h) = (get("width")?.parse::<u32>().ok()?, get("height")?.parse::<u32>().ok()?);
+    if w == 0 || h == 0 { return None; }
+    let rate = get("avg_frame_rate").unwrap_or_default();
+    let mut p = rate.split('/');
     let (a, b) = (p.next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(0.0), p.next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(1.0));
     let r = if b > 0.0 { a / b } else { 0.0 };
-    if r.is_finite() && r >= 1.0 { r.min(240.0) } else { 30.0 }
+    Some((w, h, if r.is_finite() && r >= 1.0 { r.min(240.0) } else { 30.0 }))
 }
+
+/// How many threads decode a video when the processor has to (no video decoding on the graphics
+/// card). Left to itself a decoder starts one a core, 16 at most, and every one holds pictures
+/// of its own: a 4K picture is 12 MB, and one 4K wallpaper held 600 MB. So: as many as the video's
+/// size and rate need to keep time (2 for 1080p, 4 for 4K at 30 a second, 6 at 60), and no more
+pub fn decode_threads(w: u32, h: u32, rate: f64) -> u32 {
+    let need = (w.max(16) as f64 * h.max(16) as f64 * rate.clamp(1.0, 240.0) / 80e6).ceil() as u32;
+    let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
+    need.clamp(2, 6).min(cores.max(1))
+}
+
+/// the same for a file, 4 when it can't be read
+pub fn decode_threads_for(src: &std::path::Path, speed: f64) -> u32 { live_info(src).map(|(w, h, r)| decode_threads(w, h, r * speed.clamp(0.25, 3.0))).unwrap_or(4) }
 
 /// the video has sound
 fn has_audio(src: &std::path::Path) -> bool {
@@ -395,7 +433,11 @@ pub fn live_args(src: &std::path::Path, w: u32, h: u32, rate: f64, gpu: bool, cf
             _ => format!("{speed}fps={rate},scale_vaapi=w={w}:h={h}:force_original_aspect_ratio=increase,hwdownload,format=nv12,crop={w}:{h}"),
         }
     } else {
-        a.extend(["-hwaccel", "auto"].iter().map(|s| s.into()));
+        // (decoded by the processor: with as many threads as the video needs, see decode_threads.
+        // ffmpeg's own count, one a core, held 500 to 700 MB for a 4K video, a hover preview too)
+        a.extend(["-hwaccel", "auto", "-threads"].iter().map(|s| s.into()));
+        a.push(decode_threads_for(src, cfg.speed).to_string().into());
+        a.extend(["-filter_threads", "2"].iter().map(|s| s.into()));
         match cfg.fit.as_str() {
             "stretch" => format!("{speed}fps={rate},scale={w}:{h}:flags=fast_bilinear,format=nv12"),
             "fit" => format!("{speed}fps={rate},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=nv12"),
@@ -1488,5 +1530,46 @@ mod seen_tests {
         assert!(mb(jpg(0xC2, 8688, 5792)) > 192);
         assert!(mb(jpg(0xC0, 7680, 4320)) < 20);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    #[test]
+    fn a_video_is_read_from_ffprobe() {
+        assert_eq!(live_info_of("width=3840\nheight=2160\navg_frame_rate=60/1\n"), Some((3840, 2160, 60.0)));
+        let (w, h, r) = live_info_of("avg_frame_rate=24000/1001\nheight=1080\nwidth=1920\n").unwrap();
+        assert_eq!((w, h), (1920, 1080));
+        assert!((r - 23.976).abs() < 0.01);
+        // (no rate said: 30; no size: nothing)
+        assert_eq!(live_info_of("width=640\nheight=360\navg_frame_rate=0/0\n"), Some((640, 360, 30.0)));
+        assert_eq!(live_info_of("avg_frame_rate=30/1\n"), None);
+        assert_eq!(live_info_of(""), None);
+    }
+
+    #[test]
+    fn the_processor_decodes_with_few_threads() {
+        let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
+        let t = |w, h, r| decode_threads(w, h, r);
+        assert_eq!(t(1920, 1080, 30.0), 2.min(cores));
+        assert_eq!(t(1920, 1080, 60.0), 2.min(cores));
+        assert_eq!(t(2560, 1440, 60.0), 3.min(cores));
+        assert_eq!(t(3840, 2160, 30.0), 4.min(cores));
+        assert_eq!(t(3840, 2160, 60.0), 6.min(cores));
+        // (never one a core, however big)
+        assert!(t(7680, 4320, 120.0) <= 6);
+        assert!(t(0, 0, 0.0) >= 1);
+    }
+
+    #[test]
+    fn the_older_player_is_told_its_threads() {
+        let cfg = LiveCfg { fps: 30.0, quality: 1.0, speed: 1.0, fit: "fill".into(), sound: false, volume: 0.5 };
+        let a: Vec<String> = live_args(std::path::Path::new("/nonexistent/video.mp4"), 640, 360, 30.0, false, &cfg, false).into_iter().map(|x| x.to_string_lossy().to_string()).collect();
+        let k = a.iter().position(|x| x == "-threads").expect("threads");
+        // (a file that can't be read: 4; and before the input, where it's the decoder's)
+        assert_eq!(a[k + 1], "4");
+        assert!(k < a.iter().position(|x| x == "-i").unwrap());
     }
 }

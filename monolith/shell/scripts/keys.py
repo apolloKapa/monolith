@@ -369,7 +369,9 @@ HYPR_KEY = {"Slash": "slash", "Comma": "comma", "Period": "period", "Minus": "mi
             "BracketLeft": "bracketleft", "BracketRight": "bracketright", "Page_Down": "Next", "Page_Up": "Prior",
             "Space": "SPACE", "Tab": "TAB", "WheelScrollDown": "mouse_down", "WheelScrollUp": "mouse_up",
             "WheelScrollLeft": "mouse_left", "WheelScrollRight": "mouse_right", "Semicolon": "semicolon",
-            "Apostrophe": "apostrophe", "Grave": "grave", "Backslash": "backslash"}
+            "Apostrophe": "apostrophe", "Grave": "grave", "Backslash": "backslash",
+            # (a mouse's other buttons (#85): the middle one, the two at its side)
+            "MouseMiddle": "mouse:274", "MouseBack": "mouse:275", "MouseForward": "mouse:276"}
 NIRI_KEY = {v.lower(): k for k, v in HYPR_KEY.items()}
 
 
@@ -395,7 +397,7 @@ def parse_key(text):
 def alone_ok(k):
     """A key that can be a shortcut by itself (F-keys, Print, media keys…): the Settings recorder
     has the same rule (prefs.rs alone_ok)."""
-    return k.startswith("XF86") or k in ("Print", "Pause", "Scroll_Lock", "Menu", "Help", "Cancel") or bool(re.fullmatch(r"F[0-9]+", k))
+    return k.startswith("XF86") or k in ("Print", "Pause", "Scroll_Lock", "Menu", "Help", "Cancel", "MouseBack", "MouseForward") or bool(re.fullmatch(r"F[0-9]+", k))
 
 
 def typing_key(pk):
@@ -412,6 +414,11 @@ def refused(pk):
     """Why a key can't be a shortcut, or None: one used for typing alone, or one Linux keeps."""
     if typing_key(pk):
         return TYPING % label(*pk)
+    if pk[1].startswith("Mouse"):
+        if DRIFT:
+            return "DriftWM can't have a mouse button as a shortcut"
+        if UMB and not any(m in pk[0] for m in ("Super", "Ctrl", "Alt")):
+            return "Umbriel takes a mouse button only with Super, Ctrl or Alt held"
     if {"Ctrl", "Alt"} <= set(pk[0]) and re.fullmatch(r"F([1-9]|1[0-2])", pk[1]):
         return "%s can't be a shortcut: Ctrl + Alt with F1 to F12 switches to a text console" % label(*pk)
     return None

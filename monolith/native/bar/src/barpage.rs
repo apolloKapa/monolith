@@ -16,7 +16,7 @@ pub const MODS: &[(&str, &str, &str)] = &[("cc", "Control center", "page_info"),
     ("tray", "Tray", "apps"), ("stats", "System stats", "memory"), ("notifications", "Notifications", "notifications"), ("network", "Network", "wifi"), ("sound", "Sound", "volume_up"),
     ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("gaming", "Game mode", "sports_esports"), ("power", "Power", "power_settings_new"),
     ("updates", "Monolith updates", "upgrade"), ("bluetooth", "Bluetooth", "bluetooth"), ("visualizer", "Visualizer", "graphic_eq"), ("nightlight", "Night light", "nightlight"),
-    ("awake", "Stay awake", "coffee"), ("osk", "Virtual keyboard", "keyboard_hide"), ("shuffle", "Shuffle wallpaper", "shuffle"), ("start", "Start menu", "grid_view"), ("taskbar", "Taskbar apps", "apps")];
+    ("awake", "Stay awake", "coffee"), ("osk", "Virtual keyboard", "keyboard_hide"), ("convert", "Convert", "swap_horiz"), ("download", "Download", "download"), ("shuffle", "Shuffle wallpaper", "shuffle"), ("start", "Start menu", "grid_view"), ("taskbar", "Taskbar apps", "apps")];
 
 const ZONES: [&str; 8] = ["outLeft", "left", "leftMid", "center", "midRight", "right", "outRight", "free"];
 

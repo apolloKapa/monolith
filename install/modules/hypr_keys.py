@@ -21,7 +21,8 @@ KEYS = {"Slash": "slash", "Comma": "comma", "Period": "period", "Minus": "minus"
         "Escape": "Escape", "Space": "SPACE", "Tab": "TAB", "Delete": "Delete",
         "Semicolon": "semicolon", "Apostrophe": "apostrophe", "Grave": "grave", "Backslash": "backslash",
         "WheelScrollDown": "mouse_down", "WheelScrollUp": "mouse_up",
-        "WheelScrollLeft": "mouse_left", "WheelScrollRight": "mouse_right"}
+        "WheelScrollLeft": "mouse_left", "WheelScrollRight": "mouse_right",
+        "MouseMiddle": "mouse:274", "MouseBack": "mouse:275", "MouseForward": "mouse:276"}
 MODS = {"Mod": "SUPER", "Super": "SUPER", "Ctrl": "CTRL", "Control": "CTRL", "Shift": "SHIFT", "Alt": "ALT"}
 
 

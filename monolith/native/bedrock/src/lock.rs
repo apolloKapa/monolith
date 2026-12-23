@@ -78,6 +78,8 @@ pub struct Extras<B: Backend + 'static> {
     /// the mouse buttons held, by device: the same button held on two mice is one press for
     /// the apps and grabs, let go when the last lets go of it (#731)
     pub buttons_held: std::collections::HashSet<(String, u32)>,
+    /// buttons down that ran a shortcut: their release isn't the app's
+    pub buttons_taken: std::collections::HashSet<u32>,
     /// the keys each keyboard holds (by device and key code), as buttons_held (#713)
     pub keys_held: std::collections::HashSet<(String, u32)>,
     /// touchscreens' and pens' own screens (by device), from udev (#80)
@@ -118,6 +120,7 @@ impl<B: Backend + 'static> Extras<B> {
             pointer_away: false,
             pointer_timer: false,
             buttons_held: Default::default(),
+            buttons_taken: Default::default(),
             keys_held: Default::default(),
             device_screens: Default::default(),
             pen_at: Default::default(),

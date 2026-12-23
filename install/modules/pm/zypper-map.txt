@@ -94,6 +94,7 @@ niri                      niri
 xwayland-satellite        xwayland-satellite
 xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
 hyprland                  hyprland
+hyprland-dev              hyprland-devel gcc-c++ make pkgconf-pkg-config   # Desktop mode's title bars are built on the PC (hyprbars.sh)
 xdg-desktop-portal-hyprland xdg-desktop-portal-hyprland
 mangowm                   src:mango            # built with openSUSE's wlroots 0.20 (wmsrc.sh)
 driftwm                   src:driftwm          # not packaged: built from its source (wmsrc.sh)
@@ -169,3 +170,8 @@ libxkbcommon              libxkbcommon0
 libdrm                    libdrm2
 wayland                   libwayland-server0
 xorg-xwayland             xwayland
+
+# --- video decoding on the graphics card (deps.sh: video_decode_packages; by the cards lspci finds) ---
+# (openSUSE's Mesa decodes VP9 and AV1 only, no H.264 or HEVC: those come from Packman)
+libva-mesa-driver         Mesa-libva
+intel-media-driver        intel-media-driver

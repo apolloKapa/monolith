@@ -52,6 +52,9 @@ fn hypr_or_bedrock(_: &Value) -> bool { crate::hypr::here() || crate::umbriel::b
 /// a window border is one colour here (niri and Hyprland can fade it into another)
 fn one_colour(_: &Value) -> bool { !crate::hypr::here() && !crate::niri_here() }
 
+/// DriftWM takes no mouse button as a shortcut
+fn not_drift(_: &Value) -> bool { !crate::drift::here() }
+
 /// sway has no opacity of its own for windows not focused
 fn not_sway(_: &Value) -> bool { !crate::sway::here() }
 
@@ -274,6 +277,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Input", key: "niri-flag:input/mouse|natural-scroll", def: Lit::B(false), icon: "swap_vert", title: "Natural scrolling (mouse)", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
     // (the pointer going away by itself: Monolith's own two settings, given to the compositor as
     // they change, main.rs: Hyprland's cursor:inactive_timeout, niri's hide-after-inactive-ms)
+    Row { page: "Input", key: "", def: Lit::Null, icon: "mouse", title: "Mouse buttons as shortcuts", desc: "The buttons at your mouse's side open an app, close a window or do any other shortcut", ctl: Ctl::Button { label: "Open", act: "go:keybinds" }, show: Show::When(not_drift) },
     Row { page: "Input", key: "input.hidePointer", def: Lit::B(false), icon: "visibility_off", title: "Hide the pointer when it's still", desc: "It goes away after a moment without moving and comes back as soon as the mouse moves", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Input", key: "input.hidePointerAfter", def: Lit::N(3.0), icon: "timer", title: "Hide after", desc: "How long the pointer stays still before it goes", ctl: Ctl::Number { from: 0.5, to: 60.0, step: 0.5, scale: 1.0, unit: "s", zero: "" }, show: Show::Is("input.hidePointer", Lit::B(false), Lit::B(true)) },
     // (Umbriel alone binds a modifier by itself: a tap of Super opens the launcher there, as
@@ -2825,6 +2829,15 @@ impl Prefs {
         Some(self.record_key(i, Some(n), mods))
     }
 
+    /// one of the mouse's other buttons pressed while keys are recorded: a shortcut's too (#85). The two
+    /// at its side by themselves, the middle one with Super, Ctrl or Alt
+    pub fn record_button(&mut self, code: u32, mods: [bool; 4]) -> Option<Do> {
+        let i = self.recording?;
+        let n = match code { 0x112 => "MouseMiddle", 0x113 | 0x116 => "MouseBack", 0x114 | 0x115 => "MouseForward", _ => return None };
+        if self.rows.get(i).is_none_or(|r| r.key == "pad-add") || n == "MouseMiddle" && !(mods[0] || mods[1] || mods[2]) { return None; }
+        Some(self.record_key(i, Some(n), mods))
+    }
+
     /// no longer recording; a new one picked but given no keys goes
     fn rec_stop(&mut self) {
         let new = self.recording.take().and_then(|i| self.rows.get(i)).is_some_and(|r| r.key == "bind-add");
@@ -4408,7 +4421,7 @@ fn rec_key(name: Option<&str>, mods: [bool; 4]) -> RecKey {
 /// a key that can be a shortcut by itself: F-keys, Print, Pause, media and other special keys
 /// (scripts/keys.py has the same rule)
 fn alone_ok(k: &str) -> bool {
-    k.starts_with("XF86") || matches!(k, "Print" | "Pause" | "Scroll_Lock" | "Menu" | "Help" | "Cancel")
+    k.starts_with("XF86") || matches!(k, "Print" | "Pause" | "Scroll_Lock" | "Menu" | "Help" | "Cancel" | "MouseBack" | "MouseForward")
         || k.strip_prefix('F').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
@@ -6129,7 +6142,10 @@ mod bedrock_anim_roundtrip {
         unsafe { std::env::set_var("BEDROCK_SOCKET", "/nonexistent"); }
         let row = CUSTOM.iter().find(|r| r.key == "anim:preset").unwrap();
         let niri = niri_read(&niri_specs(&[row]));
-        assert_eq!(value(&Value::Null, &niri, row), Value::String("snappy".into()), "{niri:?}");
+        let got = value(&Value::Null, &niri, row);
+        // (Bedrock's name taken back before anything can fail: the other tests aren't on Bedrock)
+        unsafe { std::env::remove_var("BEDROCK_SOCKET"); }
+        assert_eq!(got, Value::String("snappy".into()), "{niri:?}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
@@ -6183,6 +6199,9 @@ mod key_record_tests {
         assert_eq!(rec_key(Some("XF86AudioMute"), [false; 4]), RecKey::Keys("XF86AudioMute".into()));
         assert_eq!(rec_key(Some("F12"), [false; 4]), RecKey::Keys("F12".into()));
         assert_eq!(rec_key(Some("Find"), [false; 4]), RecKey::Bare("Find".into()));
+        // (#85: the buttons at a mouse's side, by themselves too)
+        assert_eq!(rec_key(Some("MouseBack"), [false; 4]), RecKey::Keys("MouseBack".into()));
+        assert_eq!(crate::keyspage::nice("MouseBack"), crate::keyspage::nice("mouse:275"));
     }
 
     #[test]
@@ -6226,6 +6245,11 @@ mod key_record_tests {
         assert!(st.rec_focus_lost());
         assert_eq!(st.recording, None);
         assert!(st.bind_msg.as_ref().is_some_and(|m| m.0 == 1));
+        // (#85: a mouse's side button is a key; the left one never, the middle one not by itself)
+        st.record_new("bind-add");
+        assert!(st.record_button(0x110, [false; 4]).is_none() && st.record_button(0x112, [false; 4]).is_none());
+        match st.record_button(0x113, [false; 4]) { Some(Do::Write("bind-add", v)) => assert_eq!(v["keys"], "MouseBack"), _ => panic!("no write") }
+        assert!(st.record_button(0x113, [false; 4]).is_none());
         // (and Space typed afterwards isn't a shortcut's keys)
         assert!(matches!(st.record(57, Keysym::space, [false; 4]), Do::Nothing));
         assert!(!st.rec_focus_lost());

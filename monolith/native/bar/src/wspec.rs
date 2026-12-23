@@ -293,7 +293,9 @@ fn options_raw(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     if t == "clock" || (t == "media" && id == "controls") { v.extend([col("mainColor", "Main colour"), col("accentColor", "Accent colour")]); }
     if matches!(t, "cpu" | "ram" | "temp" | "disk" | "battery") && id == "circle" { v.extend([tg("sineWave", "Wavy ring", true), sl("lineThickness", "Line thickness", 8.0, 3.0, 16.0, 1.0)]); }
     if t == "media" && id == "simpleLyrics" { v.push(dd("lyricsStyle", "How lines come in", "scroll", &[("scroll", "Scroll"), ("pop", "Pop"), ("slide", "Slide"), ("words", "Word by word"), ("typewriter", "Typed"), ("mask", "Mask")])); }
-    let masked = t == "media" && id == "simpleLyrics" && opts["lyricsStyle"].as_str() == Some("mask");
+    // (karaoke's own two lines unless Mask is picked: one of Simple lyrics' other ways, left from before, counts as those)
+    if t == "media" && id == "karaoke" { v.push(dd("lyricsStyle", "How lines come in", "karaoke", &[("karaoke", "Karaoke"), ("mask", "Mask")])); }
+    let masked = t == "media" && crate::lyrmask::picked(id, opts);
     // (a translation under each line: where the words go is said right under its switch)
     if masked {
         let note = if crate::lyrtrans::local(&crate::settings::current()) { "Into (by Ollama, on this PC)" } else { "Into (the words go to Google's translator)" };
@@ -302,7 +304,7 @@ fn options_raw(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
             tg("lyricsVignette", "Soft shade behind the words", false)]);
     }
     if t == "media" && matches!(id, "lyrics" | "simpleLyrics" | "karaoke") {
-        if id != "karaoke" { v.push(sl("lyricsLines", "Lines before and after", if id == "lyrics" { 2.0 } else { 1.0 }, 0.0, 4.0, 1.0)); }
+        if id != "karaoke" || masked { v.push(sl("lyricsLines", "Lines before and after", if id == "lyrics" { 2.0 } else { 1.0 }, 0.0, 4.0, 1.0)); }
         v.extend([ch("lyricsAlignment", "Alignment", if id == "karaoke" || masked { "center" } else { "left" }, &[("left", "Left"), ("center", "Centre"), ("right", "Right")]),
             tg("showNoLyrics", "Say when there are no lyrics", true),
             col("lyricsColor", "Lyrics colour"), col("lyricsSungColor", "Colour of the line being sung"),
@@ -525,6 +527,16 @@ mod spec_test {
         assert!(w / h >= 1.59 && h <= 260.0, "{w} {h}");
         assert_eq!(turned_box(100.0, 40.0, 90.0).0.round(), 40.0);
         assert_eq!(norm_angle(-90.0), 270.0);
+    }
+
+    #[test]
+    fn karaoke_can_have_the_mask_too() {
+        // (#87: its lines as the Simple lyrics widget's Mask has them; karaoke itself unless it's picked)
+        let keys = |o: &Value| options_for("media", "karaoke", o).into_iter().map(|x| x.key).collect::<Vec<_>>();
+        let (plain, mask) = (serde_json::json!({}), serde_json::json!({ "lyricsStyle": "mask" }));
+        assert!(keys(&plain).iter().any(|k| k == "lyricsStyle") && !keys(&plain).iter().any(|k| k == "lyricsLines"));
+        assert!(keys(&mask).iter().any(|k| k == "lyricsLines"));
+        assert!(!crate::lyrmask::picked("karaoke", &plain) && crate::lyrmask::picked("karaoke", &mask) && !crate::lyrmask::picked("vinyl", &mask));
     }
 
     #[test]

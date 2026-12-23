@@ -161,7 +161,7 @@ def translate(path, monolith, mode, mine=None, kept=None, whole=True):
                 shell = True
         else:
             got = action(name, args)
-        if not got or "Wheel" in key:
+        if not got or "Wheel" in key or "Mouse" in key:
             continue
         parts = key.split("+")
         # (niri's "Mod" is Super, as Settings shows it: written "mod" it became Alt with your

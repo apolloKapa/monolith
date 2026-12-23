@@ -19,7 +19,8 @@ if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ]; then
     # (a folder of yours, not a link someone left there to one)
     if [ ! -d "$XDG_RUNTIME_DIR" ] || [ -L "$XDG_RUNTIME_DIR" ] || [ ! -O "$XDG_RUNTIME_DIR" ]; then
         echo "$XDG_RUNTIME_DIR isn't yours: can't start Bedrock" >&2
-        exit 1
+        # (not 1: SDDM brings no login screen back after that code)
+        exit 2
     fi
     chmod 700 "$XDG_RUNTIME_DIR"
     export XDG_RUNTIME_DIR
@@ -27,19 +28,56 @@ fi
 # (its log kept: ~/.local/state/bedrock/bedrock.log, the one before as bedrock.old.log)
 logs="${XDG_STATE_HOME:-$HOME/.local/state}/bedrock"
 # (from a text console: the console kept as fd 3, for Bedrock's last words if it stops with an
-# error; else the console just came back, nothing said, its reason in the log)
+# error; else the console just came back, nothing said, its reason in the log.
+# From a login screen: the session has a text screen of its own (its input), which is what's shown
+# once Bedrock is gone. Its last words go there and stay some seconds; before, the login screen
+# came straight back and nobody knew why)
 console=
+held=
 if [ -t 2 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
     exec 3>&2
     console=1
+elif [ -t 0 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+    # (written through the input itself, which the login screen opened for both ways: by its
+    # name it's still root's at this point, SDDM hands it over a moment later)
+    if (: >&0) 2>/dev/null; then
+        exec 3>&0
+        console=1
+        held=1
+    fi
 fi
 tell() {
     [ "$1" = 0 ] || [ -z "$console" ] && return 0
+    # (a login screen's session: only when it stopped with an error, not when it was told to end,
+    # or the wait would hold up every logout and shutdown)
+    if [ -n "$held" ]; then case "$1" in 1 | 101 | 132 | 134 | 139) ;; *) return 0 ;; esac; fi
     esc=$(printf '\033')
     {
+        [ -z "$held" ] || printf '\033[2J\033[H\n'
         echo "Bedrock stopped (code $1). The end of its log, $logs/bedrock.log:"
         tail -n 15 "$logs/bedrock.log" 2>/dev/null | sed "s/${esc}\[[0-9;]*m//g"
+        [ -z "$held" ] || printf '\nBack to the login screen in 20 seconds. Your other desktops are there too.\n'
     } >&3
+    [ -n "$held" ] || return 0
+    # (a login screen puts this screen in picture mode, where text doesn't show, and SDDM does it a
+    # moment after the session starts: after these lines, when Bedrock stopped at once. Put back to
+    # text over and over while it waits. Linux's consoles; allowed, as it's this session's terminal)
+    if [ "$(uname -s)" = Linux ] && command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import fcntl, time
+for _ in range(40):
+    try: fcntl.ioctl(0, 0x4B3A, 0)
+    except OSError: pass
+    time.sleep(0.5)' 2>/dev/null || sleep 20
+    else
+        sleep 20
+    fi
+}
+# its last words, then the end. From a login screen never with code 1: SDDM takes that for a wrong
+# password, brings no login screen back, and the screen stays black till a restart
+leave() {
+    tell "$1"
+    if [ "$1" = 1 ] && { [ -z "$console" ] || [ -n "$held" ]; }; then exit 2; fi
+    exit "$1"
 }
 if mkdir -p "$logs" 2>/dev/null; then
     [ -f "$logs/bedrock.log" ] && mv -f "$logs/bedrock.log" "$logs/bedrock.old.log"
@@ -49,12 +87,46 @@ fi
 # (your cursor, as in Umbriel's config)
 export XCURSOR_THEME="${XCURSOR_THEME:-Breeze_Light}" XCURSOR_SIZE="${XCURSOR_SIZE:-22}"
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Bedrock XDG_SESSION_DESKTOP=Bedrock
+# Bedrock, waited for (a signal to end the session is passed on, and Bedrock waited for again).
+# Stopped with an error within seconds of starting: once more as it is (the screen or the seat not
+# let go of yet by what ran before), and if that stops the same way, once more in safe mode, drawn
+# by the processor (a graphics driver that fails, most of all). Slower, but a desktop that says what
+# went wrong; before, the login screen just came back with nothing said. Not when it ran for a
+# while, nor when it was told to stop or ended by itself.
+once() {
+    t0=$(date +%s)
+    # (its input stays the login's own: a command sent to wait behind gets /dev/null otherwise)
+    exec 4<&0
+    "$@" 3>&- <&4 4<&- &
+    pid=$!
+    trap 'kill -TERM "$pid" 2>/dev/null' HUP TERM INT
+    wait "$pid"; code=$?
+    while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
+}
+# did it stop with an error (its own, a panic, a crash) within seconds of starting?
+at_once() {
+    case "$code" in 1 | 101 | 132 | 134 | 139) ;; *) return 1 ;; esac
+    [ $(($(date +%s) - t0)) -lt 8 ]
+}
+run_bedrock() {
+    once "$@"
+    at_once && [ -z "${BEDROCK_SAFE:-}" ] && [ -z "${BEDROCK_NO_SAFE_MODE:-}" ] || return 0
+    echo "== Bedrock stopped at once (code $code): once more"
+    sleep 1
+    once "$@"
+    at_once || return 0
+    esc=$(printf '\033')
+    # (its last words: the line it said itself, an error's, or what follows "panicked at")
+    BEDROCK_SAFE_WHY=$(sed "s/${esc}\[[0-9;]*m//g" "$logs/bedrock.log" 2>/dev/null \
+        | awk '/panicked at/ { if ((getline n) > 0) last = n; next } / ERROR |^bedrock: / { last = $0 } END { print last }' \
+        | sed 's/^[0-9TZ:.-]* *//; s/^ *ERROR *//; s/^bedrock[a-z:]*: *//' | cut -c1-220)
+    echo "== Bedrock stopped at once again (code $code): once more in safe mode, drawn by the processor"
+    export BEDROCK_SAFE=1 BEDROCK_SAFE_WHY LIBGL_ALWAYS_SOFTWARE=1 GBM_ALWAYS_SOFTWARE=1
+    once "$@"
+}
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-    [ -n "$console" ] || exec dbus-run-session -- "$HOME/.local/bin/bedrock" "$@"
-    dbus-run-session -- "$HOME/.local/bin/bedrock" "$@" 3>&-
-    code=$?
-    tell "$code"
-    exit "$code"
+    run_bedrock dbus-run-session -- "$HOME/.local/bin/bedrock" "$@"
+    leave "$code"
 fi
 # (systemd: the session's end told to the user manager, as Plasma and GNOME do through
 # graphical-session.target. The screen-sharing portals are its services and outlive a logout
@@ -70,18 +142,9 @@ if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
                 XDG_SESSION_TYPE BEDROCK_SOCKET ELECTRON_OZONE_PLATFORM_HINT XCURSOR_THEME XCURSOR_SIZE >/dev/null 2>&1
         fi
     }
-    "$HOME/.local/bin/bedrock" "$@" 3>&- &
-    pid=$!
-    # (a signal to end the session: passed on, and Bedrock waited for again before the tidy-up)
-    trap 'kill -TERM "$pid" 2>/dev/null' HUP TERM INT
-    wait "$pid"; code=$?
-    while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
+    run_bedrock "$HOME/.local/bin/bedrock" "$@"
     bye
-    tell "$code"
-    exit "$code"
+    leave "$code"
 fi
-[ -n "$console" ] || exec "$HOME/.local/bin/bedrock" "$@"
-"$HOME/.local/bin/bedrock" "$@" 3>&-
-code=$?
-tell "$code"
-exit "$code"
+run_bedrock "$HOME/.local/bin/bedrock" "$@"
+leave "$code"

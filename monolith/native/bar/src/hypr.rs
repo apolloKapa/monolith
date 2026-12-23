@@ -65,6 +65,10 @@ pub fn lean(on: bool) {
     if !here() { return; }
     std::thread::spawn(move || {
         if on {
+            if crate::hyprdesk::conf::here() {
+                let _ = ask("[[BATCH]]keyword animations:enabled false;keyword decoration:blur:enabled false;keyword decoration:shadow:enabled false;keyword decoration:dim_inactive false;keyword decoration:active_opacity 1.0;keyword decoration:inactive_opacity 1.0;keyword decoration:fullscreen_opacity 1.0");
+                return;
+            }
             let _ = ask("eval hl.config({ animations = { enabled = false }, decoration = { blur = { enabled = false }, shadow = { enabled = false }, dim_inactive = false, active_opacity = 1.0, inactive_opacity = 1.0, fullscreen_opacity = 1.0 } })");
         } else {
             let _ = ask("reload");
@@ -105,6 +109,8 @@ pub fn focused_pid() -> Option<u64> {
 pub fn menu_rules() {
     if !here() { return; }
     std::thread::spawn(|| {
+        // (the older config: the one rule for all of the shell's)
+        if crate::hyprdesk::conf::here() { let _ = ask(&crate::hyprdesk::conf::layer_no_anim("^monolith-.*$")); return; }
         let _ = ask("eval hl.layer_rule({ name = \"monolith-morph\", match = { namespace = \"^monolith-native-morph$\" }, no_anim = true })");
         // (the bar too: it comes and goes its own way, and Hyprland gliding its surface from the top
         // to the bottom when Desktop mode is switched showed a second taskbar on its way down, its shadow after it)
@@ -281,6 +287,12 @@ pub fn listen(tx: Sender<Value>) {
                 let ev = line.split(">>").next().unwrap_or("");
                 // (a config reload forgets what Desktop mode sent at runtime: said, to send it again)
                 if ev == "openwindow" { opened.store(true, Ordering::Relaxed); }
+                // (Desktop mode with the older config, which has no Lua of its own to do these)
+                if matches!(ev, "openwindow" | "minimized" | "activespecial") {
+                    let rest = line.split_once(">>").map_or("", |x| x.1);
+                    let a = rest.split(',').next().unwrap_or("");
+                    let _ = tx.send(json!({ "HyprDeskEvent": { "what": ev, "addr": format!("0x{a}"), "arg": rest } }));
+                }
                 if ev == "configreloaded" { let _ = tx.send(json!({ "HyprConfigReloaded": {} })); }
                 if ev == "activelayout" || ev == "configreloaded" { if let Some(e) = layouts_event() { let _ = tx.send(e); } }
                 if matches!(ev, "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindow" | "activewindowv2" | "openwindow"

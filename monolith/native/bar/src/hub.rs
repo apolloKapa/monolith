@@ -24,6 +24,8 @@ pub struct Data {
     pub mic_muted: bool,
     /// the power profile (the power profile daemon, over D-Bus), the keyboard layout's name
     pub profile: String,
+    /// the power modes this PC has (empty: not told, so all of them)
+    pub profiles: Vec<String>,
     pub layout: String,
 }
 
@@ -80,6 +82,7 @@ fn read() -> Data {
     let adapter = std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false);
     d.bluetooth = if !adapter { None } else { run("bluetoothctl", &["show"]) }.filter(|s| s.contains("Powered:")).map(|s| s.contains("Powered: yes"));
     // (last: the ones above can take a second each, and this one's picked right here)
+    d.profiles = profiles_here();
     d.profile = profile_read();
     d
 }
@@ -161,6 +164,40 @@ pub fn profile_get() -> String {
         }
     }
     run("powerprofilesctl", &["get"]).unwrap_or_default()
+}
+
+/// every power mode there can be, in the order they're shown
+pub const PROFILES: [&str; 3] = ["power-saver", "balanced", "performance"];
+
+/// the modes this PC's daemon offers (empty: it can't be told). Performance is there only when the
+/// processor's driver or the firmware has it: asked for anyway it was refused, and the menu flipped
+/// back to the mode before
+pub fn profiles_here() -> Vec<String> {
+    if let Some(conn) = crate::bus::system() {
+        for (name, path) in PPD {
+            let Some(p) = ppd_props(&conn, name, path) else { continue };
+            let Ok(iface) = zbus::names::InterfaceName::try_from(name) else { continue };
+            let Ok(v) = p.get(iface, "Profiles") else { continue };
+            let Ok(l) = Vec::<std::collections::HashMap<String, zbus::zvariant::OwnedValue>>::try_from(v) else { continue };
+            let l: Vec<String> = l.into_iter().filter_map(|mut m| String::try_from(m.remove("Profile")?).ok()).collect();
+            if !l.is_empty() { return l; }
+        }
+    }
+    run("powerprofilesctl", &["list"]).map(|t| profiles_listed(&t)).unwrap_or_default()
+}
+
+/// the modes in what `powerprofilesctl list` prints ("* balanced:", their details further in)
+fn profiles_listed(text: &str) -> Vec<String> {
+    text.lines().filter_map(|l| l.trim().trim_start_matches("* ").strip_suffix(':')).filter(|n| PROFILES.contains(n)).map(String::from).collect()
+}
+
+/// can `profile` be picked here? (`here`: what the PC has; empty, everything)
+pub fn profile_has(here: &[String], profile: &str) -> bool { here.is_empty() || here.iter().any(|p| p == profile) }
+
+/// the mode after `now` among those the PC has
+pub fn profile_next(here: &[String], now: &str) -> &'static str {
+    let at = PROFILES.iter().position(|p| *p == now).map_or(0, |i| i + 1);
+    (0..3).map(|k| PROFILES[(at + k) % 3]).find(|p| profile_has(here, p)).unwrap_or("balanced")
 }
 
 /// the profile last asked for and which asking it was, while it's on its way (None: it's in)
@@ -266,6 +303,21 @@ mod tests {
         put(0, None);
     }
 
+
+    /// a PC without Performance: never offered, never the next one
+    #[test]
+    fn only_the_modes_the_pc_has() {
+        let two = super::profiles_listed("* balanced:\n    CpuDriver:\tplaceholder\n\n  power-saver:\n    CpuDriver:\tplaceholder\n    Degraded:   no\n");
+        assert_eq!(two, ["balanced", "power-saver"]);
+        assert!(!super::profile_has(&two, "performance") && super::profile_has(&two, "balanced") && super::profile_has(&[], "performance"));
+        assert_eq!((super::profile_next(&two, "power-saver"), super::profile_next(&two, "balanced")), ("balanced", "power-saver"));
+        assert_eq!((super::profile_next(&[], "balanced"), super::profile_next(&[], "performance")), ("performance", "power-saver"));
+        // (one on the bus says the same as the command)
+        if let Some(l) = super::run("powerprofilesctl", &["list"]) {
+            let (mut a, mut b) = (super::profiles_here(), super::profiles_listed(&l));
+            a.sort(); b.sort(); assert_eq!(a, b);
+        }
+    }
 
     /// the D-Bus reading agrees with powerprofilesctl (where there's a daemon)
     #[test]

@@ -11,7 +11,11 @@ for t in git pkg-config make; do
     command -v "$t" >/dev/null || { echo "This needs $t (install it, then run this again)."; exit 1; }
 done
 command -v g++ >/dev/null || command -v clang++ >/dev/null || { echo "This needs a C++ compiler (g++)."; exit 1; }
-pkg-config --exists hyprland || { echo "Hyprland's headers aren't installed (they come with the hyprland package on Arch and Gentoo)."; exit 1; }
+pkg-config --exists hyprland || {
+    if command -v apt-get >/dev/null; then echo "Hyprland's headers aren't installed. Install them, then run this again: sudo apt install hyprland-dev g++ make pkg-config libgles-dev libpango1.0-dev"
+    else echo "Hyprland's headers aren't installed (they come with the hyprland package on Arch and Gentoo)."; fi
+    exit 1
+}
 
 # the running Hyprland (the plugin must be built for exactly this one)
 commit=$(hyprctl version -j 2>/dev/null | sed -n 's/.*"commit": *"\([0-9a-f]*\)".*/\1/p' | head -1)
@@ -59,6 +63,33 @@ for p in lua5.4 lua-5.4 lua54 lua; do
 done
 [ -z "$luainc" ] && for d in /usr/include/lua5.4 /usr/include/lua54 /usr/include/lua; do [ -f "$d/lua.h" ] && luainc=$d && break; done
 [ -n "$luainc" ] && export CPATH="$luainc${CPATH:+:$CPATH}"
+# The libraries Hyprland was built against, by its own headers. Debian's have moved on since (its
+# Hyprland 0.55.2 was built with hyprutils 0.13.1, its hyprutils headers are 0.14.4): the plugin
+# either didn't build, or was laid out for another library than the Hyprland that loads it. Where
+# they differ, that library's own headers of that version, just for this build
+hdr=""
+for d in $(pkg-config --cflags-only-I hyprland 2>/dev/null | sed 's/-I//g'); do
+    case "$d" in */hyprland/src) [ -f "$d/version.h" ] && hdr="$d/version.h" && break ;; esac
+done
+hinc=""
+for l in hyprutils hyprlang hyprcursor hyprgraphics aquamarine; do
+    [ -n "$hdr" ] || break
+    was=$(sed -n "s/^#define $(echo "$l" | tr a-z A-Z)_VERSION  *\"\([0-9][0-9.]*\)\".*/\1/p" "$hdr" | head -1)
+    now=$(pkg-config --modversion "$l" 2>/dev/null || true)
+    if [ -z "$was" ] || [ -z "$now" ] || [ "$was" = "$now" ]; then continue; fi
+    inc="${src%/*}/$l-$was"
+    if [ ! -d "$inc/include" ]; then
+        rm -rf "$inc"
+        git -c advice.detachedHead=false clone -q --depth 1 -b "v$was" "https://github.com/hyprwm/$l.git" "$inc" 2>/dev/null || rm -rf "$inc"
+    fi
+    if [ -d "$inc/include" ]; then
+        echo "With $l $was's headers, as Hyprland was built ($now is installed)"
+        hinc="$inc/include${hinc:+:$hinc}"
+    else
+        echo "(Hyprland was built with $l $was, $now is installed, and that version's headers couldn't be fetched)"
+    fi
+done
+[ -n "$hinc" ] && export CPATH="$hinc${CPATH:+:$CPATH}"
 make -C "$src/hyprbars" clean >/dev/null 2>&1 || true
 make -C "$src/hyprbars"
 mkdir -p "$dest"
@@ -68,10 +99,6 @@ mv -f "$dest/hyprbars.so.new" "$dest/hyprbars.so"
 printf '%s\n' "${commit:-$(pkg-config --modversion hyprland)}" > "$dest/hyprbars.for"
 # what Hyprland's headers said it was built against (Hyprland built again against newer libraries,
 # from the same source, takes no plugin made before: Monolith asks for a new build then)
-hdr=""
-for d in $(pkg-config --cflags-only-I hyprland 2>/dev/null | sed 's/-I//g'); do
-    case "$d" in */hyprland/src) [ -f "$d/version.h" ] && hdr="$d/version.h" && break ;; esac
-done
 if [ -n "$hdr" ]; then { printf '%s\n' "$hdr"; grep '_VERSION ' "$hdr"; } > "$dest/hyprbars.abi"; else rm -f "$dest/hyprbars.abi"; fi
 # (a Hyprland that has refused the old build keeps it in memory and refuses every later one too,
 # until it starts anew: Monolith doesn't ask it again meanwhile)
