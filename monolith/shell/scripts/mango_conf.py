@@ -277,10 +277,11 @@ def others_off(names):
     set besides the picture and the place (vrr, hdr…) is given back, by screen, to be kept."""
     extra = {}
     for root, _, files in os.walk(DIR):
-        if os.path.realpath(root).startswith(os.path.realpath(MINE)):
-            continue
+        # (Monolith's folder: only my-keys.conf is yours there. It's read last, so a screen's rule
+        # in it won over Settings each time the config was read again, and lost at login)
+        mine = os.path.realpath(root).startswith(os.path.realpath(MINE))
         for fn in files:
-            if not fn.endswith(".conf"):
+            if not fn.endswith(".conf") or (mine and (fn != "my-keys.conf" or os.path.realpath(root) != os.path.realpath(MINE))):
                 continue
             p = os.path.join(root, fn)
             ls, changed = lines_of(p), False

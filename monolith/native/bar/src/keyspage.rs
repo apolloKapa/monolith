@@ -166,7 +166,7 @@ pub fn rows() -> Vec<&'static Row> {
     let whole = want.is_empty() && q.is_empty();
     if whole {
         let all = ALL_APPS.load(Ordering::Relaxed);
-        out.push(row("bind-cmd", "add", "Add a shortcut", "Pick what it does, then press its keys", Ctl::FieldBtn { placeholder: "An app, an action or a command", label: if all { "Fewer" } else { "All apps" }, icon: "apps" }));
+        out.push(row("bind-cmd", "add", "Add a shortcut", "Pick what it does, then press its keys, or a button at your mouse's side", Ctl::FieldBtn { placeholder: "An app, an action or a command", label: if all { "Fewer" } else { "All apps" }, icon: "apps" }));
         out.push(row("", "", "", "", Ctl::Custom("bind:apps")));
         out.push(row("bind-mono", "dashboard", "Or one of Monolith's", "Its menus, screenshots, sound, zoom, power…", Ctl::Choice(menu_opts(&r.groups, false))));
         out.push(row("bind-win", "select_window", "Or a window action", "Close, fullscreen, float, workspaces, screens…", Ctl::Choice(menu_opts(&r.groups, true))));
@@ -225,7 +225,7 @@ pub fn nice(key: &str) -> String {
         "return" => "Enter", "backspace" => "Backspace", "escape" => "Esc", "delete" => "Delete", "space" => "Space", "tab" => "Tab", "iso_left_tab" => "Tab", "print" => "Print",
         "left" => "←", "right" => "→", "up" => "↑", "down" => "↓", "page_up" | "prior" => "Page Up", "page_down" | "next" => "Page Down",
         "wheelscrollup" | "mouse_up" => "Scroll up", "wheelscrolldown" | "mouse_down" => "Scroll down", "wheelscrollleft" | "mouse_left" => "Scroll left", "wheelscrollright" | "mouse_right" => "Scroll right",
-        "mouse:272" => "Left click", "mouse:273" => "Right click", "mouse:274" => "Middle click",
+        "mouse:272" => "Left click", "mouse:273" => "Right click", "mouse:274" | "mousemiddle" => "Middle click", "mouse:275" | "mouseback" => "Mouse back", "mouse:276" | "mouseforward" => "Mouse forward",
         "xf86audioraisevolume" => "Volume up", "xf86audiolowervolume" => "Volume down", "xf86audiomute" => "Mute", "xf86audiomicmute" => "Mic mute",
         "xf86audioplay" => "Play", "xf86audiopause" => "Pause (media)", "xf86audionext" => "Next track", "xf86audioprev" => "Previous track", "xf86audiostop" => "Stop",
         "xf86monbrightnessup" => "Brightness up", "xf86monbrightnessdown" => "Brightness down", "xf86poweroff" => "Power", "xf86calculator" => "Calculator",

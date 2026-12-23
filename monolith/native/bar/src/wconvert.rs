@@ -99,6 +99,12 @@ static ROWS: Mutex<Vec<(String, Vec<u64>)>> = Mutex::new(Vec::new());
 /// the page of its jobs each widget shows (none: the first)
 static PAGE: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
 /// asks the Convert widgets to be drawn again (a job moved on, from its thread)
+/// the Convert and Download menus' lists: theirs, apart from every widget's
+pub const MENU: &str = "@menu.convert";
+pub const MENU_DOWN: &str = "@menu.download";
+/// a menu's settings (its format, its quality): where they're kept
+pub fn menu_key(tab: usize) -> &'static str { if tab == 10 { "tools.download" } else { "tools.convert" } }
+
 pub static REDRAW: OnceLock<calloop::channel::Sender<()>> = OnceLock::new();
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -751,6 +757,11 @@ pub(crate) fn head_buttons(p: &mut Painter, pm: &mut PixmapMut, btns: &[(&str, u
 /// the widget (`w` × `h` px, `s` px to the logical px); its buttons' boxes (logical)
 pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, widget: &str) -> Buttons {
     plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
+    inside(p, pm, w, h, s, n, widget)
+}
+
+/// what's on it, without its card: the same in the Convert menu, which the bar's module opens (#86)
+pub fn inside(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, widget: &str) -> Buttons {
     let (text, subc, accent, on) = (p.colors.text, sub(p), p.colors.accent, p.colors.ink);
     let (lw, lh) = (w / s, h / s);
     let pad = 14.0;

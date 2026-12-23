@@ -186,6 +186,11 @@ fn chips_high(p: &mut Painter, names: &[String], x0: f32, right: f32, s: f32) ->
 /// the widget (`w` × `h` px, `s` px to the logical px); its buttons' boxes (logical)
 pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, widget: &str) -> Buttons {
     plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
+    inside(p, pm, w, h, s, n, widget)
+}
+
+/// what's on it, without its card: the same in the Download menu, which the bar's module opens (#86)
+pub fn inside(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, widget: &str) -> Buttons {
     let (text, subc, accent, on) = (p.colors.text, sub(p), p.colors.accent, p.colors.ink);
     let (lw, lh) = (w / s, h / s);
     let pad = 14.0;

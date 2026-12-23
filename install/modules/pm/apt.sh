@@ -142,7 +142,9 @@ apt_split() {
 }
 
 # --- apt itself -----------------------------------------------------------------------------------
-apt_warn() { echo -e "\e[33m[ WARN ]\e[0m $*"; }
+# (to stderr: what apt itself says is often sent nowhere (>/dev/null), and the reason went with it: a
+# tool "failed to install" without a word)
+apt_warn() { echo -e "\e[33m[ WARN ]\e[0m $*" >&2; }
 
 # is another program (Software's updater, unattended-upgrades, apt in another terminal) at the
 # packages now? By the kernel's list of locks: the lock files themselves are root's
@@ -192,11 +194,26 @@ apt_update() {
     return $rc
 }
 
+# this release's backports, when they're switched on here and something installed came from them
+# (Debian 13's Hyprland does, with a newer Wayland, Mesa and xkbcommon). apt takes nothing else from
+# there by itself, so a library's build files came from the release, didn't fit the newer library, and
+# nothing that needs building (satty, Bedrock) could be
+apt_backports() {
+    local code
+    code="$(sed -n 's/^VERSION_CODENAME=//p' "$OS_RELEASE" 2>/dev/null | tr -d "\"'")"
+    [ -n "$code" ] || return 1
+    dpkg-query -W -f='${db:Status-Status} ${Version}\n' 2>/dev/null | grep -q '^installed .*~bpo' || return 1
+    LC_ALL=C apt-cache policy 2>/dev/null | grep -q "[ ,]a=[a-z]*-backports,n=$code-backports" || return 1
+    echo "$code-backports"
+}
+# (-t THAT: only for an install that doesn't work out without it)
+APT_FROM=()
+
 # would these go in without taking anything out? (a try that changes nothing.) APT_WHY: why not
 APT_WHY=""
 apt_try() {
     local out rc gone
-    out="$(LC_ALL=C apt-get -s "${APT_OPTS[@]}" install "$@" 2>&1)"; rc=$?
+    out="$(LC_ALL=C apt-get -s "${APT_OPTS[@]}" "${APT_FROM[@]}" install "$@" 2>&1)"; rc=$?
     gone="$(sed -n 's/^Remv \([^ ]*\).*/\1/p' <<< "$out" | sort -u | tr '\n' ' ')"
     APT_WHY=""
     if [ -n "$gone" ]; then APT_WHY="it would take out: ${gone% }"; return 1; fi
@@ -208,25 +225,31 @@ apt_try() {
 # all of them in one go. A name that isn't there, or one that would take another package out, stops
 # apt as a whole: those are left out first, each with its reason, so the rest still goes in. 1: not all
 apt_install() {
-    local p rc=0 keep=() safe=()
+    local p rc=0 keep=() safe=() from fits=true
+    local APT_FROM=()
     for p in "$@"; do
         apt_deb_installed "$p" && continue
         if apt_available "$p"; then keep+=("$p"); else apt_warn "$p isn't in $(apt_distro)'s repositories here"; rc=1; fi
     done
     [ ${#keep[@]} -gt 0 ] || return $rc
-    if ! apt_try "${keep[@]}"; then
+    apt_try "${keep[@]}" || fits=false
+    if [ $fits = false ] && from="$(apt_backports)"; then
+        APT_FROM=(-t "$from")
+        if apt_try "${keep[@]}"; then fits=true; else APT_FROM=(); fi
+    fi
+    if [ $fits = false ]; then
         for p in "${keep[@]}"; do
             if apt_try "${safe[@]}" "$p"; then safe+=("$p"); else apt_warn "$p isn't installed: $APT_WHY"; rc=1; fi
         done
         keep=("${safe[@]}")
         [ ${#keep[@]} -gt 0 ] || return 1
     fi
-    apt_run install "${keep[@]}" && return $rc
+    apt_run "${APT_FROM[@]}" install "${keep[@]}" && return $rc
     # (a download that broke off, a package whose own setup failed: each on its own)
     [ ${#keep[@]} -gt 1 ] || return 1
     for p in "${keep[@]}"; do
         apt_deb_installed "$p" && continue
-        apt_run install "$p" || { apt_warn "couldn't install $p"; rc=1; }
+        apt_run "${APT_FROM[@]}" install "$p" || { apt_warn "couldn't install $p"; rc=1; }
     done
     return $rc
 }

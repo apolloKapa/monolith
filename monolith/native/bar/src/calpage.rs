@@ -1261,7 +1261,7 @@ mod tests {
         let (w_, h_) = ((crate::cc::width(4) as f32 * s) as u32, (crate::cc::height(4) as f32 * s) as u32);
         let mut shot = |name: &str, hover: Option<Hit>, wait: u64| {
             let extra = crate::cc::Extra { weather: Some(&w), clips: &[], info: &[], stats: None, disks: &[], pings: &[] };
-            let v = crate::cc::View { motion: &motion, pressed: None, data: &data, dnd: false, hover, drag: None, brightness: 0.25, avatar: None, user: "user", date: "", uptime: "", layout: "", tab: 4, extra, gaming: &gaming, awake: true, night: false, recording: None, hold: None, hint: None, cal: &cal, media: None, tools: None, well: None, net: None };
+            let v = crate::cc::View { motion: &motion, pressed: None, data: &data, dnd: false, hover, drag: None, brightness: 0.25, avatar: None, user: "user", date: "", uptime: "", layout: "", tab: 4, extra, gaming: &gaming, awake: true, night: false, recording: None, hold: None, hint: None, cal: &cal, media: None, tool: None, tools: None, well: None, net: None };
             let mut buf = vec![0u8; (w_ * h_ * 4) as usize];
             let end = Instant::now() + std::time::Duration::from_millis(wait);
             while Instant::now() < end { crate::cc::paint(&mut p, &mut buf, w_, h_, s, 1.0, &v); std::thread::sleep(std::time::Duration::from_millis(8)); }

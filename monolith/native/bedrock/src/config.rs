@@ -555,6 +555,9 @@ fn lower(sym: u32) -> u32 {
 /// the wheel's four ways, as keys of their own past every keysym there is
 const WHEEL: [&str; 4] = ["wheelup", "wheeldown", "wheelleft", "wheelright"];
 const WHEEL_SYM: u32 = 0xffff_0000;
+/// a mouse's other buttons as a key (#85), in niri's and Umbriel's words
+const BUTTONS: [&str; 3] = ["mousemiddle", "mouseback", "mouseforward"];
+const BUTTON_SYM: u32 = 0xffff_0010;
 
 /// a key with the modifiers held for it
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -599,6 +602,11 @@ impl Combo {
             c.sym = WHEEL_SYM + i as u32;
             return (c.logo || c.ctrl || c.alt).then_some(c);
         }
+        // (a mouse's other buttons; the middle one alone is every app's)
+        if let Some(i) = BUTTONS.iter().position(|b| name.eq_ignore_ascii_case(b)) {
+            c.sym = BUTTON_SYM + i as u32;
+            return (i > 0 || c.logo || c.ctrl || c.alt).then_some(c);
+        }
         let sym = xkb::keysym_from_name(&name, xkb::KEYSYM_CASE_INSENSITIVE);
         if sym.raw() == 0 {
             return None;
@@ -608,7 +616,13 @@ impl Combo {
     }
 
     pub fn is_wheel(&self) -> bool {
-        self.sym >= WHEEL_SYM
+        (WHEEL_SYM..WHEEL_SYM + 4).contains(&self.sym)
+    }
+
+    /// a mouse button pressed with these held (its evdev code); None: the left and right ones
+    pub fn button(m: &ModifiersState, code: u32) -> Option<Combo> {
+        let i = match code { 0x112 => 0, 0x113 | 0x116 => 1, 0x114 | 0x115 => 2, _ => return None };
+        Some(Combo { logo: m.logo, shift: m.shift, ctrl: m.ctrl, alt: m.alt, sym: BUTTON_SYM + i })
     }
 
     /// the wheel turned that way (0 up, 1 down, 2 left, 3 right) with these held
@@ -759,6 +773,17 @@ mod tests {
         assert!(!b.iter().any(|(k, _)| *k == q));
         let r = Combo::parse("Super+Return").unwrap();
         assert_eq!(b.iter().find(|(k, _)| *k == r).unwrap().1, "spawn foot");
+    }
+
+    #[test]
+    fn a_mouse_button_is_a_key_too() {
+        let none = ModifiersState::default();
+        assert_eq!(Combo::parse("MouseBack"), Combo::button(&none, 0x113));
+        assert_eq!(Combo::parse("MouseForward"), Combo::button(&none, 0x114));
+        assert_eq!(Combo::parse("Super+MouseMiddle"), Combo::button(&ModifiersState { logo: true, ..none }, 0x112));
+        // (the middle one alone is every app's; the left and right ones never are a key)
+        assert!(Combo::parse("MouseMiddle").is_none() && Combo::button(&none, 0x110).is_none());
+        assert!(!Combo::parse("MouseBack").unwrap().is_wheel());
     }
 
     #[test]

@@ -14,6 +14,7 @@
 //! (wall::LiveCfg as JSON), and MONOLITH_LIVE_IN ("<kind> <ms>") has it come in over what's under
 //! it with the wallpaper's transition (wall::TRANSITIONS).
 //! It says "ready" once its first picture is on the screen, "shown" once it's all in.
+//! And once, who decodes it: "decode vaapi" (the graphics card), "decode no" (the processor).
 
 #![allow(non_camel_case_types, clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
@@ -188,6 +189,8 @@ struct Mpv {
     command: unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int,
     set_property_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
     wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *mut MpvEvent,
+    get_property_string: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
+    free: unsafe extern "C" fn(*mut c_void),
     set_wakeup_callback: unsafe extern "C" fn(*mut c_void, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
     terminate_destroy: unsafe extern "C" fn(*mut c_void),
     render_create: unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut MpvParam) -> c_int,
@@ -202,7 +205,7 @@ impl Mpv {
         let lib = Lib::open(&["libmpv.so.2", "libmpv.so.1", "libmpv.so"])?;
         Ok(Mpv {
             create: sym(&lib, b"mpv_create\0")?, set_option_string: sym(&lib, b"mpv_set_option_string\0")?, initialize: sym(&lib, b"mpv_initialize\0")?,
-            command: sym(&lib, b"mpv_command\0")?, set_property_string: sym(&lib, b"mpv_set_property_string\0")?, wait_event: sym(&lib, b"mpv_wait_event\0")?,
+            command: sym(&lib, b"mpv_command\0")?, set_property_string: sym(&lib, b"mpv_set_property_string\0")?, wait_event: sym(&lib, b"mpv_wait_event\0")?, get_property_string: sym(&lib, b"mpv_get_property_string\0")?, free: sym(&lib, b"mpv_free\0")?,
             set_wakeup_callback: sym(&lib, b"mpv_set_wakeup_callback\0")?, terminate_destroy: sym(&lib, b"mpv_terminate_destroy\0")?,
             render_create: sym(&lib, b"mpv_render_context_create\0")?, render_set_update_callback: sym(&lib, b"mpv_render_context_set_update_callback\0")?,
             render_update: sym(&lib, b"mpv_render_context_update\0")?, render_render: sym(&lib, b"mpv_render_context_render\0")?,
@@ -529,6 +532,8 @@ unsafe fn drop_screen(c: &Ctx, sc: Screen) {
 }
 
 unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), String> {
+    // (the video's size and rate, asked for while everything else is set up)
+    let threads = { let (f, speed) = (std::path::PathBuf::from(file), cfg["speed"].as_f64().unwrap_or(1.0)); std::thread::spawn(move || crate::wall::decode_threads_for(&f, speed)) };
     let mpv = Mpv::load()?;
     let egl = Egl::load()?;
     let wl = Wl::load()?;
@@ -595,6 +600,17 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     for (k, v) in [("config", "no"), ("terminal", "no"), ("msg-level", "all=no"), ("vo", "libmpv"), ("hwdec", "auto-safe"), ("loop-file", "inf"), ("input-default-bindings", "no"),
         ("input-vo-keyboard", "no"), ("osc", "no"), ("ytdl", "no"), ("idle", "yes"), ("keep-open", "yes"), ("profile", "fast"), ("interpolation", "no"), ("video-sync", "audio"),
         ("demuxer-max-bytes", "32MiB"), ("demuxer-max-back-bytes", "8MiB"), ("audio-client-name", "Monolith"), ("hr-seek", "no"), ("background-color", "#000000"), ("sub", "no")] { opt(k, v); }
+    // (mpv's own helpers, each a script with a thread and memory of its own: statistics, its
+    // console, menus. Nothing here ever shows them. A name this mpv doesn't know is just refused)
+    for k in ["load-stats-overlay", "load-console", "load-osd-console", "load-auto-profiles", "load-select", "load-positioning", "load-commands", "load-context-menu", "load-scripts"] { opt(k, "no"); }
+    // (should the processor have to decode it, no video decoding on the graphics card: as many
+    // threads as the video needs (wall::decode_threads), not mpv's one a core, which held 600 MB
+    // for a 4K video; and a picture too late is skipped in the decoder already)
+    opt("vd-lavc-threads", &threads.join().unwrap_or(4).to_string());
+    opt("framedrop", "decoder+vo");
+    // (MONOLITH_LIVE_MPV: more of mpv's options, "name=value;name=value", to try one out or to work
+    // round a driver)
+    if let Ok(more) = std::env::var("MONOLITH_LIVE_MPV") { for kv in more.split(';') { if let Some((k, v)) = kv.split_once('=') { opt(k.trim(), v.trim()); } } }
     match cfg["fit"].as_str() { Some("fit") => { opt("panscan", "0"); } Some("stretch") => { opt("keepaspect", "no"); } _ => { opt("panscan", "1.0"); } }
     let speed = cfg["speed"].as_f64().unwrap_or(1.0).clamp(0.25, 3.0);
     opt("speed", &format!("{speed:.3}"));
@@ -628,6 +644,7 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
     // (mpv held still: every screen's paused)
     let mut mpv_paused = false;
+    let mut decode_said = false;
     // (MONOLITH_LIVE_DEBUG: each screen's pictures a second, held or not, how long it's waited for
     // the compositor, written each second to $XDG_RUNTIME_DIR/monolith-livewall.log)
     let dlog = std::env::var_os("MONOLITH_LIVE_DEBUG").map(|_| std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into()) + "/monolith-livewall.log");
@@ -836,6 +853,12 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
                 (wl.add_listener)(cb, FRAME_LISTENER.as_ptr() as *const c_void, sc.ev as *mut c_void);
                 (egl.swap_buffers)(dpy, sc.esurf);
                 if !sc.ready { sc.ready = true; say(&format!("ready {}", sc.id)); }
+            }
+            // (who decodes it, said once: "decode vaapi", or "decode no" when it's the processor)
+            if !decode_said {
+                let k = CString::new("hwdec-current").unwrap_or_default();
+                let v = (mpv.get_property_string)(h, k.as_ptr());
+                if !v.is_null() { decode_said = true; say(&format!("decode {}", CStr::from_ptr(v).to_string_lossy())); (mpv.free)(v as *mut c_void); }
             }
             (mpv.render_report_swap)(rctx);
             if debug { drawn += 1; }

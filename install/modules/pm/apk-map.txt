@@ -170,3 +170,8 @@ libxkbcommon              libxkbcommon-dev
 libdrm                    libdrm-dev
 wayland                   wayland-dev
 xorg-xwayland             xwayland
+
+# --- video decoding on the graphics card (deps.sh: video_decode_packages; by the cards lspci finds) ---
+libva-mesa-driver         mesa-va-gallium
+intel-media-driver        intel-media-driver
+libva-intel-driver        libva-intel-driver

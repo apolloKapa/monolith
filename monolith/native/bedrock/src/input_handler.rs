@@ -398,6 +398,17 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 self.is_locked()
             );
         }
+        // (a shortcut on one of the mouse's other buttons: its press and its release aren't the app's.
+        // Not with one held already (a drag), nor while the keys are held back, as for the wheel)
+        if wl_pointer::ButtonState::Pressed == state {
+            let mods = self.seat.get_keyboard().map(|k| k.modifier_state()).unwrap_or_default();
+            if !self.is_locked() && !self.pointer.is_grabbed() && !self.keys_held_back() && self.wm_button_key(&mods, button) {
+                self.extras.buttons_taken.insert(button);
+                return;
+            }
+        } else if self.extras.buttons_taken.remove(&button) {
+            return;
+        }
         // (a click on the shell or on the desktop itself, not in a window: what opens next is
         // something you started (wm.rs new_window_takes_keys))
         if wl_pointer::ButtonState::Pressed == state && !self.is_locked() {

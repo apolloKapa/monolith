@@ -396,7 +396,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
         ("media", "cover") => return wf_::music_cover(p, &mut pm, wf, hf, s, &now),
         ("media", "lyrics") => return wf_::music_lyrics(p, &mut pm, wf, hf, s, &now, c.lyrics),
         ("visualizer", f) => wf_::visualizer(p, &mut pm, wf, hf, s, &now, f == "continuous"),
-        ("media", "karaoke") if c.lyrics.is_some_and(|(l, _)| !l.lines.is_empty()) && !now.media.title.is_empty() => {
+        ("media", "karaoke") if !crate::lyrmask::picked("karaoke", o) && c.lyrics.is_some_and(|(l, _)| !l.lines.is_empty()) && !now.media.title.is_empty() => {
             let (l, cur) = c.lyrics.unwrap();
             crate::faces::lyric_karaoke(p, &mut pm, wf, hf, s, &now, l, cur, o["lyricsAlignment"].as_str().unwrap_or("center"));
         }

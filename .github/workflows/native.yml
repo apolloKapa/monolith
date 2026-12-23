@@ -89,14 +89,18 @@ jobs:
 
   bedrock:
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    # (Debian 13: the oldest system Bedrock is for. Built on Arch it needed a newer C library than
+    # Debian 13 has and didn't start there; built here it starts on both)
+    container: debian:trixie
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
       - name: Tools and libraries
         run: |
-          pacman -Syu --noconfirm --needed base-devel git github-cli rust \
-            seatd libinput libdisplay-info mesa pixman libxkbcommon libdrm wayland systemd-libs
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git gh gcc libc6-dev binutils pkgconf rustc-web cargo-web \
+            libseat-dev libinput-dev libudev-dev libdisplay-info-dev libgbm-dev libegl-dev libpixman-1-dev \
+            libxkbcommon-dev libdrm-dev libwayland-dev
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ env.TAG }}

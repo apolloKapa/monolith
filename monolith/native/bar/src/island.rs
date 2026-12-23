@@ -1062,6 +1062,9 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
         "nightlight" => glyph(p, pm, "nightlight", d.night, if d.night { accent } else { text }, Hit::Night, hits),
         "awake" => glyph(p, pm, "coffee", d.awake, if d.awake { accent } else { text }, Hit::Awake, hits),
         "osk" => glyph(p, pm, "keyboard_hide", d.osk, if d.osk { accent } else { text }, Hit::Osk, hits),
+        // (the converter and the downloader, each in a menu of its own (#86))
+        "convert" => glyph(p, pm, "swap_horiz", false, text, Hit::Convert, hits),
+        "download" => glyph(p, pm, "download", false, text, Hit::Download, hits),
         "shuffle" => glyph(p, pm, "shuffle", false, text, Hit::Shuffle, hits),
         // (Desktop mode's taskbar ends in it, as Windows' does: the desktop shown, the windows back)
         "showdesk" => {

@@ -324,6 +324,27 @@ pkg_needed() {
 }
 picks_load
 
+# Video decoded by the graphics card (VA-API): a live wallpaper and its previews are, and without
+# the driver for it the processor decodes them instead: 300 MB of memory and more for a 4K one, and
+# a core or two kept busy. Debian and Ubuntu only recommend those drivers (and recommended packages
+# aren't installed here), a small Void, Alpine, Fedora or openSUSE has none either. By the cards
+# that are here: Mesa's for AMD (and an NVIDIA card on nouveau), Intel's own two for Intel (the
+# newer cards' and the older ones': the right one is taken by itself). Arch's Mesa has its own
+# built in; NVIDIA's own driver decodes without any of this.
+# MONOLITH_GPU_IDS: the cards' vendor ids, for a test ("1002 8086").
+video_decode_packages() {
+    local id p
+    case "$PM_NAME" in apt | pacman | xbps | apk | dnf | zypper) ;; *) return 0 ;; esac
+    for id in ${MONOLITH_GPU_IDS-$(lspci -n 2>/dev/null | sed -n 's/^[^ ]* 03[0-9a-f]*: \([0-9a-f]*\):.*/\1/p' | sort -u)}; do
+        case "$id" in
+            1002) echo libva-mesa-driver ;;
+            8086) printf '%s\n' intel-media-driver libva-intel-driver ;;
+            10de) [ -d /proc/driver/nvidia ] || echo libva-mesa-driver ;;
+        esac
+    done | sort -u | while read -r p; do pm_has_pkg "$p" && echo "$p"; done
+    return 0
+}
+
 # every package Monolith wants, whatever its pick (the overview lists these)
 all_target_packages() {
     local project_root="$1" p
@@ -349,6 +370,13 @@ all_target_packages() {
     [ "$DESKTOP" = bedrock ] && bedrock_packages | tr ' ' '\n' | sed '/^$/d'
     # (Hyprland as the desktop: Hyprland itself, and its portal)
     [ "$DESKTOP" = hyprland ] && printf '%s\n' hyprland xdg-desktop-portal-hyprland
+    # (Debian only recommends it, and recommended packages aren't installed here: Hyprland said so at every login)
+    [ "$DESKTOP" = hyprland ] && [ "$PM_NAME" = apt ] && pm_has_pkg hyprland-guiutils && echo hyprland-guiutils
+    # (Hyprland's headers and a compiler: Desktop mode's title bars are built for the very Hyprland
+    # that's there. Arch and Gentoo have them already; elsewhere they're packages of their own)
+    [ "$DESKTOP" = hyprland ] && case "$PM_NAME" in apt | dnf | zypper) pm_has_pkg hyprland-dev && echo hyprland-dev ;; esac
+    # (video decoded by the graphics card, where its driver is a package of its own)
+    video_decode_packages
     if [ "$OPT_SDDM" = true ]; then sddm_packages; fi
     # (the apps picked for the keys, and their helpers: apps.sh)
     declare -f app_packages >/dev/null && app_packages

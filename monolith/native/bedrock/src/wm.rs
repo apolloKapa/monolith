@@ -1900,6 +1900,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if PORTALS_FRESH.load(std::sync::atomic::Ordering::SeqCst) {
             std::env::set_var("BEDROCK_PORTALS_FRESH", "1");
         }
+        // (drawn by the processor, no graphics driver that draws: told to what's started, so
+        // `monolith start --login` can say it on screen)
+        #[cfg(feature = "udev")]
+        if crate::udev::SOFTWARE.load(std::sync::atomic::Ordering::Relaxed) {
+            std::env::set_var("BEDROCK_SOFTWARE", "1");
+        }
         let list = self.wm.config.general.autostart.clone().unwrap_or_else(|| {
             // (nothing set: Monolith's shell, when it's there, and its keys made for Bedrock first)
             let on_path = std::env::var_os("PATH")
@@ -3359,6 +3365,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
             }
         }
+    }
+
+    /// a mouse button with a shortcut on it (#85): done. false: none on it, or "none": the app's click
+    pub fn wm_button_key(&mut self, m: &smithay::input::keyboard::ModifiersState, code: u32) -> bool {
+        let Some(combo) = Combo::button(m, code) else { return false };
+        let Some(act) = self.wm.binds.iter().find(|(c, _)| *c == combo).map(|b| b.1.clone()) else { return false };
+        if act.trim() == "none" {
+            return false;
+        }
+        if let Err(e) = self.wm_action(&act) {
+            tracing::warn!("{act}: {e}");
+        }
+        true
     }
 
     /// the wheel turned with keys held that have a shortcut: done once a notch. Some(false): "none"

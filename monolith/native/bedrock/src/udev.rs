@@ -639,9 +639,12 @@ pub fn run_udev() {
 
     if let Some((device_id, path)) = primary_device {
         let node = DrmNode::from_dev_id(device_id).expect("failed to get primary node");
-        state
-            .device_added(node, path)
-            .expect("failed to initialize primary node");
+        // (said in words, not a panic: this is what's left in the log when the login screen comes back)
+        if let Err(err) = state.device_added(node, path) {
+            error!("The graphics card couldn't be started: {err}. Is its driver installed (Mesa), and its firmware?");
+            eprintln!("bedrock: the graphics card couldn't be started: {err}. Is its driver installed (Mesa), and its firmware?");
+            std::process::exit(1);
+        }
     }
 
     let primary_device_id = primary_device.map(|(device_id, _)| device_id);
@@ -956,6 +959,9 @@ struct BackendData {
     registration_token: RegistrationToken,
 }
 
+/// drawn by the processor: no graphics driver that draws (said once in the log, and to the shell)
+pub static SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Debug, thiserror::Error)]
 enum DeviceAddError {
     #[error("Failed to open device using libseat: {0}")]
@@ -1112,8 +1118,13 @@ impl AnvilState<UdevData> {
             let display = unsafe { EGLDisplay::new(gbm.clone()).map_err(DeviceAddError::AddNode)? };
             let egl_device = EGLDevice::device_for_display(&display).map_err(DeviceAddError::AddNode)?;
 
+            // (no graphics driver that draws: a virtual machine without 3D, a card whose driver or
+            // firmware isn't there. Drawn by the processor then (Mesa's llvmpipe), on the card's own
+            // node: slower, but a desktop. Refused, the login screen just came back, nothing said)
             if egl_device.is_software() {
-                return Err(DeviceAddError::NoRenderNode);
+                if !SOFTWARE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    warn!("This graphics card has no driver that draws (a virtual machine without 3D, or a missing driver or firmware): Bedrock draws on the processor, which is slower");
+                }
             }
 
             let render_node = egl_device.try_get_render_node().ok().flatten().unwrap_or(node);

@@ -94,10 +94,14 @@ def action(name, args):
 MONOLITH = "monolith"
 
 
+# a mouse's other buttons, as sway numbers them
+BUTTON = {"MouseMiddle": "button2", "MouseBack": "button8", "MouseForward": "button9"}
+
+
 def trigger(key):
     """niri's "Mod+Shift+Slash" as sway's "Mod4+Shift+slash" (None: a key sway can't bind: the wheel)."""
     parts = key.split("+")
-    if any(p.startswith("Wheel") or p.startswith("Touchpad") or p.startswith("Mouse") for p in parts):
+    if any(p.startswith("Wheel") or p.startswith("Touchpad") or (p.startswith("Mouse") and p not in BUTTON) for p in parts):
         return None
     mods = []
     for p in parts[:-1]:
@@ -106,7 +110,7 @@ def trigger(key):
             return None
         if m not in mods:
             mods.append(m)
-    k = parts[-1]
+    k = BUTTON.get(parts[-1], parts[-1])
     # (one letter: sway's keysyms are lower case for letters; names (Return, XF86…) as they are)
     if len(k) == 1:
         k = k.lower()
@@ -226,6 +230,9 @@ def translate(path, monolith, mode, mine=None, kept=None):
             flags.append("--locked")
         if re.search(r"repeat\s*=\s*false", props or ""):
             flags.append("--no-repeat")
+        # (a mouse button: anywhere on the window, not on its title bar alone)
+        if "button" in t:
+            flags.append("--whole-window")
         out.append("bindsym %s%s %s" % ("".join(f + " " for f in flags), t, got))
     # Alt+Tab: sway has no window switcher, so Monolith's (the card Hyprland has: every window,
     # most recent first; letting go of Alt goes to the one picked). A key of yours there stays

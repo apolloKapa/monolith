@@ -97,6 +97,7 @@ xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
 # (mango as the desktop: built from its source against Fedora's wlroots 0.20 and scenefx 0.5,
 # Fedora 44 and later; and the portal its screen sharing goes through)
 hyprland                  hyprland@hyprland   # the sdegler/hyprland COPR (Fedora 44 and later; Fedora has no Hyprland)
+hyprland-dev              hyprland-devel@hyprland gcc-c++ make pkgconf-pkg-config   # Desktop mode's title bars are built on the PC (hyprbars.sh)
 xdg-desktop-portal-hyprland xdg-desktop-portal-hyprland
 mangowm                   src:mango
 driftwm                   src:driftwm           # not packaged: built from its source (wmsrc.sh)
@@ -171,3 +172,9 @@ libxkbcommon              libxkbcommon libxkbcommon-devel
 libdrm                    libdrm libdrm-devel
 wayland                   libwayland-server wayland-devel
 xorg-xwayland             xorg-x11-server-Xwayland
+
+# --- video decoding on the graphics card (deps.sh: video_decode_packages; by the cards lspci finds) ---
+# (Fedora's Mesa decodes VP9 and AV1 only, no H.264 or HEVC: those need RPM Fusion's
+# mesa-va-drivers-freeworld, which is yours to add. Intel's own driver decodes them all)
+libva-mesa-driver         mesa-va-drivers
+intel-media-driver        libva-intel-media-driver

@@ -65,6 +65,8 @@ DEFAULTS = {"Super+Return", "Super+Q", "Super+Alt+P", "Super+Shift+P", "Super+Sh
 WHEEL = {"Super+WheelScrollDown": "workspace next", "Super+WheelScrollUp": "workspace prev",
          "Super+WheelScrollLeft": "focus left", "Super+WheelScrollRight": "focus right"}
 WHEELS = {w.lower(): w for w in ("WheelScrollDown", "WheelScrollUp", "WheelScrollLeft", "WheelScrollRight")}
+# a mouse's other buttons (Bedrock 8.1.2)
+BUTTONS = {b.lower(): b for b in ("MouseMiddle", "MouseBack", "MouseForward")}
 
 MODS = {"mod": "Super", "super": "Super", "ctrl": "Ctrl", "control": "Ctrl", "shift": "Shift", "alt": "Alt"}
 
@@ -156,6 +158,10 @@ def chord(key):
     if not parts or "touchpad" in parts[-1].lower():
         return None
     parts[-1] = WHEELS.get(parts[-1].lower(), parts[-1])
+    parts[-1] = BUTTONS.get(parts[-1].lower(), parts[-1])
+    # (the middle button alone is every app's too)
+    if parts == ["MouseMiddle"]:
+        return None
     # (the wheel alone is every app's scrolling)
     if parts[-1].startswith("Wheel") and len(parts) == 1:
         return None

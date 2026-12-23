@@ -121,6 +121,10 @@ fn sway_sync(w: &Want, was: &Want) {
     }
 }
 
+/// how far down and right of the middle the `n`th of a pile of `pile` windows lies (36 a step,
+/// the pile around the middle, the ninth over the first again)
+fn cascade(n: i64, pile: i64) -> i64 { 36 * (n % 8) - 18 * (pile.clamp(1, 8) - 1) }
+
 fn mango_sync(w: &Want, was: &Want) {
     // (new windows: mango's rule, niriconf::mango_sync. The open ones here, one at a time)
     let mut floated = FLOATED.lock().unwrap_or_else(|e| e.into_inner());
@@ -128,10 +132,19 @@ fn mango_sync(w: &Want, was: &Want) {
     let clients = crate::mango::clients();
     if w.floating && !was.floating {
         *floated = clients.iter().filter(|c| c["is_floating"].as_bool() == Some(true)).filter_map(|c| c["id"].as_u64()).collect();
-        for c in &clients {
-            let Some(id) = c["id"].as_u64() else { continue };
-            if c["is_floating"].as_bool() == Some(true) || c["is_fullscreen"].as_bool() == Some(true) { continue; }
-            crate::mango::dispatch_now("togglefloating", id);
+        // (mango floats each in the middle of its screen at the app's own size: two terminals lay
+        // exactly one over the other, and one looked gone. Each a step down and right of the last,
+        // the pile around the middle, as windows opened one after the other would lie)
+        let turn: Vec<(u64, String, u64)> = clients.iter().filter(|c| c["is_floating"].as_bool() != Some(true) && c["is_fullscreen"].as_bool() != Some(true))
+            .filter_map(|c| Some((c["id"].as_u64()?, c["monitor"].as_str().unwrap_or("").to_string(), c["tags"].as_array().and_then(|t| t.first()).and_then(Value::as_u64).unwrap_or(0)))).collect();
+        let mut nth: std::collections::HashMap<(String, u64), i64> = std::collections::HashMap::new();
+        for (id, screen, tag) in &turn {
+            let pile = turn.iter().filter(|t| t.1 == *screen && t.2 == *tag).count().min(8) as i64;
+            let n = nth.entry((screen.clone(), *tag)).or_insert(0);
+            let by = cascade(*n, pile);
+            *n += 1;
+            crate::mango::dispatch_now("togglefloating", *id);
+            if by != 0 { crate::mango::dispatch_now(&format!("movewin,{by:+},{by:+}"), *id); }
         }
     } else if !w.floating && was.floating {
         // (every floating window back into a tile, the ones opened meanwhile too; not the ones
@@ -170,4 +183,21 @@ pub fn activate(id: u64) -> bool {
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn floated_windows_lie_in_a_pile() {
+        use super::cascade;
+        // (one window: where mango put it)
+        assert_eq!(cascade(0, 1), 0);
+        // (two: either side of the middle; never one over the other)
+        assert_eq!((cascade(0, 2), cascade(1, 2)), (-18, 18));
+        let three: Vec<i64> = (0..3).map(|n| cascade(n, 3)).collect();
+        assert_eq!(three, vec![-36, 0, 36]);
+        // (a big pile stays on the screen: eight steps, then from the first again)
+        assert_eq!(cascade(8, 12), cascade(0, 12));
+        assert!((0..12).all(|n| cascade(n, 12).abs() <= 126));
+    }
 }

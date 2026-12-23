@@ -906,6 +906,17 @@ case "$1" in
         [ "$2" = "--login" ] && (reclaim_notifications "$t0") >/dev/null 2>&1 &
         [ "$2" = "--login" ] && (reclaim_shell) >/dev/null 2>&1 &
         [ "$2" = "--login" ] && (sleep 2; python3 "$here/shell/scripts/startup.py" run) &
+        # (Bedrock drawing on the processor: no graphics driver that draws, or its safe mode after
+        # the driver failed at the login. Said on screen, with what went wrong: slow with no reason
+        # given reads as "Monolith is slow")
+        if [ "$2" = "--login" ] && [ -n "${BEDROCK_SOFTWARE:-}${BEDROCK_SAFE:-}" ]; then
+            (sleep 6
+            if [ -n "${BEDROCK_SAFE:-}" ]; then
+                notify-send -a Monolith -u critical "Bedrock is in safe mode" "It stopped as soon as it started, so it draws on the processor now (slower). Usually the graphics driver. Log: ~/.local/state/bedrock/bedrock.log${BEDROCK_SAFE_WHY:+ It said: $BEDROCK_SAFE_WHY}" 2>/dev/null
+            else
+                notify-send -a Monolith -t 20000 "Bedrock is drawing on the processor" "This PC has no graphics driver that draws (a virtual machine without 3D, or a missing driver or firmware), so everything is slower." 2>/dev/null
+            fi) >/dev/null 2>&1 &
+        fi
         # (mango: an option a newer mango took out is turned off in your config, or its error bar
         # sits across the top of the screen at every login; said once as a notification)
         if [ "$2" = "--login" ] && on_mango; then

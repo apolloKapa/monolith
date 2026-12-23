@@ -31,8 +31,19 @@ fn socket() -> Option<String> {
 /// socket, so everything here works on it as it is; its settings are its own (not Umbriel's
 /// config.toml): `real()` tells the two apart
 pub fn bedrock() -> bool {
-    static B: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *B.get_or_init(|| {
+    // (the tests: one of them names Bedrock in its own environment as it goes. Kept from the first
+    // asking, it was whichever test ran first that decided, and that one failed by turns)
+    #[cfg(test)]
+    return bedrock_now();
+    #[cfg(not(test))]
+    {
+        static B: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *B.get_or_init(bedrock_now)
+    }
+}
+
+fn bedrock_now() -> bool {
+    {
         let named = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("bedrock")))
             || std::env::var("BEDROCK_SOCKET").is_ok_and(|s| !s.is_empty());
         // (Bedrock's names left behind under another desktop: niri or Hyprland started from a
@@ -40,7 +51,7 @@ pub fn bedrock() -> bool {
         // this display's Bedrock socket really answers. Minimising and the rest went to Bedrock)
         let other = ["NIRI_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "MANGO_INSTANCE_SIGNATURE", "SWAYSOCK", "DRIFTWM_SOCKET"].iter().any(|k| std::env::var(k).is_ok_and(|s| !s.is_empty()));
         named && (!other || bedrock_answers())
-    })
+    }
 }
 
 /// this display's own Bedrock socket ($XDG_RUNTIME_DIR/bedrock-$WAYLAND_DISPLAY.sock) answers
