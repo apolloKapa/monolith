@@ -936,7 +936,17 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let rows = &mut pm.data_mut()[r0 * w as usize * 4..r1 * w as usize * 4];
         if let Some(mut b) = PixmapMut::from_bytes(rows, w, (r1 - r0) as u32) {
             let (pw, k, open) = (wl - l.edge, st.side_k.now(), st.side_k.goal() > 0.5);
-            side_layer(&mut b, k, open, s, pw - 340.0f32.min(pw * 0.6), &mut mine, |pm, hits| tune_panel(p, pm, &t, st, cx, pw, l.h + 52.0, s, hits));
+            // (under the gear, its middle on the gear's: it was at the far right of the screen, a long way from what opened it)
+            // (a small screen: all of it smaller, so its last rows aren't past the bottom)
+            let tall = tune_height(p, &t, st, cx, s);
+            let z = (l.h / tall).clamp(0.7, 1.0);
+            let tw = (TUNE_W * z).min(pw * 0.6);
+            let px = (gal::gear_x(p, st, &l, wl, s) - tw / 2.0).clamp(l.edge, (pw - tw).max(l.edge));
+            side_layer(&mut b, k, open, s, px, (0.0, -14.0), &mut mine, |pm, hits| {
+                let mut its = Vec::new();
+                tune_panel(p, pm, &t, st, cx, (px / z, tw / z), (52.0 / z, tall.min(l.h / z)), s * z, &mut its);
+                hits.extend(its.into_iter().map(|(x, y, w, h, hit)| (x * z, y * z, w * z, h * z, hit)));
+            });
         }
         hits.extend(mine.into_iter().map(|(x, y, w, h, hit)| (x, y + top, w, h, hit)));
     }
@@ -1663,7 +1673,7 @@ fn short_size(b: u64) -> String { if b >= 1 << 30 { format!("{:.1} GB", b as f64
 fn ws_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f32, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     if !st.ws_warn {
         ws_body(p, pm, t, st, ox, w, h, s, hits);
-        if st.side == 2 { let k = st.side_k.now(); side_layer(pm, k, st.side_k.goal() > 0.5, s, ox + w - 340.0f32.min(w * 0.6), hits, |pm, hits| res_panel(p, pm, t, st, ox, w, h, s, hits)); }
+        if st.side == 2 { let k = st.side_k.now(); side_layer(pm, k, st.side_k.goal() > 0.5, s, ox + w - 340.0f32.min(w * 0.6), (48.0, 0.0), hits, |pm, hits| res_panel(p, pm, t, st, ox, w, h, s, hits)); }
         return;
     }
     // (Wallpaper Engine not installed: the notice alone, nothing of the Workshop under it)
@@ -2025,19 +2035,27 @@ pub fn ask_file(title: &str, filter: &str, exts: &[&str], start: &str) -> Result
     Err(())
 }
 
+const TUNE_W: f32 = 340.0;
+/// how tall the gear's panel is: as its rows end, written once where nothing is seen (a size worked
+/// out by hand was too small as soon as a line took two: the last words stood under the panel)
+fn tune_height(p: &mut Painter, t: &Tones, st: &mut State, cx: &Ctx, s: f32) -> f32 {
+    let mut dot = [0u8; 4];
+    let Some(mut pm) = PixmapMut::from_bytes(&mut dot, 1, 1) else { return 660.0 };
+    tune_rows(p, &mut pm, t, st, cx, (0.0, TUNE_W), 0.0, s, &mut Vec::new()) + 20.0
+}
 /// the gear's side panel: the live wallpaper on now, its own frame rate (1 to the video's own),
 /// quality, fit, speed, sound and volume over the general settings, and back to those
 #[allow(clippy::too_many_arguments)]
-/// a side menu drawn by `f`, `k` of the way in: sliding in from the right as it fades in (on a
+/// a side menu drawn by `f`, `k` of the way in: sliding in from `from` away as it fades in (on a
 /// layer of its own while it moves); pressable only while open or opening
 /// (`left`: where the menu starts, in pixels: only from there is the layer cleared and laid
 /// over. A layer the whole body's size made and laid over each frame was most of the slide)
 #[allow(clippy::too_many_arguments)]
-fn side_layer(pm: &mut PixmapMut, k: f32, open: bool, s: f32, left: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, f: impl FnOnce(&mut PixmapMut, &mut Vec<(f32, f32, f32, f32, Hit)>)) {
+fn side_layer(pm: &mut PixmapMut, k: f32, open: bool, s: f32, left: f32, from: (f32, f32), hits: &mut Vec<(f32, f32, f32, f32, Hit)>, f: impl FnOnce(&mut PixmapMut, &mut Vec<(f32, f32, f32, f32, Hit)>)) {
     let k = k.clamp(0.0, 1.0);
     if k <= 0.002 { return; }
     let mut mine = Vec::new();
-    let dx = (1.0 - k) * 48.0;
+    let (dx, dy) = ((1.0 - k) * from.0, (1.0 - k) * from.1);
     if k >= 0.998 { f(pm, &mut mine); }
     else {
         let (w, h) = (pm.width(), pm.height());
@@ -2046,10 +2064,10 @@ fn side_layer(pm: &mut PixmapMut, k: f32, open: bool, s: f32, left: f32, hits: &
         for row in layer.data_mut().chunks_exact_mut(w as usize * 4) { row[x0 * 4..].fill(0); }
         f(&mut layer.as_mut(), &mut mine);
         let sx = (dx * s).round() as i32;
-        blit(pm, &layer, sx, 0, k, (x0 as i32 + sx, i32::MAX));
+        blit(pm, &layer, sx, (dy * s).round() as i32, k, (x0 as i32 + sx, i32::MAX));
         LAYER.with(|l| *l.borrow_mut() = Some(layer));
     }
-    if open { hits.extend(mine.into_iter().map(|(x, y, w, h, hit)| (x + dx, y, w, h, hit))); }
+    if open { hits.extend(mine.into_iter().map(|(x, y, w, h, hit)| (x + dx, y + dy, w, h, hit))); }
 }
 
 /// the Workshop's side menu (its gear): which resolution shows, only that one
@@ -2078,15 +2096,19 @@ fn res_panel(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox:
     chips(p, pm, t, ox, lx, y, iw, &res_r, &|i| match i { 0 => q.res.is_empty(), 1 => q.res == "screen", _ => q.res == RESOLUTIONS[i - 2] }, st.hover, &Hit::WsRes, s, hits);
 }
 
-fn tune_panel(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
-    let (pw, py) = (340.0f32.min(w * 0.6), 52.0);
-    let (px, ph) = (w - pw, (h - py).max(100.0));
+fn tune_panel(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, (px, pw): (f32, f32), (py, ph): (f32, f32), s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     if let Some(path) = round_rect(px * s, py * s, pw * s, ph * s, 16.0 * s) {
         fill(pm, &path, Color::from_rgba8(0, 0, 0, 70));
     }
     if let Some(path) = round_rect((px + 2.0) * s, (py + 2.0) * s, (pw - 4.0) * s, (ph - 4.0) * s, 15.0 * s) { fill(pm, &path, t.frame); fill(pm, &path, fade(t.container, 0.6)); stroke(pm, &path, fade(t.text, 0.08), 1.0 * s); }
     // (a click on it stays on it: the cards under it don't take it)
     hits.push((px, py, pw, ph, Hit::Tune(Tune::Panel, 0)));
+    tune_rows(p, pm, t, st, cx, (px, pw), py, s, hits);
+}
+
+/// what's on it, from `py` down: where the last row ends
+#[allow(clippy::too_many_arguments)]
+fn tune_rows(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, (px, pw): (f32, f32), py: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
     let (lx, iw) = (px + 20.0, pw - 40.0);
     let mut y = py + 30.0;
     p.text_k(pm, "Live wallpapers", lx * s, y * s, 14.0 * s, t.text, 5);
@@ -2107,9 +2129,13 @@ fn tune_panel(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx
     p.text_k(pm, "This wallpaper", lx * s, y * s, 14.0 * s, t.text, 5);
     let path = cx.current.map(std::path::PathBuf::from).filter(|p| moving(p));
     let Some(path) = path else {
-        y += 34.0;
-        for line in ["Put on a live wallpaper, then tune", "its frame rate, quality and the rest here."] { p.text_k(pm, line, lx * s, y * s, 11.0 * s, t.sub, 0); y += 18.0; }
-        return;
+        y += 28.0;
+        let mut end = y;
+        for part in ["Put on a live wallpaper, then tune", "its frame rate, quality and the rest here."] {
+            let part = crate::i18n::tr(part).to_string();
+            for line in crate::faces::wrap_pub(p, &part, 11.0 * s, iw * s, 0) { let line = crate::i18n::as_it_is(|| line); p.text_k(pm, &line, lx * s, y * s, 11.0 * s, t.sub, 0); end = y + 8.0; y += 18.0; }
+        }
+        return end;
     };
     y += 22.0;
     let mut nm = name_of(&path, false);
@@ -2185,6 +2211,7 @@ fn tune_panel(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx
     y += 2.0;
     crate::prefs::button(p, pm, lx, y, bw, label, "restart_alt", if mine_any { t.highest } else { t.container }, if mine_any { t.text } else { t.faint }, hk, 0.0, s);
     if mine_any { hits.push((lx, y - 20.0, bw, 40.0, Hit::Tune(Tune::Reset, 0))); }
+    y + 20.0
 }
 
 #[cfg(test)]

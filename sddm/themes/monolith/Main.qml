@@ -124,7 +124,8 @@ Rectangle {
     property bool busy: false
     property string message: ""
     function tryLogin() {
-        if (busy || pwd.text === "" || !live) return;
+        if (busy || (pwd.text === "" && !noPass) || !live) return;
+        itself.stop();
         busy = true; message = "";
         sddm.login(login, pwd.text, sessionIndex);
     }
@@ -132,10 +133,20 @@ Rectangle {
         target: root.live ? sddm : null
         // logged in: the greeter quits by itself (left to SDDM it didn't exit in the 5 s it
         // waits, "Process crashed" at every login, and stayed running all session, ~200 MB)
-        function onLoginSucceeded() { Qt.quit(); }
+        function onLoginSucceeded() { root.keepLength(); Qt.quit(); }
         function onLoginFailed() {
+            // (SDDM says it twice for one try: the second one changed what the first had said)
+            if (!root.busy) return;
             root.busy = false;
-            root.message = root.cfg("t_wrong", "Wrong password");
+            // (no password was needed, SDDM says otherwise: asked for from now on)
+            const asked = pwd.text === "" && root.noPass;
+            root.passAsked = root.passAsked || asked;
+            root.message = asked ? root.cfg("t_type", "Type your password this time")
+                : root.auto && root.known > 0 ? root.cfg("t_again", "Wrong password. Press Enter yourself this time")
+                : root.cfg("t_wrong", "Wrong password");
+            // (one try sent by itself at most: a password that's longer now would be sent cut short
+            // each time, and three wrong ones lock the account for a while)
+            root.autoRest = true;
             pwd.text = "";
             shake.restart();
             msgTimer.restart();
@@ -143,6 +154,51 @@ Rectangle {
         }
     }
     Timer { id: msgTimer; interval: 4000; onTriggered: root.message = "" }
+
+    // ── no password (Settings → Lock & idle → Login screen): the accounts SDDM lets in without
+    // one, written by login_sync.py from SDDM's own rules (install/login-password.sh) ──
+    property bool passAsked: false
+    readonly property bool noPass: !passAsked && login !== "" && cfg("nopass", "").split(" ").indexOf(login) !== -1
+
+    // ── Enter by itself once the whole password is typed. How long it is, is learnt here, at a
+    // login where you pressed Enter, and kept in SDDM's own folder that only it can read; the
+    // password itself is kept nowhere. For the account whose settings these are ──
+    readonly property bool auto: cfg("autoenter", "false") === "true" && login !== "" && login === cfg("user", "") && !noPass
+    property bool autoRest: false
+    property int known: 0
+    property var memory: null
+    // (made here and not in the imports: without Qt's QtCore part the whole screen didn't load)
+    function remember() {
+        if (memory) return memory;
+        try {
+            memory = Qt.createQmlObject('import QtCore; Settings { location: StandardPaths.writableLocation(StandardPaths.HomeLocation) + "/monolith-login.conf" }', root, "memory");
+        } catch (e) { console.warn("Enter by itself needs Qt's QtCore module: " + e); }
+        return memory;
+    }
+    function lengthKey() { return "length-" + encodeURIComponent(login).replace(/%/g, "_"); }
+    function recall() {
+        known = 0;
+        if (!live || login === "" || login !== cfg("user", "")) return;
+        const m = remember();
+        if (!m) return;
+        const n = Number(m.value(lengthKey(), 0));
+        // (the setting itself, not `auto`: that one is still false while the screen is being put
+        // together, and what was learnt was thrown away at each start)
+        if (cfg("autoenter", "false") === "true") known = n > 0 ? n : 0;
+        // (switched off: what was learnt goes too)
+        else if (n > 0) { m.setValue(lengthKey(), 0); m.sync(); }
+    }
+    function keepLength() {
+        if (!auto || pwd.text === "") return;
+        const m = remember();
+        if (!m || Number(m.value(lengthKey(), 0)) === pwd.text.length) return;
+        m.setValue(lengthKey(), pwd.text.length);
+        m.sync();
+    }
+    onLoginChanged: recall()
+    onAutoChanged: recall()
+    // (a moment after the last key, not at it: someone who types on has a longer password now)
+    Timer { id: itself; interval: 180; onTriggered: if (pwd.text.length === root.known) root.tryLogin() }
 
     // ── the background: the picture for the look (blurred and made by the shell already: no
     // shader needed here, so it looks the same with software rendering), under a fade; a soft
@@ -411,8 +467,13 @@ Rectangle {
                 opacity: root.busy ? 0.5 : 1
                 inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                 onAccepted: root.tryLogin()
+                property int before: 0
                 onTextChanged: {
                     if (text !== "") root.message = "";
+                    // (typed up to its length, not deleted down to it; Caps Lock on: yours to send)
+                    if (root.auto && !root.autoRest && root.known > 0 && text.length === root.known && before < text.length && !caps.on) itself.restart();
+                    else itself.stop();
+                    before = text.length;
                     // (one dot a character: the new ones added at the end, the deleted ones taken from it)
                     while (dotModel.count < text.length) dotModel.append({});
                     while (dotModel.count > text.length) dotModel.remove(dotModel.count - 1);
@@ -425,7 +486,7 @@ Rectangle {
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: pwd.text === ""
-                    text: root.userName + "  ·  " + root.cfg("t_password", "password")
+                    text: root.userName + "  ·  " + (root.noPass ? root.cfg("t_enter", "press Enter") : root.cfg("t_password", "password"))
                     font.family: root.font
                     font.pixelSize: 17 * root.s
                     color: c.sub
@@ -507,7 +568,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 44 * root.s; height: width; radius: root.shape === "pill" ? width / 2 : root.rounded(64 * root.s) * 0.7
                 color: goMouse.containsMouse ? Qt.lighter(c.primary, 1.08) : c.primary
-                readonly property bool on: pwd.text !== "" || root.busy
+                readonly property bool on: pwd.text !== "" || root.busy || root.noPass
                 opacity: on ? 1 : 0
                 scale: on ? 1 : 0.6
                 Behavior on opacity { NumberAnimation { duration: 180 } }
@@ -524,12 +585,15 @@ Rectangle {
             }
         }
 
-        // a wrong password, or Caps Lock on
+        // a wrong password, or Caps Lock on, or (Enter by itself, not learnt yet) that it's yours once more
         Text {
+            id: caps
+            readonly property bool on: typeof keyboard !== "undefined" && !!keyboard && !!keyboard.capsLock
+            readonly property bool learning: root.auto && root.known === 0 && pwd.text !== "" && root.memory !== null
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: pill.bottom; anchors.topMargin: 14 * root.s
-            readonly property bool caps: typeof keyboard !== "undefined" && keyboard && keyboard.capsLock
-            text: root.message !== "" ? root.message : (caps ? root.cfg("t_caps", "Caps Lock is on") : "")
+            text: root.message !== "" ? root.message : on ? root.cfg("t_caps", "Caps Lock is on")
+                : learning ? root.cfg("t_learn", "Press Enter this once, it's done for you from then on") : ""
             color: root.message !== "" ? c.error : c.sub
             font.family: root.font
             font.pixelSize: 14 * root.s
@@ -549,7 +613,7 @@ Rectangle {
     function nextUser(d) {
         if (userCount < 2) return;
         userIndex = (userIndex + d + userCount) % userCount;
-        pwd.text = ""; message = "";
+        pwd.text = ""; message = ""; autoRest = false;
     }
 
     // ── the corners: the session (a click opens the list of them above it), the power buttons ──
@@ -765,6 +829,7 @@ Rectangle {
     }
 
     Component.onCompleted: {
+        recall();
         pwd.forceActiveFocus();
         if (typeof keyboard !== "undefined" && keyboard) keyboard.numLock = true;
     }

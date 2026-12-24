@@ -634,7 +634,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
         if !rt.is_empty() { let rw = p.width_k(&rt, 11.0 * s, 0) / s; p.text_k(pm, &rt, (cx + cw - rw) * s, seek_mid * s, 11.0 * s, sub, 0); }
         let (lx, lw) = (cx + room, cw - 2.0 * room);
         let grow = mo.to(id("mknob", 0), if v.pressed == Some(&Hit::Seek) { 1.25 } else if v.hover == Some(&Hit::Seek) { 1.15 } else { 1.0 }, 150.0, OUT_BACK);
-        line_slider(pm, lx, seek_mid, lw, frac, s, tone, alpha(text, 0.13), grow);
+        crate::songline::slider(pm, crate::songline::Of::Shell, lx, seek_mid, lw, frac, s, tone, alpha(text, 0.13), grow);
         hits.push((lx, seek_mid - 12.0, lw, 24.0, Hit::Seek));
     });
     // the transport: quiet buttons in the text's colour, the play button a little bigger

@@ -674,10 +674,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (where the song is: shown, a line with a knob, and the times under it)
     let (pos, len) = song();
     let (sx, sy, sw) = (666.0, my + 342.0, 356.0);
-    Painter::pill(pm, sx * s, (sy - 2.0) * s, sw * s, 4.0 * s, 2.0 * s, control);
-    if has && len > 0.0 {
+    LINE_BOX.with(|c| c.set([sx - 8.0, sy - 10.0, sw + 16.0, 20.0]));
+    if !(has && len > 0.0) { Painter::pill(pm, sx * s, (sy - 2.0) * s, sw * s, 4.0 * s, 2.0 * s, control); }
+    else {
         let f = (pos / len).clamp(0.0, 1.0) as f32;
-        Painter::pill(pm, sx * s, (sy - 2.0) * s, (sw * f).max(4.0) * s, 4.0 * s, 2.0 * s, accent);
+        crate::songline::line(pm, crate::songline::Of::Shell, sx, sy, sw, f, 4.0, s, accent, control);
         Painter::pill(pm, (sx + sw * f - 6.0) * s, (sy - 6.0) * s, 12.0 * s, 12.0 * s, 6.0 * s, text);
     }
     let mmss = |t: f64| { let t = t.max(0.0) as u64; format!("{}:{:02}", t / 60, t % 60) };
@@ -758,6 +759,7 @@ thread_local! {
     static DISC: std::cell::RefCell<Disc> = std::cell::RefCell::new(Disc { pending: true, ..Default::default() });
     /// where it was drawn last (logical): the box a turning-only picture damages
     static DISC_BOX: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
+    static LINE_BOX: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
 }
 /// the record turning by itself now (a song playing, out, animations on): the shell draws it
 /// again a few times a second, only its box (DISC_BOX) damaged
@@ -770,7 +772,8 @@ pub fn disc_turning() -> bool { TURNING.load(std::sync::atomic::Ordering::Relaxe
 /// opening's picture is drawn whole, at its end: `progress` alone never told, and the record
 /// came out only the first time the menu was opened)
 pub fn disc_rest() { DISC.with(|d| d.borrow_mut().pending = true); }
-pub fn disc_box() -> [f32; 4] { DISC_BOX.with(|c| c.get()) }
+/// the boxes a picture made only for the record's turn damages: the record, the song's line
+pub fn turn_boxes() -> [[f32; 4]; 2] { [DISC_BOX.with(|c| c.get()), LINE_BOX.with(|c| c.get())] }
 /// a turning-only picture may damage just the record's box: all but one a second (the clock or a
 /// figure that changed meanwhile gets there with that one)
 pub fn spin_partial() -> bool {
@@ -975,7 +978,7 @@ fn digit_w(p: &mut Painter, px: f32, k: u8) -> f32 {
 }
 
 /// how wide `t` is drawn by tnum (device)
-fn tnum_w(p: &mut Painter, t: &str, px: f32, k: u8) -> f32 {
+pub fn tnum_w(p: &mut Painter, t: &str, px: f32, k: u8) -> f32 {
     let dw = digit_w(p, px, k);
     let mut w = 0.0;
     let mut run = String::new();
@@ -990,7 +993,7 @@ fn tnum_w(p: &mut Painter, t: &str, px: f32, k: u8) -> f32 {
 /// room, so a value ticking over doesn't make the words around it shiver (#61). Device units, as
 /// text_k; returns the x it ends at
 #[allow(clippy::too_many_arguments)]
-fn tnum(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
+pub fn tnum(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
     let dw = digit_w(p, px, k);
     let mut x = x;
     let mut run = String::new();
@@ -1264,7 +1267,7 @@ fn hair(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, s: f32) {
 fn gb(b: u64) -> String { format!("{:.1} GB", b as f64 / 1073741824.0) }
 
 /// a CPU's model as people say it: "AMD Ryzen 7 9800X3D 8-Core Processor" → "Ryzen 7 9800X3D"
-fn short_cpu(m: &str) -> String {
+pub fn short_cpu(m: &str) -> String {
     let m = m.split(" @ ").next().unwrap_or(m).replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
     m.split_whitespace().filter(|w| {
         let l = w.to_lowercase();
@@ -1355,7 +1358,7 @@ fn metric(p: &mut Painter, pm: &mut PixmapMut, (x, y): (f32, f32), s: f32, (titl
 }
 
 /// bytes for show: "612 MB", "4.8 GB", "1.2 TB"
-fn bytes(b: u64) -> String {
+pub fn bytes(b: u64) -> String {
     let b = b as f64;
     if b >= 1e12 { format!("{:.1} TB", b / 1099511627776.0) } else if b >= 1073741824.0 { format!("{:.1} GB", b / 1073741824.0) } else { format!("{} MB", (b / 1048576.0).round()) }
 }
@@ -1586,7 +1589,7 @@ fn ring(p: &mut Painter, pm: &mut PixmapMut, cx: f32, cy: f32, d: f32, thick: f3
 }
 
 /// a rate for show: "640 B/s", "74 KB/s", "1.3 MB/s"
-fn rate(b: f64) -> String {
+pub fn rate(b: f64) -> String {
     if b < 1024.0 { format!("{} B/s", b.round()) } else if b < 1048576.0 { format!("{} KB/s", (b / 1024.0).round()) } else { format!("{:.1} MB/s", b / 1048576.0) }
 }
 
@@ -1854,7 +1857,7 @@ pub static MON: std::sync::Mutex<Option<Mon>> = std::sync::Mutex::new(None);
 
 /// what the last look saw, to tell how much went by since
 #[derive(Default)]
-struct MonLast { cores: Vec<(u64, u64)>, procs: std::collections::HashMap<u32, u64>, net: Option<(std::time::Instant, u64, u64)>, at: Option<std::time::Instant>, hist: std::collections::VecDeque<(f32, f32)> }
+pub struct MonLast { cores: Vec<(u64, u64)>, procs: std::collections::HashMap<u32, u64>, net: Option<(std::time::Instant, u64, u64)>, at: Option<std::time::Instant>, hist: std::collections::VecDeque<(f32, f32)> }
 
 /// read every 2 s on a thread of its own while `feed` stays on (Monitor showing); the page is drawn
 /// again each second and takes the newest
@@ -1864,7 +1867,7 @@ pub fn mon_feed(feed: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         let mut last = MonLast::default();
         let mut first = true;
         while feed.load(Relaxed) {
-            let m = mon_read(&mut last);
+            let m = mon_read(&mut last, true);
             if let Ok(mut g) = MON.lock() { *g = Some(m); }
             // (the first look has nothing to compare with: another soon after)
             for _ in 0..if first { 5 } else { 20 } { if !feed.load(Relaxed) { return; } std::thread::sleep(std::time::Duration::from_millis(100)); }
@@ -1873,7 +1876,8 @@ pub fn mon_feed(feed: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     });
 }
 
-fn mon_read(last: &mut MonLast) -> Mon {
+/// (`procs_too`: the programs too, which is most of the work; the stats' drop-down goes without)
+pub fn mon_read(last: &mut MonLast, procs_too: bool) -> Mon {
     let mut m = Mon::default();
     let now = std::time::Instant::now();
     let dt = last.at.map(|t| now.duration_since(t).as_secs_f64()).filter(|d| *d > 0.05);
@@ -1933,7 +1937,7 @@ fn mon_read(last: &mut MonLast) -> Mon {
     // (who owns each: the user names, from /etc/passwd)
     let names: std::collections::HashMap<u32, String> = std::fs::read_to_string("/etc/passwd").unwrap_or_default().lines()
         .filter_map(|l| { let f: Vec<&str> = l.split(':').collect(); Some((f.get(2)?.parse().ok()?, f[0].to_string())) }).collect();
-    if let Ok(dir) = std::fs::read_dir("/proc") {
+    if let Some(dir) = procs_too.then(|| std::fs::read_dir("/proc").ok()).flatten() {
         for ent in dir.flatten() {
             let Some(pid) = ent.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
             let Ok(st) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
@@ -1966,9 +1970,9 @@ mod mon_tests {
     #[test]
     fn reads_this_computer() {
         let mut last = super::MonLast::default();
-        let _ = super::mon_read(&mut last);
+        let _ = super::mon_read(&mut last, true);
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let m = super::mon_read(&mut last);
+        let m = super::mon_read(&mut last, true);
         if cfg!(target_os = "linux") {
             assert!(!m.cores.is_empty(), "each core read");
             assert!(m.mem[0] > 0 && m.mem[1] <= m.mem[0], "memory's parts read");
@@ -2709,9 +2713,9 @@ mod look_tests {
         w.hours = (0..24).map(|i| (format!("{:02}:00", (10 + i) % 24), 20.0 + (i % 5) as f32, [0, 1, 2, 3, 61][i % 5])).collect();
         w.days = (0..5).map(|i| (format!("2026-12-{:02}", 18 + i), 27.0 - i as f32, 18.0 - i as f32, [0, 2, 61, 3, 1][i])).collect();
         let mut last = super::MonLast::default();
-        let _ = super::mon_read(&mut last);
+        let _ = super::mon_read(&mut last, true);
         std::thread::sleep(std::time::Duration::from_millis(400));
-        *super::MON.lock().unwrap() = Some(super::mon_read(&mut last));
+        *super::MON.lock().unwrap() = Some(super::mon_read(&mut last, true));
         let info = super::info();
         // (the recent games as Steam's files in the scratch home say; the song 1:23 in)
         *super::GAMES.lock().unwrap() = Some((std::time::Instant::now(), super::steam_games(4)));

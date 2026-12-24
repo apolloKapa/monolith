@@ -186,7 +186,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Styles", key: "theme.lava.softness", def: Lit::N(0.4), icon: "blur_on", title: "Lava softness", desc: "Crisp, gooey edges at the low end, a soft glow at the high end", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Is("theme.lava.on", Lit::B(false), Lit::B(true)) },
     Row { page: "Styles", key: "theme.lava.goo", def: Lit::N(1.0), icon: "join", title: "Lava stickiness", desc: "How readily blobs melt into one another when they meet", ctl: Ctl::Number { from: 0.0, to: 200.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Is("theme.lava.on", Lit::B(false), Lit::B(true)) },
     Row { page: "Appearance", key: "theme.mode", def: Lit::S("dark"), icon: "dark_mode", title: "Dark or light", desc: "The shell's colours in dark or light (the style and colour theme are in Style & colours)", ctl: Ctl::Choice(&[(Lit::S("dark"), "Dark"), (Lit::S("light"), "Light")]), show: Show::Always },
-    Row { page: "Appearance", key: "theme.autoMode", def: Lit::B(false), icon: "wb_sunny", title: "Switch by itself", desc: "Light by day and dark at night. One you pick yourself stays until the next change", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Appearance", key: "theme.autoMode", def: Lit::B(false), icon: "wb_twilight", title: "Switch by itself", desc: "Light by day and dark at night. One you pick yourself stays until the next change", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Appearance", key: "theme.autoWhen", def: Lit::S("sun"), icon: "schedule", title: "Switches at", desc: "The sun's times are those of the weather's place (General → You & weather); with none set, 07:00 and 20:00", ctl: Ctl::Choice(&[(Lit::S("sun"), "Sunrise and sunset"), (Lit::S("custom"), "My hours")]), show: Show::Is("theme.autoMode", Lit::B(false), Lit::B(true)) },
     Row { page: "Appearance", key: "theme.autoLight", def: Lit::S("07:00"), icon: "light_mode", title: "Light from", desc: "", ctl: Ctl::Field { placeholder: "07:00" }, show: Show::All(&[Show::Is("theme.autoMode", Lit::B(false), Lit::B(true)), Show::Is("theme.autoWhen", Lit::S("sun"), Lit::S("custom"))]) },
     Row { page: "Appearance", key: "theme.autoDark", def: Lit::S("20:00"), icon: "dark_mode", title: "Dark from", desc: "", ctl: Ctl::Field { placeholder: "20:00" }, show: Show::All(&[Show::Is("theme.autoMode", Lit::B(false), Lit::B(true)), Show::Is("theme.autoWhen", Lit::S("sun"), Lit::S("custom"))]) },
@@ -474,6 +474,9 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Login", key: "login.shape", def: Lit::S("pill"), icon: "rounded_corner", title: "Password box", desc: "Its corners", ctl: Ctl::Choice(&[(Lit::S("pill"), "Round"), (Lit::S("rounded"), "Rounded"), (Lit::S("square"), "Square")]), show: Show::When(login_theme) },
     Row { page: "Login", key: "login.face", def: Lit::B(true), icon: "account_circle", title: "Your picture", desc: "In the password box (General → You)", ctl: Ctl::Toggle, show: Show::When(login_theme) },
     Row { page: "Login", key: "login.accent", def: Lit::S(""), icon: "palette", title: "Accent", desc: "The arrow and the ring round the box: #rrggbb, or empty for your accent", ctl: Ctl::Field { placeholder: "#rrggbb" }, show: Show::When(login_theme) },
+    Row { page: "Login", key: "login.autoenter", def: Lit::B(false), icon: "password", title: "Press Enter for me", desc: "You're logged in as soon as your whole password is typed. Press Enter yourself the first time: the login screen remembers how long the password is, never the password itself", ctl: Ctl::Toggle, show: Show::When(login_theme) },
+    // (what SDDM's own rules say, not a setting kept here; switching it on shows the warning under it)
+    Row { page: "Login", key: "login:nopass", def: Lit::B(false), icon: "lock_open", title: "Log in without a password", desc: "Enter is enough at the login screen. The lock screen and admin tasks still ask", ctl: Ctl::Toggle, show: Show::When(login_nopass_can) },
     Row { page: "Login", key: "login.power", def: Lit::B(true), icon: "power_settings_new", title: "Power buttons", desc: "Sleep, restart and power off, bottom right", ctl: Ctl::Toggle, show: Show::When(login_theme) },
     Row { page: "Login", key: "login.session", def: Lit::B(true), icon: "desktop_windows", title: "Session", desc: "Which desktop to start, bottom left", ctl: Ctl::Toggle, show: Show::When(login_theme) },
     Row { page: "Login", key: "login.animated", def: Lit::B(true), icon: "animation", title: "Moving background", desc: "The background drifts and zooms slowly; off, it stays still", ctl: Ctl::Toggle, show: Show::When(login_theme) },
@@ -1464,6 +1467,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(n) = r.key.strip_prefix("dispsize:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("sizes:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("disprot:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("rot:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("swayhdr:") { return (defapps().get(&format!("hdr:{n}")).is_some_and(|x| x.0 == "1")).into(); }
+    if r.key == "login:nopass" { return Value::Bool(login_nopass()); }
     if let Some(n) = r.key.strip_prefix("mainscreen:") { return Value::Bool(main_screen().as_deref() == Some(n)); }
     if let Some(n) = r.key.strip_prefix("hyprhdr:") { return (defapps().get(&format!("hdr:{n}")).is_some_and(|x| x.0 == "1")).into(); }
     if let Some(n) = r.key.strip_prefix("bright:") { return num(defapps().get(&format!("bright:{n}")).and_then(|x| x.0.parse::<f64>().ok()).unwrap_or(50.0)); }
@@ -1974,6 +1978,45 @@ pub enum LoginState { NoSddm, NotSetUp, Ready }
 pub fn login_state_of(folder: bool, sddm: bool) -> LoginState {
     if folder { LoginState::Ready } else if sddm { LoginState::NotSetUp } else { LoginState::NoSddm }
 }
+/// SDDM's sign-in rules (where install/modules/sddm.sh has them)
+fn login_pam() -> std::path::PathBuf { std::env::var_os("MONOLITH_SDDM_PAM").map(Into::into).unwrap_or_else(|| "/etc/pam.d/sddm".into()) }
+/// the accounts those rules let in without a password (`monolith login-password off` writes one line
+/// for each)
+pub fn login_nopass_of(rules: &str) -> Vec<String> {
+    rules.lines().filter_map(|l| {
+        let mut w = l.split_whitespace();
+        let head: Vec<&str> = w.by_ref().take(6).collect();
+        (head == ["auth", "sufficient", "pam_succeed_if.so", "quiet", "user", "="]).then(|| w.next().unwrap_or("").to_string()).filter(|u| !u.is_empty() && w.next().is_none())
+    }).collect()
+}
+/// (looked at again every few seconds, and at once after the switch's terminal closes)
+static NOPASS: Mutex<Option<(std::time::Instant, Vec<String>)>> = Mutex::new(None);
+pub fn login_nopass_users() -> Vec<String> {
+    let mut g = NOPASS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, u)) = g.as_ref() { if t.elapsed().as_secs() < 5 { return u.clone(); } }
+    let u = login_nopass_of(&std::fs::read_to_string(login_pam()).unwrap_or_default());
+    *g = Some((std::time::Instant::now(), u.clone()));
+    u
+}
+pub fn login_nopass() -> bool {
+    static ME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let me = ME.get_or_init(|| std::process::Command::new("id").arg("-un").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default());
+    !me.is_empty() && login_nopass_users().iter().any(|u| u == me)
+}
+/// can it be switched here? Monolith's login screen, rules of its own to change (not NixOS), and
+/// PAM's check it goes by (Linux's)
+pub fn login_nopass_can(v: &Value) -> bool {
+    if !login_theme(v) { return false; }
+    if std::env::var_os("MONOLITH_SDDM_PAM").is_some() { return true; }
+    static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CAN.get_or_init(|| {
+        let has = |d: &std::path::Path| d.join("security/pam_succeed_if.so").exists();
+        !std::path::Path::new("/etc/NIXOS").exists()
+            && ["/lib", "/lib64", "/usr/lib", "/usr/lib64"].iter().any(|d| has(d.as_ref()) || std::fs::read_dir(d).is_ok_and(|r| r.flatten().any(|e| e.file_name().to_string_lossy().contains("-linux-") && has(&e.path()))))
+    })
+}
+/// the warning under "Log in without a password", up while it waits for a yes or a no
+pub static NOPASS_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn login_state() -> LoginState { login_state_of(login_dir().is_dir(), sddm_here()) }
 /// (SDDM's program looked for at most every few seconds, not each frame; Refresh looks at once)
 static SDDM_SEEN: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
@@ -1989,7 +2032,7 @@ pub fn sddm_here() -> bool {
     yes
 }
 /// looked for again at the next ask (Refresh, the terminal closed)
-pub fn login_recheck() { *SDDM_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+pub fn login_recheck() { *NOPASS.lock().unwrap_or_else(|e| e.into_inner()) = None; *SDDM_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = None; }
 #[cfg(test)]
 mod login_state_tests {
     use super::{login_state_of, LoginState};
@@ -1998,6 +2041,10 @@ mod login_state_tests {
         // (the folder is what counts: set up, whether SDDM's program is found or not)
         assert_eq!(login_state_of(true, true), LoginState::Ready);
         assert_eq!(login_state_of(true, false), LoginState::Ready);
+        // (who gets in without a password: only the line the switch writes counts)
+        let rules = "#%PAM-1.0\nauth requisite pam_nologin.so\nauth required pam_succeed_if.so user != root quiet_success\n# auth sufficient pam_succeed_if.so quiet user = no\nauth        sufficient  pam_succeed_if.so quiet user = ann\nauth        sufficient  pam_succeed_if.so quiet user = bob\nauth sufficient pam_succeed_if.so user ingroup nopasswdlogin\n@include common-auth\n";
+        assert_eq!(super::login_nopass_of(rules), ["ann", "bob"]);
+        assert!(super::login_nopass_of("").is_empty());
         // (SDDM there without Monolith's theme: offered, not "run the installer")
         assert_eq!(login_state_of(false, true), LoginState::NotSetUp);
         assert_eq!(login_state_of(false, false), LoginState::NoSddm);

@@ -3,6 +3,17 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.1.3 (24 December 2026)
+### Login screen
+- "Press Enter for me" (Settings → Lock & idle → Login screen): you're logged in as soon as your whole password is typed. The first time you press Enter yourself, and the login screen remembers how long the password is, never the password. After a wrong one, Enter is yours again.
+- "Log in without a password", in the same place: Enter is enough at the login screen. It says first what that means: anyone who can get to your computer can get into it. The lock screen, sudo and the console still ask. Also as a command: `monolith login-password off` and `on`.
+### Bar and menus
+- The menu under the bar's stats is new, after a design by Alexbyxd (#89): the processor and graphics card with their names, load and heat, memory, the last minute as lines with average and peak, storage and network. Press a card for its details; the menu keeps its size. Its More button opens the control center's Monitor page (it opened Controls).
+- The line under a song is a string now: it waves while the song plays, draws out flat with a last quiver when you pause, and pulls itself together again when you play. In the player card of the bar and the dock, the control center, the Media page, the dock's preview, the widgets and the lock screen (the Cyberpunk and Dot widgets keep their own bars). Pressing play or pause in one of them moves all of them at once.
+- In the wallpaper picker, everything under the filters stands together in the middle: how many there are, the live wallpapers' buttons, "Preview on the desktop" and the three views. They were at the two ends of the screen. The settings of live wallpapers drop down right under their gear.
+- "Switch by itself" (Settings → Appearance) has a sunset beside it.
+- The player card closes when another menu opens, instead of staying behind it.
+
 ## 8.1.2 (24 December 2026)
 ### Debian and Ubuntu
 - Installing on Debian with Hyprland from backports: Satty and Bedrock failed to build, and sound (PipeWire) and the screen-sharing portal weren't installed, because Debian offered libraries that don't fit the newer ones from backports. With no Bedrock there, the login screen had nothing of Monolith's to log in to. The installer now takes the matching ones.
@@ -210,9 +221,3 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 - Community themes remember widgets you add or remove, even if the author shared no layout. Installing the same theme again through Direct or importing the same file again brings back your local arrangement.
 - Applying a widget preset now replaces the widgets visible on the selected screen, including ones moved there from a disconnected monitor.
 - If a community theme comes without a wallpaper, Monolith keeps your current background. Pick an image in Wallpapers to save it for that theme. Monolith restores it the next time you switch back, including any separate choices for each monitor.
-
-## 8.0.12 (20 December 2026)
-- Community themes are in Settings → General → Community. Browse the gallery or save a local preview with your desktop, lock screen and optional wallpaper. Review the images before publishing.
-- Choose Direct in the gallery and confirm Switch theme, or import a downloaded .monolith.json through Profiles & backup. Monolith saves your previous look before switching.
-- Shared widget layouts carry positions, sizes, supported fonts and colours. Moving a widget in an imported layout saves its position locally. Themes with missing or empty layouts keep your existing widgets.
-- On Hyprland, the touchpad tap-to-click setting now uses tap_to_click in Lua and keeps its original spelling in hyprland.conf.

@@ -27,6 +27,7 @@
 #   monolith install [--update] [--offline]       update Monolith, or change the install's choices (offline: the copy downloaded last time)
 #   monolith remove [--yes]                       take Monolith off this computer (asks first)
 #   monolith new wm                               Monolith on this PC's other desktops too (a menu; their shells removed or kept)
+#   monolith login-password off | on | status     the login screen (SDDM) lets you in with Enter alone, or asks for your password again
 #   monolith login-theme                          Monolith's login screen theme for the SDDM you have (asks first; only the theme)
 #   monolith strata install | remove              Strata, the file manager: installed (folders open in it) or taken out
 #   monolith vessel install | remove | open       Vessel, the launcher for games and apps outside Steam: installed, taken out, opened
@@ -1413,10 +1414,11 @@ case "$1" in
         ;;
     # Monolith's login screen theme for the SDDM that's here already, and nothing else of the
     # installer (Settings → Lock & idle → Login screen → Set it up; install/login-theme.sh asks first)
-    login-theme)
+    # (login-password: no password asked there, for your account only; install/login-password.sh)
+    login-theme|login-password)
         if packaged; then echo "Monolith is part of this system's configuration here (NixOS): its login screen is programs.monolith.loginScreen there."; exit 0; fi
-        shift
-        for i in "$HOME/.local/share/monolith/install/login-theme.sh" "$here/../install/login-theme.sh"; do
+        script="$1.sh"; shift
+        for i in "$HOME/.local/share/monolith/install/$script" "$here/../install/$script" "$here/../../install/$script"; do
             [ -f "$i" ] && exec bash "$i" "$@"
         done
         echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1

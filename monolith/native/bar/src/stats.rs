@@ -23,6 +23,9 @@ pub struct Stats {
     pub gpu_temp: f32,
     pub gpu_watts: f32,
     pub gpu_clock: f32,
+    /// where that card sits ("0000:03:00.0"), its folder's name
+    pub gpu_slot: String,
+    gpu_dir: std::path::PathBuf,
     pub mem_total: u64,
     /// the last minute, a sample a second (0..1): cpu, gpu, mem, temp, vram, gpu temp
     pub hist: [std::collections::VecDeque<f32>; 6],
@@ -67,6 +70,10 @@ impl Stats {
             .max_by_key(|x| x.0);
         self.gpu = busiest.as_ref().map_or(0, |x| x.0);
         self.gpu_seen = busiest.is_some();
+        if let Some((_, d)) = busiest.as_ref().filter(|x| x.1 != self.gpu_dir) {
+            self.gpu_slot = std::fs::canonicalize(d).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+            self.gpu_dir = d.clone();
+        }
         // the CPU package sensor (k10temp / zenpower on AMD, coretemp on Intel); none: looked for again
         if matches!(self.temp_file, Some(None)) && self.temp_looked.is_none_or(|t| t.elapsed().as_secs() >= 30) { self.temp_file = None; }
         if self.temp_file.is_none() {

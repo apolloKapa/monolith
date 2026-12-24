@@ -968,10 +968,7 @@ pub(super) fn panes(p: &mut Painter, st: &mut State, l: &Lay, wl: f32, s: f32) -
     let (fx, fw) = filters_at(p, st, l, wl, s);
     v.push([fx, l.bar_y, fw, BAR]);
     let r = row(p, st, l, wl, s);
-    // (as tall as its buttons ask, in line with the preview's)
-    let my = l.row_y + 5.0 + if l.labels { 18.0 } else { 14.0 };
-    v.push([l.edge, my - 19.0, r.left_end - l.edge, 38.0]);
-    v.push([r.right, l.row_y, wl - l.edge - r.right, l.row_h]);
+    v.push([r.x0 - 16.0, l.row_y, r.end - r.x0 + 32.0, l.row_h]);
     v.push([l.edge, l.y, l.rail, l.h]);
     // (nothing to show: the words about it stand on one)
     if st.gal.shown.is_empty() { let (w, h) = ((l.w - 24.0).min(520.0), (l.h - 12.0).min(250.0)); v.push([l.x + (l.w - w) / 2.0, l.y + l.h / 2.0 - h / 2.0 - 10.0, w, h]); }
@@ -1240,36 +1237,50 @@ fn ring(pm: &mut PixmapMut, cx: f32, cy: f32, d: f32, from: f32, sweep: f32, c: 
 /// the live tab's own buttons, and the desktop preview's
 const LIVE_B: [(&str, &str, Hit); 3] = [("add", "Add video…", Hit::LiveAdd), ("folder_open", "Open folder", Hit::LiveOpen), ("travel_explore", "Wallpaper Engine", Hit::LiveWe)];
 const DESK: &str = "Preview on the desktop";
-/// how the row under the filters stands: what it says at its left end and where that ends, where the
-/// right part begins and the views in it, and which buttons have room for their names
-struct Row { count: String, left_end: f32, right: f32, left: f32, named: bool, desk_named: bool }
-fn row(p: &mut Painter, st: &State, l: &Lay, wl: f32, s: f32) -> Row { row_of(p, st.gal.shown.len(), st.tab == 1, l, wl, s) }
-fn row_of(p: &mut Painter, n: usize, live: bool, l: &Lay, wl: f32, s: f32) -> Row {
+/// how the row under the filters stands: all of it together in the middle, under them (how many there
+/// are, the live tab's buttons, the desktop preview and the views were at the two ends of the
+/// screen, a long way from the filters and from each other). Where each part begins, and which
+/// buttons have room for their names
+struct Row { count: String, x0: f32, live: f32, desk: f32, left: f32, end: f32, named: bool, desk_named: bool }
+fn row(p: &mut Painter, st: &State, l: &Lay, wl: f32, s: f32) -> Row { row_of(p, st.gal.shown.len(), st.list.len(), st.tab == 1, l, wl, s) }
+fn row_of(p: &mut Painter, n: usize, most: usize, live: bool, l: &Lay, wl: f32, s: f32) -> Row {
     let tw = if l.labels { 64.0 } else { 48.0 };
-    let left = wl - l.hx - 3.0 * tw - 16.0;
-    let count = if n == 1 { crate::i18n::tr("1 wallpaper").to_string() } else { crate::i18n::trf("{} wallpapers", &[&n]) };
-    let x = l.hx + p.width_k(&count, 10.0 * s, 0) / s + 16.0;
-    let dw = small_w(p, DESK, s);
+    let say = |n: usize| if n == 1 { crate::i18n::tr("1 wallpaper").to_string() } else { crate::i18n::trf("{} wallpapers", &[&n]) };
+    let count = say(n);
+    // (room for the most there can be: a filter with fewer moves nothing)
+    let cw = (p.width_k(&count, 10.0 * s, 0) / s).max(p.width_k(&say(most.max(n)), 10.0 * s, 0) / s) + 16.0;
+    let views = 3.0 * tw + 16.0;
+    let (dw, small) = (small_w(p, DESK, s), small_w(p, "", s));
+    let full: f32 = LIVE_B.iter().map(|b| small_w(p, b.1, s) + 8.0).sum::<f32>() + small;
+    let bare = LIVE_B.len() as f32 * (small + 8.0) + small;
     // (what's wide gives way as there's less room: the names of the live tab's buttons, then the preview's)
-    let full: f32 = LIVE_B.iter().map(|b| small_w(p, b.1, s) + 8.0).sum::<f32>() + 34.0;
-    let named = !live || x + full + dw + 24.0 + 40.0 <= left;
-    let lw = if live { if named { full } else { 4.0 * 42.0 - 8.0 } } else { 0.0 };
-    let desk_named = x + lw + dw + 24.0 + 40.0 <= left;
-    Row { count, left_end: x + if live { lw } else { 0.0 }, right: left - 16.0 - if desk_named { dw } else { small_w(p, "", s) } - 16.0, left, named, desk_named }
+    let room = wl - 2.0 * l.hx;
+    let all = |lw: f32, dw: f32| cw + if live { lw + 8.0 } else { 0.0 } + dw + 16.0 + views;
+    let named = !live || all(full, dw) <= room;
+    let lw = if named { full } else { bare };
+    let desk_named = all(lw, dw) <= room;
+    let dw = if desk_named { dw } else { small };
+    let x0 = ((wl - all(lw, dw)) / 2.0).max(l.hx);
+    let at = x0 + cw;
+    let desk = at + if live { lw + 8.0 } else { 0.0 };
+    let left = desk + dw + 16.0;
+    Row { count, x0, live: at, desk, left, end: left + views, named, desk_named }
 }
+
+/// the live tab's gear: its middle
+pub(super) fn gear_x(p: &mut Painter, st: &State, l: &Lay, wl: f32, s: f32) -> f32 { let r = row(p, st, l, wl, s); r.desk - 8.0 - small_w(p, "", s) / 2.0 }
 
 /// under the filters: how many there are, the live tab's buttons, the desktop preview, the three views
 #[allow(clippy::too_many_arguments)]
 pub(super) fn views(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, l: &Lay, wl: f32, s: f32, hits: &mut Hits) {
     let (hov, press) = (st.hover, st.gal.press);
-    let n = st.gal.shown.len();
+    let r = row(p, st, l, wl, s);
     let (live, side) = (st.tab == 1, st.side_on(1));
     let g = &mut st.gal;
     let mo = &mut g.mc;
     let (tw, th) = if l.labels { (64.0, 36.0) } else { (48.0, 28.0) };
     let ty = l.row_y + if l.labels { 5.0 } else { 5.0 };
     let my = ty + th / 2.0;
-    let r = row_of(p, n, live, l, wl, s);
     let mut x = r.left;
     let left = x;
     let at = mo.to(mid("vs", 0), match g.view { View::Classic => 0.0, View::Gallery => 1.0, View::Grid => 2.0 }, SWITCH * 0.8, GLIDE);
@@ -1295,8 +1306,8 @@ pub(super) fn views(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
     }
     Painter::outlined_plain(pm, (left + at * (tw + 8.0)) * s, ty * s, tw * s, th * s, 12.0 * s, fade(t.accent, 0.08), 2.0 * s, t.accent);
     // (from the left: how many, then the live tab's own)
-    let mut x = l.hx;
-    x = p.text_k(pm, &r.count, x * s, my * s, 10.0 * s, t.sub, 0) / s + 16.0;
+    p.text_k(pm, &r.count, r.x0 * s, my * s, 10.0 * s, t.sub, 0);
+    let mut x = r.live;
     let named = r.named;
     if live {
         for (icon, label, hit) in LIVE_B { x += small_button(p, pm, t, mo, hov, press, x, my, icon, if named { label } else { "" }, false, hit, s, hits) + 8.0; }
@@ -1304,8 +1315,7 @@ pub(super) fn views(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
         small_button(p, pm, t, mo, hov, press, x, my, "settings", "", side, Hit::LiveTune, s, hits);
     }
     let label = if r.desk_named { DESK } else { "" };
-    let w = small_w(p, label, s);
-    small_button(p, pm, t, mo, hov, press, left - 16.0 - w, my, if g.desk { "visibility" } else { "visibility_off" }, label, g.desk, Hit::Desk, s, hits);
+    small_button(p, pm, t, mo, hov, press, r.desk, my, if g.desk { "visibility" } else { "visibility_off" }, label, g.desk, Hit::Desk, s, hits);
 }
 
 /// a small slab of the views' pictures: turned or leaning

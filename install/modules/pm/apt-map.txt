@@ -129,7 +129,7 @@ breeze                    breeze-cursor-theme  # the pointer niri is set to (bre
 
 # --- login screen (sddm.sh) ---
 sddm                      sddm
-qt6-declarative           qml6-module-qtquick qml6-module-qtquick-window qt6-wayland
+qt6-declarative           qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtcore qt6-wayland   # (qtcore: the login screen's "Press Enter for me")
 qt6-svg                   qt6-svg-plugins
 weston                    weston
 xorg-server               xserver-xorg         # (sddm needs it there, so it comes with it)

@@ -131,8 +131,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
     // the seek line (wavy with Wavy lines on), the times under its ends
     let (sx, smid, sw) = l.seek;
     let frac = v.seek.unwrap_or(if m.len > 0.0 { (v.pos / m.len).clamp(0.0, 1.0) as f32 } else { 0.0 });
-    if crate::draw::look().wavy && m.playing && v.seek.is_none() { crate::cc::wavy_line(&mut pm, sx, smid, sw, frac, s, accent, highest); }
-    else { crate::mediapage::line_slider(&mut pm, sx, smid, sw, frac, s, accent, highest, if v.seek.is_some() { 1.25 } else if v.hover == Some(Hit::Seek) { 1.15 } else { 1.0 }); }
+    crate::songline::slider(&mut pm, crate::songline::Of::Dock, sx, smid, sw, frac, s, accent, highest, if v.seek.is_some() { 1.25 } else if v.hover == Some(Hit::Seek) { 1.15 } else { 1.0 });
     if m.len > 0.0 {
         hits.push((sx, smid - 12.0, sw, 24.0, Hit::Seek));
         let at = m.len * frac as f64;
