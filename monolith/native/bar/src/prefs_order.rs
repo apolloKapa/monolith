@@ -48,7 +48,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("Windows", &["Gaps", "---", "Borders", "Border width", "=border:active:mode", "=border:active:solid", "=border:active:a", "=border:active:b", "=border:active:angle", "=border:inactive:mode", "=border:inactive:solid", "=border:inactive:a", "=border:inactive:b", "=border:inactive:angle", "Frame theme", "Framed windows", "Make room for frames", "Frame desktop widgets", "Frame the dock", "Frame the bar", "---", "Focus ring", "Window corners", "Window opacity", "Other windows' opacity", "Window animations", "#Alt+Tab", "Window switcher", "In the theme's look", "Preview size", "Show after"]),
     ("Workspaces", &["@text:How many workspaces each screen keeps. They're always there, even when empty, and go back to their screen when it's turned off and on. 0: as many as you use (they come and go).", "…"]),
     ("WorkspaceSwitch", &["@ws:intro", "@ws:stage", "Style", "Speed", "Feel"]),
-    ("Login", &["@login:intro", "@login:stage", "#Behind it", "Background", "The picture", "Blur", "Shade", "Moving background", "#On it", "Where it sits", "Clock", "Date", "A line of your own", "Password box", "Your picture", "Accent", "#In the corners", "Power buttons", "Session"]),
+    ("Login", &["@login:intro", "@login:stage", "#Logging in", "Press Enter for me", "Log in without a password", "@login:warn", "#Behind it", "Background", "The picture", "Blur", "Shade", "Moving background", "#On it", "Where it sits", "Clock", "Date", "A line of your own", "Password box", "Your picture", "Accent", "#In the corners", "Power buttons", "Session"]),
 ];
 
 pub fn of(page: &str) -> &'static [&'static str] { ORDER.iter().find(|o| o.0 == page).map_or(&[], |o| o.1) }

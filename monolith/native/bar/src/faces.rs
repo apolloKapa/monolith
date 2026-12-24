@@ -827,31 +827,18 @@ pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: 
     // start with its knob before, as if nothing played)
     let endless = has && m.len <= 0.0;
     let x = if endless { sx1 } else { sx0 + sw * frac };
-    if !endless || !m.playing {
+    // (how much of the string's way to rest is left: 1 while it plays)
+    let slack = crate::songline::slack(crate::songline::Of::Shell);
+    if !endless || slack < 1.0 {
         let mut pb = PathBuilder::new();
         pb.move_to(if endless { sx0 + lwid / 2.0 } else { (x + lwid * 2.0).min(sx1 - lwid / 2.0) } * s, tmid * s);
         pb.line_to((sx1 - lwid / 2.0) * s, tmid * s);
         if let Some(path) = pb.finish() { stroke(pm, &path, alpha(accent, 0.25), lwid * s); }
     }
-    if x > sx0 + 1.0 && (!endless || m.playing) {
-        // (the part played: a wave while it plays (WavySeek), easing flat at both ends)
-        let amp = if m.playing { tl_h * 0.22 } else { 0.0 };
-        let kk = (tl_h * 0.6).max(4.0);
-        let ease = kk * 1.6;
-        // (once round in 2.2 s, by the clock: it ran on by whole seconds, a jump a second)
-        let phase = if crate::draw::still() { 0.0 } else { crate::draw::clock_s() % 2.2 } * std::f32::consts::TAU / 2.2;
+    if x > sx0 + 1.0 && (!endless || slack > 0.0) {
+        // (the part played: the song's string (songline), a wave while it plays)
         let len = x - sx0 - if endless { lwid / 2.0 } else { 0.0 };
-        let mut pb = PathBuilder::new();
-        let mut i = 0.0f32;
-        while i <= len.floor().max(1.0) {
-            let t = (i / ease).min((len - i) / ease).clamp(0.0, 1.0);
-            let env = t * t * (3.0 - 2.0 * t);
-            let y = tmid + amp * env * (i / kk + phase).sin();
-            if i == 0.0 { pb.move_to((sx0 + lwid / 2.0) * s, y * s); } else { pb.line_to((sx0 + i) * s, y * s); }
-            i += 1.0;
-        }
-        if !endless { pb.line_to(x * s, tmid * s); }
-        if let Some(path) = pb.finish() { stroke(pm, &path, if endless { alpha(accent, 0.7) } else { accent }, lwid * s); }
+        crate::songline::played(pm, crate::songline::Of::Shell, sx0 * s, tmid * s, len * s, tl_h * 0.22 * s, (tl_h * 0.6).max(4.0) * s, lwid * s, if endless { alpha(accent, 0.7 * slack) } else { accent });
     }
     if !endless {
         let (hw, hh) = ((tl_h * 0.45).max(6.0), (tl_h * 0.9).max(10.0));

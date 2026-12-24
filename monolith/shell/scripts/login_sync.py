@@ -11,7 +11,7 @@ installer, owned by you, readable by SDDM; nothing happens without it):
 Called by the shell (core/LoginSync.qml) when any of it changes:
   login_sync.py WALLPAPER AVATAR FONT MODE key=#rrggbb ... look=LOOK animated=true|false
                 blur=none|soft|strong layout=center|left|right clock=big|small|off date= showface= power=
-                session=true|false shape=pill|rounded|square dim=0..100 greeting=TEXT
+                session=true|false autoenter=true|false nopass=USER... shape=pill|rounded|square dim=0..100 greeting=TEXT
 LOOK (Settings, or the installer's login screen menu): wallpaper, mono, colours or black.
 WALLPAPER is a still picture (a live one's frame). Work already done is skipped (a stamp per part)."""
 import os, sys, pwd, subprocess
@@ -173,7 +173,8 @@ if have_face:
     lines.append(f'face={D}/face.png')
 # how it's laid out (Settings → Lock & idle → Login screen): only the words the theme knows
 for name, allowed in (('layout', ('center', 'left', 'right')), ('clock', ('big', 'small', 'off')), ('shape', ('pill', 'rounded', 'square')),
-                      ('date', ('true', 'false')), ('showface', ('true', 'false')), ('power', ('true', 'false')), ('session', ('true', 'false'))):
+                      ('date', ('true', 'false')), ('showface', ('true', 'false')), ('power', ('true', 'false')), ('session', ('true', 'false')),
+                      ('autoenter', ('true', 'false'))):
     v = colors.get(name, '')
     if v in allowed:
         lines.append(f'{name}={v}')
@@ -184,6 +185,10 @@ for name in ('primary', 'onPrimary', 'surface', 'onSurface', 'onSurfaceVariant',
     v = colors.get(name, '')
     if len(v) == 7 and v.startswith('#'):
         lines.append(f'{name}={v}')
+# (who SDDM lets in without a password: its rules say so, this only tells the login screen)
+nopass = [u for u in colors.get('nopass', '').split() if all(ch.isalnum() or ch in '_.-' for ch in u)]
+if nopass:
+    lines.append(f'nopass={" ".join(nopass)}')
 # the screen's words in your language (shell's tr), and its language for the date (#53). Quoted:
 # SDDM reads this as an INI file, where a comma would make a value a list
 def quoted(v):
@@ -191,7 +196,7 @@ def quoted(v):
 lang = colors.get('lang', '')
 if lang and all(ch.isalnum() or ch == '-' for ch in lang):
     lines.append(f'locale={lang.replace("-", "_")}')
-for name in ('t_wrong', 't_caps', 't_password', 't_sleep', 't_restart', 't_off', 'greeting'):
+for name in ('t_wrong', 't_caps', 't_password', 't_sleep', 't_restart', 't_off', 't_enter', 't_learn', 't_again', 't_type', 'greeting'):
     v = colors.get(name, '').replace('\n', ' ').strip()
     if v:
         lines.append(f'{name}={quoted(v)}')

@@ -70,6 +70,7 @@ fi
 
 sudo -v || die "No password given. Nothing was changed."
 sddm_put_theme "$root" || die "The login theme couldn't be copied. The login screen you have stays as it is."
+sddm_need_qtcore || true
 sddm_theme_conf || die "The theme's files are in place, but SDDM couldn't be told to use it ($SDDM_ETC/sddm.conf.d/10-monolith.conf). The login screen you have stays."
 
 # another file SDDM reads after Monolith's may pick its own theme (KDE's kde_settings.conf,

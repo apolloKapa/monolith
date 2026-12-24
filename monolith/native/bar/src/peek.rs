@@ -65,7 +65,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // how far through it is
     let frac = if m.len > 0.0 { (at / m.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let (by, bw) = (66.0, room);
-    if crate::draw::look().wavy { crate::cc::wavy_line(&mut pm, tx, by, bw, frac, s, accent, control); }
+    if crate::draw::look().wavy { crate::songline::line(&mut pm, crate::songline::Of::Shell, tx, by, bw, frac, 5.0, s, accent, control); }
     else {
         Painter::pill(&mut pm, tx * s, (by - 2.0) * s, bw * s, 4.0 * s, 2.0 * s, control);
         Painter::pill(&mut pm, tx * s, (by - 2.0) * s, (bw * frac).max(4.0) * s, 4.0 * s, 2.0 * s, accent);

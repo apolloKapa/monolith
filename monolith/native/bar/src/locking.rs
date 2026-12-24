@@ -391,7 +391,9 @@ impl App {
             let fades = anim && spec.kind == "clock" && crate::digitfade::moving();
             live |= fades;
             let scans = anim && spec.kind == "fingerprint" && (fp.st == 1 || fp.t < 0.7);
-            live |= sweeps || scans;
+            // (a song's line: a running wave, 30 times a second here)
+            let waves = anim && spec.kind == "media" && !matches!(spec.face.as_str(), "round" | "lyrics" | "simpleLyrics" | "karaoke" | "cover" | "dot" | "cyber") && !media.title.is_empty() && crate::songline::moves(crate::songline::Of::Shell);
+            live |= sweeps || scans || waves;
             // (what it shows, to the second or the minute: nothing new, no drawing)
             let key = match spec.kind.as_str() {
                 "clock" | "usage" | "cpu" | "ram" | "temp" | "disk" | "battery" => format!("{hms:?}"),
@@ -407,8 +409,8 @@ impl App {
                 _ => format!("{}:{}|{:?}|{}", hms.0, hms.1, weather.map(|w| (w.temp.round() as i32, w.code)), crate::clockfmt::h12()),
             };
             // (a hand that sweeps is drawn again 60 times a second, however often the screen is)
-            let step = if sweeps && !scans { widgets::sweep_step((fit.w.min(fit.h) as i32 * sc) as f32) } else { Duration::from_millis(15) };
-            if ls.faces.get(j).is_some_and(|f| f.key == key && (!(sweeps || scans || fades) || f.painted.elapsed() < step)) { continue; }
+            let step = if sweeps && !scans { widgets::sweep_step((fit.w.min(fit.h) as i32 * sc) as f32) } else { Duration::from_millis(if waves && !scans { 30 } else { 15 }) };
+            if ls.faces.get(j).is_some_and(|f| f.key == key && (!(sweeps || scans || fades || waves) || f.painted.elapsed() < step)) { continue; }
             let (pw, ph) = ((fit.w as i32 * sc) as u32, (fit.h as i32 * sc) as u32);
             let (lpw, lph) = ((bw as i32 * sc) as u32, (bh as i32 * sc) as u32);
             let old = if j < ls.faces.len() { Some(std::mem::replace(&mut ls.faces[j].pix, Pixmap::new(1, 1).unwrap())) } else { None };

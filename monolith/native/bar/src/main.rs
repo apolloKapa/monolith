@@ -145,6 +145,7 @@ mod board;
 mod boardwin;
 mod quickdraw;
 mod finish;
+mod songline;
 mod sound;
 mod peek;
 mod github;
@@ -1369,7 +1370,7 @@ struct PeekWin { p: Panel, hits: Vec<(f32, f32, f32, f32, peek::Hit)>, hover: Op
 struct SoundWin { p: Panel, hits: Vec<(f32, f32, f32, f32, sound::Hit)>, hover: Option<sound::Hit>, drag: Option<(sound::Level, f32)>, expanded: bool, last_set: Instant, feed: Arc<AtomicBool>, data: sound::Data, ui: sound::Ui }
 
 /// the stats' drop-down, open
-struct SysWin { p: Panel, hits: Vec<(f32, f32, f32, f32, sysdrop::Hit)>, hover: Option<sysdrop::Hit> }
+struct SysWin { p: Panel, hits: Vec<(f32, f32, f32, f32, sysdrop::Hit)>, hover: Option<sysdrop::Hit>, st: sysdrop::State }
 
 /// the player card out of the bar or the dock (#62): its parts, the one under the pointer, the seek
 /// or volume line held (where to), when the volume was last sent
@@ -2636,6 +2637,7 @@ fn main() {
             }
             app.dock_play = d;
             app.dock_play_at = Instant::now();
+            songline::set(songline::Of::Dock, app.dock_play.as_ref().is_some_and(|d| d.m.playing));
             island::set_pl_art(app.dock_art.as_ref().map(|a| &a.1));
             for i in 0..app.bars.len() { app.draw_dock(i); }
             // (the bar's Now playing follows the same player, and its card if it's open)
@@ -2671,6 +2673,7 @@ fn main() {
             app.media_said = said;
             app.media = m;
             app.media_at = Instant::now();
+            songline::set(songline::Of::Shell, app.media.playing);
             // (Not while playing: music started or stopped, idle set up again from now)
             if app.media.playing != app.idle_playing { app.setup_idle(); }
             app.draw_widgets();
@@ -3814,7 +3817,7 @@ impl App {
         // (Settings showing a clock, the bar's preview or the themes' cards: it goes with the seconds
         // too. It was drawn again only when something else changed: a clock that went every 2 seconds)
         if tick && self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) && barclock::IN_SETTINGS.load(std::sync::atomic::Ordering::Relaxed) { self.draw_settings(); }
-        if tick { self.draw_sys(); if self.hub.as_ref().is_some_and(|h| h.tab == 2 || h.tab == 6) { self.draw_hub(); } }
+        if tick { if let Some(n) = &mut self.sysdrop { n.st.ticked(); } self.draw_sys(); if self.hub.as_ref().is_some_and(|h| h.tab == 2 || h.tab == 6) { self.draw_hub(); } }
         if tick { for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
     }
 
@@ -5358,15 +5361,24 @@ impl App {
         })
     }
 
+    fn dock_flip_own(&mut self) {
+        let Some(d) = &mut self.dock_play else { return };
+        if d.m.playing { d.m.pos += self.dock_play_at.elapsed().as_secs_f64(); }
+        d.m.playing = !d.m.playing;
+        self.dock_play_at = Instant::now();
+        songline::set(songline::Of::Dock, d.m.playing);
+    }
+
     /// a button of the dock's player pressed (#62: 0 previous, 1 play/pause, 2 next), to the player
     /// it shows; play/pause shown flipped at once, as the Media page does
     fn dock_player_act(&mut self, k: u8) {
         let Some(d) = &mut self.dock_play else { return };
         hub::act_on(&d.inst, &[["previous", "play-pause", "next"][(k as usize).min(2)]]);
         if k == 1 {
-            if d.m.playing { d.m.pos += self.dock_play_at.elapsed().as_secs_f64(); }
-            d.m.playing = !d.m.playing;
-            self.dock_play_at = Instant::now();
+            let (title, now) = (d.m.title.clone(), !d.m.playing);
+            self.dock_flip_own();
+            // (the widgets' player, the same song: with it)
+            if self.media.title == title && !title.is_empty() && self.media.playing != now { self.media_flip_own(); self.draw_widgets(); }
         }
         for i in 0..self.bars.len() { self.draw_dock(i); }
         self.refresh();
@@ -7307,10 +7319,10 @@ impl App {
         s.set_buffer_scale(sc);
         // (a picture made only for Controls' record turning: only its box damaged (#61))
         let spun = cc::SPIN_ONLY.load(Ordering::Relaxed) && cc::spin_partial() && progress >= 1.0 && box_now.is_none() && gh >= h.p.size.1 && !h.motion.borrow().moving;
-        if spun { let b = cc::disc_box(); s.damage_buffer((b[0] * sc as f32) as i32, (b[1] * sc as f32) as i32, (b[2] * sc as f32).ceil() as i32 + 1, (b[3] * sc as f32).ceil() as i32 + 1); } else { s.damage_buffer(0, 0, w, hh); }
+        if spun { for b in cc::turn_boxes() { s.damage_buffer((b[0] * sc as f32) as i32, (b[1] * sc as f32) as i32, (b[2] * sc as f32).ceil() as i32 + 1, (b[3] * sc as f32).ceil() as i32 + 1); } } else { s.damage_buffer(0, 0, w, hh); }
         if h.motion.borrow().moving || (h.p.closing.is_none() && draw::jiggling()) { h.p.more = true; }
         // (the Media page's record turning while a song plays)
-        if h.tab == 6 && h.p.closing.is_none() && mediapage::turning() { h.p.more = true; }
+        if h.tab == 6 && h.p.closing.is_none() && (mediapage::turning() || songline::waves(songline::Of::Shell)) { h.p.more = true; }
         // (Controls' record turning while a song plays: drawn again up to 60 times a second, not every frame)
         if h.tab == 0 && h.p.closing.is_none() && !h.p.more && progress >= 1.0 && cc::disc_turning() && !cc::SPIN_WAIT.swap(true, Ordering::Relaxed) {
             static TOOK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(8000);
@@ -8030,12 +8042,24 @@ impl App {
     /// play/pause flipped here before the player says so: the time played so far kept in the
     /// position first. Pausing jumped back to the last reported place (#161)
     fn media_flip(&mut self) {
+        self.media_flip_own();
+        // (the dock's and the bar's player playing the same song: with it, not when it next answers)
+        let now = self.media.playing;
+        if self.dock_play.as_ref().is_some_and(|d| d.m.title == self.media.title && !d.m.title.is_empty() && d.m.playing != now) {
+            self.dock_flip_own();
+            for i in 0..self.bars.len() { self.draw_dock(i); }
+            self.refresh();
+        }
+    }
+
+    fn media_flip_own(&mut self) {
         if self.media.playing {
             let at = self.media.pos + self.media_at.elapsed().as_secs_f64();
             self.media.pos = if self.media.len > 0.0 { at.min(self.media.len) } else { at };
         }
         self.media.playing = !self.media.playing;
         self.media_at = Instant::now();
+        songline::set(songline::Of::Shell, self.media.playing);
     }
 
     fn press_media(&mut self, hit: mediapage::Hit, r: (f32, f32, f32, f32), x: f64, y: f64) {
@@ -8351,7 +8375,9 @@ impl App {
             LevelIcon(0) => { hub::act("wpctl", vec!["set-mute".into(), "@DEFAULT_AUDIO_SINK@".into(), "toggle".into()]); self.hub_data.muted = !self.hub_data.muted; }
             LevelIcon(1) => { hub::act("wpctl", vec!["set-mute".into(), "@DEFAULT_AUDIO_SOURCE@".into(), "toggle".into()]); self.hub_data.mic_muted = !self.hub_data.mic_muted; }
             Prev => hub::act("playerctl", vec!["previous".into()]),
-            Play => { hub::act("playerctl", vec!["play-pause".into()]); if let Some(m) = &mut self.hub_data.media { m.0 = !m.0; } }
+            Play => { hub::act("playerctl", vec!["play-pause".into()]); if let Some(m) = &mut self.hub_data.media { m.0 = !m.0; }
+                // (the song's line too, here and on the desktop: it went on until the player answered)
+                if self.hub_data.media.as_ref().is_some_and(|m| m.0 != self.media.playing) { self.media_flip(); self.draw_widgets(); } }
             Next => hub::act("playerctl", vec!["next".into()]),
             // (Lock at a click; the rest held a second, as the shell asks)
             Power(0) => self.power_action(0),
@@ -8438,6 +8464,7 @@ impl App {
         s.damage_buffer(0, 0, w, h);
         // (while it plays, the progress moves: a frame now and then; while opening or closing, every frame)
         if n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        else if songline::waves(songline::Of::Shell) { song_again(&self.handle, 1); }
         let s = &s.clone();
         n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
@@ -8719,6 +8746,7 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         if n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        else if songline::waves(songline::Of::Dock) { song_again(&self.handle, 0); }
         let s = &s.clone();
         n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
@@ -8786,8 +8814,11 @@ impl App {
         if let Some(n) = &mut self.sysdrop { n.p.gone(); }
         self.sysdrop = None;
         self.close_hub(); self.close_launcher(); self.close_notes(); self.close_sound();
-        let p = self.drop_panel(output, cx, "monolith-native-system", (sysdrop::W, sysdrop::h()));
-        self.sysdrop = Some(SysWin { p, hits: Vec::new(), hover: None });
+        // (a small screen: without the disk and the network, which More shows)
+        let room = self.bars.iter().find(|b| &b.output == output).map_or(1080, |b| b.wall.size.1);
+        let tall = room as u32 >= sysdrop::h(true) + 80;
+        let p = self.drop_panel(output, cx, "monolith-native-system", (sysdrop::W, sysdrop::h(tall)));
+        self.sysdrop = Some(SysWin { p, hits: Vec::new(), hover: None, st: sysdrop::State::new(tall, self.stats.gpu_slot.clone()) });
     }
 
     fn close_sys(&mut self) {
@@ -8805,7 +8836,7 @@ impl App {
         let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
         if n.p.closing.is_some() && progress <= 0.0 { n.p.gone(); self.sysdrop = None; return; }
         let sc = n.p.scale;
-        let (w, h) = (sysdrop::W as i32 * sc, sysdrop::h() as i32 * sc);
+        let (w, h) = (sysdrop::W as i32 * sc, sysdrop::h(n.st.tall) as i32 * sc);
         let fx_anim = n.p.anim; let fade_a = n.p.alpha(); blur_follow(&mut n.p, &self.compositor, progress, fade_a, fx_anim);
         let jd = n.p.join_now(&self.painter.colors, progress, None);
         let _card = joined::card(jd);
@@ -8817,8 +8848,12 @@ impl App {
         if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, fade_a, fx_anim, 1.0); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
-        n.hits = sysdrop::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &self.stats, n.hover);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); if n.p.fresh == 2 { n.p.fresh = 0; n.p.opened = Instant::now(); } draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, fade_a, fx_anim, 1.0); n.p.still = Some(v); n.p.fade.reset(); } else { n.p.still = None; if still_mode == draw::Still::Paint { n.p.more = n.p.fade.present(canvas, w as usize, n.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
+        n.st.mo.begin();
+        n.st.mo.instant = still_mode == draw::Still::Make || !draw::animations_on();
+        n.hits = sysdrop::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &self.stats, n.hover, &mut n.st);
+        // (its numbers and lines move by themselves: no fade over them)
+        n.p.more = n.st.moving();
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); if n.p.fresh == 2 { n.p.fresh = 0; n.p.opened = Instant::now(); } draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, fade_a, fx_anim, 1.0); n.p.still = Some(v); n.p.fade.reset(); } else { n.p.still = None; if still_mode == draw::Still::Paint { n.p.more |= n.p.fade.present(canvas, w as usize, false, draw::fade_ms()); } }
         }
         if let Some(d) = &jd { d.finish(canvas, w, h, None); }
         let s = n.p.layer.wl_surface();
@@ -8837,6 +8872,8 @@ impl App {
         prefs::SCREENS.store(self.bars.len().max(1), std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut l) = pages::SCREENS.lock() { *l = self.bars.iter().map(|b| (b.name.clone(), b.wall.size.0, b.wall.size.1)).collect(); }
         self.close_others("settings");
+        // (a warning left unanswered last time isn't up any more)
+        prefs::NOPASS_ASK.store(false, std::sync::atomic::Ordering::Relaxed);
         self.show_settings(output, section);
     }
 
@@ -12944,19 +12981,35 @@ impl App {
                 // (Lock & idle → Login screen: Set it up runs `monolith login-theme` in a terminal (it
                 // asks first, then sudo); once it closes, or on Refresh, the page looks again and the
                 // login screen gets your look)
-                if key == "login:do" {
-                    if value.as_str() == Some("setup") {
+                // (no password at the login screen: on shows the warning first, and only its button goes
+                // on; off asks nothing. Both are SDDM's rules, so root's: `monolith login-password`)
+                if key == "login:do" || key == "login:nopass" {
+                    use std::sync::atomic::Ordering;
+                    let run = match (key, value.as_str(), value.as_bool()) {
+                        // (a second press takes the warning away again)
+                        ("login:nopass", _, Some(true)) => { prefs::NOPASS_ASK.fetch_xor(true, Ordering::Relaxed); None }
+                        ("login:nopass", ..) => Some("monolith login-password on"),
+                        (_, Some("keep"), _) => { prefs::NOPASS_ASK.store(false, Ordering::Relaxed); None }
+                        (_, Some("nopass"), _) => { prefs::NOPASS_ASK.store(false, Ordering::Relaxed); Some("monolith login-password off --yes") }
+                        (_, Some("setup"), _) => Some("monolith login-theme"),
+                        _ => {
+                            prefs::login_recheck();
+                            makepal::login_again();
+                            self.makepal.request();
+                            None
+                        }
+                    };
+                    if let Some(run) = run {
                         let mut argv = launcher::terminal_argv();
-                        argv.extend(["sh".into(), "-c".into(), "monolith login-theme; echo; printf 'Done: press Enter to close'; read _".into()]);
+                        argv.extend(["sh".into(), "-c".into(), format!("{run}; echo; printf 'Press Enter to close'; read _")]);
                         if let Some((c, rest)) = argv.split_first() {
                             if let Ok(mut child) = std::process::Command::new(c).args(rest).spawn() {
                                 std::thread::spawn(move || { let _ = child.wait(); prefs::login_recheck(); makepal::login_again(); pages::redraw(); });
+                                // (out of the way: the terminal opened behind Settings, and nobody saw it ask)
+                                self.close_settings();
+                                return;
                             }
                         }
-                    } else {
-                        prefs::login_recheck();
-                        makepal::login_again();
-                        self.makepal.request();
                     }
                     if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                     self.draw_settings();
@@ -13947,7 +14000,7 @@ impl App {
         // (a battery widget whose charge glides, or that's charging: drawn by frames, 60 a second as
         // the rest; at 30 its liquid stuttered)
         let batt = batt_face && !covered && wfaces::BATT_MOVING.load(std::sync::atomic::Ordering::Relaxed);
-        let waves = controls && !covered && self.media.playing && !self.media.title.is_empty() && draw::animations_on();
+        let waves = controls && !covered && !self.media.title.is_empty() && songline::moves(songline::Of::Shell);
         let live = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && w.spec.face == "round") && self.advance_levels();
         // (the lumen clock: its second hand sweeps, so it's drawn every frame too, 60 a second at most)
         // (not with its Seconds hand off: nothing sweeps then (#478))
@@ -18880,6 +18933,13 @@ impl App {
         // (the Lyrics tab: T switches the translation, Escape puts the languages away)
         else if self.lyrics_tab() && matches!(e.keysym, Keysym::t | Keysym::T) && !self.mods4[0] && !self.mods4[2] && !self.mods4[3] { self.press_media(mediapage::Hit::LyrTranslate, (0.0, 0.0, 1.0, 1.0), 0.0, 0.0); }
         else if e.keysym == Keysym::Escape && self.lyrics_tab() && mediapage::lyr_langs(false) { self.draw_hub(); }
+        // (the stats' details: Escape puts them away first, Tab and the arrows go through the cards)
+        else if self.sysdrop.as_ref().is_some_and(|n| n.p.closing.is_none()) && (matches!(e.keysym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down) || e.keysym == Keysym::Escape && self.sysdrop.as_ref().is_some_and(|n| n.st.card.is_some())) {
+            if let Some(n) = &mut self.sysdrop {
+                match e.keysym { Keysym::Escape => n.st.pick(None), Keysym::ISO_Left_Tab | Keysym::Left | Keysym::Up => n.st.step(-1), _ => n.st.step(1) }
+            }
+            self.draw_sys();
+        }
         else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); self.close_playpop(); }
         self.typing_kick();
     }
@@ -19521,7 +19581,14 @@ impl App {
                     else if on_polkit { match polkit_hit { Some(polkit::Hit::Cancel) => self.polkit_finish(false), Some(polkit::Hit::Go) => self.polkit_submit(), None => {} } }
                     else if on_sound { if let Some(h) = sound_hit(self) { self.press_sound(h, x); } }
                     else if on_play { if let Some(h) = self.playpop_hit(x, y) { self.press_playpop(h, x); } }
-                    else if on_sys { if sys_hit(self) == Some(sysdrop::Hit::More) { let o = self.sysdrop.as_ref().map(|d| d.p.output.clone()); self.close_sys(); if let Some(o) = o { self.toggle_hub(&o); } } }
+                    else if on_sys {
+                        match sys_hit(self) {
+                            // (More of this: the control center's Monitor. It opened on its first page)
+                            Some(sysdrop::Hit::More) => { let o = self.sysdrop.as_ref().map(|d| d.p.output.clone()); self.close_sys(); if let Some(o) = o { self.bar_page(&o, 2); } }
+                            Some(h) => { if let Some(n) = &mut self.sysdrop { match h { sysdrop::Hit::Card(c) => n.st.press(c), _ => n.st.pick(None) } } self.draw_sys(); }
+                            None => {}
+                        }
+                    }
                     else if on_settings {
                         // (a click anywhere but the places found or Location's box: the list goes)
                         {
@@ -20886,6 +20953,20 @@ mod beat_tests {
         for first in (0..17_000).step_by(371) { let l = run(first); assert!(l[0] - first >= 11_000 && l[0] - first < 28_000, "{first} {}", l[0]); }
     }
 }
+/// the player card (0) or the peek (1) drawn again for its song's line, 60 times a second at most
+/// (songline: a running wave, or a string coming to rest)
+fn song_again(handle: &smithay_client_toolkit::reexports::calloop::LoopHandle<'static, App>, which: usize) {
+    static WAIT: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+    static TOOK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3000);
+    if WAIT[which].swap(true, Ordering::Relaxed) { return; }
+    let _ = handle.insert_source(Timer::from_duration(back_gap(Duration::from_micros(TOOK.load(Ordering::Relaxed)))), move |_, _, app: &mut App| {
+        WAIT[which].store(false, Ordering::Relaxed);
+        let t = Instant::now();
+        if which == 0 { app.draw_playpop(); } else { app.draw_peek(); }
+        TOOK.store(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+        TimeoutAction::Drop
+    });
+}
 /// how long after a menu's picture that took `took` its moving background's next one is made: 60 a
 /// second, fewer when they take long
 fn back_gap(took: Duration) -> Duration { (took * 2).max(Duration::from_millis(16).saturating_sub(took)).clamp(Duration::from_millis(4), Duration::from_millis(60)) }
@@ -21571,7 +21652,7 @@ impl App {
         if keep != "appimages" { self.close_appimages(); }
         if keep != "dockpick" { self.close_dock_pick(); }
         if keep != "sharepick" { self.close_share_pick(); }
-        self.close_menu(); self.close_notes(); self.close_sys(); self.close_sound();
+        self.close_menu(); self.close_notes(); self.close_sys(); self.close_sound(); self.close_playpop();
     }
 
     /// every menu open closed (a click outside them)

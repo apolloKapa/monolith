@@ -654,7 +654,7 @@ fn tidy_specs(info: &mut std::collections::HashMap<String, String>, desk: &str) 
     info.insert("desk".into(), match ver { Some(v) => format!("{name} {v}"), None => name.into() });
 }
 /// a graphics card's name as lspci, pciconf or dmesg give it, made short: "AMD Radeon RX 9070 XT"
-fn gpu_name(raw: &str) -> String {
+pub fn gpu_name(raw: &str) -> String {
     let r = raw.trim();
     if r.is_empty() { return String::new(); }
     let vendor = if r.contains("NVIDIA") || r.contains("nVidia") { "NVIDIA" } else if r.contains("AMD") || r.contains("ATI") || r.contains("Advanced Micro") { "AMD" } else if r.contains("Intel") { "Intel" } else { "" };
@@ -3129,6 +3129,35 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             if state == LoginState::NotSetUp && !nixos { bx += press(p, pm.as_deref_mut(), bx, mid, "Set it up", "login", true, Hit::Set("login:do", "setup"), st, hits, s) + 8.0; }
             press(p, pm.as_deref_mut(), bx, mid, "Refresh", "refresh", false, Hit::Set("login:do", "refresh"), st, hits, s);
             return Some(th + 56.0);
+        }
+        // (no password: what it means, said before it's done. Yes goes to a terminal, which asks for
+        // the password once more to change SDDM's rules)
+        "login:warn" => {
+            use std::sync::atomic::Ordering;
+            let on = crate::prefs::login_nopass_can(&st.v) && crate::prefs::login_nopass();
+            let asking = !on && crate::prefs::NOPASS_ASK.load(Ordering::Relaxed);
+            if !on && !asking { return Some(0.0); }
+            let t = if on { "Anyone who can get to this computer can get into it: Enter is enough at the login screen. A keyring with your saved passwords may ask after you log in." }
+                else { "Anyone who can get to this computer will be able to get into it: they need only press Enter to have your files, your browser and everything you're signed in to. Think twice on a laptop, or where other people live or work." };
+            let px = 12.5;
+            let lines = wrap(p, &crate::i18n::tr(t), px * s, (w - 78.0).max(80.0) * s);
+            let text_h = lines.len() as f32 * 18.0;
+            let h = 28.0 + text_h + if asking { 56.0 } else { 0.0 };
+            let mut pm = pm;
+            if let Some(pm) = pm.as_deref_mut() {
+                let (_, high, _, text, _, _) = tones(p);
+                let red = p.colors.m("error", (220, 90, 90), 1.0);
+                crate::prefs::boxed(pm, x, y + 6.0, w, h, 18.0, high, 1.0, fade(red, 0.55), s);
+                crate::cc::glyph_f(p, pm, "warning", x + 32.0, y + 6.0 + 14.0 + 9.0, 20.0, red, s, true);
+                for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (x + 58.0) * s, (y + 6.0 + 14.0 + 13.0 + i as f32 * 18.0) * s, px * s, text, 0); }
+            }
+            if asking {
+                let mid = y + 6.0 + 14.0 + text_h + 34.0;
+                let mut bx = x + 58.0;
+                bx += press(p, pm.as_deref_mut(), bx, mid, "Keep the password", "lock", true, Hit::Set("login:do", "keep"), st, hits, s) + 8.0;
+                press(p, pm.as_deref_mut(), bx, mid, "Log in without one", "lock_open", false, Hit::Set("login:do", "nopass"), st, hits, s);
+            }
+            return Some(h + 14.0);
         }
         // the background picked, as the login screen has it (the pictures login_sync.py makes)
         "login:stage" => {

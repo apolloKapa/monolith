@@ -24,6 +24,8 @@ const KEEP: &[&str] = &["welcome", "launches", "updates", "notes", "software", "
     "theme.still",
     // (nor whether dark and light switch by themselves, and when)
     "theme.autoMode", "theme.autoWhen", "theme.autoLight", "theme.autoDark",
+    // (nor how you get in at the login screen)
+    "login.autoenter",
     // (Internet lookups off, for privacy: no profile, yours or somebody's, switches them on again)
     "internet"];
 const PERSONAL: &[&str] = &["widgets.github.user", "weather.location", "calendar.holidays", "general.avatar"];

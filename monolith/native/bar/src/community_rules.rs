@@ -25,7 +25,7 @@ const HOME: &[&str] = &[
     "desktop.noBar", "desktop.sizes", "desktop.snap", "desktop.titlebars", "desktop.was",
     "dock.apps", "dock.edit", "dock.hiddenScreens", "dock.hideDelay", "dock.maxApps", "dock.onTop", "dock.ownScreen", "dock.pinned", "dock.playerApp", "dock.running", "dock.runningScope",
     "lock.media", "lock.now", "lock.passwordScreen", "lock.passwordAt", "lock.perScreen", "lock.preview", "lock.actions",
-    "login.clearpicture", "login.pickpicture", "login.picture", "login.greeting", "login.face", "login.power", "login.session",
+    "login:", "login.autoenter", "login.clearpicture", "login.pickpicture", "login.picture", "login.greeting", "login.face", "login.power", "login.session",
     "menus.clickAway", "menus.edgeDelay", "menus.edgeHideDelay", "menus.edgeHover", "menus.edgeHoverDesk", "menus.scrollSpeed",
     "notifications.dnd", "notifications.fullscreen", "notifications.fullscreenSound", "notifications.presenting", "notifications.sound", "notifications.soundFile", "notifications.soundStyle",
     "notifications.soundVolume", "notifications.timeout", "notifications.tone",

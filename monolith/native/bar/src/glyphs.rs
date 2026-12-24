@@ -663,6 +663,7 @@ static ICONS: &[(&str, u32)] = &[
     ("waving_hand", 0xe766),
     ("wb_cloudy", 0xe2bd),
     ("wb_sunny", 0xe81a),
+    ("wb_twilight", 0xe1c6),
     ("wc", 0xe63d),
     ("weather_snowy", 0xe2cd),
     ("web_asset", 0xe069),

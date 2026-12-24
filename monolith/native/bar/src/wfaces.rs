@@ -1760,24 +1760,8 @@ fn seek_row(p: &mut Painter, pm: &mut PixmapMut, n: &Now, x: f32, cw: f32, mid: 
         pb.move_to((at + lwid * 2.0).min(sx1 - lwid / 2.0), mid);
         pb.line_to(sx1 - lwid / 2.0, mid);
         if let Some(path) = pb.finish() { stroke(pm, &path, alpha(accent, 0.25), lwid); }
-        // (the part played: a wave while it plays, easing flat at both ends)
-        if at > sx0 + 1.0 {
-            let amp = if m.playing { sh * 0.22 } else { 0.0 };
-            let kk = (sh * 0.6).max(4.0 * s);
-            let ease = kk * 1.6;
-            let phase = if crate::draw::still() { 0.0 } else { crate::draw::clock_s() % 2.2 } * std::f32::consts::TAU / 2.2;
-            let len = at - sx0;
-            let mut pb = PathBuilder::new();
-            let mut i = 0.0f32;
-            while i <= len.floor().max(1.0) {
-                let t = (i / ease).min((len - i) / ease).clamp(0.0, 1.0);
-                let yy = mid + amp * t * t * (3.0 - 2.0 * t) * (i / kk + phase).sin();
-                if i == 0.0 { pb.move_to(sx0 + lwid / 2.0, yy); } else { pb.line_to(sx0 + i, yy); }
-                i += 1.0;
-            }
-            pb.line_to(at, mid);
-            if let Some(path) = pb.finish() { stroke(pm, &path, accent, lwid); }
-        }
+        // (the part played: the song's string (songline), a wave while it plays)
+        crate::songline::played(pm, crate::songline::Of::Shell, sx0, mid, at - sx0, sh * 0.22, (sh * 0.6).max(4.0 * s), lwid, accent);
         let (hw, hh) = ((sh * 0.45).max(6.0 * s), (sh * 0.9).max(10.0 * s));
         Painter::pill(pm, at - hw / 2.0, mid - hh / 2.0, hw, hh, hw / 2.0, accent);
         if m.len > 0.0 { out.push((sx0 / s, (mid - sh / 2.0) / s - 4.0, sw / s, sh / s + 8.0, SEEK)); }
@@ -2023,7 +2007,7 @@ pub fn music_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
     let (bx, by, bw) = (14.0 * z, 124.0 * z, (lw - 28.0) * z);
     let frac = if has && m.len > 0.0 { (m.pos / m.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
     // (wavy lines on: the part played waves, as the shell's WavyBar)
-    if crate::draw::look().wavy { crate::cc::wavy_line(pm, 14.0, 124.0 + 2.5, lw - 28.0, frac, z, accent, alpha(text, 0.2)); }
+    if crate::draw::look().wavy { crate::songline::line(pm, crate::songline::Of::Shell, 14.0, 124.0 + 2.5, lw - 28.0, frac, 5.0, z, accent, alpha(text, 0.2)); }
     else {
         Painter::pill(pm, bx, by, bw, 5.0 * z, rnd(2.5 * z), alpha(text, 0.15));
         if frac > 0.0 { Painter::pill(pm, bx, by, (bw * frac).max(5.0 * z), 5.0 * z, rnd(2.5 * z), accent); }

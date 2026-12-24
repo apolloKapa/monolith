@@ -320,6 +320,7 @@ sddm_refresh_theme() {
         [ -f "$src/$f" ] || continue
         cmp -s "$src/$f" "$dest/$f" && { [ "$f" != Xsetup ] || [ -x "$dest/$f" ]; } || n=$((n + 1))
     done
+    sddm_need_qtcore || true
     [ "$n" -gt 0 ] || return 0
     new="$(dirname "$dest")/.monolith.new"
     sudo rm -rf "$new"
@@ -369,6 +370,74 @@ sddm_put_theme() {
         fc-cache -f "$(dirname "$SDDM_FONTS")" >/dev/null 2>&1 || true
     fi
     return 0
+}
+
+# Debian splits Qt up: the part the login screen keeps your password's length with ("Press Enter for
+# me") is a package of its own, which a login screen from before 8.1.3 came without
+sddm_need_qtcore() {
+    command -v dpkg-query >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1 || return 0
+    [ "$(dpkg-query -W -f '${db:Status-Status}' qml6-module-qtcore 2>/dev/null)" = installed ] && return 0
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends qml6-module-qtcore >/dev/null 2>&1
+}
+
+# --- no password at the login screen --------------------------------------------------------------
+# One line in SDDM's own sign-in rules (PAM) for each account that logs in without a password, at the
+# login screen only: the lock screen, sudo, consoles and ssh have rules of their own and still ask.
+# The password itself stays as it is.
+SDDM_PAM="${MONOLITH_SDDM_PAM:-$SDDM_ETC/pam.d/sddm}"
+SDDM_PAM_SAYS="# Monolith: in without a password at the login screen (off again: monolith login-password on)"
+sddm_nopass_line() { printf 'auth        sufficient  pam_succeed_if.so quiet user = %s\n' "$1"; }
+sddm_nopass_on() { grep -qxF "$(sddm_nopass_line "$1")" "$SDDM_PAM" 2>/dev/null; }
+# the rules in use: yours in /etc, else the ones the package keeps elsewhere (openSUSE, Alpine)
+sddm_pam_from() {
+    local f
+    for f in "$SDDM_PAM" ${MONOLITH_SDDM_PAM_VENDOR:-/usr/lib/pam.d/sddm /usr/etc/pam.d/sddm /usr/share/pam.d/sddm}; do
+        [ -f "$f" ] && { echo "$f"; return 0; }
+    done
+    return 1
+}
+# (Linux's PAM has the check this goes by; FreeBSD's doesn't)
+sddm_nopass_can() {
+    local f
+    [ -n "${MONOLITH_SDDM_PAM:-}" ] && return 0
+    for f in /lib/security /lib64/security /usr/lib/security /usr/lib64/security /lib/*/security /usr/lib/*/security; do
+        [ -e "$f/pam_succeed_if.so" ] && return 0
+    done
+    return 1
+}
+# account $1 in without a password: the line goes before the first rule that asks for one, after the
+# ones that keep people out (logins closed for everybody, never root)
+sddm_nopass_add() {
+    local from text
+    sddm_nopass_on "$1" && return 0
+    from="$(sddm_pam_from)" || return 1
+    text="$(awk -v says="$SDDM_PAM_SAYS" -v line="$(sddm_nopass_line "$1")" '
+        !done && (/^-?auth[ \t]/ || /^@include[ \t]+common-auth/) && !/pam_nologin\.so/ && !/user != root/ { print says; print line; done = 1 }
+        $0 == says { next }
+        { print }
+        END { exit !done }' "$from")" || return 1
+    printf '%s\n' "$text" | sddm_put_file "$SDDM_PAM" && sddm_nopass_on "$1"
+}
+# … asked for again. A file that only held our lines over the package's own goes away with them
+sddm_nopass_del() {
+    local text f
+    sddm_nopass_on "$1" || return 0
+    text="$(awk -v says="$SDDM_PAM_SAYS" -v line="$(sddm_nopass_line "$1")" '
+        $0 == line { next }
+        $0 == says { held = 1; next }
+        { if (held) { if ($0 ~ /pam_succeed_if\.so quiet user = /) print says; held = 0 } print }' "$SDDM_PAM")" || return 1
+    for f in ${MONOLITH_SDDM_PAM_VENDOR:-/usr/lib/pam.d/sddm /usr/etc/pam.d/sddm /usr/share/pam.d/sddm}; do
+        [ -f "$f" ] && [ "$(cat "$f")" = "$text" ] && { sudo rm -f "$SDDM_PAM"; ! sddm_nopass_on "$1"; return; }
+    done
+    printf '%s\n' "$text" | sddm_put_file "$SDDM_PAM" && ! sddm_nopass_on "$1"
+}
+# the login screen told (it can't read those rules itself): login_sync.py's line, brought up to date
+sddm_nopass_tell() {
+    local f="$SDDM_LOOK_DIR/theme.conf.user" text names
+    [ -f "$f" ] && [ -w "$f" ] || return 0
+    names="$(sed -n 's/^auth  *sufficient  pam_succeed_if\.so quiet user = //p' "$SDDM_PAM" 2>/dev/null | tr '\n' ' ')"; names="${names% }"
+    text="$(grep -v '^nopass=' "$f")"
+    { printf '%s\n' "$text"; [ -z "$names" ] || printf 'nopass=%s\n' "$names"; } > "$f"
 }
 
 # --- SDDM's settings ------------------------------------------------------------------------------
@@ -549,6 +618,15 @@ sddm_undo() {
     local dest="$SDDM_SHARE/themes/monolith" main="$SDDM_ETC/sddm.conf" kind f a b was keep="" sum="" found
     say_ok() { if declare -f done_ >/dev/null; then done_ "$1"; else echo "  $1"; fi; }
     say_note() { if declare -f note >/dev/null; then note "$1"; else echo "  $1"; fi; }
+    # (no password at the login screen goes with Monolith: nothing would say it's on, or turn it off)
+    a="$(id -un)"
+    if sddm_nopass_on "$a"; then
+        if sddm_nopass_del "$a"; then say_ok "the login screen asks for your password again"
+        else say_note "the login screen still lets you in without a password: take the line \"$(sddm_nopass_line "$a")\" out of $SDDM_PAM"; fi
+    fi
+    # (how long your password is, learnt for "Press Enter for me": in SDDM's own folder)
+    a="$(getent passwd sddm 2>/dev/null | cut -d: -f6)"
+    [ -n "$a" ] && [ "$a" != / ] && sudo rm -f "$a/monolith-login.conf"
     sudo rm -f "$SDDM_ETC/sddm.conf.d/10-monolith.conf"
     if [ ! -e "$main" ]; then
         # (moved aside more than once: the last one is the newest of your settings)

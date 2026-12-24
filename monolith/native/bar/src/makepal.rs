@@ -728,16 +728,20 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
     // (its words and date in your language: they were English whatever you picked (#53))
     let lang = crate::i18n::lang();
     let words: Vec<String> = std::iter::once(format!("lang={lang}")).chain([("t_wrong", "Wrong password"), ("t_caps", "Caps Lock is on"), ("t_password", "password"),
-        ("t_sleep", "Sleep"), ("t_restart", "Restart"), ("t_off", "Power off")].iter().map(|(k, w)| format!("{k}={}", crate::i18n::tr(w)))).collect();
+        ("t_sleep", "Sleep"), ("t_restart", "Restart"), ("t_off", "Power off"),
+        ("t_enter", "press Enter"), ("t_learn", "Press Enter this once, it's done for you from then on"), ("t_again", "Wrong password. Press Enter yourself this time"), ("t_type", "Type your password this time")].iter().map(|(k, w)| format!("{k}={}", crate::i18n::tr(w)))).collect();
     // (the pictures' own times and sizes too: one replaced at the same path with the colours fixed
     // changed nothing here, and the login screen kept the old one (#576))
     let rev = |f: &str| std::fs::metadata(f).ok().map(|m| format!("{}:{}", m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()), m.len())).unwrap_or_default();
-    let login_key = format!("{still}@{}|{avatar}@{}|{font}|{}|{h12}|{}", rev(&still), rev(&avatar), made.login.join("|"), words.join("|"));
+    // (who gets in without a password: SDDM's rules say, the login screen can't read them itself)
+    let nopass = format!("nopass={}", crate::prefs::login_nopass_users().join(" "));
+    let login_key = format!("{nopass}|{still}@{}|{avatar}@{}|{font}|{}|{h12}|{}", rev(&still), rev(&avatar), made.login.join("|"), words.join("|"));
     if l.login != login_key {
         l.login = login_key;
         let mut args = vec![still, avatar, font];
         args.extend(made.login.iter().cloned());
         args.push(h12);
+        args.push(nopass);
         args.extend(words);
         if let Ok(mut c) = Command::new("python3").arg(scripts.join("login_sync.py")).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
     }
@@ -864,6 +868,7 @@ pub fn login_layout(v: &Value, mut login: Vec<String>) -> Vec<String> {
         format!("date={}", b("date")), format!("showface={}", b("face")), format!("power={}", b("power")), format!("session={}", b("session")),
         format!("dim={}", v["login"]["dim"].as_f64().unwrap_or(50.0).clamp(0.0, 100.0).round() as i64),
     ]);
+    login.push(format!("autoenter={}", v["login"]["autoenter"].as_bool() == Some(true)));
     // (a line of your own: one line, not too long for the screen)
     let g: String = v["login"]["greeting"].as_str().unwrap_or("").replace(['\n', '\r'], " ").trim().chars().take(80).collect();
     if !g.is_empty() { login.push(format!("greeting={g}")); }
