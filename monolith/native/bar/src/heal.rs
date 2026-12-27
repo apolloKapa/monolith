@@ -229,7 +229,7 @@ pub fn card(p: &mut Painter, kind: &str, x: f32, y: f32, w: f32, mut pm: Option<
             let (busy, first) = (!pg.busy.is_empty(), pg.list.is_empty());
             let total = 88.0 + 52.0;
             if let Some(pm) = pm.as_deref_mut() {
-                crate::prefs::boxed(pm, x, y, w, total, 18.0, high, ow, oc, s);
+                crate::prefs::boxed(pm, x, y, w, total, 18.0, crate::prefrail::card(p, high), ow, oc, s);
                 let wrong = fixes + yours > 0;
                 Painter::pill(pm, (x + 18.0) * s, (y + 18.0) * s, 52.0 * s, 52.0 * s, 14.0 * s, if wrong && !busy { accent } else { highest });
                 crate::cc::glyph_f(p, pm, if busy || first { "progress_activity" } else if wrong { "build" } else { "verified" }, x + 44.0, y + 44.0, 28.0, if wrong && !busy { on_accent } else { accent }, s, true);
@@ -316,7 +316,7 @@ pub fn card(p: &mut Painter, kind: &str, x: f32, y: f32, w: f32, mut pm: Option<
             let top = 16.0 + lines.len() as f32 * 17.0 + 10.0;
             let total = if spots.is_empty() { top } else { top + (row + 1) as f32 * 48.0 + 6.0 };
             if let Some(pm) = pm.as_deref_mut() {
-                crate::prefs::boxed(pm, x, y, w, total, 16.0, high, ow, oc, s);
+                crate::prefs::boxed(pm, x, y, w, total, 16.0, crate::prefrail::card(p, high), ow, oc, s);
                 let mut ly = y + 24.0;
                 for t in &lines { p.text_k(pm, t, (x + 18.0) * s, ly * s, 12.0 * s, sub, 0); ly += 17.0; }
             }

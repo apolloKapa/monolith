@@ -605,7 +605,11 @@ if [ "$OPT_SDDM" = true ]; then
 elif [ "$INSTALL_STATE" = current ]; then
     sddm_refresh_theme "$PROJECT_ROOT"
     sddm_mend_conf || true
+    sddm_mend_pointer || true
 fi
+# (whatever the login screen is: a setting of SDDM's that names a program that's gone, left by a
+# shell that was removed, ends every login at once. Turned off, with a copy kept)
+if [ -d "$SDDM_ETC/sddm.conf.d" ] || [ -f "$SDDM_ETC/sddm.conf" ]; then sddm_mend_dead || true; fi
 
 if [ "$WALLPAPERS" != none ]; then
     step "Wallpapers"

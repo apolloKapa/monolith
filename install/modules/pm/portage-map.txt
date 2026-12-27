@@ -127,6 +127,7 @@ qt6-declarative           dev-qt/qtdeclarative
 qt6-svg                   dev-qt/qtsvg
 weston                    dev-libs/weston
 xorg-server               x11-base/xorg-server
+xorg-xrandr               x11-apps/xrandr
 
 # --- other display managers (only looked up, to switch them off) ---
 gdm                       gnome-base/gdm

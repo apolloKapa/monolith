@@ -78,6 +78,9 @@ pub struct Win {
     /// placed on the canvas before it said how big it is: placed again (still clear of the
     /// others) once it does
     pub guessed: bool,
+    /// the window it's a dialog of: on the canvas it goes over that one's middle, and stays in
+    /// front of it
+    pub over: Option<u64>,
     pub minimized: bool,
     pub fullscreen: bool,
     /// maximised (Super+T): the screen's usable part inside the outer gaps, its borders kept; the
@@ -112,6 +115,7 @@ impl Win {
             width: 0.5,
             by_hand: false,
             guessed: false,
+            over: None,
             minimized: false,
             fullscreen: false,
             maxed: None,
@@ -603,13 +607,24 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
             let mut placed: Vec<Rectangle<i32, Logical>> = ws.wins.iter().filter(|w| !w.minimized).filter_map(|w| w.canvas).collect();
             let mut show: Option<Rectangle<i32, Logical>> = None;
             let anchor_rect = anchor.and_then(|a| ws.get(a)).and_then(|w| w.canvas);
+            let there: Vec<(u64, Rectangle<i32, Logical>)> = ws.wins.iter().filter(|w| !w.minimized).filter_map(|w| w.canvas.map(|c| (w.id, c))).collect();
             for w in ws.wins.iter_mut().filter(|w| !w.minimized && w.canvas.is_none()) {
                 let s = if w.natural.w > 0 && w.natural.h > 0 { w.natural } else { Size::from((area.size.w * 3 / 5, area.size.h * 3 / 5)) };
-                let r = free_spot(&placed, s, view, anchor_rect);
+                // (a dialog: over the middle of the window it belongs to. Beside it, as any new
+                // window, the view glided over to it and left its window half out of sight)
+                let r = match w.over.and_then(|p| there.iter().find(|x| x.0 == p)) {
+                    Some((_, p)) => Rectangle::new((p.loc.x + p.size.w / 2 - s.w / 2, p.loc.y + p.size.h / 2 - s.h / 2).into(), s),
+                    None => free_spot(&placed, s, view, anchor_rect),
+                };
                 w.canvas = Some(r);
                 w.guessed = !(w.natural.w > 0 && w.natural.h > 0);
                 placed.push(r);
-                show = Some(r);
+                // (one placed at a guess isn't gone after yet: it's placed again once it says its
+                // size, a dialog over its window, and wm.rs moves the view then. The view set off
+                // at once and had moved a little by the time a dialog was back over its window)
+                if !w.guessed {
+                    show = Some(r);
+                }
             }
             if let Some(r) = show {
                 let rf = r.to_f64();

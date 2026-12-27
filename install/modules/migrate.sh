@@ -35,7 +35,7 @@ share_with_other_shell() {
 #   unit       the drop-in's path
 #   autostart  the entry's path   the names Monolith added ("niri;Niri;")   copied (Monolith's copy of the system's) or edited
 # (the names uninstall.sh knows an entry of an older install by)
-OTHER_SHELLS_RX='noctalia|caelestia|illogical|end-4|dms|dankmaterial|inir|serpantinum|hyprpanel|waybar|ags|astal|eww|nwg-panel|nwg-dock|ironbar|yambar|swaync|mako|dunst|fnott|hyprpaper|swww|awww|swaybg|mpvpaper|wpaperd'
+OTHER_SHELLS_RX='noctalia|caelestia|illogical|end-4|dms|dankmaterial|inir|serpantinum|ryoku|hyprpanel|waybar|ags|astal|eww|nwg-panel|nwg-dock|ironbar|yambar|swaync|mako|dunst|fnott|hyprpaper|swww|awww|swaybg|mpvpaper|wpaperd'
 
 # other shells' processes, services and autostart entries, recognised by what they run
 # (shell/scripts/other_shells.py: qs -c / --config / -p with Noctalia's, Caelestia's … config, their
@@ -93,7 +93,11 @@ quiet_other_shells() {
     mine="$(monolith_desktops)"
     for d in niri hyprland mango sway driftwm umbriel bedrock; do
         [[ "$mine" == *" $d "* ]] || continue
-        for n in $(desktop_session_whole "$d"); do conds+="ConditionEnvironment=!XDG_CURRENT_DESKTOP=$n"$'\n'; done
+        # (in small letters too: Ryoku hands its services the desktop's name that way at times)
+        for n in $(desktop_session_whole "$d"); do
+            conds+="ConditionEnvironment=!XDG_CURRENT_DESKTOP=$n"$'\n'
+            [ "${n,,}" = "$n" ] || [[ "$conds" == *"=${n,,}"$'\n'* ]] || conds+="ConditionEnvironment=!XDG_CURRENT_DESKTOP=${n,,}"$'\n'
+        done
         for n in $(desktop_session_names "$d"); do names+="$n;"; done
     done
     [ -n "$names" ] || return 0
@@ -114,7 +118,7 @@ quiet_other_shells() {
             _quiet_note "unit"$'\t'"$dir/monolith-off.conf"
             quieted+=("$unit (systemd)")
             # (running in this session: another one's stays)
-            [ "$here" = true ] && [ "$active" = active ] && other_shells_py here "$pid" && systemctl --user stop "$unit" 2>/dev/null
+            [ "$here" = true ] && [ "$active" = active ] && other_shells_py here "$pid" && systemctl --user stop --no-block "$unit" 2>/dev/null
         done <<<"$list"
         # (one kept out by an older version that isn't a shell at all, a clock or a backup of its folder: let back in)
         for dir in "$conf"/systemd/user/*.service.d/monolith-off.conf; do

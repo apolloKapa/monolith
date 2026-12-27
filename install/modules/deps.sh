@@ -610,6 +610,9 @@ sddm_has_xorg() {
 
 sddm_packages() {
     printf '%s\n' sddm qt6-declarative qt6-svg "${PM_SDDM_EXTRA_PKGS[@]}"
+    # (on X11 the theme's Xsetup puts the login screen on one monitor with xrandr: where nothing
+    # brought it, Gentoo and a bare Arch, every monitor showed it)
+    if [ "$SDDM_WAYLAND" != true ]; then case "${PM_NAME:-pacman}" in pacman | portage) echo xorg-xrandr ;; esac; fi
     # (Fedora: the greeter's display server is a package of its own, pm/dnf.sh)
     if declare -f pm_sddm_pkgs >/dev/null; then pm_sddm_pkgs; return; fi
     # (Xorg being there is no reason to leave it out: the login screen then ran on X11, picked or not)

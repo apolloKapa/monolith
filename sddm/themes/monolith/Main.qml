@@ -881,4 +881,34 @@ Rectangle {
         if (typeof keyboard !== "undefined" && keyboard) keyboard.numLock = true;
     }
     Timer { interval: 300; running: true; onTriggered: pwd.forceActiveFocus() }
+
+    // The pointer, on Wayland. weston only says there's a mouse once it has moved. The login window
+    // is under it already, and is then told "the pointer is over you" with the number 0, which Qt
+    // reads as "it isn't": it never asked for a pointer picture, and none showed for as long as the
+    // login screen stood (unless the mouse happened to move while it started). A see-through window
+    // a few pixels wide, put under the pointer at its first movement and taken away again, has the
+    // pointer come in once more, with a number Qt takes.
+    property bool nudged: false
+    HoverHandler {
+        enabled: !root.nudged && Qt.platform.pluginName.indexOf("wayland") === 0
+        onPointChanged: {
+            if (root.nudged) return;
+            root.nudged = true;
+            const w = root.Window.window;
+            nudge.x = (w ? w.x : 0) + Math.round(point.position.x) - 4;
+            nudge.y = (w ? w.y : 0) + Math.round(point.position.y) - 4;
+            nudge.visible = true;
+            nudgeGone.start();
+        }
+    }
+    Window {
+        id: nudge
+        flags: Qt.ToolTip | Qt.FramelessWindowHint
+        color: "transparent"; width: 8; height: 8; visible: false
+        // (taken away a moment after it's really on the screen, however slow the PC is)
+        onFrameSwapped: if (visible && !nudgeOff.running) nudgeOff.start()
+    }
+    Timer { id: nudgeOff; interval: 150; onTriggered: nudge.visible = false }
+    // (never left there, whatever happens)
+    Timer { id: nudgeGone; interval: 2000; onTriggered: nudge.visible = false }
 }

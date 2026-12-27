@@ -70,6 +70,16 @@ thread_local! {
     static ICONS: std::cell::RefCell<Option<crate::icons::Icons>> = const { std::cell::RefCell::new(None) };
 }
 
+/// an app's icon `px` wide about (cx, cy), made from its picture at `src` px (the dock's magnified
+/// apps: a few pictures for every size on the way)
+pub fn draw_app_icon_from(pm: &mut PixmapMut, a: &App, cx: f32, cy: f32, px: f32, src: u32) {
+    use tiny_skia::{FilterQuality, PixmapPaint, Transform};
+    let Some(ic) = icon_of(a, src.max(8)) else { return };
+    let k = px / ic.width().max(1) as f32;
+    let half = ic.width() as f32 * k / 2.0;
+    pm.draw_pixmap(0, 0, ic.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, k).post_translate(cx - half, cy - half), None);
+}
+
 /// an app's icon (the theme's, a path), kept for the bar
 /// an app's icon, its middle at (cx, cy), `px` across times `zoom` (it grows under the pointer:
 /// taken from a bigger picture then, so it stays sharp), turned `deg` degrees

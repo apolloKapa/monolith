@@ -24,6 +24,11 @@ SHELL_TABLE=(
     "HyprPanel|ags-hyprpanel-git hyprpanel hyprpanel-git|.config/hyprpanel|hyprpanel|hyprland"
     "Waybar|waybar waybar-git|.config/waybar|waybar|"
     "Serpantinum|serpantinum serpantinum-git|.local/share/serpantinum .config/serpantinum|serpantinumd|hyprland"
+    # (Ryoku: no packages and no folders on purpose. Its package is a whole desktop, not a bar; and
+    # with ~/.config/ryoku or its Quickshell folder gone, its own login service lays every one of
+    # its files down again, over what Monolith turned off. Its bar's service and its start-up
+    # lines and keys are what's taken)
+    "Ryoku|||ryoku-shell|hyprland niri umbriel"
 )
 
 # a table folder (.config/waybar) where it is here
@@ -314,7 +319,11 @@ remove_other_shells() {
         gone=""
         for pkg in $installed; do [[ " $left " == *" $pkg "* ]] || { gone+="${gone:+ }$pkg"; printf 'package uninstalled: %s\n' "$pkg" >> "$backup/what-changed.txt"; }; done
         path="$(_shell_cmd_here "$cmd")"
-        if [ -n "$left" ]; then
+        if [ -z "$pkgs" ] && [ -z "$dirs" ]; then
+            # (one that is only turned off, Ryoku: its program staying is no failure)
+            echo -e "  ${C_GREEN}other shell:${RESET} $name turned off (it stays installed; its bar no longer starts)"
+            SHELLS_REMOVED+=("$name")
+        elif [ -n "$left" ]; then
             install_warn "$(T "{}: its files are out of the way, but it is still installed (needed by something else, or it couldn't be uninstalled): {}" "$name" "$left")"
             SHELLS_KEPT+=("$name")
         elif [ -n "$path" ]; then

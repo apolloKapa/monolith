@@ -134,7 +134,7 @@ pub fn cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32
         const H: f32 = 56.0;
         let Some(pm) = pm else { return H };
         let (_, high, _, _, sub, _) = crate::pages::tones(p);
-        crate::prefs::boxed(pm, x, y, w, H, 14.0, high, 0.0, high, s);
+        crate::prefs::boxed(pm, x, y, w, H, 14.0, crate::prefrail::card(p, high), 0.0, high, s);
         if l.looked.is_some() {
             crate::cc::glyph_f(p, pm, "movie", x + 30.0, y + H / 2.0, 22.0, sub, s, false);
             let t = p.fit(crate::i18n::tr("No clips yet. The ones you save show here, and play when you point at them"), 11.5 * s, 0, (w - 72.0) * s);

@@ -2450,7 +2450,9 @@ fn show_keys(s: &Show, out: &mut Vec<&'static str>) {
 
 fn custom_kind(r: &Row) -> &'static str { if let Ctl::Custom(k) = r.ctl { k } else { "" } }
 /// a line across the page between two of its parts
-fn is_line(r: &Row) -> bool { custom_kind(r) == "line" }
+fn is_line(r: &Row) -> bool { let k = custom_kind(r); k == "line" || k.starts_with("line:") }
+/// a group's name only the pages on top say: to the lines it isn't there
+fn is_name(r: &Row) -> bool { custom_kind(r).starts_with("name:") }
 /// a heading over a part of a page (a section's, a small one, a title, the sound page's own)
 fn is_head(r: &Row) -> bool { matches!(r.ctl, Ctl::Head) || ["small:", "title:", "snd:head:"].iter().any(|p| custom_kind(r).starts_with(p)) }
 
@@ -2487,8 +2489,12 @@ pub fn with_lines(rows: Vec<&'static Row>) -> Vec<&'static Row> {
     let line = || intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("line"), show: Show::Always });
     let mut out: Vec<&'static Row> = Vec::with_capacity(n + 8);
     for (i, r) in rows.into_iter().enumerate() {
-        let free = out.last().is_some_and(|l| !is_line(l) && !is_head(l));
-        if is_line(r) { if free { out.push(r); } continue; }
+        let free = out.iter().rev().find(|l| !is_name(l)).is_some_and(|l| !is_line(l) && !is_head(l));
+        if is_line(r) {
+            // (straight after another: the one line, with the later one's name)
+            if free { out.push(r); } else if custom_kind(r) != "line" { if let Some(l) = out.last_mut().filter(|l| is_line(l)) { *l = r; } }
+            continue;
+        }
         if before[i] && free { out.push(line()); }
         out.push(r);
     }
@@ -2514,8 +2520,15 @@ fn in_order(page: &str, mut have: Vec<&'static Row>) -> Vec<&'static Row> {
             continue;
         }
         // (a line across the page here, between two of its parts: with_lines keeps the ones that part something)
-        if *o == "---" {
-            if !out.is_empty() { out.push(intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("line"), show: Show::Always })); }
+        // ("--- Weather": what's under it, by name: said with the pages on top. "+Language": the
+        // same with no line above it, said there only)
+        if let Some(t) = o.strip_prefix("---") {
+            let kind = if t.is_empty() { "line" } else { intern(&format!("line:{}", t.trim())) };
+            if !out.is_empty() { out.push(intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(kind), show: Show::Always })); }
+            continue;
+        }
+        if let Some(t) = o.strip_prefix('+') {
+            out.push(intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(intern(&format!("name:{t}"))), show: Show::Always }));
             continue;
         }
         if let Some(t) = o.strip_prefix('#') {
@@ -3619,27 +3632,30 @@ pub(crate) fn list_card(pm: &mut PixmapMut, w: f32, h: f32, fill: tiny_skia::Col
     Painter::outlined_plain(pm, 0.0, 0.0, w * s, h * s, 16.0 * s, fill, s, line);
 }
 
+/// a button's words: semi-bold, plain with the pages on top
+fn words_k() -> u8 { if crate::prefrail::drawn() { 0 } else { 5 } }
+
 /// a button (ui/Button.qml): 40 tall, its words semi-bold, an icon before them; `k` how much the
 /// pointer's on it (its ink over it), `down` held (it gives a little)
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn button(p: &mut Painter, pm: &mut PixmapMut, x: f32, mid: f32, w: f32, label: &str, icon: &str, fill: tiny_skia::Color, ink: tiny_skia::Color, k: f32, down: f32, s: f32) {
     // (about 6 px smaller held, whatever its size)
     let sc = 1.0 - down * (6.0 / w.max(40.0)).min(0.08);
-    let (bw, bh) = (w * sc, 40.0 * sc);
+    let (bw, bh) = (w * sc, if crate::prefrail::drawn() { 38.0 } else { 40.0 } * sc);
     let (bx, by) = (x + (w - bw) / 2.0, mid - bh / 2.0);
     let col = if fill.alpha() < 0.01 { alpha(ink, 0.08 * k + 0.04 * down) } else { crate::draw::lerp(fill, tiny_skia::Color::from_rgba(ink.red(), ink.green(), ink.blue(), 1.0).unwrap_or(ink), (0.08 * k + 0.04 * down) * ink.alpha()) };
     Painter::pill(pm, bx * s, by * s, bw * s, bh * s, 10.0 * s, col);
-    let tw = if label.is_empty() { 0.0 } else { p.width_k(label, 13.0 * s, 5) / s };
+    let tw = if label.is_empty() { 0.0 } else { p.width_k(label, 13.0 * s, words_k()) / s };
     let iw = if icon.is_empty() { 0.0 } else { 18.0 + if label.is_empty() { 0.0 } else { 6.0 } };
     let mut tx = x + (w - tw - iw) / 2.0;
-    if !icon.is_empty() { glyph_f(p, pm, icon, tx + 9.0, mid, if label.is_empty() { 20.0 } else { 18.0 }, ink, s, false); tx += iw; }
-    if !label.is_empty() { p.text_k(pm, label, tx * s, mid * s, 13.0 * s, ink, 5); }
+    if !icon.is_empty() { glyph_f(p, pm, icon, tx + 9.0, mid, if label.is_empty() { 20.0 } else if crate::prefrail::drawn() { 17.0 } else { 18.0 }, ink, s, false); tx += iw; }
+    if !label.is_empty() { p.text_k(pm, label, tx * s, mid * s, 13.0 * s, ink, words_k()); }
 }
 
 /// how wide a button is: 96 at least, its words and icon with 16 each side
 pub(crate) fn button_w(p: &mut Painter, label: &str, icon: &str, s: f32) -> f32 {
     if label.is_empty() { return 40.0; }
-    (p.width_k(label, 13.0 * s, 5) / s + if icon.is_empty() { 0.0 } else { 24.0 } + 32.0).max(96.0)
+    (p.width_k(label, 13.0 * s, words_k()) / s + if icon.is_empty() { 0.0 } else { 24.0 } + 32.0).max(if crate::prefrail::drawn() { 62.0 } else { 96.0 })
 }
 
 /// a row's setting isn't its default (the dot by its title, the button that puts it back)
@@ -3710,6 +3726,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let bg_key = if crate::finish::glow_held() { format!("{bg_key} held {}", crate::finish::scan_mode_now() as u8) } else { bg_key };
     // (the pages on top: a slim rail, and the part's name, the search and its pages over the page)
     let rail = own && crate::prefrail::on(st);
+    let _look = crate::prefrail::drawing(rail);
     let bg_key = if rail { format!("{bg_key} rail") } else { bg_key };
     let cached = own && st.chrome.as_ref().is_some_and(|c| c.0 == bg_key && c.1.len() == canvas.len());
     if cached { if let Some(c) = &st.chrome { canvas.copy_from_slice(&c.1); crate::finish::real_kept("prefs", &bg_key); } } else if own { canvas.fill(0); }
@@ -3956,7 +3973,16 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         p.text_k(&mut pm, if cat.tabs.len() > 1 { tab.1 } else { cat.title }, x2 * s, (top + 22.0) * s, 20.0 * s, alpha(text, pop), 5);
         p.text_k(&mut pm, cat.desc, tx * s, (top + 46.0) * s, 13.0 * s, alpha(sub, pop), 0);
     }
-    let (ptop, page_bottom) = st.guest.map_or((if rail { crate::prefrail::PAGE_TOP } else { top + 76.0 }, hl - wm), |g| (g.1, g.3));
+    let (ptop, page_bottom) = st.guest.map_or((if rail { crate::prefrail::PAGE_TOP } else { top + 76.0 }, if rail {
+        // (its column is far from the window's corners: down to the window's end, unless they're very round)
+        hl - crate::draw::pad_v(22.0, wl, hl, px0.min(wl - px0 - pw) - 10.0, PAD)
+    } else { hl - wm }), |g| (g.1, g.3));
+    // (there, every box to press or type in has the one line round it, in a style without one too;
+    // and a button is a step under the lit things)
+    let (ow, oc) = if rail && ow <= 0.0 { (1.0, hair) } else { (ow, oc) };
+    let btn = if rail { crate::prefrail::button_fill(p) } else { highest };
+    let (sel, on_sel) = if rail { (acc_box, on_acc_box) } else { (sel, text) };
+    let ctl_h = if rail { 38.0 } else { 40.0 };
     let top = if own && !rail { top } else { ptop };
     // (a row with the pages on top: no box of its own, its icon at the column's edge, a line to the
     // next; its words a size bigger. Where its icon, its words and its control's end are, the
@@ -3977,8 +4003,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     if st.pending_scroll || (st.glide.to - st.scroll).abs() > 0.01 { st.glide.go(st.scroll, false); }
     let page_now = st.glide.now();
     if st.glide.moving() { st.motion.moving = true; }
-    let mut y = ptop - page_now + if rail { crate::prefrail::LEAD } else { 0.0 };
     let rows = st.rows.clone();
+    let lead = if !rail { 0.0 } else if rows.first().is_some_and(|r| matches!(r.ctl, Ctl::Custom(_) | Ctl::Head) || r.title.is_empty()) { crate::prefrail::LEAD.0 } else { crate::prefrail::LEAD.1 };
+    let start = ptop - page_now + lead;
+    let mut y = start;
     let mut popup_at: Option<(usize, f32, f32, f32, f32)> = None;
     // (General → Location's box: the places found drop down under it)
     let mut city_box: Option<(f32, f32, f32, usize)> = None;
@@ -4009,6 +4037,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         }
         // a heading between groups of rows (ui/SectionHead.qml)
         if matches!(r.ctl, Ctl::Head) {
+            let sentence = r.title.ends_with('.') || r.title.chars().count() > 48;
+            let (mid, tall) = if rail && !sentence { crate::prefrail::heading(y <= start) } else { (20.0, 44.0) };
             y += 4.0;
             // (sent here (a module on the dock clicked): at the top of the page, what's under it below)
             if let Some((title, at, set)) = st.found.filter(|f| f.0 == r.title) {
@@ -4022,12 +4052,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             if in_view(y, 32.0) {
                 let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + page_now - ptop).max(0.0) * 0.15).min(120.0), 280.0, OUT_CUBIC);
                 // (a whole sentence isn't a heading: as it's written)
-                let sentence = r.title.ends_with('.') || r.title.chars().count() > 48;
-                if rail && !sentence { crate::cc::caps_px(p, &mut pm, r.title, px0, y + 18.0 + (1.0 - e) * 16.0 + shift_all, pw, 11.0, s, alpha(sub, e * page_op)); }
+                if rail && !sentence { crate::cc::caps_px(p, &mut pm, r.title, px0, y - 4.0 + mid + (1.0 - e) * 16.0 + shift_all, pw, 11.0, s, alpha(sub, e * page_op)); }
                 else { p.text_k(&mut pm, r.title, (px0 + if rail { 0.0 } else { 8.0 }) * s, (y + 16.0 + (1.0 - e) * 16.0 + shift_all) * s, 12.0 * s, alpha(sub, e * page_op), 5); }
                 if e < 0.999 { rising = true; }
             } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
-            y += 32.0 + 8.0;
+            y += tall - 4.0;
             continue;
         }
         // a text box by itself across the page (Style & colours: Find a colour theme)
@@ -4069,7 +4098,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let hit = Hit::FieldGo(i);
                     let k = st.motion.to(id("btnh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                     let dn = st.motion.to(id("btnd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
-                    let (fill, ink) = if rec { (accent, on_accent) } else { (highest, text) };
+                    let (fill, ink) = if rec { (accent, on_accent) } else { (btn, text) };
                     button(p, &mut pm, px0 + pw - wide, yy + 20.0, wide, label, icon, fill, ink, k, dn, s);
                     hits.push((px0 + pw - wide, y, wide, 40.0, hit));
                     pw - wide - 8.0
@@ -4087,14 +4116,30 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // a part of the page drawn by itself (the Bar page's cards, zones, previews)
         if let Ctl::Custom(kind) = r.ctl {
             // (the pages on top: a heading parts two groups by itself; a line alone gets room above)
-            if let Some(t) = kind.strip_prefix("small:").filter(|_| rail) {
-                // (a small heading: as the others are here)
-                y += 6.0;
-                if in_view(y, 24.0) { crate::cc::caps_px(p, &mut pm, t, px0, y + 12.0 + shift_all, pw, 11.0, s, alpha(sub, page_op)); }
-                y += 28.0;
-                continue;
+            if !rail && kind.starts_with("name:") { continue; }
+            if rail {
+                // (a name with nothing under it says nothing)
+                let next = rows.get(i + 1);
+                if (is_line(r) || kind.starts_with("name:")) && next.is_none_or(|n| is_head(n) || is_line(n)) { continue; }
+                // (every heading as the others are here, whatever it is in the list's look)
+                let name = ["small:", "title:", "line:", "name:"].iter().find_map(|k| kind.strip_prefix(k));
+                if let Some(t) = name {
+                    let (mid, tall) = crate::prefrail::heading(y <= start);
+                    if in_view(y, tall) {
+                        let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + page_now - ptop).max(0.0) * 0.15).min(120.0), 280.0, OUT_CUBIC);
+                        crate::cc::caps_px(p, &mut pm, t.trim_start_matches('^'), px0, y + mid + (1.0 - e) * 16.0 + shift_all, pw, 11.0, s, alpha(sub, e * page_op));
+                        if e < 0.999 { rising = true; }
+                    } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
+                    y += tall;
+                    continue;
+                }
+                // (a line of its own, without a name: straight across, a little room round it)
+                if is_line(r) {
+                    if in_view(y, 20.0) { Painter::pill_plain(&mut pm, px0 * s, (y + 9.0 + shift_all) * s, pw * s, s.max(1.0), 0.0, alpha(hair, page_op)); }
+                    y += 19.0;
+                    continue;
+                }
             }
-            if rail && kind == "line" { if rows.get(i + 1).is_some_and(|n| is_head(n)) { continue; } y += 8.0; }
             let ph = crate::barpage::part(p, None, kind, px0, y, pw, s, st, &mut Vec::new());
             if ph <= 0.0 { y += ph; continue; }
             if in_view(y - 20.0, ph + 40.0) {
@@ -4124,7 +4169,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         });
         let ctl_w = match r.ctl {
             Ctl::Gallery(_) | Ctl::Info | Ctl::Head | Ctl::Multi(_) | Ctl::Custom(_) => 0.0,
-            Ctl::Toggle => 52.0,
+            Ctl::Toggle => if rail { crate::prefrail::SWITCH.0 } else { 52.0 },
+            // (as wide as its longest words need, so it never changes as it's moved)
+            Ctl::Number { from, to, step, unit, zero, .. } if rail => {
+                let need = [number_text(from, unit, zero, step, from), number_text(to, unit, zero, step, from), zero.to_string()].iter().map(|t| p.width_k(t, 12.0 * s, 5) / s).fold(0.0, f32::max) + 22.0;
+                (need + 8.0 + 160.0).clamp(240.0, was_w.unwrap_or(300.0).max(240.0))
+            }
             Ctl::Number { .. } => was_w.unwrap_or(300.0),
             // (never narrower than its words: "Three columns", and many a translation)
             Ctl::Choice(o) if seg => { let need = segmented_w(p, o, s); was_w.map_or(need, |w| w.max(need.min(pw * 0.62))) }
@@ -4234,7 +4284,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 // (lit under the pointer, a little past the column at both ends; ringed as the boxes are)
                 let ringed = st.recording == Some(i) || found_k > 0.0;
                 if hk > 0.003 || ringed { boxed(&mut pm, px0 - 10.0, y, pw + 20.0, bh, 12.0, alpha(container, hk), if ringed { ow } else { 0.0 }, if found_k > 0.0 { alpha(accent, found_k) } else { oc }, s); }
-                if rows.get(i + 1).is_some_and(|n| !matches!(n.ctl, Ctl::Head | Ctl::Custom(_)) && !n.title.is_empty()) { Painter::pill_plain(&mut pm, (px0 + row_tx) * s, (y + rh) * s, (pw - row_tx) * s, s.max(1.0), 0.0, hair); }
+                // (a part that isn't there now doesn't come between two rows)
+                let next = rows[i + 1..].iter().find(|n| match n.ctl { Ctl::Custom(k) => !k.is_empty() && (is_head(n) || is_line(n) || crate::barpage::part(p, None, k, px0, y, pw, s, st, &mut Vec::new()) > 0.0), _ => true });
+                if next.is_some_and(|n| !matches!(n.ctl, Ctl::Head | Ctl::Custom(_)) && !n.title.is_empty()) { Painter::pill_plain(&mut pm, (px0 + row_tx) * s, (y + rh) * s, (pw - row_tx) * s, s.max(1.0), 0.0, hair); }
             } else { boxed(&mut pm, px0, y, pw, bh, 12.0, lerp(high, highest, 0.55 * hk), ow, oc, s); }
             let bk = st.motion.to(id("rowb", rid), hov as u8 as f32, 260.0, OUT_BACK);
             // (an app's row (its own opacity): the app's icon there, and a cross that takes it off the list)
@@ -4330,14 +4382,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 let bx = px0 + pw - row_end - 40.0;
                 let hk = st.motion.to(id("plush", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                 let dn = st.motion.to(id("plusd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
-                button(p, &mut pm, bx, mid, 40.0, "", "add", highest, text, hk, dn, s);
+                button(p, &mut pm, bx, mid, 40.0, "", "add", btn, text, hk, dn, s);
                 hits.push((bx, mid - 20.0, 40.0, 40.0, hit));
             }
             match r.ctl {
                 Ctl::Gallery(src) => {
                     let cur = val.as_str().unwrap_or("").to_string();
                     let now = (p.colors.card(), p.colors.m("surface_container_high", (26, 26, 26), 1.0), text, sub, accent);
-                    let (gx, gy, gw) = (px0 + 14.0, y + rh - pre, pw - 28.0);
+                    let side = if rail { 0.0 } else { 14.0 };
+                    let (gx, gy, gw) = (px0 + side, y + rh - pre, pw - 2.0 * side);
                     let boxes = gallery_boxes(src, gx, gy, gw);
                     // (its cards drawn once and kept, until another is picked or the colours change:
                     // drawing all of them again for every move of the pointer made the page drag)
@@ -4411,7 +4464,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     // the screens, fitted into the area under the title
                     // (monitors are rectangles, in every style)
                     let _plain = crate::draw::plain();
-                    let (ax, ay, aw, ah) = (px0 + 20.0, y + rh - pre - 4.0, pw - 40.0, pre - 16.0);
+                    let side = if rail { 0.0 } else { 20.0 };
+                    let (ax, ay, aw, ah) = (px0 + side, y + rh - pre - 4.0, pw - 2.0 * side, pre - 16.0);
                     Painter::pill(&mut pm, ax * s, ay * s, aw * s, ah * s, 12.0 * s, container);
                     let l = st.arr.screens.clone();
                     if !l.is_empty() {
@@ -4510,12 +4564,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let kx = st.motion.to(id("togx", rid), goal, 260.0, STANDARD);
                     let kc = st.motion.to(id("togc", rid), goal, 200.0, OUT_CUBIC);
                     st.tog_geo.insert(i, cx);
-                    boxed(&mut pm, cx, mid - 16.0, 52.0, 32.0, 16.0, lerp(highest, accent, kc), 2.0 * (1.0 - kc), alpha(faint, 1.0 - kc), s);
-                    let d = 16.0 + 8.0 * kc;
-                    let x = cx + 8.0 + (52.0 - 24.0 - 4.0 - 8.0) * kx;
+                    let (tw, th) = if rail { crate::prefrail::SWITCH } else { (52.0, 32.0) };
+                    boxed(&mut pm, cx, mid - th / 2.0, tw, th, th / 2.0, lerp(highest, accent, kc), 2.0 * (1.0 - kc), alpha(faint, 1.0 - kc), s);
+                    let d = if rail { 14.0 + 8.0 * kc } else { 16.0 + 8.0 * kc };
+                    let x = if rail { cx + th / 2.0 + (tw - th) * kx - d / 2.0 } else { cx + 8.0 + (52.0 - 24.0 - 4.0 - 8.0) * kx };
                     Painter::pill(&mut pm, x * s, (mid - d / 2.0) * s, d * s, d * s, d / 2.0 * s, lerp(sub, on_accent, kc));
                     if kc > 0.3 { glyph_f(p, &mut pm, "check", x + d / 2.0, mid, 16.0, alpha(accent, (kc - 0.3) / 0.7), s, false); }
-                    hits.push((cx, mid - 16.0, 52.0, 32.0, Hit::Row(i)));
+                    hits.push((cx, mid - 16.0, tw, 32.0, Hit::Row(i)));
                 }
                 // ui/NumberBox.qml: a track to drag (or scroll over), its number in a box to type in
                 Ctl::Number { from, to, step, scale, unit, zero } => {
@@ -4525,7 +4580,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     // (never the whole row: a long text typed in it left the track less than no room, and the shell ended)
                     let vbw = (p.width_k(&t, 12.0 * s, 5) / s + 22.0).clamp(72.0, (ctl_w * 0.6).max(72.0));
                     let vbx = cx + ctl_w - vbw;
-                    boxed(&mut pm, vbx, mid - 16.0, vbw, 32.0, 16.0, if editing.is_some() { high } else { container }, if editing.is_some() { 2.0 } else { 0.0 }, accent, s);
+                    let (vr, vo, vc) = if editing.is_some() { (if rail { 10.0 } else { 16.0 }, 2.0, accent) } else if rail { (10.0, ow, oc) } else { (16.0, 0.0, accent) };
+                    boxed(&mut pm, vbx, mid - 16.0, vbw, 32.0, vr, if editing.is_some() { high } else { container }, vo, vc, s);
                     let tw = p.width_k(&t, 12.0 * s, 5) / s;
                     let end = if editing.is_some() { p.typed(&mut pm, id("typed-num", i), &t, (vbx + (vbw - tw) / 2.0) * s, mid * s, 12.0 * s, text, 5) / s }
                               else { p.text_k(&mut pm, &t, (vbx + (vbw - tw) / 2.0) * s, mid * s, 12.0 * s, text, 5) / s };
@@ -4539,13 +4595,22 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let hx = if held { st.motion.set(id("numx", rid), hx_goal); hx_goal } else { st.motion.to(id("numx", rid), hx_goal, 180.0, OUT_CUBIC) };
                     let hot = held || st.hover == Some(Hit::Slide(i));
                     let hh = st.motion.to(id("numh", rid), if hot { 30.0 } else { 26.0 }, 140.0, OUT_CUBIC);
-                    if wavy { crate::cc::wavy(&mut pm, tx, mid, tw_, (hx + 3.0) / tw_.max(1.0), s, accent, highest); }
+                    if rail {
+                        // (thin and straight, its handle a slim bar with a little room at each side)
+                        let hh = hh - 8.0;
+                        let (a, b) = (hx - 2.0, hx + 8.0);
+                        if a > 1.0 { Painter::pill(&mut pm, tx * s, (mid - 2.0) * s, a * s, 4.0 * s, 2.0 * s, accent); }
+                        if tw_ - b > 1.0 { Painter::pill(&mut pm, (tx + b) * s, (mid - 2.0) * s, (tw_ - b) * s, 4.0 * s, 2.0 * s, highest); }
+                        Painter::pill(&mut pm, (tx + hx + 1.0) * s, (mid - hh / 2.0) * s, 4.0 * s, hh * s, 2.0 * s, accent);
+                    } else if wavy { crate::cc::wavy(&mut pm, tx, mid, tw_, (hx + 3.0) / tw_.max(1.0), s, accent, highest); }
                     else {
                         Painter::pill(&mut pm, tx * s, (mid - 5.0) * s, tw_ * s, 10.0 * s, 5.0 * s, highest);
                         if hx + 3.0 > 0.5 { Painter::pill(&mut pm, tx * s, (mid - 5.0) * s, (hx + 3.0) * s, 10.0 * s, 5.0f32.min((hx + 3.0) / 2.0) * s, accent); }
                     }
-                    Painter::pill(&mut pm, (tx + hx) * s, (mid - hh / 2.0) * s, 6.0 * s, hh * s, 3.0 * s, card);
-                    Painter::pill(&mut pm, (tx + hx + 2.0) * s, (mid - hh / 2.0 + 2.0) * s, 2.0 * s, (hh - 4.0) * s, 1.0 * s, accent);
+                    if !rail {
+                        Painter::pill(&mut pm, (tx + hx) * s, (mid - hh / 2.0) * s, 6.0 * s, hh * s, 3.0 * s, card);
+                        Painter::pill(&mut pm, (tx + hx + 2.0) * s, (mid - hh / 2.0 + 2.0) * s, 2.0 * s, (hh - 4.0) * s, 1.0 * s, accent);
+                    }
                     st.slide_geo.insert(i, (tx, tw_));
                     hits.push((tx - 4.0, mid - 18.0, tw_ + 8.0, 36.0, Hit::Slide(i)));
                 }
@@ -4553,19 +4618,20 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let opts = opts_of(&r.ctl).unwrap_or(&[]);
                     if seg {
                         // ui/Segmented.qml: the picked one's tile glides to where you pick
-                        boxed(&mut pm, cx, mid - 20.0, ctl_w, 40.0, 10.0, container, ow, oc, s);
+                        let (sh, sr, sp) = if rail { (30.0, 12.0, 9.0) } else { (32.0, 10.0, 10.0) };
+                        boxed(&mut pm, cx, mid - ctl_h / 2.0, ctl_w, ctl_h, sr, container, ow, oc, s);
                         let cell = (ctl_w - 8.0) / opts.len().max(1) as f32;
                         if let Some(at) = opts.iter().position(|o| matches(&val, &o.0)) {
                             let gx = st.motion.to(id("segx", rid), at as f32 * cell, 380.0, STANDARD);
-                            Painter::pill(&mut pm, (cx + 4.0 + gx) * s, (mid - 16.0) * s, cell * s, 32.0 * s, 10.0 * s, sel);
+                            Painter::pill(&mut pm, (cx + 4.0 + gx) * s, (mid - sh / 2.0) * s, cell * s, sh * s, sp * s, sel);
                         }
                         for (k, o) in opts.iter().enumerate() {
                             let ox = cx + 4.0 + k as f32 * cell;
                             let pick = matches(&val, &o.0);
                             let hk = st.motion.to(id("segh", rid * 8 + k), (st.hover == Some(Hit::Opt(i, k))) as u8 as f32, 150.0, OUT_CUBIC);
-                            if hk > 0.003 { Painter::pill(&mut pm, ox * s, (mid - 16.0) * s, cell * s, 32.0 * s, 10.0 * s, alpha(text, 0.08 * hk)); }
-                            let tw = p.width_k(o.1, 11.0 * s, if pick { 5 } else { 0 }) / s;
-                            p.text_k(&mut pm, o.1, (ox + (cell - tw) / 2.0) * s, mid * s, 11.0 * s, text, if pick { 5 } else { 0 });
+                            if hk > 0.003 { Painter::pill(&mut pm, ox * s, (mid - sh / 2.0) * s, cell * s, sh * s, sp * s, alpha(text, 0.08 * hk)); }
+                            let tw = p.width_k(o.1, seg_px(opts.len()) * s, if pick { 5 } else { 0 }) / s;
+                            p.text_k(&mut pm, o.1, (ox + (cell - tw) / 2.0) * s, mid * s, seg_px(opts.len()) * s, if pick { on_sel } else { text }, if pick { 5 } else { 0 });
                             hits.push((ox, mid - 16.0, cell, 32.0, Hit::Opt(i, k)));
                         }
                     } else {
@@ -4582,15 +4648,17 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                             opts.iter().find(|o| matches(&val, &o.0)).map(|o| o.1).unwrap_or(if own { "Your own colour" } else { "Choose…" })
                         };
                         let hk = st.motion.to(id("ddh", rid), (open || st.hover == Some(Hit::Open(i))) as u8 as f32, 160.0, OUT_CUBIC);
-                        boxed(&mut pm, cx, mid - 20.0, ctl_w, 40.0, 10.0, lerp(container, high, hk), if open { 2.0 } else { ow.max(1.0) }, if open { accent } else if ow > 0.0 { oc } else { ring }, s);
+                        boxed(&mut pm, cx, mid - ctl_h / 2.0, ctl_w, ctl_h, 10.0, lerp(container, high, hk), if open { 2.0 } else { ow.max(1.0) }, if open { accent } else if ow > 0.0 { oc } else { ring }, s);
                         let mut t = label.to_string();
                         let room = (ctl_w - 16.0 - 40.0) * s;
-                        t = p.fit(&t, 12.0 * s, 5, room);
+                        // (a size smaller when its words need it)
+                        let (dpx, dk) = if !rail { (12.0, 5) } else if p.width_k(&t, 13.0 * s, 0) > room { (12.0, 0) } else { (13.0, 0) };
+                        t = p.fit(&t, dpx * s, dk, room);
                         // (the default apps' lists still coming in, or read again: their names with them)
                         let role = r.key.strip_prefix("defapp:");
                         let there = if role.is_some() { let (k, on) = defapps_shown(i); if on { st.motion.moving = true; } k.min(1.0) } else { 1.0 };
                         let there = there * if role.is_some() { st.motion.to(id("defin", rid), !opts.is_empty() as u8 as f32, 220.0, OUT_CUBIC) } else { 1.0 };
-                        if there > 0.01 { p.text_k(&mut pm, &t, (cx + 16.0 + 10.0 * (1.0 - there)) * s, mid * s, 12.0 * s, alpha(text, there), 5); }
+                        if there > 0.01 { p.text_k(&mut pm, &t, (cx + 16.0 + 10.0 * (1.0 - there)) * s, mid * s, dpx * s, alpha(text, there), dk); }
                         let rot = st.motion.to(id("ddr", rid), if open { 180.0 } else { 0.0 }, 160.0, OUT_CUBIC);
                         glyph_turn(p, &mut pm, "expand_more", cx + ctl_w - 22.0, mid, 20.0, text, s, false, rot, 1.0);
                         hits.push((cx, mid - 20.0, ctl_w, 40.0, Hit::Open(i)));
@@ -4616,12 +4684,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     } else { (cx, fw) };
                     let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
                     let fk = st.motion.to(id("fld", rid), editing.is_some() as u8 as f32, 160.0, OUT_CUBIC);
-                    boxed(&mut pm, cx, mid - 20.0, fw, 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
+                    boxed(&mut pm, cx, mid - ctl_h / 2.0, fw, ctl_h, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
                     // (a folder under your home: shown from ~, as the pages did)
                     let home = std::env::var("HOME").unwrap_or_default();
                     let shown_t = editing.clone().unwrap_or_else(|| { let t = val.as_str().unwrap_or("").to_string(); if !home.is_empty() && t.starts_with(&format!("{home}/")) { format!("~{}", &t[home.len()..]) } else { t } });
                     let empty = shown_t.is_empty();
-                    let (mut t, col, px) = if empty { (placeholder.to_string(), sub, 11.0) } else { (shown_t, text, 12.0) };
+                    let hpx = if rail { 12.0 } else { 11.0 };
+                    let (mut t, col, px) = if empty { (placeholder.to_string(), sub, hpx) } else { (shown_t, text, 12.0) };
                     // (longer than the box: its end, which is where you type)
                     let long = p.width(&t, px * s) / s > fw - 28.0;
                     if long {
@@ -4634,7 +4703,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         let tid = id("typed-fld", i);
                         let end = p.typed(&mut pm, tid, if empty { "" } else { &t }, (cx + 14.0) * s, mid * s, 12.0 * s, text, 0) / s;
                         let ha = crate::typed::hint(tid, empty);
-                        if ha > 0.01 { let hint = if empty { t.clone() } else { placeholder.to_string() }; if !(long && !empty) && p.width(&hint, 11.0 * s) / s <= fw - 28.0 || empty { p.text_k(&mut pm, &hint, (cx + 14.0) * s, mid * s, 11.0 * s, crate::typed::faded(sub, ha), 0); } }
+                        if ha > 0.01 { let hint = if empty { t.clone() } else { placeholder.to_string() }; if !(long && !empty) && p.width(&hint, hpx * s) / s <= fw - 28.0 || empty { p.text_k(&mut pm, &hint, (cx + 14.0) * s, mid * s, hpx * s, crate::typed::faded(sub, ha), 0); } }
                         Painter::pill(&mut pm, (end + 1.0 - ha) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0, accent);
                     } else {
                         let end = p.text_k(&mut pm, &t, (cx + 14.0) * s, mid * s, px * s, col, 0) / s;
@@ -4647,7 +4716,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         let k = st.motion.to(id("btnh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                         let dn = st.motion.to(id("btnd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
                         if r.key == "weather:city" { city_box = Some((cx, mid + 20.0, fw, i)); }
-                        let (fill, ink) = if r.key == "weather:city" || r.key == "startup:find" { (highest, text) } else { (accent, on_accent) };
+                        let (fill, ink) = if r.key == "weather:city" || r.key == "startup:find" { (btn, text) } else { (accent, on_accent) };
                         button(p, &mut pm, bx, mid, bw, label, icon, fill, ink, k, dn, s);
                         hits.push((bx, mid - 20.0, bw, 40.0, hit));
                     }
@@ -4672,7 +4741,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let k = st.motion.to(id("btnh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                     let dn = st.motion.to(id("btnd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
                     let was = crate::prefs_order::btn(r.page, r.title);
-                    let (fill, ink) = if was.is_some_and(|b| b.4) { (accent, on_accent) } else { (highest, text) };
+                    let (fill, ink) = if was.is_some_and(|b| b.4) { (accent, on_accent) } else { (btn, text) };
                     button(p, &mut pm, cx, mid, ctl_w, was.map_or(label, |b| b.2), was.map_or("", |b| b.3), fill, ink, k, dn, s);
                     hits.push((cx, mid - 20.0, ctl_w, 40.0, hit));
                 }
@@ -4684,12 +4753,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         let hit = Hit::Btn(i, k);
                         let hk = st.motion.to(id("btnh", rid * 8 + k), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                         let dn = st.motion.to(id("btnd", rid * 8 + k), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
-                        if b.label.is_empty() && b.icon == "add" { button(p, &mut pm, bx, mid, 40.0, "", b.icon, highest, text, hk, dn, s); }
+                        if b.label.is_empty() && b.icon == "add" { button(p, &mut pm, bx, mid, 40.0, "", b.icon, btn, text, hk, dn, s); }
                         else if b.label.is_empty() {
                             // (an icon alone: bare, the danger's tint under the pointer)
                             if hk > 0.003 { Painter::pill(&mut pm, bx * s, (mid - 20.0) * s, 40.0 * s, 40.0 * s, 10.0 * s, alpha(if b.danger { danger } else { text }, if b.danger { 0.2 } else { 0.08 } * hk)); }
                             glyph_f(p, &mut pm, b.icon, bx + 20.0, mid, 20.0, text, s, false);
-                        } else { button(p, &mut pm, bx, mid, bw, b.label, b.icon, if b.primary { accent } else { highest }, if b.primary { on_accent } else { text }, hk, dn, s); }
+                        } else { button(p, &mut pm, bx, mid, bw, b.label, b.icon, if b.primary { accent } else { btn }, if b.primary { on_accent } else { text }, hk, dn, s); }
                         hits.push((bx, mid - 20.0, bw, 40.0, hit));
                         bx += bw + 6.0;
                     }
@@ -4931,9 +5000,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     hits
 }
 
+/// a segmented choice's words: a size bigger with the pages on top
+/// (four of them: as small as in the list, or they took the room of what the row says)
+fn seg_px(n: usize) -> f32 { if crate::prefrail::drawn() && n < 4 { 12.0 } else { 11.0 } }
 /// a segmented choice's width: 220 at least, wider when its words need it
 fn segmented_w(p: &mut Painter, opts: &[(Lit, &str)], s: f32) -> f32 {
-    let cell = opts.iter().map(|o| p.width_k(o.1, 11.0 * s, 5) / s + 22.0).fold(0.0f32, f32::max);
+    let cell = opts.iter().map(|o| p.width_k(o.1, seg_px(opts.len()) * s, 5) / s + 22.0).fold(0.0f32, f32::max);
     (cell * opts.len() as f32 + 8.0).max(220.0)
 }
 

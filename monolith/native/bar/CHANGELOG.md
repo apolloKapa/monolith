@@ -3,6 +3,36 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.2.1 (27 December 2026)
+### Dock
+- Magnify on hover can grow the neighbours too, the way a Mac's dock does: the app under the pointer is the biggest, the ones beside it a little less, and the dock makes room as the wave follows the pointer. Settings → Dock → Size and look → Magnify on hover, then What grows → Its neighbours too. Under it: How big it gets (110 to 250 %), How far it reaches (1 to 5 apps either side) and How fast it grows.
+- The big icons stand out of the dock, away from the screen's edge, on every edge and joined to the Frame style; an app's name shows clear of them. What's under the pointer stays under it, so a click lands on the app you see there.
+- "That app" is the magnify there was: nothing about it changed.
+### Settings
+- The carpet couldn't be found with the desktop's icons off: its switch only showed once Icons on the desktop was on. It always shows now (Settings → Desktop → Desktop mode → Carpet → Carpet on the desktop), turns the icons on with it, and goes off when they do.
+- Settings with its pages on top is redrawn. The groups on a page have names in place of the lines between them, your picture's card is lower with its buttons at the end, every box to type or pick in has the same thin outline, and sliders and switches are slimmer. The icons down the side reach the window's whole height, and pages go down to its end. Pick it in Settings → Appearance → Dark mode, font & icons → Settings window; the list at the side stays as it was.
+- Buttons in Settings that open a terminal now close Settings first: Extras' install and remove buttons, Other desktops, the Pokes sprite tool, snapshots, the clean-up steps, OpenRGB and the title bars' build. The terminal opened behind Settings, where nobody saw it ask.
+### Bedrock
+- Canvas layout: a dialog (Save changes?, a file picker) opens over the middle of the window it belongs to and stays in front of it. It was placed beside it like any new window, and the view glided over to it and left its window half out of sight.
+### Installer
+- In a narrow terminal the last buttons of a page ran off its edge, and in Greek the Exit button was out of sight even at 68 columns. Buttons that don't fit go on a second row.
+- Desktop page: Down went from the first row of cards straight to the buttons; the desktops under it were only reached with Right. The arrows follow the rows now (Right still goes through all of them).
+- Packages page: the explanation under the title ended mid-sentence at 80 columns (in Greek and Russian at 120 too). It takes the lines it needs.
+- The Packages and the Ready pages counted differently ("19 to install", then "17 to install").
+- In a terminal of 24 lines (the usual size) the desktops' cards showed one line of their text, cut mid-sentence. The card you are on now has its whole text under the buttons.
+- Language names were cut ("Portugu…", "Nederla…") with room to spare. The list takes fewer columns when a name wouldn't fit.
+- Everything about Bedrock, the Welcome page's first paragraph and other texts added since 8.0 showed in English in every language: 26 texts, translated into all 16 languages. The translation check now notices a text that isn't listed at all.
+### Login screen
+- Thrown back to the login screen on every desktop after removing another shell: its installer had pointed SDDM at its own program for starting sessions (Ryoku's does), and with the program gone no login could start. The installer and `monolith login-theme` turn such a setting off now, in whichever SDDM file it's in, with a copy of the file kept, so SDDM uses its own again.
+- The pointer always shows. On a login screen that runs on Wayland there was none at all unless the mouse happened to move while it started. On X11 it was the old 8 by 14 pixel arrow, easy to lose on a big screen, wherever the system has no pointer theme of its own.
+- It is your own pointer and size now. A login screen you already have gets this with the next update, or with `monolith login-theme`.
+- On Gentoo and Arch the login screen showed on every monitor when it runs on X11: the tool that puts it on one (xrandr) was never installed. New installs bring it.
+### Other shells
+- Ryoku's bar next to Monolith's: Monolith knows it now. Where Monolith is the shell, its bar is stopped at login and its service is kept out of those desktops by the installer and by updates, as for Noctalia or Waybar. Ryoku itself stays installed and still runs on the desktops Monolith isn't set up on.
+- A bar that runs as a service set to start again by itself came back two seconds after Monolith stopped it. Its service is stopped for that login now.
+- Ryoku on Hyprland came back after every update or reinstall of Monolith: the installer kept Ryoku's Hyprland config as "yours" with every start-up line and key of Ryoku's still on, so both ran, and `monolith hyprland off` put that config back whole. Ryoku's lines are another shell's now: its start-up commands are turned off (the one that starts its whole session first), its keys become Monolith's, and the installer's "Other shells" finds it and turns its bar's service off. Ryoku's packages and its own folders are left alone (with them gone its login service lays all its files down again). Undo gives Ryoku's config back as it was.
+- A shell's own shortcuts (`global, caelestia:launcher`, `hl.dsp.global("ryoku:launcher")`) are that shell's keys too: they stayed on as dead keys once the shell was off. They become Monolith's key for the same thing; a catch-all one is only turned off.
+
 ## 8.2.0 (27 December 2026)
 ### Wallpaper Engine
 - Scenes, web pages and presets from the Workshop are in the wallpaper picker now, not only the videos. They move with linux-wallpaperengine, a free player you install yourself; without it they show their picture, and Monolith says what's missing. Pausing under a fullscreen app, the frame rate, the fit and the sound work as for videos.
@@ -529,71 +559,3 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 - Bedrock built on your PC takes about 20 MB instead of up to 190.
 - The note about a missing D-Bus session is no longer shown for Bedrock, which makes its own.
 - Only one install or update runs at a time. Two at once emptied each other's downloads.
-
-## 8.1.0 (22 December 2026)
-### Looks and themes
-- Themes from the gallery now bring the whole look: widgets, wallpaper, borders and gaps, transparency, fonts, bar, dock and lock screen. Widgets land in the right place on a screen of another size or shape.
-- Before you switch, Monolith says what your PC doesn't have; one click brings your old look back.
-- The theme website has clearer publishing, pictures that load, and better phone pages.
-- Settings → Profiles & backup shows each profile's own home and lock screen; click one to see it large. Publish works for a profile you're not on, without switching to it.
-- Dark and light can switch by themselves: Settings → Appearance → Dark mode, font & icons → Switch by itself. At sunrise and sunset where you are, or at hours of yours. From an idea by tqe0 (#74).
-- New: No animations (Settings → Animations). Menus, windows, workspaces, the lock screen, Strata and Vessel go straight to where they end. Colours, blur, glass and shadows stay, and your own animation choices are kept for when you turn it off.
-- With animations off, the auto-hiding bar in the Frame style could leave the frame's line across it, and Liquid Glass could show the wallpaper shifted in a menu. Both are fixed.
-### Wallpapers
-- The wallpaper picker is new: Gallery, Classic and Grid views, with cards you can drag and throw (#76).
-- Find wallpapers by colour, name, favourites or the ones you had on before. A details panel shows size, palette and which screen it goes on.
-- Optional: try wallpapers on the desktop while you browse.
-- Making previews of videos no longer slows the PC down, and the picker says when ffmpeg is missing (#77).
-- Downloaded wallpapers never replace a picture or video of yours with the same name, and go to the folder set in Monolith. The ones that failed are fetched by the next update.
-- If your wallpaper's file is gone, switching between dark and light still changes the colours.
-### Shell
-- Calendar: an Orbit look, events from .ics files, and moving between months with the wheel, the keys or Today (#78).
-- The 12-hour clock is used everywhere (#72).
-- Lyrics: a Mask look, a list that glides, an optional translation under each line, and Hebrew and Arabic in the right order (#79).
-- An app pinned to the dock shows its windows on its own icon (#65).
-- Stay awake can be on from login (#71), and one switch turns off every lookup on the internet (#70).
-- Your Android phone's screen can be shown on the desktop, with scrcpy (#69).
-- On the first start the volume card no longer lies over the welcome tour's buttons.
-- A settings file that's a link into a dotfiles folder stays a link when Settings saves.
-### Bedrock and Umbriel
-- Bedrock can share one window instead of the whole screen, and apps can ask for global shortcuts, which you approve and can change first (#66).
-- Bedrock has HDMI scaling, without patching anything: Settings → Displays, on an HDMI screen (AMD, and nouveau).
-- Bedrock builds on Arch again: a library it no longer needs had changed there (libdisplay-info 0.4).
-- Umbriel: Settings shows the layout and title bars, and Floating turns title bars on (#64).
-### Strata
-- Strata is in Spanish, and its main menus and settings are in every other language (#63).
-- A Lines style for the side bar's icons (#73), a close button you can turn off (#75), and the window can be dragged by its top bar (#64).
-### New distros
-- Monolith installs on Debian 13, testing and unstable, with Bedrock, niri, sway or DriftWM; testing and unstable also have Hyprland, mango and Umbriel. Ubuntu 26.04 works too, with Bedrock, sway or Hyprland.
-- On Debian and Ubuntu nothing is installed that would remove another package, no repositories are added, and settings files you changed stay yours. If you had GDM or LightDM on Debian, `monolith remove` brings it back.
-- Monolith installs on openSUSE Tumbleweed and Slowroll (#68).
-- Settings → Updates & about can clean up after apt and zypper.
-### Installing and updating
-- Hyprland installed from Monolith's Settings came up with its own stock config and no Monolith. It's now set up before your first login there.
-- Each desktop's config is copied and checked before Monolith changes it. If a step fails, or the desktop refuses the result, yours goes back as it was, and the last page says which desktop couldn't be set up, why, and how to try again.
-- A full disk, a failed download or a failed build during an update could leave you without a working Monolith, or say the update worked. The new files are now copied and checked first, and the Monolith you have stays if anything fails.
-- An update could empty your settings when jq was missing or broken, and a settings file that couldn't be read was replaced by an almost empty one. Both are left alone now. Reinstall keeps a dated copy of your settings and says where it is.
-- An update without internet installed an old copy and said "up to date". It now stops or asks; `monolith install --offline` installs the copy from last time.
-- Things that went wrong without stopping the install (a service that didn't start, a package left out, a font) are listed on the last page, with what to do about them.
-- HDMI scaling and niri's extras (minimising, dragging windows across screens) stopped working on Arch and CachyOS after an update: Arch changed how its niri package is made on 20 December, and patching it again failed. It works again, and the last page says so if it ever fails.
-- Turning off HDMI scaling or niri's extras lasts past the next update.
-### Login screen
-- Your old login manager is switched off only once SDDM is installed, set up and switched on; it stays if anything goes wrong, its package is never removed, and saying No to replacing it is respected everywhere.
-- On X11 the login screen no longer goes dark when a monitor can't be switched on.
-- Bedrock's entry on the login screen works for every account on the PC, not just the last one to install it. If Bedrock couldn't be installed, the installer says so and tries again next time.
-### Other shells and other desktops
-- Replacing another shell only touches what really belongs to it, never a service or startup entry that only mentions it. It stops when the backup can't be made, and your old shell goes only once Monolith is in its place. The backups are in ~/.local/share/monolith-replaced and survive updates.
-- `monolith new wm` asks about each shell once, keeps it unless you say otherwise, says which other desktops would lose it, and says what couldn't be installed.
-- Update in the installer keeps your niri config and your other shells.
-### Removing
-- Removing Monolith deletes only what it made itself and you haven't changed. It could take files of yours before (foot, fish, the session's PATH, other apps' default settings, the backups of replaced shells).
-- Removing it from niri gives back your old bar and the keys it had taken over; your own changes on Hyprland, mango, DriftWM and Umbriel are kept in a folder beside the config.
-- Removing Strata or Vessel leaves your other default apps alone and brings your earlier folder app back. A Vessel you installed yourself is no longer deleted.
-### Distros
-- Arch: when the system upgrade fails, no new packages are put on top of a half-updated system, and you're told what went wrong.
-- sway is only replaced once SwayFX can be had, and comes back if SwayFX fails or you stop the installer.
-- The installer uses your distro's own package manager even with another one installed, and says so when a distro isn't supported. Apps from Flathub are installed for you only.
-- Gentoo: ImageMagick and pavucontrol install on a plain profile too; Hyprland's overlay is added when you pick Hyprland, a package missing a USE flag is named with the fix, and a patch of your own is put back when a build fails.
-- Void: NetworkManager is no longer started next to dhcpcd, which could cut your connection.
-- FreeBSD: with NVIDIA next to Intel or AMD graphics, the Intel or AMD driver is set up. FreeBSD and Void: packages your system doesn't have are listed once, not as failures on every update.
-- NixOS: your own niri config stays at the first login. `monolith niri-config` changes to Monolith's and `monolith niri-config restore` brings yours back. The shell starts even when the session folder is full.

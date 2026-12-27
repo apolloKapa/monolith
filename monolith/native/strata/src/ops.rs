@@ -1376,7 +1376,10 @@ pub fn set_rights(ctx: &egui::Context, paths: Vec<PathBuf>, files: u32, dirs: u3
                 use std::os::fd::AsRawFd;
                 let mut st: libc::stat = unsafe { std::mem::zeroed() };
                 // (the very folder looked at, not one put there since)
-                if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0 && st.st_ino == m.ino() && st.st_dev == m.dev() {
+                // (as u64: these are other widths on the BSDs, OpenBSD's st_dev is an i32, and it didn't compile there)
+                #[allow(clippy::unnecessary_cast)]
+                let same = unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0 && st.st_ino as u64 == m.ino() && st.st_dev as u64 == m.dev();
+                if same {
                     // (the BSDs have no /proc/self/fd: the path, just checked to be that folder)
                     let held = if cfg!(target_os = "linux") { PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd())) } else { p.to_path_buf() };
                     match std::fs::read_dir(&held) {

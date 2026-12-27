@@ -150,7 +150,7 @@ pub fn card(p: &mut crate::draw::Painter, pm: Option<&mut PixmapMut>, x: f32, y:
     let (_, high, highest, text, sub, accent) = crate::pages::tones(p);
     let (on_accent, danger) = (p.colors.m("on_primary", (0, 0, 0), 1.0), p.colors.m("error", (255, 180, 171), 1.0));
     let n = now();
-    crate::prefs::boxed(pm, x, y, w, H, 14.0, high, 0.0, high, s);
+    crate::prefs::boxed(pm, x, y, w, H, 14.0, crate::prefrail::card(p, high), 0.0, high, s);
     let (ic, col, title, line) = match &n {
         Now::Idle => ("graphic_eq", sub, "Check your microphone", "Listens for three seconds while you speak, then says if you're too quiet or too loud"),
         Now::Listening(..) => ("mic", accent, "Say something…", ""),

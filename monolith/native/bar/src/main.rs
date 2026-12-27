@@ -447,6 +447,11 @@ struct DockSurf { shadow: Option<shadow::Shadow>, click: ClickPulse, blur: BarBl
     /// the room the bar's modules on it take before and after the apps (logical; Dock → Modules), on
     /// its way as one comes or goes, and where along it the pointer is (one under it lights up)
     room: (draw::Tween, draw::Tween), mod_x: Option<f64>,
+    /// magnifying (Dock → Magnify on hover, the neighbours too): the surface is bigger than `size`
+    /// by the room the big icons grow into, always, so it's never another size; `lead`: where
+    /// `size` starts in it (pointer positions on it are read from there); how far up the lens is,
+    /// where the pointer is along it, and where clicks are taken now
+    full: (u32, u32), lead: (f64, f64), mag: draw::Tween, mag_x: f64, input: Option<(i32, i32, i32, i32)>,
     /// joined to a see-through frame: where the frame leaves its line out for it
     mouth: joined::Mouth }
 
@@ -5391,7 +5396,7 @@ impl App {
         let listed = self.dock_listed(i);
         // (the one carried and the pinned ones as this dock shows them)
         let ed = dock::Edit { on: self.task_edit, pinned_n: listed.iter().filter(|x| x.0 < self.pinned.len()).count(),
-            drag: self.task_drag.filter(|_| self.task_dock).and_then(|(f, _, d)| Some((listed.iter().position(|x| x.0 == f)?, d))) };
+            drag: self.task_drag.filter(|_| self.task_dock).and_then(|(f, _, d)| Some((listed.iter().position(|x| x.0 == f)?, d))), mag: None };
         let apps: Vec<desk::App> = listed.iter().map(|x| x.1.clone()).collect();
         // (Desktop mode: its apps are in the taskbar; it sinks into it as the bar goes there)
         let sunk = self.desk() && !self.fall.as_ref().is_some_and(|f| f.switched.is_none());
@@ -5440,6 +5445,8 @@ impl App {
             None => (room_to, false),
         };
         let face_cap = spec.size_all(n_cells, pk, room_now.0 + room_now.1);
+        // (magnifying: the room past each end and past its far side, logical)
+        let mag_room = spec.mag_room();
         let cap = if pl_moving || room_moving {
             let whole = spec.size_all(n_cells, if pl_moving { 1.0 } else { pk }, room_to.0.max(room_now.0) + room_to.1.max(room_now.1));
             // (as long as it is or gets, whichever is more: never shorter than it was while it shrinks)
@@ -5457,10 +5464,28 @@ impl App {
             // (the bar across that span's end takes its room; the frame's strip the other end's)
             let ends = if vert != bar_vert { bar + fw } else { 2.0 * fw };
             let room = span - ends - 2.0 * fr - 2.0 * quick::ear() - 8.0;
-            (cap.0 as f32) <= room
+            ((cap.0 + 2 * mag_room.0) as f32) <= room
         }).map(|(fw, _)| fw);
         spec.joined = join_fw.is_some();
         let pad = if spec.joined { quick::ear().ceil() as u32 } else { 0 };
+        // (magnifying: up while the pointer is on it and it's in its place, not while its apps
+        // are arranged or one is carried; the lens that makes now)
+        let (wave, wave_moving) = {
+            let (carried, sc) = (self.task_drag.is_some(), self.bars[i].scale as f32);
+            match (spec.mag, self.bars[i].dock.as_mut()) {
+                (Some(m), Some(d)) => {
+                    let on = d.hovering && !ed.on && !carried && !d.hidden && d.show.goal() >= 1.0 && !d.show.moving();
+                    let sp = draw::anim_speed();
+                    d.mag.go(if on { 1.0 } else { 0.0 }, if sp > 0.0 { m.secs / sp } else { 0.0 }, draw::STANDARD);
+                    let px = d.mag_x - (pad as f64 + (cap.0 as f64 - face_cap.0 as f64) / 2.0);
+                    (spec.lens(apps.len(), room_now.0, px as f32, d.mag.now(), sc), d.mag.moving())
+                }
+                _ => (None, false),
+            }
+        };
+        let ed = dock::Edit { mag: wave, ..ed };
+        // (in the picture's pixels: how far before its place at rest it starts, how much longer it is)
+        let (wave_off, wave_more) = wave.map_or((0, 0), |l| l.fit());
         // (on the bar's own edge it sits past the bar)
         let vert = spec.vert();
         let past_bar = match &self.island { Some(b) if !vert && !spec.exclusive && b.bottom != spec.top && !b.hidden.contains(&name) => b.height + b.margin, _ => 0 };
@@ -5468,6 +5493,9 @@ impl App {
         // (the surface: the capsule and the room between it and the edge; across a side, turned;
         // joined to the frame, room beside it for the curves into it)
         let size = if vert { (cap.1 + room, cap.0 + 2 * pad) } else { (cap.0 + 2 * pad, cap.1 + room) };
+        // (and, magnifying, the room its apps grow into round that: the surface as it really is)
+        let full = if vert { (size.0 + mag_room.1, size.1 + 2 * mag_room.0) } else { (size.0 + 2 * mag_room.0, size.1 + mag_room.1) };
+        let lead = match spec.edge.as_str() { "top" => (mag_room.0 as f64, 0.0), "left" => (0.0, mag_room.0 as f64), "right" => (mag_room.1 as f64, mag_room.0 as f64), _ => (mag_room.0 as f64, mag_room.1 as f64) };
         let cross0 = if spec.edge == "left" || spec.edge == "top" { room as f64 } else { 0.0 };
         let layer_kind = if spec.on_top { Layer::Overlay } else { Layer::Top };
         let (sw, sh) = self.outputs.info(&self.bars[i].output).and_then(|i| i.logical_size).map(|(w, h)| (w as f64, h as f64)).unwrap_or((1920.0, 1080.0));
@@ -5479,6 +5507,11 @@ impl App {
             _ => ((sw - face_cap.0 as f64) / 2.0, sh - face_cap.1 as f64 - room as f64, face_cap.0 as f64, face_cap.1 as f64),
         };
         let covered = spec.show == "dodge" && self.niri.overlaps(&name, cx, cy, cw_, ch_);
+        // (magnified, its glass is where it starts now)
+        let (cx, cy, cw_) = {
+            let sc = self.bars[i].scale.max(1) as f64;
+            if vert { (cx, cy + wave_off as f64 / sc, cw_) } else { (cx + wave_off as f64 / sc, cy, cw_ + wave_more as f64 / sc) }
+        };
         let _glass = {
             let b = &self.bars[i];
             // (its own glass, Dock → Glass, whatever the style)
@@ -5501,12 +5534,13 @@ impl App {
             layer.set_anchor(anchor);
             layer.set_exclusive_zone(if spec.exclusive { (if vert { size.0 } else { size.1 }) as i32 } else { -1 });
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-            layer.set_size(size.0, size.1);
+            layer.set_size(full.0, full.1);
             layer.commit();
             let dock_shadow = self.make_shadow(&layer);
             self.bars[i].dock = Some(DockSurf { shadow: dock_shadow, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, &self.qh), layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false,
                 edge: None, hovering: false, edge_hover: false, left_at: None, grace: 0, show: draw::Tween::at(if base && !came_back { 1.0 } else { 0.0 }), cap, vert, cross0, anchor, pl: draw::Tween::at(pk),
-                room: (draw::Tween::at(room_to.0), draw::Tween::at(room_to.1)), mod_x: None, mouth: joined::Mouth::default() });
+                room: (draw::Tween::at(room_to.0), draw::Tween::at(room_to.1)), mod_x: None, mouth: joined::Mouth::default(),
+                full, lead, mag: draw::Tween::at(0.0), mag_x: 0.0, input: None });
             return;
         }
         let zooming = self.zoom_step();
@@ -5552,11 +5586,22 @@ impl App {
         if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("dock: base {base} covered {covered} hover {} edge {} shown {shown} k {k:.2} sliding {sliding} hidden {} configured {}", dk.hovering, dk.edge_hover, dk.hidden, dk.configured); }
         // (away, it stays where it is, clear, and lets every click through: taken off the screen and
         // put back, it didn't come back)
-        if away != dk.hidden {
-            dk.hidden = away;
+        if away != dk.hidden { dk.hidden = away; dk.drawn.clear(); }
+        // (magnifying: clicks only where it rests, the room round it lets them through; and where
+        // its big icons stand out of it while they do. They'd be left the moment the pointer went
+        // up one)
+        let input = if away { Some((0, 0, 0, 0)) }
+            else if full == size { None }
+            else if wave.is_none() { Some((lead.0 as i32, lead.1 as i32, size.0 as i32, size.1 as i32)) }
+            else if vert { Some((0, lead.1 as i32, full.0 as i32, size.1 as i32)) }
+            else { Some((lead.0 as i32, 0, size.0 as i32, full.1 as i32)) };
+        if input != dk.input {
+            dk.input = input;
             dk.drawn.clear();
-            if away { if let Ok(r) = Region::new(&self.compositor) { dk.layer.wl_surface().set_input_region(Some(r.wl_region())); } }
-            else { dk.layer.wl_surface().set_input_region(None); }
+            match input {
+                Some((x, y, w, h)) => if let Ok(r) = Region::new(&self.compositor) { if w > 0 && h > 0 { r.add(x, y, w, h); } dk.layer.wl_surface().set_input_region(Some(r.wl_region())); },
+                None => dk.layer.wl_surface().set_input_region(None),
+            }
         }
         // (switched off on this screen and slid out: gone now)
         if off && !shown && away && !dk.show.moving() { self.bars[i].dock_off = true; DOCKS.with(|d| d.borrow_mut().retain(|x| x.0 != name)); self.bars[i].dock = None; return; }
@@ -5568,7 +5613,9 @@ impl App {
         if spec.joined && !away && !fsolid && fline.is_some() {
             let e = match spec.edge.as_str() { "top" => 0u8, "left" => 2, "right" => 3, _ => 1 };
             let (span, long) = if vert { (screen.1 as f32, size.1 as f32) } else { (screen.0 as f32, size.0 as f32) };
-            dk.mouth.span(out.id(), e, (span - long) / 2.0, (span + long) / 2.0);
+            // (magnified: from where it starts now to where it ends)
+            let (a, b) = (wave_off as f32 / sc as f32, (wave_off + wave_more) as f32 / sc as f32);
+            dk.mouth.span(out.id(), e, (span - long) / 2.0 + a, (span + long) / 2.0 + b);
         } else { dk.mouth.shut(); }
         // (where it is, for the menus down the sides beside it: menu_place)
         {
@@ -5576,12 +5623,16 @@ impl App {
             let (along, thick) = if e < 2 { (face_cap.0 as f32, size.1 as f32) } else { (face_cap.1 as f32, size.0 as f32) };
             DOCKS.with(|d| { let mut d = d.borrow_mut(); d.retain(|x| x.0 != name); d.push((name.clone(), screen, e, along, thick)); });
         }
-        if size != dk.size {
+        dk.lead = lead;
+        if size != dk.size || full != dk.full {
             dk.size = size; dk.cap = cap;
-            dk.layer.set_size(size.0, size.1);
             dk.drawn.clear();
-            // (drawn once it's that size; or the size goes with this picture: size_with_picture)
-            if !(dk.configured && size_with_picture()) { dk.configured = false; dk.layer.commit(); return; }
+            if full != dk.full {
+                dk.full = full;
+                dk.layer.set_size(full.0, full.1);
+                // (drawn once it's that size; or the size goes with this picture: size_with_picture)
+                if !(dk.configured && size_with_picture()) { dk.configured = false; dk.layer.commit(); return; }
+            }
         }
         if !dk.configured { return; }
         // (the player's song, #62: where it is now, the player picked's name while it isn't open)
@@ -5617,8 +5668,9 @@ impl App {
             None => key,
         };
         if dk.drawn == key && dk.click.0.is_none() { return; }
-        let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
-        let (cw, ch) = if vert { (face_cap.1 as i32 * sc, face_cap.0 as i32 * sc) } else { (face_cap.0 as i32 * sc, face_cap.1 as i32 * sc) };
+        let (w, h) = (full.0 as i32 * sc, full.1 as i32 * sc);
+        // (magnified: that much longer)
+        let (cw, ch) = if vert { (face_cap.1 as i32 * sc, face_cap.0 as i32 * sc + wave_more) } else { (face_cap.0 as i32 * sc + wave_more, face_cap.1 as i32 * sc) };
         // (the player opening or closing: the capsule as long as it is now, in the middle of its
         // surface, which is its whole length meanwhile)
         let along_off = (cap.0 as i32 - face_cap.0 as i32) * sc / 2;
@@ -5634,15 +5686,16 @@ impl App {
         let tray: Vec<Option<&tiny_skia::Pixmap>> = self.tray.iter().filter(|t| !t.passive).map(|t| t.icon.as_ref()).collect();
         let mods = md.as_ref().map(|(ms, d)| dock::Mods { spec: ms, data: d, tray: &tray, levels: &self.bar_levels, room: room_now, settled: !room_moving });
         if mods.is_some() { island::hover_begin(); }
-        let hits = dock::paint(&mut self.painter, &mut face, cw as u32, ch as u32, sc as f32, &spec, &apps, hover, ed, &zoom, &mut self.dock_mo, t, pv.as_ref().map(|v| (v, pk)), mods.as_ref());
+        let mut bigs = Vec::new();
+        let hits = dock::paint(&mut self.painter, &mut face, cw as u32, ch as u32, sc as f32, &spec, &apps, hover, ed, &zoom, &mut self.dock_mo, t, pv.as_ref().map(|v| (v, pk)), mods.as_ref(), &mut bigs);
         let mods_moving = mods.is_some() && { let part = island::drew_moving(); island::hover_moving() || part };
         // (arranging, the icons wiggle the whole time; something easing: frames until it's there)
-        let animating = (ed.on && !draw::still()) || self.dock_mo.moving || pl_moving || room_moving || mods_moving;
+        let animating = (ed.on && !draw::still()) || self.dock_mo.moving || pl_moving || room_moving || mods_moving || wave_moving;
         let padf = pad as f64 + along_off as f64 / sc as f64;
         dk.hits = if away { Vec::new() } else { hits }.into_iter().map(|(a, z, h)| (a as f64 + padf, z as f64 + padf, match h { desk::Hit::App(n) => desk::Hit::App(listed.get(n).map_or(n, |x| x.0)), o => o })).collect();
         canvas.fill(0);
         // (slid in from its edge, across: as far as the surface is deep, and a little more)
-        let deep = if vert { w } else { h };
+        let deep = (if vert { size.0 } else { size.1 }) as i32 * sc;
         // (joined to the frame: it draws back into the frame's edge, only as deep as it's out, and
         // nothing of it past that edge; it doesn't fade)
         let cap_deep = if vert { cw } else { ch };
@@ -5650,6 +5703,9 @@ impl App {
         let start = (room as i32 * sc) - travel;
         let pp = pad as i32 * sc;
         let (x0, y0) = match spec.edge.as_str() { "top" => (pp + along_off, start), "left" => (start, pp + along_off), "right" => (travel, pp + along_off), _ => (pp + along_off, travel) };
+        // (magnifying: past the room kept before it, and as far before its place as it starts now)
+        let (lead_x, lead_y) = ((lead.0 * sc as f64) as i32, (lead.1 * sc as f64) as i32);
+        let (x0, y0) = if vert { (x0 + lead_x, y0 + lead_y + wave_off) } else { (x0 + lead_x + wave_off, y0 + lead_y) };
         let fade = if spec.joined { 256 } else { ((if shown { (k * 1.5).min(1.0) } else { k }) * 256.0) as u32 };
         // (Bedrock's glass behind it: where its picture is now, and as much glass as it's there. Away,
         // none: its pane stayed on the screen, frosted, with no dock in it)
@@ -5724,24 +5780,30 @@ impl App {
                         }
                     }
                 }
+                // (the frame's strip under it: the surface's whole length, or, magnifying, from
+                // where it starts now to where it ends; the room past that is the frame's own)
+                let (s0, s1) = {
+                    let (lead_a, long) = if vert { (lead_y as f32, hf) } else { (lead_x as f32, wf) };
+                    (lead_a + wave_off as f32, long - lead_a + (wave_off + wave_more) as f32)
+                };
                 match spec.edge.as_str() {
                     "top" => {
-                        if fsolid { draw::Painter::pill_plain(&mut pm, 0.0, 0.0, wf, rm, 0.0, strip); }
+                        if fsolid { draw::Painter::pill_plain(&mut pm, s0, 0.0, s1 - s0, rm, 0.0, strip); }
                         island::ear_oval_px(&mut pm, fx - e, base, e, ev, false, true, fill);
                         island::ear_oval_px(&mut pm, fx + fw_, base, e, ev, true, true, fill);
                     }
                     "left" => {
-                        if fsolid { draw::Painter::pill_plain(&mut pm, 0.0, 0.0, rm, hf, 0.0, strip); }
+                        if fsolid { draw::Painter::pill_plain(&mut pm, 0.0, s0, rm, s1 - s0, 0.0, strip); }
                         island::ear_oval_px(&mut pm, base, fy - e, ev, e, true, false, fill);
                         island::ear_oval_px(&mut pm, base, fy + fh_, ev, e, true, true, fill);
                     }
                     "right" => {
-                        if fsolid { draw::Painter::pill_plain(&mut pm, wf - rm, 0.0, rm, hf, 0.0, strip); }
+                        if fsolid { draw::Painter::pill_plain(&mut pm, wf - rm, s0, rm, s1 - s0, 0.0, strip); }
                         island::ear_oval_px(&mut pm, base - ev, fy - e, ev, e, false, false, fill);
                         island::ear_oval_px(&mut pm, base - ev, fy + fh_, ev, e, false, true, fill);
                     }
                     _ => {
-                        if fsolid { draw::Painter::pill_plain(&mut pm, 0.0, hf - rm, wf, rm, 0.0, strip); }
+                        if fsolid { draw::Painter::pill_plain(&mut pm, s0, hf - rm, s1 - s0, rm, 0.0, strip); }
                         island::ear_oval_px(&mut pm, fx - e, base - ev, e, ev, false, false, fill);
                         island::ear_oval_px(&mut pm, fx + fw_, base - ev, e, ev, true, false, fill);
                     }
@@ -5759,8 +5821,14 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         let clicked = dk.click.paint(canvas, w, h, sc);
-        if (clicked || zooming || sliding || animating) && !dk.frame_asked { dk.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        // (magnified: a frame asked for each time, so the pointer moving draws one picture a frame)
+        if (clicked || zooming || sliding || animating || wave.is_some()) && !dk.frame_asked { dk.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         dk.blur.update(&self.compositor, blur_on && !away, canvas, w, sc);
+        // (the magnified apps, over it and out of it: after the blur's shape is read off the
+        // picture, so there's none behind an icon standing out)
+        if !bigs.is_empty() && let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, h as u32) {
+            dock::paint_big(&mut self.painter, &mut pm, &spec, &apps, &bigs, x0 as f32, y0 as f32, sc as f32);
+        }
         // (its shadow, under the capsule where it is on its way, as faint as it is; not under a
         // dock that's all but see-through)
         if let Some(sh) = &mut dk.shadow {
@@ -11828,11 +11896,13 @@ impl App {
         let (px, py, edge, face) = match dock {
             Some(d) => {
                 let (dw, dh) = (d.size.0 as f64, d.size.1 as f64);
+                // (magnifying: clear of the app standing out of the dock)
+                let up = self.dock_spec.mag_room().1 as f64;
                 match self.dock_spec.edge.as_str() {
-                    "top" => ((sw - dw) / 2.0 + x, y, "top", dh),
-                    "left" => (y, (sh - dh) / 2.0 + x, "left", dw),
-                    "right" => (sw - dw + y, (sh - dh) / 2.0 + x, "right", sw - dw),
-                    _ => ((sw - dw) / 2.0 + x, sh - dh + y, "bottom", sh - dh),
+                    "top" => ((sw - dw) / 2.0 + x, y, "top", dh + up),
+                    "left" => (y, (sh - dh) / 2.0 + x, "left", dw + up),
+                    "right" => (sw - dw + y, (sh - dh) / 2.0 + x, "right", sw - dw - up),
+                    _ => ((sw - dw) / 2.0 + x, sh - dh + y, "bottom", sh - dh - up),
                 }
             }
             None => {
@@ -12693,11 +12763,11 @@ impl App {
         if let (aboutwin::Hit::More, Some(o)) = (h, out) { self.open_settings(&o, "info"); }
     }
 
-    /// a command in a terminal of its own, left open at its end
-    fn in_terminal(&self, cmd: &str) {
+    /// a command in a terminal of its own, left open at its end; false: no terminal could be started
+    fn in_terminal(&self, cmd: &str) -> bool {
         let mut argv = launcher::terminal_argv();
         argv.extend(["sh".to_string(), "-c".into(), format!("{cmd}; echo; printf 'Press Enter to close'; read _")]);
-        if let Some((c, rest)) = argv.split_first() { crate::reap::bg(std::process::Command::new(c).args(rest).spawn()); }
+        argv.split_first().is_some_and(|(c, rest)| crate::reap::ok(std::process::Command::new(c).args(rest).spawn()))
     }
 
     /// another desktop asked for (Settings → Extras, `monolith switch NAME`): the window that asks
@@ -14452,6 +14522,11 @@ impl App {
                 if let Some(st) = self.pst() { st.refresh(); }
             }
             prefs::Do::Write(key, value) => {
+                // (the carpet lies with the desktop's icons: switched on while they're off, it turns
+                // them on too, and goes when they do. Its row was hidden until the icons were on,
+                // so with them off there was no carpet to be found in Settings)
+                if key == "desktop.carpet.enabled" && value.as_bool() == Some(true) && settings::get("desktop.icons.enabled").as_bool() == Some(false) { settings::write("desktop.icons.enabled", true.into()); }
+                if key == "desktop.icons.enabled" && value.as_bool() == Some(false) && settings::get("desktop.carpet.enabled").as_bool() == Some(true) { settings::write("desktop.carpet.enabled", false.into()); }
                 // (a new style with "The style's own" switching picked: the compositor's told its effect)
                 if key == "theme.style" && wsfx::setting().0 == "fx" {
                     let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(400)), |_, _, _app: &mut App| { wsfx::apply(); calloop::timer::TimeoutAction::Drop });
@@ -14727,6 +14802,10 @@ impl App {
                         if let Some((c, rest)) = argv.split_first() {
                             if let Ok(mut child) = std::process::Command::new(c).args(rest).spawn() {
                                 std::thread::spawn(move || { let _ = child.wait(); pages::extras_look(true); });
+                                // (out of the way, as for the login screen's: the terminal opened behind
+                                // Settings, and nobody saw it ask for the password)
+                                self.close_settings();
+                                return;
                             }
                         }
                     }
@@ -14971,6 +15050,8 @@ impl App {
                         if let Some((c, rest)) = argv.split_first() {
                             if let Ok(mut child) = std::process::Command::new(c).args(rest).spawn() {
                                 std::thread::spawn(move || { let _ = child.wait(); pages::pokes_look(); pages::ff_load(); });
+                                self.close_settings();
+                                return;
                             }
                         }
                     }
@@ -14984,16 +15065,16 @@ impl App {
                                 let script = d.join("scripts/cleanup.sh").to_string_lossy().to_string();
                                 let mut argv = launcher::terminal_argv();
                                 argv.extend(["sh".into(), "-c".into(), "sh \"$1\" run \"$2\"; echo; echo 'You can close this window.'; read -r _".into(), "_".into(), script, id]);
-                                if let Some((cmd, rest)) = argv.split_first() { crate::reap::bg(std::process::Command::new(cmd).args(rest).spawn()); }
+                                if argv.split_first().is_some_and(|(cmd, rest)| crate::reap::ok(std::process::Command::new(cmd).args(rest).spawn())) { self.close_settings(); return; }
                             }
                         }
                     }
                     "sounds:demo" => sounds::demo(),
                     "keysounds.demo" => keysounds::demo(&settings::raw()),
-                    a if a.starts_with("snap.") => { if let Some(c) = snaps::command(a) { self.in_terminal(&c); self.snaps_look(); } }
+                    a if a.starts_with("snap.") => { if let Some(c) = snaps::command(a) { let up = self.in_terminal(&c); self.snaps_look(); if up { self.close_settings(); return; } } }
                     "lights.serve" => lights::serve(),
                     "lights.apart" => { lights::keep_away(); self.lights = Default::default(); }
-                    "lights.get" => { if let Some(s) = makepal::shell_dir() { let cmd = format!("sh '{}' openrgb", s.join("scripts/get-tool.sh").display()); self.in_terminal(&cmd); } }
+                    "lights.get" => { if let Some(s) = makepal::shell_dir() { let cmd = format!("sh '{}' openrgb", s.join("scripts/get-tool.sh").display()); if self.in_terminal(&cmd) { self.close_settings(); return; } } }
                     // (drawn again as it listens: its bars move)
                     "mic.check" => {
                         miccheck::press();
@@ -15123,7 +15204,7 @@ impl App {
                             let script = d.join("scripts/hyprbars.sh").to_string_lossy().to_string();
                             let mut argv = launcher::terminal_argv();
                             argv.extend(["sh".into(), "-c".into(), "sh \"$1\"; echo; echo 'You can close this window.'; read -r _".into(), "_".into(), script]);
-                            if let Some((cmd, rest)) = argv.split_first() { crate::reap::bg(std::process::Command::new(cmd).args(rest).spawn()); }
+                            if argv.split_first().is_some_and(|(cmd, rest)| crate::reap::ok(std::process::Command::new(cmd).args(rest).spawn())) { self.close_settings(); return; }
                         }
                     }
                     "dock.edit" => { self.close_settings(); self.task_edit = true; self.redraw_bars(); return; }
@@ -15258,7 +15339,7 @@ impl App {
                     "newwm" => {
                         let mut argv = launcher::terminal_argv();
                         argv.extend(["monolith".to_string(), "new".to_string(), "wm".to_string()]);
-                        if let Some((cmd, rest)) = argv.split_first() { crate::reap::bg(std::process::Command::new(cmd).args(rest).spawn()); }
+                        if argv.split_first().is_some_and(|(cmd, rest)| crate::reap::ok(std::process::Command::new(cmd).args(rest).spawn())) { self.close_settings(); return; }
                     }
                     "notify.test" => { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "This is how it looks", "Notifications pop up like this."]).spawn()); }
                     _ => {}
@@ -20682,8 +20763,8 @@ impl LayerShellHandler for App {
         if let Some(i) = self.bars.iter().position(|b| b.dock.as_ref().is_some_and(|d| &d.layer == layer)) {
             if let Some(d) = &mut self.bars[i].dock {
                 // (configured again at the size it has: drawn already)
-                if d.configured && d.size == c.new_size && !d.drawn.is_empty() { return; }
-                d.configured = true; d.drawn.clear(); if c.new_size.0 > 0 { d.size = c.new_size; }
+                if d.configured && d.full == c.new_size && !d.drawn.is_empty() { return; }
+                d.configured = true; d.drawn.clear(); if c.new_size.0 > 0 { d.full = c.new_size; }
             }
             self.draw_dock(i);
             return;
@@ -21173,10 +21254,12 @@ impl App {
             let turned;
             // (and so is a bar down a side: what's on it is found by how far down it the pointer is)
             let side_bar = self.island.as_ref().is_some_and(|s| s.side != 0) && self.bars.iter().any(|b| b.layer.wl_surface().id() == id);
-            let e = match self.bars.iter().find_map(|b| b.dock.as_ref().filter(|d| d.vert && d.layer.wl_surface().id() == id)) {
-                Some(d) => { turned = PointerEvent { position: (e.position.1, e.position.0 - d.cross0), ..e.clone() }; &turned }
+            // (a dock that magnifies: its surface has room round it; read from where the dock itself starts)
+            let e = match self.bars.iter().find_map(|b| b.dock.as_ref().filter(|d| d.layer.wl_surface().id() == id)) {
+                Some(d) if d.vert => { turned = PointerEvent { position: (e.position.1 - d.lead.1, e.position.0 - d.lead.0 - d.cross0), ..e.clone() }; &turned }
+                Some(d) if d.lead != (0.0, 0.0) => { turned = PointerEvent { position: (e.position.0 - d.lead.0, e.position.1 - d.lead.1), ..e.clone() }; &turned }
                 None if side_bar => { turned = PointerEvent { position: (e.position.1, e.position.0), ..e.clone() }; &turned }
-                None => e,
+                _ => e,
             };
             // (a scroll shows at once: no fade trailing behind the wheel)
             if matches!(e.kind, PointerEventKind::Axis { .. }) { self.snap_at = Instant::now(); }
@@ -21288,6 +21371,16 @@ impl App {
             if matches!(e.kind, PointerEventKind::Leave { .. }) {
                 if let Some(l) = self.launcher.as_mut().filter(|l| l.p.layer.wl_surface().id() == id) { l.ptr = None; if l.hover.take().is_some() { self.draw_launcher(); } }
             }
+            // (the dock magnifying: where the pointer is along it. One picture a frame, however often
+            // the mouse says where it is: with a frame asked for, that frame draws it)
+            // (kept whether it magnifies or not: switched on in Settings with the pointer resting on
+            // the dock, it grew its first app, wherever the pointer was)
+            if !matches!(e.kind, PointerEventKind::Leave { .. }) {
+                if let Some(i) = self.bars.iter().position(|b| b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id)) {
+                    let asked = self.bars[i].dock.as_mut().map(|d| { let moved = d.mag_x != e.position.0; d.mag_x = e.position.0; d.frame_asked || !moved });
+                    if asked == Some(false) && self.dock_spec.mag.is_some() && matches!(e.kind, PointerEventKind::Motion { .. }) { self.draw_dock(i); }
+                }
+            }
             // (the pointer on the dock keeps it there; gone, it stays its moment)
             if matches!(e.kind, PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. }) {
                 if let Some(i) = self.bars.iter().position(|b| b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id)) { self.dock_hover(i, false, matches!(e.kind, PointerEventKind::Enter { .. })); }
@@ -21360,7 +21453,8 @@ impl App {
                         });
                     }
                     self.task_hover = hv;
-                    if hv.is_some() { self.zoom_big = settings::get("dock.magnify").as_bool() == Some(true); }
+                    // (its neighbours growing too: the lens makes it bigger, not this)
+                    if hv.is_some() { self.zoom_big = settings::get("dock.magnify").as_bool() == Some(true) && self.dock_spec.mag.is_none(); }
                     if on_dock { for i in 0..self.bars.len() { self.draw_dock(i); } } else { self.redraw_bars(); }
                 }
             }
