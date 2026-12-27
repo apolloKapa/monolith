@@ -57,15 +57,21 @@ pub struct InputMethodHandle {
 impl InputMethodHandle {
     pub(super) fn add_instance(&self, instance: &ZwpInputMethodV2) {
         let mut inner = self.inner.lock().unwrap();
-        if let Some(instance) = inner.instance.as_mut() {
-            instance.serial = 0;
-            instance.object.unavailable();
+        if inner.instance.is_some() {
+            // (Bedrock: the new one is told, and the one there stays. It was the other way round, and
+            // neither worked from then on)
+            instance.unavailable();
         } else {
             inner.instance = Some(Instance {
                 object: instance.clone(),
                 serial: 0,
             });
         }
+    }
+
+    /// (Bedrock) this is the one in use, not one turned away
+    fn is(&self, object: &ZwpInputMethodV2) -> bool {
+        self.inner.lock().unwrap().instance.as_ref().is_some_and(|i| &i.object == object)
     }
 
     /// Whether there's an acitve instance of input-method.
@@ -204,6 +210,26 @@ where
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, D>,
     ) {
+        // (Bedrock: one that was turned away types nothing and gets no keys)
+        if !data.handle.is(seat) {
+            match request {
+                zwp_input_method_v2::Request::GetInputPopupSurface { id, .. } => {
+                    data_init.init(id, InputMethodPopupSurfaceUserData { alive_tracker: AliveTracker::default() });
+                }
+                zwp_input_method_v2::Request::GrabKeyboard { keyboard } => {
+                    data_init.init(
+                        keyboard,
+                        InputMethodKeyboardUserData {
+                            handle: Default::default(),
+                            keyboard_handle: data.keyboard_handle.clone(),
+                            serial: None,
+                        },
+                    );
+                }
+                _ => {}
+            }
+            return;
+        }
         match request {
             zwp_input_method_v2::Request::CommitString { text } => {
                 data.text_input_handle.with_active_text_input(|ti, _surface| {
@@ -276,16 +302,14 @@ where
             }
             zwp_input_method_v2::Request::GrabKeyboard { keyboard } => {
                 let input_method = data.handle.inner.lock().unwrap();
-                data.keyboard_handle.set_grab(
-                    state,
-                    input_method.keyboard_grab.clone(),
-                    SERIAL_COUNTER.next_serial(),
-                );
+                let grab_serial = SERIAL_COUNTER.next_serial();
+                data.keyboard_handle.set_grab(state, input_method.keyboard_grab.clone(), grab_serial);
                 let instance = data_init.init(
                     keyboard,
                     InputMethodKeyboardUserData {
                         handle: input_method.keyboard_grab.clone(),
                         keyboard_handle: data.keyboard_handle.clone(),
+                        serial: Some(grab_serial),
                     },
                 );
                 let mut keyboard = input_method.keyboard_grab.inner.lock().unwrap();
@@ -323,9 +347,12 @@ where
     fn destroyed(
         _state: &mut D,
         _client: ClientId,
-        _input_method: &ZwpInputMethodV2,
+        input_method: &ZwpInputMethodV2,
         data: &InputMethodUserData<D>,
     ) {
+        if !data.handle.is(input_method) {
+            return;
+        }
         data.handle.inner.lock().unwrap().instance = None;
         data.text_input_handle.leave();
     }

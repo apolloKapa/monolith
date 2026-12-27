@@ -28,6 +28,8 @@ pub struct WindowState {
     pub edges: [SolidColorBuffer; 4],
     /// its rounded corners (logical px; 0: square)
     pub radius: f64,
+    /// how solid it is (Settings → Windows → Window opacity; 1: solid)
+    pub opacity: f32,
     /// the screen it belongs to (drawn there only: sliding or half off, it doesn't show on the next one)
     pub home: Option<String>,
     /// being dragged: drawn on every screen it's over, not its home's alone (else a window
@@ -42,6 +44,10 @@ pub struct WindowState {
     pub fx: Option<Fx>,
     /// its picture as last drawn (a ghost::Picture): it fades from it when it goes
     pub last: Option<Box<dyn std::any::Any>>,
+    /// the blur behind the window, when it asks for it (blur.rs): each of its pieces
+    pub behind: Vec<Under>,
+    /// and what's really behind it (behind.rs): its title bar's piece first, then each of those
+    pub lens: Vec<crate::behind::Mine>,
     /// the rounded border's element: who it is, and what it was last drawn as
     pub ring: (smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Option<(smithay::utils::Rectangle<i32, smithay::utils::Physical>, u32, u32, [u32; 4])>),
 }
@@ -119,8 +125,11 @@ pub struct HeaderBar {
     pub tint_from: Option<smithay::backend::renderer::utils::CommitCounter>,
     pub tint_at: Option<std::time::Instant>,
     /// the blur under the bar (its own piece to draw: its id and its changes)
-    pub glass: (smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Option<(usize, [u32; 4], u32)>),
+    pub glass: Under,
 }
+
+/// a blurred piece of the wallpaper: its id, its changes, and what it was last drawn from
+pub type Under = (smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Option<(usize, [u32; 4], u32)>);
 
 /// a read from the GPU on its way (not copied with the bar: a copy starts with none)
 #[derive(Default)]
@@ -371,12 +380,15 @@ impl WindowElement {
                 border: (0, [0.0; 4]),
                 edges: Default::default(),
                 radius: 0.0,
+                opacity: 1.0,
                 home: None,
                 held: false,
                 over_full: false,
                 over: Vec::new(),
                 fx: None,
                 last: None,
+                behind: Vec::new(),
+                lens: Vec::new(),
                 ring: (smithay::backend::renderer::element::Id::new(), Default::default(), None),
                 header_bar: HeaderBar {
                     pointer_loc: None,
@@ -458,6 +470,15 @@ impl WindowElement {
 
     pub fn fx(&self) -> Option<Fx> {
         self.decoration_state().fx
+    }
+
+    /// how solid it's drawn (wm.rs: opacity.toml; 1 when fullscreen) (#97)
+    pub fn set_opacity(&self, opacity: f32) {
+        self.decoration_state().opacity = opacity;
+    }
+
+    pub fn opacity(&self) -> f32 {
+        self.decoration_state().opacity
     }
 
     /// its rounded corners (wm.rs: `[look] corner_radius`; 0 when fullscreen)

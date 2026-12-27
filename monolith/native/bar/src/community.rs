@@ -8,11 +8,15 @@ pub mod preview;
 mod rules;
 #[path = "community_fit.rs"]
 pub mod fit;
+#[path = "community_content.rs"]
+pub mod content;
 #[path = "community_share.rs"]
 pub mod share;
 #[path = "community_apply.rs"]
 mod put;
 pub(crate) use put::{settle, stamp, tell, windows_back};
+#[cfg(test)]
+pub(super) use put::go_back;
 pub(super) use put::switch;
 
 fn catalog() -> &'static Value {
@@ -113,6 +117,11 @@ fn shaped(rule: &Value, v: &Value, fit: bool) -> Option<Value> {
     rule.as_array()?.contains(v).then(|| v.clone())
 }
 
+/// the widgets of a layout the rule lets in, each with its place in it
+fn kept(rule: &Value, rows: &[Value], fit: bool) -> Vec<(usize, Value)> {
+    rows.iter().enumerate().filter_map(|(i, r)| shaped(rule, r, fit).filter(|c| c.get("type").is_some()).map(|c| (i, c))).collect()
+}
+
 /// a layout's widgets: at most 64, no more of them than some screens' worth of picture, each under
 /// a name of its own here
 fn items(rule: &Value, v: &Value, fit: bool) -> Option<Value> {
@@ -120,9 +129,7 @@ fn items(rule: &Value, v: &Value, fit: bool) -> Option<Value> {
     if rows.len() > 64 { return None; }
     let mut out = vec![];
     let mut pixels = 0.;
-    for row in rows {
-        let Some(mut clean) = shaped(rule, row, fit) else { continue };
-        if clean.get("type").is_none() { continue; }
+    for (_, mut clean) in kept(rule, rows, fit) {
         for axis in ["x", "y"] { if clean.get(axis).is_none() { clean[axis] = json!(0); } }
         // (no size of its own: the renderer's usual one)
         if clean.get("w").is_none() || clean.get("h").is_none() {
@@ -298,7 +305,8 @@ fn export_is_visual_only() {
     assert!(validate(&out).is_ok());
 }
 
-const PROFILE_LIMIT: u64 = 2 * 1024 * 1024;
+// (its settings, a wallpaper, the words and pictures of its widgets)
+const PROFILE_LIMIT: u64 = 4 * 1024 * 1024;
 
 pub(super) fn read_json(path: &str, limit: u64) -> Result<Value, String> {
     use std::io::Read;
@@ -345,6 +353,7 @@ fn shared_fields(v: &Value) -> Result<Value, String> {
                     | "wallpaper"
                     | "wallpaperWebp"
                     | "community"
+                    | "content"
             )
         })
     {
@@ -377,7 +386,7 @@ pub fn import(path: &str) -> Result<String, String> {
     };
     let v = read_json(path, limit)?;
     let name = store_theme(&v, None)?;
-    let mut said = vec![crate::i18n::trf("“{}” is in Settings → General → Profiles & backup. Switch to it there; what you have now is kept.", &[&name])];
+    let mut said = vec![crate::i18n::trf("“{}” is in Settings → General → Profiles & backup. Switch to it there.", &[&name])];
     said.extend(put::notes(&shared_fields(&v)?));
     Ok(said.join(" "))
 }
@@ -402,23 +411,31 @@ fn store_theme(v: &Value, gallery_id: Option<&str>) -> Result<String, String> {
         entry["wallpaperWebp"] = img.clone();
         entry["wallpaper"] = json!(true);
     }
+    if let Some(c) = v.get("content") {
+        if v.get("community").is_none() || !content::good(c, &fields) { return Err(crate::i18n::tr("The words and pictures in that theme can't be read.").into()); }
+        entry["content"] = c.clone();
+    }
     // (Open the same revision again with its own local arrangement.)
     for (existing, path) in list() {
         let Some(saved) = std::fs::read(path).ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
         let same_source = match gallery_id {
             Some(id) => saved["galleryId"] == id,
-            None => saved.get("galleryId").is_none() && (existing == base
-                || existing.strip_prefix(&base).and_then(|s| s.strip_prefix(' '))
-                    .is_some_and(|s| s.parse::<u32>().is_ok())),
+            // (by the title it came with: "Night 2026" isn't the 2026th copy of "Night" (#1226).
+            // Ones kept before titles were: only by the very same name)
+            None => saved.get("galleryId").is_none() && match saved["title"].as_str() {
+                Some(t) => t == title,
+                None => existing == base,
+            },
         };
         if same_source && saved["community"] == fields
-            && saved.get("wallpaperWebp") == entry.get("wallpaperWebp") {
+            && saved.get("wallpaperWebp") == entry.get("wallpaperWebp") && saved.get("content") == entry.get("content") {
             return Ok(existing);
         }
     }
     let name = unused(&base)?;
     entry["name"] = json!(name);
+    entry["title"] = json!(title);
     if let Some(id) = gallery_id { entry["galleryId"] = json!(id); }
     if !write_whole(&file_of(&name), &entry.to_string()) {
         return Err("Cannot save theme".into());
@@ -466,23 +483,69 @@ fn widget_output_is_local() {
     );
 }
 
-// (A picker choice belongs to the installed theme. Never take a path from a download.)
-pub(crate) fn remember_wallpaper(profile: &Value) -> bool {
-    let Some(name) = profile.as_str().filter(|n| n.starts_with("Community - ")) else {
-        return true;
-    };
-    let path = file_of(name);
+// (A look saved with a wallpaper keeps that one until Update is pressed: every pick was written into
+// the profile you're on, and its picture and what it brought back changed with it. Only one that has
+// none takes the first you pick, or its picture would show whichever is on. Never take a path from a
+// download.)
+pub(crate) fn remember_wallpaper(profile: &Value) -> bool { keep_wallpaper(profile, false) }
+/// `leaving`: another look is about to go on, so what it shows is what you had with it, not
+/// whatever comes after
+pub(crate) fn keep_wallpaper(profile: &Value, leaving: bool) -> bool {
+    let Some(name) = profile.as_str().filter(|n| !n.is_empty()) else { return true };
+    let Some((_, path)) = list().into_iter().find(|(n, _)| n == name) else { return true };
     let Some(mut entry) = std::fs::read(&path).ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return false };
-    if entry["name"] != name || !entry["community"].is_object() || entry.get("wallpaperWebp").is_some() {
-        return true;
-    }
     let Ok(current) = settings_now() else { return false };
     if &current["profile"]["current"] != profile { return false; }
+    if !takes_wallpaper(&entry, name, leaving) { return true; }
     let wall = &current["wallpaper"];
-    entry["localWallpaper"] = json!({"path":wall["path"], "screens":wall["screens"]});
+    if entry["community"].is_object() {
+        entry["localWallpaper"] = json!({"path":wall["path"], "screens":wall["screens"]});
+    } else {
+        for k in ["wallpaper.path", "wallpaper.screens"] {
+            match get_path(&current, k) { Some(x) => set_path(&mut entry["data"], k, tilde(x)), None => drop_path(&mut entry["data"], k) }
+        }
+    }
     entry["wallpaper"] = json!(true);
     write_whole(&path, &entry.to_string())
+}
+/// a saved look with no wallpaper of its own, that isn't so on purpose
+fn takes_wallpaper(entry: &Value, name: &str, leaving: bool) -> bool {
+    let named = |w: &Value| w["path"].as_str().is_some_and(|p| !p.is_empty())
+        || w["screens"].as_object().is_some_and(|s| s.values().any(|p| p.as_str().is_some_and(|p| !p.is_empty())));
+    if entry["community"].is_object() {
+        if entry.get("wallpaperWebp").is_some() { return false; }
+        // (the one picked for it was deleted: it asks for another)
+        let local = &entry["localWallpaper"];
+        let there = |p: &Value| p.as_str().is_some_and(|p| std::path::Path::new(p).is_file());
+        let gone = !there(&local["path"]) && !local["screens"].as_object().is_some_and(|s| s.values().any(there));
+        return !named(local) || gone && !leaving;
+    }
+    // (saved without one on purpose: it leaves the wallpaper alone. A theme from the site that
+    // came without one, then updated here, isn't that)
+    entry["data"].is_object() && !named(&entry["data"]["wallpaper"])
+        && (entry["wallpaper"] != false || name.starts_with("Community - ") && !leaving)
+}
+
+#[cfg(test)]
+#[test]
+fn a_saved_wallpaper_changes_only_with_update() {
+    let own = json!({ "wallpaper": true, "data": { "wallpaper": { "path": "~/a.png" } } });
+    let each = json!({ "wallpaper": true, "data": { "wallpaper": { "path": "", "screens": { "DP-1": "~/a.png" } } } });
+    let bare = json!({ "wallpaper": true, "data": {} });
+    let without = json!({ "wallpaper": false, "data": {} });
+    let site = json!({ "community": {}, "wallpaper": false });
+    let brought = json!({ "community": {}, "wallpaperWebp": "x" });
+    let picked = json!({ "community": {}, "localWallpaper": { "path": std::env::current_exe().unwrap(), "screens": null } });
+    let gone = json!({ "community": {}, "localWallpaper": { "path": "/nowhere/a.png" } });
+    for leaving in [false, true] {
+        for (e, name) in [(&own, "Mine"), (&each, "Mine"), (&own, "Community - X"), (&without, "Mine"), (&brought, "Community - X"), (&picked, "Community - X")] {
+            assert!(!takes_wallpaper(e, name, leaving), "{e}");
+        }
+        assert!(takes_wallpaper(&bare, "Mine", leaving) && takes_wallpaper(&site, "Community - X", leaving));
+        assert_eq!(takes_wallpaper(&gone, "Community - X", leaving), !leaving);
+        assert_eq!(takes_wallpaper(&without, "Community - X", leaving), !leaving);
+    }
 }
 
 // (Read geometry saved by older shells.)
@@ -547,7 +610,10 @@ fn theme_round_trip_in_temporary_home() {
         let home =
             std::env::temp_dir().join(format!("monolith-gallery-test-{}", std::process::id()));
         std::fs::create_dir(&home).unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        // (a theme is fitted to the screens there are: never those of the session it's tested in)
+        for k in ["WAYLAND_DISPLAY", "BEDROCK_SOCKET", "NIRI_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK", "MANGO_INSTANCE_SIGNATURE", "UMBRIEL_SOCKET", "DRIFTWM_SOCKET"] { cmd.env_remove(k); }
+        let status = cmd
             .args([
                 "--exact",
                 "profiles::community::theme_round_trip_in_temporary_home",
@@ -584,12 +650,14 @@ fn theme_round_trip_in_temporary_home() {
     import(&path).unwrap();
     assert_eq!(settings_now().unwrap(), initial);
     apply("Community - Sky").unwrap();
+    // (what was there before is kept to go back to, not as a profile of its own)
+    assert_eq!(list().into_iter().map(|x| x.0).collect::<Vec<_>>(), ["Community - Sky"]);
     let next = settings_now().unwrap();
     assert_eq!(next["theme"]["radius"], 21);
     assert_eq!(next["theme"]["font"], "Local");
     assert_eq!(next["weather"], initial["weather"]);
     assert_eq!(next["wallpaper"], initial["wallpaper"]);
-    apply("Before community theme").unwrap();
+    go_back().unwrap();
     let shared = format!("{}/cloud.monolith.json", home());
     let profile = json!({"monolith":"profile","name":"Cloud","wallpaper":false,
         "data":{"bar":{"height":42}},"community":{"bar.height":42}});
@@ -607,9 +675,18 @@ fn theme_round_trip_in_temporary_home() {
         tiny_skia::Pixmap::new(120, 120).unwrap().save_png(path).unwrap();
     }
     assert!(crate::wallpick::set(&first));
+    // (the first pick is its own; one after it stays on the desktop, not in the theme)
+    let kept = || -> Value { serde_json::from_slice(&std::fs::read(file_of("Community - Cloud")).unwrap()).unwrap() };
+    assert_eq!(kept()["localWallpaper"]["path"], json!(first));
     assert!(crate::wallpick::set_for("DP-2", second.to_str().unwrap()));
+    assert_eq!(crate::wall::path_for("DP-2").as_ref(), Some(&second));
+    assert!(kept()["localWallpaper"]["screens"].as_object().is_none_or(|s| s.is_empty()));
+    // (one saved with a monitor's own brings that back too)
+    let mut each = kept();
+    each["localWallpaper"]["screens"] = json!({ "DP-2": second });
+    assert!(write_whole(&file_of("Community - Cloud"), &each.to_string()));
     for _ in 0..3 {
-        apply("Before community theme").unwrap();
+        go_back().unwrap();
         assert_eq!(crate::wall::path_for("DP-1").unwrap(), std::path::PathBuf::from("wall.jpg"));
         apply("Community - Cloud").unwrap();
         assert_eq!(crate::wall::path_for("DP-1").as_ref(), Some(&first));
@@ -621,10 +698,9 @@ fn theme_round_trip_in_temporary_home() {
     untrusted["localWallpaper"] = json!({"path":first});
     assert!(shared_fields(&untrusted).is_err());
     assert!(crate::wallpick::set(&second));
-    apply("Before community theme").unwrap();
+    go_back().unwrap();
     apply("Community - Cloud").unwrap();
-    assert_eq!(crate::wall::path_for("DP-1").as_ref(), Some(&second));
-    assert!(settings_now().unwrap()["wallpaper"]["screens"].as_object().unwrap().is_empty());
+    assert_eq!(crate::wall::path_for("DP-1").as_ref(), Some(&first));
     assert!(crate::settings::replace_all(&initial));
     let id = "01234567-89ab-cdef-0123-456789abcdef";
     let rows = json!([{"type":"date","id":"community-0","x":0.1,"y":0.2}]);
@@ -637,12 +713,15 @@ fn theme_round_trip_in_temporary_home() {
     editor.items[0] = moved.clone();
     editor.changed = true;
     assert!(editor.save());
-    apply("Before community theme").unwrap();
+    go_back().unwrap();
     assert_eq!(store_theme(&preset, Some(id)).unwrap(), installed);
+    // (moved and never saved with Update: the theme comes back as it came)
     apply(&installed).unwrap();
-    assert_eq!(settings_now().unwrap()["widgets"]["items"], json!([moved]));
+    let came = settings_now().unwrap()["widgets"]["items"].clone();
+    assert!(came[0]["x"] == 0.1 && came[0]["y"] == 0.2);
+    // (one with no widgets of its own leaves them)
     apply("Community - Cloud").unwrap();
-    assert_eq!(settings_now().unwrap()["widgets"]["items"], json!([moved]));
+    assert_eq!(settings_now().unwrap()["widgets"]["items"], came);
     if let Ok(path) = std::env::var("MONOLITH_LAYOUT_FIXTURE") {
         share_in(&path).unwrap();
         apply("Community - Layout").unwrap();
@@ -657,7 +736,7 @@ fn theme_round_trip_in_temporary_home() {
         assert_eq!(actual["bar"]["modules"]["right"][0], "power#2");
         let bytes = std::fs::read(actual["wallpaper"]["path"].as_str().unwrap()).unwrap();
         assert!(tiny_skia::Pixmap::decode_png(&bytes).is_ok());
-        apply("Before community theme 2").unwrap();
+        go_back().unwrap();
     }
     if let Ok(path) = std::env::var("MONOLITH_TEST_PROFILE") {
         share_in(&path).unwrap();
@@ -677,6 +756,13 @@ fn theme_round_trip_in_temporary_home() {
     std::fs::write(&shared, clear.to_string()).unwrap();
     share_in(&shared).unwrap();
     assert_eq!(store_theme(&clear, None).unwrap(), "Community - Empty");
+    // (a title that ends in a number isn't a numbered copy of another (#1226))
+    let mut year = clear.clone();
+    year["name"] = json!("Empty 2026");
+    assert_eq!(store_theme(&year, None).unwrap(), "Community - Empty 2026");
+    assert_eq!(store_theme(&clear, None).unwrap(), "Community - Empty");
+    std::fs::remove_file(file_of("Community - Empty")).unwrap();
+    assert_eq!(store_theme(&clear, None).unwrap(), "Community - Empty", "made anew, not the 2026 one");
     let direct = store_theme(&clear, Some(id)).unwrap();
     for name in ["Community - Empty", &direct] {
         assert!(apply(name).unwrap().contains("widgets were kept"));
@@ -685,6 +771,29 @@ fn theme_round_trip_in_temporary_home() {
         assert_eq!(after["lock"], original["lock"]);
         assert_eq!(after["bar"]["height"], 34);
     }
+    // (an older theme after another one: nothing of that one's stays on in it, it's your own look
+    // under it; put on over your own look, what it doesn't name is yours)
+    let mut lamp = original.clone();
+    lamp["theme"] = json!({"glass":{"frost":0.7}});
+    lamp["weather"] = json!({"unit":"f"});
+    assert!(crate::settings::replace_all(&lamp));
+    let whole = |v: Value| { let mut f = json!({"look.version":2}); for (k, x) in v.as_object().unwrap() { f[k] = x.clone(); } json!({"name":"Lamp","monolith":"profile","data":{},"community":f}) };
+    let lit = store_theme(&whole(json!({"theme.lava.on":true,"theme.glass.frost":0.2})), None).unwrap();
+    for _ in 0..2 {
+        apply(&lit).unwrap();
+        assert_eq!(settings_now().unwrap()["theme"]["lava"]["on"], true);
+        apply("Community - Empty").unwrap();
+        let after = settings_now().unwrap();
+        assert!(after["theme"]["lava"]["on"].is_null(), "the lava lamp of the theme before");
+        assert_eq!(after["theme"]["glass"]["frost"], 0.7);
+        assert_eq!(after["weather"], lamp["weather"]);
+    }
+    // (what you had not known, one put on by an older Monolith: what that theme set goes)
+    apply(&lit).unwrap();
+    std::fs::remove_file(dir().join(".before-theme")).unwrap();
+    apply("Community - Empty").unwrap();
+    assert!(settings_now().unwrap()["theme"]["lava"]["on"].is_null());
+    std::fs::remove_file(file_of(&lit)).unwrap();
     switch(
         "Local overrides",
         &preset["community"],
@@ -701,9 +810,19 @@ fn theme_round_trip_in_temporary_home() {
     let mut edit = crate::widedit::Edit::new(screens.clone(), "DP-1".into(), false);
     edit.drag = Some(crate::widedit::Drag::Move { i: 0, dx: 0., dy: 0. });
     edit.motion("DP-2", 240., 360.);
-    edit.release("DP-2", false);
+    edit.release("DP-2");
     assert!(edit.save());
+    // (moved, not saved: the profile is as it was, and going back to it brings that)
     let right = settings_now().unwrap()["widgets"]["items"].clone();
+    let kept = || serde_json::from_slice::<Value>(&std::fs::read(file_of("Right")).unwrap()).unwrap()["data"]["widgets"]["items"].clone();
+    assert_eq!(kept(), original["widgets"]["items"]);
+    apply("Left").unwrap();
+    apply("Right").unwrap();
+    assert_eq!(settings_now().unwrap()["widgets"]["items"], original["widgets"]["items"]);
+    // (Update: now it's the profile's)
+    assert!(crate::settings::write_all(&[("widgets.items", right.clone())]));
+    save("Right", true).unwrap();
+    assert_eq!(kept(), right);
     assert_eq!(right[0]["screen"], "DP-2");
     for _ in 0..3 {
         apply("Left").unwrap();
@@ -713,13 +832,12 @@ fn theme_round_trip_in_temporary_home() {
     }
     apply(&direct).unwrap();
     let mut edit = crate::widedit::Edit::new(screens.clone(), "DP-2".into(), false);
-    edit.add("clock", "DP-2", Some((320., 120.)));
+    edit.add("clock", "", "DP-2", Some((320., 120.)));
     assert!(edit.save());
     let mine = settings_now().unwrap()["widgets"]["items"].clone();
-    apply("Left").unwrap();
-    apply(&direct).unwrap();
-    assert_eq!(settings_now().unwrap()["widgets"]["items"], mine);
+    // (a theme from the site isn't written to either)
     assert_eq!(crate::widgets::load().len(), 2);
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(file_of(&direct)).unwrap()).unwrap()["localLayouts"], Value::Null);
     let mut untrusted = clear.clone();
     untrusted["localLayouts"] = json!({"widgets.items":mine});
     assert!(shared_fields(&untrusted).is_err());
@@ -832,6 +950,12 @@ fn direct(uri: &str) -> Result<(), String> {
         v["wallpaperWebp"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
     }
     if let Some(w) = packed { v["wallpaperWebp"] = json!(w); }
+    // (the words and pictures of its widgets. They didn't come through: the theme does without, and you're told)
+    let more = got["content"] == true;
+    if more {
+        let c = fetch(&format!("{url}/content"), content::LIMIT).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        if let Some(c) = c.filter(|c| content::good(c, &got["settings"])) { v["content"] = c; }
+    }
     shared_fields(&v)?;
     let mut said = vec![match shared_layout(&v["community"], "widgets.items") {
         Some(l) => trf("Widgets for your desktop: {}. If you moved them before, they stay where you put them.", &[&l.len()]),
@@ -839,8 +963,9 @@ fn direct(uri: &str) -> Result<(), String> {
         None => tr("It has no desktop layout: your widgets stay.").into(),
     }];
     said.push(tr(if v.get("wallpaperWebp").is_some() { "It brings its wallpaper." } else { "It comes without a wallpaper." }).into());
+    if more { said.push(tr(if v.get("content").is_some() { "Its text and picture widgets come with what's on them." } else { "What's on its text and picture widgets didn't come through: they'll be empty. Open the theme again later for them." }).into()); }
     said.extend(put::notes(&v["community"]));
-    said.push(tr("Your look now is kept in Settings → General → Profiles & backup.").into());
+    said.push(tr("The notification afterwards has a button to go back.").into());
     let answer = std::process::Command::new("zenity")
         .args(["--question", "--no-markup", "--default-cancel", "--width=460", &format!("--title={}", tr("A theme from the gallery")), &format!("--ok-label={}", tr("Switch to it")), &format!("--cancel-label={}", tr("Cancel")), "--text"])
         .arg(format!("{}\n\n{}", trf("Switch to “{}”?", &[&title]), said.join("\n")))

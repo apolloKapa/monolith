@@ -15,7 +15,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hypr_keys import niri_binds, command_of  # noqa: E402
 
-MODS = {"Mod": "SUPER", "Super": "SUPER", "Ctrl": "CTRL", "Control": "CTRL", "Shift": "SHIFT", "Alt": "ALT"}
+MODS = {"mod": "SUPER", "super": "SUPER", "win": "SUPER", "logo": "SUPER", "ctrl": "CTRL", "control": "CTRL", "shift": "SHIFT", "alt": "ALT"}
 # niri's key names as xkb's (mango finds a key by its xkb name)
 KEYS = {"Slash": "slash", "Comma": "comma", "Period": "period", "Minus": "minus", "Equal": "equal",
         "BracketLeft": "bracketleft", "BracketRight": "bracketright", "Space": "space", "Tab": "Tab",
@@ -160,7 +160,10 @@ def translate(path, monolith, mine=(), kept=None):
         if not got:
             continue
         parts = key.split("+")
-        mods = [MODS[p] for p in parts[:-1] if p in MODS]
+        # (a modifier mango has no word for: left out, not bound without it)
+        mods = [MODS.get(p.lower()) for p in parts[:-1]]
+        if None in mods:
+            continue
         k = parts[-1]
         sig = (frozenset(mods), BUTTON.get(k, KEYS.get(k, k)).lower())
         if sig in seen:

@@ -66,6 +66,9 @@ fn bookmarks() -> Vec<(String, [f64; 2])> {
     l
 }
 
+/// where the workspace of this number is on the canvas: its bookmark
+pub fn place_of(n: u64) -> Option<[f64; 2]> { bookmarks().get((n as usize).wrapping_sub(1)).map(|b| b.1) }
+
 fn order_key(n: &str) -> (u8, u64, String) { match n.parse::<u64>() { Ok(k) => (0, k, String::new()), Err(_) => (1, 0, n.to_lowercase()) } }
 
 fn ws_id(screen: usize, mark: usize) -> u64 { (screen as u64 + 1) * 100 + mark as u64 + 1 }
@@ -214,6 +217,9 @@ pub fn focus_window(id: u64) { if id > 0 { send(json!({ "Focus": id - 1 })); } }
 /// a window closed (asked to, as its own close button does)
 pub fn close_window(id: u64) { if id > 0 { send(json!({ "Close": id - 1 })); } }
 
+/// how solid a window there already is (its rules are read as a window opens) (#97)
+pub fn window_opacity(id: u64, k: f64) { if id > 0 { send(json!({ "Opacity": { "window": id - 1, "value": k } })); } }
+
 pub fn next_layout() { action("switch-layout next"); }
 
 /// Desktop mode's Show desktop: the view moved far off to empty canvas, the wallpaper all that
@@ -246,10 +252,10 @@ pub fn focused_pid() -> Option<u64> {
 pub fn fullscreen_now() -> bool { last_state().is_some_and(|s| s["fullscreen"].as_array().is_some_and(|a| !a.is_empty())) }
 
 /// the processes of these windows (End task)
-pub fn window_pids(ids: &[u64]) -> Vec<i32> {
+pub fn window_pids(ids: &[u64]) -> Vec<(u64, i32)> {
     let Some(st) = state() else { return Vec::new() };
     ["windows", "fullscreen", "pinned"].iter().flat_map(|l| st[*l].as_array().cloned().unwrap_or_default())
-        .filter(|w| w["id"].as_u64().is_some_and(|i| ids.contains(&(i + 1)))).filter_map(|w| w["pid"].as_i64().map(|p| p as i32)).collect()
+        .filter(|w| w["id"].as_u64().is_some_and(|i| ids.contains(&(i + 1)))).filter_map(|w| Some((w["id"].as_u64()? + 1, w["pid"].as_i64()? as i32))).collect()
 }
 
 /// the windows as (id, app id, title, focused): the launcher's list of them
@@ -331,7 +337,7 @@ mod live_tests {
         super::focus_window(id); wait();
         assert!(super::state().unwrap()["windows"].as_array().unwrap().iter().any(|w| w["id"].as_u64() == Some(id - 1) && w["is_focused"] == true));
         assert!(!super::window_pids(&[id]).is_empty());
-        assert_eq!(super::focused_pid().map(|p| p as i32), super::window_pids(&[id]).first().copied());
+        assert_eq!(super::focused_pid().map(|p| p as i32), super::window_pids(&[id]).first().map(|x| x.1));
         super::close_window(id); wait();
         assert!(!super::windows().iter().any(|w| w.0 == id));
         eprintln!("fullscreen now: {}", super::fullscreen_now());

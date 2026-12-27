@@ -183,7 +183,7 @@ impl App {
                     let ls = gamehud::lines(&h.items, &self.huds.now);
                     gamehud::paint_hud(p, &mut pm, h, &ls, self.huds.now.fps.as_ref().map_or(&[][..], |f| &f.times), at, s);
                 },
-                Which::Pad => if let Some(d) = &self.huds.pad { gamehud::paint_pad(p, &mut pm, d, &mut self.huds.counts, now, at, s); goes = self.huds.counts.moving(d.trail, now); },
+                Which::Pad => if let Some(d) = &self.huds.pad { gamehud::paint_pad(p, &mut pm, d, &mut self.huds.counts, now, at, s); goes = self.huds.counts.moving(d.trail.as_ref().map(|t| t.takes()), now); },
             }
             if let Some(over) = w.strip {
                 let accent = p.colors.accent;
@@ -235,6 +235,7 @@ impl App {
         self.huds.moving = on;
         // (Settings would be over them where they're dragged)
         if on && self.settings_win.is_some() { self.close_settings(); }
+        if on && self.hub.is_some() { self.close_hub(); }
         for w in &mut self.huds.wins { (w.held, w.over_done) = (false, false); }
         self.huds_now();
     }

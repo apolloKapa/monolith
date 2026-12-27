@@ -62,7 +62,7 @@ fn read() -> Data {
     // (none without a player on the bus: playerctl not run to say so)
     if crate::bus::players_there() == Some(false) {} else if let Some(m) = { let pa = player_args(); let mut a: Vec<&str> = pa.iter().map(String::as_str).collect(); a.extend(["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}"]); run("playerctl", &a) } {
         let p: Vec<&str> = m.splitn(3, '\t').collect();
-        if p.len() == 3 && !p[1].is_empty() { d.media = Some((p[0] == "Playing", p[1].into(), p[2].into())); }
+        if p.len() == 3 && !p[1].is_empty() { d.media = Some((p[0] == "Playing", crate::i18n::theirs(p[1]), crate::i18n::theirs(p[2]))); }
     }
     if crate::audio::backend() != crate::audio::Backend::Wp {
         if let Some((v, m)) = crate::audio::get(true) { d.mic = v; d.mic_muted = m; }

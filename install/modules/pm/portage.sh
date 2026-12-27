@@ -14,6 +14,9 @@ PORTAGE_VDB="${PORTAGE_VDB:-/var/db/pkg}"
 PM_BOOTSTRAP_TOOLS=(fzf jq curl git pciutils unzip fontconfig)
 PM_EXTRA_PKGS=(gentoolkit)                 # eclean-dist, for Settings -> Software -> Portage
 PM_SDDM_EXTRA_PKGS=(xorg-server)           # Gentoo's sddm doesn't pull in an X server for its greeter
+# (so the login screen is on X11 unless Wayland is picked. On Wayland, Gentoo's SDDM leaves it running
+# five seconds beside the desktop it started, both of them at the screen)
+PM_SDDM_WAYLAND_DEFAULT=false
 
 declare -gA PORTAGE_MAP=()
 while read -r _name _rest; do
@@ -127,6 +130,8 @@ portage_write_conf() {
             "# setpriv, which Monolith starts its idle/lock, clipboard and file watchers with" \
             "sys-apps/util-linux caps" \
             "gui-wm/niri screencast dbus" \
+            "# the login screen on Wayland: weston showing one window, not a desktop" \
+            "dev-libs/weston kiosk" \
             "# mango: X11 apps (Steam, games) in it" \
             "gui-wm/mangowm X" \
             "media-gfx/imagemagick jpeg png webp svg xml" \
@@ -328,6 +333,7 @@ portage_use_for() {
         media-video/pipewire) echo "sound" ;;
         sys-apps/util-linux) echo "the idle, lock and clipboard watchers" ;;
         gui-wm/niri) echo "screen sharing on niri" ;;
+        dev-libs/weston) echo "the login screen without weston's desktop around it" ;;
         gui-wm/mangowm) echo "X11 apps on mango" ;;
         media-sound/cava) echo "the music visualizer" ;;
         app-text/tessdata_fast) echo "text from the screen" ;;

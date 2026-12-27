@@ -203,6 +203,11 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub xwm: Option<X11Wm>,
     #[cfg(feature = "xwayland")]
     pub xdisplay: Option<u32>,
+    /// when Xwayland last started
+    pub x_began: Option<std::time::Instant>,
+    /// how many times in a row it ended right after, and its place in the event loop
+    pub x_tries: u32,
+    pub x_token: Option<smithay::reexports::calloop::RegistrationToken>,
 
     #[cfg(feature = "debug")]
     pub renderdoc: Option<renderdoc::RenderDoc<renderdoc::V141>>,
@@ -528,15 +533,26 @@ impl<BackendData: Backend> PointerConstraintsHandler for AnvilState<BackendData>
             while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
                 root = parent;
             }
-            let Some(origin) = self.space.elements().find_map(|window| {
+            // (under Bedrock's own title bar, and as it's drawn on a zoomed Canvas. Without the bar
+            // the pointer came back that much too high each time a game let go of it)
+            let Some(place) = self.space.elements().find_map(|window| {
                 (window.wl_surface().as_deref() == Some(&root)).then(|| {
-                    self.space.element_location(window).unwrap_or_default().to_f64() - window.geometry().loc.to_f64()
+                    let corner = self.space.element_location(window).unwrap_or_default().to_f64();
+                    let bar = Point::<f64, Logical>::from((0.0, crate::desk::bar_h(window) as f64));
+                    let p = corner - window.geometry().loc.to_f64() + bar + location;
+                    match window.fx() {
+                        Some(f) => {
+                            let c = corner + f.anchor;
+                            c + Point::from(((p.x - c.x) * f.sx, (p.y - c.y) * f.sy))
+                        }
+                        None => p,
+                    }
                 })
             }) else {
                 return;
             };
             let rects: Vec<_> = self.space.outputs().filter_map(|o| self.space.output_geometry(o)).collect();
-            let at = crate::input_handler::clamp_to_screens(&rects, origin + location);
+            let at = crate::input_handler::clamp_to_screens(&rects, place);
             pointer.set_location(at);
         }
     }
@@ -781,6 +797,28 @@ smithay::delegate_fifo!(@<BackendData: Backend + 'static> AnvilState<BackendData
 
 smithay::delegate_commit_timing!(@<BackendData: Backend + 'static> AnvilState<BackendData>);
 
+/// A screen's place in the list of globals, taken away: the apps told now, and the object itself ten
+/// seconds later. An app that was busy asks for it a moment after it's gone, and that was answered by
+/// ending the app (a monitor that drops out and comes back is enough)
+pub fn retire_global<B: Backend + 'static>(
+    dh: &DisplayHandle,
+    lh: &LoopHandle<'static, AnvilState<B>>,
+    id: smithay::reexports::wayland_server::backend::GlobalId,
+) {
+    dh.disable_global::<AnvilState<B>>(id.clone());
+    let later = smithay::reexports::calloop::timer::Timer::from_duration(Duration::from_secs(10));
+    let gone = id.clone();
+    if lh
+        .insert_source(later, move |_, _, d| {
+            d.display_handle.remove_global::<AnvilState<B>>(gone.clone());
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        })
+        .is_err()
+    {
+        dh.remove_global::<AnvilState<B>>(id);
+    }
+}
+
 impl<BackendData: Backend + 'static> AnvilState<BackendData> {
     pub fn init(
         display: Display<AnvilState<BackendData>>,
@@ -870,6 +908,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         }
         TabletManagerState::new::<Self>(&dh);
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
+        crate::blur::offer::<BackendData>(&dh);
+        crate::glass::offer::<BackendData>(&dh);
         SecurityContextState::new::<Self, _>(&dh, |client| {
             client
                 .get_data::<ClientState>()
@@ -964,6 +1004,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             xwm: None,
             #[cfg(feature = "xwayland")]
             xdisplay: None,
+            x_began: None,
+            x_tries: 0,
+            x_token: None,
             #[cfg(feature = "debug")]
             renderdoc: renderdoc::RenderDoc::new().ok(),
             show_window_preview: false,
@@ -977,7 +1020,13 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 
         use smithay::wayland::compositor::CompositorHandler;
 
-        let (xwayland, client) = XWayland::spawn(
+        // (no Xwayland, or it can't start: Bedrock without X11 apps, not no Bedrock at all. It
+        // stopped with "failed to start XWayland")
+        // (where its sockets go: systemd or an X server makes that folder, and with neither (Alpine, Void, the
+        // BSDs) no X11 app opened)
+        self.x_began = Some(std::time::Instant::now());
+        x11_folder(std::path::Path::new("/tmp/.X11-unix"));
+        let started = XWayland::spawn(
             &self.display_handle,
             None,
             std::iter::empty::<(String, String)>(),
@@ -985,8 +1034,14 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             Stdio::null(),
             Stdio::null(),
             |_| (),
-        )
-        .expect("failed to start XWayland");
+        );
+        let (xwayland, client) = match started {
+            Ok(x) => x,
+            Err(e) => {
+                tracing::error!("Xwayland couldn't start, so X11 apps can't open: {e}");
+                return;
+            }
+        };
 
         let ret = self
             .handle
@@ -1001,8 +1056,14 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                         .unwrap_or(1.);
                     data.client_compositor_state(&client)
                         .set_client_scale(xwayland_scale);
-                    let wm = X11Wm::start_wm(data.handle.clone(), x11_socket, client.clone())
-                        .expect("Failed to attach X11 Window Manager");
+                    let wm = match X11Wm::start_wm(data.handle.clone(), x11_socket, client.clone()) {
+                        Ok(wm) => wm,
+                        Err(e) => {
+                            tracing::error!("X11 apps can't open: {e}");
+                            data.x_again();
+                            return;
+                        }
+                    };
 
                     data.xwm = Some(wm);
                     data.x11_pointer();
@@ -1011,13 +1072,62 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                     data.maybe_autostart();
                 }
                 XWaylandEvent::Error => {
-                    warn!("XWayland crashed on startup");
+                    tracing::error!("Xwayland ended before it was ready");
+                    data.x_again();
                 }
             });
-        if let Err(e) = ret {
-            tracing::error!("Failed to insert the XWaylandSource into the event loop: {}", e);
+        match ret {
+            Ok(t) => self.x_token = Some(t),
+            Err(e) => tracing::error!("Failed to insert the XWaylandSource into the event loop: {}", e),
         }
     }
+
+    /// Xwayland gone: started again for the next X11 app. At once, or a while later when it had only just
+    /// begun; one that can't start at all is let be after a few tries
+    pub fn x_again(&mut self) {
+        let soon = self.x_began.is_none_or(|t| t.elapsed().as_secs() < 10);
+        self.x_tries = if soon { self.x_tries + 1 } else { 0 };
+        if self.x_tries > 6 {
+            tracing::error!("Xwayland keeps ending: X11 apps can't open until the next login");
+            return;
+        }
+        let wait = smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(if soon { 1000 * self.x_tries as u64 } else { 100 }));
+        let _ = self.handle.insert_source(wait, |_, _, data| {
+            if data.xwm.is_none() {
+                // (the old one's display number free first, so the new one gets it: what the shell
+                // starts still looks for that number)
+                if let Some(t) = data.x_token.take() {
+                    data.handle.remove(t);
+                }
+                data.start_xwayland();
+            }
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        });
+    }
+}
+
+/// the folder for X11's sockets, open to every user as X makes it (each may take only their own away); one
+/// that's there is left as it is
+#[cfg(feature = "xwayland")]
+fn x11_folder(p: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::create_dir(p).is_ok() {
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o1777));
+    }
+}
+
+#[cfg(all(test, feature = "xwayland"))]
+#[test]
+fn the_x11_folder_is_made_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = std::env::temp_dir().join(format!("bedrock-x11-{}", std::process::id()));
+    x11_folder(&p);
+    let mode = || std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(), 0o1777);
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    x11_folder(&p);
+    assert_eq!(mode(), 0o755);
+    std::fs::remove_dir(&p).unwrap();
 }
 
 #[cfg(feature = "xwayland")]
@@ -1259,6 +1369,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         for l in smithay::desktop::layer_map_for_output(output).layers() {
             l.with_surfaces(|_, st| look(st));
         }
+        if let Some(l) = self.extras.lock_surfaces.get(&output.name()) {
+            with_surfaces_surface_tree(l.wl_surface(), |_, st| look(st));
+        }
         if let CursorImageStatus::Surface(ref s) = self.cursor_status {
             with_surfaces_surface_tree(s, |_, st| look(st));
         }
@@ -1335,6 +1448,16 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         // Drop the lock to the layer map before calling blocker_cleared, which might end up
         // calling the commit handler which in turn again could access the layer map.
         std::mem::drop(map);
+
+        // (a lock screen that says when its pictures are due stood still at the first)
+        if let Some(lock) = self.extras.lock_surfaces.get(&output.name()) {
+            with_surfaces_surface_tree(lock.wl_surface(), |surface, states| {
+                if let Some(c) = states.data_map.get::<CommitTimerBarrierStateUserData>() {
+                    c.lock().unwrap().signal_until(frame_target);
+                    if let Some(client) = surface.client() { clients.insert(client.id(), client); }
+                }
+            });
+        }
 
         if let CursorImageStatus::Surface(ref surface) = self.cursor_status {
             with_surfaces_surface_tree(surface, |surface, states| {
@@ -1416,7 +1539,13 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 }
             });
 
-            if self.space.outputs_for_element(window).contains(output) {
+            let on = self.space.outputs_for_element(window);
+            // (just past the screen's edge: told it may draw once a second. Its new size waited for
+            // that, and it stayed as it was in the strip till it was scrolled to)
+            if on.is_empty() && window.home().as_deref() == Some(output.name().as_str()) {
+                window.send_frame(output, time, throttle, |_, _| None);
+            }
+            if on.contains(output) {
                 window.send_frame(output, time, throttle, surface_primary_scanout_output);
                 if let Some(dmabuf_feedback) = dmabuf_feedback.as_ref() {
                     window.send_dmabuf_feedback(output, surface_primary_scanout_output, |surface, _| {
@@ -1482,7 +1611,10 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         // are: without it the lock drew only when its own timers woke it, choppy and late)
         if let Some(lock) = self.extras.lock_surfaces.get(&output.name()) {
             let surface = lock.wl_surface().clone();
+            let k = output.current_scale().fractional_scale();
             with_surfaces_surface_tree(&surface, |surface, states| {
+                // (this screen's scale: a lock on the second one was told the first one's)
+                with_fractional_scale(states, |f| f.set_preferred_scale(k));
                 let fifo_barrier = states.cached_state.get::<FifoBarrierCachedState>().current().barrier.take();
                 if let Some(fifo_barrier) = fifo_barrier {
                     fifo_barrier.signal();
@@ -1678,6 +1810,12 @@ pub trait Backend {
         Self: Sized,
     {
     }
+    /// every screen set up from nothing, for one that stays dark (`bedrock msg screens-again`)
+    fn screens_again(_state: &mut AnvilState<Self>)
+    where
+        Self: Sized,
+    {
+    }
     /// a screen drawn off the screen for a screen capture: its pixels (B, G, R, X in memory) and
     /// size handed to `into` where the graphics card's copy of them lies (no copy of the whole
     /// screen made in between: one per frame of a screen share was 15 MB for a 1440p screen)
@@ -1685,6 +1823,7 @@ pub trait Backend {
         state: &mut AnvilState<Self>,
         output: &Output,
         pointer: Option<crate::screencopy::PointerShot>,
+        upright: bool,
         into: &mut dyn FnMut(&[u8], smithay::utils::Size<i32, smithay::utils::Buffer>) -> Result<(), String>,
     ) -> Result<(), String>
     where
@@ -1737,6 +1876,13 @@ pub trait Backend {
         Self: Sized,
     {
         None
+    }
+    /// another session is in front: the screens aren't Bedrock's now
+    fn away(_state: &AnvilState<Self>) -> bool
+    where
+        Self: Sized,
+    {
+        false
     }
     /// a screen's colour ramps (red, green, blue one after the other; None: normal)
     fn set_gamma(_state: &mut AnvilState<Self>, _output: &Output, _ramp: Option<&[u16]>) -> Result<(), String>

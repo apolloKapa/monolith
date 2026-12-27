@@ -56,11 +56,42 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         self.xwm.as_mut().unwrap()
     }
 
+    // (what an Xwayland that ended left behind still comes in: a paste half way, a last commit)
+    fn xwm_there(&self, xwm: XwmId) -> bool {
+        self.xwm.as_ref().is_some_and(|x| x.id() == xwm)
+    }
+
+    // (Xwayland ended, a crash of its own: its windows never say they're gone. They stayed in the layout,
+    // see-through, nothing could close them, and no X11 app opened again till the next login)
+    fn disconnected(&mut self, xwm: XwmId) {
+        self.handle.insert_idle(move |data| {
+            if data.xwm.as_ref().is_none_or(|x| x.id() != xwm) {
+                return;
+            }
+            tracing::error!("Xwayland ended: its windows are closed");
+            data.xwm = None;
+            data.xdisplay = None;
+            data.xout = None;
+            let gone: Vec<WindowElement> = data.wm.windows.values().chain(data.space.elements()).filter(|w| w.0.x11_surface().is_some()).cloned().collect();
+            data.wm.sats.clear();
+            for w in &gone {
+                if data.wm.windows.contains_key(&crate::wm::win_id(w)) {
+                    data.wm_remove(w);
+                } else {
+                    data.space.unmap_elem(w);
+                }
+            }
+            data.focus_heal();
+            crate::redraw::dirty();
+            data.x_again();
+        });
+    }
+
     fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
     fn new_override_redirect_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
 
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
-        window.set_mapped(true).unwrap();
+        let _ = window.set_mapped(true);
         // (asked for fullscreen before it showed (_NET_WM_STATE set before the map, as most games
         // and Wine do): fullscreen as it comes. It came up as a small floating window. What it
         // set on itself is read here: only a request sent as a message was known, so a Wine
@@ -74,6 +105,7 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             return;
         }
         self.wm_add(window.clone());
+        self.wm_app_rule(&window);
         if wants_full {
             self.wm_set_fullscreen(&window, true);
         }
@@ -87,6 +119,15 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         // (it says only now that it never wants the keys)
         if matches!(property, P::UserTime | P::MotifHints) && window.refuses_keys() && window.is_above() {
             self.sat_turned(&window);
+        }
+        // (it flashes, the older way of asking for you: GTK, SDL and Wine)
+        if matches!(property, P::Hints) {
+            if let Some(id) = self.wm.windows.iter().find(|(_, w)| w.0.x11_surface() == Some(&window)).map(|(i, _)| *i) {
+                let on = window.hints().is_some_and(|h| h.urgent);
+                if on || self.wm.attention.contains(&id) {
+                    self.wm_attention(id, on);
+                }
+            }
         }
         // (a new title: the bar and Alt+Tab told (#45); a new class, the app's name, too (#930))
         if matches!(property, P::Title | P::Class) {
@@ -131,7 +172,7 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             self.space.unmap_elem(&elem)
         }
         if !window.is_override_redirect() {
-            window.set_mapped(false).unwrap();
+            let _ = window.set_mapped(false);
         }
         // (a menu that had the keys, or took X's own focus, is hidden, not destroyed: they go back
         // to the app's window now, not at the next click)
@@ -147,11 +188,13 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
 
     // (its own minimise button: on the desktop to the taskbar, as a Wayland app's (#525))
     fn minimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
-        if !self.wm.desk.on {
-            return;
-        }
-        if let Some(id) = self.wm.windows.iter().find(|(_, w)| w.0.x11_surface() == Some(&window)).map(|(i, _)| *i) {
+        let Some(id) = self.wm.windows.iter().find(|(_, w)| w.0.x11_surface() == Some(&window)).map(|(i, _)| *i) else { return };
+        if self.wm.desk.on {
             let _ = self.wm_action(&format!("window-minimize {id}"));
+        } else {
+            // (nothing is minimised among tiles, and it's told so: it stood there taking itself for minimised,
+            // drawing nothing. A game does it when you go elsewhere: its wish then, till you're back on it)
+            let _ = window.set_minimized(self.wm.focused != Some(id));
         }
     }
 
@@ -159,7 +202,33 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         if let Some(id) = self.wm.windows.iter().find(|(_, w)| w.0.x11_surface() == Some(&window)).map(|(i, _)| *i) {
             if self.wm.win(id).is_some_and(|x| x.minimized) {
                 self.wm_focus(Some(id));
+            } else {
+                let _ = window.set_minimized(false);
             }
+        }
+    }
+
+    // (a click on its notification or its tray icon, a link opened in one that runs already: gone to, as
+    // a Wayland app with a token is. Not from under what you're typing in or playing: then it asks)
+    fn activate_request(&mut self, _xwm: XwmId, window: X11Surface, by_user: bool) {
+        let Some((id, w)) = self.wm.windows.iter().find(|(_, w)| w.0.x11_surface() == Some(&window)).map(|(i, w)| (*i, w.clone())) else { return };
+        if self.wm.focused == Some(id) {
+            return;
+        }
+        if by_user || self.wm_may_come_forward(&w) {
+            self.window_forward(id);
+        } else {
+            self.wm_attention(id, true);
+        }
+    }
+
+    fn fullscreen_place(&mut self, _xwm: XwmId, window: X11Surface, at: Point<i32, Logical>) {
+        self.wm_x11_full_on(&window, at);
+    }
+
+    fn attention_request(&mut self, _xwm: XwmId, window: X11Surface, on: bool) {
+        if let Some(id) = self.wm.windows.iter().find(|(_, w)| w.0.x11_surface() == Some(&window)).map(|(i, _)| *i) {
+            self.wm_attention(id, on);
         }
     }
 
@@ -256,13 +325,13 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             return;
         };
 
-        window.set_maximized(false).unwrap();
+        let _ = window.set_maximized(false);
         if let Some(old_geo) = window
             .user_data()
             .get::<OldGeometry>()
             .and_then(|data| data.restore())
         {
-            window.configure(old_geo).unwrap();
+            let _ = window.configure(old_geo);
             self.space.map_element(elem, old_geo.loc, false);
             self.restack();
         }
@@ -274,6 +343,7 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
         // fullscreen game again: its cursor stuck at their edge, #game-cursor)
         if let Some(elem) = self.wm.windows.values().find(|e| e.0.x11_surface() == Some(&window)).cloned() {
             let _ = window.set_fullscreen(true);
+            self.wm_x11_full_go(crate::wm::win_id(&elem));
             self.wm_set_fullscreen(&elem, true);
             return;
         }
@@ -283,17 +353,13 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             .find(|e| matches!(e.0.x11_surface(), Some(w) if w == &window))
         {
             let outputs_for_window = self.space.outputs_for_element(elem);
-            let output = outputs_for_window
-                .first()
-                // The window hasn't been mapped yet, use the primary output instead
-                .or_else(|| self.space.outputs().next())
-                // Assumes that at least one output exists
-                .expect("No outputs found");
-            let geometry = self.space.output_geometry(output).unwrap();
+            // (not on a screen yet: the first one. None plugged in right now: nothing to fill)
+            let Some(output) = outputs_for_window.first().or_else(|| self.space.outputs().next()) else { return };
+            let Some(geometry) = self.space.output_geometry(output) else { return };
 
-            window.set_fullscreen(true).unwrap();
+            let _ = window.set_fullscreen(true);
             elem.set_ssd(false);
-            window.configure(geometry).unwrap();
+            let _ = window.configure(geometry);
             output.user_data().insert_if_missing(FullscreenSurface::default);
             output
                 .user_data()
@@ -315,7 +381,7 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             .elements()
             .find(|e| matches!(e.0.x11_surface(), Some(w) if w == &window))
         {
-            window.set_fullscreen(false).unwrap();
+            let _ = window.set_fullscreen(false);
             elem.set_ssd(!window.is_decorated());
             if let Some(output) = self.space.outputs().find(|o| {
                 o.user_data()
@@ -326,7 +392,7 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             }) {
                 trace!("Unfullscreening: {:?}", elem);
                 output.user_data().get::<FullscreenSurface>().unwrap().clear();
-                window.configure(self.space.element_bbox(elem)).unwrap();
+                let _ = window.configure(self.space.element_bbox(elem));
                 self.backend_data.reset_buffers(output);
             }
         }
@@ -346,11 +412,15 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             return;
         };
 
+        if !self.wm_can_size(element) { return; }
         let geometry = element.geometry();
         let Some(loc) = self.space.element_location(element) else { return };
         let (initial_window_location, initial_window_size) = (loc, geometry.size);
 
-        with_states(&element.wl_surface().unwrap(), move |states| {
+        // (hidden in the same moment: no surface to resize)
+        let Some(surface) = element.wl_surface() else { return };
+        with_states(&surface, move |states| {
+            states.data_map.insert_if_missing(|| RefCell::new(SurfaceData::default()));
             states
                 .data_map
                 .get::<RefCell<SurfaceData>>()
@@ -392,7 +462,7 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             // check that an X11 window is focused
             if let Some(KeyboardFocusTarget::Window(w)) = keyboard.current_focus() {
                 if let Some(surface) = w.x11_surface() {
-                    if surface.xwm_id().unwrap() == xwm {
+                    if surface.xwm_id() == Some(xwm) {
                         return true;
                     }
                 }
@@ -459,18 +529,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         };
 
-        let old_geo = self.space.element_bbox(&elem).unwrap();
+        let Some(old_geo) = self.space.element_bbox(&elem) else { return };
         let outputs_for_window = self.space.outputs_for_element(&elem);
-        let output = outputs_for_window
-            .first()
-            // The window hasn't been mapped yet, use the primary output instead
-            .or_else(|| self.space.outputs().next())
-            // Assumes that at least one output exists
-            .expect("No outputs found");
-        let geometry = self.space.output_geometry(output).unwrap();
+        let Some(output) = outputs_for_window.first().or_else(|| self.space.outputs().next()) else { return };
+        let Some(geometry) = self.space.output_geometry(output) else { return };
 
-        window.set_maximized(true).unwrap();
-        window.configure(geometry).unwrap();
+        let _ = window.set_maximized(true);
+        let _ = window.configure(geometry);
         window.user_data().insert_if_missing(OldGeometry::default);
         window.user_data().get::<OldGeometry>().unwrap().save(old_geo);
         self.space.map_element(elem, geometry.loc, false);
@@ -498,7 +563,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
                     // If surface is maximized then unmaximize it
                     if window.is_maximized() {
-                        window.set_maximized(false).unwrap();
+                        let _ = window.set_maximized(false);
                         let pos = start_data.location;
                         initial_window_location = (pos.x as i32, pos.y as i32).into();
                         if let Some(old_geo) = window
@@ -506,9 +571,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                             .get::<OldGeometry>()
                             .and_then(|data| data.restore())
                         {
-                            window
-                                .configure(Rectangle::new(initial_window_location, old_geo.size))
-                                .unwrap();
+                            let _ = window.configure(Rectangle::new(initial_window_location, old_geo.size));
                         }
                     }
 
@@ -554,7 +617,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
         // If surface is maximized then unmaximize it
         if window.is_maximized() {
-            window.set_maximized(false).unwrap();
+            let _ = window.set_maximized(false);
             let pos = self.pointer.current_location();
             initial_window_location = (pos.x as i32, pos.y as i32).into();
             if let Some(old_geo) = window
@@ -562,9 +625,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 .get::<OldGeometry>()
                 .and_then(|data| data.restore())
             {
-                window
-                    .configure(Rectangle::new(initial_window_location, old_geo.size))
-                    .unwrap();
+                let _ = window.configure(Rectangle::new(initial_window_location, old_geo.size));
             }
         }
 

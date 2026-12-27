@@ -1134,6 +1134,106 @@ fn side_glide() {
     }
 }
 
+/// Refresh is on the toolbar, and pressing it reads the folder again (run: --ignored refresh_button)
+#[test]
+#[ignore]
+fn refresh_button() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let dir = home.join("Refresh");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("one.txt"), "x").unwrap();
+    for w in [900.0, 540.0, 500.0, 460.0] {
+        let mut b = Bench::new(w, 420.0, &out);
+        b.wait(200);
+        b.settled();
+        b.go(&dir);
+        let id = b.app(|a| a.active());
+        b.shot(&format!("refresh-{w}"));
+        let menu = b.h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("menu-at"))).expect("the menu");
+        assert!(menu.right() <= w - 4.0, "{w} wide: the menu's button ends at {}", menu.right());
+        // (at the narrowest there is no room for it: F5 does it)
+        if w == 460.0 {
+            continue;
+        }
+        // (nothing shown any more: only reading the folder again brings it back)
+        b.app(|a| a.tabs[id.0].panes[id.1].shown.clear());
+        let bar = b.app(|a| a.sh.settings.tools.iter().position(|t| t == "reload")).expect("the button");
+        let up = b.h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("refresh-at"))).expect("drawn");
+        assert_eq!(bar, 3);
+        b.click(up.center());
+        b.until("the folder read again", |a| a.tabs[id.0].panes[id.1].shown.len() == 1);
+    }
+}
+
+/// renaming a long name: the text goes along with the cursor in every view (run: --ignored rename_long)
+#[test]
+#[ignore]
+fn rename_long() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let dir = home.join("Long names");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = "Επικοινωνίες δεδομένων (δεύτερη έκδοση, διορθωμένη) with a long ending to it, and longer still so no column holds it.txt";
+    std::fs::write(dir.join(name), "x").unwrap();
+    std::fs::write(dir.join("short.txt"), "x").unwrap();
+    let mut b = Bench::new(700.0, 420.0, &out);
+    b.wait(200);
+    b.settled();
+    b.go(&dir);
+    let id = b.app(|a| a.active());
+    for view in [View::Icons, View::List, View::Compact] {
+        b.app(|a| a.sh.settings.view = view);
+        let view = format!("{view:?}");
+        b.wait(200);
+        for (f, long) in [(name, true), ("short.txt", false)] {
+            b.act(Action::Rename(id, dir.join(f)));
+            b.wait(150);
+            let seen = |b: &Bench, at: &str| {
+                let (x, l, r) = b.h.ctx.data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::unique("rename-seen"))).expect("the box");
+                assert!(x >= l - 1.5 && x <= r + 1.5, "{view}, {at}: the cursor at {x}, the box from {l} to {r}");
+            };
+            for (key, times) in [(Key::Home, 1), (Key::ArrowRight, 30), (Key::ArrowRight, 40), (Key::End, 1), (Key::ArrowLeft, 45), (Key::Home, 1), (Key::End, 1)] {
+                for _ in 0..times {
+                    b.h.key_press(key);
+                    b.h.step();
+                    b.h.step();
+                    seen(&b, &format!("{key:?}"));
+                }
+                if long && key == Key::ArrowLeft {
+                    b.shot(&format!("rename-{view}-middle"));
+                }
+            }
+            b.shot(&format!("rename-{view}-{}", if long { "end" } else { "short" }));
+            b.h.key_press(Key::Escape);
+            b.wait(80);
+        }
+    }
+}
+
+/// Back out of folders inside a place: the side bar still says where you are (run: --ignored side_back)
+#[test]
+#[ignore]
+fn side_back() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let mut b = Bench::new(900.0, 560.0, &out);
+    b.wait(200);
+    b.settled();
+    for d in ["Documents/Old stuff/2019", "Documents/Old stuff/2019/Trips", "Documents", "Projects/site"] {
+        b.go(&home.join(d));
+    }
+    let id = b.app(|a| a.active());
+    for i in 1..=3 {
+        b.act(Action::Back(id));
+        b.settled();
+        b.wait(700);
+        b.shot(&format!("side-back-{i}"));
+    }
+    b.go(&home.join("Projects/site"));
+    b.wait(700);
+    b.shot("side-back-bookmark");
+}
+
 /// the collection: put together from three folders, copied, compressed, replaced, a name changed,
 /// one gone, emptied (run: --ignored collection)
 #[test]

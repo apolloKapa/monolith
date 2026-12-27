@@ -5,8 +5,8 @@ use super::edit::{EditDialog, KINDS};
 use super::pics::{Pictures, Shape};
 use super::settings::{SIZES, SettingsDialog, parse_shortcut};
 use super::{Btn, Kind, Theme, badge_accent, badge_nsfw, badge_plain, badge_run, bold, body, elided_label, field, h2, menu, muted,
-            panel_frame, progress};
-use crate::files;
+            muted_wrap, panel_frame, progress};
+use crate::{files, imaging};
 use crate::instance::Install;
 use crate::launcher::{self, Launcher};
 use crate::net::{self, UpdateInfo};
@@ -20,6 +20,9 @@ use std::collections::VecDeque;
 use std::process::Child;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
+
+#[path = "page.rs"]
+pub mod page;
 
 pub const TABS: &[(&str, &str)] = &[("library", "Library"), ("favorites", "Favourites"), ("vr", "VR"), ("nsfw", "NSFW"), ("hidden", "Hidden")];
 pub const SORTS: &[(&str, &str)] = &[("name", "Name"), ("recent", "Last played"), ("playtime", "Most played"), ("added", "Recently added")];
@@ -200,6 +203,12 @@ pub struct VesselApp {
     pending_drop: Option<PendingDrop>,
     hit: Vec<(String, Rect)>,
     pick: Option<Pick<VesselApp>>,
+    /// a game's page, in place of the library
+    page: Option<page::Page>,
+    /// a cover was clicked: its page opens then, unless a second click plays it
+    opening: Option<(String, f64)>,
+    /// the page is being drawn (its own menu doesn't offer it)
+    on_page: bool,
     stopping: Option<(Job<String>, Entry)>,
     /// files to take in once the window is up
     pub pending_paths: Vec<String>,
@@ -284,6 +293,9 @@ impl VesselApp {
             pending_drop: None,
             hit: vec![],
             pick: None,
+            page: None,
+            opening: None,
+            on_page: false,
             stopping: None,
             pending_paths: vec![],
             pending_installers: vec![],
@@ -562,6 +574,7 @@ impl VesselApp {
         }
         self.apply_theme_if_changed(&ctx);
         self.poll(&ctx);
+        self.page_poll(&ctx);
         self.handle_close(&ctx);
         self.shortcuts(&ctx);
         let t = self.t;
@@ -571,6 +584,9 @@ impl VesselApp {
             .frame(egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 20, bottom: 10 }))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 12.0);
+                if self.page(ui) {
+                    return;
+                }
                 self.header(ui);
                 ui.add_space(2.0);
                 self.bar(ui);
@@ -617,6 +633,7 @@ impl VesselApp {
                     let name = self.entry(&eid).map(|e| e.name).unwrap_or_else(|| "A game".into());
                     self.say(format!("{name}'s playtime isn't saved yet ({}). Vessel keeps it and tries again.", why.trim_end_matches('.')), 20.0);
                 }
+                launcher::Event::Saves(eid, r) => self.saves_copied(&eid, r),
                 launcher::Event::Changed => self.reload(),
             }
         }
@@ -718,7 +735,7 @@ impl VesselApp {
 
     /// something is being unpacked, copied, moved or deleted: quitting now would leave half of it (#973)
     fn working(&self) -> bool {
-        !self.tasks.is_empty() || !self.archive_queue.is_empty()
+        !self.tasks.is_empty() || !self.archive_queue.is_empty() || !self.launcher.copying().is_empty()
     }
 
     /// "Quit when it's done" was picked, and it is done: true when Vessel can go now. With something to
@@ -735,6 +752,7 @@ impl VesselApp {
         if self.edit.is_some() || self.settings.is_some() || !self.dialogs.is_empty() || self.log.is_some() {
             return;
         }
+        self.page_keys(ctx);
         let ctrl = |k| egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, k);
         if let Some(sc) = parse_shortcut(&self.s.nsfw_key).or_else(|| parse_shortcut("Ctrl+Shift+N")) {
             if ctx.input_mut(|i| i.consume_shortcut(&sc)) {
@@ -990,8 +1008,9 @@ impl VesselApp {
                     p.text(c + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "★", body(13.0), Color32::from_rgb(0xff, 0xd3, 0x5c));
                 }
             }
-            let resp = resp.on_hover_text_at_pointer("Double-click to play, right-click for more")
+            let resp = resp.on_hover_text_at_pointer("Click for its page, double-click to play, right-click for more")
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            self.open_soon(ui, &resp, &e.id);
             if resp.double_clicked() {
                 self.play(ui.ctx(), &e.id);
             }
@@ -1019,7 +1038,7 @@ impl VesselApp {
                 ui.vertical(|ui| {
                     let tw = w - 34.0;
                     elided_label(ui, &e.name, bold(14.0), if pointed { t.text } else { super::shell::mix(t.text, t.muted, 0.12) }, tw);
-                    let mut sub = format!("{}{}", if e.vr { "VR · " } else { "" }, runners::runner_label(e, &self.s));
+                    let mut sub = format!("{}{}", if e.vr { "VR · " } else { "" }, runners::runner_label_kept(e, &self.s));
                     if e.playtime > 0 {
                         sub += &format!(" · {}", util::human_time(e.playtime));
                     }
@@ -1052,6 +1071,7 @@ impl VesselApp {
         let fill = super::shell::mix(t.surface, t.text, 0.035 * lift);
         let ring = if lift > 0.01 { Stroke::new(edge.width, super::alpha(t.accent, if t.frame > 0.0 { 1.0 } else { 0.15 + 0.3 * lift })) } else { edge };
         ui.painter().rect(rect, r, fill, ring, StrokeKind::Inside);
+        self.open_soon(ui, &resp, &e.id);
         if resp.double_clicked() {
             self.play(ui.ctx(), &e.id);
         }
@@ -1073,7 +1093,7 @@ impl VesselApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     self.running_badge(ui, e);
-                    let rl = runners::runner_label(e, &self.s);
+                    let rl = runners::runner_label_kept(e, &self.s);
                     if e.runner != "native" { badge_accent(ui, &t, &rl) } else { badge_plain(ui, &t, &rl) };
                     if e.nsfw {
                         badge_nsfw(ui, &t, "NSFW");
@@ -1109,6 +1129,9 @@ impl VesselApp {
         let eid = e.id.clone();
         if menu::item(ui, &t, if running { "Stop" } else { "Play" }).clicked() {
             self.play(&ctx, &eid);
+        }
+        if self.page.is_none() && !self.on_page && menu::item(ui, &t, "Its page").clicked() {
+            self.open_page(&ctx, &eid);
         }
         if menu::item(ui, &t, "Edit…").clicked() {
             self.edit(&eid);
@@ -1173,7 +1196,10 @@ impl VesselApp {
         if menu::item(ui, &t, &format!("Move to {}", if other == "game" { "Games" } else { "Apps" })).clicked() {
             self.mark(&eid, move |x| x.kind = other.into());
             if let Some(e) = store::get_entry(&eid) {
-                let _ = shortcuts::refresh_shortcuts(&e);
+                let left = shortcuts::refresh_shortcuts(&e);
+                if !left.is_empty() {
+                    self.warn(format!("{} is saved, but not all of it worked", e.name), left.join("\n"));
+                }
             }
         }
         let has = shortcuts::has_shortcut(e, false);
@@ -1301,7 +1327,7 @@ impl VesselApp {
             let text = if let Some(task) = self.tasks.last() {
                 if self.quit_when_done { format!("{}  Vessel quits when it's done.", task.text) } else { task.text.clone() }
             } else if self.status.is_empty() {
-                TIP.to_string()
+                if self.on_page { "Tip: Escape goes back to the library · drop files here to put them in its folder, or a picture for its cover".into() } else { TIP.to_string() }
             } else {
                 self.status.clone()
             };
@@ -1447,7 +1473,9 @@ impl VesselApp {
                     self.restart_vessel(ctx);
                 }
                 let _ = saved;
+                let before = crate::saves::root(&self.s);
                 self.reload();
+                self.saves_moved(ctx, before);
             }
         }
         // (a question waits under an open log: it's about what the log says)
@@ -1806,7 +1834,7 @@ impl VesselApp {
         e.runner = i.runner.clone();
         e.version = i.version.clone();
         e.added = util::now_secs();
-        e.prefix = runners::prefix_of(&e, &self.s);
+        e.prefix = runners::prefix_of(&Entry { id: String::new(), ..e.clone() }, &self.s);
         if util::lexists(&e.prefix) {
             e.prefix = util::unique_dir(&dirname(&e.prefix), &basename(&e.prefix));
         }
@@ -2084,6 +2112,9 @@ impl VesselApp {
         let mut d = Dialog::new("Remove", format!("Remove {} from Vessel?", e.name))
             .buttons(&[("Cancel", Kind::Normal), ("Remove", Kind::Stop)], None);
         let mut info = "The program's own files stay where they are.".to_string();
+        if !crate::saves::backups(&e, &self.s).is_empty() {
+            info += " So do the backups of its saves: add it again, and they're on its page.";
+        }
         if e.runner != "native" && isdir(&pfx) {
             match runners::prefix_deletable(&e, &self.entries, &self.s) {
                 Ok(()) => d = d.check(format!("Also delete its prefix (saves inside it are lost):\n{pfx}")),
@@ -2200,8 +2231,9 @@ impl VesselApp {
             x.cover = name.clone();
         }) {
             Ok(new) => {
-                if let Some(old) = old {
-                    shortcuts::pictures_changed(&old, &new);
+                let left = old.map(|old| shortcuts::pictures_changed(&old, &new)).unwrap_or_default();
+                if !left.is_empty() {
+                    self.warn(format!("{} is saved, but not all of it worked", new.name), left.join("\n"));
                 }
                 self.say(format!("{} is the new cover of {}.", basename(path), new.name), 7.0);
             }
@@ -2380,6 +2412,7 @@ impl VesselApp {
             return;
         }
         let mut doing: Vec<String> = self.tasks.iter().map(|t| t.text.clone()).collect();
+        doing.extend(self.launcher.copying().iter().map(|n| format!("Backing up the saves of {n}…")));
         match self.archive_queue.len() {
             0 => {}
             1 => doing.push("1 more archive waits to be unpacked.".into()),
@@ -2395,7 +2428,7 @@ impl VesselApp {
     fn restart_vessel(&mut self, ctx: &egui::Context) {
         // (not in the middle of unpacking or copying, #973)
         if self.working() {
-            self.warn("Not restarted yet", "Vessel is still unpacking or copying. Quit it when that's done and start it again to use the new version.");
+            self.warn("Not restarted yet", "Vessel is still unpacking, copying or backing up saves. Quit it when that's done and start it again to use the new version.");
             return;
         }
         self.restart_as(ctx, &shortcuts::self_command());
@@ -2472,11 +2505,29 @@ fn tell_apart(entries: &[Entry]) -> Vec<String> {
         let kind = runners::runner_name(&e.runner);
         if own.is_empty() { format!("{} · {kind}", e.name) } else { format!("{} · {kind} · {}", e.name, short(&own, 48)) }
     }).collect();
-    // (nothing to tell them by: numbered, in the order they're shown)
+    // (the part that differs was in the middle, left out for its length: from there on instead, #1230)
+    let alike = |out: &[String], i: usize| (0..out.len()).filter(|k| out[*k] == out[i]).collect::<Vec<_>>();
+    for i in 0..out.len() {
+        let same = alike(&out, i);
+        if same.len() < 2 {
+            continue;
+        }
+        let path = |k: &usize| if same.iter().all(|x| entries[*x].exe == entries[same[0]].exe) { entries[*k].prefix.clone() } else { entries[*k].exe.clone() };
+        let all: Vec<Vec<char>> = same.iter().map(|k| path(k).chars().collect()).collect();
+        let from = (0..).take_while(|n| all[0].get(*n).is_some() && all.iter().all(|p| p.get(*n) == all[0].get(*n))).count();
+        if all.iter().all(|p| p.len() == from) {
+            continue;
+        }
+        for (k, p) in same.iter().zip(&all) {
+            let end: String = p[from.saturating_sub(6)..].iter().collect();
+            out[*k] = format!("{} · {} · …{}", entries[*k].name, runners::runner_name(&entries[*k].runner), short(&end, 47));
+        }
+    }
+    // (nothing to tell them by: numbered, in the order they're shown, each a number of its own)
     for i in 1..out.len() {
-        let same = out[..i].iter().filter(|x| **x == out[i]).count();
-        if same > 0 {
-            out[i] = format!("{} ({})", out[i], same + 1);
+        if out[..i].contains(&out[i]) {
+            let n = (2..).find(|n| !out.contains(&format!("{} ({n})", out[i]))).unwrap_or(2);
+            out[i] = format!("{} ({n})", out[i]);
         }
     }
     out
@@ -2968,6 +3019,16 @@ mod tests {
         assert_eq!(tell_apart(&twins), ["Q · Proton · one", "Q · Proton · two", "Q · Proton · two (2)"]);
         assert_eq!(tell_apart(&twins[1..]), ["Q · Proton", "Q · Proton (2)"]);
         assert_eq!(short("0123456789", 5), "01…89");
+        // (long names that differ only in the middle: each says where it differs (#1230))
+        let long = |n: &str| Entry { exe: format!("/g/{}{n}{}.exe", "a".repeat(40), "z".repeat(40)), ..twins[0].clone() };
+        let three: Vec<Entry> = ["one", "two", "six"].iter().map(|n| long(n)).collect();
+        let names = tell_apart(&three);
+        for (n, w) in names.iter().zip(["one", "two", "six"]) {
+            assert!(n.contains(w) && !n.contains('('), "{n}");
+        }
+        // (nothing differs at all: a number each)
+        let same = vec![long("one"); 3];
+        assert_eq!(tell_apart(&same), ["Q · Proton", "Q · Proton (2)", "Q · Proton (3)"]);
     }
 
     #[test]

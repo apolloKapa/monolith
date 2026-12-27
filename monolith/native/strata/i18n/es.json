@@ -263,6 +263,7 @@
  "Couldn't make {}: {}": "No se pudo crear {}: {}",
  "couldn't make {}: {}": "no se pudo crear {}: {}",
  "Couldn't make “{}”: {}": "No se pudo crear “{}”: {}",
+ "Couldn't move “{}”: {}": "No se pudo mover “{}”: {}",
  "Couldn't move “{}” to the trash: {}": "No se pudo mover “{}” a la papelera: {}",
  "Couldn't open a window: {}": "No se pudo abrir una ventana: {}",
  "Couldn't open it": "No se pudo abrir",
@@ -836,7 +837,7 @@
  "RAR belongs to RARLAB, and only their own program, rar, can make these archives. It isn't free software, so it doesn't come with the system. WinRAR and Wine aren't needed.": "RAR es de RARLAB, y solo su propio programa, rar, puede crear estos archivos. No es software libre, así que no viene con el sistema. No hacen falta ni WinRAR ni Wine.",
  "RARLAB doesn't make it for this computer's processor ({}).": "RARLAB no lo hace para el procesador de este equipo ({}).",
  "RARLAB doesn't make it for {}.": "RARLAB no lo hace para {}.",
- "Read again": "Volver a leer",
+ "Refresh": "Actualizar",
  "Read and change it": "Leerlo y cambiarlo",
  "Read it": "Leerlo",
  "Read them again": "Volver a leerlas",
@@ -1416,5 +1417,10 @@
  "←  →  the others": "←  →  las demás",
  "←  →  the {} selected": "←  →  los {} seleccionados",
  "✓ It matches: this is the file they made ({})": "✓ Coincide: es el archivo que publicaron ({})",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "✗ No coincide con ninguna: el archivo es distinto (una descarga rota o cambiada), o es la suma de otro archivo"
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "✗ No coincide con ninguna: el archivo es distinto (una descarga rota o cambiada), o es la suma de otro archivo",
+ "{} isn't a file on this computer, so it can't be pasted. Open its folder here first (Network → Connect…) and copy it from there": "{} no es un archivo de este ordenador, así que no se puede pegar. Abre antes su carpeta aquí (Red → Conectar…) y cópialo desde ahí",
+ "Left out, as they aren't files on this computer: {} ({} in all)": "No incluidos, porque no son archivos de este ordenador: {} ({} en total)",
+ "Something went wrong with that drive: try it again": "Algo falló con esa unidad: inténtalo de nuevo",
+ "Couldn't change {}: another app keeps writing it. Try again": "No se pudo cambiar {}: otra aplicación no deja de escribirlo. Inténtalo de nuevo",
+ "The clipboard didn't answer. Try again in a moment": "El portapapeles no respondió. Inténtalo de nuevo en un momento"
 }

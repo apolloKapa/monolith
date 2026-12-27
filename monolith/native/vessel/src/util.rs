@@ -9,6 +9,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 // ---- paths (as strings, like the library stores them) ------------------------------------------
 
+/// this program's file, to start it again. (Updated while it runs, Linux calls the old file
+/// "… (deleted)": the new one is where it was. The name was used as it came, and written into
+/// shortcuts that then never started)
+pub fn own_exe() -> std::io::Result<std::path::PathBuf> {
+    std::env::current_exe().map(without_deleted)
+}
+
+fn without_deleted(p: std::path::PathBuf) -> std::path::PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let Some(b) = p.as_os_str().as_bytes().strip_suffix(b" (deleted)") else { return p };
+    let there = std::path::PathBuf::from(std::ffi::OsString::from_vec(b.to_vec()));
+    if there.is_file() { there } else { p }
+}
+
 pub fn home() -> String {
     std::env::var("HOME").ok().filter(|h| !h.is_empty()).unwrap_or_else(|| "/".into())
 }
@@ -440,6 +454,17 @@ pub fn slug(name: &str) -> String {
     if s.is_empty() { "game".into() } else { s }
 }
 
+/// …for a folder of its own: a name mostly in other letters (東方, Ведьмак 3) keeps next to nothing of itself,
+/// so all of those shared one; they get a few letters made from the whole name
+pub fn folder_slug(name: &str) -> String {
+    let (latin, other) = name.chars().filter(|c| c.is_alphabetic()).fold((0, 0), |(a, b), c| if c.is_ascii() { (a + 1, b) } else { (a, b + 1) });
+    if other <= latin {
+        return slug(name);
+    }
+    let sum = name.trim().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    format!("{}-{:06x}", slug(name), (sum ^ (sum >> 32)) & 0xff_ffff)
+}
+
 fn squash(s: &str) -> String {
     NOT_LOWER_ALNUM.replace_all(&s.to_lowercase(), "").into_owned()
 }
@@ -713,6 +738,29 @@ pub mod scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_updated_program_is_found_again() {
+        let d = std::env::temp_dir().join(format!("own-exe-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("app"), "x").unwrap();
+        assert_eq!(without_deleted(d.join("app (deleted)")), d.join("app"));
+        assert_eq!(without_deleted(d.join("gone (deleted)")), d.join("gone (deleted)"));
+        assert_eq!(without_deleted(d.join("app")), d.join("app"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn names_in_other_letters_get_folders_of_their_own() {
+        let all = ["東方", "Σκάκι", "Тетрис", "Ведьмак 3", "Сталкер 3", "Ведьмак 3 GOTY", "Сталкер 3 GOTY"].map(folder_slug);
+        let one: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(one.len(), all.len(), "{all:?}");
+        assert!(all.iter().all(|s| s.is_ascii()));
+        assert_eq!(folder_slug("Ведьмак 3"), folder_slug("ведьмак 3 "));
+        for same in ["Pokémon Red", "Portal 2", "3", ""] {
+            assert_eq!(folder_slug(same), slug(same));
+        }
+    }
 
     #[test]
     fn names() {

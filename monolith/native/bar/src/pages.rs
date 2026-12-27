@@ -51,6 +51,19 @@ fn on(v: &Value, k: &str, d: bool) -> bool { get(v, k).as_bool().unwrap_or(d) }
 fn times(v: f64) -> String { let x = (100.0 / v).round() / 100.0; if x.fract() == 0.0 { format!("{x:.0}") } else { format!("{x}") } }
 
 /// the style in use: its name, whether it's Liquid glass, whether it has an effect of its own
+/// the style these settings name (and its set of colours): said at once when another's picked, the
+/// shell's own answer comes a moment later
+fn style_said(v: &Value) -> String {
+    let id = word(v, "theme.style", "material");
+    let list = style_list();
+    let Some(st) = list.iter().find(|x| x["id"].as_str() == Some(id.as_str())) else { return style_name() };
+    let name = st["name"].as_str().unwrap_or("Material");
+    let set = word(v, "theme.cyber.colours", "hud");
+    match st["schemes"].as_array().and_then(|s| s.iter().find(|x| x["id"].as_str() == Some(set.as_str()))).and_then(|x| x["name"].as_str()) {
+        Some(n) => format!("{name}, {}", crate::i18n::tr(n)),
+        None => name.to_string(),
+    }
+}
 fn style_name() -> String { crate::draw::style_value("name").as_str().unwrap_or("Material").to_string() }
 fn liquid() -> bool { crate::draw::style_value("id").as_str() == Some("liquid") }
 fn cyber() -> bool { !crate::draw::look().fx.is_empty() }
@@ -92,6 +105,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let said = PLACE_SAID.lock().map(|s| s.clone()).unwrap_or_default();
             if said.is_empty() { place } else { format!("{place}   ·   {said}") }
         }
+        ("Terminal", "No blur here") => (if crate::umbriel::bedrock() { "Bedrock can blur behind it once you've logged out and in again" } else if crate::hypr::here() { "Hyprland blurs behind see-through windows by itself" } else { "This desktop can't blur what's behind a window" }).into(),
         ("Fastfetch", "Pokes") => match pokes_tool() {
             None => "The Pokes preset: a Pokémon beside your system info. Looking for a sprite tool…".into(),
             Some(t) if t.is_empty() => "The Pokes preset: a Pokémon beside your system info. It needs a sprite tool (pokemon-colorscripts, krabby or pokeget): till then it shows your distro's logo".into(),
@@ -139,7 +153,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             if wall { return Some(format!("{what}. {}", crate::i18n::tr("They're made again for each new wallpaper, with your changes laid over them. Dark and light keep their own colours"))); }
             format!("{what}. {}", crate::i18n::tr("Each theme keeps its own changes"))
         }
-        ("Styles", "The shell's look") => crate::i18n::trf("Shapes, outlines, shadows and type, with colours to match. Now {}. You can still pick other colours below", &[&(style_name())]),
+        ("Styles", "The shell's look") => crate::i18n::trf("Shapes, outlines, shadows and type, with colours to match. Now {}. You can still pick other colours below", &[&style_said(v)]),
         ("Styles", "Where the colours come from") => {
             let pal = palette_name(v);
             let now = match pal.as_str() { "wallpaper" => "your wallpaper".to_string(), "style" => crate::i18n::trf("the {} style", &[&style_name()]), x => crate::i18n::trf("the {} theme", &[&x]) };
@@ -153,7 +167,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let own = crate::draw::style_value("material").as_str().map(|m| match m { "concrete" => "concrete", "paper" => "paper", "steel" => "brushed steel", x => x }.to_string()).filter(|m| !m.is_empty());
             crate::i18n::trf("What the bar, menus and dock are made of{}", &[&(own.map(|m| format!(" ({})", crate::i18n::trf("{}'s own: {}", &[&style_name(), &m]))).unwrap_or_default())])
         },
-        ("Effects", "Shadows") => if crate::draw::look().hard_shadow > 0.0 { "Your style draws its own hard shadow; these settings change the soft one other styles use".into() } else { "The soft shadow under the bar, menus, the dock, pop-ups and cards".into() },
+        ("Effects", "Shadows") => if crate::draw::look().hard_shadow > 0.0 { "Your style draws its own hard shadow, in the colour picked here; the rest changes the soft one other styles use".into() } else { "The soft shadow under the bar, menus, the dock, pop-ups and cards".into() },
         ("Fastfetch", "Fastfetch's own colours") => if on(v, "fastfetch.defaultColors", false) { "On: the greeting keeps fastfetch's normal colours (your distribution's logo colours), not the shell's".into() } else { "Off: the greeting takes the shell's colours. On: it keeps fastfetch's normal ones".into() },
         ("MenuOpening", "Opening speed") | ("MenuOpening", "Closing speed") => {
             let (k, what) = if title == "Opening speed" { ("theme.menuInSpeed", "A menu opening takes {} × as long as normal ({})") } else { ("theme.menuOutSpeed", "A menu closing takes {} × as long as normal ({})") };
@@ -185,7 +199,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let bar_now = if b == "same" { bar_default(v) } else { b.clone() };
             if b == "same" && f.is_empty() { "Follows the defaults".into() }
             else if bar_now != "off" { "Out of the bar".into() }
-            else { crate::i18n::trf("Floats: {}", &[&(FLOAT_PLACES.iter().find(|p| p.0 == if f.is_empty() { word(v, "menus.position", "center") } else { f.clone() }).map_or("the default place", |p| p.1))]) }
+            else { crate::i18n::trf("Floats: {}", &[&(FLOAT_PLACES.iter().find(|p| p.0 == if f.is_empty() { word(v, "menus.position", crate::riel::float_default(v, id)) } else { f.clone() }).map_or("the default place", |p| p.1))]) }
         }
         ("Input", "Keyboard languages") => "The layouts you type in. Pick one to add it or take it out (up to four); the first is the one you start in. Switch language with (below) sets the keys that change it".into(),
         ("Apps", "Apps in the launcher") => { let n = get(v, "search.hidden").as_array().map_or(0, |a| a.len()); if n == 0 { "All shown. Switch one off to hide it (it stays installed), or right-click it in the launcher → Hide".into() } else { if n == 1 { "1 app hidden: still installed, just not in the launcher".into() } else { crate::i18n::trf("{} apps hidden: still installed, just not in the launcher", &[&n]) } } }
@@ -234,6 +248,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             "custom" => "Between the two times below",
             _ => "All day",
         }.into(),
+        ("Search", "Favourite apps") if crate::riel::on(v) => "First in the list, with a star, while nothing is typed. Right-click any app in the launcher → Add to favourites".into(),
         ("Search", "Height") => if num(v, "search.height", 0.0) > 0.0 { "The apps' part is always this tall (the whole launcher a little more)".into() } else { "Auto: as tall as the results shown (below), plus the favourites".into() },
         ("Search", "Hide apps from the launcher") => { let n = get(v, "search.hidden").as_array().map_or(0, |a| a.len()); format!("{}. {}", if n == 0 { crate::i18n::tr("None hidden now").to_string() } else { crate::i18n::trf("{} hidden now", &[&n]) }, crate::i18n::tr("Pick which apps show in Apps in the launcher, the next tab (or right-click one in the launcher → Hide)")) }
         ("Profiles", "Save these settings as a profile") => crate::i18n::trf("Everything: style, bar, dock, widgets, menus, sounds… {}", &[&(if on(v, "profiles.withWallpaper", true) { "and the wallpaper" } else { "but not the wallpaper (switching keeps yours)" })]),
@@ -258,8 +273,12 @@ pub fn found_clear() -> u64 {
 /// whether a search's answer is still wanted
 pub fn place_ask_now(n: u64) -> bool { PLACE_ASK.load(std::sync::atomic::Ordering::SeqCst) == n }
 /// asks the Settings window to be drawn again (something it shows arrived from a thread)
-pub static REDRAW: std::sync::OnceLock<calloop::channel::Sender<()>> = std::sync::OnceLock::new();
-pub fn redraw() { if let Some(tx) = REDRAW.get() { let _ = tx.send(()); } }
+pub static REDRAW: std::sync::OnceLock<calloop::channel::Sender<bool>> = std::sync::OnceLock::new();
+pub fn redraw() { if let Some(tx) = REDRAW.get() { let _ = tx.send(false); } }
+/// a page's own list came in: drawn, and not asked for again. It was, by the settings read again
+/// for it: fastfetch and its Pokémon, and the startup apps, ran one after another for as long as
+/// their page was open
+pub(crate) fn redraw_listed() { if let Some(tx) = REDRAW.get() { let _ = tx.send(true); } }
 
 /// your picture in a circle (ui/Avatar.qml): the picture, else a person on the accent container
 pub fn avatar(p: &mut Painter, pm: &mut PixmapMut, cx: f32, cy: f32, d: f32, s: f32) {
@@ -578,6 +597,14 @@ pub fn about_clean() {
 /// the page's facts, gathered the first time it's shown
 pub fn about_open() {
     if about(|a| std::mem::replace(&mut a.asked, true)) { return; }
+    about_facts();
+    about_clean();
+    about_check();
+}
+/// the computer's own facts alone, read once (the "About this computer" window asks nothing online)
+pub fn about_facts() {
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
     std::thread::spawn(|| {
         // (Linux reads /proc and /sys; OpenBSD and FreeBSD answer through sysctl, dmesg and pciconf)
         let cmd = r#"for f in /etc/os-release /usr/lib/os-release /var/run/os-release; do [ -r "$f" ] && { . "$f"; break; }; done
@@ -621,8 +648,6 @@ for b in $DESK_BIN; do command -v "$b" >/dev/null 2>&1 || continue
         about(|a| a.info = info);
         redraw();
     });
-    about_clean();
-    about_check();
 }
 /// the raw facts made readable: the processor and graphics names without their trademark marks
 /// and code names, memory in GiB, the computer's maker and model (not a placeholder the maker left
@@ -730,9 +755,11 @@ pub struct Extras {
     pub strata: Option<(bool, String, bool)>,
     /// Vessel: installed, its version
     pub vessel: Option<(bool, String)>,
+    /// Microsoft's fonts (ms-fonts.sh): Microsoft's own files, the free ones, those from a Windows
+    pub fonts: Option<[usize; 3]>,
     pub wms: Option<Vec<(String, String)>>,
 }
-static EXTRAS: std::sync::Mutex<Extras> = std::sync::Mutex::new(Extras { at: None, busy: false, strata: None, vessel: None, wms: None });
+static EXTRAS: std::sync::Mutex<Extras> = std::sync::Mutex::new(Extras { at: None, busy: false, strata: None, vessel: None, fonts: None, wms: None });
 
 /// looked up again (on the page, every few seconds; at once after the terminal it opened closes)
 pub fn extras_look(now: bool) {
@@ -768,6 +795,10 @@ pub fn extras_look(now: bool) {
         } else {
             (std::env::var("PATH").unwrap_or_default().split(':').any(|d| !d.is_empty() && std::path::Path::new(d).join("vessel").is_file()), String::new())
         };
+        let fdir = std::env::var("XDG_DATA_HOME").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{home}/.local/share"));
+        let fonts = ["core", "free", "yours"].map(|k| std::fs::read_dir(format!("{fdir}/fonts/monolith-microsoft/{k}")).into_iter().flatten().flatten()
+            .filter(|f| matches!(f.path().extension().and_then(|e| e.to_str()), Some("ttf" | "ttc"))).count());
+        EXTRAS.lock().unwrap_or_else(|e| e.into_inner()).fonts = Some(fonts);
         let wms = std::process::Command::new("monolith").args(["new", "wm", "--list"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().map(|o| {
             String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| {
                 let mut f = l.split('\t');
@@ -784,6 +815,12 @@ pub fn extras_look(now: bool) {
         drop(e);
         redraw();
     });
+}
+/// how far a desktop is, as the card last heard (None: not asked yet)
+pub fn wm_have(k: &str) -> Option<crate::wmswitch::Have> {
+    use crate::wmswitch::Have::*;
+    let l = extras_now().wms?;
+    Some(match l.iter().find(|x| x.0 == k).map(|x| x.1.as_str()) { Some("set up") => Ready, Some("new") => New, _ => Missing })
 }
 fn extras_now() -> Extras { EXTRAS.lock().unwrap_or_else(|e| e.into_inner()).clone() }
 
@@ -832,7 +869,7 @@ pub(crate) fn logo_pic(key: &str, px: u32) -> Option<std::rc::Rc<tiny_skia::Pixm
     }).clone())
 }
 
-fn spec_rows(a: &About) -> Vec<(&'static str, String)> {
+pub(crate) fn spec_rows(a: &About) -> Vec<(&'static str, String)> {
     let g = |k: &str| a.info.get(k).filter(|v| !v.trim().is_empty()).cloned();
     let mut rows: Vec<(&'static str, String)> = Vec::new();
     if let Some(h) = g("host") { rows.push(("Computer", h)); }
@@ -874,6 +911,8 @@ pub fn press(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, mid: f32, labe
 
 // ── Dark mode, font & icons (Appearance.qml) ──
 
+/// a colour's code
+pub fn hex_of(c: (u8, u8, u8)) -> String { format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2) }
 /// a colour picker beside a row's control: the setting it changes, before the control (else
 /// after), whether see-through can be picked
 pub fn colour_slot(key: &str) -> Option<(&'static str, bool, bool)> {
@@ -885,6 +924,9 @@ pub fn colour_slot(key: &str) -> Option<(&'static str, bool, bool)> {
         "border:active:angle" => Some(("border:active:b", true, true)),
         "border:inactive:angle" => Some(("border:inactive:b", true, true)),
         "dock.iconTint" => Some(("colour:dock.iconTint", false, false)),
+        "icons.colour" => Some(("colour:icons.colour", false, false)),
+        "dock.colour" => Some(("colour:dock.colour", false, false)),
+        "dock.outlineColour" => Some(("colour:dock.outlineColour", false, false)),
         // (any colour besides the named ones: the picker writes its code in the same setting)
         "theme.shadow.colour" => Some(("colour:theme.shadow.colour", false, false)),
         "bar.vis.colour" => Some(("colour:bar.vis.colour", false, false)),
@@ -892,6 +934,7 @@ pub fn colour_slot(key: &str) -> Option<(&'static str, bool, bool)> {
         "bar.powerColour" => Some(("colour:bar.powerColour", false, false)),
         "gaming.hud.colour" => Some(("colour:gaming.hud.colour", false, false)),
         "gaming.pad.colour" => Some(("colour:gaming.pad.colour", false, false)),
+        "gaming.pad.trailColour" => Some(("colour:gaming.pad.trailColour", false, false)),
         // (a second or third power button's own: "bar.powerColour2")
         k if k.strip_prefix("bar.powerColour").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => Some((crate::prefs::intern(&format!("colour:{k}")), false, false)),
         // (a code typed in a box: the picker before it)
@@ -934,13 +977,48 @@ pub fn before(key: &str) -> Option<(&'static str, &'static str)> {
 type Run = (String, Option<(u8, u8, u8)>, bool);
 #[derive(Clone)]
 pub struct FfPreset { pub name: String, pub active: bool, pub image: bool, pub ascii: bool,
-    /// its logo is what a command prints (Pokes: a Pokémon, any size): its card keeps one size
+    /// its logo is what a command prints (any size): its card keeps one size
     pub command: bool,
+    /// the Pokémon its card goes through, one after another (Pokes)
+    pub sprites: std::sync::Arc<Vec<tiny_skia::Pixmap>>,
     /// the systems whose logos it shows side by side (fastfetch's names), in order; none: not that
     pub distros: Vec<String>,
     pub size: String, pub lines: Vec<Vec<Run>>, pub path: String, pub pic: Option<std::sync::Arc<tiny_skia::Pixmap>> }
 /// the preview's height on a card whose logo a command draws: 27 lines, the tallest sprites whole
 const FF_FIXED_H: f32 = 430.0;
+/// …and with Pokémon on it: as tall as the other cards, the biggest one (52 x 52) whole
+const FF_POKES_H: f32 = 232.0;
+const FF_POKE_FOR: f32 = 3.5;
+/// when the Pokémon began, and the one last drawn (None: none on screen)
+static FF_POKE: std::sync::Mutex<(Option<std::time::Instant>, Option<usize>, usize)> = std::sync::Mutex::new((None, None, 0));
+fn ff_poke_now(n: usize) -> usize {
+    let mut g = FF_POKE.lock().unwrap_or_else(|e| e.into_inner());
+    let t = g.0.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f32();
+    let i = if draw_still() { 0 } else { (t / FF_POKE_FOR) as usize % n.max(1) };
+    (g.1, g.2) = (Some(i), n);
+    i
+}
+fn draw_still() -> bool { !crate::draw::animations_on() }
+/// a card with Pokémon was on screen when Settings was drawn last, and it's the next one's turn
+pub fn ff_poke_due() -> bool {
+    let g = FF_POKE.lock().unwrap_or_else(|e| e.into_inner());
+    let (Some(t), Some(i), n) = *g else { return false };
+    n > 1 && !draw_still() && (t.elapsed().as_secs_f32() / FF_POKE_FOR) as usize % n != i
+}
+/// Settings about to be drawn: none on screen till one is
+pub fn ff_poke_gone() { FF_POKE.lock().unwrap_or_else(|e| e.into_inner()).1 = None; }
+/// fastfetch.py's sprites as pictures
+fn ff_sprites(v: &Value) -> Vec<tiny_skia::Pixmap> {
+    use base64::Engine;
+    v.as_array().into_iter().flatten().filter_map(|x| {
+        let (w, h) = (x["w"].as_u64()? as u32, x["h"].as_u64()? as u32);
+        if w == 0 || h == 0 || w > 200 || h > 200 { return None; }
+        let mut px = base64::engine::general_purpose::STANDARD.decode(x["px"].as_str()?).ok()?;
+        // (the canvas's order: blue first)
+        for q in px.chunks_exact_mut(4) { q.swap(0, 2); }
+        tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(w, h)?)
+    }).collect()
+}
 /// Reload pressed: the next list asks for a new random Pokémon (else the last one is kept)
 pub static FF_FRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// the picture shown beside a preview, read small (#602: only "it has one" was kept)
@@ -971,7 +1049,7 @@ fn ff_parse(html: &str) -> Vec<Vec<Run>> {
             let end = r.find('>').unwrap_or(r.len());
             let tag = &r[..end];
             if tag.starts_with("span") {
-                let c = tag.find("color:#").and_then(|i| tag.get(i + 7..i + 13)).and_then(|h| Some((u8::from_str_radix(&h[0..2], 16).ok()?, u8::from_str_radix(&h[2..4], 16).ok()?, u8::from_str_radix(&h[4..6], 16).ok()?)));
+                let c = tag.find("color:#").and_then(|i| tag.get(i + 7..i + 13)).filter(|h| h.is_ascii()).and_then(|h| Some((u8::from_str_radix(&h[0..2], 16).ok()?, u8::from_str_radix(&h[2..4], 16).ok()?, u8::from_str_radix(&h[4..6], 16).ok()?)));
                 colours.push(c);
             } else if tag == "/span" { colours.pop(); }
             else if tag == "b" { bold += 1; } else if tag == "/b" { bold = bold.saturating_sub(1); }
@@ -1006,7 +1084,7 @@ pub fn ff_load() {
             let px = crate::wall::render(&std::path::PathBuf::from(i), FF_PIC, FF_PIC)?;
             tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(FF_PIC, FF_PIC)?).map(std::sync::Arc::new)
         };
-        let list = v.as_array().into_iter().flatten().filter_map(|x| { let img = x["image"].as_str().unwrap_or(""); Some(FfPreset { name: x["name"].as_str()?.to_string(), active: x["active"].as_bool() == Some(true), distros: x["distros"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect(), image: !img.is_empty(), ascii: x["ascii"].as_bool() == Some(true), command: x["command"].as_bool() == Some(true), size: x["size"].as_str().unwrap_or("").to_string(), lines: ff_parse(x["html"].as_str().unwrap_or("")), path: x["path"].as_str().unwrap_or("").to_string(), pic: if img.is_empty() { None } else { pic_of(img) } }) }).collect();
+        let list = v.as_array().into_iter().flatten().filter_map(|x| { let img = x["image"].as_str().unwrap_or(""); Some(FfPreset { name: x["name"].as_str()?.to_string(), active: x["active"].as_bool() == Some(true), distros: x["distros"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect(), image: !img.is_empty(), ascii: x["ascii"].as_bool() == Some(true), command: x["command"].as_bool() == Some(true), sprites: std::sync::Arc::new(ff_sprites(&x["sprites"])), size: x["size"].as_str().unwrap_or("").to_string(), lines: ff_parse(x["html"].as_str().unwrap_or("")), path: x["path"].as_str().unwrap_or("").to_string(), pic: if img.is_empty() { None } else { pic_of(img) } }) }).collect();
         let pics = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("support").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() != "no").unwrap_or(true);
         // (the logos this fastfetch has, for the picker: asked once)
         if ff(|f| f.known.is_empty()) {
@@ -1022,7 +1100,7 @@ pub fn ff_load() {
                 uses: a["uses"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect() })).collect();
         if FF_ASK.load(std::sync::atomic::Ordering::SeqCst) != n { return; }
         ff(|f| { f.list = list; f.loaded = true; f.pictures = pics; f.arts = std::sync::Arc::new(arts); });
-        redraw();
+        redraw_listed();
     });
 }
 /// fastfetch.py with these words, then the presets read again
@@ -1114,7 +1192,7 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
         let pic_row = if pr.image || pr.ascii || picking { 44.0 } else { 0.0 };
         // (a logo a command draws: one big size always. Each Pokémon is another height, and the
         // card with its buttons moved as they changed)
-        let pv_h = if pr.command { FF_FIXED_H } else { (pr.lines.len() as f32 * lh + 24.0).min(360.0) };
+        let pv_h = if !pr.sprites.is_empty() { FF_POKES_H } else if pr.command { FF_FIXED_H } else { (pr.lines.len() as f32 * lh + 24.0).min(360.0) };
         let tiles: Vec<(&'static str, &'static str, char)> = if picking { crate::desk::LOGOS.iter().filter_map(|l| ff_logo_name(l.0, &f.known).map(|n| (n, l.1, l.2))).collect() } else { Vec::new() };
         let (tw, th, tgap) = (96.0f32, 62.0f32, 6.0f32);
         let tcols = (((w - 28.0) + tgap) / (tw + tgap)).floor().max(2.0) as usize;
@@ -1356,7 +1434,19 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
                 let k = side * s / FF_PIC as f32;
                 pm.draw_pixmap(0, 0, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_scale(k, k).post_translate((vx + 12.0) * s, (vy + 12.0) * s), None);
                 side + 12.0
+            } else if !pr.sprites.is_empty() {
+                // (each in the same square, its middle in the middle; whole screen pixels a pixel)
+                let side = pv_h - 24.0;
+                let seen = (vy + pv_h) * s > 0.0 && vy * s < pm.height() as f32;
+                let pic = &pr.sprites[if seen { ff_poke_now(pr.sprites.len()).min(pr.sprites.len() - 1) } else { 0 }];
+                let big = pic.width().max(pic.height()) as f32;
+                let k = (side * s / big.max(38.0)).floor().max(1.0);
+                let at = |v: f32, n: u32| ((v + 12.0 + side / 2.0) * s - n as f32 * k / 2.0).round();
+                pm.draw_pixmap(0, 0, pic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Nearest, ..Default::default() }, tiny_skia::Transform::from_scale(k, k).post_translate(at(vx, pic.width()), at(vy, pic.height())), None);
+                side + 20.0
             } else { 0.0 };
+            // (beside a Pokémon: the words in the middle of its height)
+            let vy = if pr.sprites.is_empty() { vy } else { vy + ((pv_h - 24.0 - pr.lines.len() as f32 * lh) / 2.0).max(0.0) };
             let cols = ((vw - 24.0 - pic_w) / cell).floor().max(1.0) as usize;
             let mut one = [0u8; 4];
             for (k, line) in pr.lines.iter().enumerate() {
@@ -1720,7 +1810,7 @@ pub fn menu_preview(v: &Value, id: &str) -> (String, (f32, f32, f32, f32), bool)
         };
         return (edge, r, true);
     }
-    let at = if f.is_empty() { word(v, "menus.position", "center") } else { f };
+    let at = if f.is_empty() { word(v, "menus.position", crate::riel::float_default(v, id)) } else { f };
     let (mx, my) = (0.05, 0.08);
     let (xl, xm, xr) = (l0 + mx, (l0 + r0 - w) / 2.0, r0 - mx - w);
     let (yt, ym, yb) = (t0 + my, (t0 + b0 - h) / 2.0, b0 - my - h);
@@ -1741,9 +1831,13 @@ pub fn bar_default(v: &Value) -> String {
 /// what's typed to find an app, the hidden ones only
 pub static APPS_FIND: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 pub static APPS_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static APPS_NEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// an app came, went or changed: read again
+pub fn apps_changed() { APPS_NEW.store(true, std::sync::atomic::Ordering::Relaxed); }
 pub fn all_apps() -> Vec<crate::launcher::Entry> {
     use std::cell::RefCell;
     thread_local! { static A: RefCell<Option<(std::time::Instant, Vec<crate::launcher::Entry>)>> = const { RefCell::new(None) }; }
+    if APPS_NEW.swap(false, std::sync::atomic::Ordering::Relaxed) { A.with(|a| *a.borrow_mut() = None); }
     A.with(|a| { let mut a = a.borrow_mut(); if a.as_ref().is_none_or(|x| x.0.elapsed().as_secs() > 20) { *a = Some((std::time::Instant::now(), crate::launcher::apps())); } a.as_ref().map(|x| x.1.clone()).unwrap_or_default() })
 }
 /// every app, each with its icon, what it is, a button to open it and its switch (on: in the launcher)
@@ -1774,7 +1868,7 @@ fn apps_list(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32
         if let Some(pm) = pm.as_deref_mut() {
             let op = if shown { 1.0 } else { 0.6 };
             crate::prefs::boxed(pm, x, yy, w, 52.0, 12.0, high, 0.0, high, s);
-            if let Some(ic) = app_icon(p, &a.icon, (26.0 * s).round() as u32) { pm.draw_pixmap(((x + 12.0) * s).round() as i32, ((yy + 13.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint { opacity: op, ..Default::default() }, tiny_skia::Transform::identity(), None); }
+            if let Some(ic) = app_icon(p, &crate::appicons::of(&a.id).unwrap_or_else(|| a.icon.clone()), (26.0 * s).round() as u32) { pm.draw_pixmap(((x + 12.0) * s).round() as i32, ((yy + 13.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint { opacity: op, ..Default::default() }, tiny_skia::Transform::identity(), None); }
             let room = (w - 50.0 - 110.0) * s;
             let mut n = a.name.clone();
             n = p.fit(&n, 13.0 * s, 0, room);
@@ -1815,7 +1909,7 @@ pub fn software_load() {
         let elsewhere: Vec<String> = out.iter().filter(|a| a["here"].as_bool() == Some(false)).filter_map(|a| a["id"].as_str().map(str::to_string)).collect();
         let images = crate::appimages::list();
         software(|s| { s.apps = apps; s.images = images; s.elsewhere = elsewhere; });
-        redraw();
+        redraw_listed();
     });
 }
 fn software_now() -> Software { if !software(|s| std::mem::replace(&mut s.asked, true)) { software_load(); } software(|s| s.clone()) }
@@ -1870,7 +1964,7 @@ fn startup_list(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: 
         let hit = Hit::Set("su:toggle", crate::prefs::intern(&a.0));
         if let Some(pm) = pm.as_deref_mut() {
             crate::prefs::boxed(pm, x, yy, w, 52.0, 12.0, high, 0.0, high, s);
-            if let Some(ic) = app_icon(p, &a.2, (28.0 * s).round() as u32) { pm.draw_pixmap(((x + 14.0) * s).round() as i32, ((yy + 12.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+            if let Some(ic) = app_icon(p, &crate::appicons::of(&a.0).unwrap_or_else(|| a.2.clone()), (28.0 * s).round() as u32) { crate::draw::blit_over(pm, &ic, ((x + 14.0) * s).round() as i32, ((yy + 12.0) * s).round() as i32, None); }
             // (one for other desktops only: said under its name (#724))
             if sw.elsewhere.contains(&a.0) {
                 p.text_k(pm, &a.1, (x + 54.0) * s, (yy + 19.0) * s, 13.0 * s, text, if a.3 { 5 } else { 0 });
@@ -2108,7 +2202,7 @@ pub fn themes_add(kind: &'static str) {
     });
 }
 pub fn themes_set(icon: Option<&str>, cursor: Option<&str>) { themes(|t| { if let Some(i) = icon { t.icon_theme = i.to_string(); } if let Some(c) = cursor { t.cursor_theme = c.to_string(); } }); }
-fn themes_open() { if !themes(|t| std::mem::replace(&mut t.asked, true)) { themes_load("both"); } }
+pub(crate) fn themes_open() { if !themes(|t| std::mem::replace(&mut t.asked, true)) { themes_load("both"); } }
 
 /// a sample picture at `px` (kept once drawn)
 fn sample(path: &str, px: u32) -> Option<tiny_skia::Pixmap> {
@@ -2155,7 +2249,7 @@ fn theme_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, cursors: bool, x: f3
                 if let Some(pic) = sample(f, px.max(1)) {
                     let ix = ((cx + (cw - row_w) / 2.0 + k as f32 * (isz + 10.0)) * s).round() as i32;
                     let iy = ((cy + 36.0 + (50.0 - isz) / 2.0) * s).round() as i32;
-                    pm.draw_pixmap(ix, iy, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                    crate::draw::blit_over(pm, &pic, ix, iy, None);
                 }
             }
         }
@@ -2291,7 +2385,7 @@ pub fn anim_rows() -> Vec<&'static crate::prefs::Row> {
         out.push(intern_row(Row { page: "Animations", key: k("mode"), def: Lit::Null, icon: "", title, desc: what, ctl: Ctl::Choice(&[(Lit::S("default"), "niri's own"), (Lit::S("spring"), "Spring"), (Lit::S("timed"), "Timed"), (Lit::S("off"), "Off")]), show: ON }));
         out.push(intern_row(Row { page: "Animations", key: k("stiffness"), def: Lit::Null, icon: "", title: "Speed", desc: "", ctl: Ctl::Number { from: 50.0, to: 5000.0, step: 10.0, scale: 1.0, unit: "", zero: "" }, show: ON }));
         out.push(intern_row(Row { page: "Animations", key: k("damping"), def: Lit::Null, icon: "", title: "Bounce", desc: "", ctl: Ctl::Number { from: 0.0, to: 90.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: ON }));
-        out.push(intern_row(Row { page: "Animations", key: k("ms"), def: Lit::Null, icon: "", title: "Length", desc: "", ctl: Ctl::Number { from: 10.0, to: 3000.0, step: 10.0, scale: 1.0, unit: "ms", zero: "" }, show: ON }));
+        out.push(intern_row(Row { page: "Animations", key: k("ms"), def: Lit::Null, icon: "", title: "Duration", desc: "", ctl: Ctl::Number { from: 10.0, to: 3000.0, step: 10.0, scale: 1.0, unit: "ms", zero: "" }, show: ON }));
         out.push(intern_row(Row { page: "Animations", key: k("curve"), def: Lit::Null, icon: "", title: "Curve", desc: "", ctl: Ctl::Choice(&[(Lit::S("ease-out-expo"), "Fast, then gentle"), (Lit::S("ease-out-cubic"), "Smooth"), (Lit::S("ease-out-quad"), "Soft"), (Lit::S("linear"), "Even")]), show: ON }));
     }
     out
@@ -2714,10 +2808,10 @@ fn rrect(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: tiny_s
 }
 
 /// the styles, as their files say (read once)
-fn style_list() -> Vec<Value> {
-    use std::cell::RefCell;
-    thread_local! { static L: RefCell<Option<Vec<Value>>> = const { RefCell::new(None) }; }
-    L.with(|l| l.borrow_mut().get_or_insert_with(|| crate::helper::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default()).clone())
+fn style_list() -> std::rc::Rc<Vec<Value>> {
+    use std::{cell::RefCell, rc::Rc};
+    thread_local! { static L: RefCell<Option<Rc<Vec<Value>>>> = const { RefCell::new(None) }; }
+    L.with(|l| l.borrow_mut().get_or_insert_with(|| Rc::new(crate::helper::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default())).clone())
 }
 /// the colour themes: (name, what it's like, its colours, its apps' colours), read once
 fn theme_list() -> Vec<(String, String, Value, Value)> {
@@ -2744,36 +2838,188 @@ pub fn palette_name(v: &Value) -> String {
     if st["colors"].is_object() && st["matugen"].as_bool() != Some(true) { "style".into() } else { "wallpaper".into() }
 }
 
-/// every style as a card: a little window as it draws things, its name and what it's like
 /// whether a part this high at y (page units) falls on the picture at all
 fn on_picture(pm: &PixmapMut, y: f32, h: f32, s: f32) -> bool { (y + h) * s >= 0.0 && y * s <= pm.height() as f32 }
 
-fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+/// a style's little window at (x, y), `w` × `h`: its own background, outline and hard shadow, a tile
+/// with "Aa" in its accent and three lines beside it. `whole`: all of its box filled (a piece of a
+/// card that comes apart: cut to its shape after), the tile `aa` across it (0 … 1)
+#[allow(clippy::too_many_arguments)]
+fn style_window(p: &mut Painter, pm: &mut PixmapMut, sty: &Value, pc: &Value, x: f32, y: f32, w: f32, h: f32, s: f32, whole: bool) {
+    let named = palette_name(&crate::settings::current()) != "wallpaper";
+    // (Theme.m: the wallpaper's role, or its stand-in while a style's or a theme's colours are in use)
+    let role = |p: &Painter, name: &str, d: (u8, u8, u8)| if named { crate::draw::c(d.0, d.1, d.2, 255) } else { p.colors.m(name, d, 1.0) };
+    let oled = sty["oled"].as_bool() == Some(true);
+    let bg = if oled { crate::draw::c(0, 0, 0, 255) } else { hexc(&pc["base"]).unwrap_or_else(|| role(p, "surface", (0x16, 0x16, 0x1c))) };
+    let panel = if oled { crate::draw::c(0x14, 0x14, 0x14, 255) } else { hexc(&pc["surface0"]).unwrap_or_else(|| role(p, "surface_container_high", (0x26, 0x26, 0x2e))) };
+    let acc = hexc(&pc["mauve"]).unwrap_or_else(|| role(p, "primary", (0xb6, 0xc4, 0xff)));
+    let sink = hexc(&pc["text"]).unwrap_or_else(|| role(p, "on_surface", (0xe6, 0xe6, 0xee)));
+    let rad = if sty["square"].as_bool() == Some(true) { 0.0 } else { (6.0 * sty["radiusScale"].as_f64().unwrap_or(1.0) as f32).min(14.0) };
+    let see = if sty["opaque"].as_bool() == Some(false) && !whole { 0.8 } else { 1.0 };
+    if whole {
+        // (a piece: its colours to its very edges, a tile and its lines small in the middle of it)
+        rrect(pm, x * s, y * s, w * s, h * s, 0.0, bg);
+        let (cx, t) = (x + w / 2.0, 26.0);
+        rrect(pm, (cx - t / 2.0) * s, y * s + (h - t) / 2.0 * s, t * s, t * s, (rad * 1.2).min(t / 2.0) * s, acc);
+        // (two looks with the same main colour are told apart by their others)
+        if sty["schemes"].is_array() { for (q, n) in ["mauve", "pink", "green"].iter().enumerate() { if let Some(c) = hexc(&pc[*n]) { rrect(pm, (cx - 13.0 + 9.0 * q as f32) * s, (y + (h + t) / 2.0 + 3.0) * s, 8.0 * s, 2.0 * s, 0.0, c); } } }
+        let aw = p.width_k("Aa", 11.0 * s, 3) / s;
+        p.text_k(pm, "Aa", (cx - aw / 2.0) * s, (y + h / 2.0) * s, 11.0 * s, bg, 3);
+        return;
+    }
+    let hs = sty["hardShadow"].as_f64().unwrap_or(0.0) as f32;
+    if hs > 0.0 { let dark = 0.3 * bg.red() + 0.6 * bg.green() + 0.1 * bg.blue() < 0.5; rrect(pm, (x + hs) * s, (y + hs) * s, w * s, h * s, (rad + 4.0) * s, fade(if dark { tiny_skia::Color::BLACK } else { sink }, see)); }
+    let ow = sty["outline"][0].as_f64().unwrap_or(0.0) as f32;
+    if ow > 0.0 {
+        let oc = match sty["outlineRole"].as_str().unwrap_or("") { "accent" | "accentSoft" => acc, "ink" | "text" => sink, _ => fade(sink, 0.25) };
+        rrect(pm, x * s, y * s, w * s, h * s, (rad + 4.0) * s, fade(oc, see));
+        rrect(pm, (x + ow) * s, (y + ow) * s, (w - 2.0 * ow) * s, (h - 2.0 * ow) * s, (rad + 4.0 - ow).max(0.0) * s, bg);
+    } else { rrect(pm, x * s, y * s, w * s, h * s, (rad + 4.0) * s, fade(bg, see)); }
+    // (a tile with "Aa" in the accent, three lines beside it)
+    let rx = x + (w - 132.0) / 2.0;
+    let my = y + h / 2.0;
+    rrect(pm, rx * s, (my - 22.0) * s, 44.0 * s, 44.0 * s, (rad * 1.5).min(22.0) * s, acc);
+    let aw = p.width_k("Aa", 17.0 * s, 3) / s;
+    p.text_k(pm, "Aa", (rx + (44.0 - aw) / 2.0) * s, my * s, 17.0 * s, bg, 3);
+    let lx = rx + 52.0;
+    rrect(pm, lx * s, (my - 21.0) * s, 80.0 * s, 10.0 * s, rad.min(5.0) * s, panel);
+    rrect(pm, lx * s, (my - 5.0) * s, 56.0 * s, 10.0 * s, rad.min(5.0) * s, panel);
+    rrect(pm, lx * s, (my + 11.0) * s, 68.0 * s, 10.0 * s, rad.min(5.0) * s, fade(acc, 0.6));
+}
+
+/// one look on a card that comes apart: what a click on it picks ("aqua", "cyberpunk:yellow"), its
+/// short name, its style and its colours, whether it's the one in use
+struct Piece { pick: String, name: String, sty: Value, colours: Value, on: bool }
+/// a card of the gallery: its name, what it's like, whether it's in use, its looks (one: a plain
+/// card; more: they lie side by side with a slash between them, and a click takes them apart)
+struct StyleCard { id: String, name: String, desc: String, on: bool, pieces: Vec<Piece> }
+/// the gallery's cards: styles of one family (Frutiger and Aqua Aero) share one, and a style's sets
+/// of colours (Cyberpunk's) are its pieces. `cur`: the style in use, `set`: Cyberpunk's colours in use
+fn style_groups(list: &[Value], cur: &str, set: &str) -> Vec<StyleCard> {
+    let tx = |v: &Value| v.as_str().unwrap_or("").to_string();
+    list.iter().filter(|x| x["family"].is_null()).map(|x| {
+        let id = tx(&x["id"]);
+        let kin: Vec<&Value> = list.iter().filter(|k| k["family"].as_str() == Some(id.as_str())).collect();
+        let mut card = StyleCard { name: tx(&x["name"]), desc: tx(&x["desc"]), on: id == cur, pieces: Vec::new(), id: id.clone() };
+        if !kin.is_empty() {
+            card.name = tx(&x["familyName"]);
+            card.pieces = std::iter::once(x).chain(kin).map(|k| Piece { pick: tx(&k["id"]), name: tx(&k["short"]), sty: k.clone(), colours: k["colors"].clone(), on: k["id"].as_str() == Some(cur) }).collect();
+            card.on = card.pieces.iter().any(|k| k.on);
+            // (what's in use said under it: "Aqua", else what the two are)
+            card.desc = if card.on { list.iter().find(|k| k["id"].as_str() == Some(cur)).map_or(String::new(), |k| tx(&k["desc"])) } else { tx(&x["familyDesc"]) };
+        } else if let Some(sets) = x["schemes"].as_array() {
+            let used = sets.iter().position(|c| c["id"].as_str() == Some(set)).unwrap_or(0);
+            card.pieces = sets.iter().enumerate().map(|(k, c)| Piece { pick: format!("{id}:{}", tx(&c["id"])), name: tx(&c["name"]), sty: x.clone(), colours: c["colors"].clone(), on: card.on && k == used }).collect();
+            if card.on { card.desc = tx(&sets[used]["desc"]); }
+        }
+        card
+    }).collect()
+}
+/// where the slashes between a card's pieces stand: piece `i` of `n` in a box `w` × `h` as its four
+/// corners, `gap` between two pieces, the slashes leaning `lean` over their height
+fn piece_shape(i: usize, n: usize, w: f32, h: f32, gap: f32, lean: f32) -> [(f32, f32); 4] {
+    let at = |k: usize, side: f32| -> (f32, f32) {
+        if k == 0 { return (0.0, 0.0); }
+        if k == n { return (w, w); }
+        let b = w * k as f32 / n as f32 + side * gap / 2.0;
+        (b + lean / 2.0, b - lean / 2.0)
+    };
+    let (l, r) = (at(i, 1.0), at(i + 1, -1.0));
+    [(l.0, 0.0), (r.0, 0.0), (r.1, h), (l.1, h)]
+}
+/// one piece of a card that comes apart, drawn in its colours and cut to its shape: `k` how far
+/// apart they are (0: one picture with slashes over it … 1: each by itself with its name on it),
+/// `lift` how far this one's up (the pointer on it)
+#[allow(clippy::too_many_arguments)]
+fn style_piece(p: &mut Painter, pm: &mut PixmapMut, c: &Piece, i: usize, n: usize, (x, y, w, h): (f32, f32, f32, f32), r: f32, s: f32, k: f32, lift: f32) {
+    let (pw, ph) = ((w * s).ceil() as u32, (h * s).ceil() as u32);
+    let (Some(mut pic), Some(mut mask)) = (tiny_skia::Pixmap::new(pw.max(1), ph.max(1)), tiny_skia::Mask::new(pw.max(1), ph.max(1))) else { return };
+    let shape = piece_shape(i, n, w, h, 2.0 + 6.0 * k, h * 0.3).map(|q| (q.0 * s, q.1 * s));
+    // (each by itself has round corners of its own along the slashes too; together only the card's)
+    let Some(path) = soft_shape(&shape, [r, r, r, r].map(|v| v * s).iter().enumerate().map(|(q, v)| {
+        let outer = (i == 0 && (q == 0 || q == 3)) || (i + 1 == n && (q == 1 || q == 2));
+        if outer { *v } else { *v * k }
+    }).collect::<Vec<_>>().as_slice()) else { return };
+    mask.fill_path(&path, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::identity());
+    {
+        let pm = &mut pic.as_mut();
+        // (together: the one little window each would have, so it's one picture in two or three
+        // colours; apart: each its own, its name under its tile)
+        let slot = w / n as f32;
+        let mid = slot * (i as f32 + 0.5);
+        if k < 0.999 { style_window(p, pm, &c.sty, &c.colours, 0.0, 0.0, w, h, s, false); }
+        if k > 0.001 {
+            let Some(mut own) = tiny_skia::Pixmap::new(pw.max(1), ph.max(1)) else { return };
+            {
+                let o = &mut own.as_mut();
+                let bg = hexc(&c.colours["base"]).unwrap_or(p.colors.card());
+                rrect(o, 0.0, 0.0, w * s, h * s, 0.0, bg);
+                style_window(p, o, &c.sty, &c.colours, mid - slot / 2.0, h / 2.0 - 31.0, slot, 34.0, s, true);
+                let ink = hexc(&c.colours["text"]).unwrap_or(p.colors.text);
+                // (the piece leans: its middle lies further left down where its name is)
+                let room = (slot - 18.0).max(20.0) * s;
+                let nx = mid - 0.3 * 18.0;
+                let mut px = 12.0;
+                let name = crate::i18n::tr(&c.name).to_string();
+                while px > 8.5 && p.width_k(&name, px * s, 5) > room { px -= 0.5; }
+                let name = p.fit(&name, px * s, 5, room);
+                let tw = p.width_k(&name, px * s, 5);
+                p.text_k(o, &name, nx * s - tw / 2.0, (h / 2.0 + 18.0) * s, px * s, ink, 5);
+                if c.on { let acc = hexc(&c.colours["mauve"]).unwrap_or(p.colors.accent); rrect(o, (nx - 12.6) * s, (h / 2.0 + 30.0) * s, 18.0 * s, 3.0 * s, 1.5 * s, acc); }
+            }
+            pm.draw_pixmap(0, 0, own.as_ref(), &tiny_skia::PixmapPaint { opacity: k.min(1.0), ..Default::default() }, tiny_skia::Transform::identity(), None);
+        }
+        if let Some(edge) = hexc(&c.colours["mauve"]).map(|e| fade(e, k * (0.35 + 0.65 * lift.min(1.0)))) { crate::faces::stroke(pm, &path, edge, 2.5 * s); }
+    }
+    pic.as_mut().apply_mask(&mask);
+    crate::draw::blit_over(pm, &pic, (x * s).round() as i32, ((y - 3.0 * lift * k) * s).round() as i32, None);
+}
+/// a shape with straight sides, each corner rounded by its radius (px)
+fn soft_shape(pts: &[(f32, f32)], r: &[f32]) -> Option<tiny_skia::Path> {
+    let n = pts.len();
+    let mut pb = tiny_skia::PathBuilder::new();
+    for i in 0..n {
+        let (a, b, c) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let toward = |q: (f32, f32)| { let l = (q.0 - b.0).hypot(q.1 - b.1).max(0.01); let d = r[i].min(l / 2.0); (b.0 + (q.0 - b.0) / l * d, b.1 + (q.1 - b.1) / l * d) };
+        let (u, v) = (toward(a), toward(c));
+        if i == 0 { pb.move_to(u.0, u.1) } else { pb.line_to(u.0, u.1) }
+        pb.quad_to(b.0, b.1, v.0, v.1);
+    }
+    pb.close();
+    pb.finish()
+}
+
+thread_local! { /// the card taken apart (its style's id)
+    static APART: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) }; }
+/// `pick` (a style, or a style and its colours) is a piece of the card that's apart now
+pub fn is_piece(pick: &str) -> bool {
+    let Some(a) = APART.with(|a| a.borrow().clone()) else { return false };
+    let id = pick.split(':').next().unwrap_or(pick);
+    id == a || style_list().iter().any(|x| x["id"].as_str() == Some(id) && x["family"].as_str() == Some(a.as_str()))
+}
+/// a press on a card with several looks: it comes apart (or together again); a press anywhere else
+/// puts it together
+pub fn style_apart(id: Option<&str>) { APART.with(|a| { let mut a = a.borrow_mut(); *a = if a.as_deref() == id { None } else { id.map(String::from) }; }); }
+
+fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &mut Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
     let list = style_list();
     let cur = { let v = word(&st.v, "theme.style", "material"); if list.iter().any(|x| x["id"].as_str() == Some(v.as_str())) { v } else { "material".into() } };
-    let named = palette_name(&st.v) != "wallpaper";
+    let groups = style_groups(&list, &cur, &word(&st.v, "theme.cyber.colours", "hud"));
+    let open = APART.with(|a| a.borrow().clone());
     let cw = (w - 16.0) / 3.0;
     let mut pm = pm;
     let (_, high, highest, text, sub, accent) = tones(p);
     let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
-    // (Theme.m: the wallpaper's role, or its stand-in while a style's or a theme's colours are in use)
-    let role = |p: &Painter, name: &str, d: (u8, u8, u8)| if named { crate::draw::c(d.0, d.1, d.2, 255) } else { p.colors.m(name, d, 1.0) };
-    for (i, sty) in list.iter().enumerate() {
+    let on_ink = crate::draw::lerp(text, acc_box, 0.18);
+    for (i, card) in groups.iter().enumerate() {
         let (cx, cy) = (x + (i % 3) as f32 * (cw + 8.0), y + (i / 3) as f32 * 146.0);
-        let id = sty["id"].as_str().unwrap_or("");
-        let on = id == cur;
-        let hit = Hit::Set("theme.style", crate::prefs::intern(id));
+        let n = card.pieces.len();
+        let apart = n > 1 && open.as_deref() == Some(card.id.as_str());
+        let hit = if n > 1 { Hit::Set("style:apart", crate::prefs::intern(&card.id)) } else { Hit::Set("theme.style", crate::prefs::intern(&card.id)) };
         // (only the cards on the picture: a scroll showed a row or two of them, and drew all)
         if let Some(pm) = pm.as_deref_mut().filter(|pm| on_picture(pm, cy, 138.0, s)) {
             let hov = st.hover.as_ref() == Some(&hit);
-            Painter::pill(pm, cx * s, cy * s, cw * s, 138.0 * s, 16.0 * s, if on { acc_box } else if hov { highest } else { high });
-            let pc = &sty["colors"];
-            let oled = sty["oled"].as_bool() == Some(true);
-            let bg = if oled { crate::draw::c(0, 0, 0, 255) } else { hexc(&pc["base"]).unwrap_or_else(|| role(p, "surface", (0x16, 0x16, 0x1c))) };
-            let panel = if oled { crate::draw::c(0x14, 0x14, 0x14, 255) } else { hexc(&pc["surface0"]).unwrap_or_else(|| role(p, "surface_container_high", (0x26, 0x26, 0x2e))) };
-            let acc = hexc(&pc["mauve"]).unwrap_or_else(|| role(p, "primary", (0xb6, 0xc4, 0xff)));
-            let sink = hexc(&pc["text"]).unwrap_or_else(|| role(p, "on_surface", (0xe6, 0xe6, 0xee)));
-            let rad = if sty["square"].as_bool() == Some(true) { 0.0 } else { (6.0 * sty["radiusScale"].as_f64().unwrap_or(1.0) as f32).min(14.0) };
+            Painter::pill(pm, cx * s, cy * s, cw * s, 138.0 * s, 16.0 * s, if card.on { acc_box } else if hov { highest } else { high });
             // (in from the corners as far as their roundness needs, as the shell's StyleCard)
             // (as far as its corners as drawn need, Roundness and the style on them: the preview and
             // the words keep inside the curve, the preview shorter when the corners take more room)
@@ -2781,35 +3027,37 @@ fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
             let (bx, by, bw) = (cx + pad, cy + pad.max(10.0), cw - 2.0 * pad);
             let bh = (138.0 - 2.0 * pad - 40.0).clamp(48.0, 74.0);
             let (ny, dy) = (by + bh + 8.0 + 8.5, by + bh + 8.0 + 8.5 + 17.0);
-            let see = if sty["opaque"].as_bool() == Some(false) { 0.8 } else { 1.0 };
-            let hs = sty["hardShadow"].as_f64().unwrap_or(0.0) as f32;
-            if hs > 0.0 { rrect(pm, (bx + hs) * s, (by + hs) * s, bw * s, bh * s, (rad + 4.0) * s, fade(sink, see)); }
-            let ow = sty["outline"][0].as_f64().unwrap_or(0.0) as f32;
-            if ow > 0.0 {
-                let oc = match sty["outlineRole"].as_str().unwrap_or("") { "accent" | "accentSoft" => acc, "ink" | "text" => sink, _ => fade(sink, 0.25) };
-                rrect(pm, bx * s, by * s, bw * s, bh * s, (rad + 4.0) * s, fade(oc, see));
-                rrect(pm, (bx + ow) * s, (by + ow) * s, (bw - 2.0 * ow) * s, (bh - 2.0 * ow) * s, (rad + 4.0 - ow).max(0.0) * s, bg);
-            } else { rrect(pm, bx * s, by * s, bw * s, bh * s, (rad + 4.0) * s, fade(bg, see)); }
-            // (a tile with "Aa" in the accent, three lines beside it)
-            let rx = bx + (bw - 132.0) / 2.0;
-            let my = by + bh / 2.0;
-            rrect(pm, rx * s, (my - 22.0) * s, 44.0 * s, 44.0 * s, (rad * 1.5).min(22.0) * s, acc);
-            let aw = p.width_k("Aa", 17.0 * s, 3) / s;
-            p.text_k(pm, "Aa", (rx + (44.0 - aw) / 2.0) * s, my * s, 17.0 * s, bg, 3);
-            let lx = rx + 52.0;
-            rrect(pm, lx * s, (my - 21.0) * s, 80.0 * s, 10.0 * s, rad.min(5.0) * s, panel);
-            rrect(pm, lx * s, (my - 5.0) * s, 56.0 * s, 10.0 * s, rad.min(5.0) * s, panel);
-            rrect(pm, lx * s, (my + 11.0) * s, 68.0 * s, 10.0 * s, rad.min(5.0) * s, fade(acc, 0.6));
-            p.text_k(pm, sty["name"].as_str().unwrap_or(id), (cx + pad) * s, ny * s, 13.0 * s, text, 5);
-            let mut d = sty["desc"].as_str().unwrap_or("").to_string();
-            let room = (cw - 2.0 * pad) * s;
-            d = p.fit(&d, 10.0 * s, 0, room);
-            p.text_k(pm, &d, (cx + pad) * s, dy * s, 10.0 * s, sub, 0);
-            if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 18.0 + 9.0, ny + 0.5, 18.0, accent, s, true); }
+            let k = if n > 1 { st.motion.to(crate::draw::mid("style apart", i), apart as u8 as f32, 320.0, crate::draw::ENTER) } else { 0.0 };
+            let words = (1.0 - k * 2.5).max(0.0);
+            if words > 0.0 {
+                p.text_k(pm, &card.name, (cx + pad) * s, ny * s, 13.0 * s, fade(text, words), 5);
+                let room = (cw - 2.0 * pad) * s;
+                let d = p.fit(crate::i18n::tr(&card.desc), 10.0 * s, 0, room);
+                p.text_k(pm, &d, (cx + pad) * s, dy * s, 10.0 * s, fade(if card.on { on_ink } else { sub }, words), 0);
+                if card.on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 18.0 + 9.0, ny + 0.5, 18.0, fade(accent, words), s, true); }
+            }
+            if n > 1 {
+                // (apart: they take the whole card, its words gone)
+                let h = bh + (cy + 138.0 - pad.max(10.0) - by - bh) * k;
+                let r = if crate::draw::look().square || crate::draw::look().chamfer { 0.0 } else { crate::draw::theme_corner(h, 0.0).min(14.0) };
+                for (q, piece) in card.pieces.iter().enumerate() {
+                    let on = apart && st.hover.as_ref() == Some(&Hit::Set("theme.style", crate::prefs::intern(&piece.pick)));
+                    let lift = st.motion.to(crate::draw::mid("style piece", i * 8 + q), on as u8 as f32, 160.0, crate::draw::STANDARD);
+                    style_piece(p, pm, piece, q, n, (bx, by, bw, h), r, s, k, lift);
+                }
+            } else {
+                let sty = list.iter().find(|x| x["id"].as_str() == Some(card.id.as_str())).cloned().unwrap_or_default();
+                style_window(p, pm, &sty, &sty["colors"], bx, by, bw, bh, s, false);
+            }
+        }
+        if apart {
+            // (each piece picks its look: first, the card itself under them puts them together again)
+            let slot = cw / n as f32;
+            for (q, piece) in card.pieces.iter().enumerate() { hits.push((cx + slot * q as f32, cy, slot, 138.0, Hit::Set("theme.style", crate::prefs::intern(&piece.pick)))); }
         }
         hits.push((cx, cy, cw, 138.0, hit));
     }
-    list.len().div_ceil(3) as f32 * 146.0 - 8.0
+    groups.len().div_ceil(3) as f32 * 146.0 - 8.0
 }
 
 /// the colour themes, dark ones then light ones, each a little window in its colours (ThemeCard)
@@ -2990,10 +3238,10 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             return Some(104.0);
         }
         "menu:intro" => {
-            let t = if crate::settings::is_still(&st.v) { crate::i18n::tr("No animations is on (Speeds & windows), so nothing here moves. Your choices are kept for when it's off") } else if on(&st.v, "theme.animations", true) { "How fast a Monolith menu (the launcher, Settings, the control centre…) opens and closes. Everything else keeps the speed in Speeds & windows. Opening never takes less than 130 ms, closing 100 ms: shorter than that it stops looking like movement. Point at the preview to play it." } else { "Animations are off (Speeds & windows), so menus appear at once." };
+            let t = if crate::settings::is_still(&st.v) { crate::i18n::tr("Animations is off (Speeds & windows), so nothing here moves. Your choices are kept for when it's on") } else if on(&st.v, "theme.animations", true) { "How fast a Monolith menu (the launcher, Settings, the control centre…) opens and closes. Everything else keeps the speed in Speeds & windows. Opening never takes less than 130 ms, closing 100 ms: shorter than that it stops looking like movement. Point at the preview to play it." } else { "Animations are off (Speeds & windows), so menus appear at once." };
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
         }
-        "ws:intro" if crate::settings::is_still(&st.v) => return part(p, pm, &format!("text:{}", crate::i18n::tr("No animations is on (Speeds & windows), so nothing here moves. Your choices are kept for when it's off")), x, y, w, s, st, hits),
+        "ws:intro" if crate::settings::is_still(&st.v) => return part(p, pm, &format!("text:{}", crate::i18n::tr("Animations is off (Speeds & windows), so nothing here moves. Your choices are kept for when it's on")), x, y, w, s, st, hits),
         "ws:intro" => {
             let t = crate::i18n::trf("How workspaces move when you switch between them. Point at the preview to play it.{} The effects (Ripples, Frost, Pencil, Phosphor line, Fold, Dust, Shutter, Sheen, Glitch) slide the workspaces up and down with light over them going the same way; any of them goes with any style.", &[&(if crate::hypr::here() || std::env::var_os("NIRI_SOCKET").is_none() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." })]);
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
@@ -3008,6 +3256,21 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             if let Some(pm) = pm.as_deref_mut() {
                 let t = p.fit(&crate::i18n::tr("Installed or removed an app? Refresh the lists"), 12.0 * s, 0, (w - bw - 24.0).max(40.0) * s);
                 p.text_k(pm, &t, (x + 6.0) * s, mid * s, 12.0 * s, sub, 0);
+            }
+            // (its arrows turn while the lists are read)
+            let (turn, on) = crate::prefs::defapps_turn();
+            if on {
+                st.motion.moving = true;
+                let (_, _, highest, text, _, _) = tones(p);
+                if let Some(pm) = pm.as_deref_mut() {
+                    crate::prefs::button(p, pm, x + w - bw, mid, bw, "", "", highest, text, 0.0, 0.0, s);
+                    let tw = p.width_k("Refresh", 13.0 * s, 5) / s;
+                    let tx = x + w - bw + (bw - tw - 24.0) / 2.0;
+                    crate::prefs::glyph_turn(p, pm, "refresh", tx + 9.0, mid, 18.0, text, s, false, turn, 1.0);
+                    p.text_k(pm, "Refresh", (tx + 24.0) * s, mid * s, 13.0 * s, text, 5);
+                }
+                hits.push((x + w - bw, mid - 20.0, bw, 40.0, hit));
+                return Some(48.0);
             }
             press(p, pm.as_deref_mut(), x + w - bw, mid, "Refresh", "refresh", false, hit, st, hits, s);
             return Some(48.0);
@@ -3160,6 +3423,19 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             return Some(h + 14.0);
         }
         // the background picked, as the login screen has it (the pictures login_sync.py makes)
+        "term:stage" => {
+            if let Some(pm) = pm {
+                let shown = crate::wall::still_of(&word(&st.v, "wallpaper.path", ""));
+                let wall = picture(&shown, (w * s).round() as u32, (crate::term::STAGE * s).round() as u32);
+                crate::term::stage(p, pm, x, y, w, s, &st.v, wall);
+            }
+            return Some(crate::term::STAGE);
+        }
+        "term:says" => return part(p, pm, &format!("text:{}", crate::term::says(&st.v)), x, y, w, s, st, hits),
+        "login:designs" => {
+            if !crate::prefs::login_theme(&st.v) { return Some(0.0); }
+            return Some(crate::loginart::gallery(p, pm, x, y, w, s, st, hits));
+        }
         "login:stage" => {
             if !crate::prefs::login_theme(&st.v) { return Some(0.0); }
             let look = word(&st.v, "login.background", "wallpaper");
@@ -3180,11 +3456,17 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     let (x0, y0) = ((x * s).round(), ((y + 4.0) * s).round());
                     match c.as_ref().and_then(|k| k.3.as_ref()) {
                         Some(pic) => {
-                            blit_round(pm, pic, x0, y0, 12.0 * s);
+                            // (the picture, its shade and the login screen sketched on it: made once
+                            // for what's set and laid from then on. They were made again on every
+                            // frame of the page, with the six designs below: 15 to 23 ms each)
+                            let lv = st.v["login"].clone();
+                            let key = format!("stage {} {stamp:?} {pw}x{ph} {lv} {}", file.display(), crate::loginart::looks(p, &st.v));
+                            crate::loginart::kept(pm, key, x0 as i32, y0 as i32, pw, ph, |q| {
+                            blit_round(q, pic, 0.0, 0.0, 12.0 * s);
                             // (the login screen sketched on it as it's set: the shade, the clock, the
                             // date and your line, the password box where it sits, the corners)
                             let (_, _, _, _, _, accent) = tones(p);
-                            let lv = &st.v["login"];
+                            
                             let (fw, fh) = (pw as f32, ph as f32);
                             let k = fw / 1920.0;
                             let dim = lv["dim"].as_f64().unwrap_or(50.0).clamp(0.0, 100.0) as f32 / 50.0;
@@ -3201,46 +3483,13 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                                     let (t0, t1) = ((i as f32 * band).round(), ((i + 1) as f32 * band).round());
                                     if let Some(rc) = tiny_skia::Rect::from_xywh(0.0, t0, fw, t1 - t0) { shade.fill_rect(rc, &sk, tiny_skia::Transform::identity(), None); }
                                 }
-                                blit_round(pm, &shade, x0, y0, 12.0 * s);
+                                blit_round(q, &shade, 0.0, 0.0, 12.0 * s);
                             }
-                            let white = tiny_skia::Color::from_rgba8(255, 255, 255, 240);
-                            let soft = tiny_skia::Color::from_rgba8(225, 225, 230, 200);
                             let acc = lv["accent"].as_str().and_then(|h| { let h = h.trim().trim_start_matches('#'); (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten() })
                                 .map_or(accent, |c| tiny_skia::Color::from_rgba8((c & 0xff) as u8, (c >> 8 & 0xff) as u8, (c >> 16) as u8, 255));
-                            let along = |w: f32| match lv["layout"].as_str().unwrap_or("center") { "left" => fw * 0.27 - w / 2.0, "right" => fw * 0.73 - w / 2.0, _ => (fw - w) / 2.0 };
-                            // (the clock, the date and your line, stacked round the 36 % line)
-                            let clock = lv["clock"].as_str().unwrap_or("big");
-                            let cpx = if clock == "small" { 76.0 } else { 132.0 } * k;
-                            let mut lines: Vec<(String, f32, tiny_skia::Color, u8)> = Vec::new();
-                            if clock != "off" { lines.push(("12:00".into(), cpx, white, 5)); }
-                            if lv["date"].as_bool() != Some(false) { lines.push(("Wednesday 16 December".into(), (22.0 * k).max(7.0 * s), soft, 0)); }
-                            let g = lv["greeting"].as_str().unwrap_or("").trim().to_string();
-                            if !g.is_empty() { lines.push((g, (18.0 * k).max(7.0 * s), white, 0)); }
-                            let total: f32 = lines.iter().map(|l| l.1 * 1.15).sum();
-                            let mut ly = y0 + fh * 0.36 - total / 2.0;
-                            for (t, px, col, wt) in &lines {
-                                let t = p.fit(t, *px, *wt, fw * 0.6);
-                                let tw = p.width_k(&t, *px, *wt);
-                                ly += px * 1.15;
-                                p.text_k(pm, &t, x0 + along(tw), ly - px * 0.3, *px, *col, *wt);
-                            }
-                            // (the password box: its corners as picked, your picture in it or not)
-                            let (bw, bh) = ((420.0 * k).max(60.0 * s), (64.0 * k).max(12.0 * s));
-                            let rad = match lv["shape"].as_str().unwrap_or("pill") { "square" => 6.0 * k, "rounded" => (18.0 * k).min(bh / 2.0), _ => bh / 2.0 };
-                            let (bx, by) = (x0 + along(bw), y0 + fh * 0.62 - bh / 2.0);
-                            Painter::pill(pm, bx, by, bw, bh, rad, fade(tiny_skia::Color::from_rgba8(30, 30, 34, 255), 0.82));
-                            let d = bh * 0.69;
-                            let mut tx = bx + bh * 0.25;
-                            if lv["face"].as_bool() != Some(false) { Painter::pill(pm, bx + bh * 0.16, by + (bh - d) / 2.0, d, d, d / 2.0, acc); tx = bx + bh * 0.16 + d + bh * 0.25; }
-                            let dot = (bh * 0.16).max(2.0);
-                            for i in 0..5 { Painter::pill(pm, tx + i as f32 * dot * 1.7, by + (bh - dot) / 2.0, dot, dot, dot / 2.0, soft); }
-                            let gr = if lv["shape"].as_str().unwrap_or("pill") == "pill" { d / 2.0 } else { rad * 0.7 };
-                            Painter::pill(pm, bx + bw - bh * 0.16 - d, by + (bh - d) / 2.0, d, d, gr, acc);
-                            // (the corners: the session bottom left, the power buttons bottom right)
-                            let cs = (44.0 * k).max(8.0 * s);
-                            let m = 28.0 * k;
-                            if lv["session"].as_bool() != Some(false) { Painter::pill(pm, x0 + m, y0 + fh - m - cs, cs * 3.2, cs, cs / 2.0, fade(tiny_skia::Color::from_rgba8(30, 30, 34, 255), 0.6)); }
-                            if lv["power"].as_bool() != Some(false) { for i in 0..3 { let ic = cs * 0.42; Painter::pill(pm, x0 + fw - m - cs / 2.0 - ic / 2.0 - i as f32 * (cs + 6.0 * k), y0 + fh - m - cs / 2.0 - ic / 2.0, ic, ic, ic / 2.0, soft); } }
+                            let design = lv["design"].as_str().unwrap_or("plain").to_string();
+                            crate::loginart::sketch(p, q, 0.0, 0.0, fw, fh, &lv, &design, acc, s);
+                            });
                         }
                         None => {
                             let sub = tones(p).4;
@@ -3300,7 +3549,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 if let Some(tmp) = kept.as_ref().and_then(|k| k.0.clone()) { blit_round(pm, &tmp, (bx * s).round(), (by * s).round(), 18.0 * s); }
                 else if let Some(mut tmp) = tiny_skia::Pixmap::new(tw.max(1), th.max(1)) {
                     tmp.fill(container);
-                    if let Some(pic) = picture(&wall, tw.max(1), th.max(1)) { tmp.draw_pixmap(0, 0, tiny_skia::Pixmap::as_ref(&pic), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+                    if let Some(pic) = picture(&wall, tw.max(1), th.max(1)) { crate::draw::blit_over(&mut tmp.as_mut(), &pic, 0, 0, None); }
                     let mut t = tmp.as_mut();
                     let bottom = spec.bottom;
                     let margin = spec.margin as f32;
@@ -3321,14 +3570,14 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     if dock_on && !bottom {
                         let dw = 7.0 * 8.0 + 6.0 * 3.0 + 8.0;
                         let dy = bh - 4.0 - num(&st.v, "dock.margin", 12.0) as f32 * k - 14.0;
-                        crate::prefs::boxed(&mut t, (bw - dw) / 2.0, dy, dw, 14.0, 7.0, fade(p.colors.card(), (num(&st.v, "dock.opacity", 1.0) as f32).max(0.35)), 1.0, fade(text, 0.1), s);
+                        crate::prefs::boxed(&mut t, (bw - dw) / 2.0, dy, dw, 14.0, 7.0, fade(crate::dock::own_colour(&st.v["dock"]).map_or(p.colors.card(), |c| crate::draw::c(c.0, c.1, c.2, 255)), (num(&st.v, "dock.opacity", 1.0) as f32).max(0.35)), 1.0, fade(text, 0.1), s);
                         for i in 0..7 { rrect(&mut t, ((bw - dw) / 2.0 + 4.0 + i as f32 * 11.0) * s, (dy + 3.0) * s, 8.0 * s, 8.0 * s, 4.0 * s, fade(if i == 2 { accent } else { text }, if i == 2 { 0.9 } else { 0.35 })); }
                     }
                     // (the bar itself, as small as the screen is)
                     if let Some(bar) = bar_picture(p, &st.v, sw as f64, s * k) {
                         let bxp = ((tw as f32 - bar.width() as f32) / 2.0).round() as i32;
                         let byp = if bottom { (th as f32 - (ih + margin) * k * s).round() as i32 } else { (margin * k * s).round() as i32 };
-                        t.draw_pixmap(bxp, byp, bar.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                        crate::draw::blit_over(&mut t, &bar, bxp, byp, None);
                     }
                     let show = word(&st.v, "bar.show", "always");
                     if show != "always" {
@@ -3352,7 +3601,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     tmp.fill(high);
                     // (the wallpaper as wide as the strip: its top, or its bottom under a bar at the bottom)
                     let full_h = ((cw * sh / sw) * s).round() as u32;
-                    if let Some(pic) = picture(&wall, tw.max(1), full_h.max(1)) { tmp.draw_pixmap(0, if spec.bottom { th as i32 - full_h as i32 } else { 0 }, tiny_skia::Pixmap::as_ref(&pic), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+                    if let Some(pic) = picture(&wall, tw.max(1), full_h.max(1)) { crate::draw::blit_over(&mut tmp.as_mut(), &pic, 0, if spec.bottom { th as i32 - full_h as i32 } else { 0 }, None); }
                     let mut t = tmp.as_mut();
                     if let Some(bar) = bar_picture(p, &st.v, sw as f64, s) {
                         let fit = if bar.width() as f32 > (cw - 16.0) * s { (cw - 16.0) * s / bar.width() as f32 } else { 1.0 };
@@ -3395,9 +3644,13 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         k if k.starts_with("mini:card:") => { let i: usize = k[10..].parse().unwrap_or(0); return Some(mini_card(p, pm, i, x, y, w, s, st, hits)); }
         "mini:screens" => return Some(mini_screens(p, pm, x, y, w, s, st, hits)),
         "snd:packs" => return Some(sound_packs(p, pm, x, y, w, s, st, hits)),
+        "mic:check" => return Some(crate::miccheck::card(p, pm, x, y, w, s, st, hits)),
+        "winapp:found" => return Some(crate::winalpha::found(p, pm, x, y, w, s, st, hits)),
+        k if k.starts_with("appicon:") => return Some(crate::appicons::part(k, p, pm, x, y, w, s, st, hits)),
         "su:list" => return Some(startup_list(p, pm, x, y, w, s, st, hits)),
         "bind:apps" => return Some(crate::keyspage::add_list(p, pm, x, y, w, s, st, hits)),
         "apps:list" => return Some(apps_list(p, pm, x, y, w, s, st, hits)),
+        "clips:new" => return Some(crate::clipseen::cards(p, pm, x, y, w, s, st, hits)),
         "ff:cards" => return Some(ff_cards(p, pm, x, y, w, s, st, hits)),
         "edit:whole" => return Some(if EDITING.load(std::sync::atomic::Ordering::Relaxed) { edit_whole(p, pm, x, y, w, s, st, hits) } else { 0.0 }),
         "edit:shell" => return Some(if EDITING.load(std::sync::atomic::Ordering::Relaxed) { edit_colours(p, pm, false, x, y, w, s, st, hits) } else { 0.0 }),
@@ -3594,9 +3847,9 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     Some(out)
                 });
                 if let Some(pic) = kept {
-                    pm.draw_pixmap((x * s).round() as i32, (y * s).round() as i32, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                    crate::draw::blit_over(pm, &pic.as_ref(), (x * s).round() as i32, (y * s).round() as i32, None);
                 }
-                let name = path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("No wallpaper").to_string();
+                let name = crate::wengine::title_of(std::path::Path::new(&path)).unwrap_or_else(|| path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("No wallpaper").to_string());
                 let live = crate::wall::is_live(&path);
                 let mut label = format!("{}{name}", if live { "Live · " } else { "" });
                 let room = (w - 44.0) * s;
@@ -3609,6 +3862,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             return Some(h);
         }
         "phone:card" => return Some(crate::phone::card(p, pm, x, y, w, s, st, hits)),
+        "launcher:looks" => return Some(crate::riel::cards(p, pm, x, y, w, s, st, hits)),
         "look:styles" => return Some(style_cards(p, pm, x, y, w, s, st, hits)),
         "look:themes" => return Some(theme_cards_all(p, pm, x, y, w, s, st, hits)),
         "look:icons" => return Some(theme_cards(p, pm, false, x, y, w, s, st, hits)),
@@ -3654,7 +3908,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
                 let lp = (80.0 * s).round() as u32;
                 if let Some(pic) = logo_pic(if vessel { "vessel" } else { "strata" }, lp) {
-                    pm.draw_pixmap(((x + pad) * s).round() as i32, ((y + pad) * s).round() as i32, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                    crate::draw::blit_over(pm, &pic.as_ref(), ((x + pad) * s).round() as i32, ((y + pad) * s).round() as i32, None);
                 }
                 let tx = x + pad + 96.0;
                 p.text_k(pm, if vessel { "Vessel" } else { "Strata" }, tx * s, (y + pad + 12.0) * s, 20.0 * s, text, 5);
@@ -3678,6 +3932,54 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             }
             return Some(total);
         }
+        // Extras → Packs: Microsoft's fonts (#99): which there are, and the buttons that put them in
+        // or take them out (`monolith fonts …`, in a terminal: it asks about their licence)
+        "extras:fonts" => {
+            extras_look(false);
+            let have = extras_now().fonts;
+            let [core, free, yours] = have.unwrap_or([0; 3]);
+            let on = core + free + yours > 0;
+            let pad = 22.0;
+            let (container, _, highest, text, sub, accent) = tones(p);
+            let tx = pad + 64.0;
+            let room = w - tx - pad;
+            let about = wrap(p, &crate::i18n::tr("For documents and web pages made with Office or Windows: they show as they were written, with the same lines and pages. They go in your account only, so nothing needs your password."), 12.5 * s, room * s);
+            // (what each group is, its fonts, and whether they're here)
+            let groups: [(&str, &str, bool); 3] = [
+                ("From Microsoft", "Andale Mono, Arial, Arial Black, Comic Sans MS, Courier New, Georgia, Impact, Times New Roman, Trebuchet MS, Verdana, Webdings", core > 0),
+                ("Free fonts of the same width", "Carlito for Calibri, Caladea for Cambria, Selawik for Segoe UI", free > 0),
+                ("Only from a Windows of yours", "Calibri, Cambria, Candara, Consolas, Constantia, Corbel, Segoe UI, Tahoma, Lucida Sans, Lucida Console, Microsoft Sans Serif", yours > 0),
+            ];
+            let lists: Vec<Vec<String>> = groups.iter().map(|g| wrap(p, g.1, 12.0 * s, (w - 2.0 * pad - 34.0) * s)).collect();
+            let note = wrap(p, &crate::i18n::tr("Install asks you to agree to Microsoft's licence first. Microsoft doesn't let anyone else hand out the last group: when there's a Windows on this computer, Install offers to copy them from it. For a folder of your own, type this in a terminal: monolith fonts from FOLDER"), 11.5 * s, (w - 2.0 * pad) * s);
+            let head_h = (24.0 + 20.0 + about.len() as f32 * 18.0).max(52.0);
+            let list_h: f32 = lists.iter().map(|l| 22.0 + l.len() as f32 * 17.0 + 12.0).sum();
+            let total = pad + head_h + 14.0 + list_h + 6.0 + 40.0 + 14.0 + note.len() as f32 * 16.0 + pad - 4.0;
+            let mut pm = pm;
+            if let Some(pm) = pm.as_deref_mut() {
+                let (ow, oc) = crate::draw::outline(text, accent);
+                crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
+                Painter::pill(pm, (x + pad) * s, (y + pad) * s, 48.0 * s, 48.0 * s, 16.0 * s, highest);
+                crate::cc::glyph_f(p, pm, "text_fields", x + pad + 24.0, y + pad + 24.0, 26.0, accent, s, false);
+                p.text_k(pm, "Microsoft fonts", (x + tx) * s, (y + pad + 10.0) * s, 18.0 * s, text, 5);
+                let state = match have { None => "Looking…", Some(_) if on => "Installed", Some(_) => "Not installed" };
+                p.text_k(pm, state, (x + tx) * s, (y + pad + 31.0) * s, 12.0 * s, if on { accent } else { sub }, 0);
+                for (i, l) in about.iter().enumerate() { p.text_k(pm, l, (x + tx) * s, (y + pad + 53.0 + i as f32 * 18.0) * s, 12.5 * s, text, 0); }
+                let mut gy = y + pad + head_h + 14.0;
+                for (g, l) in groups.iter().zip(&lists) {
+                    crate::cc::glyph_f(p, pm, if g.2 { "check_circle" } else { "radio_button_unchecked" }, x + pad + 11.0, gy + 9.0, 19.0, if g.2 { accent } else { sub }, s, g.2);
+                    p.text_k(pm, g.0, (x + pad + 34.0) * s, (gy + 9.0) * s, 13.0 * s, text, 5);
+                    for (i, t) in l.iter().enumerate() { p.text_k(pm, t, (x + pad + 34.0) * s, (gy + 30.0 + i as f32 * 17.0) * s, 12.0 * s, sub, 0); }
+                    gy += 22.0 + l.len() as f32 * 17.0 + 12.0;
+                }
+                for (i, l) in note.iter().enumerate() { p.text_k(pm, l, (x + pad) * s, (y + total - pad + 4.0 - (note.len() - i) as f32 * 16.0 + 8.0) * s, 11.5 * s, sub, 0); }
+            }
+            let mid = y + pad + head_h + 14.0 + list_h + 6.0 + 20.0;
+            let bx = x + pad;
+            let used = press(p, pm.as_deref_mut(), bx, mid, if on { "Install again" } else { "Install fonts" }, "download", !on, Hit::Set("extras:do", "fonts-install"), st, hits, s);
+            if on { press(p, pm.as_deref_mut(), bx + used + 8.0, mid, "Remove", "delete", false, Hit::Set("extras:do", "fonts-remove"), st, hits, s); }
+            return Some(total);
+        }
         // Extras → Other desktops: each desktop with its logo and whether Monolith is on it; the
         // button starts `monolith new wm` (sets Monolith up there, settings carried, installs it)
         "extras:wms" => {
@@ -3686,7 +3988,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let pad = 22.0;
             let (container, _, highest, text, sub, accent) = tones(p);
             let packaged = crate::helper::packaged();
-            let intro = crate::i18n::tr(if packaged { "Monolith is part of this system's configuration here (NixOS): its desktops are set there, in programs.monolith." } else { "Monolith on your other window managers: set up there the way the installer would (its config backed up first, Monolith started at login, its keys), with your settings brought along: screens, keyboard, mouse, touchpad, cursor, gaps and borders. Desktops you don't have yet can be installed from it too." });
+            let intro = crate::i18n::tr(if packaged { "Monolith is part of this system's configuration here (NixOS): its desktops are set there, in programs.monolith." } else { "Your window managers. Click one to switch to it: your windows close, it starts right here without logging out, and your apps open again. Monolith is the same on all of them." });
             let lines = wrap(p, &intro, 12.5 * s, (w - 2.0 * pad) * s);
             let here = wm_key();
             let list: Vec<(String, String)> = e.wms.clone().unwrap_or_default();
@@ -3710,10 +4012,11 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 }
                 for (i, (k, st_)) in list.iter().enumerate() {
                     let (cx, cy) = (x + pad + (i % cols) as f32 * (tw + 10.0), gy + (i / cols) as f32 * (th + 10.0));
-                    Painter::pill(pm, cx * s, cy * s, tw * s, th * s, 14.0 * s, fade(highest, 0.7));
+                    let lit_up = k != here && st.hover.as_ref() == Some(&Hit::Set("wm:switch", crate::prefs::intern(k)));
+                    Painter::pill(pm, cx * s, cy * s, tw * s, th * s, 14.0 * s, if lit_up { highest } else { fade(highest, 0.7) });
                     let lp = (34.0 * s).round() as u32;
                     if let Some(pic) = logo_pic(k, lp) {
-                        pm.draw_pixmap(((cx + 14.0) * s).round() as i32, ((cy + th / 2.0) * s - lp as f32 / 2.0).round() as i32, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                        crate::draw::blit_over(pm, &pic.as_ref(), ((cx + 14.0) * s).round() as i32, ((cy + th / 2.0) * s - lp as f32 / 2.0).round() as i32, None);
                     }
                     let nx = cx + 60.0;
                     let fit_w = (tw - 70.0).max(20.0) * s;
@@ -3721,13 +4024,20 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     p.text_k(pm, &name, nx * s, (cy + 22.0) * s, 14.0 * s, text, 5);
                     let (label, lit) = match st_.as_str() {
                         _ if k == here => (crate::i18n::tr("You're on it now"), true),
-                        "set up" => (crate::i18n::tr("Monolith is on it"), true),
+                        "set up" => (crate::i18n::tr("Click to switch to it"), true),
                         "new" => (crate::i18n::tr("Installed, without Monolith"), false),
                         _ => (crate::i18n::tr("Not installed: can be added"), false),
                     };
                     let label = p.fit(&label, 11.5 * s, 0, fit_w);
                     p.text_k(pm, &label, nx * s, (cy + 42.0) * s, 11.5 * s, if lit { accent } else { sub }, 0);
                 }
+            }
+            // (a click on one goes there: asked first)
+            for (i, (k, st_)) in list.iter().enumerate() {
+                // (NixOS: only what its configuration has set up)
+                if k == here || (packaged && st_ != "set up") { continue; }
+                let (cx, cy) = (x + pad + (i % cols) as f32 * (tw + 10.0), y + pad + lines.len() as f32 * 18.0 + 14.0 + (i / cols) as f32 * (th + 10.0));
+                hits.push((cx, cy, tw, th, Hit::Set("wm:switch", crate::prefs::intern(k))));
             }
             if !packaged {
                 let mid = y + total - pad - 20.0;
@@ -3737,6 +4047,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         }
         // General → Information: Monolith's wordmark and version, then this computer: its distro
         // (logo and name, the kernel under it) and its specs, line by line
+        k if k.starts_with("health:") => return crate::heal::card(p, k, x, y, w, pm, st, hits, s),
         "about:pc" => {
             about_open();
             let a = about_now();
@@ -3783,7 +4094,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                         Some(k) => {
                             let lp = (38.0 * s).round() as u32;
                             if let Some(pic) = logo_pic(k, lp) {
-                                pm.draw_pixmap(((bx + 3.0) * s).round() as i32, ((byy + band_one(side, band) / 2.0) * s - lp as f32 / 2.0).round() as i32, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                                crate::draw::blit_over(pm, &pic.as_ref(), ((bx + 3.0) * s).round() as i32, ((byy + band_one(side, band) / 2.0) * s - lp as f32 / 2.0).round() as i32, None);
                             }
                         }
                         None => {
@@ -4171,7 +4482,7 @@ pub fn power_mark(p: &mut Painter, pm: &mut PixmapMut, key: &str, cx: f32, cy: f
         let px = size.round().max(4.0) as u32;
         if let Some(pic) = logo_pic(k, px) {
             let pic = if own { pic } else { tinted(k, &pic, col) };
-            pm.draw_pixmap((cx - px as f32 / 2.0).round() as i32, (cy - px as f32 / 2.0).round() as i32, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            crate::draw::blit_over(pm, &pic.as_ref(), (cx - px as f32 / 2.0).round() as i32, (cy - px as f32 / 2.0).round() as i32, None);
             return;
         }
     }
@@ -4314,5 +4625,32 @@ mod bind_pick_tests {
         assert_eq!(bind_pick_in("", &a), None);
         // (a whole name with a space in it is still that app)
         assert_eq!(bind_pick_in("visual studio code", &a).as_deref(), Some("code"));
+    }
+}
+
+#[cfg(test)]
+mod style_card_tests {
+    // (every style and every set of colours can be picked, each once; the ones of a family share a card)
+    #[test]
+    fn every_look_has_its_place() {
+        let list = crate::makepal::styles(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shell"));
+        assert!(list.len() > 10);
+        for (cur, set) in [("material", "hud"), ("aqua", "hud"), ("cyberpunk", "yellow")] {
+            let cards = super::style_groups(&list, cur, set);
+            assert_eq!(cards.iter().filter(|c| c.on).count(), 1, "{cur}");
+            assert_eq!(cards.iter().flat_map(|c| &c.pieces).filter(|p| p.on).count(), (cur != "material") as usize, "{cur}");
+            let mut picks: Vec<String> = cards.iter().flat_map(|c| if c.pieces.is_empty() { vec![c.id.clone()] } else { c.pieces.iter().map(|p| p.pick.split(':').next().unwrap().to_string()).collect() }).collect();
+            picks.dedup();
+            assert_eq!(picks.len(), list.len());
+            assert!(cards.iter().all(|c| !c.name.is_empty() && !c.desc.is_empty() && c.pieces.iter().all(|p| !p.name.is_empty() && p.colours["base"].is_string())));
+        }
+    }
+    // (the slashed pieces fill the card, side by side, none over another)
+    #[test]
+    fn pieces_lie_side_by_side() {
+        for n in [2, 3] { for i in 0..n - 1 {
+            let (a, b) = (super::piece_shape(i, n, 240.0, 80.0, 6.0, 24.0), super::piece_shape(i + 1, n, 240.0, 80.0, 6.0, 24.0));
+            assert!((b[0].0 - a[1].0 - 6.0).abs() < 0.01 && (b[3].0 - a[2].0 - 6.0).abs() < 0.01);
+        } }
     }
 }

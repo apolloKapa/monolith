@@ -230,7 +230,7 @@ impl Editor {
         let Some(c) = self.crop else { return Some(doc) };
         let (w, h) = ((c[2].round() as u32).clamp(1, doc.width()), (c[3].round() as u32).clamp(1, doc.height()));
         let mut out = Pixmap::new(w, h)?;
-        out.draw_pixmap(-(c[0].round() as i32), -(c[1].round() as i32), doc.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        crate::draw::blit_over(&mut out.as_mut(), &doc, -(c[0].round() as i32), -(c[1].round() as i32), None);
         Some(out)
     }
 

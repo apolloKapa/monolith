@@ -113,6 +113,15 @@ pub fn rests(notes: &[Note], hs: &[f32], pressed: Option<u32>) -> Vec<(i32, i32,
     }
     out
 }
+/// the notifications whose app gave the time they stay itself
+static TIMED: std::sync::Mutex<std::collections::BTreeSet<u32>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// its popup's time is over: whether its app is to go on waiting for an answer, as its buttons are
+/// in the bell's list still. (It was told "closed" then: the buttons there did nothing, a theme's
+/// "Go back" and an update's too)
+pub fn waits_on(list: &[Note], id: u32) -> bool {
+    let timed = TIMED.lock().is_ok_and(|mut t| { while t.len() > 500 { t.pop_first(); } t.contains(&id) });
+    !timed && list.iter().any(|n| n.id == id && !n.actions.is_empty())
+}
 pub fn leaving(id: u32) -> bool { MOTION.with(|m| m.borrow().0.get(&id).is_some_and(|x| x.gone.is_some())) }
 /// the dismissed cards that have slid off by now (to let go of); a card never drawn goes at once
 pub fn gone(notes: &[Note]) -> Vec<u32> {
@@ -179,6 +188,12 @@ fn style_motion(fx: &str, t: f32, away: f32, x: f32, y: f32, w: f32, h: f32, s: 
             let z = (0.9 + 0.1 * crate::draw::out_back(t, 1.4)) * (1.0 - 0.15 * out);
             (about(0.5, 0.5, z, z, deg, 0.0, 0.0), (t * 3.0).clamp(0.0, 1.0) * (1.0 - out))
         }
+        // Manga: slams onto the page, big and askew, and sits there at once; going, it's torn off
+        "manga" => {
+            let u = 1.0 - (1.0 - (t * 1.6).min(1.0)).powi(4);
+            let z = 1.0 + 0.16 * amp.max(0.3) * (1.0 - u) + 0.012 * (t * 5.0 * PI).sin() * (1.0 - t);
+            (about(0.5, 0.5, z, z, -3.5 * amp * (1.0 - u) + 5.0 * out, side * out * 26.0, out * 10.0), (t * 6.0).clamp(0.0, 1.0) * (1.0 - out))
+        }
         // Cyberpunk: glitches into place, jumping sideways and flickering; the same going
         "cyber" => {
             let k = if away > 0.0 { away } else { (1.0 - t / 0.5).max(0.0) };
@@ -236,9 +251,51 @@ pub struct Note {
     /// when it goes by itself (None: stays until closed)
     pub expires: Option<Instant>,
     pub born: Instant,
+    /// when it came, by the clock (Instant stands still while the PC sleeps)
+    pub at: std::time::SystemTime,
+    /// the pointer rests on its popup since then: its time stands still
+    pub paused: Option<Instant>,
+}
+
+/// how long ago, in a word: "now", "2 min", "1 h", "3 d"
+pub fn ago(at: std::time::SystemTime) -> String {
+    let m = at.elapsed().map_or(0, |d| d.as_secs()) / 60;
+    if m < 1 { crate::i18n::tr("now").into() } else if m < 60 { crate::i18n::trf("{} min", &[&m]) } else if m < 1440 { crate::i18n::trf("{} h", &[&(m / 60)]) } else { crate::i18n::trf("{} d", &[&(m / 1440)]) }
+}
+
+/// the apps whose notifications don't pop up (Notifications → Silenced apps), and the ones that
+/// have sent any since the shell started (to pick from there)
+pub fn silenced(app: &str) -> bool { crate::settings::get("notifications.muted").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(app))) }
+static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub fn seen(app: &str) { if let Ok(mut s) = SEEN.lock() { if !app.is_empty() && !s.iter().any(|x| x == app) && s.len() < 60 { s.push(app.to_string()); } } }
+/// the ones to pick from: those, and the ones silenced already
+pub fn apps() -> Vec<String> {
+    let mut v = SEEN.lock().map(|s| s.clone()).unwrap_or_default();
+    for a in crate::settings::get("notifications.muted").as_array().into_iter().flatten().filter_map(|x| x.as_str()) { if !v.iter().any(|x| x == a) { v.push(a.into()); } }
+    v.sort_by_key(|a| a.to_lowercase());
+    v
+}
+pub fn silence(app: &str, on: bool) {
+    let mut l: Vec<String> = crate::settings::get("notifications.muted").as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).filter(|x| x != app).collect();
+    if on { l.push(app.into()); }
+    crate::settings::write("notifications.muted", l.into());
 }
 
 impl Note {
+    /// how much of its time is left (1 … 0); None: it stays until closed
+    pub fn left(&self) -> Option<f32> {
+        let e = self.expires?;
+        let all = e.saturating_duration_since(self.born).as_secs_f32();
+        (all > 0.0).then(|| (e.saturating_duration_since(self.paused.unwrap_or_else(Instant::now)).as_secs_f32() / all).clamp(0.0, 1.0))
+    }
+    /// the pointer on its popup, or gone again: its time stands still meanwhile
+    pub fn pause(&mut self, on: bool) {
+        match (on, self.paused) {
+            (true, None) => self.paused = Some(Instant::now()),
+            (false, Some(t)) => { self.expires = self.expires.map(|e| e + t.elapsed()); self.born += t.elapsed(); self.paused = None; }
+            _ => {}
+        }
+    }
     /// the card while you're presenting (Notifications → Presenting): which app, nothing it says,
     /// no picture and no buttons. The whole of it waits in the list
     pub fn kept_private(&self) -> Note {
@@ -253,6 +310,9 @@ pub fn presenting() -> bool { crate::settings::get("notifications.presenting").a
 
 pub enum Msg { New(Note), Close(u32) }
 
+/// where the numbers begin: the time, so none is given twice. From 1 again at each start, an app's old
+/// number 3 was another's new one, and replaced or closed it
+fn first_id() -> u32 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| (d.as_secs() as u32 & 0x7fff_ffff).max(1)) }
 struct Server { tx: Sender<Msg>, next: Arc<AtomicU32> }
 
 /// what a box on a card is: the shell's own × or one of the app's buttons, by its key. Two kinds,
@@ -316,7 +376,7 @@ fn plain(s: &str) -> String {
         out.push(ch);
         i += ch.len_utf8();
     }
-    out
+    crate::draw::tidy(&out)
 }
 
 /// an app's buttons, from the key and label pairs it sent: at most 8, a label cut at 64. A key is
@@ -384,14 +444,20 @@ impl Server {
         // (an app that leaves it to the server: Notifications → How long they stay)
         let stay = crate::settings::get("notifications.timeout").as_f64().unwrap_or(6.0).clamp(1.0, 300.0);
         let ms = match expire_timeout { t if t < 0 => (stay * 1000.0) as u64, 0 => 0, t => t as u64 };
+        // (the app set the time itself: it waits no longer than that for an answer)
+        if let Ok(mut t) = TIMED.lock() { if expire_timeout > 0 { t.insert(id); } else { t.remove(&id); } }
         let expires = (!critical && ms > 0).then(|| Instant::now() + Duration::from_millis(ms));
         // (sizes kept sensible: an app sending megabytes, or hundreds of buttons, can't swell the shell)
         let actions = actions_of(&actions);
         let (app_name, summary, body) = (crate::secure::cap(app_name, 80), crate::secure::cap(summary, 400), crate::secure::cap(body, 3000));
         // (its picture: the image hint, else the app's icon, else its desktop entry's)
         let hint = |k: &str| hints.get(k).and_then(|v| String::try_from(v.try_clone().ok()?).ok()).unwrap_or_default();
+        // (Monolith's own are its words: looked up, whoever sent them in English)
+        let own = app_name == "Monolith";
+        let theirs = |t: String| if own { crate::i18n::tr(&t).to_string() } else { t };
+        let actions: Vec<(String, String)> = actions.into_iter().map(|(k, l)| { let l = if own { theirs(l) } else { crate::i18n::theirs(&l) }; (k, l) }).collect();
         let icon = icon_of(vec![hint("image-path"), hint("image_path"), app_icon, hint("desktop-entry")]);
-        let _ = self.tx.send(Msg::New(Note { id, app: app_name, summary: plain(&summary), body: plain(&body), actions, critical, quiet, icon, expires, born: Instant::now() }));
+        let _ = self.tx.send(Msg::New(Note { id, app: app_name, summary: theirs(plain(&summary)), body: theirs(plain(&body)), actions, critical, quiet, icon, expires, at: std::time::SystemTime::now(), paused: None, born: Instant::now() }));
         id
     }
 
@@ -408,7 +474,7 @@ pub const IFACE: &str = "org.freedesktop.Notifications";
 /// started on purpose keeps it; the shell takes over whenever it leaves
 pub fn serve(tx: Sender<Msg>) -> Option<zbus::blocking::Connection> {
     use zbus::fdo::{RequestNameFlags, RequestNameReply};
-    let server = Server { tx, next: Arc::new(AtomicU32::new(1)) };
+    let server = Server { tx, next: Arc::new(AtomicU32::new(first_id())) };
     let conn = zbus::blocking::connection::Builder::session().ok()?
         .serve_at(PATH, server).ok()?
         .build().map_err(|e| eprintln!("notifications: no session bus ({e})")).ok()?;
@@ -508,8 +574,9 @@ fn wrap_n(p: &mut Painter, text: &str, px: f32, room: f32, max: usize, k: u8) ->
 /// a card's height (logical px) `w` wide: its text column (or its icon) and the padding; a popup's
 /// body is cut at 3 lines, the list's at 6
 pub fn card_height(p: &mut Painter, n: &Note, w: f32, popup: bool) -> f32 {
-    let sum = wrap_n(p, &n.summary, 13.0, col_w(w), 2, 5).len().max(1) as f32;
-    let body = if n.body.is_empty() { 0.0 } else { 3.0 + wrap_n(p, &n.body, 12.0, col_w(w), if popup { 3 } else { 6 }, 0).len() as f32 * BODY_LINE };
+    // (a name of nothing that shows: no empty line for it)
+    let sum = crate::i18n::as_it_is(|| wrap_n(p, &n.summary, 13.0, col_w(w), 2, 5)).len().max(n.body.is_empty() as usize) as f32;
+    let body = if n.body.is_empty() { 0.0 } else { 3.0 + crate::i18n::as_it_is(|| wrap_n(p, &n.body, 12.0, col_w(w), if popup { 3 } else { 6 }, 0)).len() as f32 * BODY_LINE };
     let acts = if n.actions.iter().any(|a| a.0 != "default") { 4.0 + 3.0 + 30.0 } else { 0.0 };
     (24.0 + 3.0 + sum * SUM_LINE + body + acts).max(40.0) + 2.0 * pad()
 }
@@ -521,6 +588,12 @@ pub fn total(h: &[f32]) -> u32 { (h.iter().sum::<f32>() + GAP * h.len().saturati
 
 thread_local! {
     static ICONS: std::cell::RefCell<Option<crate::icons::Icons>> = const { std::cell::RefCell::new(None) };
+}
+
+/// an app's icon by its name, `px` across
+pub fn app_icon(name: &str, px: u32) -> Option<tiny_skia::Pixmap> {
+    if name.is_empty() || name.starts_with('/') { return None; }
+    ICONS.with(|c| { let mut c = c.borrow_mut(); if c.is_none() { *c = Some(crate::icons::Icons::new("#ffffff")); } c.as_mut()?.get(name, px).cloned() })
 }
 
 fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -547,7 +620,9 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
         let card = p.colors.card();
         let tint = tiny_skia::Color::from_rgba(card.red(), card.green(), card.blue(), 0.3).unwrap_or(card);
         let glass = crate::draw::look().liquid && crate::finish::glass_live() && crate::finish::glass_card(pm, x * s, y * s, w * s, ch * s, 16.0 * s, 1.0, Some(tint)).is_some();
-        if !glass { Painter::outlined(pm, x * s, y * s, w * s, ch * s, 16.0 * s, card, s, crate::draw::rim(hair, card)); }
+        if !glass { Painter::outlined(pm, x * s, y * s, w * s, ch * s, 16.0 * s, card, s, if n.critical { alpha(danger, 0.7) } else { crate::draw::rim(hair, card) }); }
+    } else if n.critical {
+        Painter::outlined(pm, x * s, y * s, w * s, ch * s, 16.0 * s, p.colors.m("surface_container_high", (26, 26, 26), 1.0), s, alpha(danger, 0.7));
     } else {
         Painter::pill(pm, x * s, y * s, w * s, ch * s, 16.0 * s, p.colors.m("surface_container_high", (26, 26, 26), 1.0));
     }
@@ -579,15 +654,23 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
     let cw = col_w(w);
     let app = if n.app.is_empty() { "Notification" } else { &n.app };
     // (up to the ×, cut with "…": a long one ran under it)
-    let app = wrap_n(p, app, 11.0 * s, (cw - 32.0).max(20.0) * s, 1, 0).into_iter().next().unwrap_or_default();
+    // (and when it came beside it; an app silenced says so)
+    let when = { let t = ago(n.at); if !popup && silenced(&n.app) { format!("{} · {t}", crate::i18n::tr("Silenced")) } else { t } };
+    let when = format!(" · {when}");
+    let ww = crate::i18n::as_it_is(|| p.width_k(&when, 11.0 * s, 0));
+    let app = wrap_n(p, app, 11.0 * s, ((cw - if popup { 32.0 } else { 60.0 }) * s - ww).max(20.0 * s), 1, 0).into_iter().next().unwrap_or_default();
     p.text_k(pm, &app, cx * s, (by + 12.0) * s, 11.0 * s, sub, 0);
+    let aw = p.width_k(&app, 11.0 * s, 0);
+    crate::i18n::as_it_is(|| p.text_k(pm, &when, cx * s + aw, (by + 12.0) * s, 11.0 * s, sub, 0));
     let (xx, xy) = (cx + cw - 24.0, by);
     if hover_close { Painter::pill(pm, xx * s, xy * s, 24.0 * s, 24.0 * s, 8.0 * s, alpha(text, 0.08)); }
     let g = crate::glyphs::icon("close").to_string();
     let gw = p.width_k(&g, 16.0 * s, 1);
     p.text_k(pm, &g, (xx + 12.0) * s - gw / 2.0, (xy + 12.0) * s, 16.0 * s, sub, 1);
     // the summary, the body
+    // (as the app said them: a line that was one of the shell's own words came out translated)
     let mut ty = by + 24.0 + 3.0;
+    crate::i18n::as_it_is(|| {
     for line in wrap_n(p, &n.summary, 13.0 * s, cw * s, 2, 5) {
         p.text_k(pm, &line, cx * s, (ty + SUM_LINE / 2.0) * s, 13.0 * s, text, 5);
         ty += SUM_LINE;
@@ -599,6 +682,7 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
             ty += BODY_LINE;
         }
     }
+    });
     boxes.push((xx, xy, 24.0, 24.0, n.id, Some(Tap::Close)));
     // its buttons
     let mut ax = cx;
@@ -692,6 +776,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
                     joined_body(&mut layer.as_mut(), 0.0, 0.0, cw * s, chh * s, r, col);
                     BARE.with(|b| b.set(true));
                 }
+                let real_from = crate::finish::real_mark();
                 let mut b = { let _g = crate::finish::glass_sub(dx, cy, (lw.max(1), lh.max(1))); draw_card(p, &mut layer.as_mut(), n, 0.0, 0.0, cw, chh, s, true, hover == Some(n.id)) };
                 BARE.with(|b| b.set(false));
                 // (each style's own way in and out, Material's the drop above; see style_motion)
@@ -702,6 +787,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
                 };
                 let aero = styled.is_some();
                 let (tf, a) = styled.unwrap_or((tiny_skia::Transform::from_translate((dx * s).round(), (cy * s).round()), a));
+                // (Bedrock's glass behind it: where the card is laid, as faint as it is)
+                crate::finish::real_laid(real_from, (dx, cy), (tf.sx, tf.sy), (tf.tx / s, tf.ty / s), a);
                 let paint = tiny_skia::PixmapPaint { opacity: a, quality: if aero { tiny_skia::FilterQuality::Bilinear } else { tiny_skia::FilterQuality::Nearest }, ..Default::default() };
                 pm.draw_pixmap(0, 0, layer.as_ref(), &paint, tf, None);
                 if e.gone.is_none() { for bx in &mut b { bx.0 += dx; bx.1 += cy; } boxes.extend(b); }
@@ -724,6 +811,58 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
         MOVING.with(|c| c.set(moving));
     });
     boxes
+}
+
+/// how much of its time a popup has left, as a line round its icon that runs out (Notifications →
+/// Time left). Laid over the picture by itself, many times a second; returns where (logical)
+pub fn rings(p: &mut Painter, pm: &mut PixmapMut, notes: &[Note], s: f32) -> Vec<(f32, f32, f32, f32)> {
+    if crate::settings::get("notifications.ring").as_bool() == Some(false) { return Vec::new(); }
+    let in_ms = IN_MS * crate::draw::anim_scale();
+    let mut out = Vec::new();
+    MOTION.with(|m| for n in notes {
+        let (Some(f), Some(e)) = (n.left(), m.borrow().0.get(&n.id).map(|e| (e.y, e.born, e.gone.is_some() || e.held))) else { continue };
+        let age = e.1.elapsed().as_secs_f32() * 1000.0 - in_ms;
+        if e.2 || age < 0.0 { continue; }
+        // (it comes up softly once the card stands)
+        let a = if in_ms > 0.0 { (age / 220.0).clamp(0.0, 1.0) } else { 1.0 };
+        let (x, y) = (x0() + pad() - 3.5, HEAD + e.0 + pad() - 3.5);
+        ring(p, pm, x, y, 47.0, f, a, s);
+        out.push((x - 2.0, y - 2.0, 51.0, 51.0));
+    });
+    out
+}
+/// a line round the icon's tile, `d` across, `f` of the way round from the top's middle
+fn ring(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, d: f32, f: f32, a: f32, s: f32) {
+    let l = crate::draw::look();
+    let r = (crate::draw::corner_now(14.0 * s, 40.0 * s, 40.0 * s) + if l.square { 0.0 } else { 3.5 * s }).min(d * s / 2.0);
+    let (x0, y0, x1, y1) = (x * s, y * s, (x + d) * s, (y + d) * s);
+    let mid = (x0 + x1) / 2.0;
+    let mut b = tiny_skia::PathBuilder::new();
+    b.move_to(mid, y0);
+    // (its corners as the tile's: round, or cut)
+    let k = if l.chamfer { 1.0 } else { 0.4477 };
+    let mut long = 0.0;
+    let mut at = (mid, y0);
+    for (ax, ay, cx, cy, bx, by) in [(x1 - r, y0, x1, y0, x1, y0 + r), (x1, y1 - r, x1, y1, x1 - r, y1), (x0 + r, y1, x0, y1, x0, y1 - r), (x0, y0 + r, x0, y0, x0 + r, y0)] {
+        b.line_to(ax, ay);
+        long += (ax - at.0).abs() + (ay - at.1).abs();
+        if r > 0.1 {
+            if l.chamfer { b.line_to(bx, by); long += r * std::f32::consts::SQRT_2; }
+            else { b.cubic_to(cx + (ax - cx) * k, cy + (ay - cy) * k, cx + (bx - cx) * k, cy + (by - cy) * k, bx, by); long += r * std::f32::consts::FRAC_PI_2; }
+        }
+        at = (bx, by);
+    }
+    b.close();
+    long += (mid - at.0).abs();
+    let Some(path) = b.finish() else { return };
+    let mut q = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    let mut st = tiny_skia::Stroke { width: 2.0 * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+    q.set_color(alpha(p.colors.text, 0.12 * a));
+    pm.stroke_path(&path, &q, &st, tiny_skia::Transform::identity(), None);
+    if f <= 0.004 { return; }
+    q.set_color(alpha(p.colors.accent, a));
+    if f < 0.999 { st.dash = tiny_skia::StrokeDash::new(vec![long * f, long * 2.0], 0.0); }
+    pm.stroke_path(&path, &q, &st, tiny_skia::Transform::identity(), None);
 }
 
 /// any card still moving (arriving, leaving or gliding): the next frame wanted
@@ -752,14 +891,38 @@ mod tests {
     /// presenting: nothing a message says is on its card, nor a picture of it
     #[test]
     fn a_presented_card_says_only_the_app() {
-        let n = super::Note { id: 4, app: "Chat".into(), summary: "Sam".into(), body: "the secret".into(), actions: vec![("default".into(), "Open".into()), ("r".into(), "Reply to Sam".into())], critical: true, quiet: false, icon: "/run/user/1000/photo.png".into(), expires: None, born: std::time::Instant::now() };
+        let n = super::Note { id: 4, app: "Chat".into(), summary: "Sam".into(), body: "the secret".into(), actions: vec![("default".into(), "Open".into()), ("r".into(), "Reply to Sam".into())], critical: true, quiet: false, icon: "/run/user/1000/photo.png".into(), expires: None, at: std::time::SystemTime::now(), paused: None, born: std::time::Instant::now() };
         let p = n.kept_private();
         assert_eq!((p.id, p.critical, p.summary.as_str(), p.icon.as_str(), p.actions.len()), (4, true, "New notification", "", 1));
         assert!(p.app == "Chat" && !format!("{} {} {:?}", p.summary, p.body, p.actions).contains("Sam") && !p.body.contains("secret"));
     }
 
+    /// its time stands still while the pointer's on it, and goes on from there
+    #[test]
+    fn a_popups_time_can_be_held() {
+        let mut n = note(1, &[]);
+        assert_eq!(n.left(), None);
+        n.expires = Some(n.born + std::time::Duration::from_secs(100));
+        let was = n.left().unwrap();
+        assert!(was > 0.98);
+        n.pause(true); n.pause(true);
+        let held = n.left().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert_eq!(n.left().unwrap(), held);
+        let e = n.expires.unwrap();
+        n.pause(false);
+        assert!(n.paused.is_none() && n.expires.unwrap() >= e + std::time::Duration::from_millis(60) && (n.left().unwrap() - held).abs() < 0.001);
+    }
+    #[test]
+    fn how_long_ago_in_a_word() {
+        let t = |s: u64| super::ago(std::time::SystemTime::now() - std::time::Duration::from_secs(s));
+        assert_eq!((t(5), t(130), t(3700), t(200_000)), ("now".into(), "2 min".into(), "1 h".into(), "2 d".into()));
+        // (the clock set back meanwhile)
+        assert_eq!(super::ago(std::time::SystemTime::now() + std::time::Duration::from_secs(500)), "now");
+    }
+
     fn note(id: u32, actions: &[(&str, &str)]) -> super::Note {
-        super::Note { id, app: "App".into(), summary: "S".into(), body: "B".into(), actions: actions.iter().map(|a| (a.0.to_string(), a.1.to_string())).collect(), critical: false, quiet: false, icon: String::new(), expires: None, born: std::time::Instant::now() }
+        super::Note { id, app: "App".into(), summary: "S".into(), body: "B".into(), actions: actions.iter().map(|a| (a.0.to_string(), a.1.to_string())).collect(), critical: false, quiet: false, icon: String::new(), expires: None, at: std::time::SystemTime::now(), paused: None, born: std::time::Instant::now() }
     }
 
     /// (#998)
@@ -831,6 +994,12 @@ mod tests {
     }
 
     /// (#1003)
+    #[test]
+    fn a_button_in_the_list_is_still_waited_for() {
+        let l = [note(9_000_001, &[("go", "Go back")]), note(9_000_002, &[]), note(9_000_003, &[("x", "X")])];
+        super::TIMED.lock().unwrap().insert(9_000_003);
+        assert_eq!([1, 2, 3, 4].map(|i| super::waits_on(&l, 9_000_000 + i)), [true, false, false, false]);
+    }
     #[test]
     fn an_icon_address_with_a_space_is_found_and_a_missing_one_falls_back() {
         let dir = std::env::temp_dir().join(format!("monolith-note-icon-{}", std::process::id()));

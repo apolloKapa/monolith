@@ -33,8 +33,10 @@ fn settings() -> PathBuf { PathBuf::from(format!("{}/.config/monolith/next.json"
 pub fn dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
     let read = |p: String| std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
-    read(settings().to_string_lossy().to_string()).and_then(|v| v["wallpaper"]["dir"].as_str().filter(|d| !d.is_empty()).map(PathBuf::from))
-        .or_else(|| read(format!("{home}/.config/monolith/settings.json")).and_then(|v| v["wallpaperDir"].as_str().filter(|d| !d.is_empty()).map(PathBuf::from)))
+    // (typed as the field's own example has it, "~/Pictures/Wallpapers": nothing was found there)
+    let full = |d: &str| match d.trim().strip_prefix('~') { Some(r) if r.is_empty() || r.starts_with('/') => PathBuf::from(format!("{home}{r}")), _ => PathBuf::from(d) };
+    read(settings().to_string_lossy().to_string()).and_then(|v| v["wallpaper"]["dir"].as_str().filter(|d| !d.is_empty()).map(full))
+        .or_else(|| read(format!("{home}/.config/monolith/settings.json")).and_then(|v| v["wallpaperDir"].as_str().filter(|d| !d.is_empty()).map(full)))
         .unwrap_or_else(|| PathBuf::from(format!("{home}/Pictures/Wallpapers")))
 }
 
@@ -43,20 +45,33 @@ pub fn current() -> Option<String> {
     v["wallpaper"]["path"].as_str().map(String::from)
 }
 
-/// Nothing picked yet (a new install, or a folder that was empty until now): the first picture in
-/// the folder becomes the wallpaper, as the shell showed "the first picture in the folder" until
-/// one was picked (core/Wall.qml). Written to the settings, so the screens, the colours made from
-/// it, the lock and login screens and the picker all read the same one. A still picture before a
-/// video. True when it picked one.
+/// Nothing picked yet (a new install, or a folder that was empty until now): one of the pictures
+/// in the folder becomes the wallpaper, any of them, by chance. (It was the first by name: every
+/// new install started with the same picture, whichever ten of the pack it had downloaded, since
+/// the first name of ten taken at random is nearly always one of the pack's first few.) Written to
+/// the settings, so the screens, the colours made from it, the lock and login screens and the
+/// picker all read the same one. A still picture before a video. True when it picked one.
 pub fn pick_first() -> bool {
     if current().is_some_and(|p| !p.is_empty()) { return false; }
     let all = list();
-    let Some(p) = first_of(&all) else { return false };
+    let Some(p) = start_of(&all, chance()) else { return false };
     crate::settings::write("wallpaper.path", serde_json::Value::String(p.to_string_lossy().to_string()))
 }
 
-/// the one a new install starts with: the first still picture, else the first of anything
-fn first_of(all: &[PathBuf]) -> Option<&PathBuf> { all.iter().find(|p| !moving(p)).or(all.first()) }
+/// the one a new install starts with: one of the still pictures (`n` says which), else one of anything
+fn start_of(all: &[PathBuf], n: u64) -> Option<&PathBuf> {
+    let stills: Vec<&PathBuf> = all.iter().filter(|p| !moving(p)).collect();
+    if stills.is_empty() { all.get((n % all.len().max(1) as u64) as usize) } else { Some(stills[(n % stills.len() as u64) as usize]) }
+}
+
+/// a number by chance (the system's; the clock's and this process's when that can't be read)
+fn chance() -> u64 {
+    use std::io::Read;
+    let mut b = [0u8; 8];
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_ok() { return u64::from_ne_bytes(b); }
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    (t ^ ((std::process::id() as u64) << 32)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 11
+}
 
 /// the pictures, videos and GIFs in the folder and the folders in it (as the shell's `find -maxdepth 2`), by path
 pub fn list() -> Vec<PathBuf> {
@@ -98,7 +113,6 @@ pub fn make_stills(list: Vec<PathBuf>) {
     static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     // (asked while a run was on: kept and done after it. They were dropped, and a video that came
     // in meanwhile (a Workshop download) had no card for good (#369))
-    static AGAIN: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
     if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { if let Ok(mut a) = AGAIN.lock() { *a = Some(list); } return; }
     std::thread::spawn(move || {
         let mut list = list;
@@ -126,7 +140,7 @@ pub fn make_stills(list: Vec<PathBuf>) {
                     let mut a: Vec<std::ffi::OsString> = Vec::new();
                     if let Some(t) = from { a.extend(["-ss".into(), t.into()]); }
                     // (a GIF or a preview: the one picture of its first few that shows it best, not a black first one)
-                    let vf = if pick { "thumbnail=30,scale='min(1920,iw)':-2" } else { "scale='min(1920,iw)':-2" };
+                    let vf = if pick { "select='not(mod(n\\,5))',scale='min(1920,iw)':-2,thumbnail=6" } else { "scale='min(1920,iw)':-2" };
                     a.extend(["-i".into(), src.as_os_str().to_owned(), "-frames:v".into(), "1".into(), "-vf".into(), vf.into(), "-q:v".into(), "3".into(), tmp.as_os_str().to_owned()]);
                     a
                 };
@@ -135,12 +149,14 @@ pub fn make_stills(list: Vec<PathBuf>) {
                 let sharp = |p: &Path| std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width", "-of", "csv=p=0"]).arg(p).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default().parse::<u32>().ok().is_some_and(|w| w >= 1280);
                 let ok = previews.get(&v).is_some_and(|pv| sharp(pv) && run(frame(None, pv, true)))
                     || (gif && run(frame(None, &v, true)))
-                    || run(frame(Some("1"), &v, false)) || run(frame(None, &v, false));
-                if ok && std::fs::rename(&tmp, &out).is_ok() { STILLS.store(true, std::sync::atomic::Ordering::SeqCst); redraw(); }
+                    || (!crate::wall::is_scene(&v.to_string_lossy()) && (run(frame(Some("1"), &v, false)) || run(frame(None, &v, false))))
+                    || previews.get(&v).is_some_and(|pv| run(frame(None, pv, true)));
+                if ok && std::fs::rename(&tmp, &out).is_ok() { remade(&v); }
                 let _ = std::fs::remove_file(&tmp);
             })
         }).collect();
         for w in workers { let _ = w.join(); }
+        sharp_stills(&list, &dir);
         // (the next asked meanwhile; none: done. Looked at under the lock with BUSY let go, so one
         // asked just then isn't missed)
         let next = AGAIN.lock().ok().and_then(|mut a| { let n = a.take(); if n.is_none() { BUSY.store(false, std::sync::atomic::Ordering::SeqCst); } n });
@@ -148,6 +164,42 @@ pub fn make_stills(list: Vec<PathBuf>) {
         }
     });
 }
+
+/// stills asked for while a run was on
+static AGAIN: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
+
+/// Wallpaper Engine's scenes come with a small square picture, blurred on the picker's
+/// large card: each gets one as it looks on a screen, from the player itself, one at a time and only
+/// while the picker is open (the rest the next time). One it can't take keeps what it has, and isn't
+/// tried again until the wallpaper or the player changes
+fn sharp_stills(list: &[PathBuf], dir: &Path) {
+    let mt = |f: &Path| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+    let Some(exe) = crate::wengine::player().filter(|x| crate::wengine::player_knows(x).2) else { return };
+    let made = crate::wengine::player_date(&exe);
+    for v in list.iter().filter(|v| crate::wall::is_scene(&v.to_string_lossy())) {
+        if !OPEN.load(std::sync::atomic::Ordering::SeqCst) { return; }
+        // (new ones came in, with nothing to show yet: those first, then the rest of these)
+        if AGAIN.lock().is_ok_and(|a| a.is_some()) { return; }
+        let (still, no) = (still_of(v), still_of(v).with_extension("none"));
+        let newest = made.max(mt(v));
+        // (a web page's browser draws nothing without a screen: the player takes its picture the
+        // first time it's put on (wall::play_scene))
+        if crate::wengine::scene_kind(v) == Some("Web page") || crate::wengine::is_page_preset(v) { continue; }
+        if mt(&no) >= newest && no.is_file() { continue; }
+        if mt(&still) >= newest && crate::wall::pic_size(&still).is_some_and(|(w, _)| w >= 1280) { continue; }
+        let part = dir.join(format!(".{}-s.part.jpg", std::process::id()));
+        if crate::wengine::take_still(&exe, v, &part, (1920, 1080)) && std::fs::rename(&part, &still).is_ok() { let _ = std::fs::remove_file(&no); remade(v); }
+        else { let _ = std::fs::remove_file(&part); let _ = std::fs::write(&no, b""); }
+    }
+}
+
+/// a live wallpaper's still was made (again): the picker shows the new one
+pub fn remade(p: &Path) {
+    if let Ok(mut r) = REMADE.lock() { r.push(p.to_path_buf()); }
+    STILLS.store(true, std::sync::atomic::Ordering::SeqCst);
+    redraw();
+}
+static REMADE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// a video's still was made since the picker last looked (its empty cards are asked for again)
 pub static STILLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -192,11 +244,11 @@ thread_local! { static KEPT: std::cell::RefCell<Option<Kept>> = const { std::cel
 // (the picker's own scratch pictures, its size each (up to ~5 MB): kept between frames while it's
 // open, let go with the kept cards (kept_idle))
 /// the panes drawn: their key, what they look like, where they are, their picture
-struct Panes { key: String, look: String, at: Vec<[f32; 4]>, pic: std::rc::Rc<Vec<u8>> }
-struct Under { key: String, pic: Vec<u8>, hits: Vec<(f32, f32, f32, f32, Hit)>, rows: (i32, i32) }
+struct Panes { key: String, look: String, at: Vec<[f32; 4]>, pic: std::rc::Rc<gal::Sparse> }
+struct Under { key: String, pic: gal::Sparse, hits: Vec<(f32, f32, f32, f32, Hit)>, rows: (i32, i32) }
 struct BodyOf { key: u64, hits: Vec<(f32, f32, f32, f32, Hit)>, want: Vec<usize>, places: gal::Places }
 thread_local! {
-    static CHROME: std::cell::RefCell<Option<(String, Vec<u8>, Vec<(f32, f32, f32, f32, Hit)>)>> = const { std::cell::RefCell::new(None) };
+    static CHROME: std::cell::RefCell<Option<(String, gal::Sparse, Vec<(f32, f32, f32, f32, Hit)>)>> = const { std::cell::RefCell::new(None) };
     /// the panes alone, under what's written on them: a button lit up drew every one of them again
     /// (the last two of them: the one before is what a switch comes from)
     static PANES: std::cell::RefCell<Vec<Panes>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -209,6 +261,8 @@ thread_local! {
     /// asks for, where its cards are): drawn again only when that's another one
     static BODY_OF: std::cell::RefCell<Option<BodyOf>> = const { std::cell::RefCell::new(None) };
     static LAYER: std::cell::RefCell<Option<Pixmap>> = const { std::cell::RefCell::new(None) };
+    // (the rail while the cards are drawn behind it)
+    static OVER: std::cell::RefCell<gal::Over> = std::cell::RefCell::new(Default::default());
     // (the rail as drawn on the panel: what it says, its box's rows, its parts)
     static RAIL: std::cell::RefCell<Option<(String, Vec<u8>, Vec<(f32, f32, f32, f32, Hit)>)>> = const { std::cell::RefCell::new(None) };
 }
@@ -236,6 +290,7 @@ pub fn kept_idle() {
     let scratch = CHROME.with(|c| c.borrow().is_some()) || UNDER.with(|c| c.borrow().is_some()) || BODY.with(|b| b.borrow().is_some()) || LAYER.with(|l| l.borrow().is_some()) || RAIL.with(|r| r.borrow().is_some());
     if scratch {
         CHROME.with(|c| *c.borrow_mut() = None); PANES.with(|c| c.borrow_mut().clear()); UNDER.with(|c| *c.borrow_mut() = None); BODY_OF.with(|c| *c.borrow_mut() = None); BODY.with(|b| *b.borrow_mut() = None); LAYER.with(|l| *l.borrow_mut() = None); RAIL.with(|r| *r.borrow_mut() = None);
+        OVER.with(|o| { o.take(); });
         #[cfg(target_env = "gnu")]
         unsafe { libc::malloc_trim(0); }
     }
@@ -254,7 +309,7 @@ pub fn kept_idle() {
 }
 
 /// a video or a GIF (the Live tab)
-pub fn moving(p: &Path) -> bool { p.extension().is_some_and(|e| VIDEO_EXTS.contains(&e.to_string_lossy().to_lowercase().as_str())) }
+pub fn moving(p: &Path) -> bool { crate::wall::is_scene(&p.to_string_lossy()) || p.extension().is_some_and(|e| VIDEO_EXTS.contains(&e.to_string_lossy().to_lowercase().as_str())) }
 /// the files that play (videos and GIFs): their cards show a still made from them, and play when hovered
 pub const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v", "avi", "gif"];
 
@@ -324,6 +379,7 @@ pub fn set_all(p: &Path) -> bool {
 
 /// set on `aim` ("" : every screen)
 pub fn set_to(p: &Path, aim: &str) -> bool {
+    crate::wengine::needs_player(p);
     if !aim.is_empty() { return set_for(aim, &p.to_string_lossy()); }
     // (every screen: each one's own choice cleared, as the shell's Wall.set)
     save_pick(&[("wallpaper.path", p.to_string_lossy().to_string().into()), ("wallpaper.screens", serde_json::json!({}))])
@@ -422,20 +478,22 @@ pub struct State {
     /// the views, the filters and all that moves in them (wallgal.rs)
     pub gal: Gal,
     /// the one each tab was left on (its place in the list), and the wallpaper that's on now
-    left: [Option<usize>; 3],
+    left: [Option<usize>; 4],
     pub now_on: Option<String>,
     /// how far the pointer goes for one card
     pitch: f32,
     /// a touchpad's scroll over the cards, gathered till it makes a step (#374)
     pub flow_wheel: f64,
     /// each tab's grid: where it's scrolled to and going, the one picked with the keys
-    pub scroll: [f32; 3],
-    pub scroll_to: [f32; 3],
-    pub sel: [usize; 3],
+    pub scroll: [f32; 4],
+    pub scroll_to: [f32; 4],
+    pub sel: [usize; 4],
     pub keyed: bool,
     pub hover: Option<Hit>,
     pub favs: Vec<String>,
     pub thumbs: std::collections::HashMap<usize, Option<Pixmap>>,
+    /// the ones whose wallpaper has a newer picture: asked for again, shown until that's here
+    old: std::collections::HashSet<usize>,
     /// the grids' cards as drawn, at their size (rounded, ringed when in use or picked): by place in the list
     tiles: std::collections::HashMap<usize, (bool, u32, Pixmap)>,
     /// a live card's dark fall, name and LIVE/GIF badge, drawn once at its size (made each frame,
@@ -484,11 +542,11 @@ pub struct State {
 
 impl State {
     pub fn new(list: Vec<PathBuf>, current: Option<&str>, favs: Vec<String>, tab: usize, view: View, desk: bool) -> State {
-        let mut st = State { list, tab, gal: Gal::new(view, desk), left: [None; 3], now_on: current.map(String::from), pitch: 400.0, flow_wheel: 0.0, scroll: [0.0; 3], scroll_to: [0.0; 3], sel: [0; 3], keyed: false, hover: None, favs, thumbs: Default::default(), tiles: Default::default(), overlays: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab,
+        let mut st = State { list, tab, gal: Gal::new(view, desk), left: [None; 4], now_on: current.map(String::from), pitch: 400.0, flow_wheel: 0.0, scroll: [0.0; 4], scroll_to: [0.0; 4], sel: [0; 4], keyed: false, hover: None, favs, thumbs: Default::default(), old: Default::default(), tiles: Default::default(), overlays: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab,
             online: false, wh: WhSearch { query: String::new(), sort: "toplist".into(), cats: "100".into(), fit: true, screen: String::new() }, wh_typing: None, ws: false, ws_q: crate::wengine::Search { query: String::new(), sort: "trend".into(), days: 7, age: "Everyone".into(), res: String::new(), genres: Vec::new(), misc: Vec::new(), screen: String::new() }, ws_filters: false, type_gen: 0, ws_warn: false, wh_scroll: 0.0, wh_scroll_to: 0.0, wh_more: false,
             wh_seen: Default::default(), wh_tiles: Default::default(), wh_anim: false, skel: None, born: std::time::Instant::now(), preview_play: None, preview: None, side: 0, side_k: crate::draw::Tween::at(0.0), field_press: None, tune_drag: None, tune_val: None, menu: None };
         // (each tab on the wallpaper that's on, where it's in it)
-        if let Some(i) = current.and_then(|c| st.list.iter().position(|p| p.to_string_lossy() == c)) { st.left = [Some(i); 3]; }
+        if let Some(i) = current.and_then(|c| st.list.iter().position(|p| p.to_string_lossy() == c)) { st.left = [Some(i); 4]; }
         // (the grids where they were left: not back at the top each time it opens; kept in range as
         // they're drawn)
         if let Ok(k) = LOCAL_SCROLL.lock() { st.scroll = *k; st.scroll_to = *k; }
@@ -513,7 +571,7 @@ impl State {
         self.left[self.tab] = self.focus();
         self.tab = t;
         // (a filter that says nothing in the other tab is let go: Video, and Favourites in Favourites)
-        if self.gal.filter == Filter::Video || (t == 2 && self.gal.filter == Filter::Favs) { self.gal.filter = Filter::All; }
+        if matches!(self.gal.filter, Filter::Video | Filter::Engine) || (t == 2 && self.gal.filter == Filter::Favs) { self.gal.filter = Filter::All; }
         self.gal.switch = None;
         self.sync();
         // (its cards fly to their places, or leave: nothing slides)
@@ -557,6 +615,19 @@ impl State {
     }
     /// the wallpapers listed again (one trashed, one added): every card made again, as the cards
     /// are kept by their place in the list
+    /// stills made since it last looked: the cards of theirs that are there asked for again
+    pub fn stills_in(&mut self) {
+        let new: Vec<PathBuf> = REMADE.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
+        self.thumbs.retain(|_, v| v.is_some());
+        for i in self.list.iter().enumerate().filter(|(_, p)| new.contains(p)).map(|(i, _)| i) {
+            for k in [i, i | BIG_KEY] { if self.thumbs.contains_key(&k) { self.old.insert(k); } }
+        }
+    }
+    /// a card's picture is here
+    pub fn thumb_in(&mut self, k: usize, pic: Option<Pixmap>) {
+        if self.old.remove(&k) { let i = k & !BIG_KEY; self.tiles.remove(&i); self.gal.film_gone(i); }
+        self.thumbs.insert(k, pic);
+    }
     pub fn relist(&mut self, list: Vec<PathBuf>) {
         if list == self.list { return; }
         // (the ones you were on found again in the new list)
@@ -564,7 +635,7 @@ impl State {
         self.left[self.tab] = self.focus();
         self.left = self.left.map(at);
         self.list = list;
-        self.thumbs.clear(); self.tiles.clear(); self.overlays.clear();
+        self.thumbs.clear(); self.old.clear(); self.tiles.clear(); self.overlays.clear();
         self.gal.relisted();
         self.sync();
         self.menu = None;
@@ -763,14 +834,7 @@ fn clear(pm: &mut PixmapMut, [x, y, w, h]: [f32; 4]) {
     let (x0, y0, x1, y1) = ((x.floor() as i32).clamp(0, pw), (y.floor() as i32).clamp(0, ph), ((x + w).ceil() as i32).clamp(0, pw), ((y + h).ceil() as i32).clamp(0, ph));
     for y in y0..y1 { let i = (y * pw) as usize * 4; pm.data_mut()[i + x0 as usize * 4..i + x1.max(x0) as usize * 4].fill(0); }
 }
-/// a picture kept, in the room of the one kept before it: a new 15 MB one each time a button lit
-/// up took longer than drawing it
-fn kept_copy(was: Option<Vec<u8>>, from: &[u8]) -> Vec<u8> {
-    let mut v = was.filter(|v| v.len() == from.len()).unwrap_or_default();
-    if v.is_empty() { v.extend_from_slice(from); } else { v.copy_from_slice(from); }
-    v
-}
-fn panes_now() -> Option<std::rc::Rc<Vec<u8>>> { PANES.with(|c| c.borrow().last().map(|c| c.pic.clone())) }
+fn panes_now() -> Option<std::rc::Rc<gal::Sparse>> { PANES.with(|c| c.borrow().last().map(|c| c.pic.clone())) }
 /// a pane's corners (logical)
 pub const PANE_R: f32 = 20.0;
 
@@ -784,7 +848,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let n = st.sync().len();
     gal::begin(st);
     if st.online { gal::places_clear(st); st.gal.switch = None; }
-    let l = gal::lay(wl, hl, crate::draw::pad_in(24.0, wl, hl, 12.0));
+    let edge = crate::draw::pad_in(24.0, wl, hl, 12.0);
+    // (all of it in one bar where it fits; else the filters and the views in a row under the header)
+    let bar = if hl < 560.0 { None } else { gal::packed(p, st, wl, edge, s) };
+    let one = bar.is_some() || gal::one_row(p, st, wl, edge, s);
+    let l = gal::lay(wl, hl, edge, one, bar, cx.screens.len());
     let look = format!("{} {w}x{h} {s} {} {:?} {:?} {:?}", crate::finish::glass_stamp(), p.colors.text_hex, t.accent.to_color_u8(), t.frame.to_color_u8(), (crate::draw::corner_now(24.0 * s, w as f32, h as f32), t.ow));
     let (chrome_kept, mut rail_at);
     let mut under_kept = false;
@@ -796,7 +864,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // (a ring turning, or being typed in: drawn each time)
         let turning = st.gal.turning() || st.gal.switch.is_some() || (st.gal.typing && crate::typed::moving());
         let key = format!("{look} {} {} {} {:?} {:?} {:?} {:?} {} {} {hov:?} {:?} {} {} {:?} {n} {} {} {reading:?}", st.online, st.ws, st.tab, st.gal.view, st.gal.filter, st.gal.hue, st.gal.search, st.gal.typing, st.gal.desk, st.gal.press, cx.dark, cx.aim, cx.screens, st.list.len(), st.side_on(1));
-        let kept = if turning { None } else { CHROME.with(|c| c.borrow().as_ref().filter(|c| c.0 == key && c.1.len() == canvas.len()).map(|c| { if let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) { gal::copy_all(&mut pm, &c.1); } c.2.clone() })) };
+        let kept = if turning { None } else { CHROME.with(|c| c.borrow().as_ref().filter(|c| c.0 == key && c.1.len() == canvas.len()).map(|c| { if let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) { gal::copy_all(&mut pm, &c.1); } crate::finish::real_kept("wpc", &c.0); c.2.clone() })) };
         chrome_kept = kept.is_some();
         if let Some(k) = kept { hits = k; } else {
             let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return (hits, want) };
@@ -817,10 +885,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     for b in o.at.iter().filter(|b| !at.contains(b)) { clear(&mut pm, [(b[0] - 3.0) * s, (b[1] - 3.0) * s, (b[2] + 6.0) * s, (b[3] + 6.0) * s]); }
                     for b in at.iter().filter(|b| !o.at.contains(b)) { pane(&mut pm, &t, *b, s); }
                 } else {
-                    pm.data_mut().fill(0);
+                    crate::draw::rows(pm.data_mut(), w as usize * 4, |_, row| row.fill(0));
                     for b in &at { pane(&mut pm, &t, *b, s); }
                 }
-                let made = std::rc::Rc::new(kept_copy(room, pm.data_mut()));
+                let made = std::rc::Rc::new(gal::Sparse::of(room, pm.data_mut(), w as usize));
                 PANES.with(|c| { let mut c = c.borrow_mut(); c.extend(old); c.push(Panes { key: under, look: look.clone(), at, pic: made.clone() }); });
                 made
             } };
@@ -831,7 +899,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 let press = st.gal.press.filter(|h| !matches!(h, Hit::View(_)));
                 format!("{under_key} {:?} {:?} {:?} {hov:?} {press:?} {n} {reading:?} {:?} {}", st.gal.filter, st.gal.hue, st.gal.search, st.tab, st.gal.desk)
             });
-            let had = ukey.as_ref().is_some_and(|k| UNDER.with(|u| u.borrow().as_ref().filter(|u| u.key == *k && u.pic.len() == len).map(|u| { gal::copy_all(&mut pm, &u.pic); hits = u.hits.clone(); u.rows })).is_some_and(|rows| {
+            let had = ukey.as_ref().is_some_and(|k| UNDER.with(|u| u.borrow().as_ref().filter(|u| u.key == *k && u.pic.len() == len).map(|u| { gal::copy_all(&mut pm, &u.pic); crate::finish::real_kept("wpu", &u.key); hits = u.hits.clone(); u.rows })).is_some_and(|rows| {
                 if let Some((a, k)) = st.gal.switch.as_ref().and_then(|w| w.panes.as_ref().map(|a| (a, w.k()))) { gal::copy_between(&mut pm, a, &layer, k, rows); }
                 true
             }));
@@ -839,7 +907,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             if !had {
                 let was = st.gal.switch.as_ref().and_then(|w| w.panes.as_ref().map(|a| (a.clone(), w.k()))).filter(|a| !std::rc::Rc::ptr_eq(&a.0, &layer) && a.0.len() == len);
                 // (where they differ: the strip's pane, under the cards; nothing's written there)
-                let rows = was.as_ref().map_or((0, 0), |a| gal::rows_apart(&a.0, &layer, w as usize * 4));
+                let rows = was.as_ref().map_or((0, 0), |a| gal::rows_apart(&a.0, &layer));
                 gal::copy_all(&mut pm, &layer);
                 let alone = rows.1 <= rows.0 || rows.0 >= (l.y * s) as i32;
                 if let Some((a, k)) = was.as_ref().filter(|_| !alone) { gal::copy_between(&mut pm, a, &layer, *k, rows); }
@@ -847,7 +915,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 if !st.online { gal::filters(p, &mut pm, &t, st, &l, wl, s, &mut hits); }
                 UNDER.with(|u| { let mut u = u.borrow_mut(); match ukey {
                     // (a button up there still on its way to its colour: not yet)
-                    Some(key) if alone && !gal::chrome_moves(st) => { let pic = kept_copy(u.take().map(|u| u.pic).or_else(|| CHROME.with(|c| c.borrow_mut().take()).map(|c| c.1)), pm.data_mut()); *u = Some(Under { key, pic, hits: hits.clone(), rows }); }
+                    Some(key) if alone && !gal::chrome_moves(st) => { crate::finish::real_keep("wpu", &key); let pic = gal::Sparse::of(u.take().map(|u| u.pic).or_else(|| CHROME.with(|c| c.borrow_mut().take()).map(|c| c.1)), pm.data_mut(), w as usize); *u = Some(Under { key, pic, hits: hits.clone(), rows }); }
                     Some(_) => {}
                     // (over: its picture's room is the still one's again, below)
                     None => if let Some(u) = u.take() { CHROME.with(|c| { let mut c = c.borrow_mut(); if c.is_none() { *c = Some((String::new(), u.pic, Vec::new())); } }); },
@@ -857,28 +925,39 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 }
             }
             if !st.online { gal::views(p, &mut pm, &t, st, &l, wl, s, &mut hits); }
-            CHROME.with(|c| { let mut c = c.borrow_mut(); let was = c.take().map(|c| c.1); *c = if turning || gal::chrome_moves(st) { was.map(|v| (String::new(), v, Vec::new())) } else { Some((key, kept_copy(was, pm.data_mut()), hits.clone())) }; });
+            if !(turning || gal::chrome_moves(st)) { crate::finish::real_keep("wpc", &key); }
+            CHROME.with(|c| { let mut c = c.borrow_mut(); let was = c.take().map(|c| c.1); *c = if turning || gal::chrome_moves(st) { was.map(|v| (String::new(), v, Vec::new())) } else { Some((key, gal::Sparse::of(was, pm.data_mut(), w as usize), hits.clone())) }; });
         }
     }
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return (hits, want) };
     // ── the rail: kept the same way ──
     rail_at = None;
-    if !st.online {
+    // (what's on it is over the cards behind it: its parts to press come after theirs)
+    let mut rail_hits = Vec::new();
+    let mut over = None;
+    if !st.online && !st.gal.shown.is_empty() {
         let _r = crate::prof::Span::new("wp_rail");
         let key = format!("{look} {}", gal::rail_key(st, cx));
-        let b = [((l.edge * s).floor() as usize).min(w as usize), ((l.y * s).floor() as usize).min(h as usize), (((l.edge + l.rail) * s).ceil() as usize).min(w as usize), (((l.y + l.h) * s).ceil() as usize).min(h as usize)];
+        let b = [((l.edge * s).floor() as usize).min(w as usize), ((l.rail_y * s).floor() as usize).min(h as usize), (((l.edge + l.rail) * s).ceil() as usize).min(w as usize), (((l.rail_y + l.rail_h) * s).ceil() as usize).min(h as usize)];
         let (row, from, len) = (w as usize * 4, b[0] * 4, (b[2] - b[0]) * 4);
         let kept = RAIL.with(|r| r.borrow().as_ref().filter(|r| r.0 == key && r.1.len() == (b[3] - b[1]) * len).map(|r| {
             for (y, line) in (b[1]..b[3]).zip(r.1.chunks_exact(len.max(1))) { pm.data_mut()[y * row + from..y * row + from + len].copy_from_slice(line); }
-            hits.extend(r.2.iter().copied());
+            rail_hits.extend(r.2.iter().copied());
         })).is_some();
         if !kept {
             rail_at = Some([b[0] as i32, b[1] as i32, (b[2] - b[0]) as i32, (b[3] - b[1]) as i32]);
             let mut mine = Vec::new();
             gal::rail(p, &mut pm, &t, st, cx, &l, s, &mut mine);
-            hits.extend(mine.iter().copied());
+            rail_hits.extend(mine.iter().copied());
             let still = !gal::rail_moves(st);
             RAIL.with(|r| *r.borrow_mut() = still.then(|| (key, (b[1]..b[3]).flat_map(|y| pm.data_mut()[y * row + from..y * row + from + len].to_vec()).collect(), mine)));
+        }
+        if l.sx < l.x && (st.staged() || st.gal.switch.is_some()) && b[2] > b[0] && b[3] > b[1] {
+            let mut o = OVER.with(|o| o.take());
+            let r = PANE_R.min(l.rail_h / 2.0);
+            let (x, y) = ((l.edge * s).round() - b[0] as f32, (l.rail_y * s).round() - b[1] as f32);
+            o.lift(&mut pm, b, &look, |m| Painter::pill_plain(m, x, y, (l.rail * s).round(), (l.rail_h * s).round(), r * s, Color::WHITE));
+            over = Some(o);
         }
     }
     // ── what's in it: the cards, the grid (sliding in from the side its tab is on), or a shop ──
@@ -927,6 +1006,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             }
         }
     }
+    if let Some(o) = over {
+        o.lay(&mut pm);
+        OVER.with(|k| k.replace(o));
+        hits.push((l.edge, l.rail_y, l.rail, l.rail_h, Hit::Panel));
+    }
+    hits.extend(rail_hits);
     // (the live tab's gear: sound, pausing and this wallpaper's own frame rate, quality and the
     // rest, in a panel over the cards)
     if st.side == 1 && st.tab == 1 && !st.online {
@@ -1070,7 +1155,7 @@ fn nearest_first(mut asks: Vec<(usize, usize)>, from: usize, view: std::ops::Ran
 /// a grid of what's shown: the pictures five across, the live ones three, the favourites four
 /// (fewer on a narrow screen). `at`: where it is on the picker, its rows starting at 0 here
 /// which of a wallpaper's pictures its card in the grid is made of
-fn grid_key(tab: usize, idx: usize, cw: f32, s: f32) -> usize { if tab == 1 || (tab == 2 && cw * s > SMALL.0 as f32) { idx | BIG_KEY } else { idx } }
+fn grid_key(tab: usize, idx: usize, cw: f32, s: f32) -> usize { if tab == 1 || (tab >= 2 && cw * s > SMALL.0 as f32) { idx | BIG_KEY } else { idx } }
 
 /// what the grid shows, while cards fly to it: how it looks, how far it's scrolled, which of its
 /// pictures are there. (What the pointer is on and a card's video wait till they've landed)
@@ -1171,7 +1256,7 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
             let keyed = st.keyed && st.sel[tab] == n;
             let live = moving(path);
             let size_key = grid_key(tab, idx, cw, s);
-            if !st.thumbs.contains_key(&size_key) { asks.push((n, size_key)); }
+            if !st.thumbs.contains_key(&size_key) || st.old.contains(&size_key) { asks.push((n, size_key)); }
             let (rw, rc) = if cx.current == Some(path.to_string_lossy().as_ref()) || (st.keyed && st.sel[tab] == n) { (3.0, t.accent) } else if t.ow > 0.0 { (t.ow, t.oc) } else { (0.0, crate::draw::c(0, 0, 0, 0)) };
             gal::ringed(st, idx, rw, rc);
             let path = &st.list[idx];
@@ -1219,7 +1304,7 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
                             shade = Some(op.clone());
                         } else if let Some(q) = &shade { op.data_mut().copy_from_slice(q.data()); }
                         let mut om = op.as_mut();
-                        let mut nm = name_of(path, false);
+                        let mut nm = crate::i18n::theirs(&name_of(path, false));
                         let room = (ww - 24.0) * s;
                         nm = p.fit(&nm, 11.0 * s, 5, room);
                         p.text_k(&mut om, &nm, (x + 12.0) * s, (y + hh - 12.0 - 7.0) * s, 11.0 * s, Color::WHITE, 5);
@@ -1312,7 +1397,7 @@ pub fn keep_scroll(st: &State) {
     if let Ok(mut k) = LOCAL_SCROLL.lock() { *k = st.scroll_to; }
 }
 /// how far down each of the picker's own tabs' grids was when it was last closed or left
-pub static LOCAL_SCROLL: std::sync::Mutex<[f32; 3]> = std::sync::Mutex::new([0.0; 3]);
+pub static LOCAL_SCROLL: std::sync::Mutex<[f32; 4]> = std::sync::Mutex::new([0.0; 4]);
 pub fn kept_scroll(ws: bool) -> f32 { ONLINE_SCROLL.lock().map(|k| k[ws as usize]).unwrap_or(0.0) }
 
 #[derive(Clone)]
@@ -1388,7 +1473,15 @@ pub fn wh_load(fresh: bool, q: WhSearch) {
     redraw();
     std::thread::spawn(move || {
         let url = wh_url(&q, page);
-        let out = crate::net::curl().args(["-fsS", "--proto", "=https", "--max-time", "25", "-A", "Monolith", &url]).output();
+        // (the next page: asked again a few times when the network or their limit says no. After one
+        // refusal the list just ended there)
+        let mut tries = if page > 1 { 5 } else { 1 };
+        let out = loop {
+            let out = crate::net::curl().args(["-fsS", "--proto", "=https", "--max-time", "25", "-A", "Monolith", &url]).output();
+            tries -= 1;
+            if tries == 0 || out.as_ref().is_ok_and(|o| o.status.success()) || wh(|d| d.asked) != n { break out; }
+            std::thread::sleep(std::time::Duration::from_secs(6));
+        };
         let (code, body) = out.map(|o| (o.status.code().unwrap_or(1), o.stdout)).unwrap_or((1, Vec::new()));
         if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("wallhaven {url} -> curl {code}, {} bytes", body.len()); }
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -1400,7 +1493,7 @@ pub fn wh_load(fresh: bool, q: WhSearch) {
             d.busy = false;
             if !ok {
                 // (what was kept stays up; else why it failed)
-                if d.stale { d.phase = "done"; return; }
+                if d.stale || page > 1 { d.phase = "done"; return; }
                 d.phase = "error";
                 d.error = if code == 22 { "Wallhaven is busy or limiting searches. Try again in a minute.".into() } else if code == 0 { "Wallhaven sent something unexpected. Try again in a moment.".into() } else { "Couldn't reach Wallhaven. Check your connection.".into() };
                 return;
@@ -1450,7 +1543,11 @@ fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
     // the bar: the search field, the order, the kinds, sharp on my screen
     let fit_label = "Sharp on my screen";
     let fit_w = 18.0 + 6.0 + p.width(fit_label, 11.0 * s) / s + 24.0;
-    let field_w = (w - 360.0 - 270.0 - fit_w - 30.0).max(200.0);
+    // (a narrow picker, a screen at 200 %: the two groups give way first, or the last button was off
+    // its edge)
+    let k = ((w - 200.0 - fit_w - 30.0) / 630.0).clamp(0.5, 1.0);
+    let (sort_w, cats_w) = (360.0 * k, 270.0 * k);
+    let field_w = (w - sort_w - cats_w - fit_w - 30.0).max(120.0);
     {
         let typing = st.wh_typing.as_ref();
         let text = typing.cloned().unwrap_or_else(|| st.wh.query.clone());
@@ -1479,14 +1576,14 @@ fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
     let mut x = field_w + 10.0;
     let sorts = ["toplist", "date_added", "views", "random"];
     let sh = match st.hover { Some(Hit::WhSort(i)) => Some(i), _ => None };
-    let c = segmented_h(p, pm, t, ox + x, 0.0, 360.0, 40.0, &["Top", "Latest", "Most viewed", "Random"], sorts.iter().position(|x| *x == st.wh.sort), sh, s);
+    let c = segmented_h(p, pm, t, ox + x, 0.0, sort_w, 40.0, &["Top", "Latest", "Most viewed", "Random"], sorts.iter().position(|x| *x == st.wh.sort), sh, s);
     for i in 0..4 { hits.push((x + 4.0 + i as f32 * c, 0.0, c, 40.0, Hit::WhSort(i))); }
-    x += 370.0;
+    x += sort_w + 10.0;
     let cats = ["100", "010", "110"];
     let ch_ = match st.hover { Some(Hit::WhCats(i)) => Some(i), _ => None };
-    let c2 = segmented_h(p, pm, t, ox + x, 0.0, 270.0, 40.0, &["General", "Anime", "Both"], cats.iter().position(|x| *x == st.wh.cats), ch_, s);
+    let c2 = segmented_h(p, pm, t, ox + x, 0.0, cats_w, 40.0, &["General", "Anime", "Both"], cats.iter().position(|x| *x == st.wh.cats), ch_, s);
     for i in 0..3 { hits.push((x + 4.0 + i as f32 * c2, 0.0, c2, 40.0, Hit::WhCats(i))); }
-    x += 280.0;
+    x += cats_w + 10.0;
     if let Some(path) = round_rect((ox + x) * s, 0.0, fit_w * s, 40.0 * s, 10.0 * s) { fill(pm, &path, if st.wh.fit { t.selected } else if st.hover == Some(Hit::WhFit) { t.high } else { t.container }); }
     crate::cc::glyph_f(p, pm, if st.wh.fit { "check" } else { "fit_screen" }, ox + x + 12.0 + 9.0, mid, 18.0, t.text, s, false);
     p.text_k(pm, fit_label, (ox + x + 12.0 + 24.0) * s, mid * s, 11.0 * s, t.text, 0);
@@ -1573,7 +1670,9 @@ fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
             let hov = st.hover == Some(Hit::WhGet(n));
             let thumb = d.thumbs.get(&it.id);
             let te = thumb.filter(|x| x.0.is_some()).map_or(0.0, |x| (now.duration_since(x.1).as_secs_f32() * speed / 0.3).min(1.0));
-            if te < 1.0 && (!still || thumb.is_some()) { anim = true; }
+            // (one that couldn't be had isn't waited for: the picker drew without end)
+            let gone = thumb.is_some_and(|x| x.0.is_none());
+            if te < 1.0 && !gone && (!still || thumb.is_some()) { anim = true; }
             let key = format!("{}|{}x{}", it.id, (ww * s) as u32, (hh * s) as u32);
             let made_now = st.wh_tiles.contains_key(&key);
             if te < 1.0 || !made_now { skeleton_op(pm, t, &mut st.skel, ox + x, y, ww, hh, shimmer, n, e, s); }
@@ -1701,11 +1800,11 @@ fn ws_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
 fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f32, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     use crate::wengine::{AGES, DAYS, GENRES, MISC, SORTS};
     let mid = 20.0;
-    let sort_w = 560.0;
     let nf = st.ws_q.filters_on();
     let f_label = if nf > 0 { crate::i18n::trf("Filters · {}", &[&(nf)]) } else { "Filters".to_string() };
     let f_w = 18.0 + 6.0 + p.width(&f_label, 11.0 * s) / s + 26.0;
-    let field_w = (w - sort_w - f_w - 40.0 - 30.0).max(200.0);
+    let sort_w = (w - 200.0 - f_w - 40.0 - 30.0).clamp(300.0, 560.0);
+    let field_w = (w - sort_w - f_w - 40.0 - 30.0).max(120.0);
     {
         let typing = st.wh_typing.as_ref();
         let text = typing.cloned().unwrap_or_else(|| st.ws_q.query.clone());
@@ -1866,7 +1965,8 @@ fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
             let hov = st.hover == Some(Hit::WsGet(n));
             let thumb = d.thumbs.get(&it.id);
             let te = thumb.map_or(0.0, |x| (now.duration_since(x.1).as_secs_f32() * speed / 0.3).min(1.0));
-            if te < 1.0 && (!still || thumb.is_some()) { anim = true; }
+            let gone = thumb.is_some_and(|x| x.0.is_none());
+            if te < 1.0 && !gone && (!still || thumb.is_some()) { anim = true; }
             let key = format!("{key_id}|{}x{}", (ww * s) as u32, (hh * s) as u32);
             if !p.waiting() && st.wh_tiles.get(&key).is_some_and(|t| t.wait) { st.wh_tiles.remove(&key); }
             let made_now = st.wh_tiles.contains_key(&key);
@@ -1889,7 +1989,7 @@ fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
                     // (title and what it is, bottom left: made with the card, once; cut to fit by
                     // halving the guesses, not a letter at a time)
                     let room = (ww - 24.0 - 48.0) * s;
-                    let nm = fit_text(p, &it.title, 11.5 * s, 5, room);
+                    let nm = fit_text(p, &crate::i18n::theirs(&it.title), 11.5 * s, 5, room);
                     p.text_k(&mut tp.as_mut(), &nm, 14.0 * s, (hh - 34.0) * s, 11.5 * s, Color::WHITE, 5);
                     let meta: Vec<String> = [it.res.clone(), short_size(it.size), if it.subs > 0 { format!("{} subscribers", short_num(it.subs)) } else { String::new() }].into_iter().filter(|x| !x.is_empty()).collect();
                     let meta = fit_text(p, &meta.join("  ·  "), 10.0 * s, 0, room);
@@ -2005,11 +2105,16 @@ fn segmented_h(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, x: f32, y: f32, w
 mod first_test {
     use super::*;
     #[test]
-    fn a_new_install_starts_with_the_first_still_picture() {
+    fn a_new_install_starts_with_one_of_the_still_pictures() {
         let p = |s: &str| PathBuf::from(s);
-        assert_eq!(first_of(&[p("/w/Live/a.mp4"), p("/w/b.gif"), p("/w/c.jpg"), p("/w/d.png")]), Some(&p("/w/c.jpg")));
-        assert_eq!(first_of(&[p("/w/Live/a.mp4"), p("/w/Live/b.webm")]), Some(&p("/w/Live/a.mp4")));
-        assert_eq!(first_of(&[]), None);
+        // (any of the still pictures, by the number; a video only when there's nothing else)
+        let mixed = [p("/w/Live/a.mp4"), p("/w/b.gif"), p("/w/c.jpg"), p("/w/d.png"), p("/w/e.webp")];
+        assert_eq!((start_of(&mixed, 0), start_of(&mixed, 1), start_of(&mixed, 2), start_of(&mixed, 3)), (Some(&p("/w/c.jpg")), Some(&p("/w/d.png")), Some(&p("/w/e.webp")), Some(&p("/w/c.jpg"))));
+        assert_eq!((start_of(&[p("/w/Live/a.mp4"), p("/w/Live/b.webm")], 0), start_of(&[p("/w/Live/a.mp4"), p("/w/Live/b.webm")], 5)), (Some(&p("/w/Live/a.mp4")), Some(&p("/w/Live/b.webm"))));
+        assert_eq!(start_of(&[], 7), None);
+        // (the numbers differ from one start to the next: twenty of them are never all the same)
+        let n: std::collections::HashSet<u64> = (0..20).map(|_| chance() % 10).collect();
+        assert!(n.len() > 1);
     }
 }
 

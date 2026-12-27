@@ -34,17 +34,43 @@ pub(crate) fn list() -> Option<Value> {
     serde_json::from_slice(&out.stdout).ok()
 }
 
+/// one was just changed here: the next list is waited for (else the row shows the old keys a moment)
+pub fn touched() { MADE.fetch_add(1, Ordering::SeqCst); TOUCHED.store(true, Ordering::SeqCst); }
+static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TOUCHED: AtomicBool = AtomicBool::new(true);
+/// one reading at a time; and whether another was wanted meanwhile
+static BUSY: AtomicBool = AtomicBool::new(false);
+static AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// the page is read: the shortcuts as they were last time at once, and the list asked again behind
+/// it (keys.py takes a tenth of a second, and it held everything up at each opening and click)
 pub fn load(tab: &str) {
+    lock(&READ).tab = tab.to_string();
+    if TOUCHED.swap(false, Ordering::SeqCst) { ask(); return; }
+    if BUSY.swap(true, Ordering::SeqCst) { AGAIN.store(true, Ordering::SeqCst); return; }
+    std::thread::spawn(|| loop {
+        let new = ask();
+        if new { crate::pages::redraw_listed(); }
+        if !AGAIN.swap(false, Ordering::SeqCst) { BUSY.store(false, Ordering::SeqCst); return; }
+    });
+}
+/// keys.py asked; whether anything is different now
+fn ask() -> bool {
+    let made = MADE.load(Ordering::SeqCst);
     let ran = crate::makepal::shell_dir().map(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg("list").output());
     let v: Value = match &ran { Some(Ok(o)) => serde_json::from_slice(&o.stdout).unwrap_or_default(), _ => Value::Null };
-    *crate::prefs::old_keys().lock().unwrap_or_else(|e| e.into_inner()) = v["old"].clone();
+    // (one changed while this was read: it's of before that)
+    if MADE.load(Ordering::SeqCst) != made { return false; }
+    let old = std::mem::replace(&mut *crate::prefs::old_keys().lock().unwrap_or_else(|e| e.into_inner()), v["old"].clone());
     let mut r = lock(&READ);
-    r.tab = tab.to_string();
-    r.groups = v["groups"].as_array().cloned().unwrap_or_default();
-    r.desktop = v["desktop"].as_str().unwrap_or("").to_string();
-    r.error = if !r.groups.is_empty() { String::new() } else if let Some(e) = v["error"].as_str().or(v["old"]["why"].as_str()) { e.to_string() } else {
+    let groups = v["groups"].as_array().cloned().unwrap_or_default();
+    let desktop = v["desktop"].as_str().unwrap_or("").to_string();
+    let error = if !groups.is_empty() { String::new() } else if let Some(e) = v["error"].as_str().or(v["old"]["why"].as_str()) { e.to_string() } else {
         match ran { Some(Ok(o)) => String::from_utf8_lossy(&o.stderr).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(200).collect(), _ => "Python (python3) isn't installed, and the shortcuts are changed with it".into() }
     };
+    let new = old != v["old"] || r.groups != groups || r.desktop != desktop || r.error != error;
+    (r.groups, r.desktop, r.error) = (groups, desktop, error);
+    new
 }
 
 /// the page opened: nothing looked for, nothing half added
@@ -141,6 +167,16 @@ fn menu_opts(groups: &[Value], win: bool) -> &'static [(Lit, &'static str)] {
 pub fn menu_value(key: &str) -> String {
     let Some(act) = lock(&NEW).0.strip_prefix(ACT).map(String::from) else { return String::new() };
     if menu(&lock(&READ).groups, key == "bind-win").iter().any(|o| o.0 == act) { act } else { String::new() }
+}
+
+/// some shortcuts' rows on another page (Gaming → Clips), by what they do, in this order
+pub fn rows_of(titles: &[&str]) -> Vec<&'static Row> {
+    let r = lock(&READ);
+    titles.iter().filter_map(|t| {
+        let g = r.groups.iter().find(|g| g["title"].as_str() == Some(t))?;
+        let fixed = g["keys"].as_array().and_then(|k| k.iter().find_map(|k| k["fixed"].as_str().filter(|f| !f.is_empty()))).unwrap_or("");
+        Some(intern_row(Row { page: "Clips", key: intern(&format!("bind@{}", g["act"].as_str()?)), def: Lit::S(""), icon: "keyboard", title: intern(t), desc: intern(fixed), ctl: Ctl::Keys, show: Show::Always }))
+    }).collect()
 }
 
 fn info(icon: &'static str, title: &str, desc: &str) -> &'static Row { row("", icon, title, desc, Ctl::Info) }
@@ -246,7 +282,8 @@ pub fn nice(key: &str) -> String {
         if i > 0 && ch.is_uppercase() && s.chars().last().is_some_and(|p| p.is_lowercase()) { s.push(' '); }
         s.push(ch);
     }
-    s
+    // (the Home key isn't the home folder)
+    crate::i18n::theirs(&s)
 }
 /// a shortcut's keys, each by its name
 pub fn caps(keys: &str) -> Vec<String> { keys.split('+').map(nice).filter(|t| !t.is_empty()).collect() }
@@ -484,7 +521,7 @@ pub fn add_list(p: &mut Painter, pm: Option<&mut tiny_skia::PixmapMut>, x: f32, 
             };
             match (f, icon) {
                 (_, Some(ic)) => crate::cc::glyph_f(p, pm, ic, x + 38.0, yy + 21.0, 20.0, sub, s, false),
-                (Find::App(a), _) => if let Some(ic) = crate::pages::app_icon(p, &a.icon, (24.0 * s).round() as u32) { pm.draw_pixmap(((x + 26.0) * s).round() as i32, ((yy + 9.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); },
+                (Find::App(a), _) => if let Some(ic) = crate::pages::app_icon(p, &a.icon, (24.0 * s).round() as u32) { crate::draw::blit_over(pm, &ic, ((x + 26.0) * s).round() as i32, ((yy + 9.0) * s).round() as i32, None); },
                 _ => {}
             }
             let nw = p.width_k(&note, 11.0 * s, 0) / s;

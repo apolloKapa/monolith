@@ -1,10 +1,11 @@
 //! A shared theme put on: its settings, its widgets and lock screen placed on these screens, its
-//! wallpaper, how windows look on this desktop; what you had kept first, one click away.
+//! wallpaper, how windows look on this desktop; what you had kept first, one click away in the
+//! notification (never as another profile among yours).
 use super::*;
 use std::sync::Mutex;
 
-/// what you had before the last theme (its profile's name), for the notification's Go back
-static BEFORE: Mutex<Option<String>> = Mutex::new(None);
+/// a theme was just put on: the notification about it has a Go back
+static BEFORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// the windows' look being written (scripts, reloads): the shell doesn't wait for it, a command does
 static BUSY: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 /// until the windows' look is written (a command about to end)
@@ -36,30 +37,36 @@ pub(crate) fn windows_back(entry: &Value, was_on: &Value) {
 }
 /// how windows looked before the first of the shared themes tried since
 fn own_look() -> Option<Value> {
-    let mut l: Vec<Value> = list().into_iter().filter(|(n, _)| n.starts_with(BACKUP)).filter_map(|(_, p)| serde_json::from_slice::<Value>(&std::fs::read(p).ok()?).ok()).filter(|v| v["ownLook"].is_object()).collect();
+    if let Some(l) = kept().map(|k| k["ownLook"].clone()).filter(Value::is_object) { return Some(l); }
+    // (till 8.1.3 what you had was kept as a profile, a new one for each theme)
+    let mut l: Vec<Value> = list().into_iter().filter(|(n, _)| n.starts_with("Before community theme")).filter_map(|(_, p)| serde_json::from_slice::<Value>(&std::fs::read(p).ok()?).ok()).filter(|v| v["ownLook"].is_object()).collect();
     l.sort_by_key(|v| v["saved"].as_str().unwrap_or("").to_string());
     l.pop().map(|v| v["ownLook"].clone())
 }
-const BACKUP: &str = "Before community theme";
-
-/// what you have now as a profile (one that's the same already there: that one)
-fn keep_now(now: &Value) -> Result<String, String> {
-    let had = snapshot(true)?;
-    let mut e = json!({});
+/// your settings as they were before the first of the shared themes tried since
+fn own_data() -> Option<Value> { kept().map(|k| k["ownData"].clone()).filter(Value::is_object).map(|d| untilde(&d)) }
+/// what you had before the last theme: one file, not a profile of its own among yours, written over
+/// by the next theme. The notification's Go back reads it
+fn kept_file() -> std::path::PathBuf { dir().join(".before-theme") }
+fn kept() -> Option<Value> { serde_json::from_slice(&std::fs::read(kept_file()).ok()?).ok() }
+fn keep_now(now: &Value) -> Result<(), String> {
+    let mut e = json!({ "wallpaper": true, "profile": now["profile"]["current"], "data": snapshot(true)? });
     stamp(&mut e);
-    for (n, p) in list() {
-        if !n.starts_with(BACKUP) { continue; }
-        let Some(v) = std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
-        if v["data"] == had && v.get("look") == e.get("look") { return Ok(n); }
-    }
-    let name = unused(BACKUP)?;
     // (one theme after another: still how windows were before the first)
     let own = if now["profile"]["current"].as_str().is_some_and(|n| n.starts_with("Community - ")) { own_look() } else { None }.or_else(|| e.get("look").cloned());
-    save_as(&name, true, false)?;
-    if let Some(l) = own {
-        if let Some(mut v) = std::fs::read(file_of(&name)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) { v["ownLook"] = l; write_whole(&file_of(&name), &v.to_string()); }
-    }
-    Ok(name)
+    if let Some(l) = own { e["ownLook"] = l; }
+    // (and the rest of your look, for the older themes that name only a part of one: own_data)
+    let own = if now["profile"]["current"].as_str().is_some_and(|n| n.starts_with("Community - ")) { own_data() } else { e.get("data").cloned() };
+    if let Some(d) = own { e["ownData"] = d; }
+    if write_whole(&kept_file(), &e.to_string()) { Ok(()) } else { Err("Couldn't keep what you have now: nothing was changed".into()) }
+}
+/// what you had before the last theme, back
+pub(in crate::profiles) fn go_back() -> Result<String, String> {
+    let k = kept().ok_or("There's nothing to go back to")?;
+    let said = apply_data(&k, None, true)?;
+    if let Some(n) = k["profile"].as_str() { crate::settings::write("profile.current", n.into()); }
+    if k["look"].is_object() { windows(k["look"].clone()); }
+    Ok(said)
 }
 
 /// the sentences about a theme said before it goes on and after: what isn't here for it
@@ -83,14 +90,14 @@ pub(super) fn notes(fields: &Value) -> Vec<String> {
 /// a theme just put on said in a notification, with a way back to what you had. False: it wasn't one
 pub(crate) fn tell(name: &str, msg: &str) -> bool {
     use crate::i18n::{tr, trf};
-    let Some(before) = BEFORE.lock().ok().and_then(|mut b| b.take()) else { return false };
+    if !BEFORE.swap(false, std::sync::atomic::Ordering::SeqCst) { return false; }
     let title = trf("“{}” is on", &[&name.trim_start_matches("Community - ")]);
     let send = |args: &[&str]| std::process::Command::new("notify-send").args(["-a", "Monolith"]).args(args).output();
     let back = format!("back={}", tr("Go back"));
     let got = send(&["-A", &back, "-A", &format!("keep={}", tr("Keep it")), "--wait", &title, msg]);
     match got {
         Ok(o) if o.status.success() => if String::from_utf8_lossy(&o.stdout).trim() == "back" {
-            let r = apply(&before);
+            let r = go_back();
             settle();
             let _ = send(&[tr("Your look is back"), &r.unwrap_or_else(|e| e)]);
         },
@@ -103,6 +110,9 @@ pub(crate) fn tell(name: &str, msg: &str) -> bool {
 pub(in crate::profiles) fn switch(name: &str, data: &Value, wall: Option<&Value>, entry: &Value) -> Result<String, String> {
     use crate::i18n::{tr, trf};
     validate(data)?;
+    // (what came for its text and picture widgets)
+    let content = &entry["content"];
+    if !content.is_null() && !content::good(content, data) { return Err(tr("The words and pictures in that theme can't be read.").into()); }
     let now = settings_now()?;
     let mut next = now.clone();
     let whole = whole(data);
@@ -120,6 +130,25 @@ pub(in crate::profiles) fn switch(name: &str, data: &Value, wall: Option<&Value>
             if elsewhere(key) || rule.get("old").is_some() || (wall.is_none() && key.starts_with("wallpaper.")) { continue; }
             drop_path(&mut next, key);
         }
+    }
+    // (an older theme names a few settings only: the rest are yours, not those of the theme on
+    // before it. A lava lamp stayed on from that one, pink in a black and white theme, and it never
+    // looked like its picture. As you had them before the themes; not known (one put on by an older
+    // Monolith): what the theme before had set goes, as Monolith comes)
+    let was_on = now["profile"]["current"].as_str().unwrap_or("").to_string();
+    let after = !whole && was_on.starts_with("Community - ") && was_on != name && !entry["starter"].is_string();
+    if after {
+        let mine = if crate::settings::rehearsing() { None } else { own_data() };
+        let before: Value = std::fs::read(file_of(&was_on)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        for (key, rule) in catalog().as_object().unwrap() {
+            // (its widgets and lock screen, when it has none, stay as they are)
+            if elsewhere(key) || rule.get("old").is_some() || ["wallpaper.", "widgets.", "lock."].iter().any(|p| key.starts_with(p)) { continue; }
+            match &mine {
+                Some(m) => match get_path(m, key) { Some(x) => set_path(&mut next, key, x.clone()), None => drop_path(&mut next, key) },
+                None => if before["community"].get(key).is_some() || get_path(&before["data"], key).is_some() { drop_path(&mut next, key); },
+            }
+        }
+        match mine.as_ref().and_then(|m| get_path(m, "bar.minis")) { Some(x) => set_path(&mut next, "bar.minis", x.clone()), None => drop_path(&mut next, "bar.minis") }
     }
     for (key, value) in data.as_object().unwrap() {
         match key.as_str() {
@@ -160,7 +189,7 @@ pub(in crate::profiles) fn switch(name: &str, data: &Value, wall: Option<&Value>
         set_path(&mut next, "widgets.items", Value::Array(rows.clone()));
         desk = Some(rows.len());
     } else if let Some(rows) = shared_layout(data, "widgets.items") {
-        let mut c = json!({ "widgets": { "items": fit::place(rows, &was, &here) } });
+        let mut c = json!({ "widgets": { "items": fit::place(&content::filled("widgets.items", rows, content)?, &was, &here) } });
         restore_positions(&mut c, "widgets.items", &entry["localPositions"]);
         let items = c["widgets"]["items"].take();
         // (as the renderer reads them, before anything of yours is replaced)
@@ -174,8 +203,8 @@ pub(in crate::profiles) fn switch(name: &str, data: &Value, wall: Option<&Value>
         set_path(&mut next, "lock.items", Value::Array(rows.clone()));
         set_path(&mut next, "lock.perScreen", json!(entry["localLayouts"]["lock.perScreen"] == true));
     } else if whole || shared_layout(data, "lock.items").is_some() {
-        let none = Vec::new();
-        let (rows, each, at) = fit::place_lock(data["lock.items"].as_array().unwrap_or(&none), data["look.passwordAt"].as_array(), &was, &here);
+        let rows = content::filled("lock.items", data["lock.items"].as_array().map_or(&[], |a| a), content)?;
+        let (rows, each, at) = fit::place_lock(&rows, data["look.passwordAt"].as_array(), &was, &here);
         let mut c = json!({ "lock": { "items": rows } });
         restore_positions(&mut c, "lock.items", &entry["localPositions"]);
         let items = c["lock"]["items"].take();
@@ -190,7 +219,16 @@ pub(in crate::profiles) fn switch(name: &str, data: &Value, wall: Option<&Value>
 
     // ── the wallpaper ──
     let mut wall_note = "";
-    if let Some(img) = wall {
+    // (the one you picked while this theme was on, also over one it came with)
+    let local = &entry["localWallpaper"];
+    let usable = |v: &Value| v.as_str().is_some_and(|s| std::path::Path::new(s).is_file());
+    let mut screens = local["screens"].as_object().cloned().unwrap_or_default();
+    screens.retain(|_, v| usable(v));
+    if usable(&local["path"]) || !screens.is_empty() {
+        if usable(&local["path"]) { set_path(&mut next, "wallpaper.path", local["path"].clone()); }
+        set_path(&mut next, "wallpaper.screens", Value::Object(screens));
+        set_path(&mut next, "wallpaper.playlist.on", json!(false));
+    } else if let Some(img) = wall {
         // (made a PNG once; put on again, that one)
         let path = dir().join("wallpapers").join(format!("{:x}.png", md5::compute(img.as_str().unwrap_or("").as_bytes())));
         if !path.is_file() {
@@ -200,28 +238,20 @@ pub(in crate::profiles) fn switch(name: &str, data: &Value, wall: Option<&Value>
         set_path(&mut next, "wallpaper.path", json!(path));
         drop_path(&mut next, "wallpaper.screens");
         set_path(&mut next, "wallpaper.playlist.on", json!(false));
+    } else if local.is_object() {
+        wall_note = "The wallpaper you had picked for this theme is gone. Choose another in Settings → Wallpaper.";
     } else {
-        let local = &entry["localWallpaper"];
-        let usable = |v: &Value| v.as_str().is_some_and(|s| std::path::Path::new(s).is_file());
-        let mut screens = local["screens"].as_object().cloned().unwrap_or_default();
-        screens.retain(|_, v| usable(v));
-        if usable(&local["path"]) || !screens.is_empty() {
-            if usable(&local["path"]) { set_path(&mut next, "wallpaper.path", local["path"].clone()); }
-            set_path(&mut next, "wallpaper.screens", Value::Object(screens));
-            set_path(&mut next, "wallpaper.playlist.on", json!(false));
-        } else if local.is_object() {
-            wall_note = "The wallpaper you had picked for this theme is gone. Choose another in Settings → Wallpaper.";
-        } else {
-            wall_note = "It comes without a wallpaper. One you pick now is kept for this theme.";
-        }
+        wall_note = "It comes without a wallpaper. One you pick now is kept for this theme.";
     }
     set_path(&mut next, "profile.current", name.into());
     let live = !crate::settings::rehearsing();
     // (one of the tour's own looks: the tour puts back what was there itself)
     let starter = entry["starter"].is_string();
-    let backup = if live && !starter { keep_now(&now)? } else { String::new() };
+    if live && !starter { keep_now(&now)?; }
     if !crate::settings::replace_all(&next) { return Err("Cannot write settings".into()); }
-    windows(look_in(data));
+    // (one that says nothing of the windows, after one that did: as they were before the themes)
+    let look = look_in(data);
+    if live && after && look.as_object().is_none_or(|o| o.is_empty()) { if let Some(l) = own_look() { windows(l); } } else { windows(look); }
     if !live || starter { return Ok(String::new()); }
     let first = match desk {
         None => tr("It has no desktop layout: your widgets were kept.").to_string(),
@@ -231,7 +261,6 @@ pub(in crate::profiles) fn switch(name: &str, data: &Value, wall: Option<&Value>
     said.insert(0, first);
     if !wall_note.is_empty() { said.push(tr(wall_note).into()); }
     said.extend(notes(data));
-    said.push(trf("What you had is the profile “{}”.", &[&backup]));
-    if let Ok(mut b) = BEFORE.lock() { *b = Some(backup); }
+    BEFORE.store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(said.join(" "))
 }

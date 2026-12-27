@@ -114,7 +114,7 @@ impl NightLight {
         let schedule = n["schedule"].as_str().unwrap_or("always").to_string();
         let (from, to) = (n["from"].as_str().unwrap_or("21:00").to_string(), n["to"].as_str().unwrap_or("07:00").to_string());
         let loc = place(&v);
-        let hypr = crate::hypr::here() && Command::new("sh").args(["-c", "command -v hyprsunset"]).stdout(Stdio::null()).status().is_ok_and(|s| s.success());
+        let hypr = crate::hypr::here() && crate::launcher::on_path("hyprsunset");
         if hypr {
             // (hyprsunset: on while it's evening by the schedule; the warmth told to it as it changes)
             let now = { let (h, m, _) = crate::stats::clock_parts().0; (h * 60 + m) as i64 };
@@ -136,7 +136,9 @@ impl NightLight {
             self.key = key;
             return;
         }
-        let mut args = vec!["-t".to_string(), temp.to_string(), "-T".into(), temp.max(6499).saturating_add(1).max(6500).to_string()];
+        // (Always: as warm by day. Its day was the one minute before midnight, and the screen went white)
+        let day = if ["sun", "custom"].contains(&schedule.as_str()) { temp.max(6499).saturating_add(1) } else { temp.saturating_add(1) };
+        let mut args = vec!["-t".to_string(), temp.to_string(), "-T".into(), day.to_string()];
         match (schedule.as_str(), loc["latitude"].as_f64(), loc["longitude"].as_f64()) {
             ("sun", Some(la), Some(lo)) => { args.extend(["-l".into(), la.to_string(), "-L".into(), lo.to_string()]); }
             _ => {

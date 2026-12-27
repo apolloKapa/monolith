@@ -16,6 +16,8 @@ thread_local! {
     /// each clock's places: what it shows, what it showed, since when it changed
     static SLOTS: RefCell<HashMap<(u64, u32, usize), (char, char, Instant)>> = RefCell::new(HashMap::new());
     static LAST_CHANGE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// and each clock's own
+    static LAST_OF: RefCell<HashMap<u64, Instant>> = RefCell::new(HashMap::new());
 }
 
 /// the clock about to be drawn (None: a still picture, nothing fades)
@@ -69,6 +71,7 @@ fn step_in(tag: u32, idx: usize, ch: char) -> Option<(char, f32)> {
         if e.0 != ch {
             *e = (ch, e.0, now);
             LAST_CHANGE.with(|l| l.set(Some(now)));
+            LAST_OF.with(|l| l.borrow_mut().insert(id, now));
         }
         if d <= 0.0 || e.1 == e.0 { return None; }
         let u = e.2.elapsed().as_secs_f32() / d;
@@ -80,6 +83,13 @@ fn step_in(tag: u32, idx: usize, ch: char) -> Option<(char, f32)> {
 pub fn moving() -> bool {
     let d = dur();
     d > 0.0 && LAST_CHANGE.with(|l| l.get()).is_some_and(|t| t.elapsed().as_secs_f32() < d)
+}
+
+/// a digit of this one clock on its way. A clock on the desktop went by `moving`: the bar's seconds
+/// changing, it was drawn 70 times a second all day, though its own digits change once a minute
+pub fn moving_in(id: u64) -> bool {
+    let d = dur();
+    d > 0.0 && LAST_OF.with(|l| l.borrow().get(&id).is_some_and(|t| t.elapsed().as_secs_f32() < d))
 }
 
 /// eased: quick at first, gentle at the end

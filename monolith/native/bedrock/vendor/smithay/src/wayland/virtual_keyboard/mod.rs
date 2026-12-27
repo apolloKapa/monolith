@@ -157,13 +157,13 @@ where
         match request {
             zwp_virtual_keyboard_manager_v1::Request::CreateVirtualKeyboard { seat, id } => {
                 let seat = Seat::<D>::from_resource(&seat).unwrap();
-                let user_data = seat.user_data();
-                user_data.insert_if_missing(VirtualKeyboardHandle::default);
-                let virtual_keyboard_handle = user_data.get::<VirtualKeyboardHandle>().unwrap();
+                // (Bedrock: its own keymap and modifiers. All of them shared one: `wtype` beside an input
+                // method, and the letters of the one came out by the other's keymap)
+                let virtual_keyboard_handle = VirtualKeyboardHandle::default();
                 data_init.init(
                     id,
                     VirtualKeyboardUserData {
-                        handle: virtual_keyboard_handle.clone(),
+                        handle: virtual_keyboard_handle,
                         seat: seat.clone(),
                     },
                 );

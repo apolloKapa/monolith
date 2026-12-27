@@ -187,25 +187,19 @@ where
     }
 
     let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-    // SAFETY: we can map the keymap into the memory.
-    let new_keymap = match unsafe {
-        xkb::Keymap::new_from_fd(
-            &context,
-            fd,
-            size,
-            xkb::KEYMAP_FORMAT_TEXT_V1,
-            xkb::KEYMAP_COMPILE_NO_FLAGS,
-        )
-    } {
-        Ok(Some(new_keymap)) => new_keymap,
-        Ok(None) => {
-            debug!("Invalid libxkbcommon keymap");
-            return;
-        }
-        Err(err) => {
-            debug!("Could not map the keymap: {err:?}");
-            return;
-        }
+    // (Bedrock: read, not mapped: one shorter than it says ended the session)
+    let mut text = vec![0; size.min(1 << 24)];
+    if let Err(err) = std::os::unix::fs::FileExt::read_exact_at(&std::fs::File::from(fd), &mut text, 0) {
+        debug!("Could not read the keymap: {err:?}");
+        return;
+    }
+    while text.last() == Some(&0) {
+        text.pop();
+    }
+    let text = String::from_utf8_lossy(&text).replace('\0', "");
+    let Some(new_keymap) = xkb::Keymap::new_from_string(&context, text, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS) else {
+        debug!("Invalid libxkbcommon keymap");
+        return;
     };
 
     // Store active virtual keyboard map.

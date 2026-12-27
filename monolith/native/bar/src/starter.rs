@@ -152,7 +152,7 @@ mod test {
             let e = json!({ "name": s.name, "saved": "", "wallpaper": true, "starter": s.id, "community": look, "localWallpaper": { "path": walls.join(s.walls.last().unwrap()) } });
             std::fs::create_dir_all(dir()).unwrap();
             std::fs::write(file_of(s.name), e.to_string()).unwrap();
-            let (home, _) = crate::profshot::shared_pictures(Some(s.name), "DP-1", 1920, 1080).unwrap();
+            let (home, _) = crate::profshot::shared_pictures(Some(s.name), "DP-1", 1920, 1080, true).unwrap();
             std::fs::write(to.join(format!("{}.png", s.id)), home).unwrap();
             let _ = std::fs::remove_file(file_of(s.name));
         }

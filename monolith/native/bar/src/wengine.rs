@@ -7,8 +7,11 @@
 //! hundreds of megabytes); unsubscribe in Steam and they leave the list. A wallpaper in use that
 //! goes keeps its still picture on the screen.
 //!
-//! Scenes, web pages and programs are Wallpaper Engine's own formats, not videos: they're counted
-//! (the Live tab says how many it can't play) but not listed.
+//! Scenes and web pages are Wallpaper Engine's own formats, not videos: they're listed by their
+//! project.json with the preview they came with, and played by linux-wallpaperengine (a program of
+//! its own, free, that has to be installed: player()). Without it they show their preview, still, and
+//! picking one says what's needed. Presets (another wallpaper with settings of its own) go the same
+//! way. Programs can't play here and are only counted.
 //!
 //! Everything here is read again only when a folder's time changes, and nothing that's missing,
 //! unreadable or odd is more than skipped.
@@ -20,14 +23,14 @@ use std::time::SystemTime;
 
 pub const APP: &str = "431960";
 
-/// a wallpaper Wallpaper Engine has that plays here
+/// a wallpaper Wallpaper Engine has that plays here (`video`: the file, or a scene's project.json)
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item { pub id: String, pub title: String, pub video: PathBuf, pub preview: Option<PathBuf> }
 
 #[derive(Clone, Default, Debug)]
 pub struct Found {
     pub items: Vec<Item>,
-    /// the ones that aren't videos (scenes, web pages, programs): they can't play here
+    /// the ones that can't play here (programs, a video whose file is missing)
     pub other: usize,
     /// Wallpaper Engine is installed in some Steam library (Steam downloads its wallpapers then)
     pub installed: bool,
@@ -97,6 +100,15 @@ pub fn read_item(dir: &Path) -> Option<Result<Item, ()>> {
     let v = project(dir)?;
     let kind = v["type"].as_str().unwrap_or("").to_lowercase();
     let file = v["file"].as_str().unwrap_or("");
+    let plain = |f: &str| !f.is_empty() && !Path::new(f).is_absolute() && !Path::new(f).components().any(|c| matches!(c, std::path::Component::ParentDir));
+    let id = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let title = v["title"].as_str().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| id.clone());
+    let preview = v["preview"].as_str().filter(|p| !p.is_empty() && !p.contains("..")).map(|p| dir.join(p)).filter(|p| p.is_file());
+    if kind_of(&v).is_some() {
+        // (a scene's own file is inside its scene.pkg; a page's is there; a preset's is another's)
+        let there = match kind.as_str() { "scene" => dir.join("scene.pkg").is_file() || plain(file) && dir.join(file).is_file(), "web" => plain(file) && dir.join(file).is_file(), _ => base_of(dir, &v).is_some() };
+        return Some(if there { Ok(Item { id, title, video: dir.join("project.json"), preview }) } else { Err(()) });
+    }
     let is_video_file = Path::new(file).extension().is_some_and(|e| VIDEO.contains(&e.to_string_lossy().to_lowercase().as_str()));
     if kind != "video" && !(kind.is_empty() && is_video_file) { return Some(Err(())); }
     // (only a file inside its own folder: never somewhere a project.json points outside it)
@@ -104,10 +116,166 @@ pub fn read_item(dir: &Path) -> Option<Result<Item, ()>> {
     if file.is_empty() || rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) || !is_video_file { return Some(Err(())); }
     let video = dir.join(rel);
     if !video.is_file() || std::fs::metadata(&video).map(|m| m.len()).unwrap_or(0) < 1024 { return Some(Err(())); }
-    let id = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let title = v["title"].as_str().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| id.clone());
-    let preview = v["preview"].as_str().filter(|p| !p.is_empty() && !p.contains("..")).map(|p| dir.join(p)).filter(|p| p.is_file());
     Some(Ok(Item { id, title, video, preview }))
+}
+
+/// what a project that isn't a video is ("Scene", "Web page", "Preset"); None: a video, a program, or odd
+fn kind_of(v: &serde_json::Value) -> Option<&'static str> {
+    match v["type"].as_str().unwrap_or("").to_lowercase().as_str() {
+        "scene" => Some("Scene"),
+        "web" => Some("Web page"),
+        "" if dependency(v).is_some() => Some("Preset"),
+        _ => None,
+    }
+}
+/// the wallpaper a preset is of (its id)
+fn dependency(v: &serde_json::Value) -> Option<String> {
+    let d = &v["dependency"];
+    d.as_str().map(String::from).or_else(|| d.as_u64().map(|n| n.to_string())).filter(|d| !d.is_empty() && d.len() < 24 && d.bytes().all(|b| b.is_ascii_digit()))
+}
+/// its folder, when Steam has it (downloaded with the preset)
+fn base_of(dir: &Path, v: &serde_json::Value) -> Option<PathBuf> {
+    let b = dir.parent()?.join(dependency(v)?);
+    project(&b).filter(|p| matches!(kind_of(p), Some("Scene" | "Web page"))).map(|_| b)
+}
+/// what a wallpaper known by its project.json is, in a word (None: not one)
+pub fn scene_kind(p: &Path) -> Option<&'static str> { if crate::wall::is_scene(&p.to_string_lossy()) { kind_of(&project(p.parent()?)?) } else { None } }
+/// a preset of a web page
+pub fn is_page_preset(p: &Path) -> bool {
+    let Some(dir) = p.parent() else { return false };
+    let Some(v) = project(dir).filter(|v| kind_of(v) == Some("Preset")) else { return false };
+    base_of(dir, &v).and_then(|b| project(&b)).as_ref().and_then(kind_of) == Some("Web page")
+}
+/// the preview it came with (a picture or a GIF)
+pub fn preview_of(p: &Path) -> Option<PathBuf> {
+    let d = p.parent()?;
+    let v = project(d)?;
+    v["preview"].as_str().filter(|p| !p.is_empty() && !p.contains("..")).map(|p| d.join(p)).filter(|p| p.is_file())
+}
+
+/// linux-wallpaperengine, when it's installed: what plays scenes and web pages. (Looked for once
+/// every ten seconds: one installed meanwhile is found)
+pub fn player() -> Option<PathBuf> {
+    static SEEN: Mutex<Option<(std::time::Instant, Option<PathBuf>)>> = Mutex::new(None);
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, p)) = g.as_ref() { if at.elapsed().as_secs() < 10 { return p.clone(); } }
+    let name = "linux-wallpaperengine";
+    let runs = |p: &PathBuf| { use std::os::unix::fs::PermissionsExt; std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) };
+    let found = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(name))
+        .chain([home().join(".local/bin").join(name), home().join(".local/share").join(name).join(name), PathBuf::from("/opt").join(name).join(name), PathBuf::from("/usr/local/bin").join(name)]).find(runs);
+    *g = Some((std::time::Instant::now(), found.clone()));
+    found
+}
+/// this one can be told which layer to be on (`--layer`: older ones always sat over the widgets)
+pub fn player_layers(exe: &Path) -> bool { player_knows(exe).0 }
+/// what this one can be told: which layer to be on, and where the pointer is (`--pointer-stdin`:
+/// it takes no clicks itself then, and the desktop under it gets them), and to only take a picture
+/// of one, with no window anywhere (`--still`)
+pub fn player_knows(exe: &Path) -> (bool, bool, bool) {
+    static SEEN: Mutex<Option<(PathBuf, Option<std::time::SystemTime>, (bool, bool, bool))>> = Mutex::new(None);
+    let when = player_date(exe);
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, t, v)) = g.as_ref() { if p == exe && *t == when { return *v; } }
+    let mut c = std::process::Command::new(exe);
+    if let Some(d) = exe.parent() { c.current_dir(d); }
+    // (five seconds at most: the desktop waits for it)
+    let said = c.arg("--help").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().and_then(|k| {
+        let id = k.id() as i32;
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let d = done.clone();
+        std::thread::spawn(move || { for _ in 0..50 { std::thread::sleep(std::time::Duration::from_millis(100)); if d.load(std::sync::atomic::Ordering::Relaxed) { return; } } unsafe { libc::kill(id, libc::SIGKILL); } });
+        let o = k.wait_with_output();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        o
+    });
+    let v = said.map_or((false, false, false), |o| {
+        let says = |k: &str| [&o.stdout, &o.stderr].iter().any(|t| String::from_utf8_lossy(t).contains(k));
+        (says("--layer"), says("--pointer-stdin"), says("--still"))
+    });
+    *g = Some((exe.to_path_buf(), when, v));
+    v
+}
+/// when this player was built or put there (its code is in a library beside it)
+pub fn player_date(exe: &Path) -> Option<std::time::SystemTime> {
+    let of = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    of(exe.with_file_name("liblinux-wallpaperengine-lib.so")).max(of(exe.to_path_buf()))
+}
+/// how it's asked to play one on a screen, as live wallpapers play here (frame rate, fit, sound)
+pub fn scene_args(p: &Path, screen: &str, cfg: &crate::wall::LiveCfg, layers: bool) -> Option<Vec<std::ffi::OsString>> {
+    let dir = p.parent()?;
+    let v = project(dir)?;
+    let kind = kind_of(&v)?;
+    // (a preset: the wallpaper it's of, with the preset's settings)
+    let base = if kind == "Preset" { base_of(dir, &v)? } else { dir.to_path_buf() };
+    let fit = match cfg.fit.as_str() { "stretch" => "stretch", "fit" => "fit", _ => "fill" };
+    let mut a: Vec<std::ffi::OsString> = vec!["--screen-root".into(), screen.into(), "--bg".into(), base.as_os_str().to_owned(), "--scaling".into(), fit.into()];
+    if layers { a.extend(["--layer".into(), "background".into()]); }
+    a.extend(["--fps".into(), format!("{:.0}", if cfg.fps > 0.0 { cfg.fps.min(240.0) } else { 60.0 }).into()]);
+    // (held still by the shell, as Settings → Wallpaper says)
+    a.push("--no-fullscreen-pause".into());
+    // (a web page's browser: it asked for the keyring's password, or for one to make a keyring with,
+    // to lock up the cookies of a wallpaper. The player hands on what it doesn't know itself)
+    if project(&base).as_ref().and_then(kind_of) == Some("Web page") { a.push("--password-store=basic".into()); }
+    if cfg.sound && cfg.volume > 0.0 { a.extend(["--volume".into(), format!("{:.0}", cfg.volume * 128.0).into()]); } else { a.push("--silent".into()); }
+    if let Some(assets) = base.ancestors().find_map(|d| { let a = d.join("common/wallpaper_engine/assets"); a.is_dir().then_some(a) }) { a.extend(["--assets-dir".into(), assets.into_os_string()]); }
+    if kind == "Preset" {
+        for (k, x) in v["preset"].as_object().into_iter().flatten() {
+            if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { continue; }
+            let x = match x { serde_json::Value::String(t) => t.clone(), serde_json::Value::Bool(b) => (*b as u8).to_string(), serde_json::Value::Number(n) => n.to_string(), _ => continue };
+            if x.contains(['\n', '\0']) { continue; }
+            a.extend(["--set-property".into(), format!("{k}={x}").into()]);
+        }
+    }
+    Some(a)
+}
+/// A picture of a scene as it is once it plays, `w` by `h`, at `out`: taken by the
+/// player in memory, with nothing on any screen, as quietly as the system can. Its own preview is a
+/// small square one, blurred on a card. False: that player can't, or nothing showed
+pub fn take_still(exe: &Path, p: &Path, out: &Path, (w, h): (u32, u32)) -> bool {
+    use std::process::{Command, Stdio};
+    let cfg = crate::wall::LiveCfg { fps: 30.0, quality: 1.0, speed: 1.0, fit: "fill".into(), sound: false, volume: 0.0 };
+    let Some(mut a) = scene_args(p, "-", &cfg, false).filter(|a| a.len() > 4) else { return false };
+    // (no screen: the wallpaper alone, at the end)
+    let base = a.drain(..4).next_back();
+    a.extend(["--no-audio-processing".into(), "--still".into(), format!("{w}x{h}").into(), "--screenshot-delay".into(), "75".into(), "--screenshot".into(), out.into()]);
+    a.extend(base);
+    let has = |n: &str| std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join(n).is_file());
+    let mut c = if has("nice") { let mut c = Command::new("nice"); c.args(["-n", "19"]).arg(exe); c } else { Command::new(exe) };
+    if let Some(d) = exe.parent() { c.current_dir(d); }
+    let temp = out.with_extension("tmp.d");
+    let _ = std::fs::create_dir_all(&temp);
+    // (no screen of any kind is needed: none is told of, so nothing can come up on one)
+    c.args(a).env("TMPDIR", &temp).env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    { use std::os::unix::process::CommandExt; c.process_group(0); }
+    #[cfg(target_os = "linux")]
+    unsafe { use std::os::unix::process::CommandExt; c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL); Ok(()) }); }
+    let mut ok = false;
+    if let Ok(mut child) = c.spawn() {
+        let from = std::time::Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(s)) => { ok = s.success(); break }
+                Ok(None) if from.elapsed().as_secs() < 25 => std::thread::sleep(std::time::Duration::from_millis(40)),
+                _ => break,
+            }
+        }
+        // (and whatever it started)
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
+        let _ = child.wait();
+    }
+    let _ = std::fs::remove_dir_all(&temp);
+    ok && crate::wall::shows_something(out)
+}
+/// one that needs the player was picked and it isn't here: said, once every little while
+pub fn needs_player(p: &Path) {
+    static AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let Some(kind) = scene_kind(p) else { return };
+    if player().is_some() { return; }
+    let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
+    if at.is_some_and(|t| t.elapsed().as_secs() < 8) { return; }
+    *at = Some(std::time::Instant::now());
+    let name = title_of(p).unwrap_or_default();
+    notify(crate::i18n::tr("This one needs another player"), &crate::i18n::trf("“{}” isn't a video ({}), so only its picture shows. It moves once linux-wallpaperengine is installed", &[&name, &crate::i18n::tr(kind).to_lowercase()]));
 }
 
 /// the folders that hold wallpapers in a library: the Workshop's, and Wallpaper Engine's own
@@ -175,8 +343,14 @@ fn scan(libs: &[PathBuf], steam: bool) -> Found {
 
 /// a Wallpaper Engine video's title (None: not one of them)
 pub fn title_of(p: &Path) -> Option<String> {
-    let c = CACHE.lock().ok()?;
-    c.as_ref()?.titles.get(p).cloned()
+    if let Some(t) = CACHE.lock().ok().and_then(|c| c.as_ref().and_then(|c| c.titles.get(p).cloned())) { return Some(t); }
+    // (the picker not opened yet: its own file says it, read once)
+    if !crate::wall::is_scene(&p.to_string_lossy()) && !is_engine(p) { return None; }
+    thread_local! { static READ: std::cell::RefCell<std::collections::HashMap<PathBuf, Option<String>>> = std::cell::RefCell::new(std::collections::HashMap::new()); }
+    READ.with(|r| r.borrow_mut().entry(p.to_path_buf()).or_insert_with(|| {
+        let v = project(p.parent()?)?;
+        v["title"].as_str().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    }).clone())
 }
 
 /// the Workshop, showing only the wallpapers that play here (videos), most popular first; in
@@ -414,13 +588,20 @@ pub fn load(fresh: bool, q: Search) {
     if !shown.is_empty() { thumbs(shown, n); }
     crate::wallpick::redraw();
     std::thread::spawn(move || {
-        let got = fetch_page(&q, page);
+        // (as Wallhaven's: the next page asked for again a few times)
+        let mut tries = if page > 1 { 5 } else { 1 };
+        let got = loop {
+            let got = fetch_page(&q, page);
+            tries -= 1;
+            if tries == 0 || got.is_ok() || ws(|d| d.asked) != n { break got; }
+            std::thread::sleep(std::time::Duration::from_secs(6));
+        };
         let mut fresh_items = Vec::new();
         ws(|d| {
             if d.asked != n { return; }
             d.busy = false;
             match got {
-                Err(e) => { if d.stale { d.phase = "done"; } else { d.phase = "error"; d.error = e; } }
+                Err(e) => { if d.stale || page > 1 { d.phase = "done"; } else { d.phase = "error"; d.error = e; } }
                 Ok((items, total)) => {
                     if page == 1 {
                         d.items.clear(); d.stale = false;
@@ -462,7 +643,7 @@ fn thumbs(list: Vec<WsItem>, n: u64) {
                 let kind = |f: &std::path::Path| { use std::io::Read; let mut head = [0u8; 32]; let n = std::fs::File::open(f).and_then(|mut x| x.read(&mut head)).unwrap_or(0); crate::wall::picture_kind_any(&head[..n]) };
                 if curl(&["--max-filesize", "30000000", "-o", &src_s, &url]).0 == 0 && kind(&src).is_some() {
                     let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind(&src).unwrap_or("image2"), "-i"]).arg(&src)
-                        .args(["-frames:v", "1", "-vf", "thumbnail=30,scale='min(640,iw)':-2", "-q:v", "4"]).arg(&tmp).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+                        .args(["-frames:v", "1", "-vf", "select='not(mod(n\\,5))',scale='min(640,iw)':-2,thumbnail=6", "-q:v", "4"]).arg(&tmp).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
                     if ok { let _ = std::fs::rename(&tmp, &jpg); }
                 }
                 let _ = std::fs::remove_file(&src);
@@ -639,8 +820,9 @@ mod tests {
         assert!(!left.installed && left.items.is_empty());
         std::fs::write(other.join("steamapps/appmanifest_431960.acf"), "\"AppState\" {}").unwrap();
         let f = scan(&libs, steam);
-        assert!(f.installed); assert_eq!(f.other, 1);
-        assert_eq!(f.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), vec!["A clip", "b clip"]);
+        assert!(f.installed); assert_eq!(f.other, 0);
+        assert_eq!(f.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), vec!["A clip", "b clip", "s"]);
+        assert_eq!(f.items[2].video, other.canonicalize().unwrap().join("steamapps/workshop/content/431960/3/project.json"));
         // nothing there at all
         let none = scan(&[], false);
         assert!(!none.installed && !none.steam && none.items.is_empty());
@@ -661,9 +843,24 @@ mod tests {
         std::fs::write(a.join("preview.jpg"), b"x").unwrap();
         let it = read_item(&a).unwrap().unwrap();
         assert_eq!(it.title, "Rain"); assert_eq!(it.video, a.join("rain.mp4")); assert_eq!(it.preview, Some(a.join("preview.jpg")));
-        // a scene, a web page: not videos
+        // a scene, a web page: by their project.json, when their own files are there; programs never
         assert!(read_item(&mk("222", br#"{"type":"scene","file":"scene.json","title":"S"}"#, None)).unwrap().is_err());
-        assert!(read_item(&mk("333", br#"{"type":"web","file":"index.html"}"#, None)).unwrap().is_err());
+        let s = mk("223", br#"{"type":"scene","file":"scene.json","title":"S"}"#, Some(("scene.pkg", 10)));
+        assert_eq!(read_item(&s).unwrap().unwrap().video, s.join("project.json"));
+        assert!(read_item(&mk("333", br#"{"type":"web","file":"../../x.html"}"#, None)).unwrap().is_err());
+        let web = mk("334", br#"{"type":"Web","file":"index.html","title":"W"}"#, Some(("index.html", 10)));
+        assert_eq!(scene_kind(&read_item(&web).unwrap().unwrap().video), Some("Web page"));
+        assert!(read_item(&mk("335", br#"{"type":"application","file":"a.exe"}"#, Some(("a.exe", 10)))).unwrap().is_err());
+        // a preset: the wallpaper it's of, with its settings; one Steam hasn't got: not listed
+        assert!(read_item(&mk("336", br#"{"dependency":"999999"}"#, None)).unwrap().is_err());
+        let pre = read_item(&mk("337", br#"{"dependency":"223","title":"P","preset":{"speed":2.5,"on":true,"bad name":1,"--x":1,"c":"1 0 0"}}"#, None)).unwrap().unwrap();
+        let cfg = crate::wall::LiveCfg { fps: 0.0, quality: 1.0, speed: 1.0, fit: "fill".into(), sound: true, volume: 0.5 };
+        let a = |p: &Path, layers: bool| scene_args(p, "DP-2", &cfg, layers).unwrap().iter().map(|x| x.to_string_lossy().to_string()).collect::<Vec<_>>().join(" ");
+        let said = a(&pre.video, true);
+        assert!(said.starts_with(&format!("--screen-root DP-2 --bg {} --scaling fill --layer background --fps 60 --no-fullscreen-pause --volume 64", s.display())), "{said}");
+        assert!(said.contains("--set-property speed=2.5") && said.contains("--set-property on=1") && said.contains("--set-property c=1 0 0") && !said.contains("bad name") && !said.contains("--x"), "{said}");
+        assert!(!a(&web.join("project.json"), false).contains("--layer"));
+        assert!(a(&web.join("project.json"), true).contains("--password-store=basic") && !said.contains("--password-store"));
         // a video whose file is missing, empty, or outside its folder
         assert!(read_item(&mk("444", br#"{"type":"video","file":"gone.mp4"}"#, None)).unwrap().is_err());
         assert!(read_item(&mk("555", br#"{"type":"video","file":"tiny.mp4"}"#, Some(("tiny.mp4", 10)))).unwrap().is_err());

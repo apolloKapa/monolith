@@ -33,6 +33,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import whole  # noqa: E402
+
 HOME = os.path.expanduser("~")
 CONF = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
 DIR = os.path.join(CONF, "umbriel")
@@ -66,6 +69,10 @@ KNOWN = {
     "monolith.ws.style": "", "monolith.ws.curve": "spring:1,900", "monolith.ws.ms": 300,
     # (window opacity: two window rules, the focused window and the others)
     "monolith.opacity.focused": 1.0, "monolith.opacity.unfocused": 1.0,
+    # (and the apps with an opacity of their own: [[pattern, opacity], ...] (#97))
+    "monolith.opacity.apps": [],
+    # (App rules: [{p: pattern, ws, out, how, w, h, follow}, ...], each a [[window_rule]])
+    "monolith.apps": [],
     # (a tap of Super by itself opens Monolith's launcher: Settings → Menus & launcher. Off unless
     # switched on: on, the launcher opened whenever Super was let go without a key, and keys
     # pressed with Super opened it by mistake (#32))
@@ -360,12 +367,39 @@ def made(mode):
     # (window opacity: two rules at the end, so they win; Monolith's Settings window stays solid,
     # it's glass of its own)
     f, u = mine.get("monolith.opacity.focused"), mine.get("monolith.opacity.unfocused")
-    if (isinstance(f, (int, float)) and f < 1) or (isinstance(u, (int, float)) and u < 1):
+    apps = [(p, float(k)) for p, k in (mine.get("monolith.opacity.apps") or []) if isinstance(p, str) and isinstance(k, (int, float))]
+    if (isinstance(f, (int, float)) and f < 1) or (isinstance(u, (int, float)) and u < 1) or apps:
         rules = [r for r in (c.get("window_rule") or []) if isinstance(r, dict)]
         rules.append({"match": {"is_focused": True}, "opacity": float(f if isinstance(f, (int, float)) else 1.0)})
         rules.append({"match": {"is_focused": False}, "opacity": float(u if isinstance(u, (int, float)) else 1.0)})
+        rules += [{"match": {"app_id": p}, "opacity": k} for p, k in apps]
         rules.append({"match": {"app_id": "^monolith-settings$"}, "opacity": 1.0})
         c["window_rule"] = rules
+    own = []
+    for r in mine.get("monolith.apps") if isinstance(mine.get("monolith.apps"), list) else []:
+        if not isinstance(r, dict) or not isinstance(r.get("p"), str):
+            continue
+        # (its dialogs stay with it, at their own size)
+        e = {"match": {"app_id": r["p"], "is_dialog": False}}
+        if r.get("ws"):
+            e["default_workspace"] = int(r["ws"])
+        if r.get("out"):
+            e["default_output"] = str(r["out"])
+        if (r.get("ws") or r.get("out")) and r.get("follow") is not None:
+            e["default_focused"] = bool(r["follow"])
+        how = r.get("how")
+        if how in ("float", "tile"):
+            e["default_floating"] = how == "float"
+        elif how == "max":
+            e["default_maximize"] = True
+        elif how == "full":
+            e["default_fullscreen"] = True
+        if r.get("w") and r.get("h"):
+            e["default_floating_size_px"] = {"width": int(r["w"]), "height": int(r["h"])}
+        if len(e) > 1:
+            own.append(e)
+    if own:
+        c["window_rule"] = [r for r in (c.get("window_rule") or []) if isinstance(r, dict)] + own
     # (screens: each one's [output."NAME"] table, yours kept and the fields Settings set over them)
     screens = mine.get("outputs") if isinstance(mine.get("outputs"), dict) else {}
     if screens:
@@ -682,8 +716,7 @@ def parse(v):
 
 def save(mine):
     os.makedirs(MINE, exist_ok=True)
-    with open(SETTINGS, "w", encoding="utf-8") as f:
-        json.dump(mine, f, indent=1)
+    whole.write(SETTINGS, json.dumps(mine, indent=1))
 
 
 def main():
@@ -766,4 +799,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with whole.one_at_a_time():
+        main()

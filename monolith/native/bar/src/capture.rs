@@ -203,7 +203,7 @@ impl Cap {
         let (x, y) = ((a[0] * k).round() as i32, (a[1] * k).round() as i32);
         let (w, h) = (((a[2] * k).round() as u32).max(1).min(f.px.width()), ((a[3] * k).round() as u32).max(1).min(f.px.height()));
         let mut out = Pixmap::new(w, h)?;
-        out.draw_pixmap(-x, -y, f.px.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        crate::draw::blit_over(&mut out.as_mut(), &f.px, -x, -y, None);
         Some(out)
     }
 

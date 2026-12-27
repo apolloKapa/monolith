@@ -288,7 +288,7 @@ pub fn top_key(m: &crate::widgets::Media, art: Option<&tiny_skia::Pixmap>, weath
     let song_at = if m.title.is_empty() { 0 } else { m.pos as i64 };
     let hv = match hover { Some(Hit::Media(b)) => *b as i32, _ => -1 };
     format!("{}:{}|{}.{}.{}|{}|{}|{}|{}|{}|{:?}|{wt}|{hv}|{s}|{w}|{}", hms.0, hms.1, d.mday, d.mon, d.year, m.title, m.artist, m.playing, song_at, m.len as i64,
-        art.map(|a| a.data().as_ptr() as usize), crate::clockfmt::h12())
+        art.map(crate::draw::pic_key), crate::clockfmt::h12())
 }
 
 fn widget(kind: &str, face: &str, w: f32, h: f32) -> crate::widgets::Spec {
@@ -371,7 +371,7 @@ pub fn paint_top(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, ctx
     let rp = f.radii.0;
     let back_key = format!("{rp} {w} {h} {s} {:?} {:?} {} {} {} {} {} {} {}", p.colors.accent, p.colors.drop_fill(), crate::draw::style_now()["id"].as_str().unwrap_or(""),
         crate::finish::glass_stamp(), crate::finish::waves_on(), crate::finish::knit_on(), crate::finish::menu_weather(), lk.material, crate::draw::radius()) + &crate::joined::stamp();
-    let made = BACK.with(|b| { let b = b.borrow(); match b.as_ref() { Some((k, bytes)) if *k == back_key && bytes.len() == canvas.len() => { canvas.copy_from_slice(bytes); true } _ => false } });
+    let made = BACK.with(|b| { let b = b.borrow(); match b.as_ref() { Some((k, bytes)) if *k == back_key && bytes.len() == canvas.len() => { canvas.copy_from_slice(bytes); crate::finish::real_kept("side", &back_key); true } _ => false } });
     if !made {
         canvas.fill(0);
         let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
@@ -383,6 +383,7 @@ pub fn paint_top(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, ctx
         crate::finish::glass_pane(&mut pm, bx, by, bw, bh, (rp - 1.0).max(0.0) * s);
         crate::finish::lava(&mut pm, bx, by, bw, bh, p.colors.accent, 0.0);
         crate::finish::waves(&mut pm, bx, by, bw, bh, p.colors.accent, 0.0, 0.8);
+        crate::finish::real_keep("side", &back_key);
         BACK.with(|b| *b.borrow_mut() = Some((back_key, canvas.to_vec())));
     }
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };

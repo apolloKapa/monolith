@@ -18,9 +18,10 @@ import sys
 
 CONF = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
 HYPR = os.path.join(CONF, "hypr")
-LUA = os.path.exists(os.path.join(HYPR, "hyprland.lua"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hypr_files as hf  # noqa: E402
+# (the config Hyprland really reads: with both kinds there, Lua went into the .conf file)
+LUA = hf.kind() == "lua"
 # (in Monolith's folder, ~/.config/hypr/monolith/, loaded by its init; an older setup had it beside the config)
 FILE = hf.path("borders")
 OLD_FILE = os.path.join(HYPR, "monolith-borders." + ("lua" if LUA else "conf"))

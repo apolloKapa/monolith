@@ -311,6 +311,7 @@ early_settle
 # (python3 may only be here now: your login screen's look read with it)
 [ "$SDDM_LOOK_KNOWN" = true ] || sddm_look_load
 current_login_manager
+setup_kept
 DESKTOP="$(guess_desktop)"
 # Hyprland's keys: what Monolith set up last time, else your own
 HYPR_KEYS="$(hypr_keys_saved)"; HYPR_KEYS="${HYPR_KEYS:-mine}"
@@ -363,6 +364,10 @@ case "$DESKTOP" in bedrock) STEP_PLAN+=("Bedrock") ;; hyprland) STEP_PLAN+=("Hyp
 set_up_there_too() {
     [ "$DESKTOP" != "$1" ] || return 1
     case "$1" in
+        # (Bedrock and Monolith's shell are one version: an update for another desktop left the old one)
+        bedrock) [ -x "$BEDROCK_BIN" ] && bedrock_installable ;;
+        # (only its keys, and only in an update: its config is made when it's the desktop picked)
+        niri) [ "$UPDATE_ONLY" = true ] && command -v niri >/dev/null 2>&1 && grep -qs 'monolith' "$NIRI_DIR/config/keybinds.kdl" ;;
         hyprland) hypr_switched && hypr_present ;;
         mango) mango_switched ;;
         driftwm) drift_switched ;;
@@ -371,7 +376,7 @@ set_up_there_too() {
         *) return 1 ;;
     esac
 }
-for _d in "hyprland Hyprland" "mango mango" "driftwm DriftWM" "umbriel Umbriel" "sway sway"; do
+for _d in "bedrock Bedrock" "niri niri" "hyprland Hyprland" "mango mango" "driftwm DriftWM" "umbriel Umbriel" "sway sway"; do
     set_up_there_too "${_d%% *}" && STEP_PLAN+=("${_d#* } (Monolith is set up there too)")
 done
 [ "$OPT_REPLACE_SHELLS" = true ] && STEP_PLAN+=("Other shells")
@@ -400,7 +405,9 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null; then
             printf '\n%sMonolith needs your password once, to install its packages.%s\n' "$BOLD" "$RESET"
         fi
     fi
-    sudo -v || die "Monolith needs sudo to install its packages."
+    # (asked only when it's needed: `sudo -v` wants the password of anyone who's also in a group that
+    # gives one, with NOPASSWD of their own too, and it asked behind the installer's pages)
+    sudo -n true 2>/dev/null || sudo -v || { wizard_stop; die "Monolith needs sudo to install its packages."; }
     ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 60; done ) &
     SUDO_KEEPALIVE=$!
     trap 'cleanup_terminal; pm_cleanup; kill "$SUDO_KEEPALIVE" 2>/dev/null' EXIT
@@ -419,6 +426,7 @@ step "Monolith shell"
 # (its files copied next to the ones in place and checked, before anything is swapped: a full disk
 # ends it here, with the Monolith you have as it was)
 stage_shell "$PROJECT_ROOT" || deploy_failed
+keep_before "$PROJECT_ROOT"
 # the new shell first, while the one you have keeps running: nothing of the old one is removed
 # until the new one is in place. Before, the old shell's files went first, and when the download
 # and the build both failed (Gentoo without clang, or updating before the release's build was
@@ -534,6 +542,14 @@ fi
 # each last time, so an update brings their fixes. Only the desktop picked here was, before: an
 # update from Umbriel left Hyprland's keys as an old version wrote them, with the first key of
 # each action alone (Super+Z, not Super+Space; #37, #48)
+if set_up_there_too bedrock; then step "Bedrock (Monolith is set up there too)"; bedrock_install "$PROJECT_ROOT" "$TARGET_VERSION" || FAILED_PKGS+=("Bedrock"); fi
+if set_up_there_too niri; then
+    step "niri (Monolith is set up there too)"
+    upgrade_screenshot_binds "$NIRI_DIR/config/keybinds.kdl" >/dev/null
+    upgrade_rofi_binds "$NIRI_DIR/config/keybinds.kdl"
+    upgrade_local_bin_commands
+    merge_niri_keys "$PROJECT_ROOT" update || SETUP_FAILED+=(niri)
+fi
 if set_up_there_too hyprland; then step "Hyprland (Monolith is set up there too)"; hypr_safe_switch || SETUP_FAILED+=(hyprland); fi
 if set_up_there_too mango; then step "mango (Monolith is set up there too)"; mango_switch || SETUP_FAILED+=(mango); fi
 if set_up_there_too driftwm; then step "DriftWM (Monolith is set up there too)"; drift_switch "$DRIFT_KEYS" || SETUP_FAILED+=(driftwm); fi
@@ -578,9 +594,17 @@ fi
 if [ "$OPT_SDDM" = true ]; then
     step "Login screen"
     setup_sddm "$PROJECT_ROOT" "$INSTALL_STATE" "$IS_REINSTALL"
+    # ("Monolith" in its list of desktops: the one used last, and from it to any other without
+    # logging out. Bedrock's own entry does that by itself)
+    if [ "$DESKTOP" != bedrock ] && [ -f "$MODULES_DIR/session.sh" ]; then
+        . "$MODULES_DIR/session.sh"
+        session_setup || install_warn "$(T "The login screen has no Monolith entry: going to another desktop shows the login screen each time. Try: {}" "monolith session --setup")"
+        mkdir -p "${XDG_STATE_HOME:-$HOME/.local/state}/monolith" && printf '%s\n' "$DESKTOP" > "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/session"
+    fi
 # (an update: the login theme's files brought up to date, when it's Monolith's)
 elif [ "$INSTALL_STATE" = current ]; then
     sddm_refresh_theme "$PROJECT_ROOT"
+    sddm_mend_conf || true
 fi
 
 if [ "$WALLPAPERS" != none ]; then

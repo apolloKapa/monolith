@@ -52,6 +52,8 @@ impl State {
         read(feed.clone(), gpu);
         State { tall, card: None, k: Tween::at(1.0), mo: Motion::default(), came: Instant::now() - Duration::from_secs(9), feed }
     }
+    /// one nobody looks at (the network's menu uses the same window): nothing read for it
+    pub fn idle() -> State { State { tall: false, card: None, k: Tween::at(1.0), mo: Motion::default(), came: Instant::now(), feed: Arc::new(AtomicBool::new(false)) } }
     pub fn pick(&mut self, c: Option<Card>) {
         if self.card == c { return; }
         self.card = c;
@@ -82,13 +84,13 @@ impl Drop for State { fn drop(&mut self) { self.feed.store(false, Ordering::Rela
 
 /// what's read on a thread of its own while the menu's open
 #[derive(Default, Clone)]
-struct Live { cpu: String, gpu: String, threads: usize, m: crate::cc::Mon, disks: Vec<(String, u64, u64)> }
+struct Live { cpu: String, gpu: String, slot: String, threads: usize, m: crate::cc::Mon, disks: Vec<(String, u64, u64)> }
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
 
 fn read(feed: Arc<AtomicBool>, slot: String) {
     std::thread::spawn(move || {
         let put = |f: &mut dyn FnMut(&mut Live)| if let Ok(mut g) = LIVE.lock() { f(g.get_or_insert_with(Live::default)); };
-        let named = LIVE.lock().ok().and_then(|g| g.as_ref().map(|l| !l.cpu.is_empty())).unwrap_or(false);
+        let named = LIVE.lock().ok().and_then(|g| g.as_ref().map(|l| !l.cpu.is_empty() && l.slot == slot)).unwrap_or(false);
         let mut last = crate::cc::MonLast::default();
         let mut n = 0u32;
         while feed.load(Ordering::Relaxed) {
@@ -98,7 +100,7 @@ fn read(feed: Arc<AtomicBool>, slot: String) {
                 let cpu = crate::cc::info().into_iter().find(|i| i.0 == "cpu").map(|i| crate::cc::short_cpu(&i.1)).unwrap_or_default();
                 put(&mut |l| l.cpu = cpu.clone());
                 let gpu = card_name(&slot);
-                put(&mut |l| l.gpu = gpu.clone());
+                put(&mut |l| { l.gpu = gpu.clone(); l.slot = slot.clone(); });
             }
             // (the disks: at the start, then twice a minute)
             if n.is_multiple_of(30) { let d = crate::cc::disks(); put(&mut |l| l.disks = d.clone()); }
@@ -110,7 +112,7 @@ fn read(feed: Arc<AtomicBool>, slot: String) {
 }
 
 /// the graphics card at `slot` ("0000:03:00.0") as people say it: "Radeon RX 9070"
-fn card_name(slot: &str) -> String {
+pub(crate) fn card_name(slot: &str) -> String {
     if slot.is_empty() { return String::new(); }
     // (AMD's: the driver's own list says which card it is by the chip and its revision)
     let id = |f: &str| std::fs::read_to_string(format!("/sys/bus/pci/devices/{slot}/{f}")).unwrap_or_default().trim().trim_start_matches("0x").to_string();
@@ -136,7 +138,7 @@ fn short_gpu(raw: &str) -> String {
     n.split('/').next().unwrap_or(n).trim().to_string()
 }
 
-fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+pub(crate) fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 fn of(a: u64, b: u64) -> String { crate::i18n::trf("{} of {}", &[&crate::cc::bytes(a), &crate::cc::bytes(b)]) }
 
 /// how pointed the shape behind a percentage is: a cookie, a sun from 40 %, a burst from 80 %
@@ -189,7 +191,7 @@ fn bar(pm: &mut PixmapMut, x: f32, cy: f32, w: f32, v: f32, col: Color, track: C
 }
 
 /// the readings of the last minute, 60 of them: what came before the first is as the first
-fn minute(vals: impl Iterator<Item = f32>) -> Vec<f32> {
+pub(crate) fn minute(vals: impl Iterator<Item = f32>) -> Vec<f32> {
     let mut v: Vec<f32> = vals.collect();
     // (the very first look has nothing to compare with and says 0)
     if v.len() > 1 && v[0] == 0.0 { v.remove(0); }
@@ -202,7 +204,7 @@ fn minute(vals: impl Iterator<Item = f32>) -> Vec<f32> {
 /// a last minute as a line over a fill that fades down, with a dot at now; `top` is the value at its
 /// top edge, `k` how far the newest reading has slid in
 #[allow(clippy::too_many_arguments)]
-fn line(pm: &mut PixmapMut, v: &[f32], (x, y, w, h): (f32, f32, f32, f32), top: f32, k: f32, col: Color, dot: bool, s: f32) {
+pub(crate) fn line(pm: &mut PixmapMut, v: &[f32], (x, y, w, h): (f32, f32, f32, f32), top: f32, k: f32, col: Color, dot: bool, s: f32) {
     if v.len() < 2 { return; }
     let w = if dot { w - 4.0 } else { w };
     let step = w / (v.len() - 1) as f32;
@@ -241,11 +243,28 @@ fn line(pm: &mut PixmapMut, v: &[f32], (x, y, w, h): (f32, f32, f32, f32), top: 
 fn top_of(v: &[f32]) -> f32 { let m = v.iter().copied().fold(0.0, f32::max); ((m * 1.25 * 10.0).ceil() / 10.0).clamp(0.25, 1.0) }
 fn pct(v: f32) -> String { format!("{}%", (v * 100.0).round()) }
 
-struct Look { text: Color, accent: Color, second: Color, third: Color, sub: Color, card: Color, over: Color, track: Color, hair: Color, edge: Color, danger: Color }
+pub(crate) struct Look { pub text: Color, pub accent: Color, pub second: Color, pub third: Color, pub sub: Color, pub card: Color, pub over: Color, pub track: Color, pub hair: Color, pub edge: Color, pub danger: Color }
+impl Look {
+    pub fn of(p: &Painter) -> Look {
+        let (text, accent) = (p.colors.text, p.colors.accent);
+        Look {
+            text, accent,
+            second: p.colors.m("secondary", (200, 200, 200), 1.0),
+            third: p.colors.m("tertiary", (192, 192, 192), 1.0),
+            sub: p.colors.m("on_surface_variant", (160, 160, 160), 1.0),
+            card: p.colors.m("surface_container_high", (26, 26, 26), 1.0),
+            over: p.colors.m("surface_container_highest", (42, 42, 42), 1.0),
+            track: alpha(text, 0.12),
+            hair: alpha(text, 0.08),
+            edge: { let (ow, oc) = crate::draw::outline(text, accent); if ow > 0.0 { oc } else { Color::TRANSPARENT } },
+            danger: p.colors.m("error", (255, 180, 171), 1.0),
+        }
+    }
+}
 
 /// a card: its fill, brighter under the pointer, the accent round it while its details show
 #[allow(clippy::too_many_arguments)]
-fn card(pm: &mut PixmapMut, mo: &mut Motion, l: &Look, (x, y, w, h): (f32, f32, f32, f32), s: f32, id: usize, hot: bool, on: bool) {
+pub(crate) fn card(pm: &mut PixmapMut, mo: &mut Motion, l: &Look, (x, y, w, h): (f32, f32, f32, f32), s: f32, id: usize, hot: bool, on: bool) {
     let hk = mo.to(mid("sysh", id), hot as u8 as f32, 160.0, crate::draw::OUT_CUBIC);
     let ok = mo.to(mid("syso", id), on as u8 as f32, 200.0, crate::draw::OUT_CUBIC);
     Painter::pill(pm, x * s, y * s, w * s, h * s, 16.0 * s, l.edge);
@@ -254,7 +273,7 @@ fn card(pm: &mut PixmapMut, mo: &mut Motion, l: &Look, (x, y, w, h): (f32, f32, 
     if ok > 0.01 { Painter::outlined_plain(pm, x * s, y * s, w * s, h * s, 16.0 * s, Color::TRANSPARENT, 1.5 * s, alpha(l.accent, ok)); }
 }
 
-fn right(p: &mut Painter, pm: &mut PixmapMut, t: &str, r: f32, cy: f32, px: f32, col: Color, k: u8, s: f32) -> f32 {
+pub(crate) fn right(p: &mut Painter, pm: &mut PixmapMut, t: &str, r: f32, cy: f32, px: f32, col: Color, k: u8, s: f32) -> f32 {
     let w = tnum_w(p, t, px * s, k) / s;
     tnum(p, pm, t, (r - w) * s, cy * s, px * s, col, k);
     r - w
@@ -310,18 +329,7 @@ fn paint_of(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress
     let pm = &mut pm;
     let (wf, hf) = (w as f32 / s, h as f32 / s);
     let (text, accent) = (p.colors.text, p.colors.accent);
-    let l = Look {
-        text, accent,
-        second: p.colors.m("secondary", (200, 200, 200), 1.0),
-        third: p.colors.m("tertiary", (192, 192, 192), 1.0),
-        sub: p.colors.m("on_surface_variant", (160, 160, 160), 1.0),
-        card: p.colors.m("surface_container_high", (26, 26, 26), 1.0),
-        over: p.colors.m("surface_container_highest", (42, 42, 42), 1.0),
-        track: alpha(text, 0.12),
-        hair: alpha(text, 0.08),
-        edge: { let (ow, oc) = crate::draw::outline(text, accent); if ow > 0.0 { oc } else { Color::TRANSPARENT } },
-        danger: p.colors.m("error", (255, 180, 171), 1.0),
-    };
+    let l = Look::of(p);
     // (out of the Frame's frame: in its colour, square and with no rim where they meet)
     if !crate::joined::lay(pm) { crate::cc::edged(pm, 0.0, 0.0, wf, hf, 24.0, s, p.colors.drop_fill(), l.edge); }
     let (bx, by, bw, bh) = crate::joined::boxed(s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
@@ -421,7 +429,7 @@ fn paint_of(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress
         line_(p, pm, y + 28.0, "data_usage", "Memory", &of(st.mem_used, st.mem_total), col);
         Painter::pill(pm, tx * s, (y + 46.0) * s, (r - tx) * s, s.max(1.0), 0.0, l.hair);
         let vc = if vram.is_some_and(|v| v >= 0.9) { l.danger } else { l.second };
-        line_(p, pm, y + 64.0, "developer_board", "Video memory", &if vram.is_some() { of(st.vram_used, st.vram_total) } else { "—".into() }, vc);
+        line_(p, pm, y + 64.0, "developer_board", "Video memory", &if vram.is_some() { of(st.vram_used, st.vram_total) } else if st.gpu_inside { crate::i18n::tr("Shared with the memory").to_string() } else { "—".into() }, vc);
         let k = mo.to(mid("sysv", 3), vram.unwrap_or(0.0), 600.0, ease);
         bar(pm, tx, y + 86.0, r - tx, k, vc, l.track, s);
     }

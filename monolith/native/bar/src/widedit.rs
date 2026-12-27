@@ -4,7 +4,8 @@
 //! and on the other widgets, Ctrl: freely), an edge or corner to resize it inside its look's
 //! shape, the round handle off its corner to twist it. The chosen one has a little bar (its look,
 //! a quarter turn, its settings, remove) and its settings beside it. The toolbar: Desktop / Lock
-//! screen, Add widget (a strip of every kind, click or drag one out), Presets, Grid, Distances,
+//! screen, Add widget (the desktop steps back onto a wall: every kind a card in your hand, its looks
+//! pinned round the screen; widwall.rs), Presets, Grid, Distances,
 //! Reset, Done. What's changed is kept when the editor closes.
 //! This file is what the editor knows and does; widpaint.rs draws it.
 
@@ -39,8 +40,13 @@ pub enum Hit {
     DropBar, OptBar,
     // the toolbar
     Tool, Mode(bool), Screen, Add, Presets, Grid, GridSize, Distances, Reset, Done,
-    // the strips at the bottom
-    Strip, Cat(usize), Card(usize), Preset(usize),
+    // the presets' strip
+    Strip, Preset(usize),
+    // adding (widwall.rs): a kind's group, a card in the hand, a pinned look, a widget on the small
+    // screen, the screen itself, the deck, the looks' pages back and on, the wall
+    Cat(usize), Card(usize), Pin(usize), Mini(usize), Small, Deck, Page(bool), Wall,
+    // the style the looks are kept to
+    Style,
 }
 
 /// somewhere to press: its box (turned about a point by so many degrees when the widget is)
@@ -70,8 +76,9 @@ pub enum Drag {
     Password(f32, f32),
     /// a setting's slider: the option, the track's start and length
     Slide { k: usize, x0: f32, len: f32 },
-    /// a card of the add strip: its kind, where it was pressed, dragged out yet, the ghost's place
-    Card { kind: &'static str, sx: f32, sy: f32, out: bool, x: f32, y: f32 },
+    /// a card (or a pinned look) being played: its kind and look, where it was pressed, dragged yet,
+    /// where the pointer is
+    Card { kind: &'static str, face: &'static str, pin: bool, sx: f32, sy: f32, out: bool, x: f32, y: f32 },
     /// a scroll bar held: the list's (true) or the settings', where it was pressed, the scroll then,
     /// how far the list goes for a pixel the pointer goes
     Bar { list: bool, y0: f32, s0: f32, k: f32 },
@@ -80,7 +87,7 @@ pub enum Drag {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum DropWhat { Look(usize), Opt(usize), Grid }
+pub enum DropWhat { Look(usize), Opt(usize), Grid, Style }
 /// a list that's open: what for, the box it hangs from, on which screen, how far it's scrolled,
 /// what's been typed to narrow it
 pub struct DropList { pub what: DropWhat, pub at: [f32; 4], pub screen: String, pub scroll: f32, pub filter: String }
@@ -112,21 +119,57 @@ pub struct Edit {
     /// each screen's name and logical size
     pub screens: Vec<(String, (f32, f32))>,
     pub drag: Option<Drag>,
+    /// the widget held has really been moved (not only pressed): it's over the others from then on
+    pub lifted: bool,
     pub hover: Option<Hit>,
     /// the screen the toolbar and new widgets go on
     pub focused: String,
     pub selected: Option<usize>,
     /// the lock screen's password box: its screen ("": the first) and its middle (shares)
     pub pw: Option<(String, f32, f32)>,
+    /// each screen its own lock screen: the box's middle on each, where it has one of its own
+    /// (lock.passwordAt; the lock screen reads that before the shared one (#1225))
+    pub pw_at: Option<Vec<(String, f32, f32)>>,
+    /// the screen the box held was taken on
+    pw_from: String,
     pub adding: bool,
     pub cat: usize,
-    pub strip_scroll: f32,
+    /// the card in the middle of the hand; one more each time other cards are dealt
+    pub hand: i32,
+    pub deal: usize,
+    /// the raised card's kind (its looks are pinned on the wall), which page of them
+    pub picked: Option<&'static str>,
+    pub look_page: usize,
+    /// the style the cards and looks are kept to (wspec::STYLES)
+    pub style: &'static str,
+    /// what's typed to find a card
+    pub find: String,
+    /// since when the pointer has been where it is (none: the cards moved, not the pointer)
+    pub over_at: Option<Instant>,
+    /// where a card held would land (its top-left on the desktop)
+    pub land: Option<(f32, f32)>,
+    /// one just put there: its id, where it was let go (on the wall), from a pin
+    pub put: Option<(String, (f32, f32), bool)>,
+    wheel_left: f32,
+    /// the small screen pressed where
+    pub down_at: Option<(f32, f32)>,
     pub presets_open: bool,
     /// the chosen widget's settings shown, and how far they're scrolled
     pub opts_open: bool,
     /// the look gallery's group shown (for which widget)
     pub look_tab: Option<(usize, usize)>,
     pub opt_scroll: f32,
+    /// the settings and an open list gliding after a wheel's notch: the glide, and what it last put
+    /// into `opt_scroll` (the list's `scroll`); set to something else since, the glide is over
+    pub opt_glide: (crate::draw::Glide, f32),
+    /// the settings as one long picture while they're scrolled (widpaint::opts): what it was drawn
+    /// for, the picture, and its places to press as they are scrolled to the top
+    pub opt_strip: Option<(u64, Pixmap, Vec<Zone>)>,
+    /// all the settings show but how far they're scrolled (worked out when something happened),
+    /// and what was drawn last: that, and how far scrolled
+    pub opt_key: u64,
+    pub opt_last: (u64, f32),
+    pub drop_glide: (crate::draw::Glide, f32),
     /// how far they can scroll (set when drawn)
     pub opt_room: f32,
     pub drop: Option<DropList>,
@@ -196,6 +239,16 @@ impl Geo {
     pub fn own(&self) -> [f32; 4] { let (cx, cy) = self.mid(); [cx - self.w / 2.0, cy - self.h / 2.0, self.w, self.h] }
     pub fn turn(&self) -> Option<(f32, f32, f32)> { (self.a != 0.0).then(|| { let (cx, cy) = self.mid(); (cx, cy, self.a) }) }
 }
+/// a scrolled place moved by the wheel: a notch glides there (as every list of the shell's), a
+/// touchpad's move is there at once. `now` is where it is; what comes back is where it's drawn now
+fn glide_by(g: &mut (crate::draw::Glide, f32), now: f32, dy: f32, notch: bool, room: f32) -> f32 {
+    // (not gliding, or put somewhere else since (its bar dragged, another widget picked): from where it is)
+    if !g.0.moving() || g.1 != now { g.0.go(now, false); }
+    g.0.by(dy, notch, 0.0, room);
+    g.1 = g.0.now();
+    g.1
+}
+
 pub fn geo(it: &Value, sw: f32, sh: f32) -> Geo {
     let dh = it["dh"].as_f64().unwrap_or(0.0) as f32;
     let k = if dh > 0.0 { (sh / dh).min(1.0) } else { 1.0 };
@@ -222,6 +275,11 @@ fn number(s: &str) -> Option<Value> {
     Some(if n.fract() == 0.0 && n.abs() < 1e15 { json!(n as i64) } else { json!(n) })
 }
 
+/// a test session's log is told how long things take
+pub fn told() -> bool { static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *T.get_or_init(|| std::env::var_os("MONOLITH_BAR_DEBUG").is_some()) }
+/// the minute it is: a clock's small picture is made again when it changes
+pub fn minute() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 60) }
+
 fn new_id(kind: &str, n: usize) -> String {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     format!("{}{ms:x}{n}", kind.chars().next().unwrap_or('w'))
@@ -231,20 +289,25 @@ struct Best { pos: f32, diff: f32, line: f32, refs: Vec<Measure> }
 
 impl Edit {
     pub fn new(screens: Vec<(String, (f32, f32))>, focused: String, lock: bool) -> Edit {
-        let mut e = Edit { lock, profile: Value::Null, pw: None, items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, strip_scroll: 0.0, presets_open: false,
-            opts_open: true, look_tab: None, opt_scroll: 0.0, opt_room: 0.0, drop: None, drop_room: 0.0, drop_track: [0.0; 3], cpick: None, cp_screen: String::new(), cp_bounds: (0.0, 0.0, 0.0, 0.0), cp_presets: Vec::new(), cp_shown: Default::default(), opt_track: [0.0; 3], field: None, guides: Vec::new(), measures: Vec::new(), guide_screen: String::new(), reset_armed: None,
-            ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, apps: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0, quiet: false };
+        let mut e = Edit { lock, profile: Value::Null, pw: None, pw_at: None, pw_from: String::new(), items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, hand: 0, deal: 0, picked: None, look_page: 0, style: "", find: String::new(), over_at: None, land: None, put: None, wheel_left: 0.0, down_at: None, presets_open: false,
+            opts_open: true, look_tab: None, opt_scroll: 0.0, opt_glide: Default::default(), drop_glide: Default::default(), opt_strip: None, opt_key: 0, opt_last: (0, 0.0), opt_room: 0.0, drop: None, drop_room: 0.0, drop_track: [0.0; 3], cpick: None, cp_screen: String::new(), cp_bounds: (0.0, 0.0, 0.0, 0.0), cp_presets: Vec::new(), cp_shown: Default::default(), opt_track: [0.0; 3], field: None, guides: Vec::new(), measures: Vec::new(), guide_screen: String::new(), reset_armed: None,
+            lifted: false, ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, apps: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0, quiet: false };
         e.load(lock);
         e
     }
     fn load(&mut self, lock: bool) {
         self.lock = lock;
         let v = crate::prefs::load();
+        self.style = wspec::STYLES.iter().find(|s| Some(s.0) == v["widgets"]["addStyle"].as_str()).map_or("", |s| s.0);
         self.profile = v["profile"]["current"].clone();
         self.items = v[if lock { "lock" } else { "widgets" }]["items"].as_array().cloned().unwrap_or_default();
         // (what this shell can't show there stays kept but isn't arranged)
         self.cache = (0..self.items.len()).map(|_| None).collect();
         self.pw = lock.then(|| (v["lock"]["passwordScreen"].as_str().unwrap_or("").to_string(), v["lock"]["password"]["x"].as_f64().unwrap_or(0.5) as f32, v["lock"]["password"]["y"].as_f64().unwrap_or(0.86) as f32));
+        self.pw_at = (lock && v["lock"]["perScreen"].as_bool() == Some(true)).then(|| self.screens.iter().filter_map(|(n, _)| {
+            let at = &v["lock"]["passwordAt"][n.replace('.', "_").as_str()];
+            Some((n.clone(), at["x"].as_f64()? as f32, at["y"].as_f64()? as f32))
+        }).collect());
         self.selected = None; self.drop = None; self.field = None; self.adding = false; self.presets_open = false; self.changed = false;
         self.previews.clear();
     }
@@ -268,18 +331,59 @@ impl Edit {
     pub fn on(&self, screen: &str) -> Vec<(usize, Geo)> {
         let first = self.first();
         let (w, h) = self.size_of(screen);
-        self.items.iter().enumerate().filter(|(_, it)| self.shown(it)).filter(|(_, it)| { let s = it["screen"].as_str().unwrap_or(""); s == screen || ((s.is_empty() || !self.screens.iter().any(|x| x.0 == s)) && screen == first) })
+        let names: Vec<&str> = self.screens.iter().map(|s| s.0.as_str()).collect();
+        let used: Vec<&str> = self.items.iter().map(|it| it["screen"].as_str().unwrap_or("")).collect();
+        let stand = crate::profiles::community::fit::stand_ins(&used, &names);
+        self.items.iter().enumerate().filter(|(_, it)| self.shown(it)).filter(|(_, it)| { let s = it["screen"].as_str().unwrap_or(""); s == screen || s.is_empty() && screen == first || stand.iter().any(|x| x.0 == s && x.1 == screen) })
             .map(|(i, it)| (i, geo(it, w, h))).collect()
     }
     /// the screen an item is on
     pub fn screen_of(&self, i: usize) -> String {
         let s = self.items.get(i).and_then(|it| it["screen"].as_str()).unwrap_or("");
-        if s.is_empty() || !self.screens.iter().any(|x| x.0 == s) { self.first() } else { s.to_string() }
+        if self.screens.iter().any(|x| x.0 == s) { return s.to_string(); }
+        let names: Vec<&str> = self.screens.iter().map(|s| s.0.as_str()).collect();
+        let used: Vec<&str> = self.items.iter().map(|it| it["screen"].as_str().unwrap_or("")).collect();
+        crate::profiles::community::fit::stand_ins(&used, &names).into_iter().find(|x| x.0 == s).map_or_else(|| self.first(), |x| x.1)
     }
     /// the screen the password box is on
     pub fn pw_screen(&self) -> Option<String> {
         let (n, _, _) = self.pw.as_ref()?;
         Some(if self.screens.iter().any(|s| &s.0 == n) { n.clone() } else { self.first() })
+    }
+    /// where the password box is on a screen (its middle, as shares of it); None: it isn't on that one.
+    /// Each screen its own lock screen: on every one, or the one picked for it, as the lock has it
+    pub fn pw_on(&self, screen: &str) -> Option<(f32, f32)> {
+        let (n, x, y) = self.pw.as_ref()?;
+        match &self.pw_at {
+            None => (self.pw_screen().as_deref() == Some(screen)).then_some((*x, *y)),
+            Some(at) => {
+                if !n.is_empty() && n != screen && self.screens.iter().any(|s| &s.0 == n) { return None; }
+                Some(at.iter().find(|a| a.0 == screen).map_or((*x, *y), |a| (a.1, a.2)))
+            }
+        }
+    }
+    /// the box put there
+    fn pw_put(&mut self, screen: &str, x: f32, y: f32) {
+        match &mut self.pw_at {
+            None => self.pw = Some((screen.to_string(), x, y)),
+            Some(at) => {
+                at.retain(|a| a.0 != screen);
+                at.push((screen.to_string(), x, y));
+                // (on one screen only: it's this one now)
+                if let Some(p) = &mut self.pw { if !p.0.is_empty() { p.0 = screen.to_string(); } }
+            }
+        }
+        self.changed = true;
+    }
+    /// what's written for it
+    fn pw_kept(&self) -> Vec<(String, Value)> {
+        let Some((screen, x, y)) = &self.pw else { return Vec::new() };
+        let mut out = match &self.pw_at {
+            None => vec![("lock.password".to_string(), json!({ "x": x, "y": y }))],
+            Some(at) => at.iter().map(|(n, x, y)| (format!("lock.passwordAt.{}", n.replace('.', "_")), json!({ "x": x, "y": y }))).collect(),
+        };
+        if !screen.is_empty() { out.push(("lock.passwordScreen".into(), json!(screen))); }
+        out
     }
     pub fn touch(&mut self, i: usize) { if let Some(c) = self.cache.get_mut(i) { *c = None; } self.changed = true; }
 
@@ -291,8 +395,8 @@ impl Edit {
     /// the other widgets' boxes on a screen (l, t, r, b), and the password box
     fn others(&self, screen: &str, skip: Option<usize>, pass: bool) -> Vec<[f32; 4]> {
         let mut out: Vec<[f32; 4]> = self.on(screen).into_iter().filter(|(i, _)| Some(*i) != skip).map(|(_, g)| [g.x, g.y, g.x + g.bw, g.y + g.bh]).collect();
-        if pass && self.pw_screen().as_deref() == Some(screen) {
-            if let Some((_, fx, fy)) = &self.pw { let (sw, sh) = self.size_of(screen); out.push([fx * sw - PW.0 / 2.0, fy * sh - PW.1 / 2.0, fx * sw + PW.0 / 2.0, fy * sh + PW.1 / 2.0]); }
+        if pass {
+            if let Some((fx, fy)) = self.pw_on(screen) { let (sw, sh) = self.size_of(screen); out.push([fx * sw - PW.0 / 2.0, fy * sh - PW.1 / 2.0, fx * sw + PW.0 / 2.0, fy * sh + PW.1 / 2.0]); }
         }
         out
     }
@@ -492,6 +596,7 @@ impl Edit {
         let Some(d) = &self.drop else { return Vec::new() };
         let all: Vec<(String, String)> = match &d.what {
             DropWhat::Look(i) => self.items.get(*i).map(|it| wspec::faces(it["type"].as_str().unwrap_or("")).into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()).unwrap_or_default(),
+            DropWhat::Style => wspec::STYLES.iter().map(|s| (s.0.to_string(), s.1.to_string())).collect(),
             DropWhat::Grid => [20, 30, 40, 60, 80].iter().map(|g| (g.to_string(), format!("{g} px"))).collect(),
             DropWhat::Opt(k) => {
                 let (k, i) = (*k, self.selected.unwrap_or(usize::MAX));
@@ -556,31 +661,105 @@ impl Edit {
 
     // ── adding, presets, reset ──
 
+    /// the kinds with a look of the style picked
+    fn kinds(&self) -> Vec<&'static wspec::Kind> {
+        wspec::kinds(self.lock).into_iter().filter(|k| self.style == "all" || k.faces.iter().any(|f| wspec::in_style(self.style, f.id) && crate::widgets::drawn(k.id, f.id))).collect()
+    }
+    /// the look a card shows and puts down: the style's own, or the kind's first
+    pub fn card_face(&self, kind: &str) -> &'static str {
+        if matches!(self.style, "" | "all") { "" } else { wspec::face_id(kind, self.style) }
+    }
+    /// the cards and looks kept to a style: dealt again, the raised one still up if it's there
+    pub fn style_to(&mut self, style: &str) {
+        let Some(s) = wspec::STYLES.iter().find(|s| s.0 == style) else { return };
+        if s.0 == self.style { return; }
+        self.style = s.0;
+        if !self.cats().contains(&self.cat) { self.cat = 0; }
+        let was = self.picked;
+        self.deal_again();
+        if let Some(j) = was.and_then(|w| self.cards().iter().position(|k| k.id == w)) {
+            let (w, h) = self.size_of(&self.focused.clone());
+            if self.cards().len() > crate::widpaint::Room::of(w, h).seats { self.hand = j as i32; }
+            self.picked = was;
+        }
+    }
     /// the kinds the add strip shows now
     pub fn cards(&self) -> Vec<&'static wspec::Kind> {
         let (_, _, only) = wspec::CATEGORIES[self.cat.min(wspec::CATEGORIES.len() - 1)];
-        wspec::kinds(self.lock).into_iter().filter(|k| only.is_empty() || only.contains(&k.id)).collect()
+        let q = self.find.to_lowercase();
+        self.kinds().into_iter().filter(|k| if q.is_empty() { only.is_empty() || only.contains(&k.id) } else { k.name.to_lowercase().contains(&q) || crate::i18n::tr(k.name).to_lowercase().contains(&q) }).collect()
+    }
+    /// other cards in the hand: the first one raised
+    pub fn deal_again(&mut self) {
+        self.deal += 1; self.hand = 0; self.look_page = 0; self.over_at = None;
+        // (more than fit: they go round, the first in the middle; else the middle one)
+        let cards = self.cards();
+        let (w, h) = self.size_of(&self.focused.clone());
+        let round = cards.len() > crate::widpaint::Room::of(w, h).seats;
+        self.picked = cards.get(if round { 0 } else { cards.len().saturating_sub(1) / 2 }).map(|k| k.id);
+    }
+    /// the wall opened or left
+    pub fn step(&mut self, back: bool) {
+        if self.adding == back { return; }
+        self.adding = back; self.presets_open = false; self.drop = None; self.field = None; self.cpick = None; self.land = None;
+        self.guides.clear(); self.measures.clear();
+        if back { self.find.clear(); self.deal_again(); }
+    }
+    /// a card raised by its place in the hand
+    pub fn raise(&mut self, j: usize) {
+        if let Some(k) = self.cards().get(j) { if self.picked != Some(k.id) { self.picked = Some(k.id); self.look_page = 0; } }
+    }
+    /// a free place for one of this size, nearest the middle (none: the middle)
+    pub fn free_place(&self, screen: &str, w: f32, h: f32) -> (f32, f32) {
+        let (sw, sh) = self.size_of(screen);
+        let (mx, my) = ((sw - w) / 2.0, (sh - h) / 2.0);
+        let taken = self.others(screen, None, true);
+        let mut best: Option<(f32, f32, f32)> = None;
+        let (mut y, step) = (40.0, 20.0);
+        while y + h <= sh - 40.0 {
+            let mut x = 40.0;
+            while x + w <= sw - 40.0 {
+                let far = (x - mx).hypot(y - my);
+                if best.is_none_or(|b| far < b.2) && taken.iter().all(|o| x + w + 16.0 <= o[0] || x >= o[2] + 16.0 || y + h + 16.0 <= o[1] || y >= o[3] + 16.0) { best = Some((x, y, far)); }
+                x += step;
+            }
+            y += step;
+        }
+        best.map_or((mx.max(0.0), my.max(0.0)), |b| (b.0, b.1))
     }
     /// the categories that have something in them
     pub fn cats(&self) -> Vec<usize> {
-        let kinds = wspec::kinds(self.lock);
+        let kinds = self.kinds();
         (0..wspec::CATEGORIES.len()).filter(|c| { let only = wspec::CATEGORIES[*c].2; only.is_empty() || kinds.iter().any(|k| only.contains(&k.id)) }).collect()
     }
     pub fn presets(&self) -> Vec<usize> {
         (0..wspec::PRESETS.len()).filter(|p| wspec::preset_ready(wspec::PRESETS[*p].3) && wspec::PRESETS[*p].3.iter().all(|w| !self.lock || crate::widgets::on_lock(w.0))).collect()
     }
-    /// a new widget on a screen, its top-left at (x, y) there (None: near the middle)
-    pub fn add(&mut self, kind: &str, screen: &str, at: Option<(f32, f32)>) {
+    /// a new widget on a screen, its top-left at (x, y) there (None: a free place near the middle)
+    pub fn add(&mut self, kind: &str, face: &str, screen: &str, at: Option<(f32, f32)>) {
         let (sw, sh) = self.size_of(screen);
-        let face = wspec::face_id(kind, "");
+        let face = wspec::face_id(kind, face);
         let (w, h) = wspec::default_size(kind, face);
-        let (x, y) = at.unwrap_or((sw * 0.4, sh * 0.4));
+        let (x, y) = at.unwrap_or_else(|| self.free_place(screen, w, h));
         self.items.push(json!({ "id": new_id(kind, self.items.len()), "type": kind, "face": face, "x": (x.clamp(0.0, (sw - w).max(0.0)) / sw), "y": (y.clamp(0.0, (sh - h).max(0.0)) / sh), "w": w as u32, "h": h as u32, "screen": screen, "dh": sh }));
         self.cache.push(None);
         self.selected = Some(self.items.len() - 1);
-        self.adding = false; self.changed = true;
+        self.changed = true;
+    }
+    /// the widget held goes to the list's end: over the others; where it is in the list now
+    fn to_front(&mut self, i: usize, dx: f32, dy: f32) -> usize {
+        let last = self.items.len() - 1;
+        if i == last { return i; }
+        let it = self.items.remove(i); self.items.push(it);
+        if i < self.cache.len() { let c = self.cache.remove(i); self.cache.push(c); }
+        self.selected = Some(last); self.hover = None;
+        self.drag = Some(Drag::Move { i: last, dx, dy });
+        last
     }
     pub fn remove(&mut self, i: usize) {
+        // (one still held by the pointer: let go of first. What came after it in the list was dragged on, or nothing
+        // was, and the shell ended)
+        self.drag = None; self.lifted = false; self.guides.clear(); self.measures.clear();
         if i < self.items.len() { self.items.remove(i); self.cache.remove(i); self.selected = None; self.drop = None; self.field = None; self.changed = true; }
     }
     // (A disconnected output's widgets are shown on the first screen.)
@@ -611,7 +790,7 @@ impl Edit {
             let (w, h) = wspec::default_size(t, face);
             self.items.push(json!({ "id": new_id(t, n), "type": t, "face": face, "x": x, "y": y, "w": w as u32, "h": h as u32, "screen": screen, "dh": sh }));
         }
-        if self.lock { self.pw = Some((String::new(), 0.5, 0.86)); }
+        if self.lock { if self.pw_at.is_some() { if self.pw_on(screen).is_some() { self.pw_put(screen, 0.5, 0.86); } } else { self.pw = Some((String::new(), 0.5, 0.86)); } }
         self.cache = (0..self.items.len()).map(|_| None).collect();
         self.selected = None; self.changed = true;
     }
@@ -620,6 +799,7 @@ impl Edit {
 
     pub fn press(&mut self, screen: &str, zone: Option<Zone>, x: f32, y: f32) -> Act {
         let hit = zone.map(|z| z.hit);
+        if told() { eprintln!("wedit press {hit:?} at {x:.0} {y:.0}, hover {:?}", self.hover); }
         let double = self.last_press.is_some_and(|(h, t)| Some(h) == hit && t.elapsed().as_millis() < 400);
         self.last_press = hit.map(|h| (h, Instant::now()));
         // (a box being typed in: a press elsewhere takes what's typed)
@@ -658,10 +838,13 @@ impl Edit {
                 let g = geo(&self.items[i], sw, sh);
                 if self.selected != Some(i) { self.opt_scroll = 0.0; }
                 self.selected = Some(i);
+                self.lifted = false;
                 self.drag = Some(Drag::Move { i, dx: x - g.x, dy: y - g.y });
             }
             Some(Hit::Edge(i, edges)) => {
                 let g = geo(&self.items[i], sw, sh);
+                // (on the wall: of the one on the small screen, in the desktop's measure)
+                let (x, y) = if self.adding { crate::widpaint::Room::of(sw, sh).desk(x, y) } else { (x, y) };
                 self.selected = Some(i);
                 self.drag = Some(Drag::Resize { i, edges, x0: x, y0: y, b0: [g.x, g.y, g.x + g.bw, g.y + g.bh], w0: g.w, h0: g.h, c0: g.mid() });
             }
@@ -670,8 +853,8 @@ impl Edit {
                 else { let g = geo(&self.items[i], sw, sh); let (cx, cy) = g.mid(); self.selected = Some(i); self.drag = Some(Drag::Twist { i, cx, cy }); }
             }
             Some(Hit::Password) => {
-                if double { self.pw = Some((self.pw.as_ref().map(|p| p.0.clone()).unwrap_or_default(), 0.5, 0.86)); self.changed = true; }
-                else if let Some((_, fx, fy)) = &self.pw { self.drag = Some(Drag::Password(x - fx * sw, y - fy * sh)); self.selected = None; }
+                if double { if self.pw_at.is_some() { self.pw_put(screen, 0.5, 0.86); } else { self.pw = Some((self.pw.as_ref().map(|p| p.0.clone()).unwrap_or_default(), 0.5, 0.86)); self.changed = true; } }
+                else if let Some((fx, fy)) = self.pw_on(screen) { self.pw_from = screen.to_string(); self.drag = Some(Drag::Password(x - fx * sw, y - fy * sh)); self.selected = None; }
             }
             Some(Hit::Bar) | Some(Hit::Panel) | Some(Hit::Tool) | Some(Hit::Strip) | Some(Hit::DropList) | Some(Hit::DropItem(_)) | Some(Hit::DropBar) | Some(Hit::OptBar) => {}
             Some(Hit::Look(i)) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Look(i), at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); self.drop_at_current(); } }
@@ -727,9 +910,10 @@ impl Edit {
                 if !self.screens.is_empty() { self.focused = self.screens[(at + 1) % self.screens.len()].0.clone(); }
                 self.selected = None;
             }
-            Some(Hit::Add) => { self.adding = !self.adding; self.presets_open = false; }
-            Some(Hit::Presets) => { self.presets_open = !self.presets_open; self.adding = false; }
+            Some(Hit::Add) => { let on = !self.adding; self.step(on); }
+            Some(Hit::Presets) => { let on = !self.presets_open; self.step(false); self.presets_open = on; }
             Some(Hit::Grid) => { let on = self.snap(); crate::settings::write("widgets.snap", json!(!on)); }
+            Some(Hit::Style) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Style, at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); self.drop_at_current(); } }
             Some(Hit::GridSize) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Grid, at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); self.drop_at_current(); } }
             Some(Hit::Distances) => { let on = self.distances(); crate::settings::write("widgets.distances", json!(!on)); }
             Some(Hit::Reset) => {
@@ -737,11 +921,23 @@ impl Edit {
                 else { self.reset_armed = Some(Instant::now()); }
             }
             Some(Hit::Done) => return Act::Close,
-            Some(Hit::Cat(c)) => { self.cat = c; self.strip_scroll = 0.0; }
-            Some(Hit::Card(j)) => { if let Some(k) = self.cards().get(j) { self.drag = Some(Drag::Card { kind: k.id, sx: x, sy: y, out: false, x, y }); } }
+            Some(Hit::Cat(c)) => { self.cat = c; self.find.clear(); self.deal_again(); }
+            Some(Hit::Card(j)) => { self.raise(j); if let Some(k) = self.cards().get(j) { self.drag = Some(Drag::Card { kind: k.id, face: self.card_face(k.id), pin: false, sx: x, sy: y, out: false, x, y }); } }
+            Some(Hit::Pin(j)) => { if let Some(kind) = self.picked { if let Some((face, _)) = crate::widpaint::looks(kind, self.style).get(j).copied() { self.drag = Some(Drag::Card { kind, face, pin: true, sx: x, sy: y, out: false, x, y }); } } }
+            Some(Hit::Mini(i)) => {
+                if i >= self.items.len() { return Act::None; }
+                let g = geo(&self.items[i], sw, sh);
+                let (x, y) = crate::widpaint::Room::of(sw, sh).desk(x, y);
+                self.selected = Some(i); self.lifted = false; self.opt_scroll = 0.0;
+                self.drag = Some(Drag::Move { i, dx: x - g.x, dy: y - g.y });
+            }
+            Some(Hit::Small) => { self.selected = None; self.down_at = Some((x, y)); }
+            Some(Hit::Deck) => { let n = crate::widpaint::Room::of(sw, sh).seats as i32; self.hand += n; self.raise_middle(); }
+            Some(Hit::Page(on)) => self.look_page = if on { self.look_page + 1 } else { self.look_page.saturating_sub(1) },
+            Some(Hit::Wall) => {}
             Some(Hit::Preset(p)) => { let s = self.focused.clone(); self.apply_preset(p, &s); self.presets_open = false; }
             // (a press on nothing: nothing chosen, the strips away)
-            None => { self.selected = None; self.adding = false; self.presets_open = false; }
+            None => { self.selected = None; self.step(false); self.presets_open = false; }
         }
         Act::None
     }
@@ -754,6 +950,7 @@ impl Edit {
         let cur = match what {
             DropWhat::Look(i) => self.items.get(i).map(|it| wspec::face_id(it["type"].as_str().unwrap_or(""), it["face"].as_str().unwrap_or("")).to_string()).unwrap_or_default(),
             DropWhat::Grid => format!("{}", self.grid() as i32),
+            DropWhat::Style => self.style.to_string(),
             DropWhat::Opt(k) => self.selected.and_then(|i| self.options(i).get(k).map(|o| crate::widpaint::val_str(&self.value(i, o)))).unwrap_or_default(),
         };
         let Some(j) = items.iter().position(|x| x.0 == cur) else { return };
@@ -794,6 +991,7 @@ impl Edit {
         let Some((v, _)) = items.get(j) else { return };
         match d.what {
             DropWhat::Look(i) => self.set_face(i, v),
+            DropWhat::Style => { crate::settings::write("widgets.addStyle", json!(v)); self.style_to(v); }
             DropWhat::Grid => { crate::settings::write("widgets.gridSize", json!(v.parse::<f64>().unwrap_or(40.0))); }
             DropWhat::Opt(k) => { if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k).cloned() {
                 if o.ctl == Ctl::Apps {
@@ -839,6 +1037,7 @@ impl Edit {
     }
 
     pub fn motion(&mut self, screen: &str, x: f32, y: f32) {
+        if self.down_at.is_some_and(|d| (x - d.0).hypot(y - d.1) > 8.0) { self.down_at = None; }
         let (sw, sh) = self.size_of(screen);
         let free = self.ctrl;
         if let Some(Drag::Bar { list, y0, s0, k }) = self.drag {
@@ -846,11 +1045,18 @@ impl Edit {
             if list { let room = self.drop_room.max(0.0); if let Some(d) = &mut self.drop { d.scroll = v.clamp(0.0, room); } } else { self.opt_scroll = v.clamp(0.0, self.opt_room.max(0.0)); }
             return;
         }
+        // (on the wall the desktop is the small screen: the pointer in its measure)
+        let (x, y) = if self.adding && matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. } | Drag::Twist { .. })) { crate::widpaint::Room::of(sw, sh).desk(x, y) } else { (x, y) };
         match self.drag {
             Some(Drag::Move { i, dx, dy }) => {
                 let Some(it) = self.items.get(i) else { return };
                 let g = geo(it, sw, sh);
                 let (nx, ny) = self.place(screen, Some(i), true, g.bw, g.bh, x - dx, y - dy, free);
+                // (moved: over the others, and kept so: they're stacked in the list's order. Only the
+                // screen showed it on top, and after a reload or with the theme put on again it was
+                // back where it had been added. A press alone, for its settings, leaves the order)
+                let far = (nx - g.x).abs() >= 1.0 || (ny - g.y).abs() >= 1.0 || self.screen_of(i) != screen;
+                let i = if far && !self.lifted { self.lifted = true; self.to_front(i, dx, dy) } else { i };
                 let it = &mut self.items[i];
                 // (onto this screen: dragged across, it's this screen's now)
                 it["screen"] = screen.into();
@@ -899,30 +1105,40 @@ impl Edit {
                 }
                 self.angle_to(i, a, Some((cx, cy)));
             }
+            // (a box on every screen, each its own place: this one stays on the screen it's on)
+            Some(Drag::Password(..)) if self.pw_at.is_some() && screen != self.pw_from && self.pw.as_ref().is_some_and(|p| p.0.is_empty() || !self.screens.iter().any(|s| s.0 == p.0)) => {}
             Some(Drag::Password(dx, dy)) => {
                 // (it catches on the same lines as the widgets do; dragged across, it's on this screen now)
                 let (nx, ny) = self.place(screen, None, false, PW.0, PW.1, x - dx - PW.0 / 2.0, y - dy - PW.1 / 2.0, free);
-                self.pw = Some((screen.to_string(), (nx + PW.0 / 2.0) / sw, (ny + PW.1 / 2.0) / sh));
-                self.changed = true;
+                self.pw_put(screen, (nx + PW.0 / 2.0) / sw, (ny + PW.1 / 2.0) / sh);
             }
             Some(Drag::Slide { k, x0, len }) => self.slide_to(k, x0, len, x),
             Some(Drag::Pick(part)) => { if let Some(c) = &mut self.cpick { c.drag(part, x, y, self.cp_bounds); } self.cp_apply(); }
-            Some(Drag::Card { kind, sx, sy, out, .. }) => {
+            Some(Drag::Card { kind, face, pin, sx, sy, out, .. }) => {
                 let out = out || (x - sx).hypot(y - sy) > 8.0;
-                let (w, h) = wspec::default_size(kind, "");
-                let (gx, gy) = if out { self.place(screen, None, true, w, h, x - w / 2.0, y - h / 2.0, free) } else { (x, y) };
-                self.drag = Some(Drag::Card { kind, sx, sy, out, x: gx, y: gy });
+                let room = crate::widpaint::Room::of(sw, sh);
+                let (w, h) = wspec::default_size(kind, wspec::face_id(kind, face));
+                self.land = if out && room.holds(x, y) { let (dx, dy) = room.desk(x, y); Some(self.place(screen, None, true, w, h, dx - w / 2.0, dy - h / 2.0, free)) } else { self.guides.clear(); self.measures.clear(); None };
+                self.drag = Some(Drag::Card { kind, face, pin, sx, sy, out, x, y });
             }
             None | Some(Drag::Bar { .. }) => {}
         }
     }
 
-    /// let go; `over_strip`: the pointer is over the add strip (a card dropped back on it: nothing)
-    pub fn release(&mut self, screen: &str, over_strip: bool) {
-        if let Some(Drag::Card { kind, out, x, y, .. }) = self.drag {
-            if !out { let s = self.focused.clone(); self.add(kind, &s, None); }
-            else if !over_strip { self.add(kind, screen, Some((x, y))); }
+    /// let go
+    pub fn release(&mut self, screen: &str) {
+        // (the small screen clicked: up to it; a widget there missed by a little isn't that)
+        if self.adding && self.drag.is_none() && self.down_at.take().is_some() { self.step(false); }
+        if let Some(Drag::Card { kind, face, pin, out, x, y, .. }) = self.drag {
+            // (a click: a free place near the middle; let go over the wall: back where it was)
+            let at = self.land.take();
+            if !out || at.is_some() {
+                self.add(kind, face, screen, at);
+                self.put = self.items.last().and_then(|it| it["id"].as_str()).map(|id| (id.to_string(), (x, y), pin));
+            }
         }
+        // (a widget on the small screen only clicked: up to it, its settings open)
+        if self.adding && !self.lifted && matches!(self.drag, Some(Drag::Move { .. })) { let i = self.selected; self.step(false); self.selected = i; }
         // (a widget moved, sized or turned: every picture made again at what it is now, the scene whole)
         if matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. } | Drag::Twist { .. })) {
             for c in &mut self.cache { *c = None; }
@@ -932,21 +1148,48 @@ impl Edit {
         self.guides.clear(); self.measures.clear();
     }
 
+    /// the card in the middle of the hand raised (all the cards there at once: they stay, the next one's raised)
+    pub fn raise_middle(&mut self) {
+        let n = self.cards().len();
+        self.over_at = None;
+        if n > 0 { self.raise(self.hand.rem_euclid(n as i32) as usize); }
+    }
     /// the wheel over something that scrolls
-    pub fn wheel(&mut self, hit: Option<Hit>, dy: f32) -> bool {
+    pub fn wheel(&mut self, hit: Option<Hit>, dy: f32, notch: bool) -> bool {
         match hit {
-            Some(Hit::DropItem(_)) | Some(Hit::DropList) | Some(Hit::DropBar) => { self.drop_scroll(dy); true }
+            Some(Hit::DropItem(_)) | Some(Hit::DropList) | Some(Hit::DropBar) => { self.drop_scroll(dy, notch); true }
             Some(Hit::Cp(_)) => true,
-            Some(Hit::OptBar) => { self.opt_scroll = (self.opt_scroll + dy).clamp(0.0, self.opt_room.max(0.0)); true }
+            Some(Hit::OptBar) => { self.opt_scroll = glide_by(&mut self.opt_glide, self.opt_scroll, dy, notch, self.opt_room.max(0.0)); true }
             // (over a slider the options scroll: the wheel never changes a value)
             Some(Hit::Panel | Hit::Face(_) | Hit::Group(_) | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Toggle(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..)) if self.drop.is_none() => {
-                self.opt_scroll = (self.opt_scroll + dy).clamp(0.0, self.opt_room.max(0.0)); true
+                self.opt_scroll = glide_by(&mut self.opt_glide, self.opt_scroll, dy, notch, self.opt_room.max(0.0)); true
             }
-            Some(Hit::Strip | Hit::Card(_) | Hit::Cat(_)) => { self.strip_scroll = (self.strip_scroll + dy).max(0.0); true }
+            // (over a pinned look or the wall: the looks' pages; over the hand: its cards, one by one)
+            _ if self.adding && self.drag.is_none() => {
+                // (a wheel's notch: one card; a touchpad: one for each 60 px)
+                self.wheel_left += if notch { 60.0 * dy.signum() } else { dy };
+                let n = (self.wheel_left / 60.0).trunc() as i32;
+                if n == 0 { return false; }
+                self.wheel_left -= n as f32 * 60.0;
+                match hit { Some(Hit::Pin(_) | Hit::Page(_)) => self.look_page = (self.look_page as i32 + n.signum()).max(0) as usize, _ => { self.hand += n; self.raise_middle(); } }
+                true
+            }
             _ => false,
         }
     }
-    fn drop_scroll(&mut self, dy: f32) { let room = self.drop_room.max(0.0); if let Some(d) = &mut self.drop { d.scroll = (d.scroll + dy).clamp(0.0, room); } }
+    fn drop_scroll(&mut self, dy: f32, notch: bool) { let room = self.drop_room.max(0.0); if let Some(d) = &mut self.drop { d.scroll = glide_by(&mut self.drop_glide, d.scroll, dy, notch, room); } }
+    /// the scrolled places a step on in their glides (each picture while one goes); true: one moved
+    pub fn glide_step(&mut self) -> (bool, bool) {
+        let step = |g: &mut (crate::draw::Glide, f32), at: &mut f32| -> bool {
+            if g.1 != *at || *at == g.0.to { return false; }
+            let v = g.0.now();
+            *at = v; g.1 = v;
+            true
+        };
+        let a = step(&mut self.opt_glide, &mut self.opt_scroll);
+        let b = match &mut self.drop { Some(d) => step(&mut self.drop_glide, &mut d.scroll), None => false };
+        (a, b)
+    }
 
     // ── keys ──
 
@@ -987,15 +1230,41 @@ impl Edit {
                 Key::Esc => self.drop = None,
                 Key::Enter => self.drop_pick(0),
                 Key::Back => { if let Some(d) = &mut self.drop { d.filter.pop(); d.scroll = 0.0; } }
-                Key::Up => { let r = self.drop_rh(); self.drop_scroll(-r) }
-                Key::Down => { let r = self.drop_rh(); self.drop_scroll(r) }
+                Key::Up => { let r = self.drop_rh(); self.drop_scroll(-r, true) }
+                Key::Down => { let r = self.drop_rh(); self.drop_scroll(r, true) }
                 _ => { if let (Some(d), Some(t)) = (&mut self.drop, text) { d.filter.extend(t.chars().filter(|c| !c.is_control())); d.scroll = 0.0; } }
+            }
+            return Act::None;
+        }
+        // on the wall: the arrows go along the hand and the looks' pages, Enter puts the raised one
+        // down, letters find one
+        if self.adding && self.drag.is_none() {
+            match sym {
+                Key::Esc => { if self.find.is_empty() { self.step(false); } else { self.find.clear(); self.deal_again(); } }
+                Key::Left | Key::Right => {
+                    let cards = self.cards();
+                    if let Some(at) = self.picked.and_then(|p| cards.iter().position(|k| k.id == p)) {
+                        let to = (at as i32 + if sym == Key::Left { -1 } else { 1 }).rem_euclid(cards.len() as i32);
+                        // (the short way round)
+                        let n = cards.len() as i32;
+                        let d = (to - self.hand).rem_euclid(n);
+                        self.hand += if d > n / 2 { d - n } else { d };
+                        self.raise(to as usize); self.over_at = None;
+                    }
+                }
+                Key::Up => self.look_page = self.look_page.saturating_sub(1),
+                Key::Down => self.look_page += 1,
+                Key::Enter => if let Some(kind) = self.picked { let s = self.focused.clone(); let (w, h) = self.size_of(&s); self.add(kind, self.card_face(kind), &s, None); self.put = self.items.last().and_then(|it| it["id"].as_str()).map(|id| (id.to_string(), (w / 2.0, h), false)); },
+                Key::Back => { if self.find.pop().is_some() { self.deal_again(); } }
+                // (the one on the small screen under the pointer, taken away)
+                Key::Delete => if let Some(Hit::Mini(i) | Hit::Edge(i, _) | Hit::Twist(i) | Hit::Remove(i)) = self.hover { self.remove(i); self.hover = None; },
+                Key::Other => if let Some(x) = text.map(|x| x.chars().filter(|c| !c.is_control()).collect::<String>()).filter(|x| !x.is_empty() && !self.ctrl) { if !(self.find.is_empty() && x == " ") { self.find.push_str(&x); self.deal_again(); } },
             }
             return Act::None;
         }
         match sym {
             Key::Esc => {
-                if self.presets_open { self.presets_open = false; } else if self.adding { self.adding = false; } else if self.selected.is_some() { self.selected = None; } else { return Act::Close; }
+                if self.presets_open { self.presets_open = false; } else if self.selected.is_some() { self.selected = None; } else { return Act::Close; }
             }
             Key::Delete | Key::Back => { if let Some(i) = self.selected { self.remove(i); } }
             // (the arrows: the chosen one a pixel at a time, Shift ten)
@@ -1030,7 +1299,7 @@ impl Edit {
     /// kept: the items as they are now
     pub fn save(&mut self) -> bool {
         if !self.changed { return true; }
-        let saved = crate::profiles::save_layout(&self.profile, self.lock, &self.items, self.pw.as_ref());
+        let saved = crate::profiles::save_layout(&self.profile, self.lock, &self.items, &self.pw_kept());
         self.changed = !saved;
         saved
     }
@@ -1051,6 +1320,44 @@ mod edit_test {
         e
     }
 
+    // (the desktop stacks them in the list's order: the one moved last is on top, there and in the
+    // list; one only pressed stays where it was)
+    /// Add widget's style, top right: clear of the toolbar, its line and the looks' pages
+    #[test]
+    fn the_style_has_room() {
+        for (w, h) in [(1280.0f32, 720.0f32), (1366.0, 768.0), (1536.0, 864.0), (1892.0, 1052.0), (1920.0, 1080.0), (2560.0, 1440.0), (3440.0, 1440.0), (1080.0, 1920.0)] {
+            crate::widpaint::style_clear(w, h);
+        }
+    }
+    #[test]
+    fn a_widget_moved_is_kept_over_the_others() {
+        let w = |id: &str, x: f64| json!({"id":id,"type":"clock","face":"digital","screen":"A","x":x,"y":0.3,"w":300,"h":120});
+        let mut e = edit(vec![w("a", 0.1), w("b", 0.4), w("c", 0.7)]);
+        let ids = |e: &Edit| e.items.iter().map(|i| i["id"].as_str().unwrap().to_string()).collect::<String>();
+        let zone = |i: usize| Some(Zone { r: [0.0, 0.0, 10.0, 10.0], turn: None, hit: Hit::Item(i) });
+        e.press("A", zone(0), 200.0, 330.0); e.motion("A", 200.0, 330.0); e.release("A");
+        assert_eq!((ids(&e).as_str(), e.lifted), ("abc", false));
+        e.press("A", zone(0), 200.0, 330.0); e.motion("A", 400.0, 700.0);
+        assert!(e.lifted && ids(&e) == "bca" && e.selected == Some(2) && matches!(e.drag, Some(Drag::Move { i: 2, .. })));
+        let x = e.items[2]["x"].as_f64().unwrap();
+        e.motion("A", 700.0, 700.0); e.release("A");
+        assert!(ids(&e) == "bca" && e.items[2]["x"].as_f64().unwrap() > x && e.items[0]["x"] == 0.4 && e.items.len() == e.cache.len());
+    }
+
+    /// Delete pressed while one is dragged: it goes, nothing is held any more, and the others stay where they are
+    #[test]
+    fn one_deleted_in_the_hand_takes_nothing_with_it() {
+        let w = |id: &str, x: f64| json!({"id":id,"type":"clock","face":"digital","screen":"A","x":x,"y":0.3,"w":300,"h":120});
+        let mut e = edit(vec![w("a", 0.1), w("b", 0.4)]);
+        e.press("A", Some(Zone { r: [0.0, 0.0, 10.0, 10.0], turn: None, hit: Hit::Item(0) }), 200.0, 330.0);
+        e.motion("A", 400.0, 700.0);
+        let i = e.selected.unwrap();
+        e.remove(i);
+        assert!(e.drag.is_none() && !e.lifted && e.items.len() == 1);
+        e.motion("A", 900.0, 900.0); e.release("A");
+        assert_eq!((e.items[0]["id"].as_str(), e.items[0]["x"].as_f64()), (Some("b"), Some(0.4)));
+    }
+
     #[test]
     fn presets_replace_the_widgets_visible_on_the_target_screen() {
         let mut e = edit(vec![
@@ -1065,6 +1372,29 @@ mod edit_test {
         e.reset("A");
         assert_eq!(e.items.len(), 4);
         assert_eq!(e.items[0]["id"], "other");
+    }
+
+    /// each screen its own lock screen: the box is moved on the screen it's on, and that place is
+    /// the one written, where the lock screen looks first (#1225)
+    #[test]
+    fn a_password_box_of_its_own_on_each_screen() {
+        let mut e = edit(Vec::new());
+        e.screens.push(("HDMI-A.1".into(), (1280., 720.)));
+        e.pw = Some((String::new(), 0.5, 0.86));
+        // (one for all: on the first screen, written as the shared one)
+        assert_eq!((e.pw_on("A"), e.pw_on("HDMI-A.1")), (Some((0.5, 0.86)), None));
+        assert_eq!(e.pw_kept(), [("lock.password".to_string(), json!({ "x": 0.5f32, "y": 0.86f32 }))]);
+        e.pw_at = Some(vec![("A".into(), 0.25, 0.5)]);
+        assert_eq!((e.pw_on("A"), e.pw_on("HDMI-A.1")), (Some((0.25, 0.5)), Some((0.5, 0.86))));
+        e.pw_put("HDMI-A.1", 0.75, 0.25);
+        assert_eq!((e.pw_on("A"), e.pw_on("HDMI-A.1")), (Some((0.25, 0.5)), Some((0.75, 0.25))));
+        assert_eq!(e.pw_kept(), [("lock.passwordAt.A".to_string(), json!({ "x": 0.25, "y": 0.5 })), ("lock.passwordAt.HDMI-A_1".to_string(), json!({ "x": 0.75, "y": 0.25 }))]);
+        // (on one screen only: not on the other, and moved over to it)
+        e.pw.as_mut().unwrap().0 = "A".into();
+        assert_eq!(e.pw_on("HDMI-A.1"), None);
+        e.pw_put("HDMI-A.1", 0.5, 0.5);
+        assert_eq!((e.pw_on("A"), e.pw_on("HDMI-A.1")), (None, Some((0.5, 0.5))));
+        assert!(e.pw_kept().contains(&("lock.passwordScreen".to_string(), json!("HDMI-A.1"))));
     }
 
     #[test]
@@ -1100,6 +1430,118 @@ mod edit_test {
         let z = [Zone { r: [0.0, 80.0, 200.0, 40.0], turn: Some((100.0, 100.0, 90.0)), hit: Hit::Item(0) }];
         assert!(hit_at(&z, 100.0, 190.0).is_some());
         assert!(hit_at(&z, 190.0, 100.0).is_none());
+    }
+
+    // (adding, on the wall: a card dragged onto the small screen lands where it was let go, one let
+    // go over the wall doesn't, a click finds it a free place; the wall stays for the next one)
+    #[test]
+    fn a_card_is_played_onto_the_screen() {
+        let mut e = edit(vec![]);
+        let zone = |h: Hit| Some(Zone { r: [0.0; 4], turn: None, hit: h });
+        let room = crate::widpaint::Room::of(1920.0, 1080.0);
+        e.step(true);
+        assert!(e.adding && e.picked.is_some());
+        let kind = e.cards()[2].id;
+        // let go over the wall
+        e.press("A", zone(Hit::Card(2)), 900.0, 1000.0);
+        e.motion("A", 60.0, 500.0);
+        assert!(e.land.is_none());
+        e.release("A");
+        assert!(e.items.is_empty() && e.picked == Some(kind));
+        // onto the screen's middle: it catches there
+        e.press("A", zone(Hit::Card(2)), 900.0, 1000.0);
+        let mid = (room.small[0] + room.small[2] / 2.0 + 1.0, room.small[1] + room.small[3] / 2.0 + 1.0);
+        e.motion("A", mid.0, mid.1);
+        assert!(e.land.is_some());
+        e.release("A");
+        let g = geo(&e.items[0], 1920.0, 1080.0);
+        assert!(((g.x + g.bw / 2.0) - 960.0).abs() < 1.0 && ((g.y + g.bh / 2.0) - 540.0).abs() < 1.0, "{} {}", g.x, g.y);
+        assert!(e.adding && e.items[0]["type"] == kind && e.put.take().is_some());
+        // a click: beside it, not on it
+        e.press("A", zone(Hit::Card(2)), 900.0, 1000.0);
+        e.release("A");
+        let b = geo(&e.items[1], 1920.0, 1080.0);
+        assert!(b.x >= g.x + g.bw || b.x + b.bw <= g.x || b.y >= g.y + g.bh || b.y + b.bh <= g.y, "on top of the first");
+        // kept to a style: its look alone, and the card puts that one down
+        assert!(e.style.is_empty() && crate::widpaint::looks("clock", e.style).iter().all(|f| !matches!(f.0, "dot" | "cyber" | "manga")));
+        assert!(e.cards().iter().all(|k| !crate::widpaint::looks(k.id, e.style).is_empty()));
+        let plain = e.cards().len();
+        e.picked = Some("clock");
+        for style in ["cyber", "manga", "dot"] {
+            e.style_to(style);
+            assert_eq!(e.picked, Some(if e.cards().iter().any(|k| k.id == "clock") { "clock" } else { "" }), "{style}");
+            for k in e.cards() { assert_eq!((e.card_face(k.id), crate::widpaint::looks(k.id, style).len()), (style, 1), "{}", k.id); }
+            assert!(e.cards().len() < plain, "{style}");
+        }
+        let n = e.items.len();
+        e.style_to("cyber");
+        let j = e.cards().iter().position(|k| k.id == "clock").unwrap();
+        e.press("A", zone(Hit::Card(j)), 900.0, 1000.0);
+        e.release("A");
+        assert_eq!((e.items[n]["type"].as_str(), e.items[n]["face"].as_str()), (Some("clock"), Some("cyber")));
+        e.items.pop(); e.cache.pop(); e.put = None;
+        e.style_to("all");
+        assert!(crate::widpaint::looks("clock", e.style).len() > crate::widpaint::looks("clock", "").len());
+        e.style_to("");
+        assert_eq!(e.cards().len(), plain);
+        // a look: that look
+        let (k, face) = e.cards().iter().find_map(|k| crate::widpaint::looks(k.id, e.style).get(1).map(|f| (k.id, f.0))).unwrap();
+        e.picked = Some(k);
+        e.press("A", zone(Hit::Pin(1)), 100.0, 300.0);
+        e.release("A");
+        assert_eq!((e.items[2]["type"].as_str(), e.items[2]["face"].as_str()), (Some(k), Some(face)));
+        // one there is dragged, or clicked for its settings
+        let at = room.small;
+        let g = geo(&e.items[0], 1920.0, 1080.0);
+        let p = (at[0] + (g.x + 5.0) * room.k, at[1] + (g.y + 5.0) * room.k);
+        e.ctrl = true;
+        e.press("A", zone(Hit::Mini(0)), p.0, p.1);
+        e.motion("A", p.0 - 100.0 * room.k, p.1);
+        e.release("A");
+        let n = e.items.iter().position(|i| i["type"] == kind && (geo(i, 1920.0, 1080.0).x - g.x + 100.0).abs() < 2.0);
+        assert!(e.adding && n.is_some(), "moved by a hundred px of the desktop's");
+        // its right side pulled: wider by as much on the desktop, the left side where it was, and
+        // the wall stays
+        let n = n.unwrap();
+        let g = geo(&e.items[n], 1920.0, 1080.0);
+        let p = (at[0] + (g.x + g.bw) * room.k, at[1] + (g.y + g.bh / 2.0) * room.k);
+        e.press("A", zone(Hit::Edge(n, 4)), p.0, p.1);
+        e.motion("A", p.0 + 60.0 * room.k, p.1);
+        e.release("A");
+        let b = geo(&e.items[n], 1920.0, 1080.0);
+        // (as far as this widget goes)
+        let want = wspec::clamp(e.items[n]["type"].as_str().unwrap(), e.items[n]["face"].as_str().unwrap(), g.w + 60.0, g.h).0;
+        assert!(e.adding && b.bw > g.bw + 5.0 && (b.bw - want).abs() < 2.0 && (b.x - g.x).abs() < 1.0, "{} to {}, not {want}", g.bw, b.bw);
+        e.press("A", zone(Hit::Mini(1)), p.0, p.1);
+        e.release("A");
+        assert!(!e.adding && e.selected == Some(1));
+    }
+    // (typing finds a card, the arrows go along the hand, Enter puts it down, Esc steps in)
+    #[test]
+    fn the_hand_goes_by_keys() {
+        let mut e = edit(vec![]);
+        e.step(true);
+        let first = e.picked;
+        e.key(Key::Right, None);
+        assert_ne!(e.picked, first);
+        e.key(Key::Left, None);
+        assert_eq!(e.picked, first);
+        for c in ["c", "a", "l"] { e.key(Key::Other, Some(c)); }
+        assert_eq!(e.picked, Some("calendar"));
+        e.key(Key::Enter, None);
+        assert_eq!(e.items[0]["type"], "calendar");
+        e.key(Key::Other, Some("zzz"));
+        assert!(e.cards().is_empty() && e.picked.is_none());
+        e.key(Key::Enter, None);
+        assert_eq!(e.items.len(), 1);
+        e.key(Key::Esc, None);
+        assert!(e.adding && e.find.is_empty() && e.picked.is_some());
+        e.key(Key::Esc, None);
+        assert!(!e.adding);
+        // the wheel: a notch is a card, however far it scrolls elsewhere
+        e.step(true);
+        e.wheel(Some(Hit::Wall), 176.0, true);
+        assert_eq!(e.picked, Some(e.cards()[1].id));
     }
 
     #[test]

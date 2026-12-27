@@ -28,7 +28,8 @@ pub type Report<'a> = &'a dyn Fn(Progress);
 static ARCHIVE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\.(zip|rar|7z|tar|tgz|txz|tbz2|tar\.(gz|xz|bz2|zst|lz4)|7z\.001)$").unwrap());
 static LATER_PART_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(\.part0*([2-9]|\d{2,})\.rar|\.r\d\d|\.z\d\d)$").unwrap());
+    LazyLock::new(|| // (part01 and part001 are the first part too, #1241)
+    Regex::new(r"(?i)(\.part0*([2-9]|[1-9]\d+)\.rar|\.r\d\d|\.z\d\d)$").unwrap());
 static SEVENZ_PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.7z\.(\d{3})$").unwrap());
 pub const IMAGE_EXT: &[&str] = &[".png", ".jpg", ".jpeg", ".webp", ".bmp"];
 static SKIP_PROGRAMS: LazyLock<Regex> = LazyLock::new(|| {
@@ -488,11 +489,81 @@ pub fn is_native_program(path: &str) -> bool {
     if low.ends_with(".sh") {
         return ["start.sh", "run.sh", "launch.sh", "play.sh"].contains(&basename(&low).as_str()) || util::is_executable(path);
     }
-    if basename(path).contains('.') || !util::is_executable(path) {
+    if !util::is_executable(path) {
         return false;
     }
-    let mut magic = [0u8; 4];
-    fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && &magic == b"\x7fELF"
+    // (a name with a dot can be a program's too: game.elf, game.linux, "Game 1.2". Not a library, a
+    // module or a file of debug symbols, which are of the same format, #1242. A name without one says
+    // nothing either: a library called "libshared" was offered as the game, #1265)
+    !(basename(path).contains('.') && NOT_PROGRAM.is_match(&low)) && fs::File::open(path).is_ok_and(starts)
+}
+
+static NOT_PROGRAM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\.so(\.[\w.-]+)?$|\.(o|ko|a|node|debug|dbg|dll|pyd|bak|old)$").unwrap());
+
+/// the CPU a program or library is made for, by the file itself ("" when it's none of these)
+pub fn elf_arch(path: &str) -> &'static str {
+    use std::io::Read;
+    let mut h = [0u8; 20];
+    if fs::File::open(path).and_then(|mut f| f.read_exact(&mut h)).is_err() || &h[..4] != b"\x7fELF" {
+        return "";
+    }
+    match (h[4], if h[5] == 2 { u16::from_be_bytes([h[18], h[19]]) } else { u16::from_le_bytes([h[18], h[19]]) }) {
+        (2, 62) => "x86_64",
+        (2, 183) => "aarch64",
+        _ => "",
+    }
+}
+
+/// an ELF file that is started by itself: it has a fixed place in memory, says it's a program that can be
+/// put anywhere (one with all its libraries in it has no loader, #1264), or names the loader that starts it.
+/// A library has none of these; one with a loader (libc) has a library's name in it
+fn starts(mut f: impl std::io::Read + std::io::Seek) -> bool {
+    const LOADER: u64 = 3;
+    const DYNAMIC: u64 = 2;
+    const SONAME: u64 = 14;
+    const FLAGS_1: u64 = 0x6fff_fffb;
+    const PIE: u64 = 0x0800_0000;
+    let mut h = [0u8; 64];
+    let Ok(()) = f.read_exact(&mut h[..52]) else { return false };
+    if &h[..4] != b"\x7fELF" {
+        return false;
+    }
+    let (wide, little) = (h[4] == 2, h[5] != 2);
+    if wide && f.read_exact(&mut h[52..]).is_err() {
+        return false;
+    }
+    let n = |b: &[u8]| b.iter().enumerate().fold(0u64, |v, (i, x)| v | (*x as u64) << (8 * if little { i } else { b.len() - 1 - i }));
+    match n(&h[16..18]) {
+        2 => return true,
+        3 => {}
+        _ => return false,
+    }
+    let (at, size, count) = if wide { (n(&h[32..40]), n(&h[54..56]), n(&h[56..58])) } else { (n(&h[28..32]), n(&h[42..44]), n(&h[44..46])) };
+    let mut read = |at: u64, most: usize| {
+        let mut b = vec![0u8; most];
+        f.seek(std::io::SeekFrom::Start(at)).and_then(|_| f.read_exact(&mut b)).is_ok().then_some(b)
+    };
+    let (mut loader, mut library) = (false, false);
+    for i in 0..count.min(64) {
+        let Some(p) = read(at.saturating_add(i * size), if wide { 40 } else { 20 }) else { continue };
+        match n(&p[..4]) {
+            LOADER => loader = true,
+            DYNAMIC => {
+                let (from, len, word) = if wide { (n(&p[8..16]), n(&p[32..40]), 8) } else { (n(&p[4..8]), n(&p[16..20]), 4) };
+                for e in read(from, len.min(64 << 10) as usize).unwrap_or_default().chunks_exact(word * 2) {
+                    match (n(&e[..word]), n(&e[word..])) {
+                        (0, _) => break,
+                        (FLAGS_1, v) if v & PIE != 0 => return true,
+                        (SONAME, _) => library = true,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    loader && !library
 }
 
 // (AppData itself is looked into: an installer "for this user" puts the game in AppData/Local/Programs. Its
@@ -655,6 +726,12 @@ fn same_path(a: &Path, b: &Path) -> bool {
     matches!((fs::metadata(a), fs::metadata(b)), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
 }
 
+/// two names of one thing in a folder, links not followed
+fn one_entry(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((fs::symlink_metadata(a), fs::symlink_metadata(b)), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
+}
+
 /// shutil.copytree(symlinks=True, dirs_exist_ok=True)
 pub fn copy_tree(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
     not_into_itself(src.as_ref(), dst.as_ref())?;
@@ -686,9 +763,19 @@ fn not_into_itself(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 fn copy_dir(src: &Path, dst: &Path, done: &mut Vec<Copied>) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
+    let mut put: std::collections::HashMap<String, PathBuf> = Default::default();
     for ent in fs::read_dir(src)? {
         let ent = ent?;
-        copy_any(&ent.path(), &dst.join(ent.file_name()), done)?;
+        let to = dst.join(ent.file_name());
+        // (a drive where "Data" and "data" are one name: the second took the first's place, and a move then
+        // deleted both. A game needs both names, so it can't be there)
+        if let Some(first) = put.insert(ent.file_name().to_string_lossy().to_lowercase(), to.clone()) {
+            if one_entry(&first, &to) {
+                let n = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                return Err(std::io::Error::other(format!("“{}” and “{}” are one name on that drive (it doesn't tell capitals apart)", n(&first), n(&to))));
+            }
+        }
+        copy_any(&ent.path(), &to, done)?;
     }
     Ok(())
 }
@@ -898,17 +985,99 @@ pub fn game_folder(e: &Entry) -> String {
 mod tests {
     use super::*;
 
+    // (VESSEL_CASEFOLD names a folder on a drive that doesn't tell capitals apart)
+    #[test]
+    fn two_names_that_are_one_there_stop_the_move() {
+        let Some(d) = std::env::var_os("VESSEL_CASEFOLD").map(PathBuf::from) else { return };
+        let from = std::env::temp_dir().join(format!("vessel-caps-{}", util::random_hex(6)));
+        fs::create_dir_all(from.join("g/Data")).unwrap();
+        fs::create_dir_all(from.join("g/data")).unwrap();
+        fs::write(from.join("g/Data/a"), "1").unwrap();
+        fs::write(from.join("g/data/b"), "2").unwrap();
+        let to = d.join("g");
+        fs::create_dir(&to).unwrap();
+        assert!(move_folder(&util::path_str(&from.join("g")), &util::path_str(&to)).unwrap_err().to_string().contains("one name"));
+        assert!(from.join("g/Data/a").exists() && from.join("g/data/b").exists());
+        // with one name only it goes
+        fs::remove_dir_all(from.join("g/data")).unwrap();
+        fs::remove_dir_all(&to).unwrap();
+        fs::create_dir(&to).unwrap();
+        assert!(move_folder(&util::path_str(&from.join("g")), &util::path_str(&to)).unwrap().is_empty());
+        assert!(to.join("Data/a").exists() && !from.join("g").exists());
+        let _ = fs::remove_dir_all(&from);
+    }
+
     #[test]
     fn archives() {
         assert!(is_archive("/a/x.zip"));
         assert!(is_archive("/a/x.part1.rar"));
         assert!(!is_archive("/a/x.part2.rar"));
+        // (the number may have zeros before it, #1241)
+        for first in ["part1", "part01", "part001", "PART01"] {
+            assert!(is_archive(&format!("/a/x.{first}.rar")) && !is_later_part(&format!("/a/x.{first}.rar")), "{first}");
+        }
+        for later in ["part2", "part02", "part10", "part010", "part11", "part100"] {
+            assert!(is_later_part(&format!("/a/x.{later}.rar")), "{later}");
+        }
         assert!(is_archive("/a/x.7z.001"));
         assert!(!is_archive("/a/x.7z.002"));
         assert!(is_archive("/a/x.tar.zst"));
         assert!(INSTALLER_RE.is_match("setup.exe"));
         assert!(INSTALLER_RE.is_match("Game-Setup.exe"));
         assert!(!INSTALLER_RE.is_match("game.exe"));
+    }
+
+    /// a Linux program is one whatever its name; a library isn't (#1242)
+    #[test]
+    fn a_program_with_a_dot_in_its_name() {
+        let h = util::scratch::home();
+        let me = std::env::current_exe().unwrap();
+        let dir = join(&h.dir, "Some Game");
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["game", "game.elf", "game.linux", "Game 1.2", "game.x86_64"] {
+            let p = join(&dir, name);
+            fs::copy(&me, &p).unwrap();
+            assert!(is_native_program(&p), "{name}");
+        }
+        for name in ["libgame.so", "libgame.so.1.2", "game.debug", "part.o"] {
+            let p = join(&dir, name);
+            fs::copy(&me, &p).unwrap();
+            assert!(!is_native_program(&p), "{name}");
+        }
+        // (an ELF header alone: a library called something else, a program with a fixed place)
+        let made = |name: &str, kind: u8, run: bool| {
+            let mut b = vec![0u8; 128];
+            b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+            (b[16], b[32], b[54], b[56], b[64]) = (kind, 64, 56, 1, if run { 3 } else { 1 });
+            let p = join(&dir, name);
+            fs::write(&p, b).unwrap();
+            fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            is_native_program(&p)
+        };
+        // (the same without a dot, #1265)
+        assert!(made("a", 2, false) && made("b", 3, true) && !made("libshared", 3, false));
+        for n in ["a", "b", "libshared"] {
+            fs::remove_file(join(&dir, n)).unwrap();
+        }
+        assert_eq!(elf_arch(&join(&dir, "game")), runners::machine());
+        assert!(made("a.bin", 2, false) && made("b.bin", 3, true) && !made("c.bin", 3, false) && !made("d.bin", 1, true));
+        // (real ones, when there's a compiler: a program with all its libraries in it, a library, #1264)
+        let c = util::scratch::put(&join(&h.dir, "x.c"), "int f(void){return 1;}\nint main(void){return f();}\n");
+        for (args, is) in [(["-static-pie", "-fPIE"], true), (["-pie", "-fPIE"], true), (["-no-pie", "-fno-pie"], true), (["-shared", "-fPIC"], false)] {
+            for name in ["libshared", "it.linux"] {
+                let p = join(&h.dir, name);
+                if std::process::Command::new("gcc").args(args).args(["-o", &p, &c]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) {
+                    assert_eq!(is_native_program(&p), is, "{args:?} {name}");
+                }
+            }
+        }
+        // (a text, a cut-off file, one that can't be run)
+        let t = util::scratch::put(&join(&dir, "read.me"), "not a program");
+        fs::set_permissions(&t, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(!is_native_program(&t));
+        fs::set_permissions(join(&dir, "game.elf"), std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        assert!(!is_native_program(&join(&dir, "game.elf")));
+        assert_eq!(find_programs(&dir, 0.0, 1).len(), 6);
     }
 
     #[test]

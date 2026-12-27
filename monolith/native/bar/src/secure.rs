@@ -50,6 +50,15 @@ fn linked_target(path: &Path) -> Option<std::path::PathBuf> {
     (real.is_file() && unsafe { libc::access(dir.as_ptr(), libc::W_OK) } == 0).then_some(real)
 }
 
+/// a settings file another program reads (Bedrock's), swapped in whole; a link into a dotfiles folder stays one
+pub fn swap_in(path: &Path, text: &str) -> std::io::Result<()> {
+    let real = linked_target(path);
+    let path = real.as_deref().unwrap_or(path);
+    if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
+    let tmp = path.with_extension("new");
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
+}
+
 /// a folder of Monolith's own made private (0700): its screen time, palette state
 pub fn private_dir(dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
@@ -101,6 +110,10 @@ mod tests {
         assert!(write_private(&link, b"new"));
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read(&real).unwrap(), b"new");
+        swap_in(&link, "newer").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"newer");
+        assert_eq!(std::fs::read_dir(real.parent().unwrap()).unwrap().count(), 1);
         // (one that points nowhere is replaced, as before)
         std::fs::remove_file(&real).unwrap();
         assert!(write_private(&link, b"again"));

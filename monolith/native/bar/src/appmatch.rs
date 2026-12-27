@@ -26,6 +26,8 @@ const WEAK: u8 = 2;
 #[derive(Default)]
 struct Index {
     files: Vec<File>,
+    /// what each file's own windows can be called, as they'd say it (small letters)
+    calls: Vec<Vec<String>>,
     /// what windows are called → the files that answer to it, each with how well
     names: HashMap<String, Vec<(u8, usize)>>,
     /// a window's (or a pin's) app id → its apps, the best first; worked out once
@@ -96,6 +98,11 @@ impl Index {
         let snap = get("X-SnapInstanceName").map(|s| clean(&s)).or_else(|| exec.contains("/snap/").then(|| low.split('_').next().unwrap_or("").to_string()));
         if let Some(s) = snap { if let Some(a) = low.strip_prefix(&format!("{s}_")) { says.push((WEAK, a.to_string())); } says.push((WEAK + 1, s)); }
         says.push((WEAK + 2 + extra, bare(&name)));
+        let mut calls: Vec<String> = Vec::new();
+        for (_, w) in says.iter().take(says.len() - 1) { if !w.is_empty() && !calls.contains(w) { calls.push(w.clone()); } }
+        let whole = name.trim().to_lowercase();
+        if !whole.is_empty() && !calls.contains(&whole) { calls.push(whole); }
+        self.calls.push(calls);
         for (how, w) in says { if !w.is_empty() { self.names.entry(w).or_default().push((how, n)); } }
     }
 
@@ -161,6 +168,23 @@ impl Index {
         }
     }
 
+    /// every name a window of `app` can have, less those another app has a better claim to; with the
+    /// ones of the windows open now that are its own (small letters all)
+    fn calls_of(&mut self, app: &str, open: &[String]) -> Vec<String> {
+        let mut out = vec![clean(app)];
+        let home = self.homes(app).first().map(|x| x.1);
+        if let Some(n) = home {
+            for c in self.calls[n].clone() { if !out.contains(&c) && self.homes(&c).first().map(|x| x.1) == Some(n) { out.push(c); } }
+        }
+        for o in open {
+            let low = o.trim().to_lowercase();
+            if low.is_empty() || out.contains(&low) { continue; }
+            if home.is_some() && self.homes(o).first().map(|x| x.1) == home { out.push(low); }
+        }
+        out.retain(|x| !x.is_empty());
+        out
+    }
+
     /// which of these pinned apps the window goes to: the one it fits best
     fn owner(&mut self, win: &str, pins: &[String]) -> Option<usize> {
         (0..pins.len()).filter_map(|i| Some((self.fits(win, &pins[i])?, i))).min().map(|x| x.1)
@@ -197,6 +221,10 @@ pub fn same(win: &str, app: &str) -> bool {
     let p = PINS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     with(|ix| ix.same(win, app, &p))
 }
+
+/// every name (app id or class, in small letters) a window of `app` can have: for a rule in a
+/// desktop's config, which knows windows by their names alone. `open`: the windows' there are now
+pub fn calls(app: &str, open: &[String]) -> Vec<String> { with(|ix| ix.calls_of(app, open)) }
 
 /// the pinned app an app or a window goes under
 pub fn pin_of(id: &str) -> Option<String> {
@@ -280,6 +308,27 @@ mod tests {
         assert!(ix.same("firefox", "firefox-private", &pins(&["firefox-private"])));
         // (the native one's windows aren't the Flatpak's)
         assert!(!ix.same("firefox", "org.mozilla.firefox", &pins(&["org.mozilla.firefox"])));
+    }
+
+    #[test]
+    fn the_names_an_apps_windows_can_have() {
+        let mut ix = ix(&[
+            ("com.spotify.Client", "Name=Spotify\nExec=/usr/bin/flatpak run --command=spotify com.spotify.Client"),
+            ("github-desktop", "Name=GitHub Desktop\nExec=/opt/gd/github-desktop %U"),
+            ("code-oss", "Name=Code - OSS\nExec=code-oss %F\nStartupWMClass=Code"),
+            ("firefox", "Name=Firefox\nExec=firefox %u"),
+            ("firefox-private", "Name=Private\nExec=firefox --private-window"),
+        ]);
+        let has = |l: &[String], n: &str| l.iter().any(|x| x == n);
+        let l = ix.calls_of("com.spotify.Client", &[]);
+        assert!(has(&l, "com.spotify.client") && has(&l, "spotify"), "{l:?}");
+        let l = ix.calls_of("github-desktop.desktop", &[]);
+        assert!(has(&l, "github-desktop") && has(&l, "github desktop"), "{l:?}");
+        assert!(has(&ix.calls_of("code-oss", &[]), "code"));
+        // (firefox's windows are firefox's, not the private one's)
+        assert!(!has(&ix.calls_of("firefox-private", &[]), "firefox"));
+        // (an app without a file: its own name, and nobody else's windows)
+        assert_eq!(ix.calls_of("mygame", &["Firefox".into(), "MyGame".into()]), ["mygame"]);
     }
 
     #[test]

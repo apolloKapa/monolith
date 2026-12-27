@@ -122,16 +122,20 @@ upgrade_local_bin_commands() {
     done
 }
 
+# whether the niri config in place is Monolith's own (it says so at its top), not one of yours that
+# Monolith's keys were put into: a key of yours isn't rewritten there, as yours was promised to stay
+niri_ours() { command grep -qsE '^// (Monolith niri config|Keybinds \(Monolith)' "$NIRI_DIR/config.kdl" "$NIRI_DIR/config/keybinds.kdl"; }
+
 # Monolith doesn't ship rofi any more: the old rofi binds move to Monolith's own window switcher
 # and clipboard, and the rofi wallpaper picker bind goes (Settings has a wallpaper picker). Only
 # binds still exactly as Monolith shipped them are touched.
 upgrade_rofi_binds() {
     local f="$1"
-    [ -f "$f" ] || return 0
+    [ -f "$f" ] && niri_ours || return 0
     python3 - "$f" <<'PY'
-import re, sys
+import os, re, sys
 path = sys.argv[1]
-text = open(path).read()
+text = was = open(path).read()
 rules = [
     (r'Mod\+Tab', r'spawn "rofi" "-show" "window"[^}\n]*', 'Mod+Tab { spawn "monolith" "msg" "toggle" "switcher"; }'),
     (r'Mod\+Alt\+V', r'spawn-sh "cliphist list \| rofi -dmenu \| cliphist decode \| wl-copy";', 'Mod+Alt+V { spawn "monolith" "msg" "toggle" "clipboard"; }'),
@@ -144,7 +148,13 @@ for key, body, new in rules:
     pat = re.compile(r'^([ \t]*)' + key + r'\s*\{\s*' + body + r'\s*\}[ \t]*\n', re.M)
     text = pat.sub((lambda m, new=new: m.group(1) + new + "\n") if new else "", text)
 text = text.replace("// Launcher (rofi)", "// Launcher, window switcher, clipboard")
-open(path, "w").write(text)
+if text != was:
+    # (through a link, and never half written)
+    real = os.path.realpath(path)
+    with open(real + ".monolith-new", "w") as f:
+        f.write(text)
+    os.chmod(real + ".monolith-new", os.stat(real).st_mode & 0o777)
+    os.replace(real + ".monolith-new", real)
 PY
 }
 
@@ -152,11 +162,11 @@ PY
 # screenshot tool, wherever they appear; leaves any other bind alone
 upgrade_screenshot_binds() {
     local f="$1"
-    [ -f "$f" ] || return 0
+    [ -f "$f" ] && niri_ours || return 0
     python3 - "$f" <<'PY'
-import re, sys
+import os, re, sys
 path = sys.argv[1]
-text = open(path).read()
+text = was = open(path).read()
 new = {
     "Print": 'spawn "monolith" "screenshot";',
     "Ctrl+Print": 'spawn "monolith" "screenshot" "--full";',
@@ -182,7 +192,13 @@ if m:
     if add:
         text = text[:m.end()] + add + text[m.end():]
         changed += add.count("\n")
-open(path, "w").write(text)
+if text != was:
+    # (through a link, and never half written)
+    real = os.path.realpath(path)
+    with open(real + ".monolith-new", "w") as f:
+        f.write(text)
+    os.chmod(real + ".monolith-new", os.stat(real).st_mode & 0o777)
+    os.replace(real + ".monolith-new", real)
 print(changed)
 PY
 }
@@ -196,11 +212,15 @@ PY
 merge_niri_keys() {
     local project_root="$1" keymap="$1/config/niri/config/keybinds.kdl" backup="$NIRI_DIR.before-monolith-keys" new summary
     [ -f "$NIRI_DIR/config.kdl" ] && [ -f "$keymap" ] || return 0
+    # (OpenBSD, FreeBSD: its terminal and volume keys as those systems need them)
+    if declare -f pm_fix_keys >/dev/null; then
+        local fixed; fixed="$(mktemp)" && cp "$keymap" "$fixed" && pm_fix_keys "$fixed" && keymap="$fixed"
+    fi
     new="$backup.new-$$"
     ks_copy "$NIRI_DIR" "$new" || { ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$NIRI_DIR")"; return 1; }
     summary=$(python3 "$NIRI_MODULES/merge_keys.py" niri "$NIRI_DIR" "$keymap" "$BIN_DIR/monolith" $([ "${2:-}" = update ] && echo --no-start) 2>&1 >/dev/null) || {
         rm -rf "$new"
-        ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." niri "$(printf '%s\n' "$summary" | tail -n 1)"
+        ks_warn "{}: the new config wasn't accepted, so yours is as it was ({})." niri "$(printf '%s\n' "$summary" | { command grep -m1 -E '×|[Ee]rror' || printf '%s\n' "$summary" | tail -n 1; } | sed -E 's/^[[:space:]×]+//')"
         return 1
     }
     if ks_same "$new" "$NIRI_DIR"; then rm -rf "$new"; return 0; fi

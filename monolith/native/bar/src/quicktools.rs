@@ -532,9 +532,38 @@ fn conv(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f3
 }
 
 /// a note's first line (its title), and when it was last changed
+/// a note's lines as they're drawn: (the letter each starts at, its text). Broken at spaces where
+/// `fits` says no, and inside a word that's wider than the box by itself (a link)
+fn note_lines(text: &str, fits: &mut dyn FnMut(&str) -> bool) -> Vec<(usize, String)> {
+    let (mut out, mut count) = (Vec::new(), 0usize);
+    for para in text.split('\n') {
+        let (mut line, mut start) = (String::new(), count);
+        for wd in para.split_inclusive(' ') {
+            if !line.is_empty() && !fits(&format!("{line}{wd}")) {
+                let n = line.chars().count();
+                out.push((start, std::mem::take(&mut line)));
+                start += n;
+            }
+            if line.is_empty() && !fits(wd) {
+                for ch in wd.chars() {
+                    if !line.is_empty() && !fits(&format!("{line}{ch}")) {
+                        let n = line.chars().count();
+                        out.push((start, std::mem::take(&mut line)));
+                        start += n;
+                    }
+                    line.push(ch);
+                }
+            } else { line.push_str(wd); }
+        }
+        count = start + line.chars().count() + 1;
+        out.push((start, line));
+    }
+    out
+}
+
 fn note_title(n: &crate::toolspage::Note) -> String {
-    if !n.title.is_empty() { return n.title.clone(); }
-    n.content.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()).unwrap_or_else(|| "Empty note".into())
+    if !n.title.is_empty() { return crate::i18n::theirs(&n.title); }
+    n.content.lines().find(|l| !l.trim().is_empty()).map(|l| crate::i18n::theirs(l.trim())).unwrap_or_else(|| "Empty note".into())
 }
 fn ago(ms: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
@@ -601,31 +630,23 @@ fn notes(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
                 hits.push((bx, y, 32.0, 32.0, hh));
             }
             // the text, wrapped, with the cursor where you're writing
-            let (tx, mut ty, tw) = (x + 14.0, top + 14.0, w - 28.0);
+            let (tx, tw) = (x + 14.0, w - 28.0);
             let px = 13.5;
             let lh = 20.0;
-            let mut count = 0usize;
             let mut cursor_at: Option<(f32, f32)> = None;
-            for para in n.content.split('\n') {
-                let mut line = String::new();
-                let mut line_start = count;
-                let words: Vec<&str> = para.split_inclusive(' ').collect();
-                let flush = |p: &mut Painter, pm: &mut PixmapMut, line: &str, ty: f32| { if ty + lh <= y + h - 8.0 { p.text_k(pm, line, tx * s, (ty + lh / 2.0) * s, px * s, ik.text, 0); } };
-                for wd in words {
-                    if !line.is_empty() && text_w(p, &format!("{line}{wd}"), px, 0, s) > tw {
-                        if cursor_at.is_none() && st.cursor >= line_start && st.cursor < line_start + line.chars().count() { cursor_at = Some((tx + text_w(p, &line.chars().take(st.cursor - line_start).collect::<String>(), px, 0, s), ty)); }
-                        flush(p, pm, &line, ty);
-                        ty += lh;
-                        line_start += line.chars().count();
-                        line.clear();
-                    }
-                    line.push_str(wd);
+            // (your own words, never looked up)
+            crate::i18n::as_it_is(|| {
+                let lines = note_lines(&n.content, &mut |t| text_w(p, t, px, 0, s) <= tw);
+                // (as many lines as fit, the cursor's among them: past the box's foot you typed blind)
+                let fit = (((h - 38.0 - 14.0 - 8.0) / lh).floor() as usize).max(1);
+                let at = lines.iter().rposition(|l| st.cursor >= l.0).unwrap_or(0);
+                let from = (at + 1).saturating_sub(fit);
+                for (k, (start, line)) in lines.iter().enumerate().skip(from).take(fit) {
+                    let ty = top + 14.0 + (k - from) as f32 * lh;
+                    p.text_k(pm, line, tx * s, (ty + lh / 2.0) * s, px * s, ik.text, 0);
+                    if k == at { cursor_at = Some((tx + text_w(p, &line.chars().take(st.cursor - start).collect::<String>(), px, 0, s), ty)); }
                 }
-                if cursor_at.is_none() && st.cursor >= line_start && st.cursor <= line_start + line.chars().count() { cursor_at = Some((tx + text_w(p, &line.chars().take(st.cursor - line_start).collect::<String>(), px, 0, s), ty)); }
-                flush(p, pm, &line, ty);
-                ty += lh;
-                count = line_start + line.chars().count() + 1;
-            }
+            });
             if n.content.is_empty() { p.text_k(pm, "Write something…", tx * s, (top + 14.0 + lh / 2.0) * s, px * s, ik.sub, 0); }
             if let Some((cx, cy)) = cursor_at.or(Some((tx, top + 14.0))) { if cy + lh <= y + h - 8.0 { Painter::pill(pm, cx * s, (cy + 2.0) * s, 1.5 * s, (lh - 4.0) * s, 0.0, ik.accent); } }
             hits.push((x, top, w, h - 38.0, Hit::NoteText));
@@ -825,7 +846,7 @@ fn timer_body(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f
     // short panel (#705))
     if t.total > 0 {
         let half = (w - 8.0) / 2.0;
-        let pl = if t.remaining == 0 { "Clear" } else if t.timing { "Pause" } else { "Resume" };
+        let pl = if t.remaining == 0 { crate::i18n::clear() } else if t.timing { "Pause" } else { "Resume" };
         button(p, pm, x, yy, if t.remaining > 0 { half } else { w }, 40.0, if t.timing { "pause" } else { "play_arrow" }, pl, false, hover == Some(&Hit::Pause), &ik, s);
         hits.push((x, yy, if t.remaining > 0 { half } else { w }, 40.0, Hit::Pause));
         if t.remaining > 0 {
@@ -868,7 +889,7 @@ fn bytes(b: u64) -> String { let g = b as f64 / 1_073_741_824.0; if g >= 1.0 { f
 
 /// the system's numbers as one text (Copy)
 pub fn report(st: &crate::stats::Stats) -> String {
-    let mut l = vec![format!("CPU {}% · {:.0}°", st.cpu, st.temp), crate::i18n::trf("Memory {}% ({} / {})", &[&(st.mem), &(bytes(st.mem_used)), &(bytes(st.mem_total))])];
+    let mut l = vec![format!("CPU {}% · {}", st.cpu, crate::stats::temp_text(st.temp, "°")), crate::i18n::trf("Memory {}% ({} / {})", &[&(st.mem), &(bytes(st.mem_used)), &(bytes(st.mem_total))])];
     if st.vram_total > 0 || st.gpu > 0 { l.push(format!("GPU {}% · {:.0}°{}", st.gpu, st.gpu_temp, if st.gpu_watts > 0.0 { format!(" · {:.0} W", st.gpu_watts) } else { String::new() })); }
     if st.vram_total > 0 { l.push(crate::i18n::trf("Video memory {} / {}", &[&(bytes(st.vram_used)), &(bytes(st.vram_total))])); }
     l.join("\n")
@@ -884,7 +905,7 @@ fn usage(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
     hits.push((x + w - cw, y, cw, 30.0, Hit::CopyReport));
     // four rings: CPU, memory, GPU, the CPU's temperature
     let rings = [(sx.cpu as f32 / 100.0, format!("{}%", sx.cpu), "CPU"), (sx.mem as f32 / 100.0, format!("{}%", sx.mem), "Memory"),
-                 (sx.gpu as f32 / 100.0, format!("{}%", sx.gpu), "GPU"), ((sx.temp / 100.0).min(1.0), format!("{:.0}°", sx.temp), "CPU temp")];
+                 (sx.gpu as f32 / 100.0, format!("{}%", sx.gpu), "GPU"), ((sx.temp / 100.0).min(1.0), crate::stats::temp_text(sx.temp, "°"), "CPU temp")];
     let cell = w / 4.0;
     let r = (cell / 2.0 - 12.0).min(34.0);
     let ry = y + 44.0 + r;
@@ -945,6 +966,16 @@ fn usage(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_notes_lines_keep_every_letter() {
+        let mut fits = |t: &str| t.chars().count() <= 6;
+        let text = "one two three\n\nhttps://long.example/ab end";
+        let l = super::note_lines(text, &mut fits);
+        let all: Vec<char> = text.chars().collect();
+        for (at, line) in &l { assert!(line.trim_end().chars().count() <= 6, "{line:?}"); assert_eq!(all[*at..*at + line.chars().count()].iter().collect::<String>(), *line); }
+        assert_eq!(l.iter().map(|x| x.1.chars().count()).sum::<usize>() + 2, all.len());
+        assert_eq!(l.last().unwrap().1, "end");
+    }
     // (± only unwraps a "-( )" that holds the whole of it (#61))
     #[test]
     fn sign_wrap() {

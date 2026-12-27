@@ -193,6 +193,49 @@ pub fn leave_out(canvas: &mut [u8], w: i32, h: i32, edge: u8, at: f32, lw: f32, 
     for v in rows.filter(|v| (0..deep).contains(v)) { for u in a..b { let k = px(u, from); canvas.copy_within(k..k + 4, px(u, v)); } }
 }
 
+// ── one after the other ──
+
+// Two of them out at once lay over each other, each with its own line round it: one opened while
+// another was still going back in waits in the frame until that one is in, and that one hurries
+#[derive(Clone, PartialEq)]
+struct There { id: u64, screen: wayland_client::backend::ObjectId, at: [f32; 4], going: bool, hurry: bool }
+thread_local! {
+    static THERE: std::cell::RefCell<Vec<There>> = const { std::cell::RefCell::new(Vec::new()) };
+    static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+fn over(a: &[f32; 4], b: &[f32; 4]) -> bool { a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3] }
+/// a menu's part of that: gone when the menu is
+#[derive(Default)]
+pub struct Turn(u64);
+impl Turn {
+    /// where this one is on its screen (x, y, w, h), and whether it's going
+    pub fn set(&mut self, screen: wayland_client::backend::ObjectId, at: [f32; 4], going: bool) {
+        if self.0 == 0 { self.0 = NEXT.with(|n| { n.set(n.get() + 1); n.get() }); }
+        let id = self.0;
+        THERE.with(|t| {
+            let mut t = t.borrow_mut();
+            match t.iter_mut().find(|x| x.id == id) {
+                Some(x) => { x.screen = screen; x.at = at; x.going = going; }
+                None => t.push(There { id, screen, at, going, hurry: false }),
+            }
+        });
+    }
+    /// another is still going where this one is about to come: that one's told to hurry
+    pub fn waits(&self) -> bool {
+        THERE.with(|t| {
+            let mut t = t.borrow_mut();
+            let Some(me) = t.iter().find(|x| x.id == self.0).cloned() else { return false };
+            let mut found = false;
+            for x in t.iter_mut().filter(|x| x.id != me.id && x.going && x.screen == me.screen && over(&x.at, &me.at)) { x.hurry = true; found = true; }
+            found
+        })
+    }
+    /// one is waiting for this one to be gone
+    pub fn hurry(&self) -> bool { self.0 != 0 && THERE.with(|t| t.borrow().iter().any(|x| x.id == self.0 && x.hurry)) }
+    pub fn done(&mut self) { let id = self.0; THERE.with(|t| t.borrow_mut().retain(|x| x.id != id)); }
+}
+impl Drop for Turn { fn drop(&mut self) { self.done(); } }
+
 // ── its shape ──
 
 /// how a joined menu is drawn this frame
@@ -235,6 +278,8 @@ impl Drawn {
     /// the menu's own picture cut to what's out of the frame, and the frame's line round it.
     /// `rect`: the menu's box in its surface (logical; None: all of it)
     pub fn finish(&self, canvas: &mut [u8], w: i32, h: i32, rect: Option<(f32, f32, f32, f32)>) {
+        // (still in the frame: nothing of it, its line neither. It lay over one going back in there)
+        if self.k <= 0.0 { canvas.fill(0); return; }
         let s = self.sc;
         let (wf, hf) = (w as f32, h as f32);
         let sh = self.shape(rect.unwrap_or((0.0, 0.0, wf / s, hf / s)), s);
@@ -295,6 +340,7 @@ impl Drawn {
     /// and the line round the curves
     pub fn skirt(&self, canvas: &mut [u8], pw: u32, ph: u32, at: (i32, i32), rect: (f32, f32, f32, f32), size: (f32, f32)) {
         canvas.fill(0);
+        if self.k <= 0.0 { return; }
         let Some(mut pm) = PixmapMut::from_bytes(canvas, pw, ph) else { return };
         let s = self.sc;
         let mut sh = self.shape(rect, s * self.z);
@@ -519,6 +565,23 @@ mod test {
             assert!(s(-1, 1) && s(long, 1), "edge {edge}: no curve");
             assert!(!s(5, 3) && !s(long / 2, 3), "edge {edge}: drawn under the menu");
         }
+    }
+
+    /// a menu waits only for one that's going, where it comes itself, and only till that's gone
+    #[test]
+    fn a_menu_waits_for_the_one_going_back_in() {
+        let id = wayland_client::backend::ObjectId::null();
+        let (mut a, mut b, mut c) = (Turn::default(), Turn::default(), Turn::default());
+        a.set(id.clone(), [1900.0, 40.0, 440.0, 260.0], false);
+        b.set(id.clone(), [1950.0, 40.0, 400.0, 300.0], false);
+        assert!(!b.waits() && !a.hurry(), "both stay: nothing to wait for");
+        a.set(id.clone(), [1900.0, 40.0, 440.0, 260.0], true);
+        assert!(b.waits() && a.hurry() && !b.hurry());
+        c.set(id.clone(), [200.0, 40.0, 400.0, 300.0], false);
+        assert!(!c.waits(), "somewhere else on the screen");
+        a.done();
+        assert!(!b.waits() && !a.hurry());
+        b.done(); c.done();
     }
 
     /// a see-through frame leaves its line out while the menu is there, and has it back after

@@ -27,7 +27,10 @@ const KEEP: &[&str] = &["welcome", "launches", "updates", "notes", "software", "
     // (nor how you get in at the login screen)
     "login.autoenter",
     // (Internet lookups off, for privacy: no profile, yours or somebody's, switches them on again)
-    "internet"];
+    "internet",
+    // (what Desktop mode puts back when it goes off (your title bar buttons, the double click): a
+    // profile without it took the note away, and yours were lost)
+    "desktop.was"];
 const PERSONAL: &[&str] = &["widgets.github.user", "weather.location", "calendar.holidays", "general.avatar"];
 /// The settings that are commands the shell runs (what it does when you're away, the terminal it
 /// opens): yours alone, like the personal ones. They went into a profile and came out of one, so
@@ -83,7 +86,9 @@ pub fn bedrock_rekey() {
 fn toml_parts(t: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![(String::new(), String::new())];
     for l in t.lines() {
+        // (a comment may stand after it)
         let s = l.trim();
+        let s = if s.ends_with(']') { s } else { s.split_once('#').map_or(s, |x| x.0.trim_end()) };
         if s.starts_with('[') && !s.starts_with("[[") && s.ends_with(']') { out.push((s.trim_matches(|c| c == '[' || c == ']').trim().to_string(), String::new())); }
         if let Some(last) = out.last_mut() { last.1.push_str(l); last.1.push('\n'); }
     }
@@ -307,31 +312,15 @@ fn save_as(name: &str, with_wall: bool, full: bool) -> Result<(), String> {
     Ok(())
 }
 
-// (Only the active preset's widgets change. Update still saves the rest of the look.)
-pub fn save_layout(profile: &Value, lock: bool, rows: &[Value], pw: Option<&(String, f32, f32)>) -> bool {
+/// widgets moved, added or changed: in your settings only. The profile you're on keeps what it was
+/// saved with until Update is pressed (each change was written into it too). False: another profile
+/// is on by now, so these aren't its widgets. `pw`: where the lock screen's password box is
+pub fn save_layout(profile: &Value, lock: bool, rows: &[Value], pw: &[(String, Value)]) -> bool {
     let Ok(current) = settings_now() else { return false };
     if &current["profile"]["current"] != profile { return false; }
-    let key = if lock { "lock.items" } else { "widgets.items" };
-    let items = Value::Array(rows.to_vec());
-    let mut changes = vec![(key, items.clone())];
-    if let Some((screen, x, y)) = pw {
-        changes.push(("lock.password", json!({"x": x, "y": y})));
-        if !screen.is_empty() { changes.push(("lock.passwordScreen", json!(screen))); }
-    }
-    if !crate::settings::write_all(&changes) { return false; }
-    let Some(name) = profile.as_str() else { return true };
-    let Some((_, path)) = list().into_iter().find(|(n, _)| n == name) else { return true };
-    let Some(mut entry) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return false };
-    if entry.get("community").is_some() {
-        // (Private editor rows never enter the gallery payload. An explicit local
-        // edit can also give an appearance-only theme its own layout.)
-        entry["localLayouts"][key] = items;
-        if lock { entry["localLayouts"]["lock.perScreen"] = json!(current["lock"]["perScreen"] == true); }
-    } else if entry["data"].is_object() {
-        set_path(&mut entry["data"], key, tilde(&items));
-        if lock { set_path(&mut entry["data"], "lock.perScreen", json!(current["lock"]["perScreen"] == true)); }
-    } else { return false; }
-    write_whole(&path, &entry.to_string())
+    let mut changes = vec![(if lock { "lock.items" } else { "widgets.items" }, Value::Array(rows.to_vec()))];
+    changes.extend(pw.iter().map(|(k, v)| (k.as_str(), v.clone())));
+    crate::settings::write_all(&changes)
 }
 
 /// switched to a profile: its look, your own things as they are; Ok says what else to know (a
@@ -342,11 +331,19 @@ pub fn apply(name: &str) -> Result<String, String> {
     // (by its name only: never another profile whose file name looks the same, #27)
     let file = list().into_iter().find(|(n, _)| n == name).map(|x| x.1).ok_or_else(|| crate::i18n::trf("No profile called “{}”", &[&name]))?;
     let j: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| crate::i18n::trf("Couldn't read “{}”", &[&name]))?;
+    // (the one you're leaving has no wallpaper of its own yet: the one you had with it)
+    if !crate::settings::rehearsing() { let on = crate::settings::raw()["profile"]["current"].clone(); if on.as_str() != Some(name) { community::keep_wallpaper(&on, true); } }
     if let Some(fields) = j.get("community") { return community::switch(name, fields, j.get("wallpaperWebp"), &j); }
     if !j.get("data").is_some_and(|d| d.is_object()) { return Err(format!("“{name}” isn't a profile")) }
     let label = j["name"].as_str().unwrap_or(name).to_string();
     apply_data(&j, Some(&label), true)
 }
+
+/// the screens a profile or a backup says it was made on, the main one first (none said: none)
+fn screens_in(j: &Value) -> Vec<community::fit::Screen> {
+    if j["screens"].as_array().is_some_and(|l| !l.is_empty()) { community::fit::screens_of(j) } else { Vec::new() }
+}
+fn screens_now() -> Value { community::fit::screens_here().into_iter().map(|s| json!({ "name": s.0, "w": s.1, "h": s.2 })).collect() }
 
 /// a profile's (or a backup's) settings made yours. `keep`: your own things (who you are, what
 /// runs commands…) kept as they are; a backup of your own brings those back too, all but the
@@ -354,6 +351,8 @@ pub fn apply(name: &str) -> Result<String, String> {
 fn apply_data(j: &Value, label: Option<&str>, keep: bool) -> Result<String, String> {
     let now = settings_now()?;
     let mut next = untilde(&j["data"]);
+    // (made on other screens: put on these, the main one's on the main one)
+    if !crate::settings::rehearsing() { community::fit::settle(&mut next, &screens_in(j), &community::fit::screens_here(), label.is_some()); }
     let keep_wall = j["wallpaper"].as_bool() == Some(false);
     let mut kept: Vec<&str> = if keep { yours().collect() } else { COMMANDS.to_vec() };
     if keep_wall { kept.extend(["wallpaper.path", "wallpaper.screens", "wallpaper.playlist"]); }
@@ -409,7 +408,7 @@ pub fn export_to(path: &str) -> Result<String, String> {
     let mut d = settings_now()?;
     for p in COMMANDS { drop_path(&mut d, p); }
     drop_path(&mut d, "profile.current");
-    let out = json!({ "monolith": "backup", "saved": now_text(), "wallpaper": true, "data": tilde(&d) });
+    let out = json!({ "monolith": "backup", "saved": now_text(), "wallpaper": true, "screens": screens_now(), "data": tilde(&d) });
     let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
     if !write_whole(std::path::Path::new(path), &text) { return Err(crate::i18n::trf("Couldn't write {}", &[&path])); }
     Ok(crate::i18n::trf("Backed up to {}", &[&path]))
@@ -446,7 +445,7 @@ pub fn import_from(path: &str) -> Result<String, String> {
     // (what you had, kept; the profile you're on stays named until this has worked, #539)
     save_as("Before the backup", true, false)?;
     // (straight in: no file in your profiles for it, #538; shortcuts never come in from a file)
-    let j = json!({ "wallpaper": v.get("wallpaper").and_then(|w| w.as_bool()).unwrap_or(true), "data": data });
+    let j = json!({ "wallpaper": v.get("wallpaper").and_then(|w| w.as_bool()).unwrap_or(true), "screens": v["screens"], "data": data });
     apply_data(&j, None, !backup)
         .map(|m| crate::i18n::trf("Brought back; what you had is the profile “Before the backup”{}", &[&if m.is_empty() { String::new() } else { format!(" · {m}") }]))
 }

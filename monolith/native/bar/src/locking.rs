@@ -238,6 +238,7 @@ impl App {
         }
         self.lock = Some(LockWin { session: Some(session), surfaces, password: String::new(), checking: false, wrong: false, message: String::new(), began: Instant::now(), started: false, leaving: None,
             quick: quick || crate::locktrans::pick(false).is_none(), shake: None, hover: None, hold: None, bye: None, fp_st: 0, fp_since: Instant::now(), fp_there: false, fp_stop, fp_child, fp_token, ticking: false });
+        self.clips_locked();
     }
 
     /// the reader said something
@@ -262,6 +263,13 @@ impl App {
     /// everything composed anew next time, and drawn now
     fn lock_dirty(&mut self) { self.redraw_lock(); }
 
+    /// new colours: every part is a picture kept, made again in them
+    pub fn lock_recolour(&mut self) {
+        let Some(l) = &mut self.lock else { return };
+        for ls in &mut l.surfaces { (ls.back, ls.isl, ls.who, ls.last, ls.composed) = (None, None, None, None, false); ls.faces_stamp.clear(); }
+        self.redraw_lock();
+    }
+
     pub(crate) fn redraw_lock(&mut self) { for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
 
     /// a frame of the lock screen on its surface `i`
@@ -282,7 +290,7 @@ impl App {
         } else { None };
         // (the song as it is by now, its lyric line: for the media widgets, as on the desktop)
         let line = self.lyric_now();
-        let media_now = if self.media.playing { let at = self.media.pos + self.media_at.elapsed().as_secs_f64(); widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() } } else { self.media.clone() };
+        let media_now = if self.media.playing { widgets::Media { pos: self.media.at(self.media_at.elapsed().as_secs_f64()), ..self.media.clone() } } else { self.media.clone() };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
         let anim = draw::animations_on();
         let trans_in = crate::locktrans::pick(false);
@@ -408,6 +416,7 @@ impl App {
                 "user" => format!("user|{}", self.avatar.is_some()),
                 _ => format!("{}:{}|{:?}|{}", hms.0, hms.1, weather.map(|w| (w.temp.round() as i32, w.code)), crate::clockfmt::h12()),
             };
+            let key = if spec.face == "cyber" { format!("{key}|{:?}", crate::wcyber::scheme()) } else { key };
             // (a hand that sweeps is drawn again 60 times a second, however often the screen is)
             let step = if sweeps && !scans { widgets::sweep_step((fit.w.min(fit.h) as i32 * sc) as f32) } else { Duration::from_millis(if waves && !scans { 30 } else { 15 }) };
             if ls.faces.get(j).is_some_and(|f| f.key == key && (!(sweeps || scans || fades || waves) || f.painted.elapsed() < step)) { continue; }

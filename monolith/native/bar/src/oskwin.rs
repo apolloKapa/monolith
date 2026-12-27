@@ -55,6 +55,71 @@ impl Drop for Osk {
     fn drop(&mut self) { if !self.kept_vk { self.vk.destroy(); } }
 }
 
+/// a terminal pastes with Ctrl+Shift+V: Ctrl+V is a key of its own there
+fn terminal(app: &str) -> bool {
+    let a = app.to_lowercase();
+    ["kitty", "foot", "alacritty", "ghostty", "wezterm", "konsole", "yakuake", "terminal", "ptyxis", "kgx", "tilix", "terminator", "guake", "xterm", "urxvt", "contour", "blackbox", "tabby", "warp", "wave", "cool-retro-term"]
+        .iter().any(|t| a.contains(t)) || a == "st"
+}
+
+impl App {
+    /// An emoji picked: copied, then put where you were typing, once this list is gone and that app
+    /// has the keyboard again. It's pasted, as an app takes one from the clipboard whatever way it's
+    /// typed in; it stays copied too, as it did
+    pub fn put_text(&mut self, text: String) {
+        let (tx, rx) = smithay_client_toolkit::reexports::calloop::channel::channel::<bool>();
+        std::thread::spawn(move || {
+            let mut c = std::process::Command::new("wl-copy");
+            // (it's text, said outright: an app asked for a file otherwise by some)
+            c.args(["--type", "text/plain;charset=utf-8", "--"]).arg(&text);
+            c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            let _ = tx.send(c.status().is_ok_and(|s| s.success()));
+        });
+        let _ = self.handle.insert_source(rx, |e, _, app: &mut App| {
+            let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(ok) = e else { return };
+            if !ok { say(i18n::tr("Couldn't copy that"), i18n::tr("wl-copy isn't installed or didn't answer (the package is wl-clipboard).")); return; }
+            app.put_when_back(Instant::now());
+        });
+    }
+    /// one of the shell's own surfaces has the keyboard. (One that's gone doesn't, whatever was said
+    /// last: Bedrock has nobody left to tell that it went, and the emoji was never put in)
+    fn has_keys(&self) -> bool { self.kb_on.as_ref().is_some_and(|s| s.is_alive()) }
+    /// (the list fades out first, and the keyboard goes back to the app only then)
+    fn put_when_back(&mut self, since: Instant) {
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(30)), move |_, _, app: &mut App| {
+            if since.elapsed() > Duration::from_millis(1500) || app.lock.is_some() { return TimeoutAction::Drop; }
+            if app.launcher.is_some() || app.has_keys() { return TimeoutAction::ToDuration(Duration::from_millis(20)); }
+            let _ = app.handle.insert_source(Timer::from_duration(Duration::from_millis(60)), |_, _, app: &mut App| { app.press_paste(); TimeoutAction::Drop });
+            TimeoutAction::Drop
+        });
+    }
+    /// Ctrl+V (Ctrl+Shift+V in a terminal) in the app you're in; nothing with no window in use, or
+    /// where programs can't send keys: it's copied all the same
+    fn press_paste(&mut self) {
+        if self.lock.is_some() || self.launcher.is_some() || self.has_keys() { return; }
+        let Some(app) = self.niri.focused_id().and_then(|id| self.niri.window_list().into_iter().find(|w| w.0 == id)).map(|w| w.1) else { return };
+        let (Some(mgr), Some(seat), Some(map)) = (self.vk_mgr.clone(), self.seat.clone().or_else(|| self.seats.seats().next()), Map::us()) else { return };
+        let Ok(f) = keymap_file(&map.text) else { return };
+        let vk = mgr.create_virtual_keyboard(&seat, &self.qh, ());
+        use std::os::fd::AsFd;
+        vk.keymap(1, f.as_fd(), map.text.len() as u32 + 1);
+        // (evdev's numbers for the US keyboard's Ctrl, Shift and V)
+        const CTRL: u32 = 29; const SHIFT: u32 = 42; const V: u32 = 47;
+        let shift = terminal(&app);
+        let mods = 4 | shift as u32;
+        vk.key(ms(), CTRL, 1);
+        if shift { vk.key(ms(), SHIFT, 1); }
+        vk.modifiers(mods, 0, 0, 0);
+        vk.key(ms(), V, 1);
+        vk.key(ms(), V, 0);
+        if shift { vk.key(ms(), SHIFT, 0); }
+        vk.key(ms(), CTRL, 0);
+        vk.modifiers(0, 0, 0, 0);
+        // (gone a moment after: some desktops drop what one sent when it goes at once)
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(150)), move |_, _, _: &mut App| { vk.destroy(); TimeoutAction::Drop });
+    }
+}
+
 /// the time a key is said to be pressed at (ms, from any one moment on)
 fn ms() -> u32 {
     static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -307,7 +372,7 @@ impl App {
         let g = self.osk_group();
         let lang = self.osk.as_ref().and_then(|w| w.map.names().into_iter().nth(g)).filter(|n| !n.is_empty()).unwrap_or_else(|| self.niri.layout());
         let place = self.osk.as_ref().map(|w| if w.o.float { w.at } else { ((w.screen.0 - w.size.0 as i32) / 2, -8) });
-        let _glass = match &self.osk { Some(w) => self.glass_for_h(&w.out, place, w.size.0 as f32, w.size.1), None => finish::GlassCtx };
+        let _glass = match &self.osk { Some(w) => self.glass_for_h(Some(w.layer.wl_surface()), &w.out, place, w.size.0 as f32, w.size.1), None => finish::GlassCtx };
         let blur_on = self.bar_blur;
         let Some(wd) = &mut self.osk else { return };
         let k = wd.show.now();
@@ -572,5 +637,15 @@ impl TouchHandler for App {
         for b in ids { self.osk_up(b, None); }
         self.touch_off.clear();
         if let Some((_, s, _)) = self.finger.take() { self.finger(&s, (-10_000.0, -10_000.0), vec![P::Release { time: 0, button: 0x110, serial: 0 }, P::Leave { serial: 0 }]); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Ctrl+V does something else in a terminal
+    #[test]
+    fn terminals_are_known() {
+        for t in ["kitty", "foot", "org.wezfurlong.wezterm", "com.mitchellh.ghostty", "org.gnome.Terminal", "Alacritty", "st", "org.kde.konsole"] { assert!(super::terminal(t), "{t}"); }
+        for t in ["firefox", "vesktop", "steam", "org.gnome.TextEditor", "code", "zenity", ""] { assert!(!super::terminal(t), "{t}"); }
     }
 }

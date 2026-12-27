@@ -197,18 +197,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
         let room = g.pic();
         let fits = |t: &tiny_skia::Pixmap| t.width() as f32 <= room.0 * s + 1.5 && t.height() as f32 <= room.1 * s + 1.5;
         if let Some(t) = v.thumbs.get(&win.id).filter(|t| fits(t)) {
-            pm.draw_pixmap((cx - t.width() as f32 / 2.0).round() as i32, (cy - t.height() as f32 / 2.0).round() as i32, t.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            crate::draw::blit_over(&mut pm, &t, (cx - t.width() as f32 / 2.0).round() as i32, (cy - t.height() as f32 / 2.0).round() as i32, None);
         } else {
             let isz = (72.0 * s).round();
             if let Some(ic) = crate::desk::icon_of(&app, isz as u32) {
-                pm.draw_pixmap((cx - isz / 2.0).round() as i32, (cy - isz / 2.0).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                crate::draw::blit_over(&mut pm, &ic, (cx - isz / 2.0).round() as i32, (cy - isz / 2.0).round() as i32, None);
             }
         }
         // its small icon and title under it
         let small = (18.0 * s).round();
         let ly = (y + g.ph + LABEL / 2.0 + 1.0) * s;
         if let Some(ic) = crate::desk::icon_of(&app, small as u32) {
-            pm.draw_pixmap(((x + 8.0) * s).round() as i32, (ly - small / 2.0).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            crate::draw::blit_over(&mut pm, &ic, ((x + 8.0) * s).round() as i32, (ly - small / 2.0).round() as i32, None);
         }
         let full = if win.title.is_empty() { win.app.clone() } else { win.title.clone() };
         let mut t = full.clone();

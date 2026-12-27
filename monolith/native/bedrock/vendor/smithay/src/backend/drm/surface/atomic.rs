@@ -944,6 +944,43 @@ impl AtomicDrmSurface {
         result
     }
 
+    // Bedrock: planes on this crtc that aren't in use here: another compositor's, left by a commit it
+    // made after this one had taken over (a login screen). Its picture would lie over everything for good
+    pub fn clear_foreign_planes(&self) -> Result<usize, Error> {
+        if !self.active.load(Ordering::SeqCst) {
+            return Err(Error::DeviceInactive);
+        }
+        let planes = self.fd.plane_handles().map_err(|source| {
+            Error::Access(AccessError {
+                errmsg: "Error loading planes",
+                dev: self.fd.dev_path(),
+                source,
+            })
+        })?;
+        let mut foreign = Vec::new();
+        {
+            let used = self.used_planes.lock().unwrap();
+            // (nothing drawn here yet: nothing to tell them from)
+            if used.is_empty() {
+                return Ok(0);
+            }
+            for plane in planes {
+                if !used.contains(&plane)
+                    && self
+                        .fd
+                        .get_plane(plane)
+                        .is_ok_and(|info| info.crtc() == Some(self.crtc) && info.framebuffer().is_some())
+                {
+                    foreign.push(plane);
+                }
+            }
+        }
+        for plane in &foreign {
+            self.clear_plane(*plane)?;
+        }
+        Ok(foreign.len())
+    }
+
     #[profiling::function]
     fn clear_state(&self) -> Result<(), Error> {
         if !self.active.load(Ordering::SeqCst) {

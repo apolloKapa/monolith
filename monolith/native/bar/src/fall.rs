@@ -156,10 +156,10 @@ pub fn shape(from: [f32; 4], to: [f32; 4], t: f32) -> ([f32; 4], f32) {
 fn end_toward(r: [f32; 4], p: (f32, f32)) -> [f32; 4] {
     let th = r[2].min(r[3]);
     if r[2] >= r[3] {
-        let c = p.0.clamp(r[0] + th / 2.0, r[0] + r[2] - th / 2.0);
+        let c = p.0.min(r[0] + r[2] - th / 2.0).max(r[0] + th / 2.0);
         [c - th / 2.0, r[1], th, th]
     } else {
-        let c = p.1.clamp(r[1] + th / 2.0, r[1] + r[3] - th / 2.0);
+        let c = p.1.min(r[1] + r[3] - th / 2.0).max(r[1] + th / 2.0);
         [r[0], c - th / 2.0, th, th]
     }
 }

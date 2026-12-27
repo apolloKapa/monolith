@@ -38,6 +38,8 @@ BIN="$HOME/.local/bin"
 SHELL_HOME="$HOME/.local/share/monolith"
 NIRI_DIR="$CONF/niri"
 HYPR_DIR="$CONF/hypr"
+# (all mango reads, whatever XDG_CONFIG_HOME says)
+MANGO_CONF="$HOME/.config/mango"
 # (FreeBSD keeps sddm's settings and themes under /usr/local)
 SDDM_ETC=/etc; SDDM_SHARE=/usr/share/sddm
 [ "$(uname -s)" = FreeBSD ] && { SDDM_ETC=/usr/local/etc; SDDM_SHARE=/usr/local/share/sddm; }
@@ -71,7 +73,7 @@ login_theme=false
 { [ -e "$SDDM_THEME" ] || [ -e "$SDDM_CONF" ] || [ -e /etc/pam.d/monolith ] || [ -e /usr/local/libexec/monolith-auth ] || [ -d /var/lib/monolith ]; } && login_theme=true
 niri_backup="$(ls -d "${NIRI_DIR}_backup"/backup_* 2>/dev/null | sort | head -n 1)"
 mango_on=false
-[ -f "$CONF/mango/monolith/init.conf" ] && mango_on=true
+[ -f "$MANGO_CONF/monolith/init.conf" ] && mango_on=true
 drift_on=false
 [ -f "$CONF/driftwm/monolith/keys" ] && drift_on=true
 sway_on=false
@@ -113,11 +115,25 @@ echo "  • its colours in GTK, Qt and kitty (and fastfetch's config from before
 echo
 echo "Kept: your wallpapers, your AppImages and the packages Monolith installed (niri, kitty, …)."
 echo "Your settings (~/.config/monolith) are kept unless you say otherwise below."
-if [ -n "${NIRI_SOCKET:-}" ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+if [ -n "${NIRI_SOCKET:-}${HYPRLAND_INSTANCE_SIGNATURE:-}${BEDROCK_SOCKET:-}${MANGO_INSTANCE_SIGNATURE:-}${SWAYSOCK:-}" ]; then
     if pgrep -u "$(id -u)" -f 'quickshell -p [^ ]*/shell/shell\.qml' >/dev/null 2>&1 || pgrep -u "$(id -u)" -x monolith-bar >/dev/null 2>&1; then
         echo
         warn "You're using Monolith right now: its bar, dock and menus close when it's removed."
         warn "Log out afterwards and pick another desktop (Plasma, GNOME, …) at the login screen."
+    fi
+fi
+# (Bedrock goes with Monolith: with no other desktop on the login screen there's only a text console left)
+if [ -x "$BIN/bedrock" ]; then
+    others=false
+    for f in {/usr/share,/usr/local/share,/run/current-system/sw/share,"$DATA"}/{wayland-sessions,xsessions}/*.desktop; do
+        [ -e "$f" ] || continue
+        case "${f##*/}" in bedrock.desktop | monolith.desktop) ;; *) others=true ;; esac
+    done
+    if [ "$others" = false ]; then
+        echo
+        warn "Bedrock is the only desktop on this computer, and it goes with Monolith: after you log"
+        warn "out there's nothing to log in to but a text console. Install another desktop first"
+        warn "(your package manager has them; monolith new wm does it too)."
     fi
 fi
 echo
@@ -133,25 +149,41 @@ echo
 if [ "$login_theme" = true ]; then
     echo "${B}Login screen${X}"
     if sudo -v 2>/dev/null; then
+        # (another account with $1 in its ~/.local/bin: what serves every account stays then)
+        account_with() {
+            { getent passwd 2>/dev/null || cat /etc/passwd; } | awk -F: -v me="$HOME" '$3 >= 1000 && $6 != me && $6 != "/" {print $6}' | sort -u \
+                | while IFS= read -r h; do sudo -n test -x "$h/.local/bin/$1" </dev/null 2>/dev/null && { echo "$h"; break; }; done
+        }
         # (SDDM's own settings back as they were, going by the installer's record: sddm.sh)
         . "$(dirname "$0")/modules/sddm.sh"
+        shared="$(account_with monolith-bar)"
+        if [ -n "$shared" ]; then
+            # (its login theme, its lock screen's password check, its entry on the login screen)
+            note "Monolith's login screen and lock screen files stay: another account uses them ($shared)"
+            sddm_nopass_on "$(id -un)" && sddm_nopass_del "$(id -un)" && done_ "the login screen asks for your password again"
+        else
         sddm_undo
         sudo rm -rf /var/lib/monolith
         [ -e /etc/pam.d/monolith ] && sudo rm -f /etc/pam.d/monolith && done_ "lock screen sign-in file removed (/etc/pam.d/monolith)"
         # (OpenBSD and FreeBSD: the lock screen's password helper)
         [ -e /usr/local/libexec/monolith-auth ] && sudo rm -f /usr/local/libexec/monolith-auth && done_ "lock screen password helper removed (/usr/local/libexec/monolith-auth)"
+        fi
         # (Bedrock's login-screen entry and what it starts, when Monolith's installer made them. One
         # entry serves every account: kept while another account has Bedrock)
-        other="$({ getent passwd 2>/dev/null || cat /etc/passwd; } | awk -F: -v me="$HOME" '$3 >= 1000 && $6 != me && $6 != "/" {print $6}' | sort -u \
-            | while IFS= read -r h; do sudo -n test -x "$h/.local/bin/start-bedrock" </dev/null 2>/dev/null && { echo "$h"; break; }; done)"
+        other="$(account_with start-bedrock)"
         for f in /usr/share/wayland-sessions/bedrock.desktop /usr/local/share/wayland-sessions/bedrock.desktop /usr/local/bin/monolith-start-bedrock; do
             grep -qs "Made by Monolith's installer (Bedrock)" "$f" || continue
             if [ -n "$other" ]; then note "Bedrock stays on the login screen: another account uses it ($other)"; break; fi
             sudo rm -f "$f" && case "$f" in *.desktop) done_ "Bedrock taken off the login screen ($f)" ;; esac
         done
+        # (the login screen's "Monolith" entry: session.sh)
+        for f in /usr/share/wayland-sessions/monolith.desktop /usr/local/share/wayland-sessions/monolith.desktop /usr/local/bin/monolith-start-session; do
+            [ -z "$shared" ] && grep -qs "Made by Monolith's installer (Monolith's session)" "$f" || continue
+            sudo rm -f "$f" && case "$f" in *.desktop) done_ "Monolith taken off the login screen ($f)" ;; esac
+        done
     else
         warn "skipped (no password given): remove these by hand later:"
-        note "sudo rm -rf $SDDM_THEME /var/lib/monolith; sudo rm -f $SDDM_CONF /etc/pam.d/monolith /usr/local/libexec/monolith-auth /usr/share/wayland-sessions/bedrock.desktop /usr/local/bin/monolith-start-bedrock"
+        note "sudo rm -rf $SDDM_THEME /var/lib/monolith; sudo rm -f $SDDM_CONF /etc/pam.d/monolith /usr/local/libexec/monolith-auth /usr/share/wayland-sessions/bedrock.desktop /usr/local/bin/monolith-start-bedrock /usr/share/wayland-sessions/monolith.desktop /usr/local/bin/monolith-start-session"
     fi
     echo
 fi
@@ -180,9 +212,9 @@ if [ "$mango_on" = true ]; then
         ( C_GREEN=$G; C_YELLOW=$Y; C_RED=$R; C_CYAN=$C; RESET=$X; . "$mod"; MANGO_BACKUP="/nonexistent/monolith-keep-current"; mango_undo >/dev/null ) \
             && done_ "Monolith's part taken out of your mango config" \
             || warn "mango: Monolith's part couldn't be taken out of its config"
-        [ -d "$CONF/mango.before-monolith" ] && note "your mango config from before Monolith is still in ~/.config/mango.before-monolith, if you ever want it"
+        [ -d "$MANGO_CONF.before-monolith" ] && note "your mango config from before Monolith is still in ~/.config/mango.before-monolith, if you ever want it"
     else
-        warn "mango: Monolith's part is in $CONF/mango/monolith; remove it and the line that loads it from config.conf"
+        warn "mango: Monolith's part is in $MANGO_CONF/monolith; remove it and the line that loads it from config.conf"
     fi
 fi
 # DriftWM: your own config back as config.toml, Monolith's folder out (the backup from before
@@ -332,6 +364,11 @@ echo "${B}Monolith itself${X}"
 # (its colours out of the apps it coloured, while its scripts are still here)
 if [ -f "$SHELL_HOME/shell/scripts/app_colours.py" ] && command -v python3 >/dev/null; then
     python3 "$SHELL_HOME/shell/scripts/app_colours.py" off gtk qt kitty mode >/dev/null 2>&1 && done_ "its colours taken out of GTK and Qt"
+fi
+# (Settings -> Terminal: its file and the line that takes it in, out of kitty, foot, Ghostty and
+# Alacritty: their configs are again as they were)
+if [ -f "$SHELL_HOME/shell/scripts/terminal.py" ] && command -v python3 >/dev/null && [ -n "$(ls "$CONF"/{kitty,foot,ghostty,alacritty}/monolith-terminal* 2>/dev/null)" ]; then
+    python3 "$SHELL_HOME/shell/scripts/terminal.py" apply '{}' >/dev/null 2>&1 && done_ "its settings taken out of your terminal"
 fi
 # (your icon pack back: in GTK, Qt and KDE Plasma's own kdeglobals, where Monolith's Settings set
 # one. Only where it still shows the one Monolith set, or one of Monolith's packs, which go below:
@@ -498,11 +535,12 @@ for d in "$SHELL_HOME" "$SHELL_HOME.old" "$SHELL_HOME.new"; do drop_shell_dir "$
 if [ "$DATA/monolith" != "$SHELL_HOME" ] && [ -d "$DATA/monolith/plugins" ]; then
     rm -f "$DATA/monolith/plugins"/hyprbars.*; rmdir "$DATA/monolith/plugins" "$DATA/monolith" 2>/dev/null
 fi
-rm -rf "$HOME/.local/share/monolith-next" "$CACHE/monolith" "$CACHE/monolith-installer" "$CACHE/monolith-installer.new"
+rm -rf "$HOME/.local/share/monolith-next" "$HOME/.local/share/monolith-before" "$CACHE/monolith" "$CACHE/monolith-installer" "$CACHE/monolith-installer.new"
 # (its state folder goes last: what's below still reads its notes)
 if [ -e "$BIN/monolith" ] || [ -L "$BIN/monolith" ] || [ -e "$SHELL_HOME/bin" ]; then warn "some of its files couldn't be deleted: look at $BIN/monolith and $SHELL_HOME"
 else done_ "shell, command, state and caches removed"; fi
-rm -rf "$DATA/fonts/monolith"
+rm -rf "$DATA/fonts/monolith" "$DATA/fonts/monolith-microsoft"
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/fontconfig/conf.d/60-monolith-microsoft.conf"
 command -v fc-cache >/dev/null && fc-cache -f >/dev/null 2>&1
 for d in "$DATA"/icons/*/; do
     [ -f "$d/.monolith-icon-pack" ] || continue
@@ -510,7 +548,7 @@ for d in "$DATA"/icons/*/; do
         warn "the icon pack $(basename "$d") is still set in GTK, Qt or KDE Plasma and couldn't be changed there: kept in $DATA/icons"
     else rm -rf "$d"; fi
 done
-rm -f "$DATA/applications/monolith-appimages.desktop" "$DATA/applications/monolith-settings.desktop" "$DATA/applications/monolith-theme.desktop" "$DATA/applications/monolith-phone.desktop"
+rm -f "$DATA/applications/monolith-appimages.desktop" "$DATA/applications/monolith-settings.desktop" "$DATA/applications/monolith-theme.desktop" "$DATA/applications/monolith-phone.desktop" "$DATA/applications/monolith-clips.desktop"
 # Bedrock, Monolith's compositor: the program and its start script (a Bedrock session running now
 # keeps going till you log out), the keys Monolith made for it and its screen-sharing files.
 # Your own ~/.config/bedrock/config.toml stays, and keymap.kdl (it is only there with keys you changed)

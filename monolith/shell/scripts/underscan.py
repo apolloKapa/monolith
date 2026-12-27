@@ -4,9 +4,13 @@ underscan patch (monolith/patches/niri-underscan.patch) gives a screen, or Bedro
 ~/.config/aquamarine/underscan (lines of "NAME H V" in pixels; the same file the aquamarine patch
 reads on Hyprland).
 
-    underscan.py read              JSON: {"patched", "restart", "outputs": {name: {"pct", "max", "driver"}}}
+    underscan.py read              JSON: {"patched", "restart", "outputs": {name: {"pct", "max", "driver", "can"}}}
+                                   (on Bedrock what the screen really has and can take; "can" false:
+                                   not on this connector)
     underscan.py set NAME PERCENT  the borders for that much smaller, then the screen off and on
-                                   (niri reads them as it turns a screen on; Bedrock is told)
+                                   (niri reads them as it turns a screen on; Bedrock is told).
+                                   JSON: {"ok"}, or with "why" ("gone", "cant", "file", "busy") and
+                                   "error": nothing was changed then, in the file either
     underscan.py status            what HDMI scaling needs and has on this PC, in words (Hyprland,
                                    niri or Bedrock), to see why it doesn't work
 
@@ -40,16 +44,31 @@ def path():
     return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "aquamarine", "underscan")
 
 
+def text():
+    """the file as it is ("" when there's none). One that can't be read is an error (OSError): what
+    other screens have in it would be written over (#1240)"""
+    try:
+        return open(path(), "rb").read()
+    except FileNotFoundError:
+        return b""
+
+
 def lines():
     out = {}
-    try:
-        for l in open(path(), encoding="utf-8"):
-            p = l.split()
-            if len(p) >= 3 and p[1].isdigit() and p[2].isdigit():
-                out[p[0]] = (int(p[1]), int(p[2]))
-    except OSError:
-        pass
+    # (a letter that isn't text, in a note beside a line, doesn't matter)
+    for l in text().decode("utf-8", "replace").splitlines():
+        p = l.split()
+        if len(p) >= 3 and re.match(r"^[0-9]+$", p[1]) and re.match(r"^[0-9]+$", p[2]):
+            out[p[0]] = (int(p[1]), int(p[2]))
     return out
+
+
+def write(b):
+    p = path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p + ".tmp", "wb") as f:
+        f.write(b)
+    os.replace(p + ".tmp", p)
 
 
 def bedrock():
@@ -77,8 +96,8 @@ def bedrock_ask():
 
 
 def bedrock_outputs():
-    """its screens as niri lists them: the size is all that's needed here"""
-    return {n: {"modes": [{"width": o["width"], "height": o["height"]}], "current_mode": 0}
+    """its screens as niri lists them (the size is all that's needed here), and their borders"""
+    return {n: {"modes": [{"width": o["width"], "height": o["height"]}], "current_mode": 0, "borders": o}
             for n, o in (bedrock_ask() or {}).items() if isinstance(o, dict) and o.get("width") and o.get("height")}
 
 
@@ -125,17 +144,37 @@ def patched():
     return "restart" if on_disk else "no"
 
 
+def limits(o):
+    """the widest borders a screen takes: its own (Bedrock says them), else amdgpu's"""
+    b = o.get("borders") or {}
+    n = lambda k: b[k] if isinstance(b.get(k), int) else MAX
+    return n("max_h"), n("max_v")
+
+
+def no(why, error):
+    print(json.dumps({"ok": False, "why": why, "error": error}))
+
+
 def main():
     a = sys.argv[1:]
     if not a or a[0] == "read":
-        have = lines()
+        try:
+            have = lines()
+        except OSError:
+            have = {}
         res = {}
         for name, o in outputs().items():
             w, h = size(o)
             hb, vb = have.get(name, (0, 0))
+            b = o.get("borders") or {}
+            # (Bedrock: what the screen has, not what was asked for: the driver may give less, or
+            # have been busy (#1235))
+            if isinstance(b.get("h"), int):
+                hb = b["h"]
+            mh, mv = limits(o)
             res[name] = {"pct": round(hb * 100 / w, 1) if w and hb else 0,
-                         "max": round(min(MAX / w, MAX / h) * 100, 1) if w and h else 0,
-                         "driver": driver(name)}
+                         "max": int(min(mh / w, mv / h) * 1000) / 10 if w and h else 0,
+                         "driver": driver(name), "can": b.get("can") is not False}
         state = patched()
         print(json.dumps({"patched": state == "yes", "restart": state == "restart", "outputs": res}))
         return
@@ -149,24 +188,35 @@ def main():
             pct = 0.0
         o = outputs().get(name)
         if not o:
-            print(json.dumps({"ok": False, "error": "No screen " + name}))
-            return
+            return no("gone", "No screen " + name)
+        if (o.get("borders") or {}).get("can") is False:
+            return no("cant", name + " has no such setting")
         w, h = size(o)
-        have = lines()
-        if pct > 0 and w and h:
-            have[name] = (min(MAX, round(w * pct / 100)), min(MAX, round(h * pct / 100)))
-        else:
-            have.pop(name, None)
-        p = path()
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p + ".tmp", "w", encoding="utf-8") as f:
-            f.write("".join("%s %d %d\n" % (n, hb, vb) for n, (hb, vb) in sorted(have.items())))
-        os.replace(p + ".tmp", p)
+        try:
+            was = text()
+            have = lines()
+            if pct > 0 and w and h:
+                mh, mv = limits(o)
+                have[name] = (min(mh, round(w * pct / 100)), min(mv, round(h * pct / 100)))
+            else:
+                have.pop(name, None)
+            write("".join("%s %d %d\n" % (n, hb, vb) for n, (hb, vb) in sorted(have.items())).encode())
+        except OSError as e:
+            return no("file", str(e))
         if bedrock():
-            got = bedrock_ask()
-            err = (got or {}).get(name) or {}
-            print(json.dumps({"ok": got is not None and "err" not in err, **({"error": err["err"]} if "err" in err else {})}))
-            return
+            # (its word for this very screen: one unplugged meanwhile, or a driver that said no,
+            # counted as done (#1234). The file goes back to what it was then)
+            now = (bedrock_ask() or {}).get(name)
+            if isinstance(now, dict) and now.get("can") and "err" not in now:
+                print(json.dumps({"ok": True}))
+                return
+            try:
+                write(was)
+            except OSError:
+                pass
+            if not isinstance(now, dict):
+                return no("gone", "No screen " + name)
+            return no("busy", str(now["err"])) if "err" in now else no("cant", name + " has no such setting")
         # (niri sets them as a screen comes on: off and on again, if it's on)
         if o.get("current_mode") is not None:
             subprocess.run(["niri", "msg", "output", name, "off"], capture_output=True, timeout=5)
@@ -204,7 +254,11 @@ def status():
         print("Patch:", {"yes": what + " with Monolith's patch is running",
                          "restart": what + " is patched but the running one started before: log out and in",
                          "no": what + " isn't patched: run `monolith install`, turn on \"HDMI scaling for TVs\" in its menu, then log out and in"}[state])
-    have = lines()
+    try:
+        have = lines()
+    except OSError as e:
+        have = {}
+        print("The borders' file couldn't be read:", e)
     print("Borders (%s):" % path(), ", ".join("%s %dx%d px" % (n, h, v) for n, (h, v) in sorted(have.items())) or "none set")
     if rock:
         return

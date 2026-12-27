@@ -61,7 +61,8 @@ fn running(name: &str) -> bool {
 }
 
 fn out(cmd: &str, args: &[&str]) -> Option<String> {
-    let o = Command::new(cmd).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    // (in English: "Mute: ja" was never taken for muted)
+    let o = crate::reap::plain_words(Command::new(cmd).args(args)).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 fn run(cmd: &str, args: &[&str]) { let _ = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status(); }

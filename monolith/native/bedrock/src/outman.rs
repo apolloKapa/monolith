@@ -253,10 +253,8 @@ impl<B: Backend + 'static> AnvilState<B> {
             if c.enabled == Some(false) {
                 continue;
             }
-            if let Some(x) = c.scale {
-                if !(x > 0.0 && x <= 10.0) {
-                    return Err(format!("{name}: scale {x} is out of range"));
-                }
+            if let (Some(x), None) = (c.scale, c.scale_wanted()) {
+                return Err(format!("{name}: scale {x} is out of range"));
             }
             if let Some(m) = &c.mode {
                 let Some((w, h, r)) = c.mode_wanted() else { return Err(format!("{name}: can't read the mode {m:?}")) };
@@ -267,6 +265,48 @@ impl<B: Backend + 'static> AnvilState<B> {
             }
         }
         Ok(())
+    }
+
+    /// the screens' settings read again (reload-config): those changed in the files are applied. What was
+    /// changed for now only (the file can't be written) stays as it is
+    pub fn screens_reread(&mut self, live: std::collections::BTreeMap<String, OutputConf>) -> Result<(), String> {
+        let read = self.wm.config.output.clone();
+        let last = std::mem::replace(&mut self.wm.outputs_read, read.clone());
+        let names: std::collections::BTreeSet<&String> = read.keys().chain(last.keys()).collect();
+        let there = B::screens(self);
+        let mut changes = Vec::new();
+        for n in names {
+            if read.get(n) == last.get(n) {
+                match live.get(n) {
+                    Some(c) => _ = self.wm.config.output.insert(n.clone(), c.clone()),
+                    None => _ = self.wm.config.output.remove(n),
+                }
+            } else if there.iter().any(|s| s.name == *n) {
+                changes.push((n.clone(), read.get(n).cloned().unwrap_or_default()));
+            }
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let asked: Vec<(String, OutputConf)> = changes.iter().map(|(n, c)| (n.clone(), OutputConf { mirror: Some(c.mirror.clone().unwrap_or_default()), ..c.clone() })).collect();
+        if let Err(e) = self.check_screens(&asked) {
+            for (n, _) in &changes {
+                match live.get(n) {
+                    Some(c) => _ = self.wm.config.output.insert(n.clone(), c.clone()),
+                    None => _ = self.wm.config.output.remove(n),
+                }
+            }
+            return Err(format!("the screens are kept as they were: {e}"));
+        }
+        let mut bad = Vec::new();
+        for (n, new) in &changes {
+            if let Err(e) = B::reconfigure(self, n, &live.get(n).cloned().unwrap_or_default(), new) {
+                bad.push(e);
+            }
+        }
+        self.fixup_screens();
+        self.outman_changed();
+        if bad.is_empty() { Ok(()) } else { Err(bad.join("; ")) }
     }
 
     /// screens changed by an app (or `bedrock msg`): applied, and kept in outputs.toml. All or
@@ -324,6 +364,9 @@ impl<B: Backend + 'static> AnvilState<B> {
         // (on now either way; not kept for the next login said as a failure, the file left as it
         // was when it couldn't be read)
         let kept = read.and_then(|_| crate::config::save_outputs(&saved));
+        if kept.is_ok() {
+            self.wm.outputs_read.extend(saved);
+        }
         self.fixup_screens();
         self.relayout();
         self.outman_changed();
@@ -356,11 +399,13 @@ pub fn place_live<B: Backend + 'static>(state: &mut AnvilState<B>, name: &str, c
         .map(|[x, y]| Point::from((x, y)))
         .or_else(|| state.space.output_geometry(&output).map(|g| g.loc))
         .unwrap_or_default();
-    let scale = conf.scale.filter(|s| *s > 0.0).map(|s| {
+    let scale = conf.scale_wanted().map(|s| {
         if s.fract() == 0.0 { smithay::output::Scale::Integer(s as i32) } else { smithay::output::Scale::Fractional(s) }
     });
-    // (a turn only when one is set: the screen's own kept, as the nested window's flip)
-    let transform = conf.transform.as_ref().map(|_| conf.transform());
+    // (none set: 1 and upright, as when it's set up. A line taken out of the file changed nothing till the
+    // next login. In a window of another desktop: its own kept, as that window's flip)
+    let scale = scale.or(B::OWN_SESSION.then_some(smithay::output::Scale::Integer(1)));
+    let transform = conf.transform.as_ref().map(|_| conf.transform()).or(B::OWN_SESSION.then_some(smithay::utils::Transform::Normal));
     output.change_current_state(None, transform, scale, Some(pos));
     state.space.map_output(&output, pos);
     Ok(())

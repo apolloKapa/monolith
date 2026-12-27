@@ -56,7 +56,7 @@ use smithay::{
 
 use crate::{
     render::CustomRenderElements,
-    screencopy::{changed_in, fill, pointer_elements, pointer_shot, read_back, served, PointerShot},
+    screencopy::{fill, pointer_elements, pointer_shot, read_back, seen_size, served, PointerShot},
     shell::WindowElement,
     state::{AnvilState, Backend, ClientState},
 };
@@ -161,6 +161,16 @@ smithay::backend::renderer::element::render_elements! {
     ShareElement<=GlesRenderer>;
     Window=WaylandSurfaceRenderElement<GlesRenderer>,
     Pointer=CustomRenderElements<GlesRenderer>,
+}
+
+/// what changed on a shared screen, in the pixels of its frames: given as it's seen, they are the
+/// same, kept to the frame
+fn changed_upright(size: Size<i32, BufferCoords>, changed: Vec<Rectangle<i32, Physical>>) -> Vec<Rectangle<i32, BufferCoords>> {
+    changed
+        .into_iter()
+        .filter_map(|c| Rectangle::<i32, BufferCoords>::new((c.loc.x, c.loc.y).into(), (c.size.w, c.size.h).into()).intersection(Rectangle::from_size(size)))
+        .filter(|c| !c.is_empty())
+        .collect()
 }
 
 /// a window's size as it's captured: its own box at its screen's scale (None: not drawn yet)
@@ -291,7 +301,10 @@ impl<B: Backend + 'static> AnvilState<B> {
                 if !self.space.outputs().any(|x| x == o) {
                     return Err(());
                 }
-                Ok(o.current_mode().map(|m| (m.size.w, m.size.h).into()))
+                // (as it's seen: a turned screen's frames are given upright. They went out as the
+                // panel has them, "turned" said beside: Discord doesn't read that, and a screen
+                // turned round was shared upside down)
+                Ok(seen_size(o).map(|s| (s.w, s.h).into()))
             }
             Source::Window(id) => {
                 let w = self.wm.windows.get(id).ok_or(())?;
@@ -299,6 +312,39 @@ impl<B: Backend + 'static> AnvilState<B> {
             }
             Source::Gone => Err(()),
         }
+    }
+
+    /// a window on no screen may put up its next picture (state.rs post_repaint does it for the shown ones).
+    /// false: it wasn't waiting for that, nor will it
+    pub fn let_go_on(&mut self, w: &WindowElement) -> bool {
+        let until = self.clock.now();
+        #[allow(clippy::mutable_key_type)]
+        let mut clients: HashMap<ClientId, Client> = HashMap::new();
+        let mut waits = false;
+        w.0.with_surfaces(|surface, states| {
+            let mut any = false;
+            if let Some(t) = states.data_map.get::<CommitTimerBarrierStateUserData>() {
+                if let Ok(mut t) = t.lock() {
+                    t.signal_until(until);
+                    any = true;
+                }
+            }
+            if let Some(b) = states.cached_state.get::<FifoBarrierCachedState>().current().barrier.take() {
+                b.signal();
+                any = true;
+            }
+            waits |= any;
+            if any {
+                if let Some(c) = surface.client() {
+                    clients.insert(c.id(), c);
+                }
+            }
+        });
+        let dh = self.display_handle.clone();
+        for c in clients.into_values() {
+            self.client_compositor_state(&c).blocker_cleared(self, &dh);
+        }
+        waits
     }
 
     /// a window nobody sees (on another workspace, or covered) isn't told to draw, or once a second
@@ -311,31 +357,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             return;
         }
         if !shown {
-            let until = self.clock.now();
-            #[allow(clippy::mutable_key_type)]
-            let mut clients: HashMap<ClientId, Client> = HashMap::new();
-            w.0.with_surfaces(|surface, states| {
-                let mut any = false;
-                if let Some(t) = states.data_map.get::<CommitTimerBarrierStateUserData>() {
-                    if let Ok(mut t) = t.lock() {
-                        t.signal_until(until);
-                        any = true;
-                    }
-                }
-                if let Some(b) = states.cached_state.get::<FifoBarrierCachedState>().current().barrier.take() {
-                    b.signal();
-                    any = true;
-                }
-                if any {
-                    if let Some(c) = surface.client() {
-                        clients.insert(c.id(), c);
-                    }
-                }
-            });
-            let dh = self.display_handle.clone();
-            for c in clients.into_values() {
-                self.client_compositor_state(&c).blocker_cleared(self, &dh);
-            }
+            self.let_go_on(w);
         }
         w.0.send_frame(screen, self.clock.now(), Some(Duration::ZERO), |_, _| Some(screen.clone()));
     }
@@ -369,10 +391,17 @@ impl<B: Backend + 'static> AnvilState<B> {
             s.turning = None;
         } else if s.told.w == 0 {
             s.tell(size);
+        } else if matches!(s.src, Source::Screen(_)) {
+            // (a screen turned, or at another mode: told at once, nothing drawn at the old size)
+            s.turning = None;
+            s.tell(size);
+            if let Some(p) = s.pending.take() {
+                p.frame.failed(FailureReason::BufferConstraints);
+            }
         } else {
             match s.turning {
                 Some((to, since)) if to == size => {
-                    if since.elapsed() >= SETTLED || matches!(s.src, Source::Screen(_)) {
+                    if since.elapsed() >= SETTLED {
                         s.tell(size);
                         // (its buffer has the size from before: a new one is asked for)
                         if let Some(p) = s.pending.take() {
@@ -420,10 +449,6 @@ impl<B: Backend + 'static> AnvilState<B> {
 
         let told = s.told;
         let whole = Rectangle::from_size(told);
-        let transform = match &s.src {
-            Source::Screen(o) => o.current_transform(),
-            _ => Transform::Normal,
-        };
         let mut filled: Option<Result<(), String>> = None;
         let buffer = s.pending.as_ref().map(|p| p.buffer.clone());
         let mut into = |px: &[u8], size: Size<i32, BufferCoords>| {
@@ -459,13 +484,13 @@ impl<B: Backend + 'static> AnvilState<B> {
                 let k = o.current_scale().fractional_scale();
                 let mut tracker = s.tracker.take().filter(|t| t.1 == k).map(|t| t.0).unwrap_or_else(|| OutputDamageTracker::from_output(o));
                 let p = if s.cursor { pointer_shot(self, o) } else { None };
-                let changed = B::capture_changed(self, o, p, &mut tracker).map(|c| changed_in(o, whole, c));
+                let changed = B::capture_changed(self, o, p, &mut tracker).map(|c| changed_upright(told, c));
                 s.tracker = Some((tracker, k));
                 match changed {
                     Ok(c) if c.is_empty() && !late => Ok(c),
                     Ok(c) => {
                         let p = if s.cursor { pointer_shot(self, o) } else { None };
-                        B::capture(self, o, p, &mut into).map(|()| c)
+                        B::capture(self, o, p, true, &mut into).map(|()| c)
                     }
                     Err(e) => Err(e),
                 }
@@ -487,7 +512,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         let Some(p) = s.pending.take() else { return };
         match filled {
             Ok(()) => {
-                p.frame.transform(transform.into());
+                p.frame.transform(Transform::Normal.into());
                 // (its first frame, or the same picture again after a second: all of it)
                 if !s.given || boxes.is_empty() {
                     p.frame.damage(0, 0, told.w, told.h);
@@ -732,6 +757,21 @@ mod tests {
         assert_eq!(one_line("\u{202e}gnp.exe\u{2066}"), "gnp.exe");
         assert_eq!(one_line("  Übung – 日本 \t"), "Übung – 日本");
         assert_eq!(one_line(&"x".repeat(5000)).chars().count(), 200);
+    }
+
+    // (a turned screen is shared upright: its frames have the size it's seen in)
+    #[test]
+    fn a_turned_screen_is_shared_as_seen() {
+        use smithay::output::{Mode, PhysicalProperties, Subpixel};
+        let o = Output::new("T-1".into(), PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "t".into(), model: "t".into() });
+        assert_eq!(seen_size(&o), None);
+        for (t, want) in [(Transform::Normal, (2560, 1440)), (Transform::_180, (2560, 1440)), (Transform::_90, (1440, 2560)), (Transform::_270, (1440, 2560))] {
+            o.change_current_state(Some(Mode { size: (2560, 1440).into(), refresh: 60000 }), Some(t), None, None);
+            assert_eq!(seen_size(&o), Some(want.into()), "{t:?}");
+        }
+        let b = |x, y, w, h| Rectangle::<i32, Physical>::new((x, y).into(), (w, h).into());
+        let got = changed_upright((1440, 2560).into(), vec![b(1400, 2500, 100, 100), b(1500, 0, 10, 10), b(5, 6, 7, 8)]);
+        assert_eq!(got, vec![Rectangle::new((1400, 2500).into(), (40, 60).into()), Rectangle::new((5, 6).into(), (7, 8).into())]);
     }
 
     #[test]

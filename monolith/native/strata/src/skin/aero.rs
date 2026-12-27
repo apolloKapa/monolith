@@ -46,6 +46,24 @@ fn toward(d: &mut [u8], to: [f32; 3], a: f32) {
     }
 }
 
+/// several `toward`s one after another, as one: a pixel times `k` and `to` of its opacity
+struct Light { k: f32, to: [f32; 3] }
+impl Default for Light { fn default() -> Light { Light { k: 1.0, to: [0.0; 3] } } }
+impl Light {
+    fn add(&mut self, to: [f32; 3], a: f32) {
+        let a = a.clamp(0.0, 1.0);
+        self.k *= 1.0 - a;
+        for c in 0..3 { self.to[c] = self.to[c] * (1.0 - a) + to[c] * a; }
+    }
+    fn lay(&self, row: &mut [u8]) {
+        let (k, t) = (self.k, self.to);
+        for q in row.chunks_exact_mut(4) {
+            let al = q[3] as f32;
+            for c in 0..3 { q[c] = (q[c] as f32 * k + t[c] * al).min(al) as u8; }
+        }
+    }
+}
+
 #[inline]
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t] }
 
@@ -79,7 +97,10 @@ pub fn gloss(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     let (mx, mn) = (base[0].max(base[1]).max(base[2]), base[0].min(base[1]).min(base[2]));
     let gel = sa > 140.0 && mx > 0.3 && (mx - mn) / mx.max(0.01) > 0.45;
     let big = h > 150.0 * s;
-    let kk = k.min(1.0);
+    // (a dark fill, the style in dark mode: its words are light, and the white gloss over the top
+    // half hid them; there it's glass at night, a faint sheen)
+    let night = sa > 140.0 && 0.0722 * base[0] + 0.7152 * base[1] + 0.2126 * base[2] < 0.34 && 0.7152 * accent.green() + 0.2126 * accent.blue() + 0.0722 * accent.red() > 0.0722 * base[0] + 0.7152 * base[1] + 0.2126 * base[2] + 0.08;
+    let kk = k.min(1.0) * if night { 0.24 } else { 1.0 };
     // (canvas order: blue first)
     let white = [1.0f32, 1.0, 1.0];
     let cyan = [1.0f32, 0.93, 0.45];
@@ -97,12 +118,36 @@ pub fn gloss(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     let glow_h = (h * 0.32).min(46.0 * s).max(1.0);
     let glow = if gel { mix3(base, cyan, 0.7) } else { mix3(white, acc, 0.35) };
     let fine = h >= 16.0 * s && w >= 16.0 * s;
+    let side = r.max(m + br).max(2.0 * rim_w + 0.5) + 1.0;
     for py in y0..y1 {
         let yc = py as f32 + 0.5;
         let row = (py * cw) as usize * 4;
         let t = ((yc - y) / h).clamp(0.0, 1.0);
         let (up, down) = ((1.0 - 2.0 * t).max(0.0), (2.0 * t - 1.0).max(0.0));
-        for px in x0..x1 {
+        // (past the corners and the rim at the sides, a row is the same all along: how it's lit is
+        // worked out once (row_light) and laid on it in one go. A card's every pixel was measured
+        // against its corners, and Settings took 30 ms a picture)
+        let mid = (((x + side).ceil() as i32).max(x0), ((x + w - side).floor() as i32).min(x1));
+        let mid = if mid.1 - mid.0 >= 8 { mid } else { (x1, x1) };
+        if mid.0 < mid.1 {
+            let mut l = Light::default();
+            let xc = x + w / 2.0;
+            if sdf(xc, yc, x, y, w, h, r) <= 0.5 {
+                l.add(top, up.powf(1.2) * g_top * kk);
+                l.add(bottom, down.powf(1.2) * g_bot * kk);
+                let fb = (y + h - yc) / glow_h;
+                if fb < 1.0 { l.add(glow, (1.0 - fb).powi(2) * if gel { 0.5 } else { 0.22 } * kk); }
+                if yc < by + band_h + 1.0 {
+                    let db = sdf(xc, yc, bx, by, bw, band_h, br);
+                    if db < 0.6 { l.add(white, smooth(0.6, -0.6, db) * (b_hi + (b_lo - b_hi) * ((yc - by) / band_h).clamp(0.0, 1.0)) * kk); }
+                }
+                let inner = (yc - y).min(y + h - yc);
+                if inner < rim_w + 0.5 { l.add(rim, smooth(rim_w + 0.5, rim_w - 0.5, inner) * if gel { 0.9 } else { 0.85 - 0.3 * t } * kk); }
+                else if fine && inner < 2.0 * rim_w + 0.5 { l.add(line, smooth(2.0 * rim_w + 0.5, 2.0 * rim_w - 0.5, inner) * if gel { 0.45 } else { 0.22 } * kk); }
+                l.lay(&mut data[row + mid.0 as usize * 4..row + mid.1 as usize * 4]);
+            }
+        }
+        for px in (x0..mid.0).chain(mid.1..x1) {
             let xc = px as f32 + 0.5;
             let d = sdf(xc, yc, x, y, w, h, r);
             if d > 0.5 { continue; }

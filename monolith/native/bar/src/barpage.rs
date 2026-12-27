@@ -16,14 +16,14 @@ pub const MODS: &[(&str, &str, &str)] = &[("cc", "Control center", "page_info"),
     ("tray", "Tray", "apps"), ("stats", "System stats", "memory"), ("notifications", "Notifications", "notifications"), ("network", "Network", "wifi"), ("sound", "Sound", "volume_up"),
     ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("gaming", "Game mode", "sports_esports"), ("power", "Power", "power_settings_new"),
     ("updates", "Monolith updates", "upgrade"), ("bluetooth", "Bluetooth", "bluetooth"), ("visualizer", "Visualizer", "graphic_eq"), ("nightlight", "Night light", "nightlight"),
-    ("awake", "Stay awake", "coffee"), ("osk", "Virtual keyboard", "keyboard_hide"), ("convert", "Convert", "swap_horiz"), ("download", "Download", "download"), ("shuffle", "Shuffle wallpaper", "shuffle"), ("start", "Start menu", "grid_view"), ("taskbar", "Taskbar apps", "apps")];
+    ("awake", "Stay awake", "coffee"), ("osk", "Virtual keyboard", "keyboard_hide"), ("convert", "Convert", "swap_horiz"), ("download", "Download", "download"), ("shuffle", "Shuffle wallpaper", "shuffle"), ("about", "About this computer", "info"), ("start", "Start menu", "grid_view"), ("taskbar", "Taskbar apps", "apps")];
 
 const ZONES: [&str; 8] = ["outLeft", "left", "leftMid", "center", "midRight", "right", "outRight", "free"];
 
 /// the modules with settings of their own: (id, name, icon)
 const TABS: &[(&str, &str, &str)] = &[("clock", "Clock", "schedule"), ("workspaces", "Workspaces", "view_week"), ("visualizer", "Visualiser", "graphic_eq"), ("stats", "System stats", "memory"),
     ("media", "Now playing", "music_note"), ("sound", "Sound", "volume_up"), ("weather", "Weather", "partly_cloudy_day"), ("title", "Window title", "title"),
-    ("notifications", "Notifications", "notifications"), ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("bluetooth", "Bluetooth", "bluetooth"), ("awake", "Stay awake", "coffee"), ("power", "Power button", "power_settings_new"), ("tray", "Tray", "apps")];
+    ("notifications", "Notifications", "notifications"), ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("network", "Network", "wifi"), ("bluetooth", "Bluetooth", "bluetooth"), ("awake", "Stay awake", "coffee"), ("power", "Power button", "power_settings_new"), ("tray", "Tray", "apps")];
 
 pub(crate) fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
@@ -136,8 +136,10 @@ pub fn rows() -> Vec<&'static Row> {
     put(Some(bare("note:Pick a module (or click it in the zones above) to see its settings")));
     put(Some(bare("modtabs")));
     let tab = tab_of(&v);
+    static LOOK3: &[(Lit, &str)] = &[(Lit::S("classic"), "Classic"), (Lit::S("segments"), "Segments"), (Lit::S("record"), "Vinyl")];
     static TEXT4: &[(Lit, &str)] = &[(Lit::S("title"), "Title"), (Lit::S("artist"), "Artist"), (Lit::S("both"), "Both"), (Lit::S("none"), "None")];
     static TITLE3: &[(Lit, &str)] = &[(Lit::S("title"), "Title"), (Lit::S("app"), "App name"), (Lit::S("both"), "Both")];
+    static MENU2: &[(Lit, &str)] = &[(Lit::S("canal"), "Canal"), (Lit::S("classic"), "Classic")];
     static ICON3: &[(Lit, &str)] = &[(Lit::S("generic"), "Window"), (Lit::S("app"), "App's icon"), (Lit::S("none"), "None")];
     static BAT4: &[(Lit, &str)] = &[(Lit::S("icon"), "Icon"), (Lit::S("cell"), "Battery"), (Lit::S("ring"), "Ring"), (Lit::S("text"), "Number only")];
     static LABELS4: &[(Lit, &str)] = &[(Lit::S("numbers"), "1 2 3"), (Lit::S("letters"), "A B C"), (Lit::S("small"), "a b c"), (Lit::S("roman"), "I II III")];
@@ -185,9 +187,11 @@ pub fn rows() -> Vec<&'static Row> {
             put(Some(toggle("bar.stats.icons", true, "image", "Icons", "An icon before each number")));
             put(Some(number("bar.stats.gap", 6.0, 0.0, 20.0, "px", "space_bar", "Space between them", "")));
             put(have("sysmon.dropdown"));
+            if crate::gpu::several() { put(have("sysmon.card")); }
         }
         "media" => {
             put(Some(bare("modpreview:media")));
+            put(Some(choice("bar.media.look", "classic", "style", "Look", "Segments: joined pieces, one for each job. Vinyl: a disc slides out of the cover and turns while the song plays. The player card opens in the same look. A bar down a side keeps the usual one", LOOK3)));
             put(Some(choice("bar.media.text", "title", "text_fields", "Text", "", TEXT4)));
             put(Some(number("bar.media.maxWidth", 200.0, 60.0, 600.0, "px", "width", "Longest text", "Longer names are cut with …")));
             put(Some(toggle("bar.media.art", true, "album", "Album art", "")));
@@ -202,6 +206,8 @@ pub fn rows() -> Vec<&'static Row> {
             put(Some(toggle("bar.sound.sign", false, "percent", "% after the number", "")));
             put(Some(toggle("bar.sound.scroll", true, "mouse", "Scroll to change the volume", "The wheel over the sound icon")));
             put(Some(number("bar.sound.step", 5.0, 1.0, 20.0, "%", "stairs", "Volume step", "How much one wheel notch changes")));
+            put(Some(choice("bar.sound.menu", "canal", "equalizer", "Sound menu", "What a click opens. Canal: the ring and the waves, with your microphones and each app. Classic: the one before it", MENU2)));
+            put(Some(toggle("audio.overdrive", false, "volume_up", "Louder than 100 %", "Up to 150 % in its menu and with the wheel. It can sound distorted; the volume keys stop at 100 %")));
         }
         "weather" => {
             put(Some(bare("modpreview:weather")));
@@ -235,10 +241,17 @@ pub fn rows() -> Vec<&'static Row> {
             put(Some(toggle("bar.kb.icon", true, "keyboard", "Icon", "")));
             put(Some(toggle("bar.kb.full", false, "text_fields", "Full name", "English (US) instead of EN")));
         }
+        "network" => {
+            put(Some(bare("modpreview:network")));
+            put(Some(toggle("bar.net.name", false, "text_fields", "Network name", "Your Wi-Fi's name beside the icon")));
+            put(Some(toggle("bar.net.speed", false, "speed", "Speeds", "How much is coming in and going out")));
+            put(have("bar.net.dropdown"));
+        }
         "bluetooth" => {
             put(Some(bare("modpreview:bluetooth")));
             put(Some(toggle("bar.bt.count", true, "tag", "Connected devices", "How many, beside the icon")));
             put(Some(toggle("bar.bt.hideOff", false, "visibility_off", "Hide when Bluetooth is off", "")));
+            put(have("bar.net.dropdown"));
         }
         "awake" => {
             // (the same switch as Lock & idle's: looked for where the cup is, #71)

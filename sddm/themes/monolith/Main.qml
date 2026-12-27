@@ -30,7 +30,23 @@ Rectangle {
     // ── how it's laid out (Settings → Lock & idle → Login screen) ──
     // where the clock and the password sit across the screen: the middle, a third in from a side
     readonly property string layout: { const v = cfg("layout", "center"); return ["center", "left", "right"].indexOf(v) !== -1 ? v : "center"; }
-    function across(w) { return layout === "left" ? width * 0.27 - w / 2 : layout === "right" ? width * 0.73 - w / 2 : (width - w) / 2; }
+    // ── its design (Settings → Lock & idle → Login screen → Design) ──
+    // each is a file of its own in designs/: one that can't be shown (a mistake in it, a file that's
+    // gone) leaves the plain one, never a login screen with nothing on it
+    readonly property var designs: ({ "orbit": "Orbit", "split": "Split", "poster": "Poster", "terminal": "Terminal", "card": "Card" })
+    readonly property string design: designs[cfg("design", "")] !== undefined && deco.status !== Loader.Error ? cfg("design", "") : "plain"
+    readonly property QtObject colours: c
+    readonly property alias clock: now.date
+    readonly property real sideW: Math.max(560 * s, width * 0.34)
+    readonly property real termY: 80 * s + (32 * 4 + 12 * 4 + (greeting !== "" ? 44 : 0) - (clockSize === "off" ? 44 : 0)) * s
+    // where the password box's middle is, down the screen
+    readonly property real boxY: design === "orbit" ? height * 0.80 : design === "split" ? height * 0.60 : design === "poster" ? height * 0.84
+        : design === "terminal" ? termY : design === "card" ? height * 0.5 + (showFace ? 110 : 60) * s : height * 0.62
+    readonly property bool faceInBox: showFace && design !== "card" && design !== "terminal"
+    function across(w) {
+        if (design === "split") return (layout === "right" ? width - sideW : 0) + (sideW - w) / 2;
+        return layout === "left" ? width * 0.27 - w / 2 : layout === "right" ? width * 0.73 - w / 2 : (width - w) / 2;
+    }
     readonly property string clockSize: cfg("clock", "big")
     readonly property bool showDate: cfg("date", "true") !== "false"
     readonly property string greeting: cfg("greeting", "")
@@ -41,6 +57,8 @@ Rectangle {
     readonly property bool showFace: cfg("showface", "true") !== "false"
     readonly property bool showPower: cfg("power", "true") !== "false"
     readonly property bool showSession: cfg("session", "true") !== "false"
+    // (the desktop's name beside its icon; off, the icon and the arrow alone (#96))
+    readonly property bool showSessionName: cfg("sessionname", "true") !== "false"
     QtObject {
         id: c
         readonly property bool mono: root.look === "mono"
@@ -119,6 +137,21 @@ Rectangle {
         return i === "" || /\/faces\/\.face\.icon$/.test(i) ? "" : (i.indexOf("/") === 0 ? "file://" + i : i);
     }
     readonly property string face: ownFace ? "file://" + cfg("face", "") : userIcon
+
+    // a desktop picked on the last one (Monolith's switch, where the login can't go on by itself):
+    // it's the one chosen here. "Monolith" when that's on the list: it starts the one picked, and
+    // goes from one to another by itself from then on
+    readonly property string nextSession: cfg("nextSession", "")
+    function pickNext() {
+        if (nextSession === "" || typeof sessionModel === "undefined") return;
+        let found = -1;
+        for (let i = 0; i < sessionModel.rowCount(); i++) {
+            const f = String(sessionModel.data(sessionModel.index(i, 0), Qt.UserRole + 2)).replace(/^.*\//, "").replace(/\.desktop$/, "");
+            if (f === "monolith") { found = i; break; }
+            if (f === nextSession) found = i;
+        }
+        if (found >= 0) sessionIndex = found;
+    }
 
     // ── logging in ──
     property bool busy: false
@@ -283,6 +316,12 @@ Rectangle {
         }
     }
 
+    Loader {
+        id: deco
+        anchors.fill: parent
+        Component.onCompleted: { const f = root.designs[root.cfg("design", "")]; if (f !== undefined) setSource("designs/" + f + ".qml", { "ui": root }); }
+    }
+
     // clicks anywhere bring the typing back to the password
     MouseArea { anchors.fill: parent; onClicked: pwd.forceActiveFocus() }
 
@@ -310,16 +349,16 @@ Rectangle {
     Column {
         id: clockCol
         x: root.across(width)
-        visible: root.clockSize !== "off" || root.showDate || root.greeting !== ""
-        y: root.height * 0.36 - height / 2 + (1 - root.part(0, 0.6)) * 24 * root.s
+        visible: (root.clockSize !== "off" || root.showDate || root.greeting !== "") && root.design !== "terminal" && root.design !== "card"
+        y: (root.design === "orbit" ? root.height * 0.40 : root.design === "split" ? root.height * 0.34 : root.design === "poster" ? root.height * 0.745 : root.height * 0.36) - height / 2 + (1 - root.part(0, 0.6)) * 24 * root.s
         opacity: root.part(0, 0.6)
         spacing: 2 * root.s
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            visible: root.clockSize !== "off"
+            visible: root.clockSize !== "off" && root.design !== "poster"
             text: root.cfg("hour12", "false") === "true" ? Qt.formatTime(now.date, "h:mm AP") : Qt.formatTime(now.date, "hh:mm")
             font.family: root.font
-            font.pixelSize: (root.clockSize === "small" ? 76 : 132) * root.s
+            font.pixelSize: (root.clockSize === "small" ? 76 : root.design === "orbit" ? 112 : root.design === "split" ? 120 : 132) * root.s
             font.weight: Font.DemiBold
             font.letterSpacing: -2 * root.s
             color: c.text
@@ -354,8 +393,8 @@ Rectangle {
         id: who
         width: 420 * root.s
         height: pill.height + 40 * root.s
-        x: root.across(width)
-        y: root.height * 0.62 - pill.height / 2 + (1 - root.part(0.25, 0.6)) * 24 * root.s
+        x: root.design === "terminal" ? 80 * root.s + 150 * root.s : root.across(width)
+        y: root.boxY - pill.height / 2 + (1 - root.part(0.25, 0.6)) * 24 * root.s
         opacity: root.part(0.25, 0.6)
         transform: Translate { id: shakeX }
 
@@ -364,25 +403,28 @@ Rectangle {
             width: parent.width
             height: 64 * root.s
             radius: root.rounded(height)
-            color: Qt.alpha(c.container, 0.78)
-            border.width: Math.max(1, root.s)
+            readonly property bool bare: root.design === "terminal"
+            color: bare ? "transparent" : Qt.alpha(c.container, 0.78)
+            border.width: bare ? 0 : Math.max(1, root.s)
             border.color: root.message !== "" ? Qt.alpha(c.error, 0.9) : (pwd.activeFocus ? Qt.alpha(c.primary, 0.55) : Qt.alpha(c.outline, 0.5))
             Behavior on border.color { ColorAnimation { duration: 200 } }
 
             // your picture; a click (or ↑ ↓) goes to the next user when there are more
             Rectangle {
                 id: avatar
-                x: 10 * root.s
-                anchors.verticalCenter: parent.verticalCenter
-                visible: root.showFace
-                width: root.showFace ? 44 * root.s : 0; height: 44 * root.s; radius: height / 2
+                // (on the card it's big, over your name)
+                readonly property bool big: root.design === "card"
+                x: big ? (pill.width - width) / 2 : 10 * root.s
+                y: big ? -((root.showFace ? 110 : 60) + 220 - 48) * root.s + pill.height / 2 : (pill.height - height) / 2
+                visible: root.showFace && !pill.bare
+                width: big ? 132 * root.s : root.faceInBox ? 44 * root.s : 0; height: big ? width : 44 * root.s; radius: height / 2
                 color: c.primary
                 Text {
                     anchors.centerIn: parent
                     visible: !(root.ownFace ? faceImg.status === Image.Ready : faceRound.shown)
                     text: root.userName.length > 0 ? root.userName[0].toUpperCase() : "?"
                     font.family: root.font
-                    font.pixelSize: 20 * root.s
+                    font.pixelSize: avatar.height * 0.45
                     font.weight: Font.Bold
                     color: c.onPrimary
                 }
@@ -447,7 +489,7 @@ Rectangle {
 
             TextInput {
                 id: pwd
-                anchors.left: avatar.right; anchors.leftMargin: (root.showFace ? 16 : 14) * root.s
+                anchors.left: parent.left; anchors.leftMargin: pill.bare ? 0 : (root.faceInBox ? 70 : 24) * root.s
                 anchors.right: go.left; anchors.rightMargin: 12 * root.s
                 anchors.verticalCenter: parent.verticalCenter
                 // (what's typed is kept here and never drawn: the dots below stand for it, so each
@@ -485,7 +527,7 @@ Rectangle {
                 Keys.onDownPressed: root.nextUser(1)
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: pwd.text === ""
+                    visible: pwd.text === "" && !pill.bare
                     text: root.userName + "  ·  " + (root.noPass ? root.cfg("t_enter", "press Enter") : root.cfg("t_password", "password"))
                     font.family: root.font
                     font.pixelSize: 17 * root.s
@@ -549,7 +591,7 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     x: Math.min(dots.run, dots.width) + (pwd.text === "" ? 0 : 1 * root.s)
                     color: c.primary
-                    visible: pwd.activeFocus && !root.busy && pwd.text !== ""
+                    visible: pwd.activeFocus && !root.busy && (pwd.text !== "" || pill.bare)
                     Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                     SequentialAnimation on opacity {
                         running: caret.visible; loops: Animation.Infinite
@@ -568,6 +610,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 44 * root.s; height: width; radius: root.shape === "pill" ? width / 2 : root.rounded(64 * root.s) * 0.7
                 color: goMouse.containsMouse ? Qt.lighter(c.primary, 1.08) : c.primary
+                visible: !pill.bare
                 readonly property bool on: pwd.text !== "" || root.busy || root.noPass
                 opacity: on ? 1 : 0
                 scale: on ? 1 : 0.6
@@ -623,6 +666,7 @@ Rectangle {
         property string label
         property bool wide: false
         property bool lit: false          // held highlighted (its menu is open)
+        property bool named: true         // the label written out (else the icons alone)
         property string trail: ""         // an icon after the label
         property real trailTurn: 0
         signal clicked
@@ -637,7 +681,7 @@ Rectangle {
             spacing: 10 * root.s
             Sym { name: cb.icon; size: 22 * root.s; color: ma.containsMouse ? c.text : c.sub; anchors.verticalCenter: parent.verticalCenter }
             Text {
-                visible: cb.wide
+                visible: cb.wide && cb.named
                 text: cb.label
                 font.family: root.font
                 font.pixelSize: 15 * root.s
@@ -666,6 +710,8 @@ Rectangle {
         opacity: root.part(0.5, 0.5)
         visible: root.showSession && (root.sessionCount > 1 || root.sessionName !== "")
         wide: true
+        // (without the icons' font there would be nothing left to click)
+        named: root.showSessionName || sym.status !== FontLoader.Ready
         icon: "desktop_windows"
         label: root.sessionName
         trail: root.sessionCount > 1 ? "expand_more" : ""
@@ -830,6 +876,7 @@ Rectangle {
 
     Component.onCompleted: {
         recall();
+        pickNext();
         pwd.forceActiveFocus();
         if (typeof keyboard !== "undefined" && keyboard) keyboard.numLock = true;
     }

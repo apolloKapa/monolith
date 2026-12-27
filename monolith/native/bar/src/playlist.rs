@@ -49,6 +49,8 @@ impl Playlist {
         let every = pl["minutes"].as_u64().unwrap_or(30).max(1) * 60_000;
         let last = v["wallpaper"]["playlistLast"].as_u64().unwrap_or(0);
         if last == 0 { crate::settings::write("wallpaper.playlistLast", now_ms().into()); return; }
+        // (turned while the clock was ahead (Windows sets it to local time): counted from now, not from then)
+        if last > now_ms() + 60_000 { crate::settings::write("wallpaper.playlistLast", now_ms().into()); return; }
         if now_ms().saturating_sub(last) < every { return; }
         turn(&v, screens);
     }
@@ -95,7 +97,9 @@ fn turn(v: &serde_json::Value, screens: &[String]) {
         let pl = &v["wallpaper"]["playlist"];
         let path = v["wallpaper"]["path"].as_str().unwrap_or("").to_string();
         // the pool: pictures, live ones, all, or the favourites that are there
-        let all: Vec<String> = crate::wallpick::list().iter().map(|p| p.to_string_lossy().to_string()).collect();
+        // (a scene or a web page only while what plays them is here: else it's a small still picture)
+        let scenes = crate::wengine::player().is_some();
+        let all: Vec<String> = crate::wallpick::list().iter().map(|p| p.to_string_lossy().to_string()).filter(|p| scenes || !crate::wall::is_scene(p)).collect();
         let pool: Vec<String> = match pl["from"].as_str().unwrap_or("pictures") {
             // (GIFs are live, as the picker and the desktop play them: a pictures-only list put one on (#368))
             "live" => all.iter().filter(|p| crate::wall::is_live(p)).cloned().collect(),

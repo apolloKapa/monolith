@@ -165,7 +165,9 @@ pub fn starred_since(p: &str) -> Option<u64> { past(|h| h.favs.get(p).copied()) 
 // ── the pictures' colours, sizes and weights ──
 
 #[derive(Default)]
-struct Store { map: HashMap<PathBuf, Info>, read: bool, dirty: bool, first: Option<PathBuf>, queue: VecDeque<PathBuf>, total: usize, failed: std::collections::HashSet<PathBuf> }
+struct Store { map: HashMap<PathBuf, Info>, read: bool, dirty: bool, first: Option<PathBuf>, queue: VecDeque<PathBuf>, total: usize, failed: std::collections::HashSet<PathBuf>,
+    /// how many times the whole folder was asked for, and how many times a picture's colours changed
+    asked: u64, seen: u64 }
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 fn store<R>(f: impl FnOnce(&mut Store) -> R) -> R { let mut g = STORE.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(Default::default)) }
@@ -185,8 +187,28 @@ pub fn get(p: &Path) -> Option<Info> { store(|s| s.map.get(p).copied()) }
 pub fn with_hue(list: &[PathBuf], hue: usize) -> std::collections::HashSet<usize> { store(|s| list.iter().enumerate().filter(|(_, p)| s.map.get(*p).is_some_and(|i| i.hues >> hue & 1 == 1)).map(|(i, _)| i).collect()) }
 /// how far the reading is: (done, of how many); None when there's nothing left to read
 pub fn progress() -> Option<(usize, usize)> { store(|s| (!s.queue.is_empty() && s.total > 0).then(|| (s.total - s.queue.len().min(s.total), s.total))) }
-/// how many are known (what a colour leaves changes with it)
-pub fn count() -> usize { store(|s| s.map.len()) }
+/// moves on each time a picture's colours do, or one comes or goes (what a colour leaves changes with
+/// it). How many are known stayed the same when a picture was replaced under its own name (#1237)
+pub fn colours() -> u64 { store(|s| s.seen) }
+/// known from now on (None: gone)
+fn know(s: &mut Store, p: &Path, i: Option<Info>) {
+    let was = match i { Some(i) => s.map.insert(p.to_path_buf(), i), None => s.map.remove(p) };
+    if was != i { s.dirty = true; }
+    if was.map(|w| w.hues) != i.map(|i| i.hues) { s.seen += 1; }
+}
+/// the pictures left to read, from the `n`th time they were asked for. Asked again meanwhile: false,
+/// that one's worked out on the next turn. (By how many there are, one picture put in for another
+/// kept the old list, and the new one had no colours (#1238))
+fn left(s: &mut Store, n: u64, list: &[PathBuf], left: VecDeque<PathBuf>) -> bool {
+    if s.asked != n || s.total != 0 { return false; }
+    s.queue = left.into_iter().filter(|p| !s.failed.contains(p)).collect();
+    s.total = s.queue.len();
+    // (ones that are gone go from the cache too)
+    let all: std::collections::HashSet<&PathBuf> = list.iter().collect();
+    let gone: Vec<PathBuf> = s.map.keys().filter(|p| !all.contains(p)).cloned().collect();
+    for p in gone { know(s, &p, None); }
+    true
+}
 /// this one next, before the rest (the one in the middle: its facts are on show)
 pub fn first(p: &Path) {
     let go = store(|s| { if s.map.get(p).is_some_and(|i| i.w > 0) || s.failed.contains(p) || s.first.as_deref() == Some(p) { return false; } s.first = Some(p.to_path_buf()); true });
@@ -194,7 +216,7 @@ pub fn first(p: &Path) {
 }
 /// the whole folder's, the ones not known yet (or changed since); `again`: the ones that couldn't be read too
 pub fn scan(list: &[PathBuf], again: bool) {
-    store(|s| { if again { s.failed.clear(); } s.queue = list.iter().cloned().collect(); s.total = 0; });
+    store(|s| { if again { s.failed.clear(); } s.queue = list.iter().cloned().collect(); s.total = 0; s.asked += 1; });
     run();
 }
 /// the stills of some videos were made since: those are read now
@@ -259,7 +281,7 @@ fn run() {
         if !store(|s| s.read) {
             let v = std::fs::read_to_string(cache_file()).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
             let kept: HashMap<PathBuf, Info> = v.as_object().into_iter().flatten().filter_map(|(p, i)| Some((PathBuf::from(p), from_json(i)?))).collect();
-            store(|s| { for (p, i) in kept { s.map.entry(p).or_insert(i); } s.read = true; });
+            store(|s| { for (p, i) in kept { s.map.entry(p).or_insert(i); } s.read = true; s.seen += 1; });
             crate::wallpick::redraw();
         }
         let mut told = std::time::Instant::now();
@@ -267,21 +289,11 @@ fn run() {
         loop {
             // (the list just asked for: the ones known and unchanged taken out first, so what's
             // counted is what's really left)
-            let list = store(|s| (s.total == 0 && !s.queue.is_empty()).then(|| s.queue.iter().cloned().collect::<Vec<_>>()));
-            if let Some(list) = list {
+            let list = store(|s| (s.total == 0 && !s.queue.is_empty()).then(|| (s.asked, s.queue.iter().cloned().collect::<Vec<_>>())));
+            if let Some((n, list)) = list {
                 let known = store(|s| s.map.clone());
-                let left: VecDeque<PathBuf> = list.iter().filter(|p| match (known.get(*p), facts(p)) { (Some(i), Some((m, b))) => i.mtime != m || i.bytes != b, (None, Some(_)) => true, _ => false }).cloned().collect();
-                let all: std::collections::HashSet<&PathBuf> = list.iter().collect();
-                store(|s| {
-                    // (asked again meanwhile: that one's worked out on the next turn)
-                    if s.total != 0 || s.queue.len() != list.len() { return; }
-                    s.queue = left.into_iter().filter(|p| !s.failed.contains(p)).collect();
-                    s.total = s.queue.len();
-                    // (ones that are gone go from the cache too)
-                    let n = s.map.len();
-                    s.map.retain(|p, _| all.contains(p));
-                    if s.map.len() != n { s.dirty = true; }
-                });
+                let rest: VecDeque<PathBuf> = list.iter().filter(|p| match (known.get(*p), facts(p)) { (Some(i), Some((m, b))) => i.mtime != m || i.bytes != b, (None, Some(_)) => true, _ => false }).cloned().collect();
+                store(|s| left(s, n, &list, rest));
                 crate::wallpick::redraw();
                 continue;
             }
@@ -301,7 +313,7 @@ fn run() {
             let had = store(|s| s.map.get(&p).copied()).filter(|i| facts(&p) == Some((i.mtime, i.bytes)));
             let got = match had { Some(mut i) if shown && i.w == 0 => { (i.w, i.h) = video_size(&p); Some(i) } Some(i) => Some(i), None => look(&p, shown) };
             store(|s| {
-                match got { Some(i) => { if s.map.insert(p.clone(), i) != Some(i) { s.dirty = true; } if i.w == 0 && shown { s.failed.insert(p.clone()); } } None => { s.failed.insert(p.clone()); } }
+                match got { Some(i) => { know(s, &p, Some(i)); if i.w == 0 && shown { s.failed.insert(p.clone()); } } None => { s.failed.insert(p.clone()); } }
                 if s.queue.front() == Some(&p) { s.queue.pop_front(); } else if shown { s.queue.retain(|q| *q != p); }
             });
             since += 1;
@@ -315,6 +327,28 @@ fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a picture replaced under its own name changes what a colour leaves (#1237), and an older
+    /// reading of the folder never takes the place of a newer one of the same length (#1238)
+    #[test]
+    fn a_replaced_picture_is_read_and_filtered_again() {
+        let mut s = Store::default();
+        let (a, b) = (PathBuf::from("/w/a.png"), PathBuf::from("/w/b.png"));
+        let red = Info { hues: 1 << 2, mtime: 1, ..Default::default() };
+        know(&mut s, &a, Some(red));
+        let n = s.seen;
+        know(&mut s, &a, Some(Info { w: 100, ..red }));
+        assert_eq!(s.seen, n, "its size alone changes no filter");
+        know(&mut s, &a, Some(Info { hues: 1 << 5, mtime: 2, ..red }));
+        assert_eq!((s.seen, s.map.len()), (n + 1, 1));
+        // (the folder asked for with b in place of a, while a's list was still being gone through)
+        let old = vec![a.clone()];
+        (s.asked, s.queue, s.total) = (2, [b.clone()].into(), 0);
+        assert!(!left(&mut s, 1, &old, old.clone().into()));
+        assert_eq!(s.queue, [b.clone()]);
+        assert!(left(&mut s, 2, &[b.clone()], [b.clone()].into()));
+        assert_eq!((s.queue.clone(), s.total, s.map.len(), s.seen), ([b].into(), 1, 0, n + 2));
+    }
 
     #[test]
     fn a_colour_is_in_the_family_the_eye_puts_it_in() {

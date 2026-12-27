@@ -22,7 +22,7 @@ pub fn h() -> u32 { (pad() * 2.0 + FIELD + 8.0 + ROW * ROWS as f32) as u32 }
 pub enum Kind { Apps, Clipboard, Emoji, Power, Keys, Windows }
 
 #[derive(Clone, Debug)]
-pub enum Do { Run { exec: String, terminal: bool }, Clip(String), Copy(String), Cmd(Vec<String>), Power(&'static str), Lock, Nothing }
+pub enum Do { Run { exec: String, terminal: bool }, Clip(String), Pinned(u64), Copy(String), Cmd(Vec<String>), Power(&'static str), Lock, Nothing }
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -63,9 +63,9 @@ fn windows() -> Vec<Entry> {
     let mut mk = |id: u64, title: String, app: String, act: Do| {
         let (name, icon) = seen.entry(app.clone()).or_insert_with(|| {
             let text = desktop_file(&app).and_then(|f| std::fs::read_to_string(f.1).ok()).unwrap_or_default();
-            (entry_value(&text, "Name").filter(|n| !n.is_empty()).unwrap_or_else(|| app.clone()), entry_value(&text, "Icon").unwrap_or_else(|| app.to_lowercase()))
+            (entry_value(&text, "Name").filter(|n| !n.is_empty()).unwrap_or_else(|| app.clone()), crate::appicons::of_window(&app).or_else(|| entry_value(&text, "Icon")).unwrap_or_else(|| app.to_lowercase()))
         }).clone();
-        Entry { cats: String::new(), id: id.to_string(), name: if title.is_empty() { name.clone() } else { title }, sub: name, keywords: app, icon, glyph: None, act }
+        Entry { cats: String::new(), id: id.to_string(), name: if title.is_empty() { name.clone() } else { crate::i18n::theirs(&title) }, sub: name, keywords: app, icon, glyph: None, act }
     };
     if crate::hypr::here() {
         if let Ok(o) = Command::new("hyprctl").args(["clients", "-j"]).output() {
@@ -283,7 +283,7 @@ pub(crate) fn keys() -> Vec<Entry> {
     let mango = crate::mango::here();
     if mango {
         let conf = std::env::var("XDG_CONFIG_HOME").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| format!("{home}/.config"));
-        let mine = format!("{conf}/mango/monolith/keymap.kdl");
+        let mine = format!("{home}/.config/mango/monolith/keymap.kdl");
         files = if std::path::Path::new(&mine).is_file() { vec![mine] } else {
             let mut f = vec![format!("{conf}/niri/config/keybinds.kdl")];
             if let Some(d) = crate::makepal::shell_dir() {
@@ -399,12 +399,18 @@ fn parse_in(text: &str, locs: &[String]) -> Option<Entry> {
 /// place, or words (how many)
 fn clipboard() -> Vec<Entry> {
     let Ok(o) = Command::new("cliphist").arg("list").output() else { return Vec::new() };
-    let out: Vec<Entry> = String::from_utf8_lossy(&o.stdout).lines().take(300).filter_map(|line| {
+    let text = String::from_utf8_lossy(&o.stdout);
+    let pins = crate::clipkeep::pins();
+    // (the pinned ones on top, `id` the history's line for each; then the history without them)
+    let entry = |line: &str, pic: Option<u64>, act: Do| {
         let (id, text) = line.split_once('\t')?;
-        let (name, sub, glyph, icon) = clip_kind(id, text);
-        Some(Entry { cats: String::new(), id: String::new(), name, sub, keywords: String::new(), icon, glyph: Some((crate::glyphs::icon(glyph).to_string(), 1)), act: Do::Clip(line.to_string()) })
-    }).collect();
+        let (name, sub, glyph, icon) = clip_kind(&pic.map_or(id.to_string(), |p| format!("pin{p}")), text);
+        Some(Entry { cats: String::new(), id: line.to_string(), name, sub, keywords: String::new(), icon, glyph: Some((crate::glyphs::icon(glyph).to_string(), 1)), act })
+    };
+    let mut out: Vec<Entry> = pins.iter().filter_map(|p| entry(&p.line, Some(p.id), Do::Pinned(p.id))).collect();
+    out.extend(crate::clipkeep::rest(text.lines(), &pins).into_iter().take(300).filter_map(|l| entry(l, None, Do::Clip(l.to_string()))));
     clip_thumbs(&out);
+    crate::clipkeep::look(&crate::clipkeep::pictures(&out), false);
     out
 }
 
@@ -470,6 +476,12 @@ fn clip_thumbs(list: &[Entry]) {
         let _ = std::fs::create_dir_all(&dir);
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)); }
         for id in want {
+            // (a pinned one: its own file)
+            if let Some(p) = id.strip_prefix("pin").and_then(|p| p.parse().ok()) {
+                let got = crate::wall::render(&crate::clipkeep::file(p), CLIP_THUMB * 2, CLIP_THUMB * 2);
+                if let Ok(mut r) = CLIP_READY.lock() { r.push((id, got)); }
+                continue;
+            }
             let f = dir.join(format!("{id}.pic"));
             let got = std::fs::File::create(&f).ok().and_then(|out| Command::new("cliphist").arg("decode").arg(&id).stdout(out).stderr(std::process::Stdio::null()).status().ok())
                 .filter(|s| s.success()).and_then(|_| crate::wall::render(&f, CLIP_THUMB * 2, CLIP_THUMB * 2));
@@ -497,6 +509,9 @@ fn emoji() -> Vec<Entry> {
         keywords: format!("{short} {tags}"), glyph: Some((ch.clone(), 2)), act: Do::Copy(ch) }).collect()
 }
 
+/// Hyprland's own exit: as a Lua config takes it, else as the classic one does (there Log out did nothing)
+const HYPR_QUIT: &str = "hyprctl dispatch 'hl.dsp.exit()' 2>/dev/null | grep -qx ok || hyprctl dispatch exit";
+
 fn power() -> Vec<Entry> {
     let e = |name: &str, sub: &str, g: &str, act: Do| Entry { cats: String::new(), id: String::new(), name: name.into(), sub: sub.into(), keywords: String::new(), icon: String::new(), glyph: Some((g.into(), 1)), act };
     let quit = if crate::mango::here() { vec!["mmsg".into(), "dispatch".into(), "quit".into()] }
@@ -504,7 +519,7 @@ fn power() -> Vec<Entry> {
         else if crate::sway::here() { vec!["swaymsg".into(), "exit".into()] }
         else if crate::umbriel::bedrock() { vec!["bedrock".into(), "msg".into(), "quit".into()] }
         else if crate::umbriel::here() { vec!["umbriel".into(), "msg".into(), "session-quit".into(), "skip-confirmation".into()] }
-        else if crate::hypr::here() { vec!["hyprctl".into(), "dispatch".into(), "hl.dsp.exit()".into()] } else { vec!["niri".into(), "msg".into(), "action".into(), "quit".into(), "--skip-confirmation".into()] };
+        else if crate::hypr::here() { vec!["sh".into(), "-c".into(), HYPR_QUIT.into()] } else { vec!["niri".into(), "msg".into(), "action".into(), "quit".into(), "--skip-confirmation".into()] };
     vec![
         e("Lock", "Your session stays as it is", "\u{e897}", Do::Lock),
         e("Log out", "Back to the login screen", "\u{e9ba}", Do::Cmd(quit)),
@@ -525,18 +540,24 @@ pub fn search(apps: &[Entry], q: &str) -> Vec<usize> {
             else if n.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&q)) { 1 }
             else if n.contains(&q) { 2 }
             else if e.sub.to_lowercase().contains(&q) || e.keywords.to_lowercase().contains(&q) { 3 }
+            // (a copied picture: the words on it)
+            else if e.icon.starts_with("clip:") && crate::clipkeep::words(&e.id).is_some_and(|t| t.contains(&q)) { 3 }
             else { return None };
         Some((score, i))
     }).collect();
     // (the clipboard keeps its newest-first order, whatever matched better: an older entry starting
     // with what's typed came before a newer one with it inside (#475); the rest, best first and
     // then shortest names first)
-    if apps.first().is_some_and(|e| matches!(e.act, Do::Clip(_))) { return scored.into_iter().map(|(_, i)| i).collect(); }
+    if apps.first().is_some_and(|e| matches!(e.act, Do::Clip(_) | Do::Pinned(_))) { return scored.into_iter().map(|(_, i)| i).collect(); }
     scored.sort_by_key(|&(s, i)| (s, apps[i].name.len()));
     scored.into_iter().map(|(_, i)| i).collect()
 }
 
 /// what an entry does (Lock is the shell's own: false for the rest)
+/// an emoji picked goes where you were typing (Settings → Menus & launcher → Launcher)
+pub fn puts_emojis() -> bool { crate::settings::current()["search"]["emojiPaste"].as_bool() != Some(false) }
+pub fn enter_says() -> &'static str { if puts_emojis() { "Enter puts it in" } else { "Enter copies" } }
+
 pub fn launch(e: &Entry) -> bool {
     if matches!(e.act, Do::Run { .. }) { crate::sounds::play("launch"); }
     let quiet = |c: &mut Command| { c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()); };
@@ -555,6 +576,7 @@ pub fn launch(e: &Entry) -> bool {
             });
             false
         }
+        Do::Pinned(id) => { crate::clipkeep::copy(*id); false }
         Do::Copy(t) => { let mut c = Command::new("wl-copy"); c.arg("--").arg(t); quiet(&mut c); crate::reap::bg(c.spawn()); false }
         Do::Cmd(argv) => { let mut c = Command::new(&argv[0]); c.args(&argv[1..]); quiet(&mut c); crate::reap::bg(c.spawn()); false }
         Do::Power(what) => { crate::power::act(what); false }
@@ -720,6 +742,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let top_i = v.top_f.max(0.0).floor() as usize;
     let frac = v.top_f.max(0.0) - top_i as f32;
     let Some(mut layer) = tiny_skia::Pixmap::new(w, h) else { return rows };
+    let mut items = Vec::new();
     {
     let mut lm = layer.as_mut();
     let pm = &mut lm;
@@ -727,8 +750,9 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         let e = &v.apps[i];
         let ry = y0 + (k as f32 - frac) * ROW * s;
         let at = top_i + k;
-        if at == v.sel { Painter::pill(pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.softer); }
-        else if v.hover == Some(at) { Painter::pill(pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.soft); }
+        items.push(crate::rowsway::Item { key: crate::rowsway::entry("list", e), x: fx, y: ry, w: fw, h: ROW * s });
+        if at == v.sel {}
+        else if v.hover.is_some_and(|h| h == at || v.kind == Kind::Clipboard && crate::clipkeep::row(h) == at) { Painter::pill(pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.soft); }
         let rm = ry + (ROW - 4.0) * s / 2.0;
         // its glyph (an emoji, an icon on a tile), its app icon, else a tile with its first letter
         let isz = (34.0 * s).round() as u32;
@@ -749,15 +773,37 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
             if *k == 1 { Painter::pill(pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, p.colors.soft); }
             if *k == 2 { p.emoji_at(pm, g, fx + 27.0 * s, rm, 24.0 * s, text); }
             else { p.text_k(pm, g, fx + 16.0 * s, rm, 20.0 * s, text, *k); }
-        } else if let Some(ic) = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz)).flatten() {
-            crate::draw::blit_over(pm, ic, (fx + 10.0 * s) as i32, (rm - 17.0 * s) as i32, None);
+        } else if let Some(ic) = icon_for(icons, e, isz) {
+            crate::draw::blit_over(pm, &ic, (fx + 10.0 * s) as i32, (rm - 17.0 * s) as i32, None);
         } else {
             Painter::pill(pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, tint(&e.name));
             let letter: String = e.name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
             let lw = p.width(&letter, 15.0 * s);
             p.text(pm, &letter, fx + 27.0 * s - lw / 2.0, rm, 15.0 * s, ink, false);
         }
-        let room = fw - 70.0 * s;
+        // (the clipboard: a pin and a bin at the end of the row under the pointer or chosen; a
+        // pinned one's pin always)
+        let clip = v.kind == Kind::Clipboard;
+        let pinned = matches!(e.act, Do::Pinned(_));
+        let over = v.hover.filter(|h| crate::clipkeep::row(*h) == at);
+        let near = clip && (over.is_some() || at == v.sel);
+        let room = fw - 70.0 * s - if near { 72.0 * s } else if clip && pinned { 38.0 * s } else { 0.0 };
+        let (vy0, vy1) = (ry.max(y0), (ry + (ROW - 4.0) * s).min(y0 + room_h));
+        if clip && (near || pinned) {
+            for (k, base, g, on) in [(0usize, crate::clipkeep::BIN, "delete", near), (1, crate::clipkeep::PIN, "push_pin", true)] {
+                if !on { continue; }
+                let bx = fx + fw - if near { (40.0 + 34.0 * k as f32) * s } else { 40.0 * s };
+                let (hot, g) = (over == Some(base + at), crate::glyphs::icon(g));
+                if hot { Painter::pill(pm, bx, rm - 15.0 * s, 30.0 * s, 30.0 * s, 10.0 * s, p.colors.card()); }
+                let ink = if k == 1 && pinned { p.colors.accent } else if hot { if k == 0 { p.colors.m("error", (255, 180, 171), 1.0) } else { text } } else { dim };
+                let gw = p.width_k(&g.to_string(), 17.0 * s, 1);
+                p.text_k(pm, &g.to_string(), bx + 15.0 * s - gw / 2.0, rm, 17.0 * s, ink, 1);
+                // (before the row's own: the first box under the pointer counts)
+                if vy1 > vy0 + 4.0 * s { rows.push((bx / s, vy0 / s, 32.0, (vy1 - vy0) / s, base + at)); }
+            }
+        }
+        // (found by the words on a picture: those say so)
+        let found = if clip && e.icon.starts_with("clip:") && !v.query.trim().is_empty() { crate::clipkeep::words(&e.id).and_then(|t| crate::clipkeep::around(&t, v.query)) } else { None };
         let cut = |p: &mut Painter, t: &str, px: f32| { let mut t = t.to_string(); while p.width(&t, px) > room && t.chars().count() > 2 { t.pop(); t.pop(); t.push('…'); } t };
         if e.sub.is_empty() {
             let n = cut(p, &e.name, 14.0 * s);
@@ -765,14 +811,15 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         } else {
             let n = cut(p, &e.name, 14.0 * s);
             p.text(pm, &n, fx + 56.0 * s, rm - 8.0 * s, 14.0 * s, text, false);
-            let sb = cut(p, &e.sub, 12.0 * s);
+            let sb = cut(p, found.as_deref().unwrap_or(&e.sub), 12.0 * s);
             p.text(pm, &sb, fx + 56.0 * s, rm + 10.0 * s, 12.0 * s, dim, false);
         }
         // (only what shows can be pressed)
-        let (vy0, vy1) = (ry.max(y0), (ry + (ROW - 4.0) * s).min(y0 + room_h));
         if vy1 > vy0 + 4.0 * s { rows.push((fx / s, vy0 / s, fw / s, (vy1 - vy0) / s, at)); }
     }
     }
+    if !v.results.is_empty() { chosen_in(&mut pm, (fx, y0, fw, room_h), ROW * s, (ROW - 4.0) * s, 15.0 * s, v.sel, v.top_f, p.colors.softer); }
+    crate::rowsway::lay(&mut layer, &items, v.results.iter().filter_map(|i| v.apps.get(*i)).map(|e| crate::rowsway::entry("list", e)));
     crate::draw::blit_clip(&mut pm, &layer, 0.0, y0, w as f32, room_h);
     if v.results.is_empty() {
         let none = if v.apps.is_empty() && v.kind == Kind::Clipboard { "Nothing copied yet" } else { "Nothing matches that" };
@@ -831,6 +878,9 @@ pub fn actions(file: &std::path::Path) -> Vec<(String, String)> {
 pub fn run_entry(exec: &str, terminal: bool) { crate::sounds::play("launch"); run(exec, terminal); }
 pub fn run_exec(exec: &str) { crate::sounds::play("launch"); run(exec, false); }
 
+/// an app's name by its desktop file or window id, and whether there's one to start at all
+pub fn app_name(id: &str) -> Option<String> { entry_value(&std::fs::read_to_string(desktop_file(id.trim_end_matches(".desktop"))?.1).ok()?, "Name") }
+pub fn known(id: &str) -> bool { desktop_file(id.trim_end_matches(".desktop")).is_some() }
 /// an app started by its desktop file's name (a pinned app), or by a window's app id (one pinned
 /// from its open window, or not pinned at all); false when there's none
 pub fn start(id: &str) -> bool {
@@ -885,11 +935,14 @@ pub struct Lay {
     /// the category tabs that have apps (their CATS index, the apps in it), and the one picked
     pub cats: Vec<(usize, Vec<usize>)>,
     pub cat: usize,
+    /// the Riel look (riel.rs): a column of its own, `rows` of it at most, the ring beside it
+    pub riel: bool, pub ring: bool, pub rows: usize,
 }
 
 impl Lay {
-    pub fn new(apps: &[Entry]) -> Lay {
-        let v = crate::prefs::load();
+    pub fn new(apps: &[Entry]) -> Lay { Lay::of(&crate::prefs::load(), apps) }
+    /// laid out as these settings say (a preview's aren't the ones saved)
+    pub fn of(v: &serde_json::Value, apps: &[Entry]) -> Lay {
         let s = &v["search"];
         let n = |k: &str, d: f64| s[k].as_f64().unwrap_or(d);
         let page_w = n("width", 640.0).clamp(400.0, 1400.0) as f32;
@@ -903,7 +956,13 @@ impl Lay {
             s["favorites"].as_array().into_iter().flatten().filter_map(|x| x.as_str())
                 .filter_map(|id| apps.iter().position(|a| a.id == id || a.id == id.trim_end_matches(".desktop"))).collect()
         };
-        let mut l = Lay { w: 0, h: 0, page_w, page_h: 0.0, grid, cols, place, fav_cols, favs, cats: if s["categories"].as_bool() == Some(true) { cat_tabs(apps) } else { Vec::new() }, cat: 0 };
+        let mut l = Lay { w: 0, h: 0, page_w, page_h: 0.0, grid, cols, place, fav_cols, favs, cats: if s["categories"].as_bool() == Some(true) && !crate::riel::on(v) { cat_tabs(apps) } else { Vec::new() }, cat: 0, riel: crate::riel::on(v), ring: crate::riel::ring_on(v), rows };
+        if l.riel {
+            l.grid = false;
+            if l.ring { l.rows = rows.max(5); }
+            (l.w, l.h) = crate::riel::size(page_w, l.rows, l.ring);
+            return l;
+        }
         let fav_block = l.fav_block();
         let list_h = if grid { (rows as f32 * GRID_H).min(apps.len().div_ceil(cols).max(1) as f32 * GRID_H) } else { rows.min(apps.len()).max(1) as f32 * LROW };
         let fixed = n("height", 0.0) as f32;
@@ -911,6 +970,11 @@ impl Lay {
         l.w = (page_w + 2.0 * lpad()).round() as u32;
         l.h = (lpad() + LFIELD + LGAP + l.page_h + lpad()).round() as u32;
         l
+    }
+    /// on a screen `sh` high (in its own measure): as many rows as fit on it (the Riel look; the
+    /// field is at its end, off the screen with too many)
+    pub fn fit(&mut self, sh: u32) {
+        while self.riel && self.rows > 1 && self.h + 48 > sh.max(300) { self.rows -= 1; self.h -= crate::riel::STEP as u32; }
     }
     fn side(&self) -> bool { self.place == "left" || self.place == "right" }
     fn side_w(&self) -> f32 { self.fav_cols as f32 * FAV_CELL }
@@ -925,6 +989,13 @@ impl Lay {
     fn tabs_box(&self) -> (f32, f32, f32, f32) { let a = self.boxes_all().1; (a.0, a.1, a.2, CATS_H - 8.0) }
     /// the apps picked by the category tab, of `results` (nothing typed; All: all of them)
     pub fn in_cat(&self, results: &mut Vec<usize>) {
+        // (the Riel look: your favourites first, in your order)
+        if self.riel {
+            let mut first: Vec<usize> = self.favs.iter().copied().filter(|i| results.contains(i)).collect();
+            first.extend(results.iter().copied().filter(|i| !self.favs.contains(i)));
+            *results = first;
+            return;
+        }
         if self.cat == 0 { return; }
         if let Some((_, list)) = self.cats.get(self.cat) { results.retain(|i| list.contains(i)); }
     }
@@ -943,6 +1014,7 @@ impl Lay {
     /// column beside the apps holds more than fits when there are many (they were cut off, and the
     /// wheel over them scrolled the apps)
     pub fn fav_room(&self) -> ((f32, f32, f32, f32), f32) {
+        if self.riel { return ((0.0, 0.0, 0.0, 0.0), 0.0); }
         let fb = self.boxes().0;
         let rows = self.favs.len().div_ceil(self.fav_cols.max(1));
         let room = if self.side() { fb.3 } else { fb.3 - 12.0 };
@@ -950,7 +1022,9 @@ impl Lay {
         ((fb.0 + lpad(), fb.1 + lpad() + LFIELD + LGAP, fb.2, fb.3), more)
     }
     /// rows of the list that fit, and rows of the grid
-    pub fn list_rows(&self) -> usize { ((self.boxes().1 .3 / LROW).floor() as usize).max(1) }
+    pub fn list_rows(&self) -> usize { if self.riel { return self.rows; } ((self.boxes().1 .3 / LROW).floor() as usize).max(1) }
+    /// from one row of the list to the next
+    pub fn step(&self) -> f32 { if self.riel { crate::riel::STEP } else { LROW } }
     pub fn grid_rows(&self) -> usize { ((self.boxes().1 .3 / GRID_H).floor() as usize).max(1) }
 }
 
@@ -1004,7 +1078,7 @@ pub fn query_apps(apps: &mut Vec<Entry>, base: usize, emojis: &mut Option<Vec<En
         let list = emojis.get_or_insert_with(emoji);
         let e = e.trim().trim_end_matches(':');
         let hits: Vec<usize> = search(list, e).into_iter().take(60).collect();
-        for i in hits { let mut x = list[i].clone(); x.sub = "Enter copies".into(); apps.push(x); }
+        for i in hits { let mut x = list[i].clone(); x.sub = enter_says().into(); apps.push(x); }
         return (base..apps.len()).collect();
     }
     if t.starts_with('/') || t.starts_with('~') {
@@ -1102,10 +1176,35 @@ fn find_files(path: &str, wanted: &dyn Fn() -> bool) -> Vec<String> {
     found
 }
 
+/// the numbers of a sum with a dot for their decimals and nothing between the thousands: "1,234.5",
+/// "1.234,5" and "1,234,567" are told by themselves; one comma before three digits is thousands in
+/// English ("1,500": it was 1.5) and decimals anywhere else
+fn plain_numbers(q: &str, english: bool) -> String {
+    let mut out = String::new();
+    let mut it = q.chars().peekable();
+    while let Some(c) = it.next() {
+        if !(c.is_ascii_digit() || c == '.' || c == ',') { out.push(c); continue; }
+        let mut n = String::from(c);
+        while let Some(d) = it.next_if(|d| d.is_ascii_digit() || *d == '.' || *d == ',') { n.push(d); }
+        let (dots, commas) = (n.matches('.').count(), n.matches(',').count());
+        let grouped = |sep: char| { let g: Vec<&str> = n.split(sep).collect(); (1..=3).contains(&g[0].len()) && !g[0].starts_with('0') && g[1..].iter().all(|x| x.len() == 3) };
+        out.push_str(&match (dots, commas) {
+            (0, 0) => n,
+            (0, 1) if english && grouped(',') => n.replace(',', ""),
+            (_, 1) if dots >= 1 && n.rfind(',') > n.rfind('.') => n.replace('.', "").replace(',', "."),
+            (1, _) if commas >= 1 && n.rfind('.') > n.rfind(',') => n.replace(',', ""),
+            (0, _) if commas > 1 && grouped(',') => n.replace(',', ""),
+            (_, 0) if dots > 1 && grouped('.') => n.replace('.', ""),
+            _ => n.replace(',', "."),
+        });
+    }
+    out
+}
+
 /// a sum typed in the launcher ("12*4+2", "2^10", "15%4"), worked out; None when it isn't one
 fn calc(q: &str) -> Option<String> {
     if q.is_empty() || !q.chars().all(|c| c.is_ascii_digit() || " +-*/().,%^".contains(c)) || !q.chars().any(|c| "+-*/%^".contains(c)) { return None; }
-    let s: Vec<char> = q.replace(',', ".").chars().filter(|c| !c.is_whitespace()).collect();
+    let s: Vec<char> = plain_numbers(q, crate::i18n::lang() == "en").chars().filter(|c| !c.is_whitespace()).collect();
     fn expr(s: &[char], i: &mut usize) -> Option<f64> {
         let mut v = term(s, i)?;
         while *i < s.len() && (s[*i] == '+' || s[*i] == '-') { let o = s[*i]; *i += 1; let r = term(s, i)?; v = if o == '+' { v + r } else { v - r }; }
@@ -1156,11 +1255,16 @@ pub struct AppsView<'a> {
     pub fav_y: f32,
 }
 
-fn cut_to(p: &mut Painter, t: &str, px: f32, room: f32) -> String {
+pub(crate) fn cut_to(p: &mut Painter, t: &str, px: f32, room: f32) -> String {
     let mut t = t.to_string();
     if p.width(&t, px) <= room { return t; }
     while t.chars().count() > 1 && p.width(&format!("{t}…"), px) > room { t.pop(); }
     format!("{}…", t.trim_end())
+}
+
+/// an entry's icon: the one you gave its app (appicons.rs), else its own
+fn icon_for(icons: &mut crate::icons::Icons, e: &Entry, px: u32) -> Option<tiny_skia::Pixmap> {
+    crate::appicons::of(&e.id).and_then(|n| icons.get(&n, px).cloned()).or_else(|| (!e.icon.is_empty()).then(|| icons.get(&e.icon, px).cloned()).flatten())
 }
 
 /// an app's icon, centred at (cx, cy), `px` across; a letter tile without one
@@ -1174,8 +1278,8 @@ pub fn app_icon(p: &mut Painter, icons: &mut crate::icons::Icons, pm: &mut Pixma
         let w = p.width_k(g, size, *k);
         let col = if *k == 1 { p.colors.accent } else { p.colors.text };
         p.text_k(pm, g, cx - w / 2.0, cy, size, col, *k);
-    } else if let Some(ic) = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz)).flatten() {
-        crate::draw::blit_over(pm, ic, (cx - px / 2.0).round() as i32, (cy - px / 2.0).round() as i32, None);
+    } else if let Some(ic) = icon_for(icons, e, isz) {
+        crate::draw::blit_over(pm, &ic, (cx - px / 2.0).round() as i32, (cy - px / 2.0).round() as i32, None);
     } else {
         Painter::pill(pm, cx - px / 2.0, cy - px / 2.0, px, px, px * 0.3, tint(&e.name));
         let letter: String = e.name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
@@ -1183,6 +1287,20 @@ pub fn app_icon(p: &mut Painter, icons: &mut crate::icons::Icons, pm: &mut Pixma
         p.text(pm, &letter, cx - lw / 2.0, cy, px * 0.45, c(29, 26, 46, 255), false);
     }
     let _ = s;
+}
+
+/// the light under the chosen row of a list in the box (x, y, w, h): its rows `step` apart, itself
+/// `row` high; gliding from one to the next, cut to the list's room
+#[allow(clippy::too_many_arguments)]
+pub fn chosen_in(pm: &mut PixmapMut, (x, y, w, h): (f32, f32, f32, f32), step: f32, row: f32, r: f32, sel: usize, top_f: f32, col: tiny_skia::Color) {
+    let (at, a) = crate::rowsway::light(sel as f32 * step);
+    let ry = at - top_f.max(0.0) * step;
+    let col = { let mut c = col; c.set_alpha(c.alpha() * a.clamp(0.0, 1.0)); c };
+    if ry + row <= 0.0 || ry >= h { return; }
+    if ry >= 0.0 && ry + row <= h { Painter::pill(pm, x, y + ry, w, row, r, col); return; }
+    let Some(mut l) = tiny_skia::Pixmap::new(w.ceil().max(1.0) as u32, h.ceil().max(1.0) as u32) else { return };
+    Painter::pill(&mut l.as_mut(), 0.0, ry, w, row, r, col);
+    crate::draw::blit_over(pm, &l, x.round() as i32, y.round() as i32, None);
 }
 
 /// the launcher; returns each thing's box (logical) and what it is (a result's place, or a favourite: FAV_BASE + its app)
@@ -1214,7 +1332,9 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
     let (fx, fy, fw) = (lpad() * s, dy + lpad() * s, wf - 2.0 * lpad() * s);
     Painter::pill(&mut pm, fx, fy, fw, LFIELD * s, 12.0 * s, hi);
     let mid = fy + LFIELD * s / 2.0;
-    crate::cc::glyph_f(p, &mut pm, "search", fx + 26.0 * s, mid, 20.0, p.colors.accent, s, false);
+    // (in the menu's own measure: given in pixels it was scaled twice, and on a screen at 200 % it
+    // lay past the field)
+    crate::cc::glyph_f(p, &mut pm, "search", fx / s + 26.0, mid / s, 20.0, p.colors.accent, s, false);
     let tx = fx + 46.0 * s;
     let tid = crate::draw::mid("typed-launcher", 0);
     // (longer than the field: its end, after "…", so what's typed and the caret stay in it; it ran
@@ -1254,7 +1374,7 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
                 let (v0, v1) = (ty.max(0.0), (ty + 84.0).min(room));
                 if v1 > v0 + 4.0 { hits.push((fb.0 + tx + lpad(), fb.1 + v0 + lpad() + LFIELD + LGAP, cw - 4.0, v1 - v0, FAV_BASE + ai)); }
             }
-            pm.draw_pixmap(bx.round() as i32, by.round() as i32, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            crate::draw::blit_over(&mut pm, &layer, bx.round() as i32, by.round() as i32, None);
         }
         let line = p.colors.hair;
         let (lx, ly, lw, lh) = match v.lay.place.as_str() {
@@ -1293,7 +1413,11 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
     let frac = v.top_f.max(0.0) - top_i as f32;
     let Some(mut layer) = tiny_skia::Pixmap::new(aw.ceil().max(1.0) as u32, ah.ceil().max(1.0) as u32) else { return hits };
     let mut lm = layer.as_mut();
-    if v.lay.grid && v.query.trim().is_empty() {
+    // (what's in it, row by row: they go their ways when you type, rowsway.rs)
+    let mut items: Vec<crate::rowsway::Item> = Vec::new();
+    let as_grid = v.lay.grid && v.query.trim().is_empty();
+    let kind = if as_grid { "tile" } else { "row" };
+    if as_grid {
         let cols = v.lay.cols;
         let cw = aw / cols as f32;
         for (k, &i) in v.results.iter().enumerate().skip(top_i * cols) {
@@ -1302,6 +1426,7 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
             if y > ah { break; }
             if y + 88.0 * s < 0.0 { continue; }
             let tw = cw - 4.0 * s;
+            items.push(crate::rowsway::Item { key: crate::rowsway::entry(kind, &v.apps[i]), x, y, w: tw, h: 88.0 * s });
             if v.hover == Some(k) { Painter::pill(&mut lm, x, y, tw, 88.0 * s, 12.0 * s, hi); }
             else if v.keyed && v.sel == k { Painter::pill(&mut lm, x, y, tw, 88.0 * s, 12.0 * s, sel_col); }
             let e = &v.apps[i];
@@ -1319,8 +1444,8 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
             let e = &v.apps[i];
             let ry = (k as f32 - top_i as f32 - frac) * LROW * s;
             if ry > ah { break; }
-            if k == v.sel { Painter::pill(&mut lm, 0.0, ry, aw, LROW * s, 14.0 * s, sel_col); }
-            else if v.hover == Some(k) { Painter::pill(&mut lm, 0.0, ry, aw, LROW * s, 14.0 * s, hi); }
+            items.push(crate::rowsway::Item { key: crate::rowsway::entry(kind, e), x: 0.0, y: ry, w: aw, h: LROW * s });
+            if v.hover == Some(k) && k != v.sel { Painter::pill(&mut lm, 0.0, ry, aw, LROW * s, 14.0 * s, hi); }
             let rm = ry + LROW * s / 2.0;
             Painter::pill(&mut lm, 8.0 * s, rm - 18.0 * s, 36.0 * s, 36.0 * s, 10.0 * s, control);
             app_icon(p, icons, &mut lm, e, 26.0 * s, rm, if e.glyph.is_some() { 26.0 * s } else { 24.0 * s }, s);
@@ -1337,9 +1462,14 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
             let (vy0, vy1) = (ry.max(0.0), (ry + LROW * s).min(ah));
             if vy1 > vy0 + 4.0 * s { hits.push((ax / s, (ay + vy0 - dy) / s, aw / s, (vy1 - vy0) / s, k)); }
         }
-        if v.results.is_empty() { p.text(&mut lm, "Nothing matches that", 14.0 * s, 26.0 * s, 13.5 * s, dim, false); }
+        if v.results.is_empty() {
+            items.push(crate::rowsway::Item { key: 1, x: 0.0, y: 0.0, w: aw, h: LROW * s });
+            p.text(&mut lm, "Nothing matches that", 14.0 * s, 26.0 * s, 13.5 * s, dim, false);
+        }
     }
-    pm.draw_pixmap(ax.round() as i32, ay.round() as i32, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+    if !as_grid && !v.results.is_empty() { chosen_in(&mut pm, (ax, ay, aw, ah), LROW * s, LROW * s, 14.0 * s, v.sel, v.top_f, sel_col); }
+    crate::rowsway::lay(&mut layer, &items, v.results.iter().filter_map(|i| v.apps.get(*i)).map(|e| crate::rowsway::entry(kind, e)));
+    crate::draw::blit_over(&mut pm, &layer, ax.round() as i32, ay.round() as i32, None);
 
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
@@ -1362,6 +1492,10 @@ mod calc_test {
         assert_eq!(calc("1/3").as_deref(), Some("0.333333333333"));
         assert_eq!(calc("0.000001/4").as_deref(), Some("2.5e-7"));
         assert_eq!(calc("1,5*2").as_deref(), Some("3"));
+        for (q, en, is) in [("1,500*2", true, "1500*2"), ("1,500*2", false, "1.500*2"), ("0,500", true, "0.500"), ("1,234,567+1", false, "1234567+1"), ("1.234.567", true, "1234567"),
+            ("1,234.5", false, "1234.5"), ("1.234,5", true, "1234.5"), ("12,34", true, "12.34"), ("1500", true, "1500"), ("1.500", true, "1.500"), ("2.5*(1,000-3)", true, "2.5*(1000-3)")] {
+            assert_eq!(super::plain_numbers(q, en), is, "{q}");
+        }
         assert_eq!(calc("10^300").as_deref(), Some("1e300"));
         assert_eq!(calc("1/0"), None);
         assert_eq!(calc("5-"), None);

@@ -186,6 +186,7 @@ pub const W_STYLE: i32 = 102;
 pub const W_MOVE: i32 = 20;
 pub const W_ADD: i32 = 21;
 pub const W_REMOVE: i32 = 22;
+pub const W_BACK: i32 = 23;
 /// a look in the list: W_LOOK and its place in the kind's list
 pub const W_LOOK: i32 = 200;
 
@@ -201,6 +202,8 @@ pub const A_END: i32 = 34;
 pub const A_FAV: i32 = 35;
 pub const A_UNFAV: i32 = 36;
 pub const A_HIDE: i32 = 37;
+/// another icon for it (Settings → Apps & startup → App icons)
+pub const A_ICON: i32 = 39;
 /// the launcher's app menu: Uninstall, in a terminal that asks first (#55)
 pub const A_UNINSTALL: i32 = 38;
 pub const A_ACT: i32 = 300;
@@ -216,12 +219,15 @@ pub const I_EMPTY_YES: i32 = 46;
 pub const I_NEW_FOLDER: i32 = 47;
 pub const I_SORT: i32 = 48;
 pub const I_KEEP: i32 = 49;
+pub const I_CARPET: i32 = 50;
+pub const I_CARPET_FOLD: i32 = 51;
+pub const I_CARPET_NEXT: i32 = 52;
 
 /// a row's icon
 fn row_icon(id: i32) -> &'static str {
-    match id { NIGHT => "nightlight", AWAKE => "coffee", LOCK => "lock", RESTART | P_REBOOT => "restart_alt", P_SLEEP => "bedtime", P_LOGOUT => "logout", BOARD => "draw", P_OFF => "power_settings_new", 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
-        I_OPEN => "open_in_new", I_FOLDER => "folder_open", I_RENAME => "edit", I_COPY => "content_copy", I_TRASH | I_EMPTY | I_EMPTY_YES => "delete", I_NEW_FOLDER => "folder", I_SORT => "apps", I_KEEP => "close",
-        A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", A_END => "dangerous", A_FAV | A_UNFAV => "star", A_HIDE => "visibility_off", A_UNINSTALL => "delete", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
+    match id { NIGHT => "nightlight", AWAKE => "coffee", LOCK => "lock", RESTART | P_REBOOT => "restart_alt", P_SLEEP => "bedtime", P_LOGOUT => "logout", BOARD => "draw", P_OFF => "power_settings_new", 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_BACK => "layers", W_REMOVE => "delete",
+        I_OPEN => "open_in_new", I_FOLDER => "folder_open", I_RENAME => "edit", I_COPY => "content_copy", I_TRASH | I_EMPTY | I_EMPTY_YES => "delete", I_NEW_FOLDER => "folder", I_SORT => "apps", I_CARPET => "texture", I_CARPET_FOLD => "layers", I_CARPET_NEXT => "palette", I_KEEP => "close",
+        A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", A_END => "dangerous", A_FAV | A_UNFAV => "star", A_HIDE => "visibility_off", A_ICON => "palette", A_UNINSTALL => "delete", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
 }
 /// a row's height: the widget's name stands taller, a small heading lower, the look's box with room under it
 fn row_h(e: &Entry) -> f32 {

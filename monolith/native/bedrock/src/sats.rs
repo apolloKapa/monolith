@@ -136,6 +136,7 @@ impl<B: Backend> AnvilState<B> {
         self.wm.close_ms = ms;
         w.set_border(0, self.wm.inactive_color);
         w.set_radius(0.0);
+        w.set_opacity(1.0);
         if let Some(at) = at {
             let mut g = x.geometry();
             g.loc = at;

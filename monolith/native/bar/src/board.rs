@@ -678,7 +678,7 @@ impl Board {
         let armed = sk.clear_armed.is_some_and(|t| t.elapsed().as_millis() < 2500);
         items.extend([None, Some((Hit::Undo, "undo", "Undo", "Ctrl+Z", sk.can_undo())), Some((Hit::Redo, "redo", "Redo", "Ctrl+Shift+Z", sk.can_redo())), None,
             Some((Hit::Look, "wallpaper", "Background and grid", "B", true)), Some((Hit::Paste, "content_paste", "Paste", "Ctrl+V", true)),
-            Some((Hit::Clear, "delete", if armed { "Again to clear it all" } else { "Clear" }, "", has)), None,
+            Some((Hit::Clear, "delete", if armed { "Again to clear it all" } else { crate::i18n::clear() }, "", has)), None,
             Some((Hit::Copy, "content_copy", "Copy as a picture", "Ctrl+C", has)), Some((Hit::Save, "save", if self.glass() { "Save with what's under it" } else { "Save" }, "Ctrl+S", has || self.glass())),
             Some((Hit::Close, "close", "Close", "Esc", true))]);
         let (n, gaps) = (items.iter().flatten().count() as f32, items.iter().filter(|i| i.is_none()).count() as f32);

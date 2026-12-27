@@ -99,15 +99,70 @@ fn tune(src: &Map<String, Value>, a: Adjust) -> Map<String, Value> {
     src.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.clone(), |s| Value::String(tune_colour(s, a))))).collect()
 }
 
-/// Look.flip: light for dark and the other way, colourful ones kept readable
+/// one colour light for dark and the other way, hue and saturation kept: turned twice it's itself
+/// (an edit of yours is kept this way, and shown as you picked it (#570))
+fn inverse(c: C) -> C { let (h, s, l) = c.hsl(); C::hsla(h.max(0.0), s, 1.0 - l, c.a) }
+
+/// contrast (WCAG 2) between two colours
+fn contrast(a: C, b: C) -> f64 {
+    let l = |c: C| crate::finish::rel_lum(c.r as f32, c.g as f32, c.b as f32);
+    crate::finish::contrast(l(a), l(b)) as f64
+}
+
+/// the least contrast of a theme's small words with its page
+const SMALL: f64 = 3.5;
+
+/// `c` made lighter or darker, away from `bg`, until it reads on it (`min`:1)
+fn reads(c: C, bg: C, min: f64) -> C {
+    let (h, s, l) = c.hsl();
+    let up = bg.lum() < 0.5;
+    (0..=50).map(|i| C::hsla(h.max(0.0), s, if up { l + (1.0 - l) * i as f64 / 50.0 } else { l * (1.0 - i as f64 / 50.0) }, c.a)).find(|x| contrast(*x, bg) >= min).unwrap_or(if up { C { r: 1.0, g: 1.0, b: 1.0, a: c.a } } else { C { r: 0.0, g: 0.0, b: 0.0, a: c.a } })
+}
+
+/// a theme's colours turned round, light for dark and the other way (Look.flip). The backgrounds and
+/// greys keep how much colour they have, not their saturation (a page's faint cream was turned into
+/// strong olive, a dark theme's hint of red into pink), and are bent so the page comes out properly
+/// dark or light instead of half way; the accents keep their colour and are made to read on it.
 fn flip(src: &Map<String, Value>) -> Map<String, Value> {
+    const GREYS: [&str; 12] = ["base", "mantle", "crust", "surface0", "surface1", "surface2", "overlay0", "overlay1", "overlay2", "text", "subtext0", "subtext1"];
+    let get = |k: &str| src.get(k).and_then(C::of);
+    let base = get("base");
+    // (how the lightness is bent: the page at 0.07 from white, or 0.12 from black at most)
+    let (dark, bend) = base.map_or((true, 1.0), |b| {
+        let l = b.hsl().2;
+        let (dark, l, want) = if b.lum() < 0.5 { (true, l, 0.07f64) } else { (false, 1.0 - l, 0.12) };
+        (dark, if l > want && l < 0.95 { want.ln() / l.ln() } else { 1.0 })
+    });
+    let grey = |c: C| {
+        let (h, _, l) = c.hsl();
+        let chroma = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+        let l = if dark { 1.0 - l.powf(bend) } else { (1.0 - l).powf(bend) };
+        let room = 1.0 - (2.0 * l - 1.0).abs();
+        C::hsla(h.max(0.0), if room > 1e-6 { (chroma / room).min(0.75) } else { 0.0 }, l, c.a)
+    };
+    // (what words and accents are on: the page and the cards; the one harder to read on)
+    let page = base.map(grey);
+    let card = get("surface1").map(grey).or(page);
+    let on = |c: C, min: f64| { let c = page.map_or(c, |b| reads(c, b, min)); card.map_or(c, |b| reads(c, b, min)) };
     src.iter().map(|(k, v)| {
         let Some(c) = C::of(v) else { return (k.clone(), v.clone()) };
-        let (h, s, l0) = c.hsl();
-        let mut l = 1.0 - l0;
-        if s > 0.15 { l = l.clamp(0.3, 0.72); }
-        (k.clone(), Value::String(C::hsla(h.max(0.0), s, l, c.a).qt_string()))
+        let c = match k.as_str() {
+            "text" => on(grey(c), 7.0),
+            "subtext0" | "subtext1" => on(grey(c), 4.5),
+            k if GREYS.contains(&k) => grey(c),
+            // (an accent stays the colour it is, only as much lighter or darker as it takes to read:
+            // turned round, a lavender was a harsh navy; a black or a grey one is turned)
+            _ => on(if c.hsl().1 > 0.15 { c } else { grey(c) }, 3.2),
+        };
+        (k.clone(), Value::String(c.qt_string()))
     }).collect()
+}
+
+/// a theme's colours with your changes, turned round: the changes as you picked them
+fn turned(base: &Map<String, Value>, adjust: &Value, overrides: &Map<String, Value>) -> Map<String, Value> {
+    let mut m = flip(&tune(base, Adjust::of(adjust)));
+    for (k, x) in overrides { m.insert(k.clone(), x.as_str().map_or(x.clone(), |s| Value::String(flip_one(s)))); }
+    m
 }
 
 /// the shell's folder (styles.js, themes/, scripts/)
@@ -125,7 +180,16 @@ pub fn styles(dir: &Path) -> Vec<Value> {
     // (`var list = [ … ];`: the comments above it have brackets of their own)
     let Some(start) = t.find("var list") else { return Vec::new() };
     let (Some(i), Some(j)) = (t[start..].find('[').map(|i| i + start), t.rfind(']')) else { return Vec::new() };
-    serde_json::from_str::<Value>(&t[i..=j]).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default()
+    // (a file cut short: its last ] can come before the list's [)
+    t.get(i..=j).and_then(|l| serde_json::from_str::<Value>(l).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default()
+}
+
+/// a style that comes in several sets of colours (Cyberpunk: theme.cyber.colours) with the one
+/// picked in `theme` as its own
+pub fn schemed(mut style: Value, theme: &Value) -> Value {
+    let set = theme["cyber"]["colours"].as_str().and_then(|k| style["schemes"].as_array()?.iter().find(|s| s["id"] == k)).map(|s| s["colors"].clone());
+    if let Some(c) = set { style["colors"] = c; }
+    style
 }
 
 /// what the shell's palette is made from, and what came of it
@@ -188,7 +252,7 @@ pub fn editing(v: &Value, dir: &Path) -> Option<(String, Map<String, Value>, Map
     let theme = &v["theme"];
     let list = styles(dir);
     let sid = theme["style"].as_str().unwrap_or("material");
-    let style = list.iter().find(|s| s["id"].as_str() == Some(sid)).cloned().unwrap_or(Value::Null);
+    let style = schemed(list.iter().find(|s| s["id"].as_str() == Some(sid)).cloned().unwrap_or(Value::Null), theme);
     let style_id = style["id"].as_str().unwrap_or("material").to_string();
     let picked = picked_of(theme);
     let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { "wallpaper".into() };
@@ -205,10 +269,10 @@ pub fn editing(v: &Value, dir: &Path) -> Option<(String, Map<String, Value>, Map
     let base: Map<String, Value> = match name.as_str() { "style" => style["colors"].as_object().cloned()?, _ => read_json(dir.join(format!("themes/{name}.json")))["colors"].as_object().cloned()? };
     let key = if name == "style" { format!("style:{style_id}") } else { name.clone() };
     let overrides = theme["overrides"][&key].as_object().cloned().unwrap_or_default();
-    let raw = edited(&base, &theme["adjust"][&key], &overrides);
     // (turned round for dark or light: shown as they are on screen, a white picked there is white.
     // The colours from before the turn were shown, and a white came out black (#570))
-    if theme["paletteFlip"].as_str() == Some(name.as_str()) { return Some((key, flip(&base), flip(&raw))); }
+    if theme["paletteFlip"].as_str() == Some(name.as_str()) { return Some((key.clone(), flip(&base), turned(&base, &theme["adjust"][&key], &overrides))); }
+    let raw = edited(&base, &theme["adjust"][&key], &overrides);
     Some((key, base, raw))
 }
 
@@ -222,9 +286,7 @@ pub fn editing_flipped(v: &Value) -> bool {
 }
 /// one colour turned round as the theme is (#aarrggbb or #rrggbb)
 pub fn flip_one(hex: &str) -> String {
-    let mut m = Map::new();
-    m.insert("c".into(), Value::String(hex.to_string()));
-    flip(&m).get("c").and_then(|x| x.as_str()).map(String::from).unwrap_or_else(|| hex.to_string())
+    C::parse(hex).map_or_else(|| hex.to_string(), |c| inverse(c).qt_string())
 }
 
 /// the shell's palette from the settings (Look + Theme + AppColours.shellPalette)
@@ -232,7 +294,7 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let theme = &v["theme"];
     let list = styles(dir);
     let sid = theme["style"].as_str().unwrap_or("material");
-    let style = list.iter().find(|s| s["id"].as_str() == Some(sid)).or_else(|| list.iter().find(|s| s["id"] == "material")).or(list.first()).cloned().unwrap_or(Value::Null);
+    let style = schemed(list.iter().find(|s| s["id"].as_str() == Some(sid)).or_else(|| list.iter().find(|s| s["id"] == "material")).or(list.first()).cloned().unwrap_or(Value::Null), theme);
     let style_id = style["id"].as_str().unwrap_or("material").to_string();
     let picked = picked_of(theme);
     let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { "wallpaper".into() };
@@ -245,7 +307,7 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let lum_base = |m: &Map<String, Value>| C::of(m.get("base").unwrap_or(&Value::Null)).unwrap_or(C { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }).lum();
     let native_mode = raw.as_ref().map(|m| if lum_base(m) < 0.5 { "dark" } else { "light" }).unwrap_or("");
     let flipped = raw.is_some() && theme["paletteFlip"].as_str() == Some(name.as_str());
-    let colors: Option<Map<String, Value>> = raw.as_ref().map(|m| if flipped { flip(m) } else { m.clone() });
+    let colors: Option<Map<String, Value>> = raw.as_ref().map(|m| if flipped { turned(base.as_ref().unwrap_or(m), &theme["adjust"][&edit_key], &overrides) } else { m.clone() });
     let from_file = name != "style" && name != "wallpaper";
     // (the edits on the apps' own set too, where a theme has one: Twilight's apps kept their
     // colours whatever was changed under Other apps (#571))
@@ -283,7 +345,9 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let solid = theme["a11y"]["solid"].as_bool() == Some(true);
     let transparent = liquid || (theme["transparency"].as_bool() != Some(false) && !solid);
     let panel_opacity = if transparent { theme["panelOpacity"].as_f64().unwrap_or(1.0) } else { 1.0 };
-    let see = (if liquid { 0.08 } else if style["opaque"].as_bool() == Some(false) && !solid { 0.74 } else { 1.0 }) * panel_opacity;
+    // (Frutiger and Aqua Aero's glass: as see-through as their small words stay readable over a black
+    // wallpaper, 4.5:1. At 0.74 it went to 3:1, and the notifications were a murky grey there)
+    let see = (if liquid { 0.08 } else if style["opaque"].as_bool() == Some(false) && !solid { 0.85 } else { 1.0 }) * panel_opacity;
     let named = colors.is_some();
     let card = (if oled { hx("#000000") } else { m("surface_container_low", base_c.mix(s0, 0.55)) }).alpha(see);
     let container = (if oled { hx("#0d0d0d") } else { m("surface_container", if named { c("mantle", s0) } else { s0 }) }).alpha(if liquid { 0.14 } else { 1.0 });
@@ -294,13 +358,19 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let hairline = m("outline_variant", if dark { hx("#ffffff") } else { hx("#000000") }).alpha(if roles.contains_key("outline_variant") { 0.55 } else { 0.08 });
     let text = m("on_surface", c("text", hx("#e3e2e9")));
     let subtext = m("on_surface_variant", c("subtext0", hx("#a9aab4")));
+    // (a few themes' small words are their editors' comment grey, 2:1 on the page: lifted until they
+    // can be read. One you picked yourself stays)
+    let subtext = if colors.is_some() && !overrides.contains_key("subtext0") { reads(subtext, base_c, SMALL) } else { subtext };
     let accent = m("primary", c("mauve", hx("#b6c4ff")));
     // (a style may name the ink on its accent itself: Frutiger Aero's dark ink on its glossy blue)
-    let on_accent = m("on_primary", C::of(&style["onAccent"]).unwrap_or(if accent.lum() > 0.5 { accent.mix(hx("#000000"), 0.78) } else { hx("#ffffff") }));
+    // (turned round, the accent is another: the ink that reads best on it; and the two fills are made
+    // from the turned colours, not the bright ones meant for the style's own words)
+    let own = |k: &str| if flipped { None } else { C::of(&style[k]) };
+    let on_accent = m("on_primary", own("onAccent").unwrap_or(if flipped { let dark = accent.mix(hx("#000000"), 0.85); if contrast(dark, accent) > contrast(hx("#ffffff"), accent) { dark } else { hx("#ffffff") } } else if accent.lum() > 0.5 { accent.mix(hx("#000000"), 0.78) } else { hx("#ffffff") }));
     // (a style may name these two itself: Frutiger Aero's are a full, glossy blue, not a pale mix)
-    let accent_container = m("primary_container", C::of(&style["accentContainer"]).unwrap_or(s1.mix(accent, 0.35)));
+    let accent_container = m("primary_container", own("accentContainer").unwrap_or(s1.mix(accent, 0.35)));
     let on_accent_container = m("on_primary_container", text);
-    let selected = m("secondary_container", C::of(&style["selected"]).unwrap_or(s1.mix(accent, 0.22)));
+    let selected = m("secondary_container", own("selected").unwrap_or(s1.mix(accent, 0.22)));
     let danger = m("error", c("red", hx("#ffb4ab")));
     let fills = json!({ "frame": frame.hex(), "card": card.hex(), "container": container.hex(), "containerHigh": container_high.hex(),
         "control": control.hex(), "selected": selected.hex(), "accentContainer": accent_container.hex(), "see": see,
@@ -360,7 +430,7 @@ pub fn palette_mode(v: &Value) -> Option<(String, String)> {
     let theme = &v["theme"];
     let list = styles(&dir);
     let sid = theme["style"].as_str().unwrap_or("material");
-    let style = list.iter().find(|s| s["id"].as_str() == Some(sid)).or_else(|| list.iter().find(|s| s["id"] == "material")).cloned().unwrap_or(Value::Null);
+    let style = schemed(list.iter().find(|s| s["id"].as_str() == Some(sid)).or_else(|| list.iter().find(|s| s["id"] == "material")).cloned().unwrap_or(Value::Null), theme);
     let picked = picked_of(theme);
     if picked == "wallpaper" { return None; }
     let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { return None };
@@ -465,7 +535,7 @@ fn warm(path: String, mode: String) {
 /// the files played as videos (their colours: a picture from them)
 pub fn is_video(path: &str) -> bool {
     let p = path.to_lowercase();
-    [".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi", ".ogv", ".wmv", ".flv"].iter().any(|e| p.ends_with(e))
+    crate::wall::is_scene(&p) || [".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi", ".ogv", ".wmv", ".flv"].iter().any(|e| p.ends_with(e))
 }
 
 /// the wallpaper's colours into `out` (matugen's JSON: colors.<role>.{dark,light,default}.color).
@@ -529,9 +599,9 @@ fn matugen_to(path: &str, mode: &str, out: &str) -> bool {
 
 /// a small picture (`out`, PNG) from a video or picture: for a video a frame that shows it
 fn frame(src: &str, out: &str, small: bool) -> bool {
-    let vf = if small { "thumbnail=30,scale=96:-2" } else { "thumbnail=30" };
+    let vf = if small { "select='not(mod(n\\,5))',scale=96:-2,thumbnail=6" } else { crate::wall::BEST_OF_FIRST };
     let vf = if is_video(src) { vf } else if small { "scale=96:-2" } else { "null" };
-    Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-i", src, "-vf", vf, "-frames:v", "1", out]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) && std::fs::metadata(out).is_ok_and(|m| m.len() > 0)
+    Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-threads", "2", "-i", src, "-filter_threads", "2", "-vf", vf, "-frames:v", "1", out]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) && std::fs::metadata(out).is_ok_and(|m| m.len() > 0)
 }
 
 /// matugen 2's JSON (colors.dark.<role>, colors.light.<role>) as the newer one
@@ -827,6 +897,43 @@ mod own_colours {
         assert!((c.a - 128.0 / 255.0).abs() < 0.001 && c.r > 0.99 && c.g < 0.31 && c.b < 0.31);
         assert_eq!(tune_colour("#ff0000", Adjust { light: 50.0, ..Default::default() }), "#ff4d4d");
     }
+    /// every colour theme and style, as it is and turned round: its words and accents read on its page
+    /// and its cards; a pale page's dark twin is near black, not olive or pink
+    #[test]
+    fn every_theme_reads_in_dark_and_light() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shell");
+        let mut all: Vec<(String, Map<String, Value>)> = Vec::new();
+        for f in std::fs::read_dir(dir.join("themes")).unwrap().flatten() { if let Some(c) = read_json(f.path())["colors"].as_object() { all.push((f.file_name().to_string_lossy().into(), c.clone())); } }
+        for s in styles(&dir) {
+            if let Some(c) = s["colors"].as_object() { all.push((s["id"].to_string(), c.clone())); }
+            for k in s["schemes"].as_array().into_iter().flatten() { if let Some(c) = k["colors"].as_object() { all.push((format!("{}:{}", s["id"], k["id"]), c.clone())); } }
+        }
+        assert!(all.len() > 130, "{}", all.len());
+        let mut bad = Vec::new();
+        for (name, c) in &all { for turn in [false, true] {
+            let m = if turn { flip(c) } else { c.clone() };
+            let g = |k: &str| C::of(&m[k]).unwrap();
+            let l = g("base").lum();
+            if turn && !(l < 0.2 || l > 0.82) { bad.push(format!("{name} turned: page {l:.2}")); }
+            if turn && (l < 0.5) == (C::of(&c["base"]).unwrap().lum() < 0.5) { bad.push(format!("{name}: not turned")); }
+            for (k, on, min) in [("text", "base", 4.5), ("text", "surface1", 4.0), ("subtext0", "base", SMALL), ("mauve", "base", if turn { 2.9 } else { 1.5 })] {
+                if m.get(k).is_none() { continue; }
+                // (as compute lifts them)
+                let r = contrast(if k == "subtext0" { reads(g(k), g(on), SMALL) } else { g(k) }, g(on));
+                if r < min { bad.push(format!("{name}{}: {k} on {on} {r:.1}", if turn { " turned" } else { "" })); }
+            }
+        } }
+        assert!(bad.is_empty(), "{}\n{}", bad.len(), bad.join("\n"));
+    }
+    #[test]
+    fn a_colour_you_pick_shows_as_picked_turned_round() {
+        let base = json!({"base": "#1e1e2e", "text": "#cdd6f4"}).as_object().unwrap().clone();
+        for pick in ["#ffffff", "#ff0000", "#123456", "#80ffeedd"] {
+            let m = turned(&base, &Value::Null, &[("base".to_string(), Value::String(flip_one(pick)))].into_iter().collect());
+            let (a, b) = (C::of(&m["base"]).unwrap(), C::parse(pick).unwrap());
+            assert!((a.r - b.r).abs() < 0.02 && (a.g - b.g).abs() < 0.02 && (a.b - b.b).abs() < 0.02, "{pick}: {}", m["base"]);
+        }
+    }
     #[test]
     fn letters_that_are_no_digits_are_no_colour() {
         // (three bytes, one letter: cut by bytes it stopped the shell)
@@ -864,8 +971,8 @@ pub fn login_layout(v: &Value, mut login: Vec<String>) -> Vec<String> {
     let w = |k: &str, d: &str| v["login"][k].as_str().filter(|x| !x.is_empty()).unwrap_or(d).to_string();
     let b = |k: &str| v["login"][k].as_bool() != Some(false);
     login.extend([
-        format!("blur={}", w("blur", "strong")), format!("layout={}", w("layout", "center")), format!("clock={}", w("clock", "big")), format!("shape={}", w("shape", "pill")),
-        format!("date={}", b("date")), format!("showface={}", b("face")), format!("power={}", b("power")), format!("session={}", b("session")),
+        format!("blur={}", w("blur", "strong")), format!("layout={}", w("layout", "center")), format!("design={}", w("design", "plain")), format!("version={}", crate::pages::version()), format!("clock={}", w("clock", "big")), format!("shape={}", w("shape", "pill")),
+        format!("date={}", b("date")), format!("showface={}", b("face")), format!("power={}", b("power")), format!("session={}", b("session")), format!("sessionname={}", b("sessionName")),
         format!("dim={}", v["login"]["dim"].as_f64().unwrap_or(50.0).clamp(0.0, 100.0).round() as i64),
     ]);
     login.push(format!("autoenter={}", v["login"]["autoenter"].as_bool() == Some(true)));

@@ -98,6 +98,10 @@ pub struct Shortcuts {
     started: bool,
     sessions: Vec<Session>,
     known: Known,
+    /// apps whose keys couldn't be kept yet: with the next that can
+    unkept: std::collections::BTreeSet<String>,
+    /// what to say on screen: they couldn't be kept
+    wrong: Option<String>,
     asks: VecDeque<Ask>,
     held: Vec<Held>,
 }
@@ -119,22 +123,20 @@ struct Kept {
 }
 
 impl Known {
-    fn load(p: &Path) -> Known {
-        let Ok(t) = std::fs::read_to_string(p) else { return Known::default() };
-        toml::from_str(&t).unwrap_or_else(|e| {
-            tracing::warn!("{}: {e}", p.display());
-            Known::default()
-        })
+    /// Err: it's there but can't be read, or has a mistake in it (it's never written over then: one
+    /// typo, and the next "yes" kept that app alone (#1284))
+    fn load(p: &Path) -> Result<Known, String> {
+        match std::fs::read_to_string(p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Known::default()),
+            Err(e) => Err(format!("{}: {e}", p.display())),
+            Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", p.display())),
+        }
     }
 
     fn save(&self, p: &Path) -> Result<(), String> {
         let head = "# The keys apps may use while another window has the keyboard, as you allowed them.\n# Take an app's table out (or `bedrock msg forget-app-shortcuts APP`) and it has to ask again.\n\n";
         let t = toml::to_string(self).map_err(|e| e.to_string())?;
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let tmp = p.with_extension("toml.new");
-        std::fs::write(&tmp, format!("{head}{t}")).and_then(|_| std::fs::rename(&tmp, p)).map_err(|e| e.to_string())
+        crate::config::swap_in(p, &format!("{head}{t}")).map_err(|e| e.to_string())
     }
 }
 
@@ -150,7 +152,9 @@ fn read_keys(s: &str) -> Option<Combo> {
     if s.is_empty() || s.iter().any(|p| p.is_empty()) {
         return None;
     }
-    Combo::parse(&s.join("+"))
+    // (only one that can be written down and read back as the same: the wheel and a mouse's buttons
+    // are keys to Bedrock's own shortcuts alone, and were kept as "CTRL+" (#1283))
+    Combo::parse(&s.join("+")).filter(|c| Combo::parse(&write_keys(c)) == Some(*c))
 }
 
 /// the same, written down
@@ -287,16 +291,37 @@ impl Shortcuts {
 
     /// a "yes": the keys are the app's from now on, and kept
     fn allow(&mut self, a: Ask) {
-        let list: Vec<Short> = a.items.iter().map(|(s, _)| s.clone()).collect();
         if !a.app.is_empty() {
             let e = self.known.apps.entry(a.app.clone()).or_default();
-            for s in &list {
+            for (s, _) in &a.items {
                 e.insert(s.id.clone(), Kept { keys: s.keys.as_ref().map(write_keys).unwrap_or_default(), about: s.about.clone() });
             }
-            if let Err(e) = self.known.save(&file()) {
+            if let Err(e) = self.keep(&a.app, &file()) {
                 tracing::warn!("global shortcuts: not kept: {e}");
+                self.wrong = Some(e);
             }
         }
+        self.give(a);
+    }
+
+    /// an app's keys written into the file as it is now, everything else in it as it is
+    fn keep(&mut self, app: &str, p: &Path) -> Result<(), String> {
+        self.unkept.insert(app.to_string());
+        let mut now = Known::load(p)?;
+        for a in &self.unkept {
+            if let Some(l) = self.known.apps.get(a) {
+                now.apps.insert(a.clone(), l.clone());
+            }
+        }
+        now.save(p)?;
+        self.known = now;
+        self.unkept.clear();
+        Ok(())
+    }
+
+    /// its keys are the app's in this session
+    fn give(&mut self, a: Ask) {
+        let list: Vec<Short> = a.items.iter().map(|(s, _)| s.clone()).collect();
         let told = Self::told(&list);
         self.let_go(0, |h| h.session == a.session);
         if let Some(s) = self.sessions.iter_mut().find(|s| s.path == a.session) {
@@ -318,6 +343,16 @@ impl Shortcuts {
         let a = self.asks.pop_front()?;
         a.wipe();
         Some(a)
+    }
+
+    /// nobody could be asked, or nobody answered: an app you allowed before has the keys that still
+    /// work, one that's new has none
+    fn unanswered(&mut self, a: Ask, code: u32) {
+        if a.call.is_some() && self.known.apps.get(&a.app).is_some_and(|k| a.items.iter().all(|(s, _)| k.contains_key(&s.id))) {
+            self.give(a);
+        } else {
+            self.refuse(a, code);
+        }
     }
 
     fn refuse(&mut self, a: Ask, code: u32) {
@@ -361,9 +396,10 @@ impl Shortcuts {
                 };
                 let app = s.app.clone();
                 let list = self.wanted(&app, wishes, own);
-                // (nothing new: what you said before counts, no question)
+                // (nothing new: what you said before counts, no question. Unless a key of its isn't
+                // free any more: yours or another app's now, it did nothing and nobody was told (#1282))
                 let known = self.known.apps.get(&app);
-                let new = list.iter().any(|(s, _)| known.is_none_or(|k| !k.contains_key(&s.id)));
+                let new = list.iter().any(|(s, why)| known.is_none_or(|k| !k.contains_key(&s.id)) || why.is_some());
                 let ask = Ask::new(session, Some(request), Some(call), app, list);
                 if new {
                     self.asks.push_back(ask);
@@ -407,15 +443,10 @@ impl Shortcuts {
             let about = if about.is_empty() { one_line(&w.id) } else { about };
             let mut s = Short { id: w.id, about, keys: None };
             let mut why = None;
-            match known.and_then(|k| k.get(&s.id)) {
-                Some(k) => s.keys = read_keys(&k.keys),
-                None => {
-                    if let Some(c) = read_keys(&w.keys) {
-                        match refused(&c, own, &taken, app, &s.id) {
-                            None => s.keys = Some(c),
-                            Some(no) => why = Some((say_keys(&c), no)),
-                        }
-                    }
+            if let Some(c) = read_keys(known.and_then(|k| k.get(&s.id)).map_or(&w.keys, |k| &k.keys)) {
+                match refused(&c, own, &taken, app, &s.id) {
+                    None => s.keys = Some(c),
+                    Some(no) => why = Some((say_keys(&c), no)),
                 }
             }
             if let Some(c) = s.keys {
@@ -429,17 +460,20 @@ impl Shortcuts {
 
 impl Ask {
     fn new(session: String, request: Option<String>, call: Option<Call>, app: String, items: Vec<(Short, Option<(String, No)>)>) -> Ask {
+        let (token, dir) = Self::place();
+        Ask { session, request, call, app, items, token, dir, since: Instant::now(), recording: None }
+    }
+
+    /// a word only its window knows, and the folder it reads
+    fn place() -> (String, PathBuf) {
         let token = format!("{:032x}", rand::random::<u128>());
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default().join(format!("bedrock-shortcuts-{}", &token[..12]));
-        Ask { session, request, call, app, items, token, dir, since: Instant::now(), recording: None }
+        (token, dir)
     }
 
     /// a key for one of them, if it can be had; else why not
     fn put(&mut self, i: usize, c: Combo, own: &[(Combo, String)], taken: &[(String, String, Combo)]) {
-        let mut others = taken.to_vec();
-        // (what this window has now, not what the app had before it)
-        others.retain(|(a, _, _)| *a != self.app);
-        others.extend(self.items.iter().filter_map(|(s, _)| Some((self.app.clone(), s.id.clone(), s.keys?))));
+        let others = self.others(taken);
         let Some(it) = self.items.get_mut(i) else { return };
         match refused(&c, own, &others, &self.app, &it.0.id) {
             None => {
@@ -448,6 +482,33 @@ impl Ask {
             }
             Some(no) => it.1 = Some((say_keys(&c), no)),
         }
+    }
+
+    /// the keys that aren't free for this window: everybody's, with its own as they are in it now, not
+    /// as the app had them before. The same app's other shortcuts, asked for elsewhere, keep theirs:
+    /// all of them were let go, and one key could be two of its shortcuts (#1229)
+    fn others(&self, taken: &[(String, String, Combo)]) -> Vec<(String, String, Combo)> {
+        let mut o = taken.to_vec();
+        o.retain(|(a, i, _)| *a != self.app || !self.items.iter().any(|(s, _)| s.id == *i));
+        o.extend(self.items.iter().filter_map(|(s, _)| Some((self.app.clone(), s.id.clone(), s.keys?))));
+        o
+    }
+
+    /// keys that were free when this was asked and aren't any more (another app was allowed them, or
+    /// you took them for one of yours, while it waited): taken out, with why. True: there were some.
+    /// Both apps were told they had the key, and only one ever got it (#1228)
+    fn recheck(&mut self, own: &[(Combo, String)], taken: &[(String, String, Combo)]) -> bool {
+        let mut lost = false;
+        for i in 0..self.items.len() {
+            let others = self.others(taken);
+            let (s, why) = &mut self.items[i];
+            let Some(k) = s.keys else { continue };
+            if let Some(no) = refused(&k, own, &others, &self.app, &s.id) {
+                (s.keys, *why) = (None, Some((say_keys(&k), no)));
+                lost = true;
+            }
+        }
+        lost
     }
 
     /// the window's words, where the shell reads them (again after each change)
@@ -503,7 +564,10 @@ impl<B: Backend + 'static> AnvilState<B> {
         if std::mem::replace(&mut self.shortcuts.started, true) {
             return;
         }
-        self.shortcuts.known = Known::load(&file());
+        self.shortcuts.known = Known::load(&file()).unwrap_or_else(|e| {
+            tracing::warn!("global shortcuts: {e}: left as it is, apps ask again until it's corrected");
+            Known::default()
+        });
         let (tx, rx) = channel::channel();
         let took = self.handle.insert_source(rx, |e, _, state| {
             if let channel::Event::Msg(i) = e {
@@ -520,6 +584,9 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// each turn of the loop: the next question shown, one nobody answers given up, keys that
     /// aren't held any more (their keyboard unplugged, the screen locked) let go
     pub fn shortcuts_tick(&mut self) {
+        if let Some(e) = self.shortcuts.wrong.take() {
+            self.say_long("App shortcuts: only for now", &format!("They couldn't be saved. {e}"));
+        }
         if !self.shortcuts.held.is_empty() {
             let locked = self.is_locked();
             let now = Duration::from(self.clock.now()).as_millis() as u64;
@@ -529,17 +596,19 @@ impl<B: Backend + 'static> AnvilState<B> {
         if self.shortcuts.asks.is_empty() || self.is_locked() {
             return;
         }
+        let taken = self.shortcuts.taken();
         let Some(a) = self.shortcuts.asks.front_mut() else { return };
         if !a.dir.is_dir() {
-            // (its turn: the time starts now)
+            // (its turn: the time starts now, and the keys are looked at again)
             a.since = Instant::now();
+            a.recheck(&self.wm.binds, &taken);
             a.write();
             let (dir, app) = (a.dir.clone(), a.app.clone());
             if let Err(e) = show(&dir) {
                 // (no shell to ask with: no keys, rather than keys nobody agreed to)
                 tracing::warn!("global shortcuts: {app:?} couldn't be asked about, Monolith isn't there: {e}");
                 if let Some(a) = self.shortcuts.take() {
-                    self.shortcuts.refuse(a, 2);
+                    self.shortcuts.unanswered(a, 2);
                 }
             }
             return;
@@ -550,7 +619,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         }
         if a.since.elapsed() > WAIT {
             if let Some(a) = self.shortcuts.take() {
-                self.shortcuts.refuse(a, 1);
+                self.shortcuts.unanswered(a, 1);
             }
         }
     }
@@ -591,11 +660,15 @@ impl<B: Backend + 'static> AnvilState<B> {
                 let yes = req["allow"].as_bool() == Some(true);
                 let Some(mut a) = self.shortcuts.take() else { return Ok(Value::Null) };
                 if yes {
-                    // (your own keys may have changed while the window was open: they come first)
-                    for (s, _) in &mut a.items {
-                        if s.keys.is_some_and(|k| own.iter().any(|(o, _)| *o == k)) {
-                            s.keys = None;
-                        }
+                    // (keys taken by you or another app while the window was open: asked again, with
+                    // what became of them)
+                    if a.recheck(&own, &self.shortcuts.taken()) {
+                        a.wipe();
+                        (a.token, a.dir) = Ask::place();
+                        a.recording = None;
+                        self.shortcuts.asks.push_front(a);
+                        self.shortcuts_tick();
+                        return Ok(Value::Null);
                     }
                     self.shortcuts.allow(a);
                 } else {
@@ -611,9 +684,12 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// an app's keys taken back: it has none from now on, and has to ask again
     pub fn shortcuts_forget(&mut self, app: &str) -> Result<(), String> {
         let s = &mut self.shortcuts;
-        let had = s.known.apps.remove(app).is_some();
+        let mut now = Known::load(&file())?;
+        let had = now.apps.remove(app).is_some() | s.known.apps.contains_key(app);
         if had {
-            s.known.save(&file())?;
+            now.save(&file())?;
+            s.known.apps.remove(app);
+            s.unkept.remove(app);
         }
         let of: Vec<String> = s.sessions.iter().filter(|x| x.app == app).map(|x| x.path.clone()).collect();
         if !had && of.is_empty() {
@@ -661,7 +737,7 @@ mod tests {
             assert_eq!(write_keys(&c), kept);
             assert_eq!(read_keys(&write_keys(&c)), Some(c));
         }
-        for a in ["", "CTRL+", "CTRL++", "HYPER+a", "Press some keys", "CTRL+nokey"] {
+        for a in ["", "CTRL+", "CTRL++", "HYPER+a", "Press some keys", "CTRL+nokey", "CTRL+WheelUp", "LOGO+WheelScrollDown", "CTRL+MouseBack", "MouseForward"] {
             assert_eq!(read_keys(a), None, "{a}");
         }
     }
@@ -760,15 +836,88 @@ mod tests {
         s.asks[0].wipe();
     }
 
+    /// two apps that asked for the same free key: the second hears it's gone when its turn comes (#1228)
+    #[test]
+    fn a_key_two_apps_wait_for_goes_to_one() {
+        let mut s = Shortcuts::default();
+        let mut asks: Vec<Ask> = ["obs", "discord"].iter().map(|app| {
+            let list = s.wanted(app, vec![wish("rec", "CTRL+F7"), wish("mute", "")], &own());
+            assert_eq!(list[0].0.keys, read_keys("CTRL+F7"));
+            Ask::new(format!("/s/{app}"), None, None, app.to_string(), list)
+        }).collect();
+        assert!(!asks[0].recheck(&own(), &s.taken()));
+        s.sessions.push(Session { path: "/s/obs".into(), from: ":1.1".into(), app: "obs".into(), bound: true, list: asks[0].items.iter().map(|i| i.0.clone()).collect() });
+        assert!(asks[1].recheck(&own(), &s.taken()));
+        assert_eq!(asks[1].items[0].0.keys, None);
+        assert_eq!(asks[1].items[0].1.clone().map(|n| n.1), Some(No::App("obs".into())));
+        // (looked at once more: nothing new, so a yes goes through)
+        assert!(!asks[1].recheck(&own(), &s.taken()));
+        // (one of yours by now)
+        asks[1].items[0].0.keys = own()[0].0.into();
+        assert!(asks[1].recheck(&own(), &s.taken()));
+        assert_eq!(asks[1].items[0].1.clone().map(|n| n.1), Some(No::Own));
+    }
+
+    /// a key allowed before that's one of yours by now is asked about, not given (#1282)
+    #[test]
+    fn a_key_from_before_is_looked_at_again() {
+        let mut s = Shortcuts::default();
+        s.known.apps.entry("obs".into()).or_default().extend([("rec", "CTRL+F7"), ("mute", "CTRL+F8")].map(|(i, k)| (i.to_string(), Kept { keys: k.into(), about: String::new() })));
+        let l = s.wanted("obs", vec![wish("rec", ""), wish("mute", "")], &own());
+        assert!(l.iter().all(|x| x.0.keys.is_some() && x.1.is_none()));
+        let mine = vec![(Combo::parse("Ctrl+F7").unwrap(), "close".to_string())];
+        let l = s.wanted("obs", vec![wish("rec", ""), wish("mute", "")], &mine);
+        assert_eq!((l[0].0.keys, l[0].1.clone()), (None, Some(("Ctrl+F7".into(), No::Own))));
+        assert_eq!(l[1].0.keys, read_keys("CTRL+F8"));
+        // (nobody there to ask: the ones that work, and what was kept stays kept)
+        s.sessions.push(Session { path: "/s/1".into(), from: ":1.1".into(), app: "obs".into(), bound: false, list: vec![] });
+        s.give(Ask::new("/s/1".into(), None, None, "obs".into(), l));
+        assert!(s.sessions[0].bound && s.sessions[0].list[1].keys.is_some() && s.known.apps["obs"]["rec"].keys == "CTRL+F7");
+    }
+
+    /// the same app's other shortcut, in another window of it, keeps its key (#1229)
+    #[test]
+    fn a_key_isnt_taken_from_the_app_s_other_shortcut() {
+        let mut s = Shortcuts::default();
+        s.sessions.push(Session { path: "/s/1".into(), from: ":1.1".into(), app: "obs".into(), bound: true, list: vec![Short { id: "rec".into(), about: String::new(), keys: read_keys("CTRL+F7") }] });
+        let mut a = Ask::new("/s/2".into(), None, None, "obs".into(), s.wanted("obs", vec![wish("mute", "")], &own()));
+        let taken = s.taken();
+        a.put(0, read_keys("CTRL+F7").unwrap(), &own(), &taken);
+        assert_eq!((a.items[0].0.keys, a.items[0].1.clone().map(|n| n.1)), (None, Some(No::Twice)));
+        a.put(0, read_keys("CTRL+F8").unwrap(), &own(), &taken);
+        assert_eq!(a.items[0].0.keys, read_keys("CTRL+F8"));
+        // (its own from before is free for it again)
+        let mut b = Ask::new("/s/1".into(), None, None, "obs".into(), s.wanted("obs", vec![wish("rec", "CTRL+F9")], &own()));
+        b.put(0, read_keys("CTRL+F7").unwrap(), &own(), &taken);
+        assert_eq!(b.items[0].1.clone().map(|n| n.1), None);
+    }
+
     #[test]
     fn what_was_allowed_is_kept() {
         let p = std::env::temp_dir().join(format!("bedrock-short-kept-{}.toml", std::process::id()));
         let mut k = Known::default();
         k.apps.entry("com.discordapp.Discord".into()).or_default().insert("a.b \"c\"\n".into(), Kept { keys: "CTRL+F1".into(), about: "Mute".into() });
         k.save(&p).unwrap();
-        assert_eq!(Known::load(&p), k);
-        std::fs::write(&p, "not toml [").unwrap();
-        assert_eq!(Known::load(&p), Known::default());
+        assert_eq!(Known::load(&p), Ok(k.clone()));
+        // (a typo in it: what's allowed meanwhile is this session's, and goes in once it's corrected (#1284))
+        let good = std::fs::read_to_string(&p).unwrap();
+        let bad = format!("{good}\n[apps.");
+        std::fs::write(&p, &bad).unwrap();
+        assert!(Known::load(&p).is_err());
+        let mut s = Shortcuts::default();
+        let mut allow = |s: &mut Shortcuts, app: &str| {
+            s.known.apps.entry(app.into()).or_default().insert("rec".into(), Kept { keys: "CTRL+F9".into(), about: String::new() });
+            s.keep(app, &p)
+        };
+        assert!(allow(&mut s, "obs").is_err() && std::fs::read_to_string(&p).unwrap() == bad);
+        std::fs::write(&p, &good).unwrap();
+        allow(&mut s, "mpv").unwrap();
+        assert_eq!(Known::load(&p).unwrap().apps.keys().collect::<Vec<_>>(), ["com.discordapp.Discord", "mpv", "obs"]);
+        assert_eq!(Known::load(&p), Ok(s.known.clone()));
+        // (gone: begun anew)
+        std::fs::remove_file(&p).unwrap();
+        allow(&mut s, "mpv").unwrap();
+        assert_eq!(s.known.apps.len(), 1);
         let _ = std::fs::remove_file(&p);
     }
 }

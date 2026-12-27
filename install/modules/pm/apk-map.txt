@@ -111,6 +111,8 @@ sddm                      sddm
 qt6-declarative           qt6-qtdeclarative
 qt6-svg                   qt6-qtsvg
 weston                    weston
+weston-backend-drm        weston-backend-drm
+weston-shell-kiosk        weston-shell-kiosk
 xorg-server               xorg-server
 gdm                       gdm
 lightdm                   lightdm

@@ -598,6 +598,11 @@ def follow(mode, palette_qt, own_gtk=False):
     # becomes adw-gtk3 when that's there: the same look, and it takes the colours)
     base = None if own_gtk else {"adw-gtk3": "adw-gtk3", "adw-gtk3-dark": "adw-gtk3", "Adwaita": "adw-gtk3", "Adwaita-dark": "adw-gtk3", "": "adw-gtk3"}.get(cur)
     if base:
+        # (yours, noted before the first change; not one Monolith put there itself)
+        if cur not in SLOTS and cur != before_load().get("mine-gtk-theme"):
+            before_note("gtk-theme", gtk_theme_now())
+            for v in ("gtk-3.0", "gtk-4.0"):
+                before_note("gtk-ini-" + v, ini_get(CONF + "/" + v + "/settings.ini", "Settings", "gtk-theme-name"))
         if base == "adw-gtk3" and not any(os.path.isdir(d + "/adw-gtk3") for d in ("/usr/share/themes", HOME + "/.themes", HOME + "/.local/share/themes")):
             base = "Adwaita"
         set_gtk_theme(base + ("-dark" if dark else ""))

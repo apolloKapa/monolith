@@ -62,6 +62,8 @@ apk_root_shim() {
     # (sudo installed since: the stand-in goes)
     apk_real_sudo && { [ ! -e "$APK_GNUBIN/sudo" ] || rm -f "${APK_GNUBIN:?}/sudo"; return 0; }
     command -v doas >/dev/null 2>&1 || return 0
+    # (doas can't be handed a password from the installer's page, right or not: the terminal asks)
+    WIZ_PW_PLAIN=true
     mkdir -p "$APK_GNUBIN"
     cat > "$APK_GNUBIN/sudo" <<'SH'
 #!/bin/sh
@@ -72,6 +74,7 @@ while [ $# -gt 0 ]; do
         -n) n="-n"; shift ;;
         -v) shift; exec doas $n true ;;
         -u) u="-u $2"; shift 2 ;;
+        -p) shift 2 ;;
         -E|-H|-S|-k) shift ;;
         --) shift; break ;;
         -*) shift ;;
@@ -410,8 +413,13 @@ apk_build_src() {
 }
 
 # the login screen's display server: Alpine's sddm runs its greeter on X (xorg-server), or on weston
+# (Alpine's weston is only its middle: the part that draws on a screen and the one that shows a single
+# window are packages of their own. Without them the login screen never came, only a black one)
+APK_WESTON_PARTS=(weston-backend-drm weston-shell-kiosk)
 pm_sddm_pkgs() {
-    if [ "${SDDM_WAYLAND:-false}" = true ]; then echo weston; else echo xorg-server; fi
+    if [ "${SDDM_WAYLAND:-false}" != true ]; then echo xorg-server; return; fi
+    echo weston
+    [ "${APK_CHIMERA:-false}" = true ] || printf '%s\n' "${APK_WESTON_PARTS[@]}"
 }
 
 # Taking out another login manager: only when nothing else needs it (switched off is enough then)

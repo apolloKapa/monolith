@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hypr_keys as hk  # noqa: E402
 
 MARK = "monolith-off: "
+REST = "monolith-rest"       # (what was left of a start-up line above it, turned off for another shell in it)
 WAS = "monolith-was: "      # (your bind, above the one Monolith put in its place)
 
 # anything belonging to a desktop shell, a bar or a shell's helper tools
@@ -97,6 +98,42 @@ AUTOSTART_OFF = re.compile(r"""(?ix)
 
 def autostart_off(cmd):
     return bool(cmd) and bool(AUTOSTART_OFF.search(cmd)) and "monolith" not in cmd and "--watch" not in cmd
+
+
+def without_shells(cmd):
+    """A start-up command without what another shell starts in it: all of it when there's nothing of
+    one, "" when there's nothing else. (`waybar & nm-applet & firefox`, as Hyprland's own example has
+    it: the whole line went off, and two apps with it)"""
+    if not autostart_off(cmd):
+        return cmd or ""
+    # (split outside quotes; a loop, a condition or a group is left whole)
+    parts, seps, cur, q, i = [], [], "", None, 0
+    while i < len(cmd):
+        ch = cmd[i]
+        if q:
+            q = None if ch == q else q
+        elif ch == "\\":
+            cur += cmd[i:i + 2]
+            i += 2
+            continue
+        elif ch in "\"'":
+            q = ch
+        elif cmd.startswith("&&", i) or (ch == "&" and cmd[i - 1:i] not in ("<", ">") and cmd[i + 1:i + 2] != ">") or (ch == ";" and cmd[i + 1:i + 2] != ";"):
+            sep = "&&" if cmd.startswith("&&", i) else ch
+            parts.append(cur); seps.append(sep)
+            cur = ""
+            i += len(sep)
+            continue
+        cur += ch
+        i += 1
+    parts.append(cur); seps.append("")
+    if q or any(re.match(r"\s*(if|then|else|fi|while|until|for|do|done|case|esac|[{(!])(\s|$|\()", p) or p.strip() in ("}", ")") for p in parts):
+        return ""
+    keep = [(p.strip(), s) for p, s in zip(parts, seps) if p.strip() and not autostart_off(p)]
+    # (what was there only for it: a wait, an old one ended)
+    if not any(not re.match(r"(sleep|true|cd|export|killall|pkill|wait|\w+=\S*$)\b", p) for p, _ in keep):
+        return ""
+    return re.sub(r"\s*(&&|&|;)?\s*$", "", " ".join(p + (s if s == ";" else " " + s if s else "") for p, s in keep))
 
 
 def intent(cmd):
@@ -206,7 +243,7 @@ def write_text(path, text):
     """Written beside the file and renamed over it (over the file a link points to)."""
     real = os.path.realpath(path)
     tmp = real + ".monolith-new"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write(text)
     if os.path.exists(real):
         os.chmod(tmp, os.stat(real).st_mode & 0o777)
@@ -287,6 +324,13 @@ def merge_niri(cfg_dir, keymap, monolith, add_keys=True, add_start=True):
                 if edit and bars_off and autostart_off(cmd):
                     out[-1] = off
                     counts["autostart off"] = counts.get("autostart off", 0) + 1
+                    try:
+                        one = shlex.split(a.group(3)) if a.group(2) else []
+                    except ValueError:
+                        one = []
+                    left = without_shells(one[0]) if len(one) == 1 else ""
+                    if left:
+                        out.append('%sspawn-sh-at-startup "%s" // %s' % (ind, left.replace("\\", "\\\\").replace('"', '\\"'), REST))
                 continue
             m = hk.bind_re.match(line)
             words = None
@@ -296,8 +340,8 @@ def merge_niri(cfg_dir, keymap, monolith, add_keys=True, add_start=True):
                 except ValueError:
                     pass
             if not words:
-                # (a bind over several lines: its key is taken)
-                o = re.match(r"^\s*((?:[A-Za-z0-9_]+\+)+[A-Za-z0-9_]+)(?:\s[^{]*)?\{\s*$", bare)
+                # (a bind over several lines, or one not understood: its key is taken)
+                o = re.match(r"^\s*((?:[A-Za-z0-9_]+\+)*[A-Za-z0-9_]+)(?:\s[^{]*)?\{", bare)
                 if o:
                     used.add(sig(o.group(1).split("+")[:-1], o.group(1).split("+")[-1]))
                 continue
@@ -393,7 +437,9 @@ def undo_niri(cfg_dir):
             line, st = lines[i], lines[i].strip()
             ind = re.match(r"\s*", line).group(0)
             i += 1
-            if st.startswith("// " + MARK):
+            if st.endswith("// " + REST):
+                pass
+            elif st.startswith("// " + MARK):
                 out.append(ind + st[len("// " + MARK):])
             elif st.startswith("// " + WAS):
                 was = st[len("// " + WAS):]
@@ -457,12 +503,53 @@ def paren_depth(text):
     return d
 
 
+def in_submaps(lines, lua, c):
+    """The lines inside a submap (another set of keys, there only once you've switched to it): the keys in
+    it are its own. (Taken for ordinary ones, a plain R in it opened the launcher wherever it was typed)"""
+    pre, got, i = c + MARK, set(), 0
+    def plain(k):
+        s = lines[k].strip()
+        return s[len(pre):] if s.startswith(pre) else s
+    inside = False
+    while i < len(lines):
+        s = plain(i)
+        if lua:
+            if re.match(r"hl\.define_submap\s*\(", s):
+                depth, j = paren_depth(s), i
+                while depth > 0 and j + 1 < len(lines):
+                    j += 1
+                    depth += paren_depth(plain(j))
+                if depth <= 0:
+                    got.update(range(i, j + 1))
+                    i = j
+        else:
+            m = re.match(r"submap\s*=\s*([^,#]*)", s)
+            if m:
+                inside = m.group(1).strip() not in ("reset", "")
+            elif inside:
+                got.add(i)
+        i += 1
+    return got
+
+
+def submaps_back(lines, lua, c):
+    """Keys inside a submap that an earlier version turned off, on again; whether there were any."""
+    pre, some = c + MARK, False
+    for k in in_submaps(lines, lua, c):
+        s = lines[k].strip()
+        if s.startswith(pre) and re.match(r"(?:hl\.bind\(|\w+\s*=\s*hl\.bind\(|bind[a-z]*\s*=)", s[len(pre):]):
+            lines[k] = re.match(r"\s*", lines[k]).group(0) + s[len(pre):]
+            some = True
+    return some
+
+
 def statements(lines, lua, c):
     """Each statement: (first line, last line, its text, was it turned off already). A Lua call
     written over several lines is one statement (turned off whole, never half: that would break
     the config)."""
     out, i, n = [], 0, len(lines)
     pre = c + MARK
+    submap = in_submaps(lines, lua, c)
     while i < n:
         raw = lines[i]
         st = raw.strip()
@@ -483,6 +570,9 @@ def statements(lines, lua, c):
                 text += " " + (nxt[len(pre):] if again and nxt.startswith(pre) else nxt)
             # (a comment after it isn't part of it: `hl.bind(...)    -- dwindle only`)
             text = re.sub(r"\)\s*--[^\"]*$", ")", text)
+        if i in submap and (text.startswith("hl.bind(") if lua else CONF_BIND.match(text)):
+            i = j + 1
+            continue
         out.append((i, j, text, again))
         i = j + 1
     return out
@@ -548,7 +638,14 @@ def user_files(cfg_dir, ext):
     """Your config's files: everything but Monolith's own (its folder, and the monolith*.lua/.conf
     files of older versions)."""
     out = []
-    for r, ds, fs in os.walk(cfg_dir):
+    seen = set()
+    # (linked folders too, each once: stow makes them)
+    for r, ds, fs in os.walk(cfg_dir, followlinks=True):
+        real = os.path.realpath(r)
+        if real in seen:
+            ds[:] = []
+            continue
+        seen.add(real)
         if os.path.abspath(r) == os.path.abspath(cfg_dir):
             ds[:] = [d for d in ds if d != FOLDER]
         out += [os.path.join(r, f) for f in fs if f.endswith(ext) and not f.startswith("monolith")]
@@ -655,7 +752,7 @@ def layout_hypr(cfg_dir, keymap, monolith, fmt):
         taken |= my_keys(cfg_dir, lua, variables, path)
     binds = hk.translate(keymap, monolith)
     keys = hk.render(binds, lua, skip=taken)
-    print("\n".join(hk.scroll_delay(keymap, lua) + (hk.helpers(keys) if lua else []) + keys + mouse_binds(cfg_dir, lua)))
+    print("\n".join(hk.scroll_delay(keymap, lua) + (hk.helpers(keys) if lua else []) + keys + mouse_binds(cfg_dir, lua) + starts_left(cfg_dir, lua)))
 
 
 def call_end(text, i):
@@ -714,6 +811,29 @@ def inline_starts_off(line):
         else:
             i = end + 1
     return out, n
+
+
+def starts_left(cfg_dir, lua):
+    """What else the start-up lines turned off for another shell started: lines for Monolith's file (made
+    from the marked lines each time, so they're gone with it)."""
+    got = []
+    for path in user_files(cfg_dir, ".lua" if lua else ".conf"):
+        try:
+            text = open(path, encoding="utf-8").read()
+        except OSError:
+            continue
+        for line in text.split("\n"):
+            if lua:
+                cmds = [re.sub(r"\\(.)", r"\1", m) for m in re.findall(r'--(?:\[\[)? ' + MARK + r'hl\.exec_cmd\s*\(\s*"((?:[^"\\]|\\.)*)"', line)]
+            else:
+                m = re.match(r"^\s*# " + MARK + r"exec(?:-once)?\s*=\s*(.*)$", line)
+                cmds = [m.group(1)] if m else []
+            for cmd in cmds:
+                left = without_shells(cmd)
+                if left and left != cmd:
+                    got.append("hl.on(\"hyprland.start\", function() hl.exec_cmd(%s) end)" % hk.lua_str(left) if lua else "exec-once = " + left)
+    c = "--" if lua else "#"
+    return ["", c + " ── Started with another shell's bar, on the same line ───────────", *dict.fromkeys(got)] if got else []
 
 
 def bind_name(line):
@@ -820,6 +940,7 @@ def merge_hypr(cfg_dir, keymap, monolith, fmt):
         lines = open(path, encoding="utf-8").read().split("\n")
         changed = False
         names = set()
+        changed = submaps_back(lines, lua, c)
         # (another shell's start-up call inside a line that starts with something else: hl.on(…))
         if lua:
             for i, line in enumerate(lines):
@@ -946,7 +1067,7 @@ def merge_hypr(cfg_dir, keymap, monolith, fmt):
     # (a scroll key with its own cooldown needs the helper; Hyprland's own wait stays as it is)
     if lua:
         lines += hk.helpers(keys)
-    lines += keys
+    lines += keys + starts_left(cfg_dir, lua)
     print("\n".join(lines))
     return counts
 

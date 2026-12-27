@@ -5,12 +5,15 @@
 //! prefix. Everything Vessel knows is in ~/.config/vessel (library.json, settings.json) and
 //! ~/.local/share/vessel (covers, icons, logs, prefixes of its own runners).
 
+mod about;
+mod achievements;
 mod files;
 mod imaging;
 mod instance;
 mod launcher;
 mod net;
 mod runners;
+mod saves;
 mod shortcuts;
 mod skin;
 mod store;
@@ -119,9 +122,14 @@ fn cli_launch(eid: &str) -> i32 {
     };
     // (on a clock that only runs forward: setting the PC's clock mid-game added or took hours, #919)
     let start = std::time::Instant::now();
+    let since = std::time::SystemTime::now() - std::time::Duration::from_secs(2);
     launcher::note_started(&e);
     let code = wait_child(child);
     save_playtime(&e, start.elapsed().as_secs_f64());
+    if let Some(Err(why)) = saves::after(&e, &s, since) {
+        eprintln!("vessel: the saves of {} aren't backed up: {why}", e.name);
+        runners::notify(&format!("The saves of {} aren't backed up", e.name), &format!("{}.", util::cap_first(&why)));
+    }
     code
 }
 

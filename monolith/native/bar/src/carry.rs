@@ -4,7 +4,8 @@
 //! runs there, each through its own writer (prefs::niri_write), only what that desktop takes:
 //! gaps, rounding, borders, the keyboard (layouts, options, repeat, Num Lock), the mouse and
 //! touchpad, the cursor, animations, and each screen's resolution, rate, scale, turn and place.
-//! (The shell's own settings, theme and keys are one file for every desktop already.)
+//! (The shell's own settings and theme are one file for every desktop already. Your own shortcuts
+//! follow you by themselves: keys_along.)
 use serde_json::{json, Map, Value};
 
 /// the desktop Monolith runs on, by the name `monolith new wm` uses
@@ -143,16 +144,20 @@ fn write_pending(p: &Map<String, Value>) -> bool {
 
 /// the settings here saved for these desktops (Monolith's names: niri, hyprland, sway, …). A
 /// desktop already waiting for an earlier save gets this one instead; the others keep theirs
-pub fn save(to: &[String]) -> bool {
+pub fn save(to: &[String]) -> bool { save_with(to, true) }
+/// the same, with or without the screens (a desktop you've used already has yours as you want
+/// them there: one screen's turn or place can differ on purpose)
+fn save_with(to: &[String], screens: bool) -> bool {
     let to: Vec<String> = to.iter().filter(|d| matches!(d.as_str(), "niri" | "hyprland" | "sway" | "mango" | "driftwm" | "umbriel" | "bedrock") && d.as_str() != desktop()).cloned().collect();
     if to.is_empty() { return false; }
     let _one = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(rows) = rows_here() else { return false };
     let rows: Map<String, Value> = rows.into_iter().collect();
     let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let snap = json!({"from": desktop(), "made": made, "rows": rows, "screens": screens_here()});
+    let snap = json!({"from": desktop(), "made": made, "rows": rows, "screens": if screens { json!(screens_here()) } else { json!({}) }});
     let mut p = pending();
-    for d in &to { p.insert(d.clone(), snap.clone()); }
+    // (one waiting for its first login keeps its screens)
+    for d in &to { if screens || !p.contains_key(d) { p.insert(d.clone(), snap.clone()); } }
     write_pending(&p)
 }
 
@@ -170,12 +175,16 @@ fn take_out(p: &mut Map<String, Value>, from: &[String]) -> bool {
     p.len() != had
 }
 
-enum Ask { Save(Vec<String>), Forget(Vec<String>) }
+enum Ask { Save(Vec<String>), Along(Vec<String>), Forget(Vec<String>) }
 
 /// a save asked for (`monolith new wm`): done on a thread of its own, one after another in the
 /// order asked, and said when it didn't work. Each on a thread of its own, a slower first one
 /// could finish last, and a failure went unsaid (#663)
 pub fn request(to: Vec<String>) { queue(Ask::Save(to)); }
+/// settings are kept for that desktop's first login already
+pub fn waiting(to: &str) -> bool { pending().contains_key(to) }
+/// going there now: your keyboard, mouse, cursor and look along, not the screens
+pub fn along(to: &str) { queue(Ask::Along(vec![to.to_string()])); }
 
 /// what's waiting for these desktops, forgotten (after any save asked for before it)
 pub fn forget(to: Vec<String>) { queue(Ask::Forget(to)); }
@@ -186,14 +195,15 @@ fn queue(ask: Ask) {
     let tx = q.get_or_insert_with(|| {
         let (tx, rx) = std::sync::mpsc::channel::<Ask>();
         std::thread::spawn(move || for ask in rx {
-            let to = match ask {
-                Ask::Save(to) => to,
+            let (to, screens) = match ask {
+                Ask::Save(to) => (to, true),
+                Ask::Along(to) => (to, false),
                 Ask::Forget(from) => {
                     if !drop_for(&from) { eprintln!("carry: {} can't be written: the settings for {} still wait there", file().display(), from.join(", ")); }
                     continue;
                 }
             };
-            if !save(&to) {
+            if !save_with(&to, screens) {
                 eprintln!("carry: the settings for {} couldn't be saved", to.join(", "));
                 crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Your desktop settings weren't saved",
                     &crate::i18n::trf("They couldn't be read or written for {}. Try again from monolith new wm.", &[&to.join(", ")])]).spawn());
@@ -300,6 +310,24 @@ pub fn apply_pending() {
         let title = if bad.is_empty() { "Your desktop settings came along" } else if ok.is_empty() { "Your desktop settings didn't come along" } else { "Some of your desktop settings came along" };
         crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", title, &body]).spawn());
     }
+}
+
+/// your own shortcuts from the desktop you were on last, put on this one too (scripts/keys_travel.py;
+/// nothing when it's the same desktop as last time). `new_here`: Monolith's first start
+pub fn keys_along(new_here: bool) {
+    let Some(d) = crate::makepal::shell_dir() else { return };
+    let mut c = std::process::Command::new("python3");
+    c.arg(d.join("scripts/keys_travel.py")).arg(desktop());
+    if new_here { c.arg("--new"); }
+    let Ok(out) = c.output() else { return };
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    if let Some(e) = v["error"].as_str() { eprintln!("your shortcuts didn't all come along: {e}"); }
+    if v.is_null() { eprintln!("keys_travel.py: {}", String::from_utf8_lossy(&out.stderr).trim()); }
+    let n = v["n"].as_u64().unwrap_or(0);
+    if n == 0 { return; }
+    if crate::umbriel::bedrock() { crate::profiles::bedrock_rekey(); }
+    let body = crate::i18n::trf("{} from {}. They're in Settings → Keyboard shortcuts.", &[&n, &v["from"].as_str().unwrap_or("")]);
+    crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", &crate::i18n::tr("Your shortcuts came along"), &body]).spawn());
 }
 
 /// a screen plugged in: the layout saved for it, if one's still waiting (#669)

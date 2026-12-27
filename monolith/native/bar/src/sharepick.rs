@@ -143,6 +143,10 @@ fn parse(line: &str) -> Option<(Kind, String, String)> {
         }
         return Some((Kind::Window, r.to_string(), String::new()));
     }
+    // (an older portal, xdg-desktop-portal-wlr 0.7 (Debian's): a screen's name alone. The picker
+    // said there were no screens to share)
+    let l = line.trim();
+    if !l.is_empty() && !l.contains(char::is_whitespace) { return Some((Kind::Screen, l.to_string(), String::new())); }
     None
 }
 
@@ -501,7 +505,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
                 if let Some((hx, hy, hw, hh)) = clip(gx + x, gy + y, cw, CARD_H) { hits.push((hx, hy, hw, hh, Hit::Item(ii))); }
             }
         }
-        pm.draw_pixmap((gx * s).round() as i32, (gy * s).round() as i32, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        crate::draw::blit_over(&mut pm, &layer, (gx * s).round() as i32, (gy * s).round() as i32, None);
     }
 
     // Cancel and Share
@@ -545,7 +549,7 @@ fn why(k: &Key) -> String {
     match k.note.as_str() {
         "own" => trf("{} is one of your own shortcuts already", &[&k.note_keys]),
         "app" => trf("{} is used by {} already", &[&k.note_keys, &short(&k.note_app)]),
-        "twice" => trf("{} is on another row already", &[&k.note_keys]),
+        "twice" => trf("{} is another shortcut of this app already", &[&k.note_keys]),
         "typing" => trf("{} is a key you type with: add Ctrl, Alt or Super", &[&k.note_keys]),
         _ => String::new(),
     }
@@ -634,7 +638,7 @@ fn paint_keys(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st:
                 p.text_k(&mut lm, &note, pad * s, (y + 39.0) * s, 11.5 * s, alpha(danger, a), 0);
             }
         }
-        pm.draw_pixmap((gx * s).round() as i32, (gy * s).round() as i32, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        crate::draw::blit_over(pm, &layer, (gx * s).round() as i32, (gy * s).round() as i32, None);
     }
 
     // no and yes
@@ -668,7 +672,8 @@ mod tests {
     fn lines_read() {
         assert_eq!(super::parse("Monitor: DP-1 Dell Inc. U2720Q").map(|x| (x.1, x.2)), Some(("DP-1".into(), "Dell Inc. U2720Q".into())));
         assert_eq!(super::parse("Window: Firefox (firefox)").map(|x| (x.1, x.2)), Some(("Firefox".into(), "firefox".into())));
-        assert!(super::parse("nonsense").is_none());
+        assert_eq!(super::parse("DP-1").map(|x| x.1), Some("DP-1".into()));
+        assert!(super::parse("").is_none() && super::parse("no such thing").is_none());
     }
 
     #[test]

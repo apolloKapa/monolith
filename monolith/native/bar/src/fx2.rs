@@ -184,6 +184,49 @@ pub fn concrete(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: b
     }
 }
 
+/// Edgerunners' Sandevistan: images of it in the anime's colours shoot in from the side one after
+/// another and hang there a moment, and the thing itself slams in over them
+fn sandevistan(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32) {
+    let row = w * 4;
+    if p <= 0.0 { dst[..h * row].fill(0); return; }
+    // (blue first, as the canvases; the first is the last to go: it's right behind the thing)
+    const ECHO: [[u32; 3]; 4] = [[127, 42, 255], [255, 227, 25], [138, 224, 53], [255, 59, 138]];
+    // (how far each still has to come: the furthest ahead started first)
+    let left = |i: usize| { let k = 1.0 - ((p - (4 - i) as f32 * 0.085) / 0.62).clamp(0.0, 1.0); k * k * k * 0.6 * w as f32 };
+    let full = ((p * 6.0).min(1.0) * 256.0) as u32;
+    crate::fx::rows(dst, row, h, |y, d| {
+        let sr = &src[y * row..(y + 1) * row];
+        // (torn in bands while it moves: some a little ahead)
+        let band = (((y / 22) as f32 * 12.9898).sin() * 43758.547).fract().abs();
+        let off: [usize; 5] = std::array::from_fn(|i| (left(i) * (0.86 + 0.14 * band)) as usize);
+        if off[1] == 0 && off[0] == 0 && full == 256 { d.copy_from_slice(sr); return; }
+        for (x, o) in d.chunks_exact_mut(4).enumerate() {
+            // (from the front to the back, until nothing more shows)
+            let (mut sum, mut room) = ([0u32; 4], 256u32);
+            for (i, from) in off.iter().enumerate() {
+                if x < *from { continue; }
+                if i > 0 && *from == off[i - 1] { continue; }
+                let q = &sr[(x - from) * 4..(x - from) * 4 + 4];
+                if q[3] == 0 { continue; }
+                if i == 0 {
+                    for c in 0..4 { sum[c] = (q[c] as u32 * full) >> 8; }
+                    room = 256 - sum[3] * 256 / 255;
+                } else {
+                    let light = 80 + ((q[0] as u32 + q[1] as u32 * 2 + q[2] as u32) >> 2) * 175 / 255;
+                    let a = (((q[3] as u32 * full) >> 8) * (215 - 25 * i as u32)) >> 8;
+                    let a = (a * room) >> 8;
+                    for c in 0..3 { sum[c] += ECHO[i - 1][c] * light * a / 65025; }
+                    sum[3] += a;
+                    room = 256 - (sum[3].min(255) * 256 / 255);
+                }
+                if room < 4 { break; }
+            }
+            sum[3] = sum[3].min(255);
+            for c in 0..4 { o[c] = sum[c].min(sum[3]) as u8; }
+        }
+    });
+}
+
 /// Cyberpunk (cyber.frag): it glitches in, band by band, the colours split, blocks of it
 /// corrupted; going, the Blackwall takes it: red shards eat across it from one side
 pub fn cyber(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool, s: f32) {
@@ -191,17 +234,17 @@ pub fn cyber(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool
     let tk = tick();
     let row = w * 4;
     let (red, cyan) = (col.danger, col.accent);
+    if !going && crate::wcyber::scheme() == crate::wcyber::Scheme::Edge { return sandevistan(src, dst, w, h, p); }
     if !going {
         if p <= 0.0 { dst[..h * row].fill(0); return; }
         let k = 1.0 - p;
         let bands = 6.0 + (hash(tk, 3, 1) * 18.0).floor();
         let (cw, ch_) = ((28.0 * s).max(1.0), (7.0 * s).max(1.0));
-        for y in 0..h {
-            let d = &mut dst[y * row..(y + 1) * row];
+        crate::fx::rows(dst, row, h, |y, d| {
             let bi = ((y as f32 / h as f32) * bands) as i32;
             let (r1, r2) = (hash(bi, tk, 2), hash(bi + 17, tk, 2));
             // (a band is there once p passes its number)
-            if r1 > p * 1.3 { d.fill(0); continue; }
+            if r1 > p * 1.3 { d.fill(0); return; }
             let jump = ((r2 - 0.5) * 0.2 * k * if hash(bi, tk + 3, 2) >= 0.5 { 1.0 } else { 0.0 } * w as f32) as i32;
             let split = ((0.006 + if r2 >= 0.75 { 0.03 } else { 0.0 }) * k * w as f32) as i32;
             let dim = 1.0 + (0.55 + 0.45 * hash(bi, tk + 9, 2) - 1.0) * k;
@@ -227,7 +270,7 @@ pub fn cyber(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool
                 }
                 o[0] = (b * kc >> 8) as u8; o[1] = (g * kc >> 8) as u8; o[2] = (r * kc >> 8) as u8; o[3] = (a * ka >> 8) as u8;
             }
-        }
+        });
         return;
     }
     if p >= 1.0 { dst[..h * row].fill(0); return; }
@@ -254,8 +297,7 @@ pub fn cyber(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool
         }
     });
     SHARDS.with(|c| { let c = c.borrow(); let shards = &c.3;
-    for y in 0..h {
-        let d = &mut dst[y * row..(y + 1) * row];
+    crate::fx::rows(dst, row, h, |y, d| {
         let v = y as f32 / h as f32;
         // tearing: rows jump sideways, more as it goes
         let rw = (y as f32 / s / 5.0) as i32;
@@ -301,7 +343,7 @@ pub fn cyber(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool
             }
             o[3] = a as u8;
         }
-    }
+    });
     });
 }
 
@@ -320,8 +362,7 @@ pub fn doodle(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: boo
     let field = |y: usize| -> Vec<f32> { (0..w / step + 2).map(|i| diag(i * step, y)).collect() };
     if going {
         let f = p * 1.2;
-        for y in 0..h {
-            let d = &mut dst[y * row..(y + 1) * row];
+        crate::fx::rows(dst, row, h, |y, d| {
             let fl = field(y);
             for x in 0..w {
                 let (i0, k) = (x / step, (x % step) as f32 / step as f32);
@@ -337,15 +378,14 @@ pub fn doodle(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: boo
                 for ch in 0..3 { let c = src[i + ch] as f32 * keep; o[ch] = (c + (a * 0.75 - c) * smudge) as u8; }
                 o[3] = a as u8;
             }
-        }
+        });
         return;
     }
     let drawn = smooth(0.0, 0.5, p);
     let f = smooth(0.3, 1.0, p) * 1.2;
     let done = 1.0 - smooth(0.9, 1.0, p);
     let r = (16.0 * s).min(wf.min(hf) / 2.0);
-    for y in 0..h {
-        let d = &mut dst[y * row..(y + 1) * row];
+    crate::fx::rows(dst, row, h, |y, d| {
         let fl = field(y);
         let near_y = (y as f32) < 7.0 * s || (hf - y as f32) < 7.0 * s;
         for x in 0..w {
@@ -383,7 +423,7 @@ pub fn doodle(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: boo
             for ch in 0..3 { o[ch] = (src[i + ch] as f32 * inside * (1.0 - ink_k) + ink[ch] * ink_k).min(255.0) as u8; }
             o[3] = (a * inside * (1.0 - ink_k) + 255.0 * ink_k).min(255.0) as u8;
         }
-    }
+    });
 }
 
 /// Frutiger Aero: the menu opens as a glass bubble blown out from the top middle (where it comes
@@ -477,6 +517,37 @@ pub fn aero(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool,
 
 #[cfg(test)]
 mod timing {
+    /// Edgerunners' way in: nothing at the start, the picture itself at the end
+    #[test]
+    fn the_sandevistan_ends_on_the_picture() {
+        let (w, h) = (120usize, 40usize);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| if i % 4 == 3 { 255 } else { (i * 7 % 251) as u8 }).collect();
+        let mut dst = vec![9u8; w * h * 4];
+        super::sandevistan(&src, &mut dst, w, h, 0.0);
+        assert!(dst.iter().all(|b| *b == 0));
+        super::sandevistan(&src, &mut dst, w, h, 1.0);
+        assert!(src.iter().zip(&dst).all(|(a, b)| a.abs_diff(*b) <= 1));
+        // (part way: its images behind it, never brighter than they're there)
+        super::sandevistan(&src, &mut dst, w, h, 0.4);
+        assert!(dst.chunks_exact(4).all(|q| q[0] <= q[3] && q[1] <= q[3] && q[2] <= q[3]));
+    }
+
+    /// (a look at it: $SANDE_IN's picture coming in, to $SANDE_OUT-N.png; and how long a frame takes)
+    #[test]
+    #[ignore]
+    fn sandevistan_look() {
+        let (Ok(a), Ok(b)) = (std::env::var("SANDE_IN"), std::env::var("SANDE_OUT")) else { return };
+        let pm = tiny_skia::Pixmap::load_png(a).unwrap();
+        let (w, h) = (pm.width() as usize, pm.height() as usize);
+        for i in [2, 4, 6, 8] {
+            let mut out = tiny_skia::Pixmap::new(pm.width(), pm.height()).unwrap();
+            let t = std::time::Instant::now();
+            super::sandevistan(pm.data(), out.data_mut(), w, h, i as f32 / 10.0);
+            eprintln!("{w}x{h} {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
+            out.save_png(format!("{b}-{i}.png")).unwrap();
+        }
+    }
+
     /// each effect's frame at a big menu's size (1000×700), coming and going: `cargo test --release
     /// fx2_frame_times -- --ignored --nocapture`
     #[test]

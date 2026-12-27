@@ -86,6 +86,8 @@ fn targets(pids: &[i32], all: &HashMap<i32, Proc>, me: i32, uid: u32, home: &str
         loop {
             let (Some(c), Some(pp)) = (all.get(&cur), all.get(&cur).and_then(|c| all.get(&c.ppid))) else { break };
             let parent = c.ppid;
+            // (a game Steam started: Steam isn't part of it)
+            if c.comm == "reaper" && c.exe.contains("/Steam/") || pp.comm == "steam" && c.exe.contains("/steamapps/") { break; }
             if parent <= 1 || ours.contains(&parent) || pp.uid != uid || KEEP.contains(&pp.comm.as_str()) || !same_app(c, pp, home) { break; }
             cur = parent;
         }
@@ -100,30 +102,76 @@ fn targets(pids: &[i32], all: &HashMap<i32, Proc>, me: i32, uid: u32, home: &str
     out
 }
 
-/// the processes of these windows (ids as the shell keeps them), as the compositor says
-fn window_pids(wins: &[u64]) -> Vec<i32> {
+/// these windows (ids as the shell keeps them) and each one's process, as the compositor says
+fn pids_of(wins: &[u64]) -> Vec<(u64, i32)> {
     let ask = |cmd: &[&str]| std::process::Command::new(cmd[0]).args(&cmd[1..]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
-    let mut out = Vec::new();
+    let one = |f: fn(&[u64]) -> Vec<(u64, i32)>| f(wins);
+    let mut out: Vec<(u64, i32)> = Vec::new();
     if crate::hypr::here() {
         for c in ask(&["hyprctl", "clients", "-j"]).and_then(|v| v.as_array().cloned()).unwrap_or_default() {
             let a = c["address"].as_str().and_then(|a| u64::from_str_radix(a.trim_start_matches("0x"), 16).ok());
-            if a.is_some_and(|a| wins.contains(&a)) { if let Some(p) = c["pid"].as_i64() { out.push(p as i32); } }
+            if let (Some(a), Some(p)) = (a.filter(|a| wins.contains(a)), c["pid"].as_i64()) { out.push((a, p as i32)); }
         }
     } else if crate::mango::here() {
-        out = crate::mango::window_pids(wins);
+        out = one(crate::mango::window_pids);
     } else if crate::drift::here() {
-        out = crate::drift::window_pids(wins);
+        out = one(crate::drift::window_pids);
     } else if crate::sway::here() {
-        out = crate::sway::window_pids(wins);
+        out = one(crate::sway::window_pids);
     } else if crate::umbriel::here() {
-        out = crate::umbriel::window_pids(wins);
+        out = one(crate::umbriel::window_pids);
     } else {
         for c in ask(&["niri", "msg", "-j", "windows"]).and_then(|v| v.as_array().cloned()).unwrap_or_default() {
-            if c["id"].as_u64().is_some_and(|i| wins.contains(&i)) { if let Some(p) = c["pid"].as_i64() { out.push(p as i32); } }
+            if let (Some(i), Some(p)) = (c["id"].as_u64().filter(|i| wins.contains(i)), c["pid"].as_i64()) { out.push((i, p as i32)); }
         }
     }
-    out.retain(|p| *p > 1);
+    out.retain(|p| p.1 > 1);
     out
+}
+fn window_pids(wins: &[u64]) -> Vec<i32> { pids_of(wins).into_iter().map(|p| p.1).collect() }
+
+/// each window's app: its processes and their memory (winmem.rs)
+pub fn uses(wins: &[u64]) -> HashMap<u64, crate::winmem::Use> {
+    let all = procs();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let uid = unsafe { libc::getuid() };
+    let reach: HashMap<u64, Vec<i32>> = pids_of(wins).into_iter().map(|(w, p)| (w, targets(&[p], &all, std::process::id() as i32, uid, &home))).collect();
+    let mut had: HashMap<i32, u64> = HashMap::new();
+    crate::winmem::own(&reach).into_iter().map(|(w, pids)| {
+        let bytes = pids.iter().map(|p| *had.entry(*p).or_insert_with(|| memory(*p))).sum();
+        (w, crate::winmem::Use { bytes, pids })
+    }).collect()
+}
+
+/// a process's share of the memory (what others use too: only its part of that)
+#[cfg(target_os = "linux")]
+fn memory(pid: i32) -> u64 {
+    let kb = |t: &str, k: &str| t.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok());
+    if let Some(p) = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok().and_then(|t| Some(kb(&t, "Pss:")? + kb(&t, "SwapPss:").unwrap_or(0))) { return p * 1024; }
+    // (one that doesn't let itself be read so: what's in memory, less what it shares)
+    let s = std::fs::read_to_string(format!("/proc/{pid}/statm")).unwrap_or_default();
+    let mut n = s.split_whitespace().skip(1).filter_map(|x| x.parse::<u64>().ok());
+    let (all, shared) = (n.next().unwrap_or(0), n.next().unwrap_or(0));
+    all.saturating_sub(shared) * unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64
+}
+#[cfg(not(target_os = "linux"))]
+fn memory(pid: i32) -> u64 {
+    std::process::Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok()).unwrap_or(0) * 1024
+}
+
+/// these processes asked to end, and after three seconds made to (those still the same ones)
+pub fn end_softly(pids: Vec<i32>) {
+    std::thread::spawn(move || {
+        let (was, me) = (procs(), std::process::id() as i32);
+        let list: Vec<i32> = pids.into_iter().filter(|p| *p > 1 && *p != me && was.contains_key(p)).collect();
+        for p in &list { unsafe { libc::kill(*p, libc::SIGTERM); } }
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if list.iter().all(|p| unsafe { libc::kill(*p, 0) } != 0) { return; }
+        }
+        let now = procs();
+        for p in &list { if now.get(p).is_some_and(|x| was.get(p).is_some_and(|w| w.exe == x.exe && w.comm == x.comm)) { unsafe { libc::kill(*p, libc::SIGKILL); } } }
+    });
 }
 
 /// these windows' app ended (on a thread: /proc read, the compositor asked); how many processes
@@ -161,6 +209,8 @@ mod tests {
         all.insert(32, pr(31, "/home/u/.local/share/Steam/ubuntu12_64/steamwebhelper", "steamwebhelper"));
         // a game Steam started: part of it too
         all.insert(33, pr(30, "/home/u/.local/share/Steam/steamapps/common/G/game", "game"));
+        all.insert(35, pr(30, "/home/u/.local/share/Steam/ubuntu12_32/reaper", "reaper"));
+        all.insert(36, pr(35, "/home/u/.local/share/Steam/steamapps/common/H/h", "h"));
         // an app started from a terminal: the terminal stays
         all.insert(40, pr(10, "/usr/bin/kitty", "kitty"));
         all.insert(41, pr(40, "/usr/bin/fish", "fish"));
@@ -172,7 +222,11 @@ mod tests {
         // someone else's
         all.insert(60, Proc { ppid: 42, uid: 0, exe: "/usr/bin/x".into(), comm: "x".into() });
         let mut t = targets(&[32], &all, 20, 1000, h); t.sort();
-        assert_eq!(t, vec![30, 31, 32, 33]);
+        assert_eq!(t, vec![30, 31, 32, 33, 35, 36]);
+        // (the game itself: Steam stays)
+        assert_eq!(targets(&[33], &all, 20, 1000, h), vec![33]);
+        let mut t = targets(&[36], &all, 20, 1000, h); t.sort();
+        assert_eq!(t, vec![35, 36]);
         let mut t = targets(&[42], &all, 20, 1000, h); t.sort();
         assert_eq!(t, vec![42]);
         let mut t = targets(&[52], &all, 20, 1000, h); t.sort();

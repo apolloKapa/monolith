@@ -56,6 +56,61 @@ pub fn number_screens(data: &mut Value, screens: &[Screen]) {
     }
 }
 
+/// where each widget goes whose screen isn't here (someone else's settings, another port, a screen
+/// turned off): [(its name, the one of this PC's that stands in for it)]. The one with the most on it
+/// first: on the main screen, unless widgets of its own are there already; the next on the next
+/// screen without any; and on the main one when every screen has its own. `used`: every item's
+/// screen; `here`: this PC's, the main one first
+pub fn stand_ins(used: &[&str], here: &[&str]) -> Vec<(String, String)> {
+    let mut gone: Vec<(&str, usize)> = Vec::new();
+    for n in used.iter().filter(|n| !n.is_empty() && !here.contains(n)) {
+        match gone.iter_mut().find(|g| g.0 == *n) { Some(g) => g.1 += 1, None => gone.push((n, 1)) }
+    }
+    gone.sort_by_key(|g| std::cmp::Reverse(g.1));
+    let mut free = here.iter().filter(|h| !used.contains(h));
+    let main = here.first().copied().unwrap_or("");
+    gone.into_iter().map(|g| (g.0.to_string(), free.next().copied().unwrap_or(main).to_string())).collect()
+}
+
+/// someone else's settings, or yours from another PC, whole (a backup, a profile file): what's on
+/// screens this PC doesn't have is put on the ones it has. `mine`: a profile saved here, left as it is
+/// while any of its screens is on (one turned off comes back, and its widgets with it)
+pub fn settle(data: &mut Value, was: &[Screen], here: &[Screen], mine: bool) -> bool {
+    if here.is_empty() { return false; }
+    let mut names: Vec<String> = Vec::new();
+    for (g, l) in [("widgets", "items"), ("lock", "items"), ("bar", "minis")] {
+        names.extend(data[g][l].as_array().into_iter().flatten().filter_map(|r| r["screen"].as_str()).filter(|s| !s.is_empty()).map(String::from));
+    }
+    let on = |n: &String| here.iter().any(|h| &h.0 == n);
+    if names.is_empty() || mine && names.iter().any(on) { return false; }
+    // (someone else's: also when the names are the same but the main screen isn't)
+    if names.iter().all(on) && was.first().is_none_or(|w| w.0 == here[0].0) { return false; }
+    let was: Vec<Screen> = if was.is_empty() { screens_of(&json!({ "data": data })) } else { was.to_vec() };
+    // (the same names for other places: by number, the main one on the main one)
+    let sizes: Vec<(u32, u32)> = was.iter().map(|s| (s.1, s.2)).collect();
+    let at = data["lock"]["passwordAt"].as_object().cloned();
+    number_screens(data, &was);
+    if let Some(l) = data["widgets"]["items"].as_array().filter(|l| !l.is_empty()).cloned() {
+        let mut l = place(&l, &sizes, here);
+        // (each keeps a name of its own)
+        for (n, r) in l.iter_mut().enumerate() { if r["id"].as_str().is_none_or(str::is_empty) { r["id"] = json!(format!("w-{n}")); } }
+        data["widgets"]["items"] = Value::Array(l);
+    }
+    if let Some(l) = data["lock"]["items"].as_array().filter(|l| !l.is_empty()).cloned() {
+        let boxes: Option<Vec<Value>> = at.map(|m| m.iter().filter_map(|(k, v)| {
+            let i = was.iter().position(|s| s.0.replace('.', "_") == *k)?;
+            Some(json!({ "x": v["x"], "y": v["y"], "on": i }))
+        }).collect()).filter(|l: &Vec<Value>| !l.is_empty());
+        let (l, each, box_at) = place_lock(&l, boxes.as_ref(), &sizes, here);
+        data["lock"]["items"] = Value::Array(l);
+        data["lock"]["perScreen"] = json!(each);
+        if let Some(o) = data["lock"].as_object_mut() { o.remove("passwordScreen"); }
+        if !box_at.is_null() { data["lock"][if each { "passwordAt" } else { "password" }] = box_at; }
+    }
+    if let Some(l) = data["bar"]["minis"].as_array().filter(|l| !l.is_empty()).cloned() { data["bar"]["minis"] = Value::Array(place_minis(&l, here).0); }
+    true
+}
+
 type Box4 = [f32; 4];
 fn apart(a: &Box4, b: &Box4) -> bool { a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1] }
 fn round_all(l: &[Box4]) -> Box4 {
@@ -258,6 +313,27 @@ mod tests {
     fn old_themes_go_where_they_said() {
         let l = place(&[json!({ "type": "clock", "face": "digital", "x": 0.3, "y": 0.2, "w": 300, "h": 100, "dh": 1080 })], &[], &[scr("A", 2560, 1440)]);
         assert_eq!(l, vec![json!({ "type": "clock", "face": "digital", "x": 0.3, "y": 0.2, "w": 300, "h": 100, "dh": 1080, "screen": "A" })]);
+    }
+
+    /// a friend's settings: their screens have other names than yours. All of it went on whichever
+    /// screen the desktop named first
+    #[test]
+    fn widgets_of_screens_that_arent_here() {
+        let l = |u: &[&str], h: &[&str]| stand_ins(u, h).into_iter().map(|x| format!("{}>{}", x.0, x.1)).collect::<Vec<_>>().join(" ");
+        assert_eq!(l(&["DP-3", "HDMI-A-1", "DP-3"], &["DP-2", "DP-1"]), "DP-3>DP-2 HDMI-A-1>DP-1");
+        assert_eq!(l(&["DP-3", "DP-3"], &["eDP-1"]), "DP-3>eDP-1");
+        // (a screen of yours turned off: the main one has its own, so beside them)
+        assert_eq!(l(&["DP-1", "HDMI-A-1", ""], &["DP-1"]), "HDMI-A-1>DP-1");
+        assert_eq!(l(&["DP-1"], &["DP-1", "DP-2"]), "");
+        let mut d = json!({ "widgets": { "items": [{ "id": "a", "type": "clock", "face": "digital", "x": 0.1, "y": 0.1, "w": 300, "h": 100, "dh": 1080, "screen": "DP-3" }, { "id": "b", "type": "date", "face": "full", "x": 0.1, "y": 0.1, "w": 300, "h": 90, "dh": 1080, "screen": "HDMI-A-1" }] } });
+        let here = [scr("DP-2", 2560, 1440), scr("DP-1", 1920, 1080)];
+        // (made on a PC whose main screen was HDMI-A-1)
+        assert!(settle(&mut d, &[scr("HDMI-A-1", 1920, 1080), scr("DP-3", 1920, 1080)], &here, false));
+        assert_eq!((&d["widgets"]["items"][0]["screen"], &d["widgets"]["items"][1]["screen"]), (&json!("DP-1"), &json!("DP-2")));
+        assert_eq!(d["widgets"]["items"][0]["id"], "a");
+        assert!(!settle(&mut d, &[], &here, false));
+        // (a profile of yours with its second screen off: as it is)
+        assert!(!settle(&mut d, &[], &here[..1], true));
     }
 
     #[test]

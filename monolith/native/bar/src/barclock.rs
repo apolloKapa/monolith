@@ -97,13 +97,23 @@ pub fn draw(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s
         cx += w;
     } else if o.date {
         cx += 6.0 * s;
-        let line = if o.weekday { format!("{} {}", date.0.chars().take(3).collect::<String>(), date.1) } else { date.1.to_string() };
+        let line = if o.weekday { format!("{} {}", short_day(date.0), date.1) } else { date.1.to_string() };
         if let Some(pm) = pm.as_deref_mut() { p.text(pm, &line, cx, mid, 11.0 * s, sub, false); }
         cx += p.width(&line, 11.0 * s);
     }
     let _ = accent;
     crate::digitfade::scope(None);
     cx - x
+}
+
+/// the weekday's short name in your language, from its long one. (Its first three letters were
+/// "Paz" for both Sunday and Monday in Turkish, and the whole name in Japanese)
+fn short_day(long: &str) -> String {
+    const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    match DAYS.iter().find(|d| crate::i18n::tr(d) == long || **d == long) {
+        Some(d) => crate::i18n::tr(&d[..3]).to_string(),
+        None => long.chars().take(3).collect(),
+    }
 }
 
 /// AM or PM after the time, small

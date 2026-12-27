@@ -1204,7 +1204,8 @@ pub struct App {
     pub pops: crate::pops::Pops,
     pub skin: crate::skin::Skin,
     /// text being put on the clipboard: whether it got there, the text, what to say
-    copy_rx: Option<Receiver<(Result<(), Option<String>>, String, String)>>,
+    /// (the last: what the clipboard has instead, when it didn't take the files copied)
+    copy_rx: Option<Receiver<(Result<(), Option<String>>, String, String, Option<String>)>>,
     /// what an Undo or Redo running was taking back: put back in the list when it fails before
     /// doing anything (#85)
     undoing: HashMap<u64, Undo>,
@@ -1253,7 +1254,7 @@ impl App {
                     p => Place::Dir(crate::inside::fresh(Path::new(p))),
                 }
             };
-            let there = |pl: &Place| pl.dir().is_none_or(Path::is_dir);
+            let there = |pl: &Place| pl.dir().is_none_or(|d| util::dir_there(d) != Some(false));
             // (which come back, where, and which wait for their folder: tabs_from)
             let (tabs, f, away) = tabs_from(&k, |key| there(&place_of(key)));
             front = f;
@@ -1987,7 +1988,8 @@ impl App {
             Action::Go(id, place) => {
                 // (a path typed that is a file: its folder, with the file selected)
                 if let Place::Dir(p) = &place {
-                    if !p.is_dir() {
+                    // (not known in a moment: gone to all the same, and the loading says what's wrong)
+                    if util::dir_there(p) == Some(false) {
                         if p.exists() {
                             if let Some(parent) = p.parent() {
                                 let (parent, file) = (parent.to_path_buf(), p.clone());
@@ -2232,7 +2234,7 @@ impl App {
                     self.toast(tr("Only a folder's tab can go in a window of its own"), true, ctx);
                     return;
                 };
-                let started = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| util::spawn_detached(std::process::Command::new(exe).arg(&d)).map(|_| ()).map_err(|e| e.to_string()));
+                let started = util::own_exe().map_err(|e| e.to_string()).and_then(|exe| util::spawn_detached(std::process::Command::new(exe).arg(util::uri_of(&d))).map(|_| ()).map_err(|e| e.to_string()));
                 if let Err(e) = started {
                     self.toast(trf("Couldn't open a window: {}", &[&e]), true, ctx);
                 }
@@ -2258,16 +2260,17 @@ impl App {
                 }
             }
             Action::Present => {
-                if let Ok(exe) = std::env::current_exe() {
+                if let Ok(exe) = util::own_exe() {
                     let _ = util::spawn_detached(std::process::Command::new(exe).arg("--present"));
                 }
             }
             Action::NewWindow => {
-                if let Ok(exe) = std::env::current_exe() {
+                if let Ok(exe) = util::own_exe() {
                     let mut c = std::process::Command::new(exe);
                     let id = self.active();
                     if let Some(Place::Dir(d)) = self.pane(id).map(|p| p.place.clone()) {
-                        c.arg(d);
+                        // (its address: a name with a space at its end was read without it)
+                        c.arg(util::uri_of(&d));
                     }
                     let _ = util::spawn_detached(&mut c);
                 }
@@ -2286,8 +2289,12 @@ impl App {
                     let (tx, rx) = channel();
                     let ctx2 = ctx.clone();
                     std::thread::spawn(move || {
-                        let r = crate::clip::put("text/uri-list", &offer).map_err(|e| e.map(|why| trf("{} (they still paste in this window)", &[&why])));
-                        let _ = tx.send((r, String::new(), said));
+                        let r = crate::clip::put("text/uri-list", &offer);
+                        // (not taken: what it has now is remembered, so that they paste here all the
+                        // same until something else is copied. Not known: that isn't promised (#1262))
+                        let there = if let Err(Some(_)) = &r { crate::clip::list_now() } else { None };
+                        let r = r.map_err(|e| e.map(|why| if there.is_some() { trf("{} (they still paste in this window)", &[&why]) } else { why }));
+                        let _ = tx.send((r, String::new(), said, there));
                         ctx2.request_repaint();
                     });
                     self.copy_rx = Some(rx);
@@ -2311,7 +2318,20 @@ impl App {
                     }
                     return;
                 }
-                let (paths, cut) = self.sh.clip.get();
+                let crate::clip::Pasted { paths, cut, left } = match self.sh.clip.get() {
+                    Ok(p) => p,
+                    Err(why) => return self.toast(why, true, ctx),
+                };
+                // (addresses that aren't files on this computer: said, the rest is pasted (#1233))
+                if let Some(first) = left.first() {
+                    let first = crate::clip::address_shown(first);
+                    let say = if paths.is_empty() {
+                        trf("{} isn't a file on this computer, so it can't be pasted. Open its folder here first (Network → Connect…) and copy it from there", &[&first])
+                    } else {
+                        trf("Left out, as they aren't files on this computer: {} ({} in all)", &[&first, &left.len()])
+                    };
+                    self.toast(say, true, ctx);
+                }
                 if paths.is_empty() {
                     return;
                 }
@@ -2399,7 +2419,7 @@ impl App {
             }
             Action::RunSearch(id, i) => {
                 let Some(s) = self.sh.searches.get(i).cloned() else { return };
-                if !s.dir.is_dir() {
+                if util::dir_there(&s.dir) == Some(false) {
                     self.toast(trf("“{}” isn't there any more", &[&(util::tilde(&s.dir))]), true, ctx);
                     return;
                 }
@@ -2600,6 +2620,7 @@ impl App {
             }
             Action::Mount(device) => {
                 if self.sh.drive_busy.is_some() {
+                    self.toast(tr("Wait a moment: another drive is being opened or let go"), true, ctx);
                     return;
                 }
                 self.drive_from = self.mark_of(self.active());
@@ -2661,7 +2682,7 @@ impl App {
                 let ctx2 = ctx.clone();
                 std::thread::spawn(move || {
                     let r = crate::clip::put_text(&text);
-                    let _ = tx.send((r, text, said));
+                    let _ = tx.send((r, text, said, None));
                     ctx2.request_repaint();
                 });
                 self.copy_rx = Some(rx);
@@ -2842,7 +2863,7 @@ impl App {
                     self.toast(tr("Opening as administrator needs pkexec (polkit)"), true, ctx);
                     return;
                 }
-                let Ok(exe) = std::env::current_exe() else { return };
+                let Ok(exe) = util::own_exe() else { return };
                 let mut c = std::process::Command::new("pkexec");
                 c.arg("env");
                 // (the window shows on this desktop: its display and runtime folder go along)
@@ -2851,7 +2872,7 @@ impl App {
                         c.arg(format!("{k}={v}"));
                     }
                 }
-                c.arg(exe).arg(&dir);
+                c.arg(exe).arg(util::uri_of(&dir));
                 if let Err(e) = util::spawn_detached(&mut c) {
                     self.toast(trf("Couldn't ask for the password: {}", &[&e]), true, ctx);
                 }
@@ -3434,8 +3455,11 @@ impl App {
         }
         // text put on the clipboard: said only once it's there
         if let Some(rx) = &self.copy_rx {
-            if let Ok((r, text, said)) = rx.try_recv() {
+            if let Ok((r, text, said, there)) = rx.try_recv() {
                 self.copy_rx = None;
+                if let Some(there) = there {
+                    self.sh.clip.not_taken(there);
+                }
                 match r {
                     // (text copied in a field says nothing when it worked)
                     Ok(()) if said.is_empty() => {}
@@ -3575,7 +3599,7 @@ impl App {
                 if let Some(route) = j.route.lock().unwrap().clone() {
                     // (what was cut, moved: not cut any more (#95))
                     if route.moving && err.is_none() && !j.stopped() && self.sh.clip.cut && self.sh.clip.paths == route.sources {
-                        self.sh.clip.clear();
+                        self.sh.clip.done();
                     }
                     if route.moving && err.is_none() && !j.stopped() {
                         crate::clip::moved_away(&route.sources);
@@ -3628,7 +3652,12 @@ impl App {
         }
         // a drive mounted (go there) or let go
         if let Some(rx) = &self.drive_rx {
-            if let Ok(done) = rx.try_recv() {
+            // (its worker gone without a word: the next drive isn't kept waiting for it (#1224))
+            let done = rx.try_recv().or_else(|e| match e {
+                std::sync::mpsc::TryRecvError::Empty => Err(e),
+                std::sync::mpsc::TryRecvError::Disconnected => Ok(DriveDone::Mounted(Err(tr("Something went wrong with that drive: try it again").into()))),
+            });
+            if let Ok(done) = done {
                 self.drive_rx = None;
                 let device = self.sh.drive_busy.take().unwrap_or_default();
                 if matches!(done, DriveDone::Unmounted(Ok(_))) {

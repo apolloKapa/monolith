@@ -368,6 +368,12 @@ where
         &self.pointer_grab_start_data
     }
 
+    /// (Bedrock) its menus are this surface's app's
+    pub fn is_of(&self, surface: &WlSurface) -> bool {
+        use wayland_server::Resource;
+        self.root.wl_surface().is_some_and(|s| s.id().same_client_as(&surface.id()))
+    }
+
     fn unset_keyboard_grab(&self, data: &mut D, serial: Serial) {
         if let Some(keyboard) = self.keyboard_handle.as_ref() {
             if keyboard.is_grabbed()
@@ -501,7 +507,8 @@ where
     <D as SeatHandler>::KeyboardFocus: WaylandFocus,
     <D as SeatHandler>::PointerFocus: From<<D as SeatHandler>::KeyboardFocus> + WaylandFocus,
 {
-    popup_grab: PopupGrab<D>,
+    /// (Bedrock: read for a touch, which this grab hears nothing of)
+    pub popup_grab: PopupGrab<D>,
 }
 
 impl<D> fmt::Debug for PopupPointerGrab<D>

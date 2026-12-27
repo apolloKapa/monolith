@@ -435,7 +435,9 @@ pub fn connect(a: &Addr, password: &str) -> Result<PathBuf, String> {
             let o = c
                 .args(["mount", &rclone_remote(a, known.as_deref())])
                 .arg(&at)
-                .args(["--daemon", "--daemon-wait", "30s", "--vfs-cache-mode", "writes", "--contimeout", "12s", "--volname", &a.name()])
+                // (sent as each file is closed, not 5 s later: a move had deleted the originals by then,
+                // and Disconnect right after it left the only copy in rclone's cache)
+                .args(["--daemon", "--daemon-wait", "30s", "--vfs-cache-mode", "writes", "--vfs-write-back", "0s", "--contimeout", "12s", "--volname", &a.name()])
                 .stdin(Stdio::null())
                 .output()
                 .map_err(|e| trf("Couldn't start rclone: {}", &[&e]))?;

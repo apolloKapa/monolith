@@ -132,7 +132,7 @@ except ImportError:
     tomllib = None
 path, mark, mods, added = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 sys.path.insert(0, mods)
-from merge_keys import autostart_off
+from merge_keys import autostart_off, without_shells
 lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
 out, changed = [], False
 
@@ -157,7 +157,7 @@ def rest(conf):
     for table in [c] + [v for v in c.values() if isinstance(v, dict)]:
         for k in ("exec_once", "exec"):
             if k in table:
-                table[k] = [x for x in commands(table[k]) if not autostart_off(x)]
+                table[k] = [x for x in map(without_shells, commands(table[k])) if x]
                 if not table[k]:
                     del table[k]
     return {k: v for k, v in c.items() if v != {}}
@@ -200,8 +200,8 @@ if path.endswith(".toml"):
             i -= len(stmt) - 1
             continue
         vals = commands(got.get(m.group(2)))
-        keep = [v for v in vals if not autostart_off(v)]
-        if len(keep) == len(vals):
+        keep = [x for x in map(without_shells, vals) if x]
+        if keep == vals:
             out.extend(stmt)
             continue
         out.extend(off(l) for l in stmt)
@@ -212,8 +212,12 @@ else:
     for line in lines:
         m = re.match(r"^(\s*)(bind[a-z]*|axisbind|exec_once|exec)\s*=\s*(.*)$", line)
         if m and (m.group(2).startswith("bind") or m.group(2) == "axisbind" or autostart_off(m.group(3))):
+            left = without_shells(m.group(3)) if m.group(2).startswith("exec") else ""
             line = off(line)
             changed = True
+            # (what else it started; the shell that runs it takes the mark for a comment)
+            if left:
+                line += "\n%s%s=%s %s" % (m.group(1), m.group(2), left, added)
         out.append(line)
 if changed:
     text = "\n".join(out)
@@ -229,7 +233,7 @@ if changed:
     os.replace(tmp, os.path.realpath(path))
 PY
         [ $? -eq 0 ] || return 1
-    done < <(find "$MANGO_DIR" \( -name "*.conf" -o -name "*.toml" \) -type f -print0)
+    done < <(ks_files "$MANGO_DIR" \( -name "*.conf" -o -name "*.toml" \) -not -path "$MANGO_DIR/monolith/*")
 }
 
 # Options this mango doesn't know: a newer mango took one out (0.19.10: drag_tile_small) while its
@@ -257,7 +261,7 @@ for path, hits in found.items():
     if not path.startswith(root + os.sep) or path.startswith(os.path.join(root, "monolith") + os.sep):
         continue
     try:
-        lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+        lines = open(path, encoding="utf-8", errors="surrogateescape").read().split("\n")
     except OSError:
         continue
     changed = False
@@ -274,7 +278,11 @@ for path, hits in found.items():
         if key not in done:
             done.append(key)
     if changed:
-        open(path, "w", encoding="utf-8").write("\n".join(lines))
+        # (path is the real file: beside it, then over it, so it is never half written)
+        with open(path + ".monolith-new", "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write("\n".join(lines))
+        os.chmod(path + ".monolith-new", os.stat(path).st_mode & 0o777)
+        os.replace(path + ".monolith-new", path)
 print(" ".join(done))
 ' "$MANGO_DIR" "$MANGO_MARK"
 }
@@ -359,7 +367,8 @@ _mango_bare_click_off() {
 
 # put mango's config back as it was before Monolith took over
 mango_undo() {
-    if [ -d "$MANGO_BACKUP" ]; then
+    # (links to files kept elsewhere: Monolith's part comes out of the files themselves, as in hyprland.sh)
+    if [ -d "$MANGO_BACKUP" ] && ! ks_linked "$MANGO_DIR"; then
         ks_undo "$MANGO_DIR" "$MANGO_BACKUP" "$HOME/.config/mango.with-monolith" || { echo "mango's config couldn't be put back; nothing was changed." >&2; return 1; }
         [ -n "$KS_KEPT" ] && echo "(the config as Monolith left it is in $(ks_short "$KS_KEPT"))"
     else
@@ -371,8 +380,8 @@ mango_undo() {
             || { ks_warn "Your own keys ({}) couldn't be copied out of Monolith's folder, so it stays." "$(ks_short "$MANGO_DIR")/monolith/my-keys.conf" >&2; return 1; }
         [ -n "$KS_KEPT" ] && echo "  mango: your own keys (my-keys.conf) are kept in $(ks_short "$KS_KEPT")" >&2
         rm -rf "$MANGO_DIR/monolith"
-        sed -i "\|^source=$MANGO_DIR/monolith/init.conf$|d; /^# Monolith (its files: monolith\/; undo: monolith mango off)$/d" "$MANGO_DIR/config.conf" 2>/dev/null
-        find "$MANGO_DIR" \( -name "*.conf" -o -name "*.toml" \) -type f -exec sed -i -E "/${MANGO_ADDED}\$/d; s/^([[:space:]]*)# ${MANGO_MARK}/\1/" {} +
+        sed -i "\|^source=$MANGO_DIR/monolith/init.conf$|d; /^# Monolith (its files: monolith\/; undo: monolith mango off)$/d" "$(readlink -f "$MANGO_DIR/config.conf")" 2>/dev/null
+        while IFS= read -r -d '' f; do sed -i -E "/${MANGO_ADDED}\$/d; s/^([[:space:]]*)# ${MANGO_MARK}/\1/" "$f"; done < <(ks_files "$MANGO_DIR" \( -name "*.conf" -o -name "*.toml" \))
     fi
     echo "mango's config is back as it was: your old setup starts there again from your next login."
 }

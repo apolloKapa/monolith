@@ -186,6 +186,12 @@ impl Map {
         Some(Map { text: text.to_string(), map })
     }
     /// (none given: the system's own default)
+    /// the US keyboard, whatever's set here
+    pub fn us() -> Option<Map> {
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let map = xkb::Keymap::new_from_names(&ctx, "evdev", "pc105", "us", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS)?;
+        Some(Map { text: map.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1), map })
+    }
     pub fn plain() -> Option<Map> {
         let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let map = xkb::Keymap::new_from_names(&ctx, "", "", "", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS)?;

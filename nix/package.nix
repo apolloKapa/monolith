@@ -103,6 +103,10 @@ rustPlatform.buildRustPackage {
     printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Phone screen" "Name[es]=Pantalla del teléfono" \
       "Comment=Your Android phone's screen in a window" "Exec=monolith phone" "Icon=phone" \
       "Categories=Utility;" "Keywords=android;scrcpy;mirror;phone;móvil;teléfono;" > $out/share/applications/monolith-phone.desktop
+    printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Clips" "GenericName=Screen clips" \
+      "Comment=Watch, cut and share the clips you saved of your screen" "Comment[es]=Mira, corta y comparte los clips de tu pantalla" \
+      "Exec=monolith clips" "Icon=video-x-generic" "Categories=AudioVideo;Utility;" \
+      "Keywords=clip;replay;record;game;grabar;juego;" > $out/share/applications/monolith-clips.desktop
     printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=AppImages" "GenericName=AppImage installer" \
       "Comment=Drop an AppImage and it's set up like an installed app, with its own icon" \
       "Exec=monolith appimages" "Icon=application-x-executable" "Categories=System;Utility;" \

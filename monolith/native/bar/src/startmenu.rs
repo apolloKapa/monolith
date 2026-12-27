@@ -245,7 +245,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
             let (v0, v1) = (y.max(0.0), (y + 84.0).min(ph));
             if v1 > v0 + 4.0 { out.push((fx0 + x, py + v0, cw, v1 - v0, FAV_BASE + i)); }
         }
-        pm.draw_pixmap((fx0 * s).round() as i32, (py * s).round() as i32, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+        crate::draw::blit_over(&mut pm, &layer, (fx0 * s).round() as i32, (py * s).round() as i32, None);
     }
     let _ = clip;
     if st.fav_w() > 0.0 { Painter::pill(&mut pm, (fx0 + st.fav_w() - 4.0) * s, py * s, s, ph * s, 0.0, track); }
@@ -280,8 +280,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
                 tile(p, icons, &mut lm, &v.apps[i], x, y, tw, th, s, v.hover == Some(i) || (v.keyed && st.grid.get(v.sel) == Some(&i)), clip);
             } else {
                 let at = top_i + k;
-                if at == v.sel { Painter::pill(&mut lm, x * s, y * s, tw * s, th * s, 10.0 * s, p.colors.m("secondary_container", (79, 79, 79), 1.0)); }
-                else if v.hover == Some(i) { Painter::pill(&mut lm, x * s, y * s, tw * s, th * s, 10.0 * s, high); }
+                if at != v.sel && v.hover == Some(i) { Painter::pill(&mut lm, x * s, y * s, tw * s, th * s, 10.0 * s, high); }
                 let e = &v.apps[i];
                 let rm = y + th / 2.0;
                 let isz = (34.0 * s).round() as u32;
@@ -303,6 +302,13 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         }
         if v.query.trim().is_empty() && page.is_empty() { p.text(&mut lm, "No apps", gx * s, (py + 20.0) * s, 13.0 * s, sub, false); }
         if !v.query.is_empty() && page.is_empty() { p.text(&mut lm, "Nothing matches that", (gx + 14.0) * s, (py + 24.0) * s, 13.0 * s, sub, false); }
+        // (they go their ways as you type: rowsway.rs)
+        let kind = if v.query.is_empty() { "tile" } else { "row" };
+        let mut items: Vec<crate::rowsway::Item> = page.iter().map(|&(x, y, w, h, i)| crate::rowsway::Item { key: crate::rowsway::entry(kind, &v.apps[i]), x: x * s, y: y * s, w: w * s, h: h * s }).collect();
+        if page.is_empty() { items.push(crate::rowsway::Item { key: 1, x: gx * s, y: py * s, w: gw * s, h: 48.0 * s }); }
+        let of: &[usize] = if v.query.is_empty() { &st.grid } else { v.results };
+        if !v.query.is_empty() && !page.is_empty() { crate::launcher::chosen_in(&mut pm, (gx * s, py * s, gw * s, ph * s), LIST_ROW * s, LIST_ROW * s, 10.0 * s, v.sel, v.top_f, p.colors.m("secondary_container", (79, 79, 79), 1.0)); }
+        crate::rowsway::lay(&mut layer, &items, of.iter().filter_map(|i| v.apps.get(*i)).map(|e| crate::rowsway::entry(kind, e)));
         // (cut to the page: a plain copy of that part, not a masked draw of the whole layer)
         let clip = ((gx * s).round() as i32, (py * s).round() as i32, ((gx + gw) * s).round() as i32, ((py + ph) * s).round() as i32);
         crate::draw::blit_over(&mut pm, &layer, 0, 0, Some(clip));

@@ -196,8 +196,12 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
                 }
                 // (Desktop mode: a new window placed once its first picture says its size; the
                 // post-commit hook runs before the picture is taken in, so it's here as well)
+                // (and on the Canvas: a window that drew once and rested kept its guessed place, and the
+                // second one opened out of sight, with the keys)
                 if self.wm.desk.on {
                     self.desk_size_seen(&window);
+                } else {
+                    self.wm_size_seen(&root);
                 }
                 self.wm_newcomer_shown(&window);
 
@@ -224,6 +228,8 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
             }
         }
         self.popups.commit(surface);
+        // (one that's hidden and drew: its next picture may wait for this one)
+        self.hidden_tick();
 
         if matches!(&self.cursor_status, CursorImageStatus::Surface(cursor_surface) if cursor_surface == surface)
         {
@@ -262,6 +268,7 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
             });
         }
 
+        self.wm_app_rule_first(surface);
         ensure_initial_configure(surface, &self.space, &mut self.popups);
         self.layer_keys_on_show(surface);
     }
@@ -318,10 +325,11 @@ impl<BackendData: Backend> WlrLayerShellHandler for AnvilState<BackendData> {
         _layer: Layer,
         namespace: String,
     ) {
-        let output = wl_output
-            .as_ref()
-            .and_then(Output::from_resource)
-            .unwrap_or_else(|| self.space.outputs().next().unwrap().clone());
+        // (no screen at all, the only one switched off: closed, and asked for again when there is one)
+        let Some(output) = wl_output.as_ref().and_then(Output::from_resource).or_else(|| self.space.outputs().next().cloned()) else {
+            surface.send_close();
+            return;
+        };
         let mut map = layer_map_for_output(&output);
         map.map_layer(&LayerSurface::new(surface, namespace)).unwrap();
     }
@@ -504,7 +512,7 @@ fn place_new_window(
 }
 
 pub fn fixup_positions(space: &mut Space<WindowElement>, pointer_location: Point<f64, Logical>) {
-    fixup_positions_with(space, &std::collections::BTreeMap::new());
+    fixup_positions_with(space, &std::collections::BTreeMap::new(), &[]);
     let _ = pointer_location;
 }
 
@@ -512,20 +520,29 @@ pub fn fixup_positions(space: &mut Space<WindowElement>, pointer_location: Point
 /// with no place set goes to the right of the others. (Anvil's own lined every screen up from
 /// the left each time one came or went, or a layout was applied: a screen set above another
 /// ended up beside it, and the pointer crossed into it at the wrong edge)
-pub fn fixup_positions_with(space: &mut Space<WindowElement>, set: &std::collections::BTreeMap<String, (i32, i32)>) {
-    let outputs: Vec<_> = space.outputs().cloned().collect();
+pub fn fixup_positions_with(space: &mut Space<WindowElement>, set: &std::collections::BTreeMap<String, (i32, i32)>, order: &[String]) {
+    let mut outputs: Vec<_> = space.outputs().cloned().collect();
+    outputs.sort_by_key(|o| order.iter().position(|n| *n == o.name()).unwrap_or(usize::MAX));
     let size_of = |space: &Space<WindowElement>, o: &smithay::output::Output| space.output_geometry(o).map(|g| g.size).unwrap_or_else(|| Size::from((0, 0)));
     let sizes: Vec<_> = outputs.iter().map(|o| size_of(space, o)).collect();
     let mut right = 0;
+    // (the apps told too, X11's as well: they went on with the place from before, and a menu or a picture
+    // of a part of the screen came from the wrong one)
+    let put = |space: &mut Space<WindowElement>, o: &smithay::output::Output, at: (i32, i32)| {
+        space.map_output(o, at);
+        if o.current_location() != at.into() {
+            o.change_current_state(None, None, None, Some(at.into()));
+        }
+    };
     for (o, size) in outputs.iter().zip(&sizes) {
         if let Some(&(x, y)) = set.get(&o.name()) {
-            space.map_output(o, (x, y));
+            put(space, o, (x, y));
             right = right.max(x + size.w);
         }
     }
     for (o, size) in outputs.iter().zip(&sizes) {
         if !set.contains_key(&o.name()) {
-            space.map_output(o, (right, 0));
+            put(space, o, (right, 0));
             right += size.w;
         }
     }

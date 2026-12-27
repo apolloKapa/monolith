@@ -53,7 +53,7 @@ fn state_save(s: &State) {
 fn sink() -> Option<(String, u32, Vec<String>)> {
     if !crate::audio::pulse_ok() { return None; }
     let name = String::from_utf8_lossy(&Command::new("pactl").arg("get-default-sink").output().ok()?.stdout).trim().to_string();
-    let list: serde_json::Value = serde_json::from_slice(&Command::new("pactl").args(["-f", "json", "list", "sinks"]).output().ok()?.stdout).ok()?;
+    let list: serde_json::Value = serde_json::from_slice(&Command::new("pactl").env_remove("LC_ALL").env("LC_NUMERIC", "C").args(["-f", "json", "list", "sinks"]).output().ok()?.stdout).ok()?;
     let all: Vec<String> = list.as_array()?.iter().filter_map(|s| s["name"].as_str().map(String::from)).collect();
     let id = list.as_array()?.iter().find(|s| s["name"].as_str() == Some(name.as_str()))?["properties"]["object.id"].as_str()?.parse().ok()?;
     Some((name, id, all))

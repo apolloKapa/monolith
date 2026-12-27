@@ -316,6 +316,13 @@ app_apply() {
     [ "$o" = none ] && return 0
     case "$g" in
         terminal) want="$(app_field terminal "$o" 6)"
+                  # (WezTerm on Fedora and Chimera is a Flatpak: its command there)
+                  if [ "$o" = wezterm ] && ! command -v wezterm >/dev/null 2>&1; then
+                      local fp
+                      for fp in "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/bin" /var/lib/flatpak/exports/bin; do
+                          [ ! -x "$fp/org.wezfurlong.wezterm" ] || { want="$fp/org.wezfurlong.wezterm start --"; break; }
+                      done
+                  fi
                   command -v "${want%% *}" >/dev/null 2>&1 || { echo "  $(app_name "$g" "$o"): not found after installing; not made the default"; return 1; } ;;
         files | browser) command -v xdg-mime >/dev/null 2>&1 || return 0
                          want="$(app_desktop_id "$g" "$o")" || { echo "  $(app_name "$g" "$o"): not found after installing; not made the default"; return 1; } ;;

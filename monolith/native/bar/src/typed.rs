@@ -242,6 +242,18 @@ pub fn edit(text: &mut String, sym: smithay_client_toolkit::seat::keyboard::Keys
 }
 
 
+/// while it's held the fields drawn are strangers to the ones on screen: a picture of a menu made
+/// for a preview showed what was last typed in the real one fading out, and moved its letters on
+pub struct Aside(HashMap<u64, Field>, Vec<(String, f32, f32, f32, Vec<f32>)>, Option<Instant>);
+pub fn aside() -> Aside { Aside(FIELDS.with(|f| f.take()), GEO.with(|g| g.take()), BUSY.with(|b| b.take())) }
+impl Drop for Aside {
+    fn drop(&mut self) {
+        FIELDS.with(|f| f.replace(std::mem::take(&mut self.0)));
+        GEO.with(|g| g.replace(std::mem::take(&mut self.1)));
+        BUSY.with(|b| b.set(self.2));
+    }
+}
+
 /// something typed is still on its way: another frame is wanted
 pub fn moving() -> bool { BUSY.with(|b| b.get().is_some_and(|t| Instant::now() < t)) }
 

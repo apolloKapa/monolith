@@ -177,7 +177,18 @@ where
                 id,
                 output: wl_output,
             } => {
-                let output = Output::from_resource(&wl_output).unwrap();
+                // (Bedrock: that screen just unplugged: one that says nothing more. The session ended)
+                let output = Output::from_resource(&wl_output).unwrap_or_else(|| {
+                    Output::new(
+                        "gone".into(),
+                        crate::output::PhysicalProperties {
+                            size: (0, 0).into(),
+                            subpixel: crate::output::Subpixel::Unknown,
+                            make: String::new(),
+                            model: String::new(),
+                        },
+                    )
+                });
                 let mut inner = output.inner.0.lock().unwrap();
 
                 let xdg_output = XdgOutput::new(&inner);

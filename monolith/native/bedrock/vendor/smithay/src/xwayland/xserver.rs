@@ -349,7 +349,9 @@ impl Instance {
             trace!(?res, "read from XWayland displayfd");
 
             match res {
-                Ok(0) => return Ok(None),
+                // (Bedrock: closed without a number: it ended before it was ready. Taken for "not yet", it was
+                // asked again at once, for ever: a whole core busy, and X11 apps never came)
+                Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
                 Ok(len) if (buf[..len]).contains(&b'\n') => return Ok(self.x11_socket.take()),
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
                 Err(err) => return Err(err.into()),

@@ -44,6 +44,9 @@ pub enum Show { Always, Is(&'static str, Lit, Lit), Not(&'static str, Lit, Lit),
 /// NixOS: its settings can live in the system's configuration (Copy as Nix)
 fn on_nixos(_: &Value) -> bool { std::path::Path::new("/etc/NIXOS").exists() }
 
+/// more than one graphics card in the computer
+fn several_cards(_: &Value) -> bool { crate::gpu::several() }
+
 /// Bedrock, Monolith's own compositor (it draws the title bars itself)
 fn on_bedrock(_: &Value) -> bool { crate::umbriel::bedrock() }
 /// Hyprland (its hyprbars plugin) or Bedrock: a double click on a title bar maximises
@@ -54,6 +57,11 @@ fn one_colour(_: &Value) -> bool { !crate::hypr::here() && !crate::niri_here() }
 
 /// DriftWM takes no mouse button as a shortcut
 fn not_drift(_: &Value) -> bool { !crate::drift::here() }
+
+/// an app has a rule (Windows → App rules)
+/// this computer has a battery of its own, and is warned about
+fn own_battery(v: &Value) -> bool { v["notifications"]["battery"]["on"].as_bool() != Some(false) && (crate::wfaces::battery().present && crate::lowbatt::now().iter().any(|b| b.own)) }
+fn some_app_rule(v: &Value) -> bool { v["windows"]["apps"].as_object().is_some_and(|o| !o.is_empty()) }
 
 /// sway has no opacity of its own for windows not focused
 fn not_sway(_: &Value) -> bool { !crate::sway::here() }
@@ -133,10 +141,11 @@ fn cats_now() -> &'static [Cat] {
 const LANGUAGES: &[(Lit, &str)] = &[(Lit::S("auto"), "System language"), (Lit::S("en"), "English"), (Lit::S("el"), "Ελληνικά"), (Lit::S("tr"), "Türkçe"), (Lit::S("es"), "Español"),
     (Lit::S("cs"), "Čeština"), (Lit::S("it"), "Italiano"), (Lit::S("fr"), "Français"), (Lit::S("de"), "Deutsch"), (Lit::S("pt"), "Português"), (Lit::S("pl"), "Polski"),
     (Lit::S("nl"), "Nederlands"), (Lit::S("ro"), "Română"), (Lit::S("uk"), "Українська"), (Lit::S("ru"), "Русский"), (Lit::S("ja"), "日本語"), (Lit::S("ko"), "한국어"), (Lit::S("zh-CN"), "简体中文")];
-const LOCK_IN: &[(Lit, &str)] = &[(Lit::S("theme"), "The style's own"), (Lit::S("blur"), "Smooth blur"), (Lit::S("fade"), "Cinematic fade"), (Lit::S("zoom"), "Soft zoom"), (Lit::S("depth"), "Depth"), (Lit::S("ripple"), "Water ripple"), (Lit::S("sweep"), "Light sweep"), (Lit::S("iris"), "Minimal reveal"), (Lit::S("frost"), "Frosted glass"), (Lit::S("dissolve"), "Particles"), (Lit::S("scan"), "Scanline"), (Lit::S("glitch"), "Glitch"), (Lit::S("glow"), "Warm glow"), (Lit::S("bubbles"), "Bubbles"), (Lit::S("instant"), "Instant")];
-const LOCK_OUT: &[(Lit, &str)] = &[(Lit::S("same"), "Same as locking"), (Lit::S("theme"), "The style's own"), (Lit::S("blur"), "Smooth blur"), (Lit::S("fade"), "Cinematic fade"), (Lit::S("zoom"), "Soft zoom"), (Lit::S("depth"), "Depth"), (Lit::S("ripple"), "Water ripple"), (Lit::S("sweep"), "Light sweep"), (Lit::S("iris"), "Minimal reveal"), (Lit::S("frost"), "Frosted glass"), (Lit::S("dissolve"), "Particles"), (Lit::S("scan"), "Scanline"), (Lit::S("glitch"), "Glitch"), (Lit::S("glow"), "Warm glow"), (Lit::S("bubbles"), "Bubbles"), (Lit::S("instant"), "Instant")];
+const LOCK_IN: &[(Lit, &str)] = &[(Lit::S("theme"), "The style's own"), (Lit::S("blur"), "Smooth blur"), (Lit::S("fade"), "Cinematic fade"), (Lit::S("zoom"), "Soft zoom"), (Lit::S("depth"), "Depth"), (Lit::S("ripple"), "Water ripple"), (Lit::S("sweep"), "Light sweep"), (Lit::S("iris"), "Minimal reveal"), (Lit::S("frost"), "Frosted glass"), (Lit::S("dissolve"), "Particles"), (Lit::S("scan"), "Scanline"), (Lit::S("glitch"), "Glitch"), (Lit::S("glow"), "Warm glow"), (Lit::S("bubbles"), "Bubbles"), (Lit::S("tone"), "Screentone"), (Lit::S("instant"), "Instant")];
+const LOCK_OUT: &[(Lit, &str)] = &[(Lit::S("same"), "Same as locking"), (Lit::S("theme"), "The style's own"), (Lit::S("blur"), "Smooth blur"), (Lit::S("fade"), "Cinematic fade"), (Lit::S("zoom"), "Soft zoom"), (Lit::S("depth"), "Depth"), (Lit::S("ripple"), "Water ripple"), (Lit::S("sweep"), "Light sweep"), (Lit::S("iris"), "Minimal reveal"), (Lit::S("frost"), "Frosted glass"), (Lit::S("dissolve"), "Particles"), (Lit::S("scan"), "Scanline"), (Lit::S("glitch"), "Glitch"), (Lit::S("glow"), "Warm glow"), (Lit::S("bubbles"), "Bubbles"), (Lit::S("tone"), "Screentone"), (Lit::S("instant"), "Instant")];
 
 pub static CUSTOM: &[Row] = &[
+    Row { page: "Wallpaper", key: "wallpaper.engineTab", def: Lit::B(true), icon: "deployed_code", title: "Wallpaper Engine tab", desc: "In the wallpaper picker: only what Steam has downloaded from Wallpaper Engine's Workshop. It's there once you have some", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "wallpaper", title: "Pick a wallpaper", desc: "Every picture and video in your wallpapers folder", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
     Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "skip_next", title: "Next wallpaper", desc: "Move on now (the timer starts again)", ctl: Ctl::Button { label: "Next", act: "wallpaper.next" }, show: Show::When(playlist_every) },
     Row { page: "Idle", key: "lock.now", def: Lit::Null, icon: "lock", title: "Lock now", desc: "", ctl: Ctl::Button { label: "Lock", act: "lock" }, show: Show::Always },
@@ -151,11 +160,34 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Night", key: "nightlight.schedule", def: Lit::S("always"), icon: "schedule", title: "When", desc: "", ctl: Ctl::Choice(&[(Lit::S("always"), "Always"), (Lit::S("sun"), "Sunset to sunrise"), (Lit::S("custom"), "My hours")]), show: Show::Is("nightlight.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "Night", key: "nightlight.from", def: Lit::S("21:00"), icon: "bedtime", title: "From", desc: "HH:MM", ctl: Ctl::Field { placeholder: "21:00" }, show: Show::All(&[Show::Is("nightlight.enabled", Lit::B(false), Lit::B(true)), Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom"))]) },
     Row { page: "Night", key: "nightlight.to", def: Lit::S("07:00"), icon: "wb_sunny", title: "To", desc: "HH:MM", ctl: Ctl::Field { placeholder: "07:00" }, show: Show::All(&[Show::Is("nightlight.enabled", Lit::B(false), Lit::B(true)), Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom"))]) },
+    // (Terminal: term.rs shows them as the terminal's own config has them until they're picked here)
+    Row { page: "Terminal", key: "terminal.transparency", def: Lit::N(0.0), icon: "opacity", title: "Transparency", desc: "How much shows through its background. The words stay solid", ctl: Ctl::Number { from: 0.0, to: 95.0, step: 5.0, scale: 0.01, unit: "%", zero: "Solid" }, show: Show::When(|v| crate::term::can(v, "transparency")) },
+    Row { page: "Terminal", key: "terminal.blur", def: Lit::B(false), icon: "blur_on", title: "Blur behind it", desc: "What's behind it goes soft. How soft: Appearance → Effects → Blur strength", ctl: Ctl::Toggle, show: Show::When(crate::term::blurs) },
+    Row { page: "Terminal", key: "", def: Lit::Null, icon: "deblur", title: "No blur here", desc: "", ctl: Ctl::Info, show: Show::When(crate::term::no_blur) },
+    Row { page: "Terminal", key: "apps.kitty", def: Lit::B(false), icon: "palette", title: "Colours from your theme", desc: "Its background, words and 16 colours follow the shell's", ctl: Ctl::Toggle, show: Show::When(crate::term::themed) },
+    Row { page: "Terminal", key: "terminal.background", def: Lit::S("theme"), icon: "format_color_fill", title: "Background colour", desc: "", ctl: Ctl::Choice(&[(Lit::S("theme"), "Its own"), (Lit::S("black"), "Black"), (Lit::S("own"), "Another")]), show: Show::When(crate::term::some) },
+    Row { page: "Terminal", key: "terminal.backgroundHex", def: Lit::S("#101014"), icon: "colorize", title: "Its colour", desc: "As #rrggbb", ctl: Ctl::Field { placeholder: "#101014" }, show: Show::Is("terminal.background", Lit::S("theme"), Lit::S("own")) },
+    Row { page: "Terminal", key: "terminal.font", def: Lit::S(""), icon: "font_download", title: "Terminal font", desc: "Fonts whose letters are all as wide", ctl: Ctl::DynChoice("fonts-term"), show: Show::When(crate::term::some) },
+    Row { page: "Terminal", key: "terminal.size", def: Lit::N(11.0), icon: "text_fields", title: "Text size", desc: "", ctl: Ctl::Number { from: 6.0, to: 40.0, step: 0.5, scale: 1.0, unit: "pt", zero: "" }, show: Show::When(crate::term::some) },
+    Row { page: "Terminal", key: "terminal.line", def: Lit::N(1.0), icon: "height", title: "Line height", desc: "100% is the font's own", ctl: Ctl::Number { from: 80.0, to: 200.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::When(|v| crate::term::can(v, "line")) },
+    Row { page: "Terminal", key: "terminal.ligatures", def: Lit::B(true), icon: "code", title: "Ligatures", desc: "Signs like != and -> drawn as one, in fonts that have them", ctl: Ctl::Toggle, show: Show::When(|v| crate::term::can(v, "ligatures")) },
+    Row { page: "Terminal", key: "terminal.pad", def: Lit::N(0.0), icon: "padding", title: "Space round the words", desc: "Between them and the window's edge", ctl: Ctl::Number { from: 0.0, to: 80.0, step: 1.0, scale: 1.0, unit: "px", zero: "None" }, show: Show::When(crate::term::some) },
+    Row { page: "Terminal", key: "terminal.cursor", def: Lit::S("block"), icon: "edit_note", title: "Cursor", desc: "", ctl: Ctl::Choice(&[(Lit::S("block"), "Block"), (Lit::S("beam"), "Line"), (Lit::S("underline"), "Underline")]), show: Show::When(crate::term::some) },
+    Row { page: "Terminal", key: "terminal.blink", def: Lit::B(true), icon: "visibility", title: "Cursor blinks", desc: "", ctl: Ctl::Toggle, show: Show::When(crate::term::some) },
+    Row { page: "Terminal", key: "terminal.trail", def: Lit::B(false), icon: "airwave", title: "Cursor trail", desc: "It leaves a trail when it jumps", ctl: Ctl::Toggle, show: Show::When(|v| crate::term::can(v, "trail")) },
+    Row { page: "Terminal", key: "terminal.tabs", def: Lit::S("bottom"), icon: "tab", title: "Tabs", desc: "Where they are, once there's more than one", ctl: Ctl::Choice(&[(Lit::S("top"), "Top"), (Lit::S("bottom"), "Bottom")]), show: Show::When(|v| crate::term::can(v, "tabs")) },
+    Row { page: "Terminal", key: "terminal.scrollback", def: Lit::N(2000.0), icon: "history", title: "Lines to scroll back", desc: "How many it remembers. More takes more memory", ctl: Ctl::Number { from: 0.0, to: 100000.0, step: 1000.0, scale: 1.0, unit: "", zero: "None" }, show: Show::When(|v| crate::term::can(v, "scrollback")) },
+    Row { page: "Terminal", key: "terminal.copySelect", def: Lit::B(false), icon: "content_copy", title: "Copy what you select", desc: "As soon as it's selected, without Ctrl+Shift+C", ctl: Ctl::Toggle, show: Show::When(crate::term::some) },
+    Row { page: "Terminal", key: "terminal.bell", def: Lit::B(true), icon: "notifications", title: "Bell", desc: "A sound when a program rings it (Tab with nothing to complete…)", ctl: Ctl::Toggle, show: Show::When(|v| crate::term::can(v, "bell")) },
+    Row { page: "Terminal", key: "terminal.askClose", def: Lit::B(true), icon: "close", title: "Ask before closing", desc: "When a program still runs in it", ctl: Ctl::Toggle, show: Show::When(|v| crate::term::can(v, "askClose")) },
+    Row { page: "Terminal", key: "", def: Lit::Null, icon: "terminal", title: "Open a terminal", desc: "To see what you changed", ctl: Ctl::Button { label: "Open", act: "term.open" }, show: Show::When(crate::term::some) },
+    Row { page: "Terminal", key: "", def: Lit::Null, icon: "restart_alt", title: "Back to its own settings", desc: "Everything picked here forgotten: its config is again as it was", ctl: Ctl::Button { label: "Reset", act: "term.reset" }, show: Show::When(crate::term::any_set) },
     Row { page: "Search", key: "search.terminal", def: Lit::S(""), icon: "terminal", title: "Terminal app", desc: "What `> command` runs in, and terminal apps open with", ctl: Ctl::Field { placeholder: "kitty -e" }, show: Show::Always },
     Row { page: "Styles", key: "theme.radius", def: Lit::N(12.0), icon: "rounded_corner", title: "Roundness", desc: "How round the corners of everything are (the style multiplies it)", ctl: Ctl::Number { from: 0.0, to: 60.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Always },
     Row { page: "Styles", key: "theme.wavyLines", def: Lit::B(false), icon: "airwave", title: "Wavy lines", desc: "Sliders, progress bars, dividers and the frames you drag (a screenshot's area, a widget's border) wave instead of running straight", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Styles", key: "theme.continuousCorners", def: Lit::B(true), icon: "crop_square", title: "Smooth corners", desc: "Corners that ease into the sides (like iOS) instead of plain arcs", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Styles", key: "theme.cornerSmoothing", def: Lit::N(0.6), icon: "line_curve", title: "Corner smoothing", desc: "How gradually the corners ease in", ctl: Ctl::Number { from: 10.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Not("theme.continuousCorners", Lit::B(true), Lit::B(false)) },
+    Row { page: "Styles", key: "widgets.followStyle", def: Lit::B(true), icon: "widgets", title: "Widgets take the style's look", desc: "Cyberpunk and Manga bring their own looks for the widgets on the desktop and the lock screen: one of each kind on a screen takes it. Another style gives them back as they were", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Styles", key: "theme.christmas.lights", def: Lit::B(true), icon: "light", title: "Lights", desc: "A string of lights twinkling along the bar", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
     Row { page: "Styles", key: "theme.christmas.snow", def: Lit::B(true), icon: "snowflake", title: "Snow", desc: "Snow on the menus and the dock, and falling in the menus", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
     Row { page: "Styles", key: "theme.christmas.knit", def: Lit::B(true), icon: "texture", title: "Knitted pattern", desc: "The menus' background knitted like a winter jumper: reindeer, snowflakes and pines", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
@@ -185,6 +217,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Styles", key: "theme.lava.strength", def: Lit::N(0.35), icon: "opacity", title: "Lava strength", desc: "How much of the blobs shows over the menu", ctl: Ctl::Number { from: 5.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Is("theme.lava.on", Lit::B(false), Lit::B(true)) },
     Row { page: "Styles", key: "theme.lava.softness", def: Lit::N(0.4), icon: "blur_on", title: "Lava softness", desc: "Crisp, gooey edges at the low end, a soft glow at the high end", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Is("theme.lava.on", Lit::B(false), Lit::B(true)) },
     Row { page: "Styles", key: "theme.lava.goo", def: Lit::N(1.0), icon: "join", title: "Lava stickiness", desc: "How readily blobs melt into one another when they meet", ctl: Ctl::Number { from: 0.0, to: 200.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Is("theme.lava.on", Lit::B(false), Lit::B(true)) },
+    Row { page: "Appearance", key: "icons.colour", def: Lit::S("text"), icon: "format_color_fill", title: "Icon colour", desc: "For icon packs of one colour, such as YAMIS: the text's colour, or the theme's, changing with it. Icons with colours of their own keep them", ctl: Ctl::Choice(&[(Lit::S("text"), "Like the text"), (Lit::S("accent"), "The theme's")]), show: Show::Always },
     Row { page: "Appearance", key: "theme.mode", def: Lit::S("dark"), icon: "dark_mode", title: "Dark or light", desc: "The shell's colours in dark or light (the style and colour theme are in Style & colours)", ctl: Ctl::Choice(&[(Lit::S("dark"), "Dark"), (Lit::S("light"), "Light")]), show: Show::Always },
     Row { page: "Appearance", key: "theme.autoMode", def: Lit::B(false), icon: "wb_twilight", title: "Switch by itself", desc: "Light by day and dark at night. One you pick yourself stays until the next change", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Appearance", key: "theme.autoWhen", def: Lit::S("sun"), icon: "schedule", title: "Switches at", desc: "The sun's times are those of the weather's place (General → You & weather); with none set, 07:00 and 20:00", ctl: Ctl::Choice(&[(Lit::S("sun"), "Sunrise and sunset"), (Lit::S("custom"), "My hours")]), show: Show::Is("theme.autoMode", Lit::B(false), Lit::B(true)) },
@@ -213,6 +246,13 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "WallPlaylist", key: "wallpaper.playlist.from", def: Lit::S("pictures"), icon: "photo_library", title: "From", desc: "", ctl: Ctl::Choice(&[(Lit::S("pictures"), "Pictures"), (Lit::S("live"), "Live wallpapers"), (Lit::S("all"), "Pictures and live"), (Lit::S("favourites"), "Favourites")]), show: Show::All(&[Show::Is("wallpaper.playlist.on", Lit::B(false), Lit::B(true)), Show::Not("wallpaper.playlist.mode", Lit::S("every"), Lit::S("times"))]) },
     Row { page: "WallPlaylist", key: "wallpaper.playlist.order", def: Lit::S("random"), icon: "shuffle", title: "Order", desc: "", ctl: Ctl::Choice(&[(Lit::S("random"), "Shuffled"), (Lit::S("order"), "In order")]), show: Show::All(&[Show::Is("wallpaper.playlist.on", Lit::B(false), Lit::B(true)), Show::Not("wallpaper.playlist.mode", Lit::S("every"), Lit::S("times"))]) },
     Row { page: "WallPlaylist", key: "wallpaper.playlist.perScreen", def: Lit::B(false), icon: "monitor", title: "A different one on each screen", desc: "Each screen gets its own pick from the set", ctl: Ctl::Toggle, show: Show::All(&[Show::Is("wallpaper.playlist.on", Lit::B(false), Lit::B(true)), Show::Not("wallpaper.playlist.mode", Lit::S("every"), Lit::S("times"))]) },
+    Row { page: "Notifications", key: "notifications.battery.on", def: Lit::B(true), icon: "battery_alert", title: "Low battery warnings", desc: "Once when it runs low, once more just before it's empty", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Notifications", key: "notifications.battery.own", def: Lit::N(20.0), icon: "computer", title: "This computer at", desc: "", ctl: Ctl::Number { from: 8.0, to: 60.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::When(own_battery) },
+    Row { page: "Notifications", key: "notifications.battery.other", def: Lit::N(15.0), icon: "mouse", title: "Mouse, headset, controller at", desc: "Anything wireless that says how full it is", ctl: Ctl::Number { from: 6.0, to: 60.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Is("notifications.battery.on", Lit::B(true), Lit::B(true)) },
+    Row { page: "Notifications", key: "notifications.group", def: Lit::B(true), icon: "view_agenda", title: "Grouped by app", desc: "In the list, an app's notifications stand together under its name; a click opens them", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Notifications", key: "notifications.preview", def: Lit::N(3.0), icon: "format_list_numbered", title: "How many show of each app", desc: "Before you open it", ctl: Ctl::Number { from: 1.0, to: 5.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::Is("notifications.group", Lit::B(true), Lit::B(true)) },
+    Row { page: "Notifications", key: "notifications.ring", def: Lit::B(true), icon: "timer", title: "Time left", desc: "A line round a popup's icon that runs out as it does. It waits while the pointer is on it", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Notifications", key: "notifications.muted", def: Lit::Null, icon: "notifications_off", title: "Silenced apps", desc: "Theirs don't pop up or make a sound, they wait in the list; urgent ones still show. Apps appear here once they have sent one", ctl: Ctl::Multi("noteapps"), show: Show::Always },
     Row { page: "Notifications", key: "notifications.style", def: Lit::S("island"), icon: "notifications_active", title: "Style", desc: "Island: they drop out of the bar. Side: cards stack at an edge of the screen", ctl: Ctl::Choice(&[(Lit::S("island"), "Island"), (Lit::S("corner"), "Side")]), show: Show::Always },
     Row { page: "Notifications", key: "notifications.position", def: Lit::S("top-right"), icon: "picture_in_picture", title: "Where at the side", desc: "On the screen you're using", ctl: Ctl::Choice(&[(Lit::S("top-left"), "Top left"), (Lit::S("top"), "Top"), (Lit::S("top-right"), "Top right"), (Lit::S("left"), "Left"), (Lit::S("right"), "Right"), (Lit::S("bottom-left"), "Bottom left"), (Lit::S("bottom"), "Bottom"), (Lit::S("bottom-right"), "Bottom right")]), show: Show::Is("notifications.style", Lit::S("island"), Lit::S("corner")) },
     Row { page: "Notifications", key: "", def: Lit::Null, icon: "science", title: "Try it", desc: "Send a test notification", ctl: Ctl::Button { label: "Send", act: "notify.test" }, show: Show::Always },
@@ -229,8 +269,9 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "SoundEffects", key: "notifications.fullscreenSound", def: Lit::B(false), icon: "volume_off", title: "Sound while fullscreen", desc: "Off: notifications are silent while a fullscreen app covers the screen", ctl: Ctl::Toggle, show: Show::Not("notifications.sound", Lit::B(true), Lit::B(false)) },
     Row { page: "Osd", key: "osd.x", def: Lit::N(0.5), icon: "swap_horiz", title: "Horizontal position", desc: "0 %: the left edge, 100 %: the right", ctl: Ctl::Number { from: 0.0, to: 1.0, step: 0.01, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
     Row { page: "Osd", key: "osd.y", def: Lit::N(0.88), icon: "swap_vert", title: "Vertical position", desc: "0 %: the top, 100 %: the bottom", ctl: Ctl::Number { from: 0.0, to: 1.0, step: 0.01, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
-    Row { page: "Osd", key: "osd.orientation", def: Lit::S("horizontal"), icon: "screen_rotation", title: "Direction", desc: "", ctl: Ctl::Choice(&[(Lit::S("horizontal"), "Across"), (Lit::S("vertical"), "Upright")]), show: Show::Always },
+    Row { page: "Osd", key: "osd.orientation", def: Lit::S("horizontal"), icon: "screen_rotation", title: "Direction", desc: "", ctl: Ctl::Choice(&[(Lit::S("horizontal"), "Across"), (Lit::S("vertical"), "Upright"), (Lit::S("columns"), "Three columns")]), show: Show::Always },
     Row { page: "Osd", key: "osd.show.volume", def: Lit::B(true), icon: "volume_up", title: "For the volume", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Osd", key: "osd.show.mic", def: Lit::B(true), icon: "mic", title: "Microphone", desc: "When it's muted, and when it isn't any more", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Osd", key: "osd.show.brightness", def: Lit::B(true), icon: "brightness_medium", title: "Brightness", desc: "", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Osd", key: "osd.show.layout", def: Lit::B(true), icon: "keyboard", title: "Keyboard layout", desc: "", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Osd", key: "osd.show.caps", def: Lit::B(true), icon: "keyboard_capslock", title: "Caps Lock", desc: "", ctl: Ctl::Toggle, show: Show::Always },
@@ -264,6 +305,12 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Windows", key: "niri:window-rule|geometry-corner-radius", def: Lit::N(0.0), icon: "rounded_corner", title: "Window corners", desc: "How round the windows are", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
     Row { page: "Windows", key: "windows.opacity", def: Lit::N(1.0), icon: "opacity", title: "Window opacity", desc: "How solid app windows are. Below 100 % you see the wallpaper through them", ctl: Ctl::Number { from: 0.3, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
     Row { page: "Windows", key: "windows.opacityUnfocused", def: Lit::N(1.0), icon: "opacity", title: "Other windows' opacity", desc: "The windows you're not using", ctl: Ctl::Number { from: 0.3, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::When(not_sway) },
+    // (which apps have one: a row each, in dyn_rows. Kept as windows.appOpacity (#97))
+    Row { page: "Windows", key: "winapp:find", def: Lit::S(""), icon: "apps", title: "An app's own opacity", desc: "Look an app up to give it its own, whatever the ones above say. Its row then comes in below", ctl: Ctl::Field { placeholder: "Find an app" }, show: Show::Always },
+    // (which apps have a rule: a row each, apprules.rs. Kept as windows.apps)
+    Row { page: "Entries", key: "ownapp:add", def: Lit::S(""), icon: "add_circle", title: "Add an entry", desc: "A command, a script or a website of yours, shown as an app: in the launcher, Start and the dock, on every desktop", ctl: Ctl::FieldBtn { placeholder: "htop, ~/backup.sh, example.org", label: "Add", icon: "add" }, show: Show::Always },
+    Row { page: "AppRules", key: "apprule:find", def: Lit::S(""), icon: "apps", title: "Add an app", desc: "Look an app up, then say where its windows open and how. It holds on every desktop, from the next window it opens", ctl: Ctl::Field { placeholder: "Find an app" }, show: Show::Always },
+    Row { page: "AppRules", key: "windows.appsFollow", def: Lit::B(true), icon: "moving", title: "Go along to its workspace", desc: "When an app opens on another workspace, you're taken there. Off: it opens there quietly and you stay where you are", ctl: Ctl::Toggle, show: Show::When(some_app_rule) },
     Row { page: "Windows", key: "niri-off:recent-windows", def: Lit::B(true), icon: "tab", title: "Window switcher", desc: "Alt+Tab (Alt+Shift+Tab back) shows every window, most recent first, with live previews; let go of Alt to switch. Off: Alt+Tab just goes back to the last window", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Windows", key: "alttab.theme", def: Lit::B(true), icon: "palette", title: "In the theme's look", desc: "The chosen window is outlined in your accent colour, with your corners; it follows the wallpaper and theme", ctl: Ctl::Toggle, show: Show::All(&[Show::Niri, Show::NiriLacks("recent-windows|off")]) },
     Row { page: "Windows", key: "niri:recent-windows/previews|max-height", def: Lit::N(480.0), icon: "photo_size_select_large", title: "Preview size", desc: "How big each window's preview is", ctl: Ctl::Choice(&[(Lit::N(320.0), "Small"), (Lit::N(480.0), "Medium"), (Lit::N(640.0), "Large")]), show: Show::All(&[Show::Niri, Show::NiriLacks("recent-windows|off")]) },
@@ -300,12 +347,13 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Capture", key: "capture.editor", def: Lit::S("builtin"), icon: "edit", title: "Editor", desc: "What edits a screenshot", ctl: Ctl::Choice(&[(Lit::S("builtin"), "Monolith"), (Lit::S("satty"), "Satty"), (Lit::S("swappy"), "Swappy")]), show: Show::Always },
     Row { page: "Capture", key: "capture.delay", def: Lit::N(0.0), icon: "timer_3", title: "Delay in the Capture page", desc: "Area and Screen there wait this long first (a menu that has to be open). Also: monolith capture-in <seconds>", ctl: Ctl::Choice(&[(Lit::N(0.0), "None"), (Lit::N(3.0), "3 s"), (Lit::N(5.0), "5 s"), (Lit::N(10.0), "10 s")]), show: Show::Always },
     Row { page: "Search", key: "", def: Lit::Null, icon: "delete_sweep", title: "Forget what it learned", desc: "Start the ranking over", ctl: Ctl::Button { label: "Forget", act: "launches.reset" }, show: Show::Always },
-    Row { page: "Search", key: "search.height", def: Lit::N(0.0), icon: "height", title: "Height", desc: "How tall the launcher is", ctl: Ctl::Number { from: 0.0, to: 1400.0, step: 10.0, scale: 1.0, unit: "px", zero: "Auto" }, show: Show::Always },
+    Row { page: "Search", key: "search.height", def: Lit::N(0.0), icon: "height", title: "Height", desc: "How tall the launcher is", ctl: Ctl::Number { from: 0.0, to: 1400.0, step: 10.0, scale: 1.0, unit: "px", zero: "Auto" }, show: Show::When(classic_launcher) },
     Row { page: "Search", key: "search.favColumns", def: Lit::N(6.0), icon: "grid_view", title: "Favourites per row", desc: "", ctl: Ctl::Number { from: 2.0, to: 12.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::When(fav_above) },
     Row { page: "Search", key: "search.favSideColumns", def: Lit::N(2.0), icon: "view_column", title: "Favourites per row (beside the apps)", desc: "How wide their column is", ctl: Ctl::Number { from: 1.0, to: 4.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::When(fav_beside) },
     Row { page: "Dock", key: "dock.show", def: Lit::S("empty"), icon: "visibility", title: "When it shows", desc: "Dodge windows: out of the way while a window is where it sits. Touching its edge always brings it (the bar has the same choices: Bar → When it shows)", ctl: Ctl::Choice(&[(Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("empty"), "On empty workspaces"), (Lit::S("edge"), "Only when you touch the edge")]), show: Show::Always },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "push_pin", title: "Pinned apps", desc: "Right-click an app in the dock to pin or unpin it. Reset puts back the default list", ctl: Ctl::Button { label: "Reset", act: "dock.pinned.reset" }, show: Show::Always },
     Row { page: "SysMon", key: "sysmon.dropdown", def: Lit::B(true), icon: "monitoring", title: "Clicking the bar's stats", desc: "", ctl: Ctl::Choice(&[(Lit::B(true), "Dropdown"), (Lit::B(false), "Control center")]), show: Show::Always },
+    Row { page: "SysMon", key: "sysmon.card", def: Lit::S(""), icon: "developer_board", title: "Graphics card", desc: "Which one's numbers are shown. Automatic: the one that's working hardest", ctl: Ctl::DynChoice("gpus"), show: Show::When(several_cards) },
     Row { page: "SysMon", key: "sysmon.warn.on", def: Lit::B(false), icon: "warning", title: "Warn me", desc: "A notification (it shows even over games and through Do Not Disturb) when one of these is at or over its line for about ten seconds (a moment under doesn't start the count again). Said again every five minutes while it stays over, or once it's been fine for a minute and goes over again", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "SysMon", key: "", def: Lit::Null, icon: "science", title: "Try it", desc: "Send a warning now, with the numbers as they are, to see how one looks", ctl: Ctl::Button { label: "Send", act: "sysmon.warn.test" }, show: Show::Always },
     Row { page: "SysMon", key: "sysmon.warn.mem", def: Lit::N(95.0), icon: "data_usage", title: "Memory over", desc: "", ctl: Ctl::Number { from: 50.0, to: 100.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
@@ -315,6 +363,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "MenuOpening", key: "theme.menuInSpeed", def: Lit::N(1.0), icon: "open_in_full", title: "Opening speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "MenuOpening", key: "theme.menuOutSpeed", def: Lit::N(1.0), icon: "close_fullscreen", title: "Closing speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "MenuOpening", key: "theme.fxSpeed", def: Lit::N(1.0), icon: "auto_awesome", title: "Style effect speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::All(&[Show::Not("theme.animations", Lit::B(true), Lit::B(false)), Show::When(crate::pages::has_fx)]) },
+    Row { page: "MenuOpening", key: "menus.turn", def: Lit::S("liquid"), icon: "water_drop", title: "One menu into another", desc: "Open a menu while another is there (the control center, the launcher, Settings, AppImages) and how the one gives way to the other. Absorbed: it becomes the other like a drop, out of the frame and back into it with the Frame bar. Normal: it glides straight there, and one with the Frame bar just goes, as before", ctl: Ctl::Choice(&[(Lit::S("liquid"), "Absorbed"), (Lit::S("glide"), "Normal"), (Lit::S("off"), "Off")]), show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "Appearance", key: "menus.settingsLook", def: Lit::S("list"), icon: "settings", title: "Settings window", desc: "How this window is laid out: a list of every part and page down the side, or a slim row of icons with the open part's pages on top", ctl: Ctl::Choice(&[(Lit::S("list"), "List at the side"), (Lit::S("rail"), "Pages on top")]), show: Show::Always },
     Row { page: "Menus", key: "menus.hangLook", def: Lit::S("same"), icon: "layers", title: "Hanging from the bar", desc: "", ctl: Ctl::Choice(&[(Lit::S("same"), "Same colour as the bar"), (Lit::S("under"), "Darker, behind the bar")]), show: Show::When(bar_hangs) },
     Row { page: "Menus", key: "menus.edgeMotion", def: Lit::S("slide"), icon: "swipe_right", title: "Out of the bar or a side", desc: "How a menu comes out of the bar or a side of the screen", ctl: Ctl::Choice(&[(Lit::S("slide"), "Slides out whole"), (Lit::S("unroll"), "Unrolls")]), show: Show::Always },
     Row { page: "Menus", key: "menus.position", def: Lit::S("center"), icon: "open_in_new", title: "Floating", desc: "Where a menu not hanging from the bar opens", ctl: Ctl::Choice(&[(Lit::S("center"), "Middle of the screen"), (Lit::S("top-center"), "Top, under the bar"), (Lit::S("bottom"), "Bottom"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Always },
@@ -368,13 +418,17 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "bar.clock.hour12", def: Lit::B(false), icon: "schedule", title: "12-hour time", desc: "With AM / PM", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "BarLayout", key: "bar.clock.dateLayout", def: Lit::S("stacked"), icon: "splitscreen", title: "Date layout", desc: "", ctl: Ctl::Choice(&[(Lit::S("stacked"), "Stacked"), (Lit::S("inline"), "One line")]), show: Show::Is("bar.clock.date", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "bar.clock.weekday", def: Lit::B(false), icon: "event", title: "Day of the week", desc: "Its name with the date", ctl: Ctl::Toggle, show: Show::Is("bar.clock.date", Lit::B(false), Lit::B(true)) },
+    Row { page: "BarLayout", key: "bar.net.dropdown", def: Lit::B(true), icon: "lan", title: "A click opens", desc: "The network's menu under it, or the control center's Network page", ctl: Ctl::Choice(&[(Lit::B(true), "Dropdown"), (Lit::B(false), "Control center")]), show: Show::Always },
     Row { page: "BarLayout", key: "sysmon.dropdown", def: Lit::B(true), icon: "monitoring", title: "A click opens", desc: "The system monitor under it, or the control center's Monitor tab", ctl: Ctl::Choice(&[(Lit::B(true), "Dropdown"), (Lit::B(false), "Control center")]), show: Show::Always },
+    Row { page: "BarLayout", key: "sysmon.card", def: Lit::S(""), icon: "developer_board", title: "Graphics card", desc: "Which one's numbers are shown. Automatic: the one that's working hardest", ctl: Ctl::DynChoice("gpus"), show: Show::When(several_cards) },
     Row { page: "About", key: "", def: Lit::Null, icon: "waving_hand", title: "Welcome tour", desc: "The first-launch setup again", ctl: Ctl::Button { label: "Show it", act: "welcome" }, show: Show::Always },
     Row { page: "About", key: "", def: Lit::Null, icon: "content_copy", title: "Copy as Nix", desc: "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration", ctl: Ctl::Button { label: "Copy", act: "nix.copy" }, show: Show::When(on_nixos) },
     Row { page: "About", key: "", def: Lit::Null, icon: "keyboard_command_key", title: "Keybinds", desc: "Every keybind is on the Keys page", ctl: Ctl::Button { label: "Open", act: "keys" }, show: Show::Always },
     Row { page: "Colours", key: "", def: Lit::Null, icon: "dark_mode", title: "Dark or light apps", desc: "Apps that only follow dark or light: Appearance → Dark mode, font & icons", ctl: Ctl::Button { label: "Open", act: "go:appearance" }, show: Show::Always },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "desktop_windows", title: "Desktop mode is on", desc: "The dock is the taskbar's apps while it's on (pinned apps and the icons' look still come from here)", ctl: Ctl::Button { label: "Open", act: "go:desktopmode" }, show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "Dock", key: "dock.iconTint", def: Lit::B(false), icon: "format_color_fill", title: "Tint colour", desc: "Off: the theme's accent colour", ctl: Ctl::Toggle, show: Show::Is("dock.iconStyle", Lit::S("normal"), Lit::S("tinted")) },
+    Row { page: "Dock", key: "dock.colour", def: Lit::B(false), icon: "colors", title: "Its own colour", desc: "Off: the theme's. The outline takes a shade of it", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Dock", key: "dock.outlineColour", def: Lit::B(false), icon: "palette", title: "Outline colour", desc: "Off: the theme's, or a shade of the dock's own colour", ctl: Ctl::Toggle, show: Show::Is("dock.border", Lit::B(true), Lit::B(true)) },
     Row { page: "Dock", key: "dock.radius", def: Lit::B(false), icon: "rounded_corner", title: "Its own roundness", desc: "Off: the theme's", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Dock", key: "dock:radiuspx", def: Lit::N(24.0), icon: "", title: "", desc: "", ctl: Ctl::Number { from: 0.0, to: 80.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::When(dock_own_radius) },
     Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "terminal", title: "Fastfetchlings", desc: "The system info a new terminal shows (fastfetch). Pick a preset below; New makes your own. It takes the wallpaper's colours unless you keep fastfetch's own", ctl: Ctl::Buttons(&[Btn { label: "New", icon: "add", act: "fastfetch.new", primary: false, danger: false }, Btn { label: "Reload", icon: "refresh", act: "ff.reload", primary: false, danger: false }]), show: Show::Always },
@@ -401,13 +455,41 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Pad", key: "gaming.pad.size", def: Lit::N(1.0), icon: "open_in_full", title: "The keys' size", desc: "", ctl: Ctl::Number { from: 50.0, to: 300.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Always },
     Row { page: "Pad", key: "gaming.pad.opacity", def: Lit::N(0.85), icon: "opacity", title: "Behind the keys", desc: "0%: only the letters", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Always },
     Row { page: "Pad", key: "gaming.pad.colour", def: Lit::S("accent"), icon: "palette", title: "The keys' colour", desc: "", ctl: Ctl::Choice(&[(Lit::S("accent"), "Accent"), (Lit::S("primary"), "Primary"), (Lit::S("secondary"), "Secondary"), (Lit::S("tertiary"), "Tertiary"), (Lit::S("text"), "Text"), (Lit::S("white"), "White")]), show: Show::Always },
+    Row { page: "Pad", key: "gaming.pad.fade", def: Lit::B(true), icon: "gradient", title: "Keys fade out when you let go", desc: "Off: a key goes dark the moment you let go", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Pad", key: "gaming.pad.trail", def: Lit::B(false), icon: "trending_up", title: "A trail from each key", desc: "Marks that rise while you hold it", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Pad", key: "gaming.pad.trailSpeed", def: Lit::N(125.0), icon: "speed", title: "Trail speed", desc: "How fast the marks rise", ctl: Ctl::Number { from: 25.0, to: 1500.0, step: 25.0, scale: 1.0, unit: "px/s", zero: "" }, show: Show::Is("gaming.pad.trail", Lit::B(false), Lit::B(true)) },
+    Row { page: "Pad", key: "gaming.pad.trailHeight", def: Lit::N(150.0), icon: "height", title: "Trail height", desc: "How far up they go before they're gone", ctl: Ctl::Number { from: 50.0, to: 600.0, step: 10.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Is("gaming.pad.trail", Lit::B(false), Lit::B(true)) },
+    Row { page: "Pad", key: "gaming.pad.trailWidth", def: Lit::N(0.76), icon: "width", title: "Trail width", desc: "Of the key's own", ctl: Ctl::Number { from: 5.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Is("gaming.pad.trail", Lit::B(false), Lit::B(true)) },
+    Row { page: "Pad", key: "gaming.pad.trailColour", def: Lit::S("keys"), icon: "palette", title: "Trail colour", desc: "", ctl: Ctl::Choice(&[(Lit::S("keys"), "Like the keys"), (Lit::S("accent"), "Accent"), (Lit::S("primary"), "Primary"), (Lit::S("secondary"), "Secondary"), (Lit::S("tertiary"), "Tertiary"), (Lit::S("text"), "Text"), (Lit::S("white"), "White")]), show: Show::Is("gaming.pad.trail", Lit::B(false), Lit::B(true)) },
+    Row { page: "Pad", key: "gaming.pad.trailStrong", def: Lit::N(0.75), icon: "opacity", title: "Trail strength", desc: "Lower: more see-through", ctl: Ctl::Number { from: 5.0, to: 100.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Is("gaming.pad.trail", Lit::B(false), Lit::B(true)) },
+    Row { page: "Pad", key: "gaming.pad.trailFades", def: Lit::B(true), icon: "gradient", title: "Trail fades out", desc: "Fainter the higher it gets. Off: one strength all the way up", ctl: Ctl::Toggle, show: Show::Is("gaming.pad.trail", Lit::B(false), Lit::B(true)) },
+    Row { page: "Pad", key: "gaming.pad.trailRound", def: Lit::B(false), icon: "rounded_corner", title: "Round ends on the trail", desc: "", ctl: Ctl::Toggle, show: Show::Is("gaming.pad.trail", Lit::B(false), Lit::B(true)) },
     Row { page: "Input", key: "", def: Lit::Null, icon: "keyboard_hide", title: "Virtual keyboard", desc: "Keys on the screen for a mouse or a finger, typing into the app in use on your own keyboard layout. Also a module for the bar and the dock, and monolith keyboard for a keybind", ctl: Ctl::Button { label: "Open", act: "osk" }, show: Show::Always },
     Row { page: "Input", key: "osk.size", def: Lit::N(1.0), icon: "open_in_full", title: "Virtual keyboard's size", desc: "Never wider than the screen. Or drag its edges and corners, with the resize button on the keyboard", ctl: Ctl::Number { from: 50.0, to: 250.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Always },
     Row { page: "Input", key: "osk.tall", def: Lit::N(1.0), icon: "height", title: "Virtual keyboard's key height", desc: "Taller or flatter keys, for the same width", ctl: Ctl::Number { from: 40.0, to: 250.0, step: 5.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Always },
     Row { page: "Input", key: "osk.float", def: Lit::B(false), icon: "open_with", title: "Virtual keyboard floats", desc: "Move it anywhere by the line at its top. Off: at the bottom of the screen", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Input", key: "osk.room", def: Lit::B(true), icon: "dock_to_bottom", title: "Windows make room for it", desc: "Off: it covers what's under it", ctl: Ctl::Toggle, show: Show::Is("osk.float", Lit::B(false), Lit::B(false)) },
     Row { page: "Input", key: "osk.fkeys", def: Lit::B(false), icon: "keyboard_command_key", title: "F keys on the virtual keyboard", desc: "A row with F1 to F12 and Print Screen", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Clips", key: "clips.on", def: Lit::B(false), icon: "movie", title: "Keep the last moments of the screen", desc: "Always ready to be saved as a clip with a key. Nothing leaves this computer, and nothing is saved until you press it. Never while the screen is locked", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Clips", key: "", def: Lit::Null, icon: "info", title: "gpu-screen-recorder isn't installed", desc: "It does the keeping: install the package gpu-screen-recorder with your package manager. Fedora and Debian don't have it themselves; its own page says how to get it there. On NixOS: programs.gpu-screen-recorder.enable = true", ctl: Ctl::Button { label: "Its page", act: "clips.get" }, show: Show::When(clips_missing) },
+    Row { page: "Clips", key: "", def: Lit::Null, icon: "info", title: "The recorder may not look at the screen yet", desc: "Its helper needs a right that its package gives it on most systems. Once, in a terminal: sudo setcap cap_sys_admin+ep \"$(command -v gsr-kms-server)\"", ctl: Ctl::Button { label: "Copy it", act: "clips.right" }, show: Show::When(clips_no_right) },
+    Row { page: "Clips", key: "", def: Lit::Null, icon: "folder_open", title: "Your clips", desc: "Watch them, keep a part, cut one out, copy them or get a link", ctl: Ctl::Button { label: "Open", act: "clips" }, show: Show::Always },
+    Row { page: "Clips", key: "clips.seconds", def: Lit::N(60.0), icon: "timer", title: "How much is kept", desc: "The longest a clip can be. A key can save less of it", ctl: Ctl::Choice(&[(Lit::N(15.0), "15 seconds"), (Lit::N(30.0), "30 seconds"), (Lit::N(60.0), "1 minute"), (Lit::N(120.0), "2 minutes"), (Lit::N(300.0), "5 minutes"), (Lit::N(600.0), "10 minutes"), (Lit::N(1200.0), "20 minutes")]), show: Show::Always },
+    Row { page: "Clips", key: "clips.when", def: Lit::S("always"), icon: "sports_esports", title: "Kept", desc: "In games: while Game mode is on or something is fullscreen, and for a moment after", ctl: Ctl::Choice(&[(Lit::S("always"), "All the time"), (Lit::S("games"), "Only in games")]), show: Show::Always },
+    Row { page: "Clips", key: "clips.screen", def: Lit::S(""), icon: "monitor", title: "The screen that's kept", desc: "", ctl: Ctl::DynChoice("screens"), show: Show::When(many_screens) },
+    Row { page: "Clips", key: "clips.store", def: Lit::S("ram"), icon: "memory", title: "Kept in", desc: "Memory is gentler on the drive; the drive is for long clips on a computer with little memory", ctl: Ctl::Choice(&[(Lit::S("ram"), "Memory"), (Lit::S("disk"), "The drive")]), show: Show::Always },
+    Row { page: "Clips", key: "clips.size", def: Lit::S(""), icon: "aspect_ratio", title: "A clip's size", desc: "Never bigger than the screen", ctl: Ctl::Choice(&[(Lit::S(""), "The screen's own"), (Lit::S("1440"), "1440p"), (Lit::S("1080"), "1080p"), (Lit::S("720"), "720p")]), show: Show::Always },
+    Row { page: "Clips", key: "clips.fps", def: Lit::N(60.0), icon: "speed", title: "Frames a second", desc: "", ctl: Ctl::Choice(&[(Lit::N(30.0), "30"), (Lit::N(60.0), "60"), (Lit::N(120.0), "120"), (Lit::N(144.0), "144")]), show: Show::Always },
+    Row { page: "Clips", key: "clips.quality", def: Lit::S("high"), icon: "high_quality", title: "A clip's quality", desc: "Higher takes more memory, and its files are bigger", ctl: Ctl::Choice(&[(Lit::S("medium"), "Good"), (Lit::S("high"), "High"), (Lit::S("best"), "Best")]), show: Show::Always },
+    Row { page: "Clips", key: "clips.sound", def: Lit::B(true), icon: "volume_up", title: "The computer's sound", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Clips", key: "clips.mic", def: Lit::B(false), icon: "mic", title: "Your microphone", desc: "In the clip with the rest: what you say is heard in it. It can be left out of a version you make later", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Clips", key: "clips.mute", def: Lit::S(""), icon: "volume_off", title: "Apps that stay out of it", desc: "Not heard in clips: their names with commas between them, like discord, spotify", ctl: Ctl::Field { placeholder: "None" }, show: Show::Always },
+    Row { page: "Clips", key: "clips.hud", def: Lit::B(false), icon: "speed", title: "The performance overlay in clips", desc: "Drawn on the clip when it's saved, not on your screen, where and as Performance overlay has it. Saving takes a little longer", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Clips", key: "clips.pad", def: Lit::B(false), icon: "keyboard", title: "Your keys in clips", desc: "The same for the ones in Keys on screen. Only those keys are noted, only for as long as is kept", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Clips", key: "", def: Lit::Null, icon: "info", title: "Shown on your screen as well", desc: "What's switched on under Performance overlay or Keys on screen is on the screen, so it's in the clip anyway", ctl: Ctl::Info, show: Show::When(clips_seen) },
+    Row { page: "Clips", key: "clips.folder", def: Lit::S(""), icon: "folder", title: "Clips folder", desc: "Where saved clips go", ctl: Ctl::Field { placeholder: "~/Videos/Clips" }, show: Show::Always },
+    Row { page: "Clips", key: "clips.most", def: Lit::N(0.0), icon: "hard_drive", title: "Room for clips", desc: "Over it the oldest go to the trash, never a favourite, and never a video Clips didn't make", ctl: Ctl::Choice(&[(Lit::N(0.0), "No limit"), (Lit::N(5.0), "5 GB"), (Lit::N(10.0), "10 GB"), (Lit::N(25.0), "25 GB"), (Lit::N(50.0), "50 GB"), (Lit::N(100.0), "100 GB")]), show: Show::Always },
+    Row { page: "Clips", key: "", def: Lit::Null, icon: "terminal", title: "Any length", desc: "monolith clip  ·  monolith clip 45 (the last 45 seconds)  ·  monolith clip mark  ·  monolith clip record  ·  monolith clips (the window)", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Board", key: "", def: Lit::Null, icon: "draw", title: "Whiteboard", desc: "Draw, write and point things out on the whole screen: on paper, or over the apps you have open. The same drawing as Quick access's Draw tool", ctl: Ctl::Button { label: "Open", act: "whiteboard" }, show: Show::Always },
     Row { page: "Board", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith whiteboard  ·  monolith whiteboard over", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Board", key: "board.paper", def: Lit::S("theme"), icon: "wallpaper", title: "Background", desc: "Over your apps: no paper, you draw on top of what's open and can still use it", ctl: Ctl::Choice(&[(Lit::S("theme"), "Theme"), (Lit::S("white"), "White"), (Lit::S("black"), "Black"), (Lit::S("glass"), "Over your apps")]), show: Show::Always },
@@ -439,6 +521,19 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Appearance", key: "theme.font", def: Lit::S(""), icon: "font_download", title: "Font", desc: "Used everywhere in the shell", ctl: Ctl::DynChoice("fonts"), show: Show::Always },
     Row { page: "Appearance", key: "", def: Lit::Null, icon: "interests", title: "Icons", desc: "", ctl: Ctl::Buttons(&[Btn { label: "", icon: "add", act: "look.addicons", primary: false, danger: false }]), show: Show::Always },
     Row { page: "Phone", key: "", def: Lit::Null, icon: "link", title: "Pair over Wi-Fi", desc: "Once for each phone (Android 11 and newer): asks for the address and the code under Pair device with pairing code", ctl: Ctl::Button { label: "Pair", act: "phone.pair" }, show: Show::Always },
+    Row { page: "Hotspot", key: "", def: Lit::Null, icon: "wifi_tethering", title: "Wi-Fi hotspot", desc: "This computer's internet for your phone, with a QR code to join. Switched in the network menu, under Wi-Fi", ctl: Ctl::Button { label: "Open", act: "hotspot.open" }, show: Show::Always },
+    Row { page: "Hotspot", key: "hotspot.name", def: Lit::S(""), icon: "edit", title: "Its name", desc: "What others see in their list of networks. From the next time it's switched on", ctl: Ctl::Field { placeholder: "Monolith" }, show: Show::Always },
+    Row { page: "Hotspot", key: "hotspot.band", def: Lit::S(""), icon: "wifi", title: "Band", desc: "2.4 GHz reaches further and every phone has it, 5 GHz is faster", ctl: Ctl::Choice(&[(Lit::S(""), "Automatic"), (Lit::S("bg"), "2.4 GHz"), (Lit::S("a"), "5 GHz")]), show: Show::Always },
+    Row { page: "Lights", key: "lights.on", def: Lit::B(false), icon: "lightbulb", title: "Lights in the accent colour", desc: "Your keyboard's, mouse's and case's RGB lights follow Monolith's colour, through OpenRGB. Off again, they're as they were before", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Lights", key: "lights.deep", def: Lit::B(true), icon: "palette", title: "Deeper colour", desc: "Lights show a soft colour as almost white: made stronger for them", ctl: Ctl::Toggle, show: Show::When(|v| v["lights"]["on"] == true) },
+    Row { page: "Lights", key: "lights.brightness", def: Lit::N(1.0), icon: "brightness_medium", title: "Brightness", desc: "", ctl: Ctl::Number { from: 0.1, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::When(|v| v["lights"]["on"] == true) },
+    Row { page: "KeySounds", key: "keysounds.on", def: Lit::B(false), icon: "keyboard", title: "Keyboard sounds", desc: "A sound with each key you press, in every app. Silent on the lock screen; what you type isn't kept", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "KeySounds", key: "keysounds.pack", def: Lit::S("thock"), icon: "library_music", title: "Sound pack", desc: "", ctl: Ctl::Choice(&[(Lit::S("thock"), "Thock"), (Lit::S("clicky"), "Clicky"), (Lit::S("soft"), "Soft"), (Lit::S("typewriter"), "Typewriter"), (Lit::S("bubble"), "Bubbles"), (Lit::S("custom"), "Your own folder")]), show: Show::Always },
+    Row { page: "KeySounds", key: "keysounds.folder", def: Lit::S(""), icon: "folder", title: "Your folder", desc: "A pack made for Mechvibes, or sounds named key1 to key5, space, enter, back and up (.wav, .ogg, .mp3)", ctl: Ctl::Field { placeholder: "~/Music/keyboard" }, show: Show::When(|v| v["keysounds"]["pack"] == "custom") },
+    Row { page: "KeySounds", key: "", def: Lit::Null, icon: "play_circle", title: "Hear it", desc: "A few words typed with this pack", ctl: Ctl::Button { label: "Play", act: "keysounds.demo" }, show: Show::Always },
+    Row { page: "KeySounds", key: "keysounds.volume", def: Lit::N(0.5), icon: "volume_down", title: "Volume", desc: "It has a level of its own in the sound menu too, while you type", ctl: Ctl::Number { from: 0.05, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "KeySounds", key: "keysounds.up", def: Lit::B(true), icon: "arrow_upward", title: "Keys coming up too", desc: "A smaller sound as a key is let go", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "KeySounds", key: "keysounds.full", def: Lit::B(false), icon: "stadia_controller", title: "In full screen", desc: "Off: no sounds while a game or a film covers the screen", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Phone", key: "phone.address", def: Lit::S(""), icon: "wifi", title: "Address on Wi-Fi", desc: "The one Wireless debugging shows on the phone. Enter connects to it", ctl: Ctl::Field { placeholder: "192.168.1.40:37015" }, show: Show::Always },
     Row { page: "Phone", key: "phone.size", def: Lit::N(0.0), icon: "high_quality", title: "Picture", desc: "Lighter is smoother over a slow Wi-Fi", ctl: Ctl::Choice(&[(Lit::N(0.0), "As sharp as the phone"), (Lit::N(1600.0), "Lighter"), (Lit::N(1024.0), "Lightest")]), show: Show::Always },
     Row { page: "Phone", key: "phone.sound", def: Lit::B(true), icon: "volume_up", title: "Sound on this PC", desc: "The phone's sound comes out here while its screen is open (Android 11 and newer). Off: it stays on the phone", ctl: Ctl::Toggle, show: Show::Always },
@@ -463,6 +558,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Idle", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Arrange the lock screen", desc: "Widgets and where the password box sits (drag them in the editor)", ctl: Ctl::Button { label: "Edit", act: "widgets.lock" }, show: Show::When(arrange_one) },
     // (the login screen, SDDM with Monolith's theme: what's behind it. The theme follows the desktop
     // by itself (makepal.rs → scripts/login_sync.py); these two were only in the installer's menu)
+    Row { page: "Health", key: "health.daily", def: Lit::B(true), icon: "autorenew", title: "Look once a day", desc: "A while after you log in, quietly. You're told only when something that worked has stopped working", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Login", key: "login.background", def: Lit::S("wallpaper"), icon: "wallpaper", title: "Background", desc: "What's behind the login screen", ctl: Ctl::Choice(&[(Lit::S("wallpaper"), "Your wallpaper"), (Lit::S("mono"), "Wallpaper in greys"), (Lit::S("colours"), "Your colours"), (Lit::S("black"), "Black"), (Lit::S("picture"), "A picture of your own")]), show: Show::When(login_theme) },
     Row { page: "Login", key: "", def: Lit::Null, icon: "image", title: "The picture", desc: "Shown behind the login screen instead of your wallpaper", ctl: Ctl::Buttons(LOGIN_PIC), show: Show::All(&[Show::When(login_theme), Show::Is("login.background", Lit::S("wallpaper"), Lit::S("picture"))]) },
     Row { page: "Login", key: "login.blur", def: Lit::S("strong"), icon: "blur_on", title: "Blur", desc: "How soft the picture behind it is", ctl: Ctl::Choice(&[(Lit::S("none"), "Sharp"), (Lit::S("soft"), "A little"), (Lit::S("strong"), "Strong")]), show: Show::When(login_theme) },
@@ -479,6 +575,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Login", key: "login:nopass", def: Lit::B(false), icon: "lock_open", title: "Log in without a password", desc: "Enter is enough at the login screen. The lock screen and admin tasks still ask", ctl: Ctl::Toggle, show: Show::When(login_nopass_can) },
     Row { page: "Login", key: "login.power", def: Lit::B(true), icon: "power_settings_new", title: "Power buttons", desc: "Sleep, restart and power off, bottom right", ctl: Ctl::Toggle, show: Show::When(login_theme) },
     Row { page: "Login", key: "login.session", def: Lit::B(true), icon: "desktop_windows", title: "Session", desc: "Which desktop to start, bottom left", ctl: Ctl::Toggle, show: Show::When(login_theme) },
+    Row { page: "Login", key: "login.sessionName", def: Lit::B(true), icon: "label", title: "The session's name", desc: "Written beside its icon. Off, only the icon and the arrow show; a click opens the list as before", ctl: Ctl::Toggle, show: Show::All(&[Show::When(login_theme), Show::Is("login.session", Lit::B(true), Lit::B(true))]) },
     Row { page: "Login", key: "login.animated", def: Lit::B(true), icon: "animation", title: "Moving background", desc: "The background drifts and zooms slowly; off, it stays still", ctl: Ctl::Toggle, show: Show::When(login_theme) },
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.speed", def: Lit::S("normal"), icon: "speed", title: "Speed", desc: "How quickly a switch is over", ctl: Ctl::Choice(&[(Lit::S("relaxed"), "Relaxed"), (Lit::S("normal"), "Normal"), (Lit::S("fast"), "Fast"), (Lit::S("fastest"), "Fastest")]), show: Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("off")) },
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.feel", def: Lit::S("smooth"), icon: "waves", title: "Feel", desc: "Bouncy goes a little past and settles back", ctl: Ctl::Choice(&[(Lit::S("smooth"), "Smooth"), (Lit::S("bouncy"), "Bouncy")]),
@@ -540,6 +637,8 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
             }
             out
         }),
+        // (App rules: the screens there are now)
+        "apprule-screens" => intern_opts(std::iter::once((String::new(), "The one in use".to_string())).chain(screen_names().into_iter().map(|n| (n.clone(), n))).collect()),
         "profiles" | "screens" | "icons" | "startup-add" => defapps().get(src).map_or(&[][..], |x| x.1),
         "fonts" => {
             static FONTS: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
@@ -552,6 +651,15 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
                 for n in names { let n: &'static str = Box::leak(n.into_boxed_str()); v.push((Lit::S(n), n)); }
                 v
             })
+        }
+        // (a terminal's: those with letters all as wide)
+        "fonts-term" => {
+            static TERM: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
+            TERM.get_or_init(|| std::iter::once((Lit::S(""), "Its own")).chain(crate::term::fonts().into_iter().map(|n| { let n = leak(n); (Lit::S(n), n) })).collect())
+        }
+        "gpus" => {
+            static CARDS: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
+            CARDS.get_or_init(|| std::iter::once((Lit::S(""), "Automatic")).chain(crate::gpu::to_pick().into_iter().map(|(s, n)| (Lit::S(leak(s)), leak(n)))).collect())
         }
         "translate-to" => {
             static TO: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
@@ -678,9 +786,20 @@ pub static RESET_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 pub fn reset_keys_msg() -> &'static Mutex<String> { static O: OnceLock<Mutex<String>> = OnceLock::new(); O.get_or_init(|| Mutex::new(String::new())) }
 pub fn old_keys_msg() -> &'static Mutex<String> { static O: OnceLock<Mutex<String>> = OnceLock::new(); O.get_or_init(|| Mutex::new(String::new())) }
 
+/// the screens' names, in order
+pub fn screen_names() -> Vec<String> { let mut l: Vec<String> = outputs().as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default(); l.sort(); l }
+
 fn dyn_rows(page: &str) -> Vec<&'static Row> {
     // (Gaming → Keys on screen: the picked key's own)
     if page == "Pad" { return crate::hudpage::rows(page, &load()); }
+    // (Windows: the apps with an opacity of their own (#97))
+    if page == "Windows" {
+        return crate::winalpha::apps_of(&load()).into_iter().map(|(id, _)| intern_row(Row { page: "Windows", key: intern(&format!("winop:{id}")), def: Lit::N(1.0), icon: "opacity", title: intern(&crate::winalpha::app_named(&id).0), desc: "",
+            ctl: Ctl::Number { from: 0.3, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always })).collect();
+    }
+    if page == "Entries" { return crate::ownapps::rows(); }
+    if page == "Lights" { return crate::lights::rows(); }
+    if page == "AppRules" { return crate::apprules::rows(&load()); }
     // Bar → Bar & dock per screen (hub/settings/BarScreens.qml): each screen, its bar and its dock
     if page == "BarScreens" {
         let mut out = vec![intern_row(Row { page: "BarScreens", key: "", def: Lit::Null, icon: "", title: "Pick where the bar and the dock show. Menus and notifications still open on every screen.", desc: "", ctl: Ctl::Head, show: Show::Always })];
@@ -779,6 +898,21 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     if page == "Workspaces" {
         let w = workspaces().lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut out = Vec::new();
+        // (Bedrock: how windows are arranged, on all of them or on each its own)
+        if crate::umbriel::bedrock() {
+            static HOW: &[(Lit, &str)] = &[(Lit::S("scrolling"), "Scrolling"), (Lit::S("tiling"), "Tiling"), (Lit::S("canvas"), "Canvas")];
+            static EACH: &[(Lit, &str)] = &[(Lit::S(""), "As the others"), (Lit::S("scrolling"), "Scrolling"), (Lit::S("tiling"), "Tiling"), (Lit::S("canvas"), "Canvas")];
+            let (on, _) = rock_layouts();
+            out.push(intern_row(Row { page: "Workspaces", key: "rocklay:all", def: Lit::S("scrolling"), icon: "view_quilt", title: if on { "Every other workspace" } else { "Every workspace" },
+                desc: "Scrolling: side by side on an endless strip. Tiling: they share the screen, as on Hyprland. Canvas: they stay where you put them", ctl: Ctl::Choice(HOW), show: Show::Always }));
+            out.push(intern_row(Row { page: "Workspaces", key: "rocklay:on", def: Lit::B(false), icon: "dashboard_customize", title: "A layout for each workspace",
+                desc: "Each one below keeps its own. The layout's key (Super+Alt+P) then changes only the workspace you're on", ctl: Ctl::Toggle, show: Show::Always }));
+            if on {
+                for n in 1..=10 {
+                    out.push(intern_row(Row { page: "Workspaces", key: intern(&format!("rocklay:{n}")), def: Lit::S(""), icon: "view_week", title: intern(&crate::i18n::trf("Workspace {}", &[&n.to_string()])), desc: "", ctl: Ctl::Choice(EACH), show: Show::Always }));
+                }
+            }
+        }
         for (i, name) in w.0.iter().enumerate() {
             // (as Workspaces.qml: its name (the main one marked), what it is and its size; 0 is Auto)
             let o = &outputs()[name.as_str()];
@@ -817,7 +951,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     if page == "Desktop" {
         let set = !load()["widgets"]["imagePath"].as_str().unwrap_or("").is_empty();
         let mut b = vec![Btn { label: "Choose…", icon: "folder_open", act: "widgets.pickimage", primary: true, danger: false }];
-        if set { b.push(Btn { label: "Clear", icon: "", act: "widgets.clearimage", primary: false, danger: false }); }
+        if set { b.push(Btn { label: crate::i18n::clear(), icon: "", act: "widgets.clearimage", primary: false, danger: false }); }
         return vec![intern_row(Row { page: "Desktop", key: "widgets.imagePath", def: Lit::S(""), icon: "image", title: "Picture widget's picture", desc: "", ctl: Ctl::Buttons(intern_btns(b)), show: Show::Always })];
     }
     if page == "Dock" {
@@ -880,6 +1014,12 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let a = crate::pages::about_now();
         let mut out = vec![intern_row(Row { page: "About", key: "", def: Lit::Null, icon: "deployed_code", title: intern(&crate::i18n::trf("Monolith {}", &[&(crate::pages::version())])), desc: "A desktop shell for niri, Hyprland, sway, mango and DriftWM. GPL-3.0. Its settings are in ~/.config/monolith/next.json",
             ctl: Ctl::Buttons(&[Btn { label: "GitHub", icon: "open_in_new", act: "open:github", primary: false, danger: false }]), show: Show::Always })];
+        let before = crate::heal::before();
+        if !before.is_empty() && before != crate::pages::version() {
+            out.push(intern_row(Row { page: "About", key: "", def: Lit::Null, icon: "history", title: "The version before", desc: intern(&crate::i18n::trf("Monolith {} is kept from before the last update. Your settings stay; you can come back the same way", &[&before])),
+                ctl: Ctl::Button { label: "Go back to it", act: "rollback" }, show: Show::Always }));
+        }
+        out.extend(crate::snaps::rows());
         for (id, title, what) in &a.checks {
             let icon = match id.as_str() { "world" => "list_alt", "depclean" | "orphans" => "account_tree", "distfiles" => "download", "pkgcache" => "inventory_2", "aurcache" => "build", "flatunused" => "deployed_code", "flatdata" => "folder_delete", _ => "cleaning_services" };
             out.push(intern_row(Row { page: "About", key: "", def: Lit::Null, icon, title: intern(title), desc: intern(what), ctl: Ctl::Button { label: if id == "world" { "Show" } else { "Clean…" }, act: intern(&format!("clean:{id}")) }, show: Show::Always }));
@@ -910,6 +1050,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         return out;
     }
     if page == "Keybinds" { return crate::keyspage::rows(); }
+    if page == "Clips" { return crate::keyspage::rows_of(&["Save a clip", "Save the last 15 seconds", "Save the last 30 seconds", "Save the last minute", "Mark this moment", "Record until pressed again", "Your clips' window"]); }
     if page == "BarScreens" {
         // (each screen: the bar on it, the dock on it)
         let names: Vec<String> = Some(outputs())
@@ -951,6 +1092,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             part("apps:list"),
         ];
     }
+    if page == "AppIcons" { return crate::appicons::rows(); }
     if page == "Software" {
         // (Start at login: a box to find an app, the apps found under it; the AppImages after)
         let all = crate::pages::STARTUP_ALL.load(std::sync::atomic::Ordering::Relaxed);
@@ -1068,11 +1210,13 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             let driver = me["driver"].as_str().unwrap_or("");
             let most = me["max"].as_f64().unwrap_or(0.0);
             let driver_ok = driver.is_empty() || ["amdgpu", "radeon", "nouveau"].contains(&driver);
-            if driver_ok && us["patched"].as_bool() == Some(true) && most > 0.0 {
+            let can = me["can"].as_bool() != Some(false);
+            if can && driver_ok && us["patched"].as_bool() == Some(true) && most > 0.0 {
                 out.push(intern_row(Row { page: "Display", key: intern(&format!("underscan:{name}")), def: Lit::N(0.0), icon: "fit_screen", title: "HDMI scaling", desc: "Makes the picture smaller so a TV that zooms in shows the edges. The screen goes dark for a moment when it changes",
                     ctl: Ctl::Number { from: 0.0, to: most.max(0.5), step: 0.5, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
             } else {
                 let why = if !driver_ok { crate::i18n::trf("Edges cut off on a TV? This graphics driver ({}) can't draw the picture smaller (only AMD's and nouveau can), so turn the zoom off on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel", &[&(driver)]) }
+                    else if !can { crate::i18n::trf("Edges cut off on a TV? The picture can't be drawn smaller on {}, so turn the zoom off on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel", &[&name]) }
                     else if us["restart"].as_bool() == Some(true) { crate::i18n::trf("Installed: log out and in to start using it ({} is still running the version from before)", &[&(if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else if crate::umbriel::bedrock() { "Bedrock" } else { "niri" })]) }
                     // (Bedrock does it by itself: an older one is all that can be missing)
                     else if crate::umbriel::bedrock() { crate::i18n::tr("Edges cut off on a TV? This Bedrock is from before HDMI scaling: update Monolith, then log out and in").to_string() }
@@ -1138,9 +1282,66 @@ fn underscan_load(hdmi: bool) {
         if last.is_some_and(|t| t.elapsed().as_secs() < 8) { return; }
         *last = Some(std::time::Instant::now());
     }
-    let v = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/underscan.py")).arg("read").stderr(std::process::Stdio::null()).output().ok())
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or_default();
-    *underscan().lock().unwrap_or_else(|e| e.into_inner()) = v;
+    underscan_read();
+}
+fn underscan_ask(args: &[&str]) -> Option<Value> {
+    let d = crate::makepal::shell_dir()?;
+    let o = std::process::Command::new("python3").arg(d.join("scripts/underscan.py")).args(args).stderr(std::process::Stdio::null()).output().ok()?;
+    serde_json::from_slice(&o.stdout).ok()
+}
+fn underscan_read() {
+    let v = underscan_ask(&["read"]).unwrap_or_default();
+    let mut u = underscan().lock().unwrap_or_else(|e| e.into_inner());
+    *u = with_wishes(v, &WISHES.lock().unwrap_or_else(|e| e.into_inner()));
+}
+/// moved in Settings and not set yet: shown as they're moved. Everything else is what the screen has
+static WISHES: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
+fn with_wishes(mut v: Value, wishes: &[(String, f64)]) -> Value {
+    for (n, pct) in wishes { if v["outputs"][n.as_str()].is_object() { v["outputs"][n.as_str()]["pct"] = (*pct).into(); } }
+    v
+}
+/// a screen's slider moved: shown at once, set once it stops (`underscan_set`)
+pub fn underscan_wish(name: &str, pct: f64) {
+    let mut w = WISHES.lock().unwrap_or_else(|e| e.into_inner());
+    w.retain(|x| x.0 != name);
+    w.push((name.into(), pct));
+    drop(w);
+    if let Ok(mut u) = underscan().lock() { u["outputs"][name]["pct"] = pct.into(); }
+}
+/// …set: on a thread, one screen after the other, then read again, so the slider shows what the
+/// screen really got; one that couldn't be is said (#1234, #1235)
+pub fn underscan_set(name: &str, pct: f64) {
+    let name = name.to_string();
+    std::thread::spawn(move || {
+        static ONE: Mutex<()> = Mutex::new(());
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let got = underscan_ask(&["set", &name, &format!("{pct:.1}")]).unwrap_or_default();
+        // (moved again meanwhile: that wish stays)
+        WISHES.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| *x != (name.clone(), pct));
+        underscan_read();
+        drop(one);
+        crate::pages::redraw();
+        if got["ok"] == true { return; }
+        let say = match got["why"].as_str() {
+            Some("gone") => crate::i18n::trf("{} isn't connected any more: nothing was changed", &[&name]),
+            Some("cant") => crate::i18n::trf("The picture can't be drawn smaller on {}: nothing was changed", &[&name]),
+            _ => crate::i18n::trf("Nothing was changed: {}", &[&got["error"].as_str().unwrap_or("underscan.py")]),
+        };
+        crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", crate::i18n::tr("HDMI scaling"), &say]).spawn());
+    });
+}
+#[cfg(test)]
+mod underscan_tests {
+    use super::*;
+    use serde_json::json;
+    /// what a screen really has is shown, but one still being moved stays where it was moved to
+    #[test]
+    fn a_slider_being_moved_isnt_put_back() {
+        let had = json!({ "outputs": { "HDMI-A-1": { "pct": 1.7 }, "HDMI-A-2": { "pct": 0.0 } } });
+        let v = with_wishes(had.clone(), &[("HDMI-A-2".into(), 4.0), ("HDMI-A-9".into(), 3.0)]);
+        assert_eq!(v, json!({ "outputs": { "HDMI-A-1": { "pct": 1.7 }, "HDMI-A-2": { "pct": 4.0 } } }));
+        assert_eq!(with_wishes(Value::Null, &[("HDMI-A-1".into(), 4.0)])["outputs"]["HDMI-A-1"], Value::Null);
+    }
 }
 
 /// the screens being arranged: (name, x, y, w, h) in the layout's logical pixels
@@ -1287,26 +1488,112 @@ fn defapps() -> std::sync::MutexGuard<'static, std::collections::HashMap<String,
     M.get_or_init(|| Mutex::new(Default::default())).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn defapps_load() {
-    let Some(dir) = crate::makepal::shell_dir() else { return };
-    let Ok(o) = std::process::Command::new("python3").arg(dir.join("scripts/default_apps.py")).arg("list").stderr(std::process::Stdio::null()).output() else { return };
-    let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) else { return };
-    let mut m = defapps();
-    m.clear();
-    for r in v.as_array().into_iter().flatten() {
-        let Some(id) = r["id"].as_str() else { continue };
+/// how a Refresh of the default apps' lists goes: pressed when, the lists in when
+#[derive(Clone, Copy, Default)]
+struct DefRefresh { since: Option<std::time::Instant>, back: Option<std::time::Instant> }
+static DEF_REFRESH: Mutex<DefRefresh> = Mutex::new(DefRefresh { since: None, back: None });
+/// goes up when an app is picked: a list read before that is out of date
+static DEF_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DEF_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// (seconds, at the animation speed: the names and icons go, the button turns at least this long)
+const DEF_OUT: f32 = 0.24;
+const DEF_TURN: f32 = 0.75;
+
+/// the lists of apps read by a thread, the page drawn again once they're in. They were read each
+/// time anything on the page changed or opened, with everything standing still for a quarter of a
+/// second (nine programs asked in turn)
+pub fn defapps_load() {
+    use std::sync::atomic::Ordering::SeqCst;
+    if DEF_BUSY.swap(true, SeqCst) { return; }
+    std::thread::spawn(|| {
+        let mut again = true;
+        while std::mem::take(&mut again) {
+            let made = DEF_GEN.load(SeqCst);
+            let got = defapps_read();
+            // (pressed Refresh: not in before the old ones are out of sight)
+            let since = DEF_REFRESH.lock().unwrap_or_else(|e| e.into_inner()).since;
+            if let Some(left) = since.and_then(|t| std::time::Duration::from_secs_f32(DEF_OUT.max(DEF_TURN) * crate::draw::ms(1000.0)).checked_sub(t.elapsed())) { std::thread::sleep(left); }
+            if DEF_GEN.load(SeqCst) != made { again = true; continue; }
+            if let Some(got) = got { let mut m = defapps(); for (k, v) in got { m.insert(k, v); } }
+            let mut r = DEF_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+            if r.since.is_some() && r.back.is_none() { r.back = Some(std::time::Instant::now()); }
+        }
+        DEF_BUSY.store(false, SeqCst);
+        crate::pages::redraw_listed();
+    });
+}
+fn defapps_read() -> Option<Vec<(String, (String, &'static [(Lit, &'static str)]))>> {
+    let dir = crate::makepal::shell_dir()?;
+    let o = std::process::Command::new("python3").arg(dir.join("scripts/default_apps.py")).arg("list").stderr(std::process::Stdio::null()).output().ok()?;
+    let v = serde_json::from_slice::<Value>(&o.stdout).ok()?;
+    Some(v.as_array()?.iter().filter_map(|r| {
+        let id = r["id"].as_str()?;
         let apps: Vec<(String, String)> = r["apps"].as_array().into_iter().flatten().filter_map(|a| Some((a["id"].as_str()?.to_string(), a["name"].as_str()?.to_string()))).collect();
         let apps = if apps.is_empty() { vec![(String::new(), "None installed".to_string())] } else { apps };
-        m.insert(id.to_string(), (r["current"].as_str().unwrap_or("").to_string(), intern_opts(apps)));
-    }
+        Some((id.to_string(), (r["current"].as_str().unwrap_or("").to_string(), intern_opts(apps))))
+    }).collect())
 }
 
-/// a default app set (scripts/default_apps.py set)
+/// Refresh pressed: the lists read anew, for an app installed or removed since
+pub fn defapps_refresh() {
+    {
+        let mut r = DEF_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+        // (pressed again while it turns: it's on it)
+        if r.since.is_some() && r.back.is_none() { return; }
+        *r = DefRefresh { since: Some(std::time::Instant::now()), back: None };
+    }
+    std::thread::spawn(|| {
+        let apps = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share/applications");
+        if apps.is_dir() { let _ = std::process::Command::new("update-desktop-database").arg(&apps).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); }
+        DEF_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        defapps_load();
+    });
+}
+/// how far round Refresh's arrows are (degrees), and whether they still turn: once a second while
+/// the lists are read, coming to rest at a whole turn
+pub fn defapps_turn() -> (f32, bool) {
+    let r = *DEF_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(since) = r.since.filter(|_| crate::draw::animations_on()) else { return (0.0, false) };
+    let k = crate::draw::ms(1000.0).max(0.01);
+    let at = |t: std::time::Instant| t.elapsed().as_secs_f32() / k;
+    let Some(back) = r.back else { return (at(since) * 400.0 % 360.0, true) };
+    let was = back.saturating_duration_since(since).as_secs_f32() / k * 400.0;
+    let t = at(back) / 0.6;
+    if t >= 1.0 { return (0.0, false); }
+    let to = ((was + 120.0) / 360.0).ceil() * 360.0;
+    (was + (to - was) * (1.0 - (1.0 - t).powi(3)), true)
+}
+/// how much the `n`th row's icon and app are there: they go when Refresh is pressed, and come back
+/// one after the other with the new lists; whether they're on their way
+fn defapps_shown(n: usize) -> (f32, bool) {
+    let r = *DEF_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(since) = r.since.filter(|_| crate::draw::animations_on()) else { return (1.0, false) };
+    let k = crate::draw::ms(1000.0).max(0.01);
+    let at = |t: std::time::Instant| t.elapsed().as_secs_f32() / k;
+    if let Some(back) = r.back {
+        let t = (at(back) - n as f32 * 0.045) / 0.36;
+        return (if t >= 1.0 { 1.0 } else { crate::draw::curve(crate::draw::SPRINGY, t.max(0.0)) }, t < 1.0);
+    }
+    (1.0 - ((at(since) - n as f32 * 0.012) / (DEF_OUT - 0.1)).clamp(0.0, 1.0), true)
+}
+
+/// a default app picked: shown at once, written by a thread (scripts/default_apps.py set)
 pub fn defapp_write(key: &str, val: &Value) -> bool {
     let (Some(role), Some(app)) = (key.strip_prefix("defapp:"), val.as_str()) else { return false };
     if app.is_empty() { return false; }
     let Some(dir) = crate::makepal::shell_dir() else { return false };
-    std::process::Command::new("python3").arg(dir.join("scripts/default_apps.py")).args(["set", role, app]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    if let Some(e) = defapps().get_mut(role) { e.0 = app.to_string(); }
+    DEF_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let (role, app) = (role.to_string(), app.to_string());
+    std::thread::spawn(move || {
+        // (one after the other: each reads the file and writes it back)
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = std::process::Command::new("python3").arg(dir.join("scripts/default_apps.py")).args(["set", &role, &app]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        DEF_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        defapps_load();
+    });
+    true
 }
 
 /// a row's options (a Choice's own, a DynChoice's read)
@@ -1317,6 +1604,7 @@ pub fn multi_opts(src: &str) -> Vec<(String, String)> {
         "captools" => [("copy", "Copy  (Ctrl+C)"), ("edit", "Edit  (E)"), ("pin", "Pin on screen  (P)"), ("text", "Read text  (T)"), ("translate", "Translate  (L)"), ("qr", "QR code  (Q)")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         m if m.starts_with("minimods") => ["workspaces", "clock", "weather", "media", "visualizer", "stats", "gaming", "tray", "notifications", "network", "sound", "power", "title", "keyboard", "battery", "search", "nightlight", "awake", "shuffle"]
             .iter().map(|x| (x.to_string(), { let mut c = x.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() })).collect(),
+        "noteapps" => crate::notify::apps().into_iter().map(|a| (a.clone(), a)).collect(),
         "padnums" => crate::gamehud::NUMBERS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         "scripts" => crate::reader::SCRIPTS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         _ => Vec::new(),
@@ -1333,7 +1621,8 @@ pub fn multi_on(v: &Value, key: &str) -> Vec<String> {
         "capture.tools" => multi_opts("captools").into_iter().filter(|(id, _)| x[id.as_str()].as_bool() != Some(false)).map(|(id, _)| id).collect(),
         "capture.scripts" => crate::reader::scripts_on(v),
         "gaming.pad.numbers" => crate::gamehud::Pad::of(v).numbers,
-        _ => x.as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_else(|| vec!["cpu".into(), "temp".into()]),
+        // (the bar's stats have two on when none were picked; any other list starts empty)
+        _ => x.as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_else(|| if key == "bar.stats" { vec!["cpu".into(), "temp".into()] } else { Vec::new() }),
     }
 }
 
@@ -1352,6 +1641,13 @@ pub fn multi_toggle(v: &Value, key: &str, id: &str) -> Value {
 pub fn opts_of(c: &Ctl) -> Option<&'static [(Lit, &'static str)]> {
     match c { Ctl::Choice(o) => Some(o), Ctl::DynChoice(src) | Ctl::Gallery(src) => Some(dyn_opts(src)), _ => None }
 }
+
+/// a page's file name ("Dock") as Settings names the place: "Dock › Look"
+pub fn place_of(page: &str) -> Option<String> {
+    cats_now().iter().find_map(|c| c.tabs.iter().find(|t| t.2 == page).map(|t| if c.title == t.1 { crate::i18n::tr(t.1).to_string() } else { format!("{} › {}", crate::i18n::tr(c.title), crate::i18n::tr(t.1)) }))
+}
+/// … and its tab
+pub fn tab_for(page: &str) -> Option<&'static str> { cats_now().iter().find_map(|c| c.tabs.iter().find(|t| t.2 == page).map(|t| t.0)) }
 
 /// a setting from the file: its place ("idle.lockAfter")
 pub fn get<'a>(v: &'a Value, key: &str) -> &'a Value { key.split('.').fold(v, |at, k| &at[k]) }
@@ -1379,7 +1675,11 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         // opacity, so it showed on with nothing see-through, and switching it off changed nothing)
         "theme.transparency" => return (get(v, "theme.transparency").as_bool() != Some(false) && get(v, "theme.panelOpacity").as_f64().unwrap_or(1.0) < 0.995).into(),
         // (a tint: any colour is on)
+        // (off for everything (theme.still), or for the shell alone, as older settings had it)
+        "theme.animations" => return (get(v, "theme.animations").as_bool() != Some(false) && !crate::settings::is_still(v)).into(),
         "dock.iconTint" => return get(v, "dock.iconTint").as_str().is_some_and(|x| !x.is_empty()).into(),
+        "dock.colour" => return get(v, "dock.colour").as_str().is_some_and(|x| !x.is_empty()).into(),
+        "dock.outlineColour" => return get(v, "dock.outlineColour").as_str().is_some_and(|x| !x.is_empty()).into(),
         "dock.radius" => return get(v, "dock.radius").as_f64().is_some_and(|x| x >= 0.0).into(),
         "bar.radius" => return get(v, "bar.radius").as_f64().is_some_and(|x| x >= 0.0).into(),
         // (mango has no screenshot folder of its own: Monolith keeps it)
@@ -1396,7 +1696,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(name) = r.key.strip_prefix("hide:dock|") { return (!get(v, "dock.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name)))).into(); }
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
     if matches!(r.key, "bind-mono" | "bind-win") { return Value::String(crate::keyspage::menu_value(r.key)); }
-    if matches!(r.key, "bind-add" | "pad-add" | "bind-cmd") || r.key.starts_with("bind@") { return Value::String(String::new()); }
+    if matches!(r.key, "bind-add" | "pad-add" | "pad-key" | "bind-cmd") || r.key.starts_with("bind@") { return Value::String(String::new()); }
     if r.key == "lock:perScreen" { return get(v, "lock.perScreen").as_bool().unwrap_or(false).into(); }
     if let Some(rest) = r.key.strip_prefix("border:") {
         let (side, what) = rest.split_once(':').unwrap_or(("active", "mode"));
@@ -1432,6 +1732,10 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "wscount:*" {
         let conf: Value = mango_script(&["read"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         return num(conf["tag_num"].as_str().and_then(|t| t.trim().parse::<f64>().ok()).unwrap_or(0.0));
+    }
+    if let Some(k) = r.key.strip_prefix("rocklay:") {
+        let (on, l) = rock_layouts();
+        return match k { "on" => Value::Bool(on), "all" => Value::String(rock_mode()), n => Value::String(l.get(n).cloned().unwrap_or_default()) };
     }
     if let Some(n) = r.key.strip_prefix("wscount:") { return num(workspaces().lock().unwrap_or_else(|e| e.into_inner()).1[n].as_f64().unwrap_or(0.0)); }
     if let Some(i) = r.key.strip_prefix("pltime:") {
@@ -1484,6 +1788,13 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(id) = r.key.strip_prefix("menufloat:") { return Value::String(defapps().get(&format!("menus:of:{id}")).map_or(String::new(), |x| x.0.clone())); }
     if r.key == "keys:find" { return Value::String(crate::keyspage::FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if r.key == "apps:find" { return Value::String(crate::pages::APPS_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
+    if let Some(n) = r.key.strip_prefix("light:") { return Value::Bool(!v["lights"]["skip"].as_array().into_iter().flatten().any(|x| x == n)); }
+    if r.key == "apprule:find" { return Value::String(crate::apprules::FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
+    if r.key.starts_with("ownapp.") { return crate::ownapps::value(r.key).unwrap_or(Value::Null); }
+    if r.key.starts_with("apprule.") { if let Some(x) = crate::apprules::value(v, r.key) { return x; } }
+    if r.key == "winapp:find" { return Value::String(crate::winalpha::FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
+    if let Some(id) = r.key.strip_prefix("winop:") { return num(v["windows"]["appOpacity"][id].as_f64().unwrap_or(1.0)); }
+    if r.key.starts_with("appicon:") { return crate::appicons::value(r.key).unwrap_or(Value::Null); }
     if r.key == "startup:find" { return Value::String(crate::pages::STARTUP_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if let Some(k) = r.key.strip_prefix("ovr:") { return Value::String(crate::pages::edit_theme(v).and_then(|t| t.2.get(k).and_then(|x| x.as_str()).map(String::from)).unwrap_or_default()); }
     if let Some(k) = r.key.strip_prefix("colour:") { return Value::String(get(v, k).as_str().unwrap_or("").to_string()); }
@@ -1618,9 +1929,7 @@ fn bedrock_anims_save(off: bool, m: &serde_json::Map<String, Value>) -> bool {
     // (there but not readable: what was read is nothing, and writing it would throw away every
     // other animation, the workspace effect and the off switch: left alone (#301))
     if (f.exists() || f.is_symlink()) && std::fs::read_to_string(&f).is_err() { return false; }
-    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
-    let tmp = f.with_extension("new");
-    if std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, &f)).is_err() { return false; }
+    if crate::secure::swap_in(&f, &out).is_err() { return false; }
     crate::umbriel::act("reload-config", serde_json::json!({}));
     true
 }
@@ -1714,9 +2023,7 @@ fn bedrock_input_save(v: &Value) -> bool {
         }
     }
     let f = bedrock_input_file();
-    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
-    let tmp = f.with_extension("new");
-    if std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, &f)).is_err() { return false; }
+    if crate::secure::swap_in(&f, &out).is_err() { return false; }
     crate::umbriel::act("reload-config", serde_json::json!({}));
     true
 }
@@ -1763,9 +2070,7 @@ pub fn set_main_screen(name: &str, on: bool) {
     outputs_forget();
     let f = main_screen_file();
     if on {
-        if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
-        let tmp = f.with_extension("new");
-        if std::fs::write(&tmp, format!("{name}\n")).and_then(|_| std::fs::rename(&tmp, &f)).is_ok() {
+        if crate::secure::swap_in(&f, &format!("{name}\n")).is_ok() {
             crate::umbriel::act(&format!("main-screen {name}"), serde_json::json!({}));
         }
     } else if std::fs::read_to_string(&f).is_ok_and(|t| t.trim() == name) {
@@ -2052,6 +2357,16 @@ mod login_state_tests {
 }
 /// the frame rate can't be told to the performance overlay here (gamehudwin.rs)
 fn no_frames(_: &Value) -> bool { !crate::umbriel::bedrock() || crate::keyfeed::NO_FRAMES.load(std::sync::atomic::Ordering::Relaxed) }
+/// (Clips: looked at once for a few seconds; a page asks for it row by row)
+fn clips_can() -> crate::clips::Can {
+    static C: Mutex<Option<(crate::clips::Can, std::time::Instant)>> = Mutex::new(None);
+    let mut c = C.lock().unwrap_or_else(|e| e.into_inner());
+    if c.is_none_or(|c| c.1.elapsed().as_secs() >= 4) { *c = Some((crate::clips::can(), std::time::Instant::now())); }
+    c.map_or(crate::clips::Can::Yes, |c| c.0)
+}
+fn clips_missing(_: &Value) -> bool { clips_can() == crate::clips::Can::NoRecorder }
+fn clips_no_right(_: &Value) -> bool { clips_can() == crate::clips::Can::NoRight }
+fn clips_seen(v: &Value) -> bool { let on = |k: &str| get(v, k).as_bool() == Some(true); on("clips.hud") && on("gaming.overlay") || on("clips.pad") && on("gaming.keys") }
 fn many_screens(_: &Value) -> bool { SCREENS.load(std::sync::atomic::Ordering::Relaxed) > 1 }
 /// (Theme.material: the one picked, else the style's own)
 fn has_material(v: &Value) -> bool {
@@ -2065,8 +2380,10 @@ fn has_material(v: &Value) -> bool {
 fn ws_feel(v: &Value) -> bool { let st = get(v, "animations.workspaceSwitch.style"); let st = st.as_str().unwrap_or("slidevert"); st != "off" && (crate::hypr::here() || (st != "fade" && st != "slide")) }
 fn dock_own_radius(v: &Value) -> bool { get(v, "dock.radius").as_f64().is_some_and(|x| x >= 0.0) }
 fn bar_own_radius(v: &Value) -> bool { get(v, "bar.radius").as_f64().is_some_and(|x| x >= 0.0) }
-fn fav_beside(v: &Value) -> bool { matches!(get(v, "search.favPlace").as_str(), Some("left" | "right")) }
-fn fav_above(v: &Value) -> bool { !fav_beside(v) }
+pub fn classic_launcher(v: &Value) -> bool { !crate::riel::on(v) }
+pub fn grid_launcher(v: &Value) -> bool { classic_launcher(v) && get(v, "search.grid").as_bool() == Some(true) }
+fn fav_beside(v: &Value) -> bool { classic_launcher(v) && matches!(get(v, "search.favPlace").as_str(), Some("left" | "right")) }
+fn fav_above(v: &Value) -> bool { classic_launcher(v) && !fav_beside(v) }
 fn bar_hangs(v: &Value) -> bool { matches!(get(v, "bar.style").as_str().unwrap_or("solid"), "solid" | "fill") }
 /// (Look.baseColors: a style's or a theme's colours; the wallpaper's too once they're made, as
 /// they can be edited now)
@@ -2191,7 +2508,9 @@ fn in_order(page: &str, mut have: Vec<&'static Row>) -> Vec<&'static Row> {
         // (a part drawn by itself, a title, a note in small type)
         if let Some(part) = o.strip_prefix('@').map(String::from).or_else(|| o.strip_prefix("##").map(|t| format!("title:{t}"))).or_else(|| o.strip_prefix('~').map(|t| format!("note:{t}"))) {
             if let Some(h) = head.take() { out.push(h); }
-            out.push(intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(intern(&part)), show: Show::Always }));
+            out.push(intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(intern(&part)),
+                // (nothing in them until the login theme is set up: their headings stood there alone)
+                show: if matches!(part.as_str(), "login:designs" | "login:warn") { Show::When(login_theme) } else { Show::Always } }));
             continue;
         }
         // (a line across the page here, between two of its parts: with_lines keeps the ones that part something)
@@ -2207,9 +2526,10 @@ fn in_order(page: &str, mut have: Vec<&'static Row>) -> Vec<&'static Row> {
         if *o == "…" { if !have.is_empty() { if let Some(h) = head.take() { out.push(h); } } out.append(&mut have); continue; }
         let starts = o.strip_prefix('*');
         let by_key = o.strip_prefix('=');
+        let keys = o.strip_prefix('^');
         let mut k = 0;
         while k < have.len() {
-            if (have[k].title == *o || starts.is_some_and(|st| have[k].title.starts_with(st)) || by_key.is_some_and(|key| have[k].key == key)) && !matches!(have[k].ctl, Ctl::Head) {
+            if (have[k].title == *o || starts.is_some_and(|st| have[k].title.starts_with(st)) || by_key.is_some_and(|key| have[k].key == key) || keys.is_some_and(|key| have[k].key.starts_with(key))) && !matches!(have[k].ctl, Ctl::Head) {
                 if let Some(h) = head.take() { out.push(h); }
                 out.push(have.remove(k));
             } else { k += 1; }
@@ -2254,7 +2574,9 @@ pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), Mo
     /// a colour picker's button (its row), a part of its card (1 square, 2 hue, 3 opacity, 4 code, 10 + n a colour)
     CpOpen(usize), CpPart(u8),
     /// an open list's scroll bar: held, the list follows the pointer
-    PopBar }
+    PopBar,
+    /// the pages that have no tab of their own (prefrail.rs)
+    MoreTabs }
 
 impl Hit {
     /// the row it's on (the page's rows: the pointer on any part of one is on it)
@@ -2288,8 +2610,23 @@ pub fn also(key: &str, val: &Value, v: &Value) -> Vec<(&'static str, Option<Valu
             nv["theme"]["style"] = val.clone();
             nv["theme"]["palette"] = "".into();
             let mode = get(v, "theme.mode").as_str().unwrap_or("dark").to_string();
+            // (a style that's meant light or dark (Manga: white paper) puts the shell in that mode;
+            // the mode it was in comes back with the next style, unless it was changed meanwhile.
+            // Not while day and night switch it)
+            let meant = |id: &str| crate::makepal::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default().into_iter().find(|s| s["id"].as_str() == Some(id)).and_then(|s| s["ownMode"].as_str().map(String::from));
+            let (was, will) = (meant(get(v, "theme.style").as_str().unwrap_or("")), meant(val.as_str().unwrap_or("")));
+            let before = get(v, "theme.modeBefore").as_str().map(String::from);
+            let auto = get(v, "theme.autoMode").as_bool() == Some(true);
+            let (mode, extra) = match (&was, &will, before) {
+                (None, Some(m), _) if *m != mode && !auto => (m.clone(), vec![("theme.modeBefore", Some(Value::from(mode))), ("theme.mode", Some(Value::from(m.clone())))]),
+                (Some(m), None, Some(b)) if *m == mode && !auto => (b.clone(), vec![("theme.modeBefore", None), ("theme.mode", Some(Value::from(b)))]),
+                (Some(_), None, Some(_)) => (mode, vec![("theme.modeBefore", None)]),
+                _ => (mode, Vec::new()),
+            };
             let flip = match crate::makepal::palette_mode(&nv) { Some((name, native)) if native != mode => Some(Value::from(name)), _ => None };
-            vec![("theme.palette", Some("".into())), ("theme.paletteFlip", flip)]
+            let mut out = vec![("theme.palette", Some("".into())), ("theme.paletteFlip", flip)];
+            out.extend(extra);
+            out
         }
         "bar.show" => vec![("status.autohide", Some((val.as_str() == Some("edge")).into()))],
         _ => Vec::new(),
@@ -2362,7 +2699,12 @@ pub struct Prefs {
     pub niri: serde_json::Map<String, Value>,
     pub rows: Vec<&'static Row>,
     /// what the search found: (its page's tab, title, where/what)
-    results: Vec<(&'static str, &'static str, String)>,
+    pub results: Vec<(&'static str, &'static str, String)>,
+    /// with the pages on top (prefrail.rs): the list under "More" open, the found settings' scroll,
+    /// the part the rail and the heading were last drawn for, the one whose name was shown last
+    pub more_tabs: bool,
+    pub res_scroll: f32, pub max_res: f32, pub res_glide: crate::draw::Glide,
+    pub rail_at: Option<usize>, pub rail_cat: Option<usize>, pub rail_name: Option<usize>,
     /// what moves by itself (a switch's knob, a hover's tint, rows rising in): draw::Motion
     pub motion: crate::draw::Motion,
     /// what's held under the pointer (a button gives a little)
@@ -2399,6 +2741,14 @@ pub struct Prefs {
     pub zgeo: Vec<crate::barpage::ZBox>,
     /// the window's background as last drawn (what it was drawn for, its picture)
     pub chrome: Option<(String, Vec<u8>)>,
+    /// the page beside the list as last drawn at rest (what it was drawn on, its pixels, what can
+    /// be pressed on it): while you type in the search only the list is drawn, not the whole page
+    /// again for each of its frames (the Workspaces page took 33 ms each). Forgotten by any draw
+    /// that isn't the search's own (main.rs, draw_settings)
+    pub page_kept: Option<(String, Vec<u8>, Vec<(f32, f32, f32, f32, Hit)>)>,
+    /// the page alone, in this box (left, top, width, bottom) of another menu's: no window of its
+    /// own, no list of sections, no banner (the control center's Gaming tab)
+    pub guest: Option<(f32, f32, f32, f32)>,
 }
 
 pub fn load() -> Value { (*crate::settings::current()).clone() }
@@ -2450,10 +2800,14 @@ impl Prefs {
         // (Extras' apps were a tab each: those names open their page now)
         let at = match at { "strata" | "vessel" => "ownapps", a => a };
         DISPLAY_SHOWN.store(false, std::sync::atomic::Ordering::Relaxed);
+        // (the font lists and the terminal's settings, asked for behind: fc-list three times and
+        // terminal.py held the Terminal page's first picture for 60 ms, Appearance's for 10)
+        #[cfg(not(test))]
+        { static ASKED: std::sync::Once = std::sync::Once::new(); ASKED.call_once(|| { std::thread::spawn(|| { crate::term::warm(); dyn_opts("fonts-term"); dyn_opts("fonts"); }); }); }
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { rec_from: None, rec_held: [false; 4], pending_scroll: false, found: None, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, reveal: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_shown: POP_ROWS, pop_track: [0.0; 3], pop_bar: None, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, dock_top: 0.0, cp_shown: Default::default(), cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
+        let mut p = Prefs { more_tabs: false, res_scroll: 0.0, max_res: 0.0, res_glide: Default::default(), rail_at: None, rail_cat: None, rail_name: None, rec_from: None, rec_held: [false; 4], pending_scroll: false, found: None, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, reveal: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_shown: POP_ROWS, pop_track: [0.0; 3], pop_bar: None, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, dock_top: 0.0, cp_shown: Default::default(), cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None, page_kept: None, guest: None };
         p.refresh();
         p
     }
@@ -2461,8 +2815,19 @@ impl Prefs {
     pub fn file(&self) -> &'static str { place(self.tab).map(|(_, t)| t.2).unwrap_or("") }
 
     /// the settings read again (after a write, or from elsewhere)
-    pub fn refresh(&mut self) {
+    /// what's shown isn't what's set any more
+    pub fn behind(&self) -> bool { let now = load_raw(); ["theme", "bar", "dock", "widgets", "wallpaper", "profile", "windows", "lock", "menus"].iter().any(|k| now[*k] != self.v[*k]) }
+    pub fn refresh(&mut self) { self.refresh_with(false) }
+    /// `listed`: only because the page's own list came in (it isn't asked for again)
+    pub fn refresh_with(&mut self, listed: bool) {
+        let at = std::time::Instant::now();
+        self.refresh_now(listed);
+        // (a page that asks other programs before it shows: the log says which)
+        if at.elapsed().as_millis() >= 40 { eprintln!("slow: settings page {} {} ms", self.file(), at.elapsed().as_millis()); }
+    }
+    fn refresh_now(&mut self, listed: bool) {
         self.v = load_raw();
+        if self.file() == "Terminal" { if self.slide.is_none() { crate::term::load(); } crate::term::fill(&mut self.v); }
         // (a slider being dragged: Monolith's own settings alone, read again at each step. The
         // rest below asks the compositor for its config through a script (python, hyprctl: a
         // tenth of a second) and the page's other lists: at every step of a drag that held the
@@ -2479,32 +2844,30 @@ impl Prefs {
         // (niri's config: read for a page that has rows of it)
         let all: Vec<&'static Row> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == self.file()).collect();
         let mut all = all;
-        if self.file() == "Keybinds" { crate::keyspage::load(self.tab); }
-        if self.file() == "Software" { crate::pages::software_load(); }
-        if self.file() == "Fastfetch" { crate::pages::ff_load(); }
+        if matches!(self.file(), "Keybinds" | "Clips") && !listed { crate::keyspage::load(self.tab); }
+        if self.file() == "Software" && !listed { crate::pages::software_load(); }
+        if self.file() == "Fastfetch" && !listed { crate::pages::ff_load(); }
         if self.file() == "Workspaces" { workspaces_load(); }
         if self.file() == "Display" && !self.arr.dirty { self.arr.load(); }
         if self.file() == "Display" { underscan_load(self.arr.screens.iter().any(|s| s.0.starts_with("HDMI")) || DISPLAY_PICK.lock().is_ok_and(|p| p.starts_with("HDMI")) || outputs().as_object().is_some_and(|m| m.keys().any(|n| n.starts_with("HDMI")))); }
         if (self.file() == "Display") != DISPLAY_SHOWN.swap(self.file() == "Display", std::sync::atomic::Ordering::Relaxed) && self.file() == "Display" { crate::bright::ask(crate::bright::Ask::Look); }
         all.extend(dyn_rows(self.file()));
         let specs = niri_specs(&all);
-        if self.file() == "DefaultApps" { defapps_load(); }
-        if self.file() == "Idle" {
+        if self.file() == "DefaultApps" && !listed { defapps_load(); }
+        // (for every page with a choice of screens: read for Lock & idle alone, the others' lists
+        // opened empty)
+        if all.iter().any(|r| matches!(r.ctl, Ctl::DynChoice("screens"))) {
             let names: Vec<String> = Some(outputs())
                 .and_then(|v| v.as_object().map(|m| { let mut k: Vec<String> = m.keys().cloned().collect(); k.sort(); k })).unwrap_or_default();
-            let mut opts = vec![(String::new(), "Every screen".to_string())];
+            // (none picked: the password box is on every screen, the overlay and the keys on the one
+            // in use, a clip is of the main one)
+            let none = match self.file() { "Idle" => "Every screen", "Clips" => "The first one", _ => "The one in use" };
+            let mut opts = vec![(String::new(), none.to_string())];
             opts.extend(names.into_iter().map(|n| (n.clone(), n)));
             defapps().insert("screens".into(), (String::new(), intern_opts(opts)));
         }
-        if self.file() == "Appearance" {
-            // (the icon packs: scripts/themes.py icons; the one in use from gsettings)
-            let dir = crate::makepal::shell_dir();
-            let list: Vec<(String, String)> = dir.and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/themes.py")).arg("icons").stderr(std::process::Stdio::null()).output().ok())
-                .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default()
-                .iter().filter_map(|t| { let n = t["name"].as_str()?.to_string(); Some((n.clone(), n)) }).collect();
-            let cur = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "icon-theme"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_matches('\'').to_string()).unwrap_or_default();
-            defapps().insert("icons".into(), (cur, intern_opts(list)));
-        }
+        // (Appearance asked themes.py and gsettings for the icon packs here, 45 ms at every click on
+        // the page, for a list no row shows any more: the packs' cards have their own, pages::themes_load)
         // (the profiles there are, as a list to pick from)
         if self.file() == "Profiles" {
             let names: Vec<(String, String)> = crate::profiles::list().into_iter().map(|(n, _)| (n.clone(), n)).collect();
@@ -2520,6 +2883,7 @@ impl Prefs {
     /// the search's results for what's typed (alone while typing: the whole refresh read the page's
     /// files and niri's config again at every key, and the letters came late)
     fn find(&mut self) {
+        self.res_scroll = 0.0;
         let q = self.query.trim().to_lowercase();
         self.results = if q.is_empty() { Vec::new() } else {
             // (ranked: a page whose name matches, then settings whose title starts with the words,
@@ -2571,6 +2935,19 @@ impl Prefs {
     /// the bar's page at its modules' settings (a module on the dock clicked)
     pub fn go_module(&mut self) { self.go_to("bar", "Module settings"); }
 
+    /// the page as another one of its own (an app picked in App icons, or back from it): it comes in
+    /// as a page does, `dir` 1 from below, -1 from above, `scroll` down it
+    pub fn turn(&mut self, dir: f32, scroll: f32) {
+        self.page_dir = dir;
+        self.pgen += 1;
+        self.rising = true;
+        self.editing = None;
+        self.popup = None;
+        self.scroll = scroll;
+        self.pending_scroll = scroll > 0.0;
+        self.refresh_with(true);
+    }
+
     fn go(&mut self, tab: &'static str) {
         self.found = None;
         if tab != self.tab {
@@ -2593,6 +2970,8 @@ impl Prefs {
         self.slide = None;
         // (what was looked for on Keyboard shortcuts, or a new one never given its keys: not kept)
         if self.file() == "Keybinds" { crate::keyspage::fresh(); }
+        // (App icons begins with the apps again)
+        crate::appicons::fresh();
         self.refresh();
     }
 
@@ -2686,10 +3065,13 @@ impl Prefs {
         // (its own row pressed again closes it too: what was open is remembered for that)
         let was_open = self.popup;
         if !matches!(hit, Hit::Pick(_)) { self.popup = None; }
-        if !matches!(hit, Hit::Search) && self.searching && !matches!(hit, Hit::Result(_)) { self.searching = false; }
+        if !matches!(hit, Hit::Set("style:apart" | "theme.style", _)) { crate::pages::style_apart(None); }
+        if !matches!(hit, Hit::Search) && self.searching && !matches!(hit, Hit::Result(_)) && !(matches!(hit, Hit::Set("noop", "")) && crate::prefrail::on(self)) { self.searching = false; }
+        if !matches!(hit, Hit::MoreTabs) { self.more_tabs = false; }
         if let Some(d) = commit { return d; }
         match hit {
             Hit::Close => Do::Close,
+            Hit::MoreTabs => { self.more_tabs = !self.more_tabs; Do::Nothing }
             // (a section: its first page, as the shell's list did)
             Hit::Cat(i) => {
                 let c = &cats_now()[i];
@@ -2697,7 +3079,7 @@ impl Prefs {
                 Do::Nothing
             }
             Hit::Me => { self.go("general"); Do::Nothing }
-            Hit::FindClear => { self.query.clear(); self.searching = true; self.res_gen += 1; self.refresh(); Do::Nothing }
+            Hit::FindClear => { self.query.clear(); self.searching = true; self.res_gen += 1; self.find(); Do::Nothing }
             Hit::Revert(i) => { self.rec_from = None; self.rows.get(i).map_or(Do::Nothing, |r| if r.title == "The shell's look" { Do::Act("look.revert") } else if r.key == "menu:anim" { Do::Unset("theme.menuAnim") } else { Do::Unset(r.key) }) }
             Hit::NumEdit(i) => {
                 if let Some(r) = self.rows.get(i).copied() {
@@ -2721,6 +3103,19 @@ impl Prefs {
                 let (style, labels) = crate::barpage::ws_tile_parts(t);
                 if let Some(l) = labels { crate::settings::write("bar.ws.labels", l.into()); }
                 Do::Write("bar.workspaces", style.into())
+            }
+            // (a style's card with several looks: it comes apart to pick one)
+            Hit::Set("style:apart", id) => { crate::pages::style_apart(Some(id)); Do::Nothing }
+            // (one of them picked, and they go together again; "cyberpunk:yellow": a style and its colours)
+            Hit::Set("theme.style", v) => {
+                let apart = crate::pages::is_piece(v);
+                crate::pages::style_apart(None);
+                let (id, set) = v.split_once(':').map_or((v, None), |(a, b)| (a, Some(b)));
+                // (picked by its colours, so those are what it gets: with a colour theme on, or the
+                // wallpaper's, the piece pressed changed next to nothing)
+                if apart && !self.v["theme"]["palette"].as_str().unwrap_or("").is_empty() { crate::settings::unset("theme.palette"); }
+                if let Some(set) = set { crate::settings::write("theme.cyber.colours", set.into()); }
+                Do::Write("theme.style", id.into())
             }
             Hit::Set(key, value) => Do::Write(key, value.into()),
             // (the button after a text box: what's typed is taken, as Enter does; commit_field did it)
@@ -2821,7 +3216,12 @@ impl Prefs {
                 if double { crate::typed::select_all(&self.query); }
                 self.searching = true; Do::Nothing
             }
-            Hit::Result(i) => { if let Some((t, title, _)) = self.results.get(i).cloned() { self.go_to(t, title); } Do::Nothing }
+            Hit::Result(i) => {
+                if let Some((t, title, _)) = self.results.get(i).cloned() { self.go_to(t, title); }
+                // (its list hangs over the page: gone, so what was found is seen)
+                if crate::prefrail::on(self) { self.searching = false; }
+                Do::Nothing
+            }
         }
     }
 
@@ -2843,6 +3243,14 @@ impl Prefs {
         if matches!(hit, Hit::Field(j) | Hit::Row(j) | Hit::NumEdit(j) if j == i) { return None; }
         let (i, text) = self.editing.take()?;
         let r = self.rows.get(i).copied()?;
+        // (looked for, nothing to keep in the settings: what was clicked, one of those found say, goes on)
+        match r.key {
+            "apprule:find" => { if let Ok(mut f) = crate::apprules::FIND.lock() { *f = text; } return None; }
+            "winapp:find" => { if let Ok(mut f) = crate::winalpha::FIND.lock() { *f = text; } return None; }
+            "appicon:find" => { crate::appicons::looked_for(&text); return None; }
+            "apps:find" => { if let Ok(mut f) = crate::pages::APPS_FIND.lock() { *f = text; } return None; }
+            _ => {}
+        }
         // (a number typed: within its range, on its steps)
         if let Ctl::Number { from, to, step, scale, unit, .. } = r.ctl {
             let typed: f64 = text.trim().replace(',', ".").parse().ok()?;
@@ -2863,6 +3271,11 @@ impl Prefs {
             if sym == Keysym::Escape { self.recording = None; self.bind_msg = None; return Do::Nothing; }
             return Do::Write("pad:add", serde_json::json!({ "code": code, "label": crate::hudpage::label(code, sym) }));
         }
+        // (the picked one is another key from now on: the first one pressed)
+        if self.rows.get(i).is_some_and(|r| r.key == "pad-key") {
+            self.recording = None; self.bind_msg = None;
+            return if sym == Keysym::Escape { Do::Nothing } else { Do::Write("pad:key", serde_json::json!({ "code": code, "label": crate::hudpage::label(code, sym) })) };
+        }
         let name = if sym == Keysym::Escape { Some("Escape".to_string()) } else { crate::keyspage::key_of(code).or_else(|| key_name(code, sym)) };
         self.record_key(i, name.as_deref(), mods)
     }
@@ -2871,7 +3284,7 @@ impl Prefs {
     /// taken
     pub fn record_wheel(&mut self, dx: f32, dy: f32, mods: [bool; 4]) -> Option<Do> {
         let i = self.recording?;
-        if self.rows.get(i).is_none_or(|r| r.key == "pad-add") || !(mods[0] || mods[1] || mods[2]) || dx == 0.0 && dy == 0.0 { return None; }
+        if self.rows.get(i).is_none_or(|r| matches!(r.key, "pad-add" | "pad-key")) || !(mods[0] || mods[1] || mods[2]) || dx == 0.0 && dy == 0.0 { return None; }
         let n = if dy.abs() >= dx.abs() { if dy > 0.0 { "WheelScrollDown" } else { "WheelScrollUp" } } else if dx > 0.0 { "WheelScrollRight" } else { "WheelScrollLeft" };
         Some(self.record_key(i, Some(n), mods))
     }
@@ -2880,6 +3293,11 @@ impl Prefs {
     /// at its side by themselves, the middle one with Super, Ctrl or Alt
     pub fn record_button(&mut self, code: u32, mods: [bool; 4]) -> Option<Do> {
         let i = self.recording?;
+        if self.rows.get(i).is_some_and(|r| r.key == "pad-key") {
+            let label = crate::gamehud::mouse_name(code).filter(|_| code > 0x111)?;
+            self.recording = None; self.bind_msg = None;
+            return Some(Do::Write("pad:key", serde_json::json!({ "code": code, "label": label })));
+        }
         let n = match code { 0x112 => "MouseMiddle", 0x113 | 0x116 => "MouseBack", 0x114 | 0x115 => "MouseForward", _ => return None };
         if self.rows.get(i).is_none_or(|r| r.key == "pad-add") || n == "MouseMiddle" && !(mods[0] || mods[1] || mods[2]) { return None; }
         Some(self.record_key(i, Some(n), mods))
@@ -2935,7 +3353,7 @@ impl Prefs {
     /// that was said
     pub fn rec_mods(&mut self, mods: [bool; 4]) -> bool {
         let Some(i) = self.recording else { REC_MODS.set(0); return false };
-        if self.rows.get(i).is_some_and(|r| r.key == "pad-add") { REC_MODS.set(0); return false; }
+        if self.rows.get(i).is_some_and(|r| matches!(r.key, "pad-add" | "pad-key")) { REC_MODS.set(0); return false; }
         let bits = mods.iter().enumerate().fold(0u8, |b, (k, on)| if *on { b | 1 << k } else { b });
         if bits != 0 { REC_MODS.set(REC_MODS.get() | bits); return false; }
         let held = REC_MODS.replace(0);
@@ -3008,7 +3426,8 @@ impl Prefs {
                 Keysym::Escape => { self.editing = None; }
                 Keysym::Return | Keysym::KP_Enter if !finding => { return self.commit_field(&Hit::Row(usize::MAX)).unwrap_or(Do::Nothing); }
                 Keysym::Return | Keysym::KP_Enter => {}
-                _ => { edit(text, sym, utf8, ctrl, shift, None, 200); }
+                // (a number's box: as many letters as a number has)
+                _ => { let max = if self.rows.get(*i).is_some_and(|r| matches!(r.ctl, Ctl::Number { .. })) { 12 } else { 200 }; edit(text, sym, utf8, ctrl, shift, None, max); }
             }
             // (the shortcuts found as it's typed: the box stays the page's first row)
             if finding {
@@ -3032,7 +3451,7 @@ impl Prefs {
         match sym {
             Keysym::Escape => {
                 if self.popup.is_some() { self.popup = None; return Do::Nothing; }
-                if self.searching || !self.query.is_empty() { self.searching = false; self.query.clear(); self.res_gen += 1; self.refresh(); return Do::Nothing; }
+                if self.searching || !self.query.is_empty() { self.searching = false; self.query.clear(); self.res_gen += 1; self.find(); return Do::Nothing; }
                 Do::Close
             }
             // (the search: select all, copy, paste, delete as in any field)
@@ -3112,7 +3531,14 @@ impl Prefs {
             if n > fit { self.popup_top = (self.popup_top as i64 + dy.signum() as i64).clamp(0, (n - fit) as i64) as usize; }
             return;
         }
-        if x < SIDE + PAD { self.side_glide.to = self.side_scroll; self.side_glide.by(dy, notch, 0.0, self.max_side); self.side_scroll = self.side_glide.to; }
+        // (the pages on top: over the found settings those, over the rail the rail)
+        let rail = crate::prefrail::on(self);
+        if rail && self.searching && !self.query.trim().is_empty() && { let (a, w) = crate::prefrail::column(W as f32); x >= a + w - crate::prefrail::FOUND_W && x <= a + w } {
+            self.res_glide.to = self.res_scroll; self.res_glide.by(dy, notch, 0.0, self.max_res); self.res_scroll = self.res_glide.to;
+            return;
+        }
+        self.more_tabs = false;
+        if self.guest.is_none() && x < if rail { crate::prefrail::EDGE } else { SIDE + PAD } { self.side_glide.to = self.side_scroll; self.side_glide.by(dy, notch, 0.0, self.max_side); self.side_scroll = self.side_glide.to; }
         else { self.glide.to = self.scroll; self.glide.by(dy, notch, 0.0, self.max_scroll); self.scroll = self.glide.to; self.popup = None; }
     }
 }
@@ -3189,7 +3615,7 @@ pub(crate) fn boxed(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, 
 /// an open list's card (a choice's, the city search's), drawn in a picture of its own and laid over
 /// the page: always solid. Through `boxed` a card filling its whole picture was taken by Liquid
 /// glass for the menu's own box and left out, and the rows under the list showed through it
-fn list_card(pm: &mut PixmapMut, w: f32, h: f32, fill: tiny_skia::Color, line: tiny_skia::Color, s: f32) {
+pub(crate) fn list_card(pm: &mut PixmapMut, w: f32, h: f32, fill: tiny_skia::Color, line: tiny_skia::Color, s: f32) {
     Painter::outlined_plain(pm, 0.0, 0.0, w * s, h * s, 16.0 * s, fill, s, line);
 }
 
@@ -3222,7 +3648,11 @@ fn row_changed(v: &Value, r: &Row) -> bool {
     if r.key == "menu:anim" { return !get(v, "theme.menuAnim").is_null(); }
     if r.key.starts_with("bind@") { return crate::keyspage::changed(r.key); }
     if r.key == "theme.palette" { return !get(v, "theme.palette").is_null(); }
+    if r.key == "theme.animations" { return crate::settings::is_still(v) || get(v, r.key).as_bool() == Some(false); }
+    // (switched off again: as it was. "" and -1 aren't the false their rows start from, and the mark stayed)
+    if matches!(r.key, "dock.iconTint" | "dock.colour" | "dock.outlineColour" | "dock.radius" | "bar.radius") { let x = get(v, r.key); return x.as_str().is_some_and(|t| !t.is_empty()) || x.as_f64().is_some_and(|n| n >= 0.0); }
     if r.key == "widgets.imagePath" { return get(v, "widgets.imagePath").as_str().is_some_and(|x| !x.is_empty()); }
+    if r.key.starts_with("terminal.") { return crate::term::set(v, r.key); }
     // (rows the old pages built from a list had no dot)
     if r.key.starts_with("apps.") || r.key.starts_with("osd.show.") { return false; }
     if r.key.is_empty() || r.key.starts_with("settings.") || r.key.contains(':') || r.key.starts_with("niri") || matches!(r.ctl, Ctl::Button { .. } | Ctl::Buttons(_) | Ctl::Info | Ctl::Head | Ctl::Keybind | Ctl::Keys | Ctl::Arrange | Ctl::Custom(_)) { return false; }
@@ -3250,9 +3680,13 @@ fn blend_back(pm: &mut PixmapMut, bg: &[u8], x: f32, y: f32, w: f32, h: f32, k: 
 /// hub/SettingsPage.qml and its ui/ parts were, to their sizes, with what moved moving (st.motion)
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, st: &mut Prefs) -> Vec<(f32, f32, f32, f32, Hit)> {
     let _bubbly = crate::draw::bubbly_for(p.colors.accent);
-    crate::draw::blobs_scroll();
-    crate::finish::glass_canvas(w, h);
-    crate::draw::blob_canvas(w, h);
+    // (a page in another menu's box: that menu's canvas, its background and its way in)
+    let own = st.guest.is_none();
+    if own {
+        crate::draw::blobs_scroll();
+        crate::finish::glass_canvas(w, h);
+        crate::draw::blob_canvas(w, h);
+    }
     use crate::draw::{lerp, mid as id, ENTER, OUT_BACK, OUT_CUBIC, STANDARD};
     // (the window's own background, the same every frame: kept and copied, not drawn again)
     let lk = crate::draw::look();
@@ -3264,7 +3698,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (Cyberpunk's static crawls on the window: its background drawn again on each step, 50 ms)
     // (no more: the background is kept without its moving lines, laid on each draw: scan below)
     // (and Aqua Aero's sea: laid on the same way, from below)
-    let scan = (crate::draw::look().chamfer || crate::aqua::keeps()) && crate::draw::animations_on();
+    let scan = own && (crate::draw::look().chamfer || crate::aqua::keeps()) && crate::draw::animations_on();
     // (Christmas: the snow falls through the window too: its background drawn again as it does.
     // Kept, the flakes on it hung still while those on the cards fell)
     let bg_key = if crate::finish::knit_on() { format!("{bg_key} knit") } else { bg_key };
@@ -3272,8 +3706,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (Aqua Aero: its two settings change the background, still or not)
     let bg_key = if crate::draw::look().aqua { format!("{bg_key} aqua {} {}", crate::aqua::fish_on(), crate::aqua::light_on()) } else { bg_key };
     let bg_key = if crate::finish::lava_on() { format!("{bg_key} lava {} {}", crate::settings::current()["theme"]["lava"], if crate::draw::animations_on() { (crate::draw::clock_s() * 60.0) as u64 } else { 0 }) } else { bg_key };
-    let cached = st.chrome.as_ref().is_some_and(|c| c.0 == bg_key && c.1.len() == canvas.len());
-    if cached { if let Some(c) = &st.chrome { canvas.copy_from_slice(&c.1); } } else { canvas.fill(0); }
+    // (being kept to be carried: a background for each of its three pictures)
+    let bg_key = if crate::finish::glow_held() { format!("{bg_key} held {}", crate::finish::scan_mode_now() as u8) } else { bg_key };
+    // (the pages on top: a slim rail, and the part's name, the search and its pages over the page)
+    let rail = own && crate::prefrail::on(st);
+    let bg_key = if rail { format!("{bg_key} rail") } else { bg_key };
+    let cached = own && st.chrome.as_ref().is_some_and(|c| c.0 == bg_key && c.1.len() == canvas.len());
+    if cached { if let Some(c) = &st.chrome { canvas.copy_from_slice(&c.1); crate::finish::real_kept("prefs", &bg_key); } } else if own { canvas.fill(0); }
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     st.motion.begin();
     let (wl, hl) = (w as f32 / s, h as f32 / s);
@@ -3308,7 +3747,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let (sx, sw) = (PAD, SIDE - PAD);
     let side_h = hl - top - wm;
     let fw = if crate::draw::edges() { ow.max(1.0) } else { 0.0 };
-    if !cached {
+    if own && !cached {
         // (Cyberpunk moving: its lines left off what's kept)
         let _later = scan.then(crate::finish::scan_later);
         // the window: the frame's fill with a hairline
@@ -3325,11 +3764,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         crate::finish::lava(&mut pm, bx, by, bw, bh, p.colors.accent, crate::draw::clock_s());
         crate::finish::waves(&mut pm, bx, by, bw, bh, p.colors.accent, 0.0, 0.5);
         // (kept from here when the lines move: they go over this, under the title and the list)
-        if scan { st.chrome = Some((bg_key.clone(), pm.as_ref().data().to_vec())); }
+        if scan { st.chrome = Some((bg_key.clone(), pm.as_ref().data().to_vec())); crate::finish::real_keep("prefs", &bg_key); }
     }
     if scan && crate::draw::look().chamfer { crate::finish::cyber_scan(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, s, accent); }
     if scan && crate::draw::look().aqua { crate::aqua::water(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, crate::draw::corner_now((22.0 - fw) * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s), s, accent); }
-    if !cached || scan {
+    if rail && (!cached || scan) {
+        crate::prefrail::panel(p, &mut pm, wl, hl, wm, s);
+        if !scan { st.chrome = Some((bg_key.clone(), pm.as_ref().data().to_vec())); crate::finish::real_keep("prefs", &bg_key); }
+    } else if own && (!cached || scan) {
         // the title
         // (in from the corner sideways, always at the same height)
         let t0 = crate::draw::pad_in(22.0, wl, hl, PAD) * 1.3 + 4.6;
@@ -3339,11 +3781,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // the list of sections' card
         // (rounded as the shell's sidebar: Theme.corner(56, 6), however tall it is)
         crate::draw::capped(crate::draw::theme_corner(56.0, 6.0) * s, || boxed(&mut pm, sx, top, sw, side_h, 16.0, container, ow, oc, s));
-        if !scan { st.chrome = Some((bg_key, pm.as_ref().data().to_vec())); }
+        if !scan { st.chrome = Some((bg_key.clone(), pm.as_ref().data().to_vec())); crate::finish::real_keep("prefs", &bg_key); }
     }
 
     // ── the list of sections (264 wide) ──
     crate::prof::mark("chrome");
+    let (list_top, list_bottom) = if rail { crate::prefrail::rail(p, &mut pm, hl, wm, s, st, cats_now(), &mut hits) } else if own {
     // you: your name and the version (a click: General)
     {
         let hov = st.hover == Some(Hit::Me);
@@ -3354,8 +3797,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         crate::pages::avatar(p, &mut pm, ax, ay, ad, s);
         let me = crate::lock::user();
         p.text_k(&mut pm, &me, (sx + 72.0) * s, (ay - 9.0) * s, 14.0 * s, text, 5);
-        let ver = std::fs::read_to_string(crate::helper::shell_dir().map(|d| d.join("../version.txt")).unwrap_or_default()).unwrap_or_default();
-        p.text_k(&mut pm, &crate::i18n::trf("Monolith {}", &[&(ver.trim())]), (sx + 72.0) * s, (ay + 10.0) * s, 11.0 * s, sub, 0);
+        p.text_k(&mut pm, &crate::prefrail::version(), (sx + 72.0) * s, (ay + 10.0) * s, 11.0 * s, sub, 0);
         hits.push((sx + 8.0, top + 8.0, sw - 16.0, 64.0, Hit::Me));
     }
     // the search box (ui/Field.qml: a line round it in the accent while it's typed in)
@@ -3477,10 +3919,30 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     st.max_side = (y + side_now - list_bottom).max(0.0);
     side_out.back(&mut pm, 0.0, SIDE * s);
+    (list_top, list_bottom)
+    } else { (0.0, 0.0) };
 
+    // (searching, and nothing on the page moves or changed: it's put there as it was)
+    let side_edge = if rail { crate::prefrail::EDGE } else { SIDE };
+    let split = (side_edge * s).ceil() as usize;
+    if cached && progress >= 0.999 {
+        if let Some((k, px, kept)) = st.page_kept.as_ref().filter(|k| k.0 == bg_key && k.1.len() == (w as usize - split) * h as usize * 4) {
+            let _ = k;
+            let (row, part) = (w as usize * 4, (w as usize - split) * 4);
+            for (to, from) in pm.data_mut().chunks_exact_mut(row).zip(px.chunks_exact(part)) { to[split * 4..].copy_from_slice(from); }
+            for h in hits.iter_mut() {
+                if matches!(h.4, Hit::Cat(_) | Hit::Tab(_) | Hit::Result(_)) { let (a, b) = (h.1.max(list_top), (h.1 + h.3).min(list_bottom)); h.1 = a; h.3 = (b - a).max(0.0); }
+            }
+            hits.extend(kept.iter().cloned());
+            if rail { let mut first = crate::prefrail::top(p, &mut pm, wl, hl, s, st, cats_now(), (list_top, list_bottom)); first.extend(hits); hits = first; }
+            crate::prof::mark("side");
+            return hits;
+        }
+    }
+    let side_moving = std::mem::replace(&mut st.motion.moving, false);
     // ── the page: its banner, then its rows ──
-    let (px0, pw) = (SIDE + 12.0, wl - SIDE - 12.0 - PAD);
-    if let Some((cat, tab)) = place(st.tab) {
+    let (px0, pw) = st.guest.map_or(if rail { crate::prefrail::column(wl) } else { (SIDE + 12.0, wl - SIDE - 12.0 - PAD) }, |g| (g.0, g.2));
+    if let Some((cat, tab)) = place(st.tab).filter(|_| own && !rail) {
         let pop = st.motion.arrive(id("banner", pgen), 0.0, 1.0, 0.0, 420.0, OUT_CUBIC);
         Painter::pill(&mut pm, (px0 + 4.0) * s, (top + 6.0) * s, 52.0 * s, 52.0 * s, 14.0 * s, accent);
         glyph_f(p, &mut pm, cat.icon, px0 + 30.0, top + 32.0, 28.0, on_accent, s, true);
@@ -3494,8 +3956,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         p.text_k(&mut pm, if cat.tabs.len() > 1 { tab.1 } else { cat.title }, x2 * s, (top + 22.0) * s, 20.0 * s, alpha(text, pop), 5);
         p.text_k(&mut pm, cat.desc, tx * s, (top + 46.0) * s, 13.0 * s, alpha(sub, pop), 0);
     }
-    let ptop = top + 76.0;
-    let page_bottom = hl - wm;
+    let (ptop, page_bottom) = st.guest.map_or((if rail { crate::prefrail::PAGE_TOP } else { top + 76.0 }, hl - wm), |g| (g.1, g.3));
+    let top = if own && !rail { top } else { ptop };
+    // (a row with the pages on top: no box of its own, its icon at the column's edge, a line to the
+    // next; its words a size bigger. Where its icon, its words and its control's end are, the
+    // words' sizes and their lines' height, and the least it's tall)
+    let (row_ic, row_tx, row_end) = if rail { (18.0, 50.0, 0.0) } else { (31.0, 62.0, 14.0) };
+    let (title_px, desc_px, desc_ln, title_ln, row_min) = if rail { (14.0, 12.0, 16.0, 18.0, 60.0) } else { (13.0, 11.0, 15.0, 17.0, 64.0) };
     let in_view = |y: f32, h: f32| y + h > ptop && y < page_bottom;
     crate::prof::mark("side");
     // (the page scrolls between its banner and the window's edge: a row half out never shows over them)
@@ -3510,12 +3977,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     if st.pending_scroll || (st.glide.to - st.scroll).abs() > 0.01 { st.glide.go(st.scroll, false); }
     let page_now = st.glide.now();
     if st.glide.moving() { st.motion.moving = true; }
-    let mut y = ptop - page_now;
+    let mut y = ptop - page_now + if rail { crate::prefrail::LEAD } else { 0.0 };
     let rows = st.rows.clone();
     let mut popup_at: Option<(usize, f32, f32, f32, f32)> = None;
     // (General → Location's box: the places found drop down under it)
     let mut city_box: Option<(f32, f32, f32, usize)> = None;
     let mut tip: Option<(f32, f32)> = None;
+    let mut tip_says = "Back to default";
     st.slide_geo.clear();
     // (Monitors: the screen's rows on a card of their own, inset 12: drawn behind them first)
     let card_span = rows.iter().position(|r| matches!(r.ctl, Ctl::Custom("disp:card:start"))).zip(rows.iter().position(|r| matches!(r.ctl, Ctl::Custom("disp:card:end"))));
@@ -3553,7 +4021,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             }
             if in_view(y, 32.0) {
                 let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + page_now - ptop).max(0.0) * 0.15).min(120.0), 280.0, OUT_CUBIC);
-                p.text_k(&mut pm, r.title, (px0 + 8.0) * s, (y + 16.0 + (1.0 - e) * 16.0 + shift_all) * s, 12.0 * s, alpha(sub, e * page_op), 5);
+                // (a whole sentence isn't a heading: as it's written)
+                let sentence = r.title.ends_with('.') || r.title.chars().count() > 48;
+                if rail && !sentence { crate::cc::caps_px(p, &mut pm, r.title, px0, y + 18.0 + (1.0 - e) * 16.0 + shift_all, pw, 11.0, s, alpha(sub, e * page_op)); }
+                else { p.text_k(&mut pm, r.title, (px0 + if rail { 0.0 } else { 8.0 }) * s, (y + 16.0 + (1.0 - e) * 16.0 + shift_all) * s, 12.0 * s, alpha(sub, e * page_op), 5); }
                 if e < 0.999 { rising = true; }
             } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
             y += 32.0 + 8.0;
@@ -3566,21 +4037,24 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
                 let fk = st.motion.to(id("fld", rid), editing.is_some() as u8 as f32, 160.0, OUT_CUBIC);
                 let yy = y + shift_all;
-                let keys_btn = (r.key == "keys:find").then(|| ["Press the keys…", "Press keys", "Clear"].iter().map(|t| button_w(p, t, "keyboard", s)).fold(0.0, f32::max));
+                let keys_btn = (r.key == "keys:find").then(|| ["Press the keys…", "Press keys", crate::i18n::clear()].iter().map(|t| button_w(p, t, "keyboard", s)).fold(0.0, f32::max));
                 boxed(&mut pm, px0, yy, (pw - keys_btn.map_or(0.0, |w| w + 8.0)).max(40.0), 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
                 let shown_t = editing.clone().unwrap_or_else(|| val.as_str().unwrap_or("").to_string());
                 let empty = shown_t.is_empty();
                 let ph = if r.key == "look:themefilter" { format!("{} ({})", crate::i18n::tr(placeholder), crate::pages::theme_count()) } else { placeholder.to_string() };
                 // (Apps: All apps / Hidden beside the box)
-                let pw = if r.key == "apps:find" {
-                    let only = crate::pages::APPS_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
+                let pw = if r.key == "apps:find" || r.key == "appicon:find" {
+                    // (App icons: every app, or those with an icon of yours)
+                    let icons = r.key == "appicon:find";
+                    let only = if icons { &crate::appicons::ONLY } else { &crate::pages::APPS_HIDDEN }.load(std::sync::atomic::Ordering::Relaxed);
+                    let second = if icons { "Changed" } else { "Hidden" };
                     // (as wide as its words are in this language: Greek's ran out of the lit one)
-                    let words = ["All apps", "Hidden"].iter().map(|t| p.width_k(t, 11.0 * s, 5) / s).fold(0.0, f32::max);
+                    let words = ["All apps", second].iter().map(|t| p.width_k(t, 11.0 * s, 5) / s).fold(0.0, f32::max);
                     let wide = ((words + 24.0) * 2.0 + 8.0).clamp(220.0, (pw - 120.0).max(220.0));
                     let sx = px0 + pw - wide;
                     boxed(&mut pm, sx, yy, wide, 40.0, 10.0, container, ow, oc, s);
                     let cell = (wide - 8.0) / 2.0;
-                    for (k, (label, hit)) in [("All apps", Hit::Set("apps:only", "0")), ("Hidden", Hit::Set("apps:only", "1"))].into_iter().enumerate() {
+                    for (k, (label, hit)) in [("All apps", Hit::Set(if icons { "appicon:only" } else { "apps:only" }, "0")), (second, Hit::Set(if icons { "appicon:only" } else { "apps:only" }, "1"))].into_iter().enumerate() {
                         let cx = sx + 4.0 + k as f32 * cell;
                         if (k == 1) == only { Painter::pill(&mut pm, cx * s, (yy + 4.0) * s, cell * s, 32.0 * s, 8.0 * s, sel); }
                         let tw = p.width_k(label, 11.0 * s, 5) / s;
@@ -3591,7 +4065,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 } else if let Some(wide) = keys_btn {
                     // (found by pressing its keys; or what was looked for taken out)
                     let rec = st.recording == Some(i);
-                    let (label, icon) = if rec { ("Press the keys…", "keyboard") } else if empty { ("Press keys", "keyboard") } else { ("Clear", "close") };
+                    let (label, icon) = if rec { ("Press the keys…", "keyboard") } else if empty { ("Press keys", "keyboard") } else { (crate::i18n::clear(), "close") };
                     let hit = Hit::FieldGo(i);
                     let k = st.motion.to(id("btnh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                     let dn = st.motion.to(id("btnd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
@@ -3612,6 +4086,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         }
         // a part of the page drawn by itself (the Bar page's cards, zones, previews)
         if let Ctl::Custom(kind) = r.ctl {
+            // (the pages on top: a heading parts two groups by itself; a line alone gets room above)
+            if let Some(t) = kind.strip_prefix("small:").filter(|_| rail) {
+                // (a small heading: as the others are here)
+                y += 6.0;
+                if in_view(y, 24.0) { crate::cc::caps_px(p, &mut pm, t, px0, y + 12.0 + shift_all, pw, 11.0, s, alpha(sub, page_op)); }
+                y += 28.0;
+                continue;
+            }
+            if rail && kind == "line" { if rows.get(i + 1).is_some_and(|n| is_head(n)) { continue; } y += 8.0; }
             let ph = crate::barpage::part(p, None, kind, px0, y, pw, s, st, &mut Vec::new());
             if ph <= 0.0 { y += ph; continue; }
             if in_view(y - 20.0, ph + 40.0) {
@@ -3635,7 +4118,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let keys = matches!(r.ctl, Ctl::Keys).then(|| {
             let g = crate::keyspage::group(r.key).unwrap_or_default();
             let rec = (st.recording == Some(i) || st.bind_msg.as_ref().is_some_and(|m| m.0 == i && m.3)).then_some(st.rec_from.as_deref());
-            let room = (pw - 62.0 - 14.0 - 12.0 - 44.0 - p.width_k(r.title, 13.0 * s, 5) / s).max(pw * 0.45);
+            let room = (pw - row_tx - row_end - 12.0 - 44.0 - p.width_k(r.title, title_px * s, 5) / s).max(pw * 0.45);
             let (l, lines) = crate::keyspage::lay(p, &g, rec, room, s);
             (g, l, lines, room)
         });
@@ -3643,7 +4126,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             Ctl::Gallery(_) | Ctl::Info | Ctl::Head | Ctl::Multi(_) | Ctl::Custom(_) => 0.0,
             Ctl::Toggle => 52.0,
             Ctl::Number { .. } => was_w.unwrap_or(300.0),
-            Ctl::Choice(o) => was_w.unwrap_or(if seg { segmented_w(p, o, s) } else { 240.0 }),
+            // (never narrower than its words: "Three columns", and many a translation)
+            Ctl::Choice(o) if seg => { let need = segmented_w(p, o, s); was_w.map_or(need, |w| w.max(need.min(pw * 0.62))) }
+            Ctl::Choice(_) => was_w.unwrap_or(240.0),
             Ctl::DynChoice(_) => if r.key.starts_with("menuown:") { 196.0 } else { was_w.unwrap_or(240.0) },
             Ctl::Field { .. } => was_w.unwrap_or(240.0) + if r.key == "general.avatar" { 50.0 + 46.0 } else { 0.0 },
             Ctl::FieldBtn { label, icon, .. } => btn_field(r) + 6.0 + button_w(p, label, icon, s),
@@ -3660,15 +4145,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let plus = crate::pages::plus(r.page, r.title);
         let colour = crate::pages::colour_slot(r.key);
         let bare = crate::pages::before(r.key);
-        let slot_left = match &place { Some(pl) => px0 + pl.x, None => px0 + pw - 14.0 - ctl_w - if plus.is_some() { 48.0 } else { 0.0 } - if colour.is_some() { 130.0 } else { 0.0 } - if bare.is_some() { 42.0 } else { 0.0 } - if r.key.starts_with("menuown:") { 216.0 } else { 0.0 } };
+        let slot_left = match &place { Some(pl) => px0 + pl.x, None => px0 + pw - row_end - ctl_w - if plus.is_some() { 48.0 } else { 0.0 } - if colour.is_some() { 130.0 } else { 0.0 } - if bare.is_some() { 42.0 } else { 0.0 } - if r.key.starts_with("menuown:") { 216.0 } else { 0.0 } };
         // (a menu's row: a little screen showing where that menu opens, before its two choices)
         let preview = r.key.strip_prefix("menuown:").filter(|_| place.is_none());
-        let text_right = (if changed { slot_left - 40.0 } else { slot_left }) - 12.0 - if preview.is_some() { 76.0 } else { 0.0 };
-        let text_room = (text_right - (px0 + 62.0)).max(80.0);
+        let text_right = (if changed || r.key.starts_with("winop:") || r.key.starts_with("ownapp:") && r.key != "ownapp:add" || r.key.starts_with("apprule:") && r.key != "apprule:find" { slot_left - 40.0 } else { slot_left }) - 12.0 - if preview.is_some() { 76.0 } else { 0.0 };
+        let text_room = (text_right - (px0 + row_tx)).max(80.0);
         // (what keys.py said of a change here, in place of the description)
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
-        let desc_t = said.clone().or_else(|| crate::still::says(r.page, r.key, r.title, &st.v)).or_else(|| crate::pages::desc_of(r.key, &val)).or_else(|| crate::pages::desc(r.page, r.title, &st.v)).unwrap_or_else(|| r.desc.to_string());
-        let mut lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.0 * s, text_room * s, 6) };
+        let desc_t = said.clone().or_else(|| crate::still::says(r.page, r.key, r.title, &st.v)).or_else(|| (r.key == "notifications.battery.on").then(|| format!("{}. {}", crate::i18n::tr(r.desc), crate::lowbatt::right_now()))).or_else(|| match r.key { "lights.on" => crate::lights::words(), "keysounds.on" => crate::keysounds::note(&st.v), _ => None }).or_else(|| crate::pages::desc_of(r.key, &val)).or_else(|| crate::pages::desc(r.page, r.title, &st.v)).unwrap_or_else(|| r.desc.to_string());
+        let mut lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, desc_px * s, text_room * s, 6) };
         // (Edit colours: its words change with each colour set, its buttons with them. It keeps the
         // most lines it has had on this page, so the editor under it never moves as you pick)
         if r.title == "Edit colours" {
@@ -3682,12 +4167,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         if matches!(r.ctl, Ctl::Keybind | Ctl::Keys) {
             let most = lines.len().max(if st.recording == Some(i) { 1 } else { 0 });
             for h in key_hints(st, i, r.key, said.as_deref()) {
-                let l = wrap(p, &h, 11.0 * s, text_room * s, 6);
+                let l = wrap(p, &h, desc_px * s, text_room * s, 6);
                 if l.len() <= most { lines = l; hinted = true; break; }
             }
         }
-        let texts_h = 17.0 + if lines.is_empty() { 0.0 } else { 2.0 + lines.len() as f32 * 15.0 };
-        let rh = match &keys { Some(k) => (texts_h + 22.0).max(56.0).max(k.2 as f32 * crate::keyspage::LINE + 14.0), None => (texts_h + 24.0).max(64.0) };
+        let texts_h = title_ln + if lines.is_empty() { 0.0 } else { 2.0 + lines.len() as f32 * desc_ln };
+        let rh = match &keys { Some(k) => (texts_h + 22.0).max(56.0).max(k.2 as f32 * crate::keyspage::LINE + 14.0), None => (texts_h + 24.0).max(row_min) };
         // (a multi-pick: its chips in rows under the words, as many rows as they take)
         let multi: Vec<(String, String)> = if let Ctl::Multi(src) = r.ctl { multi_opts(src) } else { Vec::new() };
         // (the capture menu's tools: chips with icons in a box of their own under the row, as Capture.qml)
@@ -3744,9 +4229,33 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             } else {
             // (a shortcut whose keys are being recorded: ringed in the accent)
             let (ow, oc) = if st.recording == Some(i) { (ow.max(1.5), accent) } else if found_k > 0.0 { (ow.max(1.5), lerp(oc, accent, found_k)) } else { (ow, oc) };
-            boxed(&mut pm, px0, y, pw, if boxed_chips { rh - pre } else { rh }, 12.0, lerp(high, highest, 0.55 * hk), ow, oc, s);
+            let bh = if boxed_chips { rh - pre } else { rh };
+            if rail {
+                // (lit under the pointer, a little past the column at both ends; ringed as the boxes are)
+                let ringed = st.recording == Some(i) || found_k > 0.0;
+                if hk > 0.003 || ringed { boxed(&mut pm, px0 - 10.0, y, pw + 20.0, bh, 12.0, alpha(container, hk), if ringed { ow } else { 0.0 }, if found_k > 0.0 { alpha(accent, found_k) } else { oc }, s); }
+                if rows.get(i + 1).is_some_and(|n| !matches!(n.ctl, Ctl::Head | Ctl::Custom(_)) && !n.title.is_empty()) { Painter::pill_plain(&mut pm, (px0 + row_tx) * s, (y + rh) * s, (pw - row_tx) * s, s.max(1.0), 0.0, hair); }
+            } else { boxed(&mut pm, px0, y, pw, bh, 12.0, lerp(high, highest, 0.55 * hk), ow, oc, s); }
             let bk = st.motion.to(id("rowb", rid), hov as u8 as f32, 260.0, OUT_BACK);
-            bubble(p, &mut pm, crate::pages::icon(r.page, r.title, &st.v).unwrap_or(r.icon), px0 + 31.0, y + ctl_mid, 38.0, 14.0, highest, text, s, -6.0 * bk, 1.0 + 0.1 * bk);
+            // (an app's row (its own opacity): the app's icon there, and a cross that takes it off the list)
+            let app = r.key.strip_prefix("winop:").or_else(|| r.key.strip_prefix("apprule:").filter(|k| *k != "find")).or_else(|| r.key.strip_prefix("ownapp:").filter(|k| *k != "add"));
+            match app.and_then(|id| crate::pages::app_icon(p, &crate::winalpha::app_named(id).1, (30.0 * s).round() as u32)) {
+                Some(ic) => crate::draw::blit_over(&mut pm, &ic, ((px0 + row_ic) * s - ic.width() as f32 / 2.0).round() as i32, ((y + ctl_mid) * s - ic.height() as f32 / 2.0).round() as i32, None),
+                None => {
+                    // (Default apps, Refresh pressed: the icon goes, and comes back with the lists)
+                    let there = if r.key.starts_with("defapp:") { let (k, on) = defapps_shown(i); if on { st.motion.moving = true; } k } else { 1.0 };
+                    if there > 0.01 { bubble(p, &mut pm, crate::pages::icon(r.page, r.title, &st.v).unwrap_or(r.icon), px0 + row_ic, y + ctl_mid, if rail { 36.0 } else { 38.0 }, if rail { 10.0 } else { 14.0 }, alpha(if rail { lerp(container, highest, hk) } else { highest }, there.min(1.0)), alpha(text, there.min(1.0)), s, -6.0 * bk, (1.0 + 0.1 * bk) * (0.5 + 0.5 * there)); }
+                }
+            }
+            if app.is_some() {
+                let (bx, by) = (slot_left - 40.0, y + ctl_mid - 16.0);
+                let hot = st.hover == Some(Hit::Revert(i));
+                let rk = st.motion.to(id("rev", rid), hot as u8 as f32, 160.0, OUT_CUBIC);
+                if rk > 0.003 { Painter::pill(&mut pm, bx * s, by * s, 32.0 * s, 32.0 * s, 10.0 * s, alpha(highest, rk)); }
+                glyph_f(p, &mut pm, "close", bx + 16.0, by + 16.0, 18.0, lerp(sub, text, rk), s, false);
+                hits.push((bx, by, 32.0, 32.0, Hit::Revert(i)));
+                if hot { tip = Some((bx + 16.0, by - 6.0)); tip_says = "Take it off the list"; }
+            }
             let t0 = y + (rh - pre - texts_h) / 2.0;
             if let Some(mid) = preview {
                 let (edge, (mx, my, mw, mh), joined) = crate::pages::menu_preview(&st.v, mid);
@@ -3770,8 +4279,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             }
             let mut title = r.title.to_string();
             let title_room = (text_room - if changed { 14.0 } else { 0.0 }) * s;
-            title = p.fit(&title, 13.0 * s, 5, title_room);
-            let te = p.text_k(&mut pm, &title, (px0 + 62.0) * s, (t0 + 8.5) * s, 13.0 * s, text, 5) / s;
+            title = p.fit(&title, title_px * s, 5, title_room);
+            let te = p.text_k(&mut pm, &title, (px0 + row_tx) * s, (t0 + title_ln / 2.0) * s, title_px * s, text, if rail { 0 } else { 5 }) / s;
             // changed from its default: a dot by its title, and a button that puts it back
             if chk > 0.01 {
                 let d = 7.0 * chk.min(1.3);
@@ -3786,7 +4295,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 if seen > 0.01 { glyph_turn(p, &mut pm, "settings_backup_restore", bx + 16.0, by + 16.0, 19.0, alpha(lerp(sub, accent, rk), chk.min(1.0) * seen), s, false, 0.0, sc); }
                 if changed { hits.push((bx, by, 32.0, 32.0, Hit::Revert(i))); if rh_ { tip = Some((bx + 16.0, by - 6.0)); } }
             }
-            for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (t0 + 17.0 + 2.0 + 7.5 + k as f32 * 15.0) * s, 11.0 * s, if said.is_some() { danger } else if hinted && st.recording == Some(i) { accent } else { sub }, 0); }
+            for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + row_tx) * s, (t0 + title_ln + 2.0 + desc_ln / 2.0 + k as f32 * desc_ln) * s, desc_px * s, if said.is_some() { danger } else if hinted && st.recording == Some(i) { accent } else { sub }, 0); }
             }
             let mid = y + ctl_mid;
             // (a colour picker's button beside the control: before it, or after)
@@ -3794,7 +4303,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 let bx = if before { slot_left } else { slot_left + ctl_w + 10.0 };
                 let code = st.cpick.as_ref().filter(|c| c.key == ck).map(|c| c.code()).unwrap_or_else(|| value(&st.v, &st.niri, &Row { key: ck, ..**r }).as_str().unwrap_or("#ffffff").to_string());
                 // (a named colour, or none (the accent): its code as it shows now)
-                let code = crate::pages::colour_code(p, &code);
+                // (the dock's, not picked: the colour it has, not the accent)
+                let code = match ck {
+                    "colour:dock.colour" if code.is_empty() => crate::pages::hex_of(p.colors.card),
+                    "colour:dock.outlineColour" if code.is_empty() => crate::pages::hex_of(crate::dock::line_now(&p.colors, crate::dock::own_colour(&st.v["dock"]))),
+                    _ => crate::pages::colour_code(p, &code),
+                };
                 st.cp_shown.insert(i, code.clone());
                 let open = st.cpick.as_ref().is_some_and(|c| c.row == i);
                 crate::cpick::button(p, &mut pm, bx, mid, &code, st.hover == Some(Hit::CpOpen(i)), open, s);
@@ -3813,7 +4327,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             } else { cx };
             if let Some(act) = plus {
                 let hit = Hit::Set("act", act);
-                let bx = px0 + pw - 14.0 - 40.0;
+                let bx = px0 + pw - row_end - 40.0;
                 let hk = st.motion.to(id("plush", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                 let dn = st.motion.to(id("plusd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
                 button(p, &mut pm, bx, mid, 40.0, "", "add", highest, text, hk, dn, s);
@@ -3871,10 +4385,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 }
                 Ctl::Multi(_) => {
                     let on = multi_on(&st.v, r.key);
-                    let (mut x, mut yy) = (px0 + 62.0, y + rh - pre);
+                    let (mut x, mut yy) = (px0 + row_tx, y + rh - pre);
                     for (k, (id, l)) in multi.iter().enumerate() {
                         let w = p.width(l, 12.0 * s) / s + 26.0;
-                        if x + w > px0 + pw - 14.0 && x > px0 + 62.0 { x = px0 + 62.0; yy += 38.0; }
+                        if x + w > px0 + pw - row_end && x > px0 + row_tx { x = px0 + row_tx; yy += 38.0; }
                         let picked = on.contains(id);
                         // (picked as the segmented choices are: on the text colour)
                         Painter::pill(&mut pm, x * s, yy * s, w * s, 32.0 * s, 16.0 * s, if picked { text } else if st.hover == Some(Hit::Multi(i, k)) { crate::draw::lerp(highest, text, 0.1) } else { highest });
@@ -4008,7 +4522,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let cur = val.as_f64().unwrap_or(from * scale) / scale;
                     let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
                     let t = editing.clone().unwrap_or_else(|| number_text(cur, unit, zero, step, from));
-                    let vbw = (p.width_k(&t, 12.0 * s, 5) / s + 22.0).max(72.0);
+                    // (never the whole row: a long text typed in it left the track less than no room, and the shell ended)
+                    let vbw = (p.width_k(&t, 12.0 * s, 5) / s + 22.0).clamp(72.0, (ctl_w * 0.6).max(72.0));
                     let vbx = cx + ctl_w - vbw;
                     boxed(&mut pm, vbx, mid - 16.0, vbw, 32.0, 16.0, if editing.is_some() { high } else { container }, if editing.is_some() { 2.0 } else { 0.0 }, accent, s);
                     let tw = p.width_k(&t, 12.0 * s, 5) / s;
@@ -4020,7 +4535,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let end = crate::pages::slide_end(r.key).or_else(|| crate::prefs_order::slide(r.page, r.title)).unwrap_or(to);
                     let frac = if end > from { ((cur.clamp(from, end) - from) / (end - from)) as f32 } else { 0.0 };
                     let held = st.slide == Some(i);
-                    let hx_goal = (tw_ * frac - 3.0).clamp(0.0, tw_ - 6.0);
+                    let hx_goal = (tw_ * frac - 3.0).clamp(0.0, (tw_ - 6.0).max(0.0));
                     let hx = if held { st.motion.set(id("numx", rid), hx_goal); hx_goal } else { st.motion.to(id("numx", rid), hx_goal, 180.0, OUT_CUBIC) };
                     let hot = held || st.hover == Some(Hit::Slide(i));
                     let hh = st.motion.to(id("numh", rid), if hot { 30.0 } else { 26.0 }, 140.0, OUT_CUBIC);
@@ -4071,7 +4586,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         let mut t = label.to_string();
                         let room = (ctl_w - 16.0 - 40.0) * s;
                         t = p.fit(&t, 12.0 * s, 5, room);
-                        p.text_k(&mut pm, &t, (cx + 16.0) * s, mid * s, 12.0 * s, text, 5);
+                        // (the default apps' lists still coming in, or read again: their names with them)
+                        let role = r.key.strip_prefix("defapp:");
+                        let there = if role.is_some() { let (k, on) = defapps_shown(i); if on { st.motion.moving = true; } k.min(1.0) } else { 1.0 };
+                        let there = there * if role.is_some() { st.motion.to(id("defin", rid), !opts.is_empty() as u8 as f32, 220.0, OUT_CUBIC) } else { 1.0 };
+                        if there > 0.01 { p.text_k(&mut pm, &t, (cx + 16.0 + 10.0 * (1.0 - there)) * s, mid * s, 12.0 * s, alpha(text, there), 5); }
                         let rot = st.motion.to(id("ddr", rid), if open { 180.0 } else { 0.0 }, 160.0, OUT_CUBIC);
                         glyph_turn(p, &mut pm, "expand_more", cx + ctl_w - 22.0, mid, 20.0, text, s, false, rot, 1.0);
                         hits.push((cx, mid - 20.0, ctl_w, 40.0, Hit::Open(i)));
@@ -4136,14 +4655,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 Ctl::Keys => {
                     if let Some((g, l, lines, room)) = &keys {
                         let ink = crate::keyspage::Ink { well: container, cap: lerp(highest, text, 0.07), text, sub, accent, on_accent, danger };
-                        crate::keyspage::draw(p, &mut pm, i, g, l, px0 + pw - 14.0 - room, mid - (*lines as f32 * crate::keyspage::LINE - 6.0) / 2.0, st, &ink, &mut hits, s);
+                        crate::keyspage::draw(p, &mut pm, i, g, l, px0 + pw - row_end - room, mid - (*lines as f32 * crate::keyspage::LINE - 6.0) / 2.0, st, &ink, &mut hits, s);
                     }
                 }
                 Ctl::Keybind => {
                     let rec = st.recording == Some(i);
                     let bg = if rec { accent } else if st.hover == Some(Hit::Open(i)) { crate::draw::lerp(container, text, 0.08) } else { container };
                     Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, ctl_w * s, 36.0 * s, 10.0 * s, bg);
-                    let t = if rec { "Press the keys…" } else { "Add keys" };
+                    let t = match (rec, r.key == "pad-key") { (true, true) => "Press a key…", (true, _) => "Press the keys…", (_, true) => "Change the key", _ => "Add keys" };
                     let tw = p.width_k(t, 12.5 * s, if rec { 5 } else { 0 }) / s;
                     p.text_k(&mut pm, t, (cx + (ctl_w - tw) / 2.0) * s, mid * s, 12.5 * s, if rec { on_accent } else { text }, if rec { 5 } else { 0 });
                     hits.push((cx, mid - 18.0, ctl_w, 36.0, Hit::Open(i)));
@@ -4192,7 +4711,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 if e < 0.999 { rising = true; }
             }
         } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
-        y += place.as_ref().map_or(rh + 8.0, |pl| pl.advance);
+        y += place.as_ref().map_or(rh + if rail { 1.0 } else { 8.0 }, |pl| pl.advance);
     }
     st.rising = rising;
     if rising { st.motion.moving = true; }
@@ -4212,7 +4731,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     crate::barpage::drag_chip(p, &mut pm, s, st);
     // "Back to default", over the button
     if let Some((tx, ty)) = tip {
-        let t = "Back to default";
+        let t = tip_says;
         let tw = p.width(t, 10.0 * s) / s;
         let (bw, bx) = (tw + 16.0, (tx - (tw + 16.0) / 2.0).min(wl - PAD - tw - 16.0));
         boxed(&mut pm, bx, ty - 26.0, bw, 26.0, 13.0, tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame), 1.0, hair, s);
@@ -4279,7 +4798,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let says: &[(&str, &str)] = crate::prefs_order::ctl(st.rows[i].page, st.rows[i].title).map_or(&[], |w| w.4);
             let said = |o: &(Lit, &'static str)| -> Option<&'static str> { let v = o.0.json(); let key = v.as_str().map(String::from).unwrap_or_else(|| v.to_string()); says.iter().find(|d| d.0 == key).map(|d| d.1) };
             // (a font list: each name in its own font, the rows taller, the list wider)
-            let fonts = matches!(st.rows[i].ctl, Ctl::DynChoice("fonts" | "fonts-own"));
+            let fonts = matches!(st.rows[i].ctl, Ctl::DynChoice("fonts" | "fonts-own" | "fonts-term"));
             let oh = |o: &(Lit, &'static str)| if said(o).is_some() { 52.0 } else if fonts { 46.0 } else { 38.0 };
             let height = |top_i: usize, n: usize| list.iter().skip(top_i).take(n).map(|&k| oh(&opts[k])).sum::<f32>() + (n.max(1) - 1) as f32 * 2.0 + 12.0 + find_h + if list.is_empty() { 34.0 } else { 0.0 };
             // (as many as fit under its box or over it, whichever has more room: on a small screen
@@ -4374,7 +4893,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         first.extend(hits);
         hits = first;
     }
-    crate::profshot::over(p, &mut pm, w as f32 / s, h as f32 / s, s, st);
+    // (the pages on top: what's over the page last. The page without it is what the search keeps)
+    let still = !st.motion.moving && !st.pending_scroll && st.popup.is_none() && st.cpick.is_none() && st.found.is_none() && st.editing.is_none() && st.recording.is_none();
+    let bare = (rail && still && cached && progress >= 0.999 && st.searching).then(|| pm.as_ref().data().to_vec());
+    let first = if rail { crate::prefrail::top(p, &mut pm, wl, hl, s, st, cats_now(), (list_top, list_bottom)) } else { Vec::new() };
+    if own { crate::profshot::over(p, &mut pm, w as f32 / s, h as f32 / s, s, st); }
     finish(&mut pm, progress);
     // (the page's controls only where the page is: not under the banner or the sidebar)
     hits.retain(|h| matches!(h.4, Hit::Close | Hit::Cat(_) | Hit::Tab(_) | Hit::Search | Hit::FindClear | Hit::Me | Hit::Result(_) | Hit::Pick(_) | Hit::PopBar | Hit::CpPart(_)) || (h.1 + h.3 > ptop && h.1 < page_bottom));
@@ -4386,7 +4909,25 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let (a, b) = (h.1.max(lo), (h.1 + h.3).min(hi));
         h.1 = a; h.3 = (b - a).max(0.0);
     }
-    crate::profshot::only(&mut hits, w as f32 / s, h as f32 / s);
+    let page_hits: Vec<_> = if bare.is_some() { hits.iter().filter(|h| h.0 >= side_edge).cloned().collect() } else { Vec::new() };
+    if rail { let mut f = first; f.extend(hits); hits = f; }
+    if own { crate::profshot::only(&mut hits, w as f32 / s, h as f32 / s); }
+    // (at rest, nothing open over it: kept for the search's next frames)
+    let still = !rail && !st.motion.moving && still;
+    st.motion.moving |= side_moving;
+    if let Some(d) = bare {
+        let (row, part) = (w as usize * 4, (w as usize - split) * 4);
+        let mut px = Vec::with_capacity(part * h as usize);
+        for r in d.chunks_exact(row) { px.extend_from_slice(&r[split * 4..]); }
+        st.page_kept = Some((bg_key, px, page_hits));
+        return hits;
+    }
+    st.page_kept = (still && cached && progress >= 0.999 && (st.searching || !st.query.is_empty())).then(|| {
+        let (row, part) = (w as usize * 4, (w as usize - split) * 4);
+        let mut px = Vec::with_capacity(part * h as usize);
+        for r in pm.as_ref().data().chunks_exact(row) { px.extend_from_slice(&r[split * 4..]); }
+        (bg_key, px, hits.iter().filter(|h| h.0 >= SIDE).cloned().collect())
+    });
     hits
 }
 
@@ -4419,6 +4960,7 @@ fn key_hints(st: &Prefs, i: usize, key: &str, said: Option<&str>) -> Vec<String>
     let rec = st.recording == Some(i);
     // (keys for the screen: any, one after the other)
     if key == "pad-add" { return if rec { vec!["Press each key to add. Esc when you're done".into(), "Esc when you're done".into()] } else { Vec::new() }; }
+    if key == "pad-key" { return if rec { vec!["Press the new key. Esc cancels".into()] } else { Vec::new() }; }
     if let Some(m) = said {
         // (keys another shortcut has: other keys can be pressed at once, or Replace takes them)
         let can = st.bind_msg.as_ref().is_some_and(|b| b.0 == i && b.3);
@@ -4583,6 +5125,63 @@ pub fn workspaces_load() {
             .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or(Value::Null)
     };
     *workspaces().lock().unwrap_or_else(|e| e.into_inner()) = (screens.into_iter().map(|s| s.1).collect(), counts);
+}
+
+/// Bedrock's layout for each workspace: layouts.toml beside its config.toml (Bedrock writes it too, by
+/// the layout's key): (whether it's on, {"1": "tiling"})
+pub fn rock_layouts() -> (bool, std::collections::BTreeMap<String, String>) {
+    rock_layouts_in(&std::fs::read_to_string(main_screen_file().with_file_name("layouts.toml")).unwrap_or_default())
+}
+fn rock_layouts_in(text: &str) -> (bool, std::collections::BTreeMap<String, String>) { text.parse().map(|d| rock_layouts_of(&d)).unwrap_or_default() }
+/// …as Bedrock reads it: any way TOML writes them ('canvas' counts as "canvas"), under any of the
+/// names Bedrock takes
+fn rock_layouts_of(d: &toml_edit::DocumentMut) -> (bool, std::collections::BTreeMap<String, String>) {
+    let mode = |m: &str| Some(match m.trim().to_ascii_lowercase().as_str() {
+        "scrolling" | "scroll" | "strip" | "umbriel" | "niri" => "scrolling",
+        "tiling" | "tile" | "hyprland" | "hypr" | "dwindle" => "tiling",
+        "canvas" | "board" | "drift" | "driftwm" | "floating" => "canvas",
+        _ => return None,
+    }.to_string());
+    let each = d.get("workspaces").and_then(|t| t.as_table_like()).into_iter().flat_map(|t| t.iter())
+        .filter(|(k, _)| k.parse::<u32>().is_ok_and(|n| (1..=10).contains(&n))).filter_map(|(k, v)| Some((k.to_string(), mode(v.as_str()?)?))).collect();
+    (d.get("on").and_then(|x| x.as_bool()) == Some(true), each)
+}
+/// one of them changed in the file's text; everything else in it stays as it's written (the ones
+/// written another way than Settings does were lost, #1271)
+fn rock_layouts_with(text: &str, k: &str, v: &Value) -> Result<String, String> {
+    let mut d: toml_edit::DocumentMut = text.parse().map_err(|_| crate::i18n::tr("Bedrock's layouts.toml has a mistake in it. It's left as it is: correct it, then try again.").to_string())?;
+    if k == "on" { d["on"] = toml_edit::value(v.as_bool() == Some(true)); }
+    else {
+        if d.get("on").is_none() { d["on"] = toml_edit::value(false); }
+        if d.get("workspaces").is_none() { d["workspaces"] = toml_edit::table(); }
+        let t = d["workspaces"].as_table_like_mut().ok_or_else(|| crate::i18n::tr("Bedrock's layouts.toml has a mistake in it. It's left as it is: correct it, then try again.").to_string())?;
+        match v.as_str().filter(|x| !x.is_empty()) { Some(x) => { t.insert(k, toml_edit::value(x)); } None => { t.remove(k); } }
+    }
+    let out = d.to_string();
+    Ok(if text.trim().is_empty() { format!("# Bedrock's layout for each workspace: Settings → Workspaces writes it.\n{out}") } else { out })
+}
+/// written, and Bedrock told
+pub fn rock_layouts_set(k: &str, v: &Value) -> Result<(), String> {
+    let f = main_screen_file().with_file_name("layouts.toml");
+    let text = match std::fs::read_to_string(&f) { Ok(t) => t, Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(), Err(e) => return Err(e.to_string()) };
+    let out = rock_layouts_with(&text, k, v)?;
+    crate::secure::swap_in(&f, &out).map_err(|e| e.to_string())?;
+    crate::umbriel::act("reload-config", serde_json::json!({}));
+    Ok(())
+}
+/// the layout every workspace without its own has: the one last picked, else config.toml's
+fn rock_mode() -> String {
+    let base = std::env::var("XDG_STATE_HOME").ok().filter(|x| x.starts_with('/')).unwrap_or_else(|| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()));
+    let kept = std::fs::read_to_string(format!("{base}/bedrock/mode")).unwrap_or_default();
+    match kept.split_whitespace().next() { Some(m @ ("scrolling" | "tiling" | "canvas")) => m.to_string(), _ => {
+        let conf = std::fs::read_to_string(main_screen_file().with_file_name("config.toml")).unwrap_or_default();
+        let (mut sec, mut mode) = (String::new(), String::new());
+        for l in conf.lines().map(|l| l.split(" #").next().unwrap_or("").trim()) {
+            if let Some(n) = l.strip_prefix('[').and_then(|x| x.strip_suffix(']')) { sec = n.trim().to_string(); }
+            else if let Some((k, x)) = l.split_once('=') { if sec == "general" && k.trim() == "mode" { mode = x.trim().trim_matches('"').to_string(); } }
+        }
+        match mode.as_str() { "tiling" | "tile" | "hyprland" | "hypr" | "dwindle" => "tiling", "canvas" | "board" | "drift" | "driftwm" | "floating" => "canvas", _ => "scrolling" }.to_string()
+    } }
 }
 
 /// a switch's value in the settings file now (dyn rows that come and go with it)
@@ -5631,7 +6230,7 @@ fn sway_seed() {
 
 /// mango's screens as niri had them, when Settings hasn't set any there yet
 fn mango_seed_screens() {
-    let d = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").ok().filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{}/.config", std::env::var("HOME").unwrap_or_default()))).join("mango/monolith");
+    let d = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/mango/monolith");
     let mark = d.join("niri-screens.done");
     if mark.exists() || !d.is_dir() { return; }
     let saved: Value = mango_script(&["read"]).and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| v["monitors"].clone()).unwrap_or_default();
@@ -5680,6 +6279,10 @@ fn sway_lines(m: &serde_json::Map<String, Value>) -> Vec<String> {
     if crate::sway::fx() { if let Some(r) = w("window-rule|geometry-corner-radius") { out.push(format!("corner_radius {r}")); } }
     // (Settings → Windows → Window opacity: every window as it opens; sway has no unfocused one)
     if let Some(o) = m.get("windows|opacity").and_then(Value::as_f64).filter(|o| *o < 1.0) { out.push(format!("for_window [all] opacity {:.2}", o.clamp(0.1, 1.0))); }
+    // (and the apps with one of their own, after it: the last one said counts (#97))
+    for a in m.get("windows|opacityApps").and_then(Value::as_array).into_iter().flatten() {
+        if let (Some(p), Some(k)) = (a[0].as_str(), a[1].as_f64()) { for how in ["app_id", "class"] { out.push(format!("for_window [{how}=\"{p}\"] opacity {:.2}", k.clamp(0.1, 1.0))); } }
+    }
     // (a border: its width, or none when it's turned off)
     let width = w("layout/border|width").unwrap_or_else(|| "2".into());
     match b("layout/border|on") {
@@ -5743,11 +6346,18 @@ fn sway_keep(changes: &[(&str, Value)]) -> bool {
     ok
 }
 
-/// Window opacity on sway: kept (for the windows still to open), and every open window now
-pub fn sway_opacity(f: f64) -> bool {
+/// Window opacity on sway: kept (for the windows still to open), and every open window now. `apps`:
+/// the ones with their own, [[pattern, opacity]…]; `gone`: patterns that had one until now
+pub fn sway_opacity(f: f64, apps: Value, gone: &[String]) -> bool {
     let f = f.clamp(0.1, 1.0);
-    let ok = sway_keep(&[("windows|opacity", if f < 1.0 { Value::from(f) } else { Value::Null })]);
+    // (said to the running sway in this order: every window, the ones off the list, the list)
     crate::sway::run(format!("[all] opacity {f:.2}"));
+    if f >= 1.0 && sway_saved().contains_key("windows|opacity") { crate::sway::run("for_window [all] opacity 1.00".into()); }
+    let list = apps.as_array().cloned().unwrap_or_default();
+    let ok = sway_keep(&[("windows|opacity", if f < 1.0 { Value::from(f) } else { Value::Null })]);
+    for p in gone { for how in ["app_id", "class"] { crate::sway::run(format!("for_window [{how}=\"{p}\"] opacity {f:.2}")); } }
+    let ok = sway_keep(&[("windows|opacityApps", if list.is_empty() { Value::Null } else { apps })]) && ok;
+    for a in &list { if let (Some(p), Some(k)) = (a[0].as_str(), a[1].as_f64()) { for how in ["app_id", "class"] { crate::sway::run(format!("[{how}=\"{p}\"] opacity {k:.2}")); } } }
     ok
 }
 
@@ -6316,6 +6926,16 @@ mod key_record_tests {
     }
 
     #[test]
+    fn typing_in_the_search_is_quick() {
+        let mut st = st();
+        let t = std::time::Instant::now();
+        for q in ["d", "do", "doc", "dock", "w", "wal", "wallpaper", "hide the"] { st.query = q.into(); st.find(); }
+        let ms = t.elapsed().as_secs_f64() * 1000.0 / 8.0;
+        eprintln!("one search: {ms:.2} ms");
+        assert!(ms < 5.0, "{ms:.1} ms");
+    }
+
+    #[test]
     fn a_search_result_goes_to_the_setting() {
         let mut st = st();
         st.query = "hide the pointer".into();
@@ -6434,6 +7054,25 @@ mod niri_choice_tests {
     /// a picked option has to be one of the row's own once it's read back (value() takes the quotes
     /// off): with quotes in the options, none showed as picked on Umbriel (#64)
     #[test]
+    fn layouts_of_workspaces_read() {
+        let (on, l) = rock_layouts_in("# Bedrock's\non = true\n\n[workspaces]\n1 = \"tiling\"\n\"3\" = \"canvas\" # mine\n12 = \"tiling\"\n");
+        assert!(on);
+        assert_eq!(l.iter().map(|(k, v)| format!("{k}{v}")).collect::<Vec<_>>(), ["1tiling", "3canvas"]);
+        assert!(!rock_layouts_in("").0 && !rock_layouts_in("on = false").0);
+        // (one changed: the others stay, however they're written (#1271))
+        let was = "# mine\non = true\n\n[workspaces]\n1 = 'canvas' # the board\n2 = 'tiling'\n3 = \"Niri\"\n";
+        let now = rock_layouts_with(was, "4", &"scrolling".into()).unwrap();
+        assert!(now.contains("1 = 'canvas' # the board\n2 = 'tiling'\n") && now.starts_with("# mine"), "{now}");
+        assert_eq!(rock_layouts_in(&now).1.iter().map(|(k, v)| format!("{k}{v}")).collect::<Vec<_>>(), ["1canvas", "2tiling", "3scrolling", "4scrolling"]);
+        assert_eq!(rock_layouts_in(&rock_layouts_with(&now, "1", &"".into()).unwrap()).1.len(), 3);
+        assert_eq!(rock_layouts_in(&rock_layouts_with("workspaces = { 1 = 'canvas' }", "2", &"tiling".into()).unwrap()).1.len(), 2);
+        let first = rock_layouts_with("", "on", &true.into()).unwrap();
+        assert!(first.starts_with('#') && rock_layouts_in(&first).0 && rock_layouts_in(&rock_layouts_with(&first, "2", &"canvas".into()).unwrap()) == (true, [("2".to_string(), "canvas".to_string())].into()));
+        // (a file with a mistake in it isn't written over)
+        assert!(rock_layouts_with("on = \n1 'x", "on", &true.into()).is_err() && rock_layouts_with("workspaces = 3", "1", &"canvas".into()).is_err());
+    }
+
+    #[test]
     fn options_read_back_as_written() {
         let mut n = 0;
         for r in CUSTOM {
@@ -6447,5 +7086,17 @@ mod niri_choice_tests {
             }
         }
         assert!(n >= 7);
+    }
+}
+
+#[cfg(test)]
+mod multi_test {
+    use super::*;
+    #[test]
+    fn the_first_one_picked_comes_alone() {
+        let v = serde_json::json!({});
+        assert_eq!(multi_toggle(&v, "notifications.muted", "Discord"), serde_json::json!(["Discord"]));
+        assert_eq!(multi_toggle(&serde_json::json!({ "notifications": { "muted": ["Discord"] } }), "notifications.muted", "Discord"), serde_json::json!([]));
+        assert_eq!(multi_on(&v, "bar.stats"), ["cpu", "temp"]);
     }
 }

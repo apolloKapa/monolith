@@ -32,6 +32,11 @@ pub struct Word { pub t: f32, pub text: String, pub space: bool }
 
 /// a recording's lyrics key: artist, title and where it plays from. Two recordings of one song
 /// (the album's, a live one) shared one key, and the first one's timings stayed (#155)
+/// the song by its own words (`i18n::theirs`)
+fn real(m: &crate::widgets::Media) -> crate::widgets::Media {
+    let o = |s: &str| crate::i18n::ours(s).to_string();
+    crate::widgets::Media { title: o(&m.title), artist: o(&m.artist), album: o(&m.album), ..m.clone() }
+}
 pub fn key_of(m: &crate::widgets::Media) -> String { format!("{}\u{1}{}\u{1}{}", m.artist, m.title, m.url) }
 
 /// Which lookup the lyrics shown may come from: the last one asked for. Two could be out at once for
@@ -107,8 +112,11 @@ fn lead_in(text: &str, at: f32, first: f32) -> Vec<Word> {
 /// timed lines out of LRC, and each line's word times when it has them ("<00:01.23>word")
 pub fn parse_full(lrc: &str) -> (Vec<(f32, String)>, Vec<Vec<Word>>) {
     let mut out: Vec<(f32, String, Vec<Word>)> = Vec::new();
+    // ([offset:±ms]: more is sooner, for the whole file)
+    let mut off = 0.0f32;
     for l in unmarked(lrc).lines() {
         let mut rest = l.trim();
+        if let Some(o) = rest.strip_prefix("[offset:").and_then(|r| r.strip_suffix(']')).and_then(|o| o.trim().parse::<f32>().ok()).filter(|o| o.is_finite()) { off = o / 1000.0; continue; }
         let mut times = Vec::new();
         while let Some(r) = rest.strip_prefix('[') {
             let Some(end) = r.find(']') else { break };
@@ -154,6 +162,7 @@ pub fn parse_full(lrc: &str) -> (Vec<(f32, String)>, Vec<Vec<Word>>) {
         let words = if times.len() == 1 { words } else { Vec::new() };
         for t in times { out.push((t, text.clone(), words.clone())); }
     }
+    if off != 0.0 { for l in &mut out { l.0 = (l.0 - off).max(0.0); for w in &mut l.2 { w.t = (w.t - off).max(0.0); } } }
     out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let words = out.iter().map(|x| x.2.clone()).collect();
     (out.into_iter().map(|x| (x.0, x.1)).collect(), words)
@@ -652,8 +661,10 @@ fn settle(l: &mut Lyrics) {
 /// The words: the file's own (enhanced LRC), else lrclib's for this song, else from any other
 /// upload of it that has them (`borrow`), else worked out (`words_of`)
 pub fn fetch(m: &crate::widgets::Media, tell: &mut dyn FnMut(Lyrics)) {
+    let of = key_of(m);
+    let m = &real(m);
     let key = format!("{}\u{1}{}", m.artist, m.title);
-    let mut out = Lyrics { key: key_of(m), state: State::Missing, ..Default::default() };
+    let mut out = Lyrics { key: of, state: State::Missing, ..Default::default() };
     // (the song's name goes to lrclib.net: not when Settings has online lyrics off)
     let v: serde_json::Value = (*crate::settings::current()).clone();
     let online = v["lyrics"]["online"].as_bool() != Some(false) && !crate::net::off();
@@ -794,6 +805,7 @@ pub fn index_at(lines: &[(f32, String)], pos: f64) -> Option<usize> {
 
 /// a lyrics file picked for this song (zenity or kdialog), kept as the shell keeps it
 pub fn pick(m: &crate::widgets::Media) -> bool {
+    let m = &real(m);
     // (for this recording when the player says which: a live one and the album one each their own)
     let key = if m.url.is_empty() { format!("{}\u{1}{}", m.artist, m.title) } else { format!("{}\u{1}{}\u{1}{}", m.artist, m.title, m.url) };
     let o = Command::new("sh").args(["-c", "if command -v zenity >/dev/null; then zenity --file-selection --title='Lyrics for this song' --file-filter='Lyrics (.lrc, .txt) | *.lrc *.LRC *.txt' --file-filter='All files | *'; elif command -v kdialog >/dev/null; then kdialog --title 'Lyrics for this song' --getopenfilename \"$HOME\" 'Lyrics (*.lrc *.txt)'; else notify-send -a Monolith 'No file chooser' 'Install zenity or kdialog to pick a lyrics file'; fi"]).output();
@@ -1182,6 +1194,14 @@ mod word_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_files_own_offset() {
+        let (l, w) = super::parse_full("[offset: +500]\n[00:01.00]<00:01.00>one <00:01.50>two\n[00:00.20]zero");
+        assert_eq!(l.iter().map(|x| x.0).collect::<Vec<_>>(), [0.0, 0.5]);
+        assert_eq!(w[1].iter().map(|x| x.t).collect::<Vec<_>>(), [0.5, 1.0]);
+        assert_eq!(super::parse_full("[offset:-1000]\n[00:01.00]a").0[0].0, 2.0);
+        assert_eq!(super::parse_full("[offset:soon]\n[00:01.00]a").0[0].0, 1.0);
+    }
     // (a "<" that isn't a word's time stays as written (#157))
     #[test]
     fn less_than_kept() {

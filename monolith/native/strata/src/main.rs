@@ -119,7 +119,9 @@ fn main() {
     let mut next_pick = false;
     let mut next_chooser = false;
     let mut presenting = false;
-    for a in std::env::args().skip(1) {
+    // (a name that isn't UTF-8: as its address, which keeps every byte; it ended Strata at once)
+    let args = std::env::args_os().skip(1).map(|a| a.into_string().unwrap_or_else(|a| util::uri_of(&std::path::absolute(&a).unwrap_or(a.into()))));
+    for a in args {
         if std::mem::take(&mut next_pick) {
             // ("-": by its pipe, as the portal service does)
             let text = if a == "-" { std::io::read_to_string(std::io::stdin()).unwrap_or_default() } else { a.clone() };

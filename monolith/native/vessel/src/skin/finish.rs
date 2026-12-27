@@ -124,10 +124,20 @@ pub fn noise_free() {
 fn noise_map(kind: u8, w: u32, h: u32) -> std::rc::Rc<(u32, u32, Vec<f32>)> {
     if let Some(m) = NOISE.with(|n| n.borrow().get(&kind).cloned()) { if m.0 >= w && m.1 >= h { return m; } }
     // (a little bigger than asked: a menu growing doesn't make it again each step)
-    let (w, h) = ((w + 128).max(1200), (h + 128).max(800));
+    // (never smaller either way than the one there is: a wide bar and a tall window asked in turn,
+    // each too big for the other's, and it was made again at every draw of either, 200 ms each)
+    let was = NOISE.with(|n| n.borrow().get(&kind).map_or((0, 0), |m| (m.0, m.1)));
+    let (w, h) = ((w + 128).max(1200).max(was.0), (h + 128).max(800).max(was.1));
     let (hw, hh) = (w.div_ceil(2) + 1, h.div_ceil(2) + 1);
     let mut half = vec![0.0f32; (hw * hh) as usize];
-    for j in 0..hh { for i in 0..hw { half[(j * hw + i) as usize] = one(kind, noise(kind, i as f32 * 2.0, j as f32 * 2.0)); } }
+    // (a quarter of it on a thread each: the shell waits for it, a wide screen's bar 0.2 s)
+    let part = hh.div_ceil(4).max(1);
+    std::thread::scope(|t| for (n, rows) in half.chunks_mut((part * hw) as usize).enumerate() {
+        t.spawn(move || for (k, v) in rows.iter_mut().enumerate() {
+            let (i, j) = (k as u32 % hw, n as u32 * part + k as u32 / hw);
+            *v = one(kind, noise(kind, i as f32 * 2.0, j as f32 * 2.0));
+        });
+    });
     let mut out = vec![0.0f32; (w * h) as usize];
     for y in 0..h {
         let (fy, j) = ((y % 2) as f32 * 0.5, (y / 2).min(hh - 2));
@@ -159,6 +169,7 @@ fn inside(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
 pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, accent: Color) {
     let lk = super::draw::look();
     if lk.chamfer { cyber(pm, x, y, w, h, s, accent); }
+    if lk.manga { super::manga::page(pm, x, y, w, h, s, accent); }
     if lk.festive { knit(pm, x, y, w, h, s); festive(pm, x, y, w, h, s); }
     if lk.aero { super::aero::gloss(pm, x, y, w, h, super::draw::corner_now(r, w, h), s, 0.7, accent); }
     // (Aqua Aero's sea in the glass, over its gloss and under what's on it; a menu that lays it on
@@ -915,14 +926,49 @@ impl ScanKeep {
 
 /// Cyberpunk's HUD marks on a panel (a yellow tick along the top, an accent bracket bottom right)
 fn cyber_marks(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, accent: Color) {
+    let alpha = |col: Color, a: f32| { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x };
     let (lw, lh) = (w / s, h / s);
-    let yellow = super::draw::c(0xfc, 0xee, 0x0a, 255);
+    if lw <= 120.0 { return; }
+    // (the colours picked for Cyberpunk: theme.cyber.colours)
+    let set = super::settings::current()["theme"]["cyber"]["colours"].as_str().unwrap_or("hud").to_string();
+    let hot = match set.as_str() { "yellow" => super::draw::c(0xff, 0x00, 0x3c, 255), "edgerunners" => super::draw::c(0xff, 0x2a, 0x7f, 255), _ => super::draw::c(0x5e, 0xf6, 0xff, 255) };
     let cut = (w.min(h) * 0.24).clamp(4.0 * s, 18.0 * s);
-    if lw > 120.0 { super::draw::Painter::pill_plain(pm, x + cut + 10.0 * s, y, 38.0 * s, 2.0 * s, 0.0, yellow); }
-    if lw > 120.0 && lh > 60.0 {
-        super::draw::Painter::pill_plain(pm, x + w - cut - 10.0 * s - 22.0 * s, y + h - 2.0 * s, 22.0 * s, 2.0 * s, 0.0, accent);
-        super::draw::Painter::pill_plain(pm, x + w - 2.0 * s, y + h - cut - 10.0 * s - 14.0 * s, 2.0 * s, 14.0 * s, 0.0, accent);
+    let shape = cyber_shape;
+    let big = lh > 60.0;
+    let (t, tab) = (if big { 4.0 } else { 2.0 } * s, (w * 0.16).clamp(38.0 * s, 120.0 * s));
+    shape(pm, &[(x, y), (x + tab + t, y), (x + tab, y + t), (x, y + t)], accent);
+    if !big { return; }
+    // (the barcode: the same bars every time)
+    let (mut bx, mut r) = (x + tab + 10.0 * s, 0x2077_u32);
+    while bx < x + tab + 52.0 * s && bx < x + w - 20.0 * s {
+        r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+        let bw = (1 + r % 3) as f32 * s;
+        super::draw::Painter::pill_plain(pm, bx, y + s, bw, 3.0 * s, 0.0, alpha(accent, 0.6));
+        bx += bw + (1 + (r >> 8) % 3) as f32 * s;
     }
+    super::draw::Painter::pill_plain(pm, x, y + h * 0.3, 2.5 * s, (h * 0.18).min(90.0 * s), 0.0, accent);
+    let g = 4.0 * s;
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x + w - s, y + h - cut + 2.0 * g); pb.line_to(x + w - cut + 2.0 * g, y + h - s);
+    if cut > 2.5 * g && let Some(q) = pb.finish() {
+        let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        paint.set_color(hot);
+        let st = tiny_skia::Stroke { width: 2.0 * s, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+        pm.stroke_path(&q, &paint, &st, tiny_skia::Transform::identity(), None);
+    }
+    if set == "yellow" {
+        let (sh, step) = (4.0 * s, 7.0 * s);
+        let mut q = x;
+        while q + sh + step * 0.5 < x + w * 0.24 { shape(pm, &[(q, y + h), (q + step * 0.5, y + h), (q + step * 0.5 + sh, y + h - sh), (q + sh, y + h - sh)], accent); q += step; }
+    } else { for i in 0..3 { super::draw::Painter::pill_plain(pm, x + w - cut - (12.0 + i as f32 * 6.0) * s, y + h - 4.0 * s, 3.0 * s, 3.0 * s, 0.0, alpha(accent, 1.0 - i as f32 * 0.3)); } }
+}
+
+/// a filled shape, straight from corner to corner
+fn cyber_shape(pm: &mut PixmapMut, pts: &[(f32, f32)], col: Color) {
+    let mut pb = tiny_skia::PathBuilder::new();
+    for (i, q) in pts.iter().enumerate() { if i == 0 { pb.move_to(q.0, q.1) } else { pb.line_to(q.0, q.1) } }
+    pb.close();
+    if let Some(q) = pb.finish() { let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() }; paint.set_color(col); pm.fill_path(&q, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None); }
 }
 
 // ── Christmas ───────────────────────────────────────────────────────────────────────────────

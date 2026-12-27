@@ -164,6 +164,7 @@ pm_install_batch() {
     local srcs=("${DNF_SRCS[@]}") flatpaks=("${DNF_FLATPAKS[@]}") s
     if [ ${#DNF_RPMS[@]} -gt 0 ]; then
         echo -e "\e[36m[ INFO ]\e[0m Installing ${#DNF_RPMS[@]} packages with dnf\n"
+        dnf_sddm_swap "${DNF_RPMS[@]}"
         dnf_install "${DNF_RPMS[@]}" || true
     fi
     for s in "${srcs[@]}"; do dnf_src_installed "$s" || dnf_build_src "$s" "${SAFE_JOBS:-2}" || true; done
@@ -242,7 +243,20 @@ dnf_build_src() {
 # Wayland login screen, Xorg for X11); left to itself dnf picked the KWin one, all of Plasma's
 # window manager
 pm_sddm_pkgs() {
-    if [ "${SDDM_WAYLAND:-false}" = true ]; then echo sddm-wayland-generic; else echo sddm-x11; fi
+    # (Fedora KDE's own, on KWin, does for Wayland)
+    if [ "${SDDM_WAYLAND:-false}" != true ]; then echo sddm-x11
+    elif ! rpm -q sddm-wayland-plasma >/dev/null 2>&1; then echo sddm-wayland-generic; fi
+}
+# (only one of them can be there: the one picked takes the other's place. With --skip-broken dnf left it
+# out, "failed to install", and the login screen stayed on what it was)
+dnf_sddm_swap() {
+    local p
+    for p in "$@"; do
+        case "$p" in sddm-x11 | sddm-wayland-generic) ;; *) continue ;; esac
+        rpm -q "$p" >/dev/null 2>&1 && continue
+        rpm -q --whatprovides sddm-greeter-displayserver >/dev/null 2>&1 || continue
+        sudo dnf install -y --allowerasing "$p" || true
+    done
 }
 DNF_MAP[sddm-wayland-generic]="sddm-wayland-generic"
 DNF_MAP[sddm-x11]="sddm-x11"

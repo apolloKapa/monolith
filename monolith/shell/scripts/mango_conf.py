@@ -36,8 +36,12 @@ import socket
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import whole  # noqa: E402
+
 CONF = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-DIR = os.path.join(CONF, "mango")
+# (mango itself looks in ~/.config only, whatever XDG_CONFIG_HOME says)
+DIR = os.path.join(os.path.expanduser("~"), ".config", "mango")
 MINE = os.path.join(DIR, "monolith")
 FILE = os.path.join(MINE, "settings.conf")
 SHELL = os.path.join(MINE, "shell.conf")
@@ -58,7 +62,7 @@ RULE_KEYS = ("width", "height", "refresh", "x", "y", "scale", "rr", "vrr", "disa
 
 def lines_of(path):
     try:
-        return open(path, encoding="utf-8", errors="replace").read().split("\n")
+        return open(path, encoding="utf-8", errors="surrogateescape").read().split("\n")
     except OSError:
         return []
 
@@ -297,8 +301,7 @@ def others_off(names):
                     ls[i] = "%s# %s%s" % (ind, MARK, line.lstrip())
                     changed = True
             if changed:
-                with open(p, "w", encoding="utf-8") as f:
-                    f.write("\n".join(ls))
+                whole.write(p, "\n".join(ls))
     return extra
 
 

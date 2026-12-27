@@ -18,6 +18,10 @@ pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacit
     /// which open apps it lists beside the pinned ones ("all", "workspace", "screen"), only those on
     /// its own screen, and how many at most (0: all)
     pub scope: String, pub own_screen: bool, pub max_apps: usize,
+    /// its own colour (Dock → Its own colour): None the theme's
+    pub colour: Option<(u8, u8, u8)>,
+    /// the outline's (Dock → Outline colour): None the theme's, or a shade of the dock's own colour
+    pub line: Option<(u8, u8, u8)>,
     /// the icons' look ("normal", "tinted", "clear", "dark") and the tint (None: the accent);
     /// liquid glass of its own (Dock → Glass)
     pub icon_look: String, pub icon_tint: Option<(u8, u8, u8)>, pub glass: bool,
@@ -34,6 +38,50 @@ pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacit
     /// the ones after them; how big they are (1: made for the dock's size)
     pub before: Vec<String>, pub after: Vec<String>, pub mod_size: f32 }
 
+/// a colour's code ("#rrggbb")
+pub fn code(t: &str) -> Option<(u8, u8, u8)> {
+    let t = t.strip_prefix('#')?;
+    if t.len() != 6 || !t.is_ascii() { return None; }
+    Some((u8::from_str_radix(&t[0..2], 16).ok()?, u8::from_str_radix(&t[2..4], 16).ok()?, u8::from_str_radix(&t[4..6], 16).ok()?))
+}
+/// the dock's own colour in its settings (`d`: dock.*), None: the theme's
+pub fn own_colour(d: &serde_json::Value) -> Option<(u8, u8, u8)> { d["colour"].as_str().and_then(code) }
+
+/// the outline when none was picked for it, as it looks: on a dock with a colour of its own a shade
+/// of that (the theme's line was left on it, faint grey), else the theme's line as it lies on the
+/// dock. For Settings too: its swatch, and where the setting starts
+pub fn line_now(c: &crate::palette::Colors, own: Option<(u8, u8, u8)>) -> (u8, u8, u8) {
+    let mix = |a: (u8, u8, u8), b: (f32, f32, f32), k: f32| { let m = |x: u8, y: f32| (x as f32 + (y * 255.0 - x as f32) * k).round() as u8; (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2)) };
+    match own {
+        Some(o) => { let l = crate::finish::rel_lum(o.0 as f32 / 255.0, o.1 as f32 / 255.0, o.2 as f32 / 255.0); let ink = if l > 0.18 { 0.0 } else { 1.0 }; mix(o, (ink, ink, ink), 0.4) }
+        // (a Color is made for the buffers: blue first)
+        None => mix(c.card, (c.hair.blue(), c.hair.green(), c.hair.red()), c.hair.alpha()),
+    }
+}
+
+/// the palette on a dock of this colour: its words, dots and lines dark on a light one and light
+/// on a dark one (the theme's own where they can be read on it), what's lit on it a step from it
+fn on_colour(c: &crate::palette::Colors, bg: (u8, u8, u8)) -> crate::palette::Colors {
+    use crate::finish::{contrast, rel_lum};
+    let f = |c: (u8, u8, u8)| (c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0);
+    let (r, g, b) = f(bg);
+    let bl = rel_lum(r, g, b);
+    // (a Color is made for the buffers: blue first)
+    let reads = |c: Color, least: f32| contrast(rel_lum(c.blue(), c.green(), c.red()), bl) >= least;
+    let mut n = c.clone();
+    let ink = if contrast(1.0, bl) >= contrast(0.0, bl) { (255u8, 255u8, 255u8) } else { (0, 0, 0) };
+    let ink_a = |a: u8| crate::draw::c(ink.0, ink.1, ink.2, a);
+    n.card = bg; n.frame = bg;
+    if !reads(c.text, 4.5) { n.text = ink_a(255); }
+    if !reads(c.dim, 3.0) { n.dim = ink_a(190); }
+    if !reads(c.accent, 2.0) { n.accent = ink_a(255); n.ink = crate::draw::c(bg.0, bg.1, bg.2, 255); n.roles.insert("on_primary".into(), bg); }
+    n.hair = ink_a(46);
+    let step = |k: f32| { let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k).round() as u8; (m(bg.0, ink.0), m(bg.1, ink.1), m(bg.2, ink.2)) };
+    n.roles.insert("surface_container_high".into(), step(0.12));
+    n.roles.insert("secondary_container".into(), step(0.24));
+    n
+}
+
 impl Spec {
     pub fn load() -> Spec {
         let v = crate::prefs::load();
@@ -47,7 +95,7 @@ impl Spec {
             opacity: n("opacity", 1.0).clamp(0.0, 1.0) as f32,
             border: d["border"].as_bool() != Some(false),
             dots: d["dots"].as_bool() != Some(false),
-            margin: n("margin", 12.0).max(0.0) as u32,
+            margin: n("margin", 12.0).clamp(0.0, 600.0) as u32,
             radius: n("radius", -1.0) as f32,
             running: d["running"].as_bool() != Some(false),
             hidden: d["hiddenScreens"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect(),
@@ -61,11 +109,9 @@ impl Spec {
             own_screen: d["ownScreen"].as_bool() == Some(true),
             max_apps: n("maxApps", 0.0).max(0.0) as usize,
             icon_look: d["iconStyle"].as_str().filter(|x| ["tinted", "clear", "dark"].contains(x)).unwrap_or("normal").to_string(),
-            icon_tint: d["iconTint"].as_str().and_then(|t| {
-                let t = t.strip_prefix('#')?;
-                if t.len() != 6 || !t.is_ascii() { return None; }
-                Some((u8::from_str_radix(&t[0..2], 16).ok()?, u8::from_str_radix(&t[2..4], 16).ok()?, u8::from_str_radix(&t[4..6], 16).ok()?))
-            }),
+            icon_tint: d["iconTint"].as_str().and_then(code),
+            colour: own_colour(d),
+            line: d["outlineColour"].as_str().and_then(code),
             glass: d["glass"].as_str() == Some("liquid") && !crate::draw::look().liquid,
             start: match d["start"].as_str() { Some("distro") => Some(false), Some("grid") => Some(true), _ => None },
             player: (d["player"].as_bool() == Some(true)).then(|| crate::widgets::follow_of(&v)),
@@ -164,15 +210,27 @@ pub fn icon_by_id(id: &str, px: u32) -> Option<Pixmap> { crate::desk::icon_by_id
 
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
-/// arranging (an app held a second, or `monolith dock`): the pinned ones' count, the one dragged and how far
+/// arranging (an app held half a second, or `monolith dock`): the pinned ones' count; the one dragged
+/// (arranging or not) and how far
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edit { pub on: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)> }
 
 /// the dock's colour when it's part of the Frame's frame: the frame's, all but solid
 pub fn joined_card(c: &crate::palette::Colors, spec: &Spec) -> Color { let f = c.frame(); Color::from_rgba(f.red(), f.green(), f.blue(), spec.opacity.clamp(0.98, 1.0)).unwrap_or(f) }
 
+/// the dock's picture (paint_in), in its own colour if it has one
 #[allow(clippy::too_many_arguments)]
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32], mo: &mut crate::draw::Motion, t: f32, pl: Option<(&Player, f32)>, md: Option<&Mods>) -> Vec<(f32, f32, Hit)> {
+    let Some(c) = spec.colour else { return paint_in(p, canvas, w, h, s, spec, apps, hover, ed, zoom, mo, t, pl, md) };
+    let on = on_colour(&p.colors, c);
+    let was = std::mem::replace(&mut p.colors, on);
+    let hits = paint_in(p, canvas, w, h, s, spec, apps, hover, ed, zoom, mo, t, pl, md);
+    p.colors = was;
+    hits
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_in(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32], mo: &mut crate::draw::Motion, t: f32, pl: Option<(&Player, f32)>, md: Option<&Mods>) -> Vec<(f32, f32, Hit)> {
     use crate::draw::{mid as id, OUT_BACK, OUT_CUBIC};
     let moving = crate::draw::anim_speed() > 0.0;
     canvas.fill(0);
@@ -186,7 +244,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let r = if spec.radius >= 0.0 { (spec.radius * s).min(wf.min(hf) / 2.0) } else { (wf.min(hf) / 2.0).min(22.0 * s) };
     // (the frame's own fill, as draw_frame has it: its colour as solid as said, whatever the style's panels are)
     let card = if spec.joined { joined_card(&p.colors, spec) } else { alpha(p.colors.card(), spec.opacity) };
-    let edge = p.colors.hair;
+    let picked = spec.line.map(|c| crate::draw::c(c.0, c.1, c.2, 255));
+    let edge = picked.unwrap_or_else(|| if spec.colour.is_some() { let l = line_now(&p.colors, spec.colour); crate::draw::c(l.0, l.1, l.2, 255) } else { p.colors.hair });
     // (one piece with the frame: the frame's colour, its edge side square, past the edge it meets)
     if spec.joined {
         let (x, y, w2, h2) = match spec.edge.as_str() { "top" => (0.0, 0.0, wf, hf / 2.0), "left" => (0.0, 0.0, wf / 2.0, hf), "right" => (wf / 2.0, 0.0, wf / 2.0, hf), _ => (0.0, hf / 2.0, wf, hf / 2.0) };
@@ -205,16 +264,19 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s);
         Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s, card);
     } else if spec.opacity > 0.0 { Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, card); }
-    if spec.opacity > 0.02 && !own_glass && !spec.joined { crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), s, p.colors.accent); }
+    if spec.opacity > 0.02 && !own_glass && !spec.joined { crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), s, picked.unwrap_or(p.colors.accent)); }
     // (part of the Frame's frame: no pane of its own, its rim ran along where they meet)
     if !spec.joined { crate::finish::glass_pane(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0)); }
+    // (a pane of glass has a rim, no line: one you picked goes on it all the same)
+    if own_glass && spec.border && let Some(l) = picked { Painter::edge_only(&mut pm, 0.0, 0.0, wf, hf, r, s, l); }
     let cell = spec.cell * s;
     let hi = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
     // (the modules before the apps take their room first)
     let mut x = 8.0 * s + md.map_or(0.0, |m| m.room.0) * s;
     let y = 8.0 * s;
     let slot = cell + spec.spacing * s;
-    let target = ed.drag.map(|(f, d)| spec.drop_index(f, d / s, ed.pinned_n));
+    let reach = ed.drag.map_or(0, |(f, _)| crate::island::reach(f, ed.pinned_n, apps.len()));
+    let target = ed.drag.map(|(f, d)| spec.drop_index(f, d / s, reach));
     // (the start button, first: the distribution's logo or the app grid, in the accent; it opens
     // the launcher. Lit under the pointer like an app)
     if let Some(grid) = spec.start {
@@ -236,8 +298,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         // (arranging: the dragged one under the pointer, the others making room)
         let shift = match (ed.drag, target) {
             (Some((f, d)), _) if f == i => d,
-            (Some((f, _)), Some(t)) if i < ed.pinned_n && f < t && i > f && i <= t => -slot,
-            (Some((f, _)), Some(t)) if i < ed.pinned_n && f > t && i >= t && i < f => slot,
+            (Some((f, _)), Some(t)) if i < reach && f < t && i > f && i <= t => -slot,
+            (Some((f, _)), Some(t)) if i < reach && f > t && i >= t && i < f => slot,
             _ => 0.0,
         };
         // (each app's place eases there, kept by the app: the others slide aside as one's dragged
@@ -540,7 +602,7 @@ mod tests {
     use super::*;
 
     fn spec(edge: &str, player: Option<&str>) -> Spec {
-        Spec { enabled: true, cell: 56.0, spacing: 4.0, opacity: 1.0, border: true, dots: true, margin: 12, radius: -1.0, running: true, hidden: Vec::new(), exclusive: false,
+        Spec { colour: None, line: None, enabled: true, cell: 56.0, spacing: 4.0, opacity: 1.0, border: true, dots: true, margin: 12, radius: -1.0, running: true, hidden: Vec::new(), exclusive: false,
             show: "always".into(), hide_delay: 400, on_top: false, top: false, edge: edge.into(), scope: "all".into(), own_screen: false, max_apps: 0,
             icon_look: "normal".into(), icon_tint: None, glass: false, start: None, joined: false, player: player.map(String::from), before: Vec::new(), after: Vec::new(), mod_size: 1.0 }
     }
@@ -586,6 +648,43 @@ mod tests {
         assert!(!s.has_mods());
         s.after = vec!["power#2".into()];
         assert!(s.has_mods() && s.has_mod(&["power"]) && !s.has_mod(&["media"]));
+    }
+
+    // (a colour of its own: what's on it can be read, on a light one and on a dark one)
+    #[test]
+    fn own_colour_reads() {
+        use crate::finish::{contrast, rel_lum};
+        assert_eq!(own_colour(&serde_json::json!({ "colour": "#ff8000" })), Some((255, 128, 0)));
+        for none in ["", "red", "#12", "#12345é"] { assert_eq!(own_colour(&serde_json::json!({ "colour": none })), None); }
+        let c = crate::palette::load();
+        for bg in [(255u8, 255u8, 255u8), (0, 0, 0), (255, 30, 60), (128, 128, 128), (240, 230, 120)] {
+            let n = on_colour(&c, bg);
+            let b = rel_lum(bg.0 as f32 / 255.0, bg.1 as f32 / 255.0, bg.2 as f32 / 255.0);
+            let on = |c: Color| contrast(rel_lum(c.blue(), c.green(), c.red()), b);
+            assert!(on(n.text) >= 4.49 && on(n.accent) >= 1.99, "{bg:?}: {} {}", on(n.text), on(n.accent));
+        }
+    }
+
+    // (the outline: seen on any dock's own colour, and the one picked before all)
+    #[test]
+    fn the_outline_goes_along() {
+        let c = crate::palette::load();
+        for bg in [(255u8, 255u8, 255u8), (0, 0, 0), (255, 30, 60), (30, 60, 255), (128, 128, 128)] {
+            let l = line_now(&c, Some(bg));
+            assert!((l.0 as i32 - bg.0 as i32).abs() + (l.1 as i32 - bg.1 as i32).abs() + (l.2 as i32 - bg.2 as i32).abs() > 60, "{bg:?} {l:?}");
+        }
+        let mut p = Painter::new();
+        let mut at = |colour, line| {
+            let spec = Spec { colour, line, ..spec("bottom", None) };
+            let (w, h) = (300u32, 72u32);
+            let mut cv = vec![0u8; (w * h * 4) as usize];
+            paint(&mut p, &mut cv, w, h, 1.0, &spec, &[], None, Edit { on: false, pinned_n: 0, drag: None }, &[], &mut Default::default(), 0.0, None, None);
+            let i = (w / 2 * 4) as usize;
+            (cv[i + 2], cv[i + 1], cv[i])
+        };
+        assert_eq!(at(Some((20, 40, 200)), None), line_now(&c, Some((20, 40, 200))));
+        assert_eq!(at(Some((20, 40, 200)), Some((255, 200, 0))), (255, 200, 0));
+        assert_eq!(at(None, Some((255, 200, 0))), (255, 200, 0));
     }
 
     #[test]

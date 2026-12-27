@@ -117,6 +117,8 @@ pub struct Look {
     pub opacity: f32,
     /// what's behind it blurred, this far (logical px; 0: not blurred)
     pub blur: f32,
+    /// how far behind a window that asks for blur (the theme's Blur strength; logical px)
+    pub behind: f32,
     /// a number that changes with the look: bars drawn in an older one are drawn again
     pub generation: u64,
 }
@@ -199,7 +201,7 @@ impl Face {
 
 static LOOK: Mutex<Option<Arc<Look>>> = Mutex::new(None);
 /// what the look was made from last (palette file's time, theme mode, font name)
-static MADE_FROM: Mutex<Option<(Option<std::time::SystemTime>, String, String, Style, (bool, u32, u32))>> = Mutex::new(None);
+static MADE_FROM: Mutex<Option<(Option<std::time::SystemTime>, String, String, Style, (bool, u32, u32, u32))>> = Mutex::new(None);
 
 pub fn look() -> Option<Arc<Look>> {
     LOOK.lock().ok()?.clone()
@@ -249,7 +251,8 @@ pub fn refresh(settings: &serde_json::Value) {
     let opacity = if see_through { th["panelOpacity"].as_f64().unwrap_or(0.75).clamp(0.2, 1.0) as f32 } else { 1.0 };
     let blur = if see_through && opacity < 0.995 && th["blur"].as_bool() == Some(true) { (th["blurStrength"].as_f64().unwrap_or(3.0).clamp(1.0, 10.0) * 6.0) as f32 } else { 0.0 };
     let window_colour = settings["desktop"]["titlebarColor"].as_str() != Some("theme");
-    let key = (mtime, mode.clone(), family.clone(), style, (window_colour, opacity.to_bits(), blur.to_bits()));
+    let behind = (th["blurStrength"].as_f64().unwrap_or(3.0).clamp(1.0, 10.0) * 8.0) as f32;
+    let key = (mtime, mode.clone(), family.clone(), style, (window_colour, opacity.to_bits(), blur.to_bits(), behind.to_bits()));
     {
         let mut made = MADE_FROM.lock().unwrap_or_else(|e| e.into_inner());
         let retry = FAILED_AT.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed().as_secs() >= 30);
@@ -297,6 +300,7 @@ pub fn refresh(settings: &serde_json::Value) {
             window_colour,
             opacity,
             blur,
+            behind,
             generation,
         };
         if let Ok(mut l) = LOOK.lock() {
@@ -348,16 +352,19 @@ pub fn draw(k: &Key, look: &Look) -> (Vec<u8>, i32, i32) {
     let Some(mut pm) = Pixmap::new(pw, ph) else { return (vec![0; 4], 1, 1) };
     let (w, h) = (pw as f32, ph as f32);
     // (the band, its top corners rounded as the window's; maximised: square)
-    let r = if k.maxed { 0.0 } else { ((k.radius * s) as f32).min(h / 2.0).min(w / 2.0) };
+    // (the window's own radius whatever the bar's height: held to half of it, a rounder window had
+    // the bar's tighter corner over its border)
+    let r = if k.maxed { 0.0 } else { ((k.radius * s) as f32).min(w / 2.0) };
+    let low = h.max(r);
     let mut pb = PathBuilder::new();
     if r > 0.5 {
         let c = r * 0.4477;
-        pb.move_to(0.0, h);
+        pb.move_to(0.0, low);
         pb.line_to(0.0, r);
         pb.cubic_to(0.0, c, c, 0.0, r, 0.0);
         pb.line_to(w - r, 0.0);
         pb.cubic_to(w - c, 0.0, w, c, w, r);
-        pb.line_to(w, h);
+        pb.line_to(w, low);
         pb.close();
     } else {
         pb.push_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, w, h).unwrap());
@@ -906,12 +913,28 @@ mod slot_tests {
         assert_eq!(slots(Style::Dots, 800.0), [(Btn::Close, 8.0, 30.0), (Btn::Min, 30.0, 52.0), (Btn::Max, 52.0, 74.0)]);
     }
 
+    // (the bar's corners are the window's, also rounder than half the bar, and than all of it)
+    #[test]
+    fn the_corners_follow_the_window() {
+        let look = Look { bg: [0.1, 0.1, 0.1, 1.0], bg_inactive: [0.1, 0.1, 0.1, 1.0], text: [1.0; 4], text_inactive: [1.0; 4], close: [1.0, 0.0, 0.0, 1.0], on_close: [1.0; 4], accent: [0.5; 4], font: None, font_bytes: None, style: Style::Monolith, window_colour: false, opacity: 1.0, blur: 0.0, behind: 24.0, generation: 1 };
+        for (radius, scale) in [(10.0, 1.0), (24.0, 1.0), (24.0, 1.5), (48.0, 1.0)] {
+            let key = Key { width: 400, scale, title: String::new(), active: true, maxed: false, hover: None, pressed: None, radius, tint: None, generation: 1 };
+            let (px, w, h) = draw(&key, &look);
+            let r = radius * scale;
+            for y in 0..h.min(r as i32) {
+                let dy = r - (y as f64 + 0.5);
+                let edge = r - (r * r - dy * dy).max(0.0).sqrt();
+                let shown: f64 = (0..w / 2).map(|x| 1.0 - px[((y * w + x) * 4 + 3) as usize] as f64 / 255.0).sum();
+                assert!((shown - edge).abs() < 1.0, "radius {radius} at {scale}, row {y}: starts at {shown:.1}, the window at {edge:.1}");
+            }
+        }
+    }
     // (a narrow bar is drawn without a crash in every style, and the title keeps out of the
     // buttons that are left)
     #[test]
     fn a_narrow_bar_is_drawn() {
         for style in STYLES {
-            let look = Look { bg: [0.1, 0.1, 0.1, 1.0], bg_inactive: [0.1, 0.1, 0.1, 1.0], text: [1.0; 4], text_inactive: [1.0; 4], close: [1.0, 0.0, 0.0, 1.0], on_close: [1.0; 4], accent: [0.5; 4], font: None, font_bytes: None, style, window_colour: false, opacity: 1.0, blur: 0.0, generation: 1 };
+            let look = Look { bg: [0.1, 0.1, 0.1, 1.0], bg_inactive: [0.1, 0.1, 0.1, 1.0], text: [1.0; 4], text_inactive: [1.0; 4], close: [1.0, 0.0, 0.0, 1.0], on_close: [1.0; 4], accent: [0.5; 4], font: None, font_bytes: None, style, window_colour: false, opacity: 1.0, blur: 0.0, behind: 24.0, generation: 1 };
             for width in [1, 20, 60, 100, 120, 160, 300] {
                 let key = Key { width, scale: 1.0, title: "A".into(), active: true, maxed: false, hover: Some(Btn::Close), pressed: None, radius: 10.0, tint: None, generation: 1 };
                 let (px, w, h) = draw(&key, &look);

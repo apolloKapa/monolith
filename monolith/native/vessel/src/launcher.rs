@@ -17,6 +17,8 @@ pub enum Event {
     Finished(String, i32, f64),
     /// the time it was played can't be saved right now (it's kept and tried again): (id, why) (#920)
     Unsaved(String, String),
+    /// its saves were looked at after it was played: (id, what became of the backup)
+    Saves(String, Result<crate::saves::Made, String>),
     /// something to redraw
     Changed,
 }
@@ -64,6 +66,8 @@ pub struct Launcher {
     saving: Arc<Mutex<()>>,
     /// the compositor is being asked for its windows, on a thread of its own (#922)
     looking: Arc<AtomicBool>,
+    /// games whose saves are being copied after they were played: quitting now would lose that
+    copying: Arc<Mutex<Vec<String>>>,
 }
 
 impl Launcher {
@@ -81,7 +85,7 @@ impl Launcher {
     /// (without the thread that looks at what runs once a second)
     fn idle() -> (Launcher, Receiver<Event>) {
         let (tx, rx) = channel();
-        (Launcher { state: Default::default(), events: tx, wake: Default::default(), saving: Default::default(), looking: Default::default() }, rx)
+        (Launcher { state: Default::default(), events: tx, wake: Default::default(), saving: Default::default(), looking: Default::default(), copying: Default::default() }, rx)
     }
 
     /// called after each event, to wake the window
@@ -158,15 +162,17 @@ impl Launcher {
     fn poll(&self) {
         // what ended comes first and waits for nobody: behind a compositor slow to answer, a game that
         // crashed at once looked like one that was played for a while (#922)
-        let (ended, polls, waiting) = {
+        let (ended, polls, waiting, played) = {
             let mut st = self.state.lock().unwrap();
             let st = &mut *st;
-            let mut out = Vec::new();
+            let (mut out, mut played) = (Vec::new(), Vec::new());
             for (eid, r) in st.running.iter_mut() {
                 if let Ok(Some(status)) = r.child.try_wait() {
                     use std::os::unix::process::ExitStatusExt;
                     let code = status.code().unwrap_or_else(|| -status.signal().unwrap_or(0));
                     out.push((eid.clone(), code, r.start.elapsed().as_secs_f64()));
+                    // (a little before it was started, for a clock that isn't quite even with the drive's)
+                    played.push((r.e.clone(), r.s.clone(), std::time::SystemTime::now() - r.start.elapsed() - Duration::from_secs(2)));
                 }
             }
             for (eid, _, secs) in &out {
@@ -177,11 +183,31 @@ impl Launcher {
                 st.unsaved.push(Session { n: st.sessions, eid: eid.clone(), secs: *secs, ended: util::now_secs(), told: false });
             }
             st.polls += 1;
-            (out, st.polls, st.unsaved.len())
+            (out, st.polls, st.unsaved.len(), played)
         };
         let mut changed = !ended.is_empty();
         for (eid, code, secs) in ended {
             self.send(Event::Finished(eid, code, secs));
+        }
+        for (e, s, since) in played {
+            let me = self.clone();
+            me.copying.lock().unwrap().push(e.name.clone());
+            std::thread::spawn(move || {
+                let done = std::panic::catch_unwind(|| crate::saves::after(&e, &s, since)).unwrap_or(None);
+                let mut c = me.copying.lock().unwrap();
+                if let Some(i) = c.iter().position(|n| *n == e.name) {
+                    c.remove(i);
+                }
+                drop(c);
+                me.send(match done {
+                    Some(r) => Event::Saves(e.id, r),
+                    None => Event::Changed,
+                });
+                // (the list for the next time: this game's saves didn't wait for it)
+                if crate::store::settings().save_backups {
+                    crate::saves::list(true);
+                }
+            });
         }
         // (what couldn't be written is tried again every ten seconds)
         if waiting > 0 && (changed || polls % 10 == 0) {
@@ -192,6 +218,11 @@ impl Launcher {
             self.send(Event::Changed);
         }
         self.look_for_windows();
+    }
+
+    /// games whose saves are being copied right now
+    pub fn copying(&self) -> Vec<String> {
+        self.copying.lock().unwrap().clone()
     }
 
     /// loading: done once its window shows (or after 3 minutes, or when the compositor can't tell). The

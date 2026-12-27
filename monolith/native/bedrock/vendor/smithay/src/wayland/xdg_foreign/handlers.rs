@@ -194,9 +194,11 @@ where
 
                     let mut invalid = false;
                     let mut changed = false;
+                    // (Bedrock: looked at first: it looks at the child too, and inside it waited for itself)
+                    let valid = is_valid_parent(&child, parent);
                     compositor::with_states(&child, |states| {
                         if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
-                            if is_valid_parent(&child, parent) {
+                            if valid {
                                 let mut role = data.lock().unwrap();
                                 changed = role.parent.as_ref() != Some(parent);
                                 role.parent = Some(parent.clone());

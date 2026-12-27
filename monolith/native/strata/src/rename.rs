@@ -360,7 +360,7 @@ fn problems_os(paths: &[PathBuf], new: &[OsString]) -> Vec<Option<String>> {
                 return Some(tr("two get this name").into());
             }
             // (taken by something not being renamed: one of these moving away frees its name)
-            if t != p && !renamed.contains(t) && std::fs::symlink_metadata(t).is_ok() {
+            if t != p && !renamed.contains(t) && std::fs::symlink_metadata(t).is_ok() && !crate::ops::only_capitals(p, t) {
                 return Some(tr("taken").into());
             }
             None

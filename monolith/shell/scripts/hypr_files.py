@@ -152,6 +152,7 @@ def loaded():
 
 
 def atomic(p, text):
+    p = os.path.realpath(p)     # (a link: the file it stands for, the link stays)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     tmp = p + ".part"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -213,7 +214,8 @@ def rebuild():
         atomic(ENTRY, main + "\n")
     elif os.path.exists(ENTRY):
         os.remove(ENTRY)
-    if include_line() not in text.splitlines():
+    # (nor when it's in another file of yours: loaded twice, each key did its thing twice)
+    if include_line() not in text.splitlines() and not loaded():
         atomic(main, text + ("" if text.endswith("\n") else "\n") + "\n" + include_line() + "\n")
 
 
@@ -277,7 +279,10 @@ def unhook():
     for main in mains:
         if os.path.exists(main):
             text = open(main, encoding="utf-8").read()
-            new = "\n".join(l for l in text.split("\n") if l.strip() not in lines)
+            # (with the empty line hook() put before it)
+            had = text.split("\n")
+            new = "\n".join(l for i, l in enumerate(had) if l.strip() not in lines
+                            and not (not l.strip() and had[i + 1:i + 2] and had[i + 1].strip() in lines))
             if new != text:
                 atomic(main, new)
 

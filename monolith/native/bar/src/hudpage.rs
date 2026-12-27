@@ -38,7 +38,8 @@ pub fn rows(page: &str, v: &Value) -> Vec<&'static Row> {
             "Wayland tells no program which keys are pressed in another one. Bedrock tells Monolith just the keys you pick; on this desktop your user has to be in the input group, which lets every program you run read the whole keyboard. If that's fine with you: sudo usermod -aG input $USER, then log out and in again" }, ctl: Ctl::Info, show: Show::Always });
     }
     if let Some(k) = picked(v) {
-        put(Row { page: "Pad", key: intern(&format!("gaming.pad.keys.k{}.l", k.code)), def: Lit::S(intern(&k.label)), icon: "title", title: "What's written on it", desc: "", ctl: Ctl::Field { placeholder: "A" }, show: Show::Always });
+        put(Row { page: "Pad", key: "pad-key", def: Lit::Null, icon: "keyboard", title: "Which key it is", desc: "Click, then press the key it should be instead", ctl: Ctl::Keybind, show: Show::Always });
+        put(Row { page: "Pad", key: intern(&format!("gaming.pad.keys.k{}.l", k.code)), def: Lit::S(intern(&k.label)), icon: "title", title: "What's written on it", desc: "Only the words: it stays the same key", ctl: Ctl::Field { placeholder: "A" }, show: Show::Always });
         put(Row { page: "Pad", key: intern(&format!("gaming.pad.keys.k{}.w", k.code)), def: Lit::N(k.w as f64), icon: "width", title: "How wide it is", desc: "In keys", ctl: Ctl::Number { from: 1.0, to: 8.0, step: 0.5, scale: 1.0, unit: "", zero: "" }, show: Show::Always });
         put(Row { page: "Pad", key: "", def: Lit::Null, icon: "delete", title: "Take it away", desc: "Or drag it out of the box", ctl: Ctl::Button { label: "Remove", act: "pad.remove" }, show: Show::Always });
     }

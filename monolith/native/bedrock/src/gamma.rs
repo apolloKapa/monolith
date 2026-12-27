@@ -20,6 +20,9 @@ use crate::state::{AnvilState, Backend, ClientState};
 #[derive(Debug, Default)]
 pub struct GammaState {
     pub active: HashMap<String, ZwlrGammaControlV1>,
+    /// the colours each has now: set again when the session is come back to (another one may have set
+    /// its own, or the client asked while that one was in front)
+    pub ramps: HashMap<String, Vec<u16>>,
 }
 
 pub struct ControlData {
@@ -98,10 +101,18 @@ impl<B: Backend + 'static> Dispatch<ZwlrGammaControlV1, ControlData> for AnvilSt
                     return;
                 }
                 let ramp: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_ne_bytes([b[0], b[1]])).collect();
-                if let Err(e) = B::set_gamma(state, o, Some(&ramp)) {
-                    tracing::warn!("gamma {}: {e}", o.name());
-                    control.failed();
-                    state.gamma.active.remove(&o.name());
+                let done = B::set_gamma(state, o, Some(&ramp));
+                match done {
+                    // (another session is in front, the screen isn't Bedrock's to colour now: when it's back.
+                    // Refused, wlsunset gave up for good and the night light stayed as it was)
+                    Err(_) if B::away(state) => _ = state.gamma.ramps.insert(o.name(), ramp),
+                    Err(e) => {
+                        tracing::warn!("gamma {}: {e}", o.name());
+                        control.failed();
+                        state.gamma.active.remove(&o.name());
+                        state.gamma.ramps.remove(&o.name());
+                    }
+                    Ok(()) => _ = state.gamma.ramps.insert(o.name(), ramp),
                 }
             }
             zwlr_gamma_control_v1::Request::Destroy => {}
@@ -115,7 +126,28 @@ impl<B: Backend + 'static> Dispatch<ZwlrGammaControlV1, ControlData> for AnvilSt
             let mine = state.gamma.active.get(&o.name()).is_none_or(|c| !c.is_alive());
             if mine {
                 state.gamma.active.remove(&o.name());
+                // (gone while another session is in front: normal when it's back)
                 let _ = B::set_gamma(state, o, None);
+                if B::away(state) {
+                    state.gamma.ramps.insert(o.name(), Vec::new());
+                } else {
+                    state.gamma.ramps.remove(&o.name());
+                }
+            }
+        }
+    }
+}
+
+impl<B: Backend + 'static> AnvilState<B> {
+    /// the screens' colours set again as they were
+    pub fn gamma_again(&mut self) {
+        for (name, ramp) in std::mem::take(&mut self.gamma.ramps) {
+            let Some(o) = self.space.outputs().find(|o| o.name() == name).cloned() else { continue };
+            if let Err(e) = B::set_gamma(self, &o, (!ramp.is_empty()).then_some(&ramp[..])) {
+                tracing::warn!("gamma {name}: {e}");
+            }
+            if !ramp.is_empty() {
+                self.gamma.ramps.insert(name, ramp);
             }
         }
     }

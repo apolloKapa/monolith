@@ -103,6 +103,12 @@ pub struct Settings {
     pub show_nsfw: bool,
     pub blur_nsfw: bool,
     pub sgdb_key: String,
+    /// a game's page looks it up on Steam by itself
+    pub look_up: bool,
+    /// a game's saves are copied after it was played
+    pub save_backups: bool,
+    /// where those copies go ("": in Vessel's own folder)
+    pub saves_dir: String,
     pub vr_options: String,
     pub start_wivrn: bool,
     pub wayland: String,
@@ -145,6 +151,10 @@ fn get_int(m: &Map<String, Value>, k: &str) -> i64 {
     }
 }
 
+fn get_list(m: &Map<String, Value>, k: &str) -> Vec<String> {
+    m.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+}
+
 fn stored_settings() -> Map<String, Value> {
     match read_json(&settings_file()) {
         Some(Value::Object(m)) => m,
@@ -183,6 +193,9 @@ pub fn settings() -> Settings {
         show_nsfw: get_bool(&m, "show_nsfw", false),
         blur_nsfw: get_bool(&m, "blur_nsfw", true),
         sgdb_key: get_str(&m, "sgdb_key", ""),
+        look_up: get_bool(&m, "look_up", true),
+        save_backups: get_bool(&m, "save_backups", true),
+        saves_dir: get_str(&m, "saves_dir", ""),
         vr_options: get_str(&m, "vr_options", ""),
         start_wivrn: get_bool(&m, "start_wivrn", true),
         wayland,
@@ -309,13 +322,23 @@ pub struct Entry {
     pub added: i64,
     pub last_played: i64,
     pub playtime: i64,
+    /// its number on Steam ("" not looked up yet, "-" it isn't there)
+    pub steam: String,
+    /// how long it takes, as you typed it on its page (minutes; 0: not)
+    pub beat: i64,
+    /// where its saves are, as you said on its page (none: Vessel looks for them)
+    pub saves: Vec<String>,
+    /// the folders it wrote in while it was played
+    pub saves_seen: Vec<String>,
+    /// its saves aren't copied after it was played
+    pub saves_off: bool,
     /// keys this version doesn't know, kept as they are
     pub extra: Map<String, Value>,
 }
 
 const KNOWN: &[&str] = &["id", "name", "kind", "exe", "args", "cwd", "runner", "version", "prefix", "env", "wrapper",
     "mangohud", "gamemode", "favorite", "nsfw", "hidden", "vr", "eac", "battleye", "cover", "icon", "added",
-    "last_played", "playtime"];
+    "last_played", "playtime", "steam", "beat", "saves", "saves_seen", "saves_off"];
 
 impl Entry {
     pub fn new() -> Self {
@@ -348,6 +371,11 @@ impl Entry {
             added: get_int(m, "added"),
             last_played: get_int(m, "last_played"),
             playtime: get_int(m, "playtime"),
+            steam: get_str(m, "steam", ""),
+            beat: get_int(m, "beat"),
+            saves: get_list(m, "saves"),
+            saves_seen: get_list(m, "saves_seen"),
+            saves_off: get_bool(m, "saves_off", false),
             extra: m.iter().filter(|(k, _)| !KNOWN.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect(),
         }
     }
@@ -379,6 +407,11 @@ impl Entry {
         m.insert("added".into(), self.added.into());
         m.insert("last_played".into(), self.last_played.into());
         m.insert("playtime".into(), self.playtime.into());
+        m.insert("steam".into(), s(&self.steam));
+        m.insert("beat".into(), self.beat.into());
+        m.insert("saves".into(), self.saves.clone().into());
+        m.insert("saves_seen".into(), self.saves_seen.clone().into());
+        m.insert("saves_off".into(), self.saves_off.into());
         for (k, v) in &self.extra {
             m.insert(k.clone(), v.clone());
         }

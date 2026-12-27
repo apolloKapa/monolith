@@ -166,9 +166,17 @@ pub fn write(path: &Path, values: &[Option<String>], stopped: &dyn Fn() -> bool)
     // folder had ffmpeg write over whatever it pointed to)
     // (a short name of its own: the song's whole name in it ran past the 255 a name may have (#349))
     let was = version(&std::fs::metadata(path).map_err(|e| trf("Couldn't read it: {}", &[&e]))?);
+    let ogg = matches!(ext.to_lowercase().as_str(), "ogg" | "opus" | "oga");
+    // (its cover: ffmpeg reads it as a picture and can't write one into an Ogg file, so nothing
+    // could be changed on such a song. Handed over as the tag it is kept in there)
+    let cover = if ogg { ogg_cover(path) } else { None };
     let tmp = new_private(dir, ".strata-tags", &ext)?;
     let mut c = Command::new("ffmpeg");
-    c.args(["-v", "error", "-y", "-protocol_whitelist", "file", "-i"]).arg(path).args(["-map", "0", "-c", "copy", "-map_metadata", "0"]);
+    c.args(["-v", "error", "-y", "-protocol_whitelist", "file", "-i"]).arg(path);
+    match &cover {
+        Some(f) => c.args(["-protocol_whitelist", "file", "-f", "ffmetadata", "-i"]).arg(&f.0).args(["-map", "0:a", "-c", "copy", "-map_metadata", "0", "-map_metadata:s:a:0", "0:s:a:0", "-map_metadata:s:a:0", "1:g"]),
+        None => c.args(["-map", "0", "-c", "copy", "-map_metadata", "0"]),
+    };
     // (only the ones changed are named: the others come over from the file as they are in it now.
     // All of them given, the ones read before were written over newer ones (#347, #868))
     let given: Vec<(&str, &str)> = FIELDS.iter().zip(values).filter_map(|((k, _), v)| Some((*k, v.as_deref()?.trim()))).collect();
@@ -176,7 +184,7 @@ pub fn write(path: &Path, values: &[Option<String>], stopped: &dyn Fn() -> bool)
         c.arg("-metadata").arg(format!("{k}={v}"));
     }
     // (Ogg and Opus keep their tags on the stream)
-    if matches!(ext.to_lowercase().as_str(), "ogg" | "opus" | "oga") {
+    if ogg {
         for (k, v) in &given {
             c.arg("-metadata:s:a:0").arg(format!("{k}={v}"));
         }
@@ -216,6 +224,69 @@ pub fn write(path: &Path, values: &[Option<String>], stopped: &dyn Fn() -> bool)
     r
 }
 
+/// a file that goes when this does
+struct Gone(PathBuf);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// the one cover an Ogg or Opus song has, as its tag, in a file ffmpeg reads tags from (None: it
+/// has none, or more than one)
+fn ogg_cover(path: &Path) -> Option<Gone> {
+    let o = Command::new("ffprobe").args(["-v", "error", "-protocol_whitelist", "file", "-show_entries", "stream=codec_name,width,height:stream_disposition=attached_pic:stream_tags=title,comment", "-of", "json"]).arg(path).stdin(Stdio::null()).output().ok()?;
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
+    let pics: Vec<&serde_json::Value> = j["streams"].as_array()?.iter().filter(|s| s["disposition"]["attached_pic"] == 1).collect();
+    let [one] = pics[..] else { return None };
+    let mime = match one["codec_name"].as_str()? {
+        "mjpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => return None,
+    };
+    let bytes = Command::new("ffmpeg").args(["-v", "error", "-protocol_whitelist", "file", "-i"]).arg(path).args(["-map", "0:v:0", "-c", "copy", "-f", "image2pipe", "-"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?.stdout;
+    if bytes.is_empty() {
+        return None;
+    }
+    // (FLAC's picture block: what it is of, its type, its words, its size, the picture)
+    let words = one["tags"]["title"].as_str().unwrap_or("");
+    let of = PICTURES.iter().position(|p| one["tags"]["comment"].as_str().is_some_and(|c| c.eq_ignore_ascii_case(p))).unwrap_or(3) as u32;
+    let mut b = Vec::with_capacity(bytes.len() + 64);
+    let num = |b: &mut Vec<u8>, n: usize| b.extend((n as u32).to_be_bytes());
+    num(&mut b, of as usize);
+    num(&mut b, mime.len());
+    b.extend(mime.as_bytes());
+    num(&mut b, words.len());
+    b.extend(words.as_bytes());
+    for n in [one["width"].as_u64().unwrap_or(0) as usize, one["height"].as_u64().unwrap_or(0) as usize, 24, 0, bytes.len()] {
+        num(&mut b, n);
+    }
+    b.extend(&bytes);
+    let f = new_private(&std::env::temp_dir(), "strata-cover", "txt").ok()?;
+    let f = Gone(f);
+    std::fs::write(&f.0, format!(";FFMETADATA1\nMETADATA_BLOCK_PICTURE={}\n", base64(&b).replace('=', "\\="))).ok()?;
+    Some(f)
+}
+
+/// what a picture in a song can be of, as ffmpeg names them (its number: its place here)
+const PICTURES: [&str; 21] = ["Other", "32x32 pixels 'file icon' (PNG only)", "Other file icon", "Cover (front)", "Cover (back)", "Leaflet page", "Media (e.g. label side of CD)", "Lead artist/lead performer/soloist", "Artist/performer", "Conductor", "Band/Orchestra", "Composer", "Lyricist/text writer", "Recording Location", "During recording", "During performance", "Movie/video screen capture", "A bright coloured fish", "Illustration", "Band/artist logotype", "Publisher/Studio logotype"]; // (not words)
+
+fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len() * 4 / 3 + 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { A[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
 /// a new empty file of your own beside the song, named `<stem>-<random>.<ext>` (never one there already)
 fn new_private(dir: &Path, stem: &str, ext: &str) -> Result<PathBuf, String> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -236,6 +307,39 @@ fn new_private(dir: &Path, stem: &str, ext: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a song's cover stays when its tags change (Opus and Ogg), and the change is made
+    #[test]
+    fn an_opus_song_keeps_its_cover() {
+        assert_eq!((base64(b"a"), base64(b"ab"), base64(b"abc")), ("YQ==".into(), "YWI=".into(), "YWJj".into()));
+        if !crate::util::has("ffmpeg") {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("strata-ogg-cover-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let ff = |a: &[&str]| assert!(Command::new("ffmpeg").current_dir(&d).args(["-nostdin", "-v", "error", "-y"]).args(a).status().unwrap().success(), "{a:?}");
+        ff(&["-f", "lavfi", "-i", "testsrc=size=600x600", "-frames:v", "1", "c.png"]);
+        let pic = std::fs::read(d.join("c.png")).unwrap();
+        let mut b = Vec::new();
+        for (n, t) in [(3u32, &b""[..]), (9, b"image/png"), (0, b""), (600, b""), (600, b""), (24, b""), (0, b""), (pic.len() as u32, &pic)] {
+            b.extend(n.to_be_bytes());
+            b.extend(t);
+        }
+        std::fs::write(d.join("m"), format!(";FFMETADATA1\nMETADATA_BLOCK_PICTURE={}\n", base64(&b).replace('=', "\\="))).unwrap();
+        for (ext, codec) in [("opus", "libopus"), ("ogg", "libvorbis")] {
+            let f = format!("s.{ext}");
+            ff(&["-f", "lavfi", "-i", "sine=duration=1", "-f", "ffmetadata", "-i", "m", "-map", "0:a", "-c:a", codec, "-map_metadata:s:a:0", "1:g", "-metadata:s:a:0", "title=One", "-metadata:s:a:0", "artist=Me", &f]);
+            let mut v: Vec<Option<String>> = FIELDS.iter().map(|_| None).collect();
+            v[FIELDS.iter().position(|f| f.0 == "title").unwrap()] = Some("Two".into());
+            write(&d.join(&f), &v, &|| false).unwrap();
+            let o = Command::new("ffprobe").args(["-v", "error", "-show_entries", "stream_tags=title,artist", "-of", "csv=p=0"]).arg(d.join(&f)).output().unwrap();
+            let said = String::from_utf8_lossy(&o.stdout).into_owned();
+            assert!(said.contains("Two") && said.contains("Me") && !said.contains("One"), "{said}");
+            ff(&["-i", &f, "-map", "0:v", "-c", "copy", "out.png"]);
+            assert_eq!(std::fs::read(d.join("out.png")).unwrap(), pic);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// two files swapped in one step, and back when the one there was not the one meant
     #[test]

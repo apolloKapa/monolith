@@ -110,6 +110,47 @@ fn library(home: &Path) -> String {
     exe.to_string_lossy().into_owned()
 }
 
+/// what the page of the first game shows: Steam's word on it, saves with a few backups, achievements; the
+/// second one is several on Steam, the third one unknown there
+fn page_data(home: &Path) {
+    use crate::{about, achievements, saves};
+    let shot = |i: usize| format!("https://pics.example/{i}.jpg");
+    let scene = |w: u32, h: u32, k: f32| image::RgbaImage::from_fn(w, h, |x, y| {
+        let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+        let ridge = 0.62 + 0.12 * (u * 9.0 + k).sin() + 0.05 * (u * 31.0 + k * 3.0).sin();
+        let c = if v > ridge { [22.0 + k * 9.0, 24.0, 48.0] } else { [250.0 - 90.0 * v, 130.0 + 60.0 * v - k * 9.0, 90.0 + 120.0 * v] };
+        image::Rgba([c[0] as u8, c[1] as u8, c[2] as u8, 255])
+    });
+    let shots: Vec<_> = (0..7).map(|i| serde_json::json!({"path_thumbnail": shot(i), "path_full": shot(i)})).collect();
+    about::put("1234", serde_json::json!({"name": "Hollow Peak", "short_description": "Climb a mountain that remembers every fall. Carve your own way up, trade rope for stories in the huts, and find out who lit the lamps above the clouds.",
+        "developers": ["Peak Team"], "publishers": ["Lantern House"], "genres": [{"description": "Action"}, {"description": "Adventure"}, {"description": "Indie"}],
+        "release_date": {"date": "17 Sep, 2024"}, "metacritic": {"score": 88}, "screenshots": shots, "achievements": {"total": 24}}), serde_json::json!({"median_forever": 742}));
+    about::put_picture("https://shared.steamstatic.com/store_item_assets/steam/apps/1234/library_hero.jpg", &scene(1920, 620, 0.4));
+    (0..7).for_each(|i| about::put_picture(&shot(i), &scene(1200, 675, i as f32)));
+    achievements::tests::put(&home.to_string_lossy(), 24);
+    for i in 0..24 {
+        let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([60 + i as u8 * 7, 120, 200 - i as u8 * 6, 255]));
+        about::put_picture(&achievements::icon_url("1234", &format!("{}{i}.jpg", if i == 0 || i == 2 { "c" } else { "g" })), &img);
+    }
+    let shares: Vec<_> = (0..24).map(|i| serde_json::json!({"name": format!("ACH_{i}"), "percent": format!("{}", 80.0 - 3.1 * i as f32)})).collect();
+    std::fs::write(Path::new(&about::dir()).join("1234-shares.json"), serde_json::json!({"achievementpercentages": {"achievements": shares}}).to_string()).unwrap();
+    store::update_entry("shot0", |e| {
+        e.steam = "1234".into();
+        e.beat = 750;
+        e.playtime = 28_000;
+    }).unwrap();
+    store::update_entry("shot2", |e| e.steam = "-".into()).unwrap();
+    let (e, s) = (store::get_entry("shot0").unwrap(), store::settings());
+    let dir = join(&runners::wine_prefix(&e, &s), "drive_c/users/steamuser/AppData/LocalLow/Peak Team/Hollow Peak");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(home.join(".cache/vessel/save-places.yaml"), "\nHollow Peak:\n  files:\n    \"<home>/AppData/LocalLow/Peak Team/Hollow Peak\":\n      tags:\n        - save\n").unwrap();
+    let list = saves::list(false);
+    for (i, auto) in [true, false, true, true, true].into_iter().enumerate() {
+        std::fs::write(join(&dir, "slot1.sav"), vec![7u8; 900_000 + i * 220_000]).unwrap();
+        saves::back_up(&e, &s, &saves::places(&e, &s, list.as_deref()), auto, i == 3, None).unwrap();
+    }
+}
+
 struct Bench<'a> {
     h: Harness<'a>,
     app: Rc<RefCell<VesselApp>>,
@@ -177,8 +218,48 @@ impl Bench<'_> {
         self.wait(120);
     }
 
+    /// a game's page: top and further down, another one Steam doesn't know, a narrow window, a big screenshot
+    fn pages(&mut self, look: &str) {
+        let ctx = self.h.ctx.clone();
+        self.app.borrow_mut().reload();
+        self.app.borrow_mut().open_page(&ctx, "shot0");
+        self.wait(900);
+        self.shot(&format!("{look}-p1-page"));
+        self.h.set_size(vec2(1100.0, 1250.0));
+        self.shot(&format!("{look}-p2-page-tall"));
+        self.h.get_by_label("Screenshot 2").click();
+        self.wait(500);
+        self.h.set_size(vec2(1100.0, 720.0));
+        self.shot(&format!("{look}-p4-big"));
+        assert!(self.app.borrow().page.as_ref().is_some_and(|p| p.big() == Some(1)));
+        self.h.key_press(Key::ArrowLeft);
+        self.h.key_press(Key::ArrowLeft);
+        self.wait(100);
+        assert!(self.app.borrow().page.as_ref().is_some_and(|p| p.big() == Some(6)));
+        self.escape();
+        self.h.set_size(vec2(560.0, 1500.0));
+        self.wait(500);
+        self.shot(&format!("{look}-p3-page-narrow"));
+        self.h.set_size(vec2(1100.0, 720.0));
+        self.h.step();
+        self.app.borrow_mut().open_page(&ctx, "shot3");
+        self.app.borrow_mut().page.as_mut().unwrap().ask_which();
+        self.wait(400);
+        self.shot(&format!("{look}-p7-which"));
+        self.app.borrow_mut().open_page(&ctx, "shot2");
+        self.wait(500);
+        self.shot(&format!("{look}-p5-unknown"));
+        self.app.borrow_mut().open_page(&ctx, "shot5");
+        self.wait(400);
+        self.shot(&format!("{look}-p6-private"));
+        self.escape();
+        assert!(self.app.borrow().page.is_none());
+        self.wait(100);
+    }
+
     /// every screen of the main window, named `<look>-…`
     fn screens(&mut self, look: &str) {
+        self.pages(look);
         self.app.borrow_mut().set("kind", "game");
         self.app.borrow_mut().set("view", "grid");
         self.wait(400);
@@ -275,6 +356,7 @@ fn shots() {
     let wanted = |name: &str| only.is_empty() || only.split(',').any(|o| name.starts_with(o));
     no_monolith(&home);
     let exe = library(&home);
+    page_data(&home);
     store::save_settings(&[("look", "auto".into()), ("round_follow", true.into()), ("roundness", 12.into()), ("theme", "Midnight".into()), ("accent", "".into())]).unwrap();
     let mut b = Bench::new(&out);
     b.wait(600);

@@ -61,7 +61,7 @@ pub const TOOLS: [(&str, &str); 11] = [
     ("forward", words!("Forward")),
     ("up", words!("Up a folder")),
     ("home", words!("Home")),
-    ("reload", words!("Read again")),
+    ("reload", words!("Refresh")),
     ("search", words!("Search")),
     ("newfolder", words!("New folder")),
     ("newtab", words!("New tab")),
@@ -69,7 +69,9 @@ pub const TOOLS: [(&str, &str); 11] = [
     ("view", words!("Icons or a list")),
     ("split", words!("Two folders side by side")),
 ];
-pub const TOOLS_SHOWN: [&str; 6] = ["back", "forward", "up", "search", "view", "split"];
+pub const TOOLS_SHOWN: [&str; 7] = ["back", "forward", "up", "reload", "search", "view", "split"];
+/// what it had before Refresh was shown from the start (8.2.0): buttons kept like this get Refresh once
+const TOOLS_BEFORE: [&str; 6] = ["back", "forward", "up", "search", "view", "split"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -178,11 +180,23 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
-        let s = Settings::read();
+        let j = std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let s = j.as_ref().map_or_else(Settings::default, Settings::from_json);
         if let Ok(mut k) = KNOWN.lock() {
-            *k = Some(s.to_json());
+            *k = Some(s.known_from(j.as_ref()));
         }
         s
+    }
+
+    /// what the file is known to hold. Its buttons are from before Refresh: they count as changed, so the
+    /// next save writes them with their mark, and Refresh turned off later stays off
+    fn known_from(&self, j: Option<&Value>) -> Value {
+        let mut known = self.to_json();
+        if let (Some(o), true) = (known.as_object_mut(), j.is_some_and(|j| j["toolsRefresh"].is_null())) {
+            o.remove("tools");
+            o.remove("toolsRefresh");
+        }
+        known
     }
 
     /// the file read, without counting as what this window knows (the drive watcher reads it again and again)
@@ -221,7 +235,7 @@ impl Settings {
             side_tree: b("sideTree", d.side_tree),
             per_folder: b("perFolder", d.per_folder),
             restore_tabs: b("restoreTabs", d.restore_tabs),
-            tools: j["tools"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or(d.tools),
+            tools: j["tools"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).filter(|v: &Vec<String>| !(j["toolsRefresh"].is_null() && *v == TOOLS_BEFORE)).unwrap_or(d.tools),
             status_size: b("statusSize", d.status_size),
             status_bytes: b("statusBytes", d.status_bytes),
             status_type: b("statusType", d.status_type),
@@ -313,6 +327,7 @@ impl Settings {
             "perFolder": self.per_folder,
             "restoreTabs": self.restore_tabs,
             "tools": self.tools,
+            "toolsRefresh": true,
             "statusSize": self.status_size,
             "statusBytes": self.status_bytes,
             "statusType": self.status_type,
@@ -335,6 +350,25 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Refresh comes once to buttons left as they were, never to ones chosen, and stays off once turned off
+    #[test]
+    fn refresh_comes_once_to_buttons_left_as_they_were() {
+        let has = |s: &Settings| s.tools.iter().any(|t| t == "reload");
+        assert!(has(&Settings::from_json(&json!({}))));
+        let old = json!({ "tools": TOOLS_BEFORE });
+        let mut s = Settings::from_json(&old);
+        assert_eq!(s.tools, TOOLS_SHOWN);
+        // (the next save writes the buttons and their mark together)
+        let known = s.known_from(Some(&old));
+        assert!(known.get("tools").is_none() && known.get("toolsRefresh").is_none() && known.get("view").is_some());
+        s.tools.retain(|t| t != "reload");
+        let kept = s.to_json();
+        assert!(!has(&Settings::from_json(&kept)), "turned off: it came back");
+        assert_eq!(s.known_from(Some(&kept)), kept);
+        let own = json!({ "tools": ["back", "search"] });
+        assert_eq!(Settings::from_json(&own).tools, ["back", "search"]);
+    }
 
     /// the side bar's icon style (#73) and the X (#75): off at first, kept once chosen
     #[test]

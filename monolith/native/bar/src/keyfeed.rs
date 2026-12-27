@@ -62,7 +62,7 @@ pub fn keys(codes: Vec<u32>, tx: Sender<Msg>) -> Feed {
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
     std::thread::spawn(move || while !s.load(Ordering::Relaxed) {
-        if !from_bedrock(&codes, &tx, &s) { from_devices(&codes, &tx, &s); }
+        if !from_bedrock(&codes, false, &tx, &s, None) { from_devices(&codes, &tx, &s); }
         if tx.send(Msg::LetGo).is_err() { return; }
         // (it went away: a moment, then again)
         for _ in 0..8 { if s.load(Ordering::Relaxed) { return; } std::thread::sleep(Duration::from_millis(250)); }
@@ -70,13 +70,79 @@ pub fn keys(codes: Vec<u32>, tx: Sender<Msg>) -> Feed {
     Feed(stop)
 }
 
-/// false: not Bedrock, or one from before it told keys
-fn from_bedrock(codes: &[u32], tx: &Sender<Msg>, stop: &AtomicBool) -> bool {
+/// that a key was pressed, for keyboard sounds (keysounds.rs). Bedrock says only that: a letter, or
+/// the space bar, Enter, Backspace, never which (told here as 57, 28, 14 and 200 to 204). Elsewhere
+/// the keyboard itself, all of its keys but the volume's and the power's
+pub fn typing(tx: Sender<Msg>) -> Feed {
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    std::thread::spawn(move || while !s.load(Ordering::Relaxed) {
+        if !typing_bedrock(&tx, &s) { from_devices(&(1..=127).filter(|c| !(112..=116).contains(c)).collect::<Vec<u32>>(), &tx, &s); }
+        if tx.send(Msg::LetGo).is_err() { return; }
+        for _ in 0..8 { if s.load(Ordering::Relaxed) { return; } std::thread::sleep(Duration::from_millis(250)); }
+    });
+    Feed(stop)
+}
+/// false: not Bedrock, or one from before it told of typing
+fn typing_bedrock(tx: &Sender<Msg>, stop: &AtomicBool) -> bool {
     let Some(mut s) = socket() else { return false };
     let Ok(c) = s.try_clone() else { return false };
     let mut r = BufReader::new(c);
     let mut buf = String::new();
-    if s.write_all(format!("{}\n", serde_json::json!({ "cmd": "watch-keys", "codes": codes })).as_bytes()).is_err() { return false; }
+    if s.write_all(b"{\"cmd\":\"watch-typing\"}\n").is_err() || !answer(&mut r, &mut buf).is_some_and(|v| v["ok"] == "typing") { return false; }
+    SOURCE.store(1, Ordering::Relaxed);
+    let mut n = 0;
+    while !stop.load(Ordering::Relaxed) {
+        match line(&mut r, &mut buf) {
+            Ok(Some(v)) if v["event"] == "typing" => {
+                let down = v["down"] == true;
+                n += down as u32;
+                let code = match v["key"].as_str() { Some("space") => 57, Some("enter") => 28, Some("back") => 14, _ => 200 + n * 3 % 5 };
+                if tx.send(Msg::Key(code, down)).is_err() { return true; }
+            }
+            Ok(_) => {}
+            Err(()) => return true,
+        }
+    }
+    true
+}
+
+/// what's told while one of the bar's small menus is open: Escape, and the mouse's buttons
+pub const ESCAPE: u32 = 1;
+pub const BUTTONS: [u32; 3] = [0x110, 0x111, 0x112];
+/// told until this is dropped, and at once no more then: its line to Bedrock is shut
+pub struct Outside(Arc<AtomicBool>, Arc<std::sync::Mutex<Option<UnixStream>>>);
+impl Drop for Outside {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+        if let Ok(mut s) = self.1.lock() { if let Some(s) = s.take() { let _ = s.shutdown(std::net::Shutdown::Both); } }
+    }
+}
+/// Escape and the mouse's buttons told, wherever they go (Bedrock only): a menu open without the
+/// keyboard, clicks going past it, closes on them. Escape doesn't reach the window meanwhile.
+/// `LetGo`: Bedrock doesn't tell
+pub fn outside(tx: Sender<Msg>) -> Outside {
+    let (stop, sock) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::Mutex::new(None)));
+    let (s, k) = (stop.clone(), sock.clone());
+    std::thread::spawn(move || {
+        let codes = [ESCAPE, BUTTONS[0], BUTTONS[1], BUTTONS[2]];
+        if !from_bedrock(&codes, true, &tx, &s, Some(&k)) && !s.load(Ordering::Relaxed) { let _ = tx.send(Msg::LetGo); }
+    });
+    Outside(stop, sock)
+}
+
+/// false: not Bedrock, or one from before it told keys
+fn from_bedrock(codes: &[u32], take: bool, tx: &Sender<Msg>, stop: &AtomicBool, keep: Option<&std::sync::Mutex<Option<UnixStream>>>) -> bool {
+    let Some(mut s) = socket() else { return false };
+    let Ok(c) = s.try_clone() else { return false };
+    if let Some(k) = keep {
+        let Ok(mut k) = k.lock() else { return false };
+        if stop.load(Ordering::Relaxed) { return true; }
+        *k = s.try_clone().ok();
+    }
+    let mut r = BufReader::new(c);
+    let mut buf = String::new();
+    if s.write_all(format!("{}\n", serde_json::json!({ "cmd": "watch-keys", "codes": codes, "take": take })).as_bytes()).is_err() { return false; }
     if !answer(&mut r, &mut buf).is_some_and(|v| v["ok"].is_array()) { return false; }
     SOURCE.store(1, Ordering::Relaxed);
     while !stop.load(Ordering::Relaxed) {

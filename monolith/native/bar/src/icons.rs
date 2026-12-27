@@ -37,7 +37,7 @@ pub struct Icons {
     style: String,
     found: HashMap<String, Option<Pixmap>>,
     /// the ink the kept pictures were made for (see `retone`)
-    ink: (u8, u8, u8),
+    ink: ((u8, u8, u8), bool),
     /// a theme's folders that are really there, nearest size first, for a size asked (and when
     /// that was worked out). An icon was looked for in every folder a theme names under every
     /// place themes can be: 12 000 looks for one that isn't in any, 60 to 100 ms each time an app
@@ -53,8 +53,25 @@ const ABSENT_SECS: u64 = 30;
 
 // The shell's text colour, for icons that are one flat colour (set as the palette is read).
 static INK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x00ff_ffff);
-pub fn set_ink(r: u8, g: u8, b: u8) { INK.store(((r as u32) << 16) | ((g as u32) << 8) | b as u32, std::sync::atomic::Ordering::Relaxed); }
-fn ink() -> (u8, u8, u8) { let v = INK.load(std::sync::atomic::Ordering::Relaxed); ((v >> 16) as u8, (v >> 8) as u8, v as u8) }
+// Its accent, for them when they're to follow the theme's colours (Settings → Appearance → Dark
+// mode, font & icons → Icon colour)
+static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x00ff_ffff);
+fn packed((r, g, b): (u8, u8, u8)) -> u32 { ((r as u32) << 16) | ((g as u32) << 8) | b as u32 }
+pub fn set_inks(text: (u8, u8, u8), accent: (u8, u8, u8)) {
+    INK.store(packed(text), std::sync::atomic::Ordering::Relaxed);
+    ACCENT.store(packed(accent), std::sync::atomic::Ordering::Relaxed);
+}
+/// the colour one-colour icons are drawn in, and whether it was picked (the accent or a colour of
+/// your own): then every one of them takes it, not only those that couldn't be seen
+pub fn ink_now() -> ((u8, u8, u8), bool) {
+    let un = |v: u32| ((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let text = un(INK.load(std::sync::atomic::Ordering::Relaxed));
+    match crate::settings::current()["icons"]["colour"].as_str() {
+        Some("accent") => (un(ACCENT.load(std::sync::atomic::Ordering::Relaxed)), true),
+        Some(c) if c.starts_with('#') => crate::dock::code(c).map_or((text, false), |c| (c, true)),
+        _ => (text, false),
+    }
+}
 
 /// what an icon that follows the colour scheme (`currentColor`, ColorScheme-Text: YAMIS, Breeze) is told its colour is
 fn style_for(ink: (u8, u8, u8)) -> String {
@@ -66,11 +83,20 @@ fn style_for(ink: (u8, u8, u8)) -> String {
 /// written into its files) can't be seen on a light style's panels, nor a flat black one on a
 /// dark style's: such an icon is drawn in the shell's text colour `ink` (R, G, B) instead, its
 /// shape and soft edges kept. Icons with any colour or shading of their own are left alone.
+/// With a colour `picked` for them, every flat white or black icon is drawn in it.
 /// The picture is premultiplied, blue first. True when it was recoloured.
-pub fn retone(pm: &mut Pixmap, ink: (u8, u8, u8)) -> bool {
+pub fn retone(pm: &mut Pixmap, ink: (u8, u8, u8), picked: bool) -> bool {
+    if picked { return retone_flat(pm, ink, true) || retone_flat(pm, ink, false); }
     let ink_lum = 0.2126 * ink.0 as f32 + 0.7152 * ink.1 as f32 + 0.0722 * ink.2 as f32;
     // (a mid-grey ink goes with either: nothing to do)
     let want_white = if ink_lum < 110.0 { true } else if ink_lum > 150.0 { false } else { return false };
+    retone_flat(pm, ink, want_white)
+}
+/// an icon of one flat white (`want_white`) or black drawn in `ink`; any other left alone
+fn retone_flat(pm: &mut Pixmap, ink: (u8, u8, u8), want_white: bool) -> bool {
+    // (its lightest and darkest solid parts: a white page with grey lines on it isn't one flat
+    // white, and drawn in the ink it was a black blot with the lines gone)
+    let (mut lo, mut hi) = (255i32, 0i32);
     let (mut seen, mut flat) = (0u32, 0u32);
     for q in pm.data().chunks_exact(4) {
         let a = q[3] as u32;
@@ -80,7 +106,9 @@ pub fn retone(pm: &mut Pixmap, ink: (u8, u8, u8)) -> bool {
         let (b, g, r) = (un(q[0]), un(q[1]), un(q[2]));
         let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
         if mx - mn < 22 && (if want_white { mn > 205 } else { mx < 56 }) { flat += 1; }
+        if a > 230 { lo = lo.min(mn); hi = hi.max(mx); }
     }
+    if want_white && hi - lo > 24 { return false; }
     if seen < 12 || (flat as f32) < seen as f32 * 0.99 { return false; }
     for q in pm.data_mut().chunks_exact_mut(4) {
         let a = q[3] as u32;
@@ -118,12 +146,12 @@ impl Icons {
     /// dock's, the taskbar's, notifications'. Every list follows the shell's text colour now, and
     /// follows it when the style changes: see `get`)
     pub fn new(_text_hex: &str) -> Self {
-        let style = style_for(ink());
+        let style = style_for(ink_now().0);
         let theme = current();
         if let Some(k) = KEPT.with(|k| k.borrow_mut().take()) {
             if k.style == style && k.order.first() == Some(&theme) { return k; }
         }
-        let mut me = Icons { themes: HashMap::new(), order: Vec::new(), found: HashMap::new(), ink: ink(), style, dirs: HashMap::new(), there: HashMap::new() };
+        let mut me = Icons { themes: HashMap::new(), order: Vec::new(), found: HashMap::new(), ink: ink_now(), style, dirs: HashMap::new(), there: HashMap::new() };
         // the theme, what it inherits (in order, each once), hicolor last
         let mut queue = vec![current()];
         while let Some(t) = queue.first().cloned() {
@@ -194,14 +222,23 @@ impl Icons {
     /// an icon read again next time it's asked for (a tray app's, changed in place: #409)
     pub fn forget(&mut self, name: &str, px: u32) { self.found.remove(&format!("{name}@{px}")); }
 
-    /// an icon `px` big, its colours swapped for the bar's buffers (B, G, R, A)
+    /// an icon `px` big, its colours swapped for the bar's buffers (B, G, R, A). One you gave an app
+    /// (appicons.rs) in the place of its own, as long as it's there
     pub fn get(&mut self, name: &str, px: u32) -> Option<&Pixmap> {
+        if let Some(n) = name.strip_prefix(crate::appicons::OWN) { return self.of_name(n, px); }
+        if let Some(n) = crate::appicons::named(name) {
+            let n = n.strip_prefix(crate::appicons::OWN).unwrap_or(&n);
+            if self.of_name(n, px).is_some() { return self.of_name(n, px); }
+        }
+        self.of_name(name, px)
+    }
+    fn of_name(&mut self, name: &str, px: u32) -> Option<&Pixmap> {
         // (the style went light or dark: the one-colour icons are made again in the new ink)
-        let ink = ink();
-        if self.ink != ink { self.ink = ink; self.style = style_for(ink); self.found.clear(); }
+        let ink = ink_now();
+        if self.ink != ink { self.ink = ink; self.style = style_for(ink.0); self.found.clear(); }
         let key = format!("{name}@{px}");
         if !self.found.contains_key(&key) {
-            let pm = self.file(name, px).and_then(|f| render(&f, px, &self.style)).map(|mut pm| { retone(&mut pm, ink); pm });
+            let pm = self.file(name, px).and_then(|f| render(&f, px, &self.style)).map(|mut pm| { retone(&mut pm, ink.0, ink.1); pm });
             self.found.insert(key.clone(), pm);
         }
         self.found.get(&key).and_then(|p| p.as_ref())
@@ -240,6 +277,41 @@ fn parse(text: &str) -> Theme {
     if let Some(d) = cur.take() { if listed.contains(&d.path) || std::path::Path::new(&d.path).components().count() >= 2 { dirs.push(d); } }
     for d in &mut dirs { if d.min == 0 { d.min = d.size; } if d.max == 0 { d.max = if d.scalable { 512 } else { d.size }; } }
     Theme { dirs, inherits }
+}
+
+/// an icon's file as `Icons::get` would show it (its own colours, or the shell's ink)
+pub fn shown(path: &std::path::Path, px: u32) -> Option<Pixmap> {
+    let ink = ink_now();
+    let mut pm = render(&path.to_path_buf(), px, &style_for(ink.0))?;
+    retone(&mut pm, ink.0, ink.1);
+    Some(pm)
+}
+
+/// the folders a pack's icons are in, each with its place in the pack ("apps/scalable"), how
+/// manyth pack it's from and how big its icons are (one that scales: 512). `alone`: only this
+/// pack's, not those it leans on nor the apps' own (hicolor)
+pub fn folders(pack: &str, alone: bool) -> Vec<((String, String, usize), u32)> {
+    let mut me = Icons { themes: HashMap::new(), order: Vec::new(), found: HashMap::new(), ink: ink_now(), style: String::new(), dirs: HashMap::new(), there: HashMap::new() };
+    let (mut queue, mut order) = (vec![pack.to_string()], Vec::<String>::new());
+    while !queue.is_empty() {
+        let t = queue.remove(0);
+        if order.contains(&t) || t.contains('/') || t == ".." { continue; }
+        if let Some(th) = me.theme(&t).filter(|_| !alone) { queue.extend(th.inherits.clone()); }
+        order.push(t);
+    }
+    if !alone && !order.iter().any(|t| t == "hicolor") { order.push("hicolor".into()); }
+    let mut out = Vec::new();
+    for (k, t) in order.iter().enumerate() {
+        for b in bases() {
+            for d in me.theme(t).map(|th| th.dirs.as_slice()).unwrap_or_default() {
+                let p = format!("{b}/{t}/{}", d.path);
+                if d.path.split('/').any(|x| x == "..") || !std::path::Path::new(&p).is_dir() { continue; }
+                out.push(((p, d.path.clone(), k), if d.scalable { 512 } else { d.size }));
+            }
+        }
+    }
+    if !alone { for d in crate::launcher::dirs() { let p = format!("{d}/pixmaps"); if std::path::Path::new(&p).is_dir() { out.push(((p, "apps".into(), order.len()), 48)); } } }
+    out
 }
 
 /// a picture file (an icon, a cursor's preview) at `px`, whole, in the buffers' order
@@ -286,23 +358,24 @@ mod tone_test {
     fn white_icons_take_the_ink_on_light_styles() {
         let white = |x: u32, y: u32| { if (8..24).contains(&x) && (8..24).contains(&y) { let a = if x == 8 || x == 23 { 128u8 } else { 255 }; [a, a, a, a] } else { [0, 0, 0, 0] } };
         let mut p = pic(white);
-        assert!(retone(&mut p, (6, 38, 56)));
+        assert!(retone(&mut p, (6, 38, 56), false));
         let q = &p.data()[(16 * 32 + 16) * 4..][..4];
         assert_eq!(q, &[56, 38, 6, 255], "blue first, the ink");
         let e = &p.data()[(16 * 32 + 8) * 4..][..4];
         assert_eq!(e[3], 128, "a soft edge keeps how solid it is");
         assert!(e[0] <= 128 && e[2] < 8);
         let mut p = pic(white);
-        assert!(!retone(&mut p, (230, 230, 240)), "white on a dark style: left alone");
+        assert!(!retone(&mut p, (230, 230, 240), false), "white on a dark style: left alone");
+        assert!(retone(&mut p.clone(), (255, 30, 60), true), "a colour picked for them: this one too");
         let colourful = |x: u32, y: u32| if (8..24).contains(&x) && (8..24).contains(&y) { if x < 16 { [255, 255, 255, 255] } else { [200, 80, 20, 255] } } else { [0, 0, 0, 0] };
         let mut p = pic(colourful);
         let before = p.data().to_vec();
-        assert!(!retone(&mut p, (6, 38, 56)));
+        assert!(!retone(&mut p, (6, 38, 56), false));
         assert_eq!(p.data(), &before[..]);
         // (and a flat black one on a dark style)
         let black = |x: u32, y: u32| if (8..24).contains(&x) && (8..24).contains(&y) { [0, 0, 0, 255] } else { [0, 0, 0, 0] };
         let mut p = pic(black);
-        assert!(retone(&mut p, (230, 230, 240)));
+        assert!(retone(&mut p, (230, 230, 240), false));
         assert_eq!(&p.data()[(16 * 32 + 16) * 4..][..4], &[240, 230, 230, 255]);
     }
 
@@ -314,7 +387,7 @@ mod tone_test {
         let (Some(f), Some(out)) = (std::env::var_os("MONO_ICON"), std::env::var_os("MONO_ICON_OUT")) else { return };
         for (name, ink) in [("light", (3u8, 36u8, 58u8)), ("dark", (229u8, 225u8, 233u8))] {
             let mut p = render(&PathBuf::from(&f), 96, &style_for(ink)).unwrap();
-            let did = retone(&mut p, ink);
+            let did = retone(&mut p, ink, false);
             eprintln!("{name}: recoloured {did}");
             for q in p.data_mut().chunks_exact_mut(4) { q.swap(0, 2); }
             p.save_png(std::path::Path::new(&out).join(format!("{name}.png"))).unwrap();

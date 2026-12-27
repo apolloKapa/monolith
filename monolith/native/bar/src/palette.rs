@@ -31,6 +31,21 @@ pub struct Colors {
 }
 
 impl Colors {
+    /// only the colours are others (not how see-through things are: a slider, followed at once)
+    pub fn other_colours(&self, b: &Colors) -> bool {
+        self.see == b.see && (self.frame != b.frame || self.card != b.card || self.text_hex != b.text_hex || self.accent != b.accent || self.hair != b.hair || self.roles != b.roles)
+    }
+    /// `k` of the way from these to `b`
+    pub fn towards(&self, b: &Colors, k: f32) -> Colors {
+        let l = |a: Color, b: Color| crate::draw::lerp(a, b, k);
+        let text = mix((of(self.text.red()), of(self.text.green()), of(self.text.blue())), (of(b.text.red()), of(b.text.green()), of(b.text.blue())), k);
+        Colors {
+            panel: l(self.panel, b.panel), edge: l(self.edge, b.edge), soft: l(self.soft, b.soft), softer: l(self.softer, b.softer), text: l(self.text, b.text), dim: l(self.dim, b.dim),
+            faint: l(self.faint, b.faint), accent: l(self.accent, b.accent), ink: l(self.ink, b.ink), hair: l(self.hair, b.hair), text_hex: format!("#{:02x}{:02x}{:02x}", text.0, text.1, text.2),
+            frame: mix(self.frame, b.frame, k), card: mix(self.card, b.card, k), see: b.see,
+            roles: b.roles.iter().map(|(n, c)| (n.clone(), self.roles.get(n).map_or(*c, |a| mix(*a, *c, k)))).collect(),
+        }
+    }
     /// the bars' and island's fill at the panel opacity
     pub fn frame(&self) -> Color { c(self.frame.0, self.frame.1, self.frame.2, (self.see * 255.0).round() as u8) }
     /// the hub's and popups' card at the panel opacity
@@ -72,6 +87,24 @@ fn reddened((r, g, b): (u8, u8, u8)) -> (u8, u8, u8) {
 
 #[cfg(test)]
 mod danger_tests {
+    /// colours on their way: from the old ones, through the middle, to exactly the new ones
+    #[test]
+    fn colours_go_from_the_old_to_the_new() {
+        let (mut a, mut b) = (super::load(), super::load());
+        assert!(!a.other_colours(&b));
+        (a.frame, b.frame) = ((0, 0, 0), (200, 100, 50));
+        (a.text, a.text_hex) = (super::c(0, 0, 0, 255), "#000000".into());
+        (b.text, b.text_hex) = (super::c(200, 200, 200, 255), "#c8c8c8".into());
+        b.roles.insert("only_here".into(), (1, 2, 3));
+        assert!(a.other_colours(&b));
+        let m = a.towards(&b, 0.5);
+        assert_eq!((m.frame, m.text_hex.as_str(), m.roles["only_here"]), ((100, 50, 25), "#646464", (1, 2, 3)));
+        assert!(!a.towards(&b, 1.0).other_colours(&b) && a.towards(&b, 0.0).frame == a.frame);
+        // (how see-through the panels are isn't a colour on its way: a slider)
+        b.see = a.see * 0.5;
+        assert!(!a.other_colours(&b));
+    }
+
     #[test]
     fn a_grey_error_colour_is_made_red_and_a_red_one_is_kept() {
         let (r, g, b) = super::reddened((160, 160, 160));
@@ -87,6 +120,7 @@ fn hex(s: &str) -> Option<(u8, u8, u8)> {
     Some((u8::from_str_radix(&s[0..2], 16).ok()?, u8::from_str_radix(&s[2..4], 16).ok()?, u8::from_str_radix(&s[4..6], 16).ok()?))
 }
 
+fn of(v: f32) -> u8 { (v * 255.0).round() as u8 }
 fn mix(a: (u8, u8, u8), b: (u8, u8, u8), k: f32) -> (u8, u8, u8) {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k).round() as u8;
     (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
@@ -123,7 +157,7 @@ pub fn load() -> Colors {
     let var = if more { on } else { var };
     let _ = light;
     // (one-colour icons are drawn in the text's colour: icons.rs retone)
-    crate::icons::set_ink(on.0, on.1, on.2);
+    crate::icons::set_inks(on, primary);
     Colors {
         panel: rgba(surface, (see * 255.0).round() as u8),
         edge: rgba(on, 26),

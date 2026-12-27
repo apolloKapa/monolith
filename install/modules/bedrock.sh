@@ -235,6 +235,8 @@ bedrock_install() {
     fi
     # (Monolith's keys for it, from its keymap: made again at each login too, by `monolith start --login`)
     python3 "$root/install/modules/bedrock_keys.py" >/dev/null 2>&1 || true
+    # (screen sharing's files too, there before the first login)
+    [ -x "$HOME/.local/bin/monolith" ] && "$HOME/.local/bin/monolith" rock-portals >/dev/null 2>&1 || true
     # (no session_dbus_hint here: start-bedrock makes the D-Bus session itself where there's none)
     return $rc
 }

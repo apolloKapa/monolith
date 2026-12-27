@@ -1,0 +1,76 @@
+#!/bin/sh
+# What the login screen is drawn on when it runs on Wayland (SDDM's CompositorCommand): weston, or
+# KWin. SDDM starts it once and never again: a weston without its kiosk part (Gentoo's, unless asked
+# for), or one that ended because the desktop just logged out of hadn't let go of the screen yet,
+# left a black screen with a blinking _ after a log out. So: only what can work here is started, once
+# more when it ends at once, and the next one after that. The login window is let in when it stands.
+run="${XDG_RUNTIME_DIR:?}"
+say() { echo "monolith login screen: $*" >&2; }
+prog() {
+    for d in /usr/local/bin /usr/bin /bin; do [ -x "$d/$1" ] && { echo "$d/$1"; return 0; }; done
+    return 1
+}
+kiosk() {
+    for d in /usr/lib64 /usr/lib /usr/lib/*-linux-gnu* /usr/local/lib64 /usr/local/lib; do
+        [ -e "$d/weston/kiosk-shell.so" ] && return 0
+    done
+    return 1
+}
+# (its session bus's language service: systemd's, elsewhere KWin only waits for it)
+kwin_args="--no-global-shortcuts --no-lockscreen"
+[ -d /run/systemd/system ] && kwin_args="$kwin_args --locale1"
+
+pid=""; let_in=""; told=""
+end() { told=1; [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null; }
+trap end TERM INT HUP
+
+# one of them, in a folder of its own: SDDM looks for the socket in $run, and sends the login window
+# to it as soon as it's there, whether or not what made it is about to end
+try() {
+    own="$run/monolith-login"
+    rm -rf "$own"; mkdir -m 700 "$own" || return 1
+    say "$*"
+    # (its input stays the console: a command sent behind gets /dev/null otherwise)
+    exec 4<&0
+    XDG_RUNTIME_DIR="$own" "$@" <&4 4<&- &
+    pid=$!
+    exec 4<&-
+    n=0; name=""; up=0
+    while kill -0 "$pid" 2>/dev/null && [ $n -lt 120 ] && [ -z "$told" ]; do
+        if [ -z "$name" ]; then
+            for s in "$own"/wayland-?; do [ -S "$s" ] && name="${s##*/}"; done
+        else
+            up=$((up + 1))
+        fi
+        if [ $up -ge 4 ]; then
+            rm -f "$run/$name"; ln -s "$own/$name" "$run/$name" && let_in="$run/$name"
+            break
+        fi
+        sleep 0.1; n=$((n + 1))
+    done
+    [ -n "$let_in" ] || [ -n "$told" ] || kill -TERM "$pid" 2>/dev/null
+    wait "$pid"; code=$?
+    # (a signal ends the wait before it has ended: waited for again)
+    while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
+    pid=""
+    [ -n "$let_in" ] && rm -f "$let_in"
+    rm -rf "$own"
+    [ -n "$let_in" ] || [ -n "$told" ]
+}
+# (it stood, and has ended: SDDM is told, 0 only when it asked for that. After a 0 of its own it
+# would wait on a screen that's gone)
+over() { [ -n "$told" ] && exit 0; [ "$code" = 0 ] && exit 1; exit "$code"; }
+
+weston="$(prog weston)"; kwin="$(prog kwin_wayland)"
+for turn in 1 2 3; do
+    if [ -n "$weston" ] && kiosk; then try "$weston" --shell=kiosk && over; fi
+    if [ -n "$kwin" ]; then try "$kwin" $kwin_args && over; fi
+    # (weston's ordinary desktop, its panel hidden: the login window still fills the screen)
+    if [ -n "$weston" ]; then
+        printf '[shell]\npanel-position=none\nlocking=false\n' > "$run/monolith-login.ini"
+        try "$weston" --config="$run/monolith-login.ini" && over
+    fi
+    say "none of them stayed up (try $turn)"
+    sleep 1
+done
+exit 1

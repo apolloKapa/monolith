@@ -21,7 +21,32 @@ pub enum Hit { Shuffle, Prev, Play, Next, Repeat, Seek, Volume, Page, Art }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lay { pub pad: f32, pub seek: (f32, f32, f32), pub ctl: f32, pub vol: (f32, f32, f32), pub h: f32 }
 
-pub fn lay() -> Lay { lay_with(crate::draw::pad_in(R, W as f32, 300.0, 16.0).min(30.0)) }
+pub fn lay() -> Lay { lay_for(look(), crate::draw::pad_in(R, W as f32, 300.0, 16.0).min(30.0)) }
+
+/// the look it opens in: the one the bar's Now playing has (Bar → Now playing → Look)
+pub fn look() -> &'static str {
+    match crate::settings::get("bar.media.look").as_str() { Some("segments") => "segments", Some("record") => "record", _ => "classic" }
+}
+/// the Record look: how far the disc comes out of the sleeve, and how far the text is from it
+const DISC_OUT: f32 = 50.0;
+/// the Segments look: between its pieces, and the seek, buttons and volume pieces' heights
+const SEG_GAP: f32 = 3.0;
+const SEG_ROWS: [f32; 3] = [38.0, 48.0, 38.0];
+
+/// where its parts are in a look (`pad`: today's margin, by Roundness). Segments: the same height,
+/// its margin 4 less, the pieces under each other; `pad` in what it gives is that margin
+fn lay_for(look: &str, pad: f32) -> Lay {
+    let classic = lay_with(pad);
+    if look != "segments" { return classic; }
+    let (w, m) = (W as f32, (pad - 4.0).max(8.0));
+    let rows: f32 = SEG_ROWS.iter().sum::<f32>() + 3.0 * SEG_GAP;
+    let y1 = classic.h - m - rows + SEG_GAP;
+    let y2 = y1 + SEG_ROWS[0] + SEG_GAP;
+    let y3 = y2 + SEG_ROWS[1] + SEG_GAP;
+    Lay { pad: m, seek: (m + 58.0, y1 + SEG_ROWS[0] / 2.0, w - 2.0 * m - 58.0 - 58.0), ctl: y2 + SEG_ROWS[1] / 2.0, vol: (m + 42.0, y3 + SEG_ROWS[2] / 2.0, w - 2.0 * m - 42.0 - 58.0), h: classic.h }
+}
+/// the Segments look's song piece: its top and its height (the rest of the card over the rows)
+fn seg_song(l: &Lay) -> (f32, f32) { (l.pad, l.seek.1 - SEG_ROWS[0] / 2.0 - SEG_GAP - l.pad) }
 
 fn lay_with(pad: f32) -> Lay {
     let w = W as f32;
@@ -88,12 +113,21 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
     let l = lay();
     let pad = l.pad;
     let m = &v.d.m;
+    let look = look();
+    if look == "segments" { return segments(p, &mut pm, wf, s, v, &l); }
+    // (Record: the cover a sleeve, the disc out of its right side while the song plays)
+    let rec = look == "record";
+    let cover_r = if rec { 6.0 } else { 14.0 };
+    if rec {
+        let k = crate::songline::out(crate::songline::Of::Dock);
+        if k > 0.01 { crate::island::record_disc(&mut pm, (pad + COVER + DISC_OUT * k - 49.0) * s, (pad + COVER / 2.0) * s, 49.0 * s, crate::songline::spun(crate::songline::Of::Dock), alpha(text, 0.22), accent, Some((pad + COVER - 4.0) * s)); }
+    }
     // the cover
-    Painter::pill(&mut pm, pad * s, pad * s, COVER * s, COVER * s, 14.0 * s, highest);
+    Painter::pill(&mut pm, pad * s, pad * s, COVER * s, COVER * s, cover_r * s, highest);
     match v.art {
         Some(a) => {
             let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-            if let Some(mk) = &mut mask { crate::draw::pill_mask(mk, pad * s, pad * s, COVER * s, COVER * s, 14.0 * s); }
+            if let Some(mk) = &mut mask { crate::draw::pill_mask(mk, pad * s, pad * s, COVER * s, COVER * s, cover_r * s); }
             let k = COVER * s / a.width().min(a.height()).max(1) as f32;
             let (ox, oy) = (pad * s - (a.width() as f32 * k - COVER * s) / 2.0, pad * s - (a.height() as f32 * k - COVER * s) / 2.0);
             pm.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, ox, oy), mask.as_ref());
@@ -102,7 +136,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
     }
     hits.push((pad, pad, COVER, COVER, Hit::Art));
     // the title, the artist, the album (cut to fit), and the Media page under them
-    let tx = pad + COVER + 14.0;
+    let tx = pad + COVER + 14.0 + if rec { DISC_OUT } else { 0.0 };
     let room = wf - tx - pad;
     // (the title on two lines before it's cut; the artist and album under it)
     let title = if m.title.is_empty() { crate::i18n::tr("Nothing playing").to_string() } else { m.title.clone() };
@@ -131,7 +165,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
     // the seek line (wavy with Wavy lines on), the times under its ends
     let (sx, smid, sw) = l.seek;
     let frac = v.seek.unwrap_or(if m.len > 0.0 { (v.pos / m.len).clamp(0.0, 1.0) as f32 } else { 0.0 });
-    crate::songline::slider(&mut pm, crate::songline::Of::Dock, sx, smid, sw, frac, s, accent, highest, if v.seek.is_some() { 1.25 } else if v.hover == Some(Hit::Seek) { 1.15 } else { 1.0 });
+    let grow = if v.seek.is_some() { 1.25 } else if v.hover == Some(Hit::Seek) { 1.15 } else { 1.0 };
+    // (Record: the thin line with its knob, a wave with Wavy lines on)
+    if rec { crate::songline::thin(&mut pm, crate::songline::Of::Dock, sx, smid, sw, frac, 3.0, 3.0, 18.0, 6.0 * grow, s, accent, highest); }
+    else { crate::songline::slider(&mut pm, crate::songline::Of::Dock, sx, smid, sw, frac, s, accent, highest, grow); }
     if m.len > 0.0 {
         hits.push((sx, smid - 12.0, sw, 24.0, Hit::Seek));
         let at = m.len * frac as f64;
@@ -161,7 +198,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
                 if usable { hits.push((bx, mid - d / 2.0, d, d, hit)); }
             }
             Hit::Play => {
-                Painter::pill(&mut pm, (c0 - d / 2.0) * s, (mid - d / 2.0) * s, d * s, d * s, d / 2.0 * s, accent);
+                // (Record: a rounded square while it plays, round when it doesn't)
+                let r = if rec && m.playing { 17.0 } else { d / 2.0 };
+                Painter::pill(&mut pm, (c0 - d / 2.0) * s, (mid - d / 2.0) * s, d * s, d * s, r * s, accent);
                 crate::cc::glyph_f(p, &mut pm, ic, c0, mid, 28.0, on_accent, s, true);
                 hits.push((bx, mid - d / 2.0, d, d, hit));
             }
@@ -190,9 +229,144 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
     hits
 }
 
+/// the Segments look: the song, the seek line, the buttons and the volume a piece each, a hair
+/// apart; round where they meet the card's corners, nearly square where they meet each other
+fn segments(p: &mut Painter, pm: &mut PixmapMut, wf: f32, s: f32, v: &View, l: &Lay) -> Vec<(f32, f32, f32, f32, Hit)> {
+    use crate::wsegs::seg;
+    let mut hits = Vec::new();
+    let c = &p.colors;
+    let (text, sub, accent) = (c.text, c.dim, c.accent);
+    let on_accent = c.m("on_primary", (0, 0, 0), 1.0);
+    let on_box = c.m("primary_container", (68, 68, 68), 1.0);
+    let m = &v.d.m;
+    let pad = l.pad;
+    // (a piece's own shade on the card: the ink, faint; it follows the card, solid or see-through)
+    let tile = |lit: bool| alpha(text, if lit { 0.13 } else { 0.07 });
+    let (ro, ri) = { let (o, i) = crate::wsegs::corners(crate::draw::drawn_corner(R, W as f32, l.h) * s, pad * s, s); if crate::draw::look().square { (0.0, 0.0) } else { (o.max(8.0 * s), i) } };
+    let inner = wf - 2.0 * pad;
+    // the song: its cover, the title, the artist and the album, the Media page under them
+    let (sy, sh) = seg_song(l);
+    seg(pm, pad * s, sy * s, inner * s, sh * s, [ro, ro, ri, ri], tile(false));
+    let cover = (sh - 16.0).min(96.0);
+    let (cx, cy) = (pad + 8.0, sy + (sh - cover) / 2.0);
+    let cr = if crate::draw::look().square { 0.0 } else { 10.0 };
+    crate::draw::exact(|| Painter::pill_plain(pm, cx * s, cy * s, cover * s, cover * s, cr * s, alpha(text, 0.1)));
+    match v.art {
+        Some(a) => {
+            let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
+            if let Some(mk) = &mut mask { crate::faces::round_mask(mk, cx * s, cy * s, cover * s, cover * s, cr * s); }
+            let k = cover * s / a.width().min(a.height()).max(1) as f32;
+            let (ox, oy) = (cx * s - (a.width() as f32 * k - cover * s) / 2.0, cy * s - (a.height() as f32 * k - cover * s) / 2.0);
+            pm.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, ox, oy), mask.as_ref());
+        }
+        None => crate::cc::glyph_f(p, pm, "music_note", cx + cover / 2.0, cy + cover / 2.0, 40.0, sub, s, true),
+    }
+    hits.push((cx, cy, cover, cover, Hit::Art));
+    let tx = cx + cover + 14.0;
+    let room = pad + inner - 10.0 - tx;
+    let title = if m.title.is_empty() { crate::i18n::tr("Nothing playing").to_string() } else { m.title.clone() };
+    let (l1, l2) = wrap2(&title, room * s, |t| p.width_k(t, 15.0 * s, 5));
+    let l1 = p.fit(&l1, 15.0 * s, 5, room * s);
+    p.text_k(pm, &l1, tx * s, (cy + 10.0) * s, 15.0 * s, text, 5);
+    let down = match l2 {
+        Some(l2) => { let l2 = p.fit(&l2, 15.0 * s, 5, room * s); p.text_k(pm, &l2, tx * s, (cy + 28.0) * s, 15.0 * s, text, 5); 16.0 }
+        None => 0.0,
+    };
+    for (line, at, px) in [(&m.artist, 30.0 + down, 13.0), (&m.album, 48.0 + down * 0.6, 12.0)] {
+        if line.is_empty() || cy + at + 8.0 > cy + cover - 30.0 { continue; }
+        let t = p.fit(line, px * s, 0, room * s);
+        p.text_k(pm, &t, tx * s, (cy + at) * s, px * s, sub, 0);
+    }
+    {
+        let label = crate::i18n::tr("Media page");
+        let lw = (p.width_k(label, 12.0 * s, 0) / s + 40.0).min(room);
+        let (x0, y0) = (tx, cy + cover - 26.0);
+        crate::draw::exact(|| Painter::pill_plain(pm, x0 * s, y0 * s, lw * s, 26.0 * s, if crate::draw::look().square { 0.0 } else { 13.0 * s }, alpha(text, if v.hover == Some(Hit::Page) { 0.18 } else { 0.1 })));
+        crate::cc::glyph_f(p, pm, "equalizer", x0 + 16.0, y0 + 13.0, 15.0, text, s, false);
+        let lt = p.fit(label, 12.0 * s, 0, (lw - 36.0) * s);
+        p.text_k(pm, &lt, (x0 + 28.0) * s, (y0 + 13.0) * s, 12.0 * s, text, 0);
+        hits.push((x0, y0, lw, 26.0, Hit::Page));
+    }
+    // the seek line, its times at its ends, in one row
+    let (sx, smid, sw) = l.seek;
+    seg(pm, pad * s, (smid - SEG_ROWS[0] / 2.0) * s, inner * s, SEG_ROWS[0] * s, [ri; 4], tile(false));
+    let frac = v.seek.unwrap_or(if m.len > 0.0 { (v.pos / m.len).clamp(0.0, 1.0) as f32 } else { 0.0 });
+    let grow = if v.seek.is_some() { 1.25 } else if v.hover == Some(Hit::Seek) { 1.15 } else { 1.0 };
+    crate::songline::thin(pm, crate::songline::Of::Dock, sx, smid, sw, frac, 3.0, 3.0, 18.0, 6.0 * grow, s, accent, alpha(text, 0.2));
+    if m.len > 0.0 {
+        hits.push((sx, smid - 12.0, sw, 24.0, Hit::Seek));
+        let at = m.len * frac as f64;
+        let lt = crate::mediapage::fmt(at);
+        let rt = format!("-{}", crate::mediapage::fmt(m.len - at));
+        p.text_k(pm, &lt, (pad + 12.0) * s, smid * s, 11.0 * s, sub, 0);
+        let rw = p.width_k(&rt, 11.0 * s, 0) / s;
+        p.text_k(pm, &rt, (pad + inner - 12.0 - rw) * s, smid * s, 11.0 * s, sub, 0);
+    }
+    // shuffle, back, play or pause (half as wide again), next, repeat
+    let row = [("shuffle", 1.0, Hit::Shuffle), ("skip_previous", 1.0, Hit::Prev), (if m.playing { "pause" } else { "play_arrow" }, 1.5, Hit::Play), ("skip_next", 1.0, Hit::Next),
+        (if v.d.looping == "Track" { "repeat_one" } else { "repeat" }, 1.0, Hit::Repeat)];
+    let unit = (inner - 4.0 * SEG_GAP) / 5.5;
+    let (mid, bh) = (l.ctl, SEG_ROWS[1]);
+    let mut bx = pad;
+    for (ic, part, hit) in row {
+        let bw = unit * part;
+        let lit = v.hover == Some(hit);
+        let (on, usable) = match hit {
+            Hit::Shuffle => (v.d.shuffle == Some(true), v.d.shuffle.is_some()),
+            Hit::Repeat => (!v.d.looping.is_empty() && v.d.looping != "None", !v.d.looping.is_empty()),
+            _ => (false, true),
+        };
+        let fill = if hit == Hit::Play { if lit { crate::draw::lerp(accent, on_accent, 0.12) } else { accent } } else if on { on_box } else { tile(lit && usable) };
+        seg(pm, bx * s, (mid - bh / 2.0) * s, bw * s, bh * s, [ri; 4], fill);
+        let ink = if hit == Hit::Play { on_accent } else if on { accent } else if usable { text } else { alpha(sub, 0.4) };
+        crate::cc::glyph_f(p, pm, ic, bx + bw / 2.0, mid, if hit == Hit::Play { 26.0 } else { 21.0 }, ink, s, hit == Hit::Play || matches!(hit, Hit::Prev | Hit::Next));
+        if on { Painter::pill_plain(pm, (bx + bw / 2.0 - 2.0) * s, (mid + bh / 2.0 - 9.0) * s, 4.0 * s, 4.0 * s, 2.0 * s, accent); }
+        if usable { hits.push((bx, mid - bh / 2.0, bw, bh, hit)); }
+        bx += bw + SEG_GAP;
+    }
+    // the player's own volume
+    let (vx, vmid, vw) = l.vol;
+    seg(pm, pad * s, (vmid - SEG_ROWS[2] / 2.0) * s, inner * s, SEG_ROWS[2] * s, [ri, ri, ro, ro], tile(false));
+    let vol = v.vol.or(v.d.vol);
+    crate::cc::glyph_f(p, pm, if vol == Some(0.0) { "volume_off" } else { "volume_up" }, pad + 21.0, vmid, 18.0, if vol.is_some() { sub } else { alpha(sub, 0.4) }, s, false);
+    match vol {
+        Some(f) => {
+            crate::mediapage::line_slider(pm, vx, vmid, vw, f, s, accent, alpha(text, 0.2), if v.vol.is_some() { 1.25 } else if v.hover == Some(Hit::Volume) { 1.15 } else { 1.0 });
+            let t = format!("{} %", (f * 100.0).round());
+            let tw = p.width_k(&t, 11.0 * s, 0) / s;
+            p.text_k(pm, &t, (pad + inner - 12.0 - tw) * s, vmid * s, 11.0 * s, sub, 0);
+            hits.push((vx, vmid - 12.0, vw, 24.0, Hit::Volume));
+        }
+        None => Painter::pill_plain(pm, vx * s, (vmid - 2.0) * s, vw * s, 4.0 * s, 2.0 * s, alpha(text, 0.12)),
+    }
+    hits
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // (Bar → Now playing → Look: the card keeps its height in every look, and everything is inside it)
+    #[test]
+    fn every_look_fits_the_same_card() {
+        for pad in [16.0, 22.0, 30.0] {
+            let classic = lay_with(pad);
+            assert_eq!(lay_for("record", pad), classic, "Record: everything where it is");
+            let l = lay_for("segments", pad);
+            assert_eq!(l.h, classic.h, "one height");
+            let (sy, sh) = seg_song(&l);
+            assert!(sy == l.pad && sh >= 100.0, "room for the cover: {sh}");
+            // (the pieces under each other, a hair apart, the last one a margin from the foot)
+            assert!((l.seek.1 - SEG_ROWS[0] / 2.0 - (sy + sh) - SEG_GAP).abs() < 0.01);
+            assert!((l.ctl - SEG_ROWS[1] / 2.0 - (l.seek.1 + SEG_ROWS[0] / 2.0) - SEG_GAP).abs() < 0.01);
+            assert!((l.vol.1 + SEG_ROWS[2] / 2.0 - (l.h - l.pad)).abs() < 0.01);
+            // (the lines inside their pieces, with room for the times and the per cent)
+            assert!(l.seek.0 > l.pad + 40.0 && l.seek.0 + l.seek.2 < W as f32 - l.pad - 40.0);
+            assert!(l.vol.0 > l.pad + 30.0 && l.vol.0 + l.vol.2 < W as f32 - l.pad - 40.0);
+        }
+        // (Record: the text still has room beside the disc)
+        assert!(W as f32 - (16.0 + COVER + DISC_OUT + 14.0) - 16.0 >= 130.0);
+    }
 
     // (#62: one height whatever plays, everything inside it, the lines the card's width)
     #[test]

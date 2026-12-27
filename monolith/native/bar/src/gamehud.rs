@@ -173,6 +173,9 @@ pub fn hud_size(p: &mut Painter, h: &Hud, ls: &[Line]) -> (u32, u32) {
     ((l.w.ceil() as u32).max(48), (l.h.ceil() as u32).max(28))
 }
 
+/// a key's word as it's drawn: only the names of keys are translated (Home was "home folder")
+fn cap(l: &str) -> String { if matches!(l, "Home" | "End") { crate::i18n::theirs(l) } else { l.to_string() } }
+
 /// words over a game: with little or nothing behind them, a dark edge keeps them readable on white
 fn say(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, y: f32, px: f32, c: Color, k: u8, bare: bool) {
     if bare {
@@ -371,6 +374,16 @@ pub fn with_key(mut l: Vec<Key>, code: u32, label: &str) -> Vec<Key> {
     l.push(Key { code, label: label.chars().take(12).collect(), x, y, w: if label.chars().count() > 5 { 1.5 } else { 1.0 } });
     l
 }
+/// one of them another key, in its place and as wide. That key is there already: the two change places
+pub fn rebind(mut l: Vec<Key>, from: u32, code: u32, label: &str) -> Vec<Key> {
+    if from == code { return l; }
+    let Some(i) = l.iter().position(|k| k.code == from) else { return l };
+    let (was, words) = (l[i].code, l[i].label.clone());
+    if let Some(o) = l.iter_mut().find(|k| k.code == code) { o.code = was; o.label = words; }
+    l[i].code = code;
+    l[i].label = label.chars().take(12).collect();
+    l
+}
 /// moved so the first is at the top left
 pub fn tidied(mut l: Vec<Key>) -> Vec<Key> {
     let (x, y) = l.iter().fold((f32::MAX, f32::MAX), |a, k| (a.0.min(k.x), a.1.min(k.y)));
@@ -381,13 +394,28 @@ pub fn tidied(mut l: Vec<Key>) -> Vec<Key> {
 /// the numbers under them
 pub const NUMBERS: &[(&str, &str)] = &[("kps", "KPS"), ("max", "Most KPS"), ("avg", "Average KPS"), ("total", "Presses"), ("bpm", "BPM")];
 
+/// the marks that rise from a key: how fast (pixels a second), how high they go and how wide they
+/// are (of the key's), all at size 1, their colour ("keys": the keys' own), how strong, whether they
+/// fade on the way up, and round ends
 #[derive(Clone, PartialEq, Debug)]
-pub struct Pad { pub keys: Vec<Key>, pub numbers: Vec<String>, pub under: String, pub trail: bool, pub look: Look }
+pub struct Trail { pub speed: f32, pub high: f32, pub wide: f32, pub colour: String, pub strong: f32, pub fades: bool, pub round: bool }
+impl Trail {
+    fn of(g: &Value) -> Trail {
+        let n = |k: &str, d: f32, lo: f32, hi: f32| g[k].as_f64().map_or(d, |x| x as f32).clamp(lo, hi);
+        Trail { speed: n("trailSpeed", 125.0, 25.0, 2000.0), high: n("trailHeight", 150.0, 40.0, 800.0), wide: n("trailWidth", 0.76, 0.05, 1.0), colour: g["trailColour"].as_str().unwrap_or("keys").to_string(),
+            strong: n("trailStrong", 0.75, 0.05, 1.0), fades: g["trailFades"].as_bool() != Some(false), round: g["trailRound"].as_bool() == Some(true) }
+    }
+    /// how long a mark is on its way up
+    pub fn takes(&self) -> Duration { Duration::from_secs_f32(self.high / self.speed) }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Pad { pub keys: Vec<Key>, pub numbers: Vec<String>, pub under: String, pub trail: Option<Trail>, pub fades: bool, pub look: Look }
 impl Pad {
     pub fn of(v: &Value) -> Pad {
         let g = &v["gaming"]["pad"];
         let numbers = match g["numbers"].as_array() { Some(l) => NUMBERS.iter().map(|n| n.0).filter(|n| l.iter().any(|x| x.as_str() == Some(n))).map(String::from).collect(), None => ["kps", "max", "total"].iter().map(|x| x.to_string()).collect() };
-        Pad { keys: keys(v), numbers, under: g["under"].as_str().unwrap_or("count").to_string(), trail: g["trail"].as_bool() == Some(true), look: look(g, 0.85) }
+        Pad { keys: keys(v), numbers, under: g["under"].as_str().unwrap_or("count").to_string(), trail: (g["trail"].as_bool() == Some(true)).then(|| Trail::of(g)), fades: g["fade"].as_bool() != Some(false), look: look(g, 0.85) }
     }
 }
 
@@ -396,14 +424,14 @@ impl Pad {
 #[derive(Clone, Default, Debug)]
 pub struct One { pub count: u64, pub down: bool, since: Option<Instant>, last: VecDeque<Instant>, trail: VecDeque<(Instant, Option<Instant>)> }
 
-/// how long a mark is on its way up
-const TRAIL: Duration = Duration::from_millis(1200);
 const FADE: f32 = 0.12;
 const SECOND: Duration = Duration::from_secs(1);
 
 /// what's been counted since the start (or Reset)
 #[derive(Clone, Default, Debug)]
-pub struct Counts { last: VecDeque<Instant>, pub max: usize, pub total: u64, played: Duration, before: Option<Instant>, pub ones: HashMap<u32, One> }
+pub struct Counts { last: VecDeque<Instant>, pub max: usize, pub total: u64, played: Duration, before: Option<Instant>, pub ones: HashMap<u32, One>,
+    /// a key goes dark the moment it's let go (Keys fade out when you let go: off)
+    pub sharp: bool }
 impl Counts {
     /// a key down or up. False: nothing new (a second keyboard's, a repeat)
     pub fn key(&mut self, code: u32, down: bool, now: Instant) -> bool {
@@ -415,7 +443,7 @@ impl Counts {
         o.count += 1;
         o.last.push_back(now);
         o.trail.push_back((now, None));
-        while o.trail.len() > 64 { o.trail.pop_front(); }
+        while o.trail.len() > 256 { o.trail.pop_front(); }
         self.total += 1;
         // (the average: over the time played, a pause over two seconds isn't)
         if let Some(b) = self.before { let d = now.duration_since(b); if d < 2 * SECOND { self.played += d; } }
@@ -439,14 +467,14 @@ impl Counts {
     pub fn let_go(&mut self, now: Instant) { let l: Vec<u32> = self.ones.iter().filter(|o| o.1.down).map(|o| *o.0).collect(); for c in l { self.key(c, false, now); } }
     /// how lit a key is, 0 to 1
     fn lit(&self, code: u32, now: Instant) -> f32 {
-        match self.ones.get(&code) { None => 0.0, Some(o) if o.down => 1.0, Some(o) => o.since.map_or(0.0, |t| (1.0 - now.duration_since(t).as_secs_f32() / FADE).max(0.0)) }
+        match self.ones.get(&code) { None => 0.0, Some(o) if o.down => 1.0, _ if self.sharp => 0.0, Some(o) => o.since.map_or(0.0, |t| (1.0 - now.duration_since(t).as_secs_f32() / FADE).max(0.0)) }
     }
-    /// something on it moves by itself now: a key fading, marks going up
-    pub fn moving(&mut self, trail: bool, now: Instant) -> bool {
+    /// something on it moves by itself now: a key fading, marks going up (`trail`: how long one is on its way)
+    pub fn moving(&mut self, trail: Option<Duration>, now: Instant) -> bool {
         let mut any = false;
         for o in self.ones.values_mut() {
-            while o.trail.front().is_some_and(|t| t.1.is_some_and(|e| now.duration_since(e) > TRAIL)) { o.trail.pop_front(); }
-            any |= !o.down && o.since.is_some_and(|t| now.duration_since(t).as_secs_f32() < FADE) || trail && !o.trail.is_empty();
+            while o.trail.front().is_some_and(|t| t.1.is_some_and(|e| now.duration_since(e) > trail.unwrap_or(Duration::from_millis(1200)))) { o.trail.pop_front(); }
+            any |= !self.sharp && !o.down && o.since.is_some_and(|t| now.duration_since(t).as_secs_f32() < FADE) || trail.is_some() && !o.trail.is_empty();
         }
         any
     }
@@ -454,10 +482,9 @@ impl Counts {
     pub fn counting(&mut self, now: Instant) -> bool { self.kps(now) > 0 }
 }
 
-/// a key's side, the space between them, how high the marks go
+/// a key's side, the space between them
 const KEY: f32 = 52.0;
 const GAP: f32 = 6.0;
-const RISE: f32 = 150.0;
 const NUM_H: f32 = 46.0;
 
 fn number(id: &str, c: &mut Counts, now: Instant) -> (String, &'static str) {
@@ -471,7 +498,7 @@ fn number(id: &str, c: &mut Counts, now: Instant) -> (String, &'static str) {
 fn pad_boxes(d: &Pad) -> (f32, f32, f32, f32, f32) {
     let (gw, gh) = d.keys.iter().fold((0.0f32, 0.0f32), |a, k| (a.0.max((k.x + k.w) * (KEY + GAP) - GAP), a.1.max((k.y + 1.0) * (KEY + GAP) - GAP)));
     let nw = d.numbers.len() as f32 * 66.0 + d.numbers.len().saturating_sub(1) as f32 * GAP;
-    let top = if d.trail && gh > 0.0 { RISE + GAP } else { 0.0 };
+    let top = d.trail.as_ref().filter(|_| gh > 0.0).map_or(0.0, |t| t.high + GAP);
     let nh = if d.numbers.is_empty() { 0.0 } else { NUM_H + if gh > 0.0 { GAP } else { 0.0 } };
     (gw, gh, top, gw.max(nw).max(KEY), (top + gh + nh).max(KEY))
 }
@@ -485,8 +512,40 @@ pub fn pad_keys(d: &Pad) -> Vec<[f32; 4]> {
     d.keys.iter().map(|q| [(x0 + q.x * (KEY + GAP)) * k, (2.0 + top + q.y * (KEY + GAP)) * k, (q.w * (KEY + GAP) - GAP) * k, KEY * k]).collect()
 }
 
+/// one mark of the trail, its head `head` and its end `end` above `base` (`high`: where it's gone)
+fn mark(pm: &mut PixmapMut, l: &Trail, [x, base, w, high]: [f32; 4], head: f32, end: f32, col: Color) {
+    let (up, down) = (head.min(high), end.max(0.0));
+    if up - down < 0.5 { return; }
+    let (y0, y1) = (base - up, base - down);
+    // (round at an end that's there to be seen: square where it leaves the key, and where it's cut off at the top)
+    let r = if l.round { (w / 2.0).min((y1 - y0) / 2.0) } else { 0.0 };
+    let (a, b) = ((r - (head - high).max(0.0)).max(0.0), r.min(down));
+    let mut pb = tiny_skia::PathBuilder::new();
+    // (a quarter of a circle's own share)
+    const Q: f32 = 0.5523;
+    pb.move_to(x, y0 + a);
+    pb.cubic_to(x, y0 + a - a * Q, x + r - r * Q, y0, x + r, y0);
+    pb.line_to(x + w - r, y0);
+    pb.cubic_to(x + w - r + r * Q, y0, x + w, y0 + a - a * Q, x + w, y0 + a);
+    pb.line_to(x + w, y1 - b);
+    pb.cubic_to(x + w, y1 - b + b * Q, x + w - r + r * Q, y1, x + w - r, y1);
+    pb.line_to(x + r, y1);
+    pb.cubic_to(x + r - r * Q, y1, x, y1 - b + b * Q, x, y1 - b);
+    pb.close();
+    let Some(path) = pb.finish() else { return };
+    let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    let with = |a: f32| { let mut c = col; c.set_alpha(a); c };
+    paint.shader = tiny_skia::Shader::SolidColor(with(l.strong));
+    if l.fades {
+        let stops = vec![tiny_skia::GradientStop::new(0.0, with(l.strong)), tiny_skia::GradientStop::new(1.0, with(0.0))];
+        if let Some(g) = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, base), tiny_skia::Point::from_xy(0.0, base - high), stops, tiny_skia::SpreadMode::Pad, tiny_skia::Transform::identity()) { paint.shader = g; }
+    }
+    pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+}
+
 /// it, drawn from `at` (real pixels)
 pub fn paint_pad(p: &mut Painter, pm: &mut PixmapMut, d: &Pad, c: &mut Counts, now: Instant, at: (f32, f32), s: f32) {
+    c.sharp = !d.fades;
     let k = d.look.size * s;
     let (_, gh, top, w, _) = pad_boxes(d);
     let bare = d.look.back < 0.45;
@@ -498,21 +557,12 @@ pub fn paint_pad(p: &mut Painter, pm: &mut PixmapMut, d: &Pad, c: &mut Counts, n
     for (q, b) in d.keys.iter().zip(pad_keys(d)) {
         let [x, y, bw, bh] = [at.0 + b[0] * s, at.1 + b[1] * s, b[2] * s, b[3] * s];
         // the marks: up from the key while it's held, on their way after
-        if d.trail {
-            let (base, high) = (at.1 + (2.0 + top - GAP) * k, RISE * k);
+        if let Some(l) = &d.trail {
+            let (base, high) = (at.1 + (2.0 + top - GAP) * k, l.high * k);
+            let col = if l.colour == "keys" { accent } else { ink(p, &l.colour) };
             for (from, to) in c.ones.get(&q.code).map(|o| o.trail.clone()).unwrap_or_default() {
-                let part = |t: Instant| (now.duration_since(t).as_secs_f32() / TRAIL.as_secs_f32()).min(1.0);
-                let (a, z) = (part(from), to.map_or(0.0, part));
-                if a - z <= 0.004 { continue; }
-                // (fainter the higher: in a few steps)
-                let n = 8;
-                for i in 0..n {
-                    let (lo, hi) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
-                    let (l, h) = (z.max(lo), a.min(hi));
-                    if h <= l { continue; }
-                    let mut col = accent; col.set_alpha(0.75 * (1.0 - (lo + hi) / 2.0));
-                    Painter::pill_plain(pm, x + bw * 0.12, base - h * high, bw * 0.76, (h - l) * high, 0.0, col);
-                }
+                let went = |t: Instant| now.duration_since(t).as_secs_f32() * l.speed * k;
+                mark(pm, l, [x + bw * (1.0 - l.wide) / 2.0, base, bw * l.wide, high], went(from), to.map_or(0.0, went), col);
             }
         }
         let lit = c.lit(q.code, now);
@@ -524,11 +574,11 @@ pub fn paint_pad(p: &mut Painter, pm: &mut PixmapMut, d: &Pad, c: &mut Counts, n
         let col = lerp(text, on, lit);
         let small = match d.under.as_str() { "count" => c.ones.get(&q.code).map_or(0, |o| o.count).to_string(), "kps" => c.key_kps(q.code, now).to_string(), _ => String::new() };
         let mut px = 17.0 * k;
-        let tw = p.width_k(&q.label, px, 5);
+        let tw = p.width_k(&cap(&q.label), px, 5);
         if tw > bw - 10.0 * k { px *= (bw - 10.0 * k) / tw; }
-        let tw = p.width_k(&q.label, px, 5);
+        let tw = p.width_k(&cap(&q.label), px, 5);
         let mid = y + bh * if small.is_empty() { 0.5 } else { 0.38 };
-        say(p, pm, &q.label, x + (bw - tw) / 2.0, mid, px, col, 5, bare && lit < 0.5);
+        say(p, pm, &cap(&q.label), x + (bw - tw) / 2.0, mid, px, col, 5, bare && lit < 0.5);
         if !small.is_empty() {
             let mut px = 11.0 * k;
             let tw = p.width_k(&small, px, 0);
@@ -578,10 +628,26 @@ mod tests {
         assert_eq!(c.ones[&32].count, 11);
         c.let_go(at(t0, 60_010));
         assert!(!c.ones[&32].down && !c.ones[&33].down);
-        assert!(c.moving(false, at(t0, 60_050)));
-        assert!(!c.moving(false, at(t0, 60_500)));
-        assert!(c.moving(true, at(t0, 60_500)));
-        assert!(!c.moving(true, at(t0, 63_000)));
+        assert!(c.moving(None, at(t0, 60_050)));
+        assert!(!c.moving(None, at(t0, 60_500)));
+        assert!(c.moving(Some(Duration::from_millis(1200)), at(t0, 60_500)));
+        assert!(!c.moving(Some(Duration::from_millis(1200)), at(t0, 63_000)));
+    }
+
+    /// Keys fade out when you let go, off: dark at once, and nothing left to draw for it
+    #[test]
+    fn a_key_let_go_fades_or_goes_dark_at_once() {
+        assert!(Pad::of(&serde_json::json!({})).fades && !Pad::of(&serde_json::json!({ "gaming": { "pad": { "fade": false } } })).fades);
+        for sharp in [false, true] {
+            let (mut c, t0) = (Counts { sharp, ..Default::default() }, Instant::now());
+            c.key(32, true, t0);
+            assert_eq!(c.lit(32, at(t0, 5)), 1.0);
+            c.key(32, false, at(t0, 50));
+            let l = c.lit(32, at(t0, 60));
+            assert!(if sharp { l == 0.0 } else { l > 0.8 && l < 1.0 }, "{l}");
+            assert_eq!(c.moving(None, at(t0, 60)), !sharp);
+            assert_eq!(c.lit(32, at(t0, 400)), 0.0);
+        }
     }
 
     #[test]
@@ -609,6 +675,12 @@ mod tests {
         // (none at all is none, not the first four again)
         assert!(keys(&serde_json::json!({ "gaming": { "pad": { "keys": {} } } })).is_empty());
         assert_eq!(with_key(Vec::new(), 272, "LMB")[0].x, 0.0);
+        // (one changed: its place kept, its words the new key's; one that's there: they change places)
+        let l = rebind(preset("4k"), 32, 30, "A");
+        assert_eq!(l.iter().map(|k| (k.code, k.label.as_str(), k.x)).collect::<Vec<_>>(), [(30, "A", 0.0), (33, "F", 1.0), (36, "J", 2.0), (37, "K", 3.0)]);
+        let l = rebind(l, 30, 37, "K");
+        assert_eq!(l.iter().map(|k| (k.code, k.label.as_str(), k.x)).collect::<Vec<_>>(), [(37, "K", 0.0), (33, "F", 1.0), (36, "J", 2.0), (30, "A", 3.0)]);
+        assert_eq!(rebind(l.clone(), 99, 1, "Esc"), l);
         // (nonsense in the file: kept in bounds)
         let v = serde_json::json!({ "gaming": { "pad": { "keys": { "k3": { "x": -9, "y": 1e9, "w": 0 }, "zz": {}, "k4": 5 } } } });
         let l = keys(&v);
@@ -623,6 +695,50 @@ mod tests {
         assert_eq!(net_total(net), (107, 42));
         let disk = " 259 0 nvme0n1 1 0 10 0 1 0 4 0 0 0 0\n 259 1 nvme0n1p1 1 0 10 0 1 0 4 0 0 0 0\n 7 0 loop0 1 0 99 0 1 0 99 0 0 0 0\n";
         assert_eq!(disk_total(disk, |d| !d.contains('p')), (5120, 2048));
+    }
+
+    /// a mark is as high as its speed took it, gone at its height, and stays within it
+    #[test]
+    fn trail_goes_as_fast_as_set() {
+        let of = |v: Value| Pad::of(&serde_json::json!({ "gaming": { "pad": v } })).trail;
+        assert!(of(serde_json::json!({ "trailSpeed": 500 })).is_none());
+        let l = of(serde_json::json!({ "trail": true })).unwrap();
+        assert!((l.takes().as_secs_f32() - 1.2).abs() < 0.001);
+        assert_eq!(of(serde_json::json!({ "trail": true, "trailSpeed": 0, "trailHeight": 1e9 })).map(|l| (l.speed, l.high)), Some((25.0, 800.0)));
+        for round in [false, true] { for fades in [false, true] {
+            let l = Trail { round, fades, ..l.clone() };
+            let rows = |head: f32, end: f32| {
+                let mut pm = tiny_skia::Pixmap::new(60, 200).unwrap();
+                mark(&mut pm.as_mut(), &l, [10.0, 180.0, 40.0, 150.0], head, end, Color::WHITE);
+                for y in 0..200 { for x in (0..10).chain(50..60) { assert_eq!(pm.pixel(x, y).unwrap().alpha(), 0); } }
+                let l: Vec<u32> = (0..200).filter(|y| pm.pixel(30, *y).unwrap().alpha() > 0).collect();
+                (l.first().copied(), l.last().copied())
+            };
+            assert_eq!(rows(50.0, 0.0), (Some(130), Some(179)));
+            assert_eq!(rows(90.0, 50.0), (Some(90), Some(129)));
+            assert!(rows(900.0, 0.0).0.is_some_and(|y| (30..=33).contains(&y)));
+            assert_eq!(rows(300.0, 150.0), (None, None));
+        } }
+        // (MONOLITH_TRAIL_PIC=file: what they look like, as set four ways)
+        if let Ok(f) = std::env::var("MONOLITH_TRAIL_PIC") {
+            let mut p = Painter::new();
+            let mut pm = tiny_skia::Pixmap::new(1100, 480).unwrap();
+            pm.fill(Color::from_rgba8(60, 60, 60, 255));
+            for (i, v) in [serde_json::json!({ "trail": true }), serde_json::json!({ "trail": true, "trailRound": true, "trailSpeed": 400, "trailHeight": 300 }),
+                serde_json::json!({ "trail": true, "trailRound": true, "trailFades": false, "trailWidth": 0.3, "trailStrong": 1, "trailColour": "#ff3355", "trailHeight": 250 }), serde_json::json!({ "trail": true, "trailWidth": 1, "trailSpeed": 300, "trailFades": false, "trailColour": "white" })].into_iter().enumerate() {
+                let d = Pad { keys: preset("wasd"), ..Pad::of(&serde_json::json!({ "gaming": { "pad": v } })) };
+                let (mut c, t) = (Counts::default(), Instant::now());
+                for (code, a, b) in [(17, 0, 200), (17, 350, 420), (17, 560, 9999), (30, 100, 700), (32, 500, 640), (32, 720, 800)] { c.key(code, true, t + Duration::from_millis(a)); if b < 1000 { c.key(code, false, t + Duration::from_millis(b)); } }
+                paint_pad(&mut p, &mut pm.as_mut(), &d, &mut c, t + Duration::from_millis(1000), (10.0 + 270.0 * i as f32, 10.0), 1.0);
+            }
+            // (blue first in the shell's own buffers)
+            for c in pm.data_mut().chunks_exact_mut(4) { c.swap(0, 2); }
+            pm.save_png(f).unwrap();
+        }
+        let (mut c, t) = (Counts::default(), Instant::now());
+        c.key(17, true, t); c.key(17, false, t + Duration::from_millis(50));
+        let at = |ms| t + Duration::from_millis(ms);
+        assert!(c.moving(Some(Duration::from_millis(400)), at(440)) && !c.moving(Some(Duration::from_millis(400)), at(460)));
     }
 
     #[test]
@@ -641,7 +757,7 @@ mod tests {
             let ink = |x: u32, y: u32| pm.pixel(x, y).is_some_and(|c| c.alpha() > 0);
             assert!((0..w + 40).any(|x| (0..hh + 40).any(|y| ink(x, y))));
             for y in 0..hh + 40 { for x in (0..16).chain(w + 24..w + 40) { assert!(!ink(x, y), "{size} {line} {back}: ink at {x},{y} of {w}x{hh}"); } }
-            let d = Pad { keys: preset("wasd"), numbers: NUMBERS.iter().map(|x| x.0.to_string()).collect(), under: "count".into(), trail: true, look };
+            let d = Pad { keys: preset("wasd"), numbers: NUMBERS.iter().map(|x| x.0.to_string()).collect(), under: "count".into(), fades: true, trail: Some(Trail { high: 400.0, wide: 1.0, round: true, fades: false, ..Trail::of(&Value::Null) }), look };
             let (w, hh) = pad_size(&d);
             let mut pm = tiny_skia::Pixmap::new(w + 40, hh + 40).unwrap();
             let (mut c, t) = (Counts::default(), Instant::now());

@@ -127,6 +127,8 @@ struct UdevOutputId {
 }
 
 pub struct UdevData {
+    /// when this session started, or was last come back to (look_at_screens)
+    fresh: Instant,
     pub session: LibSeatSession,
     dh: DisplayHandle,
     dmabuf_state: Option<(DmabufState, DmabufGlobal)>,
@@ -147,6 +149,9 @@ pub struct UdevData {
     /// the screens showing another's picture (OutputConf::mirror) and the name of the one each
     /// shows: not in the layout (no windows, no panels, the pointer never goes there)
     mirrors: Vec<(Output, String)>,
+    /// screens set to show another that isn't there, with no other screen on: a desktop of their own
+    /// till it's back
+    alone: std::collections::HashSet<String>,
 }
 
 impl UdevData {
@@ -226,15 +231,20 @@ impl Backend for UdevData {
         }
     }
 
+    fn screens_again(state: &mut AnvilState<UdevData>) {
+        state.set_up_again();
+    }
+
     fn capture(
         state: &mut AnvilState<UdevData>,
         output: &Output,
         pointer: Option<crate::screencopy::PointerShot>,
+        upright: bool,
         into: &mut dyn FnMut(&[u8], smithay::utils::Size<i32, smithay::utils::Buffer>) -> Result<(), String>,
     ) -> Result<(), String> {
         let primary = state.backend_data.primary_gpu;
         let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
-        crate::screencopy::capture_gles(r.as_mut(), &state.space, output, pointer, into)
+        crate::screencopy::capture_gles(r.as_mut(), &state.space, output, pointer, upright, into)
     }
 
     fn capture_changed(
@@ -379,7 +389,11 @@ impl Backend for UdevData {
                     Ok(None) => serde_json::json!({ "can": false }),
                     Err(e) => {
                         warn!("{name}: HDMI scaling couldn't be set: {e}");
-                        serde_json::json!({ "can": true, "err": e })
+                        // (what it has now with it: Settings shows that, not what was asked for (#1235))
+                        match crate::underscan::now(gpu.drm_output_manager.device(), info.handle()) {
+                            Some(b) => serde_json::json!({ "can": true, "err": e, "h": b.h, "v": b.v, "max_h": b.max_h, "max_v": b.max_v }),
+                            None => serde_json::json!({ "can": true, "err": e }),
+                        }
                     }
                 };
                 // (its size in pixels, which the borders are a part of)
@@ -401,6 +415,10 @@ impl Backend for UdevData {
         let info = gpu.drm_output_manager.device().device_fd().get_crtc(id.crtc).ok()?;
         let n = info.gamma_length();
         (n > 1).then_some(n)
+    }
+
+    fn away(state: &AnvilState<UdevData>) -> bool {
+        !state.backend_data.session.is_active()
     }
 
     fn set_gamma(state: &mut AnvilState<UdevData>, output: &Output, ramp: Option<&[u16]>) -> Result<(), String> {
@@ -508,6 +526,7 @@ pub fn run_udev() {
     let gpus = GpuManager::new(GbmGlesBackend::with_context_priority(ContextPriority::High)).unwrap();
 
     let data = UdevData {
+        fresh: Instant::now(),
         dh: display_handle.clone(),
         dmabuf_state: None,
         syncobj_state: None,
@@ -524,6 +543,7 @@ pub fn run_udev() {
         keyboards: Vec::new(),
         pointers: Vec::new(),
         mirrors: Vec::new(),
+        alone: Default::default(),
     };
     let mut state = AnvilState::init(display, event_loop.handle(), data, true);
 
@@ -595,6 +615,7 @@ pub fn run_udev() {
             }
             SessionEvent::ActivateSession => {
                 info!("resuming session");
+                data.backend_data.fresh = Instant::now();
 
                 if let Err(err) = libinput_context.resume() {
                     error!("Failed to resume libinput context: {:?}", err);
@@ -611,16 +632,20 @@ pub fn run_udev() {
                     // but for demonstration we choose a more optimistic path by leaving the
                     // state as is and assume it will just work. If this assumption fails
                     // we will try to reset the state when trying to queue a frame.
-                    backend
-                        .drm_output_manager
-                        .activate(false)
-                        .expect("failed to activate drm backend");
+                    if let Err(e) = backend.drm_output_manager.activate(false) {
+                        error!("{node:?}: not back yet after another session: {e}");
+                    }
                     if let Some(lease_global) = backend.leasing_global.as_mut() {
                         lease_global.resume::<AnvilState<UdevData>>();
                     }
                     data.handle
                         .insert_idle(move |data| data.render(node, None, data.clock.now()));
+                    // (a screen plugged in, or switched on, while another session was in front couldn't be set
+                    // up then: now. It stayed dark till it was unplugged again)
+                    data.handle.insert_idle(move |data| data.device_changed(node));
                 }
+                // (the night light's colours: another desktop may have set its own)
+                data.handle.insert_idle(|data| data.gamma_again());
             }
         })
         .unwrap();
@@ -784,6 +809,17 @@ pub fn run_udev() {
     #[cfg(feature = "xwayland")]
     state.start_xwayland();
 
+    // (looked at every second at first, when the login screen is still going away, and after coming
+    // back from another desktop; then now and then)
+    state.backend_data.fresh = Instant::now();
+    event_loop
+        .handle()
+        .insert_source(Timer::from_duration(Duration::from_secs(1)), move |_, _, data| {
+            data.look_at_screens();
+            TimeoutAction::ToDuration(Duration::from_secs(if data.backend_data.fresh.elapsed().as_secs() < 30 { 1 } else { 5 }))
+        })
+        .unwrap();
+
     /*
      * And run our loop
      */
@@ -830,6 +866,11 @@ impl DrmLeaseHandler for AnvilState<UdevData> {
             .leasing_global
             .as_mut()
             .unwrap()
+    }
+
+    // (a card unplugged: what its apps still have of it ends without it)
+    fn drm_lease_there(&self, node: DrmNode) -> bool {
+        self.backend_data.backends.get(&node).is_some_and(|b| b.leasing_global.is_some())
     }
 
     fn lease_request(
@@ -881,12 +922,13 @@ impl DrmLeaseHandler for AnvilState<UdevData> {
     }
 
     fn new_active_lease(&mut self, node: DrmNode, lease: DrmLease) {
-        let backend = self.backend_data.backends.get_mut(&node).unwrap();
-        backend.active_leases.push(lease);
+        if let Some(backend) = self.backend_data.backends.get_mut(&node) {
+            backend.active_leases.push(lease);
+        }
     }
 
     fn lease_destroyed(&mut self, node: DrmNode, lease: u32) {
-        let backend = self.backend_data.backends.get_mut(&node).unwrap();
+        let Some(backend) = self.backend_data.backends.get_mut(&node) else { return };
         backend.active_leases.retain(|l| l.id() != lease);
     }
 }
@@ -911,6 +953,7 @@ pub type GbmDrmCompositor = DrmCompositor<
 
 struct SurfaceData {
     dh: DisplayHandle,
+    lh: smithay::reexports::calloop::LoopHandle<'static, AnvilState<UdevData>>,
     device_id: DrmNode,
     render_node: Option<DrmNode>,
     global: Option<GlobalId>,
@@ -933,12 +976,14 @@ struct SurfaceData {
     idle_timer: Option<RegistrationToken>,
     /// this pass is the resting screen's own look (one that draws = a missed wake, redraw::missed)
     looking: bool,
+    /// frames turned down one after the other (frame_refused)
+    refused: u32,
 }
 
 impl Drop for SurfaceData {
     fn drop(&mut self) {
         if let Some(global) = self.global.take() {
-            self.dh.remove_global::<AnvilState<UdevData>>(global);
+            crate::state::retire_global(&self.dh, &self.lh, global);
         }
     }
 }
@@ -1122,6 +1167,16 @@ impl AnvilState<UdevData> {
             // firmware isn't there. Drawn by the processor then (Mesa's llvmpipe), on the card's own
             // node: slower, but a desktop. Refused, the login screen just came back, nothing said)
             if egl_device.is_software() {
+                // (a second card with nothing but outputs, a USB dock's say: the main card draws for it. Taken
+                // as the machine's own, glass and blur went off on every screen)
+                // (only where the main card can make pictures any card can read; else this one's drawn by
+                // the processor)
+                let main = self.backend_data.primary_gpu;
+                let shares = !self.backend_data.backends.is_empty()
+                    && self.backend_data.gpus.single_renderer(&main).is_ok_and(|mut r| r.as_mut().egl_context().dmabuf_render_formats().iter().any(|f| f.modifier == Modifier::Linear));
+                if shares {
+                    return Err(DeviceAddError::NoRenderNode);
+                }
                 if !SOFTWARE.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     warn!("This graphics card has no driver that draws (a virtual machine without 3D, or a missing driver or firmware): Bedrock draws on the processor, which is slower");
                 }
@@ -1133,6 +1188,12 @@ impl AnvilState<UdevData> {
                 .as_mut()
                 .add_node(render_node, gbm.clone())
                 .map_err(DeviceAddError::AddNode)?;
+            // (a card whose GL can't start: only its renderer says so, and that ended the session)
+            if let Err(e) = self.backend_data.gpus.single_renderer(&render_node) {
+                warn!("{node:?}: it can't draw: {e}");
+                self.backend_data.gpus.as_mut().remove_node(&render_node);
+                return Err(DeviceAddError::NoRenderNode);
+            }
 
             std::result::Result::<DrmNode, DeviceAddError>::Ok(render_node)
         };
@@ -1171,7 +1232,7 @@ impl AnvilState<UdevData> {
             .backend_data
             .gpus
             .single_renderer(&render_node.unwrap_or(self.backend_data.primary_gpu))
-            .unwrap();
+            .map_err(|_| DeviceAddError::PrimaryGpuMissing)?;
         let render_formats = renderer
             .as_mut()
             .egl_context()
@@ -1315,7 +1376,7 @@ impl AnvilState<UdevData> {
             let drm_mode = connector.modes()[mode_id];
             let wl_mode = WlMode::from(drm_mode);
             // (set to show another screen: no screen of its own in the layout, nothing told about it)
-            let mirror = conf.mirror_of().filter(|m| *m != output_name).map(String::from);
+            let mirror = conf.mirror_of().filter(|m| *m != output_name && !self.backend_data.alone.contains(&output_name)).map(String::from);
             info!("{}: {}x{}@{:.3}", output_name, wl_mode.size.w, wl_mode.size.h, wl_mode.refresh as f64 / 1000.0);
 
             let (phys_w, phys_h) = connector.size().unwrap_or((0, 0));
@@ -1340,7 +1401,7 @@ impl AnvilState<UdevData> {
                 .unwrap_or(0);
             let position = conf.position.map(|[x, y]| (x, y)).unwrap_or((x, 0)).into();
             let transform = conf.transform();
-            let scale = conf.scale.filter(|s| *s > 0.0).map(|s| {
+            let scale = conf.scale_wanted().map(|s| {
                 if s.fract() == 0.0 { smithay::output::Scale::Integer(s as i32) } else { smithay::output::Scale::Fractional(s) }
             });
 
@@ -1373,7 +1434,7 @@ impl AnvilState<UdevData> {
                     self.space.unmap_output(&output);
                     self.backend_data.mirrors.retain(|(o, _)| o != &output);
                     if let Some(g) = global {
-                        self.display_handle.remove_global::<AnvilState<UdevData>>(g);
+                        crate::state::retire_global(&self.display_handle, &self.handle, g);
                     }
                     return;
                 }
@@ -1388,7 +1449,7 @@ impl AnvilState<UdevData> {
                     self.space.unmap_output(&output);
                     self.backend_data.mirrors.retain(|(o, _)| o != &output);
                     if let Some(g) = global {
-                        self.display_handle.remove_global::<AnvilState<UdevData>>(g);
+                        crate::state::retire_global(&self.display_handle, &self.handle, g);
                     }
                     return;
                 }
@@ -1405,6 +1466,11 @@ impl AnvilState<UdevData> {
                 planes.overlay = vec![];
             }
 
+            // (the login screen's pointer taken off: a virtual machine's card keeps it out of the
+            // list of layers, so it stayed in the middle of the desktop)
+            #[allow(deprecated)]
+            let _ = drm_device.set_cursor(crtc, None::<&smithay::reexports::drm::control::dumbbuffer::DumbBuffer>);
+            let asked = Instant::now();
             let drm_output = match device
                 .drm_output_manager
                 .initialize_output::<_, OutputRenderElements<UdevRenderer<'_>, WindowRenderElement<UdevRenderer<'_>>>>(
@@ -1424,11 +1490,25 @@ impl AnvilState<UdevData> {
                     self.space.unmap_output(&output);
                     self.backend_data.mirrors.retain(|(o, _)| o != &output);
                     if let Some(g) = global {
-                        self.display_handle.remove_global::<AnvilState<UdevData>>(g);
+                        crate::state::retire_global(&self.display_handle, &self.handle, g);
                     }
                     return;
                 }
             };
+
+            // (a login screen on Wayland stays some seconds beside the desktop it started, and the
+            // kernel let nobody else at the screen until it was gone: set up again after that, or
+            // it could stay dark)
+            let waited = asked.elapsed();
+            if waited > Duration::from_secs(1) {
+                warn!("{}: the screen was held by something else for {:.1} s (the login screen?): set up again in a moment", output.name(), waited.as_secs_f32());
+                self.handle
+                    .insert_source(Timer::from_duration(Duration::from_millis(700)), |_, _, data| {
+                        data.set_up_again();
+                        TimeoutAction::Drop
+                    })
+                    .ok();
+            }
 
             let disable_direct_scanout = std::env::var("ANVIL_DISABLE_DIRECT_SCANOUT").is_ok();
 
@@ -1446,6 +1526,7 @@ impl AnvilState<UdevData> {
 
             let surface = SurfaceData {
                 dh: self.display_handle.clone(),
+                lh: self.handle.clone(),
                 device_id: node,
                 render_node: device.render_node,
                 global,
@@ -1460,10 +1541,10 @@ impl AnvilState<UdevData> {
                 vblank_throttle_timer: None,
                 idle_timer: None,
                 looking: false,
+                refused: 0,
             };
 
             device.surfaces.insert(crtc, surface);
-
             // kick-off rendering
             self.handle.insert_idle(move |state| {
                 state.render_surface(node, crtc, state.clock.now());
@@ -1489,7 +1570,6 @@ impl AnvilState<UdevData> {
             }
         } else {
             device.surfaces.remove(&crtc);
-
             let output = self
                 .space
                 .outputs()
@@ -1516,6 +1596,7 @@ impl AnvilState<UdevData> {
                 close_layers(&output);
                 // (its night light let go, the client told: kept, the same screen plugged in again
                 // refused a new one while the old lived on (#244))
+                self.gamma.ramps.remove(&output.name());
                 if let Some(c) = self.gamma.active.remove(&output.name()) {
                     c.failed();
                 }
@@ -1534,6 +1615,11 @@ impl AnvilState<UdevData> {
             // Instead we just use black to "simulate" a modeset :)
             &DrmOutputRenderElements::default(),
         );
+        // (the screens left have their ten seconds from now: one that was being refused beside this one
+        // ended the session the moment this one went)
+        for s in self.backend_data.backends.values_mut().flat_map(|d| d.surfaces.values_mut()) {
+            s.refused = 0;
+        }
     }
 
     fn device_changed(&mut self, node: DrmNode) {
@@ -1599,11 +1685,41 @@ impl AnvilState<UdevData> {
             }
         }
 
+        self.mirrors_alone();
         // fixup window coordinates
         self.fixup_screens();
+        // (the screens are off, and one only came back from its own sleep: off again, all of them. Setting one
+        // up draws the others too, and they were lit, showing black, till a key was pressed)
+        if self.wm.screens_off {
+            UdevData::screens_power(self, false);
+        }
         // (the screens laid out: the pointer on the main one, until the mouse is moved)
         self.place_pointer_on_main(false);
         self.outman_changed();
+    }
+
+    /// A screen set to show another (a laptop's own, beside a TV) while that one isn't there and no other
+    /// is on: a desktop of its own, or there's nothing to see at all. Back to showing it once it's there
+    fn mirrors_alone(&mut self) {
+        let again: Vec<String> = if self.space.outputs().next().is_none() {
+            let Some(n) = self.backend_data.mirrors.first().map(|(o, _)| o.name()) else { return };
+            info!("{n}: the screen it shows isn't there: a desktop of its own till it is");
+            self.backend_data.alone.insert(n.clone());
+            vec![n]
+        } else {
+            let there: Vec<String> = self.space.outputs().map(|o| o.name()).collect();
+            let conf = &self.wm.config.output;
+            let back: Vec<String> = self.backend_data.alone.iter().filter(|n| conf.get(*n).and_then(|c| c.mirror_of()).is_none_or(|m| there.iter().any(|t| t == m))).cloned().collect();
+            self.backend_data.alone.retain(|n| !back.contains(n));
+            back
+        };
+        for name in again {
+            let found = self.backend_data.backends.iter().find_map(|(node, d)| d.drm_scanner.crtcs().find(|(i, _)| port_name(&self.backend_data.backends, *node, i) == name).map(|(i, c)| (*node, i.clone(), c)));
+            if let Some((node, info, crtc)) = found {
+                self.connector_disconnected(node, info.clone(), crtc);
+                self.connector_connected(node, info, crtc);
+            }
+        }
     }
 
     fn device_removed(&mut self, node: DrmNode) {
@@ -1640,6 +1756,7 @@ impl AnvilState<UdevData> {
             debug!("Dropping device");
         }
 
+        self.mirrors_alone();
         self.fixup_screens();
         // (Displays told the screens are gone, as for an unplugged one (#499))
         self.outman_changed();
@@ -1741,6 +1858,7 @@ impl AnvilState<UdevData> {
             .frame_submitted()
             .map_err(Into::<SwapBuffersError>::into);
 
+        let mut refused = None;
         let schedule_render = match submit_result {
             Ok(user_data) => {
                 if let Some(mut feedback) = user_data.flatten() {
@@ -1760,17 +1878,30 @@ impl AnvilState<UdevData> {
                     {
                         false
                     }
-                    SwapBuffersError::TemporaryFailure(err) => matches!(
-                        err.downcast_ref::<DrmError>(),
-                        Some(DrmError::Access(DrmAccessError {
-                            source,
-                            ..
-                        })) if source.kind() == io::ErrorKind::PermissionDenied
-                    ),
-                    SwapBuffersError::ContextLost(err) => panic!("Rendering loop lost: {}", err),
+                    SwapBuffersError::TemporaryFailure(err) => {
+                        let denied = matches!(
+                            err.downcast_ref::<DrmError>(),
+                            Some(DrmError::Access(DrmAccessError {
+                                source,
+                                ..
+                            })) if source.kind() == io::ErrorKind::PermissionDenied
+                        );
+                        if !denied {
+                            refused = Some((false, err.to_string()));
+                        }
+                        denied
+                    }
+                    SwapBuffersError::ContextLost(err) => {
+                        refused = Some((true, err.to_string()));
+                        false
+                    }
                 }
             }
         };
+        if let Some((anew, why)) = refused {
+            self.frame_refused(dev_id, crtc, anew, &why);
+            return;
+        }
 
         if schedule_render {
             let next_frame_target = clock + frame_duration;
@@ -1830,6 +1961,112 @@ impl AnvilState<UdevData> {
                     TimeoutAction::Drop
                 })
                 .expect("failed to schedule frame timer");
+        }
+    }
+
+    /// The kernel turned a frame down. Drawn again shortly; `anew`: what Bedrock believes about the
+    /// screen is asked from the kernel first, so the next frame sets its mode again if it's off. For
+    /// a busy screen that comes after a second of trying. Ten seconds of nothing but refusals on every
+    /// screen: the end, as it was at the first one before (start-bedrock tries again, drawn by the
+    /// processor). While another screen is fine, this one is tried every five seconds
+    fn frame_refused(&mut self, node: DrmNode, crtc: crtc::Handle, anew: bool, why: &str) {
+        let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) else { return };
+        s.refused += 1;
+        let n = s.refused;
+        let slow = n > 200;
+        if slow && !self.backend_data.backends.iter().any(|(nd, d)| d.surfaces.iter().any(|(c, x)| (*nd, *c) != (node, crtc) && x.refused < 200)) {
+            panic!("Rendering loop lost: {why}");
+        }
+        let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) else { return };
+        if anew || n % 20 == 0 {
+            if n == 1 || n % 20 == 0 {
+                warn!("a frame was refused ({why}): the screen is set up again (time {n})");
+            }
+            if let Err(e) = s.drm_output.with_compositor(|c| c.reset_state()) {
+                warn!("its state couldn't be read: {e}");
+            }
+        }
+        if let Some(t) = s.idle_timer.take() {
+            self.handle.remove(t);
+        }
+        self.handle
+            .insert_source(Timer::from_duration(if slow { Duration::from_secs(5) } else { Duration::from_millis(50) }), move |_, _, data| {
+                let now = data.clock.now();
+                data.render(node, Some(crtc), now);
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+
+    /// Every screen off and set up from nothing (`bedrock msg screens-again`; after a login screen
+    /// that held them)
+    pub fn set_up_again(&mut self) {
+        if self.wm.screens_off {
+            return;
+        }
+        info!("the screens are set up again");
+        let nodes: Vec<DrmNode> = self.backend_data.backends.keys().copied().collect();
+        for node in nodes {
+            let Some(d) = self.backend_data.backends.get_mut(&node) else { continue };
+            if !d.drm_output_manager.device().is_active() {
+                continue;
+            }
+            if let Err(e) = d.drm_output_manager.device_mut().reset_state() {
+                warn!("the screens couldn't be turned off first: {e}");
+            }
+            for s in d.surfaces.values_mut() {
+                if let Err(e) = s.drm_output.with_compositor(|c| c.reset_state()) {
+                    warn!("a screen's state couldn't be read: {e}");
+                }
+            }
+            self.draw_now(node);
+        }
+        self.gamma_again();
+    }
+
+    /// a pass for each screen of this card, whatever it was waiting for
+    fn draw_now(&mut self, node: DrmNode) {
+        if let Some(d) = self.backend_data.backends.get_mut(&node) {
+            for s in d.surfaces.values_mut() {
+                if let Some(t) = s.idle_timer.take() {
+                    self.handle.remove(t);
+                }
+            }
+        }
+        let now = self.clock.now();
+        self.render(node, None, now);
+    }
+
+    /// Is a screen that should be on really on, and is what's on it Bedrock's? One turned off behind Bedrock's back while nothing
+    /// moved on it stayed dark, nothing being drawn that could have been refused
+    fn look_at_screens(&mut self) {
+        use smithay::reexports::drm::control::Device as _;
+        if self.wm.screens_off {
+            return;
+        }
+        let fresh = self.backend_data.fresh.elapsed().as_secs() < 32;
+        let mut off = Vec::new();
+        for (node, d) in self.backend_data.backends.iter() {
+            if !d.drm_output_manager.device().is_active() {
+                continue;
+            }
+            for (crtc, s) in d.surfaces.iter() {
+                // (one that's being put right, or was never drawn yet: left to that)
+                if s.refused == 0 && d.drm_output_manager.device().device_fd().get_crtc(*crtc).is_ok_and(|c| c.mode().is_none()) {
+                    off.push((*node, *crtc));
+                } else if fresh {
+                    // (something that drew once more after Bedrock took over, a login screen still
+                    // going away: a layer of its would lie over the desktop for good)
+                    match s.drm_output.with_compositor(|c| c.clear_foreign_planes()) {
+                        Ok(0) => {}
+                        Ok(n) => info!("{n} layer(s) of another desktop or the login screen taken off the screen"),
+                        Err(e) => warn!("another desktop's layers couldn't be taken off the screen: {e}"),
+                    }
+                }
+            }
+        }
+        for (node, crtc) in off {
+            self.frame_refused(node, crtc, true, "it was turned off by something else");
         }
     }
 
@@ -1906,6 +2143,11 @@ impl AnvilState<UdevData> {
         // (the screens turned off: nothing drawn (a frame would turn them on), till a key or the
         // mouse turns them on (screens_power))
         if self.wm.screens_off {
+            return;
+        }
+        // (another desktop or a text console in front: drawn when this one is come back to. It was
+        // tried at every frame, each failure written to the log)
+        if self.backend_data.backends.get(&node).is_some_and(|d| !d.drm_output_manager.device().is_active()) {
             return;
         }
         // (a pass now: the resting screen's own look isn't wanted any more)
@@ -2013,8 +2255,12 @@ impl AnvilState<UdevData> {
             self.show_window_preview,
         );
         let mut rest = false;
+        let mut refused = None;
         let reschedule = match result {
             Ok((has_rendered, states)) => {
+                if has_rendered {
+                    surface.refused = 0;
+                }
                 let dmabuf_feedback = surface.dmabuf_feedback.clone();
                 if !mirroring {
                     self.post_repaint(&output, frame_target, dmabuf_feedback, &states);
@@ -2031,28 +2277,45 @@ impl AnvilState<UdevData> {
                     SwapBuffersError::AlreadySwapped => false,
                     SwapBuffersError::TemporaryFailure(err) => match err.downcast_ref::<DrmError>() {
                         Some(DrmError::DeviceInactive) => true,
-                        Some(DrmError::Access(DrmAccessError { source, .. })) => {
-                            source.kind() == io::ErrorKind::PermissionDenied
+                        Some(DrmError::Access(DrmAccessError { source, .. }))
+                            if source.kind() == io::ErrorKind::PermissionDenied =>
+                        {
+                            true
                         }
-                        _ => false,
+                        // (busy, most of all: drawn again. Left alone, the screen was never drawn
+                        // again)
+                        _ => {
+                            refused = Some((false, err.to_string()));
+                            false
+                        }
                     },
                     SwapBuffersError::ContextLost(err) => match err.downcast_ref::<DrmError>() {
                         Some(DrmError::TestFailed(_)) => {
                             // reset the complete state, disabling all connectors and planes in case we hit a test failed
                             // most likely we hit this after a tty switch when a foreign master changed CRTC <-> connector bindings
                             // and we run in a mismatch
-                            device
-                                .drm_output_manager
-                                .device_mut()
-                                .reset_state()
-                                .expect("failed to reset drm device");
-                            true
+                            // (not each time: the card's other screens go dark for a moment with it)
+                            let n = surface.refused;
+                            if let Some(Err(e)) = (n < 3 || n % 20 == 19).then(|| device.drm_output_manager.device_mut().reset_state()) {
+                                warn!("the screens couldn't be reset: {e}");
+                            }
+                            refused = Some((true, err.to_string()));
+                            false
                         }
-                        _ => panic!("Rendering loop lost: {}", err),
+                        // (the screen was turned off by something else: the end of the login
+                        // screen, whose picture was on it. This ended Bedrock)
+                        _ => {
+                            refused = Some((true, err.to_string()));
+                            false
+                        }
                     },
                 }
             }
         };
+        if let Some((anew, why)) = refused {
+            self.frame_refused(node, crtc, anew, &why);
+            return;
+        }
 
         if reschedule && rest {
             // (nothing changed and nothing moves: rest; drawn again at once when something
@@ -2201,8 +2464,28 @@ fn render_surface<'a>(
         custom_elements.push(CustomRenderElements::Fps(element.clone()));
     }
 
-    let (elements, clear_color) =
-        output_elements(output, space, custom_elements, renderer, show_window_preview);
+    // (magnified: its picture drawn apart, a part of it shown under the pointer (zoom.rs). Shown by
+    // another graphics card than draws it, its parts are scaled one by one)
+    let part = match mirror {
+        None => crate::zoom::view(output, output_geometry.to_f64().contains(pointer_location).then(|| pointer_location - output_geometry.loc.to_f64())),
+        Some(_) => None,
+    };
+    let mut scene_states = None;
+    let (elements, clear_color) = match part {
+        Some(p) if renderer.is_single() => {
+            let (scene, clear) = output_elements(output, space, [], renderer, show_window_preview);
+            match crate::zoom::picture(renderer, output, &scene, clear, p) {
+                Some((el, states)) => {
+                    scene_states = Some(states);
+                    let mut all: Vec<_> = custom_elements.into_iter().map(OutputRenderElements::from).collect();
+                    all.push(OutputRenderElements::Zoom(el));
+                    (all, clear)
+                }
+                None => output_elements(output, space, custom_elements, renderer, show_window_preview),
+            }
+        }
+        _ => output_elements(output, space, custom_elements, renderer, show_window_preview),
+    };
 
     let frame_mode = if surface.disable_direct_scanout {
         FrameFlags::empty()
@@ -2216,7 +2499,10 @@ fn render_surface<'a>(
     if let Some(m) = mirror {
         return render_mirror(surface, renderer, output, m, elements, clear_color);
     }
-    let (rendered, states) = surface
+    if let Some(p) = part.filter(|_| !renderer.is_single()) {
+        return render_scaled(surface, renderer, elements, clear_color, output, dnd_icon, cursor_status, space, p);
+    }
+    let (rendered, mut states) = surface
         .drm_output
         .render_frame(renderer, &elements, clear_color, frame_mode)
         .map(|render_frame_result| {
@@ -2238,6 +2524,9 @@ fn render_surface<'a>(
             ) => SwapBuffersError::from(err),
             _ => unreachable!(),
         })?;
+    if let Some(s) = scene_states {
+        states.states.extend(s.states);
+    }
 
     update_primary_scanout_output(space, output, dnd_icon, cursor_status, &states);
 
@@ -2252,6 +2541,46 @@ fn render_surface<'a>(
     Ok((rendered, states))
 }
 
+
+/// a screen magnified (zoom.rs) by scaling each of its parts, the pointer with them: for one shown
+/// by another graphics card than draws it, where its picture can't be drawn apart first
+#[allow(clippy::too_many_arguments)]
+fn render_scaled<'a>(
+    surface: &'a mut SurfaceData,
+    renderer: &mut UdevRenderer<'a>,
+    elements: Vec<OutputRenderElements<UdevRenderer<'a>, WindowRenderElement<UdevRenderer<'a>>>>,
+    clear_color: smithay::backend::renderer::Color32F,
+    output: &Output,
+    dnd_icon: &Option<DndIcon>,
+    cursor_status: &mut CursorImageStatus,
+    space: &Space<WindowElement>,
+    part: smithay::utils::Rectangle<f64, smithay::utils::Physical>,
+) -> Result<(bool, RenderElementStates), SwapBuffersError> {
+    use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement, RescaleRenderElement};
+    use smithay::utils::Physical;
+    let w = output.current_mode().map(|m| output.current_transform().transform_size(m.size).w).unwrap_or(1) as f64;
+    let k = w / part.size.w.max(1.0);
+    let off = Point::<f64, Physical>::from((-part.loc.x * k, -part.loc.y * k)).to_i32_round::<i32>();
+    let scaled: Vec<_> = elements
+        .into_iter()
+        .map(|e| RelocateRenderElement::from_element(RescaleRenderElement::from_element(e, Point::<i32, Physical>::from((0, 0)), k), off, Relocate::Relative))
+        .collect();
+    let (rendered, states) = surface
+        .drm_output
+        .render_frame(renderer, &scaled, clear_color, FrameFlags::empty())
+        .map(|r| (!r.is_empty, r.states))
+        .map_err(|err| match err {
+            smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(err) => SwapBuffersError::from(err),
+            smithay::backend::drm::compositor::RenderFrameError::RenderFrame(OutputDamageTrackerError::Rendering(err)) => SwapBuffersError::from(err),
+            _ => unreachable!(),
+        })?;
+    update_primary_scanout_output(space, output, dnd_icon, cursor_status, &states);
+    if rendered {
+        let feedback = take_presentation_feedback(output, space, &states);
+        surface.drm_output.queue_frame(Some(feedback)).map_err(Into::<SwapBuffersError>::into)?;
+    }
+    Ok((rendered, states))
+}
 
 /// what's on `view` drawn on the screen `m` shows it on: scaled to fit it, in its middle, black
 /// round it. No scan-out straight from an app's buffer (its own screen may be using it), and the

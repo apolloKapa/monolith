@@ -163,6 +163,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if !self.is_locked() {
             self.wm.ipc.key(keycode.raw().saturating_sub(8), state == KeyState::Pressed);
         }
+        // (Enter, on the keypad too: a link or a file opened with it)
+        if state == KeyState::Pressed && matches!(keycode.raw(), 36 | 104) && !self.is_locked() {
+            self.wm.last_press = Some(std::time::Instant::now());
+        }
         let serial = SCOUNTER.next_serial();
         let time = Event::time_msec(&evt);
         let mut suppressed_keys = self.suppressed_keys.clone();
@@ -177,11 +181,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if self.is_locked() {
             self.focus_lock();
             return keyboard
-                .input(self, keycode, state, serial, time, |_, modifiers, handle| {
+                .input(self, keycode, state, serial, time, |data, modifiers, handle| {
                     if let KeyState::Pressed = state {
                         if let Some(KeyAction::VtSwitch(vt)) = process_keyboard_shortcut(*modifiers, handle.modified_sym()) {
                             return FilterResult::Intercept(KeyAction::VtSwitch(vt));
                         }
+                    } else if let Some(i) = data.suppressed_keys.iter().position(|k| *k == handle.raw_code()) {
+                        // (the L of the Super+L that locked: let go here. Remembered as held, the first l
+                        // typed after unlocking never ended)
+                        data.suppressed_keys.remove(i);
+                        return FilterResult::Intercept(KeyAction::None);
                     }
                     FilterResult::Forward
                 })
@@ -253,6 +262,17 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     // Wine) ask for every key in fullscreen, and Print did nothing there)
                     let raw = handle.raw_latin_sym_or_raw_current_sym().unwrap_or(keysym);
                     let code = handle.raw_code();
+                    // (one of the shell's small menus is open and left the keyboard where it was: Escape
+                    // closes it, and doesn't go to the window as well)
+                    if keysym == Keysym::Escape
+                        && !data.is_locked()
+                        && !(modifiers.logo || modifiers.ctrl || modifiers.alt || modifiers.shift)
+                        && !matches!(data.seat.get_keyboard().and_then(|k| k.current_focus()), Some(crate::focus::KeyboardFocusTarget::LayerSurface(_)))
+                        && data.wm.ipc.escape_taken()
+                    {
+                        suppressed_keys.push(code);
+                        return FilterResult::Intercept(KeyAction::None);
+                    }
                     // (new keys for an app's shortcut waited for in Monolith's window: these)
                     if data.shortcuts.recording() {
                         let own = data.wm.binds.clone();
@@ -411,11 +431,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
         // (a click on the shell or on the desktop itself, not in a window: what opens next is
         // something you started (wm.rs new_window_takes_keys))
-        if wl_pointer::ButtonState::Pressed == state && !self.is_locked() {
-            let at = self.pointer.current_location();
-            if self.shell_layer_under(at) || self.window_under(at).is_none() {
-                self.wm.user_launch = Some(std::time::Instant::now());
-            }
+        if wl_pointer::ButtonState::Pressed == state {
+            self.pressed_at(self.pointer.current_location());
         }
         // (Desktop mode: a window's edge held, it's resized from there)
         if wl_pointer::ButtonState::Pressed == state
@@ -476,6 +493,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             if let Some(surface) = surface.filter(|_| shown) {
                 let want: crate::focus::KeyboardFocusTarget = surface.into();
                 if keyboard.current_focus().as_ref() != Some(&want) {
+                    self.menus_let_go(Some(layer.wl_surface()));
                     keyboard.set_focus(self, Some(want), serial);
                 }
                 break;
@@ -539,7 +557,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     {
                         #[cfg(feature = "xwayland")]
                         if let Some(surface) = window.0.x11_surface() {
-                            self.xwm.as_mut().unwrap().raise_window(surface).unwrap();
+                            if let Some(x) = self.xwm.as_mut() { let _ = x.raise_window(surface); }
                         }
                         keyboard.set_focus(self, Some(window.into()), serial);
                         return;
@@ -581,7 +599,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
                 #[cfg(feature = "xwayland")]
                 if let Some(surface) = window.0.x11_surface() {
-                    self.xwm.as_mut().unwrap().raise_window(surface).unwrap();
+                    if let Some(x) = self.xwm.as_mut() { let _ = x.raise_window(surface); }
                 }
                 // (the layout's order again: a menu or a tooltip of its own open over it went behind)
                 self.restack();
@@ -755,7 +773,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // (Canvas, as DriftWM: Super and the wheel anywhere, or the wheel on empty canvas, zoom
         // about the pointer; two fingers on a touchpad over empty canvas (or with Super) pan it,
         // coasting when lifted. Super+Shift and the wheel still pan)
-        if own && self.wm.mode == crate::layout::Mode::Drift && !self.is_locked() && !(mods.logo && mods.shift) {
+        if own && self.wm.mode_on(self.screen_under_pointer()) == crate::layout::Mode::Drift && !self.is_locked() && !(mods.logo && mods.shift) {
             let p = self.pointer.current_location();
             let empty = self.window_under(p).is_none()
                 && self.space.output_under(p).next().is_some_and(|o| {
@@ -833,10 +851,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
         let transform = output.current_transform();
         let size = transform.invert().transform_size(output_geometry.size);
-        Some(
-            transform.transform_point_in(evt.position_transformed(size), &size.to_f64())
-                + output_geometry.loc.to_f64(),
-        )
+        // (magnified: what's under the finger, not what would be there)
+        Some(crate::zoom::under(output, transform.transform_point_in(evt.position_transformed(size), &size.to_f64())) + output_geometry.loc.to_f64())
+    }
+
+    /// pressed there by a button, a finger or a pen (only the mouse's counted: an app opened by a
+    /// tap opened behind the others, in Desktop mode)
+    fn pressed_at(&mut self, at: Point<f64, Logical>) {
+        if self.is_locked() { return; }
+        self.wm.last_press = Some(std::time::Instant::now());
+        if self.shell_layer_under(at) || self.window_under(at).is_none() {
+            self.wm.user_launch = Some(std::time::Instant::now());
+        }
     }
 
     fn on_touch_down<B: InputBackend>(&mut self, evt: B::TouchDownEvent) {
@@ -854,9 +880,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // (Super held while a window is touched: not a tap of Super, as with a click (#730))
         self.super_tap = None;
         let serial = SCOUNTER.next_serial();
-        self.update_keyboard_focus(touch_location, serial);
-
         let under = self.surface_under(touch_location);
+        // (a tap outside an open menu closes it, as a click does; and one closed by a tap in it lets go of
+        // the pointer, which held the keys where they were till the mouse moved)
+        let menu = self.pointer.with_grab(|_, g| g.downcast_ref::<smithay::desktop::PopupPointerGrab<Self>>().map(|g| g.popup_grab.clone())).flatten();
+        if let Some(mut menu) = menu {
+            let its = under.as_ref().and_then(|(f, _)| f.wl_surface().map(|s| menu.is_of(&s))).unwrap_or(false);
+            if menu.has_ended() || !its {
+                let _ = menu.ungrab(smithay::desktop::PopupUngrabStrategy::All);
+                self.pointer.clone().unset_grab(self, serial, evt.time_msec());
+            }
+        }
+        self.pressed_at(touch_location);
+        self.update_keyboard_focus(touch_location, serial);
         handle.down(
             self,
             under,
@@ -1634,6 +1670,7 @@ impl AnvilState<UdevData> {
 
                     // change the keyboard focus: where the pen is, not the mouse moved off since (#427)
                     let at = self.extras.pen_at.get(&evt.tool()).copied().unwrap_or_else(|| self.pointer.current_location());
+                    self.pressed_at(at);
                     self.update_keyboard_focus(at, serial);
                 }
                 TabletToolTipState::Up => {

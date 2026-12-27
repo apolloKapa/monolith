@@ -148,6 +148,32 @@ impl<B: Backend + 'static> AnvilState<B> {
         Some((s.wl_surface().clone(), geo.loc.to_f64()))
     }
 
+    /// apps' menus closed, and whatever holds the pointer, the fingers or the keys (a drag, a resize) let go
+    fn let_go_of_menus(&mut self) {
+        use smithay::{desktop::{layer_map_for_output, PopupManager}, wayland::seat::WaylandFocus};
+        let time = self.clock.now().as_millis() as u32;
+        let pointer = self.pointer.clone();
+        if pointer.is_grabbed() {
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+        }
+        if let Some(t) = self.seat.get_touch().filter(|t| t.is_grabbed()) {
+            t.unset_grab(self);
+        }
+        if let Some(k) = self.seat.get_keyboard().filter(|k| k.is_grabbed()) {
+            k.unset_grab(self);
+        }
+        let mut roots: Vec<WlSurface> = self.wm.windows.values().chain(self.space.elements()).filter_map(|w| w.wl_surface().map(|s| s.into_owned())).collect();
+        for o in self.space.outputs() {
+            roots.extend(layer_map_for_output(o).layers().map(|l| l.wl_surface().clone()));
+        }
+        for r in roots {
+            let open: Vec<_> = PopupManager::popups_for_surface(&r).map(|(p, _)| p).collect();
+            for p in open {
+                let _ = PopupManager::dismiss_popup(&r, &p);
+            }
+        }
+    }
+
     /// the keys to a lock surface: the pointer's screen's, else any
     pub fn focus_lock(&mut self) {
         let at = self.pointer.current_location();
@@ -232,7 +258,9 @@ impl<B: Backend + 'static> SessionLockHandler for AnvilState<B> {
         tracing::info!("lock: locking");
         self.extras.lock_obj = Some(confirmation.ext_session_lock().clone());
         self.extras.lock = LockState::Pending(confirmation, Instant::now());
-        // (nothing gets the keys or the pointer until the lock surfaces come)
+        // (nothing gets the keys or the pointer until the lock surfaces come. An app's open menu is closed
+        // first: it holds the keys whatever the focus is, and the password was typed into it)
+        self.let_go_of_menus();
         let keyboard = self.seat.get_keyboard().unwrap();
         keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
         let pointer = self.pointer.clone();

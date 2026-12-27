@@ -133,6 +133,26 @@ pub(crate) fn unseen(ch: char) -> bool {
         || (0x2060..=0x206f).contains(&c) || (0xfe00..=0xfe0f).contains(&c) || c == 0xfeff || (0xfff9..=0xfffb).contains(&c) || (0xe0000..=0xe0fff).contains(&c)
 }
 
+/// `s` with what can't stand by itself made to: a ring, a square, a diamond meant to go round the
+/// letter before it (names on Discord) with no letter there was drawn back over whatever came first,
+/// a popup's icon; and the letters that are only a gap (Hangul's filler, the empty Braille cell),
+/// which came out as boxes, are spaces
+pub fn tidy(s: &str) -> String {
+    let mut alone = true;
+    s.chars().map(|ch| {
+        let c = ch as u32;
+        let ch = match c {
+            0x3164 | 0x115f | 0x1160 | 0xffa0 | 0x2800 => ' ',
+            0x20dd..=0x20e0 | 0x20e2 | 0x20e4 if alone => char::from_u32(STANDING + (c - 0x20dd)).unwrap_or(ch),
+            _ => ch,
+        };
+        if !unseen(ch) { alone = ch.is_whitespace() || (ch as u32) >= STANDING; }
+        ch
+    }).collect()
+}
+/// where tidy() puts those marks: private characters, drawn as the mark with room of its own
+const STANDING: u32 = 0x10ff00;
+
 fn spare_worth(ch: char) -> bool {
     let c = ch as u32;
     // (emoji too, U+1F000 to U+1FAFF, from a plain outline font (Noto Emoji): they were left out and
@@ -686,10 +706,53 @@ fn any_text_font() -> Option<String> {
 pub fn text_font_now() -> Option<String> { text_font_file(&shell_font(), "medium") }
 
 /// Noto Emoji's one-colour file (fontconfig's pick for the name is the colour one)
-/// Noto Color Emoji's file
+/// A colour emoji font's file: Noto's, else any other there is. One with pictures in it: Fedora's
+/// Noto (and others now) has its emojis as shapes and gradients (COLR) instead, which aren't drawn
+/// here, and the emoji menu was empty with it. Monolith brings one that has them (fonts/)
 fn color_emoji_file() -> Option<String> {
-    let out = std::process::Command::new("fc-list").args(["Noto Color Emoji", "file"]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().trim_end_matches(':').to_string()).find(|f| !f.is_empty())
+    let list = |what: &str| std::process::Command::new("fc-list").args([what, "file"]).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().trim_end_matches(':').to_string()).filter(|f| !f.is_empty()).collect::<Vec<_>>()).unwrap_or_default();
+    list("Noto Color Emoji").into_iter().find(|f| has_pictures(f)).or_else(|| list(":lang=und-zsye").into_iter().find(|f| has_pictures(f)))
+}
+/// a font file whose signs are pictures (its table says CBDT or sbix)
+fn has_pictures(file: &str) -> bool {
+    use std::io::Read;
+    let mut b = Vec::new();
+    let Ok(f) = std::fs::File::open(file) else { return false };
+    if f.take(4096).read_to_end(&mut b).is_err() { return false; }
+    pictures_in(&b)
+}
+fn pictures_in(b: &[u8]) -> bool {
+    if b.len() < 12 || &b[..4] == b"ttcf" { return false; }
+    let n = u16::from_be_bytes([b[4], b[5]]) as usize;
+    b[12..].chunks_exact(16).take(n).any(|t| matches!(&t[..4], b"CBDT" | b"sbix"))
+}
+#[cfg(test)]
+mod tidy_test {
+    use super::tidy;
+    #[test]
+    fn marks_alone_get_room_of_their_own() {
+        // (a diamond round nothing; one round its letter stays there; the filler is a space)
+        let t = tidy("\u{20df}");
+        assert_eq!((t.chars().count(), t.contains('\u{20df}')), (1, false));
+        assert_eq!(tidy("ry\u{20df}"), "ry\u{20df}");
+        assert!(tidy("\u{3164}\u{2800}").trim().is_empty());
+        for s in ["apollo", "\u{1d4ea}\u{1d4f9}", "e\u{301}t\u{e9}", "1\u{20e3}", "\u{2764}\u{fe0f}"] { assert_eq!(tidy(s), s); }
+    }
+}
+#[cfg(test)]
+mod emoji_font_test {
+    // (Fedora's Noto Color Emoji has no pictures in it: another one is looked for)
+    #[test]
+    fn only_one_with_pictures() {
+        let font = |tables: &[&[u8; 4]]| { let mut b = vec![0u8, 1, 0, 0, 0, tables.len() as u8, 0, 0, 0, 0, 0, 0]; for t in tables { b.extend_from_slice(*t); b.extend_from_slice(&[0; 12]); } b };
+        assert!(super::pictures_in(&font(&[b"CBDT", b"CBLC", b"cmap"])));
+        assert!(super::pictures_in(&font(&[b"cmap", b"sbix"])));
+        assert!(!super::pictures_in(&font(&[b"COLR", b"CPAL", b"cmap"])));
+        assert!(!super::pictures_in(b"short"));
+        // (the one Monolith brings)
+        let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fonts/NotoColorEmoji.ttf");
+        assert!(super::has_pictures(&own.to_string_lossy()));
+    }
 }
 
 fn emoji_file() -> Option<String> {
@@ -939,6 +1002,8 @@ impl Painter {
     pub fn glyph(&mut self, ch: char, px: f32, icon: bool) -> Option<&(Metrics, Vec<u8>)> { self.glyph_k(ch, px, icon as u8) }
 
     /// the emoji font, loaded for the emoji list only (all its outlines are ~20 MB) and let go after
+    /// there's something to draw emojis with
+    pub fn emoji_there(&self) -> bool { self.emoji.is_some() || self.color_emoji.is_some() }
     pub fn emoji_font(&mut self, on: bool) {
         if on && self.emoji.is_none() { self.emoji = emoji_file().and_then(|p| load(&p)); }
         if on && self.color_emoji.is_none() { self.color_emoji = color_emoji_file().and_then(|p| std::fs::read(p).ok()); }
@@ -960,7 +1025,7 @@ impl Painter {
             self.emoji_whole.insert(key.clone(), made);
         }
         if let Some(Some(pic)) = self.emoji_whole.get(&key) {
-            pm.draw_pixmap((cx - pic.width() as f32 / 2.0).round() as i32, (cy - pic.height() as f32 / 2.0).round() as i32, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            crate::draw::blit_over(pm, &pic, (cx - pic.width() as f32 / 2.0).round() as i32, (cy - pic.height() as f32 / 2.0).round() as i32, None);
             return;
         }
         let first: String = s.chars().take(1).collect();
@@ -1027,6 +1092,16 @@ impl Painter {
         // (in text: nothing is drawn for one that isn't seen, and it takes no room)
         if (matches!(k, 0 | 3 | 5) || k >= 16) && unseen(ch) { return None; }
         let key = (ch, (px * 4.0) as u32, k);
+        // (a mark standing alone (tidy): its picture from where the pen is, and past it)
+        if (STANDING..STANDING + 8).contains(&(ch as u32)) {
+            if !self.glyphs.contains_key(&key) {
+                let (mut m, b) = self.glyph_k(char::from_u32(0x20dd + (ch as u32 - STANDING))?, px, k).cloned()?;
+                m.xmin = (px * 0.06).round() as i32;
+                m.advance_width = m.width as f32 + 2.0 * m.xmin as f32;
+                self.keep_glyph(key, (m, b));
+            }
+            return self.glyphs.get(&key);
+        }
         // (a widget's own font; a letter it hasn't: from the shell's font of that weight)
         if k >= 16 {
             if !self.glyphs.contains_key(&key) {
@@ -1154,12 +1229,12 @@ impl Painter {
     }
 
     pub fn width(&mut self, s: &str, px: f32) -> f32 {
-        let s = crate::i18n::tr(s);
+        let s = crate::i18n::drawn(s);
         s.chars().map(|ch| self.glyph(ch, px, false).map_or(0.0, |(m, _)| m.advance_width)).sum()
     }
 
     pub fn width_k(&mut self, s: &str, px: f32, k: u8) -> f32 {
-        let s = if k == 1 || k == 2 { s } else { crate::i18n::tr(s) };
+        let s = if k == 1 || k == 2 { s } else { crate::i18n::drawn(s) };
         s.chars().map(|ch| self.glyph_k(ch, px, k).map_or(0.0, |(m, _)| m.advance_width)).sum()
     }
 
@@ -1167,7 +1242,7 @@ impl Painter {
     /// pass over its letters: cut one letter at a time, measuring all of it again each time, a
     /// long name took a good part of a frame, at every frame
     pub fn fit(&mut self, s: &str, px: f32, k: u8, room: f32) -> String {
-        let s = if k == 1 || k == 2 { s } else { crate::i18n::tr(s) };
+        let s = if k == 1 || k == 2 { s } else { crate::i18n::drawn(s) };
         let adv = |p: &mut Self, ch: char| if k == 0 { p.glyph(ch, px, false) } else { p.glyph_k(ch, px, k) }.map_or(0.0, |(m, _)| m.advance_width);
         let mut total = 0.0;
         for ch in s.chars() { total += adv(self, ch); }
@@ -1260,7 +1335,7 @@ impl Painter {
     pub fn text_k(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
         let _part = crate::prof::Part::new(&crate::prof::TEXT_NS);
         // (words of the shell's own in the language picked: i18n.rs; never icons or emoji)
-        let s = if k == 1 || k == 2 { s } else { crate::i18n::tr(s) };
+        let s = if k == 1 || k == 2 { s } else { crate::i18n::drawn(s) };
         let (asc, desc) = self.line(px, k);
         let base = (mid + (asc + desc) / 2.0).round();
         let (w, h) = (pm.width() as i32, pm.height() as i32);
@@ -1269,7 +1344,7 @@ impl Painter {
             // (an emoji in colour, from its picture, where the font has one)
             if k == 2 && self.color_emoji.is_some() {
                 if let Some((pic, left, top, adv)) = self.emoji_pic(ch, px).map(|(p, l, t, a)| (p.clone(), *l, *t, *a)) {
-                    pm.draw_pixmap((x + left).round() as i32, (base - top).round() as i32, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                    crate::draw::blit_over(pm, &pic, (x + left).round() as i32, (base - top).round() as i32, None);
                     x += adv;
                     continue;
                 }
@@ -1398,6 +1473,7 @@ impl Painter {
             return;
         }
         Painter::outlined_plain(pm, x, y, w, h, r, fill, bw, line);
+        if look().manga { crate::manga::tone(pm, x, y, w, h, fill); }
     }
 
     /// `outlined` always drawn plain (a card that must stay solid whatever the style)
@@ -1414,6 +1490,11 @@ impl Painter {
         let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
         let corner_sn = smooth_corner(r, hx.min(hy), lk.smooth);
         let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut, corner_sn) };
+        // (Manga: the line as a pen draws it, heavier here and lighter there; `deep`: as far in as
+        // it can reach, the solid middle starts past it)
+        let pen = lk.manga && bw >= 1.0 && w >= 28.0 && h >= 20.0;
+        let (ps, bw) = (bw.max(1.0), if pen { bw * 1.45 } else { bw });
+        let deep = if pen { bw * 1.31 } else { bw };
         let pre = |c: Color| { let c = c.premultiply(); [c.red(), c.green(), c.blue(), c.alpha()] };
         let (lp, fp) = (pre(line), pre(fill));
         // (the fill as bytes, premultiplied, for the solid middle)
@@ -1434,14 +1515,15 @@ impl Painter {
             let row = &mut data[(py * cw * 4) as usize..((py + 1) * cw * 4) as usize];
             let px_at = |row: &mut [u8], px: i32, d: f32| {
                 let co = (0.5 - d).clamp(0.0, 1.0);
+                let bw = if pen { bw * crate::manga::press(px as f32, yc, ps) } else { bw };
                 let cf = (0.5 - d - bw).clamp(0.0, 1.0);
                 if co > 0.0 { put(&mut row[(px * 4) as usize..(px * 4 + 4) as usize], co - cf, cf); }
             };
             // (from either side until a pixel is wholly fill; between, the fill alone)
             let mut l = x0;
-            while l < x1 { let d = sdf(l as f32 + 0.5, yc); if d + bw <= -0.5 { break; } px_at(row, l, d); l += 1; }
+            while l < x1 { let d = sdf(l as f32 + 0.5, yc); if d + deep <= -0.5 { break; } px_at(row, l, d); l += 1; }
             let mut rr = x1 - 1;
-            while rr >= l { let d = sdf(rr as f32 + 0.5, yc); if d + bw <= -0.5 { break; } px_at(row, rr, d); rr -= 1; }
+            while rr >= l { let d = sdf(rr as f32 + 0.5, yc); if d + deep <= -0.5 { break; } px_at(row, rr, d); rr -= 1; }
             if l <= rr {
                 // (the solid middle as pill_plain does it: copied when the fill is opaque, else one
                 // table for what's kept of what's under; per pixel in floats it was most of a
@@ -1463,8 +1545,9 @@ impl Painter {
         let _part = crate::prof::Part::new(&crate::prof::PILL_NS);
         if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
         // (Liquid glass bending the wallpaper: the menu's own box is glass edge to edge (glass_pane);
-        // its fill under that would never be seen)
-        if GLASSY.with(|b| b.get()) && w >= pm.width() as f32 - 8.0 && h >= pm.height() as f32 - 40.0 && crate::finish::glass_live() { return; }
+        // its fill under that would never be seen. Not a picture made on the side, a preview's: its ground
+        // was left out, and what was drawn on it stood on the glass)
+        if GLASSY.with(|b| b.get()) && w >= pm.width() as f32 - 8.0 && h >= pm.height() as f32 - 40.0 && crate::finish::glass_live() && crate::finish::glass_canvas_now().is_none_or(|c| c == (pm.width(), pm.height())) { return; }
         // (the Fluid style's bubbles: cards, tiles and buttons on a menu's page, not its own box (at
         // the canvas's edge), nor lines, tracks and dots (under 36 px across))
         if bubbles_here(pm, x, y, w, h, r) { blob_draw(pm, x, y, w, h, (r * 1.5).min(w.min(h) * 0.46), col, false); return; }
@@ -1492,6 +1575,8 @@ impl Painter {
             }
         }
         Painter::pill_plain(pm, x, y, w, h, r, col);
+        // (Manga: what's on or picked is printed in screentone, not a flat grey)
+        if look().manga { crate::manga::tone(pm, x, y, w, h, col); return; }
         // (Frutiger Aero: cards, tiles, buttons and toggles in a menu are glossy; not the menu's own
         // box (its gloss is the panel's), nor hairlines and dots)
         if IN_MENU.with(|b| b.get()) && w >= 14.0 && h >= 12.0 && col.alpha() > 0.08 && look().aero {
@@ -1611,7 +1696,7 @@ impl Painter {
 /// than it's drawn here (the sizes in this program are the shell's at Roundness 10: the style's
 /// factor times your Roundness, less that 10), square corners (Terminal, Concrete, or Roundness
 /// 0), corners cut straight across (Cyberpunk), and wavy lines
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy: bool,
     /// the style's outlines: how thick on panels, cards and controls (0: none), and whose colour
     /// ("accent", "accentSoft", "ink", "rule")
@@ -1635,6 +1720,8 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     pub aero: bool,
     /// Aqua Aero (Frutiger Aero under the sea): fish, seaweed and water light in the menus (aqua.rs)
     pub aqua: bool,
+    /// Manga: pen-weight outlines, screentone and focus lines on the panels (manga.rs)
+    pub manga: bool,
     /// game mode stripping the shell down: the style's effects off (it's drawn plain)
     pub lean: bool }
 
@@ -1660,12 +1747,15 @@ pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
 pub fn look() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, lean: false }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<(std::time::SystemTime, u64)>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, manga: false, lean: false }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
         if at.is_some_and(|t| t.elapsed().as_millis() < 250) { return look; }
-        let t = std::fs::metadata(crate::settings::path()).and_then(|m| m.modified()).ok();
+        // (the time of the settings as they're kept, not the file's own: a style set from outside
+        // (`monolith set`) was seen here up to 50 ms before what's kept was read again, and its
+        // corners and edges stayed the last style's until something else was changed)
+        let t = crate::settings::stamp();
         let lean = crate::settings::lean();
         if at.is_none() || t != stamp || lean != look.lean {
             let v = crate::prefs::load();
@@ -1681,7 +1771,7 @@ pub fn look() -> Look {
             let fx = if fx == "aero" && th["aero"]["effects"].as_bool() == Some(false) { "" } else { fx };
             look = Look { round: setting * style["radiusScale"].as_f64().unwrap_or(1.0) as f32 - 10.0, square, chamfer: style["chamfer"].as_bool() == Some(true), wavy: th["wavyLines"].as_bool() == Some(true),
                 outline: style["outline"][0].as_f64().unwrap_or(0.0) as f32, outline_role: { let r = name(style["outlineRole"].as_str().unwrap_or("rule"), &["accent", "accentSoft", "ink", "text", "rule"]); if r.is_empty() { "rule" } else { r } },
-                fx: name(fx, &["liquid", "terminal", "paper", "fjord", "doodle", "cyber", "concrete", "industrial", "luxe", "fluid", "christmas", "aero"]),
+                fx: name(fx, &["liquid", "terminal", "paper", "fjord", "doodle", "cyber", "concrete", "industrial", "luxe", "fluid", "christmas", "aero", "manga"]),
                 fx_in: style["fxIn"].as_f64().unwrap_or(420.0) as f32, fx_out: style["fxOut"].as_f64().unwrap_or(560.0) as f32,
                 hard_shadow: style["hardShadow"].as_f64().unwrap_or(0.0) as f32,
                 material: {
@@ -1699,8 +1789,9 @@ pub fn look() -> Look {
                 festive: style["festive"].as_bool() == Some(true),
                 aero: style["aero"].as_bool() == Some(true),
                 aqua: style["aqua"].as_bool() == Some(true),
+                manga: style["manga"].as_bool() == Some(true),
                 smooth: if square || th["continuousCorners"].as_bool() == Some(false) { 0.0 } else { th["cornerSmoothing"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32 }, lean };
-            if lean { look.fx = ""; look.blobs = false; look.liquid = false; look.festive = false; look.aero = false; look.aqua = false; look.hard_shadow = 0.0; }
+            if lean { look.fx = ""; look.blobs = false; look.liquid = false; look.festive = false; look.aero = false; look.aqua = false; look.manga = false; look.hard_shadow = 0.0; }
         }
         l.set((look, Some(std::time::Instant::now()), t));
         look
@@ -1977,17 +2068,17 @@ const BLOB_STEP: f32 = 1.0 / 8.0;
 /// meanwhile; let go, they drift on from where they were (no jump)
 fn blob_clock() -> f32 {
     let (stopped, since) = *BLOB_CLOCK.lock().unwrap_or_else(|e| e.into_inner());
-    since.unwrap_or_else(clock_s) - stopped
+    ((since.unwrap_or_else(clock) - stopped) % 21_600.0) as f32
 }
-static BLOB_CLOCK: std::sync::Mutex<(f32, Option<f32>)> = std::sync::Mutex::new((0.0, None));
+static BLOB_CLOCK: std::sync::Mutex<(f64, Option<f64>)> = std::sync::Mutex::new((0.0, None));
 
 /// a pointer button went down on the shell, or up (or the pointer left): see blob_clock, jiggle_for
 pub fn pointer_down(down: bool) {
     PTR_DOWN.store(down, std::sync::atomic::Ordering::Relaxed);
     let mut c = BLOB_CLOCK.lock().unwrap_or_else(|e| e.into_inner());
     match (down, c.1) {
-        (true, None) => c.1 = Some(clock_s()),
-        (false, Some(since)) => { c.0 += clock_s() - since; c.1 = None; }
+        (true, None) => c.1 = Some(clock()),
+        (false, Some(since)) => { c.0 += clock() - since; c.1 = None; }
         _ => {}
     }
 }
@@ -2282,8 +2373,11 @@ fn blob_make(xr: f32, yr: f32, w: f32, h: f32, radii: [f32; 4], seed: f32, t: f3
 /// a menu's picture changes every frame for its look's own reasons (bubbles, lava, glass on the
 /// move): a change isn't faded in, it would trail behind
 pub fn no_fade() -> bool { blobs_on() || crate::finish::glass_moving() }
-/// seconds since the shell started: the bubbles' clock (the same in every menu)
-pub fn clock_s() -> f32 { clock_start().elapsed().as_secs_f32() }
+/// seconds since the shell started: the bubbles' clock (the same in every menu). From the start again
+/// every six hours: this small a number counts in steps, and after days of use what moves went in jerks
+pub fn clock_s() -> f32 { (clock() % 21_600.0) as f32 }
+/// the same, never from the start again: for how long ago something was
+pub fn clock() -> f64 { clock_start().elapsed().as_secs_f64() }
 fn clock_start() -> std::time::Instant { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); *T.get_or_init(std::time::Instant::now) }
 /// A mask in the shape `Painter::pill` gives a box (Roundness, the style's smoothing, Cyberpunk's
 /// cut corners), added to `m` (canvas pixels). Pictures cut with a fixed radius poked out past the
@@ -2342,7 +2436,7 @@ pub fn divider(pm: &mut PixmapMut, x: f32, y: f32, w: f32, s: f32, col: Color) {
             d.insert(key, px);
         }
         let Some(px) = d.get(&key) else { return false };
-        pm.draw_pixmap((x.floor() - pad) as i32, (y.floor() - pad) as i32, px.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+        crate::draw::blit_over(pm, &px, (x.floor() - pad) as i32, (y.floor() - pad) as i32, None);
         true
     });
     if !drawn { wavy_line(pm, x, y, w, s, col); }
@@ -2405,7 +2499,7 @@ pub fn frame_line(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, thick: f32
 
 /// what's above and below a list that scrolls, kept while the list is drawn and put back after:
 /// a row half out of its list never shows over what's around it (a clip, for everything drawn)
-pub struct Outside { y0: usize, y1: usize, top: Vec<u8>, bottom: Vec<u8>, tap: Option<crate::finish::TapOutside> }
+pub struct Outside { y0: usize, y1: usize, top: Vec<u8>, bottom: Vec<u8>, tap: Option<crate::finish::TapOutside>, real: Option<usize> }
 
 impl Outside {
     /// the canvas's rows above `y0` and from `y1` down (pixels), as they are now
@@ -2415,7 +2509,8 @@ impl Outside {
         let d = pm.as_ref();
         let d = d.data();
         // (a carried glass menu's recipe: where those pixels look is kept with them)
-        Outside { y0, y1, top: d[..y0 * w * 4].to_vec(), bottom: d[y1 * w * 4..].to_vec(), tap: crate::finish::tap_keep(w, h, y0, y1) }
+        // (Bedrock's glass: the panes laid from here on end where the list does, as their pixels do)
+        Outside { y0, y1, top: d[..y0 * w * 4].to_vec(), bottom: d[y1 * w * 4..].to_vec(), tap: crate::finish::tap_keep(w, h, y0, y1), real: crate::finish::real_mark() }
     }
     /// put back (only between `x0` and `x1`: what else was drawn beside the list since stays)
     pub fn back(&self, pm: &mut PixmapMut, x0: f32, x1: f32) {
@@ -2423,6 +2518,7 @@ impl Outside {
         let (a, b) = ((x0.floor().max(0.0) as usize).min(w), (x1.ceil().max(0.0) as usize).min(w));
         if a >= b { return; }
         if let Some(t) = &self.tap { crate::finish::tap_back(t, a, b); }
+        if let Some(m) = self.real { crate::finish::real_rows(m, self.y0, self.y1); }
         let d = pm.data_mut();
         for y in (0..self.y0).chain(self.y1..h) {
             let src = if y < self.y0 { &self.top[y * w * 4..] } else { &self.bottom[(y - self.y1) * w * 4..] };
@@ -2520,6 +2616,10 @@ impl Motion {
         e.0.go(goal, ms(ms_), curve);
         if e.0.moving() { self.moving = true; }
         e.0.now()
+    }
+    /// the same for what follows the pointer: slower animations don't slow it, it would lag behind
+    pub fn follow(&mut self, id: u64, goal: f32, ms_: f32, curve: [f32; 4]) -> f32 {
+        self.to(id, goal, ms_ * anim_speed().clamp(0.05, 1.0), curve)
     }
     /// the same for something arriving: new, it starts at `from` after `delay` ms and goes to `goal`
     pub fn arrive(&mut self, id: u64, from: f32, goal: f32, delay: f32, ms_: f32, curve: [f32; 4]) -> f32 {
@@ -2850,6 +2950,22 @@ pub fn blit_over(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: i32, y: i32, cl
             if ia == 255 { continue; }
             if ia == 0 { dp.copy_from_slice(sp); continue; }
             for c in 0..4 { dp[c] = (sp[c] as u32 + (dp[c] as u32 * ia + 127) / 255) as u8; }
+        }
+    }
+}
+
+#[cfg(test)]
+mod blit_test {
+    // (a picture laid on another by hand is what tiny-skia makes of it, a shade more or less at most)
+    #[test]
+    fn laid_as_tiny_skia_lays_it() {
+        let make = |w: u32, h: u32, seed: u32| { let mut p = tiny_skia::Pixmap::new(w, h).unwrap(); let mut r = seed; for q in p.data_mut().chunks_exact_mut(4) { r = r.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); let a = match r >> 29 { 0 => 0, 1 => 255, _ => (r >> 16) as u8 }; for c in 0..3 { q[c] = ((r >> (c * 7)) as u8 as u32 * a as u32 / 255) as u8; } q[3] = a; } p };
+        let (under, top) = (make(90, 60, 3), make(50, 40, 9));
+        for (x, y) in [(0, 0), (12, 7), (-9, -5), (70, 45), (200, 3)] {
+            let (mut a, mut b) = (under.clone(), under.clone());
+            super::blit_over(&mut a.as_mut(), &top, x, y, None);
+            b.draw_pixmap(x, y, top.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            assert!(a.data().iter().zip(b.data()).all(|(a, b)| a.abs_diff(*b) <= 2), "at {x}, {y}");
         }
     }
 }
@@ -3512,6 +3628,9 @@ pub fn see_through() -> bool {
     look().liquid || (v["theme"]["transparency"].as_bool() != Some(false) && v["theme"]["a11y"]["solid"].as_bool() != Some(true))
 }
 /// Effects → Blur behind panels on (and something can be seen through)
+/// a picture known by a few hundred of its dots, not by where it lies in memory: the next song's
+/// cover can come at the place of one let go, and its blurred ground stayed the old song's
+pub fn pic_key(a: &Pixmap) -> usize { a.data().iter().step_by(a.data().len() / 397 + 1).fold(a.width() as usize, |k, b| (k ^ *b as usize).wrapping_mul(0x100_0000_01b3)) }
 pub fn blur_on() -> bool { crate::settings::current()["theme"]["blur"].as_bool() == Some(true) && see_through() }
 
 

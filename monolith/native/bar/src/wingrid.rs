@@ -22,6 +22,8 @@ pub struct Grid {
     shown: usize,
     /// each window's workspace, by its id
     pub ws: std::collections::HashMap<String, String>,
+    /// what each one's app uses, and its End button (winmem.rs)
+    pub mem: crate::winmem::Watch,
 }
 
 impl Grid {
@@ -34,7 +36,7 @@ impl Grid {
         geo.across = cols;
         let room = screen.1 * 0.88 - 2.0 * launcher::pad() - FIELD - TOP;
         let fit = ((room + GAP) / (geo.ph + LABEL + GAP)).floor().max(1.0) as usize;
-        Grid { geo, cols, shown: n.div_ceil(cols).clamp(1, fit.min(3)), ws: Default::default() }
+        Grid { geo, cols, shown: n.div_ceil(cols).clamp(1, fit.min(3)), ws: Default::default(), mem: Default::default() }
     }
     fn step(&self) -> f32 { self.geo.ph + LABEL + GAP }
     fn cell_w(&self) -> f32 { self.geo.tw + GAP }
@@ -103,7 +105,8 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         if top + ph + LABEL < gy { continue; }
         if top > gy + room_h { break; }
         let e = &v.apps[a];
-        let (sel, hov) = (i == v.sel, v.hover == Some(i));
+        let end = v.hover == Some(crate::winmem::END + i);
+        let (sel, hov) = (i == v.sel, v.hover == Some(i) || end);
         // the card: its picture in it, all the way to its sides but for a thin edge
         Painter::pill(&mut lm, x * s, dy + top * s, tw * s, (ph + LABEL) * s, ROUND * s, if sel || hov { softer } else { soft });
         let (mx, my) = ((x + tw / 2.0) * s, dy + (top + ph / 2.0) * s);
@@ -115,7 +118,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         // (without an icon: a tile with the app's letter, not the title's)
         let tile = Entry { name: if e.sub.is_empty() { e.name.clone() } else { e.sub.clone() }, ..e.clone() };
         let pic = e.id.parse::<u64>().ok().and_then(|id| v.thumbs.get(&id)).filter(fits);
-        if let Some(t) = pic { lm.draw_pixmap((mx - t.width() as f32 / 2.0).round() as i32, (my - t.height() as f32 / 2.0).round() as i32, t.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+        if let Some(t) = pic { crate::draw::blit_over(&mut lm, &t, (mx - t.width() as f32 / 2.0).round() as i32, (my - t.height() as f32 / 2.0).round() as i32, None); }
         else {
             // (no picture of it: its app's icon, big)
             launcher::app_icon(p, icons, &mut lm, &tile, mx, my, (72.0 * s).round(), s);
@@ -129,16 +132,38 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
             Painter::pill(&mut lm, bx * s, dy + by * s, cw * s, 22.0 * s, 8.0 * s, chip);
             p.text_k(&mut lm, &name, (bx + (cw - nw) / 2.0) * s, dy + (by + 11.0) * s, 11.5 * s, text, 5);
         }
-        // its icon, title and app under it
+        let id = e.id.parse::<u64>().unwrap_or(0);
+        // the pointer on it, or chosen: End, on the picture's lower corner. Pressed once: it says so
+        let armed = g.mem.armed(id);
+        let mut button = None;
+        if armed || (sel || hov) && g.mem.can(id) {
+            let say = if armed { crate::i18n::tr("Press again to end it") } else { crate::i18n::tr("End") }.to_string();
+            let sw = p.width_k(&say, 11.5 * s, 5) / s;
+            let bw = sw + 34.0;
+            let (bx, by) = (x + tw - bw - 10.0, top + ph - 36.0);
+            let red = p.colors.m("error", (255, 180, 171), 1.0);
+            let (fill, ink) = if armed { (red, p.colors.m("on_error", (60, 8, 8), 1.0)) } else { (chip, if end { red } else { text }) };
+            Painter::pill(&mut lm, bx * s, dy + by * s, bw * s, 26.0 * s, 9.0 * s, fill);
+            let ic = crate::glyphs::icon("dangerous").to_string();
+            p.text_k(&mut lm, &ic, (bx + 8.0) * s, dy + (by + 13.0) * s, 15.0 * s, ink, 1);
+            p.text_k(&mut lm, &say, (bx + 27.0) * s, dy + (by + 13.0) * s, 11.5 * s, ink, 5);
+            button = Some((bx, by, bw, 26.0f32));
+        }
+        // its icon, title and app under it, what it uses at the end
         let ly = top + ph + LABEL / 2.0 - 2.0;
         launcher::app_icon(p, icons, &mut lm, &tile, (x + 26.0) * s, dy + ly * s, (28.0 * s).round(), s);
-        let room = tw - 48.0 - 12.0;
+        let used = g.mem.of(id).map(crate::winmem::size);
+        let uw = used.as_ref().map_or(0.0, |u| p.width(u, 11.5 * s) / s);
+        if let Some(u) = &used { p.text(&mut lm, u, (x + tw - 12.0 - uw) * s, dy + ly * s, 11.5 * s, dim, false); }
+        let room = tw - 48.0 - 12.0 - if uw > 0.0 { uw + 10.0 } else { 0.0 };
         // (a title that's only the app's name: once)
         let one = e.sub.is_empty() || e.sub == e.name;
         let title = p.fit(&e.name, 13.5 * s, 5, room * s);
         p.text_k(&mut lm, &title, (x + 48.0) * s, dy + (ly - if one { 0.0 } else { 8.0 }) * s, 13.5 * s, text, 5);
         if !one { let app = p.fit(&e.sub, 12.0 * s, 0, room * s); p.text(&mut lm, &app, (x + 48.0) * s, dy + (ly + 9.5) * s, 12.0 * s, dim, false); }
         let (v0, v1) = (top.max(gy), (top + ph + LABEL).min(gy + room_h));
+        // (the button first: the first box under the pointer counts)
+        if let Some((bx, by, bw, bh)) = button { let (b0, b1) = (by.max(gy), (by + bh).min(gy + room_h)); if b1 > b0 + 4.0 { hits.push((bx, b0, bw, b1 - b0, crate::winmem::END + i)); } }
         if v1 > v0 + 4.0 { hits.push((x, v0, tw, v1 - v0, i)); }
     }
     // the chosen one's outline

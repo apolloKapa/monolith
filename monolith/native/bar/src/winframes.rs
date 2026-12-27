@@ -577,7 +577,7 @@ mod tests {
                 let t = std::time::Instant::now();
                 let st = strips(th, w, h, 1.0, focused, accent);
                 eprintln!("{th:?} {w}x{h}: {:.2} ms, {} strips", t.elapsed().as_secs_f64() * 1000.0, st.len());
-                for (sx, sy, p) in st.iter() { sheet.draw_pixmap((x - M) as i32 + sx, (y - M) as i32 + sy, p.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None); }
+                for (sx, sy, p) in st.iter() { crate::draw::blit_over(&mut sheet.as_mut(), &p, (x - M) as i32 + sx, (y - M) as i32 + sy, None); }
                 // (the window)
                 if let Some(r) = tiny_skia::Rect::from_xywh(x, y, w, h) { sheet.fill_rect(r, &solid(Color::from_rgba8(225, 225, 230, 255)), Transform::identity(), None); }
                 col += 1.0;

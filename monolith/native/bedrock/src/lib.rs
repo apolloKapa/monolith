@@ -7,6 +7,9 @@
 )]
 
 #[cfg(any(feature = "udev", feature = "xwayland"))]
+pub mod behind;
+pub mod blur;
+pub mod glass;
 pub mod cursor;
 pub mod config;
 pub mod drawing;
@@ -14,6 +17,7 @@ pub mod ipc;
 pub mod layout;
 pub mod watchdog;
 pub mod wm;
+pub mod zoom;
 pub mod desk;
 pub mod titlebar;
 pub mod focus;

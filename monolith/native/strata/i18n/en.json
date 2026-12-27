@@ -268,6 +268,7 @@
  "Couldn't make {}: {}": "Couldn't make {}: {}",
  "couldn't make {}: {}": "couldn't make {}: {}",
  "Couldn't make “{}”: {}": "Couldn't make “{}”: {}",
+ "Couldn't move “{}”: {}": "Couldn't move “{}”: {}",
  "Couldn't move “{}” to the trash: {}": "Couldn't move “{}” to the trash: {}",
  "Couldn't open a window: {}": "Couldn't open a window: {}",
  "Couldn't open it": "Couldn't open it",
@@ -841,7 +842,7 @@
  "RAR belongs to RARLAB, and only their own program, rar, can make these archives. It isn't free software, so it doesn't come with the system. WinRAR and Wine aren't needed.": "RAR belongs to RARLAB, and only their own program, rar, can make these archives. It isn't free software, so it doesn't come with the system. WinRAR and Wine aren't needed.",
  "RARLAB doesn't make it for this computer's processor ({}).": "RARLAB doesn't make it for this computer's processor ({}).",
  "RARLAB doesn't make it for {}.": "RARLAB doesn't make it for {}.",
- "Read again": "Read again",
+ "Refresh": "Refresh",
  "Read and change it": "Read and change it",
  "Read it": "Read it",
  "Read them again": "Read them again",
@@ -1421,5 +1422,10 @@
  "←  →  the others": "←  →  the others",
  "←  →  the {} selected": "←  →  the {} selected",
  "✓ It matches: this is the file they made ({})": "✓ It matches: this is the file they made ({})",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum"
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum",
+ "{} isn't a file on this computer, so it can't be pasted. Open its folder here first (Network → Connect…) and copy it from there": "{} isn't a file on this computer, so it can't be pasted. Open its folder here first (Network → Connect…) and copy it from there",
+ "Left out, as they aren't files on this computer: {} ({} in all)": "Left out, as they aren't files on this computer: {} ({} in all)",
+ "Something went wrong with that drive: try it again": "Something went wrong with that drive: try it again",
+ "Couldn't change {}: another app keeps writing it. Try again": "Couldn't change {}: another app keeps writing it. Try again",
+ "The clipboard didn't answer. Try again in a moment": "The clipboard didn't answer. Try again in a moment"
 }

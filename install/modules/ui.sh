@@ -104,6 +104,26 @@ update_plan() {
     fi
 }
 
+# Monolith is here already: its choices start from what's set up, not from a first install's. "Change
+# the setup" for one thing gave niri Monolith's config again, put a login screen moved to X11 back on
+# Wayland and set one up for who had none. A reinstall starts from scratch (setup_fresh)
+SETUP_FRESH=()
+setup_kept() {
+    [ "$INSTALL_STATE" = current ] || return 0
+    SETUP_FRESH=("$NIRI_MODE" "$OPT_SDDM" "$WALLPAPERS" "$SDDM_WAYLAND")
+    WALLPAPERS=none
+    ! grep -qs monolith "$NIRI_DIR/config.kdl" "$NIRI_DIR/config/keybinds.kdl" || NIRI_MODE=keep
+    sddm_theme_active || OPT_SDDM=false
+    case "$(sed -n 's/^DisplayServer=//p' "$SDDM_ETC/sddm.conf.d/10-monolith.conf" 2>/dev/null | tail -n 1)" in
+        x11*) SDDM_WAYLAND=false ;;
+        wayland) SDDM_WAYLAND=true ;;
+    esac
+}
+setup_fresh() {
+    [ ${#SETUP_FRESH[@]} -gt 0 ] || return 0
+    NIRI_MODE=${SETUP_FRESH[0]} OPT_SDDM=${SETUP_FRESH[1]} WALLPAPERS=${SETUP_FRESH[2]} SDDM_WAYLAND=${SETUP_FRESH[3]}
+}
+
 USER_NAME="${USER:-$(whoami)}"
 OS_NAME=$(grep '^PRETTY_NAME=' "${OS_RELEASE:-/etc/os-release}" 2>/dev/null | cut -d= -f2 | tr -d "\"'")
 # (a BSD has no os-release, /proc/cpuinfo or lspci: its name and release, sysctl's hw.model, and
@@ -278,7 +298,7 @@ menu_show() {
     (( w > TC - 2 )) && w=$(( TC - 2 ))
     local inner=$(( w - 4 ))
     PL=()
-    local btns="" btnw=0
+    local btns="" btnw=0 onrow=-1
     for i in "${!MK[@]}"; do
         case "${MK[$i]}" in
             gap) PL+=("") ;;
@@ -296,6 +316,7 @@ menu_show() {
                     # (the highlight under the whole row: every colour reset in it puts it back)
                     line="${line//$RESET/$RESET$T_SEL}"
                     fit "$line" "$inner"
+                    onrow=${#PL[@]}
                     PL+=("${T_SEL}${FT}${RESET}")
                 else
                     PL+=("$line")
@@ -307,6 +328,17 @@ menu_show() {
                 btns+="$b   "; btnw=$(( btnw + ${#ML[$i]} + 5 )) ;;
         esac
     done
+    # (longer than the terminal: the rows around the one you're on, the buttons and what it does always
+    # in sight. All that was past the bottom was drawn over the last line)
+    local room=$(( TR - 6 )) have=${#PL[@]} from
+    [ -n "$btns" ] && room=$(( room - 2 ))
+    (( room < 3 )) && room=3
+    if (( have > room )); then
+        from=$(( onrow < 0 ? have - room : onrow - room / 2 ))
+        (( from > have - room )) && from=$(( have - room ))
+        (( from < 0 )) && from=0
+        PL=("${PL[@]:from:room}")
+    fi
     if [ -n "$btns" ]; then
         PL+=("")
         local pad=$(( (inner - btnw + 3) / 2 )); (( pad < 0 )) && pad=0
@@ -779,7 +811,8 @@ ask_compositor() {
 run_installer_ui() {
     tui_begin
     MENU_CUR=0
-    [ "$INSTALL_STATE" = current ] && update_plan on
+    # (come from the wizard, its display gone half way: what was picked there stays)
+    [ "$INSTALL_STATE" = current ] && [ "${WIZ_CHOSE:-false}" != true ] && update_plan on
     local cpu=${CPU_INFO// Processor/} gpu=${GPU_INFO#Advanced Micro Devices, Inc. }
     while true; do
         menu_reset

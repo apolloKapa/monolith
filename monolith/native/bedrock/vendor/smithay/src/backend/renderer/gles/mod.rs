@@ -1584,6 +1584,9 @@ impl Offscreen<GlesTexture> for GlesRenderer {
             let mut tex = 0;
             self.gl.GenTextures(1, &mut tex);
             self.gl.BindTexture(ffi::TEXTURE_2D, tex);
+            // (Bedrock: magnified (zoom.rs), its edges mixed with the ones across it)
+            self.gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+            self.gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
             self.gl.TexImage2D(
                 ffi::TEXTURE_2D,
                 0,

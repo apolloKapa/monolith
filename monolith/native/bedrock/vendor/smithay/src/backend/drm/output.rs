@@ -388,7 +388,11 @@ where
 
         let compositor = write_guard.get_mut(&crtc).unwrap();
         let compositor = compositor.get_mut().unwrap();
-        render_elements.submit_composited_frame(&mut *compositor, renderer)?;
+        // (Bedrock) its first frame refused: let go again, or every later try says it's there already
+        if let Err(err) = render_elements.submit_composited_frame(&mut *compositor, renderer) {
+            write_guard.remove(&crtc);
+            return Err(err);
+        }
 
         Ok(DrmOutput {
             compositor: self.compositor.clone(),

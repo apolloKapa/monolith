@@ -8,7 +8,25 @@ use std::process::{Child, Command, Stdio};
 use calloop::channel::Sender;
 
 /// cava running, and the settings it was started with (changed: started again with the new ones)
-pub struct Cava { child: Child, pub conf: String }
+pub struct Cava { child: Child, pub conf: String, since: std::time::Instant }
+
+/// when one ended by itself, how long to wait before the next, and when this one began. One that
+/// can't run (no sound server) is tried less and less: 5 s, 10, 20 … 5 min
+struct Again { ended: std::time::Instant, wait: u64 }
+static AGAIN: std::sync::Mutex<Option<Again>> = std::sync::Mutex::new(None);
+
+impl Cava {
+    pub fn ended(&mut self) -> bool {
+        let over = !matches!(self.child.try_wait(), Ok(None));
+        if over {
+            if let Ok(mut a) = AGAIN.lock() {
+                let wait = match &*a { Some(b) if self.since.elapsed().as_secs() < 30 => (b.wait * 2).min(300), _ => 5 };
+                *a = Some(Again { ended: std::time::Instant::now(), wait });
+            }
+        }
+        over
+    }
+}
 
 impl Drop for Cava {
     fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
@@ -35,6 +53,7 @@ pub fn config() -> String {
 
 /// cava started (its levels to `tx`); stopped when the handle drops
 pub fn start(tx: Sender<Vec<f32>>) -> Option<Cava> {
+    if AGAIN.lock().is_ok_and(|a| a.as_ref().is_some_and(|a| a.ended.elapsed().as_secs() < a.wait)) { return None; }
     // (in a folder only you can write to: a fixed name in a shared /tmp could be someone's link)
     let conf = crate::secure::runtime_dir().join("monolith-native-cava.conf");
     let text = config();
@@ -50,7 +69,7 @@ pub fn start(tx: Sender<Vec<f32>>) -> Option<Cava> {
             if tx.send(v).is_err() { return; }
         }
     });
-    Some(Cava { child, conf: text })
+    Some(Cava { child, conf: text, since: std::time::Instant::now() })
 }
 
 /// `count` levels resampled from cava's (none, or all quiet: zeros)

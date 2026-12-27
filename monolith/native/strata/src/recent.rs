@@ -91,35 +91,89 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     attr_at(tag, name).map(|(a, z)| &tag[a..z])
 }
 
-/// …where its value is in the tag
+/// …where its value is in the tag. Each attribute gone past whole: a name that only stands in
+/// another's value isn't it
 fn attr_at(tag: &str, name: &str) -> Option<(usize, usize)> {
     let b = tag.as_bytes();
-    let mut from = 0;
-    while let Some(i) = tag[from..].find(name) {
-        let at = from + i;
-        from = at + name.len();
-        if at == 0 || !b[at - 1].is_ascii_whitespace() {
-            continue;
-        }
-        let mut k = at + name.len();
+    let space = |mut k: usize| {
         while b.get(k).is_some_and(u8::is_ascii_whitespace) {
             k += 1;
         }
-        if b.get(k) != Some(&b'=') {
-            continue;
-        }
-        k += 1;
-        while b.get(k).is_some_and(u8::is_ascii_whitespace) {
+        k
+    };
+    let word = |mut k: usize| {
+        while b.get(k).is_some_and(|c| !c.is_ascii_whitespace() && !b"=/>\"'".contains(c)) {
             k += 1;
         }
-        let q = *b.get(k)?;
-        if q != b'"' && q != b'\'' {
-            continue;
+        k
+    };
+    // (the tag's own name first)
+    let mut k = word(1);
+    loop {
+        let at = space(k);
+        let end = word(at);
+        let eq = space(end);
+        if end == at || b.get(eq) != Some(&b'=') {
+            return None;
         }
-        let end = tag[k + 1..].find(q as char)?;
-        return Some((k + 1, k + 1 + end));
+        let q = space(eq + 1);
+        let quote = *b.get(q).filter(|c| b"\"'".contains(c))?;
+        let stop = q + 1 + tag[q + 1..].find(quote as char)?;
+        if &tag[at..end] == name {
+            return Some((q + 1, stop));
+        }
+        k = stop + 1;
     }
-    None
+}
+
+/// every tag in the text, where it starts and ends: a > in quotes is no end of one (title="A > B"
+/// was cut there, and the list broken (#1285)), and what's in a comment is no tag (#1286)
+fn tags(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(s) = text[at..].find('<').map(|i| at + i) {
+        let rest = &text[s..];
+        let past = |end: &str| rest.find(end).map(|e| s + e + end.len());
+        let end = if rest.starts_with("<!--") {
+            past("-->")
+        } else if rest.starts_with("<![CDATA[") {
+            past("]]>")
+        } else if rest.starts_with("<?") {
+            past("?>")
+        } else {
+            let (mut quote, mut deep) = (None, 0);
+            let e = rest.bytes().position(|c| {
+                match (quote, c) {
+                    (Some(q), c) => {
+                        if c == q {
+                            quote = None;
+                        }
+                    }
+                    (None, b'"' | b'\'') => quote = Some(c),
+                    // (<!DOCTYPE xbel [ … ]>)
+                    (None, b'[') => deep += 1,
+                    (None, b']') => deep -= 1,
+                    (None, b'>') => return deep <= 0,
+                    _ => {}
+                }
+                false
+            });
+            if let Some(e) = e.filter(|_| !rest.starts_with("<!")) {
+                out.push((s, s + e + 1));
+            }
+            e.map(|e| s + e + 1)
+        };
+        let Some(end) = end else { break };
+        at = end;
+    }
+    out
+}
+
+/// a tag's name: "bookmark", "/bookmark", "bookmark:application"
+fn tag_name(tag: &str) -> &str {
+    let t = tag.strip_prefix('<').unwrap_or(tag);
+    let end = t.char_indices().find(|(i, c)| c.is_whitespace() || *c == '>' || *c == '/' && *i > 0).map_or(t.len(), |(i, _)| i);
+    &t[..end]
 }
 
 fn unescape(s: &str) -> String {
@@ -140,24 +194,23 @@ fn bookmarks(text: &str) -> Vec<(usize, usize, PathBuf, i64)> {
 /// every bookmark, a file's or not (a web address, another computer's): None for those
 fn blocks(text: &str) -> Vec<(usize, usize, Option<PathBuf>, i64)> {
     let mut out = Vec::new();
-    let mut at = 0;
-    // (the tag's name then any space, a line break too (#580))
-    while let Some(i) = text[at..].match_indices("<bookmark").map(|(i, _)| i).find(|i| text.as_bytes().get(at + i + 9).is_some_and(u8::is_ascii_whitespace)) {
-        let start = at + i;
-        let Some(tag_end) = text[start..].find('>').map(|e| start + e) else { break };
-        let tag = &text[start..=tag_end];
+    let mut all = tags(text).into_iter();
+    while let Some((start, tag_end)) = all.next() {
+        let tag = &text[start..tag_end];
+        if tag_name(tag) != "bookmark" {
+            continue;
+        }
         let end = if tag.ends_with("/>") {
-            tag_end + 1
+            tag_end
         } else {
-            match text[tag_end..].find("</bookmark>") {
-                Some(e) => tag_end + e + "</bookmark>".len(),
+            match all.by_ref().find(|(s, e)| tag_name(&text[*s..*e]) == "/bookmark") {
+                Some((_, e)) => e,
                 None => break,
             }
         };
         let path = attr(tag, "href").map(unescape).as_deref().and_then(util::path_of_uri);
         let when = ["visited", "modified", "added"].iter().filter_map(|k| attr(tag, k).and_then(parse_ms)).max().unwrap_or(0);
         out.push((start, end, path, when));
-        at = end;
     }
     out
 }
@@ -190,24 +243,27 @@ pub fn list() -> Vec<Entry> {
 /// bringing back a cleared list (#137); two windows did the same to each other (#992). One that
 /// is there but can't be read is an error, not an empty list to write over it (#138).
 /// `edit` gives None to leave the list as it is
+const TRIES: u32 = 5;
 fn change_at(f: &Path, edit: impl Fn(String) -> Option<String>) -> Result<(), String> {
-    for tries in 0..3 {
+    for tries in 0..TRIES {
         let mut again = false;
         util::edit_file(f, |text| {
             let Some(new) = edit(text.clone()).filter(|new| *new != text) else { return Ok(None) };
             // (other apps share the list and don't wait for Strata's lock: one that wrote it
-            // meanwhile is not written over, the change is made again to what is there now (#992))
-            if tries < 2 && std::fs::read_to_string(f).unwrap_or_default() != text {
+            // meanwhile is not written over, the change is made again to what is there now (#992).
+            // The last time as well: it wrote without looking then (#1287))
+            if std::fs::read_to_string(f).unwrap_or_default() != text {
                 again = true;
                 return Ok(None);
             }
             Ok(Some(new))
         })?;
         if !again {
-            break;
+            return Ok(());
         }
+        std::thread::sleep(std::time::Duration::from_millis(4 << tries));
     }
-    Ok(())
+    Err(trf("Couldn't change {}: another app keeps writing it. Try again", &[&util::tilde(f)]))
 }
 
 /// the two names Strata's lines use (<bookmark:…>, <mime:…>), and what each stands for
@@ -217,8 +273,7 @@ const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xbel version=\"
 
 /// the list's first tag (<xbel …): where it starts, and where its > is
 fn root(text: &str) -> Option<(usize, usize)> {
-    let start = text.match_indices("<xbel").map(|(i, _)| i).find(|i| text.as_bytes().get(i + 5).is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/'))?;
-    Some((start, start + text[start..].find('>')?))
+    tags(text).into_iter().find(|(s, e)| tag_name(&text[*s..*e]) == "xbel").map(|(s, e)| (s, e - 1))
 }
 
 /// the two names said in the list's first tag when they aren't: a list that began without them
@@ -235,7 +290,13 @@ fn declare(text: &mut String) {
 /// a name used in the list that its first tag doesn't say: such a list can't be read (#991)
 fn unbound(text: &str) -> bool {
     let tag = root(text).map_or("", |(start, end)| &text[start..end]);
-    SPACES.iter().any(|(name, _)| text.contains(&format!("<{}:", &name["xmlns:".len()..])) && attr(tag, name).is_none())
+    let used = tags(text);
+    SPACES.iter().any(|(name, _)| attr(tag, name).is_none() && used.iter().any(|(s, _)| text[s + 1..].starts_with(&name["xmlns".len() + 1..]) && text[s + 1 + name.len() - "xmlns:".len()..].starts_with(':')))
+}
+
+/// the list as any app reads it
+fn readable(text: &str) -> bool {
+    roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).is_ok()
 }
 
 /// these opened just now (with Strata): put in the list, or moved to its top
@@ -250,26 +311,20 @@ fn add_at(f: &Path, paths: &[PathBuf]) -> Result<(), String> {
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(util::now() * 1000);
     let now = format_ms(now_ms);
     change_at(f, |text| {
-        let new = added(text, paths, &now);
+        let new = added(text.clone(), paths, &now);
         // (never one other apps can't read put in the place of one they can)
-        (!unbound(&new)).then_some(new)
+        (!unbound(&new) && (readable(&new) || !readable(&text) && !text.trim().is_empty())).then_some(new)
     })
 }
 
 /// the list's text with these put in, or moved to its top
 fn added(mut text: String, paths: &[PathBuf], now: &str) -> String {
-    if !text.contains("<xbel") {
+    if root(&text).is_none() {
         text = format!("{HEAD}</xbel>\n");
     }
     // (an empty list written <xbel version="1.0"/>: opened up, else nothing was ever put in (#581))
-    if !text.contains("</xbel>") {
-        if let Some(i) = text.find("<xbel") {
-            if let Some(e) = text[i..].find("/>").map(|e| i + e) {
-                if !text[i..e].contains('>') {
-                    text.replace_range(e..e + 2, ">\n</xbel>");
-                }
-            }
-        }
+    if let Some((_, end)) = root(&text).filter(|(s, e)| text[*s..*e].ends_with('/')) {
+        text.replace_range(end - 1..end + 1, ">\n</xbel>");
     }
     declare(&mut text);
     for p in paths {
@@ -280,7 +335,7 @@ fn added(mut text: String, paths: &[PathBuf], now: &str) -> String {
             text.replace_range(*start..*end, &block);
             continue;
         }
-        let Some(close) = text.rfind("</xbel>") else { continue };
+        let Some(close) = tags(&text).into_iter().rfind(|(s, e)| tag_name(&text[*s..*e]) == "/xbel").map(|t| t.0) else { continue };
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mime = if p.is_dir() { "inode/directory".to_string() } else { crate::mime::db().of_name(&name).to_string() };
         let block = format!(
@@ -296,7 +351,7 @@ fn added(mut text: String, paths: &[PathBuf], now: &str) -> String {
 /// a bookmark opened again: its times now (put in when it had none: one with only "added" kept
 /// its old place (#579)), and Strata's own line in its apps counted up, or put in (#582)
 fn reopened(block: &str, now: &str) -> String {
-    let tag_end = block.find('>').unwrap_or(block.len());
+    let tag_end = tags(block).first().map_or(block.len(), |t| t.1 - 1);
     let (mut tag, mut rest) = (block[..tag_end].to_string(), block[tag_end..].to_string());
     for k in ["modified", "visited"] {
         match attr_at(&tag, k) {
@@ -307,13 +362,10 @@ fn reopened(block: &str, now: &str) -> String {
             }
         }
     }
-    let strata = rest.match_indices("<bookmark:application").map(|(i, _)| i).find(|i| {
-        let e = rest[*i..].find('>').map_or(rest.len(), |e| i + e);
-        attr(&rest[*i..e], "name") == Some("Strata")
-    });
+    let inside = tags(&rest);
+    let strata = inside.iter().find(|(s, e)| tag_name(&rest[*s..*e]) == "bookmark:application" && attr(&rest[*s..*e], "name") == Some("Strata")).map(|t| (t.0, t.1 - 1));
     match strata {
-        Some(i) => {
-            let e = rest[i..].find('>').map_or(rest.len(), |e| i + e);
+        Some((i, e)) => {
             let mut app = rest[i..e].to_string();
             if let Some((a, z)) = attr_at(&app, "modified") {
                 app.replace_range(a..z, now);
@@ -326,7 +378,7 @@ fn reopened(block: &str, now: &str) -> String {
         }
         None => {
             let line = format!("<bookmark:application name=\"Strata\" exec=\"&apos;strata %u&apos;\" modified=\"{now}\" count=\"1\"/>");
-            if let Some(i) = rest.find("</bookmark:applications>") {
+            if let Some(i) = inside.iter().find(|(s, e)| tag_name(&rest[*s..*e]) == "/bookmark:applications").map(|t| t.0) {
                 rest.insert_str(i, &format!("  {line}\n        "));
             }
         }
@@ -650,6 +702,52 @@ mod tests {
         second.join().unwrap().unwrap();
         let kept: Vec<PathBuf> = bookmarks(&std::fs::read_to_string(&f).unwrap()).into_iter().map(|b| b.2).collect();
         assert_eq!(kept, [PathBuf::from("/x/new.txt")], "the cleared one stays cleared, the new one is there");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a > or another attribute's name in quotes, and a bookmark that's only in a comment (#1285, #1286)
+    #[test]
+    fn a_list_written_another_way_stays_readable() {
+        let now = "2026-05-05T00:00:00.000000Z";
+        let old = PathBuf::from("/old");
+        let text = format!("{HEAD}  <bookmark href=\"file:///old\" title=\"A > B href='file:///no'/>\" x:y='1' xmlns:x=\"u\">\n    <title>a &gt; b</title>\n    <info><metadata owner=\"http://freedesktop.org\"><bookmark:applications><bookmark:application name=\"a > b\" exec=\"x\" modified=\"{now}\" count=\"1\"/></bookmark:applications></metadata></info>\n  </bookmark>\n</xbel>\n");
+        assert!(readable(&text));
+        let new = added(text.clone(), std::slice::from_ref(&old), now);
+        assert!(readable(&new) && new.contains("title=\"A > B href='file:///no'/>\" x:y='1'"), "{new}");
+        let b = bookmarks(&new);
+        assert_eq!((b.len(), &b[0].2, b[0].3), (1, &old, parse_ms(now).unwrap()));
+        assert!(new.contains("name=\"Strata\"") && readable(&added(new.clone(), std::slice::from_ref(&old), now)));
+        assert_eq!(bookmarks(&forgotten(new, Some(std::slice::from_ref(&old)))).len(), 0);
+        // (in a comment: not one, and the file gets its own)
+        let hidden = format!("<?xml version=\"1.0\"?>\n<!DOCTYPE xbel [ <!ENTITY a \"b\"> ]>\n<!-- <xbel> -->\n{}  <!-- <bookmark href=\"file:///old\" visited=\"{now}\"/> -->\n</xbel>\n<!-- </xbel> -->\n", &HEAD[HEAD.find("<xbel").unwrap()..]);
+        assert!(readable(&hidden) && bookmarks(&hidden).is_empty());
+        let new = added(hidden, std::slice::from_ref(&old), now);
+        assert!(readable(&new) && new.contains("<!-- <bookmark href=\"file:///old\" visited") && new.contains("<!-- </xbel> -->"), "{new}");
+        assert_eq!(roxmltree::Document::parse_with_options(&new, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).unwrap().descendants().filter(|n| n.has_tag_name("bookmark")).count(), 1);
+    }
+
+    /// another app that writes it each time Strata has read it: none of what it wrote is lost (#1287)
+    #[test]
+    fn a_list_written_all_the_time_isnt_written_over() {
+        let d = scratch("busy");
+        let f = d.join("recently-used.xbel");
+        let now = "2026-05-05T00:00:00.000000Z";
+        for most in [3, 100] {
+            std::fs::write(&f, added(String::new(), &[PathBuf::from("/x/0")], now)).unwrap();
+            let n = std::cell::Cell::new(0);
+            let r = change_at(&f, |text| {
+                n.set(n.get() + 1);
+                if n.get() <= most {
+                    std::fs::write(&f, added(text.clone(), &[PathBuf::from(format!("/x/{}", n.get()))], now)).unwrap();
+                }
+                Some(added(text, &[PathBuf::from("/x/ours")], now))
+            });
+            let there: Vec<PathBuf> = bookmarks(&std::fs::read_to_string(&f).unwrap()).into_iter().map(|b| b.2).collect();
+            for i in 0..=n.get().min(most) {
+                assert!(there.contains(&PathBuf::from(format!("/x/{i}"))), "{most}: {i} of {there:?}");
+            }
+            assert_eq!((r.is_ok(), there.contains(&PathBuf::from("/x/ours"))), (most == 3, most == 3));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -75,6 +75,15 @@ for _ in range(40):
 # its last words, then the end. From a login screen never with code 1: SDDM takes that for a wrong
 # password, brings no login screen back, and the screen stays black till a restart
 leave() {
+    # (another desktop picked while this one ran: it starts now, in this same login (relay.sh). A
+    # relay that started Bedrock itself is waiting for it, and does that)
+    if [ -z "$relayed" ]; then
+        [ -n "$relay" ] && [ -f "$XDG_RUNTIME_DIR/monolith-next" ] && exec sh "$relay" next bedrock
+    else
+        # (the first desktop of this login, from a login screen: nobody else says why it stopped)
+        [ -z "${MONOLITH_RELAY_FIRST:-}" ] || [ -n "${MONOLITH_RELAY_CONSOLE:-}" ] || tell "$1"
+        exit "$1"
+    fi
     tell "$1"
     if [ "$1" = 1 ] && { [ -z "$console" ] || [ -n "$held" ]; }; then exit 2; fi
     exit "$1"
@@ -84,7 +93,14 @@ if mkdir -p "$logs" 2>/dev/null; then
     exec >>"$logs/bedrock.log" 2>&1
     echo "== Bedrock login $(date '+%F %T')"
 fi
+# (can this login change desktops in place? The shell asks)
+relayed="${MONOLITH_RELAY:-}"
+relay="$HOME/.local/share/monolith/shell/scripts/relay.sh"
+[ -f "$relay" ] && export MONOLITH_RELAY=1 || relay=""
+# (a note about another desktop that a login before this one left: not this one's)
+[ -n "$relayed" ] || rm -f "$XDG_RUNTIME_DIR/monolith-next"
 # (your cursor, as in Umbriel's config)
+[ -n "${XCURSOR_THEME:-}${XCURSOR_SIZE:-}" ] || export BEDROCK_CURSOR=1
 export XCURSOR_THEME="${XCURSOR_THEME:-Breeze_Light}" XCURSOR_SIZE="${XCURSOR_SIZE:-22}"
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Bedrock XDG_SESSION_DESKTOP=Bedrock
 # Bedrock, waited for (a signal to end the session is passed on, and Bedrock waited for again).

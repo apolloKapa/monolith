@@ -48,6 +48,37 @@ pub fn load(path: &str) -> Option<RgbaImage> {
     decode(&std::fs::read(path).ok()?)
 }
 
+/// a picture written for an entry as a file of its own: one made in the same second took the last one's name,
+/// and its place (#1252). Its file name, or why it couldn't be written
+fn keep(dir: &str, eid: &str, img: &RgbaImage) -> Result<String, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
+    let (mut n, mut tries) = ((util::now() * 1000.0) as i64, 0);
+    let (name, path, file) = loop {
+        let name = format!("{eid}-{n}.png");
+        let path = join(dir, &name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => break (name, path, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 1000 => (n, tries) = (n + 1, tries + 1),
+            Err(e) => return Err(format!("{path}: {e}")),
+        }
+    };
+    let mut w = std::io::BufWriter::new(file);
+    let done = img.write_to(&mut w, image::ImageFormat::Png).map_err(|e| e.to_string())
+        .and_then(|_| std::io::Write::flush(&mut w).map_err(|e| e.to_string()));
+    if let Err(e) = done {
+        // (the half of it that was written)
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("{path}: {e}"));
+    }
+    Ok(name)
+}
+
+/// is it a file `keep` made for this entry?
+pub fn made_for(eid: &str, name: &str) -> bool {
+    name.strip_prefix(eid).and_then(|n| n.strip_prefix('-')).and_then(|n| n.strip_suffix(".png"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// keeps a cover for an entry: at most 900 wide, as PNG; its file name
 pub fn save_cover(eid: &str, data: &[u8]) -> Result<String, String> {
     let mut img = decode(data).ok_or("not an image")?;
@@ -55,24 +86,12 @@ pub fn save_cover(eid: &str, data: &[u8]) -> Result<String, String> {
         let h = (img.height() as f64 * 900.0 / img.width() as f64).round().max(1.0) as u32;
         img = imageops::resize(&img, 900, h, FilterType::Lanczos3);
     }
-    std::fs::create_dir_all(store::covers_dir()).map_err(|e| e.to_string())?;
-    let name = format!("{eid}-{}.png", (util::now() * 1000.0) as i64);
-    img.save(join(&store::covers_dir(), &name)).map_err(|e| e.to_string())?;
-    Ok(name)
+    keep(&store::covers_dir(), eid, &img)
 }
 
 /// keeps a picture as the entry's icon; its file name, or why it couldn't be written (#937)
 pub fn save_icon(eid: &str, img: &RgbaImage) -> Result<String, String> {
-    let dir = store::icons_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{dir}: {e}"))?;
-    let name = format!("{eid}-{}.png", util::now_secs());
-    let path = join(&dir, &name);
-    if let Err(e) = img.save(&path) {
-        // (the half of it that was written)
-        let _ = std::fs::remove_file(&path);
-        return Err(format!("{path}: {e}"));
-    }
-    Ok(name)
+    keep(&store::icons_dir(), eid, img)
 }
 
 /// the .exe's own icon, kept for the entry (Ok(""): it has none)

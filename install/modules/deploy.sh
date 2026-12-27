@@ -81,6 +81,30 @@ stage_drop() {
     rm -rf "$new"
 }
 
+# The version you have, kept before an update replaces it: `monolith rollback` (Settings → General →
+# Updates & about) puts it back. One is kept; the same version installed again leaves it as it is.
+# Never a reason for an update to stop
+BEFORE_DIR="$HOME/.local/share/monolith-before"
+keep_before() {
+    local project_root="$1" new="$BEFORE_DIR.new" f
+    [ -s "$SHELL_HOME/version.txt" ] && [ -x "$BIN_DIR/monolith-bar" ] || return 0
+    cmp -s "$SHELL_HOME/version.txt" "$project_root/monolith/version.txt" && return 0
+    # (an update that was cut off halfway: the program is the new one already, its files are the old
+    # ones. The copy from before that try is the whole one, and stays)
+    [ -e "$BEFORE_DIR.under-way" ] && [ -x "$BEFORE_DIR/bin/monolith-bar" ] && return 0
+    rm -rf "$new"
+    if mkdir -p "$new/share" "$new/bin" && cp -a "$SHELL_HOME"/bin "$SHELL_HOME"/shell "$SHELL_HOME"/install "$SHELL_HOME"/version.txt "$new/share/" 2>/dev/null; then
+        for f in LICENSE sddm; do [ ! -e "$SHELL_HOME/$f" ] || cp -a "$SHELL_HOME/$f" "$new/share/" || { rm -rf "$new"; return 0; }; done
+        for f in monolith-bar bedrock start-bedrock; do
+            { [ ! -f "$BIN_DIR/$f" ] || [ -L "$BIN_DIR/$f" ]; } || cp -p "$BIN_DIR/$f" "$new/bin/$f" || { rm -rf "$new"; return 0; }
+        done
+        # (your settings too: a newer version may have written them its own way)
+        [ ! -f "$HOME/.config/monolith/next.json" ] || cp -p "$HOME/.config/monolith/next.json" "$new/next.json" || true
+        rm -rf "$BEFORE_DIR" && mv "$new" "$BEFORE_DIR" && : > "$BEFORE_DIR.under-way"
+    else rm -rf "$new"; fi
+    return 0
+}
+
 # 1: nothing was changed, the copy you had is still in its place
 deploy_shell() {
     local project_root="$1" new="$SHELL_HOME.new" old="$SHELL_HOME.old"
@@ -92,7 +116,7 @@ deploy_shell() {
         mv "$SHELL_HOME/replaced" "$new/replaced" || { stage_drop; return 1; }
     fi
     if rm -rf "$old" && { [ ! -e "$SHELL_HOME" ] || mv "$SHELL_HOME" "$old"; } && mv "$new" "$SHELL_HOME"; then
-        rm -rf "$old"
+        rm -rf "$old" "$BEFORE_DIR.under-way"
     else
         [ -e "$SHELL_HOME" ] || [ ! -e "$old" ] || mv "$old" "$SHELL_HOME"
         stage_drop
@@ -128,6 +152,11 @@ deploy_shell() {
 # the shell's files couldn't be copied: said, the shell that was running started again, and the end
 deploy_failed() {
     local _wiz=$WIZ_ON
+    # (its new program may be in place already: the one its files are for, back)
+    if [ -e "$BEFORE_DIR.under-way" ] && [ -x "$BEFORE_DIR/bin/monolith-bar" ] && cmp -s "$BEFORE_DIR/share/version.txt" "$SHELL_HOME/version.txt"; then
+        cp -p "$BEFORE_DIR/bin/monolith-bar" "$BIN_DIR/.monolith-bar.back" && mv -f "$BIN_DIR/.monolith-bar.back" "$BIN_DIR/monolith-bar" && rm -f "$BEFORE_DIR.under-way"
+        rm -f "$BIN_DIR/.monolith-bar.back"
+    fi
     progress_end
     [ "$_wiz" = true ] && wizard_failed "Its files could not be copied (a full disk?). The shell you have stays as it was." \
         "$(T "What went wrong is in {}" "${PROG_LOG/#$HOME/\~}")" "Try again later with: monolith install --update"
@@ -449,12 +478,24 @@ install_desktop_entry() {
         "Comment=Appearance, displays, keyboard and mouse, startup apps and more" \
         "Exec=\"$BIN_DIR/monolith\" settings" "Icon=preferences-system" "Categories=Settings;" \
         > "$apps_dir/monolith-settings.desktop"
+    # "Clips": the last moments of the screen you saved
+    printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Clips" "GenericName=Screen clips" \
+        "Comment=Watch, cut and share the clips you saved of your screen" "Comment[es]=Mira, corta y comparte los clips de tu pantalla" \
+        "Exec=\"$BIN_DIR/monolith\" clips" "Icon=video-x-generic" "Categories=AudioVideo;Utility;" \
+        "Keywords=clip;replay;record;game;grabar;juego;" > "$apps_dir/monolith-clips.desktop"
     # "Phone screen": your Android phone in a window (scrcpy), or the page that says what's missing
     printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Phone screen" "Name[es]=Pantalla del teléfono" \
         "Comment=Your Android phone's screen in a window" "Exec=\"$BIN_DIR/monolith\" phone" "Icon=phone" \
         "Categories=Utility;" "Keywords=android;scrcpy;mirror;phone;móvil;teléfono;" > "$apps_dir/monolith-phone.desktop"
+    # (its command without quotes: xdg-open on a desktop that isn't GNOME, KDE and the like (niri,
+    # Hyprland, Bedrock, …) takes the first word as it stands, quotes and all, finds no such program
+    # and hands the link to the web browser. Chromium-like browsers open links with it, so Direct
+    # install on the website only opened a new, empty window. Quoted only for a path with something
+    # in it that needs them)
+    local bar="$BIN_DIR/monolith-bar"
+    case "$bar" in *[!a-zA-Z0-9/._+-]*) bar="\"$bar\"" ;; esac
     printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Monolith Community" \
-        "Exec=\"$BIN_DIR/monolith-bar\" install-theme %u" "NoDisplay=true" "Terminal=false" \
+        "Exec=$bar install-theme %u" "NoDisplay=true" "Terminal=false" \
         "MimeType=x-scheme-handler/monolith;" > "$apps_dir/monolith-theme.desktop"
     command -v update-desktop-database >/dev/null && update-desktop-database "$apps_dir" >/dev/null 2>&1
     return 0
