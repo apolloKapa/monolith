@@ -19,13 +19,19 @@ pub const W: u32 = 460;
 fn pad() -> f32 { crate::draw::pad_in(24.0, 2000.0, 2000.0, 12.0) }
 
 #[derive(Clone, Default, PartialEq, Debug)]
-pub struct Dev { pub name: String, pub desc: String, pub vol: f32, pub muted: bool }
+pub struct Dev { pub name: String, pub desc: String, pub vol: f32, pub muted: bool,
+    /// its picture, and how it's connected ("" where the server doesn't say)
+    pub icon: &'static str, pub kind: &'static str }
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Stream { pub index: u32, pub app: String, pub media: String, pub vol: f32, pub muted: bool,
+    /// it has it paused
+    pub corked: bool,
     /// its icon's name (the app's own, else its program's), for the Media page's Apps tab
     pub icon: String }
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Data { pub sinks: Vec<Dev>, pub sink: Option<String>, pub source: Option<Dev>, pub streams: Vec<Stream>,
+    /// every microphone, and whether the one in use is being listened to
+    pub sources: Vec<Dev>, pub listening: bool,
     /// read with wpctl alone (pactl had nothing to say): the output and the microphone only (#942)
     pub basic: bool }
 
@@ -76,7 +82,7 @@ pub fn drag_lost(d: &Data, lv: Level, dev: Option<&str>) -> bool {
 
 fn json(args: &[&str]) -> serde_json::Value {
     if !crate::audio::pulse_ok() { return serde_json::Value::Null; }
-    Command::new("pactl").arg("-f").arg("json").args(args).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default()
+    Command::new("pactl").env_remove("LC_ALL").env("LC_NUMERIC", "C").arg("-f").arg("json").args(args).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default()
 }
 fn text(args: &[&str]) -> String { if !crate::audio::pulse_ok() { return String::new(); } Command::new("pactl").args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default() }
 fn vol(v: &serde_json::Value) -> f32 {
@@ -90,17 +96,22 @@ static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::n
 pub fn read() -> Data {
     #[cfg(test)]
     READS.fetch_add(1, Ordering::Relaxed);
-    let dev = |v: &serde_json::Value| Dev { name: v["name"].as_str().unwrap_or("").into(), desc: v["description"].as_str().unwrap_or("").into(), vol: vol(v), muted: v["mute"].as_bool() == Some(true) };
-    let sinks: Vec<Dev> = json(&["list", "sinks"]).as_array().into_iter().flatten().map(dev).collect();
+    let dev = |mic: bool| move |v: &serde_json::Value| { let (icon, kind) = looks(v, mic); Dev { name: v["name"].as_str().unwrap_or("").into(), desc: v["description"].as_str().unwrap_or("").into(), vol: vol(v), muted: v["mute"].as_bool() == Some(true), icon, kind } };
+    let sinks: Vec<Dev> = json(&["list", "sinks"]).as_array().into_iter().flatten().map(dev(false)).collect();
     let src_name = text(&["get-default-source"]);
-    let source = json(&["list", "sources"]).as_array().into_iter().flatten().find(|v| v["name"].as_str() == Some(src_name.as_str())).map(dev);
+    let all = json(&["list", "sources"]);
+    let source = all.as_array().into_iter().flatten().find(|v| v["name"].as_str() == Some(src_name.as_str()));
+    let listening = source.is_some_and(|v| v["state"].as_str() == Some("RUNNING"));
+    let source = source.map(dev(true));
+    // (an output's own sound can be recorded as well: that's no microphone)
+    let sources: Vec<Dev> = all.as_array().into_iter().flatten().filter(|v| v["monitor_source"].as_str().is_none_or(str::is_empty) && v["properties"]["device.class"].as_str() != Some("monitor")).map(dev(true)).collect();
     let streams = json(&["list", "sink-inputs"]).as_array().into_iter().flatten().map(|v| {
         let pr = &v["properties"];
-        Stream { index: v["index"].as_u64().unwrap_or(0) as u32, app: pr["application.name"].as_str().unwrap_or("App").into(), media: pr["media.name"].as_str().unwrap_or("").into(), vol: vol(v), muted: v["mute"].as_bool() == Some(true),
+        Stream { index: v["index"].as_u64().unwrap_or(0) as u32, app: pr["application.name"].as_str().unwrap_or("App").into(), media: pr["media.name"].as_str().unwrap_or("").into(), vol: vol(v), muted: v["mute"].as_bool() == Some(true), corked: v["corked"].as_bool() == Some(true),
             icon: ["application.icon_name", "application.id", "application.process.binary", "application.name"].iter().find_map(|k| pr[*k].as_str().filter(|x| !x.is_empty())).unwrap_or("").to_lowercase() }
     }).collect();
     let sink = Some(text(&["get-default-sink"])).filter(|s| !s.is_empty());
-    let mut d = Data { sinks, sink, source, streams, basic: false };
+    let mut d = Data { sinks, sink, source, streams, sources, listening, basic: false };
     // (pactl not installed, not answering, or not the sound here at all: the output and the
     // microphone as the volume keys have them. The panel said "No output" over a sound that
     // worked, with nothing to set (#942))
@@ -116,9 +127,9 @@ const DEFAULTS: [&str; 2] = ["@DEFAULT_SINK@", "@DEFAULT_SOURCE@"];
 /// one output, in use, and the microphone. `wp`: PipeWire's, where pactl would show the rest
 fn basic(out: Option<(f32, bool)>, mic: Option<(f32, bool)>, names: [Option<String>; 2], wp: bool) -> Data {
     let [out_name, mic_name] = names;
-    let dev = |i: usize, level: Option<(f32, bool)>, name: Option<String>, plain: &str| level.map(|(vol, muted)| Dev { name: DEFAULTS[i].into(), desc: name.unwrap_or_else(|| crate::i18n::tr(plain).to_string()), vol, muted });
+    let dev = |i: usize, level: Option<(f32, bool)>, name: Option<String>, plain: &str| level.map(|(vol, muted)| Dev { name: DEFAULTS[i].into(), desc: name.unwrap_or_else(|| crate::i18n::tr(plain).to_string()), vol, muted, icon: if i == 1 { "mic" } else { "speaker" }, kind: "" });
     let out = dev(0, out, out_name, "Default output");
-    Data { sink: out.as_ref().map(|d| d.name.clone()), basic: wp && out.is_some(), sinks: out.into_iter().collect(), source: dev(1, mic, mic_name, "Microphone"), streams: Vec::new() }
+    Data { sink: out.as_ref().map(|d| d.name.clone()), basic: wp && out.is_some(), sinks: out.into_iter().collect(), source: dev(1, mic, mic_name, "Microphone"), ..Data::default() }
 }
 
 /// the last reading, from any thread
@@ -201,9 +212,24 @@ pub fn act(args: Vec<String>) {
 pub enum Level { Out, Mic, App(u32) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Mute, Level(Level), Icon(Level), Outputs, Device(usize), More }
+pub enum Hit { Mute, Level(Level), Icon(Level), Outputs, Device(usize), More,
+    /// canal.rs's own: the microphone's button, its list, one of them
+    MicMute, Inputs, Source(usize) }
 
 fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+
+/// a device's picture and how it's connected, from what the server says of it
+fn looks(v: &serde_json::Value, mic: bool) -> (&'static str, &'static str) {
+    let pr = &v["properties"];
+    let has = |k: &str| pr[k].as_str().unwrap_or("").to_lowercase();
+    let port = v["active_port"].as_str().unwrap_or("").to_lowercase();
+    let (bus, form, desc) = (has("device.bus"), has("device.form_factor"), v["description"].as_str().unwrap_or("").to_lowercase());
+    let any = |w: &[&str]| w.iter().any(|w| port.contains(w) || form.contains(w) || desc.contains(w));
+    let blue = bus == "bluetooth" || has("device.api").starts_with("bluez") || v["name"].as_str().is_some_and(|n| n.starts_with("bluez"));
+    let screen = any(&["hdmi", "displayport"]);
+    let icon = if mic { if any(&["headset", "headphone", "hands-free"]) { "headphones" } else { "mic" } } else if any(&["headphone", "headset", "hands-free", "earbud"]) { "headphones" } else if screen { "tv" } else { "speaker" };
+    (icon, if blue { "Bluetooth" } else if screen { "HDMI" } else if bus == "usb" { "USB" } else if bus == "pci" { "Built-in" } else { "" })
+}
 
 fn icon_of(desc: &str) -> &'static str {
     let d = desc.to_lowercase();
@@ -417,8 +443,20 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
 mod tests {
     use super::*;
 
-    fn dev(n: &str) -> Dev { Dev { name: n.into(), desc: format!("Device {n}"), vol: 0.5, muted: false } }
+    fn dev(n: &str) -> Dev { Dev { name: n.into(), desc: format!("Device {n}"), vol: 0.5, ..Default::default() } }
     /// `n` outputs, the first in use, and a microphone
+    /// a device's picture and how it's connected (#93)
+    #[test]
+    fn a_device_is_told_apart() {
+        let v = |name: &str, desc: &str, port: &str, bus: &str| serde_json::json!({ "name": name, "description": desc, "active_port": port, "properties": { "device.bus": bus } });
+        assert_eq!(looks(&v("bluez_output.x", "WH-1000XM4", "headphone-output", ""), false), ("headphones", "Bluetooth"));
+        assert_eq!(looks(&v("alsa_output.usb", "EVO4", "[Out] Headphones", "usb"), false), ("headphones", "USB"));
+        assert_eq!(looks(&v("alsa_output.pci", "Navi 48", "hdmi-output-0", "pci"), false), ("tv", "HDMI"));
+        assert_eq!(looks(&v("alsa_output.pci", "Built-in Audio", "analog-output-speaker", "pci"), false), ("speaker", "Built-in"));
+        assert_eq!(looks(&v("alsa_input.usb", "Mic", "", "usb"), true), ("mic", "USB"));
+        assert_eq!(looks(&serde_json::json!({}), false), ("speaker", ""));
+    }
+
     fn many(n: usize) -> Data { Data { sinks: (0..n).map(|i| dev(&format!("s{i}"))).collect(), sink: Some("s0".into()), source: Some(dev("mic")), ..Default::default() } }
     fn drawn(p: &mut Painter, d: &Data, expanded: bool, ui: &Ui) -> (f32, Vec<(f32, f32, f32, f32, Hit)>) {
         let h = height(d, expanded);

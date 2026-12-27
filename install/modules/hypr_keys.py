@@ -23,7 +23,7 @@ KEYS = {"Slash": "slash", "Comma": "comma", "Period": "period", "Minus": "minus"
         "WheelScrollDown": "mouse_down", "WheelScrollUp": "mouse_up",
         "WheelScrollLeft": "mouse_left", "WheelScrollRight": "mouse_right",
         "MouseMiddle": "mouse:274", "MouseBack": "mouse:275", "MouseForward": "mouse:276"}
-MODS = {"Mod": "SUPER", "Super": "SUPER", "Ctrl": "CTRL", "Control": "CTRL", "Shift": "SHIFT", "Alt": "ALT"}
+MODS = {"mod": "SUPER", "super": "SUPER", "win": "SUPER", "logo": "SUPER", "ctrl": "CTRL", "control": "CTRL", "shift": "SHIFT", "alt": "ALT"}
 
 
 def lua_str(s):
@@ -32,7 +32,7 @@ def lua_str(s):
 
 def keyspec(k):
     parts = k.split("+")
-    mods = [MODS[p] for p in parts[:-1] if p in MODS]
+    mods = [MODS.get(p.lower()) for p in parts[:-1]]
     key = KEYS.get(parts[-1], parts[-1])
     return mods, key
 
@@ -126,7 +126,8 @@ def exec_of(cmd):
 
 
 MONOLITH = "monolith"
-bind_re = re.compile(r"^\s*([A-Za-z0-9_+]+)((?:\s+[a-z-]+=(?:\"[^\"]*\"|\S+))*)\s*\{\s*(.*?);?\s*\}\s*$")
+# (a comment may stand after it)
+bind_re = re.compile(r"^\s*([A-Za-z0-9_+]+)((?:\s+[a-z-]+=(?:\"[^\"]*\"|\S+))*)\s*\{\s*((?:\"(?:[^\"\\]|\\.)*\"|[^\"])*?);?\s*\}\s*(?://.*)?$")
 
 
 SECTION = re.compile(r"^\s*//\s*──\s*(.+?)\s*─*\s*$")
@@ -206,6 +207,9 @@ def translate(path, monolith):
         if not got:
             continue
         mods, k = keyspec(key)
+        # (a modifier Hyprland has no word for: left out, not bound without it)
+        if None in mods:
+            continue
         sig = (frozenset(mods), k.lower())
         if sig in seen:
             continue

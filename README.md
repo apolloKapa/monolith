@@ -209,7 +209,7 @@ Most things are in **Settings** (`Mod+S`, with a search box). Its Windows, Displ
 |---|---|
 | **Keybinds** | Settings → Keyboard shortcuts (change, add, remove; press the new keys to record them), or `keybinds.kdl` (`Mod+P` lists them all) |
 | **Monitors**: resolution, refresh rate, position, scale, rotation, on/off | Settings → Displays, or `output.kdl` (`niri msg outputs` shows names and modes); `monolith install` regenerates this file from your current setup |
-| **Workspaces** (and which monitor they live on) | Settings → Windows → Workspaces per screen, or `workspaces.kdl` |
+| **Workspaces** (and which monitor they live on) | Settings → Windows → Workspaces, or `workspaces.kdl` |
 | **Keyboard layouts, mouse, touchpad, cursor** | Settings → Devices → Keyboard & mouse / Appearance, or `input.kdl` |
 | **Apps that start with you** | Settings → Apps & startup, or `autostart.kdl` |
 | **Gaps, column widths, window borders, animations** | Settings → Windows / Animations, or `layout.kdl` |
@@ -229,14 +229,15 @@ After editing a niri file, `niri validate` tells you if something's wrong.
 
 | Menu | What's on it |
 |---|---|
-| Launcher (`Mod+Z` / `Mod+Space`) | your apps (the ones you open most come first, favourites, an optional grid and category tabs), `>` a command in your terminal, `:` emojis, `/` or `~` files, a calculator. The same kind of list: the **clipboard** history (text and pictures), **emojis**, the **power** menu, every **keybind**, every open **window** |
+| Launcher (`Mod+Z` / `Mod+Space`) | your apps (the ones you open most come first, favourites, an optional grid and category tabs), `>` a command in your terminal, `:` emojis, `/` or `~` files, a calculator. The same kind of list: the **clipboard** history (text and pictures), **emojis**, the **power** menu, every **keybind**, every open **window**. Two looks to pick from, Classic and Riel (Settings → Menus & launcher → Launcher). |
 | Control center (`Mod+D`) | tabs: **Controls** (volume, mic and brightness, tiles for Wi-Fi, Bluetooth, do not disturb, night light, stay awake, airplane mode, power mode, keyboard layout and recording, now playing, lock / suspend / log out / restart / power off), **Overview** (weather, this month, the clipboard, this PC), **Monitor** (CPU, memory, GPU and temperatures, disks, ping), **Gaming**, **Calendar**, **Network**, **Media**, **Wellbeing**, **Tools** |
-| Gaming | game mode: performance power profile, do not disturb, screen kept awake, and optionally the shell stripped down (its animations, blur, transparency, shadows and effects off; on Hyprland, Hyprland's own too), and the bar tucked away. It survives a shell restart and puts everything back when it's off. With or without it: a performance overlay (frame rate, CPU, GPU, memory… what you pick, where you drag it) and your keys on screen with keys a second. Also ending a stuck program, LACT and Steam |
+| Gaming | game mode: performance power profile, do not disturb, screen kept awake, and optionally the shell stripped down (its animations, blur, transparency, shadows and effects off; on Hyprland, Hyprland's own too), and the bar tucked away. It survives a shell restart and puts everything back when it's off. With or without it: a performance overlay (frame rate, CPU, GPU, memory… what you pick, where you drag it) and your keys on screen with keys a second. Also ending a stuck program, LACT and Steam. Beside it in the same tab, every page of Settings → Gaming: the performance overlay, keys on screen and clips |
 | Calendar | the month, the weather now, by hour and by day |
 | Network (`Mod+N`) | Wi-Fi (connect, forget, passwords), Ethernet, Bluetooth devices (connect, pair, forget) |
 | Media (`Mod+X`) | the player, synced lyrics, an equaliser (EasyEffects), the output, volume and left/right balance |
 | Wellbeing (`Mod+G`) | screen time for a day (against the day before, the busiest hour, the weekly average), hour by hour, and each app's share |
 | Tools | timer, notes, unit converter |
+| Clips (`monolith clips`) | the last moments of your screen, saved with a key (off until Settings → Gaming → Clips is on; needs gpu-screen-recorder, the graphics card does the work): watch, cut, join, star and find them, mark moments, record a whole session, make a version to share (tall, square, under 10 MB, GIF, slower, with words) or get a link that's gone by itself after up to 3 days |
 | Wallpaper (`Mod+W`) | your pictures and live wallpapers as a coverflow or a grid; set one for every screen or just one ("Set on"), star favourites and find them on the Favourites tab. The colours come from the wallpaper (matugen) |
 | Settings (`Mod+S`) | everything below, with a search box that jumps straight to a setting |
 
@@ -270,7 +271,8 @@ Settings → Desktop → Desktop mode turns Monolith into a classic desktop: the
 | Lock & idle | what happens when you're away (lock, dim, screens off, sleep), and **the lock screen** |
 | Screenshots | folder, file type, the editor, the preview card, which tools the capture menu has |
 | System monitor | what clicking the bar's stats opens, warnings when video memory, memory or a temperature stays too high |
-| Apps & startup | default apps, startup apps, AppImages |
+| Apps & startup | default apps, startup apps, AppImages, and another icon for any app (from a pack or a picture of yours) |
+| Terminal | how see-through your terminal is, blur, background, font, size, cursor, scrollback and more, for kitty, foot, Ghostty and Alacritty |
 
 Every setting shows a dot when it's changed from the default, and ↺ puts it back.
 
@@ -491,6 +493,7 @@ Settings works on Umbriel too: Displays (kept as `[output.NAME]` tables), Keyboa
 | `monolith capture-in <seconds> [screen]` | the capture menu after a countdown |
 | `monolith edit-image <file>` / `pin-image <file>` | a picture in the screenshot editor / pinned over the windows |
 | `monolith record-menu` | the capture menu, set to video |
+| `monolith clip [SECONDS\|mark\|record]`, `monolith clips` | save what just happened, mark this moment, record until it's run again; the window with your clips |
 | `monolith overlay [show\|hide\|move]` | the performance overlay over any game; move: drag it where you want it |
 | `monolith overlay keys [show\|hide\|reset]` | your keys on screen, with keys a second; reset: count from zero |
 | `monolith keyboard [show\|hide]` | the virtual keyboard, for a mouse or a finger |

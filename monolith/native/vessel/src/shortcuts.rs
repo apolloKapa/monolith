@@ -12,7 +12,7 @@ pub fn self_command() -> Vec<String> {
     if let Some(a) = crate::appimage() {
         return vec![a];
     }
-    vec![std::env::current_exe().map(|p| util::path_str(&p)).unwrap_or_else(|_| "vessel".into())]
+    vec![util::own_exe().map(|p| util::path_str(&p)).unwrap_or_else(|_| "vessel".into())]
 }
 
 // ---- opening programs from the file manager --------------------------------------------------
@@ -197,6 +197,12 @@ pub fn opener_works() -> Result<(), String> {
     Ok(())
 }
 
+/// is Vessel's entry for Windows programs, or its place in the list of what opens what, still there? (Turning it
+/// off didn't work then)
+pub fn opener_left() -> bool {
+    util::lexists(&opener()) || fs::read_to_string(mimeapps()).is_ok_and(|t| mime_lists(&t, false) != t)
+}
+
 /// the app a mimeapps.list says opens a type
 fn first_default(text: &str, mime: &str) -> Option<String> {
     let mut on = false;
@@ -245,6 +251,12 @@ pub fn desktop_dir() -> String {
     join(&h, "Desktop")
 }
 
+/// does a desktop file say it's this entry's? (Line by line: without a newline at its end, or with Windows'
+/// ones, it wasn't found, and a second one was made (#1278))
+fn says_id(text: &str, id: &str) -> bool {
+    text.lines().filter_map(|l| l.split_once('=')).any(|(k, v)| matches!(k.trim(), "X-Vessel-Id" | "X-Hangar-Id") && v.trim() == id)
+}
+
 /// the desktop file for this entry; found by its X-Vessel-Id so a renamed entry keeps its file
 fn desktop_shortcut_path(e: &Entry) -> Option<String> {
     let folder = desktop_dir();
@@ -254,8 +266,7 @@ fn desktop_shortcut_path(e: &Entry) -> Option<String> {
         }
         let path = join(&folder, &f);
         let Ok(bytes) = fs::read(&path) else { continue };
-        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).into_owned();
-        if head.contains(&format!("\nX-Vessel-Id={}\n", e.id)) || head.contains(&format!("\nX-Hangar-Id={}\n", e.id)) {
+        if says_id(&String::from_utf8_lossy(&bytes[..bytes.len().min(64 << 10)]), &e.id) {
             return Some(path);
         }
     }
@@ -329,33 +340,41 @@ pub fn remove_shortcut(e: &Entry, desktop: bool) -> Result<(), String> {
     if p.is_empty() { Ok(()) } else { gone(&p).map_err(|x| format!("{p}: {x}")) }
 }
 
-/// rewrite whichever shortcuts this entry already has (after a rename, new icon, kind change); false when one
-/// couldn't be: it still shows the old picture then
-pub fn refresh_shortcuts(e: &Entry) -> bool {
-    let mut all = true;
+/// rewrite whichever shortcuts this entry already has (after a rename, new icon, kind change). What's given
+/// back: the ones that couldn't be, to say (they still have the old name and picture), nothing when all were
+pub fn refresh_shortcuts(e: &Entry) -> Vec<String> {
+    let mut left = Vec::new();
     for desktop in [false, true] {
         if has_shortcut(e, desktop) {
             if let Err(x) = make_shortcut(e, desktop) {
                 eprintln!("vessel: couldn't update a shortcut of {}: {x}", e.name);
-                all = false;
+                left.push(format!("Its shortcut {} still has what was there before: {x}. Save it once more to try again.",
+                    if desktop { "on the desktop" } else { "in the app menu" }));
             }
         }
     }
-    all
+    left
 }
 
 /// an entry's pictures changed from `old`'s to `new`'s, and that's saved: its shortcuts get the new ones, then
-/// the old files go (a shortcut without an icon of its own shows the cover's file)
-pub fn pictures_changed(old: &Entry, new: &Entry) {
-    if !refresh_shortcuts(new) {
-        return;
+/// the old files go (a shortcut without an icon of its own shows the cover's file). The shortcuts that
+/// couldn't be written are given back, to say (#1231)
+pub fn pictures_changed(old: &Entry, new: &Entry) -> Vec<String> {
+    let left = refresh_shortcuts(new);
+    if !left.is_empty() {
+        return left;
     }
-    if old.cover != new.cover {
-        store::remove_file(&store::covers_dir(), &old.cover);
+    // (the ones left from a time its shortcuts couldn't be written too: saved again, `old` is the entry with
+    // the new pictures already, and nobody knew the old ones' names any more (#1253))
+    let used = store::library();
+    for (dir, was, now, of) in [(store::covers_dir(), &old.cover, &new.cover, (|e: &Entry| e.cover.clone()) as fn(&Entry) -> String), (store::icons_dir(), &old.icon, &new.icon, |e| e.icon.clone())] {
+        for f in util::listdir(&dir) {
+            if f != *now && (f == *was || crate::imaging::made_for(&new.id, &f)) && !used.iter().any(|e| of(e) == f) {
+                store::remove_file(&dir, &f);
+            }
+        }
     }
-    if old.icon != new.icon {
-        store::remove_file(&store::icons_dir(), &old.icon);
-    }
+    left
 }
 
 /// Vessel was called Hangar until 2.0.0: move ~/.config/hangar and ~/.local/share/hangar over (leaving a link
@@ -467,6 +486,23 @@ mod tests {
         fs::remove_file(mimeapps()).unwrap();
         fs::create_dir(mimeapps()).unwrap();
         assert!(register_opener(true).is_err());
+    }
+
+    /// the last line without a newline, or Windows' line ends (#1278)
+    #[test]
+    fn a_shortcut_edited_by_hand_is_found() {
+        let _h = scratch::home();
+        let e = Entry { id: "a1".into(), name: "Game".into(), ..Entry::new() };
+        make_shortcut(&e, true).unwrap();
+        let p = shortcut_path(&e, true);
+        let text = fs::read_to_string(&p).unwrap();
+        for t in [text.trim_end().to_string(), text.replace('\n', "\r\n"), text.replace("X-Vessel-Id=", "X-Vessel-Id = "), text.replace("X-Vessel-Id", "X-Hangar-Id")] {
+            fs::write(&p, &t).unwrap();
+            assert!(has_shortcut(&e, true), "{t:?}");
+            make_shortcut(&e, true).unwrap();
+            assert_eq!(util::listdir(&desktop_dir()), ["Game.desktop"]);
+        }
+        assert!(!says_id("X-Vessel-Id=a12\n#X-Vessel-Id=a1\nName=a1", "a1"));
     }
 
     #[test]

@@ -310,6 +310,11 @@ pub trait DrmLeaseHandler:
 {
     /// Returns a mutable reference to the [`DrmLeaseState`] delegate type
     fn drm_lease_state(&mut self, node: DrmNode) -> &mut DrmLeaseState;
+    /// (Bedrock) Whether that card is still there: once it's unplugged, the objects its apps have (Xwayland
+    /// has one of every card) still come to their end, and asking for its state would end the compositor.
+    fn drm_lease_there(&self, _node: DrmNode) -> bool {
+        true
+    }
     /// A client has issued a new request.
     ///
     /// The request only contains connectors and the compositor is lease any resources it may seem fit.
@@ -713,8 +718,12 @@ where
         global_data: &DrmLeaseDeviceGlobalData,
         data_init: &mut DataInit<'_, D>,
     ) {
-        let drm_lease_state = state.drm_lease_state(global_data.node);
         let wp_drm_lease_device = data_init.init(resource, global_data.node);
+        if !state.drm_lease_there(global_data.node) {
+            wp_drm_lease_device.released();
+            return;
+        }
+        let drm_lease_state = state.drm_lease_state(global_data.node);
 
         let Ok(fd) = get_non_master_fd(&global_data.path) else {
             // nothing we can do
@@ -769,10 +778,12 @@ where
                 );
             }
             wp_drm_lease_device_v1::Request::Release => {
-                let drm_lease_state = state.drm_lease_state(*data);
-                drm_lease_state
-                    .known_lease_devices
-                    .retain(|device| device != resource);
+                if state.drm_lease_there(*data) {
+                    let drm_lease_state = state.drm_lease_state(*data);
+                    drm_lease_state
+                        .known_lease_devices
+                        .retain(|device| device != resource);
+                }
                 resource.released();
             }
             _ => {}
@@ -807,6 +818,9 @@ where
         resource: &wp_drm_lease_connector_v1::WpDrmLeaseConnectorV1,
         data: &DrmNode,
     ) {
+        if !state.drm_lease_there(*data) {
+            return;
+        }
         let drm_lease_state = state.drm_lease_state(*data);
         drm_lease_state.connectors.iter_mut().for_each(|connector| {
             connector.known_instances.retain(|obj| obj != resource);
@@ -838,6 +852,17 @@ where
                 data.connectors.lock().unwrap().push(connector);
             }
             wp_drm_lease_request_v1::Request::Submit { id } => {
+                if !state.drm_lease_there(data.node) {
+                    let lease_obj = data_init.init(
+                        id,
+                        DrmLeaseData {
+                            id: 0,
+                            node: data.node,
+                        },
+                    );
+                    lease_obj.finished();
+                    return;
+                }
                 let drm_lease_state = state.drm_lease_state(data.node);
 
                 let mut connector_handles = Vec::new();
@@ -962,6 +987,9 @@ where
         _resource: &wp_drm_lease_v1::WpDrmLeaseV1,
         data: &DrmLeaseData,
     ) {
+        if !state.drm_lease_there(data.node) {
+            return;
+        }
         let drm_lease_state = state.drm_lease_state(data.node);
         if let Some(lease_ref) = drm_lease_state.remove_lease::<D>(data.id) {
             state.lease_destroyed(data.node, lease_ref.lease_id.get());

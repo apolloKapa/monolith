@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Fjord, Paper, Terminal, Liquid, Industrial, Luxe, Concrete, Cyber, Doodle, Fluid, Christmas, Aero }
+pub enum Kind { Fjord, Paper, Terminal, Liquid, Industrial, Luxe, Concrete, Cyber, Doodle, Fluid, Christmas, Aero, Manga }
 
 /// the style's effect, when it has one drawn here and animations are on
 pub fn kind() -> Option<Kind> {
@@ -17,7 +17,7 @@ pub fn kind() -> Option<Kind> {
     if !crate::draw::animations_on() || crate::draw::reduced_motion() { return None; }
     match crate::draw::look().fx { "fjord" => Some(Kind::Fjord), "paper" => Some(Kind::Paper), "terminal" => Some(Kind::Terminal), "liquid" => Some(Kind::Liquid),
         "industrial" => Some(Kind::Industrial), "luxe" => Some(Kind::Luxe), "concrete" => Some(Kind::Concrete), "cyber" => Some(Kind::Cyber), "doodle" => Some(Kind::Doodle),
-        "fluid" => Some(Kind::Fluid), "christmas" => Some(Kind::Christmas), "aero" => Some(Kind::Aero), _ => None }
+        "fluid" => Some(Kind::Fluid), "christmas" => Some(Kind::Christmas), "aero" => Some(Kind::Aero), "manga" => Some(Kind::Manga), _ => None }
 }
 
 /// when the blur behind a menu comes on as it arrives (how far along), and until when it stays as
@@ -26,7 +26,7 @@ pub fn kind() -> Option<Kind> {
 pub fn blur_moments(k: Kind) -> (f32, f32) {
     match k { Kind::Cyber => (0.7, 0.75), Kind::Fjord => (0.16, 0.25), Kind::Industrial => (0.1, 0.3), Kind::Doodle => (0.15, 0.5), Kind::Liquid => (0.45, 0.55),
         Kind::Paper => (0.5, 0.55), Kind::Terminal => (0.55, 0.7), Kind::Concrete => (0.55, 0.6), Kind::Luxe => (0.5, 0.55),
-        Kind::Fluid => (0.45, 0.9), Kind::Christmas => (0.55, 0.45), Kind::Aero => (0.55, 0.5) }
+        Kind::Fluid => (0.45, 0.9), Kind::Christmas => (0.55, 0.45), Kind::Aero => (0.55, 0.5), Kind::Manga => (0.55, 0.5) }
 }
 
 /// the colours an effect draws with (canvas order, 0..1): the panels' own, the accent; and how
@@ -49,6 +49,20 @@ pub fn colors() -> Colors { COLORS.with(|c| *c.borrow()) }
 pub fn smooth(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
 /// a quick hash to 0..1 (the shader's sin hash: any even noise does)
+/// `f` for each row of a picture (its number, its bytes): a big menu's on up to four cores at once
+pub fn rows(dst: &mut [u8], row: usize, h: usize, f: impl Fn(usize, &mut [u8]) + Sync) {
+    let dst = &mut dst[..h * row];
+    let n = if dst.len() < 1_600_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().min(4)) };
+    if n < 2 { for (y, d) in dst.chunks_exact_mut(row).enumerate() { f(y, d); } return; }
+    let each = h.div_ceil(n);
+    std::thread::scope(|s| {
+        let mut parts = dst.chunks_mut(each * row).enumerate();
+        let mine = parts.next();
+        let f = &f;
+        for (i, part) in parts { s.spawn(move || for (y, d) in part.chunks_exact_mut(row).enumerate() { f(i * each + y, d); }); }
+        if let Some((_, part)) = mine { for (y, d) in part.chunks_exact_mut(row).enumerate() { f(y, d); } }
+    });
+}
 pub fn hash(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x85EB_CA6B) ^ (y as u32).wrapping_mul(0xC2B2_AE35) ^ seed.wrapping_mul(0x27D4_EB2F);
     h ^= h >> 15; h = h.wrapping_mul(0x2C1B_3C6D); h ^= h >> 12; h = h.wrapping_mul(0x297A_2D39); h ^= h >> 15;
@@ -200,6 +214,7 @@ pub fn apply(kind: Kind, src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32,
         Kind::Fluid => return fluid(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
         Kind::Christmas => return present(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
         Kind::Aero => return crate::fx2::aero(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
+        Kind::Manga => return crate::manga::print(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
     }
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -638,5 +653,19 @@ mod fluid_edges_tests {
         // (draining: lower as it goes)
         let mid = |p: f32| { let e = fluid_edges(280.0, 300.0, p, true, 10); e.iter().sum::<f32>() / e.len() as f32 };
         assert!(mid(0.2) < mid(0.5) && mid(0.5) < mid(0.8));
+    }
+}
+
+#[cfg(test)]
+mod rows_test {
+    // (every row once, with its own number, on one core and on several; a last row too short for one is left)
+    #[test]
+    fn each_row_once() {
+        for (w, h) in [(40usize, 7usize), (900, 701), (1500, 1050), (2000, 3)] {
+            let mut d = vec![0u8; w * h * 4 + 5];
+            super::rows(&mut d, w * 4, h, |y, r| { assert_eq!(r.len(), w * 4); for b in r.iter_mut() { *b += (y % 200) as u8 + 1; } });
+            for y in 0..h { assert!(d[y * w * 4..(y + 1) * w * 4].iter().all(|b| *b == (y % 200) as u8 + 1), "{w}x{h} row {y}"); }
+            assert!(d[w * h * 4..].iter().all(|b| *b == 0));
+        }
     }
 }

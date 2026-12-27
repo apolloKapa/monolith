@@ -157,7 +157,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, d: &
     for (id, secs) in apps.iter().take(rows) {
         let share = *secs as f32 / tot.max(1) as f32;
         let name = names(id);
-        p.text_k(pm, &crate::secure::cap(name, 28), (x0 + pad) * s, (ry + 10.0) * s, 13.0 * s, text, 5);
+        p.text_k(pm, &crate::i18n::theirs(&crate::secure::cap(name, 28)), (x0 + pad) * s, (ry + 10.0) * s, 13.0 * s, text, 5);
         let (lx, lw) = (x0 + 250.0, W - 250.0 - 190.0);
         Painter::pill(pm, lx * s, (ry + 7.0) * s, lw * s, 6.0 * s, 3.0 * s, alpha(sub, 0.18));
         Painter::pill(pm, lx * s, (ry + 7.0) * s, (lw * share).max(6.0) * s, 6.0 * s, 3.0 * s, accent);

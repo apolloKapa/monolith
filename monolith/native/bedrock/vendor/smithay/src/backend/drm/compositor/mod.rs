@@ -4059,6 +4059,11 @@ where
         }
     }
 
+    /// Bedrock: disables the planes on this crtc that something else left there. How many
+    pub fn clear_foreign_planes(&self) -> Result<usize, DrmError> {
+        self.surface.clear_foreign_planes()
+    }
+
     /// Clear the surface, setting DPMS state to off, disabling all planes,
     /// and clearing the pending frame.
     ///

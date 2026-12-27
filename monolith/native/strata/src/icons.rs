@@ -389,8 +389,36 @@ fn retone(px: &mut [u8], ink: [u8; 3]) -> bool {
     if seen == 0 || flat * 100 < seen * 97 {
         return false;
     }
+    if want_white && shaded(px) {
+        return false;
+    }
     mask(px, ink);
     true
+}
+
+/// a white icon with drawing on it (a page with grey lines): not one flat white. Drawn in the ink
+/// it was a black blot, the lines gone
+fn shaded(px: &[u8]) -> bool {
+    let (mut n, mut lo, mut hi) = (0u32, [0u32; 256], 0u32);
+    for q in px.chunks_exact(4).filter(|q| q[3] > 230) {
+        let v = q[0].min(q[1]).min(q[2]);
+        lo[v as usize] += 1;
+        hi = hi.max(v as u32);
+        n += 1;
+    }
+    // (more than a stray edge pixel or two is darker)
+    lo[..hi.saturating_sub(16) as usize].iter().sum::<u32>() * 100 > n * 3
+}
+
+/// a white page on a light theme: a shade darker, so it stands off the window
+fn dimmed(px: &mut [u8], ink: [u8; 3]) {
+    if (ink[0] as u32 + ink[1] as u32 + ink[2] as u32) > 330 || !shaded(px) {
+        return;
+    }
+    let (n, light) = px.chunks_exact(4).filter(|q| q[3] > 230).fold((0u32, 0u32), |(n, l), q| (n + 1, l + (q[0].min(q[1]).min(q[2]) > 200) as u32));
+    if light * 100 > n * 60 {
+        px.chunks_exact_mut(4).for_each(|q| (0..3).for_each(|i| q[i] = (q[i] as f32 * 0.8) as u8));
+    }
 }
 
 /// glyphs of our own, for what an icon set has no symbolic icon for (16 units, drawn as strokes)
@@ -615,6 +643,8 @@ impl Icons {
                     // (every icon: a grey one (a plain page, a light tile) takes the colour whole, as a
                     // folder does: they stayed grey beside the coloured ones)
                     colourise(&mut data, self.accent, folder || self.tint >= 2);
+                } else if !own {
+                    dimmed(&mut data, self.ink);
                 }
             }
             Some(Self::upload(ctx, &key.0, px, &data))
@@ -782,6 +812,17 @@ mod tests {
             colour[i..i + 4].copy_from_slice(&[200, 60, 20, 255]);
         }
         assert!(!retone(&mut colour, [10, 30, 50]), "an icon with colour is left alone");
+        // (a white page with grey lines: its lines stay, a shade darker on a light window)
+        let mut page = flat(255);
+        for y in [5, 7, 9] {
+            for x in 4..12 {
+                let i = (y * 16 + x) * 4;
+                page[i..i + 4].copy_from_slice(&[210, 210, 210, 255]);
+            }
+        }
+        assert!(!retone(&mut page, [10, 30, 50]), "a page with lines isn't one flat white");
+        dimmed(&mut page, [10, 30, 50]);
+        assert!(page[(5 * 16 + 5) * 4] < page[(6 * 16 + 5) * 4] && page[(6 * 16 + 5) * 4] < 215);
     }
 
     #[test]

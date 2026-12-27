@@ -747,6 +747,25 @@ pub mod conf {
         if new_rules() { format!("keyword layerrule no_anim on, match:namespace {ns}") } else { format!("keyword layerrule noanim, {ns}") }
     }
 
+    /// a window rule for how solid windows of this class are, focused and not (winalpha.rs)
+    pub fn opacity(class: &str, focused: &str, other: &str) -> String {
+        if new_rules() { format!("keyword windowrule opacity {focused} override {other} override, match:class {class}") } else { format!("keyword windowrulev2 opacity {focused} override {other} override, class:{class}") }
+    }
+
+    /// an app's window rules, a line for each thing (apprules.rs)
+    pub fn app(class: &str, r: &crate::apprules::Rule, size: Option<(u32, u32)>, follow: bool) -> Vec<String> {
+        use crate::apprules::How;
+        let mut f: Vec<(String, String)> = Vec::new();
+        let on = |a: &str| (format!("{a} on"), a.to_string());
+        let same = |a: String| (a.clone(), a);
+        if !r.out.is_empty() { f.push(same(format!("monitor {}", r.out))); }
+        if r.ws > 0 { f.push(same(format!("workspace {}{}", r.ws, if follow { "" } else { " silent" }))); }
+        match r.how { How::Float => f.push(on("float")), How::Tile => f.push(on("tile")), How::Max => f.push(on("maximize")), How::Full => f.push(on("fullscreen")), How::Usual => {} }
+        if let Some((w, h)) = size { f.push(same(format!("size {w} {h}"))); }
+        let new = new_rules();
+        f.into_iter().map(|(n, o)| if new { format!("keyword windowrule {n}, match:class {class}") } else { format!("keyword windowrulev2 {o}, class:{class}") }).collect()
+    }
+
     /// what Desktop mode asks for while it's on
     pub fn lines(w: &Want, bars: Option<(&crate::palette::Colors, &str, bool)>) -> Vec<String> {
         lines_as(w, bars, new_rules())

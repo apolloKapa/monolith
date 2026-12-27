@@ -352,6 +352,14 @@ impl DrmSurface {
         }
     }
 
+    /// Bedrock: disables the planes on this crtc that something else left there. How many
+    pub fn clear_foreign_planes(&self) -> Result<usize, Error> {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.clear_foreign_planes(),
+            DrmSurfaceInternal::Legacy(_) => Ok(0),
+        }
+    }
+
     /// Returns true whenever any state changes are pending to be commited
     ///
     /// The following functions may trigger a pending commit:

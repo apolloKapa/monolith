@@ -117,6 +117,7 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
         serial: Serial,
         edges: xdg_toplevel::ResizeEdge,
     ) {
+        if self.window_for_surface(surface.wl_surface()).is_some_and(|w| !self.wm_can_size(&w)) { return; }
         let seat: Seat<AnvilState<BackendData>> = Seat::from_resource(&seat).unwrap();
 
         if let Some(touch) = seat.get_touch() {
@@ -183,7 +184,8 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
 
         let start_data = pointer.grab_start_data().unwrap();
 
-        let window = self.window_for_surface(surface.wl_surface()).unwrap();
+        // (put away in the same moment: nothing to resize)
+        let Some(window) = self.window_for_surface(surface.wl_surface()) else { return };
 
         // If the focus was for a different surface, ignore the request.
         if start_data.focus.is_none()
@@ -237,29 +239,9 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
 
                 None
             }) {
-                // When the resize grab is released the surface
-                // resize state will be set to WaitingForFinalAck
-                // and the client will receive a configure request
-                // without the resize state to inform the client
-                // resizing has finished. Here we will wait for
-                // the client to acknowledge the end of the
-                // resizing. To check if the surface was resizing
-                // before sending the configure we need to use
-                // the current state as the received acknowledge
-                // will no longer have the resize state set
-                let is_resizing = with_states(&surface, |states| {
-                    states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .unwrap()
-                        .lock()
-                        .unwrap()
-                        .current
-                        .states
-                        .contains(xdg_toplevel::State::Resizing)
-                });
-
-                if configure.serial >= serial && is_resizing {
+                // (told that the resize is over: its answer to that, or to anything said later, ends the wait.
+                // Not only if it had drawn while resizing: a quick one was over before it did)
+                if configure.serial >= serial {
                     with_states(&surface, |states| {
                         let mut data = states
                             .data_map
@@ -373,6 +355,11 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
     }
 
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        // (locked: no menu gets the keys)
+        if self.is_locked() {
+            surface.send_popup_done();
+            return;
+        }
         let seat: Seat<AnvilState<BackendData>> = Seat::from_resource(&seat).unwrap();
         let kind = PopupKind::Xdg(surface);
         if let Some(root) = find_popup_root_surface(&kind).ok().and_then(|root| {
@@ -394,8 +381,11 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
             let ret = self.popups.grab_popup(root, kind, &seat, serial);
 
             if let Ok(mut grab) = ret {
+                // (an input method (fcitx5) has the keyboard while you're in a text field: it isn't in a
+                // menu's way, and lets go by itself. Every menu closed the moment it opened)
+                let ime = smithay::wayland::input_method::InputMethodSeat::input_method(&seat).keyboard_grabbed();
                 if let Some(keyboard) = seat.get_keyboard() {
-                    if keyboard.is_grabbed()
+                    if keyboard.is_grabbed() && !ime
                         && !(keyboard.has_grab(serial)
                             || keyboard.has_grab(grab.previous_serial().unwrap_or(serial)))
                     {
@@ -403,7 +393,9 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
                         return;
                     }
                     keyboard.set_focus(self, grab.current_grab(), serial);
-                    keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+                    if !ime {
+                        keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+                    }
                 }
                 if let Some(pointer) = seat.get_pointer() {
                     if pointer.is_grabbed()

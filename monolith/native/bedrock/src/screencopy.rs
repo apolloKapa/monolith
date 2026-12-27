@@ -54,16 +54,38 @@ pub fn init<B: Backend + 'static>(dh: &DisplayHandle) {
     dh.create_global::<AnvilState<B>, ZwlrScreencopyManagerV1, _>(3, ());
 }
 
+/// Whether a manager is xdg-desktop-portal-wlr's. Its 0.7 (Debian 13's) ends a screen share as it
+/// begins when no graphics card's format is said beside the plain one. Pictures are given in plain
+/// memory here, so it's told of one no card has: it finds no way to make such a buffer, and takes
+/// the plain one. (Newer ones ask in another way: share.rs)
+pub struct Manager {
+    portal: bool,
+}
+
+/// no card's format
+const NO_CARDS: u32 = u32::from_le_bytes(*b"none");
+
+/// whether a program's file or command is xdg-desktop-portal-wlr (or NixOS's wrapped one)
+fn is_wlr_portal(name: &str) -> bool {
+    name.rsplit('/').next().is_some_and(|n| n.trim_start_matches('.').starts_with("xdg-desktop-portal-wlr"))
+}
+
+fn from_wlr_portal(client: &Client, dh: &DisplayHandle) -> bool {
+    let Some(pid) = client.get_credentials(dh).ok().and_then(|c| u32::try_from(c.pid).ok()) else { return false };
+    crate::procinfo::exe(pid).is_some_and(|p| is_wlr_portal(&p.to_string_lossy()))
+        || crate::procinfo::cmdline(pid).is_some_and(|l| is_wlr_portal(&String::from_utf8_lossy(l.split(|b| *b == 0).next().unwrap_or_default())))
+}
+
 impl<B: Backend + 'static> GlobalDispatch<ZwlrScreencopyManagerV1, ()> for AnvilState<B> {
     fn bind(
         _state: &mut Self,
-        _dh: &DisplayHandle,
-        _client: &Client,
+        dh: &DisplayHandle,
+        client: &Client,
         resource: New<ZwlrScreencopyManagerV1>,
         _data: &(),
         data_init: &mut DataInit<'_, Self>,
     ) {
-        data_init.init(resource, ());
+        data_init.init(resource, Manager { portal: from_wlr_portal(client, dh) });
     }
 
     fn can_view(client: Client, _data: &()) -> bool {
@@ -106,13 +128,13 @@ pub(crate) fn changed_in(output: &Output, part: Rectangle<i32, BufferCoords>, ch
         .collect()
 }
 
-impl<B: Backend + 'static> Dispatch<ZwlrScreencopyManagerV1, ()> for AnvilState<B> {
+impl<B: Backend + 'static> Dispatch<ZwlrScreencopyManagerV1, Manager> for AnvilState<B> {
     fn request(
         state: &mut Self,
         _client: &Client,
         _manager: &ZwlrScreencopyManagerV1,
         request: zwlr_screencopy_manager_v1::Request,
-        _data: &(),
+        manager: &Manager,
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
@@ -131,6 +153,7 @@ impl<B: Backend + 'static> Dispatch<ZwlrScreencopyManagerV1, ()> for AnvilState<
                 let frame = data_init.init(frame, FrameData { output: Some(output), cursor, rect, used: AtomicBool::new(false) });
                 frame.buffer(wl_shm::Format::Xrgb8888, rect.size.w as u32, rect.size.h as u32, rect.size.w as u32 * 4);
                 if frame.version() >= 3 {
+                    if manager.portal { frame.linux_dmabuf(NO_CARDS, rect.size.w as u32, rect.size.h as u32); }
                     frame.buffer_done();
                 }
             }
@@ -279,7 +302,7 @@ fn serve<B: Backend + 'static>(state: &mut AnvilState<B>, frame: &ZwlrScreencopy
         // (the pixels go from where the graphics card's copy lies straight into the app's buffer)
         let mut filled: Option<Result<(), String>> = None;
         let rect = data.rect;
-        let drawn = B::capture(state, output, pointer, &mut |pixels, size| {
+        let drawn = B::capture(state, output, pointer, false, &mut |pixels, size| {
             filled = Some(fill(buffer, pixels, size, rect));
             Ok(())
         });
@@ -440,6 +463,12 @@ pub(crate) fn fill(buffer: &WlBuffer, pixels: &[u8], size: Size<i32, BufferCoord
         if !matches!(d.format, wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888) {
             return Err(format!("buffer format {:?}", d.format));
         }
+        // (the screen turned or its mode changed since this buffer was asked for: the part wanted isn't
+        // all in the picture. Copied anyway, it ended the session)
+        let inside = Rectangle::from_size(size).contains_rect(rect) && pixels.len() >= size.w as usize * size.h as usize * 4;
+        if !inside {
+            return Err(format!("{}x{} at {},{} isn't in a picture of {}x{}", rect.size.w, rect.size.h, rect.loc.x, rect.loc.y, size.w, size.h));
+        }
         let need = d.offset as usize + d.stride as usize * (d.height as usize - 1) + d.width as usize * 4;
         if need > len {
             return Err("buffer smaller than it says".into());
@@ -460,19 +489,28 @@ pub(crate) fn fill(buffer: &WlBuffer, pixels: &[u8], size: Size<i32, BufferCoord
     }
 }
 
-/// a screen drawn as it's shown, its pixels (B, G, R, X in memory) and size handed to `into`
+/// a screen drawn as it's shown, its pixels (B, G, R, X in memory) and size handed to `into`.
+/// `upright`: a turned screen as it's seen; else as its panel has it (turned)
 pub fn capture_gles(
     renderer: &mut GlesRenderer,
     space: &Space<WindowElement>,
     output: &Output,
     pointer: Option<PointerShot>,
+    upright: bool,
     into: &mut dyn FnMut(&[u8], Size<i32, BufferCoords>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mode = output.current_mode().ok_or("no mode")?;
-    let size: Size<i32, BufferCoords> = (mode.size.w, mode.size.h).into();
+    let seen = seen_size(output).ok_or("no mode")?;
+    let size: Size<i32, BufferCoords> = if upright { (seen.w, seen.h).into() } else { (mode.size.w, mode.size.h).into() };
     let over = pointer.map(|p| pointer_elements(renderer, output, p)).unwrap_or_default();
     let (elements, clear) = crate::render::output_elements::<GlesRenderer>(output, space, over, renderer, false);
-    read_back(renderer, size, &elements, clear, &mut OutputDamageTracker::from_output(output), into)
+    let mut tracker = if upright { OutputDamageTracker::new(seen, output.current_scale().fractional_scale(), Transform::Normal) } else { OutputDamageTracker::from_output(output) };
+    read_back(renderer, size, &elements, clear, &mut tracker, into)
+}
+
+/// a screen's size in pixels as it's seen: across and down changed round for 90° and 270°
+pub(crate) fn seen_size(output: &Output) -> Option<Size<i32, Physical>> {
+    output.current_mode().map(|m| output.current_transform().transform_size(m.size))
 }
 
 /// `elements` drawn off the screen, `size` big, and the pixels (B, G, R, X in memory) handed to `into`
@@ -561,6 +599,19 @@ mod tests {
             let (full, all) = buffer_rect(&o, None).unwrap();
             assert_eq!(changed_in(&o, all, vec![Rectangle::from_size(seen)]), [Rectangle::from_size(full)], "{t:?}");
         }
+    }
+
+    /// the portal that's told of a card's format too, by its file or command; the format is one no
+    /// card has
+    #[test]
+    fn the_portal_is_known() {
+        for n in ["/usr/libexec/xdg-desktop-portal-wlr", "xdg-desktop-portal-wlr", "/nix/store/x/libexec/.xdg-desktop-portal-wlr-wrapped"] {
+            assert!(is_wlr_portal(n), "{n}");
+        }
+        for n in ["/usr/libexec/xdg-desktop-portal", "/usr/bin/wf-recorder", "/home/me/xdg-desktop-portal-wlr/grim", ""] {
+            assert!(!is_wlr_portal(n), "{n}");
+        }
+        assert!(NO_CARDS != 0 && Fourcc::try_from(NO_CARDS).is_err());
     }
 
     /// each part its own view; they go with the app, with the screen, and the oldest when there

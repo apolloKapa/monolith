@@ -155,6 +155,10 @@ fn light(tile: &[f32], lx: f32, ly: f32, fade: f32, s: f32, t: f32) -> f32 {
     (a.min(b) * 2.2 + (a * b) * 0.6).min(1.0) * fade
 }
 
+/// how much of the light a panel of this colour takes (canvas order, premultiplied): all of it, a
+/// quarter on a dark one (the style in dark mode), where it was a bright white net over the words
+fn takes(bg: &[u8]) -> f32 { if bg[3] > 0 && (0.0722 * bg[0] as f32 + 0.7152 * bg[1] as f32 + 0.2126 * bg[2] as f32) / (bg[3] as f32) < 0.35 { 0.25 } else { 1.0 } }
+
 /// The light along a row, worked out for every other pixel of every other row (it's a soft net:
 /// a 2 × 2 block of it is one value) and kept for the row under it: `row` the local row,
 /// `width` px. `at` holds the row pair it was made for
@@ -211,7 +215,12 @@ fn sea_px(bg: &[u8], l: f32, src: &[u8], cover: f32) -> [f32; 3] {
 pub fn frame_gap() -> f32 { 1.0 / crate::aero::prefs()["fps"].as_f64().unwrap_or(30.0).clamp(5.0, 60.0) as f32 - 0.004 }
 
 /// the time the sea is at (the moving lines' clock: still while a menu is drawn whole and compared)
-fn now() -> f32 { if crate::draw::animations_on() { crate::finish::scan_now_ms() as f32 / 1000.0 } else { 0.0 } }
+/// In steps of its own frames: a menu drawn more often than that (a song playing in it) has the same sea in between
+fn now() -> f32 {
+    if !crate::draw::animations_on() { return 0.0; }
+    let step = ((frame_gap() + 0.004) * 1000.0).round().max(1.0) as u64;
+    (crate::finish::scan_now_ms() / step * step) as f32 / 1000.0
+}
 
 /// The sea on one panel at (x, y), `w` × `h` px, corner `r`, scale `s`; in menus only. Drawn on the
 /// panel's background (its fill and gloss) before what's on it. A menu being kept (ScanKeep::build)
@@ -220,6 +229,7 @@ fn now() -> f32 { if crate::draw::animations_on() { crate::finish::scan_now_ms()
 pub fn water(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, accent: Color) {
     if !on() || !crate::draw::in_menu() || w < 140.0 * s || h < 90.0 * s || !moving() { return; }
     // (the canvas's colours are blue first: draw::c)
+    if crate::finish::scan_mode_now() != crate::finish::ScanMode::Live && crate::finish::glow_held() { return; }
     let water = [accent.blue(), accent.green(), accent.red()];
     let rect = [x, y, w, h, r, s];
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
@@ -255,6 +265,8 @@ pub fn water(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
         }
     }
     let t = now();
+    let key = ("sea", [x, y, w, h, r, s, t].map(f32::to_bits), water.map(f32::to_bits), light_on(), fish_on());
+    crate::kept::over(pm, key, (x0, y0, x1, y1), |pm| {
     let rows = frame(w, h, s, t, water);
     CAUSTIC.with(|tc| LAYER.with(|lc| {
         let tile = tc.get_or_init(caustic_tile);
@@ -264,6 +276,7 @@ pub fn water(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
         let lit = light_on();
         let mut lrow = (-1, Vec::new());
         let data = pm.data_mut();
+        let share = { let (mx, my) = ((x + w / 2.0) as i32, (y + h / 2.0) as i32); if mx >= 0 && my >= 0 && mx < cw && my < ch { takes(&data[((my * cw + mx) * 4) as usize..]) } else { 1.0 } };
         for (ly, &(a, b)) in rows.iter().enumerate() {
             let py = y0 + ly as i32;
             if b <= a || py >= y1 { continue; }
@@ -276,7 +289,7 @@ pub fn water(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
                 let i = ((py * cw + px) * 4) as usize;
                 let si = (ly * lw + lx as usize) * 4;
                 let fx = px as f32 + 0.5;
-                let l = if lit { lrow.1[lx as usize / 2] } else { 0.0 };
+                let l = if lit { lrow.1[lx as usize / 2] * share } else { 0.0 };
                 if l < 0.05 && src[si + 3] == 0 { continue; }
                 let l = if l < 0.05 { 0.0 } else { l };
                 if data[i + 3] == 0 { continue; }
@@ -287,6 +300,7 @@ pub fn water(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
             }
         }
     }));
+    });
 }
 
 /// what the last drawing without the sea kept of it (ScanKeep::build takes it)
@@ -308,6 +322,7 @@ pub fn lay_kept(k: &Keep, canvas: &mut [u8], white: &[u8], black: &[u8], cw: usi
         let Some(layer) = lc.as_ref() else { return };
         let (src, lw) = (layer.data(), layer.width() as usize);
         let lit = light_on();
+        let share = { let (mx, my) = ((k.rect[0] + w / 2.0) as i32 - x0, (k.rect[1] + h / 2.0) as i32 - y0); if mx >= 0 && my >= 0 && (mx as usize) < bw && (my as usize) < bh { takes(&k.bg[(my as usize * bw + mx as usize) * 4..]) } else { 1.0 } };
         let mut lrow = (-1, Vec::new());
         for (ly, &(a, b)) in rows.iter().enumerate().take(bh) {
             if b <= a { continue; }
@@ -320,7 +335,7 @@ pub fn lay_kept(k: &Keep, canvas: &mut [u8], white: &[u8], black: &[u8], cw: usi
                 let si = (ly * lw + lx) * 4;
                 let px = x0 as usize + lx;
                 let fx = px as f32 + 0.5;
-                let l = if lit { lrow.1[lx / 2] } else { 0.0 };
+                let l = if lit { lrow.1[lx / 2] * share } else { 0.0 };
                 // (nothing here this frame: most of the lit rows, between the light's lines)
                 if l < 0.05 && src[si + 3] == 0 { continue; }
                 let l = if l < 0.05 { 0.0 } else { l };

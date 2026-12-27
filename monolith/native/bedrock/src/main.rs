@@ -77,6 +77,11 @@ fn main() {
     }
     profiling::register_thread!("Main Thread");
 
+    // (names another desktop left behind, in a login profile or the user's session: what's started
+    // here would take Bedrock for that one)
+    for v in ["HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "SWAYSOCK", "I3SOCK", "MANGO_INSTANCE_SIGNATURE", "DRIFTWM_SOCKET", "UMBRIEL_SOCKET", "BEDROCK_SOCKET"] {
+        std::env::remove_var(v);
+    }
     // (what Bedrock starts knows where it is)
     std::env::set_var("XDG_CURRENT_DESKTOP", "Bedrock");
     std::env::set_var("XDG_SESSION_DESKTOP", "Bedrock");

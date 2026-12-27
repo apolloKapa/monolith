@@ -37,8 +37,25 @@ fn agent(timeout: u64) -> ureq::Agent {
         .into()
 }
 
+/// …for a big file: it may take as long as it takes, only not stand still
+fn patient(still: u64) -> ureq::Agent {
+    let t = Some(Duration::from_secs(still));
+    ureq::Agent::config_builder()
+        .timeout_resolve(t)
+        .timeout_connect(t)
+        .timeout_recv_response(t)
+        .timeout_per_read(t)
+        .user_agent(format!("Vessel/{VERSION}"))
+        .build()
+        .into()
+}
+
 fn call(url: &str, headers: &[(&str, &str)], timeout: u64) -> Result<ureq::http::Response<ureq::Body>, String> {
-    let mut req = agent(timeout).get(url);
+    call_with(agent(timeout), url, headers)
+}
+
+fn call_with(agent: ureq::Agent, url: &str, headers: &[(&str, &str)]) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let mut req = agent.get(url);
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
@@ -145,7 +162,12 @@ fn ask_steam(term: &str, out: &mut Vec<CoverCandidate>) -> Result<(), String> {
 
 /// streams a download into `part`, reporting progress; its size and SHA-512
 fn download(url: &str, part: &str, size_hint: u64, label: &str, report: Report) -> Result<(u64, String), String> {
-    let mut r = call(url, &[], 30)?;
+    // (30 seconds for all of it cut a Proton of 500 MB off on most connections)
+    download_with(patient(30), url, part, size_hint, label, report)
+}
+
+fn download_with(agent: ureq::Agent, url: &str, part: &str, size_hint: u64, label: &str, report: Report) -> Result<(u64, String), String> {
+    let mut r = call_with(agent, url, &[])?;
     let total = r.body().content_length().filter(|n| *n > 0).unwrap_or(size_hint);
     let mut body = r.body_mut().as_reader();
     let mut f = fs::File::create(part).map_err(|e| e.to_string())?;
@@ -180,11 +202,20 @@ static PROTON_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn build_for(src: &ProtonSource, rel: &Value, me: &str) -> Option<Value> {
     let name = |a: &Value| a["name"].as_str().unwrap_or("").to_string();
     let archives: Vec<&Value> = rel["assets"].as_array()?.iter().filter(|a| name(a).ends_with(src.suffix)).collect();
-    // releases can carry builds for several CPUs (GE-Proton11-12 lists aarch64 first): take this PC's, or one
-    // that names no CPU (older releases were x86_64 only)
-    archives.iter().find(|a| arch_of(&name(a)) == me)
-        .or_else(|| archives.iter().find(|a| arch_of(&name(a)).is_empty() && me == "x86_64")).map(|a| (*a).clone())
+    // releases can carry builds for several CPUs (GE-Proton11-12 lists aarch64 first)
+    for_cpu(&archives.iter().map(|a| name(a)).collect::<Vec<_>>(), me).map(|i| archives[i].clone())
 }
+
+/// which of these files is for this PC: the one that names its CPU, or one that names none (older releases were
+/// x86_64 only; not when the others do name theirs)
+fn for_cpu(names: &[String], me: &str) -> Option<usize> {
+    names.iter().position(|n| arch_of(n) == me)
+        .or_else(|| names.iter().position(|n| arch_of(n).is_empty() && me == "x86_64" && !OTHER_CPU.is_match(n)))
+}
+
+/// a CPU Vessel isn't made for in a file's name: not an old x86_64 one that doesn't say (#1289)
+static OTHER_CPU: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)(^|[^a-z0-9])(armv?\d*(hf|l|el)?|i[3-6]86|x86|riscv64|ppc64(le)?|loong(arch)?64)($|[^a-z0-9_])").unwrap());
 
 /// unpacks a Proton into `dest`: in `work` first, put in its place once it's all there. An unpacking that broke
 /// off left a folder that looked installed, and games on it didn't start. The name of its folder
@@ -211,6 +242,26 @@ fn unpack_proton(archive: &str, work: &str, dest: &str) -> Result<String, String
     Ok(folder)
 }
 
+/// the checksum a list has for a file: "sum  name", "sum *name", "SHA512 (name) = sum", or a sum alone when the
+/// list is that file's own. The first one in it was taken, another build's in a list for all of them, and a
+/// good download was called damaged (#1290). None: the list doesn't say, or says two things
+fn sum_for(list: &str, name: &str, own: bool) -> Option<String> {
+    let sum = |t: &str| (t.len() == 128 && t.bytes().all(|b| b.is_ascii_hexdigit())).then(|| t.to_lowercase());
+    let lines: Vec<&str> = list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    let mut found: Vec<String> = lines.iter().filter_map(|l| {
+        let (s, n) = match l.split_once(") = ") {
+            Some((n, s)) => (sum(s.trim())?, n.split_once(" (")?.1),
+            None => l.split_once(char::is_whitespace).and_then(|(s, n)| Some((sum(s)?, n.trim_start().trim_start_matches('*'))))?,
+        };
+        (n.rsplit('/').next() == Some(name)).then_some(s)
+    }).collect();
+    if found.is_empty() && own && lines.len() == 1 {
+        found.extend(sum(lines[0]));
+    }
+    found.dedup();
+    if found.len() == 1 { found.pop() } else { None }
+}
+
 const WORK: &str = ".vessel-unpack-";
 
 /// downloads one release (GitHub/Forgejo release JSON) of a Proton into compatibilitytools.d; returns its name
@@ -228,12 +279,13 @@ fn install_release(src: &ProtonSource, rel: &Value, report: Report) -> Result<St
     if runners::proton_whole(&join(&dest, &folder)) {
         return Ok(tag);
     }
-    let sums = assets.iter().find(|a| name(a) == format!("{folder}.sha512sum"))
-        .or_else(|| assets.iter().find(|a| name(a).ends_with(".sha512sum") && arch_of(&name(a)).is_empty()));
+    let own = assets.iter().find(|a| name(a) == format!("{folder}.sha512sum") || name(a) == format!("{aname}.sha512sum"));
+    let sums = own.or_else(|| assets.iter().find(|a| name(a).ends_with(".sha512sum") && arch_of(&name(a)).is_empty()));
     let mut expected = String::new();
     if let Some(s) = sums {
         let data = http_get(s["browser_download_url"].as_str().unwrap_or(""), &[], 20)?;
-        expected = String::from_utf8_lossy(&data).split_whitespace().next().unwrap_or("").to_lowercase();
+        expected = sum_for(&String::from_utf8_lossy(&data), &aname, own.is_some())
+            .ok_or_else(|| format!("the release's list of checksums ({}) doesn't say which is {aname}'s, so it can't be checked", name(s)))?;
     }
     // what a Vessel that isn't running any more left half done (about 2 GB)
     for left in util::listdir(&dest) {
@@ -380,25 +432,51 @@ pub struct UpdateInfo {
     pub url: String,
     pub size: u64,
     pub page: String,
+    /// it has AppImages, none for this PC
+    pub other_cpu: bool,
+}
+
+/// a release's AppImage for this PC (the first one was taken, whichever CPU it was for (#1288)), and whether
+/// it has others alone
+fn appimage_for(rel: &Value, me: &str) -> (Option<Value>, bool) {
+    let name = |a: &Value| a["name"].as_str().unwrap_or("").to_string();
+    let all: Vec<&Value> = rel["assets"].as_array().into_iter().flatten().filter(|a| name(a).ends_with(".AppImage")).collect();
+    let found = for_cpu(&all.iter().map(|a| name(a)).collect::<Vec<_>>(), me).map(|i| all[i].clone());
+    let other = found.is_none() && !all.is_empty();
+    (found, other)
 }
 
 /// the newest Vessel release on GitHub
 pub fn check_update() -> Result<UpdateInfo, String> {
     let rel = http_json(VESSEL_RELEASES, &[])?;
     let ver = rel["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
-    let asset = rel["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str().unwrap_or("").ends_with(".AppImage")).cloned());
+    let (asset, other_cpu) = appimage_for(&rel, &machine());
     Ok(UpdateInfo {
         newer: version_tuple(&ver) > version_tuple(VERSION),
         url: asset.as_ref().and_then(|a| a["browser_download_url"].as_str()).unwrap_or("").into(),
         size: asset.as_ref().and_then(|a| a["size"].as_u64()).unwrap_or(0),
         page: rel["html_url"].as_str().filter(|p| !p.is_empty()).unwrap_or(VESSEL_PAGE).into(),
         version: ver,
+        other_cpu,
     })
+}
+
+/// is it a program for this PC's CPU? (by the file itself)
+fn runs_here(path: &str) -> bool {
+    crate::files::elf_arch(path) == machine()
 }
 
 /// downloads the release's AppImage over the running one (beside it first, then swapped in); its version
 pub fn install_update(info: &UpdateInfo, report: Report) -> Result<String, String> {
     let appimage = crate::appimage().filter(|a| util::isfile(a)).ok_or("Vessel isn't running from its AppImage")?;
+    // (one at a time: the window closed while it downloaded and opened again, a second one wrote
+    // into the first's file, and what was put in place could have a hole in it)
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = match BUSY.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(g)) => g.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Err("the update is being downloaded already: give it a moment".into()),
+    };
     let folder = util::dirname(&appimage);
     let probe = join(&folder, &format!(".vessel-write-{}", util::random_hex(6)));
     if fs::write(&probe, b"").is_err() {
@@ -415,6 +493,10 @@ pub fn install_update(info: &UpdateInfo, report: Report) -> Result<String, Strin
         }
         if info.size > 0 && got != info.size {
             return Err("the download is incomplete; try again".to_string());
+        }
+        // (put in this one's place, one for another CPU couldn't be started any more (#1288))
+        if !runs_here(&part) {
+            return Err(format!("the download is for another kind of CPU ({} here), so this Vessel stays. The release page may have the right one", machine()));
         }
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&part, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
@@ -444,6 +526,35 @@ pub fn install_winetricks() -> Result<String, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // (a slow server: 5 seconds for the body, none of its pauses as long as the time it may stand still)
+    #[test]
+    fn a_slow_download_is_not_cut_off() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}/x", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (n, s) in l.incoming().flatten().enumerate() {
+                std::thread::spawn(move || {
+                    let mut s = s;
+                    let _ = s.read(&mut [0u8; 4096]);
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n");
+                    for _ in 0..if n == 0 { 10 } else { 2 } {
+                        let _ = s.write_all(b"x");
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    // (the second one stands still)
+                    std::thread::sleep(Duration::from_secs(if n == 0 { 0 } else { 9 }));
+                });
+            }
+        });
+        let part = std::env::temp_dir().join(format!("vessel-slow-{}", util::random_hex(6)));
+        let p = util::path_str(&part);
+        assert_eq!(download_with(patient(2), &at, &p, 0, "", &|_| {}).unwrap().0, 10);
+        let t = std::time::Instant::now();
+        assert!(download_with(patient(2), &at, &p, 0, "", &|_| {}).is_err());
+        assert!(t.elapsed() < Duration::from_secs(6));
+        let _ = fs::remove_file(&part);
+    }
 
     #[test]
     fn newer_ge_releases() {
@@ -476,6 +587,57 @@ mod tests {
         // nothing found is an answer, nobody there isn't
         assert!(all_covers(vec![("The Steam store", vec![], Ok(()))]).unwrap().1.is_empty());
         assert!(all_covers(vec![("SteamGridDB", vec![], down()), ("The Steam store", vec![], down())]).is_err());
+    }
+
+    #[test]
+    fn a_build_is_this_pcs() {
+        let _h = util::scratch::home();
+        let rel = |names: &[&str]| json!({"assets": names.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()});
+        let app = |names: &[&str], me: &str| { let (a, o) = appimage_for(&rel(names), me); (a.map(|a| a["name"].as_str().unwrap().to_string()).unwrap_or_default(), o) };
+        // (the AppImage, #1288)
+        let both = ["Vessel-4-aarch64.AppImage", "Vessel-4-x86_64.AppImage", "Vessel-4.zsync"];
+        assert_eq!(app(&both, "x86_64"), (both[1].into(), false));
+        assert_eq!(app(&both, "aarch64"), (both[0].into(), false));
+        assert_eq!(app(&both[..1], "x86_64"), (String::new(), true));
+        assert_eq!(app(&["Vessel.AppImage"], "x86_64"), ("Vessel.AppImage".into(), false));
+        assert_eq!(app(&["notes.txt"], "x86_64"), (String::new(), false));
+        let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        assert!(runs_here(&me) && !runs_here("/etc/passwd"));
+        // (made for the other CPU)
+        let other = join(&util::home(), "other");
+        let mut b = fs::read(&me).unwrap()[..64].to_vec();
+        b[18] = if machine() == "x86_64" { 183 } else { 62 };
+        fs::write(&other, b).unwrap();
+        assert!(!runs_here(&other));
+        // (what else they're called, #1289)
+        let src = &PROTON_SOURCES[0];
+        let ge = |names: &[&str], me: &str| build_for(src, &rel(&names.iter().map(|n| format!("GE-Proton11-9{n}{}", src.suffix)).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>()), me)
+            .map(|a| a["name"].as_str().unwrap()[13..].trim_end_matches(src.suffix).to_string());
+        assert_eq!(ge(&["-arm64", "-amd64"], "x86_64").as_deref(), Some("-amd64"));
+        assert_eq!(ge(&["-arm64", "-amd64"], "aarch64").as_deref(), Some("-arm64"));
+        assert_eq!(ge(&["-arm64"], "x86_64"), None);
+        assert_eq!(ge(&["-i686", "-riscv64"], "x86_64"), None);
+        assert_eq!(ge(&["-ARM64", ""], "x86_64").as_deref(), Some(""));
+        assert_eq!(ge(&[""], "aarch64"), None);
+        assert_eq!((runners::arch_of("Charm64-1"), runners::arch_of("Proton 11.0 (ARM64)"), runners::arch_of("x_x86-64.tar")), ("", "aarch64", "x86_64"));
+        assert_eq!((proton_label("GE-Proton11-9-arm64").as_str(), proton_label("GE-Proton11-9-x86_64").as_str(), proton_label("GE-Proton11-9").as_str()), ("GE-Proton11-9", "GE-Proton11-9", "GE-Proton11-9"));
+    }
+
+    /// the download's own line in a list for more than one (#1290)
+    #[test]
+    fn a_checksum_is_the_files_own() {
+        let (a, b) = ("a".repeat(128), "B".repeat(128));
+        let list = format!("{a}  GE-9-aarch64.tar.gz\n{b} *./GE-9-x86_64.tar.gz\n");
+        let low = b.to_lowercase();
+        assert_eq!(sum_for(&list, "GE-9-x86_64.tar.gz", false).as_ref(), Some(&low));
+        assert_eq!(sum_for(&list, "GE-9-aarch64.tar.gz", true).as_ref(), Some(&a));
+        assert_eq!(sum_for(&list, "GE-9.tar.gz", true), None);
+        assert_eq!(sum_for(&format!("SHA512 (x (1).tar.gz) = {b}\r\n"), "x (1).tar.gz", false).as_ref(), Some(&low));
+        // (a sum alone: only in the file's own list)
+        assert_eq!(sum_for(&format!("{a}\n"), "x", true).as_ref(), Some(&a));
+        assert_eq!(sum_for(&format!("{a}\n"), "x", false), None);
+        assert_eq!(sum_for(&format!("{a}  x\n{b}  x\n"), "x", true), None);
+        assert_eq!(sum_for("not found", "x", true), None);
     }
 
     #[test]

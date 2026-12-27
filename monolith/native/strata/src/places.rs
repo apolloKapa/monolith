@@ -152,6 +152,39 @@ pub struct Drive {
     pub removable: bool,
 }
 
+/// a row of the side bar
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Row {
+    /// of the fixed ones and the bookmarks, one list after the other
+    Spot(usize),
+    Drive(usize),
+    Server(usize),
+}
+
+/// the row that says where you are: the place itself, else the closest one it is in. (Only the place itself was
+/// marked: in a folder inside one, as Back often ends in, none was. And a bookmark on another drive gave its mark
+/// to the drive)
+pub fn row_of<'a>(here: &Place, spots: impl Iterator<Item = &'a Spot>, drives: &[Drive], servers: &[crate::net::Server]) -> Option<Row> {
+    let mut best: Option<(usize, Row)> = None;
+    let mut look = |at: Option<&Path>, row: Row| {
+        if let (Some(at), Some(h)) = (at, here.dir()) {
+            let deep = at.components().count();
+            if h.starts_with(at) && best.is_none_or(|b| deep > b.0) {
+                best = Some((deep, row));
+            }
+        }
+    };
+    for (i, s) in spots.enumerate() {
+        if s.place == *here {
+            return Some(Row::Spot(i));
+        }
+        look(s.place.dir(), Row::Spot(i));
+    }
+    drives.iter().enumerate().for_each(|(i, d)| look(d.mount.as_deref(), Row::Drive(i)));
+    servers.iter().enumerate().for_each(|(i, s)| look(s.mount.as_deref(), Row::Server(i)));
+    best.map(|b| b.1)
+}
+
 const REAL_FS: &[&str] = &[
     "ext2", "ext3", "ext4", "btrfs", "xfs", "f2fs", "vfat", "exfat", "ntfs", "ntfs3", "fuseblk", "zfs", "bcachefs", "iso9660", "udf", "nfs", "nfs4", "cifs", "smb3",
     "fuse.sshfs", "fuse.rclone", "hfsplus", "apfs", "reiserfs", "jfs", "ufs",
@@ -265,6 +298,11 @@ fn mount_lines(text: &str) -> Vec<(PathBuf, String, String)> {
 }
 
 /// the tops of the drives (for finding their trash folders)
+/// the kind of file system something is on, as its mount says ("btrfs", "fuseblk")
+pub fn kind_of(at: &Path) -> Option<String> {
+    mounts().into_iter().filter(|(p, _, _)| at.starts_with(p)).max_by_key(|(p, _, _)| p.as_os_str().len()).map(|m| m.1)
+}
+
 pub fn mount_points() -> Vec<PathBuf> {
     mounts().into_iter().map(|m| m.0).filter(|p| p != Path::new("/")).collect()
 }
@@ -381,6 +419,35 @@ pub fn still_mounted_with(device: &str) -> Option<Vec<PathBuf>> {
     Some(mounts().into_iter().filter(|(_, _, dev)| dev.starts_with("/dev/") && dev != device && disk_of(dev).as_deref() == Some(disk.as_str())).map(|m| m.0).collect())
 }
 
+/// whether a folder is there, for what is drawn each frame: asked on a thread of its own and kept
+/// a few seconds (there, till the first answer). A folder on a server that is gone held the
+/// whole window up, every frame
+pub fn there_soon(path: &Path, ctx: &egui::Context) -> bool {
+    use std::collections::HashMap;
+    type Kept = HashMap<PathBuf, (Option<std::time::Instant>, bool, bool)>;
+    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+    let Ok(mut g) = KEPT.lock() else { return true };
+    let kept = g.get_or_insert_with(HashMap::new);
+    let (at, there, asking) = kept.get(path).copied().unwrap_or((None, true, false));
+    if !asking && at.is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(4)) {
+        if kept.len() > 200 {
+            kept.retain(|_, v| v.2);
+        }
+        kept.insert(path.to_path_buf(), (at, there, true));
+        let (p, ctx) = (path.to_path_buf(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = p.is_dir();
+            if let Ok(mut g) = KEPT.lock() {
+                g.get_or_insert_with(HashMap::new).insert(p, (Some(std::time::Instant::now()), r, false));
+            }
+            if r != there {
+                ctx.request_repaint();
+            }
+        });
+    }
+    there
+}
+
 /// `space`, for what is drawn: asked on a thread of its own and kept a few seconds, the last
 /// answer (or None) given meanwhile. A slow drive (a sleeping disk, a server) froze the window
 /// every frame the pointer was over it (#325)
@@ -419,6 +486,30 @@ pub fn space(path: &Path) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     /// a partition's disk is found: the one it starts with (#320)
+    #[test]
+    fn the_side_bar_marks_the_closest_place() {
+        let dir = |p: &str| Place::Dir(p.into());
+        let spot = |p: Place| Spot { name: String::new(), place: p, icons: vec![], bookmark: false };
+        let spots = [spot(dir("/home/me")), spot(dir("/home/me/Downloads")), spot(Place::Trash), spot(dir("/mnt/data/music"))];
+        let drive = |m: Option<&str>| Drive { name: String::new(), device: "/dev/x".into(), mount: m.map(Into::into), removable: false };
+        let drives = [drive(Some("/")), drive(Some("/mnt/data")), drive(None)];
+        let servers = [crate::net::Server { url: String::new(), name: String::new(), mount: Some("/run/user/1/gvfs/nas".into()), kept: true }];
+        for (here, row) in [
+            (dir("/home/me"), Some(Row::Spot(0))),
+            (dir("/home/me/.local/share"), Some(Row::Spot(0))),
+            (dir("/home/me/Downloads/a/b"), Some(Row::Spot(1))),
+            (dir("/home/me/Downloads2"), Some(Row::Spot(0))),
+            (Place::Trash, Some(Row::Spot(2))),
+            (Place::Recent, None),
+            (dir("/mnt/data/music/Songs"), Some(Row::Spot(3))),
+            (dir("/mnt/data/other"), Some(Row::Drive(1))),
+            (dir("/usr/share"), Some(Row::Drive(0))),
+            (dir("/run/user/1/gvfs/nas/films"), Some(Row::Server(0))),
+        ] {
+            assert_eq!(row_of(&here, spots.iter(), &drives, &servers), row, "{here:?}");
+        }
+    }
+
     #[test]
     fn a_partitions_disk_is_found() {
         for (_, _, dev) in super::mounts().into_iter().filter(|m| m.2.starts_with("/dev/sd") || m.2.starts_with("/dev/nvme") || m.2.starts_with("/dev/vd")) {
@@ -467,7 +558,7 @@ mod tests {
         assert!(system_path(Path::new("/home")));
         assert!(system_path(Path::new("/zroot")), "FreeBSD's pool");
         assert!(!system_path(Path::new("/")));
-        assert!(!system_path(Path::new("/mnt/games")));
+        assert!(!system_path(Path::new("/mnt/data")));
         assert!(!system_path(Path::new("/run/media/me/USB")));
     }
 }

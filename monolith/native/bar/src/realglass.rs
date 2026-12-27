@@ -1,0 +1,189 @@
+//! Glass that shows what's really behind it (Bedrock only: protocols/monolith-glass-v1.xml). On
+//! other desktops Liquid glass bends a copy of the wallpaper the shell keeps, so a menu over a
+//! window showed the wallpaper as if the window weren't there. Bedrock draws the screen under its
+//! panels into a picture of its own, and here the shell tells it where its panes are: they're
+//! painted see-through (finish.rs, `real`), and Bedrock frosts and bends what's behind them, the
+//! windows and the widgets too, as they move.
+#![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables, non_upper_case_globals, non_snake_case, unused_imports, missing_docs, clippy::all)]
+
+pub mod client {
+    use wayland_client;
+    use wayland_client::protocol::*;
+    pub mod __interfaces {
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("protocols/monolith-glass-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("protocols/monolith-glass-v1.xml");
+}
+
+use self::client::{monolith_glass_manager_v1::MonolithGlassManagerV1, monolith_glass_surface_v1::MonolithGlassSurfaceV1};
+use std::cell::RefCell;
+use wayland_client::{protocol::wl_surface::WlSurface, Proxy, QueueHandle};
+
+/// a pane as Bedrock is told of it: in its surface's own coordinates (logical px)
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Pane {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub r: f32,
+    /// how much it is glass (a card coming in under the pointer)
+    pub k: f32,
+    /// the rows it shows in (both 0: all of it): a card half scrolled out of its list
+    pub rows: (f32, f32),
+    /// only frosted, its edge not bent
+    pub flat: bool,
+    /// its continuous corner (draw::smooth_corner): reach and power, 0 for a plain round one
+    pub corner: (f32, f32),
+    /// the curves joining it to the screen's edge: size, the row they start at, hanging from it
+    pub ears: (f32, f32, bool),
+}
+
+impl Pane {
+    fn floats(&self) -> [f32; 16] {
+        [self.x, self.y, self.w, self.h, self.r, self.k, self.rows.0, self.rows.1, if self.flat { 1.0 } else { 0.0 }, self.corner.0, self.corner.1, self.ears.0, self.ears.1, if self.ears.2 { 1.0 } else { 0.0 }, 0.0, 0.0]
+    }
+}
+
+/// how a menu's picture is shown this frame: shown `z` times its drawn size, then grown `sx` by
+/// `sy` about (`cx`, `cy`) and moved (`dx`, `dy`), as solid as `k` (draw::still_apply's way)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shown { pub z: f32, pub sx: f32, pub sy: f32, pub dx: f32, pub dy: f32, pub cx: f32, pub cy: f32, pub k: f32 }
+impl Default for Shown {
+    fn default() -> Self { Shown { z: 1.0, sx: 1.0, sy: 1.0, dx: 0.0, dy: 0.0, cx: 0.0, cy: 0.0, k: 1.0 } }
+}
+
+impl Shown {
+    /// a pane as it's shown
+    pub fn of(&self, p: &Pane) -> Pane {
+        let z = self.z;
+        let (x, y, w, h) = (p.x * z, p.y * z, p.w * z, p.h * z);
+        let at = |v: f32, c: f32, s: f32, d: f32| c + (v - c) * s + d;
+        let m = self.sx.min(self.sy) * z;
+        let rows = if p.rows.1 > p.rows.0 { (at(p.rows.0 * z, self.cy, self.sy, self.dy), at(p.rows.1 * z, self.cy, self.sy, self.dy)) } else { (0.0, 0.0) };
+        Pane {
+            x: at(x, self.cx, self.sx, self.dx), y: at(y, self.cy, self.sy, self.dy), w: w * self.sx, h: h * self.sy,
+            r: p.r * m, k: p.k * self.k.clamp(0.0, 1.0), rows, flat: p.flat, corner: (p.corner.0 * m, p.corner.1),
+            ears: (p.ears.0 * m, at(p.ears.1 * z, self.cy, self.sy, self.dy), p.ears.2),
+        }
+    }
+}
+
+struct Surf {
+    surface: WlSurface,
+    obj: MonolithGlassSurfaceV1,
+    /// its panes as last painted, the menu whole and at rest
+    rest: Vec<Pane>,
+    shown: Shown,
+    sent: Vec<f32>,
+    look: [f32; 8],
+}
+
+struct State {
+    manager: MonolithGlassManagerV1,
+    qh: QueueHandle<crate::App>,
+    surfs: Vec<Surf>,
+}
+
+thread_local! { static ST: RefCell<Option<State>> = const { RefCell::new(None) }; }
+
+/// Bedrock offers it: from now on glass shows what's really behind it
+pub fn start(manager: MonolithGlassManagerV1, qh: QueueHandle<crate::App>) {
+    ST.with(|s| *s.borrow_mut() = Some(State { manager, qh, surfs: Vec::new() }));
+    crate::finish::real_set(true);
+}
+
+fn bytes(v: &[f32]) -> Vec<u8> { v.iter().flat_map(|f| f.to_ne_bytes()).collect() }
+
+fn send(s: &mut Surf, look: [f32; 8]) {
+    let mut v: Vec<f32> = Vec::with_capacity(s.rest.len() * 16);
+    for p in &s.rest {
+        let q = s.shown.of(p);
+        if q.k > 0.003 && q.w >= 2.0 && q.h >= 2.0 { v.extend(q.floats()); }
+    }
+    if !v.is_empty() && look != s.look { s.obj.set_look(bytes(&look)); s.look = look; }
+    if v != s.sent { s.obj.set_panes(bytes(&v)); s.sent = v; }
+}
+
+fn with_surf(surface: &WlSurface, make: bool, f: impl FnOnce(&mut Surf)) {
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        let Some(st) = st.as_mut() else { return };
+        let i = match st.surfs.iter().position(|s| &s.surface == surface) {
+            Some(i) => i,
+            None if make && surface.is_alive() => {
+                let obj = st.manager.get_glass(surface, &st.qh, ());
+                st.surfs.push(Surf { surface: surface.clone(), obj, rest: Vec::new(), shown: Shown::default(), sent: Vec::new(), look: [f32::NAN; 8] });
+                st.surfs.len() - 1
+            }
+            None => return,
+        };
+        f(&mut st.surfs[i]);
+    });
+}
+
+/// a surface's panes as just painted (the menu whole, at rest): told at once, as it's shown now
+pub fn painted(surface: &WlSurface, panes: Vec<Pane>) {
+    let look = crate::finish::real_look();
+    with_surf(surface, !panes.is_empty(), |s| {
+        if s.rest.len() != panes.len() && std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("glass panes {:?}: {} (were {})", s.surface.id(), panes.len(), s.rest.len()); }
+        s.rest = panes;
+        send(s, look);
+    });
+}
+
+/// how a surface's picture is shown this frame (on its way in or out): its panes with it
+pub fn shown(surface: &WlSurface, how: Shown) {
+    let look = crate::finish::real_look();
+    with_surf(surface, false, |s| { if s.shown != how { s.shown = how; send(s, look); } });
+}
+
+/// where a surface's own picture is put on it this frame (the dock, slid from its edge and
+/// fading): as `shown`, and said before its panes are, which then go there
+pub fn place(surface: &WlSurface, how: Shown) {
+    let look = crate::finish::real_look();
+    with_surf(surface, true, |s| { if s.shown != how { s.shown = how; send(s, look); } });
+}
+
+/// no glass behind it (the style isn't glass any more)
+pub fn none(surface: &WlSurface) {
+    with_surf(surface, false, |s| { if !s.rest.is_empty() || !s.sent.is_empty() { s.rest.clear(); send(s, [0.0; 8]); } });
+}
+
+/// surfaces that are gone are let go of (asked once a second)
+pub fn tidy() {
+    ST.with(|st| {
+        if let Some(st) = st.borrow_mut().as_mut() {
+            st.surfs.retain(|s| { let there = s.surface.is_alive(); if !there { s.obj.destroy(); } there });
+        }
+    });
+}
+
+/// how many surfaces have glass (debug)
+pub fn count() -> (usize, usize) { ST.with(|st| st.borrow().as_ref().map_or((0, 0), |s| (s.surfs.len(), s.surfs.iter().map(|x| x.sent.len() / 16).sum()))) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// a menu growing in about its middle: its panes grow with its picture, and are as much glass
+    /// as the menu is there
+    #[test]
+    fn panes_follow_the_picture() {
+        let p = Pane { x: 10.0, y: 20.0, w: 100.0, h: 50.0, r: 12.0, k: 1.0, ..Default::default() };
+        assert_eq!(Shown::default().of(&p), p);
+        let half = Shown { sx: 0.5, sy: 0.5, cx: 100.0, cy: 100.0, k: 0.4, ..Default::default() }.of(&p);
+        assert_eq!((half.x, half.y, half.w, half.h, half.r, half.k), (55.0, 60.0, 50.0, 25.0, 6.0, 0.4));
+        // (moved down as it comes: all of it, the rows it shows in too)
+        let q = Pane { rows: (30.0, 60.0), ..p };
+        let moved = Shown { dy: 8.0, ..Default::default() }.of(&q);
+        assert_eq!((moved.y, moved.rows), (28.0, (38.0, 68.0)));
+        // (shown smaller than it's drawn)
+        let small = Shown { z: 0.5, ..Default::default() }.of(&p);
+        assert_eq!((small.x, small.w, small.r), (5.0, 50.0, 6.0));
+        assert_eq!(p.floats().len(), 16);
+        assert_eq!(&p.floats()[..6], &[10.0, 20.0, 100.0, 50.0, 12.0, 1.0]);
+    }
+}

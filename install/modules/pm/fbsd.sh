@@ -36,6 +36,8 @@ FBSD_GNUBIN="${XDG_DATA_HOME:-$HOME/.local/share}/monolith-gnubin"
 fbsd_root_shim() {
     command -v sudo >/dev/null 2>&1 && [ "$(command -v sudo)" != "$FBSD_GNUBIN/sudo" ] && return 0
     command -v doas >/dev/null 2>&1 || return 0
+    # (doas can't be handed a password from the installer's page, right or not: the terminal asks)
+    WIZ_PW_PLAIN=true
     mkdir -p "$FBSD_GNUBIN"
     cat > "$FBSD_GNUBIN/sudo" <<'SH'
 #!/bin/sh
@@ -46,6 +48,7 @@ while [ $# -gt 0 ]; do
         -n) n="-n"; shift ;;
         -v) shift; exec doas $n true ;;
         -u) u="-u $2"; shift 2 ;;
+        -p) shift 2 ;;
         -E|-H|-S|-k) shift ;;
         --) shift; break ;;
         -*) shift ;;
@@ -99,15 +102,19 @@ SH
 # PipeWire's. Called after the keymaps are put in place (install.sh)
 pm_fix_keys() {
     local f conf="${XDG_CONFIG_HOME:-$HOME/.config}"
+    # (a keymap given: that one. Else Monolith's own; niri's only when it's Monolith's: a config of
+    # yours that was kept had its kitty and wpctl keys changed, with no copy made)
+    local maps=("$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/mango/monolith/keymap.kdl" "$conf/bedrock/keymap.kdl")
+    if [ $# -gt 0 ]; then maps=("$@"); elif declare -f niri_ours >/dev/null && niri_ours; then maps+=("$(readlink -f "$conf/niri/config/keybinds.kdl")"); fi
     # (the terminal key on foot: FreeBSD's kitty needs the Linux layer (linux_base, linux64))
-    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl" "$conf/bedrock/keymap.kdl"; do
+    for f in "${maps[@]}"; do
         [ -f "$f" ] && grep -q 'spawn "kitty"' "$f" || continue
         sed -i -e 's/spawn "kitty"/spawn "foot"/' -e 's/Open a Terminal: kitty/Open a Terminal: foot/' "$f"
     done
     for f in "$conf"/mango/monolith/*.conf; do
         [ -f "$f" ] && grep -q 'spawn,kitty$' "$f" && sed -i 's/spawn,kitty$/spawn,foot/' "$f"
     done
-    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl" "$conf/bedrock/keymap.kdl"; do
+    for f in "${maps[@]}"; do
         [ -f "$f" ] && grep -q 'wpctl set-' "$f" || continue
         sed -i -e 's|"wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"|"mixer -q vol.mute=^"|' \
             -e 's|"wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"|"mixer -q vol.volume=-0.05"|' \

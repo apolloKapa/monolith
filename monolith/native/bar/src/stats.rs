@@ -25,6 +25,10 @@ pub struct Stats {
     pub gpu_clock: f32,
     /// where that card sits ("0000:03:00.0"), its folder's name
     pub gpu_slot: String,
+    /// the card picked in the settings (sysmon.card); empty: chosen here
+    pub gpu_want: String,
+    /// a card inside the processor: it has no memory of its own
+    pub gpu_inside: bool,
     gpu_dir: std::path::PathBuf,
     pub mem_total: u64,
     /// the last minute, a sample a second (0..1): cpu, gpu, mem, temp, vram, gpu temp
@@ -65,9 +69,20 @@ impl Stats {
         }
         // the GPU: the busiest card (AMD's gpu_busy_percent), and its own memory and sensor folder.
         // They were three lookups: a busy card's use with another card's memory and heat (#248)
+        // (Intel's and NVIDIA's have no such file: read their own ways, gpu.rs)
+        let others = crate::gpu::latest();
+        let slot = |d: &std::path::Path| std::fs::canonicalize(d).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
         let busiest = std::fs::read_dir("/sys/class/drm").ok().into_iter().flatten().flatten()
             .filter_map(|e| { let d = e.path().join("device"); let b = std::fs::read_to_string(d.join("gpu_busy_percent")).ok()?.trim().parse::<u32>().ok()?; Some((b, d)) })
-            .max_by_key(|x| x.0);
+            .max_by_key(|x| (!self.gpu_want.is_empty() && slot(&x.1) == self.gpu_want, x.0));
+        let which = {
+            let mut l: Vec<(String, u32, bool)> = if others.is_empty() { Vec::new() } else { busiest.iter().map(|(b, d)| (slot(d), *b, d.join("mem_info_vram_total").exists())).collect() };
+            let mine = l.len();
+            l.extend(others.iter().map(|o| (o.slot.clone(), o.busy.unwrap_or(0), !o.inside)));
+            crate::gpu::choose(&l, &self.gpu_slot, &self.gpu_want).filter(|i| *i >= mine).map(|i| others[i - mine].clone())
+        };
+        let busiest = if which.is_some() { None } else { busiest };
+        self.gpu_inside = which.as_ref().is_some_and(|w| w.inside);
         self.gpu = busiest.as_ref().map_or(0, |x| x.0);
         self.gpu_seen = busiest.is_some();
         if let Some((_, d)) = busiest.as_ref().filter(|x| x.1 != self.gpu_dir) {
@@ -103,6 +118,14 @@ impl Stats {
                 self.gpu_clock = num(m.join("freq1_input")).map_or(0.0, |v| (v / 1e6) as f32);
             }
         }
+        if let Some(w) = &which {
+            (self.gpu, self.gpu_seen, self.gpu_slot, self.gpu_dir) = (w.busy.unwrap_or(0), w.busy.is_some(), w.slot.clone(), Default::default());
+            (self.vram_used, self.vram_total) = w.vram;
+            // (one in the processor is as warm as the processor: the same piece)
+            self.gpu_temp = w.temp.unwrap_or(if w.inside && self.temp_fresh { self.temp } else { 0.0 });
+            self.gpu_fresh = w.temp.is_some();
+            (self.gpu_watts, self.gpu_clock) = (w.watts.unwrap_or(0.0), w.clock.unwrap_or(0.0));
+        }
         // memory: what's in use (everything but what's available)
         if let Ok(s) = std::fs::read_to_string("/proc/meminfo") {
             let get = |k: &str| s.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<u64>().ok());
@@ -136,6 +159,19 @@ pub fn date() -> String {
         libc::localtime_r(&now, &mut tm);
         format!("{}, {} {}", crate::i18n::tr(DAYS[tm.tm_wday.clamp(0, 6) as usize]), tm.tm_mday, crate::i18n::tr(MONTHS[tm.tm_mon.clamp(0, 11) as usize]))
     }
+}
+
+/// How long the computer has slept since it was started: `Instant` doesn't count that time. Only Linux says it
+pub fn slept() -> std::time::Duration {
+    #[cfg(target_os = "linux")]
+    {
+        let at = |c| { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(c, &mut t) }; std::time::Duration::new(t.tv_sec.max(0) as u64, t.tv_nsec.clamp(0, 999_999_999) as u32) };
+        // (the one that's behind read first: never below nothing)
+        let m = at(libc::CLOCK_MONOTONIC);
+        return at(libc::CLOCK_BOOTTIME).saturating_sub(m);
+    }
+    #[allow(unreachable_code)]
+    std::time::Duration::ZERO
 }
 
 /// the time as (hours, minutes, seconds) and the date stacked ("Friday", "27 Nov")

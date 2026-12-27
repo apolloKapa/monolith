@@ -32,6 +32,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import whole  # noqa: E402
+
 HOME = os.path.expanduser("~")
 CONF = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
 DIR = os.path.join(CONF, "driftwm")
@@ -60,6 +63,10 @@ KNOWN = {
     "decorations.border_color_focused": "#333333", "decorations.shadow": True, "decorations.opacity": 1.0, "decorations.opacity_focused": 1.0,
     "snap.gap": 12.0, "snap.outer_gap": 12.0,
     "effects.animation_speed": 0.5,
+    # (apps with an opacity of their own: [[pattern, opacity], ...], each a [[window_rules]] (#97))
+    "monolith.opacity.apps": [],
+    # (App rules: [{p: pattern, at: [x, y], out, how, w, h, follow}, ...], each a [[window_rules]])
+    "monolith.apps": [],
 }
 
 
@@ -271,8 +278,32 @@ def made(mode):
     # what Settings set
     mine = load_json(SETTINGS, {})
     for k, v in mine.items():
-        if k in KNOWN:
+        if k in KNOWN and not k.startswith("monolith."):
             put(c, k, v)
+    # (after yours: the last rule that says it counts)
+    apps = mine.get("monolith.opacity.apps")
+    if isinstance(apps, list) and apps:
+        c["window_rules"] = [r for r in (c.get("window_rules") or []) if isinstance(r, dict)] + [
+            {"app_id": "/%s/" % p, "opacity": float(k)} for p, k in apps if isinstance(p, str) and isinstance(k, (int, float))]
+    rules = []
+    for r in mine.get("monolith.apps") if isinstance(mine.get("monolith.apps"), list) else []:
+        if not isinstance(r, dict) or not isinstance(r.get("p"), str):
+            continue
+        e = {"app_id": "/%s/" % r["p"]}
+        if isinstance(r.get("at"), list) and len(r["at"]) == 2:
+            e["position"] = [int(round(x)) for x in r["at"]]
+            if r.get("follow") is False:
+                e["focus_on_open"] = False
+        if r.get("w") and r.get("h"):
+            e["size"] = [int(r["w"]), int(r["h"])]
+        if r.get("how") == "full":
+            e["fullscreen"] = True
+        if r.get("out"):
+            e["output"] = str(r["out"])
+        if len(e) > 1:
+            rules.append(e)
+    if rules:
+        c["window_rules"] = [r for r in (c.get("window_rules") or []) if isinstance(r, dict)] + rules
     # (over it while No animations is on; what's set is kept in settings.json. The camera goes
     # straight there too, and doesn't coast on after a swipe)
     if no_animations():
@@ -471,8 +502,7 @@ def build(mode=None):
     # (the first time: Settings on niri carried over)
     mine = load_json(SETTINGS, {})
     if seed(mine):
-        with open(SETTINGS, "w", encoding="utf-8") as f:
-            json.dump(mine, f, indent=1)
+        whole.write(SETTINGS, json.dumps(mine, indent=1))
     mode = mode or mode_now()
     try:
         c = made(mode)
@@ -536,12 +566,10 @@ def main():
                 return out({"ok": False, "error": "bad %s for %s: %r" % (field, name, v)})
             screens.setdefault(name, {})[field] = v
         os.makedirs(MINE, exist_ok=True)
-        with open(SETTINGS, "w", encoding="utf-8") as f:
-            json.dump(mine, f, indent=1)
+        whole.write(SETTINGS, json.dumps(mine, indent=1))
         r = build()
         if not r["ok"]:
-            with open(SETTINGS, "w", encoding="utf-8") as f:
-                json.dump(before, f, indent=1)
+            whole.write(SETTINGS, json.dumps(before, indent=1))
         return out(r)
     if cmd in ("set", "unset"):
         mine = load_json(SETTINGS, {})
@@ -563,15 +591,14 @@ def main():
                 mine.pop(k, None)
         os.makedirs(MINE, exist_ok=True)
         before = load_json(SETTINGS, {})
-        with open(SETTINGS, "w", encoding="utf-8") as f:
-            json.dump(mine, f, indent=1)
+        whole.write(SETTINGS, json.dumps(mine, indent=1))
         r = build()
         if not r["ok"]:
-            with open(SETTINGS, "w", encoding="utf-8") as f:
-                json.dump(before, f, indent=1)
+            whole.write(SETTINGS, json.dumps(before, indent=1))
         return out(r)
     sys.exit(__doc__)
 
 
 if __name__ == "__main__":
-    main()
+    with whole.one_at_a_time():
+        main()

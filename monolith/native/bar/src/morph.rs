@@ -8,10 +8,11 @@
 //! of its own over both (the box round the two); the old menu goes once that's on screen, the new
 //! one's own surface stays clear until the box has arrived, then takes over.
 //!
-//! The pictures are the menus as they drew themselves, finished. Each is fitted to the box with
-//! its edges kept as they are (the outer `EDGE` pixels one to one, the middle stretched): the
-//! corners, borders and whatever the style draws along the edge stay their own shape while the
-//! box changes size.
+//! The pictures are the menus as they drew themselves, finished. Nothing in them is ever stretched
+//! (icons and words pulled wide looked cheap): the box is the menu's own panel, its border and
+//! corners as they are and its colour between them, and what was in the old menu fades out of it at
+//! its own size, then what's in the new one fades in, at the size and place it ends up. (`frame`, the
+//! two pictures fitted to the box, is still the bar's own fall: fall.rs)
 
 use crate::ExactBuffer as _;
 use std::time::{Duration, Instant};
@@ -27,6 +28,10 @@ const EDGE: f32 = 44.0;
 
 /// a menu's finished picture: premultiplied, the buffer's byte order, `w` × `h` pixels
 pub struct Pic { pub px: Vec<u8>, pub w: usize, pub h: usize }
+impl Pic {
+    #[inline]
+    pub fn at(&self, x: usize, y: usize) -> u32 { let i = (y * self.w + x) * 4; u32::from_ne_bytes([self.px[i], self.px[i + 1], self.px[i + 2], self.px[i + 3]]) }
+}
 
 pub struct Morph {
     pub layer: LayerSurface,
@@ -44,6 +49,8 @@ pub struct Morph {
     /// the new menu: its kind (App::menu_rect) and its surface
     pub to_kind: u8,
     pub target: ObjectId,
+    /// the panel of each, without what's in it (made once for each picture)
+    skins: [Option<Skin>; 2],
     /// the old menu's kind
     pub from_kind: u8,
     /// when it started moving (once the new picture is there)
@@ -57,6 +64,8 @@ pub struct Morph {
     pub now: [f32; 4],
     /// the blur behind it: the menus' corner for it (None: none)
     pub blur_r: Option<i32>,
+    /// as a liquid (flow.rs): how the old menu stands and how it's drawn (None: the box glides)
+    pub flow: Option<(crate::flow::End, crate::flow::Look)>,
 }
 
 /// the box round the two menus, on a screen `sw` × `sh`
@@ -71,7 +80,7 @@ pub fn bbox(a: [f32; 4], b: [f32; 4], sw: f32, sh: f32) -> [i32; 4] {
 impl Morph {
     #[allow(clippy::too_many_arguments)]
     pub fn new(layer: LayerSurface, bbox: [i32; 4], from: [f32; 4], old: Pic, from_kind: u8, to_kind: u8, target: ObjectId, scale: i32, dur_ms: f32, serial: u64) -> Morph {
-        Morph { layer, pool: None, configured: false, drawn: false, bbox, from, old, new: None, to_kind, target, from_kind, t0: None, born: Instant::now(), dur: dur_ms.max(1.0), scale, serial, now: from, blur_r: None }
+        Morph { layer, pool: None, configured: false, drawn: false, bbox, from, old, new: None, skins: [None, None], to_kind, target, from_kind, t0: None, born: Instant::now(), dur: dur_ms.max(1.0), scale, serial, now: from, blur_r: None, flow: None }
     }
 
     /// how far along it is (0..1, by the clock; 0 until the new picture is there)
@@ -84,7 +93,8 @@ impl Morph {
 
     /// a frame: the box on its way to `to` (the new menu's box on the screen now), attached; the
     /// caller commits (what goes with the frame: its callback, the blur). False: nothing could be drawn
-    pub fn draw(&mut self, shm: &Shm, to: [f32; 4]) -> bool {
+    pub fn draw(&mut self, shm: &Shm, end: crate::flow::End) -> bool {
+        let to = end.rect;
         let s = self.scale.max(1);
         let (w, h) = (self.bbox[2] * s, self.bbox[3] * s);
         if self.pool.is_none() { self.pool = SlotPool::new((w * h * 4) as usize * 2, shm).ok(); }
@@ -93,11 +103,17 @@ impl Morph {
         canvas.fill(0);
         if self.new.is_some() && self.t0.is_none() { self.t0 = Some(Instant::now()); }
         let t = match self.t0 { Some(t0) => (t0.elapsed().as_secs_f32() * 1000.0 / self.dur).min(1.0), None => 0.0 };
-        let (bx, k) = shape(self.from, to, t);
-        self.now = bx;
         let sf = s as f32;
+        let (bx, _) = shape(self.from, to, t);
+        self.now = bx;
         let at = [(bx[0] - self.bbox[0] as f32) * sf, (bx[1] - self.bbox[1] as f32) * sf, bx[2] * sf, bx[3] * sf];
-        frame(canvas, w as usize, h as usize, &self.old, self.new.as_ref(), at, k, EDGE * sf);
+        if self.skins[0].is_none() { self.skins[0] = Some(Skin::of(&self.old, sf)); }
+        if self.skins[1].is_none() { self.skins[1] = self.new.as_ref().map(|n| Skin::of(n, sf)); }
+        let new = self.new.as_ref().zip(self.skins[1].as_ref());
+        if let (Some((from, look)), Some(sk)) = (&self.flow, &self.skins[0]) {
+            let new = new.map(|(pic, sk)| crate::flow::Side { pic, sk, end: &end });
+            self.now = crate::flow::draw(canvas, w as usize, h as usize, &crate::flow::Side { pic: &self.old, sk, end: from }, new.as_ref(), &end, t, sf, (self.bbox[0] as f32, self.bbox[1] as f32), look);
+        } else if let Some(sk) = &self.skins[0] { carry(canvas, w as usize, h as usize, (&self.old, sk), new, at, t); }
         let surf = self.layer.wl_surface();
         surf.set_buffer_scale(s);
         surf.damage_buffer(0, 0, w, h);
@@ -113,6 +129,130 @@ pub fn shape(from: [f32; 4], to: [f32; 4], t: f32) -> ([f32; 4], f32) {
     let l = |a: f32, b: f32| a + (b - a) * e;
     let k = ((t - 0.08) / 0.47).clamp(0.0, 1.0);
     ([l(from[0], to[0]), l(from[1], to[1]), l(from[2], to[2]), l(from[3], to[3])], k * k * (3.0 - 2.0 * k))
+}
+
+/// a menu's panel: its colour, and which pixels near its edge are its border, its corners or outside
+/// it (the rest of the picture is what's in it)
+pub struct Skin { pub base: u32, ring: usize, w: usize, h: usize, pub edge: Vec<bool> }
+
+impl Skin {
+    pub fn of(p: &Pic, s: f32) -> Skin {
+        let (w, h) = (p.w, p.h);
+        let ring = ((EDGE * s) as usize).min(w / 2).min(h / 2);
+        let px = |x: usize, y: usize| { let i = (y * w + x) * 4; u32::from_ne_bytes([p.px[i], p.px[i + 1], p.px[i + 2], p.px[i + 3]]) };
+        // (its colour: the commonest a little inside its edge, where menus have nothing)
+        let mut n: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        for d in [9.0f32, 12.0, 15.0] {
+            let d = (d * s) as usize;
+            if 2 * d + 2 >= w || 2 * d + 2 >= h { continue; }
+            for x in (d..w - d).step_by(3) { for y in [d, h - 1 - d] { *n.entry(px(x, y)).or_default() += 1; } }
+            for y in (d..h - d).step_by(3) { for x in [d, w - 1 - d] { *n.entry(px(x, y)).or_default() += 1; } }
+        }
+        let alpha = |v: u32| v.to_ne_bytes()[3];
+        let base = n.iter().filter(|e| alpha(*e.0) > 0).max_by_key(|e| (*e.1, *e.0)).map(|e| *e.0).unwrap_or_else(|| if w > 0 && h > 0 { px(w / 2, h / 2) } else { 0 });
+        // (the border: as far in as `b` of the shape's edge, wherever that is: a rounded or cut
+        // corner, a side that curves out to the screen's edge)
+        let b = (5.0 * s) as i64;
+        let half = alpha(base) / 2;
+        let gone = |x: i64, y: i64| x < 0 || y < 0 || x >= w as i64 || y >= h as i64 || alpha(px(x as usize, y as usize)) < half.max(1);
+        let mut edge = vec![false; w * h];
+        for y in 0..h {
+            let inner = y >= ring && y < h - ring;
+            let mut x = 0;
+            while x < w {
+                if inner && x >= ring && x < w - ring { x = w - ring; continue; }
+                let (i, j) = (x as i64, y as i64);
+                let c = b * 7 / 10;
+                edge[y * w + x] = gone(i, j) || gone(i - b, j) || gone(i + b, j) || gone(i, j - b) || gone(i, j + b)
+                    || gone(i - c, j - c) || gone(i + c, j - c) || gone(i - c, j + c) || gone(i + c, j + c);
+                x += 1;
+            }
+        }
+        Skin { base, ring, w, h, edge }
+    }
+    /// the panel at (x, y) of a box `bw` × `bh`: its own pixel where that's its edge (true), else
+    /// its colour. None: not in the box
+    pub fn panel(&self, p: &Pic, x: i64, y: i64, bw: i64, bh: i64) -> Option<(u32, bool)> {
+        if x < 0 || y < 0 || x >= bw || y >= bh { return None; }
+        let side = |d: i64, len: i64, pic: usize| -> i64 { let m = (self.ring as i64).min(len / 2); if d < m { d } else if d >= len - m { pic as i64 - (len - d) } else { -1 } };
+        let (c, r) = (side(x, bw, self.w), side(y, bh, self.h));
+        if c < 0 && r < 0 { return Some((self.base, false)); }
+        let (sx, sy) = (if c < 0 { self.w / 2 } else { c as usize }, if r < 0 { self.h / 2 } else { r as usize });
+        Some(if self.edge[sy * self.w + sx] { (p.at(sx, sy), true) } else { (self.base, false) })
+    }
+}
+
+#[inline]
+pub fn mix(a: u32, b: u32, k: u32) -> u32 {
+    let i = 256 - k;
+    ((((a & 0x00ff_00ff) * i + (b & 0x00ff_00ff) * k) >> 8) & 0x00ff_00ff) | ((((a >> 8) & 0x00ff_00ff) * i + ((b >> 8) & 0x00ff_00ff) * k) & 0xff00_ff00)
+}
+
+/// a frame of one menu turning into another, `t` of the way: the box at `at` (x, y, w, h; pixels of
+/// the canvas), each menu's picture in its middle at its own size
+pub fn carry(canvas: &mut [u8], cw: usize, ch: usize, old: (&Pic, &Skin), new: Option<(&Pic, &Skin)>, at: [f32; 4], t: f32) {
+    let ok = |p: &Pic, s: &Skin| p.w > 1 && p.h > 1 && p.px.len() >= p.w * p.h * 4 && (s.w, s.h) == (p.w, p.h);
+    let [x, y, w, h] = at;
+    if w < 2.0 || h < 2.0 || canvas.len() < cw * ch * 4 || !ok(old.0, old.1) { return; }
+    let new = new.filter(|n| ok(n.0, n.1));
+    let ease = |a: f32, b: f32| { let k = ((t - a) / (b - a)).clamp(0.0, 1.0); k * k * (3.0 - 2.0 * k) };
+    // (the old one's things out first, then the new one's in: both at once read as a jumble)
+    let ko = if new.is_some() { ((1.0 - ease(0.0, 0.34)) * 256.0) as u32 } else { 256 };
+    let kn = if new.is_some() { (ease(0.22, 0.7) * 256.0) as u32 } else { 0 };
+    let ks = if new.is_some() { (ease(0.0, 0.6) * 256.0) as u32 } else { 0 };
+    let (bx, by) = (x.round() as i64, y.round() as i64);
+    let (bw, bh) = (((x + w).round() as i64 - bx).max(1), ((y + h).round() as i64 - by).max(1));
+    let (x0, x1) = (bx.max(0), (bx + bw).min(cw as i64));
+    let (y0, y1) = (by.max(0), (by + bh).min(ch as i64));
+    if x1 <= x0 || y1 <= y0 { return; }
+    // (a place in the box as a place in the picture: the outer ring one to one from its own side;
+    // -1: between them, the panel's plain colour)
+    let side = |d: i64, len: i64, pic: usize, ring: usize| -> i64 {
+        let m = (ring as i64).min(len / 2);
+        if d < m { d } else if d >= len - m { pic as i64 - (len - d) } else { -1 }
+    };
+    struct Of<'a> { px: &'a [u8], sk: &'a Skin, w: usize, h: usize, cols: Vec<(i64, i64)> }
+    let part = |(p, sk): (&'_ Pic, &'_ Skin)| -> Vec<(i64, i64)> {
+        let off = (p.w as i64 - bw).div_euclid(2);
+        (x0..x1).map(|px| { let d = px - bx; let i = d + off; (side(d, bw, p.w, sk.ring), if i >= 0 && i < p.w as i64 { i } else { -1 }) }).collect()
+    };
+    let o = Of { px: &old.0.px, sk: old.1, w: old.0.w, h: old.0.h, cols: part(old) };
+    let n = new.map(|n| Of { px: &n.0.px, sk: n.1, w: n.0.w, h: n.0.h, cols: part(n) });
+    let get = |px: &[u8], i: usize| u32::from_ne_bytes([px[i], px[i + 1], px[i + 2], px[i + 3]]);
+    for py in y0..y1 {
+        let d = py - by;
+        let row = |f: &Of| -> (i64, i64) { let i = d + (f.h as i64 - bh).div_euclid(2); (side(d, bh, f.h, f.sk.ring), if i >= 0 && i < f.h as i64 { i } else { -1 }) };
+        let (ro, rn) = (row(&o), n.as_ref().map(&row));
+        // (the panel there: its edge's pixel, or its colour. A side's ring runs along the middle of
+        // the picture's side)
+        let skin = |f: &Of, i: usize, r: (i64, i64)| -> (u32, bool) {
+            let (c, y) = (f.cols[i].0, r.0);
+            if c < 0 && y < 0 { return (f.sk.base, false); }
+            let (sx, sy) = (if c < 0 { (f.w / 2) as i64 } else { c }, if y < 0 { (f.h / 2) as i64 } else { y });
+            let k = sy as usize * f.w + sx as usize;
+            if f.sk.edge[k] { (get(f.px, k * 4), true) } else { (f.sk.base, false) }
+        };
+        let inside = |f: &Of, i: usize, r: (i64, i64)| -> Option<u32> {
+            let (c, y) = (f.cols[i].1, r.1);
+            if c < 0 || y < 0 { return None; }
+            let k = y as usize * f.w + c as usize;
+            (!f.sk.edge[k]).then(|| get(f.px, k * 4))
+        };
+        let out = &mut canvas[(py as usize * cw + x0 as usize) * 4..(py as usize * cw + x1 as usize) * 4];
+        for (i, px) in out.chunks_exact_mut(4).enumerate() {
+            let (so, eo) = skin(&o, i, ro);
+            let mut v = so;
+            let mut rim = eo;
+            if let (Some(n), Some(rn)) = (&n, rn) {
+                if ks > 0 { let (sn, en) = skin(n, i, rn); v = if ks >= 256 { sn } else { mix(so, sn, ks) }; rim = if ks >= 256 { en } else { eo || en }; }
+            }
+            if !rim {
+                if ko > 0 { if let Some(c) = inside(&o, i, ro) { v = if ko >= 256 { c } else { mix(v, c, ko) }; } }
+                if kn > 0 { if let Some(c) = n.as_ref().zip(rn).and_then(|(n, r)| inside(n, i, r)) { v = if kn >= 256 { c } else { mix(v, c, kn) }; } }
+            }
+            px.copy_from_slice(&v.to_ne_bytes());
+        }
+    }
 }
 
 /// where along a picture `pic` long a place `d` along a box `len` long is: the outer `m` at each
@@ -202,6 +342,38 @@ mod tests {
             assert!(s[0] >= bb[0] as f32 - 0.01 && s[1] >= bb[1] as f32 - 0.01 && s[0] + s[2] <= (bb[0] + bb[2]) as f32 + 0.01 && s[1] + s[3] <= (bb[1] + bb[3]) as f32 + 0.01, "{s:?} out of {bb:?}");
             assert!((0.0..=1.0).contains(&k));
         }
+    }
+
+    /// nothing in a menu changes size on the way: what's in it is where its middle is, one to one, and
+    /// the border keeps its width whatever the box's size
+    #[test]
+    fn nothing_is_stretched() {
+        let mut old = pic(300, 200, [10, 20, 30, 255]);
+        let mut new = pic(500, 360, [10, 20, 30, 255]);
+        // (a mark in the middle of each, 20 x 20)
+        for (p, c) in [(&mut old, [0, 0, 250, 255]), (&mut new, [0, 250, 0, 255])] {
+            for y in p.h / 2 - 10..p.h / 2 + 10 { for x in p.w / 2 - 10..p.w / 2 + 10 { let i = (y * p.w + x) * 4; p.px[i..i + 4].copy_from_slice(&c); } }
+        }
+        let (so, sn) = (Skin::of(&old, 1.0), Skin::of(&new, 1.0));
+        let (cw, ch) = (600usize, 460usize);
+        let draw = |at: [f32; 4], t: f32| { let mut c = vec![0u8; cw * ch * 4]; carry(&mut c, cw, ch, (&old, &so), Some((&new, &sn)), at, t); c };
+        let count = |c: &[u8], f: &dyn Fn([u8; 4]) -> bool| c.chunks_exact(4).filter(|p| f([p[0], p[1], p[2], p[3]])).count();
+        // the ends: each picture exactly
+        let c = draw([30.0, 20.0, 300.0, 200.0], 0.0);
+        for (x, y) in [(0, 0), (1, 1), (3, 3), (150, 100), (141, 91), (299, 199), (60, 60)] { assert_eq!(at(&c, cw, 30 + x, 20 + y), at(&old.px, old.w, x, y), "{x},{y}"); }
+        let c = draw([10.0, 15.0, 500.0, 360.0], 1.0);
+        for (x, y) in [(0, 0), (3, 3), (250, 180), (241, 171), (499, 359)] { assert_eq!(at(&c, cw, 10 + x, 15 + y), at(&new.px, new.w, x, y), "{x},{y}"); }
+        assert_eq!(at(&c, cw, 9, 15), [0; 4]);
+        // on the way: each mark is 20 x 20 still, and the border 2 wide all round
+        let c = draw([20.0, 20.0, 400.0, 280.0], 0.15);
+        assert_eq!(count(&c, &|p| p[2] > 60 && p[0] < 100), 400);
+        let c = draw([20.0, 20.0, 460.0, 330.0], 0.5);
+        assert_eq!(count(&c, &|p| p[1] > 60 && p[0] < 100), 400);
+        for (x, y) in [(0, 0), (1, 160), (230, 1), (459, 329), (230, 329)] { assert_eq!(at(&c, cw, 20 + x, 20 + y), [255; 4], "border at {x},{y}"); }
+        assert_eq!(at(&c, cw, 20 + 100, 20 + 2), [10, 20, 30, 255]);
+        // partly off the canvas: clipped
+        draw([-50.0, -40.0, 700.0, 600.0], 0.3);
+        draw([580.0, 440.0, 200.0, 120.0], 0.3);
     }
 
     #[test]

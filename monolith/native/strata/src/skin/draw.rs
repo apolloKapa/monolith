@@ -11,14 +11,14 @@ use tiny_skia::{Color, PixmapMut};
 pub struct Look {
     pub round: f32, pub square: bool, pub chamfer: bool,
     pub material: &'static str, pub mat_strength: f32, pub grain: bool, pub edge_light: bool,
-    pub smooth: f32, pub blobs: bool, pub liquid: bool, pub festive: bool, pub aero: bool, pub aqua: bool,
+    pub smooth: f32, pub blobs: bool, pub liquid: bool, pub festive: bool, pub aero: bool, pub aqua: bool, pub manga: bool,
     /// Settings → Animations (the shell's animations_on)
     pub animations: bool,
     /// No animations: what would move is drawn, standing still (with only Animations off it isn't)
     pub still: bool,
 }
 
-pub const PLAIN: Look = Look { round: 0.0, square: false, chamfer: false, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, animations: true, still: false };
+pub const PLAIN: Look = Look { round: 0.0, square: false, chamfer: false, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, manga: false, animations: true, still: false };
 
 thread_local! {
     static LOOK: Cell<Look> = const { Cell::new(PLAIN) };

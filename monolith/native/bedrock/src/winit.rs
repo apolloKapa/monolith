@@ -94,9 +94,10 @@ impl Backend for WinitData {
         state: &mut AnvilState<WinitData>,
         output: &Output,
         pointer: Option<crate::screencopy::PointerShot>,
+        upright: bool,
         into: &mut dyn FnMut(&[u8], smithay::utils::Size<i32, smithay::utils::Buffer>) -> Result<(), String>,
     ) -> Result<(), String> {
-        crate::screencopy::capture_gles(state.backend_data.backend.renderer(), &state.space, output, pointer, into)
+        crate::screencopy::capture_gles(state.backend_data.backend.renderer(), &state.space, output, pointer, upright, into)
     }
     fn capture_changed(
         state: &mut AnvilState<WinitData>,
@@ -272,6 +273,7 @@ pub fn run_winit() {
     let mut pointer_element = PointerElement::default();
 
     let mut second = second;
+    let mut second_at = std::time::Instant::now();
     // (resting as the real screens do, crate::redraw: drawn when something says it changed,
     // something moves, the scene isn't as it was, or every IDLE_POLL. The harness tests the wakes)
     let mut resting = false;
@@ -285,7 +287,7 @@ pub fn run_winit() {
                 if let Some((o2, g)) = second.take() {
                     crate::udev::close_layers(&o2);
                     state.space.unmap_output(&o2);
-                    state.display_handle.remove_global::<AnvilState<WinitData>>(g);
+                    crate::state::retire_global(&state.display_handle, &state.handle, g);
                     info!("test: second screen unplugged");
                 }
             }
@@ -296,6 +298,7 @@ pub fn run_winit() {
                 o2.set_preferred(mode);
                 state.space.map_output(&o2, test_second_place(size.w).1);
                 second = Some((o2, g));
+                state.fixup_screens();
                 info!("test: second screen plugged in");
             }
             _ => {}
@@ -401,6 +404,7 @@ pub fn run_winit() {
                 (0, 0).into()
             };
             let cursor_pos = state.pointer.current_location();
+            let zoomed = crate::zoom::view(&output, Some(cursor_pos));
 
             #[cfg(feature = "debug")]
             let mut renderdoc = state.renderdoc.as_mut();
@@ -472,6 +476,7 @@ pub fn run_winit() {
                     damage_tracker,
                     age,
                     show_window_preview,
+                    zoomed,
                 )
                 .map_err(|err| match err {
                     OutputDamageTrackerError::Rendering(err) => err.into(),
@@ -587,6 +592,18 @@ pub fn run_winit() {
             crate::redraw::trace_frame(&output.name(), drew_for, moving);
         }
 
+        // (tests: the second screen draws nothing, but its apps are told to go on, as on a real one.
+        // They waited for good for their last picture to be shown)
+        if let Some((o2, _)) = second.as_ref().filter(|_| second_at.elapsed() > Duration::from_millis(16)) {
+            second_at = std::time::Instant::now();
+            let now = state.clock.now();
+            for w in state.space.elements().filter(|w| state.space.outputs_for_element(w).contains(o2)) {
+                w.send_frame(o2, now, Some(Duration::ZERO), |_, _| Some(o2.clone()));
+            }
+            for l in smithay::desktop::layer_map_for_output(o2).layers() {
+                l.send_frame(o2, now, Some(Duration::ZERO), |_, _| Some(o2.clone()));
+            }
+        }
         let result = event_loop.dispatch(Some(Duration::from_millis(1)), &mut state);
         if result.is_err() {
             state.running.store(false, Ordering::SeqCst);

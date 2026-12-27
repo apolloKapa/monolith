@@ -182,6 +182,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         }
         crate::draw::blit_clip(&mut pm, &layer, 0.0, dy + gy * s, w as f32, ROOM * s);
     }
+    // (nothing to draw them with: said, and what to do)
+    if !p.emoji_there() && !v.results.is_empty() {
+        for (k, (say, px, w, col)) in [("No emoji font is installed", 15.0, 5, text), ("Install Noto Color Emoji to see them.", 12.5, 0, dim), ("They can still be picked by name.", 12.5, 0, dim)].into_iter().enumerate() {
+            let say = p.fit(crate::i18n::tr(say), px * s, w, (wide - 12.0) * s);
+            let tw = p.width_k(&say, px * s, w);
+            p.text_k(&mut pm, &say, (x0 + wide / 2.0) * s - tw / 2.0, dy + (gy + ROOM / 2.0 + k as f32 * 22.0) * s, px * s, col, w);
+        }
+    }
     if v.results.is_empty() { p.text(&mut pm, "Nothing matches that", (x0 + 6.0) * s, dy + (gy + 20.0) * s, 13.5 * s, dim, false); }
     // (how far down it is, at the edge)
     let end = Grid::end(&rows);
@@ -194,7 +202,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let fy = gy + ROOM;
     Painter::pill(&mut pm, x0 * s, dy + (fy + 5.0) * s, wide * s, s.max(1.0), 0.0, hair);
     let say = v.hover.filter(|&i| i < CAT_BASE).unwrap_or(v.sel);
-    let hint = crate::i18n::tr("Enter copies").to_string();
+    let hint = crate::i18n::tr(crate::launcher::enter_says()).to_string();
     let hw = p.width(&hint, 12.0 * s) / s;
     let mid = fy + 5.0 + (FOOT - 5.0) / 2.0 + 4.0;
     if let Some(e) = v.results.get(say).and_then(|&a| v.apps.get(a)) {

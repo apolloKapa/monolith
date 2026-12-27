@@ -68,7 +68,7 @@ WHEELS = {w.lower(): w for w in ("WheelScrollDown", "WheelScrollUp", "WheelScrol
 # a mouse's other buttons (Bedrock 8.1.2)
 BUTTONS = {b.lower(): b for b in ("MouseMiddle", "MouseBack", "MouseForward")}
 
-MODS = {"mod": "Super", "super": "Super", "ctrl": "Ctrl", "control": "Ctrl", "shift": "Shift", "alt": "Alt"}
+MODS = {"mod": "Super", "super": "Super", "win": "Super", "logo": "Super", "ctrl": "Ctrl", "control": "Ctrl", "shift": "Shift", "alt": "Alt"}
 
 
 BEDROCK = os.path.join(CONF if os.path.isabs(CONF) else os.path.join(HOME, ".config"), "bedrock")

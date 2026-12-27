@@ -730,6 +730,13 @@ pub struct MultiRenderer<'render, 'target, R: GraphicsApi, T: GraphicsApi> {
     span: tracing::Span,
 }
 
+impl<R: GraphicsApi, T: GraphicsApi> MultiRenderer<'_, '_, R, T> {
+    /// Whether what's drawn is shown by the same graphics card (Bedrock: zoom.rs)
+    pub fn is_single(&self) -> bool {
+        self.target.is_none()
+    }
+}
+
 impl<R: GraphicsApi, T: GraphicsApi> fmt::Debug for MultiRenderer<'_, '_, R, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultiRenderer")

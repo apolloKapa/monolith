@@ -36,6 +36,18 @@ except OSError:
 PY
 }
 
+# the files of config folder $1 that fit (find's own words after it), links followed to the file they
+# stand for, each once, a NUL after each: a folder kept elsewhere and linked here (stow, a dotfiles
+# repo) had nothing found in it, and `sed -i` on a link puts a plain file in its place
+ks_files() {
+    local d="$1" f
+    shift
+    find -L "$d" "$@" -type f -print0 2>/dev/null | while IFS= read -r -d '' f; do printf '%s\0' "$(readlink -f "$f")"; done | sort -zu
+}
+
+# is this config folder a link, or are there links in it (Monolith's own folder aside)?
+ks_linked() { [ -L "$1" ] || [ -n "$(find "$1" -path "$1/monolith" -prune -o -type l -print 2>/dev/null | head -n 1)" ]; }
+
 # a file or folder copied to a name that's free, and compared. A copy that didn't work leaves nothing
 ks_copy() {
     local src="$1" dst="$2" tmp="$2.copying-$$"

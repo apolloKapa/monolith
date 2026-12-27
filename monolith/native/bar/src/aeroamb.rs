@@ -40,6 +40,8 @@ pub struct Scene {
     lit_at: Option<f32>,
     /// the boxes the bubbles were in last frame (to be cleared where they were)
     pub last: Vec<(i32, i32, i32, i32)>,
+    /// what's on each picture's memory still: where that is, and the bubbles' boxes on it
+    drawn: Vec<(usize, Vec<(i32, i32, i32, i32)>)>,
     /// drawn standing still (No animations) for this
     stood: Option<Want>,
 }
@@ -48,7 +50,7 @@ impl Scene {
     pub fn new(size: (u32, u32)) -> Scene {
         // (the light at a third of this (a sixth of the screen): it's all soft)
         let lsize = ((size.0 as usize / 3).max(1), (size.1 as usize / 3).max(1));
-        Scene { size, born: Instant::now(), light: vec![0.0; lsize.0 * lsize.1], lsize, lit_at: None, last: Vec::new(), stood: None }
+        Scene { size, born: Instant::now(), light: vec![0.0; lsize.0 * lsize.1], lsize, lit_at: None, last: Vec::new(), drawn: Vec::new(), stood: None }
     }
 
     /// the light's own picture size (a sixth of the screen: the compositor scales it up, it's all soft)
@@ -65,13 +67,14 @@ impl Scene {
     pub fn settled(&self, want: Want) -> bool { crate::draw::still() && self.stood == Some(want) }
     pub fn stood(&mut self, want: Want) { self.stood = crate::draw::still().then_some(want); }
 
-    /// whether the light looks different by now (the rays drift slowly: 5 times a second is
-    /// plenty; the moving light at half the frame rate)
+    /// whether the light looks different by now (the rays sway a few px a second, soft: twice a
+    /// second is plenty, and each time the compositor puts the whole screen together anew; the
+    /// moving light at a third of the frame rate)
     pub fn light_due(&self, want: Want) -> bool {
         if !(want.rays || want.shimmer) { return false; }
         if crate::draw::still() { return !self.settled(want); }
         let t = self.born.elapsed().as_secs_f32();
-        let every = if want.shimmer { 3.0 / want.fps } else { 0.2 };
+        let every = if want.shimmer { 3.0 / want.fps } else { 0.5 };
         self.lit_at.is_none_or(|at| t - at >= every)
     }
 
@@ -90,7 +93,16 @@ impl Scene {
     pub fn bubbles_frame(&mut self, canvas: &mut [u8], want: Want) -> Vec<(i32, i32, i32, i32)> {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         if canvas.len() < w * h * 4 || w == 0 || h == 0 { return Vec::new(); }
-        canvas[..w * h * 4].fill(0);
+        // (the pictures take turns in the same few places: where this one was drawn on before is all
+        // that has to be cleared. The whole of it each time was most of what the bubbles took)
+        let place = canvas.as_ptr() as usize;
+        match self.drawn.iter().position(|d| d.0 == place).map(|i| self.drawn.swap_remove(i).1) {
+            Some(boxes) => for (x, y, bw, bh) in boxes {
+                let (xa, xb) = (x.clamp(0, w as i32) as usize, (x + bw).clamp(0, w as i32) as usize);
+                for yy in y.clamp(0, h as i32)..(y + bh).clamp(0, h as i32) { let i = yy as usize * w * 4; canvas[i + xa * 4..i + xb * 4].fill(0); }
+            },
+            None => { if self.drawn.len() > 3 { self.drawn.clear(); } canvas[..w * h * 4].fill(0); }
+        }
         let tt = self.clock();
         let mut now = Vec::new();
         if want.bubbles {
@@ -111,6 +123,7 @@ impl Scene {
                 }
             }
         }
+        self.drawn.push((place, now.clone()));
         let mut changed = std::mem::take(&mut self.last);
         changed.extend(now.iter().copied());
         self.last = now;
@@ -167,6 +180,18 @@ mod test {
         assert!(!second.is_empty());
         let area: i32 = second.iter().map(|b| b.2 * b.3).sum();
         assert!(area < 480 * 270 / 3, "sent too much ({area})");
+        // (pictures taking turns, each cleared only where it was drawn on: nothing left behind)
+        let mut c2 = vec![9u8; 480 * 270 * 4];
+        for i in 0..40 {
+            let k = if i % 2 == 0 { &mut c2 } else { &mut c };
+            let _ = s.bubbles_frame(k, w);
+            let now = s.last.clone();
+            for (j, p) in k.chunks_exact(4).enumerate().filter(|(_, p)| p[3] > 0) {
+                let (x, y) = ((j % 480) as i32, (j / 480) as i32);
+                assert!(now.iter().any(|b| x >= b.0 && y >= b.1 && x < b.0 + b.2 && y < b.1 + b.3), "left behind at {x},{y} ({p:?}), picture {i}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
         assert!(s.light_due(w));
         let (lw, lh) = s.light_size();
         let mut l = vec![0u8; (lw * lh * 4) as usize];

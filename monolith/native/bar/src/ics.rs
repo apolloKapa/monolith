@@ -570,7 +570,11 @@ pub fn days(evs: &[Event], from: Day, to: Day, here: &dyn Fn(i64) -> (Day, u32))
                 for d in l {
                     if d < e.day { continue; }
                     let over = r.until.is_some_and(|u| match u { When::Day(u) => d > u, When::Wall(ud, us) => (d, e.sec.unwrap_or(0)) > (ud, us),
-                        When::At(u) => match (&e.zone, e.sec) { (Some(z), Some(s)) => z.utc(d * 86400 + s) > u, (None, Some(s)) => d * 86400 + s > u + 86400, (_, None) => d * 86400 > u } });
+                        When::At(u) => match (&e.zone, e.sec) { (Some(z), Some(s)) => z.utc(d * 86400 + s) > u, 
+                            // (no zone of its own: this computer's clock. A day more was let through)
+                            (None, Some(s)) => { let h = here(u); (d, s) > (h.0, h.1 as i64) }
+                            // (all day: the day it says; the very start or end of one in UTC is that day)
+                            (_, None) => d > if matches!(u.rem_euclid(86400), 0 | 86399) { u.div_euclid(86400) } else { here(u).0 } } });
                     if over { break 'all; }
                     count += 1;
                     if d >= lo && d <= hi { put(d, e.sec, &mut left); done.push(d); }
@@ -718,6 +722,12 @@ mod tests {
         assert_eq!(all("FREQ=DAILY;COUNT=3"), ["12.1", "12.2", "12.3"]);
         assert_eq!(all("FREQ=DAILY;INTERVAL=10;UNTIL=20261221T090000Z"), ["12.1", "12.11", "12.21"]);
         assert_eq!(all("FREQ=DAILY;INTERVAL=10;UNTIL=20261221"), ["12.1", "12.11", "12.21"]);
+        // (an end in UTC for one with no zone: this clock's, two hours ahead here; all day: its own day)
+        let east = |u: i64| utc(u + 7200);
+        let n = |e: &[Event]| days(e, d(2026, 11, 20), d(2027, 1, 15), &east).len();
+        assert_eq!(n(&ev("DTSTART:20261201T090000\nRRULE:FREQ=DAILY;UNTIL=20261203T065900Z")), 2);
+        assert_eq!(n(&ev("DTSTART:20261201T090000\nRRULE:FREQ=DAILY;UNTIL=20261203T070000Z")), 3);
+        for u in ["20261202T220000Z", "20261203T000000Z", "20261203T235959Z"] { assert_eq!(n(&ev(&format!("DTSTART;VALUE=DATE:20261201\nRRULE:FREQ=DAILY;UNTIL={u}"))), 3, "{u}"); }
         assert_eq!(all("FREQ=WEEKLY;COUNT=3"), ["12.1", "12.8", "12.15"]);
         assert_eq!(all("FREQ=WEEKLY;BYDAY=TU,TH;COUNT=4"), ["12.1", "12.3", "12.8", "12.10"]);
         assert_eq!(all("FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU;WKST=MO;COUNT=4"), ["12.1", "12.6", "12.15", "12.20"]);

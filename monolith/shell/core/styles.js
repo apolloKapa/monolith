@@ -17,6 +17,10 @@
 //   sounds              its own interface sound pack (sounds/<pack>), played instead of yours
 //   blobs               menus' cards, tiles and buttons as soft, slowly moving bubbles (Fluid)
 //   festive             lights along the bar, snow on the menus and the dock, snowfall (Christmas)
+//   manga               pen-weight ink edges, screentone on the panels (Manga)
+//   ownMode             light or dark as it's meant: picking it puts the shell in that mode, the one before comes back after
+//   schemes             several sets of colours, one picked (theme.cyber.colours): its card comes apart into them
+//   family, short, familyName, familyDesc   styles that share one card (Frutiger and Aqua Aero), and what it says
 //   aero                glossy domed panels and controls, sky and water light (Frutiger Aero)
 //   colors              its palette (base, mantle, crust, surface0–2, overlay0–2, text, subtext0–1, accents)
 // A style changes the whole shell, not only its colours (Cyberpunk, Liquid glass and the materials);
@@ -207,6 +211,49 @@ var list = [
   "id": "doodle"
  },
  {
+  "name": "Manga",
+  "id": "manga",
+  "opaque": true,
+  "radiusScale": 0.6,
+  "outline": [
+   1.5,
+   1.5
+  ],
+  "outlineRole": "ink",
+  "hardShadow": 5,
+  "font": "Comic Mono",
+  "manga": true,
+  "ownMode": "light",
+  "fx": "manga",
+  "fxIn": 480,
+  "fxOut": 360,
+  "desc": "A page of manga: white paper, inked edges, screentone and hard shadows; menus print in dot by dot",
+  "colors": {
+   "base": "#ffffff",
+   "mantle": "#ffffff",
+   "crust": "#101010",
+   "surface0": "#f7f7f5",
+   "surface1": "#e9e9e6",
+   "surface2": "#c4c4c0",
+   "overlay0": "#8c8c88",
+   "overlay1": "#6e6e6a",
+   "overlay2": "#525250",
+   "text": "#0c0c0c",
+   "subtext0": "#4c4c4a",
+   "subtext1": "#2f2f2e",
+   "blue": "#1a1a1a",
+   "sapphire": "#3a3a3a",
+   "teal": "#4a4a4a",
+   "mauve": "#0f0f0f",
+   "pink": "#d8232a",
+   "green": "#2a7d3a",
+   "yellow": "#b98900",
+   "peach": "#c8601a",
+   "red": "#d8232a",
+   "maroon": "#9c1a20"
+  }
+ },
+ {
   "name": "Cyberpunk",
   "opaque": true,
   "chamfer": true,
@@ -218,32 +265,121 @@ var list = [
   ],
   "outlineRole": "accentSoft",
   "font": "Rajdhani",
-  "desc": "Neon on black, cut corners; things glitch in and the Blackwall takes them out",
+  "desc": "Night City's screens, in three sets of colours; things glitch in and the Blackwall takes them out",
   "colors": {
-   "base": "#0a0a0f",
-   "mantle": "#07070b",
-   "crust": "#030305",
-   "surface0": "#12121a",
-   "surface1": "#1b1b27",
-   "surface2": "#262636",
-   "overlay0": "#3a3a52",
-   "overlay1": "#55557a",
-   "overlay2": "#7a7aa0",
-   "text": "#e6fbff",
-   "subtext0": "#8aa4b0",
-   "subtext1": "#b6c9d2",
-   "blue": "#00f0ff",
-   "sapphire": "#00b8ff",
-   "teal": "#00f0ff",
-   "mauve": "#00f0ff",
+   "base": "#12060b",
+   "mantle": "#0d0408",
+   "crust": "#070204",
+   "surface0": "#1d0a10",
+   "surface1": "#2d1017",
+   "surface2": "#43181f",
+   "overlay0": "#63262b",
+   "overlay1": "#8a3a3c",
+   "overlay2": "#b05a57",
+   "text": "#ffe1dc",
+   "subtext0": "#c98b84",
+   "subtext1": "#e6b5ae",
+   "blue": "#5ef6ff",
+   "sapphire": "#2fc4e0",
+   "teal": "#5ef6ff",
+   "mauve": "#ff5147",
    "pink": "#ff2a6d",
-   "green": "#05ffa1",
+   "green": "#35ffb0",
    "yellow": "#fcee0a",
    "peach": "#fcee0a",
-   "red": "#ff003c",
+   "red": "#ff1f3d",
    "maroon": "#c4002e"
   },
-  "id": "cyberpunk"
+  "id": "cyberpunk",
+  "schemes": [
+   {
+    "id": "hud",
+    "name": "HUD red",
+    "desc": "The game's red screens",
+    "colors": {
+     "base": "#12060b",
+     "mantle": "#0d0408",
+     "crust": "#070204",
+     "surface0": "#1d0a10",
+     "surface1": "#2d1017",
+     "surface2": "#43181f",
+     "overlay0": "#63262b",
+     "overlay1": "#8a3a3c",
+     "overlay2": "#b05a57",
+     "text": "#ffe1dc",
+     "subtext0": "#c98b84",
+     "subtext1": "#e6b5ae",
+     "blue": "#5ef6ff",
+     "sapphire": "#2fc4e0",
+     "teal": "#5ef6ff",
+     "mauve": "#ff5147",
+     "pink": "#ff2a6d",
+     "green": "#35ffb0",
+     "yellow": "#fcee0a",
+     "peach": "#fcee0a",
+     "red": "#ff1f3d",
+     "maroon": "#c4002e"
+    }
+   },
+   {
+    "id": "yellow",
+    "name": "2077 yellow",
+    "desc": "The game's yellow on black",
+    "colors": {
+     "base": "#0b0a08",
+     "mantle": "#080705",
+     "crust": "#030302",
+     "surface0": "#15130c",
+     "surface1": "#232012",
+     "surface2": "#38331a",
+     "overlay0": "#575027",
+     "overlay1": "#807636",
+     "overlay2": "#aa9e4c",
+     "text": "#f8f4d2",
+     "subtext0": "#b5ad7c",
+     "subtext1": "#d6cfa0",
+     "blue": "#00c8e0",
+     "sapphire": "#00a8c4",
+     "teal": "#00c8e0",
+     "mauve": "#fcee0a",
+     "pink": "#ff2a6d",
+     "green": "#7dff5c",
+     "yellow": "#fcee0a",
+     "peach": "#ffb800",
+     "red": "#ff003c",
+     "maroon": "#c4002e"
+    }
+   },
+   {
+    "id": "edgerunners",
+    "name": "Edgerunners",
+    "desc": "The anime's yellow, pink and green; menus slam in with a trail",
+    "colors": {
+     "base": "#08060d",
+     "mantle": "#06040a",
+     "crust": "#020104",
+     "surface0": "#110c1a",
+     "surface1": "#1d152b",
+     "surface2": "#2e2244",
+     "overlay0": "#4a3a66",
+     "overlay1": "#6d5a8c",
+     "overlay2": "#9684b5",
+     "text": "#f4fff0",
+     "subtext0": "#62c997",
+     "subtext1": "#a3e6c2",
+     "blue": "#19e3ff",
+     "sapphire": "#14b6ff",
+     "teal": "#19e3ff",
+     "mauve": "#f6f000",
+     "pink": "#ff2a7f",
+     "green": "#35e08a",
+     "yellow": "#f6f000",
+     "peach": "#ffb000",
+     "red": "#ff2a7f",
+     "maroon": "#c9145c"
+    }
+   }
+  ]
  },
  {
   "name": "Concrete",
@@ -330,7 +466,10 @@ var list = [
  },
  {
   "name": "Fluid",
-  "id": "fluid", "fx": "fluid", "fxIn": 460, "fxOut": 340,
+  "id": "fluid",
+  "fx": "fluid",
+  "fxIn": 460,
+  "fxOut": 340,
   "opaque": true,
   "radiusScale": 1.8,
   "pill": true,
@@ -364,7 +503,10 @@ var list = [
  },
  {
   "name": "Christmas",
-  "id": "christmas", "fx": "christmas", "fxIn": 620, "fxOut": 460,
+  "id": "christmas",
+  "fx": "christmas",
+  "fxIn": 620,
+  "fxOut": 460,
   "opaque": true,
   "radiusScale": 1.5,
   "pill": true,
@@ -421,8 +563,8 @@ var list = [
    "overlay1": "#3b88bb",
    "overlay2": "#2a6f9f",
    "text": "#03243a",
-   "subtext0": "#1b4a68",
-   "subtext1": "#123c58",
+   "subtext0": "#113b57",
+   "subtext1": "#0c3049",
    "blue": "#1596e8",
    "sapphire": "#12b4d8",
    "teal": "#10a89a",
@@ -433,7 +575,10 @@ var list = [
    "peach": "#ef8a2c",
    "red": "#e2463a",
    "maroon": "#b02d26"
-  }
+  },
+  "short": "Frutiger",
+  "familyName": "Frutiger / Aqua Aero",
+  "familyDesc": "Glossy glass, in the sky or under the sea"
  },
  {
   "name": "Aqua Aero",
@@ -462,8 +607,8 @@ var list = [
    "overlay1": "#2794ad",
    "overlay2": "#1b7892",
    "text": "#022c3a",
-   "subtext0": "#14505f",
-   "subtext1": "#0d4152",
+   "subtext0": "#0c414f",
+   "subtext1": "#083645",
    "blue": "#0fa3d6",
    "sapphire": "#08b5cf",
    "teal": "#0fb5a6",
@@ -474,7 +619,9 @@ var list = [
    "peach": "#ff8a4c",
    "red": "#e8483f",
    "maroon": "#b22d3a"
-  }
+  },
+  "short": "Aqua",
+  "family": "aero"
  },
  {
   "name": "Luxe",

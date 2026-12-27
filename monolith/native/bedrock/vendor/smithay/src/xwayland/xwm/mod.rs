@@ -201,9 +201,12 @@ mod atoms {
             _NET_WM_STATE_MAXIMIZED_VERT,
             _NET_WM_STATE_MAXIMIZED_HORZ,
             _NET_WM_STATE_HIDDEN,
+            _NET_WM_FULLSCREEN_MONITORS,
             _NET_WM_STATE_FULLSCREEN,
             _NET_WM_STATE_FOCUSED,
             _NET_WM_STATE_ABOVE,
+            _NET_WM_STATE_DEMANDS_ATTENTION,
+            _NET_CLOSE_WINDOW,
             _NET_WM_USER_TIME,
             _NET_SUPPORTING_WM_CHECK,
             _XSETTINGS_SETTINGS,
@@ -269,6 +272,12 @@ impl StackingDirection {
 pub trait XwmHandler {
     /// [`X11Wm`] getter for a given ID.
     fn xwm_state(&mut self, xwm: XwmId) -> &mut X11Wm;
+
+    /// (Bedrock) Whether that [`X11Wm`] is still there: once Xwayland ended, what it left behind (a paste half
+    /// way, a surface's last commit) still comes in, and asking for its state would end the compositor.
+    fn xwm_there(&self, _xwm: XwmId) -> bool {
+        true
+    }
 
     /// A new X11 window was created.
     ///
@@ -348,6 +357,22 @@ pub trait XwmHandler {
     fn unfullscreen_request(&mut self, xwm: XwmId, window: X11Surface) {
         let _ = (xwm, window);
     }
+    /// (Bedrock) A window asks to come to the front (`_NET_ACTIVE_WINDOW`): by its own app, or `by_user` by a
+    /// taskbar or a tool the user works with.
+    fn activate_request(&mut self, xwm: XwmId, window: X11Surface, by_user: bool) {
+        let _ = (xwm, window, by_user);
+    }
+
+    /// (Bedrock) the screen it wants to fill when fullscreen: a place on it
+    fn fullscreen_place(&mut self, xwm: XwmId, window: X11Surface, at: Point<i32, Logical>) {
+        let _ = (xwm, window, at);
+    }
+
+    /// (Bedrock) A window asks for the user (`_NET_WM_STATE_DEMANDS_ATTENTION`), or no longer.
+    fn attention_request(&mut self, xwm: XwmId, window: X11Surface, on: bool) {
+        let _ = (xwm, window, on);
+    }
+
     /// (Bedrock) Window asked to be kept over the others, or no longer (`_NET_WM_STATE_ABOVE`;
     /// already in its state, see [`X11Surface::is_above`])
     fn above_changed(&mut self, xwm: XwmId, window: X11Surface) {
@@ -449,10 +474,53 @@ struct XWmSelection {
     window: X11Window,
     owner: X11Window,
     mime_types: Vec<String>,
+    /// (Bedrock) what the X11 app that copied offers: each type and the name it has with that app
+    offered: Vec<(String, Atom)>,
     timestamp: u32,
 
     incoming: Vec<IncomingTransfer>,
     outgoing: Vec<OutgoingTransfer>,
+}
+
+/// (Bedrock) What's still to be handed on. Each piece used to move all that was left: a large paste held
+/// the compositor up
+#[derive(Default)]
+struct Rest {
+    data: Vec<u8>,
+    at: usize,
+}
+
+impl Rest {
+    fn left(&self) -> &[u8] {
+        &self.data[self.at..]
+    }
+    fn len(&self) -> usize {
+        self.data.len() - self.at
+    }
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn add(&mut self, more: &[u8]) {
+        self.data.extend_from_slice(more);
+    }
+    /// the first `n` are gone; their room is given back once it's half of it
+    fn gone(&mut self, n: usize) {
+        self.at += n.min(self.len());
+        if self.at * 2 >= self.data.len() {
+            self.data.drain(..self.at);
+            self.at = 0;
+            if self.data.is_empty() {
+                self.data = Vec::new();
+            }
+        }
+    }
+}
+
+// (how much, never what: a transfer cut off wrote all of what was copied into the log)
+impl fmt::Debug for Rest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes", self.len())
+    }
 }
 
 struct IncomingTransfer {
@@ -461,7 +529,7 @@ struct IncomingTransfer {
     window: X11Window,
 
     incr: bool,
-    source_data: Vec<u8>,
+    source_data: Rest,
     incr_done: bool,
 }
 
@@ -480,7 +548,7 @@ impl fmt::Debug for IncomingTransfer {
 
 impl IncomingTransfer {
     fn read_selection_prop(&mut self, reply: GetPropertyReply) {
-        self.source_data.extend(&reply.value)
+        self.source_data.add(&reply.value)
     }
 
     fn write_selection(&mut self, fd: BorrowedFd<'_>) -> std::io::Result<bool> {
@@ -488,8 +556,8 @@ impl IncomingTransfer {
             return Ok(true);
         }
 
-        let len = rustix::io::write(fd, &self.source_data)?;
-        self.source_data = self.source_data.split_off(len);
+        let len = rustix::io::write(fd, self.source_data.left())?;
+        self.source_data.gone(len);
 
         Ok(self.source_data.is_empty())
     }
@@ -518,7 +586,7 @@ struct OutgoingTransfer {
     token: Option<RegistrationToken>,
 
     incr: bool,
-    source_data: Vec<u8>,
+    source_data: Rest,
     request: SelectionRequestEvent,
 
     property_set: bool,
@@ -550,16 +618,14 @@ impl OutgoingTransfer {
             self.sent_finished = true;
         }
 
-        let mut data = self.source_data.split_off(len);
-        std::mem::swap(&mut data, &mut self.source_data);
-
         self.conn.change_property8(
             PropMode::REPLACE,
             self.request.requestor,
             self.request.property,
             self.request.target,
-            &data,
+            &self.source_data.left()[..len],
         )?;
+        self.source_data.gone(len);
         self.conn.flush()?;
 
         let remaining = self.source_data.len();
@@ -639,6 +705,7 @@ impl XWmSelection {
             window,
             owner: window,
             mime_types: Vec::new(),
+            offered: Vec::new(),
             timestamp: x11rb::CURRENT_TIME,
             incoming: Vec::new(),
             outgoing: Vec::new(),
@@ -817,10 +884,13 @@ impl X11Wm {
                 atoms._NET_WM_STATE_MAXIMIZED_HORZ,
                 atoms._NET_WM_STATE_MAXIMIZED_VERT,
                 atoms._NET_WM_STATE_HIDDEN,
+                atoms._NET_WM_FULLSCREEN_MONITORS,
                 atoms._NET_WM_STATE_FULLSCREEN,
                 atoms._NET_WM_STATE_MODAL,
                 atoms._NET_WM_STATE_FOCUSED,
                 atoms._NET_WM_STATE_ABOVE,
+                atoms._NET_WM_STATE_DEMANDS_ATTENTION,
+                atoms._NET_CLOSE_WINDOW,
                 atoms._NET_WM_USER_TIME,
                 atoms._NET_ACTIVE_WINDOW,
                 atoms._NET_WM_MOVERESIZE,
@@ -1194,36 +1264,14 @@ impl X11Wm {
             "Send request from XWayland",
         );
 
-        let atom = match &*mime_type {
-            "text/plain;charset=utf-8" => self.atoms.UTF8_STRING,
-            "text/plain" => self.atoms.TEXT,
-            x => {
-                let prop = self
-                    .conn
-                    .get_property(true, selection.window, self.atoms.TARGETS, AtomEnum::ANY, 0, 4096)?
-                    .reply_unchecked()?
-                    .ok_or(SelectionError::UnableToDetermineAtom)?;
-                if prop.type_ != AtomEnum::ATOM.into() {
-                    return Err(SelectionError::UnableToDetermineAtom);
-                }
-                let values = prop.value32().ok_or(SelectionError::UnableToDetermineAtom)?;
-
-                let Some(atom) = values
-                    .filter_map(|atom| {
-                        let cookie = self.conn.get_atom_name(atom).ok()?;
-                        let reply = cookie.reply_unchecked().ok()?;
-                        std::str::from_utf8(&reply?.name)
-                            .ok()
-                            .map(|name| (atom, name.to_string()))
-                    })
-                    .find_map(|(atom, name)| if name == x { Some(atom) } else { None })
-                else {
-                    return Err(SelectionError::UnableToDetermineAtom);
-                };
-
-                atom
-            }
-        };
+        // (Bedrock: as the app named it when it copied. The list was asked for again here, but it's taken
+        // away as it's read: only text ever came through, a picture never)
+        let atom = selection
+            .offered
+            .iter()
+            .find(|(name, _)| *name == mime_type)
+            .map(|(_, atom)| *atom)
+            .ok_or(SelectionError::UnableToDetermineAtom)?;
 
         debug!("Mime-type {:?} / Atom {:?}", mime_type, atom);
 
@@ -1259,6 +1307,9 @@ impl X11Wm {
             .insert_source(
                 Generic::new(fd, Interest::WRITE, Mode::Level),
                 move |_, fd, data| {
+                    if !data.xwm_there(xwm_id) {
+                        return Ok(PostAction::Remove);
+                    }
                     let xwm = data.xwm_state(xwm_id);
                     let conn = &xwm.conn;
                     let atoms = &xwm.atoms;
@@ -1298,7 +1349,7 @@ impl X11Wm {
             token: Some(token),
             window: incoming_window,
             incr: false,
-            source_data: Vec::new(),
+            source_data: Rest::default(),
             incr_done: false,
         };
         selection.incoming.push(transfer);
@@ -1343,9 +1394,7 @@ impl X11Wm {
             .randr_get_output_info(current_primary, res.config_timestamp)?
             .reply()?;
         Ok(Some(
-            std::str::from_utf8(&info.name)
-                .expect("X11 protocol violation, output name not utf-8")
-                .to_string(),
+            String::from_utf8_lossy(&info.name).into_owned(),
         ))
     }
 
@@ -1404,6 +1453,9 @@ where
     D: xwayland_shell::XWaylandShellHandler,
     D: 'static,
 {
+    if !state.xwm_there(xwm_id) {
+        return Ok(());
+    }
     let xwm = state.xwm_state(xwm_id);
     let _guard = xwm.span.enter();
     let conn = xwm.conn.clone();
@@ -1838,14 +1890,14 @@ where
                     {
                         if prop.type_ == AtomEnum::ATOM.into() {
                             if let Some(values) = prop.value32() {
-                                let mime_types = values
+                                let kinds = values
                                     .filter_map(|val| {
                                         match val {
                                             val if val == xwm.atoms.UTF8_STRING => {
-                                                Some(Ok(String::from("text/plain;charset=utf-8")))
+                                                Some(Ok((String::from("text/plain;charset=utf-8"), val)))
                                             }
                                             val if val == xwm.atoms.TEXT => {
-                                                Some(Ok(String::from("text/plain")))
+                                                Some(Ok((String::from("text/plain"), val)))
                                             }
                                             val if val == xwm.atoms.TARGETS || val == xwm.atoms.TIMESTAMP => {
                                                 None
@@ -1863,7 +1915,7 @@ where
                                                     if let Ok(name) = std::str::from_utf8(&reply.name) {
                                                         if name.contains('/') {
                                                             // hopefully a mime-type
-                                                            Some(Ok(String::from(name)))
+                                                            Some(Ok((String::from(name), val)))
                                                         } else {
                                                             None
                                                         }
@@ -1876,7 +1928,18 @@ where
                                             }
                                         }
                                     })
-                                    .collect::<Result<Vec<String>, _>>()?;
+                                    .collect::<Result<Vec<(String, Atom)>, _>>()?;
+                                // (each once: an app that says both TEXT and text/plain means the same, and
+                                // only the second is sure to be plain text)
+                                selection.offered = Vec::new();
+                                for (name, atom) in kinds {
+                                    match selection.offered.iter_mut().find(|(n, _)| *n == name) {
+                                        Some(k) if k.1 == xwm.atoms.TEXT => k.1 = atom,
+                                        Some(_) => {}
+                                        None => selection.offered.push((name, atom)),
+                                    }
+                                }
+                                let mime_types = selection.offered.iter().map(|(n, _)| n.clone()).collect();
 
                                 let selection = selection.type_;
                                 drop(_guard);
@@ -1909,11 +1972,14 @@ where
                         .reply_unchecked()?
                     {
                         let type_ = prop.type_;
-                        transfer.read_selection_prop(prop);
+                        // (Bedrock: a large one comes in pieces, and this first says only how large: it went
+                        // in front of what was copied, four bytes, and a picture couldn't be read)
                         if type_ == xwm.atoms.INCR {
                             transfer.incr = true;
                             return Ok(());
-                        } else if let Some(token) = transfer.token.as_ref() {
+                        }
+                        transfer.read_selection_prop(prop);
+                        if let Some(token) = transfer.token.as_ref() {
                             let _ = loop_handle.enable(token);
                         } else if let Some(pos) =
                             selection.incoming.iter().position(|t| t.window == n.requestor)
@@ -2050,6 +2116,9 @@ where
                             rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK,
                         )
                         .map_err(|err| ConnectionError::IoError(std::io::Error::from(err)))?;
+                        // (Bedrock: the app's end waits as any pipe's does. One that didn't cut a large copy off
+                        // for the apps that write it in one go)
+                        let _ = rustix::fs::fcntl_setfl(&send_fd, OFlags::WRONLY);
 
                         // It seems that if we ever try to reply to a selection request after
                         // another has been sent by the same requestor, the requestor never reads
@@ -2077,6 +2146,9 @@ where
                         let token = loop_handle.insert_source(
                             Generic::new(recv_fd, Interest::READ, Mode::Level),
                             move |_, fd, data| {
+                                if !data.xwm_there(xwm_id) {
+                                    return Ok(PostAction::Remove);
+                                }
                                 let xwm = data.xwm_state(xwm_id);
                                 let selection = match selection_type {
                                     SelectionTarget::Clipboard => &mut xwm.clipboard,
@@ -2128,7 +2200,7 @@ where
                             conn: conn.clone(),
                             incr: false,
                             token: Some(token),
-                            source_data: Vec::new(),
+                            source_data: Rest::default(),
                             request: n,
                             property_set: false,
                             flush_property_on_delete: false,
@@ -2382,6 +2454,7 @@ where
                     );
                     if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned() {
                         drop(_guard);
+                        let (asker, were) = (surface.clone(), surface.net_states());
                         match &data[1..=2] {
                             &[x, y]
                                 if (x == xwm.atoms._NET_WM_STATE_MAXIMIZED_HORZ
@@ -2424,6 +2497,9 @@ where
                                     _ => {}
                                 }
                             }
+                            actions if actions.contains(&xwm.atoms._NET_WM_STATE_DEMANDS_ATTENTION) => {
+                                state.attention_request(xwm_id, surface, data[0] != 0)
+                            }
                             // (Bedrock: kept over the others; it was dropped, and never known)
                             actions if actions.contains(&xwm.atoms._NET_WM_STATE_ABOVE) => {
                                 let on = match data[0] {
@@ -2438,6 +2514,40 @@ where
                             }
                             _ => {}
                         }
+                        // (Bedrock: not done, or so already: said as well. Wine waits for the answer before it
+                        // believes anything else about its window, so one refused (maximised, in a tile) left a
+                        // Windows program with a wrong size and clicks beside the mark from then on)
+                        if asker.net_states() == were {
+                            let _ = asker.say_states();
+                        }
+                    }
+                }
+                // (Bedrock: the screens it wants to fill, by their number in Xinerama's list, which is
+                // RandR's list of active monitors. The first of them)
+                x if x == xwm.atoms._NET_WM_FULLSCREEN_MONITORS => {
+                    let n = msg.data.as_data32()[0] as usize;
+                    let at = conn.randr_get_monitors(xwm.screen.root, true)?.reply_unchecked()?.and_then(|r| {
+                        let m = r.monitors.get(n)?;
+                        Some(Point::<f64, Client>::from((m.x as f64 + m.width as f64 / 2., m.y as f64 + m.height as f64 / 2.)))
+                    });
+                    if let (Some(at), Some(surface)) = (at, xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned()) {
+                        let at = at.to_logical(xwm.client_scale.load(Ordering::Acquire)).to_i32_round();
+                        drop(_guard);
+                        state.fullscreen_place(xwm_id, surface, at);
+                    }
+                }
+                // (Bedrock: said to be known, and never answered: an X11 app couldn't come forward by itself)
+                x if x == xwm.atoms._NET_ACTIVE_WINDOW => {
+                    let by_user = msg.data.as_data32()[0] == 2;
+                    if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned() {
+                        drop(_guard);
+                        state.activate_request(xwm_id, surface, by_user);
+                    }
+                }
+                x if x == xwm.atoms._NET_CLOSE_WINDOW => {
+                    if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned() {
+                        drop(_guard);
+                        let _ = surface.close();
                     }
                 }
                 x if x == xwm.atoms._NET_WM_MOVERESIZE => {
@@ -2481,7 +2591,8 @@ where
                     .output;
                 if current_primary != xwm.randr_primary {
                     xwm.randr_primary = current_primary;
-                    let primary_name = xwm.get_randr_primary_output().unwrap();
+                    // (Bedrock: that screen just gone: none)
+                    let primary_name = xwm.get_randr_primary_output().unwrap_or_default();
                     drop(_guard);
 
                     state.randr_primary_output_change(xwm_id, primary_name);
@@ -2524,7 +2635,7 @@ fn read_selection_callback(
         len
     );
 
-    transfer.source_data.extend_from_slice(&buf[..len]);
+    transfer.source_data.add(&buf[..len]);
     if transfer.source_data.len() >= INCR_CHUNK_SIZE {
         if !transfer.incr {
             // start incr transfer
@@ -2597,7 +2708,8 @@ fn write_selection_callback(
     match transfer.write_selection(fd) {
         Ok(true) => {
             if transfer.incr {
-                conn.delete_property(transfer.window, atoms._WL_SELECTION)?;
+                // (Bedrock: the piece was taken off as it was read. Taken off here again, the next one, come
+                // in the meantime, was lost and the paste ended there)
                 Ok(IncomingAction::WaitForProperty)
             } else {
                 debug!(?transfer, "Non-Incr Transfer complete!");

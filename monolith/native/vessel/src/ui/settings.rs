@@ -80,6 +80,7 @@ pub struct SettingsDialog {
     /// the default Proton as it was when the dialog opened: saved only if changed here (the automatic
     /// GE-Proton check may have moved it meanwhile)
     proton_open: String,
+    wine_open: String,
     protons: Vec<(String, String)>,
     auto_ge: bool,
     wine: String,
@@ -98,6 +99,9 @@ pub struct SettingsDialog {
     nsfw_key: String,
     capturing: bool,
     games_root: String,
+    look_up: bool,
+    save_backups: bool,
+    saves_dir: String,
     vr_options: String,
     start_wivrn: bool,
     has_wivrn: bool,
@@ -121,6 +125,8 @@ pub struct SettingsDialog {
     saved: bool,
     /// why .exe files don't open with Vessel although that's on ("" when they do, or it's off)
     opener_note: String,
+    /// turned off, and still there
+    opener_stays: bool,
     pick: Option<Pick<SettingsDialog>>,
     dialogs: Vec<Dialog<SettingsDialog>>,
     accent_color: Color32,
@@ -152,6 +158,7 @@ impl SettingsDialog {
             win_runner: s.windows_runner.clone(),
             proton: String::new(),
             proton_open: String::new(),
+            wine_open: String::new(),
             protons: vec![],
             auto_ge: s.auto_ge,
             wine: String::new(),
@@ -170,6 +177,9 @@ impl SettingsDialog {
             nsfw_key: if s.nsfw_key.is_empty() { "Ctrl+Shift+N".into() } else { s.nsfw_key.clone() },
             capturing: false,
             games_root: s.games_root.clone(),
+            look_up: s.look_up,
+            save_backups: s.save_backups,
+            saves_dir: crate::saves::root(&s),
             vr_options: s.vr_options.clone(),
             start_wivrn: s.start_wivrn,
             has_wivrn,
@@ -187,6 +197,7 @@ impl SettingsDialog {
             scroll_at: None,
             restart: false,
             saved: false,
+            opener_stays: !s.exe_opener && shortcuts::opener_left(),
             opener_note: if s.exe_opener { shortcuts::opener_works().err().unwrap_or_default() } else { String::new() },
             pick: None,
             dialogs: vec![],
@@ -196,6 +207,7 @@ impl SettingsDialog {
         let (proton, wine) = (d.s.proton.clone(), runners::default_wine(&d.s));
         d.fill_runners(proton, wine);
         d.proton_open = d.proton.clone();
+        d.wine_open = d.wine.clone();
         d
     }
 
@@ -296,6 +308,8 @@ impl SettingsDialog {
                             format!("Vessel {VERSION} is the newest version.")
                         } else if !info.url.is_empty() && crate::appimage().is_some() {
                             format!("Vessel {} is out.", info.version)
+                        } else if info.other_cpu {
+                            format!("Vessel {} is out, but not as an AppImage for this PC ({}): see the release page.", info.version, runners::machine())
                         } else {
                             format!("Vessel {} is out: get it from the release page.", info.version)
                         };
@@ -386,9 +400,16 @@ impl SettingsDialog {
                 return false;
             }
         }
+        // (its own folder isn't written down: it's wherever Vessel's is)
+        let saves_dir = Some(self.saves_dir.trim()).filter(|d| util::expanduser(d) != crate::saves::default_root()).unwrap_or("").to_string();
         let mut changes: Vec<(&str, Value)> = vec![];
         if self.proton != self.proton_open {
             changes.push(("proton", self.proton.clone().into()));
+        }
+        // (as Proton: only when it was picked here. The one chosen, on a drive that is away just now,
+        // was replaced by the first one found with any other change)
+        if self.wine != self.wine_open {
+            changes.push(("wine", self.wine.clone().into()));
         }
         changes.extend([
             ("nsfw_hidden", self.hide_nsfw.into()),
@@ -401,7 +422,6 @@ impl SettingsDialog {
             ("size", self.size.clone().into()),
             ("windows_runner", self.win_runner.clone().into()),
             ("auto_ge", self.auto_ge.into()),
-            ("wine", self.wine.clone().into()),
             ("prefix_root", Value::String(root)),
             ("use_umu", self.use_umu.into()),
             ("show_nsfw", self.show_nsfw.into()),
@@ -411,6 +431,9 @@ impl SettingsDialog {
             ("exe_opener", self.exe_opener.into()),
             ("close_to_tray", self.close_to_tray.into()),
             ("blur_nsfw", self.blur_nsfw.into()),
+            ("look_up", self.look_up.into()),
+            ("save_backups", self.save_backups.into()),
+            ("saves_dir", Value::String(saves_dir)),
             ("sgdb_key", self.sgdb.trim().to_string().into()),
             ("games_root", Value::String(if self.games_root.trim().is_empty() { store::default_games_root() } else { self.games_root.trim().into() })),
         ]);
@@ -425,13 +448,16 @@ impl SettingsDialog {
                 }));
             return false;
         }
-        // (on already but another app opens them: asked for again by saving it)
+        // (on already but another app opens them: asked for again by saving it. Off already but still there:
+        // turning it off didn't work the last time, and Try again passed it over (#1277))
         let was_on = self.s.exe_opener;
         self.s = store::settings();
         self.proton_open = self.proton.clone();
-        if self.exe_opener != was_on || (self.exe_opener && shortcuts::opener_works().is_err()) {
+        self.wine_open = self.wine.clone();
+        if self.exe_opener != was_on || (if self.exe_opener { shortcuts::opener_works().is_err() } else { shortcuts::opener_left() }) {
             let done = shortcuts::register_opener(self.exe_opener);
             self.opener_note = done.clone().err().unwrap_or_default();
+            self.opener_stays = !self.exe_opener && done.is_err();
             if let Err(e) = done {
                 let what = if self.exe_opener { "but .exe files don't open with Vessel" } else { "but Vessel may still open .exe files" };
                 self.dialogs.push(Dialog::new("Not all of it worked", format!("Your settings are saved, {what}: {e}."))
@@ -487,6 +513,8 @@ impl SettingsDialog {
             }
         }
         let mut out = None;
+        // (a list open here: Escape is its own, the window stays)
+        let listed = egui::Popup::is_any_open(ctx);
         let size = ctx.content_rect().size();
         // (Monolith's look: as wide as its font needs for the longest line here, so the panels stay
         // one width)
@@ -530,7 +558,7 @@ impl SettingsDialog {
                 });
             });
         show_stack(self, |d| &mut d.dialogs, ctx, t);
-        if out.is_none() && !busy && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if out.is_none() && !busy && !listed && ctx.input(|i| i.key_pressed(Key::Escape)) {
             out = Some(false);
         }
         if self.restart {
@@ -723,6 +751,9 @@ impl SettingsDialog {
                 check(ui, t, &mut self.exe_opener, "Open .exe files with Vessel (double-click one to run it)", true).on_hover_text(
                     "Vessel becomes the app for Windows programs: opening one from your file manager shows a small window \
                      to run it with Proton or Wine, and add it to the library if you like.");
+                if !self.exe_opener && !self.s.exe_opener && self.opener_stays {
+                    muted_wrap(ui, t, "It's off, but Vessel is still set to open them. Save to try again.");
+                }
                 if self.exe_opener && !self.opener_note.is_empty() {
                     muted_wrap(ui, t, &format!("Not working right now: {}. Save to set it up again.", self.opener_note));
                 }
@@ -739,6 +770,33 @@ impl SettingsDialog {
                     }
                 });
             });
+        });
+
+        panel_frame(t).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            h2(ui, t, "Game pages and saves");
+            form_row(ui, t, lw, "", |ui| {
+                check(ui, t, &mut self.look_up, "Look a game up on Steam when you open its page", true).on_hover_text(
+                    "For its description, screenshots and playing time. That sends the game's name to Steam's shop. NSFW entries \
+                     and apps are never looked up unless you click for it.");
+                check(ui, t, &mut self.save_backups, "Back up a game's saves each time you've played it", true).on_hover_text(
+                    format!("Copies of the last {} times are kept, and every one you make yourself. They're on the game's page, where \
+                     one can be put back. Turn it off for one game there.", crate::saves::KEEP));
+            });
+            let mut browse = false;
+            form_row(ui, t, lw, "Backups go in", |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    browse = Btn::new("Browse…").show(ui, t).clicked();
+                    ui.add(field(&mut self.saves_dir, "").desired_width(ui.available_width()));
+                });
+            });
+            form_row(ui, t, lw, "", |ui| {
+                muted_wrap(ui, t, "A folder that's synced to another PC has your saves there too.");
+            });
+            if browse {
+                let start = util::expanduser(&self.saves_dir);
+                self.pick = Some(Pick::start(PickOpts::folder("Backups go in", &start), &ctx, |d: &mut SettingsDialog, p| d.saves_dir = p));
+            }
         });
 
         panel_frame(t).show(ui, |ui| {
@@ -941,6 +999,28 @@ mod tests {
         assert!(d.exe_opener && !d.opener_note.is_empty());
         std::fs::remove_dir(&list).unwrap();
         assert!(d.save() && d.opener_note.is_empty() && shortcuts::opener_works().is_ok());
+    }
+
+    /// turned off with something in the way, and Try again once it's gone (#1277)
+    #[test]
+    fn an_opener_that_stays_can_be_turned_off_again() {
+        let _h = scratch::home();
+        shortcuts::register_opener(true).unwrap();
+        store::save_settings(&[("exe_opener", true.into())]).unwrap();
+        let list = join(&util::config_home(), "mimeapps.list");
+        let was = std::fs::read(&list).unwrap();
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir(&list).unwrap();
+        let mut d = SettingsDialog::new();
+        d.exe_opener = false;
+        assert!(!d.save() && !store::settings().exe_opener && d.dialogs[0].text.contains("may still open"));
+        std::fs::remove_dir(&list).unwrap();
+        std::fs::write(&list, was).unwrap();
+        assert!(SettingsDialog::new().opener_stays && shortcuts::opener_works().is_ok());
+        let q = d.dialogs.pop().unwrap();
+        q.answer(&mut d, 1, false, 0);
+        assert!(d.saved && d.dialogs.is_empty() && !d.opener_stays && !shortcuts::opener_left() && shortcuts::opener_works().is_err());
+        assert!(!SettingsDialog::new().opener_stays && d.save());
     }
 
     #[test]

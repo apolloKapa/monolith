@@ -262,9 +262,7 @@ fn bedrock_set(new: &Map<String, Value>) -> bool {
             _ => {}
         }
     }
-    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
-    let tmp = f.with_extension("new");
-    if std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, &f)).is_err() { return false; }
+    if crate::secure::swap_in(&f, &out).is_err() { return false; }
     crate::umbriel::act("reload-config", json!({}));
     true
 }

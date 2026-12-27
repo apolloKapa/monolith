@@ -8,6 +8,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -178,11 +179,17 @@ pub fn listen(tx: Sender<Value>) {
     let p = poke.clone();
     std::thread::spawn(move || {
         let mut sent: Vec<String> = Vec::new();
+        let mut moved_at = std::time::Instant::now();
         loop {
             {
                 let (m, c) = &*p;
                 let mut due = m.lock().unwrap_or_else(|e| e.into_inner());
-                while !*due { due = c.wait(due).unwrap_or_else(|e| e.into_inner()); }
+                while !*due {
+                    // (windows framed: looked at without being told too. sway says nothing of a
+                    // window resized, and its frame stayed as big as the window had been)
+                    if crate::hypr::FOLLOW.load(Ordering::Relaxed) { due = c.wait_timeout(due, crate::hypr::follow_pause(moved_at.elapsed())).unwrap_or_else(|e| e.into_inner()).0; break; }
+                    due = c.wait_timeout(due, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+                }
                 *due = false;
             }
             let (Some(w), Some(t)) = (ask(WORKSPACES, ""), tree()) else { std::thread::sleep(Duration::from_secs(1)); continue };
@@ -194,9 +201,10 @@ pub fn listen(tx: Sender<Value>) {
                 let s = e.to_string();
                 if sent[k] == s { continue; }
                 sent[k] = s;
+                moved_at = std::time::Instant::now();
                 if tx.send(e).is_err() { return; }
             }
-            std::thread::sleep(Duration::from_millis(50));
+            if !crate::hypr::FOLLOW.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(50)); }
         }
     });
     std::thread::spawn(move || loop {
@@ -226,6 +234,9 @@ pub fn focus_workspace(id: u64) {
         }
     });
 }
+
+/// to a workspace by its number, there or not yet
+pub fn focus_number(n: u64) { run(format!("workspace --no-auto-back-and-forth number {n}")); }
 
 pub fn focus_window(id: u64) { if id > 0 { run(format!("[con_id={id}] focus")); } }
 
@@ -287,8 +298,8 @@ pub fn fullscreen_now() -> bool {
 }
 
 /// the processes of these windows (End task)
-pub fn window_pids(ids: &[u64]) -> Vec<i32> {
-    tree().map(|t| all_windows(&t)).unwrap_or_default().into_iter().filter(|w| w["id"].as_u64().is_some_and(|i| ids.contains(&i))).filter_map(|w| w["pid"].as_i64().map(|p| p as i32)).collect()
+pub fn window_pids(ids: &[u64]) -> Vec<(u64, i32)> {
+    tree().map(|t| all_windows(&t)).unwrap_or_default().into_iter().filter(|w| w["id"].as_u64().is_some_and(|i| ids.contains(&i))).filter_map(|w| Some((w["id"].as_u64()?, w["pid"].as_i64()? as i32))).collect()
 }
 
 /// the windows as (id, app id, title, focused): the launcher's list of them
@@ -410,7 +421,7 @@ mod live_tests {
         let other = wins.iter().find(|w| !w.3).expect("two windows open").0;
         super::focus_window(other); wait();
         assert!(super::windows().iter().any(|w| w.0 == other && w.3));
-        assert_eq!(super::focused_pid().map(|p| p as i32), super::window_pids(&[other]).first().copied());
+        assert_eq!(super::focused_pid().map(|p| p as i32), super::window_pids(&[other]).first().map(|x| x.1));
         assert!(!super::fullscreen_now());
         super::close_window(other); wait();
         assert!(!super::windows().iter().any(|w| w.0 == other));

@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 # id, title, its types (the first is the one asked to tell which app it is now), what an app
 # offering it lists (a category, or a type: "video/" for any video type), and whether a web
@@ -173,6 +174,8 @@ def rewrite(path, types, app, must):
     if not must and not any("=" in l for l in lines):
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    # (a link, dotfiles kept in a repository: the file it stands for, the link stays)
+    path = os.path.realpath(path)
     tmp = path + ".monolith-tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines).rstrip("\n") + "\n")
@@ -184,8 +187,10 @@ def main():
     if not a or a[0] == "list":
         es = entries()
         out = []
-        for rid, title, types, match, browser_ok in ROLES:
-            cur = current(types[0])
+        # (asked all at once: one after the other they took a quarter of a second)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            now = list(pool.map(lambda r: current(r[2][0]), ROLES))
+        for (rid, title, types, match, browser_ok), cur in zip(ROLES, now):
             apps = [{"id": did, "name": e["name"], "icon": e["icon"]} for did, e in es.items()
                     if offers(e, match, browser_ok) and (not e["nodisplay"] or did == cur)]
             if cur and cur not in [x["id"] for x in apps]:

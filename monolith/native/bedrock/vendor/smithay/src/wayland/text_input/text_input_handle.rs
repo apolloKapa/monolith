@@ -30,8 +30,9 @@ impl TextInput {
             for text_input in self.instances.iter() {
                 let instance_id = text_input.instance.id();
                 if instance_id.same_client_as(&surface.id()) {
+                    // (Bedrock: every one of the app's, not its first alone: one that has a text input for
+                    // each of its windows had an input method in one of them only)
                     f(&text_input.instance, surface, text_input.serial);
-                    break;
                 }
             }
         };
@@ -249,11 +250,11 @@ where
                 pending_state.surrounding_text = Some((text, cursor as u32, anchor as u32));
             }
             zwp_text_input_v3::Request::SetTextChangeCause { cause } => {
-                pending_state.text_change_cause = Some(cause.into_result().unwrap());
+                // (Bedrock: a value newer than Bedrock is left out, here and below; it ended the session)
+                pending_state.text_change_cause = cause.into_result().ok();
             }
             zwp_text_input_v3::Request::SetContentType { hint, purpose } => {
-                pending_state.content_type =
-                    Some((hint.into_result().unwrap(), purpose.into_result().unwrap()));
+                pending_state.content_type = hint.into_result().ok().zip(purpose.into_result().ok());
             }
             zwp_text_input_v3::Request::SetCursorRectangle { x, y, width, height } => {
                 pending_state.cursor_rectangle = Some(Rectangle::new((x, y).into(), (width, height).into()));
@@ -332,6 +333,10 @@ where
         let deactivate_im = {
             let mut inner = data.handle.inner.lock().unwrap();
             inner.instances.retain(|inst| inst.instance.id() != destroyed_id);
+            // (Bedrock: gone while in use: the app's others may be used)
+            if inner.active_text_input_id.as_ref() == Some(&destroyed_id) {
+                inner.active_text_input_id = None;
+            }
             let destroyed_focused = inner
                 .focus
                 .as_ref()

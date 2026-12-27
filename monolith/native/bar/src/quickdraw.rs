@@ -86,7 +86,7 @@ pub fn pics_dir() -> String { format!("{}/monolith/quick-draw", std::env::var("X
 struct Pic { rgb: Pixmap, levels: Vec<Pixmap> }
 
 /// (shared by the threads that paint the pad's bands)
-static PICS: std::sync::Mutex<Option<std::collections::HashMap<String, Option<std::sync::Arc<Pic>>>>> = std::sync::Mutex::new(None);
+static PICS: std::sync::Mutex<Option<std::collections::HashMap<String, (Option<std::sync::Arc<Pic>>, Instant)>>> = std::sync::Mutex::new(None);
 
 /// half as wide and tall: each pixel the mean of four (the colours are premultiplied: a plain mean)
 fn halve(p: &Pixmap) -> Option<Pixmap> {
@@ -132,10 +132,12 @@ fn pic(path: &str) -> Option<std::sync::Arc<Pic>> {
                 }
                 Some(std::sync::Arc::new(Pic { rgb: p, levels }))
             });
-            if c.len() > 24 { c.clear(); }
-            c.insert(path.to_string(), made);
+            // (many of them: only those not drawn for a while go. All of them went, so a drawing with
+            // more than these read every one again at each repaint)
+            if c.len() > 24 { c.retain(|_, x| x.1.elapsed().as_secs() < 20); }
+            c.insert(path.to_string(), (made, Instant::now()));
         }
-        c.get(path).and_then(|x| x.clone())
+        c.get_mut(path).and_then(|x| { x.1 = Instant::now(); x.0.clone() })
     }
 }
 /// whether a file is a picture this can read: its bytes only looked at, nothing kept (for a thread)
@@ -260,8 +262,10 @@ impl Sketch {
         self.future.clear();
         self.save();
     }
-    pub fn undo(&mut self) { self.sel.clear(); if let Some(p) = self.past.pop() { self.future.push(std::mem::replace(&mut self.lines, p)); self.save(); } }
-    pub fn redo(&mut self) { self.sel.clear(); if let Some(f) = self.future.pop() { self.past.push(std::mem::replace(&mut self.lines, f)); self.save(); } }
+    pub fn undo(&mut self) { if self.busy_hand() { return; } self.sel.clear(); if let Some(p) = self.past.pop() { self.future.push(std::mem::replace(&mut self.lines, p)); self.save(); } }
+    pub fn redo(&mut self) { if self.busy_hand() { return; } self.sel.clear(); if let Some(f) = self.future.pop() { self.past.push(std::mem::replace(&mut self.lines, f)); self.save(); } }
+    /// something of the drawing is being moved or erased: undone under it, the drag held another line
+    fn busy_hand(&self) -> bool { self.grab.is_some() || self.erasing.is_some() || self.held.is_some() }
     pub fn can_undo(&self) -> bool { !self.past.is_empty() }
     pub fn can_redo(&self) -> bool { !self.future.is_empty() }
     pub fn clear(&mut self) { self.sel.clear(); if !self.lines.is_empty() { self.commit(Vec::new()); } }
@@ -344,7 +348,7 @@ impl Sketch {
             let (dx, dy) = (w.0 - from.0, w.1 - from.1);
             let (i, corner, was) = (*i, *corner, *was);
             let min = 12.0 / self.z;
-            if let Some(l) = self.lines.get_mut(i) {
+            if let Some(l) = self.lines.get_mut(i).filter(|l| l.t == "img" && l.pts.len() >= 4) {
                 if corner {
                     // (its shape kept: the bigger of the two pulls decides)
                     let k = ((was[2] + dx) / was[2]).max((was[3] + dy) / was[3]).max(min / was[2].min(was[3]));
@@ -413,7 +417,8 @@ impl Sketch {
     /// the picture files the drawing no longer shows (nor can bring back with undo), removed
     /// (`other`: the drawing over the screen, which may show some too)
     pub fn tidy_pictures(&self, other: &Sketch) {
-        if cfg!(test) { return; }
+        // (nor while the drawing's file can't be read: it isn't known then which it shows)
+        if cfg!(test) || !self.loaded { return; }
         let used: std::collections::HashSet<&str> = other.lines.iter().chain(other.past.iter().flatten()).chain(other.future.iter().flatten()).chain(self.lines.iter()).chain(self.past.iter().flatten()).chain(self.future.iter().flatten()).filter(|l| l.t == "img").map(|l| l.c.as_str()).collect();
         let Ok(rd) = std::fs::read_dir(pics_dir()) else { return };
         // (not one made in the last minute: another paste's, still on its way to the drawing. One
@@ -660,7 +665,7 @@ fn paint_part(pm: &mut PixmapMut, sk: &Sketch, lines: &[Line], ox: f32, oy: f32,
                     for &(gy, py) in &ys {
                         let dot = if gx % 4 == 0 && gy % 4 == 0 { &strong } else { &weak };
                         let h = (dot.width() / 2) as i32;
-                        pm.draw_pixmap(px as i32 - h, py as i32 - h, dot.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+                        crate::draw::blit_over(pm, &dot, px as i32 - h, py as i32 - h, None);
                     }
                 }
             }

@@ -98,6 +98,7 @@ impl<A> Dialog<A> {
 
     /// draws it; Some(answer, what to do) once it's answered
     pub fn show(&mut self, ctx: &egui::Context, t: &Theme) -> Option<(Answer, Option<Then<A>>)> {
+        let listed = egui::Popup::is_any_open(ctx);
         let mut pressed: Option<Option<usize>> = None;
         let modal = egui::Modal::new(Id::unique(("vessel-dialog", self.id)))
             .frame(super::float_frame(t, ctx, super::panel_frame(t).inner_margin(20).shadow(ctx.global_style().visuals.window_shadow)))
@@ -149,7 +150,7 @@ impl<A> Dialog<A> {
                     }
                 });
             });
-        if pressed.is_none() {
+        if pressed.is_none() && !listed {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 pressed = Some(None);
             } else if self.input.is_none() && ctx.input(|i| i.key_pressed(Key::Enter)) && self.default.is_some() {

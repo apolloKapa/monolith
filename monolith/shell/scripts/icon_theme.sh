@@ -36,6 +36,8 @@ gsettings set org.gnome.desktop.interface icon-theme "$name" 2>/dev/null
 ini_set() {
     file="$1" section="$2" key="$3" value="$4"
     mkdir -p "$(dirname "$file")"
+    # (a link, dotfiles kept in a repository: the file it stands for, the link stays)
+    [ ! -L "$file" ] || file=$(readlink -f "$file") || return 0
     [ -f "$file" ] || : > "$file"
     awk -v s="[$section]" -v k="$key" -v v="$value" '
         BEGIN { in_s = 0; done = 0 }
@@ -51,9 +53,4 @@ for g in gtk-3.0 gtk-4.0; do ini_set "$cfg/$g/settings.ini" Settings gtk-icon-th
 ini_set "$cfg/kdeglobals" Icons Theme "$name"
 
 [ "$2" = "--no-restart" ] && exit 0
-"$here/bin/monolith" restart
-# reopen where you were, once the new shell answers
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    sleep 0.5
-    quickshell ipc -p "$here/shell/shell.qml" call settings open appearance >/dev/null 2>&1 && break
-done
+exec "$here/bin/monolith" restart

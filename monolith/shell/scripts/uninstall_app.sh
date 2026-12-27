@@ -23,9 +23,10 @@ base=$(basename "$file" .desktop)
 echo "Uninstall $name"
 echo "($real)"
 
-# a Flatpak (its launcher is in a flatpak exports folder)
+# a Flatpak (its launcher is in a flatpak exports folder, which is a link into the app's own folder: that
+# end of it was looked at alone, and no Flatpak was ever known as one)
 case "$real" in
-    */flatpak/exports/share/applications/*)
+    */flatpak/exports/share/applications/* | */flatpak/app/*/export/share/applications/*)
         scope=--system
         case "$real" in "$HOME"/*) scope=--user ;; esac
         echo "It's a Flatpak: $base"
@@ -42,7 +43,9 @@ esac
 
 # an AppImage of yours: the launcher starts a .AppImage file in your home
 exe=$(sed -n 's/^Exec=//p' "$real" | head -n 1)
-img=$(printf '%s\n' "$exe" | grep -o '[^" ]*\.[Aa]pp[Ii]mage' | head -n 1)
+# (in quotes: its path may have spaces)
+img=$(printf '%s\n' "$exe" | sed -n 's/^[^"]*"\([^"]*\.[Aa]pp[Ii]mage\)".*/\1/p' | head -n 1)
+[ -n "$img" ] || img=$(printf '%s\n' "$exe" | grep -o '[^" ]*\.[Aa]pp[Ii]mage' | head -n 1)
 case "$img" in
     "$HOME"/*)
         echo "It's an AppImage: $img"
@@ -58,12 +61,11 @@ if [ -f /etc/NIXOS ] || command -v nixos-rebuild >/dev/null 2>&1; then
     echo "On NixOS apps come from your configuration: take it out of"
     echo "environment.systemPackages (or home.packages) and rebuild."
     done_wait 0
-elif command -v pacman >/dev/null 2>&1; then
-    pkg=$(pacman -Qoq "$real" 2>/dev/null | head -n 1)
-    [ -n "$pkg" ] && { echo "Package: $pkg (pacman)"; ask "Uninstall it and what only it needed?" || done_wait 0; root pacman -Rns "$pkg"; done_wait $?; }
-elif command -v dpkg >/dev/null 2>&1; then
-    pkg=$(dpkg -S "$real" 2>/dev/null | head -n 1 | cut -d: -f1)
-    [ -n "$pkg" ] && { echo "Package: $pkg (apt)"; ask "Uninstall it?" || done_wait 0; root apt remove "$pkg"; done_wait $?; }
+# (each only when it knows the app: with dpkg or pacman there too, as a tool, the system's own was never asked)
+elif command -v pacman >/dev/null 2>&1 && pkg=$(pacman -Qoq "$real" 2>/dev/null | head -n 1) && [ -n "$pkg" ]; then
+    echo "Package: $pkg (pacman)"; ask "Uninstall it and what only it needed?" || done_wait 0; root pacman -Rns "$pkg"; done_wait $?
+elif command -v dpkg >/dev/null 2>&1 && pkg=$(dpkg -S "$real" 2>/dev/null | head -n 1 | cut -d: -f1) && [ -n "$pkg" ]; then
+    echo "Package: $pkg (apt)"; ask "Uninstall it?" || done_wait 0; root apt remove "$pkg"; done_wait $?
 elif command -v rpm >/dev/null 2>&1 && pkg=$(rpm -qf --qf '%{NAME}\n' "$real" 2>/dev/null | head -n 1) && [ -n "$pkg" ]; then
     echo "Package: $pkg (rpm)"
     ask "Uninstall it?" || done_wait 0

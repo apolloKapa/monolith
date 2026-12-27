@@ -214,7 +214,10 @@ impl Cal {
         let to = (self.month + by).clamp(-12_000, 12_000);
         if to == self.month { return; }
         let (said, _, a) = self.title_now();
-        self.dir = if to > self.month { 1.0 } else { -1.0 };
+        let dir = if to > self.month { 1.0 } else { -1.0 };
+        // (the dial on its way out one way and asked for the other: from where it is, back)
+        if dir != self.dir && orbit_on() && self.out.as_ref().is_some_and(|o| o.at <= Instant::now()) { let (rot, a) = self.turn_now(); self.out = Some(Out { at: Instant::now(), rot, a }); }
+        self.dir = dir;
         // (the looks still changing: after that)
         let when = Instant::now() + self.morph_left();
         self.title = Some((when, said, a));
@@ -374,7 +377,7 @@ impl Cal {
     }
     /// the month asked for is the one drawn from here
     fn arrive(&mut self) {
-        let was = self.sun_at(self.out.as_ref().map_or(0.0, |_| 50.0));
+        let was = self.sun_at(self.out.as_ref().map_or(0.0, |_| 50.0 * self.dir));
         self.out = None;
         self.shown = self.month;
         self.entrance = false;
@@ -387,13 +390,14 @@ impl Cal {
         // the wheel went through put a tooltip up)
         self.set_tip(None);
     }
-    /// the dial's turn (degrees) and how solid it is
+    /// the dial's turn (degrees) and how solid it is: on to the next month one way, back to the
+    /// one before the other
     fn turn_now(&self) -> (f32, f32) {
         if self.waiting { return (-18.0, 0.0); }
-        if let Some(o) = &self.out { let k = curve(IN_SINE, el(Some(o.at)) / 250.0); return (lerp_f(o.rot, 50.0, k), o.a * (1.0 - k)); }
+        if let Some(o) = &self.out { let k = curve(IN_SINE, el(Some(o.at)) / 250.0); return (lerp_f(o.rot, 50.0 * self.dir, k), o.a * (1.0 - k)); }
         let t = el(self.came);
         if self.entrance { (-18.0 * (1.0 - curve(OUT_QUINT, t / 650.0)), curve(OUT_CUBIC, t / 320.0)) }
-        else { (-50.0 * (1.0 - curve(SPRINGY, t / 500.0)), curve(OUT_CUBIC, t / 260.0)) }
+        else { (-50.0 * self.dir * (1.0 - curve(SPRINGY, t / 500.0)), curve(OUT_CUBIC, t / 260.0)) }
     }
     /// the grid's: how far aside, and how solid
     fn slide_now(&self) -> (f32, f32) {
@@ -1156,6 +1160,22 @@ mod tests {
         assert_eq!(c.day(c.focus), today().0);
     }
 
+    /// back a month: the dial turns the other way, out and in
+    #[test]
+    fn the_dial_turns_back_for_the_month_before() {
+        for (by, out) in [(1, 1.0), (-1, -1.0)] {
+            let mut c = Cal::off();
+            c.waiting = false;
+            c.entrance = false;
+            c.go(by);
+            if let Some(o) = &mut c.out { o.rot = 0.0; o.at = Instant::now() - std::time::Duration::from_secs(5); }
+            assert!(c.turn_now().0 * out > 49.0, "out {by}");
+            c.arrive();
+            c.came = now();
+            assert!(c.turn_now().0 * out < -20.0, "in {by}");
+        }
+    }
+
     #[test]
     fn the_keys_go_round_the_42_days() {
         use smithay_client_toolkit::seat::keyboard::Keysym as K;
@@ -1261,7 +1281,7 @@ mod tests {
         let (w_, h_) = ((crate::cc::width(4) as f32 * s) as u32, (crate::cc::height(4) as f32 * s) as u32);
         let mut shot = |name: &str, hover: Option<Hit>, wait: u64| {
             let extra = crate::cc::Extra { weather: Some(&w), clips: &[], info: &[], stats: None, disks: &[], pings: &[] };
-            let v = crate::cc::View { motion: &motion, pressed: None, data: &data, dnd: false, hover, drag: None, brightness: 0.25, avatar: None, user: "user", date: "", uptime: "", layout: "", tab: 4, extra, gaming: &gaming, awake: true, night: false, recording: None, hold: None, hint: None, cal: &cal, media: None, tool: None, tools: None, well: None, net: None };
+            let v = crate::cc::View { motion: &motion, pressed: None, data: &data, dnd: false, hover, drag: None, brightness: 0.25, avatar: None, user: "user", date: "", uptime: "", layout: "", tab: 4, extra, gaming: &gaming, game_page: 0, guest: None, awake: true, night: false, recording: None, hold: None, hint: None, cal: &cal, media: None, tool: None, tools: None, well: None, net: None };
             let mut buf = vec![0u8; (w_ * h_ * 4) as usize];
             let end = Instant::now() + std::time::Duration::from_millis(wait);
             while Instant::now() < end { crate::cc::paint(&mut p, &mut buf, w_, h_, s, 1.0, &v); std::thread::sleep(std::time::Duration::from_millis(8)); }

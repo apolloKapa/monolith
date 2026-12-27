@@ -6,6 +6,7 @@
 //! The cards are drawn here, not by tiny-skia: a card turned, leaning, dimmed and half faded in
 //! is one pass over its pixels, its rounded edge and ring worked out only where they are.
 
+use crate::i18n::Caps as _;
 use super::*;
 use crate::draw::{self, Motion, Tween, mid};
 use std::rc::Rc;
@@ -29,14 +30,14 @@ impl View {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Filter { All, Favs, History, Video }
-const FILTERS: [(Filter, &str, &str); 4] = [(Filter::All, "All", "apps"), (Filter::Favs, "Favourites", "star"), (Filter::History, "History", "history"), (Filter::Video, "Video", "movie")];
+pub enum Filter { All, Favs, History, Video, Engine }
+const FILTERS: [(Filter, &str, &str); 5] = [(Filter::All, "All", "apps"), (Filter::Favs, "Favourites", "star"), (Filter::History, "History", "history"), (Filter::Video, "Video", "movie"), (Filter::Engine, "Wallpaper Engine", "deployed_code")];
+/// the filters there are: Wallpaper Engine's only where its tab is (`engine`)
+fn filters_of(engine: bool) -> &'static [(Filter, &'static str, &'static str)] { if engine { &FILTERS } else { &FILTERS[..4] } }
 
 /// the pointer holding the cards or the strip: where it was pressed, how far it's gone
 pub struct Grab { film: bool, x0: f32, x: f32, from: f32, sum: f32, v: f32, at: Instant, moved: bool, hit: Option<Hit>, pitch: f32 }
 
-/// one card growing over the whole picker as it's put on
-struct Flip { idx: usize, from: Geo, cx: f32, cy: f32, at: Instant }
 
 /// the rail's words: whose they are now, and whose they're turning into
 #[derive(Default)]
@@ -44,7 +45,7 @@ struct Rail { of: Option<PathBuf>, to: Option<PathBuf>, at: Option<Instant>, qui
 
 /// the cards on their way from one view, tab or filter to another: where each was and what it wore,
 /// and the panes and the strip as they were
-pub(super) struct Switch { from: std::collections::HashMap<usize, (Geo, f32, f32)>, worn: std::collections::HashMap<usize, Worn>, strip: Option<Strip>, was: View, at: Instant, begun: bool, pub(super) panes: Option<Rc<Vec<u8>>> }
+pub(super) struct Switch { from: std::collections::HashMap<usize, (Geo, f32, f32)>, worn: std::collections::HashMap<usize, Worn>, strip: Option<Strip>, was: View, at: Instant, begun: bool, pub(super) panes: Option<Rc<Sparse>> }
 /// what a card has besides its picture: how dark its shadow is, its ring, its badges. Without it,
 /// they were gone in one picture as the cards set off
 #[derive(Clone)]
@@ -107,6 +108,8 @@ fn between(a: &Geo, b: &Geo, k: f32) -> Geo {
 pub struct Gal {
     pub view: View,
     pub filter: Filter,
+    /// Wallpaper Engine's button is there, as its tab is
+    pub engine: bool,
     pub hue: Option<usize>,
     /// the search open with what's in it; `typing`: the keys go to it
     pub search: Option<String>,
@@ -115,7 +118,7 @@ pub struct Gal {
     pub desk: bool,
     /// what's shown now (places in the whole list), and what it was worked out from
     pub shown: Rc<Vec<usize>>,
-    made_of: Option<(usize, Filter, Option<usize>, Option<String>, u64, usize)>,
+    made_of: Option<(usize, Filter, Option<usize>, Option<String>, u64, u64)>,
     stamp: u64,
     favs: std::collections::HashSet<usize>,
     /// History's order, as it was when it was picked (a wallpaper put on doesn't jump away)
@@ -138,9 +141,6 @@ pub struct Gal {
     leave: Option<(usize, f32, Instant)>,
     pop: Option<(usize, bool, Instant)>,
     rail: Rail,
-    flip: Option<Flip>,
-    /// out of the way of the wallpaper coming in: since when, back since when, and which time this is
-    aside: Option<(Instant, Option<Instant>, u64)>, asides: u64,
     toast: Option<(String, Instant)>,
     /// the folder being read again (the ring pressed)
     refresh: Option<Instant>,
@@ -178,9 +178,9 @@ pub struct Gal {
 
 impl Gal {
     pub fn new(view: View, desk: bool) -> Gal {
-        Gal { view, filter: Filter::All, hue: None, search: None, typing: false, desk, shown: Rc::new(Vec::new()), made_of: None, stamp: 0, favs: Default::default(), past: Vec::new(),
+        Gal { view, filter: Filter::All, engine: false, hue: None, search: None, typing: false, desk, shown: Rc::new(Vec::new()), made_of: None, stamp: 0, favs: Default::default(), past: Vec::new(),
             at: Tween::at(0.0), skew: Tween::at(0.0), grab: None, film: Tween::at(0.0), films: Default::default(), mc: Motion::default(), mr: Motion::default(), ms: Motion::default(), press: None,
-            reveal: (Instant::now(), 0.0), came: Default::default(), leave: None, pop: None, worn: Default::default(), strip: None, rail: Rail::default(), flip: None, aside: None, asides: 0, toast: None, refresh: None, sprites: Default::default(), switch: None, fresh: None, calm: false, room: usize::MAX / 4, places: Default::default(),
+            reveal: (Instant::now(), 0.0), came: Default::default(), leave: None, pop: None, worn: Default::default(), strip: None, rail: Rail::default(), toast: None, refresh: None, sprites: Default::default(), switch: None, fresh: None, calm: false, room: usize::MAX / 4, places: Default::default(),
             moving: false, again: None, cols: 5, tint: None, veil: None, play_asked: None, desk_asked: None, panes: Vec::new(), look_at: None }
     }
     /// the cards still coming in (the picker's opening is drawn frame by frame then)
@@ -188,7 +188,7 @@ impl Gal {
     /// a ring turns while what's asked for is still being read
     pub fn turning(&self) -> bool { self.refresh.is_some() || (self.hue.is_some() && crate::wallinfo::progress().is_some()) }
     /// the list is another one: what's kept by a place in it is let go
-    pub(super) fn relisted(&mut self) { self.films.clear(); self.came.clear(); self.places.clear(); self.shown = Rc::new(Vec::new()); (self.leave, self.pop, self.flip) = (None, None, None); self.switch = None; self.touch(); }
+    pub(super) fn relisted(&mut self) { self.films.clear(); self.came.clear(); self.places.clear(); self.shown = Rc::new(Vec::new()); (self.leave, self.pop) = (None, None); self.switch = None; self.touch(); }
     pub(super) fn places_now(&self) -> Places { (self.places.clone(), self.worn.clone()) }
     pub(super) fn places_put(&mut self, p: &Places) { self.places.clone_from(&p.0); self.worn.clone_from(&p.1); }
     /// the cards on their way from another view (none: nothing is)
@@ -202,6 +202,10 @@ impl Gal {
         Some(ms)
     }
     pub fn looked(&mut self) { self.look_at = None; }
+    /// this one's small picture in the strip is of an older still
+    pub(super) fn film_gone(&mut self, i: usize) { self.films.remove(&i); }
+    /// how large the card at this place in the list is shown (logical)
+    pub fn card_size(&self, i: usize) -> Option<(f32, f32)> { self.places.get(&i).map(|p| (p.0.w, p.0.h)) }
     /// the favourites or the list changed: what's shown is worked out again
     pub fn touch(&mut self) { self.stamp += 1; }
 }
@@ -222,8 +226,8 @@ fn mix(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
 #[allow(clippy::too_many_arguments)]
 fn pick(list: &[PathBuf], tab: usize, filter: Filter, favs: &std::collections::HashSet<usize>, past: &[String], hue: Option<&std::collections::HashSet<usize>>, search: &str) -> Vec<usize> {
     let q = search.trim().to_lowercase();
-    let mut v: Vec<usize> = (0..list.len()).filter(|&k| match tab { 1 => moving(&list[k]), 2 => favs.contains(&k), _ => !moving(&list[k]) })
-        .filter(|&k| match filter { Filter::All | Filter::History => true, Filter::Favs => favs.contains(&k), Filter::Video => moving(&list[k]) })
+    let mut v: Vec<usize> = (0..list.len()).filter(|&k| match tab { 1 => moving(&list[k]), 2 => favs.contains(&k), 3 => crate::wengine::is_engine(&list[k]), _ => !moving(&list[k]) })
+        .filter(|&k| match filter { Filter::All | Filter::History => true, Filter::Favs => favs.contains(&k), Filter::Video => moving(&list[k]), Filter::Engine => crate::wengine::is_engine(&list[k]) })
         .filter(|k| hue.is_none_or(|h| h.contains(k)))
         .filter(|&k| q.is_empty() || name_of(&list[k], false).to_lowercase().contains(&q)).collect();
     if filter == Filter::History {
@@ -238,7 +242,7 @@ impl State {
     /// what's shown worked out again if anything it depends on changed; the one you're on stays
     /// the one you're on wherever it is now
     pub fn sync(&mut self) -> Rc<Vec<usize>> {
-        let known = if self.gal.hue.is_some() { crate::wallinfo::count() } else { 0 };
+        let known = if self.gal.hue.is_some() { crate::wallinfo::colours() } else { 0 };
         let key = (self.tab, self.gal.filter, self.gal.hue, self.gal.search.clone(), self.gal.stamp, known);
         if self.gal.made_of.as_ref() == Some(&key) { return self.gal.shown.clone(); }
         let same_view = self.gal.made_of.as_ref().is_some_and(|k| (k.0, k.1, k.2, &k.3) == (key.0, key.1, key.2, &key.3));
@@ -316,9 +320,6 @@ impl State {
     }
     /// one put on: its card grows over the picker, and a note says where it went
     pub fn applied(&mut self, i: usize, note: String) {
-        if draw::anim_speed() > 0.0 && !draw::reduced_motion() {
-            if let Some((g, cx, cy)) = self.gal.places.get(&i).copied() { self.gal.flip = Some(Flip { idx: i, from: g, cx, cy, at: Instant::now() }); }
-        }
         self.gal.pop = Some((i, true, Instant::now()));
         self.gal.toast = Some((note, Instant::now()));
     }
@@ -352,6 +353,8 @@ impl State {
         self.tab_k = Tween::at(0.0);
         self.tab_k.go(1.0, draw::ms(if self.gal.switch.is_some() { SWITCH } else { 250.0 }), draw::OUT_CUBIC);
     }
+    /// the tab of what's installed from Wallpaper Engine is there: some is, and it isn't turned off
+    pub fn engine_tab(&self) -> bool { self.list.iter().any(|p| crate::wengine::is_engine(p)) && crate::settings::current()["wallpaper"]["engineTab"].as_bool() != Some(false) }
     /// the live wallpaper that plays in its card: the one pointed at, or the middle one once the
     /// cards are still (not with motion reduced: only when it's pointed at then)
     pub fn play_target(&self) -> Option<usize> {
@@ -491,12 +494,46 @@ fn in_view(kind: View, ch: f32, w: f32) -> f32 {
 // ── the cards' pixels ──
 
 /// a whole kept picture copied onto the canvas
-pub(super) fn copy_all(pm: &mut PixmapMut, from: &[u8]) {
+pub(super) fn copy_all(pm: &mut PixmapMut, from: &Sparse) {
     let (w, h) = (pm.width() as i32, pm.height() as i32);
-    let row = w as usize * 4;
+    if from.w != w as usize || from.rows.len() != h as usize { return; }
     let mut b = Batch::default();
-    b.add(Some(Job { y0: 0, y1: h, wide: w, f: Box::new(move |y, out| out.copy_from_slice(&from[y * row..(y + 1) * row])) }));
+    b.add(Some(Job { y0: 0, y1: h, wide: w, f: Box::new(move |y, out| from.lay(y, out)) }));
     b.draw(pm);
+}
+
+/// a whole screen's picture kept without what's clear in it: of each row, from its first drawn
+/// pixel to its last. (The panes cover a third of the screen at most: kept whole, three of them
+/// were 15 MB each on a 1440p one, and only getting that memory was 20 ms of the picker's first
+/// picture)
+pub(super) struct Sparse { w: usize, rows: Vec<(u32, u32, usize)>, px: Vec<u8> }
+impl Sparse {
+    /// kept, in the room of the one kept before it
+    pub fn of(was: Option<Sparse>, from: &[u8], w: usize) -> Sparse {
+        let (mut rows, mut px) = was.map_or((Vec::new(), Vec::new()), |s| (s.rows, s.px));
+        rows.clear(); px.clear();
+        // (looked at 64 bytes at a time: most of it is clear)
+        const N: usize = 64;
+        let some = |c: &[u8]| c.iter().fold(0u8, |a, b| a | b) != 0;
+        for row in from.chunks_exact((w * 4).max(4)) {
+            let whole = row.len() / N * N;
+            let first = row[..whole].chunks_exact(N).position(some).map(|i| i * N).or_else(|| some(&row[whole..]).then_some(whole));
+            let Some(a) = first else { rows.push((0, 0, px.len())); continue };
+            let b = if some(&row[whole..]) { row.len() } else { row[..whole].chunks_exact(N).rposition(some).map_or(whole, |i| (i + 1) * N) };
+            rows.push(((a / 4) as u32, (b / 4) as u32, px.len()));
+            px.extend_from_slice(&row[a..b]);
+        }
+        Sparse { w, rows, px }
+    }
+    /// the bytes of the picture it's of
+    pub fn len(&self) -> usize { self.w * 4 * self.rows.len() }
+    /// what's drawn of a row: from which pixel, and those
+    fn part(&self, y: usize) -> (usize, &[u8]) { let (a, b, at) = self.rows[y]; (a as usize, &self.px[at..at + (b - a) as usize * 4]) }
+    fn lay(&self, y: usize, out: &mut [u8]) {
+        let (a, px) = self.part(y);
+        let b = a * 4 + px.len();
+        out[..a * 4].fill(0); out[a * 4..b].copy_from_slice(px); out[b..].fill(0);
+    }
 }
 
 /// from a card's own measure (its middle 0, 0) to the canvas
@@ -934,54 +971,82 @@ pub(super) struct Lay {
     pub bar_y: f32, pub row_y: f32, pub row_h: f32, pub labels: bool,
     pub y: f32, pub h: f32,
     pub rail: f32,
-    /// the cards' room and the strip under it
+    /// the rail's own place: as tall as what it says, beside the middle card
+    pub rail_y: f32, pub rail_h: f32,
+    /// the filters and the views in one row
+    pub one: bool,
+    /// all of it in the header's own bar, and how it fits there; how tall the header is
+    pub bar: Option<Pack>, pub head: f32,
+    /// the grid's room, beside the rail, and how tall the cards and the strip under them are
     pub x: f32, pub w: f32, pub stage_h: f32, pub film_h: f32, pub thumb: (f32, f32),
+    /// the cards' own room and the strip's: from side to side, their middle the screen's, so all of
+    /// the picker is round one middle; the ones at the left go behind the rail
+    pub sx: f32, pub sw: f32,
 }
 pub(super) const HEAD: f32 = 54.0;
 const BAR: f32 = 48.0;
 /// between one pane and the next
 const GAP: f32 = 10.0;
-pub(super) fn lay(wl: f32, hl: f32, edge: f32) -> Lay {
+/// what the rail needs to say all it has (a name over two lines, the colours); with screens to pick from
+const RAIL_H: (f32, f32, f32) = (396.0, 430.0, 482.0);
+/// where everything goes on a screen that size. `one`: the filters and the views fit in one row
+/// (one_row); `screens`: how many there are to pick from
+pub(super) fn lay(wl: f32, hl: f32, edge: f32, one: bool, bar: Option<Pack>, screens: usize) -> Lay {
     let small = hl < 560.0;
+    let (one, bar) = ((one || bar.is_some()) && !small, bar.filter(|_| !small));
+    let head = if bar.is_some() { 58.0 } else { HEAD };
     let (row_h, labels) = if small { (38.0, false) } else { (58.0, true) };
     let top = if small { 6.0 } else { edge };
     let gap = if small { 4.0 } else { GAP };
-    let bar_y = top + HEAD + gap;
-    let row_y = bar_y + BAR + gap;
+    let bar_y = if bar.is_some() { top } else { top + HEAD + gap };
+    let row_y = if one { bar_y } else { bar_y + BAR + gap };
     let y = row_y + row_h + gap;
     let h = hl - if small { 6.0 } else { edge } - y;
     let rail = if wl >= 1180.0 { 268.0 } else if wl >= 900.0 { 228.0 } else { 200.0 };
     let x = edge + rail + 12.0;
     // (the strip's pane: what the keys do in a line above it, where there's room for one)
     let (film_h, thumb) = if h < 330.0 { (54.0, (64.0, 36.0)) } else { (94.0, (96.0, 54.0)) };
-    Lay { edge, hx: edge + 16.0, top, bar_y, row_y, row_h, labels, y, h, rail, x, w: wl - edge - x, stage_h: h - film_h, film_h, thumb }
+    let (w, stage_h) = (wl - edge - x, h - film_h);
+    // (on a small screen the rail takes the whole height, the cards and the strip beside it: the
+    // middle card would be behind it)
+    let need = (if screens < 2 { RAIL_H.0 } else if screens < 3 { RAIL_H.1 } else { RAIL_H.2 }) + 2.0 * (edge - 12.0).clamp(0.0, 8.0);
+    let round = wl >= 900.0 && stage_h - GAP >= 380.0;
+    let (rail_y, rail_h) = if round { let h = need.min(stage_h - GAP); ((y + (stage_h - h) / 2.0).round(), h) } else { (y, h) };
+    let (sx, sw) = if round { (edge, wl - 2.0 * edge) } else { (x, w) };
+    Lay { edge, hx: edge + 16.0, top, bar_y, row_y, row_h, labels, y, h, rail, rail_y, rail_h, one, bar, head, x, w, stage_h, film_h, thumb, sx, sw }
 }
 
 /// a shop's room (Wallhaven, the Workshop): all of it under the header
-pub(super) fn shop(l: &Lay, wl: f32, hl: f32) -> [f32; 4] { let y = l.top + HEAD + GAP; [l.edge, y, wl - 2.0 * l.edge, hl - l.edge.min(l.top) - y] }
+pub(super) fn shop(l: &Lay, wl: f32, hl: f32) -> [f32; 4] { let y = l.top + l.head + GAP; [l.edge, y, wl - 2.0 * l.edge, hl - l.edge.min(l.top) - y] }
 
 /// what lies on a pane, the picker being clear round it: the header, the filters, the row under
 /// them (what's at its left end, and the views), the rail, the strip
 pub(super) fn panes(p: &mut Painter, st: &mut State, l: &Lay, wl: f32, s: f32) -> Vec<[f32; 4]> {
-    let mut v = vec![[l.edge, l.top, wl - 2.0 * l.edge, HEAD]];
+    let mut v = vec![[l.edge, l.top, wl - 2.0 * l.edge, l.head]];
     if st.online { v.push(shop(l, wl, l.y + l.h + l.top)); st.gal.panes = v.clone(); return v; }
     let (fx, fw) = filters_at(p, st, l, wl, s);
-    v.push([fx, l.bar_y, fw, BAR]);
     let r = row(p, st, l, wl, s);
-    v.push([r.x0 - 16.0, l.row_y, r.end - r.x0 + 32.0, l.row_h]);
-    v.push([l.edge, l.y, l.rail, l.h]);
+    if l.bar.is_some() {} else if l.one { v.push([fx, l.bar_y, r.end + 14.0 - fx, l.row_h]); }
+    else { v.push([fx, l.bar_y, fw, BAR]); v.push([r.x0 - 16.0, l.row_y, r.end - r.x0 + 32.0, l.row_h]); }
+    // (with nothing to show there's no wallpaper for it to be about: it was an empty box)
+    if !st.gal.shown.is_empty() { v.push([l.edge, l.rail_y, l.rail, l.rail_h]); }
     // (nothing to show: the words about it stand on one)
-    if st.gal.shown.is_empty() { let (w, h) = ((l.w - 24.0).min(520.0), (l.h - 12.0).min(250.0)); v.push([l.x + (l.w - w) / 2.0, l.y + l.h / 2.0 - h / 2.0 - 10.0, w, h]); }
-    else if st.staged() { v.push([l.x, l.y + l.stage_h, l.w, l.film_h]); }
+    if st.gal.shown.is_empty() { let (x, sw) = empty_room(l, st.staged()); let (w, h) = ((sw - 24.0).min(520.0), (l.h - 12.0).min(250.0)); v.push([x + (sw - w) / 2.0, l.y + l.h / 2.0 - h / 2.0 - 10.0, w, h]); }
+    else if st.staged() { v.push([l.sx, l.y + l.stage_h, l.sw, l.film_h]); }
     v.retain(|b| b[2] > 20.0 && b[3] > 10.0);
     st.gal.panes = v.clone();
     // (what's behind the strip's pane is blurred from half way in, till half way out: the pane
     // hardly shows by then)
     if let Some(w) = st.gal.switch.as_ref().filter(|w| (w.was == View::Grid) != (st.gal.view == View::Grid)) {
-        let strip = [l.x, l.y + l.stage_h, l.w, l.film_h];
+        let strip = [l.sx, l.y + l.stage_h, l.sw, l.film_h];
         if w.k() < 0.5 { if st.staged() { st.gal.panes.retain(|b| *b != strip); } else { st.gal.panes.push(strip); } }
     }
     v
+}
+
+/// where it says that there's nothing to show: in the middle, clear of the rail
+fn empty_room(l: &Lay, staged: bool) -> (f32, f32) {
+    if staged && l.sx < l.x { let w = 2.0 * (l.sx + l.sw / 2.0 - l.x); (l.x, w) } else { (l.x, l.w) }
 }
 
 type Hits = Vec<(f32, f32, f32, f32, Hit)>;
@@ -1040,8 +1105,9 @@ fn hid(kind: &str, h: Hit) -> u64 { mid(&format!("{kind}{h:?}"), 0) }
 #[allow(clippy::too_many_arguments)]
 pub(super) fn header(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, l: &Lay, wl: f32, s: f32, hits: &mut Hits) {
     let (hov, press) = (st.hover, st.gal.press);
+    let engine = st.engine_tab();
     let mo = &mut st.gal.mc;
-    let my = l.top + HEAD / 2.0;
+    let my = l.top + l.head / 2.0;
     // (from the right: close, dark or light)
     let hot = |mo: &mut Motion, h: Hit| mo.to(hid("h", h), (hov == Some(h)) as u8 as f32, 160.0, EFFECT);
     let down = |mo: &mut Motion, h: Hit| 1.0 - 0.02 * mo.to(hid("p", h), (press == Some(h)) as u8 as f32, 120.0, EFFECT);
@@ -1059,30 +1125,35 @@ pub(super) fn header(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut St
     words(p, pm, label, rx + bw / 2.0, my, bw, 11.0, 0, t.text, s);
     hits.push((rx, my - 16.0, bw, 32.0, mode));
     // the tabs, the two shops after them
-    let tabs = [("Pictures", Hit::Tab(0)), ("Live", Hit::Tab(1)), ("Favourites", Hit::Tab(2)), ("Wallhaven", Hit::Wallhaven), ("Workshop", Hit::Workshop)];
-    let on = if st.online { if st.ws { 4 } else { 3 } } else { st.tab };
+    let mut tabs = vec![("Wallpapers", Hit::Tab(0)), ("Live", Hit::Tab(1)), ("Favourites", Hit::Tab(2)), ("Wallhaven", Hit::Wallhaven), ("Workshop", Hit::Workshop)];
+    // (what Steam has downloaded of Wallpaper Engine's, alone; its switch is in Settings → Wallpaper)
+    if engine { tabs.insert(3, ("Wallpaper Engine", Hit::Tab(3))); }
+    let on = if st.online { tabs.len() - if st.ws { 1 } else { 2 } } else { st.tab.min(tabs.len() - 1) };
+    let gaps = (tabs.len() - 1) as f32;
     let ws: Vec<f32> = tabs.iter().map(|x| p.width_k(x.0, 12.0 * s, 5) / s).collect();
     let aims = if st.online && cx.screens.len() > 1 { screens_of(cx) } else { Vec::new() };
     let aims_w = if aims.is_empty() { 0.0 } else { let m = p.mono_k().0; aims.iter().map(|a| p.width_k(&a.0, 10.5 * s, m) / s + 18.0).sum::<f32>() + 20.0 };
     let title = p.width_k("Wallpaper", 15.0 * s, 5) / s;
     let room = rx - 14.0 - l.hx - aims_w;
     let (mut gap, line) = (18.0f32, ws.iter().sum::<f32>());
-    let named = title + 18.0 + line + gap * 4.0 <= room;
+    let named = l.bar.map_or(title + 18.0 + line + gap * gaps <= room, |b| b.title);
     let mut x = l.hx;
     if named { p.text_k(pm, "Wallpaper", x * s, my * s, 15.0 * s, t.text, 5); x += title + 18.0; }
-    else if line + gap * 4.0 > room { gap = ((room - line) / 4.0).max(6.0); }
+    else if line + gap * gaps > room { gap = ((room - line) / gaps).max(6.0); }
     let x0 = x;
     let mut under = (0.0, 0.0);
     for (i, (name, hit)) in tabs.iter().enumerate() {
         let k = hot(mo, *hit).max(if i == on { 1.0 } else { 0.0 });
         p.text_k(pm, name, x * s, my * s, 12.0 * s, draw::lerp(t.sub, t.text, k), if i == on { 5 } else { 0 });
         if i == on { under = (x - x0 - 1.0, ws[i] + 2.0); }
-        hits.push((x - gap / 2.0, l.top, ws[i] + gap, HEAD, *hit));
+        hits.push((x - gap / 2.0, l.top, ws[i] + gap, l.head, *hit));
         x += ws[i] + gap;
     }
     let (ux, uw) = (mo.to(mid("line", 0), under.0, 320.0, QUINT), mo.to(mid("line", 1), under.1, 320.0, QUINT));
     Painter::pill_plain(pm, (x0 + ux) * s, (my + 13.0) * s, uw * s, 2.0 * s, s, t.accent);
     // (in the shops the rail isn't there: where it goes on is picked here)
+    // (a thin line between the tabs and the filters, and before dark or light: one bar, three parts)
+    if let Some(b) = l.bar.filter(|_| !st.online) { for x in [b.x - 12.0, b.end + 13.0] { Painter::pill_plain(pm, x * s, (my - 12.0) * s, s.max(1.0), 24.0 * s, 0.0, fade(t.text, 0.12)); } }
     if !aims.is_empty() { choice(p, pm, t, mo, "aimh", (x + 10.0).min(rx - 14.0 - aims_w + 20.0), my - 14.0, 28.0, &aims, aim_at(cx), hov, 1.0, s, hits); }
 }
 
@@ -1090,9 +1161,51 @@ pub(super) fn header(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut St
 fn screens_of(cx: &Ctx) -> Vec<(String, Hit)> { let mut v: Vec<(String, Hit)> = cx.screens.iter().enumerate().map(|(i, n)| (n.clone(), Hit::Aim(i + 1))).collect(); v.push((crate::i18n::tr("All").to_string(), Hit::Aim(0))); v }
 fn aim_at(cx: &Ctx) -> usize { if cx.aim == 0 { cx.screens.len() } else { cx.aim - 1 } }
 
+/// how everything fits in the header's bar: the name in front of the tabs, how tight the filters are,
+/// the words on the desktop preview's and the live tab's buttons, how many there are, how wide the
+/// views' buttons are; where the filters begin and where the views end
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Pack { title: bool, fit: usize, desk: bool, live: bool, count: bool, tw: f32, x: f32, end: f32 }
+/// what gives way as there's less room, the least missed first: the names of the live tab's buttons,
+/// the filters' room, the name, the preview's words, how many there are, the filters' words, wide views
+const PACKS: [(bool, usize, bool, bool, bool, f32); 9] = [(true, 0, true, true, true, 64.0), (true, 0, true, false, true, 64.0), (true, 1, true, false, true, 64.0), (false, 1, true, false, true, 64.0),
+    (false, 1, false, false, true, 64.0), (false, 1, false, false, false, 64.0), (false, 2, false, false, true, 64.0), (false, 2, false, false, false, 64.0), (false, 2, false, false, false, 48.0)];
+/// the header, the filters and the views all in one bar, where there's room for them (the live tab's
+/// buttons counted in on any tab, so nothing moves from one to the next); None: not on this screen
+pub(super) fn packed(p: &mut Painter, st: &State, wl: f32, edge: f32, s: f32) -> Option<Pack> {
+    let hx = edge + 16.0;
+    let mut tabs = vec!["Wallpapers", "Live", "Favourites", "Wallhaven", "Workshop"];
+    if st.engine_tab() { tabs.push("Wallpaper Engine"); }
+    let line = tabs.iter().map(|x| p.width_k(x, 12.0 * s, 5) / s).sum::<f32>() + 18.0 * (tabs.len() - 1) as f32;
+    let title = p.width_k("Wallpaper", 15.0 * s, 5) / s + 18.0;
+    let mode = (p.width_k("Light", 11.0 * s, 0)).max(p.width_k("Dark", 11.0 * s, 0)) / s + 26.0;
+    let end = wl - hx - 32.0 - 14.0 - mode - 26.0;
+    let names = filter_names(p, st.gal.engine, s);
+    for (named, fit, desk, live, count, tw) in PACKS {
+        let x = hx + if named { title } else { 0.0 } + line + 24.0;
+        let r = row_parts(p, st.gal.shown.len(), st.list.len(), tw, s);
+        let rest = if count { r.cw } else { 0.0 } + if desk { r.dw } else { small_w(p, "", s) } + 16.0 + 3.0 * tw + 16.0 + 8.0 + live_w(p, live, s);
+        if x + filters_w(&names, &FITS[fit]) - 20.0 + APART + rest <= end { return Some(Pack { title: named, fit, desk, live, count, tw, x, end }); }
+    }
+    None
+}
 /// how the filters' row stands now: how tight it is, how far open its search and its ring are, where
 /// it begins
-struct FilterRow { names: Vec<f32>, fit: (f32, f32, f32, bool), open: bool, again: bool, hide: bool, sw: f32, pw: f32, sg: f32, pg: f32, x0: f32, reading: Option<(usize, usize)> }
+struct FilterRow { names: Vec<f32>, fit: (f32, f32, f32, bool), open: bool, again: bool, hide: bool, sw: f32, pw: f32, sg: f32, pg: f32, x0: f32, base: f32, reading: Option<(usize, usize)> }
+/// between the filters and what's after them in the one row
+const APART: f32 = 14.0;
+/// how the filters may stand: roomy, tighter, their words as icons
+const FITS: [(f32, f32, f32, bool); 3] = [(30.0, 34.0, 8.0, false), (22.0, 26.0, 6.0, false), (22.0, 24.0, 5.0, true)];
+fn filters_w(names: &[f32], f: &(f32, f32, f32, bool)) -> f32 { 20.0 + names.iter().map(|w| if f.3 { 34.0 } else { w + f.0 } + f.2).sum::<f32>() + 8.0 * (f.1 + f.2) + 34.0 + f.2 + 34.0 }
+fn filter_names(p: &mut Painter, engine: bool, s: f32) -> Vec<f32> { filters_of(engine).iter().map(|f| p.width_k(f.1, 11.0 * s, 0) / s).collect() }
+/// the filters and the views fit in one row, on any tab: with the live tab's buttons at its end,
+/// and nothing before them moved for those
+pub(super) fn one_row(p: &mut Painter, st: &State, wl: f32, edge: f32, s: f32) -> bool {
+    let names = filter_names(p, st.gal.engine, s);
+    let rest = row_parts(p, st.gal.shown.len(), st.list.len(), 64.0, s).all + 14.0;
+    let bare = live_w(p, false, s) + 16.0;
+    FITS[..2].iter().any(|f| { let w = filters_w(&names, f) + APART + rest; (wl + w) / 2.0 + bare <= wl - edge })
+}
 /// (its place on the picker, for its pane: x and width)
 fn filters_at(p: &mut Painter, st: &mut State, l: &Lay, wl: f32, s: f32) -> (f32, f32) {
     let f = filter_row(p, st, l, wl, s);
@@ -1101,7 +1214,14 @@ fn filters_at(p: &mut Painter, st: &mut State, l: &Lay, wl: f32, s: f32) -> (f32
     (f.x0, 20.0 + names + colours + 34.0 + f.fit.2 + 34.0 + f.sg + f.pg)
 }
 fn filter_row(p: &mut Painter, st: &mut State, l: &Lay, wl: f32, s: f32) -> FilterRow {
-    let room = wl - 2.0 * l.edge;
+    let names = filter_names(p, st.gal.engine, s);
+    // (what's after them in the one row: always there, and the live tab's buttons)
+    let after = if l.one { APART + row_parts(p, st.gal.shown.len(), st.list.len(), 64.0, s).all + 14.0 } else { 0.0 };
+    let live = if l.one && st.tab == 1 { live_w(p, false, s) + 16.0 } else { 0.0 };
+    // (in the header's bar: from the tabs to what's at its right end now)
+    let bar = l.bar.map(|b| (b, row_in(p, st, &b, s).x0));
+    let bare = if l.one { live_w(p, false, s) + 16.0 } else { 0.0 };
+    let room = match bar { Some((b, to)) => to - APART - b.x + 20.0, None => wl - 2.0 * l.edge - after - live };
     let g = &mut st.gal;
     let mo = &mut g.mc;
     let reading = crate::wallinfo::progress();
@@ -1110,35 +1230,33 @@ fn filter_row(p: &mut Painter, st: &mut State, l: &Lay, wl: f32, s: f32) -> Filt
     let open = again || (g.refresh.is_some() && reading.is_some()) || (g.hue.is_some() && reading.is_some());
     let sw = mo.to(mid("search", 0), g.search.is_some() as u8 as f32, 320.0, QUINT);
     let pw = mo.to(mid("read", 0), open as u8 as f32, 280.0, QUINT);
-    // how it fits: roomy, tighter, the words of the filters as icons
-    let names: Vec<f32> = FILTERS.iter().map(|f| p.width_k(f.1, 11.0 * s, 0) / s).collect();
-    let mut fit = (30.0f32, 34.0f32, 8.0f32, false);
-    let rest = |f: &(f32, f32, f32, bool)| 20.0 + names.iter().map(|w| if f.3 { 34.0 } else { w + f.0 } + f.2).sum::<f32>() + 8.0 * (f.1 + f.2) + 34.0 + f.2 + 34.0;
-    for f in [(30.0, 34.0, 8.0, false), (22.0, 26.0, 6.0, false), (22.0, 24.0, 5.0, true)] { fit = f; if rest(&f) <= room { break; } }
-    let base = rest(&fit);
+    // how it fits: roomy, tighter, the words of the filters as icons (the same on every tab)
+    let mut fit = FITS[bar.map_or(0, |b| b.0.fit)];
+    if bar.is_none() { for f in FITS { fit = f; let w = filters_w(&names, &f); if if l.one { (wl + w + after) / 2.0 + bare <= wl - l.edge } else { w <= room } { break; } } }
+    let base = filters_w(&names, &fit);
     // (too narrow for the search and the colours both: the colours make way)
-    let hide = base + 266.0 > room + 60.0;
+    let hide = base + if bar.is_some() { 140.0 } else { 266.0 } > room + if bar.is_some() { 0.0 } else { 60.0 };
     let colours = 8.0 * (fit.1 + fit.2) * if hide { 1.0 - sw } else { 1.0 };
     let free = room - (base - 8.0 * (fit.1 + fit.2) + colours);
     let (sg, pg) = (sw * 266.0f32.min(free.max(90.0)), pw * 194.0f32.min((free - sw * 266.0).max(0.0)));
     let w = base - 8.0 * (fit.1 + fit.2) + colours + sg + pg;
     // (what opens grows to the right, so what's under the pointer stays there, while there's room)
-    let x0 = ((wl - base) / 2.0).min(wl - l.edge - w).max(l.edge);
-    FilterRow { names, fit, open, again, hide, sw, pw, sg, pg, x0, reading }
+    let x0 = if let Some((b, _)) = bar { b.x - 10.0 } else { ((wl - base - after) / 2.0).min(wl - l.edge - w - after - live).max(l.edge) };
+    FilterRow { names, fit, open, again, hide, sw, pw, sg, pg, x0, base, reading }
 }
 
 /// the filters: all, favourites, history, video, the colours, the search, and how the reading goes
 #[allow(clippy::too_many_arguments)]
 pub(super) fn filters(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, l: &Lay, wl: f32, s: f32, hits: &mut Hits) {
     let (hov, press, tab) = (st.hover, st.gal.press, st.tab);
-    let FilterRow { names, fit, open, again, hide, sw, pw, sg, pg, x0, reading } = filter_row(p, st, l, wl, s);
+    let FilterRow { names, fit, open, again, hide, sw, pw, sg, pg, x0, reading, .. } = filter_row(p, st, l, wl, s);
     let g = &mut st.gal;
     if g.refresh.is_some() && !again && reading.is_none() { g.refresh = None; }
     let mo = &mut g.mc;
-    let my = l.bar_y + BAR / 2.0;
+    let my = l.bar_y + if l.one { l.row_h } else { BAR } / 2.0;
     let mut x = x0 + 10.0;
-    let lit = if g.filter == Filter::All && tab == 1 { Filter::Video } else { g.filter };
-    for (i, (f, name, icon)) in FILTERS.iter().enumerate() {
+    let lit = match (g.filter, tab) { (Filter::All, 1) => Filter::Video, (Filter::All, 3) => Filter::Engine, (f, _) => f };
+    for (i, (f, name, icon)) in filters_of(g.engine).iter().enumerate() {
         let hit = Hit::Filter(*f);
         let w = if fit.3 { 34.0 } else { names[i] + fit.0 };
         let on = mo.to(mid("fo", i), (lit == *f) as u8 as f32, 200.0, EFFECT);
@@ -1242,17 +1360,53 @@ const DESK: &str = "Preview on the desktop";
 /// screen, a long way from the filters and from each other). Where each part begins, and which
 /// buttons have room for their names
 struct Row { count: String, x0: f32, live: f32, desk: f32, left: f32, end: f32, named: bool, desk_named: bool }
-fn row(p: &mut Painter, st: &State, l: &Lay, wl: f32, s: f32) -> Row { row_of(p, st.gal.shown.len(), st.list.len(), st.tab == 1, l, wl, s) }
+/// that row in the header's bar, from its right end: the views, the preview, how many, and the live
+/// tab's own before them. The views and the preview stay where they are on every tab
+fn row_in(p: &mut Painter, st: &State, b: &Pack, s: f32) -> Row {
+    let Parts { count, cw, dw, .. } = row_parts(p, st.gal.shown.len(), st.list.len(), b.tw, s);
+    let left = b.end - 3.0 * b.tw - 16.0;
+    let desk = left - 16.0 - if b.desk { dw } else { small_w(p, "", s) };
+    let at = desk - if b.count { cw } else { 0.0 };
+    let live = at - if b.count { 16.0 } else { 8.0 } - live_w(p, b.live, s);
+    Row { count: if b.count { count } else { String::new() }, x0: if st.tab == 1 { live } else { at }, live, desk, left, end: b.end, named: b.live, desk_named: b.desk }
+}
+/// the count's room, the preview's button, and all of them with the views
+struct Parts { count: String, cw: f32, dw: f32, all: f32 }
+fn say_count(n: usize) -> String { if n == 1 { crate::i18n::tr("1 wallpaper").to_string() } else { crate::i18n::trf("{} wallpapers", &[&n]) } }
+fn row_parts(p: &mut Painter, n: usize, most: usize, tw: f32, s: f32) -> Parts {
+    let count = say_count(n);
+    // (room for the most there can be: a filter with fewer moves nothing)
+    let cw = (p.width_k(&count, 10.0 * s, 0) / s).max(p.width_k(&say_count(most.max(n)), 10.0 * s, 0) / s) + 16.0;
+    let dw = small_w(p, DESK, s);
+    Parts { count, cw, dw, all: cw + dw + 16.0 + 3.0 * tw + 16.0 }
+}
+/// the live tab's buttons, with their names or only their icons
+fn live_w(p: &mut Painter, named: bool, s: f32) -> f32 { LIVE_B.iter().map(|b| small_w(p, if named { b.1 } else { "" }, s) + 8.0).sum::<f32>() + small_w(p, "", s) }
+fn row(p: &mut Painter, st: &mut State, l: &Lay, wl: f32, s: f32) -> Row {
+    if let Some(b) = &l.bar { return row_in(p, st, b, s); }
+    let live = st.tab == 1;
+    if !l.one { return row_of(p, st.gal.shown.len(), st.list.len(), live, l, wl, s); }
+    // (after the filters: how many, the preview, the views, then the live tab's own, so nothing
+    // else moves as that tab comes and goes)
+    let f = filter_row(p, st, l, wl, s);
+    let (x, _) = filters_at(p, st, l, wl, s);
+    let wide = filters_at(p, st, l, wl, s).1;
+    let Parts { count, cw, dw, all } = row_parts(p, st.gal.shown.len(), st.list.len(), 64.0, s);
+    let x0 = x + wide - 10.0 + APART;
+    let (desk, left) = (x0 + cw, x0 + cw + dw + 16.0);
+    let views = x0 + all;
+    // (their names where there's room for them while nothing up there is open: they stay as they are then)
+    let rest = (wl + f.base + APART + all + 14.0) / 2.0;
+    let named = rest + 16.0 + live_w(p, true, s) <= wl - l.edge && x + wide + APART + all + 30.0 + live_w(p, true, s) <= wl - l.edge;
+    let end = if live { views + 16.0 + live_w(p, named, s) } else { views };
+    Row { count, x0, live: views + 16.0, desk, left, end, named, desk_named: true }
+}
 fn row_of(p: &mut Painter, n: usize, most: usize, live: bool, l: &Lay, wl: f32, s: f32) -> Row {
     let tw = if l.labels { 64.0 } else { 48.0 };
-    let say = |n: usize| if n == 1 { crate::i18n::tr("1 wallpaper").to_string() } else { crate::i18n::trf("{} wallpapers", &[&n]) };
-    let count = say(n);
-    // (room for the most there can be: a filter with fewer moves nothing)
-    let cw = (p.width_k(&count, 10.0 * s, 0) / s).max(p.width_k(&say(most.max(n)), 10.0 * s, 0) / s) + 16.0;
+    let Parts { count, cw, dw, .. } = row_parts(p, n, most, tw, s);
     let views = 3.0 * tw + 16.0;
-    let (dw, small) = (small_w(p, DESK, s), small_w(p, "", s));
-    let full: f32 = LIVE_B.iter().map(|b| small_w(p, b.1, s) + 8.0).sum::<f32>() + small;
-    let bare = LIVE_B.len() as f32 * (small + 8.0) + small;
+    let small = small_w(p, "", s);
+    let (full, bare) = (live_w(p, true, s), live_w(p, false, s));
     // (what's wide gives way as there's less room: the names of the live tab's buttons, then the preview's)
     let room = wl - 2.0 * l.hx;
     let all = |lw: f32, dw: f32| cw + if live { lw + 8.0 } else { 0.0 } + dw + 16.0 + views;
@@ -1268,7 +1422,7 @@ fn row_of(p: &mut Painter, n: usize, most: usize, live: bool, l: &Lay, wl: f32, 
 }
 
 /// the live tab's gear: its middle
-pub(super) fn gear_x(p: &mut Painter, st: &State, l: &Lay, wl: f32, s: f32) -> f32 { let r = row(p, st, l, wl, s); r.desk - 8.0 - small_w(p, "", s) / 2.0 }
+pub(super) fn gear_x(p: &mut Painter, st: &mut State, l: &Lay, wl: f32, s: f32) -> f32 { let r = row(p, st, l, wl, s); r.live + live_w(p, r.named, s) - small_w(p, "", s) / 2.0 }
 
 /// under the filters: how many there are, the live tab's buttons, the desktop preview, the three views
 #[allow(clippy::too_many_arguments)]
@@ -1278,9 +1432,9 @@ pub(super) fn views(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
     let (live, side) = (st.tab == 1, st.side_on(1));
     let g = &mut st.gal;
     let mo = &mut g.mc;
-    let (tw, th) = if l.labels { (64.0, 36.0) } else { (48.0, 28.0) };
+    let (tw, th) = if !l.labels { (48.0, 28.0) } else { (l.bar.map_or(64.0, |b| b.tw), 36.0) };
     let ty = l.row_y + if l.labels { 5.0 } else { 5.0 };
-    let my = ty + th / 2.0;
+    let my = if l.one { l.row_y + l.row_h / 2.0 } else { ty + th / 2.0 };
     let mut x = r.left;
     let left = x;
     let at = mo.to(mid("vs", 0), match g.view { View::Classic => 0.0, View::Gallery => 1.0, View::Grid => 2.0 }, SWITCH * 0.8, GLIDE);
@@ -1306,7 +1460,9 @@ pub(super) fn views(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
     }
     Painter::outlined_plain(pm, (left + at * (tw + 8.0)) * s, ty * s, tw * s, th * s, 12.0 * s, fade(t.accent, 0.08), 2.0 * s, t.accent);
     // (from the left: how many, then the live tab's own)
-    p.text_k(pm, &r.count, r.x0 * s, my * s, 10.0 * s, t.sub, 0);
+    // (in the header's bar it stands before the preview, the live tab's own to its left)
+    let at = if l.bar.is_some() { r.desk - p.width_k(&r.count, 10.0 * s, 0) / s - 14.0 } else { r.x0 };
+    p.text_k(pm, &r.count, at * s, my * s, 10.0 * s, t.sub, 0);
     let mut x = r.live;
     let named = r.named;
     if live {
@@ -1367,7 +1523,7 @@ pub(super) fn rail_key(st: &State, cx: &Ctx) -> String {
 /// the rail: the wallpaper in the middle, what's known of it, where it goes and the buttons
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rail(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, l: &Lay, s: f32, hits: &mut Hits) {
-    let (x0, y0, w, h) = (l.edge, l.y, l.rail, l.h);
+    let (x0, y0, w, h) = (l.edge, l.rail_y, l.rail, l.rail_h);
     let focus = st.focus();
     // whose words these are: they fade out, and the next ones come in one after another. Passed by
     // quickly (an arrow held), they're simply the next one's
@@ -1455,12 +1611,17 @@ pub(super) fn rail(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Stat
     for n in two_lines(p, &name_of(&path, true), 15.0 * s, 5, iw * s) { crate::i18n::as_it_is(|| p.text_k(pm, &n, x * s, (y + d) * s, 15.0 * s, fade(t.text, a), 5)); y += 19.0; }
     let (a, d) = next();
     let live = moving(&path);
-    let kind = if !live { "Picture" } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif")) { "GIF" } else { "Video" };
+    let scene = crate::wengine::scene_kind(&path);
+    let kind = if let Some(k) = scene { k } else if !live { "Picture" } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif")) { "GIF" } else { "Video" };
     let mut meta = crate::i18n::tr(kind).to_string();
-    if let Some(i) = info { if i.w > 0 { meta += &format!(" · {}×{}", i.w, i.h); } if i.bytes > 0 { meta += &format!(" · {}", crate::wallinfo::weight(i.bytes)); } }
+    let mut need = None;
+    if scene.is_some() { if crate::wengine::player().is_none() { need = Some(crate::i18n::tr("needs linux-wallpaperengine to move")); } }
+    else if let Some(i) = info { if i.w > 0 { meta += &format!(" · {}×{}", i.w, i.h); } if i.bytes > 0 { meta += &format!(" · {}", crate::wallinfo::weight(i.bytes)); } }
     let meta = p.fit(&meta, 11.0 * s, 0, iw * s);
     p.text_k(pm, &meta, x * s, (y + d + 1.0) * s, 11.0 * s, fade(t.sub, a), 0);
     y += 14.0;
+    // (over two lines: cut off, it said that something is needed and not what)
+    if let Some(n) = need { for l in two_lines(p, &n, 11.0 * s, 0, iw * s) { p.text_k(pm, &l, x * s, (y + d + 1.0) * s, 11.0 * s, fade(t.accent, a), 0); y += 14.0; } }
     let rule = |pm: &mut PixmapMut, y: f32| Painter::pill_plain(pm, x * s, (y * s).round(), iw * s, s.max(1.0).round(), 0.0, fade(t.text, 0.09));
     // (where it goes is always there; the rest by what matters most while there's room)
     let aims = if many { screens_of(cx) } else { Vec::new() };
@@ -1485,7 +1646,7 @@ pub(super) fn rail(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Stat
     if room >= head + aim_h {
         y += 8.0; rule(pm, y); y += 13.0;
         let (a, _) = next();
-        p.text_k(pm, &crate::i18n::tr("Details").to_uppercase(), x * s, y * s, 9.5 * s, fade(t.sub, a), 5);
+        p.text_k(pm, &crate::i18n::tr("Details").caps(), x * s, y * s, 9.5 * s, fade(t.sub, a), 5);
         y += 19.0;
     } else { y += 14.0; }
     let v = crate::settings::current();
@@ -1580,7 +1741,7 @@ pub(super) fn rail(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Stat
     if palette {
         y -= 3.0; rule(pm, y); y += 13.0;
         let (a, _) = next();
-        p.text_k(pm, &crate::i18n::tr("Palette").to_uppercase(), x * s, y * s, 9.5 * s, fade(t.sub, a), 5);
+        p.text_k(pm, &crate::i18n::tr("Palette").caps(), x * s, y * s, 9.5 * s, fade(t.sub, a), 5);
         y += 19.0;
         let cell = iw / 4.0;
         for i in 0..4 {
@@ -1594,6 +1755,39 @@ pub(super) fn rail(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Stat
                     p.text_k(pm, &q, cx * s, (cy + 15.0) * s, px * s, fade(t.text, a * 0.85), mono);
                 }
                 None => Painter::pill_plain(pm, cx * s, (cy - 7.0) * s, 14.0 * s, 14.0 * s, 7.0 * s, fade(t.text, 0.08 * a)),
+            }
+        }
+    }
+}
+
+/// the rail with the cards behind it: taken off the canvas before they're drawn and laid back over
+/// them, nothing of them under it (what's behind the picker is, blurred, as under every pane)
+#[derive(Default)]
+pub(super) struct Over { at: [usize; 4], px: Vec<u8>, shape: Vec<u8>, of: String }
+impl Over {
+    pub(super) fn lift(&mut self, pm: &mut PixmapMut, at: [usize; 4], look: &str, pane: impl FnOnce(&mut PixmapMut)) {
+        let (w, h) = (at[2] - at[0], at[3] - at[1]);
+        let key = format!("{look}{at:?}");
+        if self.of != key {
+            // (how much of each pixel the pane covers: its corners as this style cuts them)
+            let Some(mut m) = Pixmap::new(w.max(1) as u32, h.max(1) as u32) else { return };
+            pane(&mut m.as_mut());
+            self.shape = m.data().chunks_exact(4).map(|p| p[3]).collect();
+            self.of = key;
+        }
+        self.at = at;
+        self.px.clear();
+        let row = pm.width() as usize * 4;
+        for y in at[1]..at[3] { let r = &mut pm.data_mut()[y * row + at[0] * 4..y * row + at[2] * 4]; self.px.extend_from_slice(r); r.fill(0); }
+    }
+    pub(super) fn lay(&self, pm: &mut PixmapMut) {
+        let (row, w) = (pm.width() as usize * 4, self.at[2] - self.at[0]);
+        if w == 0 || self.shape.len() * 4 != self.px.len() { return; }
+        for (i, y) in (self.at[1]..self.at[3]).enumerate() {
+            let out = &mut pm.data_mut()[y * row + self.at[0] * 4..y * row + self.at[2] * 4];
+            for ((o, p), c) in out.chunks_exact_mut(4).zip(self.px[i * w * 4..].chunks_exact(4)).zip(&self.shape[i * w..]) {
+                if *c == 255 || o[3] == 0 { o.copy_from_slice(p); }
+                else { let k = 255 - *c as u32; for j in 0..4 { o[j] = (p[j] as u32 + (o[j] as u32 * k + 127) / 255).min(255) as u8; } }
             }
         }
     }
@@ -1649,20 +1843,20 @@ fn fade_ends(pm: &mut PixmapMut, clip: [i32; 4], d: f32) {
 }
 
 /// something over the picker is coming or going: a card growing out over it, or a note
-pub(super) fn noted(st: &State) -> bool { st.gal.switch.is_some() || st.gal.flip.is_some() || st.gal.toast.is_some() }
+pub(super) fn noted(st: &State) -> bool { st.gal.switch.is_some() || st.gal.toast.is_some() }
 /// where the cards and the strip are drawn (canvas px: x, y, w, h), their shadows with them
 pub(super) fn moving_parts(l: &Lay, st: &State, s: f32) -> [[i32; 4]; 2] {
-    let (mid, half) = (l.y + l.stage_h / 2.0, card_h(st.gal.view, l.w, l.stage_h) * 0.54 + 80.0);
+    let (mid, half) = (l.y + l.stage_h / 2.0, (card_h(st.gal.view, l.w, l.stage_h) * 0.54 + 80.0).max(if l.sx < l.x { l.rail_h / 2.0 + 2.0 } else { 0.0 }));
     [(l.y.max(mid - half), (l.y + l.stage_h).min(mid + half)), (l.y + l.stage_h, l.y + l.h)].map(|(a, b)| {
-        let (x, y) = (((l.x - 3.0) * s).floor() as i32, (a * s).floor() as i32);
-        [x, y, ((l.x + l.w + 3.0) * s).ceil() as i32 - x, (b * s).ceil() as i32 - y]
+        let (x, y) = (((l.sx - 3.0) * s).floor() as i32, (a * s).floor() as i32);
+        [x, y, ((l.sx + l.sw + 3.0) * s).ceil() as i32 - x, (b * s).ceil() as i32 - y]
     })
 }
 
 /// what's new in a picture of a switch: the row with the views' buttons, and the cards' whole room
 pub(super) fn switch_parts(l: &Lay, wl: f32, s: f32) -> [[i32; 4]; 2] {
     let px = |x: f32, y: f32, x1: f32, y1: f32| { let (a, b) = ((x * s).floor() as i32, (y * s).floor() as i32); [a, b, (x1 * s).ceil() as i32 - a, (y1 * s).ceil() as i32 - b] };
-    [px(0.0, l.row_y - 8.0, wl, l.y.max(l.row_y + l.row_h + 4.0)), px(l.x - 3.0, l.y - 2.0, l.x + l.w + 3.0, l.y + l.h + 2.0)]
+    [px(0.0, l.row_y - 8.0, wl, l.y.max(l.row_y + l.row_h + 4.0)), px(l.sx - 3.0, l.y - 2.0, l.sx + l.sw + 3.0, l.y + l.h + 2.0)]
 }
 
 /// the cards and the strip under them
@@ -1672,11 +1866,11 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
     let n = shown.len();
     st.gal.places.clear();
     st.gal.worn.clear();
-    if n == 0 { nothing(p, pm, t, st, (l.x, l.y, l.w, l.h), s); fly(pm, t, st, l, s, cx.dark); if st.gal.switch.is_none() { st.thumbs.clear(); } st.gal.leave = None; return; }
-    let (sw, sh) = (l.w, l.stage_h);
+    if n == 0 { let (x, w) = empty_room(l, true); nothing(p, pm, t, st, (x, l.y, w, l.h), s); fly(pm, t, st, l, s, cx.dark); if st.gal.switch.is_none() { st.thumbs.clear(); } st.gal.leave = None; return; }
+    let (sx, sw, sh) = (l.sx, l.sw, l.stage_h);
     let kind = st.gal.view;
     // (on whole pixels: the classic row's pictures are copied, not worked out again)
-    let ch = (card_h(kind, sw, sh) * s).round() / s;
+    let ch = (card_h(kind, l.w, sh) * s).round() / s;
     let look = draw::look();
     let geo = |d: f32| if kind == View::Classic { classic(d, ch) } else { gallery(d, ch) };
     let limit = in_view(kind, ch, sw);
@@ -1703,12 +1897,12 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
             keep.insert(k);
             // (one of another view's size is made anew once they're there)
             if d.abs() < far && st.gal.switch.is_none() && st.thumbs.get(&(k | BIG_KEY)).and_then(Option::as_ref).is_some_and(|x| (x.width(), x.height()) != super::big_now()) && !want.contains(&(k | BIG_KEY)) { want.push(k | BIG_KEY); }
-            if d.abs() < far { keep.insert(k | BIG_KEY); if !st.thumbs.contains_key(&(k | BIG_KEY)) && !want.contains(&(k | BIG_KEY)) { want.push(k | BIG_KEY); } }
+            if d.abs() < far { keep.insert(k | BIG_KEY); if (!st.thumbs.contains_key(&(k | BIG_KEY)) || st.old.contains(&(k | BIG_KEY))) && !want.contains(&(k | BIG_KEY)) { want.push(k | BIG_KEY); } }
         }
     }
-    let clip = [((l.x - 2.0) * s) as i32, (l.y * s) as i32, ((l.x + sw + 2.0) * s).ceil() as i32, ((l.y + sh) * s).ceil() as i32];
-    let (mx, my) = (l.x + sw / 2.0, l.y + sh / 2.0);
-    hits.push((l.x, l.y, sw, sh, Hit::Stage));
+    let clip = [((sx - 2.0) * s) as i32, (l.y * s) as i32, ((sx + sw + 2.0) * s).ceil() as i32, ((l.y + sh) * s).ceil() as i32];
+    let (mx, my) = (sx + sw / 2.0, l.y + sh / 2.0);
+    hits.push((sx, l.y, sw, sh, Hit::Stage));
     // one folding away: the ones after it wait where they were, and close in as it goes
     let gone = st.gal.leave.map(|(i, at, when)| (i, at, part(when, 0.0, 220.0, IN_QUAD), over(when, 0.0, 220.0)));
     if gone.is_some_and(|g| g.3) { st.gal.leave = None; }
@@ -1746,6 +1940,7 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
         let delay = ((d + at - first).abs() * 30.0).min(240.0);
         let k = if draw::reduced_motion() { 1.0 } else { part(from, delay, 250.0, draw::OUT_CUBIC) };
         if k < 1.0 { moves = true; }
+        let own = g.op;
         g.op *= k * left;
         if g.op <= 0.004 { continue; }
         // (the classic row's come in from a little further out: at another size they'd be worked out anew)
@@ -1779,7 +1974,9 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
         let lift = if shadows && d.abs() < 1.7 { lift(kind) } else { 0.0 };
         let old = switch.as_ref().and_then(|w| w.worn.get(&idx));
         let lift = old.map_or(lift, |o| mix(o.shade, lift, sk));
-        if lift > 0.0 { jobs.add(shadow_job(size, clip, &m, wpx, hpx, 40.0 * s, 16.0 * s, if cx.dark { 0.5 } else { 0.26 } * g.op * lift, (g.op > 0.995 || switch.is_some()).then_some(r))); }
+        // (a solid card coming in: nothing under it, as once it's there. Worked out over all of the card
+        // too, its shadow took as long as the card, at the very moment the menu opens)
+        if lift > 0.0 { jobs.add(shadow_job(size, clip, &m, wpx, hpx, 40.0 * s, 16.0 * s, if cx.dark { 0.5 } else { 0.26 } * g.op * lift, (g.op > 0.995 || switch.is_some() || (k < 1.0 && own > 0.995)).then_some(r))); }
         let ring = draw::lerp(fade(t.text, 0.12), if current { t.accent } else { fade(t.accent, 0.6) }, near);
         let ring = if current && near < 1.0 { draw::lerp(fade(t.accent, 0.7), t.accent, near) } else { ring };
         let ring = ((1.5 + 0.5 * near) * s, ring);
@@ -1822,7 +2019,7 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
             let n = if up.is_some() { (hpx / s / 16.0).ceil().max(1.0) } else { 1.0 };
             for j in 0..n as usize {
                 let (x0, x1) = if up.is_some() { let c = m.at(0.0, ((j as f32 + 0.5) / n - 0.5) * hpx).0; (c - wpx / 2.0, c + wpx / 2.0) } else { (bx, ex) };
-                let (x0, x1) = ((x0 / s).max(l.x), (x1 / s).min(l.x + sw));
+                let (x0, x1) = ((x0 / s).max(sx), (x1 / s).min(sx + sw));
                 if x1 > x0 { hits.push((x0, (by + (ey - by) * j as f32 / n) / s, x1 - x0, (ey - by) / n / s, hit)); }
             }
         }
@@ -1857,7 +2054,7 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
     let step = tw + 8.0;
     let all = n as f32 * step - 8.0;
     // (inside its pane, clear of the corners)
-    let (lx, sw) = (l.x + STRIP_IN, sw - 2.0 * STRIP_IN);
+    let (lx, sw) = (sx + STRIP_IN, sw - 2.0 * STRIP_IN);
     let max = (all - sw).max(0.0);
     let to = if all <= sw { -(sw - all) / 2.0 } else { (goal as f32 * step + tw / 2.0 - sw / 2.0).clamp(0.0, max) };
     // (from one end to the other, or far along: only its last stretch is gone over)
@@ -1873,7 +2070,7 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
     // (the ones by the middle first, then outwards: they're asked for in this order)
     let mut asks: Vec<usize> = (a.saturating_sub(3)..(b + 3).min(n)).collect();
     asks.sort_by_key(|i| i.abs_diff(goal));
-    for i in asks { let k = shown[i]; keep.insert(k); let made = st.gal.films.get(&k).is_some_and(|f| f.0 >> 1 == tpw as u64 && f.0 & 1 == 1); if !made && !st.thumbs.contains_key(&k) { want.push(k); } }
+    for i in asks { let k = shown[i]; keep.insert(k); let made = st.gal.films.get(&k).is_some_and(|f| f.0 >> 1 == tpw as u64 && f.0 & 1 == 1); if !made && !st.thumbs.contains_key(&k) || st.old.contains(&k) { want.push(k); } }
     if all > sw { hits.push((lx, l.y + sh, sw, l.film_h, Hit::FilmBar)); }
     for i in a..b {
         let idx = shown[i];
@@ -1904,7 +2101,7 @@ pub(super) fn stage(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
         if hw > 2.0 { hits.push((hx, fy - 4.0, hw, th + 8.0, hit)); }
     }
     if let Some(o) = strip { o.lay(pm, 1.0 - sk); }
-    let room = { let (x, y) = ((l.x * s) as i32, ((l.y + sh) * s) as i32); [x, y, ((l.x + l.w) * s).ceil() as i32 - x, ((l.y + l.h) * s).ceil() as i32 - y] };
+    let room = { let (x, y) = ((l.sx * s) as i32, ((l.y + sh) * s) as i32); [x, y, ((l.sx + l.sw) * s).ceil() as i32 - x, ((l.y + l.h) * s).ceil() as i32 - y] };
     st.gal.strip = Strip::of(pm, room, st.gal.strip.take());
     if st.gal.ms.moving { moves = true; }
     // (what's far from view let go)
@@ -1950,7 +2147,7 @@ pub(super) fn fly(pm: &mut PixmapMut, t: &Tones, st: &mut State, l: &Lay, s: f32
     let Some(w) = st.gal.switch.take() else { st.gal.strip = None; return };
     let k = w.k();
     let size = (pm.width() as i32, pm.height() as i32);
-    let clip = [((l.x - 2.0) * s) as i32, (l.y * s) as i32, ((l.x + l.w + 2.0) * s).ceil() as i32, ((l.y + l.h) * s).ceil() as i32];
+    let clip = [((l.sx - 2.0) * s) as i32, (l.y * s) as i32, ((l.sx + l.sw + 2.0) * s).ceil() as i32, ((l.y + l.h) * s).ceil() as i32];
     if let Some(o) = &w.strip { o.lay(pm, 1.0 - k); st.gal.strip = Strip::of(pm, o.at, st.gal.strip.take()); }
     let mut jobs = Batch::default();
     // (the large one last, over the others)
@@ -2009,24 +2206,29 @@ pub(super) fn lay_flat(pm: &mut PixmapMut, pic: &Pixmap, x: i32, y: i32, op: f32
 }
 /// the panes on their way from the other view's to this one's
 /// (on `rows`, the only ones they differ on: rows_apart)
-pub(super) fn copy_between(pm: &mut PixmapMut, a: &[u8], b: &[u8], k: f32, rows: (i32, i32)) {
+pub(super) fn copy_between(pm: &mut PixmapMut, a: &Sparse, b: &Sparse, k: f32, rows: (i32, i32)) {
     let (w, h) = (pm.width() as i32, pm.height() as i32);
-    let row = w as usize * 4;
-    if a.len() != b.len() || b.len() != row * h as usize || rows.1 <= rows.0 { return; }
+    if a.len() != b.len() || b.w != w as usize || b.rows.len() != h as usize || rows.1 <= rows.0 { return; }
     let k = (k.clamp(0.0, 1.0) * 256.0) as u32;
     let mut j = Batch::default();
     j.add(Some(Job { y0: rows.0.max(0), y1: rows.1.min(h), wide: w, f: Box::new(move |y, out| {
-        let (a, b) = (&a[y * row..(y + 1) * row], &b[y * row..(y + 1) * row]);
-        if a == b { out.copy_from_slice(b); return; }
-        for ((o, a), b) in out.chunks_exact_mut(4).zip(a.chunks_exact(4)).zip(b.chunks_exact(4)) { o.copy_from_slice(&lerp2(u32::from_le_bytes([a[0], a[1], a[2], a[3]]), u32::from_le_bytes([b[0], b[1], b[2], b[3]]), k).to_le_bytes()); }
+        b.lay(y, out);
+        let (a, b) = (a.part(y), b.part(y));
+        if a == b { return; }
+        let end = |r: (usize, &[u8])| r.0 + r.1.len() / 4;
+        let (from, to) = if a.1.is_empty() { (b.0, end(b)) } else if b.1.is_empty() { (a.0, end(a)) } else { (a.0.min(b.0), end(a).max(end(b))) };
+        for (x, o) in (from..to).zip(out[from * 4..to * 4].chunks_exact_mut(4)) {
+            let was = match x.checked_sub(a.0).and_then(|i| a.1.get(i * 4..i * 4 + 4)) { Some(p) => u32::from_le_bytes([p[0], p[1], p[2], p[3]]), None => 0 };
+            o.copy_from_slice(&lerp2(was, u32::from_le_bytes([o[0], o[1], o[2], o[3]]), k).to_le_bytes());
+        }
     }) }));
     j.draw(pm);
 }
 
 /// from which row to which two pictures as large as each other differ (0, 0: nowhere)
-pub(super) fn rows_apart(a: &[u8], b: &[u8], row: usize) -> (i32, i32) {
-    let off = |y: &usize| a[y * row..(y + 1) * row] != b[y * row..(y + 1) * row];
-    let n = a.len().min(b.len()) / row.max(1);
+pub(super) fn rows_apart(a: &Sparse, b: &Sparse) -> (i32, i32) {
+    let off = |y: &usize| a.part(*y) != b.part(*y);
+    let n = a.rows.len().min(b.rows.len());
     match ((0..n).find(off), (0..n).rev().find(off)) { (Some(i), Some(j)) => (i as i32, j as i32 + 1), _ => (0, 0) }
 }
 
@@ -2041,6 +2243,7 @@ fn nothing(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &State, (x, y, w,
         else { match (st.tab, g.filter) {
             (2, Filter::Video) => ("movie", crate::i18n::tr("No live favourites").to_string(), "Star a live wallpaper and it shows up here."),
             (1, Filter::All) => ("animated_images", crate::i18n::tr("No live wallpapers yet").to_string(), "Add a video (mp4, webm, mkv, mov) or a GIF and it plays behind your windows, or get some from Wallpaper Engine: the video wallpapers you subscribe to in Steam show up here by themselves."),
+            (3, Filter::All) => ("animated_images", crate::i18n::tr("Nothing from Wallpaper Engine yet").to_string(), "The wallpapers you subscribe to in Steam's Workshop show up here once Steam has downloaded them."),
             (2, _) | (_, Filter::Favs) => ("star", crate::i18n::tr("No favourites yet").to_string(), "Star a wallpaper (the star in a card's corner, or S on the one you're on) and it shows up here. The playlist can play just your favourites too."),
             _ => ("wallpaper", crate::i18n::tr("No pictures yet").to_string(), "Put pictures in your wallpapers folder (Settings → Wallpaper) and they show up here."),
         } };
@@ -2063,24 +2266,6 @@ pub(super) fn ringed(st: &mut State, idx: usize, w: f32, c: Color) { st.gal.worn
 /// over everything: the card growing over the picker as it's put on, and the note of where it went
 #[allow(clippy::too_many_arguments)]
 pub(super) fn over_all(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, l: &Lay, wl: f32, hl: f32, s: f32) {
-    if let Some(f) = &st.gal.flip {
-        let pic = st.thumbs.get(&(f.idx | BIG_KEY)).and_then(Option::as_ref).or_else(|| st.thumbs.get(&f.idx).and_then(Option::as_ref));
-        if over(f.at, 420.0, 240.0) || pic.is_none() { st.gal.flip = None; }
-        else {
-            let k = part(f.at, 0.0, 420.0, draw::SPRINGY);
-            let out = part(f.at, 420.0, 240.0, draw::OUT_CUBIC) * over(f.at, 0.0, 420.0) as u8 as f32;
-            let g = Geo { w: mix(f.from.w, wl, k).min(wl), h: mix(f.from.h, hl, k).min(hl), rot: f.from.rot * (1.0 - k), lean: f.from.lean * (1.0 - k), sy: 1.0, dim: 1.0, op: 1.0 - out, r: 0.0 };
-            let (cx, cy) = (mix(f.cx, wl / 2.0, k.min(1.0)), mix(f.cy, hl / 2.0, k.min(1.0)));
-            let (w, h) = (g.w * s, g.h * s);
-            // (its corners straightening on the way: it ends as the screen does)
-            let end = 0.0;
-            let r = mix(draw::corner_now(16.0 * s, f.from.w * s, f.from.h * s), end, k.clamp(0.0, 1.0));
-            let m = Aff::of(cx * s, cy * s, &g, 1.0);
-            lay_card(pm, [0, 0, i32::MAX, i32::MAX], &m, w, h, &Look { pic, under: t.container, come: 1.0, dim: 1.0, op: g.op, r, cut: draw::look().chamfer, ring: None, up: (f.from.rot == 0.0).then_some(false) });
-            st.gal.moving = true;
-        }
-    }
-    if st.gal.asiding() { st.gal.moving = true; }
     let st_staged = st.staged();
     if let Some((text, when)) = &st.gal.toast {
         const STAY: f32 = 1.9;
@@ -2092,7 +2277,7 @@ pub(super) fn over_all(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut 
         let text = p.fit(text, 11.0 * s, 0, (wl - 120.0) * s);
         let tw = p.width_k(&text, 11.0 * s, 0) / s;
         let (w, h) = (tw + 50.0, 34.0);
-        let (x, y) = ((l.x + l.w / 2.0 - w / 2.0).clamp(12.0, (wl - w - 12.0).max(12.0)), if st_staged { l.y + l.stage_h } else { hl - l.edge } - h - 14.0 + dy);
+        let (x, y) = ((if st_staged { l.sx + l.sw / 2.0 } else { l.x + l.w / 2.0 } - w / 2.0).clamp(12.0, (wl - w - 12.0).max(12.0)), if st_staged { l.y + l.stage_h } else { hl - l.edge } - h - 14.0 + dy);
         let mut ground = t.high; ground.set_alpha(a);
         Painter::outlined_plain(pm, x * s, y * s, w * s, h * s, 12.0 * s, ground, s.max(1.0), fade(if t.ow > 0.0 { t.oc } else { t.text }, if t.ow > 0.0 { a } else { 0.14 * a }));
         crate::cc::glyph_f(p, pm, "check", x + 20.0, y + h / 2.0, 15.0, fade(t.accent, a), s, false);
@@ -2103,47 +2288,9 @@ pub(super) fn over_all(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut 
     }
 }
 
-/// how long it takes to get out of the wallpaper's way, and to come back
-const ASIDE: (f32, f32) = (170.0, 260.0);
-const EVEN: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-impl Gal {
-    /// out of the way while a wallpaper fills the screen; the number says which time (is_aside)
-    pub fn step_aside(&mut self) -> u64 {
-        self.asides += 1;
-        self.flip = None;
-        // (aside already, or on its way back: from as faint as it is now)
-        let from = 1.0 - self.here();
-        let now = Instant::now();
-        let at = now.checked_sub(std::time::Duration::from_secs_f32(from * draw::ms(ASIDE.0))).unwrap_or(now);
-        self.aside = Some((at, None, self.asides));
-        self.asides
-    }
-    /// still out of the way since that time
-    pub fn is_aside(&self, time: u64) -> bool { self.aside.is_some_and(|a| a.2 == time && a.1.is_none()) }
-    /// back again, with the note of what was put on; false if it wasn't away
-    pub fn step_back(&mut self) -> bool {
-        let from = self.here();
-        let Some(a) = self.aside.as_mut().filter(|a| a.1.is_none()) else { return false };
-        let now = Instant::now();
-        a.1 = Some(now.checked_sub(std::time::Duration::from_secs_f32(from * draw::ms(ASIDE.1))).unwrap_or(now));
-        if let Some(t) = &mut self.toast { t.1 = now; }
-        if let Some(p) = self.pop.as_mut().filter(|p| p.1) { p.2 = now; }
-        true
-    }
-    /// how much of it is there: 1, less on its way out and back, 0 out of the way
-    pub fn here(&mut self) -> f32 {
-        match self.aside {
-            None => 1.0,
-            Some((at, None, _)) => 1.0 - part(at, 0.0, ASIDE.0, EVEN),
-            Some((_, Some(b), _)) => { let k = part(b, 0.0, ASIDE.1, EVEN); if k >= 1.0 { self.aside = None; } k }
-        }
-    }
-    /// on its way out or back
-    fn asiding(&self) -> bool { self.aside.is_some_and(|(at, back, _)| back.is_some() || !over(at, 0.0, ASIDE.0)) }
-}
 
 /// what moves in the header or the rail starts to be counted
-pub(super) fn begin(st: &mut State) { let g = &mut st.gal; g.mc.begin(); g.mr.begin(); g.ms.begin(); g.moving = false; g.again = None; }
+pub(super) fn begin(st: &mut State) { let engine = st.engine_tab(); st.gal.engine = engine; let g = &mut st.gal; g.mc.begin(); g.mr.begin(); g.ms.begin(); g.moving = false; g.again = None; }
 pub(super) fn chrome_moves(st: &State) -> bool { st.gal.mc.moving }
 pub(super) fn rail_moves(st: &State) -> bool { st.gal.mr.moving }
 /// the cards come in anew (the picker just opened)
@@ -2306,22 +2453,64 @@ mod tests {
     #[test]
     fn everything_has_a_place_on_any_screen() {
         for (w, h) in [(600.0, 420.0), (720.0, 500.0), (944.0, 668.0), (1200.0, 620.0), (1286.0, 668.0), (1560.0, 860.0), (1280.0, 720.0), (1366.0, 768.0), (1707.0, 960.0), (1920.0, 1080.0), (1080.0, 1920.0), (2560.0, 1440.0), (3440.0, 1440.0), (3840.0, 2160.0)] {
-            for edge in [12.0, 24.0] {
-                let l = lay(w, h, edge);
+            for (edge, one, screens) in [(12.0, false, 1), (24.0, false, 3), (12.0, true, 2), (24.0, true, 4)] {
+                let l = lay(w, h, edge, one, None, screens);
                 assert!(l.w > 300.0 && l.stage_h > 120.0 && l.h > 200.0, "{w}x{h}: {l:?}");
                 assert!((l.x + l.w - (w - edge)).abs() < 0.01 && (l.y + l.h - (h - if h < 560.0 { 6.0 } else { edge })).abs() < 0.01);
                 // (one under the other, nothing on top of anything)
-                assert!(l.top + HEAD <= l.bar_y && l.bar_y + BAR <= l.row_y && l.row_y + l.row_h <= l.y && l.edge + l.rail < l.x, "{w}x{h}: {l:?}");
+                assert!(l.top + HEAD <= l.bar_y && (l.one || l.bar_y + BAR <= l.row_y) && l.row_y + l.row_h <= l.y && l.edge + l.rail < l.x, "{w}x{h}: {l:?}");
                 assert!(l.stage_h + l.film_h <= l.h + 0.01 && l.thumb.1 + 8.0 <= l.film_h, "{w}x{h}: {l:?}");
+                // (the rail beside the cards and over the strip; the cards' middle the screen's, where
+                // they go behind it)
+                let behind = l.sx < l.x;
+                assert!(l.rail_y >= l.y && l.rail_y + l.rail_h <= l.y + if behind { l.stage_h - 4.0 } else { l.h + 0.01 }, "{w}x{h}: {l:?}");
+                assert!(!behind || (l.sx + l.sw / 2.0 - w / 2.0).abs() < 0.01 && l.rail_h >= 370.0, "{w}x{h}: {l:?}");
                 for kind in [View::Classic, View::Gallery] {
                     let ch = card_h(kind, l.w, l.stage_h);
                     assert!(ch > 90.0 && ch * 1.04 < l.stage_h && ch * 16.0 / 9.0 < l.w, "{w}x{h}: {ch} in {l:?}");
+                    // (the middle one never behind the rail)
+                    let g = if kind == View::Classic { classic(0.0, ch) } else { gallery(0.0, ch) }.1;
+                    assert!(l.sx + l.sw / 2.0 - (g.w + g.h * g.lean.abs()) / 2.0 > l.edge + l.rail, "{w}x{h}: {g:?} in {l:?}");
                     // (from end to end: with the first card out of view past the room's side)
-                    let n = in_view(kind, ch, l.w);
+                    let n = in_view(kind, ch, l.sw);
                     assert!((2.0..24.0).contains(&n), "{w}x{h}: {n}");
                 }
+                let (x, wide) = empty_room(&l, true);
+                assert!(x > l.edge + l.rail && wide > 280.0 && x + wide <= w, "{w}x{h}: {x} {wide} {l:?}");
             }
         }
+    }
+
+    /// all in one bar: the cards get the room the other bars had, still nothing on top of anything
+    #[test]
+    fn one_bar_leaves_the_cards_more_room() {
+        for (w, h) in [(1366.0, 768.0), (1707.0, 960.0), (1920.0, 1080.0), (2560.0, 1440.0), (3440.0, 1440.0)] {
+            let bar = Pack { title: true, fit: 0, desk: true, live: true, count: true, tw: 64.0, x: 700.0, end: w - 160.0 };
+            let (l, was) = (lay(w, h, 12.0, false, Some(bar), 2), lay(w, h, 12.0, false, None, 2));
+            assert!(l.bar.is_some() && l.row_y == l.bar_y && l.top + l.head <= l.y && l.row_y + l.row_h <= l.y, "{w}x{h}: {l:?}");
+            assert!(l.stage_h > was.stage_h + 60.0 && l.rail_y >= l.y && l.y + l.h <= h, "{w}x{h}: {l:?}");
+        }
+        assert!(lay(700.0, 500.0, 12.0, false, Some(Pack { title: true, fit: 0, desk: true, live: true, count: true, tw: 64.0, x: 0.0, end: 600.0 }), 1).bar.is_none(), "a small one keeps its own");
+    }
+
+    /// a card behind the rail: all of it gone under the rail, whole beside it, a corner's edge both
+    #[test]
+    fn the_rail_lies_over_the_cards() {
+        let mut p = plain(40, 20, [0, 0, 0, 0]);
+        for y in 4..16 { for x in 5..15 { p.data_mut()[(y * 40 + x) * 4..][..4].copy_from_slice(&[10, 20, 30, 128]); } }
+        let was = p.data().to_vec();
+        let mut o = Over::default();
+        let pane = |m: &mut PixmapMut| for (i, q) in m.data_mut().chunks_exact_mut(4).enumerate() { q[3] = if i == 0 { 100 } else { 255 }; };
+        o.lift(&mut p.as_mut(), [5, 4, 15, 16], "a", pane);
+        assert!(p.data().iter().all(|v| *v == 0));
+        o.lay(&mut p.as_mut());
+        assert_eq!(p.data(), &was[..]);
+        o.lift(&mut p.as_mut(), [5, 4, 15, 16], "a", pane);
+        for q in p.data_mut().chunks_exact_mut(4) { q.copy_from_slice(&[200, 100, 50, 255]); }
+        o.lay(&mut p.as_mut());
+        let at = |x: usize, y: usize| { let i = (y * 40 + x) * 4; [p.data()[i], p.data()[i + 1], p.data()[i + 2], p.data()[i + 3]] };
+        assert_eq!((at(4, 4), at(8, 8), at(14, 15)), ([200, 100, 50, 255], [10, 20, 30, 128], [10, 20, 30, 128]));
+        assert_eq!(at(5, 4), [10 + 122, 20 + 61, 30 + 30, 255]);
     }
 
     #[test]
@@ -2487,9 +2676,39 @@ mod tests {
     fn rows_two_pictures_differ_on() {
         let a = vec![0u8; 80];
         let mut b = a.clone();
-        assert_eq!(rows_apart(&a, &b, 8), (0, 0));
+        let of = |v: &[u8]| Sparse::of(None, v, 2);
+        assert_eq!(rows_apart(&of(&a), &of(&b)), (0, 0));
         (b[17], b[43]) = (1, 1);
-        assert_eq!(rows_apart(&a, &b, 8), (2, 6));
+        assert_eq!(rows_apart(&of(&a), &of(&b)), (2, 6));
+    }
+
+    /// kept without what's clear, it's laid back as it was, whatever it's laid over; and one
+    /// going to another is each pixel on its way
+    #[test]
+    fn a_picture_kept_without_its_clear_parts_is_the_same() {
+        let (w, h) = (75usize, 40usize);
+        let mut n = 7u32;
+        let mut next = || { n = n.wrapping_mul(1664525).wrapping_add(1013904223); n >> 8 };
+        let mut pic = |boxes: &[[usize; 4]]| { let mut v = vec![0u8; w * h * 4]; for &[x, y, bw, bh] in boxes { for yy in y..y + bh { for xx in x..x + bw { v[(yy * w + xx) * 4..][..4].copy_from_slice(&(next() | 1).to_le_bytes()); } } } v };
+        let a = pic(&[[0, 0, 75, 3], [2, 5, 9, 30], [74, 20, 1, 1], [73, 30, 2, 4]]);
+        let b = pic(&[[10, 1, 20, 3], [2, 5, 9, 12], [40, 36, 30, 4]]);
+        let (sa, sb) = (Sparse::of(None, &a, w), Sparse::of(None, &b, w));
+        assert!(sa.px.len() < a.len() && sa.len() == a.len());
+        let mut out = vec![9u8; a.len()];
+        copy_all(&mut PixmapMut::from_bytes(&mut out, w as u32, h as u32).unwrap(), &sa);
+        assert!(out == a);
+        // (another in its room)
+        let sa = Sparse::of(Some(sb), &a, w);
+        let sb = Sparse::of(None, &b, w);
+        for k in [0.0, 0.3, 1.0] {
+            let mut out = vec![9u8; a.len()];
+            copy_between(&mut PixmapMut::from_bytes(&mut out, w as u32, h as u32).unwrap(), &sa, &sb, k, (0, h as i32));
+            let kk = (k * 256.0) as u32;
+            for ((o, a), b) in out.chunks_exact(4).zip(a.chunks_exact(4)).zip(b.chunks_exact(4)) {
+                let u = |p: &[u8]| u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+                assert_eq!(u(o), if a == b { u(b) } else { lerp2(u(a), u(b), kk) });
+            }
+        }
     }
 
     #[test]

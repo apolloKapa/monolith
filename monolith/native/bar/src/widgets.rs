@@ -17,6 +17,22 @@ use crate::draw::Painter;
 #[derive(Clone, Debug)]
 pub struct Spec { pub id: String, pub kind: String, pub face: String, pub screen: String, pub x: f64, pub y: f64, pub w: u32, pub h: u32, pub opts: serde_json::Value, pub dh: f64 }
 
+/// which widgets' surfaces can stay as the list's order changes: a new surface goes over the ones
+/// there, so from the first one out of order on, a screen's are made again. (Desktops differ in
+/// where a surface goes that comes back from another layer: Hyprland over the others, Bedrock and
+/// niri where it was; one put down again is made anew too.)
+#[derive(Default)]
+pub struct Stack { last: std::collections::HashMap<String, usize>, fresh: std::collections::HashSet<String> }
+impl Stack {
+    /// the next widget of the list, on this screen: `was` its place in the old order (None: none
+    /// there, or not to be kept); whether its surface stays
+    pub fn keeps(&mut self, screen: &str, was: Option<usize>) -> bool {
+        let stays = !self.fresh.contains(screen) && was.is_some_and(|k| self.last.get(screen).is_none_or(|l| k > *l));
+        match was { Some(k) if stays => { self.last.insert(screen.into(), k); } _ => { self.fresh.insert(screen.into()); } }
+        stays
+    }
+}
+
 /// the widgets as placed (the desktop's)
 pub fn load() -> Vec<Spec> {
     let v: serde_json::Value = std::fs::read_to_string(crate::settings::path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
@@ -38,9 +54,10 @@ pub fn load_lock() -> (Vec<Spec>, Option<(f64, f64)>, String) {
 pub fn drawn(kind: &str, face: &str) -> bool {
     if face == "dot" && matches!(kind, "clock" | "date" | "weather" | "media" | "cpu" | "ram" | "temp" | "disk" | "battery" | "wellbeing") { return true; }
     if face == "cyber" || kind == "fingerprint" { return true; }
-    matches!((kind, face), ("clock", "stretched" | "lumen" | "words" | "flip" | "orbit" | "binary" | "day" | "digital" | "minimal" | "stacked" | "lockscreen" | "analog" | "material" | "materialAnalog")
-        | ("date", "full" | "compact") | ("greeting", "text") | ("user", "default") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics" | "karaoke")
-        | ("media", "full" | "cover" | "card") | ("visualizer", "bars" | "continuous") | ("wellbeing", "card" | "ring" | "week" | "apps") | ("github", "default") | ("usage", "rings" | "bars") | ("weather", "full" | "compact" | "round")
+    if face == "manga" { return !matches!(kind, "apps" | "convert" | "download"); }
+    matches!((kind, face), ("clock", "stretched" | "lumen" | "words" | "flip" | "orbit" | "binary" | "day" | "digital" | "minimal" | "stacked" | "lockscreen" | "analog" | "material" | "materialAnalog" | "segments" | "tuner" | "outline")
+        | ("date", "full" | "compact") | ("greeting", "text") | ("user", "default" | "segments") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics" | "karaoke" | "cassette")
+        | ("media", "full" | "cover" | "card") | ("visualizer", "bars" | "continuous" | "mirror" | "dots") | ("wellbeing", "card" | "ring" | "week" | "apps") | ("github", "default") | ("usage", "rings" | "bars" | "segments") | ("weather", "full" | "compact" | "round")
         | ("apps", "grid" | "staggered" | "honeycomb" | "circle" | "diamond" | "pyramid" | "wave" | "zigzag")
         | ("cpu" | "ram" | "temp" | "disk", "default" | "circle") | ("battery", "default" | "circle" | "cell" | "tall" | "minimal")
         | ("calendar", "month") | ("convert", "default") | ("download", "default") | ("notes", "default") | ("text", "default") | ("image", "rounded" | "rect" | "round") | ("notifications", "list"))
@@ -70,7 +87,34 @@ fn parse(items: &serde_json::Value, lock: bool) -> Vec<Spec> {
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
-pub struct Media { pub playing: bool, pub title: String, pub artist: String, pub art: Option<String>, pub pos: f64, pub len: f64, pub album: String, pub url: String }
+pub struct Media { pub playing: bool, pub title: String, pub artist: String, pub art: Option<String>, pub pos: f64, pub len: f64, pub album: String, pub url: String,
+    /// how fast it plays (1: as sung; 0: not said, the same), and how far the clock here is from the
+    /// player's last word (s), made up over the next FIX_FOR (glide)
+    pub rate: f64, pub fix: f64 }
+
+/// the seconds a small difference to the player's clock is made up in
+const FIX_FOR: f64 = 1.5;
+impl Media {
+    pub fn speed(&self) -> f64 { if self.rate > 0.05 { self.rate } else { 1.0 } }
+    /// where the song is `since` seconds after this was so
+    pub fn at(&self, since: f64) -> f64 {
+        if !self.playing { return self.pos; }
+        let at = (self.pos + since * self.speed() + self.fix * (since / FIX_FOR).min(1.0)).max(0.0);
+        if self.len > 0.0 { at.min(self.len) } else { at }
+    }
+}
+
+/// The player's new word `m` on the song shown (`was`, by now at `ours`): (place, what's still to be
+/// made up). Taken as it came, every 2 s, the clock jumped by what the question had taken, or by the
+/// quarter second a web player tells its place in: a word of the lyrics just in went again and came
+/// back, another came late. A small difference is run in; a big one is somebody moving the song
+pub fn glide(was: &Media, m: &Media, ours: f64) -> (f64, f64) {
+    let same = was.playing && m.playing && !m.title.is_empty() && was.title == m.title && was.artist == m.artist && was.url == m.url;
+    let d = m.pos - ours;
+    if !same || d.abs() >= 1.2 { return (m.pos, 0.0); }
+    // (behind by a little: most often a place told in steps, so it's half believed)
+    (ours, if d < 0.0 && d > -0.3 { d * 0.4 } else { d })
+}
 
 /// where a cover is, by the address the player gives for it
 #[derive(Debug, PartialEq)]
@@ -124,8 +168,9 @@ fn media_of(p: &[&str]) -> (Media, Option<(String, std::path::PathBuf)>) {
         Cover::Web(f) => { want = Some((g(3), f)); None }
         Cover::None => None,
     };
-    (Media { playing: g(0) == "Playing", title: g(1), artist: g(2), art,
-        pos: g(4).parse::<f64>().unwrap_or(0.0) / 1e6, len: g(5).parse::<f64>().unwrap_or(0.0) / 1e6, album: g(6), url: g(7) }, want)
+    let theirs = |i: usize| crate::i18n::theirs(&g(i));
+    (Media { playing: g(0) == "Playing", title: theirs(1), artist: theirs(2), art,
+        pos: g(4).parse::<f64>().unwrap_or(0.0) / 1e6, len: g(5).parse::<f64>().unwrap_or(0.0) / 1e6, album: theirs(6), url: g(7), rate: 0.0, fix: 0.0 }, want)
 }
 
 /// the player the dock's player and the bar's Now playing show (#62): its playerctl instance
@@ -176,6 +221,119 @@ pub fn choose(all: &[(String, String, bool, bool)], last: Option<&str>, pick: &s
     pool.iter().copied().find(was).or(pool.first().copied())
 }
 
+/// A player's place in its song, answer by answer. Some players say "paused" while their clock runs
+/// on: the time under the song and its lyrics went on, a step with every look. Paused, the song
+/// stays where it was; a jump that isn't the clock's (the song moved by hand) is believed
+#[derive(Clone, Default, Debug)]
+struct Place { song: (String, String, String), playing: bool, said: f64, shown: f64, ahead: f64, at: Option<std::time::Instant> }
+
+impl Place {
+    /// the player's answer `m`, `since` seconds after the one before: where the song really is
+    fn tell(&mut self, m: &Media, since: f64) -> f64 {
+        let song = (m.title.clone(), m.artist.clone(), m.url.clone());
+        if self.at.is_none() || song != self.song || m.title.is_empty() { self.ahead = 0.0; }
+        else {
+            // (as far as a clock goes in that time, at half to twice the speed)
+            let step = m.pos - self.said;
+            let ran = since > 0.0 && step >= since * 0.45 && step <= since * 2.15;
+            // (its clock ran to the song's end and stands there)
+            let end = m.len > 0.0 && m.pos >= m.len - 0.5 && self.ahead > 0.0;
+            self.ahead = match (self.playing, m.playing) {
+                (false, false) if ran || end => m.pos - self.shown,
+                // (on again, the clock still ahead by the pause: until it says a place of its own)
+                (_, true) if self.ahead > 0.0 && ran => self.ahead,
+                (_, true) if end => (m.pos - self.shown - if self.playing { since } else { 0.0 }).max(0.0),
+                // (paused just now, or standing still, or moved by hand: its own word)
+                (true, false) if self.ahead > 0.0 && step > -0.3 && step <= since * 2.15 => self.ahead,
+                _ => 0.0,
+            };
+        }
+        (self.song, self.playing, self.said, self.shown) = (song, m.playing, m.pos, (m.pos - self.ahead).max(0.0));
+        self.shown
+    }
+    fn now(&mut self, m: &mut Media) {
+        let t = std::time::Instant::now();
+        let since = self.at.map_or(0.0, |a| t.duration_since(a).as_secs_f64());
+        m.pos = self.tell(m, since);
+        self.at = Some(t);
+    }
+}
+
+/// the first word of a player paused here, `since` seconds ago at `ours`: its clock ran on (Place),
+/// so where it was paused stays
+pub fn paused_place(was: &Media, m: &Media, ours: f64, since: f64) -> bool {
+    !was.playing && !m.playing && !m.title.is_empty() && was.title == m.title && was.artist == m.artist && was.url == m.url
+        && (0.4..4.5).contains(&since) && ((m.pos - ours) - since).abs() < 0.35
+}
+
+#[cfg(test)]
+mod place_test {
+    use super::*;
+    /// a player that tells its place in quarter seconds: the song here never goes back, never far off
+    #[test]
+    fn small_differences_are_run_in() {
+        let song = |pos: f64, rate: f64| Media { playing: true, title: "a".into(), pos, rate, ..Default::default() };
+        for (step, rate) in [(0.0, 1.0), (0.25, 1.0), (1.0, 1.0), (0.0, 1.25), (0.25, 0.8)] {
+            // (asked every 2.03 s; its speed told, and not told)
+            for told in [rate, 0.0] {
+                let (mut m, mut since, mut last) = (song(0.0, told), 0.0, 0.0);
+                for i in 1..4000 {
+                    let t = i as f64 * 0.01;
+                    since += 0.01;
+                    let now = m.at(since);
+                    assert!(now >= last - 1e-9, "went back at {t}: {last} to {now} (steps of {step}, {rate}x)");
+                    assert!((now - t * rate).abs() < step + if told > 0.0 { 0.05 } else { 0.6 }, "at {t}: {now} (steps of {step}, {rate}x)");
+                    last = now;
+                    if since >= 2.03 {
+                        let real = t * rate;
+                        let mut n = song(if step > 0.0 { real - real % step } else { real }, told);
+                        (n.pos, n.fix) = glide(&m, &n, now);
+                        (m, since) = (n, 0.0);
+                    }
+                }
+            }
+        }
+        // (moved by hand, another song, a pause: at once)
+        assert_eq!(glide(&song(10.0, 1.0), &song(40.0, 1.0), 12.0), (40.0, 0.0));
+        assert_eq!(glide(&song(10.0, 1.0), &Media { title: "b".into(), ..song(11.9, 1.0) }, 12.0), (11.9, 0.0));
+        assert_eq!(glide(&song(10.0, 1.0), &Media { playing: false, ..song(11.9, 1.0) }, 12.0), (11.9, 0.0));
+        assert_eq!(Media { playing: false, ..song(10.0, 1.0) }.at(5.0), 10.0);
+    }
+    fn m(playing: bool, title: &str, pos: f64) -> Media { Media { playing, title: title.into(), pos, len: 140.0, ..Default::default() } }
+    fn run(steps: &[(bool, &str, f64, f64)]) {
+        let mut p = Place::default();
+        for (i, (playing, title, said, want)) in steps.iter().enumerate() {
+            let got = p.tell(&m(*playing, title, *said), if i == 0 { 0.0 } else { 2.0 });
+            p.at = Some(std::time::Instant::now());
+            assert!((got - want).abs() < 0.01, "answer {i}: {got}, not {want}");
+        }
+    }
+    #[test]
+    fn paused_stays_where_it_was() {
+        // (a proper player: believed throughout, a pause, a place picked while paused, on again)
+        run(&[(true, "a", 10.0, 10.0), (true, "a", 12.0, 12.0), (false, "a", 13.0, 13.0), (false, "a", 13.0, 13.0), (false, "a", 60.0, 60.0), (false, "a", 60.0, 60.0), (true, "a", 61.0, 61.0)]);
+        // (its clock runs on while paused, then says the right place again)
+        run(&[(true, "a", 104.0, 104.0), (false, "a", 106.0, 106.0), (false, "a", 108.1, 106.0), (false, "a", 110.2, 106.0), (true, "a", 107.0, 107.0), (true, "a", 109.0, 109.0)]);
+        // (…or never does: the pause is taken off, through the next pause too)
+        run(&[(false, "a", 20.0, 20.0), (false, "a", 22.0, 20.0), (false, "a", 24.0, 20.0), (true, "a", 26.0, 22.0), (true, "a", 28.0, 24.0), (false, "a", 30.0, 26.0), (false, "a", 32.0, 26.0)]);
+        // (moved by hand while paused, back and forth, its clock running)
+        run(&[(false, "a", 20.0, 20.0), (false, "a", 22.0, 20.0), (false, "a", 5.0, 5.0), (false, "a", 7.0, 5.0), (false, "a", 90.0, 90.0), (false, "a", 92.0, 90.0)]);
+        // (moved by just as much as the clock would have: put right with the next answer)
+        run(&[(false, "a", 20.0, 20.0), (false, "a", 22.0, 20.0), (false, "a", 22.0, 22.0)]);
+        // (paused until its clock is at the end)
+        run(&[(false, "a", 136.0, 136.0), (false, "a", 138.0, 136.0), (false, "a", 140.0, 136.0), (false, "a", 140.0, 136.0), (false, "a", 140.0, 136.0)]);
+        // (the next song)
+        run(&[(false, "a", 20.0, 20.0), (false, "a", 22.0, 20.0), (false, "b", 24.0, 24.0), (true, "b", 25.0, 25.0)]);
+    }
+    #[test]
+    fn paused_here_keeps_our_place() {
+        assert!(paused_place(&m(false, "a", 50.0), &m(false, "a", 51.4), 50.0, 1.4));
+        assert!(!paused_place(&m(false, "a", 50.0), &m(false, "a", 50.1), 50.0, 1.4), "a proper player: its own word");
+        assert!(!paused_place(&m(false, "a", 50.0), &m(false, "a", 80.0), 50.0, 1.4), "moved by hand");
+        assert!(!paused_place(&m(true, "a", 50.0), &m(false, "a", 51.4), 51.4, 1.4), "paused in the player");
+    }
+}
+
 /// the media playing (playerctl), every 2 s while `on`; and the dock's player's (`dock`, while it's
 /// on: one playerctl run reads every player then, instead of the one)
 pub fn watch_media(tx: Sender<Media>, dock: Sender<Option<DockPlay>>, on: Arc<AtomicBool>) {
@@ -187,9 +345,12 @@ pub fn watch_media(tx: Sender<Media>, dock: Sender<Option<DockPlay>>, on: Arc<At
         // (a cover being fetched, on a thread of its own: up to 10 s, and the song's changes, a
         // pause, waited behind it (#160))
         let fetching = Arc::new(AtomicBool::new(false));
+        // (each player's place, by its instance; the one read alone: "")
+        let mut places: std::collections::HashMap<String, Place> = std::collections::HashMap::new();
         // (no player on the session bus: nothing playing, without running playerctl to say so.
         // It was run every 2 s all day, a player there or not)
         let none_there = || crate::bus::players_there() == Some(false);
+        let mut again = false;
         while on.load(Ordering::Relaxed) {
             let mut want: Option<(String, std::path::PathBuf)> = None;
             let pick = FOLLOW.lock().ok().and_then(|p| p.clone());
@@ -203,10 +364,13 @@ pub fn watch_media(tx: Sender<Media>, dock: Sender<Option<DockPlay>>, on: Arc<At
                 for l in out.lines() {
                     let p: Vec<&str> = l.split('\t').collect();
                     if p.len() < 3 || p[0].is_empty() || p[1] == "playerctld" { continue; }
-                    let (m, w) = media_of(&p[2..p.len().min(10)]);
+                    let (mut m, w) = media_of(&p[2..p.len().min(10)]);
+                    if m.playing { m.rate = crate::bus::player_rate(p[0]); }
+                    places.entry(p[0].to_string()).or_default().now(&mut m);
                     let g = |i: usize| p.get(i).copied().unwrap_or("");
                     all.push((p[0].to_string(), p[1].to_string(), m, w, extras_of(g(10), g(11), g(12))));
                 }
+                places.retain(|k, _| all.iter().any(|a| a.0 == *k));
                 if let Ok(mut seen) = SEEN.lock() {
                     for a in &all { if !seen.iter().any(|x| x.eq_ignore_ascii_case(&a.1)) { seen.push(a.1.clone()); } }
                     if seen.len() > 16 { let n = seen.len() - 16; seen.drain(..n); }
@@ -221,10 +385,12 @@ pub fn watch_media(tx: Sender<Media>, dock: Sender<Option<DockPlay>>, on: Arc<At
                     if want.is_none() { want = a.3.clone(); }
                 }
                 match main { Some(a) => { if a.3.is_some() { want = a.3.clone(); } a.2.clone() } None => Media::default() }
-            } else { crate::hub::playerctl().args(["metadata", "--format", FIELDS]).output().ok()
+            } else { crate::hub::playerctl().args(["metadata", "--format", &format!("{FIELDS}\t{{{{playerInstance}}}}")]).output().ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).map(|s| {
                     let p: Vec<&str> = s.split('\t').collect();
-                    let (m, w) = media_of(&p);
+                    let (mut m, w) = media_of(&p);
+                    if let Some(inst) = p.get(8).filter(|i| m.playing && !i.is_empty()) { m.rate = crate::bus::player_rate(inst); }
+                    places.entry(String::new()).or_default().now(&mut m);
                     want = w;
                     m
                 }).unwrap_or_default() };
@@ -243,7 +409,12 @@ pub fn watch_media(tx: Sender<Media>, dock: Sender<Option<DockPlay>>, on: Arc<At
                     });
                 }
             }
-            std::thread::sleep(Duration::from_secs(2));
+            // (every 2 s; at once when a player says something changed, and once more a moment after:
+            // some say the new song first and its place later. The next song, a pause, a jump were
+            // only seen up to 2 s on, the last song's lyrics running into the new one)
+            let told = crate::bus::player_said(if again { Duration::from_millis(500) } else { Duration::from_secs(2) });
+            if told { std::thread::sleep(Duration::from_millis(60)); }
+            again = told;
         }
     });
 }
@@ -295,7 +466,7 @@ pub(crate) fn paint_as(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f3
 fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx, user: &str) -> Vec<(f32, f32, f32, f32, u8)> {
     // (its own shadow on: the text's in-picture shadow left out, cut at the widget's edges and
     // doubling the shadow into a dark smudge)
-    let _no_ink_shadow = crate::draw::TextShadowOff::set(shadow_look(p, &spec.opts).is_some());
+    let _no_ink_shadow = crate::draw::TextShadowOff::set(shadow_look(p, spec).is_some());
     // (a Rounding rounder than the look's: the card at full size, what's on it drawn a little in
     // from its edges, so it stays inside the rounder corners)
     if let Some((e, base)) = rounding_inset(spec) {
@@ -323,7 +494,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
     let (wf, hf) = (w as f32, h as f32);
     // (a clock set to 12-hour: its hours 1 to 12; the Dot and Cyberpunk looks do their own)
     let mut hms = crate::stats::clock_parts().0;
-    if spec.kind == "clock" && !matches!(spec.face.as_str(), "dot" | "cyber" | "day") && crate::faces::hour12(&spec.opts) { hms.0 = match hms.0 % 12 { 0 => 12, x => x }; }
+    if spec.kind == "clock" && !matches!(spec.face.as_str(), "dot" | "cyber" | "day" | "tuner") && crate::faces::hour12(&spec.opts) { hms.0 = match hms.0 % 12 { 0 => 12, x => x }; }
     let now = crate::faces::Now { hms, user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
     let o = &spec.opts;
     use crate::wfaces as wf_;
@@ -331,6 +502,23 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
     if spec.kind == "media" && matches!(spec.face.as_str(), "simpleLyrics" | "karaoke") { wf_::lyric_cover(&mut pm, wf, hf, s, &now, o["lyricsCover"].as_str().unwrap_or("off"), false); }
     match (spec.kind.as_str(), spec.face.as_str()) {
         ("clock", "lumen") => crate::faces::lumen(p, &mut pm, wf, hf, &now),
+        ("clock", "manga") => crate::wmanga::clock(p, &mut pm, s, &now),
+        ("date", "manga") => crate::wmanga::date(p, &mut pm, wf, hf, s, &now),
+        ("weather", "manga") => crate::wmanga::weather(p, &mut pm, s, &now),
+        ("media", "manga") => return crate::wmanga::music(p, &mut pm, s, &now),
+        ("visualizer", "manga") => crate::wmanga::visualizer(p, &mut pm, s, &now),
+        ("calendar", "manga") => crate::wmanga::calendar(p, &mut pm, s, &now),
+        ("usage", "manga") => crate::wmanga::usage(p, &mut pm, s, &now),
+        (k @ ("cpu" | "ram" | "temp" | "disk" | "battery"), "manga") => crate::wmanga::metric(p, &mut pm, s, &now, k),
+        ("github", "manga") => crate::wmanga::github(p, &mut pm, s, &now, &crate::github::days()),
+        ("notes", "manga") => crate::wmanga::notes(p, &mut pm, wf, hf, s, &now),
+        ("text", "manga") => crate::wmanga::words(p, &mut pm, s, &now),
+        ("image", "manga") => crate::wmanga::picture(p, &mut pm, s, &now),
+        ("user", "manga") => return crate::wmanga::user(p, &mut pm, s, &now),
+        ("greeting", "manga") => crate::wmanga::greeting(p, &mut pm, s, &now),
+        ("notifications", "manga") => crate::wmanga::notifications(p, &mut pm, s, &now),
+        ("wellbeing", "manga") => { let d = well(); crate::wmanga::wellbeing(p, &mut pm, s, &d, &now) }
+        ("fingerprint", "manga") => crate::wmanga::fingerprint(p, &mut pm, s, &now),
         ("clock", "cyber") => crate::wcyber::clock(p, &mut pm, wf, hf, s, &now),
         ("date", "cyber") => crate::wcyber::date(p, &mut pm, wf, hf, s, &now),
         ("weather", "cyber") => crate::wcyber::weather(p, &mut pm, wf, hf, s, &now),
@@ -356,11 +544,16 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
         ("clock", "orbit") => crate::wclocks::orbit(p, &mut pm, wf, hf, s, &now),
         ("clock", "binary") => crate::wclocks::binary(p, &mut pm, wf, hf, s, &now),
         ("clock", "day") => crate::wclocks::day(p, &mut pm, wf, hf, s, &now),
+        ("clock", "tuner") => crate::wclocks::tuner(p, &mut pm, wf, hf, s, &now),
+        ("clock", "outline") => crate::wclocks::outline(p, &mut pm, wf, hf, s, &now),
+        ("clock", "segments") => crate::wsegs::clock(p, &mut pm, wf, hf, s, &now),
+        ("usage", "segments") => crate::wsegs::usage(p, &mut pm, wf, hf, s, &now),
+        ("user", "segments") => return crate::wsegs::user(p, &mut pm, wf, hf, s, &now),
+        ("media", "cassette") => return crate::wcassette::paint(p, &mut pm, wf, hf, s, &now),
         ("date", "dot") => crate::wdot::date(p, &mut pm, wf, hf, s, &now),
         ("weather", "dot") => crate::wdot::weather(p, &mut pm, wf, hf, s, &now),
         ("media", "dot") => return crate::wdot::music(p, &mut pm, wf, hf, s, &now),
         (k @ ("cpu" | "ram" | "temp" | "disk" | "battery"), "dot") => crate::wdot::metric(p, &mut pm, wf, hf, s, &now, k),
-        ("wellbeing", "dot") => { let d = well(); crate::wdot::wellbeing(p, &mut pm, wf, hf, s, &d, &now) }
         ("clock", "digital") => wf_::clock_digital(p, &mut pm, wf, hf, s, &now),
         ("clock", "minimal") => wf_::clock_minimal(p, &mut pm, wf, hf, s, &now),
         ("clock", "stacked") => wf_::clock_stacked(p, &mut pm, wf, hf, s, &now),
@@ -395,7 +588,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
         ("media", "card") => return wf_::music_card(p, &mut pm, wf, hf, s, &now),
         ("media", "cover") => return wf_::music_cover(p, &mut pm, wf, hf, s, &now),
         ("media", "lyrics") => return wf_::music_lyrics(p, &mut pm, wf, hf, s, &now, c.lyrics),
-        ("visualizer", f) => wf_::visualizer(p, &mut pm, wf, hf, s, &now, f == "continuous"),
+        ("visualizer", f) => wf_::visualizer(p, &mut pm, wf, hf, s, &now, f),
         ("media", "karaoke") if !crate::lyrmask::picked("karaoke", o) && c.lyrics.is_some_and(|(l, _)| !l.lines.is_empty()) && !now.media.title.is_empty() => {
             let (l, cur) = c.lyrics.unwrap();
             crate::faces::lyric_karaoke(p, &mut pm, wf, hf, s, &now, l, cur, o["lyricsAlignment"].as_str().unwrap_or("center"));
@@ -413,6 +606,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
                 "ring" => wf_::wellbeing_ring(p, &mut pm, wf, hf, s, &d, &now, &mut icons),
                 "week" => wf_::wellbeing_week(p, &mut pm, wf, hf, s, &d, &now),
                 "apps" => wf_::wellbeing_apps(p, &mut pm, wf, hf, s, &d, &now, &mut icons),
+                "dot" => crate::wdot::wellbeing(p, &mut pm, wf, hf, s, &d, &now, &mut icons),
                 _ => crate::faces::wellbeing(p, &mut pm, wf, hf, s, &d, &now, &mut icons),
             }
         }
@@ -447,7 +641,10 @@ pub fn glass(spec: &Spec) -> bool {
 }
 /// the shadow (or glow) a widget casts: its own Shadow setting, else Settings → Desktop's; None
 /// when off. Its colour: its own Shadow colour, else the theme's shadow (a glow: the accent)
-pub fn shadow_look(p: &crate::draw::Painter, opts: &serde_json::Value) -> Option<crate::shadow::Look> {
+pub fn shadow_look(p: &crate::draw::Painter, spec: &Spec) -> Option<crate::shadow::Look> {
+    // (the Manga look draws its own, whatever the settings say)
+    if spec.face == "manga" { return None; }
+    let opts = &spec.opts;
     let mode = opts["shadow"].as_str().filter(|m| ["off", "soft", "strong", "glow"].contains(m)).map(String::from)
         .unwrap_or_else(|| crate::settings::get("widgets.shadow").as_str().unwrap_or("off").to_string());
     let far = opts["shadowDistance"].as_f64().map(|d| d.clamp(0.0, 30.0) as f32);
@@ -493,7 +690,7 @@ pub fn forget_shadows() { CARD_SHADOWS.with(|c| c.borrow_mut().clear()); }
 /// bigger picture and how far it reaches past the widget on each side (in its pixels). None: it
 /// casts none
 pub fn with_shadow(p: &crate::draw::Painter, face: &tiny_skia::Pixmap, spec: &Spec, s: f32) -> Option<(tiny_skia::Pixmap, i32)> {
-    let l = shadow_look(p, &spec.opts)?;
+    let l = shadow_look(p, spec)?;
     let (pw, ph) = (face.width(), face.height());
     let (lw, lh) = (pw as f32 / s, ph as f32 / s);
     let pad = crate::shadow::pad(&l);
@@ -560,6 +757,7 @@ pub fn radius(spec: &Spec) -> i32 {
 /// those whose shape is their own (round ones, the Dot look)
 fn radius_base(spec: &Spec) -> Result<f32, i32> {
     let small = (spec.h as f32) < 100.0 || (spec.w as f32) < 140.0;
+    if spec.face == "manga" { return Err(crate::wmanga::corner(&spec.opts, spec.w as f32, spec.h as f32, matches!(spec.kind.as_str(), "text" | "greeting")).round() as i32); }
     if spec.face == "dot" { return Err(crate::wdot::radius(spec.w as f32, spec.h as f32).round() as i32); }
     let base = match (spec.kind.as_str(), spec.face.as_str()) {
         ("user", _) => crate::draw::themed(24.0), ("media", "controls") => crate::draw::themed(26f32.min((spec.h as f32).min(120.0) / 2.0)),
@@ -569,7 +767,7 @@ fn radius_base(spec: &Spec) -> Result<f32, i32> {
         ("battery", _) => crate::draw::theme_corner(80.0, 12.0),
         ("weather", "compact") => crate::draw::theme_corner(80.0, 14.0),
         ("usage" | "calendar" | "notes" | "apps" | "convert" | "download", _) | ("wellbeing", "week" | "apps") | ("media", "lyrics" | "card") => crate::draw::theme_corner(80.0, 16.0),
-        ("media", "full") => crate::draw::theme_corner(80.0, 14.0),
+        ("media", "full" | "cassette") => crate::draw::theme_corner(80.0, 14.0),
         ("notifications", _) => crate::draw::theme_corner(54.0, 8.0),
         _ => crate::draw::themed(26.0) };
     // (as the card is drawn: Roundness once, in `base`, or the widget's own Rounding exactly)
@@ -652,10 +850,10 @@ pub fn well() -> crate::faces::Well {
     let entries = crate::launcher::apps();
     let top = apps.into_iter().map(|(id, secs)| {
         let e = { let own = crate::appmatch::home(&id); entries.iter().find(|e| e.id.eq_ignore_ascii_case(&own)) };
-        (e.map(|e| e.name.clone()).unwrap_or(id.clone()), e.map(|e| e.icon.clone()).filter(|i| !i.is_empty()).unwrap_or(id.clone()), secs)
+        (crate::i18n::theirs(&e.map(|e| e.name.clone()).unwrap_or(id.clone())), e.map(|e| e.icon.clone()).filter(|i| !i.is_empty()).unwrap_or(id.clone()), secs)
     }).collect();
     let back = (wday as i64 + 6) % 7;
-    let labels = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+    let labels = crate::cc::day_heads().map(|d| d.chars().next().unwrap_or(' '));
     let week = (0..7).map(|i| { let (k, _) = day_of(i - back); crate::faces::Day { label: labels[i as usize], secs: total(&k), today: i == back, future: i > back } }).collect();
     let goal = {
         let n: serde_json::Value = std::fs::read_to_string(crate::settings::path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
@@ -778,5 +976,21 @@ mod player_extras_test {
         assert_eq!(super::follow_of(&v), "mpv", "its first name still read");
         let v = serde_json::json!({"media": {"follow": "spotify"}, "dock": {"playerApp": "mpv"}});
         assert_eq!(super::follow_of(&v), "spotify");
+    }
+}
+
+#[cfg(test)]
+mod stack_test {
+    use super::Stack;
+    fn run(l: &[(&str, Option<usize>)]) -> Vec<bool> { let mut s = Stack::default(); l.iter().map(|x| s.keeps(x.0, x.1)).collect() }
+    #[test]
+    fn surfaces_follow_the_lists_order() {
+        // the same order, one gone from the middle, one added at the end: nothing made again
+        assert_eq!(run(&[("A", Some(0)), ("A", Some(2)), ("A", None)]), [true, true, false]);
+        // the first one moved to the front: only that one; the last one put behind: those over it
+        assert_eq!(run(&[("A", Some(1)), ("A", Some(2)), ("A", Some(0))]), [true, true, false]);
+        assert_eq!(run(&[("A", Some(2)), ("A", Some(0)), ("A", Some(1))]), [true, false, false]);
+        // one made anew in the middle: what's over it too, on that screen only
+        assert_eq!(run(&[("A", Some(0)), ("A", None), ("B", Some(1)), ("A", Some(3)), ("B", Some(4))]), [true, false, true, false, true]);
     }
 }

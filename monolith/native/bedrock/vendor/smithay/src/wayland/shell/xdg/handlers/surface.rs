@@ -169,6 +169,19 @@ where
                 let surface = &data.wl_surface;
                 let shell = &data.wm_base;
 
+                // (Bedrock: a menu of itself, or of one of its own menus: looking for its window went
+                // round for ever)
+                let mut up = parent_surface.clone();
+                while let Some(p) = up {
+                    if &p == surface {
+                        shell.post_error(xdg_wm_base::Error::InvalidPopupParent, "A popup can't be its own parent.");
+                        return;
+                    }
+                    up = compositor::with_states(&p, |states| {
+                        states.data_map.get::<XdgPopupSurfaceData>().and_then(|d| d.lock().unwrap().parent.clone())
+                    });
+                }
+
                 let attributes = XdgPopupSurfaceRoleAttributes {
                     parent: parent_surface,
                     server_pending: Some(PopupState {

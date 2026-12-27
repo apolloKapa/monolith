@@ -78,7 +78,23 @@ pub fn trash_dir() -> PathBuf {
 /// what's in the Trash: the home one's and each drive's own (.Trash-<uid>, .Trash/<uid>), as
 /// "Empty the Trash" (gio) empties them all. Only the home one was counted: a drive's trashed files
 /// left the Trash looking empty, with no Empty in its menu (#284)
+/// (counted on a thread, the last answer given meanwhile: a drive of another computer that stopped answering
+/// held the whole shell)
 pub fn trash_count() -> usize {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if !BUSY.swap(true, Ordering::Relaxed) {
+        std::thread::spawn(|| {
+            let n = trash_now();
+            let was = LAST.swap(n, Ordering::Relaxed);
+            BUSY.store(false, Ordering::Relaxed);
+            if was != n { tell(Msg::Changed); }
+        });
+    }
+    LAST.load(Ordering::Relaxed)
+}
+fn trash_now() -> usize {
     let uid = unsafe { libc::getuid() };
     let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
     let drives = mounts.lines().filter_map(|l| l.split_whitespace().nth(1)).map(|m| m.replace("\\040", " ")).filter(|m| m != "/" && !m.starts_with("/proc") && !m.starts_with("/sys") && !m.starts_with("/dev") && !m.starts_with("/run/user"))
@@ -244,7 +260,7 @@ pub fn icon_names(it: &Item, trash_full: bool) -> (Vec<String>, &'static str) {
         Kind::Home => (v(&["user-home", "folder-home", "folder"]), "folder"),
         Kind::Trash => (if trash_full { v(&["user-trash-full", "user-trash"]) } else { v(&["user-trash"]) }, "delete"),
         Kind::Folder => (v(&["folder", "inode-directory"]), "folder"),
-        Kind::App { .. } => (vec![it.icon.clone(), "application-x-executable".into()].into_iter().filter(|x| !x.is_empty()).collect(), "apps"),
+        Kind::App { .. } => (vec![crate::appicons::of(&it.key).unwrap_or_default(), it.icon.clone(), "application-x-executable".into()].into_iter().filter(|x| !x.is_empty()).collect(), "apps"),
         Kind::Link(_) => (vec![it.icon.clone(), "text-html".into(), "applications-internet".into()].into_iter().filter(|x| !x.is_empty()).collect(), "open_in_new"),
         Kind::File => {
             let m = mime();
@@ -316,7 +332,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, it: &It
     }
     if !drawn {
         let (names, sign) = icon_names(it, trash_full);
-        let hex = { let c = p.colors.text; format!("#{:02x}{:02x}{:02x}", (c.red() * 255.0) as u8, (c.green() * 255.0) as u8, (c.blue() * 255.0) as u8) };
+        let hex = p.colors.text_hex.clone();
         ICONS.with(|ic| {
             let mut ic = ic.borrow_mut();
             let icons = ic.get_or_insert_with(|| crate::icons::Icons::new(&hex));
@@ -330,9 +346,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, it: &It
             crate::cc::glyph_f(p, &mut pm, sign, wf / 2.0, TOP + size as f32 / 2.0, size as f32 * 0.56, accent, s, true);
         }
     }
-    let lines = wrap(|t| p.width_k(t, LABEL_PX * s, 5), &it.label, (wf - 8.0) * s);
     let shade = Color::from_rgba8(0, 0, 0, 190);
-    for (k, l) in lines.iter().enumerate() {
+    let mut name = |p: &mut Painter| for (k, l) in wrap(|t| p.width_k(t, LABEL_PX * s, 5), &it.label, (wf - 8.0) * s).iter().enumerate() {
         let tw = p.width_k(l, LABEL_PX * s, 5);
         let (x, y) = (((wf * s - tw) / 2.0).round(), ((TOP + size as f32 + 13.0 + k as f32 * 15.0) * s).round());
         if !look.selected {
@@ -340,7 +355,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, it: &It
             p.text_k(&mut pm, l, x, y + s, LABEL_PX * s, shade, 5);
         }
         p.text_k(&mut pm, l, x, y, LABEL_PX * s, Color::WHITE, 5);
-    }
+    };
+    // (Home and the Trash are Monolith's words; a folder of yours called "Music" keeps its name)
+    if matches!(it.kind, Kind::Home | Kind::Trash) { name(p) } else { crate::i18n::as_it_is(|| name(p)) }
     if look.faint { for b in pm.data_mut().iter_mut() { *b = (*b as u32 * 110 / 255) as u8; } }
 }
 

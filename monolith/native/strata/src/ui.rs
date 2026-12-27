@@ -1284,11 +1284,20 @@ fn item_events(ui: &Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId, i: usize, e: &
 fn rename_field(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId, rect: Rect, center: bool, is_dir: bool) {
     let Some(r) = pane.rename.as_mut() else { return };
     let edit_id = Id::unique(("rename", id));
-    let mut te = egui::TextEdit::singleline(&mut r.text).id(edit_id).desired_width(rect.width()).margin(vec2(4.0, 2.0)).font(FontId::proportional(13.0));
-    if center {
-        te = te.align(Align2::CENTER_CENTER);
+    // (in the middle only while it fits: egui doesn't scroll a centred text along with its cursor, which left
+    // the box in the second half of a long name)
+    let font = FontId::proportional(13.0);
+    let fits = ui.painter().layout_no_wrap(r.text.clone(), font.clone(), Color32::WHITE).size().x < rect.width() - 10.0;
+    let align = if center && fits { Align2::CENTER_CENTER } else { Align2::LEFT_CENTER };
+    let out = ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::centered_and_justified(egui::Direction::TopDown)), |ui| {
+        egui::TextEdit::singleline(&mut r.text).id(edit_id).desired_width(rect.width()).margin(vec2(4.0, 2.0)).font(font).align(align).show(ui)
+    }).inner;
+    #[cfg(test)]
+    if let Some(c) = out.cursor_range {
+        let x = out.galley_pos.x - out.galley.rect.left() + out.galley.pos_from_cursor(c.primary).min.x;
+        ui.data_mut(|d| d.insert_temp(Id::unique("rename-seen"), (x, out.text_clip_rect.left(), out.text_clip_rect.right())));
     }
-    let resp = ui.put(rect, te);
+    let resp = out.response.response;
     if r.fresh {
         r.fresh = false;
         resp.request_focus();
@@ -3431,11 +3440,12 @@ impl App {
             let mut here_row: Option<Rect> = None;
             let spots: Vec<places::Spot> = sh.spots.iter().chain(sh.bookmarks.iter()).cloned().collect();
             let fixed = sh.spots.len();
+            let marked = here.as_ref().and_then(|h| places::row_of(h, spots.iter(), &sh.drives, &sh.servers));
             for (i, s) in spots.iter().enumerate() {
                 if i == fixed {
                     ui.add_space(8.0);
                 }
-                let on = here.as_ref() == Some(&s.place);
+                let on = marked == Some(places::Row::Spot(i));
                 let resp = side_row(ui, sh, side_icons::of_place(&s.place), &s.icons, &s.name, on, false);
                 if on {
                     here_row = Some(resp.rect);
@@ -3551,7 +3561,7 @@ impl App {
                     });
                 }
                 for (i, x) in sh.searches.clone().iter().enumerate() {
-                    let resp = side_row(ui, sh, What::Search, &names(&["edit-find", "system-search", "folder-saved-search"]), &x.name, false, !x.dir.is_dir());
+                    let resp = side_row(ui, sh, What::Search, &names(&["edit-find", "system-search", "folder-saved-search"]), &x.name, false, !places::there_soon(&x.dir, ui.ctx()));
                     let resp = resp.on_hover_text(trf(if x.below { "{} in {} and the folders inside" } else { "{} in {}" }, &[&(crate::search::describe(&x.text, &x.filters)), &(util::tilde(&x.dir))]));
                     if resp.clicked() {
                         sh.act(Action::RunSearch(id, i));
@@ -3596,7 +3606,7 @@ impl App {
                     ui.label(egui::RichText::new(tr("Drives")).size(11.5).color(sh.theme.dim));
                 });
             }
-            for d in sh.drives.clone() {
+            for (n, d) in sh.drives.clone().into_iter().enumerate() {
                 let (what, icons) = if d.device.starts_with("mtp:") {
                     (What::Phone, names(&["phone", "smartphone", "multimedia-player", "drive-removable-media"]))
                 } else if d.device.starts_with("ptp:") {
@@ -3606,9 +3616,10 @@ impl App {
                 } else {
                     (What::Drive, names(&["drive-harddisk", "drive-harddisk-system", "folder"]))
                 };
-                let active = d.mount.as_ref().is_some_and(|m| here.as_ref().and_then(|h| h.dir()).is_some_and(|h| if m == Path::new("/") { !sh.spots.iter().chain(sh.bookmarks.iter()).any(|s| s.place.dir().is_some_and(|x| h.starts_with(x))) && !sh.drives.iter().any(|o| o.mount.as_ref().is_some_and(|om| om != m && h.starts_with(om))) } else { h.starts_with(m) }));
+                let active = marked == Some(places::Row::Drive(n));
                 let resp = side_row(ui, sh, what, &icons, &d.name, active, d.mount.is_none());
-                if active {
+                // (the folder tree's row, when it's on, is closer still)
+                if active && here_row.is_none() {
                     here_row = Some(resp.rect);
                 }
                 let can_eject = d.mount.as_ref().is_some_and(|m| m != Path::new("/")) && !d.device.is_empty();
@@ -3662,10 +3673,11 @@ impl App {
                 ui.add_space(12.0);
                 ui.label(egui::RichText::new(tr("Network")).size(11.5).color(sh.theme.dim));
             });
-            for sv in sh.servers.clone() {
-                let active = sv.mount.as_ref().is_some_and(|m| here.as_ref().and_then(|h| h.dir()).is_some_and(|h| h.starts_with(m)));
+            for (n, sv) in sh.servers.clone().into_iter().enumerate() {
+                let active = marked == Some(places::Row::Server(n));
                 let resp = side_row(ui, sh, What::Server, &names(&["folder-remote", "network-server", "network-workgroup", "folder"]), &sv.name, active, sv.mount.is_none());
-                if active {
+                // (the folder tree's row, when it's on, is closer still)
+                if active && here_row.is_none() {
                     here_row = Some(resp.rect);
                 }
                 let busy = sh.net_busy.as_deref() == Some(sv.url.as_str());
@@ -3762,8 +3774,15 @@ impl App {
         let ui = &mut child;
         ui.spacing_mut().item_spacing.x = 2.0;
         // (the buttons, as Settings → Toolbar has them: going places at the left, the rest at the right)
-        let tools = sh.settings.tools.clone();
+        let mut tools = sh.settings.tools.clone();
         let nav = |t: &str| matches!(t, "back" | "forward" | "up" | "home" | "reload");
+        // (a narrow window: the ones easiest done without step aside, so the menu and the X stay in it)
+        let room = ((ui.available_width() - 80.0 - 12.0) / 32.0).floor().max(0.0) as usize;
+        for t in ["split", "view", "terminal", "newtab", "newfolder", "home", "reload"] {
+            if tools.len() + 1 + sh.settings.close_button as usize > room {
+                tools.retain(|x| x != t);
+            }
+        }
         let tip = |sh: &Sh, words: &str, cmd: &str| {
             let k = hint(sh, cmd);
             if k.is_empty() { words.to_string() } else { format!("{words} ({k})") }
@@ -3791,7 +3810,10 @@ impl App {
                     }
                 }
                 _ => {
-                    if glyph(ui, sh, &["view-refresh-symbolic", "view-refresh"], &tip(sh, tr("Read again"), "reload"), true, false).clicked() {
+                    let again = glyph(ui, sh, &["view-refresh-symbolic", "view-refresh"], &tip(sh, tr("Refresh"), "reload"), true, false);
+                    #[cfg(test)]
+                    ui.data_mut(|d| d.insert_temp(Id::unique("refresh-at"), again.rect));
+                    if again.clicked() {
                         sh.act(Action::Reload);
                     }
                 }
@@ -3938,6 +3960,8 @@ impl App {
             }
         }
         let menu = glyph(ui, sh, &["open-menu-symbolic", "application-menu-symbolic", "open-menu"], tr("Menu"), true, false);
+        #[cfg(test)]
+        ui.data_mut(|d| d.insert_temp(Id::unique("menu-at"), menu.rect));
         let place = pane.place.clone();
         menu::under(&menu, sh, |ui, sh| {
             ui.set_min_width(240.0);
@@ -4819,7 +4843,10 @@ impl App {
             .corner_radius(t.panel().round() as u8)
             .inner_margin(22)
             .shadow(float_shadow(&t, egui::Shadow { offset: [0, 10], blur: 36, spread: 0, color: Color32::from_black_alpha(if t.dark { 110 } else { 50 }) }));
-        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        // (Tab went to a button or a box in here: Enter is that one's, which egui presses itself.
+        // On Cancel it did what the dialog was for as well)
+        let on_a_button = !ctx.text_edit_focused() && ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).is_some_and(|r| r.layer_id.order != egui::Order::Background);
+        let enter = !on_a_button && ctx.input(|i| i.key_pressed(Key::Enter));
         let danger = |ui: &mut Ui, text: &str| ui.add(egui::Button::new(egui::RichText::new(text).color(t.error))).clicked();
         let list = |ui: &mut Ui, names: &[String]| {
             for n in names.iter().take(6) {

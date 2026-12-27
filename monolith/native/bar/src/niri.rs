@@ -22,6 +22,9 @@ pub struct Workspace {
 
 #[derive(Default)]
 pub struct State {
+    /// the windows met so far, and those that just opened with the app they are (apprules.rs), once
+    /// the first list has come
+    pub met: std::collections::HashSet<u64>, pub fresh: Vec<(u64, String)>, pub primed: bool,
     pub workspaces: Vec<Workspace>,
     /// window id -> (title, its workspace, its app id)
     windows: HashMap<u64, (String, Option<u64>, String)>,
@@ -73,6 +76,8 @@ impl State {
                 }
             }
             "WindowsChanged" => {
+                // (those there when the shell starts aren't new)
+                if !std::mem::replace(&mut self.primed, true) { for w in body["windows"].as_array().into_iter().flatten() { if let Some(id) = w["id"].as_u64() { self.met.insert(id); } } }
                 self.windows.clear();
                 self.asking.clear();
                 self.tiles.clear();
@@ -91,6 +96,8 @@ impl State {
                 }
                 return;
             }
+            // (said on its own, with no word of the window's other things)
+            "WindowUrgencyChanged" => { if let Some(id) = body["id"].as_u64() { if body["urgent"].as_bool() == Some(true) { self.asking.insert(id); } else { self.asking.remove(&id); } } }
             "WindowFocusChanged" => self.focused = body["id"].as_u64(),
             "KeyboardLayoutsChanged" => {
                 let k = &body["keyboard_layouts"];
@@ -109,6 +116,9 @@ impl State {
         let Some(id) = w["id"].as_u64() else { return };
         if helper_window(w["app_id"].as_str().unwrap_or("")) { stop_video_bridge(); self.windows.remove(&id); self.tiles.remove(&id); self.sizes.remove(&id); return; }
         self.windows.insert(id, (w["title"].as_str().unwrap_or("").to_string(), w["workspace_id"].as_u64(), w["app_id"].as_str().unwrap_or("").to_string()));
+        // (new, once it says which app it is)
+        let app = w["app_id"].as_str().unwrap_or("");
+        if self.primed && !app.is_empty() && self.met.insert(id) { self.fresh.push((id, app.to_string())); }
         if w["is_urgent"].as_bool() == Some(true) { self.asking.insert(id); } else { self.asking.remove(&id); }
         self.tiles.insert(id, tile_of(w));
         if let Some(sz) = tile_size(&w["layout"]) { self.sizes.insert(id, sz); }
@@ -194,6 +204,8 @@ impl State {
     }
     /// the number of the workspace a window's on
     pub fn workspace_of(&self, id: u64) -> Option<u64> { let ws = self.windows.get(&id)?.1?; self.workspaces.iter().find(|w| w.id == ws).map(|w| w.idx) }
+    /// the screen a window's on
+    pub fn output_of(&self, id: u64) -> Option<String> { let ws = self.windows.get(&id)?.1?; self.workspaces.iter().find(|w| w.id == ws).and_then(|w| w.output.clone()) }
     pub fn focused_id(&self) -> Option<u64> { self.focused }
     pub fn window_count(&self) -> usize { self.windows.len() }
     pub fn has_window(&self, id: u64) -> bool { self.windows.contains_key(&id) }
@@ -217,6 +229,9 @@ impl State {
         for id in &self.asking { if let Some(w) = self.windows.get(id) { if !w.2.is_empty() && !out.contains(&w.2) { out.push(w.2.clone()); } } }
         out
     }
+
+    /// what the windows there are now call themselves (their app ids)
+    pub fn app_ids(&self) -> Vec<String> { self.windows.values().map(|w| w.2.clone()).filter(|a| !a.is_empty()).collect() }
 
     /// every window of an app (the dock's name for it, or a window's own app id)
     pub fn windows_of(&self, app: &str) -> Vec<u64> {
@@ -252,6 +267,13 @@ pub fn listen(tx: Sender<Event>) {
         }
         std::thread::sleep(Duration::from_secs(2));
     });
+}
+
+/// a window sent to the workspace of this number on its screen, the desktop with it or not
+pub fn to_workspace(window: u64, n: u32, follow: bool) {
+    if let Some(mut s) = connect() {
+        let _ = s.write_all(format!("{}\n", serde_json::json!({ "Action": { "MoveWindowToWorkspace": { "window_id": window, "reference": { "Index": n }, "focus": follow } } })).as_bytes());
+    }
 }
 
 pub fn focus_workspace(id: u64) {

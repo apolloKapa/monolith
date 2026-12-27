@@ -518,6 +518,11 @@ pub fn clashes(sources: &[PathBuf], dest: &Path) -> Vec<(PathBuf, PathBuf)> {
     sources.iter().filter(|s| s.parent() != Some(dest)).filter_map(|s| Some((s.clone(), dest.join(s.file_name()?)))).filter(|(_, there)| std::fs::symlink_metadata(there).is_ok()).collect()
 }
 
+/// gone already with a folder it was in, one of `all` too
+fn went_along(p: &Path, all: &[PathBuf]) -> bool {
+    std::fs::symlink_metadata(p).is_err() && all.iter().any(|q| q != p && p.starts_with(q))
+}
+
 /// the same thing on the disk (one file reached two ways: through a link, a bind mount)
 fn same_thing(a: &Path, b: &Path) -> bool {
     match (std::fs::metadata(a), std::fs::metadata(b)) {
@@ -569,10 +574,8 @@ fn copy_file(src: &Path, dst: &Path, job: &Job) -> Result<Copied, String> {
     let meta = from.metadata().map_err(|e| say(e, words!("Couldn't read “{}”: {}"), src))?;
     // (a link where it goes (replacing, joining folders): the link is replaced, not written through.
     // A shared folder's "notes.txt" linked to your ~/.bashrc had it written over)
-    if std::fs::symlink_metadata(dst).is_ok_and(|m| m.file_type().is_symlink()) {
-        std::fs::remove_file(dst).map_err(|e| say(e, words!("Couldn't replace “{}”: {}"), dst))?;
-    }
-    if same_thing(src, dst) {
+    let link = std::fs::symlink_metadata(dst).is_ok_and(|m| m.file_type().is_symlink());
+    if !link && same_thing(src, dst) {
         return Err(trf("“{}” is the very file it would replace", &[&(dst.display())]));
     }
     // (a file there already (joining folders): the copy is written beside it and put in its place
@@ -625,14 +628,82 @@ fn copy_file(src: &Path, dst: &Path, job: &Job) -> Result<Copied, String> {
     if let Ok(t) = meta.modified() {
         let _ = to.set_modified(t);
     }
+    // (a full or lost server may only say so now: a move took the original away all the same)
+    if let Err(e) = close(to) {
+        let _ = std::fs::remove_file(dst);
+        return Err(say(e, words!("Couldn't write “{}”: {}"), dst));
+    }
     if part.is_some() {
-        drop(to);
         if let Err(e) = std::fs::rename(dst, final_dst) {
             let _ = std::fs::remove_file(dst);
             return Err(say(e, words!("Couldn't replace “{}”: {}"), final_dst));
         }
     }
     Ok(Copied::of(&meta))
+}
+
+/// closed, and whether all of it was written
+fn close(f: std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::IntoRawFd;
+    if unsafe { libc::close(f.into_raw_fd()) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::EINTR) {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// waits until what was copied to `at` is on its drive: only then may a move take the originals away
+fn on_drive(at: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::File::open(at.parent().unwrap_or(at))?;
+        if unsafe { libc::syncfs(f.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = at;
+    Ok(())
+}
+
+/// what one of a folder's things is called where it goes: its own name, or a free one when that is
+/// one of the others that went before it. (a drive where "A.txt" and "a.txt" are one name: the
+/// second took the first's place, and a move then removed both)
+struct Names {
+    /// the folder there was made for this one: whatever is in it came from here
+    ours: bool,
+    put: std::collections::HashMap<String, PathBuf>,
+}
+
+impl Names {
+    fn place(&mut self, dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+        let mut to = dir.join(name);
+        let key = name.to_string_lossy().to_lowercase();
+        if std::fs::symlink_metadata(&to).is_ok() && (self.ours || self.put.get(&key).is_some_and(|p| one_entry(p, &to))) {
+            to = util::unique_os(dir, name);
+        }
+        self.put.insert(key, to.clone());
+        to
+    }
+}
+
+/// two names of one thing in a folder (a drive that doesn't tell capitals apart), links not followed
+fn one_entry(a: &Path, b: &Path) -> bool {
+    match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
+}
+
+/// `to` is `from` itself, written with other capitals, on a drive where that is one name. (two hard
+/// links with such names are two: the folder lists both)
+pub fn only_capitals(from: &Path, to: &Path) -> bool {
+    let low = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    from != to && from.parent() == to.parent() && low(from) == low(to) && one_entry(from, to)
+        && to.parent().and_then(|d| std::fs::read_dir(d).ok()).is_some_and(|mut l| !l.any(|e| e.is_ok_and(|e| Some(e.file_name().as_os_str()) == to.file_name())))
 }
 
 /// the whole of `from` shared into `to` (empty, just made) by the file system, if it can
@@ -718,8 +789,16 @@ fn copy_counting(src: &Path, dst: &Path, job: &Job, skipped: &mut usize, mut log
     let m = std::fs::symlink_metadata(src).map_err(|e| say(e, words!("Couldn't read “{}”: {}"), src))?;
     if m.file_type().is_symlink() {
         let target = std::fs::read_link(src).map_err(|e| say(e, words!("Couldn't read “{}”: {}"), src))?;
-        let _ = std::fs::remove_file(dst);
-        std::os::unix::fs::symlink(target, dst).map_err(|e| say(e, words!("Couldn't make “{}”: {}"), dst))?;
+        // (beside what is there first: a drive without links lost the old one and got nothing)
+        let over = std::fs::symlink_metadata(dst).is_ok();
+        let at = if over { part_name(dst) } else { dst.to_path_buf() };
+        std::os::unix::fs::symlink(target, &at).map_err(|e| say(e, words!("Couldn't make “{}”: {}"), dst))?;
+        if over {
+            if let Err(e) = std::fs::rename(&at, dst) {
+                let _ = std::fs::remove_file(&at);
+                return Err(say(e, words!("Couldn't replace “{}”: {}"), dst));
+            }
+        }
         if let Some(l) = log {
             l.insert(src.to_path_buf(), Copied::of(&m));
         }
@@ -737,9 +816,10 @@ fn copy_counting(src: &Path, dst: &Path, job: &Job, skipped: &mut usize, mut log
             _ => std::fs::create_dir(dst).map_err(|e| say(e, words!("Couldn't make “{}”: {}"), dst))?,
         }
         // (a thing in it that can't be read stops it: dropped quietly, a move then removed it (#82))
+        let mut names = Names { ours: !joined, put: Default::default() };
         for e in std::fs::read_dir(src).map_err(|e| say(e, words!("Couldn't read “{}”: {}"), src))? {
             let e = e.map_err(|e| say(e, words!("Couldn't read “{}”: {}"), src))?;
-            copy_counting(&e.path(), &dst.join(e.file_name()), job, skipped, log.as_deref_mut())?;
+            copy_counting(&e.path(), &names.place(dst, &e.file_name()), job, skipped, log.as_deref_mut())?;
         }
         if let Some(l) = log {
             l.insert(src.to_path_buf(), Copied::of(&m));
@@ -942,6 +1022,11 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                 job.check_stop()?;
                 let policy = each.get(src).copied().unwrap_or(policy);
                 let Some(name_os) = src.file_name() else { continue };
+                // (it went with its folder, picked too (a search, Starred): the rest stopped there)
+                if moving && went_along(src, &sources) {
+                    job.items_done.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
                 let name = name_os.to_string_lossy().into_owned();
                 // (the same folder reached another way (a link, a bind mount) is the same folder: a
                 // Replace there deleted the very thing copied, or joined a folder with itself and
@@ -958,7 +1043,9 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                 let exists = std::fs::symlink_metadata(&target).is_ok();
                 // (two of the same name from different folders: the answer was about the one there
                 // before. The second replaced the first one copied, and only one was left)
-                let policy = if put.contains(&target) { Conflict::KeepBoth } else { policy };
+                // (…and "A" after "a" on a drive where they are one name)
+                let low = target.to_string_lossy().to_lowercase();
+                let policy = if put.contains(&target) || exists && put.iter().any(|p| p.to_string_lossy().to_lowercase() == low && one_entry(p, &target)) { Conflict::KeepBoth } else { policy };
                 // (replacing a folder that holds what's going there: it went with it)
                 if exists && policy == Conflict::Replace && !same_folder && real(src).starts_with(real(&target)) {
                     return Err(trf("“{}” there holds what you're putting there: not replaced", &[&name]));
@@ -981,7 +1068,15 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                     }
                 }
                 job.note(&name);
-                if moving && !merge && std::fs::rename(src, &target).is_ok() {
+                let went = if moving && !merge { std::fs::rename(src, &target) } else { Err(std::io::Error::from_raw_os_error(libc::EXDEV)) };
+                // (not allowed, on one drive: it was copied whole, then couldn't be removed, and stayed twice)
+                if let Err(e) = &went {
+                    let dev = |p: &Path| std::fs::symlink_metadata(p).map(|m| m.dev()).ok();
+                    if matches!(e.raw_os_error(), Some(libc::EACCES | libc::EPERM | libc::EROFS)) && dev(src) == dev(&dest) {
+                        return Err(say(std::io::Error::from_raw_os_error(e.raw_os_error().unwrap_or(libc::EACCES)), words!("Couldn't move “{}”: {}"), src));
+                    }
+                }
+                if went.is_ok() {
                     if let Some(at) = &replace_at {
                         if let Err((e, _)) = swap_in(&target, at) {
                             // (what was moved goes back where it was; it can't: it's the only
@@ -1046,6 +1141,13 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                     if skipped > 0 {
                         made.push(target);
                         return Err(trf(if skipped == 1 { "“{}” was copied, but {} thing in it (a pipe, a socket or a device) can't be, so the original was kept" } else { "“{}” was copied, but {} things in it (pipes, sockets, devices) can't be, so the original was kept" }, &[&name, &skipped]));
+                    }
+                    // (one small file: its own closing said it was written)
+                    if log.len() > 1 || log.values().any(|c| c.size > 16 << 20) {
+                        if let Err(e) = on_drive(&target) {
+                            made.push(target.clone());
+                            return Err(say(e, words!("Couldn't write “{}”: {}"), &target));
+                        }
                     }
                     #[cfg(test)]
                     meanwhile(src);
@@ -1379,6 +1481,10 @@ pub fn delete(ctx: &egui::Context, paths: Vec<(PathBuf, Option<Same>)>) -> JobRe
 
 /// a new name for something, in the folder it is in; never onto a name that is taken
 pub fn rename(from: &Path, new_name: &str) -> Result<PathBuf, String> {
+    // (Enter with nothing typed: letters that can't be read, or a space at an end, were lost)
+    if from.file_name().is_some_and(|n| n.to_string_lossy() == new_name) {
+        return Ok(from.to_path_buf());
+    }
     let new_name = new_name.trim();
     if new_name.is_empty() {
         return Err(tr("A name can't be empty").into());
@@ -1389,6 +1495,18 @@ pub fn rename(from: &Path, new_name: &str) -> Result<PathBuf, String> {
     let to = from.parent().ok_or(tr("No folder"))?.join(new_name);
     if to == from {
         return Ok(to);
+    }
+    if only_capitals(from, &to) {
+        // (through a passing name: straight from one to the other, some drives do nothing)
+        let mid = part_name(from);
+        std::fs::rename(from, &mid).map_err(|e| say(e, words!("Couldn't rename “{}”: {}"), from))?;
+        return match std::fs::rename(&mid, &to) {
+            Ok(()) => Ok(to),
+            Err(e) => {
+                let _ = std::fs::rename(&mid, from);
+                Err(say(e, words!("Couldn't rename “{}”: {}"), from))
+            }
+        };
     }
     if std::fs::symlink_metadata(&to).is_ok() {
         return Err(trf("There is a “{}” here already", &[&new_name]));
@@ -1461,7 +1579,14 @@ fn trash_for(path: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
     if !trash_mine(&dir) {
         return Err(tr("This drive's trash isn't yours: use Delete instead").into());
     }
+    keep_top(&top);
     Ok((dir, Some(top)))
+}
+
+/// on a drive that keeps no rights (NTFS, exFAT, FAT): every folder there shows as writable by all,
+/// whoever made it, and can't be made otherwise (its trash was refused as not yours)
+fn rightless(at: &Path) -> bool {
+    crate::places::kind_of(at).is_some_and(|k| ["fuseblk", "ntfs", "ntfs3", "exfat", "vfat", "msdos", "msdosfs", "ntfs-3g", "fuse.exfat", "fusefs.ntfs"].contains(&k.as_str()))
 }
 
 /// a trash folder that is really yours: it and its files and info folders real folders (not links
@@ -1471,7 +1596,7 @@ fn trash_for(path: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
 fn trash_mine(dir: &Path) -> bool {
     let me = uid();
     [dir.to_path_buf(), dir.join("files"), dir.join("info")].iter().all(|d| {
-        std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink() && m.uid() == me && m.mode() & 0o022 == 0)
+        std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink() && m.uid() == me && (m.mode() & 0o022 == 0 || rightless(d)))
     }) && match dir.parent() {
         // (.Trash/<uid>: the shared .Trash itself a real folder with the sticky bit)
         Some(p) if p.file_name().is_some_and(|n| n == ".Trash") => std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink() && m.mode() & 0o1000 != 0),
@@ -1551,11 +1676,13 @@ pub fn trash(ctx: &egui::Context, paths: Vec<PathBuf>) -> JobRef {
             if job.check_stop().is_err() {
                 break;
             }
-            match trash_one(p) {
-                Ok(x) => did.push(x),
-                Err(e) => {
-                    r = Err(e);
-                    break;
+            if !went_along(p, &paths) {
+                match trash_one(p) {
+                    Ok(x) => did.push(x),
+                    Err(e) => {
+                        r = Err(e);
+                        break;
+                    }
                 }
             }
             job.done.fetch_add(1, Ordering::Relaxed);
@@ -1607,10 +1734,40 @@ pub fn trash_copies(ctx: &egui::Context, groups: Vec<(Vec<PathBuf>, std::collect
     })
 }
 
+/// where the tops with a trash that aren't mounts of their own are kept (a btrfs subvolume inside
+/// your home): nothing else lists them, and what was trashed there was never shown again
+fn tops_file() -> PathBuf {
+    util::data_dir().join("strata/trash-tops")
+}
+
+fn kept_tops() -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    std::fs::read(tops_file()).unwrap_or_default().split(|b| *b == 0).filter(|b| !b.is_empty()).map(|b| PathBuf::from(std::ffi::OsStr::from_bytes(b))).collect()
+}
+
+fn keep_top(top: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let mut all = kept_tops();
+    if crate::places::mount_points().iter().any(|m| m == top) || all.iter().any(|t| t == top) {
+        return;
+    }
+    all.retain(|t| t.is_dir());
+    all.push(top.to_path_buf());
+    let f = tops_file();
+    let _ = f.parent().map(std::fs::create_dir_all);
+    let _ = std::fs::write(f, all.iter().map(|t| t.as_os_str().as_bytes()).collect::<Vec<_>>().join(&0));
+}
+
 /// every trash folder there is: yours, and the ones on the other drives
 fn trash_dirs() -> Vec<(PathBuf, Option<PathBuf>)> {
     let mut v = vec![(home_trash(), None)];
-    for top in crate::places::mount_points() {
+    let mut tops = crate::places::mount_points();
+    for t in kept_tops() {
+        if !tops.contains(&t) {
+            tops.push(t);
+        }
+    }
+    for top in tops {
         for d in [top.join(format!(".Trash-{}", uid())), top.join(".Trash").join(uid().to_string())] {
             if trash_mine(&d) {
                 v.push((d, Some(top.clone())));
@@ -1805,7 +1962,7 @@ fn move_by_copy(from: &Path, to: &Path, job: &Job) -> Result<Vec<PathBuf>, Strin
         if std::fs::symlink_metadata(to).is_ok() {
             return Err(trf("“{}” is there again: not moved back", &[&to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()]));
         }
-        std::fs::rename(&part, to).map_err(|e| say(e, words!("Couldn't put “{}” back: {}"), to))
+        on_drive(&part).and_then(|_| std::fs::rename(&part, to)).map_err(|e| say(e, words!("Couldn't put “{}” back: {}"), to))
     });
     if let Err(e) = r {
         let _ = remove_any(&part);
@@ -2554,6 +2711,102 @@ mod tests {
     }
 
     /// the trash emptied and another file there under the same name: that one isn't put back (#835)
+    // (a drive that doesn't tell capitals apart: STRATA_CASEFOLD names a folder on one)
+    #[test]
+    fn capitals_on_a_drive_without_them() {
+        let Some(d) = std::env::var_os("STRATA_CASEFOLD").map(PathBuf::from) else { return };
+        let ctx = egui::Context::default();
+        let from = scratch("capitals");
+        std::fs::create_dir_all(from.join("f/Sub")).unwrap();
+        std::fs::create_dir_all(from.join("f/sub")).unwrap();
+        for (n, t) in [("f/A.txt", "big"), ("f/a.txt", "small"), ("f/Sub/x", "1"), ("f/sub/x", "2"), ("B", "one"), ("b", "two")] {
+            std::fs::write(from.join(n), t).unwrap();
+        }
+        fn all(d: &Path) -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(d).unwrap().flatten().flat_map(|e| if e.path().is_dir() { all(&e.path()) } else { vec![std::fs::read_to_string(e.path()).unwrap()] }).collect();
+            v.sort();
+            v
+        }
+        let has = |n: &str| std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name() == n);
+        let j = transfer(&ctx, vec![from.join("f"), from.join("B"), from.join("b")], d.clone(), Conflict::Replace, true);
+        assert_eq!(wait(&j), None);
+        assert_eq!(all(&d), ["1", "2", "big", "one", "small", "two"]);
+        assert!(!from.join("f").exists() && !from.join("b").exists());
+        // joined with a folder there: what was there may be replaced, not what just came
+        std::fs::create_dir(from.join("f")).unwrap();
+        std::fs::write(from.join("f/C"), "new").unwrap();
+        std::fs::write(from.join("f/c"), "other").unwrap();
+        std::fs::write(d.join("f/c"), "old").unwrap();
+        assert_eq!(wait(&transfer(&ctx, vec![from.join("f")], d.clone(), Conflict::Replace, true)), None);
+        assert_eq!(all(&d), ["1", "2", "big", "new", "one", "other", "small", "two"]);
+        // and a name's capitals alone can be changed
+        std::fs::write(d.join("photo.jpg"), "p").unwrap();
+        assert_eq!(rename(&d.join("photo.jpg"), "Photo.jpg").unwrap(), d.join("Photo.jpg"));
+        assert!(has("Photo.jpg") && !has("photo.jpg"));
+        assert!(crate::rename::apply_partly(&[d.join("Photo.jpg")], &["PHOTO.jpg".into()]).1.is_none());
+        assert!(has("PHOTO.jpg") && !has("Photo.jpg"));
+    }
+
+    #[test]
+    fn names_that_differ_in_capitals_are_two_here() {
+        let d = scratch("two-names");
+        std::fs::write(d.join("a"), "1").unwrap();
+        std::fs::hard_link(d.join("a"), d.join("A")).unwrap();
+        assert!(!only_capitals(&d.join("a"), &d.join("A")));
+        assert!(rename(&d.join("a"), "A").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn what_went_with_its_folder_is_passed_over() {
+        let ctx = egui::Context::default();
+        let d = scratch("along");
+        std::fs::create_dir_all(d.join("p/q")).unwrap();
+        std::fs::create_dir_all(d.join("to")).unwrap();
+        std::fs::write(d.join("p/q/1.jpg"), "1").unwrap();
+        std::fs::write(d.join("z.jpg"), "z").unwrap();
+        let picked = vec![d.join("p"), d.join("p/q/1.jpg"), d.join("z.jpg")];
+        assert_eq!(wait(&transfer(&ctx, picked.clone(), d.join("to"), Conflict::KeepBoth, true)), None);
+        assert!(d.join("to/p/q/1.jpg").exists() && d.join("to/z.jpg").exists());
+        let there: Vec<PathBuf> = picked.iter().map(|p| d.join("to").join(p.strip_prefix(&d).unwrap())).collect();
+        assert_eq!(wait(&trash(&ctx, there)), None);
+        assert!(!d.join("to/z.jpg").exists());
+        // one that was never there is still said
+        assert!(wait(&trash(&ctx, vec![d.join("nothing")])).is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_move_not_allowed_leaves_no_second_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let d = scratch("not-allowed");
+        std::fs::create_dir_all(d.join("ro")).unwrap();
+        std::fs::create_dir_all(d.join("to")).unwrap();
+        std::fs::write(d.join("ro/x"), "x").unwrap();
+        std::fs::set_permissions(d.join("ro"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(wait(&transfer(&ctx, vec![d.join("ro/x")], d.join("to"), Conflict::KeepBoth, true)).is_some());
+        assert!(d.join("ro/x").exists() && !d.join("to/x").exists());
+        std::fs::set_permissions(d.join("ro"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn enter_without_typing_changes_no_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = scratch("same-name");
+        let odd = d.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt"));
+        std::fs::write(&odd, "").unwrap();
+        std::fs::write(d.join("end "), "").unwrap();
+        assert_eq!(rename(&odd, "caf\u{fffd}.txt").unwrap(), odd);
+        assert_eq!(rename(&d.join("end "), "end ").unwrap(), d.join("end "));
+        assert!(odd.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn another_file_in_the_trash_isnt_put_back() {
         let d = scratch("reuse");

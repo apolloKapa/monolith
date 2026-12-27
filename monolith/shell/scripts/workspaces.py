@@ -26,6 +26,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hypr_files as hf  # noqa: E402
+import whole  # noqa: E402
 
 HOME = os.path.expanduser("~")
 CONF = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
@@ -38,7 +39,7 @@ def on_hyprland():
 
 
 def hypr_lua():
-    return os.path.exists(os.path.join(HYPR, "hyprland.lua"))
+    return hf.kind() == "lua"
 
 
 def kdl_str(s):
@@ -50,11 +51,7 @@ def lua_str(s):
 
 
 def write(path, text):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".part"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    whole.write(path, text)     # (through a link: it stays one)
 
 
 def apply_niri(screens):
@@ -74,6 +71,9 @@ def apply_niri(screens):
         for k in range(1, n + 1):
             out.append(f"workspace {kdl_str(prefix + str(k))} {{ open-on-output {kdl_str(name)}; }}")
     write(NIRI_FILE, "\n".join(out) + "\n")
+    # (a config of your own that doesn't read that file: the count did nothing)
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "niri_conf.py"), "include",
+                    os.path.join(CONF, "niri"), "workspaces.kdl"], capture_output=True, timeout=30)
     niri_order(screens)
 
 

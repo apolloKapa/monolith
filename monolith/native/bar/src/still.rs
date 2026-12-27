@@ -1,4 +1,5 @@
-//! Settings → Animations → No animations (theme.still): everything goes straight to where it ends,
+//! Settings → Animations → Animations off (theme.still; till 8.1.3 a switch of its own, "No
+//! animations"): everything goes straight to where it ends,
 //! and only that: colours, blur, glass, shadows and what a style draws stay, standing still.
 //!
 //! The shell itself: settings::current() has theme.animations off while it's on, which is what every
@@ -11,17 +12,17 @@ use serde_json::Value;
 use std::sync::Mutex;
 
 /// rows that wait while it's on: they say so in place of their own words
-const WAITS: &[&str] = &["theme.animations", "theme.animSpeed", "theme.animIntensity", "theme.smoothSailing", "theme.goodbyeStyle", "theme.a11y.motion",
-    "niri-off:animations", "niri-speed:animations", "anim:preset", "theme.menuInSpeed", "theme.menuOutSpeed", "theme.fxSpeed", "menu:anim", "menus.edgeMotion",
+const WAITS: &[&str] = &["theme.animSpeed", "theme.animIntensity", "theme.smoothSailing", "theme.goodbyeStyle", "theme.a11y.motion",
+    "niri-off:animations", "niri-speed:animations", "anim:preset", "theme.menuInSpeed", "theme.menuOutSpeed", "theme.fxSpeed", "menu:anim", "menus.turn", "menus.edgeMotion",
     "animations.workspaceSwitch.style", "animations.workspaceSwitch.speed", "animations.workspaceSwitch.feel", "lock.animIn", "lock.animOut", "lock.animLength",
     "theme.aero.effects", "theme.aero.fps", "bar.ws.anim", "quick.speed", "login.animated"];
 
 /// what a row says while No animations is on (None: its own words)
 pub fn says(page: &str, key: &str, title: &str, v: &Value) -> Option<String> {
     if !crate::settings::is_still(v) { return None; }
-    if key == "theme.still" { return Some(crate::i18n::tr("On: menus, windows, workspaces and the lock screen go straight to where they end. Your choices below are kept for when it's off").to_string()); }
+    if key == "theme.animations" { return Some(crate::i18n::tr("Off: menus, windows, workspaces and the lock screen go straight to where they end. Your choices below are kept for when it's on").to_string()); }
     (WAITS.contains(&key) || (key.is_empty() && title == "Try the lock animation"))
-        .then(|| crate::i18n::tr(if matches!(page, "Animations" | "MenuOpening" | "WorkspaceSwitch") { "Kept, but waiting: No animations is on" } else { "Kept, but waiting: No animations is on (Settings → Animations)" }).to_string())
+        .then(|| crate::i18n::tr(if matches!(page, "Animations" | "MenuOpening" | "WorkspaceSwitch") { "Kept, but waiting: Animations is off" } else { "Kept, but waiting: Animations is off (Settings → Animations)" }).to_string())
 }
 
 /// the line DriftWM's and Umbriel's made configs have while it's on (drift_conf.py, umbriel_conf.py)
@@ -92,11 +93,11 @@ mod tests {
         for k in WAITS {
             assert!(says("Idle", k, "", &on).is_some() && says("Idle", k, "", &off).is_none(), "{k}");
         }
-        assert!(says("Animations", "theme.still", "No animations", &on).is_some() && says("Animations", "theme.still", "No animations", &off).is_none());
+        assert!(says("Animations", "theme.animations", "Animations", &on).is_some() && says("Animations", "theme.animations", "Animations", &off).is_none());
         assert!(says("Effects", "theme.blur", "Blur behind panels", &on).is_none(), "looks stay");
         assert!(says("Idle", "", "Try the lock animation", &on).is_some());
         let page = crate::prefs_order::ORDER.iter().find(|p| p.0 == "Animations").unwrap().1;
-        assert_eq!(page.iter().find(|t| !t.starts_with(['#', '~', '@', '-'])), Some(&"No animations"));
+        assert_eq!(page.iter().find(|t| !t.starts_with(['#', '~', '@', '-'])), Some(&"Animations"));
     }
 
     /// niri: its animations off in Monolith's own file, and nothing about them there otherwise

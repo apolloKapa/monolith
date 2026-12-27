@@ -169,7 +169,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
                 if ay + CELL_H > 0.0 && ay < gh { hits.push((gx + ax, gy + ay.max(0.0), cw, (CELL_H).min(gh - ay.max(0.0)), Hit::App(e.id.clone()))); }
             }
         }
-        pm.draw_pixmap((gx * s).round() as i32, (gy * s).round() as i32, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+        crate::draw::blit_over(&mut pm, &layer, (gx * s).round() as i32, (gy * s).round() as i32, None);
     }
     // (a thin bar showing where in the list it is)
     if st.max_scroll > 0.0 {

@@ -254,6 +254,9 @@ impl EditDialog {
         let mut tmp = self.e.clone();
         tmp.name = if self.name.trim().is_empty() { "game".into() } else { self.name.trim().to_string() };
         tmp.prefix = String::new();
+        if self.new {
+            tmp.id = String::new();
+        }
         runners::prefix_of(&tmp, &self.s)
     }
 
@@ -507,7 +510,7 @@ impl EditDialog {
                 return false;
             }
         };
-        shortcuts::pictures_changed(&old, &e);
+        self.trouble.extend(shortcuts::pictures_changed(&old, &e));
         if self.desktop != shortcuts::has_shortcut(&e, true) {
             if self.desktop {
                 if let Err(x) = shortcuts::make_shortcut(&e, true) {
@@ -532,6 +535,8 @@ impl EditDialog {
         poll_pick(self, |d| &mut d.pick);
         self.update_previews(ctx);
         let mut out = None;
+        // (a list open here: Escape is its own. It closed the window as Cancel too, and what was typed was lost)
+        let listed = egui::Popup::is_any_open(ctx);
         let busy = !self.dialogs.is_empty() || self.covers.is_some() || self.pick.is_some();
         let size = ctx.content_rect().size();
         let w = 760f32.min(size.x - 30.0);
@@ -588,7 +593,7 @@ impl EditDialog {
             }
         }
         show_stack(self, |d| &mut d.dialogs, ctx, t);
-        if out.is_none() && !busy && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if out.is_none() && !busy && !listed && ctx.input(|i| i.key_pressed(Key::Escape)) {
             out = Some(false);
         }
         out
@@ -1061,5 +1066,44 @@ mod tests {
         assert!(d.save());
         let now = store::get_entry("a").unwrap();
         assert!(now.cover != cover && util::listdir(&store::covers_dir()) == [now.cover]);
+    }
+
+    /// an icon saved twice in a second is two files (#1252), and the old pictures go once the shortcut that
+    /// showed them could be written (#1253)
+    #[test]
+    fn pictures_never_take_each_others_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let _h = scratch::home();
+        let img = |c: u8| RgbaImage::from_pixel(4, 4, image::Rgba([c, 0, 0, 255]));
+        let names: Vec<String> = (0..20).map(|i| imaging::save_icon("a", &img(i)).unwrap()).collect();
+        for (i, n) in names.iter().enumerate() {
+            assert_eq!(imaging::load(&join(&store::icons_dir(), n)).unwrap(), img(i as u8));
+            assert!(imaging::made_for("a", n) && !imaging::made_for("b", n));
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        img(9).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        let cover = imaging::save_cover("a", &png).unwrap();
+        let theirs = imaging::save_cover("a-2", &png).unwrap();
+        let e = Entry { id: "a".into(), name: "A".into(), exe: "sh".into(), cover: cover.clone(), icon: names[0].clone(), ..Entry::new() };
+        store::put_entry(&e).unwrap();
+        shortcuts::make_shortcut(&e, false).unwrap();
+        let file = shortcuts::shortcut_path(&e, false);
+        let mode = |m: u32| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+        let mut d = EditDialog::new(Some(e), "", "", None, "");
+        d.set_cover(png);
+        mode(0o400);
+        assert!(d.save() && !d.trouble.is_empty(), "saved, its shortcut isn't");
+        assert!(util::exists(&join(&store::covers_dir(), &cover)), "the shortcut shows it still");
+        mode(0o600);
+        let mut d = EditDialog::new(store::get_entry("a"), "", "", None, "");
+        assert!(d.save() && d.trouble.is_empty());
+        let now = store::get_entry("a").unwrap();
+        let mut left = [now.cover, theirs];
+        left.sort();
+        let mut there = util::listdir(&store::covers_dir());
+        there.sort();
+        assert_eq!(there, left);
+        assert_eq!(util::listdir(&store::icons_dir()), [now.icon]);
     }
 }

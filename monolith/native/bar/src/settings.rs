@@ -28,7 +28,68 @@ pub fn may_switch() -> bool {
     f.is_some_and(|f| f.starts_with(root)) && std::env::var_os("XDG_CONFIG_HOME").is_some_and(|c| std::path::Path::new(&c).canonicalize().is_ok_and(|c| c.starts_with(root)))
 }
 
-fn file() -> std::path::PathBuf { if let Some((f, _)) = OTHER.get() { return f.clone(); } std::path::PathBuf::from(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())) }
+/// safe mode (the shell's keeper starts it so when it keeps stopping with your settings): it works
+/// with a file of its own, made new, and yours isn't touched
+pub fn safe() -> bool { static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *S.get_or_init(|| std::env::var_os("MONOLITH_SAFE").is_some_and(|v| v == "1")) }
+fn own_file() -> std::path::PathBuf { std::path::PathBuf::from(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())) }
+
+/// the copies kept of your settings, newest first: one a day, as they were when that day's shell
+/// had run a while (so it does run with them)
+pub fn copies_dir() -> std::path::PathBuf {
+    let base = std::env::var("XDG_STATE_HOME").ok().filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()));
+    std::path::PathBuf::from(base).join("monolith/settings")
+}
+pub fn copies() -> Vec<std::path::PathBuf> {
+    let mut l: Vec<_> = std::fs::read_dir(copies_dir()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    l.sort_by(|a, b| b.cmp(a));
+    l
+}
+fn readable(f: &std::path::Path) -> Option<serde_json::Value> { std::fs::read_to_string(f).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).filter(|v| v.is_object()) }
+const COPIES: usize = 14;
+/// today's copy (`day`: 2026-12-26), if there isn't one and something changed since the last
+pub fn keep_copy(day: &str) -> bool {
+    if safe() || rehearsing() { return false; }
+    keep_in(&own_file(), &copies_dir(), day)
+}
+fn keep_in(from: &std::path::Path, dir: &std::path::Path, day: &str) -> bool {
+    let f = dir.join(format!("{day}.json"));
+    if day.len() != 10 || f.exists() { return false; }
+    let Some(v) = readable(from) else { return false };
+    let mut l: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    l.sort();
+    if l.last().and_then(|p| readable(p)).is_some_and(|old| old == v) { return false; }
+    if std::fs::create_dir_all(dir).is_err() || !serde_json::to_string_pretty(&v).is_ok_and(|t| crate::secure::write_private(&f, t.as_bytes())) { return false; }
+    let extra = (l.len() + 1).saturating_sub(COPIES);
+    for p in l.into_iter().take(extra) { let _ = std::fs::remove_file(p); }
+    true
+}
+/// at the start, before anything reads them: a settings file cut short (the power went, a full
+/// disk) was taken as "nothing set", everything as new. It's put aside and the last copy takes its
+/// place; the day that one's from
+pub fn mend() -> Option<String> {
+    if safe() || rehearsing() { return None; }
+    mend_in(&own_file(), &copies())
+}
+fn mend_in(f: &std::path::Path, copies: &[std::path::PathBuf]) -> Option<String> {
+    if readable(f).is_some() || !f.is_file() || std::fs::read(f).is_err() { return None; }
+    let from = copies.iter().find(|c| readable(c).is_some());
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if std::fs::rename(f, f.with_file_name(format!("next.json.broken-{secs}"))).is_err() { return None; }
+    let Some(c) = from else { return Some(String::new()) };
+    std::fs::read(c).ok().filter(|t| crate::secure::write_private(f, t))?;
+    Some(c.file_stem().unwrap_or_default().to_string_lossy().to_string())
+}
+/// a kept copy made your settings again; how they are now is kept beside them first
+pub fn bring_back(day: &str) -> bool {
+    let Some(v) = readable(&copies_dir().join(format!("{day}.json"))) else { return false };
+    let f = own_file();
+    if f.exists() && std::fs::copy(&f, f.with_file_name("next.json.before-going-back")).is_err() { return false; }
+    let ok = serde_json::to_string_pretty(&v).is_ok_and(|t| crate::secure::write_private(&f, (t + "\n").as_bytes()));
+    changed();
+    ok
+}
+
+fn file() -> std::path::PathBuf { if let Some((f, _)) = OTHER.get() { return f.clone(); } if safe() { return crate::secure::runtime_dir().join("monolith-safe.json"); } own_file() }
 
 /// the settings as they are now, read again only when the file changed (its time and size): the
 /// bar, the menus and the widgets ask for them as they draw, and reading and parsing the file each
@@ -179,32 +240,83 @@ pub fn write(path: &str, value: serde_json::Value) -> bool { write_all(&[(path, 
 /// several settings that belong together, in one go: all of them written or none
 pub fn write_all(list: &[(&str, serde_json::Value)]) -> bool { write_in(&file(), list) }
 fn write_in(f: &std::path::Path, list: &[(&str, serde_json::Value)]) -> bool {
-    // (one at a time: the update check writes from a thread of its own)
-    let _held = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // (a file that's there but can't be read as settings is left alone, not replaced by one key)
-    let mut v: serde_json::Value = match std::fs::read_to_string(f) {
-        Ok(t) => match serde_json::from_str::<serde_json::Value>(&t) { Ok(x) if x.is_object() => x, _ => return false },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-        Err(_) => return false,
-    };
-    if let Some(dir) = f.parent() { let _ = std::fs::create_dir_all(dir); }
-    for (path, value) in list {
+    alter_in(f, |v| for (path, value) in list {
         let parts: Vec<&str> = path.split('.').collect();
-        let mut at = &mut v;
+        let mut at = &mut *v;
         for p in &parts[..parts.len() - 1] {
             if !at[*p].is_object() { at[*p] = serde_json::json!({}); }
             at = &mut at[*p];
         }
         at[parts[parts.len() - 1]] = value.clone();
+    }).is_some()
+}
+
+/// the file as it is this moment, changed and written with nothing in between: for a change that
+/// starts from what's there. (Two icons given one after the other each started from the settings as
+/// they were read up to 50 ms before, and the second undid the first (#1280).) None: it wasn't written
+pub fn alter<T>(change: impl FnOnce(&mut serde_json::Value) -> T) -> Option<T> {
+    let r = alter_in(&file(), change);
+    if r.is_some() { changed(); }
+    r
+}
+/// settings put to what they were (None: taken out), in one go
+pub fn put_back(list: &[(Vec<String>, Option<serde_json::Value>)]) -> bool { alter_in(&file(), |v| put(v, list)).is_some() }
+pub fn put(v: &mut serde_json::Value, list: &[(Vec<String>, Option<serde_json::Value>)]) {
+    for (path, value) in list {
+        let Some((last, way)) = path.split_last() else { continue };
+        let mut at = &mut *v;
+        for p in way {
+            if !at[p.as_str()].is_object() { at[p.as_str()] = serde_json::json!({}); }
+            at = &mut at[p.as_str()];
+        }
+        match value { Some(x) => at[last.as_str()] = x.clone(), None => { if let Some(o) = at.as_object_mut() { o.remove(last); } } }
     }
-    let Ok(text) = serde_json::to_string_pretty(&v) else { return false };
+}
+fn alter_in<T>(f: &std::path::Path, change: impl FnOnce(&mut serde_json::Value) -> T) -> Option<T> {
+    // (one at a time: the update check writes from a thread of its own)
+    let _held = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // (a file that's there but can't be read as settings is left alone, not replaced by one key)
+    let mut v: serde_json::Value = match std::fs::read_to_string(f) {
+        Ok(t) => match serde_json::from_str::<serde_json::Value>(&t) { Ok(x) if x.is_object() => x, _ => return None },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(_) => return None,
+    };
+    if let Some(dir) = f.parent() { let _ = std::fs::create_dir_all(dir); }
+    let r = change(&mut v);
+    let text = serde_json::to_string_pretty(&v).ok()?;
     // (your settings, your location among them: readable by you alone)
-    crate::secure::write_private(f, (text + "\n").as_bytes())
+    crate::secure::write_private(f, (text + "\n").as_bytes()).then_some(r)
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    /// a copy a day, only when something changed, the oldest let go; a broken file is put aside and
+    /// the last good copy takes its place
+    #[test]
+    fn copies_are_kept_and_mend_a_broken_file() {
+        let d = std::env::temp_dir().join(format!("monolith-copies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (f, keep) = (d.join("next.json"), d.join("settings"));
+        let list = || { let mut l: Vec<_> = std::fs::read_dir(&keep).into_iter().flatten().flatten().map(|e| e.path()).collect(); l.sort_by(|a, b| b.cmp(a)); l };
+        assert!(!super::keep_in(&f, &keep, "2026-01-01"), "nothing to keep");
+        std::fs::write(&f, r#"{"a":1}"#).unwrap();
+        assert!(super::keep_in(&f, &keep, "2026-01-01") && !super::keep_in(&f, &keep, "2026-01-01") && !super::keep_in(&f, &keep, "2026-01-02"));
+        for i in 2..30 { std::fs::write(&f, format!(r#"{{"a":{i}}}"#)).unwrap(); assert!(super::keep_in(&f, &keep, &format!("2026-01-{i:02}"))); }
+        assert_eq!(list().len(), super::COPIES);
+        assert_eq!(super::mend_in(&f, &list()), None, "it's fine");
+        std::fs::write(&f, r#"{"a":29,"b"#).unwrap();
+        assert!(!super::keep_in(&f, &keep, "2026-02-01"), "a broken one isn't kept");
+        std::fs::write(keep.join("2026-01-30.json"), "").unwrap();
+        assert_eq!(super::mend_in(&f, &list()).as_deref(), Some("2026-01-29"));
+        assert_eq!(super::readable(&f).unwrap()["a"], 29);
+        assert!(std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("next.json.broken-")));
+        std::fs::write(&f, "").unwrap();
+        assert_eq!(super::mend_in(&f, &[]).as_deref(), Some(""));
+        assert!(!f.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
     #[test]
     fn settings_that_belong_together_are_written_together_or_not_at_all() {
         let d = std::env::temp_dir().join(format!("monolith-settings-test-{}", std::process::id()));

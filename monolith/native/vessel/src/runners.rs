@@ -152,29 +152,26 @@ pub fn uses_steamworks(exe: &str) -> bool {
     found
 }
 
-pub const ARCHES: &[&str] = &["x86_64", "aarch64"];
+/// what builds call the CPUs they're for (a name of its own, not a part of a word: "charm64"), and what
+/// they're called here. Only two of these were known: a build "arm64" passed for an old x86_64 one, #1289
+static ARCHES: LazyLock<[(regex::Regex, &str); 2]> = LazyLock::new(|| {
+    let re = |names: &str| regex::Regex::new(&format!("(?i)(^|[^a-z0-9])({names})($|[^a-z0-9])")).unwrap();
+    [(re("x86[_-]64|amd64|x64"), "x86_64"), (re("aarch64|arm64"), "aarch64")]
+});
 
 pub fn machine() -> String {
-    let m = std::env::consts::ARCH.to_lowercase();
-    match m.as_str() {
-        "amd64" => "x86_64".into(),
-        "arm64" => "aarch64".into(),
-        _ => m,
-    }
+    let m = std::env::consts::ARCH;
+    if arch_of(m).is_empty() { m.to_lowercase() } else { arch_of(m).into() }
 }
 
 /// the CPU a Proton build/archive name says it's for ("" when it doesn't say)
 pub fn arch_of(name: &str) -> &'static str {
-    let low = name.to_lowercase();
-    ARCHES.iter().find(|a| low.contains(**a)).copied().unwrap_or("")
+    ARCHES.iter().find(|(re, _)| re.is_match(name)).map_or("", |a| a.1)
 }
 
 pub fn proton_label(name: &str) -> String {
-    let mut n = name.to_string();
-    for a in ARCHES {
-        n = n.replace(&format!("-{a}"), "");
-    }
-    n
+    static CPU: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)-(x86[_-]64|amd64|x64|aarch64|arm64)($|-)").unwrap());
+    CPU.replace(name, "$2").into_owned()
 }
 
 /// where a downloaded GE-Proton goes: Steam's compatibilitytools.d, so Steam can use it too
@@ -323,6 +320,20 @@ pub fn runner_name(r: &str) -> &'static str {
     }
 }
 
+/// `runner_label` for what is drawn each frame: kept a few seconds. Every game on show had every
+/// Proton folder read for it, every frame (and a Steam library on a sleeping drive held it all up)
+pub fn runner_label_kept(e: &Entry, s: &Settings) -> String {
+    type Kept = (std::time::Instant, HashMap<[String; 5], String>);
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    let key = [e.runner.clone(), e.version.clone(), s.proton.clone(), s.wine.clone(), s.windows_runner.clone()];
+    let mut g = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_none_or(|k| k.0.elapsed() > std::time::Duration::from_secs(4)) {
+        *g = Some((std::time::Instant::now(), HashMap::new()));
+    }
+    let kept = &mut g.as_mut().unwrap().1;
+    kept.entry(key).or_insert_with(|| runner_label(e, s)).clone()
+}
+
 pub fn runner_label(e: &Entry, s: &Settings) -> String {
     if e.runner == "native" {
         return "Native".into();
@@ -375,7 +386,9 @@ pub fn prefix_of(e: &Entry, s: &Settings) -> String {
     if !e.prefix.is_empty() {
         util::expanduser(&e.prefix)
     } else {
-        join(&util::expanduser(&s.prefix_root), &util::slug(&e.name))
+        let (now, before) = (join(&util::expanduser(&s.prefix_root), &util::folder_slug(&e.name)), join(&util::expanduser(&s.prefix_root), &util::slug(&e.name)));
+        // (a game in the library from before: its saves are where it ran then)
+        if now != before && !e.id.is_empty() && !util::isdir(&now) && util::isdir(&before) { before } else { now }
     }
 }
 

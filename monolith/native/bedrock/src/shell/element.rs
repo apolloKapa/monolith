@@ -458,7 +458,7 @@ impl SpaceElement for WindowElement {
 
 /// the wallpaper under a title bar `bar` (physical, on the screen being drawn), blurred `blur`
 /// physical px: its part of the wallpaper's picture (None: no wallpaper there, or not drawn yet)
-fn glass_under<R>(renderer: &mut R, bar: Rectangle<i32, Physical>, radius: f32, blur: f32, alpha: f32, mine: &mut (smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Option<(usize, [u32; 4], u32)>)) -> Option<crate::round::Glass<R::TextureId>>
+pub(crate) fn glass_under<R>(renderer: &mut R, bar: Rectangle<i32, Physical>, (radius, low): (f32, f32), blur: f32, alpha: f32, mine: &mut super::ssd::Under) -> Option<crate::round::Glass<R::TextureId>>
 where
     R: Renderer + RoundRenderer,
     R::TextureId: Clone + Texture + 'static,
@@ -490,7 +490,7 @@ where
         mine.1.increment();
         mine.2 = Some(key);
     }
-    Some(crate::round::Glass { id: mine.0.clone(), commit: mine.1, tex, tex_size: ts, src, geo: bar, radius, blur: blur * fx as f32, alpha })
+    Some(crate::round::Glass { id: mine.0.clone(), commit: mine.1, tex, tex_size: ts, src, geo: bar, radius, low, blur: blur * fx as f32, alpha })
 }
 
 /// the colour most of a row of a window's picture is (RGBA bytes as read, premultiplied):
@@ -581,6 +581,7 @@ render_elements!(
     Ghost=crate::round::Rounded<crate::ghost::GhostElement<R>>,
     Title=smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<R>,
     Glass=crate::round::Glass<<R as smithay::backend::renderer::RendererSuper>::TextureId>,
+    Lens=crate::behind::Lens,
 );
 
 impl<R: Renderer> std::fmt::Debug for WindowRenderElement<R> {
@@ -592,6 +593,7 @@ impl<R: Renderer> std::fmt::Debug for WindowRenderElement<R> {
             Self::Ghost(_) => f.write_str("Ghost"),
             Self::Title(_) => f.write_str("Title"),
             Self::Glass(_) => f.write_str("Glass"),
+            Self::Lens(_) => f.write_str("Lens"),
             Self::_GenericCatcher(arg0) => f.debug_tuple("_GenericCatcher").field(arg0).finish(),
         }
     }
@@ -680,7 +682,45 @@ where
             if blur > 0.0 {
                 let bar = Rectangle::new(bar_at, Size::<i32, Logical>::from((geo.size.w, top)).to_physical_precise_round(scale));
                 let corner = if st.header_bar.maxed { 0.0 } else { rad };
-                if let Some(g) = glass_under::<R>(renderer, bar, corner, blur * scale.x as f32, alpha, &mut st.header_bar.glass) {
+                // (what's really behind it, the windows and the widgets under it: behind.rs. The
+                // wallpaper's own picture where that can't be had)
+                if st.lens.is_empty() {
+                    st.lens.push(Default::default());
+                }
+                let whole = Rectangle::<f64, Physical>::new(clip.loc.to_f64(), clip.size.to_f64());
+                let real = crate::behind::window_lens(renderer, &mut st.lens[0], whole, None, Some((0.0, top as f32)), corner / scale.x as f32, blur, scale.x, alpha);
+                if let Some(l) = real {
+                    v.push(C::from(WindowRenderElement::Lens(l)));
+                } else if let Some(g) = glass_under::<R>(renderer, bar, (corner, 0.0), blur * scale.x as f32, alpha, &mut st.header_bar.glass) {
+                    v.push(C::from(WindowRenderElement::Glass(g)));
+                }
+            }
+        }
+        // (a see-through window that asks for it: the wallpaper under it, blurred. Not where the
+        // processor does the drawing: too much for it)
+        if let WindowSurface::Wayland(t) = self.0.underlying_surface() {
+            let parts = if crate::udev::SOFTWARE.load(std::sync::atomic::Ordering::Relaxed) { Vec::new() } else { crate::blur::parts(t.wl_surface(), geo) };
+            let mut st = self.decoration_state();
+            st.behind.resize_with(parts.len(), || (smithay::backend::renderer::element::Id::new(), Default::default(), None));
+            let far = crate::titlebar::look().as_ref().map_or(24.0, |l| l.behind) * scale.x as f32;
+            st.lens.resize_with(parts.len() + 1, Default::default);
+            let st = &mut *st;
+            for (i, (part, mine)) in parts.iter().zip(st.behind.iter_mut()).enumerate() {
+                let at = part.to_physical_precise_round(scale);
+                let at = Rectangle::<i32, Physical>::new(at.loc + location, at.size);
+                // (all of the window: its corners too, the top ones only without a title bar over them)
+                let corners = if *part == geo { (if top > 0 { 0.0 } else { rad }, rad) } else { (0.0, 0.0) };
+                // (what's really behind it: all of the window one rounded pane, shown under its
+                // title bar; a part of it square)
+                let whole = Rectangle::<f64, Physical>::new(clip.loc.to_f64(), clip.size.to_f64());
+                let real = if *part == geo {
+                    crate::behind::window_lens(renderer, &mut st.lens[i + 1], whole, None, Some((top as f32, top as f32 + geo.size.h as f32 + 1.0)), rad / scale.x as f32, far / scale.x as f32, scale.x, alpha)
+                } else {
+                    crate::behind::window_lens(renderer, &mut st.lens[i + 1], whole, Some(Rectangle::new(at.loc.to_f64(), at.size.to_f64())), None, 0.0, far / scale.x as f32, scale.x, alpha)
+                };
+                if let Some(l) = real {
+                    v.push(C::from(WindowRenderElement::Lens(l)));
+                } else if let Some(g) = glass_under::<R>(renderer, at, corners, far, alpha, mine) {
                     v.push(C::from(WindowRenderElement::Glass(g)));
                 }
             }
@@ -719,7 +759,10 @@ where
                 ];
                 let mut st = self.decoration_state();
                 for (k, (sx, sy, sw, sh)) in sides.into_iter().enumerate() {
-                    st.edges[k].update((sw, sh), color);
+                    // (a see-through colour is drawn with its colour times how solid it is, as the round
+                    // one does itself: it glowed)
+                    let [r, g, b, a] = color;
+                    st.edges[k].update((sw, sh), [r * a, g * a, b * a, a]);
                     let at = location + Point::<i32, Logical>::from((sx, sy)).to_physical_precise_round(scale);
                     v.push(C::from(WindowRenderElement::Decoration(SolidColorRenderElement::from_buffer(
                         &st.edges[k],

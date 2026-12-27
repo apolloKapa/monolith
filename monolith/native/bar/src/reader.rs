@@ -161,6 +161,9 @@ fn fetch_in(dir: &Path, models: &[Model], ids: &[&str], say: &dyn Fn(u32, u32), 
     Ok(())
 }
 
+/// it can read here and now, with nothing to fetch first
+pub fn ready() -> bool { cfg!(feature = "reader") && there("find") && there("main") }
+
 /// the scripts switched on (all, unless some were switched off)
 pub fn scripts_on(v: &Value) -> Vec<String> { SCRIPTS.iter().filter(|(id, _)| v["capture"]["scripts"][*id].as_bool() != Some(false)).map(|(id, _)| id.to_string()).collect() }
 

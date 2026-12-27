@@ -215,6 +215,14 @@ def write_underscan(state):
         vb = min(UNDERSCAN_MAX, round(h * pct / 100))
         lines.append("%s %d %d" % (name, hb, vb))
     path = underscan_file()
+    # (borders set on niri or Bedrock, for screens Hyprland has none of its own for: they stay)
+    try:
+        for l in open(path, encoding="utf-8", errors="replace").read().splitlines():
+            w = l.split()
+            if len(w) >= 3 and "underscan" not in state.get(w[0], {}):
+                lines.append(" ".join(w[:3]))
+    except OSError:
+        pass
     if not lines and not os.path.exists(path):
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -306,7 +314,7 @@ def main():
             if pct > 0:
                 s["underscan"] = pct
             else:
-                s.pop("underscan", None)
+                s["underscan"] = 0     # (said, so a line another desktop wrote goes too)
         state[name] = s
         write(state)
         if key == "underscan" and not s.get("off"):

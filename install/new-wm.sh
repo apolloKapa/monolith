@@ -12,6 +12,7 @@
 # the shell now, written on each new desktop the first time Monolith runs there (bar/src/carry.rs).
 #
 #   new-wm.sh            the menu (the installer's full-screen display; plain questions without it)
+#   new-wm.sh NAME       that one alone, no menu (monolith switch, for a desktop that isn't ready)
 #   new-wm.sh --list     what it would offer, one desktop a line: name, state, the other shells on it
 
 INSTALL_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
@@ -212,7 +213,7 @@ menu() {
         done < <(picked_shells)
         if [ "$CAN_CARRY" = 1 ]; then
             row item carry "$(T "Bring my settings from {}" "$(here_name)")" "$([ "$CARRY" = 1 ] && echo Yes || echo No)" word \
-                "$([ "$CARRY" = 1 ] && echo "Your screens, keyboard, mouse, touchpad, cursor, gaps and borders, set up there the first time you log in." || echo "Each desktop starts with its own settings.")"
+                "$([ "$CARRY" = 1 ] && echo "Your screens, keyboard, mouse, touchpad, cursor, gaps and borders, set up there the first time you log in. Your own shortcuts come along by themselves." || echo "Each desktop starts with its own settings.")"
         fi
         local done_list=""
         for d in "${ALL_WMS[@]}"; do wm_here "$d" && wm_done "$d" && done_list+="${done_list:+, }$(wm_name "$d")"; done
@@ -269,8 +270,18 @@ ask_plain() {
     yn "Go on? [Y/n]" y || { echo "Nothing was changed."; exit 0; }
 }
 
-menu; rc=$?
-wizard_stop
+# (one named: that one, its keys as the installer has them, a shell of its own kept)
+if [ -n "${1:-}" ]; then
+    case " ${NEW[*]} ${FIX[*]} ${GET[*]} " in *" $1 "*) ;; *)
+        if wm_here "$1" && wm_done "$1"; then echo "$(wm_name "$1") is set up already."; exit 0; fi
+        die "$(wm_name "$1") isn't available on this system." ;;
+    esac
+    for d in "${NEW[@]}" "${FIX[@]}" "${GET[@]}"; do PICK[$d]=0; done
+    PICK[$1]=1; rc=0
+else
+    menu; rc=$?
+    wizard_stop
+fi
 case $rc in
     3) echo "Nothing was changed."; exit 0 ;;
     1) tui_ok || [ -t 0 ] || die "No terminal to ask in: run monolith new wm in a terminal."

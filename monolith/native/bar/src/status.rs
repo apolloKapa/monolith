@@ -8,17 +8,34 @@ use std::time::Duration;
 use calloop::channel::Sender;
 
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Status { pub net: String, pub volume: Option<(f32, bool)>, pub weather: Option<crate::desk::Weather> }
+pub struct Status { pub net: String, pub link: Link, pub volume: Option<(f32, bool)>, pub weather: Option<crate::desk::Weather> }
+
+/// the Wi-Fi network's name and how strong it is (%), and what comes in and goes out a second
+/// (bytes; only read while the bar shows it: Bar → Network → Speeds)
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Link { pub ssid: String, pub strength: u32, pub speed: Option<(u32, u32)> }
+
+/// the strength to show: the last one while it only wavers (its icon went to and fro between two)
+fn steady(last: u32, now: u32) -> u32 { if last != 0 && now.abs_diff(last) < 6 { last } else { now } }
+
+/// what the network that goes out has counted (received, sent), and which it is
+fn counted() -> Option<(String, u64, u64)> {
+    let r = std::fs::read_to_string("/proc/net/route").ok()?;
+    let dev = r.lines().skip(1).map(|l| l.split_whitespace().collect::<Vec<_>>()).find(|f| f.get(1) == Some(&"00000000"))?.first()?.to_string();
+    let n = |k: &str| std::fs::read_to_string(format!("/sys/class/net/{dev}/statistics/{k}")).ok()?.trim().parse::<u64>().ok();
+    let (a, b) = (n("rx_bytes")?, n("tx_bytes")?);
+    Some((dev, a, b))
+}
 
 /// NetworkManager asked over D-Bus, as nmcli would have said it: an ethernet or Wi-Fi device
 /// "connected" (activated, and not by something other than NetworkManager). Running nmcli every
 /// 3 s cost more than the whole shell's drawing; this is a few questions on the system bus
-struct Nm { kinds: std::collections::HashMap<String, u32> }
+struct Nm { kinds: std::collections::HashMap<String, u32>, wifi: Option<(String, u32)> }
 
 const NM: &str = "org.freedesktop.NetworkManager";
 
 impl Nm {
-    fn new() -> Option<Nm> { crate::bus::system().map(|_| Nm { kinds: Default::default() }) }
+    fn new() -> Option<Nm> { crate::bus::system().map(|_| Nm { kinds: Default::default(), wifi: None }) }
     fn net(&mut self) -> Option<String> {
         use zbus::zvariant::OwnedObjectPath;
         let conn = crate::bus::system()?;
@@ -29,6 +46,7 @@ impl Nm {
         // (a device's kind never changes, and its path is never used again: asked once)
         self.kinds.retain(|k, _| devs.iter().any(|d| d.as_str() == k));
         let (mut lan, mut wifi) = (false, false);
+        self.wifi = None;
         for d in &devs {
             let kind = match self.kinds.get(d.as_str()) { Some(k) => *k, None => { let k: u32 = proxy(d.as_str(), "org.freedesktop.NetworkManager.Device")?.get_property("DeviceType").ok()?; self.kinds.insert(d.to_string(), k); k } };
             // (1 ethernet, 2 Wi-Fi)
@@ -41,7 +59,14 @@ impl Nm {
                 let flags: u32 = proxy(ac.as_str(), "org.freedesktop.NetworkManager.Connection.Active").and_then(|a| a.get_property("StateFlags").ok()).unwrap_or(0);
                 if flags & 0x80 != 0 { continue; }
             }
-            if kind == 1 { lan = true; } else { wifi = true; }
+            if kind == 1 { lan = true; } else {
+                wifi = true;
+                let ap = proxy(d.as_str(), "org.freedesktop.NetworkManager.Device.Wireless").and_then(|w| w.get_property::<OwnedObjectPath>("ActiveAccessPoint").ok()).filter(|p| p.as_str() != "/");
+                if let Some(a) = ap.and_then(|p| proxy(p.as_str(), "org.freedesktop.NetworkManager.AccessPoint")) {
+                    let ssid: Vec<u8> = a.get_property("Ssid").unwrap_or_default();
+                    self.wifi = Some((String::from_utf8_lossy(&ssid).into_owned(), a.get_property::<u8>("Strength").unwrap_or(0) as u32));
+                }
+            }
         }
         Some(if lan { "lan" } else if wifi { "wifi" } else { "signal_disconnected" }.into())
     }
@@ -133,8 +158,10 @@ pub fn watch(tx: Sender<Status>) {
             }
             // (waiting for the next look; the unit changed meanwhile: asked again at once, so °F
             // shows the moment it's picked instead of minutes later)
+            // (slept meanwhile: asked again on waking, not last night's weather for the rest of the wait)
+            let napped = crate::stats::slept();
             let until = std::time::Instant::now() + weather_wait(failed, every);
-            while std::time::Instant::now() < until {
+            while std::time::Instant::now() < until && crate::stats::slept() < napped + Duration::from_secs(300) {
                 std::thread::sleep(Duration::from_secs(1));
                 // (and a new place: its weather at once, not when the next look was due (#126))
                 if imperial() != unit || place() != here || crate::net::off() != off { failed = 0; break; }
@@ -148,6 +175,7 @@ pub fn watch(tx: Sender<Status>) {
         let mut vol_at = std::time::Instant::now();
         let mut nm = Nm::new();
         let mut nm_tries = 0u32;
+        let mut was: Option<(std::time::Instant, (String, u64, u64))> = None;
         loop {
             // (the volume read again only when the sound server said something changed, or now and
             // then without that word, as it was every 3 s)
@@ -155,7 +183,14 @@ pub fn watch(tx: Sender<Status>) {
             while let Ok(l) = sound.try_recv() { heard |= l.contains(" sink ") || l.contains(" server "); }
             let vol = if first || heard || !crate::pulse::running() || vol_at.elapsed() >= Duration::from_secs(30) { vol_at = std::time::Instant::now(); volume() } else { st.volume };
             let net = match nm.as_mut().and_then(|n| n.net()) { Some(n) => n, None => { if nm_tries < 3 { nm_tries += 1; nm = Nm::new(); } net_nmcli() } };
-            let mut now = Status { net, volume: vol, weather: st.weather.clone() };
+            let (ssid, st_now) = nm.as_ref().and_then(|n| n.wifi.clone()).filter(|_| net == "wifi").unwrap_or_default();
+            let mut link = Link { strength: steady(if st.link.ssid == ssid { st.link.strength } else { 0 }, st_now), ssid, speed: None };
+            if crate::settings::raw()["bar"]["net"]["speed"].as_bool() == Some(true) {
+                let c = counted();
+                if let (Some((t, a)), Some(b)) = (&was, &c) { if a.0 == b.0 { let dt = t.elapsed().as_secs_f32().max(0.1); link.speed = Some((((b.1.saturating_sub(a.1)) as f32 / dt) as u32, ((b.2.saturating_sub(a.2)) as f32 / dt) as u32)); } }
+                was = c.map(|c| (std::time::Instant::now(), c));
+            } else { was = None; }
+            let mut now = Status { net, link, volume: vol, weather: st.weather.clone() };
             // (the weather that came meanwhile: the newest)
             while let Ok(w) = wrx.try_recv() { now.weather = w; }
             if now != st || first { first = false; st = now; if tx.send(st.clone()).is_err() { return; } }
@@ -172,6 +207,11 @@ pub fn watch(tx: Sender<Status>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_signal_doesnt_waver() {
+        assert_eq!((steady(0, 51), steady(51, 49), steady(51, 44), steady(51, 80)), (51, 51, 44, 80));
+    }
 
     /// no weather yet (no network at start-up): asked again in seconds, not a whole interval later
     #[test]

@@ -223,6 +223,9 @@ fn layouts_event() -> Option<Value> {
 /// windows are framed (winframes.rs): looked at all the time, as Hyprland says nothing of a
 /// window dragged or resized
 pub static FOLLOW: AtomicBool = AtomicBool::new(false);
+/// how long till the next look at the windows for their frames (mango, sway: neither tells of a
+/// window being resized): a frame's time while they move, longer once they've been still
+pub fn follow_pause(still: Duration) -> Duration { Duration::from_millis(if still < Duration::from_secs(2) { 12 } else if still < Duration::from_secs(10) { 25 } else { 60 }) }
 
 pub fn listen(tx: Sender<Value>) {
     let dirty = Arc::new(AtomicBool::new(true));

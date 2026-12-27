@@ -545,7 +545,7 @@ pub fn who(p: &mut Painter, pm: &mut PixmapMut, s: f32, v: &Who) -> Vec<(f32, f3
                 let (rw, cut) = (red.width() as usize, ((bw * level.min(1.0)) * s).round() as usize);
                 // (what's past the fill: taken away)
                 for row in red.data_mut().chunks_exact_mut(rw * 4) { row[cut.min(rw) * 4..].fill(0); }
-                pm.draw_pixmap((bx * s).round() as i32, (by * s).round() as i32, red.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                crate::draw::blit_over(pm, &red, (bx * s).round() as i32, (by * s).round() as i32, None);
             }
         }
         hits.push((bx, by, bw, 44.0, *id));

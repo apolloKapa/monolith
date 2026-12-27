@@ -42,8 +42,8 @@ where
 {
     fn input(
         &mut self,
-        _data: &mut D,
-        _handle: &mut KeyboardInnerHandle<'_, D>,
+        data: &mut D,
+        handle: &mut KeyboardInnerHandle<'_, D>,
         keycode: Keycode,
         key_state: KeyState,
         modifiers: Option<ModifiersState>,
@@ -51,7 +51,12 @@ where
         time: u32,
     ) {
         let inner = self.inner.lock().unwrap();
-        let keyboard = inner.grab.as_ref().unwrap();
+        // (Bedrock: it has just let go: the key goes where the keys go)
+        let Some(keyboard) = inner.grab.as_ref() else {
+            drop(inner);
+            handle.input(data, keycode, key_state, modifiers, serial, time);
+            return;
+        };
         inner
             .text_input_handle
             .active_text_input_serial_or_default(serial.0, |serial| {
@@ -89,6 +94,8 @@ where
 pub struct InputMethodKeyboardUserData<D: SeatHandler> {
     pub(super) handle: InputMethodKeyboardGrab,
     pub(crate) keyboard_handle: KeyboardHandle<D>,
+    /// (Bedrock) the grab it took: that one is let go, not a menu's that came after
+    pub(crate) serial: Option<Serial>,
 }
 
 impl<D: SeatHandler> fmt::Debug for InputMethodKeyboardUserData<D> {
@@ -106,11 +113,18 @@ impl<D: SeatHandler + 'static> Dispatch<ZwpInputMethodKeyboardGrabV2, InputMetho
     fn destroyed(
         state: &mut D,
         _client: ClientId,
-        _object: &ZwpInputMethodKeyboardGrabV2,
+        object: &ZwpInputMethodKeyboardGrabV2,
         data: &InputMethodKeyboardUserData<D>,
     ) {
-        data.handle.inner.lock().unwrap().grab = None;
-        data.keyboard_handle.unset_grab(state);
+        {
+            let mut inner = data.handle.inner.lock().unwrap();
+            if inner.grab.as_ref() == Some(object) {
+                inner.grab = None;
+            }
+        }
+        if data.serial.is_some_and(|s| data.keyboard_handle.has_grab(s)) {
+            data.keyboard_handle.unset_grab(state);
+        }
     }
 
     fn request(

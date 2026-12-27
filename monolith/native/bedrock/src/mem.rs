@@ -143,7 +143,8 @@ fn kb_of(text: &str, key: &str) -> u64 {
 /// allocator holds from the system, `used` what's in use of it, `free` what's free inside it,
 /// `big` buffers with memory of their own; `threads`; `rests` times free memory went back and
 /// `given_back` how much (`rest_us` the longest one took, microseconds); `buffers_let_go` the apps'
-/// buffers not read for a while
+/// buffers not read for a while; `glass` the pictures kept of what's behind glass (`glass_kb` on
+/// the graphics card, `glass_draws` times one was drawn again)
 pub fn report() -> serde_json::Value {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let roll = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
@@ -154,6 +155,11 @@ pub fn report() -> serde_json::Value {
         "rests": RESTS.load(Ordering::Relaxed), "given_back": GIVEN.load(Ordering::Relaxed), "rest_us": REST_US.load(Ordering::Relaxed),
         "buffers_let_go": POOLS.load(Ordering::Relaxed), "buffers_let_go_kb": POOL_KB.load(Ordering::Relaxed),
     });
+    // (the pictures kept for glass and see-through windows, behind.rs: the graphics card's memory)
+    let glass = crate::behind::kept();
+    v["glass_kb"] = glass.iter().map(|(_, _, s)| s.w as u64 * s.h as u64 * 4 / 1024).sum::<u64>().into();
+    v["glass"] = glass.iter().map(|(n, l, s)| format!("{n} {l:?} {}x{}", s.w, s.h)).collect::<Vec<_>>().into();
+    v["glass_draws"] = crate::behind::draws().into();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         let m = unsafe { gnu::mallinfo2() };

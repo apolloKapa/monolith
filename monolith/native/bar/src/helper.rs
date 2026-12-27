@@ -37,5 +37,5 @@ pub fn data_file(rel: &str) -> String {
 
 /// what the colours depend on: when it changes, they're made again
 pub fn palette_key(v: &serde_json::Value) -> String {
-    format!("{}|{}|{}|{}|{}|{}", v["wallpaper"]["path"], v["wallpaper"]["screens"], v["theme"]["mode"], v["theme"]["palette"], v["theme"]["style"], v["apps"])
+    format!("{}|{}|{}|{}|{}|{}|{}", v["wallpaper"]["path"], v["wallpaper"]["screens"], v["theme"]["mode"], v["theme"]["palette"], v["theme"]["style"], v["theme"]["cyber"]["colours"], v["apps"])
 }

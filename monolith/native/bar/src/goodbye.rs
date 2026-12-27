@@ -6,6 +6,7 @@
 //! black (or, in the styles that go out their own way, closes in a circle, behind blinds, block
 //! by block, or as an old TV).
 
+use crate::i18n::Caps as _;
 use crate::draw::{curve, Painter, ENTER};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapMut, Rect, Stroke, LineCap, Transform};
 
@@ -20,6 +21,7 @@ fn english(action: &str) -> (&'static str, &'static str, &'static str) {
     match action {
         "reboot" => ("restart_alt", "Restarting", "Back in a moment"),
         "logout" => ("logout", "Logging out", "Closing everything"),
+        "switch" => ("swap_horiz", "Switching desktops", "Back in a moment"),
         "suspend" => ("bedtime", "Going to sleep", "Good night"),
         _ => ("power_settings_new", "Shutting down", "See you soon"),
     }
@@ -47,7 +49,7 @@ fn ppm(b: &[u8]) -> Option<Pixmap> {
         fields.push(std::str::from_utf8(&b[st..i]).ok()?.to_string());
     }
     i += 1;
-    if fields.first().map(String::as_str) != Some("P6") { return None; }
+    if fields.len() < 4 || fields[0] != "P6" { return None; }
     let (w, h): (u32, u32) = (fields[1].parse().ok()?, fields[2].parse().ok()?);
     let px = b.get(i..i + (w * h * 3) as usize)?;
     let mut pm = Pixmap::new(w, h)?;
@@ -458,7 +460,7 @@ fn tv_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At) {
     let (_, title, sub) = words(action);
     let (cx, cy) = (lw / 2.0, lh / 2.0);
     let ms = if at.moving { at.ms } else { 100_000.0 };
-    let up = title.to_uppercase();
+    let up = title.caps();
     let size = 32.0;
     let gap = 6.0;
     let chars: Vec<char> = up.chars().collect();
@@ -500,7 +502,7 @@ fn tv_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At) {
         if let Some(r) = Rect::from_xywh((bx + 2.0 + i as f32 * 10.0) * s, (by + 2.0) * s, 8.0 * s, 6.0 * s) { pm.fill_rect(r, &pt, Transform::identity(), None); }
     }
     let mut ink = green; ink.set_alpha(0.6 * ((ms - 600.0) / 400.0).clamp(0.0, 1.0));
-    let sub = sub.to_uppercase();
+    let sub = sub.caps();
     let sw = p.width_k(&sub, 13.0 * s, 0);
     p.text_k(pm, &sub, cx * s - sw / 2.0, (cy + 62.0) * s, 13.0 * s, ink, 0);
 }
@@ -826,7 +828,7 @@ mod tests {
                 // (BGRA → RGBA for the PNG)
                 for q in canvas.chunks_exact_mut(4) { q.swap(0, 2); }
                 let fr = Pixmap::from_vec(canvas, tiny_skia::IntSize::from_wh(w, h).unwrap()).unwrap();
-                sheet.draw_pixmap((c as u32 * w) as i32, (r as u32 * h) as i32, fr.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+                crate::draw::blit_over(&mut sheet.as_mut(), &fr, (c as u32 * w) as i32, (r as u32 * h) as i32, None);
             }
         }
         sheet.save_png(out).unwrap();

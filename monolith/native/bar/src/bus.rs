@@ -42,3 +42,48 @@ pub fn wifi_on() -> Option<bool> {
     if !there(&conn, NM)? { return None; }
     proxy(&conn, NM, "/org/freedesktop/NetworkManager".into(), NM)?.get_property::<bool>("WirelessEnabled").ok()
 }
+
+/// a media player's speed (MPRIS Rate) by its playerctl instance; 0: it doesn't say. Asked on a
+/// connection of its own that waits 0.3 s at most, and one that didn't answer isn't asked again for a
+/// minute: a player that hangs held every media widget up, for good
+pub fn player_rate(inst: &str) -> f64 {
+    use std::time::{Duration, Instant};
+    static C: OnceLock<Option<Connection>> = OnceLock::new();
+    static MUTE: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(mut m) = MUTE.lock() { m.retain(|x| x.1.elapsed() < Duration::from_secs(60)); if m.iter().any(|x| x.0 == inst) { return 0.0; } }
+    let Some(c) = C.get_or_init(|| zbus::blocking::connection::Builder::session().ok()?.method_timeout(Duration::from_millis(300)).build().ok()) else { return 0.0 };
+    let t = Instant::now();
+    let got = c.call_method(Some(format!("org.mpris.MediaPlayer2.{inst}").as_str()), "/org/mpris/MediaPlayer2", Some("org.freedesktop.DBus.Properties"), "Get",
+        &("org.mpris.MediaPlayer2.Player", "Rate"));
+    if got.is_err() && t.elapsed() >= Duration::from_millis(250) { if let Ok(mut m) = MUTE.lock() { m.push((inst.to_string(), Instant::now())); } }
+    (|| {
+        let got = got.ok()?;
+        let body = got.body();
+        let v: zbus::zvariant::Value = body.deserialize().ok()?;
+        f64::try_from(&v).ok()
+    })().filter(|r| r.is_finite() && (0.1..=8.0).contains(r)).unwrap_or(0.0)
+}
+
+/// waits up to `most` for a media player to say something: another song, a pause, a jump in it, one
+/// come or gone. True: one did
+pub fn player_said(most: std::time::Duration) -> bool {
+    use std::sync::{Condvar, Mutex};
+    static SAID: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+    static ON: OnceLock<()> = OnceLock::new();
+    ON.get_or_init(|| {
+        for rule in ["type='signal',path='/org/mpris/MediaPlayer2'", "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0namespace='org.mpris.MediaPlayer2'"] {
+            std::thread::spawn(move || {
+                let Some(c) = session() else { return };
+                let Ok(rule) = zbus::MatchRule::try_from(rule) else { return };
+                let Ok(it) = zbus::blocking::MessageIterator::for_match_rule(rule, &c, Some(64)) else { return };
+                for m in it { if m.is_err() { return; } if let Ok(mut s) = SAID.0.lock() { *s = true; SAID.1.notify_all(); } }
+            });
+        }
+    });
+    // (never more than some four looks a second, however much one says)
+    let least = std::time::Duration::from_millis(200).min(most);
+    std::thread::sleep(least);
+    let Ok(s) = SAID.0.lock() else { std::thread::sleep(most); return false };
+    let Ok((mut s, _)) = SAID.1.wait_timeout_while(s, most - least, |s| !*s) else { return false };
+    std::mem::take(&mut *s)
+}

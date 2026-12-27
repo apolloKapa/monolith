@@ -105,6 +105,10 @@ fn monolith_style(id: &str) -> serde_json::Value {
         let Ok(t) = std::fs::read_to_string(d.join("core/styles.js")) else { continue };
         let Some(start) = t.find("var list") else { continue };
         let (Some(i), Some(j)) = (t[start..].find('[').map(|i| i + start), t.rfind(']')) else { continue };
+        // (a file cut short: its last ] can come before the list's [, and the session ended)
+        if j < i {
+            continue;
+        }
         let list: Vec<serde_json::Value> = serde_json::from_str(&t[i..=j]).unwrap_or_default();
         return list.into_iter().find(|s| s["id"].as_str() == Some(id)).unwrap_or_default();
     }
@@ -113,6 +117,35 @@ fn monolith_style(id: &str) -> serde_json::Value {
         "cyberpunk" => serde_json::json!({ "chamfer": true }),
         "material" => serde_json::json!({ "radiusScale": 1.8 }),
         _ => serde_json::Value::Null,
+    }
+}
+
+/// layouts.toml: a layout for each workspace (Settings → Workspaces, and the mode's key while it's
+/// on). A workspace not named has the mode the others have
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize, PartialEq)]
+#[serde(default)]
+pub struct LayoutsConf {
+    pub on: bool,
+    /// "1" to "10": "scrolling", "tiling" or "canvas"
+    pub workspaces: std::collections::BTreeMap<String, String>,
+}
+
+impl LayoutsConf {
+    /// each workspace's own layout; none while it's off
+    pub fn each(&self) -> [Option<crate::layout::Mode>; crate::layout::WORKSPACES] {
+        std::array::from_fn(|k| self.workspaces.get(&(k + 1).to_string()).filter(|_| self.on).and_then(|m| crate::layout::Mode::parse(m)))
+    }
+
+    /// kept (the mode's key pressed on a workspace)
+    pub fn save(&self) -> Result<(), String> {
+        self.save_in(&path().with_file_name("layouts.toml"))
+    }
+
+    fn save_in(&self, p: &std::path::Path) -> Result<(), String> {
+        // (one with a mistake in it is left for you to correct, not written over)
+        read_toml::<LayoutsConf>(p)?;
+        let text = toml::to_string(self).map_err(|e| e.to_string())?;
+        swap_in(p, &format!("# Bedrock's layout for each workspace: Settings → Workspaces writes it.\n{text}")).map_err(|e| format!("{}: {e}", p.display()))
     }
 }
 
@@ -129,6 +162,66 @@ pub struct LookSaved {
     pub cursor_theme: Option<String>,
     pub cursor_size: Option<u32>,
     pub cursor_hide_ms: Option<u64>,
+}
+
+/// opacity.toml: how solid app windows are (Settings → Windows → Window opacity): the focused one,
+/// the others, and the apps with one of their own, by their windows' names (lower case) (#97)
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct OpacityConf {
+    pub focused: Option<f64>,
+    pub unfocused: Option<f64>,
+    pub apps: BTreeMap<String, f64>,
+}
+impl OpacityConf {
+    /// how solid a window of this name is (0.1 to 1). Monolith's Settings window stays as it is: it's
+    /// glass of its own
+    pub fn of(&self, app: &str, focused: bool) -> f32 {
+        if app == "monolith-settings" { return 1.0; }
+        let own = if self.apps.is_empty() { None } else { self.apps.get(&app.trim().to_lowercase()).copied() };
+        let all = if focused { self.focused } else { self.unfocused };
+        let x = own.or(all).unwrap_or(1.0);
+        if x.is_finite() { x.clamp(0.1, 1.0) as f32 } else { 1.0 }
+    }
+}
+
+/// apps.toml: where an app's windows open, and how (Settings → Windows → App rules)
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AppsConf {
+    /// the screen goes along to the workspace an app opens on
+    pub follow: bool,
+    pub app: Vec<AppRule>,
+}
+impl Default for AppsConf { fn default() -> Self { AppsConf { follow: true, app: Vec::new() } } }
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AppRule {
+    /// its windows' names (lower case)
+    pub names: Vec<String>,
+    /// 1 to 10; 0: the one in use
+    pub workspace: usize,
+    /// "": the one in use
+    pub screen: String,
+    /// "float", "tile", "max", "full"; "": as usual
+    pub how: String,
+    /// a floating window's; 0: its own
+    pub width: i32,
+    pub height: i32,
+}
+impl AppsConf {
+    pub fn of(&self, app: &str) -> Option<&AppRule> {
+        if self.app.is_empty() { return None; }
+        let n = app.trim().to_lowercase();
+        self.app.iter().find(|r| r.names.contains(&n))
+    }
+}
+impl AppRule {
+    /// the size it asks for: a side left to the app being a usual one
+    pub fn size(&self) -> Option<(i32, i32)> {
+        let ok = |x: i32| x.clamp(0, 10000);
+        match (ok(self.width), ok(self.height)) { (0, 0) => None, (w, 0) => Some((w, w * 2 / 3)), (0, h) => Some((h * 3 / 2, h)), s => Some(s) }
+    }
 }
 
 impl Default for LookConf {
@@ -279,6 +372,9 @@ impl OutputConf {
     pub fn mirror_of(&self) -> Option<&str> { self.mirror.as_deref().map(str::trim).filter(|m| !m.is_empty()) }
 
     /// (width, height, refresh in mHz if given)
+    /// its scale, if it's one a screen can have (from the file it could be anything)
+    pub fn scale_wanted(&self) -> Option<f64> { self.scale.filter(|s| (0.1..=10.0).contains(s)) }
+
     pub fn mode_wanted(&self) -> Option<(i32, i32, Option<i32>)> {
         let m = self.mode.as_deref()?.trim();
         let (size, rate) = match m.split_once('@') {
@@ -317,6 +413,15 @@ pub struct Config {
     /// Settings → Windows: look.toml beside this file (not read from config.toml)
     #[serde(skip)]
     pub look_saved: LookSaved,
+    /// Settings → Windows → Window opacity: opacity.toml beside this file (not read from config.toml)
+    #[serde(skip)]
+    pub opacity: OpacityConf,
+    /// Settings → Windows → App rules: apps.toml beside this file (not read from config.toml)
+    #[serde(skip)]
+    pub apps: AppsConf,
+    /// Settings → Workspaces: layouts.toml beside this file (not read from config.toml)
+    #[serde(skip)]
+    pub layouts: LayoutsConf,
     /// each screen's settings, by its name
     pub output: BTreeMap<String, OutputConf>,
     /// Monolith's keys (monolith.toml beside config.toml, made by Monolith at each login): over
@@ -450,12 +555,36 @@ fn assemble(p: &std::path::Path, live: Option<&Config>) -> Result<(Config, Vec<S
             live.map(|l| l.animations.clone()).unwrap_or_default()
         }
     };
+    // (a layout for each workspace: layouts.toml)
+    c.layouts = match read_toml(&p.with_file_name("layouts.toml")) {
+        Ok(l) => l.unwrap_or_default(),
+        Err(e) => {
+            bad.push(e);
+            live.map(|l| l.layouts.clone()).unwrap_or_default()
+        }
+    };
     // (gaps, borders and corners as set in Settings → Windows, or by a theme: look.toml, over [look])
     c.look_saved = match read_toml(&p.with_file_name("look.toml")) {
         Ok(l) => l.unwrap_or_default(),
         Err(e) => {
             bad.push(e);
             live.map(|l| l.look_saved.clone()).unwrap_or_default()
+        }
+    };
+    // (how solid windows are: opacity.toml)
+    c.opacity = match read_toml(&p.with_file_name("opacity.toml")) {
+        Ok(o) => o.unwrap_or_default(),
+        Err(e) => {
+            bad.push(e);
+            live.map(|l| l.opacity.clone()).unwrap_or_default()
+        }
+    };
+    // (where apps' windows open: apps.toml)
+    c.apps = match read_toml(&p.with_file_name("apps.toml")) {
+        Ok(o) => o.unwrap_or_default(),
+        Err(e) => {
+            bad.push(e);
+            live.map(|l| l.apps.clone()).unwrap_or_default()
         }
     };
     let l = c.look_saved.clone();
@@ -520,16 +649,31 @@ pub fn saved_outputs_checked() -> Result<BTreeMap<String, OutputConf>, String> {
     }
 }
 
+/// a settings file written beside itself and put in its place whole; a link into a dotfiles folder
+/// stays one, when a file can be put where it points (not in the Nix store)
+pub fn swap_in(p: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let real = p.canonicalize().ok().filter(|r| p.is_symlink() && r.is_file());
+    let write = |p: &std::path::Path| {
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let new = p.with_extension("toml.new");
+        std::fs::write(&new, text).and_then(|_| std::fs::rename(&new, p)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&new);
+        })
+    };
+    match real {
+        Some(r) => write(&r).or_else(|_| write(p)),
+        None => write(p),
+    }
+}
+
 /// (Err: not kept, and why; it was only said in the log, and the change taken as kept (#111))
 pub fn save_outputs(o: &BTreeMap<String, OutputConf>) -> Result<(), String> {
     let p = outputs_path();
     let head = "# The screens as set in Monolith's Settings → Displays (or another screen tool).\n# Read over config.toml's [output.NAME] tables. Delete a table to go back to those.\n\n";
     let t = toml::to_string(o).map_err(|e| format!("outputs.toml: {e}"))?;
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let tmp = p.with_extension("toml.new");
-    std::fs::write(&tmp, format!("{head}{t}")).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| format!("couldn't write {}: {e}", p.display()))
+    swap_in(&p, &format!("{head}{t}")).map_err(|e| format!("couldn't write {}: {e}", p.display()))
 }
 
 /// "#rrggbb" or "#rrggbbaa" as a colour (0..1 each)
@@ -741,6 +885,50 @@ pub fn binds(c: &Config) -> Vec<(Combo, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_linked_settings_file_stays_a_link() {
+        let d = std::env::temp_dir().join(format!("bedrock-link-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("dots")).unwrap();
+        let (real, link) = (d.join("dots/outputs.toml"), d.join("outputs.toml"));
+        std::fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink("dots/outputs.toml", &link).unwrap();
+        swap_in(&link, "new").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+        // (one that points nowhere is replaced)
+        std::fs::remove_file(&real).unwrap();
+        swap_in(&link, "again").unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "again");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_layout_for_each_workspace() {
+        use crate::layout::Mode;
+        // (as Settings writes it, and as Bedrock keeps it itself)
+        let c: LayoutsConf = toml::from_str("on = true\n\n[workspaces]\n1 = \"tiling\"\n3 = \"canvas\"\n10 = \"scrolling\"\n11 = \"tiling\"\n4 = \"odd\"\n").unwrap();
+        let e = c.each();
+        assert_eq!((e[0], e[1], e[2], e[3], e[9]), (Some(Mode::Hypr), None, Some(Mode::Drift), None, Some(Mode::Tiling)));
+        let back: LayoutsConf = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.each(), e);
+        // (off: every one as the rest)
+        let off = LayoutsConf { on: false, ..c };
+        assert!(off.each().iter().all(|m| m.is_none()));
+        // (what couldn't be written is said, and a file with a mistake in it stays (#1272))
+        let d = std::env::temp_dir().join(format!("bedrock-layouts-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("layouts.toml.new")).unwrap();
+        let p = d.join("layouts.toml");
+        assert!(off.save_in(&p).is_err() && !p.exists());
+        std::fs::remove_dir(d.join("layouts.toml.new")).unwrap();
+        off.save_in(&p).unwrap();
+        assert_eq!(read_toml::<LayoutsConf>(&p).unwrap().unwrap(), off);
+        std::fs::write(&p, "on = tru").unwrap();
+        assert!(off.save_in(&p).is_err() && std::fs::read_to_string(&p).unwrap() == "on = tru");
+        std::fs::remove_dir_all(&d).unwrap();
+        let none: LayoutsConf = toml::from_str("").unwrap();
+        assert!(!none.on && none.each().iter().all(|m| m.is_none()));
+    }
 
     #[test]
     fn keys_are_read() {
@@ -1022,6 +1210,28 @@ mod files_tests {
         assert_eq!((c.look.gap_in, bad.len()), (12, 1));
         std::fs::remove_file(&f).unwrap();
         assert_eq!(assemble(&p, Some(&live)).unwrap().0.look.gap_in, 3);
+        done(&p);
+    }
+
+    /// opacity.toml (Settings → Windows): an app's own over everyone's, never under a tenth, Settings'
+    /// own window always solid, and a file that can't be read leaves the windows as they are (#97)
+    #[test]
+    fn opacity_toml_and_an_apps_own() {
+        let p = scratch("opacity");
+        assert_eq!(assemble(&p, None).unwrap().0.opacity.of("kitty", false), 1.0);
+        let f = p.with_file_name("opacity.toml");
+        std::fs::write(&f, "focused = 0.95\nunfocused = 0.85\n[apps]\n\"chromium\" = 1.0\n\"org.kde.kcalc\" = 0.02\n").unwrap();
+        let (live, bad) = assemble(&p, None).unwrap();
+        assert!(bad.is_empty(), "{bad:?}");
+        let o = &live.opacity;
+        assert_eq!((o.of("kitty", true), o.of("kitty", false)), (0.95, 0.85));
+        assert_eq!((o.of("Chromium", true), o.of("chromium", false)), (1.0, 1.0));
+        assert_eq!((o.of("org.kde.kcalc", false), o.of("monolith-settings", false)), (0.1, 1.0));
+        std::fs::write(&f, "focused = ").unwrap();
+        let (c, bad) = assemble(&p, Some(&live)).unwrap();
+        assert_eq!((c.opacity.of("kitty", false), bad.len()), (0.85, 1));
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(assemble(&p, Some(&live)).unwrap().0.opacity.of("kitty", false), 1.0);
         done(&p);
     }
 

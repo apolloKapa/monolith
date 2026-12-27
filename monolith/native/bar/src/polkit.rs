@@ -98,6 +98,12 @@ pub fn serve(tx: Sender<Ev>) {
             }
         };
         let locale = std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into());
+        // (polkit started again, updated say, knows no agent any more: told again then. No password was asked
+        // for till the shell was restarted)
+        const POLKIT: &str = "org.freedesktop.PolicyKit1";
+        let dbus = zbus::blocking::fdo::DBusProxy::new(&conn).ok();
+        let mut owners = dbus.as_ref().and_then(|d| d.receive_name_owner_changed_with_args(&[(0, POLKIT)]).ok());
+        loop {
         let started = std::time::Instant::now();
         loop {
             let mut d: HashMap<&str, Value> = HashMap::new();
@@ -118,7 +124,15 @@ pub fn serve(tx: Sender<Ev>) {
             std::thread::sleep(std::time::Duration::from_secs(if started.elapsed().as_secs() < 120 { 5 } else { 30 }));
         }
         // (kept: the connection serves the agent for as long as the shell runs)
-        loop { std::thread::park(); let _ = &conn; }
+        let owner = dbus.as_ref().and_then(|d| d.get_name_owner(zbus::names::BusName::try_from(POLKIT).ok()?).ok()).map(|o| o.to_string());
+        let mut again = false;
+        if let Some(it) = owners.as_mut() {
+            for s in it {
+                if s.args().is_ok_and(|a| a.new_owner().as_ref().is_some_and(|o| Some(o.as_str()) != owner.as_deref())) { again = true; break; }
+            }
+        }
+        if !again { loop { std::thread::park(); let _ = &conn; } }
+        }
     });
 }
 

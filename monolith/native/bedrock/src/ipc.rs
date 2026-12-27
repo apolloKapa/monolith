@@ -13,7 +13,11 @@
 //!   only while something asks)
 //! - `{"cmd": "watch-keys", "codes": [30, 272]}`: those keys and mouse buttons alone (the kernel's
 //!   numbers) told as they're pressed and let go, for keys shown on the screen: `{"event": "key",
-//!   "code": 30, "down": true}`. Never while locked; no codes: no more of it
+//!   "code": 30, "down": true}`. Never while locked; no codes: no more of it. `"take": true` with
+//!   Escape (1) among them: that key is for the asker alone while it's connected (a menu that's open
+//!   without the keyboard: Escape closes it), not for the window
+//! - `{"cmd": "watch-typing"}`: that a key went down or up, for keyboard sounds, and never which one:
+//!   `{"event": "typing", "key": "key", "down": true}`, or "space", "enter", "back". Never while locked
 //! - `{"cmd": "subscribe", "events": ["windows", "workspaces", "outputs", "keyboard_layout", "mode"]}`:
 //!   each family as it is now, then again whenever it changes: `{"event": "windows", "data": […]}`
 //!
@@ -33,8 +37,12 @@ pub struct Ipc {
     pub path: Option<String>,
     pub subscribers: Vec<Sub>,
     pub sent: crate::wm::Sent,
+    /// who's told that a key was pressed, not which (watch-typing)
+    pub typing: Vec<Sub>,
     /// who's told of which keys (watch-keys)
     pub keys: Vec<(Sub, Vec<u32>)>,
+    /// the connections of those that keep Escape for themselves (`take`)
+    pub takes: Vec<u64>,
     pub frames: Frames,
 }
 
@@ -111,8 +119,21 @@ impl Ipc {
 }
 
 impl Ipc {
+    /// Escape goes to a menu that asked for it, not to the window
+    pub fn escape_taken(&mut self) -> bool {
+        let keys = &self.keys;
+        self.takes.retain(|c| keys.iter().any(|k| k.0.conn == *c));
+        !self.takes.is_empty()
+    }
+
     /// a key or a mouse button went down or up: told to those who asked for that one
     pub fn key(&mut self, code: u32, down: bool) {
+        // (the keyboard's keys, not the mouse's buttons, volume or power)
+        if !self.typing.is_empty() && (1..128).contains(&code) && !(112..=116).contains(&code) {
+            let key = match code { 57 => "space", 28 | 96 => "enter", 14 | 111 => "back", _ => "key" };
+            let line = format!("{}\n", json!({ "event": "typing", "key": key, "down": down }));
+            self.typing.retain_mut(|sub| sub.send(line.as_bytes()));
+        }
         if self.keys.is_empty() {
             return;
         }
@@ -125,6 +146,9 @@ impl Ipc {
         if self.subscribers.iter().any(|s| !s.pending.is_empty()) {
             self.subscribers.retain_mut(|s| s.flush());
         }
+        if self.typing.iter().any(|s| !s.pending.is_empty()) {
+            self.typing.retain_mut(|s| s.flush());
+        }
         if self.keys.iter().any(|k| !k.0.pending.is_empty()) {
             self.keys.retain_mut(|k| k.0.flush());
         }
@@ -134,26 +158,29 @@ impl Ipc {
 /// a reply written whole on a socket that never blocks: what it can't take now waited for a
 /// moment at a time, a second at most (a client reading it stays a client; one that never reads
 /// doesn't hold the compositor long). It wrote what fitted and lost the rest (#55)
-fn reply(s: &UnixStream, bytes: &[u8]) {
+/// False: the client isn't there, or doesn't read (let go of: ten more of its questions, a second each, and
+/// the watchdog ended the session)
+fn reply(s: &UnixStream, bytes: &[u8]) -> bool {
     let mut w = s;
     let mut left = bytes;
     let until = std::time::Instant::now() + Duration::from_secs(1);
     while !left.is_empty() {
         match w.write(left) {
-            Ok(0) => return,
+            Ok(0) => return false,
             Ok(n) => left = &left[n..],
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 if std::time::Instant::now() >= until {
                     tracing::warn!("IPC reply: the client stopped reading, {} bytes not sent", left.len());
-                    return;
+                    return false;
                 }
                 let mut p = libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(s), events: libc::POLLOUT, revents: 0 };
                 unsafe { libc::poll(&mut p, 1, 50) };
             }
-            Err(_) => return,
+            Err(_) => return false,
         }
     }
+    true
 }
 
 /// how far a subscriber may fall behind before it's dropped (one that stopped reading)
@@ -267,13 +294,13 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                         static CONNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                         let conn = CONNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let _ = h.insert_source(Generic::new(stream, Interest::READ, CMode::Level), move |_, s, state: &mut AnvilState<B>| {
-                            crate::redraw::dirty();
                             let mut chunk = [0u8; 4096];
                             // (the connection closed: its subscription goes with it, not left
                             // holding the socket till an event it wants comes (#557))
                             let gone = |state: &mut AnvilState<B>| {
                                 state.wm.ipc.subscribers.retain(|x| x.conn != conn);
                                 state.wm.ipc.keys.retain(|x| x.0.conn != conn);
+                                state.wm.ipc.typing.retain(|x| x.conn != conn);
                             };
                             // (its sending side closed after a whole request: that one still
                             // answered, then the connection let go. It was dropped unread (#56))
@@ -307,6 +334,11 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                                     continue;
                                 }
                                 let req: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "cmd": "action", "action": text }));
+                                // (where the pointer is: asked many times a second by a wallpaper that
+                                // follows it, and nothing on the screens changes by it)
+                                if req["cmd"] != "pointer" {
+                                    crate::redraw::dirty();
+                                }
                                 let stream: &UnixStream = s;
                                 if req["cmd"] == "subscribe" {
                                     subscribed = true;
@@ -320,7 +352,7 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                                             ("workspaces", state.ipc_workspaces()),
                                             ("windows", state.ipc_windows()),
                                             ("keyboard_layout", state.ipc_keyboard()),
-                                            ("mode", json!({ "mode": state.wm.mode.name() })),
+                                            ("mode", json!({ "mode": state.wm.mode_here().name() })),
                                         ];
                                         let mut sub = Sub::new(c, fams, conn);
                                         let mut ok = true;
@@ -340,16 +372,29 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                                     continue;
                                 }
                                 // (the keys to tell of, in place of the ones before)
+                                if req["cmd"] == "watch-typing" {
+                                    state.wm.ipc.typing.retain(|x| x.conn != conn);
+                                    let _ = reply(stream, b"{\"ok\":\"typing\"}\n");
+                                    if let Ok(c) = stream.try_clone() {
+                                        subscribed = true;
+                                        state.wm.ipc.typing.push(Sub::new(c, Vec::new(), conn));
+                                    }
+                                    continue;
+                                }
                                 if req["cmd"] == "watch-keys" {
                                     let mut codes: Vec<u32> = req["codes"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()).map(|v| v as u32).collect();
                                     codes.sort_unstable();
                                     codes.dedup();
                                     state.wm.ipc.keys.retain(|x| x.0.conn != conn);
+                                    state.wm.ipc.takes.retain(|c| *c != conn);
+                                    if req["take"] == true && codes.contains(&1) {
+                                        state.wm.ipc.takes.push(conn);
+                                    }
                                     if codes.len() > MAX_KEYS {
-                                        reply(stream, format!("{}\n", json!({ "err": format!("{MAX_KEYS} keys at most") })).as_bytes());
+                                        let _ = reply(stream, format!("{}\n", json!({ "err": format!("{MAX_KEYS} keys at most") })).as_bytes());
                                         continue;
                                     }
-                                    reply(stream, format!("{}\n", json!({ "ok": codes })).as_bytes());
+                                    let _ = reply(stream, format!("{}\n", json!({ "ok": codes })).as_bytes());
                                     if let (false, Ok(c)) = (codes.is_empty(), stream.try_clone()) {
                                         subscribed = true;
                                         state.wm.ipc.keys.push((Sub::new(c, Vec::new(), conn), codes));
@@ -360,7 +405,10 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                                     Ok(v) => json!({ "ok": v }),
                                     Err(e) => json!({ "err": e }),
                                 };
-                                reply(stream, format!("{answer}\n").as_bytes());
+                                if !reply(stream, format!("{answer}\n").as_bytes()) {
+                                    gone(state);
+                                    return Ok(PostAction::Remove);
+                                }
                             }
                             if ended {
                                 // (a subscription asked for just before is kept: its events are
@@ -450,7 +498,7 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
             let tap = state.wm.super_tap.iter().filter(|_| state.wm.desk.on).map(|a| json!({ "key": "Super", "action": a, "tap": true }));
             Ok(Value::Array(crate::config::binds_text(&state.wm.config).into_iter().map(|(k, a)| json!({ "key": k, "action": a })).chain(tap).collect()))
         }
-        "mode" => Ok(json!({ "mode": state.wm.mode.name() })),
+        "mode" => Ok(json!({ "mode": state.wm.mode_here().name() })),
         // (HDMI scaling: Settings wrote its file, or asks what the screens can do)
         "underscan" => Ok(B::underscan(state)),
         // (apps' global shortcuts: which have which, and what Monolith's window says that asks you
@@ -475,6 +523,8 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
         }, "theme": crate::cursor::in_use().0, "size": crate::cursor::in_use().1, "away": state.extras.pointer_away })),
         // (where the pointer is and what it's on: for a report that its picture is wrong)
         "pointer" => Ok(state.ipc_pointer()),
+        // (each magnified screen: how far in it is now, and where that's going)
+        "zoom" => Ok(json!({ "zoom": crate::zoom::levels().into_iter().map(|(n, now, want)| json!({ "screen": n, "now": now, "want": want })).collect::<Vec<_>>() })),
         "fps" => {
             let win = state.wm.focused;
             Ok(state.wm.ipc.frames.say(win, Instant::now()))
@@ -611,6 +661,23 @@ mod tests {
         // (nothing drawn for a while: not the old number)
         f.drew(2, 7, t0);
         assert_eq!(f.say(Some(2), t0 + Duration::from_secs(3))["fps"], 0.0);
+    }
+
+    #[test]
+    fn typing_never_says_which_key() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        b.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let mut ipc = Ipc::default();
+        ipc.typing.push(Sub::new(a, Vec::new(), 1));
+        for (c, d) in [(30, true), (30, false), (57, true), (28, true), (272, true), (115, true), (44, true)] { ipc.key(c, d); }
+        let mut buf = [0u8; 4096];
+        let n = b.read(&mut buf).unwrap();
+        let l: Vec<Value> = String::from_utf8_lossy(&buf[..n]).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(l.iter().map(|v| v["key"].as_str().unwrap()).collect::<Vec<_>>(), ["key", "key", "space", "enter", "key"]);
+        assert!(l.iter().all(|v| v.as_object().unwrap().len() == 3 && v["code"].is_null()));
+        drop(b);
+        for _ in 0..3 { ipc.key(30, true); }
+        assert!(ipc.typing.is_empty());
     }
 
     #[test]

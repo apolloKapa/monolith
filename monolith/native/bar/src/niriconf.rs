@@ -59,11 +59,14 @@ pub fn write_shell(v: &Value) {
     let dir = niri_dir();
     let file = format!("{dir}/config/monolith-shell.kdl");
     let want = text(v);
-    if std::fs::read_to_string(&file).ok().as_deref() != Some(want.as_str()) {
-        let _ = std::fs::create_dir_all(format!("{dir}/config"));
-        let _ = std::fs::write(&file, &want);
-    }
-    let _ = Command::new("sh").args(["-c", "f=\"$1/config.kdl\"; [ -f \"$f\" ] && ! grep -q 'config/monolith-shell.kdl' \"$f\" && printf '\\ninclude \"config/monolith-shell.kdl\"\\n' >> \"$f\"; true", "_", &dir]).status();
+    let reads = std::fs::read_to_string(format!("{dir}/config.kdl")).is_ok_and(|t| t.lines().any(|l| l.trim_start().starts_with("include") && l.contains("config/monolith-shell.kdl")));
+    if reads && std::fs::read_to_string(&file).ok().as_deref() == Some(want.as_str()) { return; }
+    // (the script asks niri: an older one that doesn't know `blur` or `include` refused the whole
+    // config for it, and the next login had none of its keys and no Monolith)
+    let Some(scripts) = crate::makepal::shell_dir() else { return };
+    let Ok(mut c) = Command::new("python3").arg(scripts.join("scripts/niri_conf.py")).args(["shell", &dir]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return };
+    if let Some(mut i) = c.stdin.take() { let _ = std::io::Write::write_all(&mut i, want.as_bytes()); }
+    let _ = c.wait();
 }
 
 /// written when it says something else, and the include line added once (niri only)
@@ -73,12 +76,18 @@ pub fn sync(v: &Value, accent: &str, danger: &str, corner: i64, scripts: &std::p
     write_shell(v);
     // Alt+Tab's highlight: the accent, the danger colour, the corners (unless switched off)
     if v["alttab"]["theme"].as_bool() == Some(false) { return; }
+    // (a niri without `recent-windows`: not asked again at each new palette)
+    static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if REFUSED.load(std::sync::atomic::Ordering::Relaxed) { return; }
     let conf = scripts.join("niri_conf.py");
     let q = |s: &str| format!("\"{s}ff\"");
     let keys = ["recent-windows/highlight|active-color", "recent-windows/highlight|urgent-color", "recent-windows/highlight|corner-radius"];
     let have = Command::new("python3").arg(&conf).arg("json").arg(&dir).args(keys).stderr(Stdio::null()).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or_default();
     let un = |k: &str| have[k].as_str().unwrap_or("").trim_matches('"').to_string();
-    if un(keys[0]) != format!("{accent}ff") { let _ = Command::new("python3").arg(&conf).args(["set", &dir, "recent-windows/highlight", "active-color", &q(accent)]).status(); }
+    if un(keys[0]) != format!("{accent}ff") && !Command::new("python3").arg(&conf).args(["set", &dir, "recent-windows/highlight", "active-color", &q(accent)]).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) {
+        REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+        return;
+    }
     if un(keys[1]) != format!("{danger}ff") { let _ = Command::new("python3").arg(&conf).args(["set", &dir, "recent-windows/highlight", "urgent-color", &q(danger)]).status(); }
     let cur = have[keys[2]].as_f64().or_else(|| have[keys[2]].as_str().and_then(|s| s.parse().ok()));
     if cur != Some(corner as f64) { let _ = Command::new("python3").arg(&conf).args(["set", &dir, "recent-windows/highlight", "corner-radius", &corner.to_string()]).status(); }
@@ -88,7 +97,7 @@ pub fn sync(v: &Value, accent: &str, danger: &str, corner: i64, scripts: &std::p
 /// the blur behind Monolith's panels (mango's layer blur: only those of its surfaces that ask for
 /// blur on niri, no window blurred), and Desktop mode's windows (floating, each app at its size,
 /// apps drawing their own title bars). Sent when it says something else than last time, on a thread
-pub fn mango_sync(v: &Value, blur: bool) {
+pub fn mango_sync(v: &Value, blur: bool, open: &[String]) {
     use std::sync::Mutex;
     static LAST: Mutex<String> = Mutex::new(String::new());
     if !crate::mango::here() { return; }
@@ -105,7 +114,7 @@ pub fn mango_sync(v: &Value, blur: bool) {
         lines.push("window_rule=no_blur:1,app_id:.*".into());
         // (its surfaces that aren't panels (the wallpaper, edges, shadows, the switch effect,
         // screenshots) not blurred behind either: one rule, as mango's rules only add)
-        lines.push("layer_rule=no_blur:1,layer_name:^(?!monolith-(native-(bar|dock|taskbar|mini|menu|hub|settings|launcher|appimages|notifications|notifications-list|osd|sidebar|window-menu|system|sound|wallpapers|morph|polkit|rename|welcome|widgets)|quick|alttab)$).*$".into());
+        lines.push("layer_rule=no_blur:1,layer_name:^(?!monolith-(native-(bar|dock|taskbar|mini|menu|hub|settings|launcher|appimages|clips|notifications|notifications-list|osd|sidebar|window-menu|system|sound|wallpapers|morph|polkit|rename|welcome|about|widgets)|quick|alttab)$).*$".into());
     }
     let desk = crate::prefs::desk_on(v);
     if desk && v["desktop"]["floating"].as_bool() != Some(false) {
@@ -118,6 +127,9 @@ pub fn mango_sync(v: &Value, blur: bool) {
     }
     // (title bars: the apps' own, as mango draws none)
     if desk && v["desktop"]["titlebars"].as_bool() != Some(false) { lines.push("window_rule=allow_csd:1,app_id:.*".into()); }
+    // (Settings → Windows: the apps with an opacity of their own (#97))
+    for r in crate::winalpha::rules_of(v, open) { lines.push(format!("window_rule=focused_opacity:{0:.2},unfocused_opacity:{0:.2},app_id:{1}", r.k, crate::winalpha::pattern(&r.names, true))); }
+    lines.extend(crate::apprules::mango_lines(v, open));
     // (No animations: over what Settings set for them, which is kept (mango_conf.py))
     if crate::settings::is_still(v) { lines.extend(["animations=0".to_string(), "layer_animations=0".to_string()]); }
     let want = serde_json::json!({ "options": options, "lines": lines }).to_string();

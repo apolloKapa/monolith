@@ -3,6 +3,7 @@
 //! Night light, Stay awake, Airplane mode, Power mode, Keyboard, Record), the levels (volume,
 //! microphone, brightness: wavy), the media card and the power row. Sizes as the shell's.
 
+use crate::i18n::Caps as _;
 use tiny_skia::{Color, LineCap, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 
 use crate::draw::Painter;
@@ -23,8 +24,15 @@ pub fn cal_size(orbit: bool) -> (u32, u32) { if orbit { (W, H) } else { ((780.0 
 
 /// its height on a tab (the shell's page grows and shrinks with what's on it)
 pub fn height(tab: usize) -> u32 {
-    match tab { 9 => 430, 10 => 460, 8 => (NAV_Y + crate::toolspage::H + 10.0) as u32, 7 => (NAV_Y + crate::wellpage::H + 10.0) as u32, 4 => cal_size(crate::calpage::orbit_on()).1, _ => H }
+    match tab { 9 => 430, 10 => 460, 8 => (NAV_Y + crate::toolspage::H + 10.0) as u32, 7 => (NAV_Y + crate::wellpage::H + 10.0) as u32, 4 => cal_size(crate::calpage::orbit_on()).1, 3 => H + GAME_TABS as u32, _ => H }
 }
+
+/// the Gaming tab's own row of pages (Play, then every page of Settings → Gaming): how much taller it makes the tab
+const GAME_TABS: f32 = 50.0;
+/// those pages: Settings' tab, what it's called, its icon ("" : the games and game mode)
+pub const GAME_PAGES: [(&str, &str, &str); 4] = [("", "Play", "sports_esports"), ("hud", "Performance overlay", "speed"), ("pad", "Keys on screen", "keyboard"), ("clips", "Clips", "movie")];
+/// a page of Settings shown in a menu: its state, where its controls went
+pub type Guest = (std::cell::RefCell<crate::prefs::Prefs>, std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::prefs::Hit)>>);
 
 /// what the Overview and Monitor tabs show
 #[derive(Default)]
@@ -41,7 +49,7 @@ pub struct Extra<'a> {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Tile(usize), Level(usize), LevelIcon(usize), Tab(usize), Prev, Play, Next, Expand, Power(usize), Avatar, Calendar,
-    GameMode, GameSetting(usize), HudEdit(usize), Kill, Lact, Steam, MonthPrev, MonthNext,
+    GameMode, GameSetting(usize), HudEdit(usize), GamePage(usize), Kill, Lact, Steam, MonthPrev, MonthNext,
     /// the Calendar page (#78): back to today, its look (Orbit: true), a day of the 42, the public
     /// holidays' setting (#84)
     MonthToday, CalLook(bool), CalDay(usize), CalHolidays,
@@ -59,7 +67,7 @@ pub fn net_height(content: f32) -> u32 { (NAV_Y + content.min(600.0) + 10.0).cei
 
 /// game mode and its settings, as the Gaming page shows them
 #[derive(Clone, Default)]
-pub struct Gaming { pub active: bool, pub overlay: bool, pub keys: bool, pub lean: bool, pub hide_island: bool, pub armed: bool, pub focused_app: String }
+pub struct Gaming { pub clips: bool, pub active: bool, pub overlay: bool, pub keys: bool, pub lean: bool, pub hide_island: bool, pub armed: bool, pub focused_app: String }
 
 pub struct View<'a> {
     /// what moves by itself on it (tiles, tabs, buttons: the shell's Behaviors), and what's held
@@ -79,6 +87,9 @@ pub struct View<'a> {
     pub tab: usize,
     pub extra: Extra<'a>,
     pub gaming: &'a Gaming,
+    /// the Gaming tab's page (GAME_PAGES), and the page of Settings it shows
+    pub game_page: usize,
+    pub guest: Option<&'a Guest>,
     /// the stay-awake tile
     pub awake: bool,
     /// the night light on, a recording's seconds
@@ -307,7 +318,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     else { crate::wdownload::inside(p, &mut m, iw as f32, ih as f32, s, &n, crate::wconvert::MENU_DOWN) };
                 for b in &mut l { b.0 += by; b.1 += by; }
                 *th.borrow_mut() = l;
-                pm.draw_pixmap((by * s) as i32, ((y0 + by) * s) as i32, inner.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                crate::draw::blit_over(pm, &inner, (by * s) as i32, ((y0 + by) * s) as i32, None);
             }
         }
         if progress < 0.999 {
@@ -493,7 +504,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // the other tabs (the page: coming in over the panel as it is without it)
     let bg = if pg_moving { pm.data_mut().to_vec() } else { Vec::new() };
     if (1..=3).contains(&v.tab) {
-        match v.tab { 1 => overview(p, pm, y0, s, v, mo, &mut hits), 2 => monitor(p, pm, y0, s, v), _ => gaming(p, pm, y0, s, v, mo, &mut hits) }
+        match v.tab { 1 => overview(p, pm, y0, s, v, mo, &mut hits), 2 => monitor(p, pm, y0, s, v), _ => game_tab(p, pm, y0, hf, s, v, mo, &mut hits) }
         page_in(pm, &bg, y0 + TOP_Y, s, pg_k);
         if progress < 0.999 {
             let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
@@ -633,7 +644,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let playing = d.media.as_ref();
     let has = playing.is_some();
     // (what it is: a small tag at the top)
-    let tag = crate::i18n::tr(if has { "Now playing" } else { "Nothing playing" }).to_uppercase();
+    let tag = crate::i18n::tr(if has { "Now playing" } else if crate::draw::look().chamfer { "Nothing on the radio" } else { "Nothing playing" }).caps();
     let tag_w = spaced_w(p, &tag, 10.0 * s, 5) / s + 18.0 + 6.0 + 20.0;
     Painter::outlined_plain(pm, 666.0 * s, (my + 16.0) * s, tag_w * s, 25.0 * s, 12.5 * s, Color::TRANSPARENT, s.max(1.0), p.colors.hair);
     glyph(p, pm, if has { "equalizer" } else { "music_off" }, 666.0 + 18.0, my + 28.5, 14.0, sub, s);
@@ -944,12 +955,13 @@ fn head_row(p: &mut Painter, pm: &mut PixmapMut, v: &View, s: f32, y0: f32, wf: 
     hits.push((ax, ay, asz, asz, Hit::Avatar));
     let gx = ax + asz + 14.0;
     let room = (r - bw - 20.0 - gx).max(40.0);
-    let eyebrow = crate::i18n::tr("Control center").to_uppercase();
+    let eyebrow = crate::i18n::tr("Control center").caps();
     let eyebrow = p.fit(&eyebrow, 10.0 * s, 5, (room - 20.0) * s);
     spaced(p, pm, &eyebrow, gx * s, (y0 + 34.0) * s, 10.0 * s, sub, 5);
     let hello = if hh < 5 { "Good night" } else if hh < 12 { "Good morning" } else if hh < 18 { "Good afternoon" } else { "Good evening" };
     // (the greeting in your language: whole, with your name in it, it had no translation (#44))
-    let greet = format!("{}, {}", crate::i18n::tr(hello), v.user);
+    // (Cyberpunk: as Night City says it)
+    let greet = if crate::draw::look().chamfer { crate::wcyber::hail(hh, v.user, 1) } else { format!("{}, {}", crate::i18n::tr(hello), v.user) };
     let px = fit_px_k(p, &greet, 22.0, room, s, 5).max(16.0);
     let greet = p.fit(&greet, px * s, 5, room * s);
     p.text_k(pm, &greet, gx * s, (y0 + 57.0) * s, px * s, text, 5);
@@ -1098,9 +1110,12 @@ fn controls_fluid(p: &mut Painter, pm: &mut PixmapMut, v: &View, s: f32, y0: f32
         let (bx, by) = (x + (tw_ - bw) / 2.0, y + (th_ - bh) / 2.0);
         let ink = lerp(text, on_accent, ok);
         blob(pm, bx * s, by * s, bw * s, bh * s, bh * 0.46 * s, tint(lerp(high, accent, ok), ink, 0.08 * hk + 0.04 * dk));
-        centered(p, pm, title, x + tw_ / 2.0, y + th_ / 2.0 - 8.0, 12.5, ink, 5, s);
+        // (words of your language wider than the tile: smaller)
+        let px = fit_px_k(p, title, 12.5, tw_ - 14.0, s, 5);
+        centered(p, pm, title, x + tw_ / 2.0, y + th_ / 2.0 - 8.0, px, ink, 5, s);
         let st = if status.is_empty() { if *on { "On" } else { "Off" } } else { status.as_str() };
-        centered(p, pm, st, x + tw_ / 2.0, y + th_ / 2.0 + 10.0, 10.5, lerp(sub, alpha(on_accent, 0.75), ok), 0, s);
+        let px = fit_px(p, st, 10.5, tw_ - 14.0, s);
+        centered(p, pm, st, x + tw_ / 2.0, y + th_ / 2.0 + 10.0, px, lerp(sub, alpha(on_accent, 0.75), ok), 0, s);
         hits.push((x, y, tw_, th_, Hit::Tile(i)));
     }
     // what's playing
@@ -1179,13 +1194,14 @@ fn controls_fluid(p: &mut Painter, pm: &mut PixmapMut, v: &View, s: f32, y0: f32
         blob(pm, fx * s, fy * s, fw * s, fh * s, fh * 0.47 * s, body);
         let level = v.hold.filter(|h| h.0 == i).map_or(0.0, |h| h.1);
         let say = if i > 0 && (level > 0.0 || v.hint == Some(i)) && level < 1.0 { "Hold…" } else { label };
-        centered(p, pm, say, x + pw / 2.0, py + ph / 2.0, 11.0, ink, 5, s);
+        let px = fit_px_k(p, say, 11.0, pw - 8.0, s, 5);
+        centered(p, pm, say, x + pw / 2.0, py + ph / 2.0, px, ink, 5, s);
         // (held: the error colour sweeping across, its word in its ink over it)
         if level > 0.0 {
             if let Some(mut layer) = crate::draw::scratch(pm.width(), pm.height()) {
                 let mut lm = layer.as_mut();
                 blob(&mut lm, fx * s, fy * s, fw * s, fh * s, fh * 0.47 * s, danger);
-                centered(p, &mut lm, say, x + pw / 2.0, py + ph / 2.0, 11.0, on_error, 5, s);
+                centered(p, &mut lm, say, x + pw / 2.0, py + ph / 2.0, px, on_error, 5, s);
                 crate::draw::blit_clip(pm, &layer, (fx - 6.0) * s, (fy - 6.0) * s, ((fw + 12.0) * level).max(0.5) * s, (fh + 16.0) * s);
             }
         }
@@ -1220,6 +1236,7 @@ pub fn thick(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32
     let r = h / 2.0;
     Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, control);
     Painter::pill(pm, x * s, y * s, (w * v).max(h) * s, h * s, r * s, fill);
+    if crate::draw::look().chamfer { crate::finish::cyber_cuts(pm, (x + h) * s, y * s, (w * v - h - 4.0) * s, h * s, s, control); }
     glyph_f(p, pm, ic, x + h / 2.0, mid, 20.0, if v > 0.08 && !muted { on_accent } else { p.colors.text }, s, true);
     let tw = p.width_k(label, 11.0 * s, 0) / s;
     p.text_k(pm, label, (x + w - 14.0 - tw) * s, mid * s, 11.0 * s, if v > 0.9 && !muted { on_accent } else { sub }, 0);
@@ -1250,11 +1267,19 @@ pub fn slider(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f3
 /// a small heading in capitals, a little apart (a card's, a column's, a figure's)
 #[allow(clippy::too_many_arguments)]
 pub fn caps(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, room: f32, s: f32, col: Color) {
-    let t = crate::i18n::tr(t).to_uppercase();
+    let t = crate::i18n::tr(t).caps();
     // (a long word a little smaller first, then cut)
     let w = spaced_w(p, &t, 9.5 * s, 0) / s;
     let px = if w > room && w > 0.0 { (9.5 * room / w).max(8.0) } else { 9.5 };
     let t = if spaced_w(p, &t, px * s, 0) / s > room { p.fit(&t, px * s, 0, room * 0.9 * s) } else { t };
+    spaced(p, pm, &t, x * s, mid * s, px * s, col, 0);
+}
+
+/// the same at a size of its own
+#[allow(clippy::too_many_arguments)]
+pub fn caps_px(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, room: f32, px: f32, s: f32, col: Color) {
+    let t = crate::i18n::tr(t).caps();
+    let t = if spaced_w(p, &t, px * s, 0) / s > room { p.fit(&t, px * s, 0, room * 0.88 * s) } else { t };
     spaced(p, pm, &t, x * s, mid * s, px * s, col, 0);
 }
 
@@ -1282,6 +1307,7 @@ fn panel(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32
     let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent);
     let edge = if ow > 0.0 { oc } else { p.colors.hair };
     crate::draw::capped(crate::draw::theme_corner(h.min(120.0), 8.0) * s, || edged(pm, x, y, w, h, 18.0, s, container, edge));
+    if crate::draw::look().chamfer { crate::finish::cyber_card(pm, x * s, y * s, w * s, h * s, s, p.colors.accent); }
 }
 
 /// how far in a card's words keep: 16, more as Roundness cuts its corners in
@@ -1294,7 +1320,15 @@ fn head(p: &mut Painter, pm: &mut PixmapMut, (x, y, w, h): (f32, f32, f32, f32),
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
     let ins = inset(w, h);
     let nw = if note.is_empty() { 0.0 } else { (tnum_w(p, note, 11.0 * s, 0) / s).min(w * 0.6) };
-    caps(p, pm, name, x + ins, y + mid, w - 2.0 * ins - nw - 10.0, s, sub);
+    let room = w - 2.0 * ins - nw - 10.0;
+    // (Cyberpunk: the name printed dark on a tag, as the game's screens label theirs)
+    let tagged = crate::draw::look().chamfer;
+    if tagged {
+        let t = crate::i18n::tr(name).caps();
+        let tw = (spaced_w(p, &t, 9.5 * s, 0) / s).min(room - 14.0) + 12.0;
+        crate::finish::cyber_tag(pm, (x + ins - 6.0) * s, (y + mid - 8.0) * s, tw * s, 16.0 * s, p.colors.accent);
+    }
+    caps(p, pm, name, x + ins, y + mid, if tagged { room - 14.0 } else { room }, s, if tagged { crate::draw::c(10, 6, 8, 255) } else { sub });
     if !note.is_empty() {
         let t = p.fit(note, 11.0 * s, 0, (w * 0.6) * s);
         let tw = tnum_w(p, &t, 11.0 * s, 0) / s;
@@ -1395,7 +1429,7 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: 
     let k2 = mo.to(id("ovring", 2), if st.gpu_seen { st.gpu as f32 / 100.0 } else { 0.0 }, 600.0, STANDARD);
     metric(p, pm, (LX, y0 + 360.0), s, ("GPU", &if st.vram_total > 0 { crate::i18n::trf("{} VRAM", &[&format!("{} GB", (st.vram_total as f64 / 1073741824.0).round())]) } else { String::new() }, "Load · 60 s"),
            k2, &if st.gpu_seen { format!("{}%", st.gpu) } else { "—".into() }, secondary, Some(&st.hist[1]),
-           &[("Temperature", crate::stats::temp_text(st.gpu_temp, " °C")), ("VRAM", if st.vram_total > 0 { gb(st.vram_used) } else { "—".into() }), ("Clock", if st.gpu_clock > 0.0 { format!("{:.1} GHz", st.gpu_clock / 1000.0) } else { "—".into() })]);
+           &[("Temperature", crate::stats::temp_text(st.gpu_temp, " °C")), ("VRAM", if st.vram_total > 0 { gb(st.vram_used) } else if st.gpu_inside { crate::i18n::tr("Shared").to_string() } else { "—".into() }), ("Clock", if st.gpu_clock > 0.0 { format!("{:.1} GHz", st.gpu_clock / 1000.0) } else { "—".into() })]);
     // the network: its speeds now beside its last minute
     let (x, y, w, h) = (334.0, y0 + 360.0, 300.0, 258.0);
     panel(p, pm, x, y, w, h, s);
@@ -1443,15 +1477,16 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: 
             let gap = 7.0;
             let cw = (rx - lx - 4.0 * gap) / 5.0;
             let (cy, ch) = (y + 91.0, 61.0);
-            let mut chips: Vec<(String, u32, f32)> = vec![(crate::i18n::tr("Now").to_string(), wt.code, wt.temp)];
-            chips.extend(wt.hours.iter().enumerate().filter(|(i, _)| i % 2 == 0).skip(1).take(4).map(|(_, h)| (crate::clockfmt::kept_hour(&h.0), h.2, h.1)));
-            for (k, (label, code, temp)) in chips.iter().enumerate() {
+            // (by day or by night: every hour had the sun, 23:00 too)
+            let mut chips: Vec<(String, u32, f32, bool)> = vec![(crate::i18n::tr("Now").to_string(), wt.code, wt.temp, wt.day)];
+            chips.extend(wt.hours.iter().enumerate().filter(|(i, _)| i % 2 == 0).skip(1).take(4).map(|(_, h)| (crate::clockfmt::kept_hour(&h.0), h.2, h.1, by_day(&h.0))));
+            for (k, (label, code, temp, day)) in chips.iter().enumerate() {
                 let cx = lx + k as f32 * (cw + gap);
                 if k == 0 { crate::draw::capped(crate::draw::theme_corner(ch, 4.0) * s, || Painter::pill(pm, cx * s, cy * s, cw * s, ch * s, 10.0 * s, high)); }
                 crate::draw::capped(crate::draw::theme_corner(ch, 4.0) * s, || Painter::outlined_plain(pm, cx * s, cy * s, cw * s, ch * s, 10.0 * s, Color::TRANSPARENT, s.max(1.0), p.colors.hair));
                 let lpx = fit_px(p, label, 10.0, cw - 6.0, s);
                 centered(p, pm, label, cx + cw / 2.0, cy + 13.0, lpx, if k == 0 { text } else { sub }, 0, s);
-                glyph(p, pm, crate::desk::weather_icon(*code, k > 0 || wt.day), cx + cw / 2.0, cy + 32.0, 15.0, text, s);
+                glyph(p, pm, crate::desk::weather_icon(*code, *day), cx + cw / 2.0, cy + 32.0, 15.0, text, s);
                 let t = format!("{}°", temp.round());
                 let tw = tnum_w(p, &t, 12.0 * s, 0) / s;
                 tnum(p, pm, &t, (cx + (cw - tw) / 2.0) * s, (cy + 48.0) * s, 12.0 * s, text, 0);
@@ -1532,6 +1567,8 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: 
 /// same "T" went to the translator for Tuesday and Thursday, "S" for Saturday and Sunday, and a
 /// language can't tell them apart from that (#333)). The short names' first letters when they're
 /// all different, else their last ones (Chinese: 一 … 日), else the short names
+/// whether the sun is up at an hour of the forecast ("23:00"), about
+fn by_day(at: &str) -> bool { (6..20).contains(&at.get(0..2).and_then(|x| x.trim_end_matches(':').parse::<u32>().ok()).unwrap_or(12)) }
 pub fn day_heads() -> [String; 7] {
     const SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     let short: Vec<String> = SHORT.iter().map(|d| crate::i18n::tr(d).to_string()).collect();
@@ -1626,7 +1663,7 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View) {
     let ins = inset(w, h);
     let (lx, rx) = (x + ins, x + w - ins);
     caps(p, pm, "CPU", lx, y + 31.0, 40.0, s, sub);
-    let cw_ = spaced_w(p, &crate::i18n::tr("CPU").to_uppercase(), 9.5 * s, 0) / s;
+    let cw_ = spaced_w(p, &crate::i18n::tr("CPU").caps(), 9.5 * s, 0) / s;
     tnum(p, pm, &format!("{}%", st.cpu), (lx + cw_ + 10.0) * s, (y + 27.0) * s, 23.0 * s, text, 0);
     let threads = if m.cores.is_empty() { std::thread::available_parallelism().map_or(0, |n| n.get()) } else { m.cores.len() };
     let mut cores_note = crate::i18n::trf("{} threads", &[&threads]);
@@ -1698,7 +1735,7 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View) {
         let t = format!("{}%", 100 * used / total);
         let tw = tnum_w(p, &t, 15.0 * s, 0) / s;
         tnum(p, pm, &t, (rx - tw) * s, (y + 36.0) * s, 15.0 * s, text, 0);
-        let uw = spaced_w(p, &crate::i18n::tr("Used").to_uppercase(), 9.5 * s, 0) / s;
+        let uw = spaced_w(p, &crate::i18n::tr("Used").caps(), 9.5 * s, 0) / s;
         caps(p, pm, "Used", rx - uw, y + 51.0, 60.0, s, sub);
         let l = crate::i18n::trf("of {} · {} available", &[&gb(total), &gb(avail)]);
         let l = p.fit(&l, 11.0 * s, 0, iw * s);
@@ -1766,10 +1803,10 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View) {
     hair(p, pm, lx, y + 90.0, x + w - ins - lx, s);
     let (name_x, cpu_r, ram_r) = (lx + 46.0, x + 300.0, rx);
     caps(p, pm, "Process", name_x, y + 108.0, 120.0, s, sub);
-    let cl = format!("{} ↓", crate::i18n::tr("CPU").to_uppercase());
+    let cl = format!("{} ↓", crate::i18n::tr("CPU").caps());
     let tw = p.width_k(&cl, 9.5 * s, 5) / s;
     p.text_k(pm, &cl, (cpu_r - tw) * s, (y + 108.0) * s, 9.5 * s, sub, 5);
-    let rl = crate::i18n::tr("RAM").to_uppercase();
+    let rl = crate::i18n::tr("RAM").caps();
     let tw = p.width_k(&rl, 9.5 * s, 5) / s;
     p.text_k(pm, &rl, (ram_r - tw) * s, (y + 108.0) * s, 9.5 * s, sub, 5);
     if m.procs.is_empty() { p.text_k(pm, if cfg!(target_os = "linux") { "Reading…" } else { "Not on this system" }, name_x * s, (y + 140.0) * s, 12.0 * s, sub, 0); }
@@ -2245,7 +2282,59 @@ const GAME_SETTINGS: [(&str, &str); 4] = [("Performance overlay", "Frame rate, C
     ("Tuck the island away", "While game mode is on"),
     ("Keys on screen", "Your keys and how many a second")];
 
-/// the Gaming tab (#61), as the concept lays it out: game mode at the top with the power profile;
+/// the Gaming tab: its row of pages, and the one picked. Play is the games and game mode; the others
+/// are Settings → Gaming's own pages, drawn here: whatever is in Settings is here too
+#[allow(clippy::too_many_arguments)]
+fn game_tab(p: &mut Painter, pm: &mut PixmapMut, y0: f32, hf: f32, s: f32, v: &View, mo: &mut crate::draw::Motion, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    use crate::draw::{mid as id, OUT_CUBIC, STANDARD};
+    let text = p.colors.text;
+    let accent = p.colors.accent;
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    let (_, oc) = crate::draw::outline(text, accent);
+    let (x, y, w, h) = (LX, y0 + 90.0, 1018.0, 40.0);
+    crate::draw::capped(crate::draw::theme_corner(h, 4.0) * s, || edged(pm, x, y, w, h, 20.0, s, container, if crate::draw::look().outline > 0.0 { oc } else { p.colors.hair }));
+    let seg = (w - 8.0) / GAME_PAGES.len() as f32;
+    let now = v.game_page.min(GAME_PAGES.len() - 1);
+    let gx = mo.to(id("gpage", 0), seg * now as f32, 280.0, STANDARD);
+    crate::draw::capped(crate::draw::theme_corner(h - 8.0, 2.0) * s, || Painter::pill(pm, (x + 4.0 + gx) * s, (y + 4.0) * s, seg * s, (h - 8.0) * s, 16.0 * s, control));
+    // (a dot on what's switched on)
+    let lit = [v.gaming.active, v.gaming.overlay, v.gaming.keys, v.gaming.clips];
+    for (i, (_, label, ic)) in GAME_PAGES.iter().enumerate() {
+        let on = i == now;
+        let k = if on { 5 } else { 0 };
+        let left = x + 4.0 + seg * i as f32;
+        let hk = mo.to(id("gpageh", i), (v.hover == Some(Hit::GamePage(i)) && !on) as u8 as f32, 150.0, OUT_CUBIC);
+        if hk > 0.003 { crate::draw::capped(crate::draw::theme_corner(h - 8.0, 2.0) * s, || Painter::pill(pm, left * s, (y + 4.0) * s, seg * s, (h - 8.0) * s, 16.0 * s, alpha(text, 0.06 * hk))); }
+        // (long words in some languages: a little smaller before they're cut)
+        let room = seg - 56.0;
+        let px = fit_px_k(p, label, 12.5, room, s, k).max(10.0);
+        let t = p.fit(label, px * s, k, room * s);
+        let lw = p.width_k(&t, px * s, k) / s;
+        let cx = left + (seg - (22.0 + lw)) / 2.0;
+        let ink = if on { text } else { sub };
+        glyph_f(p, pm, ic, cx + 8.0, y + h / 2.0, 16.0, ink, s, on);
+        p.text_k(pm, &t, (cx + 22.0) * s, (y + h / 2.0) * s, px * s, ink, k);
+        let dk = mo.to(id("gpaged", i), lit[i] as u8 as f32, 220.0, OUT_CUBIC);
+        if dk > 0.01 { let d = 6.0 * dk; Painter::pill(pm, (cx + 22.0 + lw + 11.0 - d / 2.0) * s, (y + h / 2.0 - d / 2.0) * s, d * s, d * s, d / 2.0 * s, accent); }
+        hits.push((left, y, seg, h, Hit::GamePage(i)));
+    }
+    match v.guest.filter(|_| now > 0) {
+        Some((st, at)) => {
+            let mut st = st.borrow_mut();
+            st.guest = Some((x, y + h + 10.0, w, hf - 14.0));
+            st.motion.instant = mo.instant;
+            let (cw, ch) = (pm.width(), pm.height());
+            *at.borrow_mut() = crate::prefs::paint(p, pm.data_mut(), cw, ch, s, 1.0, &mut st);
+            st.motion.instant = false;
+            if st.motion.moving { mo.moving = true; }
+        }
+        None => gaming(p, pm, y0 + GAME_TABS, s, v, mo, hits),
+    }
+}
+
+/// the Gaming tab's first page (#61), as the concept lays it out: game mode at the top with the power profile;
 /// the games you played last, each with Play; how the computer is doing beside them; game mode's
 /// settings under that
 fn gaming(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: &mut crate::draw::Motion, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
@@ -2286,7 +2375,7 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: &m
     // (the power profile, as three segments; none to pick without power-profiles-daemon)
     let prof = v.data.profile.as_str();
     caps(p, pm, "Power", lx, y + 120.0, 60.0, s, sub);
-    let pw_ = spaced_w(p, &crate::i18n::tr("Power").to_uppercase(), 9.5 * s, 0) / s;
+    let pw_ = spaced_w(p, &crate::i18n::tr("Power").caps(), 9.5 * s, 0) / s;
     let names = ["Power saver", "Balanced", "Performance"];
     let segw: Vec<f32> = names.iter().map(|n| p.width_k(n, 11.0 * s, 0) / s + 28.0).collect();
     let (sx, sy, sh) = (lx + pw_ + 16.0, y + 103.0, 34.0);
@@ -2513,7 +2602,7 @@ fn weather(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &V
         let tw = p.width_k(&at, 10.0 * s, 0) / s;
         p.text_k(pm, &at, (mid_x - tw / 2.0) * s, (yy + 6.5) * s, 10.0 * s, sub, 0);
         yy += 13.0 + 4.0;
-        glyph(p, pm, crate::desk::weather_icon(h.2, true), mid_x, yy + 11.0, 22.0, text, s);
+        glyph(p, pm, crate::desk::weather_icon(h.2, by_day(&h.0)), mid_x, yy + 11.0, 22.0, text, s);
         yy += 22.0 + 4.0;
         let t = format!("{}°", h.1.round());
         let tw = p.width_k(&t, 13.0 * s, 5) / s;
@@ -2741,7 +2830,7 @@ mod look_tests {
             motion.borrow_mut().instant = true;
             let extra = super::Extra { weather: Some(&w), clips: &clips, info: &info, stats: Some(&st), disks: &disks, pings: &pings };
             let v = super::View { motion: &motion, pressed: None, data: &data, dnd: false, hover: None, drag: None, brightness: 0.25, avatar: None, user: "user", date: "Friday 18 December",
-                uptime: "5 h 18 min", layout: "", tab, extra, gaming: &gaming, awake: true, night: false, recording: if tab == 0 { Some(64) } else { None }, hold: None, hint: None, cal: &std::cell::RefCell::new(crate::calpage::Cal::off()),
+                uptime: "5 h 18 min", layout: "", tab, extra, gaming: &gaming, game_page: 0, guest: None, awake: true, night: false, recording: if tab == 0 { Some(64) } else { None }, hold: None, hint: None, cal: &std::cell::RefCell::new(crate::calpage::Cal::off()),
                 media: None, tool: (tab >= 9).then_some((&cv_o, None, &cv_b)), tools: None, well: None, net: None };
             let (w_, h_) = (((super::width(tab) as f32) * s) as u32, ((super::height(tab) as f32) * s) as u32);
             let mut buf = vec![0u8; (w_ * h_ * 4) as usize];
@@ -2763,7 +2852,7 @@ mod look_tests {
             let top = tiny_skia::PixmapRef::from_bytes(&buf, w_, h_).unwrap().to_owned();
             let mut out = tiny_skia::Pixmap::new(w_ + 40, h_ + 40).unwrap();
             out.fill(tiny_skia::Color::from_rgba8(30, 34, 44, 255));
-            out.draw_pixmap(20, 20, top.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            crate::draw::blit_over(&mut out.as_mut(), &top, 20, 20, None);
             out.save_png(format!("{dir}/cc-{tab}.png")).unwrap();
         }
     }

@@ -13,35 +13,40 @@ use serde_json::{json, Map, Value};
 /// behave (not how they look), and what the shell keeps for itself
 const HOME: &[&str] = &[
     // (this PC and who uses it)
-    "about.", "apps.", "audio.", "audioprof.", "awake.", "binds.", "calendar.holidays", "clip.", "daily.", "defapp:", "device.", "displays.", "eq.", "experimental.", "fastfetch.", "gaming.", "hud.", "pad.", "pad-add", "pad:",
+    "about.", "appicon:", "icons.apps", "apps.", "audio.", "audioprof.", "awake.", "binds.", "calendar.holidays", "clip.", "clips.", "daily.", "defapp:", "device.", "displays.", "eq.", "experimental.", "fastfetch.", "gaming.", "hud.", "pad.", "pad-add", "pad-key", "pad:",
     "general.", "github.", "idle.", "input.", "internet.", "kb:", "launches", "lyrics.files", "lyrics.online", "lyrics.translate", "lyrics.translateTo", "media.", "network.", "nightlight.",
     "notes", "phone.", "profile", "settings.", "software", "status.", "updates.", "weather.", "wellbeing.", "welcome", "hypr.", "niri-", "niri:", "wpctl:", "quick:", "weather:", "wscount:",
     // (what the desktop does, not how it looks)
     "board.", "capture.", "quick.", "sounds.", "sysmon.", "scr", "desk:", "desk.", "lock:", "bind", "menu", "modpreview", "ws:",
     "alttab.hyprDelay", "alttab.hyprShow",
-    "bar.battery.low", "bar.clock.hour12", "bar.hiddenScreens", "bar.sound.scroll", "bar.sound.step", "bar.tray.apps", "bar.tray.showIdle", "bar.ws.scroll", "bar.wsBeforeChristmas",
-    "bar.style.reset", "bar.modules.reset", "bar.notif.hideEmpty", "bar.bt.hideOff",
-    "desktop.enabled", "desktop.doubleClickMs", "desktop.floating", "desktop.icons.enabled", "desktop.icons.home", "desktop.icons.trash", "desktop.icons.items", "desktop.menu", "desktop.newWindows",
+    "bar.battery.low", "bar.clock.hour12", "bar.hiddenScreens", "bar.sound.menu", "bar.sound.scroll", "bar.sound.step", "bar.tray.apps", "bar.tray.showIdle", "bar.ws.scroll", "bar.wsBeforeChristmas",
+    "bar.style.reset", "bar.modules.reset", "bar.notif.hideEmpty", "bar.bt.hideOff", "bar.net.dropdown",
+    "desktop.enabled", "desktop.carpet.enabled", "desktop.doubleClickMs", "desktop.floating", "desktop.icons.enabled", "desktop.icons.home", "desktop.icons.trash", "desktop.icons.items", "desktop.menu", "desktop.newWindows",
     "desktop.noBar", "desktop.sizes", "desktop.snap", "desktop.titlebars", "desktop.was",
     "dock.apps", "dock.edit", "dock.hiddenScreens", "dock.hideDelay", "dock.maxApps", "dock.onTop", "dock.ownScreen", "dock.pinned", "dock.playerApp", "dock.running", "dock.runningScope",
     "lock.media", "lock.now", "lock.passwordScreen", "lock.passwordAt", "lock.perScreen", "lock.preview", "lock.actions",
-    "login:", "login.autoenter", "login.clearpicture", "login.pickpicture", "login.picture", "login.greeting", "login.face", "login.power", "login.session",
-    "menus.clickAway", "menus.edgeDelay", "menus.edgeHideDelay", "menus.edgeHover", "menus.edgeHoverDesk", "menus.scrollSpeed",
+    "health.", "switch.",
+    "login:", "login.autoenter", "login.clearpicture", "login.pickpicture", "login.picture", "login.greeting", "login.face", "login.power", "login.session", "login.sessionName",
+    "menus.clickAway", "menus.settingsLook", "menus.edgeDelay", "menus.edgeHideDelay", "menus.edgeHover", "menus.edgeHoverDesk", "menus.scrollSpeed",
     "notifications.dnd", "notifications.fullscreen", "notifications.fullscreenSound", "notifications.presenting", "notifications.sound", "notifications.soundFile", "notifications.soundStyle",
-    "notifications.soundVolume", "notifications.timeout", "notifications.tone",
+    "notifications.soundVolume", "notifications.timeout", "notifications.tone", "notifications.muted", "notifications.group", "notifications.preview",
     "osd.enabled", "osd.show",
-    "search.terminal", "search.ranking", "search.favorites", "search.hidden", "search.engine",
+    "search.look", "search.counts", "search.ring", "search.terminal", "search.emojiPaste", "search.clipWords", "search.ranking", "search.favorites", "search.hidden", "search.engine",
     "sidebar.edit",
+    // (your terminal's own config is behind these)
+    "terminal.",
     // (how someone needs to see and hear their screen is theirs, whatever the theme)
-    "theme.a11y.", "theme.still", "theme.auto", "theme.autoMode", "theme.autoWhen", "theme.autoLight", "theme.autoDark", "theme.appsFollow", "theme.blurOverFullscreen", "theme.aero.fps",
+    "theme.a11y.", "theme.still", "theme.auto", "theme.autoMode", "theme.modeBefore", "theme.autoWhen", "theme.autoLight", "theme.autoDark", "theme.appsFollow", "theme.blurOverFullscreen", "theme.aero.fps",
     // (the picture goes as a picture, never as a path; when it changes and what it costs is yours)
-    "wallpaper.browsePreview", "wallpaper.dir", "wallpaper.favourites", "wallpaper.jpg", "wallpaper.liveBattery", "wallpaper.liveEach", "wallpaper.liveFps", "wallpaper.livePause", "wallpaper.livePauseWhen",
+    "wallpaper.browsePreview", "wallpaper.dir", "wallpaper.engineTab", "wallpaper.favourites", "wallpaper.jpg", "wallpaper.liveBattery", "wallpaper.liveEach", "wallpaper.liveFps", "wallpaper.livePause", "wallpaper.livePauseWhen",
     "wallpaper.liveQuality", "wallpaper.liveSound", "wallpaper.liveSpeed", "wallpaper.liveVolume", "wallpaper.next", "wallpaper.online", "wallpaper.path", "wallpaper.pick", "wallpaper.pickerPos",
     "wallpaper.playlist", "wallpaper.screens", "wallpaper.tab", "wallpaper.view", "wallpaper.wh", "wallpaper.workshop",
-    "widgets.github", "widgets.desktop", "widgets.lock", "widgets.pickimage", "widgets.clearimage", "widgets.imagePath", "widgets.gridSize", "widgets.snap", "widgets.distances",
+    "widgets.github", "widgets.desktop", "widgets.lock", "widgets.pickimage", "widgets.clearimage", "widgets.imagePath", "widgets.gridSize", "widgets.addStyle", "widgets.followStyle", "widgets.snap", "widgets.distances",
     "cava.eq", "cava.method", "cava.source", "cava.framerate", "cava.sleepTimer", "cava.channels", "cava.monoOption",
     // (words the source uses for something else)
     "bar.powerColourX", "windows.changed",
+    // (which apps you have)
+    "windows.appOpacity", "winapp:", "winop:", "windows.apps", "windows.appsFollow", "ownapp:", "hotspot.name", "updates.snapshot", "snap", "lights.on", "lights.deep", "lights.brightness", "lights.skip", "light:", "keysounds.on", "keysounds.pack", "keysounds.folder", "keysounds.volume", "keysounds.up", "keysounds.full", "hotspot.band", "notifications.battery.on", "notifications.battery.own", "notifications.battery.other", "ownapp.", "apprule:", "apprule.",
 ];
 
 /// the window manager's own look: Settings' rows for it (written there, not in next.json) and the
@@ -187,6 +192,10 @@ pub fn catalogue() -> Value {
         ("bar.radius", json!({ "any": [[-1, 60], true] })),
         ("dock.radius", json!({ "any": [[-1, 80], true] })),
         ("dock.iconTint", json!({ "any": [true, { "colors": [""] }] })),
+        ("icons.colour", json!({ "colors": ["text", "accent"] })),
+        ("dock.colour", json!({ "any": [true, { "colors": [""] }] })),
+        ("theme.cyber.colours", words(&["hud", "yellow", "edgerunners"])),
+        ("dock.outlineColour", json!({ "any": [true, { "colors": [""] }] })),
         ("dock.margin", json!([0, 200])),
         ("bar.height", json!([24, 96])),
         ("bar.style", words(&["solid", "island", "frame", "floating", "fill", "modular"])),
@@ -197,10 +206,10 @@ pub fn catalogue() -> Value {
         ("bar.ws.labels", words(&["numbers", "letters", "small", "roman"])), ("bar.ws.font", family.clone()), ("bar.ws.ownRound", json!(true)), ("bar.ws.round", json!([0, 100])),
         ("bar.ws.dividers", json!(true)), ("bar.ws.hideEmpty", json!(true)), ("bar.ws.gap", json!([-1, 16])),
         ("bar.stats", json!({ "any": [{ "list": ["cpu", "mem", "temp", "gpu", "vram", "gtemp"], "max": 6 }, { "icons": true, "gap": [0, 20] }] })),
-        ("bar.media.text", words(&["title", "artist", "both", "none"])), ("bar.media.maxWidth", json!([60, 600])), ("bar.media.art", json!(true)), ("bar.media.round", json!(true)),
+        ("bar.media.text", words(&["title", "artist", "both", "none"])), ("bar.media.look", words(&["classic", "segments", "record"])), ("bar.media.maxWidth", json!([60, 600])), ("bar.media.art", json!(true)), ("bar.media.round", json!(true)),
         ("bar.sound.sign", json!(true)), ("bar.weather.icon", json!(true)), ("bar.weather.feels", json!(true)), ("bar.weather.unit", json!(true)), ("bar.weather.desc", json!(true)),
         ("bar.title.text", words(&["title", "app", "both"])), ("bar.title.icon", words(&["generic", "app", "none"])), ("bar.title.maxWidth", json!([60, 800])),
-        ("bar.notif.count", json!(true)),
+        ("notifications.ring", json!(true)), ("bar.notif.count", json!(true)), ("bar.net.name", json!(true)), ("bar.net.speed", json!(true)),
         ("bar.battery.look", words(&["icon", "cell", "ring", "text"])), ("bar.battery.percent", json!(true)), ("bar.battery.pctPlace", words(&["beside", "inside"])),
         ("bar.kb.icon", json!(true)), ("bar.kb.full", json!(true)), ("bar.bt.count", json!(true)), ("bar.tray.size", json!([10, 40])), ("bar.tray.gap", json!([0, 16])),
         ("bar.modules", json!({ "zones": ZONES, "names": mods() })),
@@ -220,7 +229,7 @@ pub fn catalogue() -> Value {
         ("menus.edgeAt", json!({ "map": [0, 1], "key": "role", "max": 32 })), ("menus.edgeLen", json!({ "map": [0.05, 1], "key": "role", "max": 32 })),
         ("menus.moved", json!({ "map": { "x": [-4000, 4000], "y": [-4000, 4000] }, "key": "role", "max": 32 })),
         // (the login screen's own picture is a file: it stays home, the words picked instead of it go)
-        ("login.background", words(&["wallpaper", "mono", "colours", "black"])), ("login.accent", hex.clone()),
+        ("login.design", words(&["plain", "orbit", "split", "poster", "card", "terminal"])), ("login.background", words(&["wallpaper", "mono", "colours", "black"])), ("login.accent", hex.clone()),
         ("lock.password", json!({ "x": [0, 1], "y": [0, 1] })),
         // ── the window manager's (winlook.rs) ──
         ("look.version", json!({ "one": [2] })),
@@ -295,7 +304,7 @@ fn named_in_source() -> Vec<String> {
             let mut parts = t.split('.');
             if !parts.next().is_some_and(|g| groups.contains(&g)) || !t.contains('.') { continue; }
             if !t.split('.').all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) { continue; }
-            if t.rsplit('.').next().is_some_and(|e| ["rs", "json", "py", "sh", "toml", "kdl", "png", "jpg", "svg", "txt", "conf", "mp4", "gif", "css", "ini", "reset", "js", "ipc", "desktop"].contains(&e)) { continue; }
+            if t.rsplit('.').next().is_some_and(|e| ["rs", "json", "py", "sh", "toml", "kdl", "png", "jpg", "svg", "txt", "conf", "mp4", "gif", "css", "ini", "reset", "js", "ipc", "desktop", "user"].contains(&e)) { continue; }
             if !out.iter().any(|o| o == t) { out.push(t.to_string()); }
         }
     }
@@ -404,9 +413,9 @@ fn a_whole_look_goes_on_and_comes_off() {
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|r| r["screen"] == "eDP-1" && r["dh"] == 720 && r.get("on").is_none()), "{rows:?}");
     assert_eq!(now["menus"]["moved"]["control"], json!({"x":100,"y":50}));
-    assert!(said.contains("Before community theme"), "{said}");
+    assert!(list().iter().all(|(n, _)| n == "Community - Whole"), "no profile made of what you had");
     // (back: exactly as it was)
-    apply("Before community theme").unwrap();
+    go_back().unwrap();
     let mut back = settings_now().unwrap();
     drop_path(&mut back, "profile");
     assert_eq!(back, mine);

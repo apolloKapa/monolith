@@ -11,7 +11,7 @@ installer, owned by you, readable by SDDM; nothing happens without it):
 Called by the shell (core/LoginSync.qml) when any of it changes:
   login_sync.py WALLPAPER AVATAR FONT MODE key=#rrggbb ... look=LOOK animated=true|false
                 blur=none|soft|strong layout=center|left|right clock=big|small|off date= showface= power=
-                session=true|false autoenter=true|false nopass=USER... shape=pill|rounded|square dim=0..100 greeting=TEXT
+                session=true|false sessionname=true|false autoenter=true|false nopass=USER... shape=pill|rounded|square dim=0..100 greeting=TEXT
 LOOK (Settings, or the installer's login screen menu): wallpaper, mono, colours or black.
 WALLPAPER is a still picture (a live one's frame). Work already done is skipped (a stamp per part)."""
 import os, sys, pwd, subprocess
@@ -172,12 +172,15 @@ lines.append(f'hour12={"true" if colors.get("hour12") == "true" else "false"}')
 if have_face:
     lines.append(f'face={D}/face.png')
 # how it's laid out (Settings → Lock & idle → Login screen): only the words the theme knows
-for name, allowed in (('layout', ('center', 'left', 'right')), ('clock', ('big', 'small', 'off')), ('shape', ('pill', 'rounded', 'square')),
-                      ('date', ('true', 'false')), ('showface', ('true', 'false')), ('power', ('true', 'false')), ('session', ('true', 'false')),
+for name, allowed in (('design', ('plain', 'orbit', 'split', 'poster', 'card', 'terminal')), ('layout', ('center', 'left', 'right')), ('clock', ('big', 'small', 'off')), ('shape', ('pill', 'rounded', 'square')),
+                      ('date', ('true', 'false')), ('showface', ('true', 'false')), ('power', ('true', 'false')), ('session', ('true', 'false')), ('sessionname', ('true', 'false')),
                       ('autoenter', ('true', 'false'))):
     v = colors.get(name, '')
     if v in allowed:
         lines.append(f'{name}={v}')
+v = colors.get('version', '')
+if v and len(v) < 20 and all(ch.isalnum() or ch in '.-' for ch in v):
+    lines.append(f'version={v}')
 dim = colors.get('dim', '')
 if dim.isdigit() and 0 <= int(dim) <= 100:
     lines.append(f'dim={dim}')

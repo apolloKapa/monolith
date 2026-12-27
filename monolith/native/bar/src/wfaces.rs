@@ -2,6 +2,7 @@
 //! date, the system and battery looks, the weather, the calendar, notes, text, a picture and the
 //! notifications. Each draws into the widget's own picture (`w` x `h` px, `s` px to the logical px).
 
+use crate::i18n::Caps as _;
 use crate::draw::{c, Painter};
 use crate::faces::{alpha, circle, fill, lighter_col, opt_col, opt_num, opt_on, opt_str, plate, rgb, stroke, Now};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Transform};
@@ -27,7 +28,7 @@ pub fn today() -> Day {
         Day { wday: tm.tm_wday.clamp(0, 6) as usize, mday: tm.tm_mday.max(1) as u32, mon: tm.tm_mon.clamp(0, 11) as usize, year: tm.tm_year + 1900 }
     }
 }
-fn month_days(year: i32, mon: usize) -> u32 {
+pub(crate) fn month_days(year: i32, mon: usize) -> u32 {
     match mon { 1 => if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 { 29 } else { 28 }, 3 | 5 | 8 | 10 => 30, _ => 31 }
 }
 
@@ -96,7 +97,7 @@ pub(crate) fn shadowed(pm: &mut PixmapMut, dy: f32, blur: f32, strength: f32, dr
             data[i + 3] = (data[i + 3] as f32 * (1.0 - v) + 255.0 * v).min(255.0) as u8;
         }
     }
-    pm.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    crate::draw::blit_over(pm, &layer, 0, 0, None);
 }
 
 /// text on the wallpaper (Inked): over its soft shadow. Colouring "digits": each digit its own
@@ -224,7 +225,7 @@ pub fn clock_lockscreen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s:
     let dpx = if tall { 150.0 } else { 120.0 };
     let (hh, mm) = (format!("{:02}", n.hms.0), format!("{:02}", n.hms.1));
     let d = today();
-    let date = format!("{}, {} {}", day(d.wday), d.mday, month(d.mon)).to_uppercase();
+    let date = format!("{}, {} {}", day(d.wday), d.mday, month(d.mon)).caps();
     // (laid out at its design size, then scaled to the widget)
     let date_w = |p: &mut Painter, px: f32, sp: f32| p.width_k(&date, px, km) + sp * date.chars().count().saturating_sub(1) as f32;
     let (lhd, lh16) = (lh(p, dpx, k), lh(p, 16.0, km));
@@ -574,7 +575,7 @@ pub fn usage_bars(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
     let gap = (lhh - 28.0 - 120.0) / 3.0;
     let y = &n.sys;
     let rows = [("CPU", y.cpu, format!("{}%", (y.cpu * 100.0).round())), ("Memory", y.mem, format!("{}%", (y.mem * 100.0).round())),
-        ("GPU", y.gpu, format!("{}%", (y.gpu * 100.0).round())), ("Temperature", (y.temp / 100.0).min(1.0), format!("{}°", y.temp.round()))];
+        ("GPU", y.gpu, format!("{}%", (y.gpu * 100.0).round())), ("Temperature", (y.temp / 100.0).min(1.0), crate::stats::temp_text(y.temp, "°"))];
     let (text, accent, _) = crate::faces::inks(p, n);
     let subc = crate::faces::opt_col(p, n.o, "mainColor", sub(p));
     let k = font(p, n, 3);
@@ -633,6 +634,9 @@ pub fn battery() -> Batt {
         let secs = if flow.abs() > 1.0 { ((if charging { (top - now).max(0.0) } else { now }) / flow.abs() * 3600.0) as u64 } else { 0 };
         Some((laptop, Batt { present: true, level: level.clamp(0.0, 1.0), charging, full, secs, name: if laptop { "Battery".into() } else { read(&p, "model_name").filter(|m| !m.is_empty()).unwrap_or("Battery".into()) } }))
     }).collect()).unwrap_or_default();
+    if let Some(b) = crate::lowbatt::laptop() {
+        found.insert(0, (true, Batt { present: true, level: b.level, charging: b.charging || b.full, full: b.full, secs: b.secs, name: "Battery".into() }));
+    }
     found.sort_by_key(|f| !f.0);
     // (a device at 0% is still there, and empty: it was left out, and the widget said "On mains
     // power" just as it ran out (#255))
@@ -933,9 +937,10 @@ pub fn calendar_month(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f3
     p.text_k(pm, &yr, (lw - 18.0) * z - yw, 17.0 * z + lh(p, 14.0 * z, 3) / 2.0, 14.0 * z, subc, 3);
     let (gx, gy) = (14.0 * z, 46.0 * z);
     let (cw, ch) = ((lw - 28.0) * z / 7.0, (lhh - 46.0 - 12.0) * z / 7.0);
-    for (i, l) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
-        let tw = p.width_k(l, 11.0 * z, 3);
-        p.text_k(pm, l, gx + i as f32 * cw + (cw - tw) / 2.0, gy + ch / 2.0, 11.0 * z, subc, 3);
+    for (i, l) in crate::cc::day_heads().iter().enumerate() {
+        let px = 11.0 * z * (cw * 0.9 / p.width_k(l, 11.0 * z, 3).max(1.0)).min(1.0);
+        let tw = p.width_k(l, px, 3);
+        p.text_k(pm, l, gx + i as f32 * cw + (cw - tw) / 2.0, gy + ch / 2.0, px, subc, 3);
     }
     let (hol, hink) = (crate::holidays::of_month(d.year, d.mon as u32 + 1), crate::holidays::ink(&p.colors));
     for i in 0..first + days as usize {
@@ -960,7 +965,7 @@ pub fn calendar_month(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f3
 pub fn notes_stamp() -> (usize, u64) {
     let v = crate::settings::current();
     match v["notes"]["list"].as_array() {
-        Some(a) => (a.len(), a.iter().map(|x| x["updated"].as_u64().unwrap_or(0) % 1_000_000_007 + x["pinned"].as_bool().unwrap_or(false) as u64).sum()),
+        Some(a) => (a.len(), a.iter().map(|x| x["updatedAt"].as_u64().unwrap_or(0) % 1_000_000_007 + x["pinned"].as_bool().unwrap_or(false) as u64).sum()),
         None => (0, v["notes"]["text"].as_str().map_or(0, |t| t.len() as u64)),
     }
 }
@@ -984,7 +989,8 @@ pub(crate) fn notes_board(p: &mut Painter, pm: &mut PixmapMut, x: f32, top: f32,
     let line = lh(p, px, 0) + 2.0 * s;
     let notes = crate::toolspage::notes();
     if notes.is_empty() { p.text_k(pm, "Nothing written yet", x, y + line / 2.0, px, subc, 0); return; }
-    'all: for (i, note) in notes.iter().enumerate() {
+    // (your own words: never looked up, a note "Home" was "Accueil" in French)
+    crate::i18n::as_it_is(|| 'all: for (i, note) in notes.iter().enumerate() {
         if i > 0 { y += 5.0 * s; if y + line > bottom { break; } crate::draw::divider(pm, x, y, room, s, alpha(text, 0.12)); y += 6.0 * s; }
         if !note.title.trim().is_empty() {
             if y + line > bottom { break; }
@@ -1000,14 +1006,15 @@ pub(crate) fn notes_board(p: &mut Painter, pm: &mut PixmapMut, x: f32, top: f32,
                 y += line;
             }
         }
-    }
+    })
 }
 
 // ── your own text ──
 
-pub fn text_plain(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+pub fn text_plain(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) { crate::i18n::as_it_is(|| text_on(p, pm, w, h, s, n)) }
+fn text_on(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
     let own = opt_str(n.o, "textContent", "");
-    let (t, a) = if own.trim().is_empty() { ("Your text", 0.4) } else { (own, 1.0) };
+    let (t, a) = if own.trim().is_empty() { (crate::i18n::tr("Your text"), 0.4) } else { (own, 1.0) };
     // (its own font and colour when set)
     let k = font(p, n, 3);
     let m = w.min(h) * 0.05;
@@ -1136,8 +1143,8 @@ pub fn notifications_list(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s
         let (px1, px2) = (11.0 * s, 14.0 * s);
         let (l1, l2) = (lh(p, px1, 0), lh(p, px2, 3));
         let top = y + (rh - l1 - l2) / 2.0;
-        let app = elide(p, if note.app.is_empty() { "Notification" } else { &note.app }, px1, 0, room);
-        let sum = elide(p, &note.summary, px2, 3, room);
+        let app = elide(p, &if note.app.is_empty() { "Notification".to_string() } else { crate::i18n::theirs(&note.app) }, px1, 0, room);
+        let sum = elide(p, &crate::i18n::theirs(&note.summary), px2, 3, room);
         p.text_k(pm, &app, x, top + l1 / 2.0, px1, subc, 0);
         p.text_k(pm, &sum, x, top + l1 + l2 / 2.0, px2, text, 3);
     }
@@ -1168,7 +1175,9 @@ fn levels_for(levels: &[f32], count: usize, still: bool) -> Vec<f32> {
 }
 
 /// what the visualiser looks like (CavaBars's settings)
-pub(crate) struct Vis { pub continuous: bool, pub mirror: bool, pub flip: bool, pub bars: usize, pub spacing: f32, pub min_bar: f32, pub min_len: f32, pub round: f32, pub scale_y: f32, pub fade: bool, pub dynamic: bool, pub fill: f32, pub col: Color, pub col2: Color }
+pub(crate) struct Vis { pub continuous: bool, pub mirror: bool, pub flip: bool, pub bars: usize, pub spacing: f32, pub min_bar: f32, pub min_len: f32, pub round: f32, pub scale_y: f32, pub fade: bool, pub dynamic: bool, pub fill: f32, pub col: Color, pub col2: Color,
+    /// the Dots look: a grid of dots, each column lit as high as its level
+    pub dots: bool }
 
 /// a bar as it's drawn: its box (px), how round its ends are, its colour
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1242,6 +1251,7 @@ fn clear_outside(canvas: &mut [u8], cw: i32, old: [i32; 4], new: [i32; 4]) {
 /// the bars for these levels in a box (the visualiser's Bars look)
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bars_of(x: f32, y: f32, w: f32, h: f32, levels: &[f32], still: bool, v: &Vis, opacity: f32) -> Vec<Bar> {
+    if v.dots { return dots_of(x, y, w, h, levels, still, v, opacity); }
     let count = if v.bars > 0 { v.bars } else { (((w + v.spacing) / (v.min_bar + v.spacing)).floor() as usize).clamp(4, 160) };
     let vals = levels_for(levels, count, still);
     let mix = |t: f32| Color::from_rgba(v.col.red() + (v.col2.red() - v.col.red()) * t, v.col.green() + (v.col2.green() - v.col.green()) * t, v.col.blue() + (v.col2.blue() - v.col.blue()) * t, 1.0).unwrap_or(v.col);
@@ -1254,6 +1264,42 @@ pub(crate) fn bars_of(x: f32, y: f32, w: f32, h: f32, levels: &[f32], still: boo
         let by = if v.mirror { y + (h - bh) / 2.0 } else if v.flip { y } else { y + h - bh };
         Bar { x: bx, y: by, w: bw, h: bh, r: (bw / 2.0).min(bh / 2.0) * v.round, col: alpha(mix(if count > 1 { i as f32 / (count - 1) as f32 } else { 0.0 }), a.clamp(0.0, 1.0)) }
     }).collect()
+}
+
+/// how many dots of a column of `rows` are lit at level `val` (whole dots; `rest`: the least, the
+/// row that's lit in silence)
+pub(crate) fn dots_lit(val: f32, rows: usize, rest: usize) -> usize { ((val.clamp(0.0, 1.0) * rows as f32).round() as usize).max(rest).min(rows) }
+
+/// the Dots look: a grid of dots as many as fit (one every dot and gap, both ways), each column lit
+/// from where it grows as high as its level. Every dot is there every time, lit or dim, a column
+/// after the other: the drawing that only touches what changed (visualizer_bars) keeps each its place
+#[allow(clippy::too_many_arguments)]
+fn dots_of(x: f32, y: f32, w: f32, h: f32, levels: &[f32], still: bool, v: &Vis, opacity: f32) -> Vec<Bar> {
+    let dot = v.min_bar.max(1.0);
+    let pitch = (dot + v.spacing).round().max(dot.ceil() + 1.0);
+    let fit = |room: f32| (((room + pitch - dot) / pitch).floor() as usize).max(1);
+    let cols = (if v.bars > 0 { v.bars.min(fit(w)) } else { fit(w) }).min(400);
+    let rows = fit(h).min(120);
+    let (gw, gh) = ((cols - 1) as f32 * pitch + dot, (rows - 1) as f32 * pitch + dot);
+    let (x0, y0) = (x + ((w - gw) / 2.0).round(), y + ((h - gh) / 2.0).round());
+    let vals = levels_for(levels, cols, still);
+    let mix = |t: f32| Color::from_rgba(v.col.red() + (v.col2.red() - v.col.red()) * t, v.col.green() + (v.col2.green() - v.col.green()) * t, v.col.blue() + (v.col2.blue() - v.col.blue()) * t, 1.0).unwrap_or(v.col);
+    let rest = if v.min_len > 0.0 { 1 } else { 0 };
+    let mut out = Vec::with_capacity(cols * rows);
+    for (i, val) in vals.iter().enumerate() {
+        let lit = dots_lit(val * v.scale_y, rows, rest);
+        let edge = i.min(cols - 1 - i) as f32 / (cols as f32 / 2.0).max(1.0);
+        let fade = (if v.fade { 0.35 + 0.65 * (edge * 1.6).min(1.0) } else { 1.0 }) * opacity;
+        let col = mix(if cols > 1 { i as f32 / (cols - 1) as f32 } else { 0.0 });
+        let on = alpha(col, ((if v.dynamic { 0.3 + 0.7 * val.clamp(0.0, 1.0) } else { 1.0 }) * fade).clamp(0.0, 1.0));
+        let off = alpha(col, (0.16 * fade).clamp(0.0, 1.0));
+        for j in 0..rows {
+            // (`j` counts from the top; lit from the bottom up, the top down, or the middle both ways)
+            let is = if v.mirror { let from = (rows - lit) / 2; j >= from && j < from + lit } else if v.flip { j < lit } else { j >= rows - lit };
+            out.push(Bar { x: x0 + i as f32 * pitch, y: y0 + j as f32 * pitch, w: dot, h: dot, r: dot / 2.0 * v.round, col: if is { on } else { off } });
+        }
+    }
+    out
 }
 
 /// what a Visualiser widget last drew, so the next picture only touches what moved: the bars in
@@ -1397,8 +1443,9 @@ fn pill_shape(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path>
 /// bar, or the wave, drawn turned as a shape. It was drawn upright into a picture of its own, and
 /// that picture resampled turned: 12 to 16 ms for a big one, most of it the resampling
 #[allow(clippy::too_many_arguments)]
-pub fn visualizer_turned(p: &Painter, pm: &mut PixmapMut, s: f32, o: &serde_json::Value, levels: &[f32], own: (f32, f32), rot: f32, opacity: f32, continuous: bool) {
-    let v = vis_of(p, o, s, continuous);
+pub fn visualizer_turned(p: &Painter, pm: &mut PixmapMut, s: f32, o: &serde_json::Value, levels: &[f32], own: (f32, f32), rot: f32, opacity: f32, face: &str) {
+    let continuous = face == "continuous";
+    let v = vis_as(p, o, s, face);
     let (pw, ph) = (pm.width() as f32, pm.height() as f32);
     let t = Transform::from_translate((pw - own.0) / 2.0, (ph - own.1) / 2.0).post_concat(Transform::from_rotate_at(rot, pw / 2.0, ph / 2.0));
     if continuous { cava_wave(pm, 0.0, 0.0, own.0, own.1, levels, false, &v, opacity, None, t); return; }
@@ -1494,7 +1541,12 @@ fn bar_turned(canvas: &mut [u8], cw: i32, ch: i32, mid: (f32, f32), along: (f32,
 /// of the time and the compositor given 4 MB to take in for every one.
 #[allow(clippy::too_many_arguments)]
 pub fn visualizer_bars(p: &Painter, canvas: &mut [u8], pw: u32, ph: u32, s: f32, o: &serde_json::Value, levels: &[f32], own: (f32, f32), quarter: u8, opacity: f32, keep: &mut VisKeep) -> Option<Vec<[i32; 4]>> {
-    let v = vis_of(p, o, s, false);
+    visualizer_bars_as(p, canvas, pw, ph, s, o, levels, own, quarter, opacity, keep, "bars")
+}
+/// as visualizer_bars, for any look made of bars or dots (`face`: "bars", "mirror", "dots")
+#[allow(clippy::too_many_arguments)]
+pub fn visualizer_bars_as(p: &Painter, canvas: &mut [u8], pw: u32, ph: u32, s: f32, o: &serde_json::Value, levels: &[f32], own: (f32, f32), quarter: u8, opacity: f32, keep: &mut VisKeep, face: &str) -> Option<Vec<[i32; 4]>> {
+    let v = vis_as(p, o, s, face);
     let (cx, cy) = (pw as f32 / 2.0, ph as f32 / 2.0);
     let bars: Vec<Bar> = bars_of(0.0, 0.0, own.0, own.1, levels, false, &v, opacity).into_iter().map(|b| {
         // (its middle from the widget's middle, turned; its sides swapped by a quarter turn)
@@ -1506,7 +1558,7 @@ pub fn visualizer_bars(p: &Painter, canvas: &mut [u8], pw: u32, ph: u32, s: f32,
     }).collect();
     let (cw, ch) = (pw as i32, ph as i32);
     let n = bars.len();
-    let key = format!("{pw}x{ph}/{quarter}/{n}");
+    let key = format!("{pw}x{ph}/{quarter}/{n}/{face}");
     if keep.key != key { keep.forget(); keep.key = key; }
     // what this buffer holds (drawn into before: its bars then; else nothing, cleared)
     let ptr = canvas.as_ptr() as usize;
@@ -1547,10 +1599,12 @@ pub fn visualizer_bars(p: &Painter, canvas: &mut [u8], pw: u32, ph: u32, s: f32,
     // would be 140 of them for the compositor to take in one by one)
     let out = if keep.shown.len() != n { None } else {
         let mut l: Vec<[i32; 4]> = Vec::new();
-        for (k, chunk) in bars.chunks(8).enumerate() {
+        // (dots: a few columns of them to a box, some twenty boxes at most)
+        let per = if v.dots { (n / 20).max(8) } else { 8 };
+        for (k, chunk) in bars.chunks(per).enumerate() {
             let mut bx: Option<[i32; 4]> = None;
             for (j, b) in chunk.iter().enumerate() {
-                let was = keep.shown[k * 8 + j];
+                let was = keep.shown[k * per + j];
                 if was != *b { let r = join(was.px(cw, ch), b.px(cw, ch)); bx = Some(bx.map_or(r, |x| join(x, r))); }
             }
             if let Some(r) = bx.filter(|r| r[2] > r[0] && r[3] > r[1]) { l.push([r[0], r[1], r[2] - r[0], r[3] - r[1]]); }
@@ -1609,19 +1663,29 @@ fn cava_wave(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, levels: &[f32],
 }
 
 /// the sound as bars or as one flowing shape, with all its settings (the Visualiser widget)
-pub fn visualizer(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, continuous: bool) {
-    let v = vis_of(p, n.o, s, continuous);
+pub fn visualizer(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, face: &str) {
+    let v = vis_as(p, n.o, s, face);
     cava_bars(pm, 0.0, 0.0, w, h, n.levels, n.editing, &v, 1.0, None);
 }
 /// a Visualiser widget's look, from its settings
-fn vis_of(p: &Painter, o: &serde_json::Value, s: f32, continuous: bool) -> Vis {
+pub(crate) fn vis_of(p: &Painter, o: &serde_json::Value, s: f32, continuous: bool) -> Vis { vis_as(p, o, s, if continuous { "continuous" } else { "bars" }) }
+/// where each look starts before any of its settings is touched: the bars' width, the gap between
+/// them, whether they fade towards the edges, whether quiet ones are dimmer. Mirror: the Bars
+/// growing from the middle, 6 wide and 6 apart; Dots: dots 7 across, one every 13
+pub(crate) fn vis_start(face: &str) -> (f64, f64, bool, bool) {
+    match face { "mirror" => (6.0, 6.0, true, true), "dots" => (7.0, 6.0, false, false), _ => (6.0, 4.0, true, true) }
+}
+/// as vis_of, for the look `face` ("bars", "continuous", "mirror", "dots")
+pub(crate) fn vis_as(p: &Painter, o: &serde_json::Value, s: f32, face: &str) -> Vis {
+    let continuous = face == "continuous";
+    let (width0, gap0, fade0, dim0) = vis_start(face);
     let num = |k: &str, d: f64| opt_num(o, k, d) as f32;
-    let anchor = match o["anchor"].as_str() { Some(a) => a, None => if opt_on(o, "mirror", false) { "middle" } else { "bottom" } };
+    let anchor = match o["anchor"].as_str() { Some(a) => a, None => if face == "mirror" || opt_on(o, "mirror", false) { "middle" } else { "bottom" } };
     let col = opt_col(p, o, "barColor", p.colors.accent);
     let bars = num("barCount", if continuous { 64.0 } else { 0.0 }).max(0.0) as usize;
-    Vis { continuous, mirror: anchor == "middle", flip: anchor == "top", bars: if continuous && bars == 0 { 64 } else { bars }, spacing: num("barSpacing", 4.0) * s, min_bar: num("barWidth", 6.0).max(1.0) * s,
-        min_len: num("restHeight", 3.0) * s, round: num("roundness", 1.0).clamp(0.0, 1.0), scale_y: num("heightScale", 1.0), fade: opt_on(o, "edgeFade", true), dynamic: opt_on(o, "dynamicOpacity", true),
-        fill: num("fillOpacity", 0.9).clamp(0.0, 1.0), col, col2: opt_col(p, o, "barColor2", col) }
+    Vis { continuous, mirror: anchor == "middle", flip: anchor == "top", bars: if continuous && bars == 0 { 64 } else { bars }, spacing: num("barSpacing", gap0) * s, min_bar: num("barWidth", width0).max(1.0) * s,
+        min_len: num("restHeight", 3.0) * s, round: num("roundness", 1.0).clamp(0.0, 1.0), scale_y: num("heightScale", 1.0), fade: opt_on(o, "edgeFade", fade0), dynamic: opt_on(o, "dynamicOpacity", dim0),
+        fill: num("fillOpacity", 0.9).clamp(0.0, 1.0), col, col2: opt_col(p, o, "barColor2", col), dots: face == "dots" }
 }
 
 /// the player as a card: the cover, the song, the line to seek on and the three keys (MusicFull)
@@ -1645,7 +1709,7 @@ pub fn music_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
             crate::faces::round_mask(&mut mask, 0.0, 0.0, w, h, corner.min(w / 2.0).min(h / 2.0));
             let bh = (h * 0.55).max(20.0 * s) * 0.55;
             let v = Vis { continuous: opt_on(n.o, "continuous", false), mirror: false, flip: false, bars: if opt_on(n.o, "continuous", false) { 48 } else { 0 }, spacing: 4.0 * s, min_bar: 6.0 * s, min_len: 3.0 * s, round: 1.0, scale_y: 1.0,
-                fade: true, dynamic: true, fill: 0.9, col: accent, col2: accent };
+                fade: true, dynamic: true, fill: 0.9, col: accent, col2: accent, dots: false };
             cava_bars(pm, 0.0, h - bh, w, bh, if m.playing { n.levels } else { &[] }, false, &v, 0.2, Some(&mask));
         }
     }
@@ -1811,7 +1875,7 @@ pub fn lyric_cover(pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, mode: &s
     type Key = (usize, u32, u32, u32, u32, u32, bool, bool);
     thread_local! { static BACK: std::cell::RefCell<Vec<(Key, Pixmap)>> = const { std::cell::RefCell::new(Vec::new()) }; }
     let sharp = mode == "picture";
-    let key: Key = (a.data().as_ptr() as usize, a.width(), a.height(), pm.width(), pm.height(), (r * 4.0) as u32, sharp, carded);
+    let key: Key = (crate::draw::pic_key(a), a.width(), a.height(), pm.width(), pm.height(), (r * 4.0) as u32, sharp, carded);
     let kept = BACK.with(|b| b.borrow().iter().find(|b| b.0 == key).map(|b| b.1.clone()));
     let back = kept.or_else(|| {
         let mut out = Pixmap::new(pm.width(), pm.height())?;
@@ -1830,7 +1894,7 @@ pub fn lyric_cover(pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, mode: &s
         BACK.with(|b| { let mut b = b.borrow_mut(); if b.len() >= 4 { b.remove(0); } b.push((key, out.clone())); });
         Some(out)
     });
-    if let Some(b) = back { pm.draw_pixmap(0, 0, b.as_ref(), &PixmapPaint::default(), Transform::identity(), None); }
+    if let Some(b) = back { crate::draw::blit_over(pm, &b, 0, 0, None); }
 }
 
 /// the song's words on a card, its cover blurred behind them (MusicLyrics)
@@ -2176,7 +2240,7 @@ mod vis_tests {
         for rot in [30.0f32, 117.0, 200.5, 315.0] {
             let (bw, bh) = (340u32, 340u32);
             let mut mine = tiny_skia::Pixmap::new(bw, bh).unwrap();
-            visualizer_turned(&p, &mut mine.as_mut(), 1.0, &o, &lv, (w, h), rot, 1.0, false);
+            visualizer_turned(&p, &mut mine.as_mut(), 1.0, &o, &lv, (w, h), rot, 1.0, "bars");
             let mut lib = tiny_skia::Pixmap::new(bw, bh).unwrap();
             let t = Transform::from_translate((bw as f32 - w) / 2.0, (bh as f32 - h) / 2.0).post_concat(Transform::from_rotate_at(rot, bw as f32 / 2.0, bh as f32 / 2.0));
             let mut paint = Paint { anti_alias: true, ..Default::default() };
@@ -2260,5 +2324,78 @@ mod room_test {
             }
         }
         assert!(seen > 2, "the change was drawn on its way");
+    }
+}
+
+#[cfg(test)]
+mod dots_test {
+    use super::*;
+
+    fn vis(dots: bool) -> Vis {
+        Vis { continuous: false, mirror: false, flip: false, bars: 0, spacing: 6.0, min_bar: 7.0, min_len: 3.0, round: 1.0, scale_y: 1.0, fade: false, dynamic: false, fill: 0.9, col: Color::WHITE, col2: Color::WHITE, dots }
+    }
+
+    #[test]
+    fn a_column_lights_whole_dots_from_its_level() {
+        assert_eq!(dots_lit(0.0, 9, 1), 1, "silent: the first row stays lit");
+        assert_eq!(dots_lit(0.0, 9, 0), 0);
+        assert_eq!(dots_lit(0.5, 9, 1), 5);
+        assert_eq!(dots_lit(1.0, 9, 1), 9);
+        assert_eq!(dots_lit(3.0, 9, 1), 9, "never more than there are");
+    }
+
+    #[test]
+    fn the_dots_are_a_grid_as_big_as_the_widget_takes() {
+        // (520 × 117 with dots 7 across every 13: 40 columns of 9, as drawn)
+        let v = vis(true);
+        let lv = vec![0.5; 40];
+        let d = bars_of(0.0, 0.0, 520.0, 117.0, &lv, false, &v, 1.0);
+        assert_eq!(d.len(), 40 * 9);
+        assert!(d.iter().all(|b| b.w == 7.0 && b.h == 7.0 && b.x >= 0.0 && b.y >= 0.0 && b.x + b.w <= 520.0 && b.y + b.h <= 117.0));
+        assert_eq!(d[9].x - d[0].x, 13.0, "a column every 13");
+        assert_eq!(d[1].y - d[0].y, 13.0, "a row every 13");
+        // (half way up: the lower five of each column lit, the rest dim)
+        let lit = |b: &Bar| b.col.alpha() > 0.9;
+        assert_eq!(d[..9].iter().map(lit).collect::<Vec<_>>(), [false, false, false, false, true, true, true, true, true]);
+        // (every dot there every time, in the same place: only its colour says the level)
+        let quiet = bars_of(0.0, 0.0, 520.0, 117.0, &vec![0.0; 40], false, &v, 1.0);
+        assert_eq!(quiet.len(), d.len());
+        assert!(quiet.iter().zip(&d).all(|(a, b)| (a.x, a.y, a.w, a.h) == (b.x, b.y, b.w, b.h)));
+        assert_eq!(quiet[..9].iter().filter(|b| lit(b)).count(), 1);
+    }
+
+    #[test]
+    fn dots_grow_from_where_they_are_told() {
+        let lv = vec![0.34; 8];
+        let lit = |v: &Vis| bars_of(0.0, 0.0, 104.0, 117.0, &lv, false, v, 1.0)[..9].iter().map(|b| b.col.alpha() > 0.9).collect::<Vec<_>>();
+        assert_eq!(lit(&Vis { flip: true, ..vis(true) }), [true, true, true, false, false, false, false, false, false], "from the top");
+        assert_eq!(lit(&Vis { mirror: true, ..vis(true) }), [false, false, false, true, true, true, false, false, false], "from the middle");
+    }
+
+    #[test]
+    fn each_look_starts_as_drawn() {
+        assert_eq!(vis_start("bars"), (6.0, 4.0, true, true), "the Bars as they always were");
+        assert_eq!(vis_start("mirror").1, 6.0);
+        assert_eq!(vis_start("dots"), (7.0, 6.0, false, false));
+    }
+
+    #[test]
+    fn dots_are_drawn_touching_only_what_changed() {
+        // (the same grid drawn in parts as the levels move is the picture drawn whole)
+        let p = Painter::new();
+        let o = serde_json::json!({});
+        let (w, h) = (260u32, 117u32);
+        let mut keep = VisKeep::default();
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let mut last = None;
+        for step in 0..6 {
+            let lv: Vec<f32> = (0..20).map(|i| ((i + step * 3) % 10) as f32 / 10.0).collect();
+            last = visualizer_bars_as(&p, &mut buf, w, h, 1.0, &o, &lv, (w as f32, h as f32), 0, 1.0, &mut keep, "dots");
+            let mut whole = vec![0u8; buf.len()];
+            visualizer_bars_as(&p, &mut whole, w, h, 1.0, &o, &lv, (w as f32, h as f32), 0, 1.0, &mut VisKeep::default(), "dots");
+            assert!(buf == whole, "step {step}");
+        }
+        // (and what changed is told in a few boxes, not one a dot)
+        assert!(last.is_some_and(|l| l.len() <= 24));
     }
 }

@@ -61,7 +61,7 @@ pub fn opt_col(p: &Painter, o: &serde_json::Value, key: &str, d: Color) -> Color
         "primary" => p.colors.m("primary", (208, 208, 208), 1.0),
         "secondary" => p.colors.m("secondary", (255, 255, 255), 1.0),
         "tertiary" => p.colors.m("tertiary", (192, 192, 192), 1.0),
-        h if h.starts_with('#') && h.len() >= 7 && h[1..7].chars().all(|c| c.is_ascii_hexdigit()) => {
+        h if h.starts_with('#') && h.get(1..7).is_some_and(|x| x.bytes().all(|c| c.is_ascii_hexdigit())) => {
             let x = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0);
             crate::draw::c(x(1), x(3), x(5), 255)
         }
@@ -521,7 +521,8 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
     let apps = opt_num(n.o, "apps", 3.0).clamp(0.0, 5.0) as usize;
     let top: Vec<&(String, String, u64)> = d.top.iter().take(apps).collect();
     let (show_diff, show_week) = (opt_on(n.o, "showDiff", true), opt_on(n.o, "showWeek", true));
-    let dh = 150.0 + (top.len().max(1) as f32) * 30.0 - 30.0 + if d.goal > 0 { 30.0 } else { 0.0 };
+    let goal = d.goal > 0 && opt_on(n.o, "showGoal", true);
+    let dh = 150.0 + (top.len().max(1) as f32) * 30.0 - 30.0 + if goal { 30.0 } else { 0.0 };
     let k = (w / 340.0).min(h / dh);
     let iw = w / k;
     let (x0, mut y) = (18.0, 16.0);
@@ -548,7 +549,7 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
     y += line + 8.0;
     // the goal: a bar to it (red past it), and how far off it is (WellbeingCard's; its room was
     // kept in the height, the bar itself wasn't drawn)
-    if d.goal > 0 {
+    if goal {
         let part = (d.total as f32 / d.goal as f32).min(1.0);
         let col = if d.total > d.goal { rgb(p, "error", (255, 120, 110), 1.0) } else { accent };
         if crate::draw::look().wavy { crate::cc::wavy_bar(pm, x0, y + 3.5, cw, part, k, 7.0, col, alpha(p.colors.text, 0.2)); }
@@ -565,7 +566,7 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
     for (name, ic, secs) in top.iter().copied() {
         let mid = y + 11.0;
         if let Some(px) = icons(ic, (16.0 * k).round() as u32) {
-            pm.draw_pixmap((x0 * k) as i32, ((mid - 8.0) * k) as i32, px.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+            crate::draw::blit_over(pm, &px, (x0 * k) as i32, ((mid - 8.0) * k) as i32, None);
         }
         let t = fmt_short(*secs);
         let tw = p.width_k(&t, 11.0, 3);
@@ -803,7 +804,7 @@ pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: 
     let time_px = (lh * 0.14).clamp(9.0, 18.0);
     let (main, accent, sub) = inks(p, n);
     // (on its own accent: black or white, whichever reads)
-    let on_accent = if n.o["accentColor"].as_str().is_some_and(|v| !v.is_empty()) { if accent.red() * 0.299 + accent.green() * 0.587 + accent.blue() * 0.114 > 0.55 { crate::draw::c(0, 0, 0, 255) } else { crate::draw::c(255, 255, 255, 255) } } else { rgb(p, "on_primary", (0, 0, 0), 1.0) };
+    let on_accent = if n.o["accentColor"].as_str().is_some_and(|v| !v.is_empty()) { if accent.blue() * 0.299 + accent.green() * 0.587 + accent.red() * 0.114 > 0.55 { crate::draw::c(0, 0, 0, 255) } else { crate::draw::c(255, 255, 255, 255) } } else { rgb(p, "on_primary", (0, 0, 0), 1.0) };
     let m = n.media;
     let has = !m.title.is_empty();
     let (l, r, t, b) = (gutter * 1.3, lw - gutter * 1.3, gutter * 0.8, lh - gutter * 0.6);
@@ -927,7 +928,7 @@ pub fn usage(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, cpu: f
     let sub = rgb(p, "on_surface_variant", (160, 160, 160), 1.0);
     let items = [(cpu, format!("{}%", (cpu * 100.0).round()), "CPU", lighter_col(accent, 1.3)),
                  (mem, format!("{:.1}G", mem_used as f64 / 1073741824.0), "Memory", lighter_col(accent, 1.1)),
-                 ((temp / 100.0).min(1.0), format!("{}°", temp.round()), "Temp", rgb(p, "tertiary", (192, 192, 192), 1.0))];
+                 ((temp / 100.0).min(1.0), crate::stats::temp_text(temp, "°"), "Temp", rgb(p, "tertiary", (192, 192, 192), 1.0))];
     for (i, (v, t, title, col)) in items.iter().enumerate() {
         let cx = x0 + i as f32 * (d + gap) + d / 2.0;
         let cy = h / 2.0;
@@ -1111,6 +1112,43 @@ fn out_cubic(k: f32) -> f32 { 1.0 - (1.0 - k.clamp(0.0, 1.0)).powi(3) }
 fn out_back(k: f32, over: f32) -> f32 { crate::draw::out_back(k, over) }
 fn in_cubic(k: f32) -> f32 { k.clamp(0.0, 1.0).powi(3) }
 
+thread_local! {
+    /// the lyrics' words and lines as pictures, newest last: (what, picture, the pen in it)
+    static WORDS: std::cell::RefCell<Vec<(String, std::rc::Rc<tiny_skia::Pixmap>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// `text` with its shadow, its pen resting at (x, y): scaled by `sc` about `about`, moved by `by`, `op`
+/// seen. Moved and scaled as one picture. It was written anew at each size on its way in, and every
+/// letter went to the nearest whole pixel by itself: the letters of a word shook against each other
+#[allow(clippy::too_many_arguments)]
+fn moving_text(p: &mut Painter, pm: &mut PixmapMut, text: &str, (x, y): (f32, f32), px: f32, s: f32, ink: Color, about: (f32, f32), sc: f32, by: (f32, f32), op: f32) {
+    if op <= 0.003 || text.is_empty() { return; }
+    let waits = p.waits_for(text);
+    let shade = !crate::draw::TEXT_SHADOW_OFF.with(|c| c.get());
+    let (asc, desc) = p.metrics(px, 3);
+    let pad = (px * 0.4 + 6.0 * s).ceil();
+    let (fx, fy) = (x - x.floor(), y - y.floor());
+    let key = format!("{text}\u{1}{px} {fx:.3} {fy:.3} {s} {shade} {:?} {}", ink.to_color_u8(), p.font_stamp());
+    let had = WORDS.with(|c| { let mut c = c.borrow_mut(); c.iter().position(|e| e.0 == key).map(|i| { let e = c.remove(i); let pic = e.1.clone(); c.push(e); pic }) });
+    let pic = match had {
+        Some(pic) => pic,
+        None => {
+            let w = (p.width_k(text, px, 3) + 2.0 * pad).ceil().max(1.0) as u32 + 1;
+            let h = (asc - desc + 2.0 * pad).ceil().max(1.0) as u32 + 1;
+            let Some(mut pic) = tiny_skia::Pixmap::new(w.min(8192), h.min(4096)) else { return };
+            p.text_shadow(&mut pic.as_mut(), text, pad + fx, pad + asc.ceil() + fy, px, ink, 3, 0.55, 1.5 * s, 2.0 * s);
+            let pic = std::rc::Rc::new(pic);
+            // (a letter's font still being read: not kept without it)
+            if !waits && !p.waits_for(text) { WORDS.with(|c| { let mut c = c.borrow_mut(); if c.len() >= 40 { c.remove(0); } c.push((key, pic.clone())); }); }
+            pic
+        }
+    };
+    let (ox, oy) = (x.floor() - pad, y.floor() - pad - asc.ceil());
+    let t = tiny_skia::Transform::from_row(sc, 0.0, 0.0, sc, about.0 + by.0 + sc * (ox - about.0), about.1 + by.1 + sc * (oy - about.1));
+    let still = sc == 1.0 && by == (0.0, 0.0);
+    let paint = tiny_skia::PixmapPaint { opacity: op.clamp(0.0, 1.0), quality: if still { tiny_skia::FilterQuality::Nearest } else { tiny_skia::FilterQuality::Bilinear }, ..Default::default() };
+    pm.draw_pixmap(0, 0, (*pic).as_ref(), &paint, t, None);
+}
+
 /// Lyrics, one line at a time (the shell's LyricPop): the line being sung alone in the middle in
 /// the accent colour; when the next comes
 ///   pop    it pops in with a little bounce, the last one floating up and away
@@ -1146,14 +1184,14 @@ fn lyric_pop(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     // draw a block of rows at scale `sc`, moved (dx, dy), at `op`
     let draw_block = |p: &mut Painter, pm: &mut PixmapMut, rows: &[String], sc: f32, dx: f32, dy: f32, op: f32| {
         if op <= 0.003 { return; }
-        let bh = rows.len() as f32 * row_h * sc;
-        let mut y = (lh * s - bh) / 2.0 + dy;
-        let (a, _) = p.metrics(px * sc, 3);
+        let mut y = (lh * s - rows.len() as f32 * row_h) / 2.0;
+        let (a, d) = p.metrics(px, 3);
+        let mid = match align { "center" => lw * s / 2.0, "right" => lw * s - side * s, _ => side * s };
         for r in rows {
-            let tw = p.width_k(r, px * sc, 3);
-            let x = match align { "center" => (lw * s - tw) / 2.0, "right" => lw * s - side * s - tw, _ => side * s } + dx;
-            p.text_shadow(pm, r, x, y + (row_h * sc - (a - p.metrics(px * sc, 3).1)) / 2.0 + a, px * sc, alpha(ink, op), 3, 0.55 * op, 1.5 * s, 2.0 * s);
-            y += row_h * sc;
+            let tw = p.width_k(r, px, 3);
+            let x = match align { "center" => (lw * s - tw) / 2.0, "right" => lw * s - side * s - tw, _ => side * s };
+            moving_text(p, pm, r, (x, y + (row_h - (a - d)) / 2.0 + a), px, s, ink, (mid, lh * s / 2.0), sc, (dx, dy), op);
+            y += row_h;
         }
     };
     let mut moving = false;
@@ -1240,10 +1278,9 @@ fn lyric_pop(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
                     let dy = size * 0.55 * s * (1.0 - out_back(tt(ms(380.0)), 1.6));
                     if e < ms(380.0) { moving = true; }
                     // (scaled about the word's middle)
-                    let cx = x + ww / 2.0;
-                    let wpx = px * sc;
-                    let w2 = p.width_k(&wd.text, wpx, 3);
-                    p.text_shadow(pm, &wd.text, cx - w2 / 2.0, base + dy, wpx, alpha(ink, op), 3, 0.55 * op, 1.5 * s, 2.0 * s);
+                    // (in: exactly where it stays, no hundredths of its way left)
+                    let (sc, dy, op) = if e >= ms(380.0) { (1.0, 0.0, 1.0) } else { (sc, dy, op) };
+                    moving_text(p, pm, &wd.text, (x, base), px, s, ink, (x + ww / 2.0, base), sc, (0.0, dy), op);
                 }
                 x += ww + if wd.space { space } else { 0.0 };
             }
@@ -1459,7 +1496,7 @@ type RecordLayers = (Option<Pixmap>, Option<Pixmap>);
 /// the record's disc (the cover cut round, or the empty one) and its grooves and label, each a
 /// picture the disc's size, made again only when the cover, size or colours change
 fn record_layers(p: &mut Painter, n: &Now, disc_r: f32, has_art: bool, grooves: bool, label: bool) -> std::rc::Rc<RecordLayers> {
-    let key = format!("{has_art} {grooves} {label} {} {:?} {:?} {:?}", disc_r, n.art.map(|a| (a.data().as_ptr() as usize, a.width(), a.height())).unwrap_or_default(), p.colors.accent, p.colors.text);
+    let key = format!("{has_art} {grooves} {label} {} {:?} {:?} {:?}", disc_r, n.art.map(|a| (crate::draw::pic_key(a), a.width(), a.height())).unwrap_or_default(), p.colors.accent, p.colors.text);
     if let Some(hit) = RECORD.with(|r| r.borrow().as_ref().filter(|k| k.0 == key).map(|k| k.1.clone())) { return hit; }
     let size = (disc_r * 2.0).ceil().max(1.0) as u32;
     let d = disc_r * 2.0;
@@ -1549,7 +1586,7 @@ mod bench {
         let mut p = crate::draw::Painter::new();
         let mut art = tiny_skia::Pixmap::new(640, 640).unwrap();
         art.fill(tiny_skia::Color::from_rgba8(120, 60, 200, 255));
-        let media = crate::widgets::Media { playing: true, title: "x".into(), artist: String::new(), art: None, pos: 0.0, len: 0.0, album: String::new(), url: String::new() };
+        let media = crate::widgets::Media { playing: true, title: "x".into(), artist: String::new(), art: None, ..Default::default() };
         let levels: Vec<f32> = (0..36).map(|i| (i as f32 / 36.0).sin().abs()).collect();
         let now = super::Now { hms: (1, 2, 3), user: "u", notes: 0, media: &media, art: Some(&art), hover: None, avatar: None, volume: 0.5, levels: &levels, hold: None, o: super::no_opts(), frost: false, sys: Default::default(), weather: None, feed: &[], editing: false, fp: Default::default() };
         let mut px = tiny_skia::Pixmap::new(360, 360).unwrap();

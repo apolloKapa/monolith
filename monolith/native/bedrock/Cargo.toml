@@ -37,6 +37,9 @@ unicode-bidi = "0.3"
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 # (libwayland 1.23+: a bigger buffer for each app, set in udev.rs/winit.rs)
 wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
+# (Monolith's own protocol for its glass, protocols/monolith-glass-v1.xml: made into code as it's built)
+wayland-scanner = "0.31.11"
+wayland-backend = "0.3.17"
 x11rb = { version = "0.13.0", default-features = false, features = ["composite"] }
 # (the session bus: apps' global shortcuts, asked for through the desktop portal (src/shortcuts.rs);
 # the version and features the shell has)

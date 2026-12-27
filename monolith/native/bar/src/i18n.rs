@@ -100,9 +100,46 @@ thread_local! { static AS_IT_IS: std::cell::Cell<bool> = const { std::cell::Cell
 /// translated into English says "Settings", and the shell in Greek mustn't make it Greek)
 pub fn as_it_is<T>(f: impl FnOnce() -> T) -> T { let was = AS_IT_IS.with(|a| a.replace(true)); let r = f(); AS_IT_IS.with(|a| a.set(was)); r }
 
-/// `s` in the language picked; `s` itself when there's no translation
+/// "Clear" on a button (empty this), and "Clear" of the sky: one word in English, two in most
+/// languages. Every button said the weather's ("快晴", a cloudless sky, over the notifications),
+/// and see-through glass too, which "Clear" itself is for
+pub fn clear() -> &'static str { apart("Clear (button)", "Clear") }
+pub fn clear_sky() -> &'static str { apart("Clear sky", "Clear") }
+fn apart(key: &'static str, english: &'static str) -> &'static str {
+    ensure();
+    CAT.read().ok().and_then(|c| c.as_ref().and_then(|c| c.map.get(key).copied())).unwrap_or(english)
+}
+
+/// a word in capitals, as your language writes them: Greek ones have no accent ("ΔΕΚΕΜΒΡΙΟΣ", not
+/// "ΔΕΚΈΜΒΡΙΟΣ"), and Turkish i is İ
+pub trait Caps { fn caps(&self) -> String; }
+impl Caps for str {
+    fn caps(&self) -> String {
+        if self.is_ascii() && !self.contains('i') { return self.to_uppercase(); }
+        let turkish = self.contains('i') && lang_now() == "tr";
+        let up = if turkish { self.replace('i', "İ").to_uppercase() } else { self.to_uppercase() };
+        // (Ϊ and Ϋ keep their dots: they say the two letters are apart)
+        up.chars().map(|c| match c { 'Ά' => 'Α', 'Έ' => 'Ε', 'Ή' => 'Η', 'Ί' => 'Ι', 'Ό' => 'Ο', 'Ύ' => 'Υ', 'Ώ' => 'Ω', c => c }).filter(|c| *c != '\u{301}' || !self.chars().any(|x| matches!(x, 'ΐ' | 'ΰ'))).collect()
+    }
+}
+/// the language the words in use are of ("en" when there are none)
+fn lang_now() -> String { ensure(); CAT.read().ok().and_then(|c| c.as_ref().map(|c| c.code.clone())).unwrap_or_else(|| "en".into()) }
+
+/// what's drawn: looked up, unless it's drawn as it is (`as_it_is`)
+pub fn drawn(s: &str) -> &str { if AS_IT_IS.with(|a| a.get()) { s } else { tr(s) } }
+
+/// a text that isn't the shell's (a song's title, an app's button, a window's) and is one of its
+/// words by chance: an invisible mark after it, so it's never looked up. A song called "Home" was
+/// "Accueil" in French, and an app's "Clear" the weather's
+pub fn theirs(s: &str) -> String { if tr(s) == s { s.to_string() } else { format!("{s}{MARK}") } }
+/// the text itself again (to look a song's lyrics up by)
+pub fn ours(s: &str) -> &str { s.trim_end_matches(MARK) }
+const MARK: char = '\u{2060}';
+
+/// `s` in the language picked; `s` itself when there's no translation (also inside `as_it_is`:
+/// asked for by name. "5 min" beside a notification stayed English in the bell's list)
 pub fn tr<'a>(s: &'a str) -> &'a str {
-    if s.is_empty() || AS_IT_IS.with(|a| a.get()) { return s; }
+    if s.is_empty() { return s; }
     ensure();
     let Ok(c) = CAT.read() else { return s };
     let Some(cat) = c.as_ref().filter(|c| !c.map.is_empty()) else { return s };
@@ -224,6 +261,14 @@ pub fn needs_cjk() -> bool { matches!(lang().as_str(), "ja" | "ko" | "zh-CN") }
 #[cfg(test)]
 mod test {
     use super::*;
+    #[test]
+    fn capitals_without_accents() {
+        use super::Caps;
+        assert_eq!("Δεκέμβριος".caps(), "ΔΕΚΕΜΒΡΙΟΣ");
+        assert_eq!("Μπαταρία".caps(), "ΜΠΑΤΑΡΙΑ");
+        assert_eq!("Mär".caps(), "MÄR");
+        assert_eq!("Déc".caps(), "DÉC");
+    }
 
     fn catalogue_dir() -> std::path::PathBuf { std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../shell/i18n") }
     fn load(code: &str) -> serde_json::Map<String, serde_json::Value> {

@@ -51,11 +51,14 @@ pub fn watch() {
         let names = |f: &str| -> Vec<String> { let mut v: Vec<String> = std::fs::read_dir(f).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.to_lowercase().ends_with(".appimage")).collect(); v.sort(); v };
         let mut seen: Vec<String> = Vec::new();
         let mut polled = std::time::Instant::now();
+        let mut began = polled;
         loop {
             let want = (settings()["software"]["appimagesAuto"].as_bool() != Some(false)).then(folder);
             // (the watcher ended (the folder gone, inotifywait killed): started again, it stopped
             // for good and new AppImages were missed (#708))
-            if let Some((_, Some(c))) = &mut cur { if !matches!(c.try_wait(), Ok(None)) { cur = None; } }
+            // (at once, it can't watch there (a folder on a drive that isn't in, no watches left):
+            // looked at every 30 s instead, or it was started again every five seconds for good)
+            if let Some((f, Some(c))) = &mut cur { if !matches!(c.try_wait(), Ok(None)) { cur = (began.elapsed() < Duration::from_secs(20)).then(|| (f.clone(), None)); } }
             if want != cur.as_ref().map(|c| c.0.clone()) {
                 if let Some((_, Some(mut c))) = cur.take() { let _ = c.kill(); let _ = c.wait(); }
                 cur = None;
@@ -75,6 +78,7 @@ pub fn watch() {
                     });
                     seen = names(&f);
                     polled = std::time::Instant::now();
+                    began = polled;
                     cur = Some((f, child));
                 }
             }

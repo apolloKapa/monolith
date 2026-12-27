@@ -290,7 +290,8 @@ pub fn editor(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w
             let sb = strip_box(scr, *e, *at, *len, 6.0);
             Painter::pill(pm, sb[0] * s, sb[1] * s, sb[2] * s, sb[3] * s, 3.0 * s, t.accent);
             let (_, name, icon) = menu(&d.key);
-            let lw = (p.width_k(name, 11.0 * s, 5) / s + 40.0).ceil();
+            // (an upright screen's picture is narrow: no wider than it, or there's no place for it and the shell ended)
+            let lw = (p.width_k(name, 11.0 * s, 5) / s + 40.0).ceil().min(sw * 0.7);
             let mid = if *e < 2 { sb[0] + sb[2] / 2.0 } else { sb[1] + sb[3] / 2.0 };
             let (lx, ly) = match *e { 0 => (mid - lw / 2.0, scr[1] + 12.0), 1 => (mid - lw / 2.0, scr[1] + sh - 36.0), 2 => (scr[0] + 13.0, mid - 12.0), _ => (scr[0] + sw - 13.0 - lw, mid - 12.0) };
             let (lx, ly) = (lx.clamp(scr[0] + 4.0, scr[0] + sw - lw - 4.0), ly.clamp(scr[1] + 4.0, scr[1] + sh - 28.0));
@@ -334,7 +335,7 @@ pub fn editor(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w
                     let (mw, mh) = menu_size(pg);
                     let (mw, mh) = ((mw * k_scale).min(sw - 16.0), (mh * k_scale).min(sh - 16.0));
                     let gap = 4.0;
-                    let c = |n: f32, size: f32, lo: f32| (n - size / 2.0).clamp(lo + gap, lo + (if side < 2 { sw } else { sh }) - size - gap);
+                    let c = |n: f32, size: f32, lo: f32| (n - size / 2.0).min(lo + (if side < 2 { sw } else { sh }) - size - gap).max(lo + gap);
                     let full = match side {
                         0 => [c(mid, mw, scr[0]), scr[1] + gap, mw, mh],
                         1 => [c(mid, mw, scr[0]), scr[1] + sh - gap - mh, mw, mh],

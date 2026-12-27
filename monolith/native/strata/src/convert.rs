@@ -945,8 +945,17 @@ impl Drop for WorkDir {
 
 /// a finished result given its name in `dest` (one nothing has yet)
 fn keep(made: &Path, dest: &Path, name: &str) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
     let to = util::unique(dest, name);
+    // (a folder that is only read can't go to another one: its rights come back once it is there)
+    let mode = std::fs::symlink_metadata(made).ok().filter(|m| m.is_dir()).map(|m| m.permissions().mode()).filter(|m| m & 0o200 == 0);
+    if let Some(m) = mode {
+        let _ = std::fs::set_permissions(made, std::fs::Permissions::from_mode(m | 0o700));
+    }
     std::fs::rename(made, &to).map_err(|e| trf("Couldn't save “{}”: {}", &[&name, &e]))?;
+    if let Some(m) = mode {
+        let _ = std::fs::set_permissions(&to, std::fs::Permissions::from_mode(m));
+    }
     Ok(to)
 }
 
@@ -2428,6 +2437,8 @@ pub fn extract(ctx: &egui::Context, archives: Vec<PathBuf>, dest: PathBuf) -> Jo
     let what = if n == 1 { ops::What::new(tr("Extracting"), &archives, Some(&dest)) } else { ops::What::said(&title, Some(&dest)) };
     let job = ops::spawn(title, ctx, move |job| {
         let mut made = Vec::new();
+        // (one that can't be unpacked: those before it are still shown, and can be taken back)
+        let r = (|| -> Result<(), String> {
         for a in &archives {
             if job.stopped() {
                 break;
@@ -2446,9 +2457,11 @@ pub fn extract(ctx: &egui::Context, archives: Vec<PathBuf>, dest: PathBuf) -> Jo
                 _ => keep(&out, &dest, &archive_stem(&name))?,
             });
         }
+        Ok(())
+        })();
         *job.undo.lock().unwrap() = Some(ops::Undo::made(made.clone()));
         *job.made.lock().unwrap() = made;
-        Ok(())
+        r
     });
     *job.what.lock().unwrap() = Some(what);
     job
@@ -2699,7 +2712,7 @@ pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, targ
                         job.items_done.store(at, Ordering::Relaxed);
                     } else if rest {
                         if let Some(n) = rel.file_name() {
-                            if let Err(e) = std::fs::copy(&src, dest.join(n)) {
+                            if let Err(e) = std::fs::copy(&src, util::unique_os(&dest, n)) {
                                 missed.push(format!("{} ({e})", rel.to_string_lossy()));
                             }
                         }

@@ -99,11 +99,23 @@ pub fn listen(tx: Sender<Value>) {
     let dirty = Arc::new(AtomicBool::new(true));
     // (changes come in bursts: one fresh look at most every 40 ms)
     let d = dirty.clone();
-    std::thread::spawn(move || loop {
-        if d.swap(false, Ordering::Relaxed) {
-            if let Some(evs) = look() { for e in evs { if tx.send(e).is_err() { return; } } }
+    std::thread::spawn(move || {
+        // (windows framed: where they are is asked for again and again. mango says nothing of a
+        // window resized or dragged, and its frame stayed as big as the window had been)
+        let mut last = Value::Null;
+        let mut moved_at = std::time::Instant::now();
+        loop {
+            let follow = crate::hypr::FOLLOW.load(Ordering::Relaxed);
+            let mut due = d.swap(false, Ordering::Relaxed);
+            if due { moved_at = std::time::Instant::now(); }
+            else if follow {
+                if let Some(c) = ask_json("get all-clients") { if c != last { last = c; due = true; moved_at = std::time::Instant::now(); } }
+            }
+            if due {
+                if let Some(evs) = look() { for e in evs { if tx.send(e).is_err() { return; } } }
+            }
+            std::thread::sleep(if follow { crate::hypr::follow_pause(moved_at.elapsed()) } else { Duration::from_millis(40) });
         }
-        std::thread::sleep(Duration::from_millis(40));
     });
     // (each stream says something changed: screens and their tags, windows, the keyboard layout)
     for what in ["watch all-monitors", "watch all-clients", "watch keyboardlayout"] {
@@ -196,9 +208,9 @@ pub fn focused_pid() -> Option<u64> { ask_json("get focusing-client")?["pid"].as
 pub fn fullscreen_now() -> bool { ask_json("get focusing-client").is_some_and(|c| c["is_fullscreen"].as_bool() == Some(true)) }
 
 /// the processes of these windows (End task)
-pub fn window_pids(ids: &[u64]) -> Vec<i32> {
+pub fn window_pids(ids: &[u64]) -> Vec<(u64, i32)> {
     ask_json("get all-clients").and_then(|v| v["clients"].as_array().cloned()).unwrap_or_default().iter()
-        .filter(|c| c["id"].as_u64().is_some_and(|i| ids.contains(&i))).filter_map(|c| c["pid"].as_i64().map(|p| p as i32)).collect()
+        .filter(|c| c["id"].as_u64().is_some_and(|i| ids.contains(&i))).filter_map(|c| Some((c["id"].as_u64()?, c["pid"].as_i64()? as i32))).collect()
 }
 
 /// the windows as (id, app id, title, focused): the launcher's list of them

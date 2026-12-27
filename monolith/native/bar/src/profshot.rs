@@ -64,7 +64,7 @@ const SEEN: &[&str] = &["PATH", "LANG", "LANGUAGE", "TZ", "USER", "LOGNAME", "LD
 
 /// `profile` (its file's text, profiles::for_picture) drawn in `at`, a scratch folder; what the
 /// process says of it. `screens`: name and logical size, the main one first
-fn try_on(at: &Path, name: &str, profile: &str, screens: &[(String, i32, i32)], why: For) -> Result<Value, String> {
+fn try_on(at: &Path, name: &str, profile: &str, screens: &[(String, i32, i32)], why: For, wall: bool) -> Result<Value, String> {
     let real = std::env::var("HOME").unwrap_or_default();
     let or = |v: &str, d: &str| std::env::var(v).ok().filter(|x| x.starts_with('/')).unwrap_or_else(|| format!("{real}/{d}"));
     let (home, tmp, run) = (at.join("home"), at.join("tmp"), at.join("run"));
@@ -76,6 +76,8 @@ fn try_on(at: &Path, name: &str, profile: &str, screens: &[(String, i32, i32)], 
     let _ = std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700));
     // (your own things, as every profile leaves them, and the wallpaper for one that keeps yours)
     let mut under = crate::profiles::under_picture(&crate::settings::current());
+    // (a look shared without a wallpaper: not over yours)
+    if !wall { if let Some(o) = under.as_object_mut() { o.remove("wallpaper"); } }
     if why == For::You { if let Some(a) = crate::avatar_path() { under["general"]["avatar"] = a.into(); } }
     let put = |f: PathBuf, t: &str| std::fs::write(f, t).map_err(|e| e.to_string());
     put(conf.join("next.json"), &under.to_string())?;
@@ -256,12 +258,20 @@ fn draw_here(at: &Path) -> Result<Value, String> {
 /// the look of a saved profile (None: the one you're on) as a shared theme shows it: its home and
 /// lock screens as PNGs, only the widgets anybody may see. Takes a few seconds: not on the shell's
 /// own thread
-pub fn shared_pictures(profile: Option<&str>, screen: &str, w: i32, h: i32) -> Result<(Vec<u8>, Vec<u8>), String> {
+/// (`wall`: whether a wallpaper goes with it)
+pub fn shared_pictures(profile: Option<&str>, screen: &str, w: i32, h: i32, wall: bool) -> Result<(Vec<u8>, Vec<u8>), String> {
     let at = Scratch::new().ok_or_else(|| crate::i18n::tr("No room for it in ~/.cache/monolith").to_string())?;
     let (name, text) = the_file(profile)?;
-    try_on(&at.0, &name, &text, &[(screen.to_string(), w, h)], For::SharedPictures)?;
+    try_on(&at.0, &name, &as_it_came(&text), &[(screen.to_string(), w, h)], For::SharedPictures, wall)?;
     let get = |n: &str| std::fs::read(at.0.join("out").join(n)).map_err(|e| e.to_string());
     Ok((get("home.png")?, get("lock.png")?))
+}
+/// a theme from somebody else without what you changed in it: that isn't shared (#1227)
+fn as_it_came(text: &str) -> String {
+    let Ok(mut j) = serde_json::from_str::<Value>(text) else { return text.to_string() };
+    if !j["community"].is_object() { return text.to_string(); }
+    if let Some(o) = j.as_object_mut() { for k in crate::profiles::community::share::YOURS { o.remove(k); } }
+    j.to_string()
 }
 fn the_file(profile: Option<&str>) -> Result<(String, String), String> {
     let Some(name) = profile else { return Ok(("Now".into(), json!({ "name": "Now", "data": *crate::settings::current() }).to_string())) };
@@ -283,7 +293,7 @@ fn stamp(file: &Path, shape: i32, now: &Value) -> Value {
     let b = std::fs::read(file).unwrap_or_default();
     // (one that keeps your wallpaper: the one you have now is in its picture)
     let j: Value = serde_json::from_slice(&b).unwrap_or_default();
-    let own = j["wallpaperWebp"].is_string() || j["wallpaperWebp"].is_object() || (j["wallpaper"].as_bool() != Some(false) && j["data"]["wallpaper"]["path"].as_str().is_some_and(|p| !p.is_empty()));
+    let own = j["localWallpaper"]["path"].is_string() || j["wallpaperWebp"].is_string() || j["wallpaperWebp"].is_object() || (j["wallpaper"].as_bool() != Some(false) && j["data"]["wallpaper"]["path"].as_str().is_some_and(|p| !p.is_empty()));
     let under = if own { Value::Null } else { json!([now["wallpaper"]["path"], now["wallpaper"]["screens"]]) };
     // (a theme from the site leaves your dock's apps alone: they're in its picture)
     let under = if j["community"].is_object() { json!([under, now["dock"]["pinned"]]) } else { under };
@@ -295,9 +305,12 @@ fn read_side(key: &str) -> Value { std::fs::read(dir().join(format!("{key}.json"
 fn fresh(side: &Value, stamp: &Value, day: u64) -> bool {
     side["from"] == *stamp && match side["failed"].as_u64() {
         Some(d) => d == day,
-        None => side["wall"].as_str().is_none_or(|w| side["wallstat"] == stat_of(w)),
+        // (a live wallpaper's still too: a sharper one may have come since)
+        None => side["wall"].as_str().is_none_or(|w| side["wallstat"] == stat_of(w) && (side["still"].is_null() || side["still"] == still_stat(w))),
     }
 }
+/// a live wallpaper's still as it is now (a picture: none)
+fn still_stat(w: &str) -> Value { if crate::wall::is_video(w) { stat_of(&crate::wall::still_of(w)) } else { Value::Null } }
 /// the wallpaper a profile names (none: it keeps yours, or has its own in its file)
 fn wanted_wall(file: &Path) -> Option<String> {
     let j: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
@@ -308,12 +321,12 @@ fn today() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_
 fn file_of(key: &str, lock: bool, small: bool) -> PathBuf { dir().join(format!("{key}-{}{}.jpg", if lock { "lock" } else { "home" }, if small { "-small" } else { "" })) }
 
 /// a profile's pictures made anew and put in place of the ones there were
-fn make(name: &str, file: &Path, screens: &[(String, i32, i32)], stamp: &Value) {
+fn make(name: &str, file: &Path, screens: &[(String, i32, i32)], was: &Value) {
     let key = key_of(file);
     let done = (|| -> Result<Value, String> {
         let text = crate::profiles::for_picture(file, name).ok_or("It isn't a profile")?;
         let at = Scratch::new().ok_or("No room")?;
-        let said = try_on(&at.0, name, &text, screens, For::You)?;
+        let said = try_on(&at.0, name, &text, screens, For::You, true)?;
         for lock in [false, true] {
             for small in [true, false] {
                 let from = at.0.join("out").join(format!("{}{}.jpg", if lock { "lock" } else { "home" }, if small { "-small" } else { "" }));
@@ -326,12 +339,16 @@ fn make(name: &str, file: &Path, screens: &[(String, i32, i32)], stamp: &Value) 
         }
         Ok(said)
     })();
+    // (what it was made from changed meanwhile, another wallpaper or profile put on: what's in the
+    // picture isn't known then. Kept as the older look's, it came back later as the right one)
+    let now = stamp(file, was["shape"].as_i64().unwrap_or(178) as i32, &crate::settings::current());
+    let stamp = &if now == *was { now } else { Value::Null };
     let side = match done {
         Ok(said) => {
             // (a wallpaper that isn't there now, on a drive not plugged in: which one it was, so
             // the picture is made again once it's back. A video's was never looked for again)
             let wall = said["wall"].as_str().map(str::to_string).or_else(|| wanted_wall(file));
-            json!({ "from": stamp, "wall": wall, "wallstat": wall.as_deref().map(stat_of), "size": said["size"] })
+            json!({ "from": stamp, "wall": wall, "wallstat": wall.as_deref().map(stat_of), "still": wall.as_deref().map(still_stat), "size": said["size"] })
         }
         Err(e) => {
             eprintln!("monolith-bar: no picture of the profile “{name}”: {e}");
@@ -839,6 +856,10 @@ mod test {
         let broken = save("Broken", json!({}));
         std::fs::write(&broken, "{ \"name\": \"Bro").unwrap();
 
+        let looks = json!({ "bar.height": 34, "widgets.items": [{ "type": "date", "id": "community-0", "x": 0.4, "y": 0.4 }] });
+        save("Came", json!({ "name": "Came", "community": looks }));
+        save("Moved", json!({ "name": "Moved", "community": looks, "localLayouts": { "widgets.items": [{ "type": "date", "id": "community-0", "x": 0.1, "y": 0.8 }] }, "localWallpaper": { "path": "~/Pictures/green.png" } }));
+
         let before = all_of(&home);
         let screens = vec![("A-1".to_string(), 1280, 720), ("B-1".to_string(), 1080, 1920)];
         let now = crate::settings::current();
@@ -863,13 +884,48 @@ mod test {
         for (n, f) in [("Nothing", &nothing), ("Broken", &broken)] { assert!(draw(n, f)["failed"].is_u64()); assert!(shown(f, false).is_none()); }
 
         // shared: that profile's settings and look, nothing that's yours
-        let b = crate::profiles::community::share::bundle(Some("Full"), &screens[0]).unwrap();
+        let b = crate::profiles::community::share::bundle(Some("Full"), &screens[0]).unwrap().file;
         let head: Value = serde_json::from_slice(&b[..b.iter().position(|c| *c == 10).unwrap()]).unwrap();
         assert!(!head.to_string().contains("PRIVATE") && head["settings"]["bar.height"] == 44, "{head}");
-        let (h, l) = shared_pictures(Some("Own"), "A-1", 1280, 720).unwrap();
+        let (h, l) = shared_pictures(Some("Own"), "A-1", 1280, 720, true).unwrap();
         assert!(Pixmap::decode_png(&h).is_ok_and(|p| (p.width(), p.height()) == (1280, 720)) && Pixmap::decode_png(&l).is_ok() && h != l);
-        assert!(shared_pictures(None, "A-1", 1280, 720).is_ok());
-        assert!(shared_pictures(Some("Nobody"), "A-1", 1280, 720).is_err());
+        assert!(shared_pictures(None, "A-1", 1280, 720, true).is_ok());
+        // (a theme from somebody else: drawn as it goes out, without what you moved in it, and
+        // without your wallpaper when it has none (#1227))
+        let (came, moved) = (shared_pictures(Some("Came"), "A-1", 1280, 720, false).unwrap(), shared_pictures(Some("Moved"), "A-1", 1280, 720, false).unwrap());
+        assert!(came.0 == moved.0, "what was moved shows in what's shared");
+        let px = Pixmap::decode_png(&moved.0).unwrap();
+        let at = ((600 * 1280 + 1000) * 4) as usize;
+        assert!(!near(&px.data()[at..at + 3], (40, 40, 180)) && !near(&px.data()[at..at + 3], (60, 150, 30)), "a wallpaper that doesn't go with it: {:?}", &px.data()[at..at + 3]);
+        let said = |n: &str| crate::profiles::community::share::bundle(Some(n), &screens[0]).map(|b| b.left);
+        assert_eq!((said("Came"), said("Moved"), said("Own")), (Ok(false), Ok(true), Ok(false)));
+        // (words on a text widget go with it, and its picture shows them; a note's don't, in either)
+        let words = |n: &str, kind: &str, t: &str| save(n, json!({ "name": n, "data": { "widgets": { "items": [{ "type": kind, "x": 0.2, "y": 0.2, "w": 500, "h": 300, "opts": { "textContent": t } }] } } }));
+        for (n, k, t) in [("Words", "text", "One thing"), ("Others", "text", "Something else"), ("Note", "notes", "One thing"), ("Notes", "notes", "Something else")] { words(n, k, t); }
+        let sent = |n: &str| { let b = crate::profiles::community::share::bundle(Some(n), &screens[0]).unwrap(); (serde_json::from_slice::<Value>(&b.file[..b.file.iter().position(|c| *c == 10).unwrap()]).unwrap(), b.widgets) };
+        let (w, note) = (sent("Words"), sent("Note"));
+        assert!(w.1 && w.0["format"] == "monolith-share-v3" && w.0["content"] == json!({ "widgets.items": [{ "at": 0, "text": "One thing" }] }), "{}", w.0);
+        assert!(!note.1 && note.0["format"] == "monolith-share-v2" && !note.0.to_string().contains("One thing"));
+        let home_of = |n: &str| shared_pictures(Some(n), "A-1", 1280, 720, true).unwrap().0;
+        assert!(home_of("Words") != home_of("Others") && home_of("Note") == home_of("Notes"));
+        // (one for the site's tests: words, a picture that's see-through, a picture on the lock screen)
+        if let Some(to) = std::env::var_os("MONOLITH_WORDS_SHARE") {
+            let mut p = Pixmap::new(900, 900).unwrap();
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color_rgba8(240, 160, 40, 255);
+            p.fill_path(&tiny_skia::PathBuilder::from_circle(450.0, 450.0, 380.0).unwrap(), &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+            p.save_png(home.join("Pictures/disc.png")).unwrap();
+            save("Others", json!({ "name": "Others", "data": { "wallpaper": { "path": "~/Pictures/green.png" }, "widgets": { "items": [
+                { "type": "text", "x": 0.05, "y": 0.1, "w": 500, "h": 200, "opts": { "textContent": "Good morning,\nstay hydrated", "cyberLabel": "Note" } }, { "type": "clock", "x": 0.6, "y": 0.1 },
+                { "type": "image", "x": 0.05, "y": 0.5, "w": 300, "h": 300, "opts": { "imagePath": "~/Pictures/disc.png" } }] },
+                "lock": { "items": [{ "type": "image", "x": 0.1, "y": 0.1, "w": 300, "h": 200, "opts": { "imagePath": "~/Pictures/blue.png" } }] } } }));
+            let b = crate::profiles::community::share::bundle(Some("Others"), &screens[0]).unwrap();
+            assert!(b.widgets && b.lost == 0);
+            std::fs::write(to, b.file).unwrap();
+            std::fs::remove_file(home.join("Pictures/disc.png")).unwrap();
+        }
+        for n in ["Words", "Others", "Note", "Notes"] { std::fs::remove_file(crate::profiles::files().into_iter().find(|f| f.0 == n).unwrap().1).unwrap(); }
+        assert!(shared_pictures(Some("Nobody"), "A-1", 1280, 720, true).is_err());
 
         assert_eq!(all_of(&home), before, "something in the home was touched");
         assert!(!std::fs::read_dir(dir()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("try-")), "a scratch folder was left");

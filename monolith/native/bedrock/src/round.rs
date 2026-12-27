@@ -10,7 +10,7 @@ use smithay::{
         drm::DrmDeviceFd,
         renderer::{
             element::{Element, Id, Kind, RenderElement, UnderlyingStorage},
-            gles::{GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, Uniform, UniformName, UniformType},
+            gles::{GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType},
             multigpu::{gbm::GbmGlesBackend, Error as MultiError, MultiFrame, MultiRenderer},
             utils::{CommitCounter, DamageSet, OpaqueRegions},
             Renderer,
@@ -161,6 +161,7 @@ uniform vec2 tex_size;   // the wallpaper's picture, in pixels
 uniform vec4 src;        // the part of it under the bar (x, y, w, h), in pixels
 uniform vec2 dst_size;   // the bar on the screen
 uniform float radius;    // its top corners
+uniform float low;       // its bottom ones
 uniform float blur;      // how far, in the picture's pixels
 void main() {
     vec2 p = (v_coords * tex_size - src.xy) * dst_size / src.zw;
@@ -168,6 +169,10 @@ void main() {
     if (radius > 0.0 && p.y < radius) {
         vec2 c = vec2(clamp(p.x, radius, dst_size.x - radius), radius);
         k = clamp(0.5 - (length(p - c) - radius), 0.0, 1.0);
+    }
+    if (low > 0.0 && p.y > dst_size.y - low) {
+        vec2 c = vec2(clamp(p.x, low, dst_size.x - low), dst_size.y - low);
+        k = min(k, clamp(0.5 - (length(p - c) - low), 0.0, 1.0));
     }
     vec2 px = 1.0 / tex_size;
     float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -189,8 +194,153 @@ void main() {
 }
 "#;
 
+/// What's really behind a pane of glass (behind.rs): the screen's picture under it, frosted, made
+/// vivid and tinted as the shell's glass is, and bent along the pane's edge as the shell bends
+/// the wallpaper (finish.rs make_shape: the same contours, slope and prism), so the light the
+/// shell draws on the rim lies on the bend drawn here. `how.x`: how much it is glass (a menu
+/// fading in: nothing at 0, the picture as it is)
+const LENS: &str = r#"
+#version 100
+//_DEFINES_
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+precision highp float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+uniform float alpha;
+varying vec2 v_coords;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+uniform vec2 tex_size;   // the picture: the screen, in pixels
+uniform vec4 pane;       // the pane on the screen (x, y, w, h), in pixels
+uniform vec4 shape;      // its corner, the continuous corner's reach and power, pixels to a logical one
+uniform vec4 how;        // how much it is glass, the frost (pixels), 1 when its edge bends, how vivid
+uniform vec4 shade;      // the tint and how much of it
+uniform vec2 keep;       // the brightness it's held under (dark: y) or over (light), 0 none; 1 when dark
+
+float box(vec2 p, vec2 hh, float r, float e, float n) {
+    if (n > 2.05) {
+        vec2 q = abs(p) - (hh - e);
+        vec2 o = max(q, 0.0) / e;
+        float lp = pow(pow(o.x, n) + pow(o.y, n), 1.0 / n) * e;
+        return lp + min(max(q.x, q.y), 0.0) - e;
+    }
+    vec2 q = abs(p) - (hh - r);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// how deep in the edge a point is, and which way the glass leans there (the shell's `lean`)
+vec3 lean(float u, float v, float r, float m) {
+    bool side = u <= v;
+    float lo = min(u, v);
+    float hi = max(u, v);
+    float fl = max(lo, 0.0);
+    float ra = max(min(r + 0.5 * fl, m - fl), 0.0);
+    if (hi >= fl + ra) return side ? vec3(fl, 1.0, 0.0) : vec3(fl, 0.0, 1.0);
+    float a = r - u;
+    float b = r - v;
+    float qa = 2.0 * 1.5 * 1.5 - 0.25;
+    float qb = 2.0 * (1.5 * (a + b) - 0.5 * r);
+    float qc = a * a + b * b - r * r;
+    float d = max((-qb + sqrt(max(qb * qb - 4.0 * qa * qc, 0.0))) / (2.0 * qa), 0.0);
+    if (r + 0.5 * d > m - d) {
+        vec2 w = max(vec2(m - u, m - v), 0.0);
+        d = max(m - length(w), 0.0);
+    }
+    float c = d + max(min(r + 0.5 * d, m - d), 0.0);
+    vec2 n = max(vec2(c - u, c - v), 0.0);
+    float l = length(n);
+    if (l < 0.0001) return side ? vec3(d, 1.0, 0.0) : vec3(d, 0.0, 1.0);
+    return vec3(d, n / l);
+}
+
+float lin(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+float unlin(float c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
+
+void main() {
+    float s = max(shape.w, 0.01);
+    float k = how.x;
+    vec2 at = v_coords * tex_size;
+    vec2 hh = pane.zw * 0.5 / s;
+    vec2 p = (at - pane.xy - pane.zw * 0.5) / s;
+    float m = min(hh.x, hh.y);
+    float r = min(shape.x, m);
+    float cover = clamp(0.5 - box(p, hh, r, shape.y, shape.z) * s, 0.0, 1.0);
+    if (cover <= 0.0) { gl_FragColor = vec4(0.0); return; }
+    vec4 plain = texture2D(tex, v_coords);
+    vec2 off = vec2(0.0);
+    vec2 split = vec2(0.0);
+    if (how.z > 0.5) {
+        float zr = clamp(m * 0.8, 8.0, 34.0);
+        vec3 ln = lean(hh.x - abs(p.x), hh.y - abs(p.y), r, m);
+        float d = ln.x;
+        if (d < zr) {
+            vec2 n = ln.yz * vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+            float dd = max(d, 0.35);
+            float slope = min((zr - dd) / sqrt(dd * (2.0 * zr - dd)), 3.0);
+            off = -n * (14.0 * 1.15 * slope * (zr / 40.0)) * s;
+            float t = clamp(1.0 - d / (m * 0.35), 0.0, 1.0);
+            float edge = t * t * (3.0 - 2.0 * t);
+            split = n * (slope / sqrt(1.0 + slope * slope)) * (0.55 * 18.0 * (edge * 0.7 + 0.3) * 0.5) * s;
+        }
+    }
+    vec2 px = 1.0 / tex_size;
+    vec2 base = v_coords + off * k * px;
+    vec2 sp = split * k * px;
+    float far = how.y * k;
+    vec3 col;
+    if (far < 0.6) {
+        col = vec3(texture2D(tex, base + sp).r, texture2D(tex, base).g, texture2D(tex, base - sp).b);
+    } else {
+        float taps = clamp(floor(10.0 + far * 2.5), 12.0, 48.0);
+        float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        vec3 acc = vec3(0.0);
+        float sum = 0.0;
+        bool prism = dot(abs(sp), tex_size) > 0.2;
+        for (int i = 0; i < 48; i++) {
+            float f = float(i) + 0.5;
+            if (f > taps) break;
+            float rr = sqrt(f / taps);
+            float a = f * 2.3999632 + turn;
+            float w = exp(-2.5 * rr * rr);
+            vec2 o = base + vec2(cos(a), sin(a)) * (rr * far) * px;
+            vec3 c = texture2D(tex, o).rgb;
+            if (prism) { c.r = texture2D(tex, o + sp).r; c.b = texture2D(tex, o - sp).b; }
+            acc += c * w;
+            sum += w;
+        }
+        col = acc / sum;
+    }
+    // (a touch more vivid, then the glass's tint: the shell's `adapt`)
+    float lum = dot(col, vec3(0.299, 0.587, 0.114));
+    vec3 v = lum + (col - lum) * how.w;
+    v = clamp(v + (shade.rgb - v) * shade.a, 0.0, 1.0);
+    if (keep.x > 0.0) {
+        vec3 c = vec3(lin(v.r), lin(v.g), lin(v.b));
+        float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        if (keep.y > 0.5) {
+            float y2 = keep.x * (1.0 - exp(-y / keep.x));
+            c *= y > 0.00001 ? y2 / y : 1.0;
+        } else {
+            float dm = 1.0 - keep.x;
+            float y2 = 1.0 - dm * (1.0 - exp(-(1.0 - y) / dm));
+            c += (1.0 - c) * (y < 0.9999 ? (y2 - y) / (1.0 - y) : 0.0);
+        }
+        c = clamp(c, 0.0, 1.0);
+        v = vec3(unlin(c.r), unlin(c.g), unlin(c.b));
+    }
+    vec3 color = mix(plain.rgb, v, k);
+    gl_FragColor = vec4(color, 1.0) * alpha * cover;
+}
+"#;
+
 /// the compiled shaders, kept with their GL context
-struct RoundProgram(Option<GlesTexProgram>, Option<GlesPixelProgram>, Option<GlesPixelProgram>, Option<GlesTexProgram>);
+struct RoundProgram(Option<GlesTexProgram>, Option<GlesPixelProgram>, Option<GlesPixelProgram>, Option<GlesTexProgram>, Option<GlesTexProgram>);
 
 fn prepare_gles(r: &mut GlesRenderer) {
     if r.egl_context().user_data().get::<RoundProgram>().is_some() {
@@ -241,6 +391,7 @@ fn prepare_gles(r: &mut GlesRenderer) {
         UniformName::new("src", UniformType::_4f),
         UniformName::new("dst_size", UniformType::_2f),
         UniformName::new("radius", UniformType::_1f),
+        UniformName::new("low", UniformType::_1f),
         UniformName::new("blur", UniformType::_1f),
     ];
     let g = match r.compile_custom_texture_shader(BLUR, &names) {
@@ -250,7 +401,23 @@ fn prepare_gles(r: &mut GlesRenderer) {
             None
         }
     };
-    r.egl_context().user_data().insert_if_missing(|| RoundProgram(p, b, f, g));
+    let names = [
+        UniformName::new("tex_size", UniformType::_2f),
+        UniformName::new("pane", UniformType::_4f),
+        UniformName::new("shape", UniformType::_4f),
+        UniformName::new("how", UniformType::_4f),
+        UniformName::new("shade", UniformType::_4f),
+        UniformName::new("keep", UniformType::_2f),
+    ];
+    let l = match r.compile_custom_texture_shader(LENS, &names) {
+        Ok(l) => Some(l),
+        Err(e) => {
+            // (no glass behind panels then: they stay see-through, as before)
+            tracing::warn!("glass: the shader didn't compile: {e}");
+            None
+        }
+    };
+    r.egl_context().user_data().insert_if_missing(|| RoundProgram(p, b, f, g, l));
 }
 
 fn border_gles(f: &mut GlesFrame<'_, '_>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: &[Uniform<'_>]) -> Result<(), GlesError> {
@@ -276,6 +443,23 @@ fn glass_gles(f: &mut GlesFrame<'_, '_>, u: Vec<Uniform<'static>>) -> bool {
     };
     f.override_default_tex_program(p, u);
     true
+}
+
+/// a part of one of Bedrock's own pictures drawn through the glass's shader (nothing when it
+/// isn't there)
+fn lens_gles(f: &mut GlesFrame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: &[Uniform<'_>]) -> Result<(), GlesError> {
+    let Some(p) = f.egl_context().user_data().get::<RoundProgram>().and_then(|p| p.4.clone()) else {
+        return Ok(());
+    };
+    f.render_texture_from_to(tex, src, dst, damage, &[], smithay::utils::Transform::Normal, alpha, Some(&p), u)
+}
+
+/// a picture of Bedrock's own to draw into, `size` big
+fn own_gles(r: &mut GlesRenderer, size: Size<i32, BufferCoords>) -> Option<GlesTexture> {
+    use smithay::backend::renderer::Offscreen;
+    prepare_gles(r);
+    r.egl_context().user_data().get::<RoundProgram>().and_then(|p| p.4.as_ref())?;
+    Offscreen::<GlesTexture>::create_buffer(r, smithay::backend::allocator::Fourcc::Abgr8888, size).map_err(|e| tracing::warn!("glass: no picture to draw in: {e:?}")).ok()
 }
 
 /// a row of a texture read back (RGBA bytes, the texture's alpha or none): started, then read
@@ -313,6 +497,16 @@ pub trait RoundRenderer: Renderer {
     fn round_fill(frame: &mut Self::Frame<'_, '_>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: &[Uniform<'_>]) -> Result<bool, Self::Error>;
     /// the next textures drawn blurred (the title bar's glass; round_off after)
     fn glass_on(frame: &mut Self::Frame<'_, '_>, u: Vec<Uniform<'static>>) -> bool;
+    /// a texture of Bedrock's own drawn as it is (zoom.rs)
+    fn plain_texture(frame: &mut Self::Frame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), Self::Error>;
+    /// a part of one of Bedrock's own pictures through the glass's shader (behind.rs)
+    #[allow(clippy::too_many_arguments)]
+    fn lens_texture(frame: &mut Self::Frame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: &[Uniform<'_>]) -> Result<(), Self::Error>;
+    /// a picture to draw what's under the panels into (None: this renderer can't, or the glass's
+    /// shader isn't there)
+    fn own_texture(&mut self, size: Size<i32, BufferCoords>) -> Option<GlesTexture>;
+    /// whether pictures of Bedrock's own can be drawn by this one at all (not for a screen another graphics card shows)
+    fn can_own(&self) -> bool;
     /// a part of a texture read back to memory: started now, read with sample_read later
     fn sample_start(&mut self, tex: &Self::TextureId, region: Rectangle<i32, BufferCoords>) -> Option<Box<dyn std::any::Any>>;
     /// what it read (RGBA bytes, and whether the alpha in them means anything)
@@ -337,6 +531,18 @@ impl RoundRenderer for GlesRenderer {
     }
     fn glass_on(frame: &mut GlesFrame<'_, '_>, u: Vec<Uniform<'static>>) -> bool {
         glass_gles(frame, u)
+    }
+    fn plain_texture(frame: &mut GlesFrame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), GlesError> {
+        frame.render_texture_from_to(tex, src, dst, damage, &[], smithay::utils::Transform::Normal, 1.0, None, &[])
+    }
+    fn lens_texture(frame: &mut GlesFrame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: &[Uniform<'_>]) -> Result<(), GlesError> {
+        lens_gles(frame, tex, src, dst, damage, alpha, u)
+    }
+    fn own_texture(&mut self, size: Size<i32, BufferCoords>) -> Option<GlesTexture> {
+        own_gles(self, size)
+    }
+    fn can_own(&self) -> bool {
+        true
     }
     fn sample_start(&mut self, tex: &Self::TextureId, region: Rectangle<i32, BufferCoords>) -> Option<Box<dyn std::any::Any>> {
         sample_start_gles(self, tex, region)
@@ -367,6 +573,22 @@ impl<'render, 'target> RoundRenderer for MultiRenderer<'render, 'target, Gbm, Gb
     fn glass_on(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, u: Vec<Uniform<'static>>) -> bool {
         glass_gles(frame.as_mut(), u)
     }
+    fn plain_texture(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), MultiError<Gbm, Gbm>> {
+        frame.as_mut().render_texture_from_to(tex, src, dst, damage, &[], smithay::utils::Transform::Normal, 1.0, None, &[]).map_err(MultiError::Render)
+    }
+    fn lens_texture(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: &[Uniform<'_>]) -> Result<(), MultiError<Gbm, Gbm>> {
+        lens_gles(frame.as_mut(), tex, src, dst, damage, alpha, u).map_err(MultiError::Render)
+    }
+    fn own_texture(&mut self, size: Size<i32, BufferCoords>) -> Option<GlesTexture> {
+        // (shown by another graphics card than draws it: its picture can't be drawn apart, as zoom.rs)
+        if !self.is_single() {
+            return None;
+        }
+        own_gles(self.as_mut(), size)
+    }
+    fn can_own(&self) -> bool {
+        self.is_single()
+    }
     fn sample_start(&mut self, tex: &Self::TextureId, region: Rectangle<i32, BufferCoords>) -> Option<Box<dyn std::any::Any>> {
         use smithay::backend::renderer::ExportMem;
         // (a texture on this GPU: read here, through the multi-GPU renderer's own read)
@@ -381,7 +603,8 @@ impl<'render, 'target> RoundRenderer for MultiRenderer<'render, 'target, Gbm, Gb
     }
 }
 
-/// the wallpaper under a title bar, blurred: the part of its picture under the bar
+/// the wallpaper under a title bar (or a window that asks for it: blur.rs), blurred: the part of
+/// its picture under it
 #[derive(Debug, Clone)]
 pub struct Glass<T> {
     pub id: Id,
@@ -394,6 +617,8 @@ pub struct Glass<T> {
     pub geo: Rectangle<i32, Physical>,
     /// its top corners (physical px)
     pub radius: f32,
+    /// its bottom corners
+    pub low: f32,
     /// how far, in the picture's pixels
     pub blur: f32,
     pub alpha: f32,
@@ -438,7 +663,9 @@ where
             Uniform::new("tex_size", (self.tex_size.w as f32, self.tex_size.h as f32)),
             Uniform::new("src", (src.loc.x as f32, src.loc.y as f32, src.size.w as f32, src.size.h as f32)),
             Uniform::new("dst_size", (dst.size.w as f32, dst.size.h as f32)),
-            Uniform::new("radius", (self.radius * k).min(dst.size.h as f32 / 2.0)),
+            // (a title bar's: only its top is round, so it may be rounder than half its height)
+            Uniform::new("radius", (self.radius * k).min(if self.low > 0.0 { dst.size.h } else { dst.size.w } as f32 / 2.0)),
+            Uniform::new("low", (self.low * k).min(dst.size.h as f32 / 2.0)),
             Uniform::new("blur", self.blur),
         ];
         if !R::glass_on(frame, u) {

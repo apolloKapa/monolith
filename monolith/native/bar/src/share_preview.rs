@@ -87,10 +87,10 @@ fn glass(screen: &str, out: &Pixmap, s: f32, x: f32, y: f32) -> crate::finish::G
     if !crate::draw::look().liquid {
         return crate::finish::GlassCtx;
     }
-    if !crate::finish::glass_ready() {
+    if !crate::finish::glass_copy_ready() {
         drop(ctx());
         for _ in 0..60 {
-            if crate::finish::glass_ready() {
+            if crate::finish::glass_copy_ready() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -190,13 +190,20 @@ fn faces(
                 | "temp"
                 | "calendar"
         ) {
-            // (what's on it is yours: its card where it stands, with only its name)
             let Some(k) = crate::wspec::kind(&item.kind) else { continue };
-            let back = item.opts["background"].as_str().filter(|b| b.len() < 16).unwrap_or("").to_string();
-            item.kind = "notes".into();
-            item.face = "default".into();
-            item.opts = json!({"_name": crate::i18n::tr(k.name), "_icon": k.icon});
-            if !back.is_empty() { item.opts["background"] = back.into(); }
+            if let Some(shown) = super::content::drawn(&item.kind, &item.opts, v) {
+                // (words and pictures that go with the theme: public with it, so shown)
+                let mut opts = super::project(&super::catalog()["widgets.items"]["items"]["opts"], &item.opts).unwrap_or_else(|| json!({}));
+                for (k, x) in shown.as_object().into_iter().flatten() { opts[k.as_str()] = x.clone(); }
+                item.opts = opts;
+            } else {
+                // (what's on it is yours: its card where it stands, with only its name)
+                let back = item.opts["background"].as_str().filter(|b| b.len() < 16).unwrap_or("").to_string();
+                item.kind = "notes".into();
+                item.face = "default".into();
+                item.opts = json!({"_name": crate::i18n::tr(k.name), "_icon": k.icon});
+                if !back.is_empty() { item.opts["background"] = back.into(); }
+            }
             named = true;
         }
         if locked && item.kind == "media" && v["lock"]["media"] == false {

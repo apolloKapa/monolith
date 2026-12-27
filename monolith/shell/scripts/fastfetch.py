@@ -26,6 +26,8 @@ shell's colour (as the shell shows it: the wallpaper's or a colour theme's). The
     fastfetch.py seed              copy in the bundled presets that are missing (list does it too)
     fastfetch.py intact            "yes" if fastfetch's config is still as Monolith wrote it
 """
+import base64
+import concurrent.futures
 import hashlib
 import html
 import json
@@ -174,7 +176,10 @@ def coloured(text):
     # {{colors.ROLE.VARIANT.hex}} (or .red / .green / .blue / .hex_stripped / .rgb)
     text = re.sub(r"\{\{\s*colors\.(\w+)\.(\w+)\.(\w+)\s*\}\}", lambda m: field(m.group(1), m.group(2), m.group(3)), text)
     # the short form: {{primary}}
-    return re.sub(r"\{\{\s*(\w+)\s*\}\}", lambda m: colour(m.group(1)), text)
+    text = re.sub(r"\{\{\s*(\w+)\s*\}\}", lambda m: colour(m.group(1)), text)
+    # (a colour alone, as the terminal's own code: an older fastfetch (2.40, Debian 13's) says
+    # "invalid color code" to "#rrggbb" and shows nothing at all; every one knows this)
+    return re.sub(r'"#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})"', lambda m: '"38;2;%d;%d;%d"' % tuple(int(x, 16) for x in m.groups()), text)
 
 
 def path(name):
@@ -559,6 +564,88 @@ def command_logo(data):
     return isinstance(logo, dict) and logo.get("type") in ("command", "command-raw")
 
 
+def pokes_logo(data):
+    """the preset's logo is `monolith pokes` (a Pokémon)"""
+    return command_logo(data) and (data["logo"].get("source") or "").split() == ["monolith", "pokes"]
+
+
+def sprite(out):
+    """a picture written in half blocks and colours (krabby, pokeget, pokemon-colorscripts) as its
+    pixels: {"w", "h", "px": base64 of RGBA}. None: it isn't one (the distro's logo, words)"""
+    rows, fg, bg = [], None, None
+    for line in out.replace("\r", "").split("\n"):
+        up, low, i = [], [], 0
+        while i < len(line):
+            m = re.match(r"\x1b\[([0-9;]*)([A-Za-z])", line[i:])
+            if m:
+                args = [int(x or 0) for x in m.group(1).split(";")]
+                k = 0
+                while m.group(2) == "m" and k < len(args):
+                    a = args[k]
+                    if a == 0:
+                        fg = bg = None
+                    elif a in (39, 49):
+                        fg, bg = (None if a == 39 else fg), (None if a == 49 else bg)
+                    elif a in (38, 48) and k + 1 < len(args):
+                        col = None
+                        if args[k + 1] == 2 and k + 4 < len(args):
+                            col, k = tuple(x & 255 for x in args[k + 2:k + 5]), k + 4
+                        elif args[k + 1] == 5 and k + 2 < len(args):
+                            h = xterm256(args[k + 2])
+                            col, k = tuple(int(h[j:j + 2], 16) for j in (1, 3, 5)), k + 2
+                        if a == 38:
+                            fg = col
+                        else:
+                            bg = col
+                    elif 30 <= a <= 37 or 90 <= a <= 97:
+                        h = PALETTE16[a - 30 if a < 40 else a - 82]
+                        fg = tuple(int(h[j:j + 2], 16) for j in (1, 3, 5))
+                    k += 1
+                i += m.end()
+                continue
+            ch = line[i]
+            i += 1
+            if ch not in " ▀▄█":
+                return None
+            up.append(fg if ch in "▀█" else bg)
+            low.append(fg if ch in "▄█" else bg)
+        rows += [up, low]
+    lit = [(x, y) for y, r in enumerate(rows) for x, c in enumerate(r) if c]
+    if not lit:
+        return None
+    x0, x1 = min(p[0] for p in lit), max(p[0] for p in lit) + 1
+    y0, y1 = min(p[1] for p in lit), max(p[1] for p in lit) + 1
+    if x1 - x0 > 200 or y1 - y0 > 200:
+        return None
+    px = bytearray()
+    for r in rows[y0:y1]:
+        for x in range(x0, x1):
+            c = r[x] if x < len(r) else None
+            px += bytes(c) + b"\xff" if c else b"\0\0\0\0"
+    return {"w": x1 - x0, "h": y1 - y0, "px": base64.b64encode(bytes(px)).decode()}
+
+
+def sprites(many=12):
+    """the Pokémon the preset's card goes through: your favourite alone, else random ones"""
+    def one(_):
+        try:
+            out = subprocess.run(["monolith", "pokes"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL).stdout
+            return sprite(out)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+    first = one(0)
+    if not first:
+        return []
+    try:
+        fav = json.load(open(NEXT_JSON)).get("fastfetch", {}).get("pokes")
+    except (OSError, ValueError, AttributeError):
+        fav = None
+    if fav:
+        return [first]
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        return [first] + [s for s in pool.map(one, range(many - 1)) if s]
+
+
 # ── several systems' logos side by side ──
 DISTROS_NOTE = "logos of "
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -929,11 +1016,12 @@ def terminal_name():
     return "kitty"
 
 
-def preview(name):
+def preview(name, bare=False):
+    """what a terminal shows with it, as HTML; `bare`: without its logo"""
     text = coloured(open(path(name)).read())
     try:
         data = json.loads(strip_jsonc(text))
-        if picture_of(data):
+        if bare or picture_of(data):
             # outside a terminal fastfetch draws no picture (and then nothing else either):
             # the preview runs without it, and Settings puts the picture next to the text
             data["logo"] = {"type": "none"}
@@ -1005,12 +1093,16 @@ def main():
                     pic = {"ascii": True, "distros": distros_of(read_preset(n)[0])}
                 elif command_logo(read_preset(n)[1]):
                     pic = {"command": True}
+                    # (its Pokémon beside the words, not in them: drawn as text, their half blocks
+                    # lost the colour behind them and came out in stripes)
+                    if pokes_logo(read_preset(n)[1]):
+                        pic["sprites"] = sprites()
             except (OSError, ValueError):
                 pass
             # one preset that can't be read or shown keeps its card (empty preview), and the
             # rest still come: one failure ended the list, and Settings said "No presets yet" (#600)
             try:
-                html = preview(n)
+                html = preview(n, bare=bool(pic.get("sprites")))
             except Exception:  # noqa: BLE001 (anything one preset does wrong)
                 html = ""
             # its own file, as this script finds it (XDG_CONFIG_HOME): what Edit opens (#598)

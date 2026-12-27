@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use crate::util;
-use crate::i18n::trf;
+use crate::i18n::{tr, trf};
 
 #[derive(Default)]
 pub struct Clip {
@@ -15,6 +15,49 @@ pub struct Clip {
     pub cut: bool,
     /// the list as it was offered to the desktop: the same list read back is ours
     offered: String,
+    /// the desktop didn't take it, and has this list still: while it does, what's here is what was
+    /// copied last
+    refused: Option<String>,
+}
+
+/// what the desktop's clipboard says when it's asked for something
+#[derive(Debug, PartialEq)]
+enum Said<T> {
+    This(T),
+    /// it answered: nothing of the kind
+    Nothing,
+    /// no way to ask it here
+    Nobody,
+    /// no answer in time: it isn't known
+    Silent,
+}
+
+/// what a paste brings
+#[derive(Default, Debug, PartialEq)]
+pub struct Pasted {
+    pub paths: Vec<PathBuf>,
+    /// cut, not copied: they move
+    pub cut: bool,
+    /// addresses on the clipboard that aren't files on this computer
+    pub left: Vec<String>,
+}
+
+/// put there by another file manager: Strata offers the list alone, these add a kind of their own
+/// that says whether it was cut
+fn another_app_s(types: &[String]) -> bool {
+    types.iter().any(|t| t.starts_with("x-special/") || t.starts_with("application/x-kde"))
+}
+
+/// an address as it is said: without a name and password in it, and not longer than a line
+pub fn address_shown(a: &str) -> String {
+    let a = match a.split_once("://") {
+        Some((kind, rest)) => {
+            let host = rest.split('/').next().unwrap_or("");
+            format!("{kind}://{}", host.rfind('@').map_or(rest, |i| &rest[i + 1..]))
+        }
+        None => a.to_string(),
+    };
+    if a.chars().count() > 70 { format!("{}…", a.chars().take(69).collect::<String>()) } else { a }
 }
 
 fn wayland() -> bool {
@@ -32,43 +75,60 @@ fn output_within(c: &mut Command) -> Option<std::process::Output> {
     util::output_within(c.stderr(Stdio::null()), std::time::Duration::from_millis(1500))
 }
 
-fn read(mime: &str) -> Option<String> {
+fn read(mime: &str) -> Said<String> {
     if !live() {
-        return None;
+        return Said::Nobody;
     }
     let o = if wayland() && util::has("wl-paste") {
-        output_within(Command::new("wl-paste").args(["--no-newline", "--type", mime]))?
+        output_within(Command::new("wl-paste").args(["--no-newline", "--type", mime]))
     } else if util::has("xclip") {
-        output_within(Command::new("xclip").args(["-selection", "clipboard", "-t", mime, "-o"]))?
+        output_within(Command::new("xclip").args(["-selection", "clipboard", "-t", mime, "-o"]))
     } else {
-        return None;
+        return Said::Nobody;
     };
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned()).filter(|s| !s.is_empty())
+    let Some(o) = o else { return Said::Silent };
+    if o.status.success() && !o.stdout.is_empty() { Said::This(String::from_utf8_lossy(&o.stdout).into_owned()) } else { Said::Nothing }
 }
 
 /// a picture on the clipboard (a screenshot, an image copied in a browser), as its file's bytes:
 /// only when no files are on it (files copied win). PNG is asked for first, the picture types
 /// the clipboard offers after.
-/// the kinds of thing the desktop's clipboard holds now (None: it can't be asked here)
-fn types() -> Option<Vec<String>> {
+/// the kinds of thing the desktop's clipboard holds now
+fn types() -> Said<Vec<String>> {
     if !live() {
-        return None;
+        return Said::Nobody;
     }
     let o = if wayland() && util::has("wl-paste") {
-        output_within(Command::new("wl-paste").arg("--list-types"))?
+        output_within(Command::new("wl-paste").arg("--list-types"))
     } else if util::has("xclip") {
-        output_within(Command::new("xclip").args(["-selection", "clipboard", "-t", "TARGETS", "-o"]))?
+        output_within(Command::new("xclip").args(["-selection", "clipboard", "-t", "TARGETS", "-o"]))
     } else {
-        return None;
+        return Said::Nobody;
     };
-    Some(String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
+    let Some(o) = o else { return Said::Silent };
+    let l: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).filter(|l| !l.is_empty()).collect();
+    if l.is_empty() { Said::Nothing } else { Said::This(l) }
+}
+
+/// what `list_now` gives when no files are on the clipboard: this, then the words on it
+const WORDS: char = '\0';
+
+/// the list of files on the desktop's clipboard (none on it: its words), to know later whether it's still
+/// what's there. None: it didn't answer
+pub fn list_now() -> Option<String> {
+    match read("text/uri-list") {
+        Said::This(l) => Some(l),
+        // (no files on it: the words that are, or a paste later couldn't tell them from ones copied since)
+        Said::Nothing => Some(format!("{WORDS}{}", text().unwrap_or_default())),
+        Said::Nobody | Said::Silent => None,
+    }
 }
 
 pub fn image() -> Option<Vec<u8>> {
     if !live() {
         return TEST_IMAGE.lock().ok()?.clone();
     }
-    let types = types()?;
+    let Said::This(types) = types() else { return None };
     if types.iter().any(|t| t == "text/uri-list") {
         return None;
     }
@@ -178,11 +238,27 @@ pub fn put(mime: &str, text: &str) -> Result<(), Option<String>> {
 /// the text on the clipboard (for pasting into a name or the path bar)
 pub fn text() -> Option<String> {
     // (the one kind it has asked for, not three tried one after the other)
-    let has = types().unwrap_or_default();
-    let kind = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"].into_iter().find(|k| has.iter().any(|t| t == k))?;
-    let t = read(kind)?;
-    // (files that were copied come as addresses: typed into a field they are plain paths)
-    Some(t.lines().map(|l| util::path_of_uri(l.trim()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| l.to_string())).collect::<Vec<_>>().join("\n"))
+    let Said::This(has) = types() else { return None };
+    let said = |k: &str| if let Said::This(t) = read(k) { Some(t) } else { None };
+    if let Some(kind) = text_kind(&has) {
+        return said(kind).map(|t| typed(&t));
+    }
+    // (files copied, with no text beside: Strata's own are (#1263))
+    has.iter().any(|t| t == "text/uri-list").then(|| said("text/uri-list")).flatten().and_then(|t| first_path(&t))
+}
+
+fn text_kind(has: &[String]) -> Option<&'static str> {
+    ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"].into_iter().find(|k| has.iter().any(|t| t == k))
+}
+
+/// files that were copied come as addresses: typed into a field they are plain paths
+fn typed(t: &str) -> String {
+    t.lines().map(|l| util::path_of_uri(l.trim()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| l.to_string())).collect::<Vec<_>>().join("\n")
+}
+
+/// the first file of a list of addresses, as its path
+fn first_path(list: &str) -> Option<String> {
+    list.lines().map(str::trim).filter(|l| !l.starts_with('#')).find_map(util::path_of_uri).map(|p| p.to_string_lossy().into_owned())
 }
 
 impl Clip {
@@ -192,37 +268,91 @@ impl Clip {
         self.offered = paths.iter().map(|p| util::uri_of(p)).collect::<Vec<_>>().join("\r\n");
         self.paths = paths;
         self.cut = cut;
+        self.refused = None;
         say_cut(if cut { &self.offered } else { "" });
         self.offered.clone()
     }
 
-    /// what a paste would bring: (the files, whether they were cut). Files copied in another
-    /// app since ours win.
-    pub fn get(&self) -> (Vec<PathBuf>, bool) {
-        if let Some(list) = read("text/uri-list") {
-            let same = list.trim() == self.offered.trim();
-            if !same {
-                let v: Vec<PathBuf> = list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).filter_map(util::path_of_uri).collect();
-                if !v.is_empty() {
-                    // (cut in another Strata window: moved here too, not copied (#714))
-                    return (v, cut_elsewhere(&list));
-                }
-            }
-        } else if !self.offered.is_empty() && types().is_some_and(|t| !t.is_empty()) {
-            // (something else copied since (text, a picture): ours isn't what is copied any more,
-            // and an old Cut doesn't move files on the next paste (#96))
-            return (Vec::new(), false);
-        }
-        (self.paths.clone(), self.cut)
+    /// the desktop didn't take what was copied here last, and has `there` on it: a paste here brings
+    /// ours all the same, until something else is copied (it brought what was on it before (#1262))
+    pub fn not_taken(&mut self, there: String) {
+        self.refused = Some(there);
     }
 
-    pub fn clear(&mut self) {
-        if self.cut {
-            say_cut("");
+    /// what a paste would bring. Files copied in another app since ours win. Err: the clipboard didn't
+    /// answer, so what's on it isn't known. (What was cut here before moved then, though something
+    /// else had been copied since (#1261))
+    pub fn get(&self) -> Result<Pasted, String> {
+        let list = read("text/uri-list");
+        if let (Some(was), Said::Nothing) = (&self.refused, &list) {
+            if let Some(p) = self.since(was, || text().unwrap_or_default()) {
+                return Ok(p);
+            }
         }
-        self.paths.clear();
-        self.cut = false;
-        self.offered.clear();
+        self.got(list, types, |l| cut_elsewhere(l))
+    }
+
+    /// the desktop didn't take ours and had words on it then, no files: ours while they're the same ones,
+    /// nothing once others were copied (an old Cut moved its files on the next paste)
+    fn since(&self, was: &str, now: impl FnOnce() -> String) -> Option<Pasted> {
+        let was = was.strip_prefix(WORDS)?;
+        Some(if was == now() { Pasted { paths: self.paths.clone(), cut: self.cut, left: Vec::new() } } else { Pasted::default() })
+    }
+
+    fn got(&self, list: Said<String>, types: impl FnOnce() -> Said<Vec<String>>, noted: impl Fn(&str) -> bool) -> Result<Pasted, String> {
+        let silent = || Err(tr("The clipboard didn't answer. Try again in a moment").to_string());
+        let ours = |cut| Ok(Pasted { paths: self.paths.clone(), cut, left: Vec::new() });
+        if let (Some(there), Said::This(_) | Said::Nothing) = (&self.refused, &list) {
+            if there.trim() == if let Said::This(l) = &list { l.trim() } else { "" } {
+                return ours(self.cut);
+            }
+        }
+        match list {
+            Said::Silent => silent(),
+            // (what a window cut last is in the note, whichever window it was: the same file copied
+            // since, in another window or app, is copied, though its address reads the same (#1232))
+            Said::This(list) => {
+                let cut = noted(&list);
+                match if cut { types() } else { Said::Nothing } {
+                    Said::Silent => silent(),
+                    Said::This(t) if another_app_s(&t) => Ok(self.pasted(&list, false)),
+                    _ => Ok(self.pasted(&list, cut)),
+                }
+            }
+            Said::Nothing if !self.offered.is_empty() => match types() {
+                Said::Silent => silent(),
+                // (something else copied since (text, a picture): ours isn't what is copied any more,
+                // and an old Cut doesn't move files on the next paste (#96))
+                Said::This(_) => Ok(Pasted::default()),
+                // (nothing on it at all: ours, cut only while the note says so too)
+                _ => ours(self.cut && noted(&self.offered)),
+            },
+            Said::Nothing | Said::Nobody => ours(self.cut),
+        }
+    }
+
+    /// the list of addresses on the clipboard as files here; `cut`: a Strata window cut them
+    fn pasted(&self, list: &str, cut: bool) -> Pasted {
+        if !self.offered.is_empty() && list.trim() == self.offered.trim() {
+            return Pasted { paths: self.paths.clone(), cut, left: Vec::new() };
+        }
+        let mut p = Pasted { cut, ..Default::default() };
+        for l in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            match util::path_of_uri(l) {
+                Some(f) => p.paths.push(f),
+                // (an address that is no file here (smb://…): said. What was copied here before it
+                // was pasted instead, and moved when it had been cut (#1233))
+                None => p.left.push(l.to_string()),
+            }
+        }
+        p.cut &= !p.paths.is_empty();
+        p
+    }
+
+    /// what was cut here has moved: gone from this window alone. (The note for the others is
+    /// moved_away's: it can be of something cut since in another one (#1250))
+    pub fn done(&mut self) {
+        *self = Clip::default();
     }
 }
 
@@ -263,6 +393,70 @@ fn cut_elsewhere(list: &str) -> bool {
 #[cfg(test)]
 mod picture_tests {
     use super::*;
+
+    /// a paste moves only what was cut last, and never brings what was copied before (#1232, #1233)
+    #[test]
+    fn a_paste_is_what_is_on_the_clipboard_now() {
+        let mut c = Clip::default();
+        let list = c.set(vec![PathBuf::from("/a/film.mkv")], true);
+        assert_eq!(c.pasted(&list, true), Pasted { paths: vec!["/a/film.mkv".into()], cut: true, left: vec![] });
+        // (the same file copied in another window since: the note is gone, our own word isn't asked)
+        assert!(c.cut);
+        assert!(!c.pasted(&list, false).cut);
+        // (addresses that are no files here: nothing pasted, least of all what was cut before)
+        let p = c.pasted("smb://nas/films/other.mkv\r\n", true);
+        assert_eq!(p, Pasted { paths: vec![], cut: false, left: vec!["smb://nas/films/other.mkv".into()] });
+        // (some of both)
+        let p = c.pasted("# a note\nfile:///b/x%20y.txt\r\nsftp://pc/z", false);
+        assert_eq!(p, Pasted { paths: vec!["/b/x y.txt".into()], cut: false, left: vec!["sftp://pc/z".into()] });
+        assert_eq!(address_shown("smb://me:secret@nas/films/a@b.mkv"), "smb://nas/films/a@b.mkv");
+        assert_eq!(address_shown("https://x.org/a"), "https://x.org/a");
+        let t = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(another_app_s(&t(&["text/uri-list", "x-special/gnome-copied-files"])));
+        assert!(another_app_s(&t(&["text/uri-list", "application/x-kde-cutselection"])));
+        assert!(!another_app_s(&t(&["text/uri-list", "text/plain", "UTF8_STRING"])));
+    }
+
+    /// what's on the clipboard isn't known, or it never took ours (#1261, #1262)
+    #[test]
+    fn nothing_moves_on_a_guess() {
+        let list = |s: &str| Said::This(s.to_string());
+        let kinds = |l: &[&str]| Said::This(l.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        let mut c = Clip::default();
+        let a = c.set(vec!["/a/film.mkv".into()], true);
+        assert!(c.got(Said::Silent, || Said::Silent, |_| true).is_err());
+        assert!(c.got(Said::Nothing, || Said::Silent, |_| true).is_err());
+        assert!(c.got(list(&a), || Said::Silent, |_| true).is_err(), "it could be another app's by now");
+        assert!(c.got(list(&a), || kinds(&["text/uri-list"]), |_| true).unwrap().cut);
+        assert!(!c.got(list(&a), || kinds(&["text/uri-list", "x-special/gnome-copied-files"]), |_| true).unwrap().cut);
+        assert_eq!(c.got(Said::Nothing, || kinds(&["text/plain"]), |_| true).unwrap(), Pasted::default());
+        assert!(!c.got(Said::Nothing, || Said::Nothing, |_| false).unwrap().cut);
+        assert!(c.got(Said::Nobody, || Said::Nobody, |_| false).unwrap().cut);
+        // (B copied here, and the desktop still has A)
+        c.set(vec!["/b/two.txt".into()], false);
+        c.not_taken(a.clone());
+        assert_eq!(c.got(list(&a), || Said::Nothing, |_| true).unwrap(), Pasted { paths: vec!["/b/two.txt".into()], cut: false, left: vec![] });
+        assert_eq!(c.got(list("file:///c"), || Said::Nothing, |_| false).unwrap().paths, [PathBuf::from("/c")]);
+        assert!(c.got(Said::Silent, || Said::Nothing, |_| false).is_err());
+        // (words on it when ours wasn't taken: ours until other words are copied)
+        c.set(vec!["/b/two.txt".into()], true);
+        assert!(c.since("\0old words", || "old words".into()).unwrap().cut);
+        assert_eq!(c.since("\0old words", || "a new line".into()).unwrap(), Pasted::default());
+        assert_eq!(c.since(&a, String::new), None);
+        c.set(vec!["/d".into()], false);
+        assert_eq!(c.got(list("file:///c"), || Said::Nothing, |_| false).unwrap().paths, [PathBuf::from("/c")]);
+    }
+
+    /// a folder copied in Strata, pasted where a path is typed (#1263)
+    #[test]
+    fn a_copied_folder_is_pasted_as_its_path() {
+        let mut c = Clip::default();
+        let l = c.set(vec!["/a/My folder/ñ".into(), "/b".into()], false);
+        assert_eq!(first_path(&format!("# x\r\n{l}")).unwrap(), "/a/My folder/ñ");
+        assert_eq!(first_path("https://x.org/a"), None);
+        assert_eq!(text_kind(&["text/uri-list".into()]), None);
+        assert_eq!(typed("file:///a%20b\nplain"), "/a b\nplain");
+    }
 
     /// a clipboard tool that doesn't answer is given up on, not waited for (#715)
     #[test]

@@ -7,14 +7,17 @@ SDDM_ETC="${MONOLITH_SDDM_ETC:-$SDDM_ETC}"; SDDM_SHARE="${MONOLITH_SDDM_SHARE:-$
 SDDM_FONTS="${MONOLITH_SDDM_FONTS:-/usr/share/fonts/TTF}"; SDDM_LOOK_DIR="${MONOLITH_SDDM_LOOK_DIR:-/var/lib/monolith/login}"
 # SDDM login screen: theme + display manager setup.
 
+# what SDDM starts its login screen on when that's Wayland: the theme's Wsetup (through sh, so it
+# needn't be a program to SELinux and the like)
+SDDM_WAYLAND_CMD="/bin/sh $SDDM_SHARE/themes/monolith/Wsetup"
+
 resolve_sddm_backend() {
     local requested_wayland="${1:-false}"
     local wayland_cmd="" bin
 
-    if bin="$(find_sddm_binary weston)"; then
-        wayland_cmd="$bin --shell=kiosk"
-    elif bin="$(find_sddm_binary kwin_wayland)"; then
-        wayland_cmd="$bin --no-global-shortcuts --no-lockscreen --locale1"
+    # (never one of them by name: the theme's own starter picks what works here, each time)
+    if bin="$(find_sddm_binary weston)" || bin="$(find_sddm_binary kwin_wayland)"; then
+        wayland_cmd="$SDDM_WAYLAND_CMD"
     fi
 
     local has_xorg=false
@@ -36,7 +39,7 @@ resolve_sddm_backend() {
             echo "x11"
             return 0
         elif [ -n "$wayland_cmd" ]; then
-            echo -e "  \e[33m[ WARN ]\e[0m $(t "installer.deploy.sddm_no_xorg" "compositor=${wayland_cmd%% *}")" >&2
+            echo -e "  \e[33m[ WARN ]\e[0m $(t "installer.deploy.sddm_no_xorg" "compositor=$bin")" >&2
             printf 'wayland\n%s\n' "$wayland_cmd"
             return 0
         fi
@@ -308,7 +311,7 @@ sddm_swap_theme() {
 # login screen (its 12-hour clock in 7.1.9) only came with a full `monolith install`. A theme SDDM is
 # set to show with files missing (an install that broke off) is put in place whole
 sddm_refresh_theme() {
-    local src="$1/sddm/themes/monolith" dest="${MONOLITH_SDDM_THEME_DIR:-$SDDM_SHARE/themes/monolith}" new f mode n=0 ok=true
+    local src="$1/sddm/themes/monolith" dest="${MONOLITH_SDDM_THEME_DIR:-$SDDM_SHARE/themes/monolith}" new f mode n=0 ok=true files
     [ -f "$src/Main.qml" ] || return 0
     if [ ! -f "$dest/Main.qml" ]; then
         [ -e "$SDDM_ETC/sddm.conf.d/10-monolith.conf" ] || sddm_theme_active || return 0
@@ -316,18 +319,21 @@ sddm_refresh_theme() {
         install_warn "$(T "The login screen's theme has files missing and couldn't be repaired. Try: {}" "monolith login-theme")"
         return 1
     fi
-    for f in Main.qml metadata.desktop theme.conf Xsetup; do
+    # (its designs too: a new one, or a change to one)
+    files="Main.qml metadata.desktop theme.conf Xsetup Wsetup $(cd "$src" && echo designs/*.qml)"
+    for f in $files; do
         [ -f "$src/$f" ] || continue
-        cmp -s "$src/$f" "$dest/$f" && { [ "$f" != Xsetup ] || [ -x "$dest/$f" ]; } || n=$((n + 1))
+        cmp -s "$src/$f" "$dest/$f" && { [[ "$f" != [XW]setup ]] || [ -x "$dest/$f" ]; } || n=$((n + 1))
     done
     sddm_need_qtcore || true
     [ "$n" -gt 0 ] || return 0
     new="$(dirname "$dest")/.monolith.new"
     sudo rm -rf "$new"
     sudo cp -a "$dest" "$new" || ok=false
-    for f in Main.qml metadata.desktop theme.conf Xsetup; do
+    { [ "$ok" = true ] && sudo mkdir -p "$new/designs" && sudo chmod 755 "$new/designs"; } || ok=false
+    for f in $files; do
         [ "$ok" = true ] && [ -f "$src/$f" ] || continue
-        mode=644; [ "$f" = Xsetup ] && mode=755
+        mode=644; [[ "$f" = [XW]setup ]] && mode=755
         sudo install -m "$mode" "$src/$f" "$new/$f" && cmp -s "$src/$f" "$new/$f" || ok=false
     done
     if [ "$ok" = true ] && sddm_swap_theme "$new" "$dest"; then
@@ -450,11 +456,13 @@ sddm_conf_text() {
         { read -r cursor_theme; read -r cursor_size; } <<< "$out"
         printf 'CursorTheme=%s\nCursorSize=%s\n' "$cursor_theme" "$cursor_size"
     fi
-    if [ "$server" = wayland ]; then
-        printf '\n[General]\nDisplayServer=wayland\nGreeterEnvironment=QT_WAYLAND_DISABLE_WINDOWDECORATION=1\nInputMethod=\n'
-        printf '\n[Wayland]\nCompositorCommand=%s\n' "$compositor"
-    elif [ "$server" = x11 ]; then
-        printf '\n[General]\nDisplayServer=x11\nInputMethod=\n'
+    if [ "$server" = wayland ] || [ "$server" = x11 ]; then
+        printf '\n[General]\nDisplayServer=%s\nGreeterEnvironment=QT_WAYLAND_DISABLE_WINDOWDECORATION=1\nInputMethod=\n' "$server"
+        # (with X11 too: an SDDM that was on Wayland makes one more login screen on it, at the next
+        # log out, and its own command for that is a weston that may not start: a black screen)
+        printf '\n[Wayland]\nCompositorCommand=%s\n' "${compositor:-$SDDM_WAYLAND_CMD}"
+    fi
+    if [ "$server" = x11 ]; then
         printf '\n[X11]\n# %s\n' "the login screen on one monitor only (the biggest; none changed in a VM): see the theme's Xsetup"
         printf 'DisplayCommand=%s\n' "$SDDM_SHARE/themes/monolith/Xsetup"
     fi
@@ -468,6 +476,35 @@ sddm_theme_conf() {
     [ "$(sddm_current_in "$conf")" = monolith ] && return 0
     sudo mkdir -p "$SDDM_ETC/sddm.conf.d" || return 1
     if [ -s "$conf" ]; then sddm_set_current "$conf" monolith; else sddm_conf_text | sddm_put_file "$conf"; fi
+}
+
+# an update: a login screen Monolith put on Wayland before 8.2.0, with one program named for it. One
+# that didn't start (Gentoo's weston has no kiosk part) left a black screen with a blinking _ after a
+# log out, whatever the desktop. It gets the theme's own starter; Gentoo, where an X server always
+# comes with it, goes to X11. Settings that aren't those very lines are yours, and stay
+sddm_mend_conf() {
+    local conf="$SDDM_ETC/sddm.conf.d/10-monolith.conf" server=wayland text
+    [ -f "$conf" ] && [ -f "${MONOLITH_SDDM_THEME_DIR:-$SDDM_SHARE/themes/monolith}/Wsetup" ] || return 0
+    case "$(sed -n 's/^CompositorCommand=//p' "$conf" | tail -n 1)" in
+        */weston\ --shell=kiosk | */kwin_wayland\ --no-global-shortcuts\ --no-lockscreen\ --locale1) ;;
+        *) return 0 ;;
+    esac
+    [ "${PM_NAME:-}" = portage ] && sddm_has_xorg && server=x11
+    # (Alpine: weston's parts it was installed without, pm/apk.sh)
+    if [ "${PM_NAME:-}" = apk ] && [ "${APK_CHIMERA:-false}" != true ] && find_sddm_binary weston >/dev/null; then
+        sudo apk add -q "${APK_WESTON_PARTS[@]}" || install_warn "$(T "The login screen needs {}, which couldn't be installed. Try: {}" "${APK_WESTON_PARTS[*]}" "sudo apk add ${APK_WESTON_PARTS[*]}")"
+    fi
+    # (those lines alone: what you added to the file stays)
+    text="$(sed -e "s|^CompositorCommand=.*|CompositorCommand=$SDDM_WAYLAND_CMD|" -e "s|^DisplayServer=wayland\$|DisplayServer=$server|" "$conf")"
+    if [ "$server" = x11 ] && ! grep -q '^DisplayCommand=' "$conf"; then
+        text+=$'\n\n[X11]\nDisplayCommand='"$SDDM_SHARE/themes/monolith/Xsetup"
+    fi
+    if printf '%s\n' "$text" | sddm_put_file "$conf"; then
+        echo -e "  \e[36m[ INFO ]\e[0m $(T "The login screen's settings are repaired: after a log out it could stay black. From the next restart it runs on {}" "$([ "$server" = x11 ] && echo X11 || echo Wayland)")"
+        return 0
+    fi
+    install_warn "$(T "The login screen's settings couldn't be repaired: after a log out it may stay black. Try: {}" "monolith install")"
+    return 1
 }
 
 # Current= under [Theme] set to monolith in FILE (another file that SDDM reads after Monolith's). A

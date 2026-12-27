@@ -182,6 +182,9 @@ pub fn act(action: &str, fields: Value) {
     std::thread::spawn(move || { let _ = ask(&req); });
 }
 
+/// the same, waited for: what's read back after it is what it did
+pub fn act_wait(action: &str) { let _ = ask(&json!({ "cmd": "action", "action": action })); }
+
 /// the numbers windows go by here, from Umbriel's names for them
 static IDS: Mutex<(BTreeMap<String, u64>, u64)> = Mutex::new((BTreeMap::new(), 0));
 
@@ -381,11 +384,13 @@ pub fn fullscreen_now() -> bool {
 }
 
 /// the processes of these windows (End task)
-pub fn window_pids(ids: &[u64]) -> Vec<i32> {
-    let names: Vec<String> = ids.iter().filter_map(|i| win_name(*i)).collect();
+pub fn window_pids(ids: &[u64]) -> Vec<(u64, i32)> {
+    let names: Vec<(u64, String)> = ids.iter().filter_map(|i| Some((*i, win_name(*i)?))).collect();
     let l = ask(&json!({ "cmd": "windows" })).unwrap_or(Value::Null);
-    l.as_array().into_iter().flatten().filter(|w| w["id"].as_str().is_some_and(|n| names.iter().any(|x| x == n)))
-        .filter_map(|w| w["pid"].as_i64().filter(|p| *p > 1).map(|p| p as i32)).collect()
+    l.as_array().into_iter().flatten().filter_map(|w| {
+        let n = w["id"].as_str()?;
+        Some((names.iter().find(|x| x.1 == n)?.0, w["pid"].as_i64().filter(|p| *p > 1)? as i32))
+    }).collect()
 }
 
 /// Bedrock's keys in force now, as (key, action): its own defaults with Monolith's and yours over

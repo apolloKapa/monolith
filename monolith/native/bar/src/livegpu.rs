@@ -102,7 +102,7 @@ struct Wl {
 /// a library loaded with dlopen (kept loaded for the process's life)
 pub struct Lib(*mut c_void);
 impl Lib {
-    unsafe fn open(names: &[&str]) -> Result<Lib, String> {
+    pub unsafe fn open(names: &[&str]) -> Result<Lib, String> {
         for n in names {
             let c = CString::new(*n).unwrap_or_default();
             let h = libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
@@ -115,7 +115,7 @@ impl Lib {
         if p.is_null() { Err(format!("{} missing", String::from_utf8_lossy(&name[..name.len().saturating_sub(1)]))) } else { Ok(p) }
     }
 }
-unsafe fn sym<T: Copy>(lib: &Lib, name: &[u8]) -> Result<T, String> {
+pub unsafe fn sym<T: Copy>(lib: &Lib, name: &[u8]) -> Result<T, String> {
     let p = lib.ptr(name)?;
     Ok(std::mem::transmute_copy::<*mut c_void, T>(&p))
 }
@@ -173,35 +173,35 @@ impl Egl {
 }
 
 #[repr(C)]
-struct MpvParam { kind: c_int, data: *mut c_void }
+pub struct MpvParam { pub kind: c_int, pub data: *mut c_void }
 #[repr(C)]
-struct MpvGlInit { get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void, ctx: *mut c_void }
+pub struct MpvGlInit { pub get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void, pub ctx: *mut c_void }
 #[repr(C)]
-struct MpvFbo { fbo: c_int, w: c_int, h: c_int, internal_format: c_int }
+pub struct MpvFbo { pub fbo: c_int, pub w: c_int, pub h: c_int, pub internal_format: c_int }
 #[repr(C)]
-struct MpvEvent { event_id: c_int, error: c_int, reply_userdata: u64, data: *mut c_void }
+pub struct MpvEvent { pub event_id: c_int, error: c_int, reply_userdata: u64, pub data: *mut c_void }
 
-struct Mpv {
+pub struct Mpv {
     _lib: Lib,
-    create: unsafe extern "C" fn() -> *mut c_void,
-    set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
-    initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
-    command: unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int,
-    set_property_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
-    wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *mut MpvEvent,
-    get_property_string: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
-    free: unsafe extern "C" fn(*mut c_void),
-    set_wakeup_callback: unsafe extern "C" fn(*mut c_void, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
-    terminate_destroy: unsafe extern "C" fn(*mut c_void),
-    render_create: unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut MpvParam) -> c_int,
-    render_set_update_callback: unsafe extern "C" fn(*mut c_void, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
-    render_update: unsafe extern "C" fn(*mut c_void) -> u64,
-    render_render: unsafe extern "C" fn(*mut c_void, *mut MpvParam) -> c_int,
-    render_report_swap: unsafe extern "C" fn(*mut c_void),
-    render_free: unsafe extern "C" fn(*mut c_void),
+    pub create: unsafe extern "C" fn() -> *mut c_void,
+    pub set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
+    pub initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
+    pub command: unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int,
+    pub set_property_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
+    pub wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *mut MpvEvent,
+    pub get_property_string: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
+    pub free: unsafe extern "C" fn(*mut c_void),
+    pub set_wakeup_callback: unsafe extern "C" fn(*mut c_void, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
+    pub terminate_destroy: unsafe extern "C" fn(*mut c_void),
+    pub render_create: unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut MpvParam) -> c_int,
+    pub render_set_update_callback: unsafe extern "C" fn(*mut c_void, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
+    pub render_update: unsafe extern "C" fn(*mut c_void) -> u64,
+    pub render_render: unsafe extern "C" fn(*mut c_void, *mut MpvParam) -> c_int,
+    pub render_report_swap: unsafe extern "C" fn(*mut c_void),
+    pub render_free: unsafe extern "C" fn(*mut c_void),
 }
 impl Mpv {
-    unsafe fn load() -> Result<Mpv, String> {
+    pub unsafe fn load() -> Result<Mpv, String> {
         let lib = Lib::open(&["libmpv.so.2", "libmpv.so.1", "libmpv.so"])?;
         Ok(Mpv {
             create: sym(&lib, b"mpv_create\0")?, set_option_string: sym(&lib, b"mpv_set_option_string\0")?, initialize: sym(&lib, b"mpv_initialize\0")?,
@@ -224,7 +224,7 @@ precision highp float;
 #else
 precision mediump float;
 #endif
-varying vec2 uv; uniform sampler2D t; uniform float k; uniform float kind; uniform float asp;
+varying vec2 uv; uniform sampler2D t; uniform float k; uniform float kind; uniform float asp; uniform vec2 cut;
 float ease(float x) { return x < 0.5 ? 4.0 * x * x * x : 1.0 - pow(-2.0 * x + 2.0, 3.0) / 2.0; }
 float speck(vec2 c) { vec3 q = fract(vec3(c.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float cloud(vec2 c) {
@@ -262,7 +262,8 @@ void main() {
     else if (kind < 3.5) { vec2 d = (uv - 0.5) * vec2(asp, 1.0); float big = length(vec2(asp, 1.0) * 0.5); float f = 0.16 * min(asp, 1.0); float r = e * (big + f); a = clamp((r - length(d)) / f, 0.0, 1.0); }
     else if (kind < 4.5) { vec2 g = floor(vec2(uv.x * 12.0, uv.y * 12.0 / asp)); float n = fract(sin(dot(g, vec2(12.9898, 78.233))) * 43758.5453); a = clamp((k - n * 0.7) / 0.3, 0.0, 1.0); }
     else { float f = soft(); a = clamp((e * (1.0 + f) - clamp(turn(vec2(uv.x, 1.0 - uv.y)), 0.0, 1.0)) / f, 0.0, 1.0); }
-    vec4 c = texture2D(t, q);
+    vec2 v = (q - 0.5) * cut + 0.5;
+    vec4 c = any(greaterThan(abs(v - 0.5), vec2(0.5005))) ? vec4(0.0, 0.0, 0.0, 1.0) : texture2D(t, v);
     gl_FragColor = vec4(c.rgb * a, a);
 }\0";
 
@@ -287,7 +288,7 @@ struct Gl {
     active_texture: unsafe extern "C" fn(u32), bind_buffer: unsafe extern "C" fn(u32, u32),
     bind_vertex_array: Option<unsafe extern "C" fn(u32)>,
     // (made by `setup`)
-    tex: u32, fbo: u32, prog: u32, u_k: c_int, u_kind: c_int, u_asp: c_int, size: (c_int, c_int),
+    tex: u32, fbo: u32, prog: u32, u_k: c_int, u_kind: c_int, u_asp: c_int, u_cut: c_int, uniform2f: unsafe extern "C" fn(c_int, f32, f32), size: (c_int, c_int),
 }
 
 impl Gl {
@@ -306,12 +307,12 @@ impl Gl {
             check_framebuffer_status: g!(b"glCheckFramebufferStatus\0"), create_shader: g!(b"glCreateShader\0"), shader_source: g!(b"glShaderSource\0"),
             compile_shader: g!(b"glCompileShader\0"), get_shaderiv: g!(b"glGetShaderiv\0"), create_program: g!(b"glCreateProgram\0"), attach_shader: g!(b"glAttachShader\0"),
             bind_attrib_location: g!(b"glBindAttribLocation\0"), link_program: g!(b"glLinkProgram\0"), get_programiv: g!(b"glGetProgramiv\0"), use_program: g!(b"glUseProgram\0"),
-            get_uniform_location: g!(b"glGetUniformLocation\0"), uniform1f: g!(b"glUniform1f\0"), uniform1i: g!(b"glUniform1i\0"),
+            get_uniform_location: g!(b"glGetUniformLocation\0"), uniform1f: g!(b"glUniform1f\0"), uniform1i: g!(b"glUniform1i\0"), uniform2f: g!(b"glUniform2f\0"),
             vertex_attrib_pointer: g!(b"glVertexAttribPointer\0"), enable_vertex_attrib_array: g!(b"glEnableVertexAttribArray\0"), draw_arrays: g!(b"glDrawArrays\0"),
             viewport: g!(b"glViewport\0"), clear_color: g!(b"glClearColor\0"), clear: g!(b"glClear\0"), disable: g!(b"glDisable\0"), active_texture: g!(b"glActiveTexture\0"),
             bind_buffer: g!(b"glBindBuffer\0"),
             bind_vertex_array: f(b"glBindVertexArray\0").map(|p| std::mem::transmute_copy(&p)),
-            _lib: lib, tex: 0, fbo: 0, prog: 0, u_k: -1, u_kind: -1, u_asp: -1, size: (0, 0),
+            _lib: lib, tex: 0, fbo: 0, prog: 0, u_k: -1, u_kind: -1, u_asp: -1, u_cut: -1, size: (0, 0),
         })
     }
 
@@ -335,6 +336,7 @@ impl Gl {
         self.u_k = (self.get_uniform_location)(self.prog, b"k\0".as_ptr() as *const c_char);
         self.u_kind = (self.get_uniform_location)(self.prog, b"kind\0".as_ptr() as *const c_char);
         self.u_asp = (self.get_uniform_location)(self.prog, b"asp\0".as_ptr() as *const c_char);
+        self.u_cut = (self.get_uniform_location)(self.prog, b"cut\0".as_ptr() as *const c_char);
         (self.gen_textures)(1, &mut self.tex);
         (self.gen_framebuffers)(1, &mut self.fbo);
         self.resize(w, h)
@@ -353,8 +355,9 @@ impl Gl {
         ok
     }
 
-    /// the texture onto the screen (`w`×`h`), `k` of the way in with transition `kind`
-    unsafe fn draw(&self, w: c_int, h: c_int, k: f32, kind: f32) {
+    /// the texture onto the screen (`w`×`h`), `k` of the way in with transition `kind`; `cut`: how
+    /// much of it the screen shows (cut_for)
+    unsafe fn draw(&self, w: c_int, h: c_int, k: f32, kind: f32, cut: (f32, f32)) {
         // (mpv leaves its own state behind: all of it that matters set again)
         if let Some(bva) = self.bind_vertex_array { bva(0); }
         (self.bind_buffer)(0x8892, 0);
@@ -369,6 +372,7 @@ impl Gl {
         (self.uniform1f)(self.u_k, k);
         (self.uniform1f)(self.u_kind, kind);
         (self.uniform1f)(self.u_asp, w as f32 / h.max(1) as f32);
+        (self.uniform2f)(self.u_cut, cut.0, cut.1);
         let _ = self.uniform1i;
         static QUAD: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
         (self.vertex_attrib_pointer)(0, 2, 0x1406, 0, 0, QUAD.as_ptr() as *const c_void);
@@ -446,6 +450,12 @@ unsafe extern "C" fn gl_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_vo
     f(name)
 }
 
+/// mpv told how the video fits what it's drawn into: `whole`, all of it, each screen cutting its part
+fn fit_now(fit: &str, whole: bool, prop: &dyn Fn(&str, &str)) {
+    let (keep, pan) = if whole || fit == "stretch" { ("no", "0") } else if fit == "fit" { ("yes", "0") } else { ("yes", "1.0") };
+    prop("keepaspect", keep); prop("panscan", pan);
+}
+
 fn say(s: &str) { let mut o = std::io::stdout(); let _ = writeln!(o, "{s}"); let _ = o.flush(); }
 fn fail(s: &str) -> i32 { say(&format!("fail {s}")); 2 }
 
@@ -485,6 +495,33 @@ struct Ctx { wl: Wl, egl: Egl, display: *mut Proxy, st: *mut State, compositor: 
 /// its size at quality `q`: the screen's pixels, or fewer scaled up by the compositor
 fn buf_size(sw: i32, sh: i32, scale: i32, q: f64, vp: bool) -> (i32, i32) {
     if q < 0.99 && vp { (((sw * scale) as f64 * q) as i32 & !1, ((sh * scale) as f64 * q) as i32 & !1) } else { (sw * scale, sh * scale) }
+}
+
+/// the squares a compressed video has in its dark and smooth parts, smoothed out by mpv (`deband`):
+/// they read as a picture of too few pixels, at any size (the owner's 4K ones at 16 Mb/s: "pixelated").
+/// Edges and detail stay as they are. At Full and High quality; below, the picture is meant to be cheap
+fn smooth(quality: f64) -> &'static str { if quality >= 0.74 { "yes" } else { "no" } }
+/// the screens a video plays on aren't all as wide for their height: each cuts its own part out of
+/// the whole video. (A player each before: the video decoded twice, and with NVIDIA's decoder some
+/// 450 MB for each of them)
+fn mixed(sizes: &[(i32, i32)]) -> bool {
+    let of = |s: &(i32, i32)| s.0.max(1) as f64 / s.1.max(1) as f64;
+    sizes.first().is_some_and(|a| sizes.iter().any(|b| (of(a) / of(b) - 1.0).abs() > 0.01))
+}
+/// how much of the whole video (`video`: its size) a `w`×`h` screen shows, across and down: under 1
+/// its edges are cut off (fill), over 1 there are bars beside it (fit)
+fn cut_for(fit: &str, w: i32, h: i32, video: (i32, i32)) -> (f32, f32) {
+    if fit == "stretch" || video.0 <= 0 || video.1 <= 0 { return (1.0, 1.0); }
+    let k = (w.max(1) as f32 / h.max(1) as f32) / (video.0 as f32 / video.1 as f32);
+    // (k: how much wider the screen is than the video)
+    if (k > 1.0) == (fit == "fit") { (k, 1.0) } else { (1.0, 1.0 / k) }
+}
+/// the texture for a whole video that these screens cut from: as large as the one that needs it
+/// largest, never larger than the video
+fn whole_size(sizes: &[(i32, i32)], video: (i32, i32)) -> (i32, i32) {
+    if video.0 <= 0 || video.1 <= 0 { return sizes.iter().fold((2, 2), |a, s| (a.0.max(s.0), a.1.max(s.1))); }
+    let k = sizes.iter().fold(0.0f64, |k, s| k.max(s.0 as f64 / video.0 as f64).max(s.1 as f64 / video.1 as f64)).clamp(0.01, 1.0);
+    (((video.0 as f64 * k).ceil() as i32).max(2), ((video.1 as f64 * k).ceil() as i32).max(2))
 }
 
 /// a surface on screen `name`'s background layer, the whole screen, taking no input, with EGL on it
@@ -608,6 +645,7 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     // for a 4K video; and a picture too late is skipped in the decoder already)
     opt("vd-lavc-threads", &threads.join().unwrap_or(4).to_string());
     opt("framedrop", "decoder+vo");
+    opt("deband", smooth(quality));
     // (MONOLITH_LIVE_MPV: more of mpv's options, "name=value;name=value", to try one out or to work
     // round a driver)
     if let Ok(more) = std::env::var("MONOLITH_LIVE_MPV") { for kv in more.split(';') { if let Some((k, v)) = kv.split_once('=') { opt(k.trim(), v.trim()); } } }
@@ -654,6 +692,10 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     // (a whole screen's copy a picture less, 2560x1440 60 times a second). Once it's all in on a
     // screen, the compositor's told that surface is opaque: it needn't draw what's under it)
     let mut tex_fresh = false;
+    // (how it fits, the video's size once it's known, and whether the texture holds all of it)
+    let mut fit = cfg["fit"].as_str().unwrap_or("fill").to_string();
+    let mut video = (0i32, 0i32);
+    let mut whole = false;
     let mut line = Vec::<u8>::new();
     let wfd = (wl.get_fd)(display);
     let result: Result<(), String> = 'run: loop {
@@ -740,13 +782,15 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
                         let Ok(j) = serde_json::from_str::<serde_json::Value>(rest) else { continue };
                         min_gap = gap(j["fps"].as_f64().unwrap_or(30.0));
                         prop("speed", &format!("{:.3}", j["speed"].as_f64().unwrap_or(1.0).clamp(0.25, 3.0)));
-                        match j["fit"].as_str() { Some("fit") => { prop("keepaspect", "yes"); prop("panscan", "0"); } Some("stretch") => { prop("keepaspect", "no"); prop("panscan", "0"); } _ => { prop("keepaspect", "yes"); prop("panscan", "1.0"); } }
+fit = j["fit"].as_str().unwrap_or("fill").to_string();
+                        if !whole { fit_now(&fit, false, &prop); }
                         screens[i].sound = j["sound"].as_bool() == Some(true);
                         volume = j["volume"].as_f64().unwrap_or(0.5);
                         sound_changed = true;
                         let q = j["quality"].as_f64().unwrap_or(1.0).clamp(0.2, 1.0);
                         if (q - quality).abs() > 0.001 {
                             quality = q;
+                            prop("deband", smooth(q));
                             for sc in screens.iter_mut() {
                                 if sc.viewport.is_none() { continue; }
                                 (sc.bw, sc.bh) = buf_size(sc.sw, sc.sh, sc.scale, q, true);
@@ -809,6 +853,20 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
             // (straight onto the screen: one screen showing it, all in; else into the texture)
             let direct = gl.is_none() || (screens.len() == 1 && screens[0].anim.is_none());
             if fresh || (!direct && !tex_fresh) {
+                // (screens of different shapes, or not any more: the texture the whole video, or cut to them)
+                if let Some(g) = gl.as_mut() {
+                    let sizes: Vec<(i32, i32)> = screens.iter().map(|s| (s.bw, s.bh)).collect();
+                    let now_whole = !direct && mixed(&sizes);
+                    if now_whole && video == (0, 0) {
+                        let num = |k: &str| { let k = CString::new(k).unwrap_or_default(); let v = (mpv.get_property_string)(h, k.as_ptr()); if v.is_null() { return 0; } let n = CStr::from_ptr(v).to_string_lossy().parse::<i32>().unwrap_or(0); (mpv.free)(v as *mut c_void); n };
+                        video = (num("dwidth"), num("dheight"));
+                    }
+                    if now_whole != whole { whole = now_whole; fit_now(&fit, whole, &prop); }
+                    if !direct {
+                        let want = if whole { whole_size(&sizes, video) } else { tex_size(&screens) };
+                        if g.size != want && !g.resize(want.0, want.1) { break 'run Err("the texture can't be resized".into()); }
+                    }
+                }
                 let (fbo, fw, fh, tgt) = if direct { (0, screens[due[0]].bw, screens[due[0]].bh, due[0]) } else { let g = gl.as_ref().unwrap(); (g.fbo as c_int, g.size.0, g.size.1, due[0]) };
                 (egl.make_current)(dpy, screens[tgt].esurf, screens[tgt].esurf, ctx);
                 let mut fbo = MpvFbo { fbo, w: fw, h: fh, internal_format: 0 };
@@ -832,7 +890,7 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
                     k = if a.2 { t } else { 1.0 - t };
                     kind = a.0;
                 }
-                if !direct { if let Some(g) = &gl { g.draw(sc.bw, sc.bh, k, kind); } }
+                if !direct { if let Some(g) = &gl { g.draw(sc.bw, sc.bh, k, kind, if whole { cut_for(&fit, sc.bw, sc.bh, video) } else { (1.0, 1.0) }); } }
                 sc.stale = false;
                 let want_opaque = sc.anim.is_none();
                 if want_opaque != sc.opaque {
@@ -881,4 +939,31 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     (mpv.terminate_destroy)(h);
     (c.wl.disconnect)(display);
     result
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+    /// two screens of different shapes, one player: each shows its own part of the whole video
+    #[test]
+    fn each_screen_cuts_its_own_part() {
+        assert!(!mixed(&[(2560, 1440), (1920, 1080), (1366, 768)]));
+        // (Full 1.0 and High 0.75 smooth a compressed video's squares; Medium 0.5 and Low 0.34 don't)
+        assert_eq!([smooth(1.0), smooth(0.75), smooth(0.5), smooth(0.34)], ["yes", "yes", "no", "no"]);
+        assert!(mixed(&[(2560, 1440), (3440, 1440)]) && mixed(&[(1920, 1080), (1080, 1920)]) && !mixed(&[]));
+        let v = (3840, 2160);
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.002 && (a.1 - b.1).abs() < 0.002;
+        assert!(near(cut_for("fill", 1920, 1080, v), (1.0, 1.0)));
+        // (wider than the video: its top and bottom cut; upright: its sides)
+        assert!(near(cut_for("fill", 3440, 1440, v), (1.0, 0.744)));
+        assert!(near(cut_for("fill", 1080, 1920, v), (0.3164, 1.0)));
+        // (all of it: bars beside it, or over and under it)
+        assert!(near(cut_for("fit", 3440, 1440, v), (1.3437, 1.0)));
+        assert!(near(cut_for("fit", 1080, 1920, v), (1.0, 3.1605)));
+        assert_eq!(cut_for("stretch", 1080, 1920, v), (1.0, 1.0));
+        // (as large as the largest needs, never larger than the video)
+        assert_eq!(whole_size(&[(1920, 1080), (1080, 1920)], v), (3414, 1920));
+        assert_eq!(whole_size(&[(3440, 1440)], (1920, 1080)), (1920, 1080));
+        assert_eq!(whole_size(&[(800, 600), (640, 900)], (0, 0)), (800, 900));
+    }
 }

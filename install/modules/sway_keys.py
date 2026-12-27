@@ -161,9 +161,15 @@ def config_lines(path, seen=None):
 def user_keys(path):
     """The keys your config binds: {signature: (command, trigger as written)}."""
     lines = config_lines(path) if path else []
+    from sway_conf import braces
     variables = {}
     keys = {}
+    depth = 0
     for s in lines:
+        # (a mode "…" { } block's keys work only in that mode: a plain D in one opened the launcher everywhere)
+        if depth or (s.endswith("{") and not s.startswith("#")):
+            depth = max(0, depth + braces(s))
+            continue
         m = re.match(r"^set\s+(\$\S+)\s+(.+)$", s)
         if m:
             variables[m.group(1)] = m.group(2).strip()

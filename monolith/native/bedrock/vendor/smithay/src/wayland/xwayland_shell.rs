@@ -268,6 +268,9 @@ fn serial_commit_hook<D: XWaylandShellHandler + XwmHandler + 'static>(
                 .get_data::<XWaylandClientData>()
                 .and_then(|data| data.user_data().get::<XwmId>())
             {
+                if !XwmHandler::xwm_there(state, *xwm_id) {
+                    return;
+                }
                 let xwm = XwmHandler::xwm_state(state, *xwm_id);
 
                 // This handles the case that the serial was set on the X11

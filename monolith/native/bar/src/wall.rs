@@ -18,8 +18,11 @@ pub fn stamp() -> Option<SystemTime> { std::fs::metadata(settings()).ok()?.modif
 /// the videos a wallpaper can be: one list for adding, previews and playing. The picker took AVI
 /// and M4V, the desktop played neither and showed no still for them (#367)
 pub const VIDEOS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v", "avi"];
-/// a video (not a GIF)
-pub fn is_video(p: &str) -> bool { let l = p.to_lowercase(); VIDEOS.iter().any(|e| l.ends_with(&format!(".{e}"))) }
+/// a wallpaper of Wallpaper Engine's own that isn't a video (a scene, a web page, a preset of one):
+/// known by its project.json, played by linux-wallpaperengine (wengine::player) over its still
+pub fn is_scene(p: &str) -> bool { p.ends_with("/project.json") }
+/// a video, or one of those (not a GIF): what's shown as its still until it plays
+pub fn is_video(p: &str) -> bool { let l = p.to_lowercase(); is_scene(&l) || VIDEOS.iter().any(|e| l.ends_with(&format!(".{e}"))) }
 /// a video or an animated picture (shown as "Live")
 pub fn is_live(p: &str) -> bool { is_video(p) || p.to_lowercase().ends_with(".gif") }
 /// the file to show for a wallpaper: itself, or the still the shell made of a video
@@ -28,11 +31,18 @@ pub fn still_of(p: &str) -> String {
     if is_video(&l) { format!("{}/.cache/monolith/live-thumbs/{:x}.jpg", std::env::var("HOME").unwrap_or_default(), md5::compute(p.as_bytes())) } else { p.to_string() }
 }
 
+/// the picture that shows a video best, of its first second or so: one in five looked at. (All of the
+/// first 30 were held at once, on a decoder thread a core: 340 MB for a 1440p video and 780 for a 4K
+/// one, a moment after each new live wallpaper)
+pub const BEST_OF_FIRST: &str = "select='not(mod(n\\,5))',thumbnail=6";
 /// a still of a video (a frame that shows it, not a black first one), as a JPEG at `out`
 pub fn make_still(video: &std::path::Path, out: &std::path::Path) -> bool {
     if let Some(d) = out.parent() { let _ = std::fs::create_dir_all(d); }
     let tmp = out.with_extension("part.jpg");
-    let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-i"]).arg(video).args(["-vf", "thumbnail=30", "-frames:v", "1"]).arg(&tmp).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    // (a scene or a web page: from the preview it came with)
+    let shot = if is_scene(&video.to_string_lossy()) { crate::wengine::preview_of(video) } else { None };
+    let video = shot.as_deref().unwrap_or(video);
+    let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-threads", "2", "-i"]).arg(video).args(["-filter_threads", "2", "-vf", BEST_OF_FIRST, "-frames:v", "1"]).arg(&tmp).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
         && std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0);
     let ok = ok && std::fs::rename(&tmp, out).is_ok();
     if !ok { let _ = std::fs::remove_file(&tmp); }
@@ -117,7 +127,9 @@ pub fn live_for(output: &str) -> Option<PathBuf> {
 /// third of the size of the screen's own format: sending that, and fetching it from the card,
 /// cost several times more). Where that doesn't start (no VA-API, an older ffmpeg), decoded on
 /// the processor: most of a core for a 4K video.
-pub struct Live { pub src: PathBuf, pub size: (u32, u32), pub turn: u32, pub back: std::sync::mpsc::Sender<Vec<u8>>,
+pub struct Live { pub src: PathBuf, pub size: (u32, u32), pub turn: u32,
+    /// the screen's scale as it was started (4K at 200 % and at 100 % have the same `size`)
+    pub scale: i32, pub back: std::sync::mpsc::Sender<Vec<u8>>,
     /// how it plays (Settings → Wallpaper → Live wallpapers): played again when that changes
     pub cfg: LiveCfg,
     /// the pictures' own size (smaller than the screen at a lower quality: the compositor scales them up)
@@ -153,11 +165,25 @@ pub struct GpuPlayer {
     /// its screens: the number each was given (its Live's turn) → (the screen, its end expected)
     screens: std::sync::Mutex<std::collections::HashMap<u32, (String, bool)>>,
     dead: std::sync::atomic::AtomicBool,
+    /// linux-wallpaperengine (play_scene), its process: it takes no words, only stops and goes on
+    scene: Option<i32>,
 }
 
 impl GpuPlayer {
+    /// a scene's player told about the pointer ("p <x> <y>", "b <0|1>")
+    fn pointer(&self, line: &str) {
+        use std::io::Write;
+        if self.scene.is_none() { return; }
+        if let Ok(mut i) = self.input.lock() { if let Some(i) = i.as_mut() { let _ = i.write(line.as_bytes()); } }
+    }
     fn tell(&self, line: &str) {
         use std::io::Write;
+        if let Some(pid) = self.scene {
+            // (it and what it started for a web page: all of them, its own process group)
+            let sig = match line.split(' ').next() { Some("pause") => libc::SIGSTOP, Some("play") => libc::SIGCONT, _ => return };
+            if !self.dead.load(std::sync::atomic::Ordering::SeqCst) { unsafe { libc::kill(-pid, sig); } }
+            return;
+        }
         if let Ok(mut i) = self.input.lock() { if let Some(i) = i.as_mut() { let _ = i.write_all(format!("{line}\n").as_bytes()); let _ = i.flush(); } }
     }
 }
@@ -165,7 +191,10 @@ impl GpuPlayer {
 impl Drop for GpuPlayer {
     fn drop(&mut self) {
         if let Ok(mut i) = self.input.lock() { i.take(); }
-        if let Ok(mut c) = self.child.lock() { if let Some(mut c) = c.take() { let _ = c.kill(); let _ = c.wait(); } }
+        if let Ok(mut c) = self.child.lock() { if let Some(mut c) = c.take() {
+            if let Some(pid) = self.scene { unsafe { libc::kill(-pid, libc::SIGKILL); } }
+            let _ = c.kill(); let _ = c.wait();
+        } }
     }
 }
 
@@ -173,6 +202,10 @@ impl Drop for GpuPlayer {
 static PLAYERS: std::sync::Mutex<Vec<std::sync::Weak<GpuPlayer>>> = std::sync::Mutex::new(Vec::new());
 
 impl Live {
+    /// the pointer is here on this screen (logical, from its top left); a scene follows it
+    pub fn pointer_at(&self, x: f64, y: f64) { if !self.paused { if let Some(g) = &self.gpu { g.pointer(&format!("p {x:.1} {y:.1}\n")); } } }
+    /// the left button pressed on the wallpaper, or let go
+    pub fn pointer_held(&self, on: bool) { if let Some(g) = &self.gpu { g.pointer(if on { "b 1\n" } else { "b 0\n" }); } }
     /// a line to the GPU player, about this screen ("cfg {…}", "out <kind> <ms>")
     pub fn tell(&mut self, line: &str) {
         if let Some(g) = self.gpu.as_ref() { let (verb, rest) = line.split_once(' ').unwrap_or((line, "")); g.tell(&format!("{verb} {} {rest}", self.turn)); }
@@ -210,11 +243,11 @@ pub fn play_gpu(src: PathBuf, w: u32, h: u32, scale: i32, turn: u32, name: Strin
     if w == 0 || h == 0 || GPU_BAD.load(Ordering::SeqCst) || std::env::var("MONOLITH_LIVE_GPU").is_ok_and(|v| v == "0") { return None; }
     let sound = cfg.sound && cfg.volume > 0.0 && has_audio(&src);
     let (_back, _) = std::sync::mpsc::channel::<Vec<u8>>();
-    let live = |g: Arc<GpuPlayer>| Live { src: src.clone(), size: (w, h), turn, back: _back.clone(), cfg: cfg.clone(), pic: (w, h), held: None, paused: false, gpu: Some(g), shown: false, leave_out: false,
+    let live = |g: Arc<GpuPlayer>| Live { src: src.clone(), size: (w, h), turn, scale, back: _back.clone(), cfg: cfg.clone(), pic: (w, h), held: None, paused: false, gpu: Some(g), shown: false, leave_out: false,
         stop: Arc::new(std::sync::atomic::AtomicBool::new(false)), child: Arc::new(std::sync::Mutex::new(None)) };
-    // (shared by screens showing the same video the same way, as wide for its height: one
-    // picture made fits them all)
-    let key = format!("{}|{}|{}|{}|{}|{}|{}", src.display(), cfg.fps, cfg.quality, cfg.speed, cfg.fit, cfg.volume, (w as f64 / h as f64 * 100.0).round());
+    // (shared by the screens showing the same video the same way, whatever their shapes: each takes
+    // its own part of it)
+    let key = format!("{}|{}|{}|{}|{}|{}", src.display(), cfg.fps, cfg.quality, cfg.speed, cfg.fit, cfg.volume);
     let mut players = PLAYERS.lock().unwrap_or_else(|e| e.into_inner());
     players.retain(|p| p.upgrade().is_some_and(|p| !p.dead.load(Ordering::SeqCst)));
     if let Some(g) = players.iter().filter_map(|p| p.upgrade()).find(|p| p.key == key) {
@@ -233,7 +266,7 @@ pub fn play_gpu(src: PathBuf, w: u32, h: u32, scale: i32, turn: u32, name: Strin
     let input = child.stdin.take();
     let out = child.stdout.take();
     let g = Arc::new(GpuPlayer { key, input: std::sync::Mutex::new(input), child: std::sync::Mutex::new(Some(child)),
-        screens: std::sync::Mutex::new(std::collections::HashMap::from([(turn, (name.clone(), false))])), dead: std::sync::atomic::AtomicBool::new(false) });
+        screens: std::sync::Mutex::new(std::collections::HashMap::from([(turn, (name.clone(), false))])), dead: std::sync::atomic::AtomicBool::new(false), scene: None });
     players.push(Arc::downgrade(&g));
     drop(players);
     let weak = Arc::downgrade(&g);
@@ -260,6 +293,107 @@ pub fn play_gpu(src: PathBuf, w: u32, h: u32, scale: i32, turn: u32, name: Strin
         for (id, n) in lost { let _ = tx.send((n, id, Vec::new())); }
     }).ok()?;
     Some(live(g))
+}
+
+/// a picture that isn't all one colour (a page taken before it had loaded: all black)
+pub fn shows_something(p: &std::path::Path) -> bool {
+    let Some(pic) = aside(|| decode_for(&p.to_path_buf(), 160, 90)) else { return false };
+    let d = pic.data();
+    let first = [d[0] as i32, d[1] as i32, d[2] as i32];
+    let other = d.chunks_exact(4).filter(|c| (0..3).any(|k| (c[k] as i32 - first[k]).abs() > 24)).count();
+    other * 1000 > d.len() / 4 * 4
+}
+
+/// the folder a scene's player puts its temporary files in: the web one makes a new one at each start,
+/// some 4 MB, and leaves it. `None`: it couldn't be made (they go where they went)
+fn scene_temp(turn: u32) -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = std::env::temp_dir();
+    // (what a shell that isn't there any more left)
+    for e in std::fs::read_dir(&base).into_iter().flatten().flatten() {
+        let n = e.file_name();
+        let Some(pid) = n.to_str().and_then(scene_temp_pid) else { continue };
+        if pid != std::process::id() as i32 && unsafe { libc::kill(pid, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) { let _ = std::fs::remove_dir_all(e.path()); }
+    }
+    let d = base.join(format!("monolith-wpe-{}-{turn}", std::process::id()));
+    // (made here, only yours: never one that was already there)
+    std::fs::DirBuilder::new().mode(0o700).create(&d).ok().map(|_| d)
+}
+/// the shell that made such a folder
+fn scene_temp_pid(name: &str) -> Option<i32> {
+    let (pid, turn) = name.strip_prefix("monolith-wpe-")?.split_once('-')?;
+    turn.parse::<u32>().ok()?;
+    pid.parse::<i32>().ok().filter(|p| *p > 1)
+}
+
+/// a scene or a web page of Wallpaper Engine's on the screen `name`, played by linux-wallpaperengine
+/// in a surface of its own on the background layer, over its still in the shell's own wallpaper. None:
+/// that player isn't here (the still stays). Ended by itself: an empty picture of two bytes says so
+pub fn play_scene(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::channel::Sender<LiveFrame>, cfg: LiveCfg) -> Option<Live> {
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    if w == 0 || h == 0 { return None; }
+    let exe = crate::wengine::player()?;
+    let mut cmd = Command::new(&exe);
+    let (layers, pointer, _) = crate::wengine::player_knows(&exe);
+    cmd.args(crate::wengine::scene_args(&src, &name, &cfg, layers)?);
+    // (told where the pointer is: it took every click on the desktop, the right click's menu with them)
+    if pointer { cmd.arg("--pointer-stdin"); }
+    cmd.stdin(if pointer { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::null()).stderr(Stdio::null());
+    // (its still so far is the small preview it came with: the player takes a real one, as large as
+    // the screen, for the lock and login screens and the moment before it plays next time)
+    let still = PathBuf::from(still_of(&src.to_string_lossy()));
+    let shot = still.with_extension(format!("{turn}.part.jpg"));
+    // (or an older player took it: it drew scenes at their own size and stretched them, soft)
+    let older = std::fs::metadata(&still).and_then(|m| m.modified()).ok() < crate::wengine::player_date(&exe);
+    let small = older || pic_size(&still).is_none_or(|(sw, _)| sw < w * 3 / 4);
+    if small { if let Some(d) = still.parent() { let _ = std::fs::create_dir_all(d); } cmd.arg("--screenshot").arg(&shot); }
+    if let Some(d) = exe.parent() { cmd.current_dir(d); }
+    let temp = scene_temp(turn);
+    if let Some(t) = &temp { cmd.env("TMPDIR", t); }
+    // (a group of its own: a web page's helpers stop and end with it. It ends with the shell)
+    { use std::os::unix::process::CommandExt; cmd.process_group(0); }
+    #[cfg(target_os = "linux")]
+    unsafe { use std::os::unix::process::CommandExt; cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
+    let Ok(mut child) = cmd.spawn() else { if let Some(t) = &temp { let _ = std::fs::remove_dir(t); } return None };
+    // (held still, it reads nothing: what doesn't fit is left out, never waited for)
+    let input = child.stdin.take();
+    if let Some(i) = &input { use std::os::fd::AsRawFd; unsafe { let f = i.as_raw_fd(); let had = libc::fcntl(f, libc::F_GETFL); libc::fcntl(f, libc::F_SETFL, had | libc::O_NONBLOCK); } }
+    let pid = child.id() as i32;
+    let src2 = src.clone();
+    let g = Arc::new(GpuPlayer { key: String::new(), input: std::sync::Mutex::new(input), child: std::sync::Mutex::new(Some(child)),
+        screens: std::sync::Mutex::new(std::collections::HashMap::from([(turn, (name.clone(), false))])), dead: std::sync::atomic::AtomicBool::new(false), scene: Some(pid) });
+    let weak = Arc::downgrade(&g);
+    std::thread::Builder::new().name("livewall-scene".into()).spawn(move || {
+        // (its helpers take a moment longer to end than it does)
+        let tidy = move || { if let Some(t) = &temp { for ms in [700, 2500] { std::thread::sleep(std::time::Duration::from_millis(ms)); let _ = std::fs::remove_dir_all(t); } } };
+        let born = std::time::Instant::now();
+        let (mut said, mut kept) = (false, false);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let Some(g) = weak.upgrade() else { let _ = std::fs::remove_file(&shot); tidy(); return };
+            let ended = g.child.lock().ok().is_none_or(|mut c| c.as_mut().is_none_or(|c| !matches!(c.try_wait(), Ok(None))));
+            if ended {
+                g.dead.store(true, Ordering::SeqCst);
+                let _ = std::fs::remove_file(&shot);
+                let expected = g.screens.lock().ok().is_none_or(|m| m.get(&turn).is_none_or(|e| e.1));
+                if !expected { let _ = tx.send((name, turn, vec![2, 2])); }
+                drop(g);
+                tidy();
+                return;
+            }
+            if small && !kept && born.elapsed().as_millis() > 6000 {
+                kept = true;
+                if !shows_something(&shot) || std::fs::rename(&shot, &still).is_err() { let _ = std::fs::remove_file(&shot); }
+                else { crate::wallpick::remade(&src2); }
+            }
+            // (it says nothing when its first picture is up: a scene takes a second or two)
+            if !said && born.elapsed().as_millis() > 2500 { said = true; let _ = tx.send((name.clone(), turn, vec![1])); }
+        }
+    }).ok()?;
+    Some(Live { src, size: (w, h), turn, scale: 1, back: std::sync::mpsc::channel().0, cfg, pic: (w, h), held: None, paused: false, gpu: Some(g), shown: false, leave_out: false,
+        stop: Arc::new(std::sync::atomic::AtomicBool::new(false)), child: Arc::new(std::sync::Mutex::new(None)) })
 }
 
 impl Drop for Live {
@@ -512,7 +646,7 @@ pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::
             if shown > 0 || stop2.load(Ordering::SeqCst) { return; }
         }
     }).ok()?;
-    Some(Live { src, size, turn, back, cfg, pic: (w, h), held: None, paused: false, gpu: None, shown: true, leave_out: false, stop, child })
+    Some(Live { src, size, turn, scale: 1, back, cfg, pic: (w, h), held: None, paused: false, gpu: None, shown: true, leave_out: false, stop, child })
 }
 
 pub fn decode(path: &PathBuf) -> Option<Pixmap> {
@@ -830,6 +964,13 @@ pub fn render(path: &PathBuf, w: u32, h: u32) -> Option<Vec<u8>> {
     Some(v)
 }
 
+/// a picture whole (a very big one smaller), blue first as the screen's own (clipkeep.rs reads it)
+pub fn whole(path: &PathBuf) -> Option<Pixmap> {
+    let mut px = decode_for(path, 3840, 3840)?;
+    for p in px.data_mut().chunks_exact_mut(4) { p.swap(0, 2); }
+    Some(px)
+}
+
 /// a picture drawn small (`w` x `h`, cropped to fill): the blurred washes are these drawn big
 pub fn render_pixmap(src: &Pixmap, w: u32, h: u32) -> Option<Pixmap> {
     let mut out = Pixmap::new(w, h)?;
@@ -1125,6 +1266,26 @@ mod try_test {
 }
 
 #[cfg(test)]
+mod scene_temp_test {
+    use super::*;
+    /// a player's folder is known by its name, one a gone shell left is cleared, no other is touched
+    #[test]
+    fn only_what_a_gone_shell_left_is_cleared() {
+        assert_eq!(scene_temp_pid("monolith-wpe-4321-7"), Some(4321));
+        for n in ["monolith-wpe-", "monolith-wpe-4321", "monolith-wpe-1-7", "monolith-wpe--5-7", "monolith-wpe-4321-7x", "other-4321-7"] { assert_eq!(scene_temp_pid(n), None, "{n}"); }
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let old = std::env::temp_dir().join(format!("monolith-wpe-{}-1", gone.id()));
+        gone.wait().unwrap();
+        std::fs::create_dir_all(old.join("Dictionaries")).unwrap();
+        let mine = scene_temp(990_001).unwrap();
+        assert!(!old.exists() && mine.is_dir() && scene_temp(990_001).is_none());
+        let next = scene_temp(990_002).unwrap();
+        assert!(mine.is_dir());
+        for d in [mine, next] { std::fs::remove_dir(d).unwrap(); }
+    }
+}
+
+#[cfg(test)]
 mod live_test {
     /// grey stays grey, black and white land on black and white, a strong red is red; odd sizes
     /// stay inside the picture; and how long a 1440p picture takes is said (cargo test -- --nocapture)
@@ -1326,6 +1487,8 @@ pub fn each_write(p: &std::path::Path, field: Option<&str>, val: Option<serde_js
 /// a video's own pictures a second, read once (on a thread: None until then, and the picker's
 /// drawn again when it's known)
 pub fn own_fps(p: &std::path::Path) -> Option<f64> {
+    // (a scene is drawn as often as it's asked to be)
+    if is_scene(&p.to_string_lossy()) { return Some(144.0); }
     static KNOWN: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, f64>>> = std::sync::Mutex::new(None);
     static ASKED: std::sync::Mutex<Option<std::collections::HashSet<std::path::PathBuf>>> = std::sync::Mutex::new(None);
     if let Some(r) = KNOWN.lock().ok().and_then(|k| k.as_ref().and_then(|k| k.get(p).copied())) { return Some(r); }

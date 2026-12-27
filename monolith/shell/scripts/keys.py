@@ -44,6 +44,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import whole  # noqa: E402
 
 HOME = os.path.expanduser("~")
 CONF = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
@@ -56,7 +57,7 @@ HYPR = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")) or "--hyprland" in sy
 # Settings go into mango's own copy of it (~/.config/mango/monolith/keymap.kdl: made from niri's, or
 # Monolith's, the first time), and mango's keybinds.conf is made again from that
 MANGO = bool(os.environ.get("MANGO_INSTANCE_SIGNATURE")) and not HYPR
-MANGO_DIR = os.path.join(CONF, "mango")
+MANGO_DIR = os.path.join(os.path.expanduser("~"), ".config", "mango")     # (all mango reads)
 MANGO_MAP = os.path.join(MANGO_DIR, "monolith", "keymap.kdl")
 # (the ones that came with this script first, installed or in the repo: the home folder's can be an older
 # version's, on NixOS or run from a clone, and don't fit together with it)
@@ -77,7 +78,7 @@ def own_keymap(path):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 # (monolith by its full path, as the installer has it: see shipped_keymap)
                 text = open(src, encoding="utf-8").read().replace('spawn "monolith"', 'spawn "%s"' % MONOLITH)
-                open(path, "w", encoding="utf-8").write(text)
+                whole.write(path, text)
                 break
     return path
 
@@ -450,7 +451,7 @@ MENU = {"launcher": "Open the launcher", "system": "Control center", "settings":
 MONO = ["msg toggle launcher", "msg toggle system", "msg toggle settings", "msg toggle network", "msg toggle sidebar", "msg toggle volume",
         "msg toggle music", "msg toggle calendar", "msg toggle notifications", "msg toggle clipboard", "msg toggle emoji",
         "msg toggle wallpaper", "msg toggle switcher", "msg toggle cheatsheet", "msg toggle wellbeing", "msg toggle power",
-        "msg toggle autohide", "whiteboard", "whiteboard over", "keyboard", "overlay", "overlay keys", "overlay keys reset", "phone", "lock", "screenshot", "screenshot --edit", "screenshot --full", "screenshot --full --edit",
+        "msg toggle autohide", "clip", "clip 15", "clip 30", "clip 60", "clip mark", "clip record", "clips", "whiteboard", "whiteboard over", "keyboard", "overlay", "overlay keys", "overlay keys reset", "phone", "lock", "screenshot", "screenshot --edit", "screenshot --full", "screenshot --full --edit",
         "zoom in", "zoom out", "zoom toggle", "brightness up", "brightness down", "desk maximize", "desk show", "appimages", "restart"]
 ACTIONS = {"close-window": "Close the window", "center-column": "Centre the window", "switch-preset-column-width": "Next width", "fullscreen-window": "Fullscreen", "maximize-column": "Maximise",
            "toggle-window-floating": "Float or tile the window", "toggle-overview": "Overview", "quit": "Log out",
@@ -476,6 +477,14 @@ def describe_cmd(cmd):
         # (Alt+Tab where the desktop has no switcher of its own: Umbriel, sway)
         if sub.split()[:2] == ["msg", "alttab"]:
             return "Switch windows" + (" (backwards)" if sub.split()[2:] == ["back"] else "")
+        if first == "clip":
+            w = (sub.split() + [""])[1]
+            if w in ("mark", "record"):
+                return "Mark this moment" if w == "mark" else "Record until pressed again"
+            n = "".join(c for c in (sub.split() + [""])[1] if c.isdigit())
+            return "Save a clip" if not n else "Save the last minute" if n == "60" else "Save the last %s seconds" % n
+        if first == "clips":
+            return "Your clips' window"
         if first == "whiteboard":
             return "Whiteboard" + (" over your apps" if "over" in sub.split() else "")
         if first == "overlay":
@@ -593,7 +602,8 @@ def describe_hypr(dispatch):
 
 
 # ── niri ──
-NIRI_BIND = re.compile(r"^(\s*)([A-Za-z0-9_+]+)((?:\s+[a-z-]+=(?:\"[^\"]*\"|\S+))*)\s*\{\s*(.*?);?\s*\}\s*$")
+# (a comment may stand after it)
+NIRI_BIND = re.compile(r"^(\s*)([A-Za-z0-9_+]+)((?:\s+[a-z-]+=(?:\"[^\"]*\"|\S+))*)\s*\{\s*((?:\"(?:[^\"\\]|\\.)*\"|[^\"])*?);?\s*\}\s*(?://.*)?$")
 SECTION = re.compile(r"^\s*//\s*──\s*(.+?)\s*─*\s*$")
 
 
@@ -684,33 +694,33 @@ def niri_edit(fn, want=None):
             shutil.copyfile(NIRI_KEYS, NIRI_KEYS + ".before-settings")
         except OSError:
             pass
-    open(NIRI_KEYS, "w", encoding="utf-8").write("\n".join(res))
+    whole.write(NIRI_KEYS, "\n".join(res))
     works = in_force(NIRI_KEYS) if want else None
     if works is not None and (tuple(parse_key(want)[0]), parse_key(want)[1].lower()) not in works:
-        open(NIRI_KEYS, "w", encoding="utf-8").write(old)
+        whole.write(NIRI_KEYS, old)
         pk = parse_key(want)
         out({"ok": False, "error": ("%s can't have a shortcut on the scroll wheel" % DESKTOP) if "Wheel" in pk[1]
              else "%s can't do that with %s, so nothing changed" % (DESKTOP, label(*pk))})
     if SWAY:
         err = sway_make()
         if err:
-            open(NIRI_KEYS, "w", encoding="utf-8").write(old)
+            whole.write(NIRI_KEYS, old)
             sway_make()
             out({"ok": False, "error": err + ", so nothing changed"})
         out({"ok": True})
     if MANGO:
         if not mango_keys():
-            open(NIRI_KEYS, "w", encoding="utf-8").write(old)
+            whole.write(NIRI_KEYS, old)
             out({"ok": False, "error": "mango's keys couldn't be made from that, so nothing changed"})
         out({"ok": True})
     if TOMLWM:
         err = drift_keys()
         if err:
-            open(NIRI_KEYS, "w", encoding="utf-8").write(old)
+            whole.write(NIRI_KEYS, old)
             out({"ok": False, "error": TOMLWM[0] + " didn't accept that, so nothing changed (" + err + ")"})
         out({"ok": True})
     if not ROCK and not niri_valid():
-        open(NIRI_KEYS, "w", encoding="utf-8").write(old)
+        whole.write(NIRI_KEYS, old)
         out({"ok": False, "error": "niri didn't accept that, so nothing changed"})
     out({"ok": True})
 
@@ -875,7 +885,7 @@ def load_over():
 
 def save_over(o):
     os.makedirs(os.path.dirname(OVERRIDES), exist_ok=True)
-    json.dump(o, open(OVERRIDES, "w", encoding="utf-8"), indent=1)
+    whole.write(OVERRIDES, json.dumps(o, indent=1))
 
 
 def apply_ops(text, lua, ops):
@@ -966,15 +976,14 @@ def hypr_change(ops):
 def hypr_write(path, new_text, o):
     """The keybinds file and what's kept of your changes, written; undone if Hyprland reports a new error."""
     old_text, old_o, before = open(path, encoding="utf-8").read(), load_over(), hypr_errors()
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(new_text if new_text.endswith("\n") else new_text + "\n")
+    whole.write(path, new_text if new_text.endswith("\n") else new_text + "\n")
     save_over(o)
     if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         subprocess.run(["hyprctl", "reload"], capture_output=True)
         time.sleep(1.0)
         after = hypr_errors()
         if after and after != before:
-            open(path, "w", encoding="utf-8").write(old_text)
+            whole.write(path, old_text)
             save_over(old_o)
             subprocess.run(["hyprctl", "reload"], capture_output=True)
             out({"ok": False, "error": "Hyprland didn't accept that, so nothing changed: " + after.splitlines()[0]})
@@ -1483,10 +1492,10 @@ def old_apply():
         res = put_in_binds(lines, OLD_HEAD, [o["line"] for o in some])
         if isinstance(res, str):
             return res
-        open(NIRI_KEYS, "w", encoding="utf-8").write("\n".join(res))
+        whole.write(NIRI_KEYS, "\n".join(res))
         err = keys_ok()
         if err:
-            open(NIRI_KEYS, "w", encoding="utf-8").write(before)
+            whole.write(NIRI_KEYS, before)
         return err
     err = write(todo)
     if err and not MANGO and not TOMLWM and not ROCK:
@@ -1555,10 +1564,10 @@ def reset():
         text = "\n".join(lines)
     undo = NIRI_KEYS + RESET_UNDO_SUFFIX
     shutil.copyfile(NIRI_KEYS, undo)
-    open(NIRI_KEYS, "w", encoding="utf-8").write(text)
+    whole.write(NIRI_KEYS, text)
     err = keys_ok()
     if err:
-        open(NIRI_KEYS, "w", encoding="utf-8").write(before)
+        whole.write(NIRI_KEYS, before)
         os.remove(undo)
         out({"ok": False, "error": err + ", so nothing changed"})
     # (the old shortcuts' Undo meant the keymap before them: gone with the reset)
@@ -1578,7 +1587,7 @@ def old_undo(suffix=OLD_UNDO_SUFFIX):
     shutil.copyfile(undo, NIRI_KEYS)
     err = keys_ok()
     if err:
-        open(NIRI_KEYS, "w", encoding="utf-8").write(now)
+        whole.write(NIRI_KEYS, now)
         out({"ok": False, "error": err + ", so nothing changed"})
     os.remove(undo)
     out({"ok": True})

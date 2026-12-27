@@ -54,7 +54,7 @@ pub const EFFECTS: &[(&str, &str)] = &[("ripples", "Ripples"), ("frost", "Frost"
 /// a style's own effect (its look's fx) as one of those
 pub fn style_effect(fx: &str) -> &'static str {
     match fx { "liquid" => "ripples", "fjord" => "frost", "doodle" => "pencil", "terminal" => "phosphor", "paper" => "fold", "concrete" => "dust",
-        "industrial" => "shutter", "luxe" => "sheen", "fluid" => "flow", "christmas" => "snow", "aero" => "ripples", _ => "glitch" }
+        "industrial" => "shutter", "luxe" => "sheen", "fluid" => "flow", "christmas" => "snow", "aero" => "ripples", "manga" => "pencil", _ => "glitch" }
 }
 
 /// the setting, with the shell's defaults

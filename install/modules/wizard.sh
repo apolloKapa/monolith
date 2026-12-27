@@ -18,6 +18,7 @@ INSTALL_LANG="${INSTALL_LANG:-}"
 LANG_PICKED=false
 # (a backend whose root can't take a password from a page (OpenBSD's doas) set it true already)
 WIZ_PW_PLAIN=${WIZ_PW_PLAIN:-false}
+WIZ_CHOSE=false           # (choices made here: the plain menu goes on with them)
 WIZ_MODE=install          # install, update or reinstall (what the last page's button says)
 WIZ_STEPS="lang:Language"$'\x1d'"welcome:Welcome"$'\x1d'"desktop:Desktop"$'\x1d'"extras:Extras"$'\x1d'"packages:Packages"$'\x1d'"review:Review"$'\x1d'"install:Install"$'\x1d'"done:Done"
 
@@ -55,6 +56,11 @@ wizard_start() {
     [ "$WIZ_ON" = true ] && return 0
     [ -z "${MONOLITH_CLASSIC_UI:-}" ] || return 1
     tui_ok || return 1
+    # (too small for its pages, a phone's terminal: they said only "Make the terminal window bigger", and
+    # Ctrl+C didn't leave)
+    local rows cols
+    read -r rows cols < <(stty size 2>/dev/null < /dev/tty)
+    if [ "${cols:-0}" -gt 0 ] && { [ "$cols" -lt 44 ] || [ "${rows:-0}" -lt 12 ]; }; then return 1; fi
     command -v python3 >/dev/null 2>&1 && command -v mkfifo >/dev/null 2>&1 || return 1
     local py="$INSTALL_DIR/tui.py"
     [ -f "$py" ] || return 1
@@ -143,6 +149,8 @@ wiz_leave() {
     row btn stay "Stay" "" primary "Back to where you were."
     row btn leave "Leave" "" plain "Close the installer."
     form leave "${1:-welcome}" "Leave the installer?" || return 0
+    # (Ctrl+C here too: leave)
+    [ "$UI_PICK" = quit ] && return 0
     [ "$UI_PICK" = pick ] && [ "$UI_ARG" = leave ]
 }
 
@@ -196,8 +204,8 @@ wiz_welcome() {
             quit) return 3 ;;
             pick) case "$UI_ARG" in
                     start) WIZ_MODE=install; update_plan off; return 0 ;;
-                    setup) WIZ_MODE=update; update_plan off; return 0 ;;
-                    reinstall) WIZ_MODE=reinstall; update_plan off; IS_REINSTALL=true; return 0 ;;
+                    setup) WIZ_MODE=update; WIZ_CHOSE=true; update_plan off; return 0 ;;
+                    reinstall) WIZ_MODE=reinstall; WIZ_CHOSE=true; update_plan off; setup_fresh; IS_REINSTALL=true; return 0 ;;
                     update) WIZ_MODE=update; update_plan on; WIZ_PKG_KEY=""; return 4 ;;
                     exit) return 3 ;;
                 esac ;;

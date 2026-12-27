@@ -519,6 +519,14 @@ impl X11Surface {
         false
     }
 
+    /// (Bedrock) says itself that it wants a title (`_MOTIF_WM_HINTS`: all decorations, or that one).
+    /// None: says nothing about it
+    pub fn asks_title(&self) -> Option<bool> {
+        let state = self.state.lock().unwrap();
+        ((state.motif_hints[MWM_HINTS_FLAGS_FIELD] & MWM_HINTS_DECORATIONS) != 0)
+            .then(|| state.motif_hints[MWM_HINTS_DECORATIONS_FIELD] & (1 | 8) != 0)
+    }
+
     /// Sets the window as maximized or not.
     ///
     /// Allows the client to reflect this state in their UI.
@@ -565,6 +573,29 @@ impl X11Surface {
             self.change_net_state(&[], &[self.atoms._NET_WM_STATE_HIDDEN])?;
         }
         Ok(())
+    }
+
+    /// (Bedrock) Minimised or not, said the way X11 apps ask for it and look for it (`WM_STATE`). Said again
+    /// when it's that already: an app that asked waits for the answer
+    pub fn set_minimized(&self, minimized: bool) -> Result<(), ConnectionError> {
+        self.set_suspended(minimized)?;
+        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+        let property = [if minimized { 3u32 } else { 1 }, 0];
+        conn.change_property32(PropMode::REPLACE, self.window, self.atoms.WM_STATE, self.atoms.WM_STATE, &property)?;
+        conn.flush()
+    }
+
+    /// (Bedrock) its states, to see if one changed
+    pub(super) fn net_states(&self) -> std::collections::HashSet<Atom> {
+        self.state.lock().unwrap().net_state.iter().copied().collect()
+    }
+
+    /// (Bedrock) Its states said again, as they are: the answer to a request that changed nothing
+    pub(super) fn say_states(&self) -> Result<(), ConnectionError> {
+        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+        let props = Vec::from_iter(self.state.lock().unwrap().net_state.iter().copied());
+        conn.change_property32(PropMode::REPLACE, self.window, self.atoms._NET_WM_STATE, AtomEnum::ATOM, &props)?;
+        conn.flush()
     }
 
     /// Sets the window as activated or not.
@@ -703,7 +734,10 @@ impl X11Surface {
             self.atoms._NET_WM_STATE_MAXIMIZED_VERT,
             self.atoms._NET_WM_STATE_ABOVE,
         ] {
-            if set.contains(&a) {
+            if !set.contains(&a) {
+                // (hidden, changed and shown again: no longer so)
+                state.net_state.remove(&a);
+            } else {
                 state.net_state.insert(a);
             }
         }

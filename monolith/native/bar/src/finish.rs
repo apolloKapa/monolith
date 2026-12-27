@@ -120,10 +120,20 @@ pub fn noise_free() {
 fn noise_map(kind: u8, w: u32, h: u32) -> std::rc::Rc<(u32, u32, Vec<f32>)> {
     if let Some(m) = NOISE.with(|n| n.borrow().get(&kind).cloned()) { if m.0 >= w && m.1 >= h { return m; } }
     // (a little bigger than asked: a menu growing doesn't make it again each step)
-    let (w, h) = ((w + 128).max(1200), (h + 128).max(800));
+    // (never smaller either way than the one there is: a wide bar and a tall window asked in turn,
+    // each too big for the other's, and it was made again at every draw of either, 200 ms each)
+    let was = NOISE.with(|n| n.borrow().get(&kind).map_or((0, 0), |m| (m.0, m.1)));
+    let (w, h) = ((w + 128).max(1200).max(was.0), (h + 128).max(800).max(was.1));
     let (hw, hh) = (w.div_ceil(2) + 1, h.div_ceil(2) + 1);
     let mut half = vec![0.0f32; (hw * hh) as usize];
-    for j in 0..hh { for i in 0..hw { half[(j * hw + i) as usize] = one(kind, noise(kind, i as f32 * 2.0, j as f32 * 2.0)); } }
+    // (a quarter of it on a thread each: the shell waits for it, a wide screen's bar 0.2 s)
+    let part = hh.div_ceil(4).max(1);
+    std::thread::scope(|t| for (n, rows) in half.chunks_mut((part * hw) as usize).enumerate() {
+        t.spawn(move || for (k, v) in rows.iter_mut().enumerate() {
+            let (i, j) = (k as u32 % hw, n as u32 * part + k as u32 / hw);
+            *v = one(kind, noise(kind, i as f32 * 2.0, j as f32 * 2.0));
+        });
+    });
     let mut out = vec![0.0f32; (w * h) as usize];
     for y in 0..h {
         let (fy, j) = ((y % 2) as f32 * 0.5, (y / 2).min(hh - 2));
@@ -162,6 +172,7 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     let lk = crate::draw::look();
     if lk.chamfer { cyber(pm, x, y, w, h, s, accent); }
     if lk.festive { knit(pm, x, y, w, h, s); festive(pm, x, y, w, h, s); }
+    if lk.manga { crate::manga::page(pm, x, y, w, h, s, accent); }
     if lk.aero { crate::aero::gloss(pm, x, y, w, h, crate::draw::corner_now(r, w, h), s, 0.7, accent); }
     // (Aqua Aero's sea in the glass, over its gloss and under what's on it; a menu that lays it on
     // by itself (Settings, scan_later) gets it from there)
@@ -386,6 +397,7 @@ fn lava_colours(l: &serde_json::Value, accent: Color) -> Vec<[f32; 3]> {
 /// quarter of the size and stretched, laid only over the panel (not past its rounded edge)
 pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t: f32) {
     let _part = crate::prof::Part::new(&crate::prof::BACK_NS);
+    if glow_kept(pm, [x, y, w, h], accent, None) { return; }
     if !lava_on() || w < 8.0 || h < 8.0 { return; }
     let t = if crate::draw::animations_on() { t } else { 0.0 };
     // (a menu out of the Frame's frame: fading out towards it, where the frame has none)
@@ -673,6 +685,7 @@ pub fn waves_on() -> bool { crate::draw::look().blobs && crate::settings::curren
 #[allow(clippy::too_many_arguments)]
 pub fn waves(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t: f32, k: f32) {
     let _part = crate::prof::Part::new(&crate::prof::BACK_NS);
+    if glow_kept(pm, [x, y, w, h], accent, Some((k, t != 0.0))) { return; }
     if !waves_on() || w < 200.0 || h < 120.0 { return; }
     // (a menu out of the Frame's frame: fading out towards it, where the frame has none)
     // (animations off: they stand still, whatever else is drawn again)
@@ -758,7 +771,10 @@ static BACKDROPS: std::sync::Mutex<Option<HashMap<String, Kept>>> = std::sync::M
 static GLASS_GEN: AtomicU64 = AtomicU64::new(0);
 pub fn glass_gen() -> u64 { GLASS_GEN.load(AtOrd::Relaxed) }
 
-struct Ctx { bd: Arc<Backdrop>, ox: f32, oy: f32, s: f32, canvas: std::cell::Cell<Option<(u32, u32)>> }
+struct Ctx { bd: Arc<Backdrop>, ox: f32, oy: f32, s: f32, canvas: std::cell::Cell<Option<(u32, u32)>>, real: Option<Real> }
+/// a surface whose glass Bedrock draws (realglass.rs): the surface, where its own corner is on
+/// the screen, and the panes laid on it in this painting
+struct Real { surface: wayland_client::protocol::wl_surface::WlSurface, o0: (f32, f32), panes: RefCell<Vec<crate::realglass::Pane>> }
 type FinalKey = (usize, i32, i32, usize, u32, u8);
 thread_local! {
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
@@ -771,13 +787,15 @@ thread_local! {
 
 /// when a menu of glass was last moved (ms since the shell started; 0 never)
 static MOVED_AT: AtomicU64 = AtomicU64::new(0);
-pub fn glass_moved_now() { MOVED_AT.store((crate::draw::clock_s() * 1000.0) as u64 + 1, AtOrd::Relaxed); }
+pub fn glass_moved_now() { MOVED_AT.store((crate::draw::clock() * 1000.0) as u64 + 1, AtOrd::Relaxed); }
 /// a menu of glass is being moved about: what's behind it changes every frame (no fading between)
-pub fn glass_moving() -> bool { let t = MOVED_AT.load(AtOrd::Relaxed); t != 0 && ((crate::draw::clock_s() * 1000.0) as u64).saturating_sub(t) < 250 }
+pub fn glass_moving() -> bool { let t = MOVED_AT.load(AtOrd::Relaxed); t != 0 && ((crate::draw::clock() * 1000.0) as u64).saturating_sub(t) < 250 }
 
 /// a wallpaper's copy is ready: Liquid glass's panes are glass edge to edge (nothing shows through
 /// them for the compositor to blur)
-pub fn glass_ready() -> bool { BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.values().any(|e| e.bd.is_some())) }
+pub fn glass_ready() -> bool { real() || glass_copy_ready() }
+/// a wallpaper's copy is there to bend (a picture made on the side: share_preview)
+pub fn glass_copy_ready() -> bool { BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.values().any(|e| e.bd.is_some())) }
 
 /// panes bend the wallpaper now (a glass_ctx is held, its wallpaper ready)
 pub fn glass_live() -> bool { CTX.with(|c| c.borrow().is_some()) }
@@ -793,6 +811,8 @@ pub fn glass_canvas_back(was: Option<(u32, u32)>) { CTX.with(|c| if let Some(c) 
 /// what the glass drawn now depends on besides the pane itself (for what keeps a drawing: "" none)
 pub fn glass_stamp() -> String {
     let probe = PROBE.with(|p| p.borrow().as_ref().map_or(0, |p| p.1));
+    // (Bedrock's glass: the same picture wherever the surface is)
+    if CTX.with(|c| c.borrow().as_ref().is_some_and(|c| c.real.is_some())) { return format!("real{}", glass_gen()); }
     CTX.with(|c| c.borrow().as_ref().map_or(String::new(), |c| if probe == 0 { format!("g{} {} {}", glass_gen(), c.ox, c.oy) } else { format!("g{} {} {} probe{probe}", glass_gen(), c.ox, c.oy) }))
 }
 /// what's drawn from here on is shown that far (logical px) from where it's drawn: a menu drawn at
@@ -1150,7 +1170,17 @@ impl Recipe {
 
 /// while it's held, panes drawn bend the wallpaper behind them (see glass_ctx)
 pub struct GlassCtx;
-impl Drop for GlassCtx { fn drop(&mut self) { CTX.with(|c| *c.borrow_mut() = None); } }
+impl Drop for GlassCtx {
+    fn drop(&mut self) {
+        let was = CTX.with(|c| c.borrow_mut().take());
+        // (Bedrock's glass: the panes this painting laid, told now. A painting that laid none was
+        // given up before it drew (a frame waited for): what Bedrock has stays)
+        if let Some(Ctx { real: Some(r), .. }) = was {
+            let panes = r.panes.into_inner();
+            if !panes.is_empty() { crate::realglass::painted(&r.surface, panes); }
+        }
+    }
+}
 
 /// What the glass is made of, as the settings and the words drawn on it want it (Apple's "regular"
 /// Liquid Glass keeps what's on it legible by blurring and shifting the luminosity of what's
@@ -1387,8 +1417,168 @@ pub fn glass_ctx(name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32
     let Some(bd) = shelf.get(name).and_then(|e| e.bd.clone()) else { return GlassCtx };
     // (a carried menu's recipe being worked out: one plain colour behind it, see carry_probe)
     let bd = PROBE.with(|p| p.borrow().as_ref().map(|p| p.0.clone())).unwrap_or(bd);
-    CTX.with(|c| *c.borrow_mut() = Some(Ctx { bd, ox: origin.0 as f32, oy: origin.1 as f32, s: scale.max(0.5), canvas: std::cell::Cell::new(None) }));
+    CTX.with(|c| *c.borrow_mut() = Some(Ctx { bd, ox: origin.0 as f32, oy: origin.1 as f32, s: scale.max(0.5), canvas: std::cell::Cell::new(None), real: None }));
     GlassCtx
+}
+
+// ── Glass that shows what's really behind it (Bedrock, realglass.rs) ──
+//
+// A pane is `its tint and its rim's light + what the glass lets through × what's behind`. With a
+// copy of the wallpaper for what's behind, the shell works that out itself. On Bedrock it paints
+// only the first part, see-through by exactly what the glass lets through, and Bedrock draws what's
+// really behind (the windows, the widgets, a video playing) under it, frosted and bent the same way.
+
+static REAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Bedrock draws what's behind the glass from now on (it offers its protocol)
+pub fn real_set(on: bool) {
+    if REAL.swap(on, AtOrd::Relaxed) != on { GLASS_GEN.fetch_add(1, AtOrd::Relaxed); }
+}
+pub fn real() -> bool { REAL.load(AtOrd::Relaxed) }
+
+/// glass for a surface over the windows (a bar, a menu, the dock): `on` when it's glass now. On
+/// Bedrock its panes are painted see-through and told to Bedrock when the returned value is let
+/// go (or that it has none, when it isn't glass now); anywhere else, glass_ctx as ever
+#[allow(clippy::too_many_arguments)]
+pub fn glass_ctx_on(surface: &wayland_client::protocol::wl_surface::WlSurface, on: bool, name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32), origin: (i32, i32), scale: f32) -> GlassCtx {
+    if !real() { return if on { glass_ctx(name, path, screen, origin, scale) } else { GlassCtx }; }
+    if !on { crate::realglass::none(surface); return GlassCtx; }
+    thread_local! { static NOTHING: Arc<Backdrop> = Arc::new(Backdrop { w: 4, h: 4, px: vec![0; 4 * 4 * 3] }); }
+    let bd = NOTHING.with(|b| b.clone());
+    let (ox, oy) = (origin.0 as f32, origin.1 as f32);
+    CTX.with(|c| *c.borrow_mut() = Some(Ctx { bd, ox, oy, s: scale.max(0.5), canvas: std::cell::Cell::new(None), real: Some(Real { surface: surface.clone(), o0: (ox, oy), panes: RefCell::new(Vec::new()) }) }));
+    GlassCtx
+}
+
+/// how Bedrock is to show what's behind the glass: Glass frost, and the glass's material as
+/// `adapt` makes the wallpaper's copy (a touch more vivid, tinted, kept readable when Tinted)
+pub fn real_look() -> [f32; 8] {
+    let dark = crate::settings::current()["theme"]["mode"].as_str() != Some("light");
+    let m = Material::now(dark, frost_px());
+    let mix = m.tint as f32 / 100.0;
+    if m.clear {
+        let t = if dark { [16.0 / 255.0, 16.0 / 255.0, 20.0 / 255.0] } else { [1.0, 1.0, 1.0] };
+        return [m.blur as f32, 1.15, t[0], t[1], t[2], mix, if dark { 1.0 } else { 0.0 }, 0.0];
+    }
+    let t = if dark { [16.0 / 255.0, 16.0 / 255.0, 20.0 / 255.0] } else { [252.0 / 255.0, 250.0 / 255.0, 250.0 / 255.0] };
+    let lim = limit(dark, m.text_y as f32 / 1000.0, m.ratio as f32 / 10.0 * 1.03);
+    [m.blur as f32, 1.15, t[0], t[1], t[2], mix, if dark { 1.0 } else { 0.0 }, lim]
+}
+
+/// the panes laid so far in this painting (for what's drawn after them and then partly taken
+/// back: draw::Outside)
+pub fn real_mark() -> Option<usize> { CTX.with(|c| c.borrow().as_ref().and_then(|c| c.real.as_ref().map(|r| r.panes.borrow().len()))) }
+/// the panes laid since `mark` were painted on a picture of their own with its corner taken for
+/// (`from`) on the surface, and that picture is laid on grown `grow` at `to`, as faint as `a` (a
+/// notification on its way in): its glass goes where it is, and is as much there
+pub fn real_laid(mark: Option<usize>, from: (f32, f32), grow: (f32, f32), to: (f32, f32), a: f32) {
+    let Some(mark) = mark else { return };
+    CTX.with(|c| {
+        let c = c.borrow();
+        let Some(r) = c.as_ref().and_then(|c| c.real.as_ref()) else { return };
+        for p in r.panes.borrow_mut().iter_mut().skip(mark) { *p = laid(*p, from, grow, to, a); }
+    });
+}
+fn laid(p: crate::realglass::Pane, from: (f32, f32), grow: (f32, f32), to: (f32, f32), a: f32) -> crate::realglass::Pane {
+    let m = grow.0.min(grow.1);
+    let rows = if p.rows.1 > p.rows.0 { ((p.rows.0 - from.1) * grow.1 + to.1, (p.rows.1 - from.1) * grow.1 + to.1) } else { p.rows };
+    crate::realglass::Pane { x: (p.x - from.0) * grow.0 + to.0, y: (p.y - from.1) * grow.1 + to.1, w: p.w * grow.0, h: p.h * grow.1, r: p.r * m, k: p.k * a.clamp(0.0, 1.0), rows, corner: (p.corner.0 * m, p.corner.1), ..p }
+}
+/// the panes laid since `mark` show only in the canvas's rows `y0` to `y1` (a card half scrolled
+/// out of its list: its glass ends where the list does)
+pub fn real_rows(mark: usize, y0: usize, y1: usize) {
+    CTX.with(|c| {
+        let c = c.borrow();
+        let Some(c) = c.as_ref() else { return };
+        let Some(r) = &c.real else { return };
+        let at = |v: usize| (c.oy - r.o0.1) + v as f32 / c.s;
+        let (a, b) = (at(y0), at(y1));
+        for p in r.panes.borrow_mut().iter_mut().skip(mark) {
+            let (pa, pb) = if p.rows.1 > p.rows.0 { p.rows } else { (p.y, p.y + p.h) };
+            let (na, nb) = (pa.max(a), pb.min(b));
+            // (none of it left: a pane with no rows, never one with all of them)
+            p.rows = if nb > na { (na, nb) } else { (p.y - 2.0, p.y - 1.0) };
+        }
+    });
+}
+
+thread_local! { static KEPT_PANES: RefCell<HashMap<String, Vec<crate::realglass::Pane>>> = RefCell::new(HashMap::new()); }
+/// A picture of the whole canvas as painted so far is kept (a menu's background, made once for a
+/// look and copied after): the panes laid so far are kept with it, under `kind` and the picture's
+/// own key. Laid again later instead of painted, its panes are told again (real_kept): without
+/// them a menu's own pane was gone from what Bedrock was told the second time it was drawn
+pub fn real_keep(kind: &str, key: &str) {
+    let Some(panes) = CTX.with(|c| c.borrow().as_ref().and_then(|c| c.real.as_ref().map(|r| r.panes.borrow().clone()))) else { return };
+    KEPT_PANES.with(|k| {
+        let mut k = k.borrow_mut();
+        k.retain(|name, _| !name.starts_with(kind) || name.as_bytes().get(kind.len()) != Some(&b' '));
+        if k.len() > 32 { k.clear(); }
+        k.insert(format!("{kind} {key}"), panes);
+    });
+}
+pub fn real_kept(kind: &str, key: &str) {
+    CTX.with(|c| {
+        let c = c.borrow();
+        let Some(r) = c.as_ref().and_then(|c| c.real.as_ref()) else { return };
+        KEPT_PANES.with(|k| if let Some(v) = k.borrow().get(&format!("{kind} {key}")) { r.panes.borrow_mut().extend(v.iter().copied()); });
+    });
+}
+
+/// the pane as Bedrock's glass has it: its tint and its rim's light, see-through by what the
+/// glass lets through (`lay` with nothing behind, and the alpha said)
+#[allow(clippy::too_many_arguments)]
+fn lay_real(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, op: f32, tint: ([i32; 3], i32)) {
+    let opq = (op.clamp(0.0, 1.0) * 256.0) as i32;
+    let whole = opq >= 255;
+    let (tc, ta) = tint;
+    // (the flat middle: the tint alone)
+    let fb = sh.add_flat as i32;
+    let flat: [i32; 3] = std::array::from_fn(|c| (fb + (((tc[c] - fb) * ta) >> 8)).clamp(0, 255));
+    let flat_a = (255 * ta) >> 8;
+    for yy in 0..sh.h as i32 {
+        let y = y0 + yy;
+        if y < 0 || y >= ch { continue; }
+        let row = sh.rows[yy as usize];
+        if row.xe <= row.xs { continue; }
+        let line = (y * cw) as usize * 4;
+        if row.xb > row.xa {
+            let (xa, xb) = ((x0 + row.xa as i32).max(0), (x0 + row.xb as i32).min(cw));
+            if xb > xa {
+                let dst = &mut data[line + xa as usize * 4..line + xb as usize * 4];
+                if whole {
+                    let px = [flat[0] as u8, flat[1] as u8, flat[2] as u8, flat_a as u8];
+                    for d in dst.chunks_exact_mut(4) { d.copy_from_slice(&px); }
+                } else {
+                    let k = 256 - opq;
+                    for d in dst.chunks_exact_mut(4) {
+                        for c in 0..3 { d[c] = ((flat[c] * opq + d[c] as i32 * k) >> 8) as u8; }
+                        d[3] = ((flat_a * opq + d[3] as i32 * k) >> 8) as u8;
+                    }
+                }
+            }
+        }
+        let mut bi = row.at as usize;
+        for (a, b) in [(row.xs, row.xa), (row.xb, row.xe)] {
+            for xx in a..b {
+                let bv = sh.bev[bi];
+                bi += 1;
+                let x = x0 + xx as i32;
+                if x < 0 || x >= cw { continue; }
+                let (add, fr) = (bv.add as i32, bv.fres as i32);
+                let a = if whole { bv.cover as i32 } else { (bv.cover as i32 * opq) >> 8 };
+                if a <= 0 { continue; }
+                // (what the glass lets through there: less where its edge mirrors, and under its tint)
+                let through = ((256 - fr) * (256 - ta)) >> 8;
+                let al = 255 - ((255 * through) >> 8);
+                let d = &mut data[line + x as usize * 4..line + x as usize * 4 + 4];
+                for c in 0..3 {
+                    let v = add + (((255 - add) * fr) >> 8);
+                    let v = (v + (((tc[c] - v) * ta) >> 8)).clamp(0, 255);
+                    d[c] = if a >= 255 { v as u8 } else { ((v * a + d[c] as i32 * (255 - a)) / 255) as u8 };
+                }
+                d[3] = if a >= 255 { al as u8 } else { ((al * a + d[3] as i32 * (255 - a)) / 255) as u8 };
+            }
+        }
+    }
 }
 
 /// The glass's copy of a screen's wallpaper made from the wallpaper as it was just read for the
@@ -1720,6 +1910,21 @@ pub fn glass_eared(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, o
     let opk = (op.clamp(0.0, 1.0) * 255.0).round() as u8;
     if opk == 0 { return done; }
     let op = opk as f32 / 255.0;
+    // (Bedrock's glass: painted see-through, and Bedrock told where it is)
+    let real = CTX.with(|c| {
+        let c = c.borrow();
+        let Some(re) = c.as_ref().and_then(|c| c.real.as_ref()) else { return false };
+        let ew = ears.map_or(0.0, |k| k.e);
+        let (e, n) = crate::draw::smooth_corner(r, bw.min(hi as f32) / 2.0, crate::draw::look().smooth);
+        re.panes.borrow_mut().push(crate::realglass::Pane {
+            x: (ox - re.o0.0) + (x0 as f32 + ew) / s, y: (oy - re.o0.1) + y0 as f32 / s, w: bw / s, h: hi as f32 / s,
+            r: r / s, k: op, rows: (0.0, 0.0), flat: false,
+            corner: if n > 2.05 { (e / s, n) } else { (0.0, 0.0) },
+            ears: ears.map_or((0.0, 0.0, false), |k| (k.e / s, (oy - re.o0.1) + (y0 as f32 + k.edge) / s, k.up)),
+        });
+        true
+    });
+    if real { lay_real(pm.data_mut(), cw, ch, x0, y0, &sh, op, tn); return done; }
     let key: FinalKey = (std::rc::Rc::as_ptr(&sh) as usize, (ox * s).round() as i32 + x0, (oy * s).round() as i32 + y0, Arc::as_ptr(&bd) as usize, tkey, opk);
     // (a carried menu's recipe being worked out: every pane laid straight on the canvas, so where
     // each of its pixels looks is seen)
@@ -1822,7 +2027,84 @@ pub struct ScanModeGuard(#[allow(dead_code)] ScanModeWas);
 pub fn scan_mode_for_tests(m: ScanMode) -> ScanModeGuard { ScanModeGuard(scan_mode(m)) }
 /// something on a kept menu moves by itself (Cyberpunk's lines, Aqua Aero's sea): the quick menu,
 /// the launcher and Settings are kept for it and made from what's kept each frame
-pub fn kept_live() -> bool { scan_live() || crate::aqua::keeps() }
+pub fn kept_live() -> bool { scan_live() || crate::aqua::keeps() || glow_held() }
+
+/// a menu is being carried (Super + drag): its lava and its waves go on from what's kept of it.
+/// They stood still in the hand: the menu isn't drawn while it's carried, or it follows in jerks
+static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn glow_hold(on: bool) { HELD.store(on, AtOrd::Relaxed); }
+pub fn glow_held() -> bool { HELD.load(AtOrd::Relaxed) && (lava_on() || waves_on() || snow_on()) && crate::draw::animations_on() && !crate::draw::look().liquid }
+
+/// what's kept of a carried menu's background: its panel without the glow, and which glow goes on it
+/// (the waves' strength, 0: none; in Settings they stand still, `wt`)
+struct GlowKeep { snow: Option<[f32; 5]>, rect: [f32; 4], accent: Color, waves: f32, wt: bool, bg: Vec<u8>, bx: (usize, usize, usize, usize), tmp: Vec<u8> }
+thread_local! {
+    static GLOW: RefCell<Option<GlowKeep>> = const { RefCell::new(None) };
+    /// the panel snow was falling through (told of just before the glow, on the same panel)
+    static GLOW_SNOW: std::cell::Cell<Option<[f32; 5]>> = const { std::cell::Cell::new(None) };
+}
+
+/// the glow asked for while a carried menu is being kept: its panel told of instead (Plain), or all
+/// white, all black (how much of it shows through what's on it). false: draw it as ever
+fn glow_kept(pm: &mut PixmapMut, r: [f32; 4], accent: Color, waves: Option<(f32, bool)>) -> bool {
+    let mode = scan_mode_now();
+    if mode == ScanMode::Live || !glow_held() { return false; }
+    if let Some((k, moves)) = waves { if mode == ScanMode::Plain && waves_on() { GLOW.with(|g| if let Some(g) = g.borrow_mut().as_mut() { g.waves = k; g.wt = moves; }); } return true; }
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (x0, y0) = ((r[0].floor() as i32).clamp(0, cw), (r[1].floor() as i32).clamp(0, ch));
+    let (x1, y1) = (((r[0] + r[2]).ceil() as i32).clamp(x0, cw), ((r[1] + r[3]).ceil() as i32).clamp(y0, ch));
+    scan_rect(r[0], r[1], r[2], r[3], 1.0);
+    let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let data = pm.data_mut();
+    let row = |py: usize| ((py + y0 as usize) * cw as usize + x0 as usize) * 4;
+    if mode == ScanMode::Plain {
+        let mut bg = Vec::with_capacity(bw * bh * 4);
+        for py in 0..bh { bg.extend_from_slice(&data[row(py)..row(py) + bw * 4]); }
+        GLOW.with(|g| *g.borrow_mut() = Some(GlowKeep { snow: GLOW_SNOW.with(|c| c.take()), rect: r, accent, waves: 0.0, wt: false, bg, bx: (x0 as usize, y0 as usize, bw, bh), tmp: Vec::new() }));
+        return true;
+    }
+    for py in 0..bh { for px in data[row(py)..row(py) + bw * 4].chunks_exact_mut(4) { let v = if mode == ScanMode::White { px[3] } else { 0 }; px[..3].fill(v); } }
+    true
+}
+
+impl GlowKeep {
+    /// the glow as it is at `t` on the panel, and through what's on it by as much as each pixel lets
+    fn lay(&mut self, canvas: &mut [u8], white: &[u8], black: &[u8], cw: usize, t: f32) {
+        let (x0, y0, bw, bh) = self.bx;
+        if bw == 0 || bh == 0 { return; }
+        let mut tmp = std::mem::take(&mut self.tmp);
+        tmp.clear();
+        tmp.extend_from_slice(&self.bg);
+        if let Some(mut pm) = PixmapMut::from_bytes(&mut tmp, bw as u32, bh as u32) {
+            let [x, y, w, h] = [self.rect[0] - x0 as f32, self.rect[1] - y0 as f32, self.rect[2], self.rect[3]];
+            let (accent, k) = (self.accent, self.waves);
+            if let Some([sx, sy, w, h, s]) = self.snow { snow_fall(&mut pm, sx - x0 as f32, sy - y0 as f32, w, h, s); }
+            if lava_on() { in_bands(&mut pm, |pm, b| lava_whole(pm, x, y - b, w, h, accent, t)); }
+            if k > 0.0 && w >= 200.0 && h >= 120.0 { let t = if self.wt { t } else { 0.0 }; in_bands(&mut pm, |pm, b| waves_whole(pm, x, y - b, w, h, accent, t, k)); }
+        }
+        let row = cw * 4;
+        let (bg, new) = (&self.bg, &tmp);
+        let lay = |first: usize, part: &mut [u8]| for (n, line) in part.chunks_exact_mut(row).enumerate() {
+            let py = first + n;
+            let (b, i) = (py * bw * 4, ((py + y0) * cw + x0) * 4);
+            let (bg, new) = (&bg[b..b + bw * 4], &new[b..b + bw * 4]);
+            if bg == new { continue; }
+            let (wh, bl) = (&white[i..i + bw * 4], &black[i..i + bw * 4]);
+            for (((d, g), v), (w, k)) in line[x0 * 4..(x0 + bw) * 4].chunks_exact_mut(4).zip(bg.chunks_exact(4)).zip(new.chunks_exact(4)).zip(wh.chunks_exact(4).zip(bl.chunks_exact(4))) {
+                let pa = g[3] as i32;
+                if pa == 0 { continue; }
+                for c in 0..3 {
+                    let by = (v[c] as i32 - g[c] as i32) * (w[c] as i32 - k[c] as i32);
+                    d[c] = (d[c] as i32 + (by + by.signum() * pa / 2) / pa).clamp(0, d[3] as i32) as u8;
+                }
+            }
+        };
+        let part = &mut canvas[y0 * row..(y0 + bh) * row];
+        let each = bh.div_ceil(if bw * bh < 120_000 { 1 } else { 4 });
+        std::thread::scope(|sc| for (n, p) in part.chunks_mut(each * row).enumerate() { let lay = &lay; sc.spawn(move || lay(n * each, p)); });
+        self.tmp = tmp;
+    }
+}
 
 /// where the lines are at a moment: how far the light rows have crawled, the scan bar's leading
 /// edge and its height (logical px; no edge: between two sweeps, or nothing moves)
@@ -1858,6 +2140,8 @@ pub fn cyber_scan(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, ac
     let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
     let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
     let mode = SCAN_MODE.with(|c| c.get());
+    // (carried with its lava on: that goes on, the lines wait)
+    if mode != ScanMode::Live && glow_held() { return; }
     if moving && mode != ScanMode::Live {
         // (for ScanKeep: the panel without its lines, or all of what a line or the bar goes towards)
         SCAN_RECTS.with(|r| r.borrow_mut().push([x, y, w, h, s]));
@@ -1921,6 +2205,8 @@ pub struct ScanKeep {
     ok: bool,
     /// Aqua Aero's sea, laid on each frame instead of the lines (`accent` holds the black picture)
     sea: Option<crate::aqua::Keep>,
+    /// a carried menu's lava and waves, laid on instead (`accent`: the black picture)
+    glow: Option<GlowKeep>,
     /// when the last frame was made (the sea goes at Frutiger Aero's Ambient smoothness)
     pub painted: Option<std::time::Instant>,
     /// the bar's rows in the frame last made from this (None: none made yet)
@@ -1936,6 +2222,13 @@ pub struct ScanClock(bool);
 impl Drop for ScanClock { fn drop(&mut self) { if self.0 { SCAN_AT.with(|c| c.set(None)); } } }
 pub fn scan_clock() -> ScanClock {
     ScanClock(SCAN_AT.with(|c| if c.get().is_none() { c.set(Some(crate::draw::clock_ms())); true } else { false }))
+}
+
+/// Cyberpunk's lines at rest while this lives (between two of the bar's ways down): for a menu
+/// that's only drawn when something on it changes. Its bar stood wherever it was then, and jumped
+/// at the next change: as the pointer went from one row to another (#92)
+pub fn scan_rest() -> ScanClock {
+    ScanClock(crate::draw::look().chamfer && SCAN_AT.with(|c| if c.get().is_none() { c.set(Some(5000)); true } else { false }))
 }
 
 impl ScanKeep {
@@ -1966,9 +2259,12 @@ impl ScanKeep {
     pub fn build(&mut self, canvas: &mut [u8], w: usize, mut paint: impl FnMut(&mut [u8])) -> bool {
         self.clear();
         SCAN_RECTS.with(|r| r.borrow_mut().clear());
-        let aqua = crate::aqua::keeps();
+        let glow = glow_held();
+        let aqua = crate::aqua::keeps() && !glow;
         let _ = crate::aqua::take_kept();
-        for (mode, keep) in [(ScanMode::Plain, &mut self.plain), (ScanMode::White, &mut self.white), (if aqua { ScanMode::Black } else { ScanMode::Accent }, &mut self.accent)] {
+        self.glow = None;
+        GLOW.with(|g| *g.borrow_mut() = None);
+        for (mode, keep) in [(ScanMode::Plain, &mut self.plain), (ScanMode::White, &mut self.white), (if aqua || glow { ScanMode::Black } else { ScanMode::Accent }, &mut self.accent)] {
             let _m = scan_mode(mode);
             paint(canvas);
             keep.clear();
@@ -1981,6 +2277,7 @@ impl ScanKeep {
         self.w = w;
         self.sea = if aqua { crate::aqua::take_kept() } else { None };
         if aqua && self.sea.is_none() { paint(canvas); return false; }
+        if glow { self.glow = GLOW.with(|g| g.borrow_mut().take()); if self.glow.is_none() { paint(canvas); return false; } }
         self.ok = true;
         if self.paint(canvas).is_none() { self.clear(); paint(canvas); return false; }
         if std::env::var_os("MONOLITH_SCAN_CHECK").is_some() {
@@ -2009,6 +2306,11 @@ impl ScanKeep {
         if !self.ok || row == 0 || canvas.len() != self.plain.len() || self.white.len() != self.plain.len() || self.accent.len() != self.plain.len() { return None; }
         let rows = canvas.len() / row;
         self.painted = Some(std::time::Instant::now());
+        if let Some(g) = &mut self.glow {
+            canvas.copy_from_slice(&self.plain);
+            g.lay(canvas, &self.white, &self.accent, self.w, crate::draw::clock_s());
+            return Some((0, rows));
+        }
         if let Some(sea) = &self.sea {
             // (Aqua Aero: the picture without the sea, the sea laid on through what's over it)
             canvas.copy_from_slice(&self.plain);
@@ -2100,16 +2402,65 @@ mod scan_test {
     }
 }
 
-/// Cyberpunk's HUD marks on a panel (a yellow tick along the top, an accent bracket bottom right)
+/// Cyberpunk's HUD marks on a panel: a tab along its top edge with a barcode after it, a thick
+/// stretch of its left edge, a line off its cut corner, and at its foot three squares, or hazard
+/// stripes in the game's yellow. All of it on the edge itself, clear of what's on the panel
 fn cyber_marks(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, accent: Color) {
+    use crate::faces::{alpha, stroke};
+    use crate::wcyber::Scheme;
     let (lw, lh) = (w / s, h / s);
-    let yellow = crate::draw::c(0xfc, 0xee, 0x0a, 255);
+    if lw <= 120.0 { return; }
+    let (sc, hot) = (crate::wcyber::scheme(), crate::wcyber::shout());
     let cut = (w.min(h) * 0.24).clamp(4.0 * s, 18.0 * s);
-    if lw > 120.0 { crate::draw::Painter::pill_plain(pm, x + cut + 10.0 * s, y, 38.0 * s, 2.0 * s, 0.0, yellow); }
-    if lw > 120.0 && lh > 60.0 {
-        crate::draw::Painter::pill_plain(pm, x + w - cut - 10.0 * s - 22.0 * s, y + h - 2.0 * s, 22.0 * s, 2.0 * s, 0.0, accent);
-        crate::draw::Painter::pill_plain(pm, x + w - 2.0 * s, y + h - cut - 10.0 * s - 14.0 * s, 2.0 * s, 14.0 * s, 0.0, accent);
+    let shape = cyber_shape;
+    let big = lh > 60.0;
+    let (t, tab) = (if big { 4.0 } else { 2.0 } * s, (w * 0.16).clamp(38.0 * s, 120.0 * s));
+    shape(pm, &[(x, y), (x + tab + t, y), (x + tab, y + t), (x, y + t)], accent);
+    if !big { return; }
+    // (the barcode: the same bars every time)
+    let (mut bx, mut r) = (x + tab + 10.0 * s, 0x2077_u32);
+    while bx < x + tab + 52.0 * s && bx < x + w - 20.0 * s {
+        r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+        let bw = (1 + r % 3) as f32 * s;
+        crate::draw::Painter::pill_plain(pm, bx, y + s, bw, 3.0 * s, 0.0, alpha(accent, 0.6));
+        bx += bw + (1 + (r >> 8) % 3) as f32 * s;
     }
+    crate::draw::Painter::pill_plain(pm, x, y + h * 0.3, 2.5 * s, (h * 0.18).min(90.0 * s), 0.0, accent);
+    let g = 4.0 * s;
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x + w - s, y + h - cut + 2.0 * g); pb.line_to(x + w - cut + 2.0 * g, y + h - s);
+    if cut > 2.5 * g && let Some(q) = pb.finish() { stroke(pm, &q, hot, 2.0 * s); }
+    if sc == Scheme::Yellow {
+        let (sh, step) = (4.0 * s, 7.0 * s);
+        let mut q = x;
+        while q + sh + step * 0.5 < x + w * 0.24 { shape(pm, &[(q, y + h), (q + step * 0.5, y + h), (q + step * 0.5 + sh, y + h - sh), (q + sh, y + h - sh)], accent); q += step; }
+    } else { for i in 0..3 { crate::draw::Painter::pill_plain(pm, x + w - cut - (12.0 + i as f32 * 6.0) * s, y + h - 4.0 * s, 3.0 * s, 3.0 * s, 0.0, alpha(accent, 1.0 - i as f32 * 0.3)); } }
+}
+
+/// a filled shape, straight from corner to corner
+fn cyber_shape(pm: &mut PixmapMut, pts: &[(f32, f32)], col: Color) {
+    let mut pb = tiny_skia::PathBuilder::new();
+    for (i, q) in pts.iter().enumerate() { if i == 0 { pb.move_to(q.0, q.1) } else { pb.line_to(q.0, q.1) } }
+    pb.close();
+    if let Some(q) = pb.finish() { crate::faces::fill(pm, &q, col); }
+}
+/// Cyberpunk's marks on a card in a menu: its top left corner bracketed, a short line by its cut
+pub fn cyber_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, accent: Color) {
+    if w < 60.0 * s || h < 40.0 * s { return; }
+    let (t, l) = (2.0 * s, (w.min(h) * 0.16).clamp(10.0 * s, 26.0 * s));
+    for r in [[x, y, l, t], [x, y, t, l], [x + w - l, y, l, t]] { crate::draw::Painter::pill_plain(pm, r[0], r[1], r[2], r[3], 0.0, accent); }
+    let hot = crate::wcyber::shout();
+    crate::draw::Painter::pill_plain(pm, x, y + h - t, l * 1.6, t, 0.0, hot);
+}
+/// a tag with a slanted end, for a name printed on it
+pub fn cyber_tag(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, col: Color) {
+    cyber_shape(pm, &[(x, y), (x + w, y), (x + w + h * 0.5, y + h * 0.5), (x + w, y + h), (x, y + h)], col);
+}
+/// slanted cuts through a level's fill: blocks, as the game's bars
+pub fn cyber_cuts(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, col: Color) {
+    let (lean, step) = (h * 0.3, 12.0 * s);
+    let mut q = x;
+    while q + lean + 2.0 * s < x + w { cyber_shape(pm, &[(q + lean, y), (q + lean + 2.0 * s, y), (q + 2.0 * s, y + h), (q, y + h)], col); q += step; }
 }
 
 // ── Christmas ───────────────────────────────────────────────────────────────────────────────
@@ -2336,6 +2687,21 @@ pub fn festive(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32) {
             }
         }
     }
+    if scan_mode_now() != ScanMode::Live && glow_held() { GLOW_SNOW.with(|c| c.set(Some([x, y, w, h, s]))); return; }
+    snow_fall(pm, x, y, w, h, s);
+}
+/// the snow falling through a menu
+fn snow_fall(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32) {
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let lw = w / s;
+    let data = pm.data_mut();
+    let mut put = |px: i32, py: i32, a: f32| {
+        if px < 0 || py < 0 || px >= cw || py >= ch || a <= 0.0 { return; }
+        let i = ((py * cw + px) * 4) as usize;
+        let pa = data[i + 3] as f32;
+        if pa < 1.0 { return; }
+        for (k, t) in [255.0f32, 252.0, 250.0].into_iter().enumerate() { data[i + k] = (data[i + k] as f32 + (t * pa / 255.0 - data[i + k] as f32) * a).round().clamp(0.0, pa) as u8; }
+    };
     // snow falling, on menus: flakes drifting down and swaying a little
     // (No animations: the flakes stay where they are)
     let moves = crate::draw::animations_on();
@@ -2353,7 +2719,7 @@ pub fn festive(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32) {
                 for px in ((fx - size - 1.0).floor() as i32)..((fx + size + 1.0).ceil() as i32) {
                     let d = ((px as f32 + 0.5 - fx).powi(2) + (py as f32 + 0.5 - fy).powi(2)).sqrt();
                     let a = (size - d + 0.5).clamp(0.0, 1.0) * alpha;
-                    put(px, py, a, snow);
+                    put(px, py, a);
                 }
             }
         }
@@ -2524,7 +2890,7 @@ mod carry_test {
     fn scene(real: &Arc<Backdrop>, origin: (i32, i32)) -> Vec<u8> {
         let (w, h) = (300u32, 200u32);
         let bd = PROBE.with(|p| p.borrow().as_ref().map(|p| p.0.clone())).unwrap_or(real.clone());
-        CTX.with(|c| *c.borrow_mut() = Some(Ctx { bd, ox: origin.0 as f32, oy: origin.1 as f32, s: 1.0, canvas: std::cell::Cell::new(None) }));
+        CTX.with(|c| *c.borrow_mut() = Some(Ctx { bd, ox: origin.0 as f32, oy: origin.1 as f32, s: 1.0, canvas: std::cell::Cell::new(None), real: None }));
         let mut data = vec![0u8; (w * h * 4) as usize];
         {
             let mut pm = PixmapMut::from_bytes(&mut data, w, h).unwrap();
@@ -2689,6 +3055,19 @@ mod colour_tests {
 
 #[cfg(test)]
 mod ear_tests {
+    /// a notification painted on a picture of its own and laid on half as faint, smaller: its
+    /// glass with it
+    #[test]
+    fn a_cards_glass_goes_where_its_picture_is_laid() {
+        let p = crate::realglass::Pane { x: 30.0, y: 100.0, w: 200.0, h: 60.0, r: 16.0, k: 1.0, ..Default::default() };
+        // (laid where it was painted for, only fainter)
+        let same = super::laid(p, (20.0, 90.0), (1.0, 1.0), (20.0, 90.0), 0.5);
+        assert_eq!((same.x, same.y, same.w, same.h, same.r, same.k), (30.0, 100.0, 200.0, 60.0, 16.0, 0.5));
+        // (grown from half its size somewhere else)
+        let small = super::laid(p, (20.0, 90.0), (0.5, 0.5), (300.0, 10.0), 1.0);
+        assert_eq!((small.x, small.y, small.w, small.h, small.r, small.k), (305.0, 15.0, 100.0, 30.0, 8.0, 1.0));
+    }
+
     use super::*;
     /// a bar in Liquid glass with its ears: no bright line down where an ear joins it, light on the
     /// ears' own outline, both sides the same shape, at the top of the screen and at the bottom

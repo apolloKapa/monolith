@@ -57,6 +57,17 @@ fn shut(c: &mut Command) {
     c.env("GIT_ALLOW_PROTOCOL", "file").env("MONOLITH_OFFLINE", "1");
 }
 
+/// a program on this computer that listens on a port (OpenRGB's server): never further than here
+pub type Here = std::net::TcpStream;
+pub fn here(port: u16) -> Option<Here> {
+    use std::time::Duration;
+    let s = Here::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(600)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(4))).ok()?;
+    s.set_write_timeout(Some(Duration::from_secs(4))).ok()?;
+    let _ = s.set_nodelay(true);
+    Some(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

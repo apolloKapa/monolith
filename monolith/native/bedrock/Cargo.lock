@@ -281,6 +281,8 @@ dependencies = [
  "tracing-subscriber",
  "ttf-parser",
  "unicode-bidi",
+ "wayland-backend",
+ "wayland-scanner",
  "wayland-server",
  "x11rb",
  "xcursor",

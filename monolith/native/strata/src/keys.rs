@@ -38,7 +38,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("copy_over", words!("Copy to the other side (side by side)"), "Shift+F5"),
     ("move_over", words!("Move to the other side (side by side)"), "Shift+F6"),
     ("terminal", words!("Terminal here"), "F4"),
-    ("reload", words!("Read again"), "F5, Ctrl+R"),
+    ("reload", words!("Refresh"), "F5, Ctrl+R"),
     ("sidebar", words!("Side bar on or off"), "F9"),
     ("details", words!("Details panel on or off"), "F11"),
     ("settings", words!("Settings"), "Ctrl+Comma"),

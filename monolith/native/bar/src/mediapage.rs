@@ -471,7 +471,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     drop(inn);
     let idle = v.media.title.is_empty();
     // (a new song: when it came; the record before it kept to fade out)
-    let song = format!("{}\u{1}{}\u{1}{:?}", v.media.title, v.media.artist, v.art.map(|a| (a.data().as_ptr() as usize, a.width())));
+    let song = format!("{}\u{1}{}\u{1}{:?}", v.media.title, v.media.artist, v.art.map(|a| (crate::draw::pic_key(a), a.width())));
     let since = TRACK.with(|t| {
         let mut t = t.borrow_mut();
         if t.0 != song {
@@ -515,7 +515,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     // panel's own colour (lighter at the top), in the page's box; the record's glow in the tone.
     // Made when the cover, the size or the colours change, then laid over as it is
     let (gx, gy, gw, gh) = (x0 - 4.0, top - 4.0, pw + 8.0, page_h(true) + 8.0);
-    let art_id = v.art.map(|a| (a.data().as_ptr() as usize, a.width(), a.height()));
+    let art_id = v.art.map(|a| (crate::draw::pic_key(a), a.width(), a.height()));
     let card = p.colors.card;
     let see = p.colors.see;
     let key = format!("{art_id:?} {} {} {panel:?} {s} {top} {:?} {card:?} {see} {}", pm.width(), pm.height(), tone.to_color_u8(), look.square) + &crate::joined::stamp();
@@ -888,7 +888,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                     // (its own icon, else a sound wave)
                     let ip = (26.0 * s).round() as u32;
                     match (!st.icon.is_empty()).then(|| crate::dock::icon_by_id(&st.icon, ip)).flatten() {
-                        Some(ic) => pm.draw_pixmap(((bx0 + 16.0) * s).round() as i32, ((my - 13.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None),
+                        Some(ic) => crate::draw::blit_over(pm, &ic, ((bx0 + 16.0) * s).round() as i32, ((my - 13.0) * s).round() as i32, None),
                         None => glyph(p, pm, "graphic_eq", bx0 + 29.0, my, 20.0, sub, s),
                     }
                     let tx = bx0 + 52.0;
@@ -1168,7 +1168,7 @@ mod draw_test {
         let mut p = crate::draw::Painter::new();
         let mut pix = Pixmap::new(742, 640).unwrap();
         let media = crate::widgets::Media { playing: true, title: "A song".into(), artist: "Someone".into(), len: 200.0, ..Default::default() };
-        let st = |index: u32, app: &str, media: &str, vol: f32, muted: bool| crate::sound::Stream { index, app: app.into(), media: media.into(), vol, muted, icon: app.to_lowercase() };
+        let st = |index: u32, app: &str, media: &str, vol: f32, muted: bool| crate::sound::Stream { index, app: app.into(), media: media.into(), vol, muted, icon: app.to_lowercase(), ..Default::default() };
         let sound = crate::sound::Data { streams: vec![st(5, "Firefox", "A video", 0.8, false), st(9, "Lab Music", "The Rumbling", 0.55, false), st(12, "Discord", "", 0.3, true), st(14, "osu!", "osu!", 1.0, false), st(20, "Steam", "", 0.4, false)], ..Default::default() };
         let (player, eq, lyrics) = (Player::default(), Eq::default(), crate::lyrics::Lyrics::default());
         let motion = std::cell::RefCell::new(crate::draw::Motion::default());

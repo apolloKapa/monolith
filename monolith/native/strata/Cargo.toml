@@ -14,6 +14,8 @@ resvg = { version = "0.50", default-features = false }
 tiny-skia = "0.12"
 serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"
+# (the Recent list is read back whole before it takes the old one's place; already in the lock through resvg)
+roxmltree = "0.21"
 memmap2 = "0.9"
 regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 wayland-client = "0.31"

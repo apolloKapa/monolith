@@ -73,6 +73,44 @@ def block_end(lines, i):
     return j
 
 
+def last_of(lines, i):
+    """The last line of the command on line i: one ending in \\ goes on in the next (a comment doesn't)."""
+    while i + 1 < len(lines) and lines[i].endswith("\\") and not lines[i].lstrip().startswith("#"):
+        i += 1
+    return i
+
+
+def whole(lines, i, j):
+    return " ".join(l.rstrip("\\").strip() for l in lines[i:j + 1])
+
+
+def starts_left(d):
+    """What else the exec lines turned off for another shell started: lines for Monolith's own file."""
+    try:
+        lines = open(config_path(d), encoding="utf-8", errors="replace").read().splitlines()
+    except OSError:
+        return []
+    got, i = [], 0
+    while i < len(lines):
+        if not lines[i].startswith(OFF):
+            i += 1
+            continue
+        end = i
+        while end < len(lines) and lines[end].startswith(OFF):
+            end += 1
+        block = [l[len(OFF):] for l in lines[i:end]]
+        j = last_of(block, 0)
+        m = EXEC.match(whole(block, 0, j))
+        left = merge_keys.without_shells(m.group(3)) if m else ""
+        if left and left != m.group(3):
+            got.append("exec%s %s%s" % (m.group(1) or "", m.group(2) or "", left))
+        i += j + 1
+    return got
+
+
+EXEC = re.compile(r"^exec(_always)?\s+(--no-startup-id\s+)?(.+)$")
+
+
 def turn_off(lines):
     """bar blocks, other shells' exec lines and sway's own wallpaper (`output … bg …`: Monolith draws
     it, and sway refuses a config whose picture isn't there, as Gentoo's default is) commented out;
@@ -93,10 +131,13 @@ def turn_off(lines):
             out.append(OFF + line)
             n += 1
             continue
-        m = re.match(r"^exec(_always)?\s+(--no-startup-id\s+)?(.+)$", s)
+        # (all of its lines: the first alone left the others behind as commands of their own)
+        last = last_of(lines, i)
+        m = EXEC.match(whole(lines, i, last))
         if m and merge_keys.autostart_off(m.group(3)):
             out.append(OFF + line)
             n += 1
+            end = last
             continue
         out.append(line)
     return out, n
@@ -226,11 +267,14 @@ def keys_off(d, keys):
     if not os.path.isfile(cfg):
         return 0
     taken = taken_keys(keys)
-    lines = open(cfg, encoding="utf-8", errors="replace").read().splitlines()
+    lines = open(cfg, encoding="utf-8", errors="surrogateescape").read().splitlines()
     out, variables, depth, n = [], {}, 0, 0
-    for line in lines:
-        back = line[len(KEY_OFF):] if line.startswith(KEY_OFF) else line
-        s = back.strip()
+    plain = [l[len(KEY_OFF):] if l.startswith(KEY_OFF) else l for l in lines]
+    i = 0
+    while i < len(plain):
+        last = last_of(plain, i)
+        group, s = plain[i:last + 1], whole(plain, i, last)
+        i = last + 1
         m = re.match(r"^set\s+(\$\S+)\s+(.+)$", s)
         if m and not depth:
             variables[m.group(1)] = m.group(2).strip()
@@ -240,16 +284,16 @@ def keys_off(d, keys):
             for k, v in sorted(variables.items(), key=lambda x: -len(x[0])):
                 t = t.replace(k, v)
             if sway_keys.sig(t) in taken:
-                out.append(KEY_OFF + back)
+                out += [KEY_OFF + l for l in group]
                 n += 1
                 continue
-        elif not line.startswith(OFF):
+        elif not group[0].startswith(OFF):
             # (a mode "resize" { … } block's keys are its own: left alone)
             depth = max(0, depth + braces(s))
-        out.append(back)
+        out += group
     if out != lines:
-        with open(cfg, "w", encoding="utf-8") as f:
-            f.write("\n".join(out) + "\n")
+        # (your config: a whole file or none of it, and bytes that aren't UTF-8 as they were)
+        merge_keys.write_text(cfg, "\n".join(out) + "\n")
     return n
 
 
@@ -264,6 +308,9 @@ def write_part(d, monolith, mode, keymap):
                 "dbus-update-activation-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP "
                 "QT_QPA_PLATFORMTHEME=${QT_QPA_PLATFORMTHEME:-qt6ct}; true'\n"
                 "exec %s start --login\n" % monolith)
+        left = starts_left(d)
+        if left:
+            f.write("# (started with another shell's bar, on the same line of your config)\n" + "\n".join(left) + "\n")
     # (Monolith's look, as on niri; settings.conf, read after it, holds what Settings changes)
     with open(os.path.join(part, "look.conf"), "w", encoding="utf-8") as f:
         look = niri_look()
@@ -298,12 +345,11 @@ def on(d, monolith, mode, keymap):
                 break
         else:
             open(cfg, "w").close()
-    lines = open(cfg, encoding="utf-8", errors="replace").read().splitlines()
+    lines = open(cfg, encoding="utf-8", errors="surrogateescape").read().splitlines()
     lines, n = turn_off(lines)
     lines = [l for l in lines if not ours(l, d)]
     lines += [TAG, "include %s/monolith/*.conf" % d]
-    with open(cfg, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    merge_keys.write_text(cfg, "\n".join(lines) + "\n")
     k = write_part(d, monolith, mode, keymap)
     print("ok: %d keys, %d lines turned off" % (k, n))
 
@@ -311,11 +357,10 @@ def on(d, monolith, mode, keymap):
 def off(d):
     cfg = config_path(d)
     if os.path.isfile(cfg):
-        lines = open(cfg, encoding="utf-8", errors="replace").read().splitlines()
+        lines = open(cfg, encoding="utf-8", errors="surrogateescape").read().splitlines()
         lines = [l[len(KEY_OFF):] if l.startswith(KEY_OFF) else l for l in lines]
         lines = [l[len(OFF):] if l.startswith(OFF) else l for l in lines if not ours(l, d)]
-        with open(cfg, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
+        merge_keys.write_text(cfg, "\n".join(lines) + "\n")
     shutil.rmtree(os.path.join(d, "monolith"), ignore_errors=True)
     print("ok")
 

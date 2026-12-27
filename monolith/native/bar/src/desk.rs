@@ -48,7 +48,7 @@ pub struct App { pub id: String, pub icon: String, pub running: bool, pub focuse
 pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
     /// the stats shown (bar.stats): icon and text each
     pub stats: Vec<(&'static str, String)>, pub apps: Vec<App>, pub tray: usize, pub notes: usize, pub dnd: bool, pub net: String, pub volume: Option<(f32, bool)>,
-    /// arranging (an app held a second): the pinned ones' count, and the one dragged and how far (px)
+    /// arranging (an app held half a second): the pinned ones' count, and the one dragged and how far (px)
     pub editing: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)>,
     /// arranging, animated: how far each app is from its slot (px: the ones making room slide
     /// there, a dropped one settles), and how long it's been arranging (s: the icons wiggle)
@@ -62,7 +62,7 @@ pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
     pub apps_first: bool }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Bt, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard, Osk, Convert, Download, Title, ShowDesk, Updates,
+pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Bt, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard, Osk, Convert, Download, About, Title, ShowDesk, Updates,
     /// the dock's player's buttons (#62): 0 previous, 1 play/pause, 2 next
     Player(u8) }
 
@@ -124,6 +124,8 @@ pub fn icon_of(a: &App, px: u32) -> Option<Pixmap> {
         // (no icon by the name it came with (an open window's is its app id, which many apps'
         // icons aren't named after): the one its desktop file names. Only the app id was tried, so
         // such an app had the plain "program" icon in the dock, open or pinned from there)
+        // (the one you gave it: appicons.rs)
+        if let Some(pm) = crate::appicons::of_window(&a.id).and_then(|n| ic.get(&n, px).cloned()) { return Some(pm); }
         if let Some(pm) = ic.get(&a.icon, px) { return Some(pm.clone()); }
         if let Some(pm) = file_icon(&a.id).and_then(|n| ic.get(&n, px)) { return Some(pm.clone()); }
         ic.get(&a.id.to_lowercase(), px).cloned().or_else(|| ic.get("application-x-executable", px).cloned())
@@ -199,7 +201,7 @@ pub fn weather_icon(code: u32, day: bool) -> &'static str {
     }
 }
 pub fn describe(code: u32) -> &'static str {
-    match code { 0 => "Clear", 1 | 2 => "Partly cloudy", 3 => "Cloudy", 4..=48 => "Fog", 49..=57 => "Drizzle", 58..=67 => "Rain", 68..=77 => "Snow", 78..=82 => "Showers", 83..=86 => "Snow showers", _ => "Thunderstorm" }
+    match code { 0 => crate::i18n::clear_sky(), 1 | 2 => "Partly cloudy", 3 => "Cloudy", 4..=48 => "Fog", 49..=57 => "Drizzle", 58..=67 => "Rain", 68..=77 => "Snow", 78..=82 => "Showers", 83..=86 => "Snow showers", _ => "Thunderstorm" }
 }
 
 /// the clock mini bar: [weather] [hh][mm][ss] date; returns its width when `canvas` is None
@@ -218,7 +220,9 @@ pub fn clock_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f
         x += 22.0 * s;
         let t = format!("{}{}", wt.temp.round(), unit());
         // (cold blue, warm amber: the shell's tint of the temperature)
-        let tint = if wt.temp < 18.0 { c(176, 214, 245, 255) } else if wt.temp > 26.0 { c(245, 210, 160, 255) } else { text };
+        // (in °C, whatever it is shown in: 28 °F was a warm day)
+        let deg = if unit() == "°F" { (wt.temp - 32.0) / 1.8 } else { wt.temp };
+        let tint = if deg < 18.0 { c(176, 214, 245, 255) } else if deg > 26.0 { c(245, 210, 160, 255) } else { text };
         if let Some(pm) = pm.as_mut() { p.text(pm, &t, x, mid, wpx, tint, false); }
         x += p.width(&t, wpx) + 7.0 * s;
         let d = describe(wt.code);

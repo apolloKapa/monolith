@@ -2,7 +2,7 @@
 //! its RectangularShadow drew it: a subsurface under the menu's own surface (so it moves with it,
 //! in step, on the menu's own commits), drawn at a quarter of the size and stretched (a shadow is
 //! soft: nothing is lost), the menu's rounded box blurred, in the shadow's colour, this far down
-//! and across. A style with a hard shadow (Doodle, Concrete): a solid copy in the ink colour.
+//! and across. A style with a hard shadow (Doodle, Concrete): a solid copy, in the ink colour (black on dark).
 //! Only what's outside the box is drawn: under a see-through menu nothing darkens it.
 
 /// what the settings say of shadows now (None: off)
@@ -16,7 +16,6 @@ pub fn look(text: (u8, u8, u8), accent: (u8, u8, u8), dark: bool) -> Option<Look
     if sh["on"].as_bool() == Some(false) { return None; }
     let hard = crate::draw::look().hard_shadow;
     let n = |k: &str, d: f64| sh[k].as_f64().unwrap_or(d) as f32;
-    if hard > 0.0 { return Some(Look { rgb: text, alpha: 1.0, blur: 0.0, dx: hard, dy: hard, hard: true }); }
     let tint = sh["colour"].as_str().unwrap_or("black");
     let hex = |t: &str| -> Option<(u8, u8, u8)> {
         let t = t.strip_prefix('#')?;
@@ -24,6 +23,9 @@ pub fn look(text: (u8, u8, u8), accent: (u8, u8, u8), dark: bool) -> Option<Look
         Some((u8::from_str_radix(&t[0..2], 16).ok()?, u8::from_str_radix(&t[2..4], 16).ok()?, u8::from_str_radix(&t[4..6], 16).ok()?))
     };
     let rgb = match tint { "accent" => accent, "ink" => text, t => hex(t).unwrap_or((0, 0, 0)) };
+    // (a style's hard shadow: in the colour picked. Black, as it comes: the ink on a light page, black
+    // on a dark one. It was the ink on both, the text's colour: white along a dark window's edge)
+    if hard > 0.0 { return Some(Look { rgb: if tint == "black" && !dark { text } else { rgb }, alpha: 1.0, blur: 0.0, dx: hard, dy: hard, hard: true }); }
     let alpha = ((if dark { 0.55 } else { 0.28 }) * n("strength", 1.0)).clamp(0.0, 1.0);
     Some(Look { rgb, alpha, blur: n("softness", 0.9).clamp(0.0, 2.0) * 22.0, dx: n("sideways", 0.0), dy: n("distance", 6.0), hard: false })
 }

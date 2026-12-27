@@ -184,7 +184,10 @@ def one_line(text):
 
 
 def exec_quoted(path):
-    """a file's path as an Exec word: quoted, with the characters a quoted word must escape (and % doubled)"""
+    """a file's path as an Exec word: as it is when it's plain (some openers take the quotes for part
+    of the name and find no such program), else quoted, with what a quoted word must escape (and % doubled)"""
+    if re.fullmatch(r"[\w@+:,./-]+", path):
+        return path
     return '"%s"' % re.sub(r'([\\"`$])', r"\\\1", path).replace("%", "%%")
 
 

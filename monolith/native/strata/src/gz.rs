@@ -112,9 +112,8 @@ pub fn run(level: u32) -> i32 {
 /// it (a path with a space in it, which tar would take apart; a tar that isn't GNU's or BSD's)
 pub fn for_tar(tar: &str, level: &str) -> Option<String> {
     static KNOWS: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
-    let exe = std::env::current_exe().ok()?;
-    // (Strata was updated while it ran: its file is called "… (deleted)", the new one is there)
-    let exe = exe.to_str()?.trim_end_matches(" (deleted)").to_string();
+    let exe = crate::util::own_exe().ok()?;
+    let exe = exe.to_str()?.to_string();
     if cfg!(test) || exe.contains(|c: char| c.is_whitespace() || "'\"\\".contains(c)) || !std::path::Path::new(&exe).is_file() {
         return None;
     }

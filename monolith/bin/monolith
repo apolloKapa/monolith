@@ -18,6 +18,10 @@
 #   monolith keyboard [show|hide]                the virtual keyboard, for a mouse or a finger
 #   monolith overlay [show|hide|move]            the performance overlay: on or off, or drag it where you want it
 #   monolith overlay keys [show|hide|reset]      your keys on screen with KPS; reset: count from zero
+#   monolith clip [seconds]                      save the last moments of the screen (Settings, Gaming, Clips)
+#   monolith clip mark                           mark this moment, to find it in the clip
+#   monolith clip record                         record from now on; the same again ends it
+#   monolith clips                               your clips: watch, cut, share
 #   monolith whiteboard [over]                   draw on the whole screen (over: on top of your apps)
 #   monolith phone [pair]                        your Android phone's screen in a window (scrcpy); pair: over Wi-Fi, once
 #   monolith widgets [lock]                      arrange the desktop's (or lock screen's) widgets
@@ -26,10 +30,15 @@
 #   monolith set <setting> <json> | get <setting>
 #   monolith install [--update] [--offline]       update Monolith, or change the install's choices (offline: the copy downloaded last time)
 #   monolith remove [--yes]                       take Monolith off this computer (asks first)
+#   monolith switch [NAME]                        another desktop (niri, hyprland, …) without logging out: asks first
+#   monolith doctor [--check | --repair | --report FILE]  is everything working, and what's broken put right
+#   monolith rollback [--yes]                     the version from before the last update again (and back, the same way)
 #   monolith new wm                               Monolith on this PC's other desktops too (a menu; their shells removed or kept)
 #   monolith login-password off | on | status     the login screen (SDDM) lets you in with Enter alone, or asks for your password again
 #   monolith login-theme                          Monolith's login screen theme for the SDDM you have (asks first; only the theme)
 #   monolith strata install | remove              Strata, the file manager: installed (folders open in it) or taken out
+#   monolith snapshot [take | back NAME | delete NAME]  the system as it is now, kept (Btrfs, ZFS)
+#   monolith fonts install | from FOLDER | remove Microsoft's fonts for your account (asks about their licence)
 #   monolith vessel install | remove | open       Vessel, the launcher for games and apps outside Steam: installed, taken out, opened
 #   monolith pokes [tool | get]                   the Pokes Fastfetch preset's picture (a Pokémon); its sprite tool
 #   monolith migrate                              point an older niri config at this shell
@@ -241,7 +250,7 @@ native_run() {
     b=$(native_bin) || exit 1
     child=""
     trap '[ -n "$child" ] && kill "$child" 2>/dev/null; exit 0' TERM INT HUP
-    fails=""
+    fails=""; quick=0; safe=""
     # what it says (a crash's reason above all) kept in a log, the last ~1 MB; draw times too while
     # $XDG_RUNTIME_DIR/monolith-profile exists (MONOLITH_BAR_PROFILE)
     log="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/shell.log"
@@ -252,7 +261,11 @@ native_run() {
         t0=$(date +%s)
         [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 1000000 ] && mv -f "$log" "$log.old"
         echo "--- started $(date '+%F %T')" >> "$log"
-        if [ -f "${XDG_RUNTIME_DIR:-/tmp}/monolith-profile" ]; then MONOLITH_BAR_PROFILE=1 "$b" >> "$log" 2>&1 & child=$!
+        # (safe mode: settings of its own, made new; yours aren't touched. Until `monolith restart`)
+        if [ -n "$safe" ]; then
+            printf '{"welcome":{"done":true}}\n' > "${XDG_RUNTIME_DIR:-/tmp/monolith-$(id -u)}/monolith-safe.json"
+            MONOLITH_SAFE=1 "$b" >> "$log" 2>&1 & child=$!
+        elif [ -f "${XDG_RUNTIME_DIR:-/tmp}/monolith-profile" ]; then MONOLITH_BAR_PROFILE=1 "$b" >> "$log" 2>&1 & child=$!
         else "$b" >> "$log" 2>&1 & child=$!; fi
         wait "$child"; code=$?
         child=""
@@ -263,6 +276,13 @@ native_run() {
         # (75: the compositor dropped its connection; not a crash: started again, not counted)
         if [ "$code" = 75 ]; then sleep 1; continue; fi
         now=$(date +%s)
+        # (three times in a row right at its start: it may be the settings. Tried without them)
+        if [ $((now - t0)) -lt 20 ]; then quick=$((quick + 1)); else quick=0; fi
+        if [ "$quick" -ge 3 ] && [ -z "$safe" ]; then
+            safe=1; quick=0; fails=""
+            echo "--- safe mode: it stopped 3 times in a row at its start" >> "$log"
+            continue
+        fi
         fails=$(for f in $fails $now; do [ $((now - f)) -lt 120 ] && echo "$f"; done)
         if [ "$(echo "$fails" | wc -w)" -ge 3 ]; then
             tell "the shell keeps stopping" "It crashed $(echo "$fails" | wc -w) times in two minutes; it's tried again in a moment. Please report it with the log below (github.com/apolloKapa/monolith/issues)."
@@ -299,6 +319,7 @@ native_msg() {
         network|wifi) "$(native_bin)" msg network ;;
         music|media) "$(native_bin)" msg media ;;
         wellbeing|screentime) "$(native_bin)" msg wellbeing ;;
+        clips) "$(native_bin)" msg clips ;;
         whiteboard|board) "$(native_bin)" msg whiteboard ;;
         keyboard|osk) "$(native_bin)" msg keyboard ;;
         autohide) "$(native_bin)" msg autohide ;;
@@ -378,9 +399,44 @@ start() {
         echo "Monolith's shell (monolith-bar) isn't installed: monolith install --update" >&2
         return 1
     fi
+    on_bedrock && rock_portals
     self=$(readlink -f "$0")
     if on_hyprland || on_mango || on_drift || on_sway || on_umbriel; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
     else niri msg action spawn -- env "QT_QPA_PLATFORMTHEME=$QT_QPA_PLATFORMTHEME" sh "$self" native-run; fi
+}
+# Bedrock's screen sharing and global shortcuts: the portals' files, made when they aren't there (yours
+# are kept). Before the shell or any app starts, and when Bedrock is set up: a portal reads them
+# once, as it starts, and one that was up first didn't know Monolith's picker till the next login
+rock_portals() {
+    c="${XDG_CONFIG_HOME:-$HOME/.config}"
+    if [ ! -f "$c/xdg-desktop-portal/bedrock-portals.conf" ]; then
+        mkdir -p "$c/xdg-desktop-portal"
+        printf '%s\n' "# Made by Monolith: screen sharing on Bedrock (xdg-desktop-portal-wlr, Monolith's picker)." \
+            "[preferred]" "default=gtk" "org.freedesktop.impl.portal.ScreenCast=wlr" "org.freedesktop.impl.portal.Screenshot=wlr" \
+            "org.freedesktop.impl.portal.Secret=gnome-keyring" "org.freedesktop.impl.portal.Inhibit=none" > "$c/xdg-desktop-portal/bedrock-portals.conf"
+    fi
+    # (apps' global shortcuts (#66): Bedrock answers for them itself. The portal finds it by
+    # this file, and by a line in the one above: added to one Monolith made before, not to yours)
+    p="${XDG_DATA_HOME:-$HOME/.local/share}/xdg-desktop-portal/portals"
+    [ -f "$p/bedrock.portal" ] || { mkdir -p "$p" && printf '%s\n' "# Made by Monolith: apps' global shortcuts on Bedrock." \
+        "[portal]" "DBusName=org.freedesktop.impl.portal.desktop.bedrock" \
+        "Interfaces=org.freedesktop.impl.portal.GlobalShortcuts;" "UseIn=Bedrock" > "$p/bedrock.portal"; }
+    grep -qs "^# Made by Monolith" "$c/xdg-desktop-portal/bedrock-portals.conf" && ! grep -q "GlobalShortcuts" "$c/xdg-desktop-portal/bedrock-portals.conf" &&
+        printf '%s\n' "org.freedesktop.impl.portal.GlobalShortcuts=bedrock" >> "$c/xdg-desktop-portal/bedrock-portals.conf"
+    if [ ! -f "$c/xdg-desktop-portal-wlr/Bedrock" ]; then
+        mkdir -p "$c/xdg-desktop-portal-wlr"
+        printf '%s\n' "# Made by Monolith: on Bedrock, what to share is picked in Monolith's picker." \
+            "[screencast]" "chooser_type=dmenu" "chooser_cmd=$here/bin/monolith share-pick" "max_fps=60" > "$c/xdg-desktop-portal-wlr/Bedrock"
+    fi
+}
+# whether xdg-desktop-portal-wlr is installed: without it apps have no way to share a screen here
+wlr_portal_here() {
+    [ -n "${NIX_XDG_DESKTOP_PORTAL_DIR:-}" ] && [ -f "$NIX_XDG_DESKTOP_PORTAL_DIR/wlr.portal" ] && return 0
+    local d IFS=:
+    for d in ${XDG_DATA_DIRS:-} /usr/share /usr/local/share /run/current-system/sw/share "${XDG_DATA_HOME:-$HOME/.local/share}"; do
+        [ -n "$d" ] && [ -f "$d/xdg-desktop-portal/portals/wlr.portal" ] && return 0
+    done
+    return 1
 }
 # What the installer does in a home, for a system package (NixOS), where no installer runs: done
 # by `monolith start --login`, each part once.
@@ -932,31 +988,13 @@ case "$1" in
         # what to share picked in Monolith's picker (`monolith share-pick`). Only made when not
         # there: yours are kept)
         if [ "$2" = "--login" ] && on_bedrock; then
-            c="${XDG_CONFIG_HOME:-$HOME/.config}"
-            if [ ! -f "$c/xdg-desktop-portal/bedrock-portals.conf" ]; then
-                mkdir -p "$c/xdg-desktop-portal"
-                printf '%s\n' "# Made by Monolith: screen sharing on Bedrock (xdg-desktop-portal-wlr, Monolith's picker)." \
-                    "[preferred]" "default=gtk" "org.freedesktop.impl.portal.ScreenCast=wlr" "org.freedesktop.impl.portal.Screenshot=wlr" \
-                    "org.freedesktop.impl.portal.Secret=gnome-keyring" "org.freedesktop.impl.portal.Inhibit=none" > "$c/xdg-desktop-portal/bedrock-portals.conf"
-            fi
-            # (apps' global shortcuts (#66): Bedrock answers for them itself. The portal finds it by
-            # this file, and by a line in the one above: added to one Monolith made before, not to yours)
-            p="${XDG_DATA_HOME:-$HOME/.local/share}/xdg-desktop-portal/portals"
-            [ -f "$p/bedrock.portal" ] || { mkdir -p "$p" && printf '%s\n' "# Made by Monolith: apps' global shortcuts on Bedrock." \
-                "[portal]" "DBusName=org.freedesktop.impl.portal.desktop.bedrock" \
-                "Interfaces=org.freedesktop.impl.portal.GlobalShortcuts;" "UseIn=Bedrock" > "$p/bedrock.portal"; }
-            grep -qs "^# Made by Monolith" "$c/xdg-desktop-portal/bedrock-portals.conf" && ! grep -q "GlobalShortcuts" "$c/xdg-desktop-portal/bedrock-portals.conf" &&
-                printf '%s\n' "org.freedesktop.impl.portal.GlobalShortcuts=bedrock" >> "$c/xdg-desktop-portal/bedrock-portals.conf"
-            if [ ! -f "$c/xdg-desktop-portal-wlr/Bedrock" ]; then
-                mkdir -p "$c/xdg-desktop-portal-wlr"
-                printf '%s\n' "# Made by Monolith: on Bedrock, what to share is picked in Monolith's picker." \
-                    "[screencast]" "chooser_type=dmenu" "chooser_cmd=$here/bin/monolith share-pick" "max_fps=60" > "$c/xdg-desktop-portal-wlr/Bedrock"
-            fi
             # (portals still running from before this login (an earlier session's, or started before
             # Bedrock told the bus and systemd about this one) know another display or none: screen
             # sharing showed no screens. They're started again, fresh, as they're next asked for.
             # Bedrock does it itself on systemd before it starts anything (BEDROCK_PORTALS_FRESH):
             # done here, a second into the session, it stopped a share already going (one frame))
+            wlr_portal_here || (sleep 8
+             notify-send -a Monolith -t 20000 "Screen sharing isn't ready" "Apps can't share your screen until xdg-desktop-portal-wlr is installed. Install it with your package manager, then log in again." 2>/dev/null) >/dev/null 2>&1 &
             [ "${BEDROCK_PORTALS_FRESH:-}" = 1 ] || (sleep 1
              if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
                  systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP DISPLAY >/dev/null 2>&1
@@ -1003,6 +1041,8 @@ case "$1" in
         native_up || exit 1
         exec "$(native_bin)" msg "carry-save $(printf '%s\n' "$@" | grep -xE 'niri|hyprland|sway|mango|driftwm|umbriel|bedrock' | paste -sd ' ' -)"
         ;;
+    # (monolith new wm: Bedrock's portal files, there before its first login)
+    rock-portals) rock_portals ;;
     # (and forgotten again: a desktop that couldn't be set up after all, or you said No)
     carry-drop)
         shift
@@ -1044,7 +1084,8 @@ case "$1" in
         say "asked: $(named "$d/list" | tr '\n' '|')"
         k=0
         while IFS= read -r l; do
-            case "$l" in "Monitor: "*) n=${l#Monitor: }; n=${n%% *}; command -v grim >/dev/null 2>&1 && timeout 3 grim -s 0.25 -o "$n" "$d/$k.png" 2>/dev/null ;; esac
+            # (older portals (0.7, Debian's) hand over a screen's name alone)
+            case "$l" in "" | "Window: "*) ;; *) n=${l#Monitor: }; n=${n%% *}; command -v grim >/dev/null 2>&1 && timeout 3 grim -s 0.25 -o "$n" "$d/$k.png" 2>/dev/null ;; esac
             k=$((k + 1))
         done < "$d/list"
         # (the shell not running: nothing shared, rather than a screen no one picked)
@@ -1173,6 +1214,12 @@ case "$1" in
         esac
         ;;
     zoom)
+        # Bedrock zooms the live screen itself (native/bedrock/src/zoom.rs); its shortcuts don't even
+        # come here
+        if on_bedrock; then
+            case "$2" in in|out|off) z=$2 ;; *) z=toggle ;; esac
+            bedrock msg "screen-zoom $z" >/dev/null 2>&1 && exit 0
+        fi
         # Hyprland zooms the live screen itself (cursor.zoom_factor, around the mouse): each step
         # 1.1x more or less, up to 10x (its most); off at 1x. Toggle: 2x or off.
         if [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; then
@@ -1202,7 +1249,12 @@ case "$1" in
                     else umbriel msg zoom-in >/dev/null 2>&1 && umbriel msg zoom-in >/dev/null 2>&1 && umbriel msg zoom-in >/dev/null 2>&1 && { echo 3 > "$state"; exit 0; }; fi ;;
             esac
         fi
-        # niri: wooz: a zoomable picture of the screen around the mouse. Each step opens it again at the
+        # niri, mango, sway, DriftWM: the shell's own magnifier (native/bar/src/magnify.rs)
+        if native_up && ! pgrep -x wooz >/dev/null; then
+            case "$2" in in|out|off) z=$2 ;; *) z=toggle ;; esac
+            "$(native_bin)" msg "zoom $z" >/dev/null 2>&1 && exit 0
+        fi
+        # (the shell isn't there) wooz: a zoomable picture of the screen around the mouse. Each step opens it again at the
         # next zoom (keys can't reach it while it's open: the compositor takes Mod+Ctrl+scroll,
         # and a pretend key press closes it); the last step out closes it. Inside it, plain scroll
         # zooms too, Esc or a right click closes it.
@@ -1233,6 +1285,13 @@ case "$1" in
         "keys "|"keys show"|"keys hide"|"keys reset") "$(native_bin)" msg overlay keys ${3:+"$3"} ;;
         *) echo "monolith overlay [show|hide|move], or monolith overlay keys [show|hide|reset]" >&2; exit 1 ;;
         esac ;;
+    clip) case "${2:-}" in
+        "") "$(native_bin)" msg clip ;;
+        mark|record) "$(native_bin)" msg "clip" "$2" ;;
+        *[!0-9]*) echo "monolith clip [seconds], monolith clip mark, or monolith clip record" >&2; exit 1 ;;
+        *) "$(native_bin)" msg "clip" "$2" ;;
+        esac ;;
+    clips) "$(native_bin)" msg clips ;;
     whiteboard|board) if [ "${2:-}" = over ]; then "$(native_bin)" msg whiteboard over; else "$(native_bin)" msg whiteboard; fi ;;
     # (the shell finds the phone and shows it, or opens the page that says what's missing: phone.rs)
     phone) case "${2:-}" in
@@ -1292,7 +1351,10 @@ case "$1" in
         shift
         # the copy installed with Monolith, else this checkout's
         for i in "$HOME/.local/share/monolith/install/install.sh" "$here/../install/install.sh"; do
-            [ -f "$i" ] && exec bash "$i" "$@"
+            [ -f "$i" ] || continue
+            # (a snapshot of the system before an update, when Settings → General → Updates says so)
+            case " $* " in *" --update "*) sh "$here/shell/scripts/snapshot.sh" before-update "$(cat "$here/shell/version.txt" "$here/version.txt" 2>/dev/null | head -n 1)" || exit 1 ;; esac
+            exec bash "$i" "$@"
         done
         echo "No installer found." >&2; exit 1
         ;;
@@ -1311,6 +1373,12 @@ case "$1" in
         fetched_get strata "$a"
         exit $?
         ;;
+    # snapshots of the system (Btrfs, ZFS), the way back to one (Settings → General → Updates & about)
+    snapshot | snapshots) shift
+        [ $# -gt 0 ] || { l=$(sh "$here/shell/scripts/snapshot.sh" list); [ -n "$l" ] && printf '%s\n' "$l" || echo "None taken yet: monolith snapshot take"; echo; echo "monolith snapshot take [WHY] | back NAME | delete NAME"; exit 0; }
+        exec sh "$here/shell/scripts/snapshot.sh" "$@" ;;
+    # Microsoft's fonts, for your account (Settings → Extras → Packs) (#99)
+    fonts) shift; exec sh "$here/shell/scripts/ms-fonts.sh" "$@" ;;
     # Vessel, Monolith's launcher for the games and apps outside Steam, on its own (Settings →
     # Extras → Vessel): the release's build (else built here); or taken out again (your library,
     # settings and prefixes stay); or opened
@@ -1385,12 +1453,13 @@ case "$1" in
                 *) return 1 ;;
             esac
         }
+        # (into a file of this run's own: two at once wrote into one, and it had two Pokémon in it)
         if [ -n "$keep" ] && mkdir -p "$(dirname "$keep")" 2>/dev/null; then
-            if poke > "$keep.new" && [ -s "$keep.new" ]; then
-                mv -f "$keep.new" "$keep" && printf '%s' "$tool|$fav|$shiny" > "$keep.key"
+            if poke > "$keep.$$" && [ -s "$keep.$$" ]; then
+                mv -f "$keep.$$" "$keep" && printf '%s' "$tool|$fav|$shiny" > "$keep.key"
                 cat "$keep"; exit 0
             fi
-            rm -f "$keep.new"
+            rm -f "$keep.$$"
         else
             poke && exit 0
         fi
@@ -1398,6 +1467,51 @@ case "$1" in
         # this never runs itself again)
         exec fastfetch -c none --logo-type small -s none --pipe false 2>/dev/null
         ;;
+    # everything looked at, and repaired where it can be (doctor.py; Settings → General → System check)
+    doctor) shift; exec python3 "$here/shell/scripts/doctor.py" "$@" ;;
+    # the version kept from before the last update and the one that's installed change places
+    rollback)
+        packaged && { echo "Monolith came with your system here: its own rollback goes back (NixOS: sudo nixos-rebuild switch --rollback)." >&2; exit 1; }
+        old="$HOME/.local/share/monolith-before"; home_now="$HOME/.local/share/monolith"; bins="$HOME/.local/bin"
+        [ -s "$old/share/version.txt" ] && [ -x "$old/bin/monolith-bar" ] || { echo "No earlier version is kept: one is from the next update on." >&2; exit 1; }
+        [ "$(cd "$here" && pwd -P)" = "$(cd "$home_now" 2>/dev/null && pwd -P)" ] || { echo "This Monolith isn't the installed one ($here)." >&2; exit 1; }
+        was="$(xargs < "$home_now/version.txt")"; to="$(xargs < "$old/share/version.txt")"
+        if [ "${2:-}" != --yes ]; then
+            # (8.1.3 and older don't have this command: from there only an update goes forward again)
+            if grep -q '^ *rollback)' "$old/share/bin/monolith" 2>/dev/null; then again="The same command brings $was back."; else again="Monolith $to can't do this itself: an update (monolith install --update) goes forward again."; fi
+            printf 'Monolith %s → %s. Your settings stay as they are. %s\nGo on? [y/N] ' "$was" "$to" "$again"
+            read -r a; case "$a" in y | Y | yes) ;; *) exit 1 ;; esac
+        fi
+        # (all of it made ready first, then renamed: cut off halfway, one of the two is always whole)
+        tmp="$old.swap"; rm -rf "$tmp"; mkdir -p "$tmp/bin" || exit 1
+        for f in monolith-bar bedrock start-bedrock; do
+            [ ! -f "$old/bin/$f" ] || { cp -p "$bins/$f" "$tmp/bin/$f" 2>/dev/null; cp -p "$old/bin/$f" "$bins/.$f.next" || { rm -f "$bins"/.*.next; rm -rf "$tmp"; echo "It couldn't be copied (a full disk?). Nothing was changed." >&2; exit 1; }; }
+        done
+        cp -p "$old/next.json" "$tmp/next.json" 2>/dev/null
+        # (what other parts keep in there, the shells Monolith replaced, stays where it is)
+        [ -d "$home_now/replaced" ] && mv "$home_now/replaced" "$old/share/replaced"
+        mv "$home_now" "$tmp/share" && mv "$old/share" "$home_now" || { [ -d "$home_now" ] || mv "$tmp/share" "$home_now"; rm -f "$bins"/.*.next; echo "It couldn't be swapped. Nothing was changed." >&2; exit 1; }
+        for f in monolith-bar bedrock start-bedrock; do [ ! -f "$bins/.$f.next" ] || mv -f "$bins/.$f.next" "$bins/$f"; done
+        rm -rf "$old" && mv "$tmp" "$old"
+        printf '%s\n' "$to" > "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/rolled-back"
+        echo "Monolith $to is back."
+        if running; then exec "$home_now/bin/monolith" restart; fi ;;
+    # another desktop in this one's place (the shell asks, closes your windows, opens them again there)
+    switch)
+        list="bedrock niri hyprland sway mango driftwm umbriel"
+        if [ "${2:-}" = --setup ]; then
+            case " $list " in *" ${3:-?} "*) ;; *) echo "monolith switch --setup NAME ($list)" >&2; exit 1 ;; esac
+            "$0" new wm "$3" || exit 1
+            "$(native_bin)" msg switch "$3" >/dev/null 2>&1
+            exit 0
+        fi
+        case " $list " in *" ${2:-?} "*) ;; *)
+            echo "monolith switch NAME   another desktop without logging out. Yours:"
+            "$0" new wm --list | while IFS="$(printf '\t')" read -r d st _; do printf '  %-9s %s\n' "$d" "$st"; done
+            [ -z "${2:-}" ]; exit ;;
+        esac
+        running || { echo "Monolith isn't running here: log in to a desktop first." >&2; exit 1; }
+        "$(native_bin)" msg switch "$2" ;;
     # Monolith on the other desktops of this PC it isn't set up on yet (install/new-wm.sh: a menu
     # of them, and whether each one's shell goes)
     new)
@@ -1467,11 +1581,13 @@ case "$1" in
     # FreeBSD without a working one): the runtime folder Wayland needs (the BSDs make none), a
     # D-Bus session, then the desktop named, or one picked from those installed (pick: always asked)
     session)
+        # (from a login screen never 1: SDDM takes that for a wrong password, and the screen stays black)
+        sess_no=1; [ "${2:-}" != --login ] || sess_no=2
         if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ]; then
             XDG_RUNTIME_DIR="/tmp/run-$(id -u)"
             mkdir -p -m 700 "$XDG_RUNTIME_DIR" 2>/dev/null
             # (a folder of yours, not a link someone left there to one)
-            [ -d "$XDG_RUNTIME_DIR" ] && [ ! -L "$XDG_RUNTIME_DIR" ] && [ -O "$XDG_RUNTIME_DIR" ] || { echo "$XDG_RUNTIME_DIR isn't yours: can't start the desktop" >&2; exit 1; }
+            [ -d "$XDG_RUNTIME_DIR" ] && [ ! -L "$XDG_RUNTIME_DIR" ] && [ -O "$XDG_RUNTIME_DIR" ] || { echo "$XDG_RUNTIME_DIR isn't yours: can't start the desktop" >&2; exit $sess_no; }
             chmod 700 "$XDG_RUNTIME_DIR"; export XDG_RUNTIME_DIR
         fi
         # (OpenBSD and FreeBSD start a console login in the C locale: no UTF-8, and every foot
@@ -1499,17 +1615,31 @@ case "$1" in
         sess_last="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/session"
         what="${2:-}"
         ask=false
+        # (--run: the desktop alone, started by relay.sh, which waits for it to bring the next one.
+        # --login: from the login screen's "Monolith" entry: the desktop used last, nothing asked)
+        relay="$here/shell/scripts/relay.sh"
+        sess_run=false; sess_login=false
+        case "$what" in
+            --run) sess_run=true; what="${3:-}" ;;
+            --login) sess_login=true; what="" ;;
+            # ("Monolith" on the login screen, for a login that starts another desktop directly)
+            --setup | --remove)
+                for m in "$here/install/modules/session.sh" "$HOME/.local/share/monolith/install/modules/session.sh" "$here/../install/modules/session.sh"; do
+                    [ -f "$m" ] && exec bash "$m" "$what"
+                done
+                echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1 ;;
+        esac
         [ "$what" = pick ] && { what=""; ask=true; }
         # (inside a desktop already: another one would start in a window of it, or not at all)
         if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${MONOLITH_SESSION_NESTED:-}" ]; then
             echo "You're in a desktop already. Log out to the text console, then run monolith session." >&2
-            exit 1
+            exit $sess_no
         fi
         if [ -z "$what" ]; then
             here=""
             for d in bedrock niri hyprland sway mango driftwm umbriel; do sess_has "$d" && here="$here $d"; done
             here="${here# }"
-            [ -n "$here" ] || { echo "None of the desktops Monolith runs on is installed here. Run: monolith install" >&2; exit 1; }
+            [ -n "$here" ] || { echo "None of the desktops Monolith runs on is installed here. Run: monolith install" >&2; exit $sess_no; }
             # (the one picked last time; else the one the installer set Monolith up on (its record, or
             # its note of the desktop; both were in ~/.local/state whatever XDG_STATE_HOME says
             # before 8.1.0); else the first)
@@ -1524,7 +1654,7 @@ case "$1" in
             done
             # (a choice when there's more than one and someone is at the console: a number, or Enter
             # for the one picked last. MONOLITH_SESSION_ASK=0: never asked, the last one starts)
-            if [ "$ask" = true ] || { [ "$here" != "$def" ] && [ -t 0 ] && [ -t 1 ] && [ "${MONOLITH_SESSION_ASK:-1}" != 0 ]; }; then
+            if [ "$ask" = true ] || { [ "$sess_login" = false ] && [ "$here" != "$def" ] && [ -t 0 ] && [ -t 1 ] && [ "${MONOLITH_SESSION_ASK:-1}" != 0 ]; }; then
                 while :; do
                     printf '\nWhich desktop?\n\n'
                     n=0
@@ -1553,6 +1683,11 @@ case "$1" in
         sess_has "$what" || { case "$what" in bedrock | niri | hyprland | sway | mango | driftwm | umbriel) echo "$(sess_name "$what") isn't installed here." >&2 ;; *) echo "monolith session [pick | bedrock | niri | hyprland | sway | mango | driftwm | umbriel]" >&2 ;; esac; exit 1; }
         # (remembered: Enter picks it next time)
         mkdir -p "${sess_last%/*}" 2>/dev/null && printf '%s\n' "$what" > "$sess_last" 2>/dev/null
+        # (the relay, when it's there: this login can go from one desktop to another then)
+        if [ "$sess_run" = false ] && [ -f "$relay" ]; then
+            [ "$sess_login" = true ] || export MONOLITH_RELAY_CONSOLE=1
+            exec sh "$relay" start "$what"
+        fi
         case "$what" in
             niri) if command -v niri-session >/dev/null 2>&1 && [ "$(uname -s)" = OpenBSD ]; then exec niri-session
                   else exec dbus-run-session -- niri --session; fi ;;

@@ -19,21 +19,21 @@
 use crate::fx::{hash, smooth, vnoise};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Trans { Blur, Fade, Zoom, Depth, Ripple, Sweep, Iris, Frost, Dissolve, Scan, Glitch, Glow, Bubbles, Instant }
+pub enum Trans { Blur, Fade, Zoom, Depth, Ripple, Sweep, Iris, Frost, Dissolve, Scan, Glitch, Glow, Bubbles, Tone, Instant }
 
 /// the ones to pick from, with their names (Settings)
 #[allow(dead_code)]
 pub const ALL: &[(&str, &str)] = &[
     ("blur", "Smooth blur"), ("fade", "Cinematic fade"), ("zoom", "Soft zoom"), ("depth", "Depth"), ("ripple", "Water ripple"),
     ("sweep", "Light sweep"), ("iris", "Minimal reveal"), ("frost", "Frosted glass"), ("dissolve", "Particles"), ("scan", "Scanline"),
-    ("glitch", "Glitch"), ("glow", "Warm glow"), ("bubbles", "Bubbles"), ("instant", "Instant"),
+    ("glitch", "Glitch"), ("glow", "Warm glow"), ("bubbles", "Bubbles"), ("tone", "Screentone"), ("instant", "Instant"),
 ];
 
 pub fn from_name(s: &str) -> Option<Trans> {
     Some(match s {
         "blur" => Trans::Blur, "fade" => Trans::Fade, "zoom" => Trans::Zoom, "depth" => Trans::Depth, "ripple" => Trans::Ripple,
         "sweep" => Trans::Sweep, "iris" => Trans::Iris, "frost" => Trans::Frost, "dissolve" => Trans::Dissolve, "scan" => Trans::Scan,
-        "glitch" => Trans::Glitch, "glow" => Trans::Glow, "bubbles" => Trans::Bubbles, "instant" => Trans::Instant,
+        "glitch" => Trans::Glitch, "glow" => Trans::Glow, "bubbles" => Trans::Bubbles, "tone" => Trans::Tone, "instant" => Trans::Instant,
         _ => return None,
     })
 }
@@ -43,7 +43,7 @@ pub fn of_style(fx: &str) -> Trans {
     match fx {
         "liquid" => Trans::Ripple, "fjord" => Trans::Frost, "terminal" => Trans::Scan, "paper" => Trans::Sweep, "doodle" => Trans::Dissolve,
         "cyber" => Trans::Glitch, "concrete" => Trans::Depth, "industrial" => Trans::Iris, "luxe" => Trans::Fade, "fluid" => Trans::Zoom,
-        "christmas" => Trans::Glow, "aero" => Trans::Bubbles, _ => Trans::Blur,
+        "christmas" => Trans::Glow, "aero" => Trans::Bubbles, "manga" => Trans::Tone, _ => Trans::Blur,
     }
 }
 
@@ -183,6 +183,22 @@ pub fn band(band: &mut [u8], w: usize, h: usize, y0: usize, sharp: &[u8], soft: 
                     let dd = (u - at).abs();
                     if dd < 0.18 { glow = (1.0 - dd / 0.18).powi(2) * 0.45; }
                     if hash(x as i32 / 3, y as i32 / 3, 17) > 0.996 && dd < 0.3 { glow += 0.8; }
+                }
+                Trans::Tone => {
+                    // (screentone: dots of it growing from the top left until they meet)
+                    let half = 13.0;
+                    let u = (xf + yf * 0.8) / (wf + hf * 0.8);
+                    let g = ((k * 1.45 - u) / 0.45).clamp(0.0, 1.0);
+                    if g <= 0.0 || g >= 1.0 { m = g; } else {
+                        // (the nearest dot of a grid turned 45°)
+                        let (gx, gy) = ((xf / half).floor(), (yf / half).floor());
+                        let mut near = f32::MAX;
+                        for oy in 0..2 { for ox in 0..2 {
+                            let (ix, iy) = (gx + ox as f32, gy + oy as f32);
+                            if (ix + iy).rem_euclid(2.0) < 1.0 { near = near.min((xf - ix * half).hypot(yf - iy * half)); }
+                        } }
+                        m = (g * half * 1.1 + 0.5 - near).clamp(0.0, 1.0);
+                    }
                 }
                 Trans::Bubbles => {
                     // (round bubbles of the lock rising and growing until they meet; each pixel

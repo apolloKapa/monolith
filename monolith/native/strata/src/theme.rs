@@ -234,6 +234,7 @@ pub fn shell_style(id: &str) -> serde_json::Value {
         "christmas" => serde_json::json!({ "radiusScale": 1.5 }),
         "aero" | "aqua" => serde_json::json!({ "radiusScale": 1.4 }),
         "doodle" => serde_json::json!({ "radiusScale": 1.3 }),
+        "manga" => serde_json::json!({ "radiusScale": 0.6 }),
         "industrial" => serde_json::json!({ "radiusScale": 0.8 }),
         "luxe" => serde_json::json!({ "radiusScale": 0.55 }),
         "paper" => serde_json::json!({ "radiusScale": 0.35 }),

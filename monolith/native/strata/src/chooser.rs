@@ -424,7 +424,7 @@ impl Chooser {
 
     /// the window itself, until it closes. An error: it never was there, or it fell over
     async fn child(&self, ask: &Ask, dir: &Path, pid: &Arc<AtomicI32>, closed: &Arc<AtomicBool>) -> Result<(), String> {
-        let exe = std::env::current_exe().map_err(|e| format!("can't find itself ({e})"))?; // (not words)
+        let exe = util::own_exe().map_err(|e| format!("can't find itself ({e})"))?; // (not words)
         // (the question goes in by its own pipe: on the command line every user of the computer
         // could read the name of what you save)
         let mut child = std::process::Command::new(exe).arg("--pick").arg("-").stdin(std::process::Stdio::piped()).spawn().map_err(|e| format!("didn't start ({e})"))?; // (not words)

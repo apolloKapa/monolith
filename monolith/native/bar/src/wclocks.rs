@@ -1,6 +1,7 @@
 //! More clock looks: Word clock (the time spelled out in a grid of letters), Flip (split-flap
 //! cards that flip over), Orbit (hours, minutes and seconds circling as dots), Binary (columns of
 //! dots) and Day (how much of the day has gone). Each takes the clock's Main and Accent colours.
+use crate::i18n::Caps as _;
 use crate::draw::{c, Painter};
 use crate::faces::{alpha, circle, inks, opt_on, plate, stroke, Now};
 use crate::wfaces::{lh, shadowed};
@@ -312,6 +313,181 @@ pub fn day(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now)
         }
         circle(pm, bx + bw * frac, bar_y + bar_h / 2.0, bar_h * 0.95, main);
     });
+}
+
+// ── tuner ──
+
+/// where a time `mins` (minutes since midnight) sits on the dial, the time now under the needle at
+/// `cx`: `hour` px to the hour. The nearest of its days: 23:50 is just left of 00:10
+pub(crate) fn dial_x(cx: f32, hour: f32, now: f32, mins: f32) -> f32 {
+    let mut d = mins - now;
+    if d > 720.0 { d -= 1440.0; } else if d < -720.0 { d += 1440.0; }
+    cx + d * hour / 60.0
+}
+
+/// Tuner: the time and the date over a dial that slides under a fixed needle, a tick every ten
+/// minutes and a number at each hour; the dial fades out towards both ends
+pub fn tuner(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let base = crate::draw::themed(26.0);
+    plate(p, pm, 0.0, 0.0, w, h, s, n, base);
+    let (main, accent, subc) = inks(p, n);
+    let z = (w / 360.0).min(h / 130.0).max(0.05);
+    let side = crate::draw::pad_in(crate::faces::plate_r(n.o, base, w / s, h / s), w / s, h / s, 16.0 * z / s) * s;
+    let top = 14.0 * z;
+    let h12 = crate::faces::hour12(n.o);
+    let t = crate::clockfmt::hm_as(h12, n.hms.0, n.hms.1);
+    let tpx = 38.0 * z;
+    let tl = lh(p, tpx, 3);
+    crate::digitfade::text_k(p, pm, 0, &t, side, top + tl / 2.0, tpx, main, 3);
+    let d = crate::wfaces::today();
+    let date = format!("{} {} {}", crate::wfaces::day(d.wday).chars().take(3).collect::<String>(), d.mday, crate::wfaces::month3(d.mon));
+    let dpx = 13.0 * z;
+    let dw = p.width_k(&date, dpx, 0);
+    if dw < w - 2.0 * side - p.width_k(&t, tpx, 3) - 10.0 * z { p.text_k(pm, &date, w - side - dw, top + tl * 0.62, dpx, subc, 0); }
+    // the dial, on a layer of its own (it fades towards its ends)
+    let (x0, x1) = (side, w - side);
+    let (cx, hour) = ((x0 + x1) / 2.0, 36.0 * z);
+    let ty = h - 14.0 * z - 42.0 * z;
+    let now = (n.hms.0 * 60 + n.hms.1) as f32;
+    let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) else { return };
+    {
+        let mut lm = layer.as_mut();
+        let reach = ((x1 - x0) / 2.0 / hour * 6.0).ceil() as i32 + 1;
+        let near = (now / 10.0).round() as i32;
+        let npx = 11.0 * z;
+        for k in near - reach..=near + reach {
+            let mins = (k * 10).rem_euclid(1440);
+            let x = dial_x(cx, hour, now, mins as f32);
+            if x < x0 - hour || x > x1 + hour { continue; }
+            if mins % 60 == 0 {
+                Painter::pill_plain(&mut lm, x - z, ty, 2.0 * z, 14.0 * z, z, subc);
+                let hr = mins as u32 / 60;
+                let label = if h12 { (if hr % 12 == 0 { 12 } else { hr % 12 }).to_string() } else { format!("{hr:02}") };
+                let lw = p.width_k(&label, npx, 0);
+                p.text_k(&mut lm, &label, x - lw / 2.0, ty + 14.0 * z + 5.0 * z + lh(p, npx, 0) / 2.0, npx, subc, 0);
+            } else {
+                Painter::pill_plain(&mut lm, x - 0.5 * z, ty, z.max(1.0), 8.0 * z, 0.5 * z, alpha(main, 0.3));
+            }
+        }
+    }
+    // (its outer 16 % at each end: fading to nothing; past the dial's ends, nothing)
+    let (pw, ph) = (layer.width() as usize, layer.height() as usize);
+    let fade = ((x1 - x0) * 0.16).max(1.0);
+    let rows = (ty.floor().max(0.0) as usize).min(ph)..ph;
+    let data = layer.data_mut();
+    for x in 0..pw {
+        let xc = x as f32 + 0.5;
+        let k = ((xc - x0) / fade).min((x1 - xc) / fade).clamp(0.0, 1.0);
+        if k >= 1.0 { continue; }
+        let k = (k * 256.0) as u32;
+        for y in rows.clone() { let i = (y * pw + x) * 4; for c in &mut data[i..i + 4] { *c = ((*c as u32 * k) >> 8) as u8; } }
+    }
+    crate::draw::blit_over(pm, &layer, 0, 0, None);
+    // the needle: it never moves, the time now is under it
+    Painter::pill_plain(pm, cx - z, ty - 6.0 * z, 2.0 * z, 40.0 * z, z, accent);
+}
+
+// ── outline ──
+
+/// what's left of a picture's coverage `a` (w × h) `t` pixels in from its edge: each pixel the
+/// least of those within `t` of it
+fn worn(a: &[u8], w: usize, h: usize, t: f32) -> Vec<u8> {
+    let r = t.ceil().max(1.0) as i32;
+    let reach: Vec<(i32, i32)> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|(dx, dy)| ((dx * dx + dy * dy) as f32).sqrt() <= t + 0.25).collect();
+    let mut out = vec![0u8; a.len()];
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let i = y as usize * w + x as usize;
+            if a[i] == 0 { continue; }
+            let mut least = a[i];
+            for (dx, dy) in &reach {
+                let (nx, ny) = (x + dx, y + dy);
+                let v = if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 { 0 } else { a[ny as usize * w + nx as usize] };
+                if v < least { least = v; if v == 0 { break; } }
+            }
+            out[i] = least;
+        }
+    }
+    out
+}
+/// the edge of what's drawn in `layer`, `t` pixels thick and nothing inside, in place of it
+pub(crate) fn hollow(layer: &mut tiny_skia::Pixmap, t: f32) {
+    let (w, h) = (layer.width() as usize, layer.height() as usize);
+    let a: Vec<u8> = layer.data().chunks_exact(4).map(|px| px[3]).collect();
+    let inner = worn(&a, w, h, t);
+    for (i, px) in layer.data_mut().chunks_exact_mut(4).enumerate() {
+        if a[i] == 0 { continue; }
+        // (premultiplied: every channel by what's kept of its alpha)
+        let keep = (a[i] - inner[i]) as u32;
+        for c in px.iter_mut() { *c = (*c as u32 * keep / a[i] as u32) as u8; }
+    }
+}
+
+/// Outline: the hours filled, the minutes only their outline, the day and the date in spaced
+/// capitals under them. No card: straight on the wallpaper, over a soft shadow
+pub fn outline(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let (main, accent, subc) = inks(p, n);
+    // (no Accent colour picked: the outline in the ink too, as drawn)
+    let line = if crate::faces::opt_str(n.o, "accentColor", "").is_empty() { main } else { accent };
+    let z = (w / 300.0).min(h / 150.0).max(0.05);
+    let show_date = opt_on(n.o, "showDate", true);
+    let k = crate::wfaces::font(p, n, 3);
+    let (hh, mm) = (format!("{:02}", n.hms.0), format!("{:02}", n.hms.1));
+    let room_h = if show_date { h * 0.74 } else { h * 0.94 };
+    let mut px = room_h / (lh(p, 100.0, k) / 100.0).max(0.5) * 1.16;
+    let tw = p.width_k(&hh, px, k) + p.width_k(&mm, px, k);
+    if tw > w * 0.94 { px *= w * 0.94 / tw; }
+    let (wh, wm) = (p.width_k(&hh, px, k), p.width_k(&mm, px, k));
+    let x0 = (w - wh - wm) / 2.0;
+    let mid = if show_date { h * 0.42 } else { h * 0.5 };
+    let thick = (px * 0.02).max(1.0);
+    shadowed(pm, 2.0 * s, 8.0 * s, 0.45, |pm| {
+        crate::digitfade::text_k(p, pm, 0, &hh, x0, mid, px, main, k);
+        // (the minutes drawn whole on a layer, then all but their edge taken out)
+        if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+            crate::digitfade::text_k(p, &mut layer.as_mut(), 1, &mm, x0 + wh, mid, px, line, k);
+            hollow(&mut layer, thick);
+            crate::draw::blit_over(pm, &layer, 0, 0, None);
+        }
+        if show_date {
+            let d = crate::wfaces::today();
+            let t = format!("{} · {} {}", crate::wfaces::day(d.wday), d.mday, crate::wfaces::month(d.mon)).caps();
+            let (mut cpx, mut gap) = (12.0 * z, 3.0 * z);
+            let count = t.chars().count().saturating_sub(1) as f32;
+            let full = p.width_k(&t, cpx, 0) + gap * count;
+            if full > w * 0.94 { let f = w * 0.94 / full; cpx *= f; gap *= f; }
+            let mut x = (w - p.width_k(&t, cpx, 0) - gap * count) / 2.0;
+            let y = (mid + px * 0.5 + (h - mid - px * 0.5) * 0.5).min(h - lh(p, cpx, 0) * 0.6);
+            for ch in t.chars() { let mut b = [0u8; 4]; x = p.text_k(pm, ch.encode_utf8(&mut b), x, y, cpx, subc, 0) + gap; }
+        }
+    });
+}
+
+#[cfg(test)]
+mod looks_test {
+    #[test]
+    fn the_dial_has_now_under_its_needle() {
+        // (16:42 now: 17:00 is 18 minutes on, 36 px an hour: 10.8 px right of the needle)
+        let now = (16 * 60 + 42) as f32;
+        assert_eq!(super::dial_x(180.0, 36.0, now, now), 180.0);
+        assert!((super::dial_x(180.0, 36.0, now, 17.0 * 60.0) - 190.8).abs() < 0.01);
+        // (around midnight the nearest one: 00:10 is twenty minutes after 23:50, not a day before)
+        assert!((super::dial_x(180.0, 36.0, 23.0 * 60.0 + 50.0, 10.0) - 192.0).abs() < 0.01);
+        assert!((super::dial_x(180.0, 36.0, 10.0, 23.0 * 60.0 + 50.0) - 168.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_outline_keeps_the_edge_and_empties_the_middle() {
+        // (a filled square 20 across: its edge stays 2 thick, its middle goes)
+        let mut l = tiny_skia::Pixmap::new(40, 40).unwrap();
+        for y in 10..30 { for x in 10..30 { let i = (y * 40 + x) * 4; l.data_mut()[i..i + 4].copy_from_slice(&[255, 255, 255, 255]); } }
+        super::hollow(&mut l, 2.0);
+        let a = |x: usize, y: usize| l.data()[(y * 40 + x) * 4 + 3];
+        assert_eq!(a(20, 20), 0, "the middle is empty");
+        assert_eq!((a(10, 20), a(11, 20)), (255, 255), "the edge stays");
+        assert_eq!(a(13, 20), 0, "three in it's empty already");
+        assert_eq!(a(5, 5), 0, "nothing where nothing was");
+    }
 }
 
 #[cfg(test)]

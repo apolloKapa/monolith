@@ -1,6 +1,7 @@
 //! The widgets' Dot looks (the Quickshell shell's wall/faces/*Dot.qml): a dark or light card, the
 //! numbers and words written in dots, one accent dot.
 
+use crate::i18n::Caps as _;
 use crate::draw::{c, Painter};
 use crate::faces::{alpha, opt_num, opt_on, opt_str, Buttons, Now};
 use tiny_skia::{Color, PixmapMut};
@@ -24,6 +25,15 @@ fn glyph(ch: char) -> Option<[&'static str; 7]> {
         '°' => [".#.", "#.#", ".#.", "...", "...", "...", "..."],
         '%' => ["##...", "##..#", "...#.", "..#..", ".#...", "#..##", "...##"],
         '/' => ["....#", "....#", "...#.", "..#..", ".#...", "#....", "#...."],
+        '+' => [".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."],
+        '!' => ["#", "#", "#", "#", "#", ".", "#"],
+        '?' => [".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."],
+        ',' => ["..", "..", "..", "..", "..", ".#", "#."],
+        '\'' => ["#", "#", ".", ".", ".", ".", "."],
+        '(' => [".#", "#.", "#.", "#.", "#.", "#.", ".#"],
+        ')' => ["#.", ".#", ".#", ".#", ".#", ".#", "#."],
+        '&' => [".##..", "#..#.", "#.#..", ".#...", "#.#.#", "#..#.", ".##.#"],
+        '_' => ["....", "....", "....", "....", "....", "....", "####"],
         ' ' => ["..", "..", "..", "..", "..", "..", ".."],
         'A' => [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
         'B' => ["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."],
@@ -97,6 +107,10 @@ fn dot(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, col: Color) { Painter::pill
 
 /// the Dot looks' card and inks (DotCard): its tone dark or light, its Background
 pub struct Card { pub light: bool, pub ink: Color, pub dim: Color, pub off: Color, pub accent: Color }
+impl Card {
+    /// small words in dots: a little stronger than `dim`, as thin dots read fainter than letters
+    fn dim_text(&self) -> Color { alpha(self.ink, 0.66) }
+}
 
 pub fn card(p: &Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> Card {
     let tone = opt_str(n.o, "dotTone", "dark");
@@ -139,9 +153,10 @@ pub fn clock(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     dots_as(pm, &hm, (w - bw) / 2.0, if show_date { pad } else { (h - bh) / 2.0 }, cell, cd.ink, if opt_on(n.o, "offDots", true) { cd.off } else { Color::TRANSPARENT }, Some(0));
     if show_date {
         let d = crate::wfaces::today();
-        let day = format!("{} {} {}", crate::wfaces::day3(d.wday), d.mday, crate::wfaces::month3(d.mon)).to_uppercase();
-        let c2 = (cell * 0.42).min(fit_cell(&day, w - 2.0 * pad, h * 0.16));
-        dots(pm, &day, (w - text_w(&day, c2)) / 2.0, h - pad * 0.9 - (7.0 * c2).ceil(), c2, cd.dim, Color::TRANSPARENT);
+        let day = format!("{} {} {}", crate::wfaces::day3(d.wday), d.mday, crate::wfaces::month3(d.mon)).caps();
+        let c2 = (cell * 0.42).min(fit_word(p, &day, w - 2.0 * pad, h * 0.16));
+        let x = (w - words_w(p, &day, c2)) / 2.0;
+        word(p, pm, &day, x, h - pad * 0.9 - (7.0 * c2).ceil(), c2, cd.dim, Color::TRANSPARENT);
     }
     if opt_on(n.o, "showSeconds", true) {
         let d = (cell * 0.8).max(6.0 * s);
@@ -153,20 +168,21 @@ pub fn date(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now
     let cd = card(p, pm, w, h, s, n);
     let pad = w.min(h) * 0.14;
     let d = crate::wfaces::today();
-    let (wd, num) = (crate::wfaces::day3(d.wday).to_uppercase(), d.mday.to_string());
-    let cell = fit_cell(&wd, (w - 2.0 * pad) * 0.6, (h - 2.0 * pad) * 0.62);
-    let (w1, w2) = (text_w(&wd, cell), text_w(&num, cell));
+    let (wd, num) = (crate::wfaces::day3(d.wday).caps(), d.mday.to_string());
+    let cell = fit_word(p, &wd, (w - 2.0 * pad) * 0.6, (h - 2.0 * pad) * 0.62);
+    let (w1, w2) = (words_w(p, &wd, cell), text_w(&num, cell));
     let x = (w - (w1 + cell * 2.0 + w2)) / 2.0;
-    dots(pm, &wd, x, pad, cell, cd.ink, cd.off);
+    word(p, pm, &wd, x, pad, cell, cd.ink, cd.off);
     dots(pm, &num, x + w1 + cell * 2.0, pad, cell, cd.accent, Color::TRANSPARENT);
-    let my = format!("{} {}", crate::wfaces::month(d.mon), d.year).to_uppercase();
-    let c2 = (cell * 0.4).min(fit_cell(&my, w - 2.0 * pad, h * 0.16));
-    dots(pm, &my, (w - text_w(&my, c2)) / 2.0, h - pad * 0.8 - (7.0 * c2).ceil(), c2, cd.dim, Color::TRANSPARENT);
+    let my = format!("{} {}", crate::wfaces::month(d.mon), d.year).caps();
+    let c2 = (cell * 0.4).min(fit_word(p, &my, w - 2.0 * pad, h * 0.16));
+    let x = (w - words_w(p, &my, c2)) / 2.0;
+    word(p, pm, &my, x, h - pad * 0.8 - (7.0 * c2).ceil(), c2, cd.dim, Color::TRANSPARENT);
 }
 
 /// small capitals, their letters spaced out (the Dot looks' captions)
 fn caption(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, px: f32, sp: f32, col: Color, room: f32) -> f32 {
-    let up = t.to_uppercase();
+    let up = t.caps();
     let mut cx = x;
     for ch in up.chars() {
         let mut b = [0u8; 4];
@@ -176,7 +192,7 @@ fn caption(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, px: f
     }
     cx - sp
 }
-fn caption_w(p: &mut Painter, t: &str, px: f32, sp: f32) -> f32 { let up = t.to_uppercase(); p.width_k(&up, px, 5) + sp * up.chars().count().saturating_sub(1) as f32 }
+fn caption_w(p: &mut Painter, t: &str, px: f32, sp: f32) -> f32 { let up = t.caps(); p.width_k(&up, px, 5) + sp * up.chars().count().saturating_sub(1) as f32 }
 
 pub fn weather(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
     let cd = card(p, pm, w, h, s, n);
@@ -190,7 +206,7 @@ pub fn weather(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &
     dots(pm, &temp, pad, h / 2.0 + h * 0.04 - (7.0 * cell).ceil() / 2.0, cell, cd.ink, cd.off);
     let px = (h * 0.09).max(10.0 * s);
     let (a, de) = p.metrics(px, 5);
-    caption(p, pm, words, pad, h - pad * 0.8 - (a - de) / 2.0, px, s, cd.dim, w - 2.0 * pad);
+    caption(p, pm, crate::i18n::tr(words), pad, h - pad * 0.8 - (a - de) / 2.0, px, s, cd.dim, w - 2.0 * pad);
 }
 
 pub fn music(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> Buttons {
@@ -219,7 +235,7 @@ pub fn music(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     let (px1, px2) = ((h * 0.13).max(12.0 * s), (h * 0.075).max(9.0 * s));
     let (a1, d1) = p.metrics(px1, 3);
     let (a2, d2) = p.metrics(px2, 5);
-    let mut title = if has { m.title.clone() } else { "Nothing playing".to_string() };
+    let mut title = if has { m.title.clone() } else { crate::i18n::tr("Nothing playing").to_string() };
     while !title.is_empty() && p.width_k(&title, px1, 3) > room { title.pop(); }
     p.text_k(pm, &title, pad, pad + (a1 - d1) / 2.0, px1, cd.ink, 3);
     if has { caption(p, pm, &m.artist, pad, pad + (a1 - d1) + 2.0 * s + (a2 - d2) / 2.0, px2, s, cd.dim, room); }
@@ -241,8 +257,11 @@ pub fn metric(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
     let cd = card(p, pm, w, h, s, n);
     let b = (kind == "battery").then(crate::wfaces::battery);
     let value = match (kind, &b) { (_, Some(b)) => b.level, ("ram", _) => n.sys.mem, ("temp", _) => (n.sys.temp / 100.0).min(1.0), ("disk", _) => { let (u, a) = crate::wfaces::disk(); if a > 0 { u as f32 / a as f32 } else { 0.0 } } _ => n.sys.cpu };
-    let number = if kind == "temp" { format!("{}°", n.sys.temp.round()) } else { format!("{}", (value * 100.0).round()) };
-    let name = match (kind, &b) { (_, Some(b)) => if b.charging { "CHARGING" } else { "BATTERY" }, ("ram", _) => "RAM", ("temp", _) => "TEMP", ("disk", _) => "DISK", _ => "CPU" };
+    // (nothing to read: no battery in this PC, no sensor. It said 0)
+    let there = b.as_ref().is_none_or(|b| b.present) && (kind != "temp" || n.sys.temp > 0.5);
+    let value = if there { value } else { 0.0 };
+    let number = if !there { "--".to_string() } else if kind == "temp" { format!("{}°", n.sys.temp.round()) } else { format!("{}", (value * 100.0).round()) };
+    let name = crate::i18n::tr(match (kind, &b) { (_, Some(b)) => if b.charging { "Charging" } else { "Battery" }, ("ram", _) => "RAM", ("temp", _) => "Temp", ("disk", _) => "Disk", _ => "CPU" });
     let side = w.min(h);
     let lit = (value.clamp(0.0, 1.0) * 32.0).round() as usize;
     for i in 0..32 {
@@ -259,24 +278,142 @@ pub fn metric(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
     caption(p, pm, name, (w - cw) / 2.0, ny + nh + side * 0.04 + (a - de) / 2.0, px, 1.5 * s, cd.dim, w);
 }
 
-pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d: &crate::faces::Well, n: &Now) {
+/// whether each letter has its dots (Greek, Japanese, "ä" have none: the usual letters then)
+fn in_dots(t: &str) -> bool { t.chars().all(|ch| glyph(ch).is_some()) }
+/// the biggest dots `t` fits (w, h) in, as `word` draws it
+fn fit_word(p: &mut Painter, t: &str, w: f32, h: f32) -> f32 {
+    if in_dots(t) { return fit_cell(t, w, h); }
+    let c = (h / 7.0).max(1.0);
+    (c * (w / words_w(p, t, c).max(1.0)).min(1.0)).max(1.0)
+}
+/// a word with its top-left at (x, y): in dots, or in the usual letters. Without them a weekday in
+/// Greek or Japanese wasn't there at all, and "MÄR" was "MR"
+#[allow(clippy::too_many_arguments)]
+fn word(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, y: f32, cell: f32, col: Color, off: Color) {
+    if in_dots(t) { dots(pm, t, x, y, cell, col, off); } else { p.text_k(pm, t, x, y + 3.5 * cell, cell * 7.6, col, 5); }
+}
+
+/// a line of words in dots, `mid` its middle: shortened to `room`, in the usual letters when one of
+/// them has no dots (Greek, Japanese, …). Where it ends
+#[allow(clippy::too_many_arguments)]
+fn words(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, cell: f32, col: Color, room: f32) -> f32 {
+    let t = crate::i18n::ours(t);
+    if !in_dots(t) {
+        let px = cell * 7.6;
+        let t = p.fit(t, px, 5, room.max(0.0));
+        p.text_k(pm, &t, x, mid, px, col, 5);
+        return x + p.width_k(&t, px, 5);
+    }
+    let mut t = t.to_string();
+    if text_w(&t, cell) > room {
+        while !t.is_empty() && text_w(&format!("{t}.."), cell) > room { t.pop(); }
+        t = format!("{}..", t.trim_end());
+    }
+    dots(pm, &t, x, mid - 3.5 * cell, cell, col, Color::TRANSPARENT);
+    x + text_w(&t, cell)
+}
+fn words_w(p: &mut Painter, t: &str, cell: f32) -> f32 { let t = crate::i18n::ours(t); if in_dots(t) { text_w(t, cell) } else { p.width_k(t, cell * 7.6, 5) } }
+
+/// a line of dots from `x`, `w` long, the first `part` of it lit
+#[allow(clippy::too_many_arguments)]
+fn dot_line(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, part: f32, size: f32, gap: f32, on: Color, off: Color) {
+    let n = ((w + gap) / (size + gap)).floor().max(1.0) as usize;
+    let lit = ((n as f32 * part.clamp(0.0, 1.0)).round() as usize).max(if part > 0.0 { 1 } else { 0 });
+    for i in 0..n {
+        let c = if i < lit { on } else { off };
+        if c.alpha() > 0.0 { dot(pm, x + i as f32 * (size + gap) + size / 2.0, mid, size / 2.0, c); }
+    }
+}
+
+/// the screen time card (faces::wellbeing) in dots: the same things in the same places
+#[allow(clippy::too_many_arguments)]
+pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d: &crate::faces::Well, n: &Now, icons: &mut dyn FnMut(&str, u32) -> Option<tiny_skia::Pixmap>) {
+    use crate::faces::{fmt, fmt_short};
+    use crate::i18n::{tr, trf};
     let cd = card(p, pm, w, h, s, n);
-    let full = match n.o["fullAt"].as_str().and_then(|v| v.parse::<u64>().ok()).or(n.o["fullAt"].as_u64()) { Some(hours) if hours > 0 => hours * 3600, _ => if d.goal > 0 { d.goal } else { 8 * 3600 } }.max(1);
-    let lit = ((d.total as f32 / full as f32 * 16.0).round() as usize).min(16);
-    let over = d.total > full;
-    let t = format!("{}:{:02}", d.total / 3600, d.total % 3600 / 60);
-    let cell = fit_cell(&t, w * 0.74, h * 0.36);
-    let nh = (7.0 * cell).ceil();
-    dots(pm, &t, (w - text_w(&t, cell)) / 2.0, h * 0.16, cell, cd.ink, Color::TRANSPARENT);
-    let unit = w * 0.74 / 16.0;
-    let (dd, sp) = (unit * 0.65, unit * 0.35);
-    let mx = (w - (16.0 * dd + 15.0 * sp)) / 2.0;
-    let my = h * 0.16 + nh + h * 0.09;
-    for i in 0..16 { dot(pm, mx + i as f32 * (dd + sp) + dd / 2.0, my + dd / 2.0, dd / 2.0, if i < lit { if over || i + 1 == lit { cd.accent } else { cd.ink } } else { cd.off }); }
-    let px = (h * 0.075).max(9.0 * s);
-    let (a, de) = p.metrics(px, 5);
-    let cw = caption_w(p, "SCREEN TIME", px, 1.5 * s);
-    caption(p, pm, "SCREEN TIME", (w - cw) / 2.0, my + dd + h * 0.07 + (a - de) / 2.0, px, 1.5 * s, cd.dim, w);
+    let apps = opt_num(n.o, "apps", 3.0).clamp(0.0, 5.0) as usize;
+    let top: Vec<&(String, String, u64)> = d.top.iter().take(apps).collect();
+    let (show_diff, show_week) = (opt_on(n.o, "showDiff", true), opt_on(n.o, "showWeek", true));
+    let goal = d.goal > 0 && opt_on(n.o, "showGoal", true);
+    let dh = 150.0 + (top.len().max(1) as f32) * 30.0 - 30.0 + if goal { 30.0 } else { 0.0 };
+    let k = (w / 340.0).min(h / dh);
+    let iw = w / k;
+    let (x0, mut y) = (18.0, 16.0);
+    let cw = iw - 36.0;
+    let week_w = 7.0 * 9.0 + 6.0 * 4.0;
+    // the heading
+    p.text(pm, &crate::glyphs::icon("self_improvement").to_string(), x0 * k, (y + 8.0) * k, 16.0 * k, cd.ink, true);
+    words(p, pm, tr("Screen time today"), (x0 + 22.0) * k, (y + 8.0) * k, 1.4 * k, cd.dim_text(), (cw - 22.0 - if show_week { week_w + 10.0 } else { 0.0 }) * k);
+    y += 16.0 + 8.0;
+    // the total, and beside it how it compares with yesterday (on two lines)
+    let line = 34.0 * 1.32;
+    let tot = fmt(d.total).replace('<', "-");
+    let compare = d.yesterday > 0 && show_diff;
+    let cell = 3.6f32.min(fit_cell(&tot, cw * if compare { 0.58 } else { 1.0 }, 26.0));
+    let end = words(p, pm, &tot, x0 * k, (y + line / 2.0) * k, cell * k, cd.ink, cw * k) / k;
+    if compare {
+        let diff = d.total as i64 - d.yesterday as i64;
+        let short = fmt_short(diff.unsigned_abs());
+        let said = if diff.unsigned_abs() < 60 { tr("Same as yesterday").to_string() } else if diff > 0 { trf("{} more than yesterday", &[&short]) } else { trf("{} less than yesterday", &[&short]) };
+        let tx = end + 12.0;
+        let room = iw - x0 - tx - 17.0;
+        let mid = y + line / 2.0 + 3.0;
+        p.text(pm, &crate::glyphs::icon(if diff > 0 { "trending_up" } else { "trending_down" }).to_string(), tx * k, mid * k, 13.0 * k, cd.dim_text(), true);
+        let mut c = 1.25f32;
+        let mut parts = in_two(p, &said, c, room);
+        while c > 0.95 && parts.iter().any(|t| words_w(p, t, c) > room) { c -= 0.05; parts = in_two(p, &said, c, room); }
+        let step = 7.0 * c + 4.0;
+        let first = mid - step * (parts.len() as f32 - 1.0) / 2.0;
+        for (i, t) in parts.iter().enumerate() { words(p, pm, t, (tx + 17.0) * k, (first + i as f32 * step) * k, c * k, cd.dim_text(), room * k); }
+    }
+    y += line + 8.0;
+    // the goal: a line of dots to it (the accent past it), and how far off it is
+    if goal {
+        let over = d.total > d.goal;
+        dot_line(pm, x0 * k, (y + 3.5) * k, cw * k, d.total as f32 / d.goal as f32, 5.0 * k, 3.0 * k, if over { cd.accent } else { cd.ink }, cd.off);
+        let t = if over { trf("Over your {} goal by {}", &[&fmt_short(d.goal), &fmt_short(d.total - d.goal)]) } else { trf("{} left of your {} goal", &[&fmt_short(d.goal - d.total), &fmt_short(d.goal)]) };
+        words(p, pm, &t, x0 * k, (y + 16.0) * k, 1.15 * k, cd.dim_text(), cw * k);
+        y += 22.0 + 8.0;
+    }
+    // the apps used most: icon, name, time, a line of dots as long as their share
+    for (name, ic, secs) in top.iter().copied() {
+        let mid = y + 9.5;
+        if let Some(px) = icons(ic, (16.0 * k).round() as u32) {
+            crate::draw::blit_over(pm, &px, (x0 * k) as i32, ((y + 3.0) * k) as i32, None);
+        }
+        let t = fmt_short(*secs);
+        let tw = words_w(p, &t, 1.35 * k);
+        words(p, pm, &t, (x0 + cw) * k - tw, mid * k, 1.35 * k, cd.dim_text(), tw + k);
+        words(p, pm, name, (x0 + 23.0) * k, mid * k, 1.4 * k, cd.ink, (cw - 23.0 - 10.0) * k - tw);
+        dot_line(pm, (x0 + 23.0) * k, (y + 20.0) * k, (cw - 23.0) * k, *secs as f32 / d.total.max(1) as f32, 2.4 * k, 1.8 * k, alpha(cd.ink, 0.6), Color::TRANSPARENT);
+        y += 22.0 + 8.0;
+    }
+    if top.is_empty() && apps > 0 { words(p, pm, tr("Nothing yet today"), x0 * k, (y + 8.0) * k, 1.3 * k, cd.dim_text(), cw * k); }
+    if !show_week { return; }
+    // the week: a day two dots wide, six high at the busiest; today in the accent
+    let wmax = d.week.iter().map(|x| x.secs).max().unwrap_or(0).max(d.goal).max(1);
+    let mut bx = iw - 18.0 - week_w;
+    const ROWS: usize = 6;
+    for day in &d.week {
+        let lit = ((day.secs as f32 / wmax as f32 * ROWS as f32).round() as usize).max(if day.future { 0 } else { 1 });
+        for r in 0..ROWS { for c in 0..2 {
+            let col = if r >= lit { cd.off } else if day.today { cd.accent } else { alpha(cd.ink, 0.45) };
+            dot(pm, (bx + 2.25 + c as f32 * 4.5) * k, (14.0 + 24.0 - 2.0 - r as f32 * 4.4) * k, 1.75 * k, col);
+        } }
+        let t = day.label.to_string();
+        let tw = words_w(p, &t, 0.95 * k);
+        words(p, pm, &t, bx * k + (9.0 * k - tw) / 2.0, (14.0 + 24.0 + 2.0 + 5.5) * k, 0.95 * k, if day.today { cd.ink } else { cd.dim_text() }, 20.0 * k);
+        bx += 9.0 + 4.0;
+    }
+}
+
+/// `t` on one line when it fits `room`, else on two, as even as its words allow
+fn in_two(p: &mut Painter, t: &str, cell: f32, room: f32) -> Vec<String> {
+    if words_w(p, t, cell) <= room { return vec![t.to_string()]; }
+    let ws: Vec<&str> = t.split(' ').collect();
+    (1..ws.len()).map(|i| [ws[..i].join(" "), ws[i..].join(" ")])
+        .min_by(|a, b| { let mut wide = |x: &[String; 2]| words_w(p, &x[0], cell).max(words_w(p, &x[1], cell)); wide(a).total_cmp(&wide(b)) })
+        .map_or(vec![t.to_string()], |x| x.to_vec())
 }
 
 /// the fingerprint reader's finger in a grid of dots, each fading over to its place in the tick

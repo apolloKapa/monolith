@@ -19,7 +19,7 @@ fn now() -> u64 {
 
 /// a window of ours, opened by itself (with the activation token, so it is given the focus)
 fn open(args: Vec<String>, token: &str) {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = util::own_exe() else { return };
     let mut c = std::process::Command::new(exe);
     c.args(args);
     if !token.is_empty() {

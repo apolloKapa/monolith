@@ -3073,6 +3073,7 @@ dependencies = [
  "raw-window-handle",
  "regex",
  "resvg",
+ "roxmltree",
  "serde_json",
  "sha1",
  "sha2",

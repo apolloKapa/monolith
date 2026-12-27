@@ -108,7 +108,10 @@ pub fn wants_bar(w: &WindowElement) -> bool {
     }
     #[cfg(feature = "xwayland")]
     if let Some(x) = w.0.x11_surface() {
-        return !x.is_override_redirect() && !x.is_decorated() && !x.is_popup() && !x.is_transient_for().is_some();
+        // (one that belongs to another: a dialog that wants a title only ("Save as" of a Windows program
+        // had none, and couldn't be moved); a game's own little windows go without)
+        let dialog = || x.window_type() == Some(smithay::xwayland::xwm::WmWindowType::Dialog) && x.asks_title() != Some(false);
+        return !x.is_override_redirect() && !x.is_decorated() && ((!x.is_popup() && x.is_transient_for().is_none()) || dialog());
     }
     false
 }
@@ -269,10 +272,19 @@ impl<B: Backend> AnvilState<B> {
                                 was_max = m;
                             }
                             w.desk_wait = false;
+                            // (back on its canvas: told its size there. It had its desktop one's, without
+                            // the title bar, and got that much shorter each time)
+                            w.want_size |= w.canvas.is_some();
                             w.maxed = if w.maxed.is_some() { was_max } else { None };
                         }
                     }
                 }
+            }
+            // (the workspaces' own layouts, picked while it was on (#1273))
+            let own = self.wm.config.layouts.each();
+            if !on && own != self.wm.own {
+                self.set_layouts(self.wm.mode, own);
+                self.wm.ipc_dirty = true;
             }
             // (windows already open: placed now at the size they have, as if they'd just opened)
             if on {
@@ -350,13 +362,18 @@ impl<B: Backend> AnvilState<B> {
         let mut size = own;
         // (a new one: the size it was left at here, else Monolith's for it)
         if fresh && !crate::wm::is_dialog_pub(w) {
-            if let Some((sw, sh)) = self.wm.desk.sizes.get(&app).or_else(|| self.wm.desk.monolith_sizes.get(&app)).copied() {
+            // (one shrunk to a sliver by hand isn't how its next windows should open)
+            if let Some((sw, sh)) = self.wm.desk.sizes.get(&app).filter(|(w, h)| *w >= 100 && *h >= 60).or_else(|| self.wm.desk.monolith_sizes.get(&app)).copied() {
+                size = Size::from((sw, sh));
+            }
+            // (its app's rule has one: that)
+            if let Some((sw, sh)) = self.wm.config.apps.of(&app).and_then(|r| r.size()) {
                 size = Size::from((sw, sh));
             }
         }
         // (never bigger than the screen's free part; one that wants all of it (most apps that
         // remember being maximised) gets most of it, as a window should open)
-        let room: Size<i32, Logical> = Size::from((area.size.w - 2 * self.wm.look.gap_out.max(8), area.size.h - bar - 2 * self.wm.look.gap_out.max(8)));
+        let room: Size<i32, Logical> = Size::from(((area.size.w - 2 * self.wm.look.gap_out.max(8)).max(160), (area.size.h - bar - 2 * self.wm.look.gap_out.max(8)).max(120)));
         if size.w >= room.w && size.h >= room.h {
             size = Size::from((room.w * 7 / 10, room.h * 3 / 4));
         }
@@ -620,11 +637,23 @@ impl<B: Backend> AnvilState<B> {
             self.space.outputs().find(|o| o.name() == n).cloned()
         });
         let area = area.and_then(|o| areas(&self.space, &o)).map(|a| a.0);
-        let (Some(x), Some(area)) = (self.wm.win_mut(id), area) else { return false };
+        let Some(area) = area else { return false };
+        // (a size never known: part of the screen, as leaving fullscreen does)
+        let was = if was.is_empty() { (area.size.w * 3 / 5, area.size.h * 3 / 5).into() } else { was };
+        let cam = self.wm.find(id).filter(|(s, k, _)| self.wm.mode_at(*s, *k) == crate::layout::Mode::Drift).map(|(s, k, _)| { let ws = &self.wm.screens[s].wss[k]; (ws.shown_cam(), ws.shown_zoom()) });
+        let Some(x) = self.wm.win_mut(id) else { return false };
         x.maxed = None;
         x.desk_snapped = None;
-        let loc = Point::from(((p.x - frac * was.w as f64) as i32 - area.loc.x, (p.y - at.y) as i32 - area.loc.y));
-        x.float_rect = Some(Rectangle::new(loc, was));
+        let mut loc: Point<i32, Logical> = Point::from(((p.x - frac * was.w as f64) as i32 - area.loc.x, (p.y - at.y) as i32 - area.loc.y));
+        // (on the Canvas its place there: only the floating one was set, and it came loose as big
+        // as the screen)
+        match cam {
+            Some((cam, z)) => {
+                loc.x = (p.x - frac * was.w as f64 * z) as i32 - area.loc.x;
+                x.canvas = Some(Rectangle::new((loc.to_f64().downscale(z) + cam).to_i32_round(), was));
+            }
+            None => x.float_rect = Some(Rectangle::new(loc, was)),
+        }
         x.want_size = true;
         self.wm.anims.remove(&id);
         self.relayout();

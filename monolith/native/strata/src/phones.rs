@@ -5,6 +5,7 @@
 use crate::util;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use crate::i18n::{tr, trf};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,29 +111,47 @@ fn mounted_points() -> Vec<PathBuf> {
     crate::places::mounted_dirs()
 }
 
+/// the place on the bus gvfs has in a folder's name: "gphoto2:host=%5Busb%3A003%2C006%5D"
+fn address_in(d: &Path) -> Option<(u32, u32)> {
+    let name = util::pct_decode(&d.file_name()?.to_string_lossy());
+    let (bus, dev) = name.split_once("usb:")?.1.split_once(',')?;
+    let n = |t: &str| t.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok();
+    Some((n(bus)?, n(dev)?))
+}
+
+/// which of gvfs's folders is this one's; Err: those it could be, when it can't be told. `alone`: the
+/// only one of its kind plugged in
+fn folder_of(p: &Phone, alone: bool, g: Vec<PathBuf>) -> Result<PathBuf, Vec<PathBuf>> {
+    // (one with the device's address in its name)
+    if let Some(d) = g.iter().find(|d| address_in(d) == Some((p.bus, p.dev))) {
+        return Ok(d.clone());
+    }
+    // (one with another address is another device's, or this one's from before it was plugged in
+    // again: that old folder was opened, empty (#1251))
+    let mut g: Vec<PathBuf> = g.into_iter().filter(|d| address_in(d).is_none()).collect();
+    // (the others are named by the phone's serial: when it's the only one plugged in, it's that one)
+    if g.len() == 1 && alone {
+        return Ok(g.remove(0));
+    }
+    Err(g)
+}
+
 /// where its files are now, if it's open
 pub fn mounted_at(p: &Phone, all: &[Phone]) -> Option<PathBuf> {
     let own = own_point(p);
     if mounted_points().contains(&own) {
         return Some(own);
     }
-    // (gvfs names its folders by the phone's serial, not its place on the bus: when it's the
-    // only one of its kind plugged in, its folder is the one there)
-    let g = gvfs_dirs(p.mtp);
-    if g.len() == 1 && all.iter().filter(|x| x.mtp == p.mtp).count() == 1 {
-        return g.into_iter().next();
-    }
-    // (else the one whose name has the device's address: older gvfs names them so)
-    let addr = format!("{:03},{:03}", p.bus, p.dev);
-    if let Some(d) = g.iter().find(|d| d.to_string_lossy().contains(&addr)) {
-        return Some(d.clone());
-    }
+    let g = match folder_of(p, all.iter().filter(|x| x.mtp == p.mtp).count() == 1, gvfs_dirs(p.mtp)) {
+        Ok(d) => return Some(d),
+        Err(g) => g,
+    };
     // (else gio says where its address is: folders named by serial, with two phones plugged in,
     // matched none and the open one looked gone (#414))
     if g.is_empty() || !util::has("gio") {
         return None;
     }
-    let o = util::gio().args(["info", "-a", "standard::name", &uri(p)]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
+    let o = util::output_within(util::gio().args(["info", "-a", "standard::name", &uri(p)]).stderr(Stdio::null()), ASK).filter(|o| o.status.success())?;
     let text = String::from_utf8_lossy(&o.stdout).into_owned();
     let local = text.lines().find_map(|l| l.trim().strip_prefix("local path:")).map(|v| PathBuf::from(v.trim()))?;
     g.into_iter().find(|d| local.starts_with(d))
@@ -148,9 +167,33 @@ pub fn missing(mtp: bool) -> Option<&'static str> {
     (!any).then_some(if mtp { tr("Opening phones needs gvfs's MTP part (gvfs-mtp) or jmtpfs") } else { tr("Opening cameras needs gvfs's camera part (gvfs-gphoto2)") })
 }
 
-fn quiet(c: &mut Command) -> Result<std::process::Output, String> {
+/// how long a tool may take: to answer a question, to open a phone (it may wait for you to allow
+/// it), to let go of one (what was copied is still being written). One that never ended kept every
+/// other drive waiting, for as long as Strata ran (#1224)
+const ASK: Duration = Duration::from_secs(3);
+const OPEN: Duration = Duration::from_secs(30);
+const LET_GO: Duration = Duration::from_secs(60);
+
+fn quiet(c: &mut Command, most: Duration) -> Result<std::process::Output, String> {
     let prog = c.get_program().to_string_lossy().into_owned();
-    c.stdin(Stdio::null()).output().map_err(|e| trf("Couldn't start {}: {}", &[&prog, &e]))
+    if !util::has(&prog) {
+        return Err(trf("Couldn't start {}: {}", &[&prog, &std::io::Error::from_raw_os_error(libc::ENOENT)]));
+    }
+    util::output_within(c.stderr(Stdio::piped()), most).ok_or_else(|| trf("{} didn't answer", &[&prog]))
+}
+
+/// waited for, `most` at the longest
+fn soon<T>(most: Duration, look: impl Fn() -> Option<T>) -> Option<T> {
+    let end = std::time::Instant::now() + most;
+    loop {
+        if let Some(t) = look() {
+            return Some(t);
+        }
+        if std::time::Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn said(o: &std::process::Output) -> String {
@@ -170,16 +213,19 @@ pub fn mount(device: &str) -> Result<PathBuf, String> {
     let part = if p.mtp { "mtp" } else { "gphoto2" };
     let mut why = String::new();
     if gvfs_has(part) && util::has("gio") {
-        let o = quiet(util::gio().args(["mount", &uri(&p)]))?;
-        if o.status.success() || said(&o).contains("already mounted") {
-            for _ in 0..30 {
-                if let Some(at) = mounted_at(&p, &all) {
-                    return Ok(at);
+        match quiet(util::gio().args(["mount", &uri(&p)]), OPEN) {
+            Ok(o) => {
+                if o.status.success() || said(&o).contains("already mounted") {
+                    if let Some(at) = soon(ASK, || mounted_at(&p, &all)) {
+                        return Ok(at);
+                    }
                 }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                why = said(&o);
             }
+            // (out of time: open after all, or not. The other tools aren't tried on a phone that
+            // is still being asked)
+            Err(e) => return mounted_at(&p, &all).ok_or(format!("{e}. {locked}")),
         }
-        why = said(&o);
     }
     if p.mtp {
         let at = own_point(&p);
@@ -200,17 +246,17 @@ pub fn mount(device: &str) -> Result<PathBuf, String> {
                 // was closed (#58))
                 let _ = util::spawn_detached(Command::new(tool).args(&args));
             } else {
-                let o = quiet(Command::new(tool).args(&args))?;
-                if !o.status.success() {
-                    why = said(&o);
-                    continue;
+                match quiet(Command::new(tool).args(&args), OPEN) {
+                    Ok(o) if !o.status.success() => {
+                        why = said(&o);
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(e) => return if mounted_points().contains(&at) { Ok(at) } else { Err(format!("{e}. {locked}")) },
                 }
             }
-            for _ in 0..50 {
-                if mounted_points().contains(&at) {
-                    return Ok(at);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+            if soon(Duration::from_secs(5), || mounted_points().contains(&at).then_some(())).is_some() {
+                return Ok(at);
             }
         }
         let _ = std::fs::remove_dir(&at);
@@ -226,7 +272,7 @@ fn simple_mtpfs_args(p: &Phone, all: &[Phone], at: &Path) -> Vec<String> {
     let n = if all.iter().filter(|x| x.mtp).count() == 1 {
         Some(1)
     } else {
-        let o = Command::new("simple-mtpfs").arg("--list-devices").stderr(Stdio::null()).output().ok();
+        let o = util::output_within(Command::new("simple-mtpfs").arg("--list-devices").stderr(Stdio::null()), ASK);
         // (only a name that is one phone's: two of the same model both opened the first (#413))
         o.and_then(|o| {
             let text = String::from_utf8_lossy(&o.stdout).into_owned();
@@ -251,7 +297,7 @@ pub fn unmount(device: &str) -> Result<(), String> {
     if mounted_points().contains(&own) {
         for tool in ["fusermount3", "fusermount"] {
             if util::has(tool) {
-                let o = quiet(Command::new(tool).arg("-u").arg(&own))?;
+                let o = quiet(Command::new(tool).arg("-u").arg(&own), LET_GO)?;
                 if o.status.success() {
                     let _ = std::fs::remove_dir(&own);
                     return Ok(());
@@ -262,8 +308,18 @@ pub fn unmount(device: &str) -> Result<(), String> {
         return Err(tr("Needs fusermount to let go of it").into());
     }
     if mounted_at(&p, &all).is_some() {
-        let o = quiet(util::gio().args(["mount", "-u", &uri(&p)]))?;
+        let o = quiet(util::gio().args(["mount", "-u", &uri(&p)]), LET_GO)?;
         return if o.status.success() { Ok(()) } else { Err(said(&o)) };
+    }
+    // (open phones that don't say which they are, and gio didn't tell in time: asked to let go of it all
+    // the same. "It can be taken out" was said of one still open)
+    if !gvfs_dirs(p.mtp).is_empty() && util::has("gio") {
+        let o = quiet(util::gio().env("LC_ALL", "C").args(["mount", "-u", &uri(&p)]), LET_GO)?;
+        let why = said(&o);
+        let shut = ["not mounted", "enclosing mount", "mount does not exist"].iter().any(|k| why.contains(k)); // (not words)
+        if !o.status.success() && !shut {
+            return Err(why);
+        }
     }
     Ok(())
 }
@@ -271,6 +327,32 @@ pub fn unmount(device: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a tool that never ends is given up on, its words are kept when it fails (#1224)
+    #[test]
+    fn a_stuck_tool_is_given_up_on() {
+        let t = std::time::Instant::now();
+        assert_eq!(quiet(Command::new("sleep").arg("20"), Duration::from_millis(200)).unwrap_err(), "sleep didn't answer");
+        assert!(t.elapsed() < Duration::from_secs(3));
+        let o = quiet(Command::new("sh").args(["-c", "echo first >&2; echo locked >&2; exit 2"]), ASK).unwrap();
+        assert!(!o.status.success());
+        assert_eq!(said(&o), "locked");
+        assert!(quiet(&mut Command::new("no-such-tool-here"), ASK).unwrap_err().starts_with("Couldn't start no-such-tool-here"));
+        assert_eq!(soon(Duration::from_millis(250), || None::<()>), None);
+    }
+
+    /// the folder of a camera plugged in again isn't the one it had before (#1251)
+    #[test]
+    fn a_folder_is_the_one_of_this_place_on_the_bus() {
+        let cam = Phone { bus: 3, dev: 9, name: "x".into(), mtp: false };
+        let d = |n: &str| PathBuf::from("/run/user/1/gvfs").join(n);
+        let (old, new, serial) = (d("gphoto2:host=%5Busb%3A003%2C006%5D"), d("gphoto2:host=%5Busb%3A003%2C009%5D"), d("gphoto2:host=Canon_EOS_1234"));
+        assert_eq!(address_in(&d("mtp:host=[usb:001,012]")), Some((1, 12)));
+        assert_eq!(folder_of(&cam, true, vec![old.clone()]), Err(vec![]));
+        assert_eq!(folder_of(&cam, true, vec![old.clone(), new.clone()]), Ok(new));
+        assert_eq!(folder_of(&cam, true, vec![old, serial.clone()]), Ok(serial.clone()));
+        assert_eq!(folder_of(&cam, false, vec![serial.clone()]), Err(vec![serial]));
+    }
 
     fn device(root: &Path, name: &str, bus: u32, dev: u32, maker: &str, product: &str, parts: &[(&str, &str)]) {
         let d = root.join(name);

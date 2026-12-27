@@ -84,8 +84,10 @@ impl App {
         }
     }
     fn board_put_away(&mut self) {
-        let Some(w) = &self.board else { return };
+        let Some(w) = &mut self.board else { return };
         let sk = if w.b.glass() { &mut self.board_ink } else { &mut self.quick_tools.draw };
+        // (closed with the button still down: what was being drawn, moved or erased ends as let go)
+        let _ = w.b.release(sk);
         w.b.put_away(sk);
     }
 
@@ -223,9 +225,9 @@ impl App {
     /// the screen as it is, the drawing on it and the bars away: saved as screenshots are
     fn board_shot(&mut self) {
         let Some(w) = self.board.as_mut().filter(|w| !w.shooting) else { return };
+        let Some(i) = self.outputs.info(&w.out) else { return };
         w.shooting = true;
         w.b.bare = true;
-        let Some(i) = self.outputs.info(&w.out) else { return };
         let (lw, lh) = i.logical_size.unwrap_or((0, 0));
         let screen = vec![(w.name.clone(), (lw as u32, lh as u32), i.logical_position.unwrap_or((0, 0)))];
         self.draw_board();

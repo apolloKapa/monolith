@@ -382,7 +382,7 @@ impl Card {
             // (the ears and the card one picture, leaned together: the ears' sides follow the card's)
             let m = (el.max(er) * s).ceil();
             if let Some(mut all) = Pixmap::new(self.pic.width() + 2 * m as u32, self.pic.height()) {
-                all.draw_pixmap(m as i32, 0, self.pic.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                crate::draw::blit_over(&mut all.as_mut(), &self.pic, m as i32, 0, None);
                 crate::island::ear_px(&mut all.as_mut(), m - el * s, 0.0, el * s, false, true, col);
                 crate::island::ear_px(&mut all.as_mut(), m + self.pic.width() as f32, 0.0, er * s, true, true, col);
                 let t = Transform::from_row(1.0, 0.0, lean, 1.0, top * s - m, y * s);

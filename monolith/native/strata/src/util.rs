@@ -333,6 +333,31 @@ pub fn unique(dir: &Path, name: &str) -> PathBuf {
     }
 }
 
+/// whether a folder is there, or None when that isn't known within a moment (a server that is
+/// gone, a disk still waking): asked where the window waits for the answer, which froze it
+pub fn dir_there(p: &Path) -> Option<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let q = p.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = tx.send(q.is_dir());
+    });
+    rx.recv_timeout(std::time::Duration::from_millis(700)).ok()
+}
+
+/// this program's file, to start it again. (Updated while it runs, Linux calls the old file
+/// "… (deleted)": the new one is where it was. The name was used as it came, and written into
+/// shortcuts that then never started)
+pub fn own_exe() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(without_deleted)
+}
+
+fn without_deleted(p: PathBuf) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let Some(b) = p.as_os_str().as_bytes().strip_suffix(b" (deleted)") else { return p };
+    let there = PathBuf::from(std::ffi::OsString::from_vec(b.to_vec()));
+    if there.is_file() { there } else { p }
+}
+
 /// a path as a file:// address (what the clipboard and the trash records use)
 pub fn uri_of(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
@@ -683,6 +708,17 @@ mod tests {
     /// a helper's words come at once when it has ended, whatever it left running holds the pipe;
     /// one out of time ends with everything it started (#58)
     #[test]
+    fn an_updated_program_is_found_again() {
+        let d = std::env::temp_dir().join(format!("own-exe-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("app"), "x").unwrap();
+        assert_eq!(without_deleted(d.join("app (deleted)")), d.join("app"));
+        assert_eq!(without_deleted(d.join("gone (deleted)")), d.join("gone (deleted)"));
+        assert_eq!(without_deleted(d.join("app")), d.join("app"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_helper_is_never_waited_for_past_its_time() {
         use std::time::{Duration, Instant};
         let t = Instant::now();
@@ -934,6 +970,16 @@ pub fn my_groups() -> Vec<(u32, String)> {
 /// a word for sh, quoted so nothing in it is taken as the shell's
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// …of any bytes (a name that isn't text)
+pub fn shell_quote_bytes(s: &[u8]) -> Vec<u8> {
+    let mut out = vec![b'\''];
+    for b in s {
+        if *b == b'\'' { out.extend(b"'\\''") } else { out.push(*b) }
+    }
+    out.push(b'\'');
+    out
 }
 
 #[cfg(test)]

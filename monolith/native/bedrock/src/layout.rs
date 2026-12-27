@@ -419,6 +419,53 @@ pub struct Screen {
 
 pub const WORKSPACES: usize = 10;
 
+/// a screen that went (switched off, unplugged), as it was then: its windows go back there when
+/// it comes on again
+#[derive(Clone, Debug)]
+pub struct Away {
+    pub screen: Screen,
+    /// Desktop mode was on
+    pub desk: bool,
+    /// the screen each window was put on meanwhile (moved by hand since, it stays where it is)
+    pub put: std::collections::HashMap<u64, String>,
+}
+
+/// a screen that's back: its windows out of the ones they were put on, as they stood on their own.
+/// One moved by hand since stays where it is. `desk`: Desktop mode is on or off as it was then
+/// (else each keeps the place it has now)
+pub fn give_back(others: &mut [Screen], away: Away, desk: bool) -> Screen {
+    let Away { mut screen, put, .. } = away;
+    for (k, ws) in screen.wss.iter_mut().enumerate() {
+        ws.hidden_by_desktop.clear();
+        for was in std::mem::take(&mut ws.wins) {
+            let Some(there) = put.get(&was.id).and_then(|n| others.iter_mut().find(|s| s.name == *n)).map(|s| &mut s.wss[k]) else { continue };
+            let Some(i) = there.wins.iter().position(|w| w.id == was.id) else { continue };
+            let mut w = there.wins.remove(i);
+            if desk {
+                // (what was changed meanwhile stays: minimised, floating, fullscreen, maximised)
+                w.float_rect = was.float_rect.or(w.float_rect);
+                w.canvas = was.canvas;
+                w.width = was.width;
+                w.by_hand = was.by_hand;
+                w.desk_snapped = was.desk_snapped;
+                w.want_size = true;
+            }
+            // (put away by Show Desktop over there: its own list has it here)
+            if let Some(h) = there.hidden_by_desktop.iter().position(|h| *h == w.id) {
+                there.hidden_by_desktop.remove(h);
+                ws.hidden_by_desktop.push(w.id);
+            }
+            if there.focus == Some(w.id) {
+                let next = there.shown().next().map(|w| w.id);
+                there.focus = next;
+            }
+            ws.wins.push(w);
+        }
+        ws.focus = ws.focus.filter(|f| ws.wins.iter().any(|w| w.id == *f));
+    }
+    screen
+}
+
 impl Screen {
     pub fn new(name: &str) -> Screen {
         Screen { name: name.to_string(), wss: vec![Ws::default(); WORKSPACES], active: 0 }
@@ -792,6 +839,28 @@ pub fn which_workspace(arg: &str, now: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_screen_that_is_back_gets_its_windows() {
+        let mut own = Screen::new("B");
+        for i in 1..=4 { own.wss[2].wins.push(Win::new(i)); }
+        own.active = 2;
+        own.wss[2].focus = Some(3);
+        own.wss[2].wins[0].width = 0.3;
+        // (3 closed meanwhile, 1 minimised, 2 moved by hand to another workspace; 9 is that screen's own)
+        let mut a = Screen::new("A");
+        for i in [9, 1, 4] { a.wss[2].wins.push(Win::new(i)); }
+        a.wss[2].wins[1].minimized = true;
+        a.wss[2].focus = Some(4);
+        a.wss[0].wins.push(Win::new(2));
+        let put = (1..=4).map(|i| (i, "A".to_string())).collect();
+        let mut all = [a];
+        let b = give_back(&mut all, Away { screen: own, desk: false, put }, true);
+        let ids = |w: &Ws| w.wins.iter().map(|w| w.id).collect::<Vec<_>>();
+        assert_eq!((ids(&b.wss[2]), ids(&all[0].wss[2]), ids(&all[0].wss[0])), (vec![1, 4], vec![9], vec![2]));
+        assert_eq!((b.active, b.wss[2].wins[0].width, b.wss[2].wins[0].minimized), (2, 0.3, true));
+        assert_eq!((b.wss[2].focus, all[0].wss[2].focus), (None, Some(9)));
+    }
+
+    #[test]
     fn keys_for_ends_widths_and_workspaces() {
         use super::*;
         let mut ws = Ws::default();
@@ -1134,6 +1203,9 @@ mod tests {
     }
 }
 
+/// as far as the canvas goes, each way
+pub const CANVAS_FAR: f64 = 10_000_000.0;
+
 /// where a new window of this size goes on the canvas: the middle of the view if it's free there,
 /// else the free place beside a window (the one it came from first) nearest the view's middle.
 /// Never over another (a gap of 24 kept round each)
@@ -1144,7 +1216,9 @@ pub fn free_spot(
     anchor: Option<Rectangle<i32, Logical>>,
 ) -> Rectangle<i32, Logical> {
     const GAP: i32 = 24;
-    let mid = (view.loc.x + view.size.w / 2.0, view.loc.y + view.size.h / 2.0);
+    // (a view moved absurdly far by a script: no sums past what a number holds)
+    let far = |v: f64| v.clamp(-CANVAS_FAR, CANVAS_FAR);
+    let mid = (far(view.loc.x + view.size.w / 2.0), far(view.loc.y + view.size.h / 2.0));
     let centred = Rectangle::new(((mid.0 as i32) - size.w / 2, (mid.1 as i32) - size.h / 2).into(), size);
     let free = |r: &Rectangle<i32, Logical>| {
         let grown = Rectangle::new(r.loc - Point::from((GAP - 1, GAP - 1)), r.size + Size::from((2 * GAP - 2, 2 * GAP - 2)));

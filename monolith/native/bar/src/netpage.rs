@@ -22,7 +22,17 @@ pub struct Net { pub ssid: String, pub strength: u32, pub secure: bool, pub secu
     /// under one name, shown once) (#52)
     pub band: String, pub chan: String, pub also: Vec<String>,
     /// the adapter it's seen on (in use on), and its saved profile's id (#431, #432)
-    pub dev: String, pub uuid: String }
+    pub dev: String, pub uuid: String,
+    /// how fast the link can be (Mb/s, 0: not said)
+    pub rate: u32 }
+
+/// what a device says of itself: its hardware address, the gateway, the DNS servers, its IPv6
+/// address (not the one that only works on the cable), how fast the cable is (Mb/s, 0: not said)
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Facts { pub mac: String, pub gateway: String, pub dns: Vec<String>, pub ip6: String, pub speed: u32 }
+/// a VPN: in use or not; `external`: made by something else (wg-quick, Tailscale), not to be switched here
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Vpn { pub name: String, pub uuid: String, pub active: bool, pub external: bool }
 
 /// a frequency nmcli gives ("5805 MHz") as its band in GHz
 fn band_of(freq: &str) -> String {
@@ -58,6 +68,7 @@ static BT_LAST: std::sync::Mutex<Vec<Bt>> = std::sync::Mutex::new(Vec::new());
 /// on and off with the clicks, said "Looking…" after the search's 20 s were over, and the next
 /// click stopped instead of looking again (#440)
 static SCAN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static SCANNER: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
 static SCAN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// a search for new devices on
 pub fn discovering() -> bool { SCAN.load(Ordering::SeqCst) == 1 }
@@ -68,13 +79,22 @@ pub fn discover_toggle() {
     let turn = SCAN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     if discovering() {
         SCAN.store(0, Ordering::SeqCst);
-        crate::reap::bg(Command::new("bluetoothctl").args(["scan", "off"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
+        // (its own search ended: BlueZ counts them by program, another one's "scan off" left it going)
+        if let Some(mut c) = SCANNER.lock().ok().and_then(|mut c| c.take()) { let _ = c.kill(); std::thread::spawn(move || c.wait()); }
         return;
     }
     SCAN.store(1, Ordering::SeqCst);
     std::thread::spawn(move || {
-        let ok = Command::new("bluetoothctl").args(["--timeout", "20", "scan", "on"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-            .status().is_ok_and(|s| s.success());
+        let got = Command::new("bluetoothctl").args(["--timeout", "20", "scan", "on"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        let Ok(c) = got else { if SCAN_GEN.load(Ordering::SeqCst) == turn { SCAN.store(2, Ordering::SeqCst); } return };
+        if let Ok(mut s) = SCANNER.lock() { *s = Some(c); }
+        // (stopped in the moment it started)
+        let ok = loop {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let Ok(mut s) = SCANNER.lock() else { return };
+            if SCAN_GEN.load(Ordering::SeqCst) != turn { if !discovering() { if let Some(mut c) = s.take() { let _ = c.kill(); let _ = c.wait(); } } return; }
+            match s.as_mut().map(|c| c.try_wait()) { Some(Ok(None)) => {} Some(Ok(Some(st))) => { *s = None; break st.success(); } _ => return }
+        };
         if SCAN_GEN.load(Ordering::SeqCst) == turn { SCAN.store(if ok { 0 } else { 2 }, Ordering::SeqCst); }
     });
 }
@@ -98,6 +118,15 @@ pub struct Data {
     pub opening: u64,
     pub rescanned: bool,
     pub failed: bool,
+    /// each device's facts, the VPNs there are, and whether the network wants a sign-in first
+    pub facts: Vec<(String, Facts)>,
+    pub vpns: Vec<Vpn>,
+    pub portal: bool,
+    /// the hotspot, while it's on (hotspot.rs)
+    pub hot: Option<crate::hotspot::Hot>,
+    /// how often it was switched so far: one that failed changes nothing else, and the page stayed
+    /// at "Turning on…"
+    pub hot_turns: u64,
 }
 
 /// the Network page's openings, counted: a read still going when it was closed came in after it
@@ -181,6 +210,41 @@ pub fn rescan(tx: Sender<Data>) {
     });
 }
 
+/// each device's address and its facts, out of `nmcli dev show`
+fn facts_of(text: &str) -> (Vec<(String, String)>, Vec<(String, Facts)>) {
+    let (mut ips, mut all): (Vec<(String, String)>, Vec<(String, Facts)>) = (Vec::new(), Vec::new());
+    for l in text.lines() {
+        let p = fields(l);
+        let v = p.get(1).cloned().unwrap_or_default();
+        if p[0] == "GENERAL.DEVICE" { if !v.is_empty() { all.push((v, Facts::default())); } continue; }
+        let Some((dev, f)) = all.last_mut() else { continue };
+        let bare = || v.split('/').next().unwrap_or("").to_string();
+        match p[0].split('[').next().unwrap_or("") {
+            "GENERAL.HWADDR" => f.mac = v,
+            "CAPABILITIES.SPEED" => f.speed = v.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0),
+            "IP4.ADDRESS" => if !ips.iter().any(|(x, _)| x == dev) { ips.push((dev.clone(), bare())); },
+            "IP4.GATEWAY" => if v != "--" { f.gateway = v; },
+            "IP4.DNS" => if !v.is_empty() { f.dns.push(v); },
+            "IP6.ADDRESS" => if f.ip6.is_empty() && !v.to_lowercase().starts_with("fe80") { f.ip6 = bare(); },
+            _ => {}
+        }
+    }
+    (ips, all)
+}
+
+/// the VPNs, out of `nmcli connection` (a virtual machine's own network isn't one)
+fn vpns_of(text: &str, devs: &[Dev]) -> Vec<Vpn> {
+    let mut v: Vec<Vpn> = text.lines().filter_map(|l| {
+        let p = fields(l);
+        let g = |i: usize| p.get(i).cloned().unwrap_or_default();
+        if !matches!(g(1).as_str(), "vpn" | "wireguard" | "tun") || ["vnet", "tap", "virbr"].iter().any(|k| g(3).starts_with(k)) { return None; }
+        let external = devs.iter().any(|d| d.name == g(3) && d.state.contains("external"));
+        Some(Vpn { name: g(4), uuid: g(0), active: g(2) == "yes", external })
+    }).collect();
+    v.sort_by_key(|x| !x.active);
+    v
+}
+
 /// nmcli's terse fields ("a:b\:c" → ["a", "b:c"])
 fn fields(line: &str) -> Vec<String> {
     let mut v = vec![String::new()];
@@ -219,25 +283,22 @@ pub fn read_steps(rescan: bool, step: &mut dyn FnMut(&Data, u8)) -> Data {
         Dev { name: g(0), kind: g(1), state: g(2), conn: g(3) }
     }).collect();
     d.wifi_on = out("nmcli", &["-t", "radio", "wifi"]).trim() == "enabled";
-    let mut dev = String::new();
-    for l in out("nmcli", &["-t", "-f", "GENERAL.DEVICE,IP4.ADDRESS", "dev", "show"]).lines() {
-        let p = fields(l);
-        if p[0] == "GENERAL.DEVICE" { dev = p.get(1).cloned().unwrap_or_default(); }
-        else if p[0].starts_with("IP4.ADDRESS") && !dev.is_empty() && !d.ips.iter().any(|(x, _)| *x == dev) {
-            d.ips.push((dev.clone(), p.get(1).cloned().unwrap_or_default().split('/').next().unwrap_or("").to_string()));
-        }
-    }
+    (d.ips, d.facts) = facts_of(&out("nmcli", &["-t", "-f", "GENERAL.DEVICE,GENERAL.HWADDR,CAPABILITIES.SPEED,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS,IP6.ADDRESS", "dev", "show"]));
+    d.vpns = vpns_of(&out("nmcli", &["-t", "-f", "UUID,TYPE,ACTIVE,DEVICE,NAME", "connection"]), &d.devices);
+    d.portal = crate::bus::system().and_then(|c| crate::bus::proxy(&c, "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager".to_string(), "org.freedesktop.NetworkManager")?.get_property::<u32>("Connectivity").ok()) == Some(2);
+    d.hot_turns = crate::hotspot::turns();
+    d.hot = d.devices.iter().find(|v| v.conn == crate::hotspot::CON && v.state.starts_with("connected")).map(|v| crate::hotspot::now(&v.name));
     d.read = true;
     step(&d, 1);
     if d.wifi_dev().is_some() && d.wifi_on {
         let saved = saved_profiles();
-        let list = |how: &str| -> Vec<Net> { out("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY,CHAN,FREQ,DEVICE", "dev", "wifi", "list", "--rescan", how]).lines().filter(|l| !l.is_empty()).map(|l| {
+        let list = |how: &str| -> Vec<Net> { out("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY,CHAN,FREQ,DEVICE,RATE", "dev", "wifi", "list", "--rescan", how]).lines().filter(|l| !l.is_empty()).map(|l| {
             let p = fields(l);
             let g = |i: usize| p.get(i).cloned().unwrap_or_default();
             let sec = g(3).trim().to_string();
             let uuid = saved.iter().find(|(ssid, _)| *ssid == g(1)).map(|(_, u)| u.clone()).unwrap_or_default();
             Net { active: g(0) == "*", ssid: g(1), strength: g(2).parse().unwrap_or(0), secure: !sec.is_empty() && sec != "--", security: if sec == "--" { String::new() } else { sec }, saved: !uuid.is_empty(),
-                band: band_of(&g(5)), chan: g(4).trim().to_string(), also: Vec::new(), dev: g(6), uuid }
+                band: band_of(&g(5)), chan: g(4).trim().to_string(), also: Vec::new(), dev: g(6), uuid, rate: g(7).split_whitespace().next().and_then(|r| r.parse().ok()).unwrap_or(0) }
         }).collect() };
         // (what NetworkManager knows already; nothing there: scanned after all)
         let mut nets = if rescan { list("auto") } else { let l = list("no"); if l.is_empty() { list("auto") } else { l } };
@@ -248,6 +309,8 @@ pub fn read_steps(rescan: bool, step: &mut dyn FnMut(&Data, u8)) -> Data {
         for n in &nets { let b = bands.entry(n.ssid.clone()).or_default(); if !n.band.is_empty() && !b.contains(&n.band) { b.push(n.band.clone()); } }
         let mut seen = std::collections::HashSet::new();
         nets.retain(|n| !n.ssid.is_empty() && seen.insert(n.ssid.clone()));
+        // (the hotspot isn't a network to join from here)
+        if let Some(h) = &d.hot { nets.retain(|n| n.ssid != h.ssid); }
         for n in &mut nets { n.also = bands.get(&n.ssid).cloned().unwrap_or_default(); n.also.sort_by(|a, b| a.parse::<f32>().unwrap_or(0.0).total_cmp(&b.parse::<f32>().unwrap_or(0.0))); }
         d.nets = nets;
         d.listed = true;
@@ -414,7 +477,7 @@ impl State {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Hit { Tab(usize), Switch, Rescan, Row(String), Expand(String), Eye, Connect(String), Forget(String), Disconnect, Wired(String, bool), BtRow(String), BtSwitch, Discover, TurnOn }
+pub enum Hit { Tab(usize), Switch, Rescan, Row(String), Expand(String), Eye, Connect(String), Forget(String), Disconnect, Wired(String, bool), BtRow(String), BtSwitch, Discover, TurnOn, Hot(bool), HotNew, HotGet }
 
 /// connecting (on a thread): nmcli's code and what it said
 /// The password goes to nmcli on its input (`--ask`: its own prompt, answered here), never on
@@ -462,10 +525,15 @@ pub fn trouble(said: &str, secure: bool, had_pw: bool, was_saved: bool) -> (Stri
     (if last.is_empty() { "Couldn't connect.".into() } else { last }, false)
 }
 
+/// switched: a VPN on or off (its profile's id)
+pub fn vpn(uuid: &str, on: bool) -> bool {
+    crate::reap::plain_words(&mut Command::new("nmcli")).args(["-w", "30", "connection", if on { "up" } else { "down" }, "uuid", uuid]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
 fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 fn word(s: u32) -> &'static str { if s > 70 { "Strong signal" } else if s > 40 { "Good signal" } else { "Weak signal" } }
-fn bars(s: u32) -> &'static str { if s > 75 { "signal_wifi_4_bar" } else if s > 50 { "network_wifi_3_bar" } else if s > 25 { "network_wifi_2_bar" } else { "network_wifi_1_bar" } }
-fn state_word(s: &str) -> String {
+pub(crate) fn bars(s: u32) -> &'static str { if s > 75 { "signal_wifi_4_bar" } else if s > 50 { "network_wifi_3_bar" } else if s > 25 { "network_wifi_2_bar" } else { "network_wifi_1_bar" } }
+pub(crate) fn state_word(s: &str) -> String {
     // (in your language: joined into a line with the adapter's name, they were never looked up,
     // so "Connected" stood beside "Conectado")
     match s { "connected" => crate::i18n::tr("Connected").into(), "unavailable" => crate::i18n::tr("Cable unplugged").into(), "disconnected" => crate::i18n::tr("Not connected").into(),
@@ -485,6 +553,86 @@ fn cut(p: &mut Painter, t: &str, px: f32, k: u8, room: f32) -> String {
     if p.width_k(&x, px, k) <= room { return x; }
     while p.width_k(&format!("{x}…"), px, k) > room && x.chars().count() > 1 { x.pop(); }
     format!("{x}…")
+}
+
+/// the hotspot's card: its switch; on, its QR code with its name and password beside it. How tall
+#[allow(clippy::too_many_arguments)]
+fn hotspot_card(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, s: f32, d: &Data, hover: Option<&Hit>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, paint: bool, edge: Color) -> f32 {
+    use crate::hotspot::{self, Trouble};
+    use crate::i18n::{tr, trf};
+    const CODE: f32 = 156.0;
+    let (busy, trouble) = (hotspot::busy(), hotspot::trouble());
+    let get = trouble == Some(Trouble::Dnsmasq);
+    let rh = 56.0 + if d.hot.is_some() { CODE + 14.0 } else { 0.0 };
+    if !paint { return rh; }
+    let c = |n: &str, k: (u8, u8, u8)| p.colors.m(n, k, 1.0);
+    let (text, sub, danger) = (p.colors.text, c("on_surface_variant", (160, 160, 160)), c("error", (255, 180, 171)));
+    let (high, control, accent, on_accent) = (c("surface_container_high", (26, 26, 26)), c("surface_container_highest", (42, 42, 42)), p.colors.accent, c("on_primary", (0, 0, 0)));
+    let selected = c("secondary_container", (79, 79, 79));
+    edged(pm, x, y, w, rh, 10.0, s, if d.hot.is_some() { selected } else { high }, edge);
+    bubble(p, pm, x + 10.0, y + 10.0, 36.0, "wifi_tethering", d.hot.is_some(), s);
+    let say = if busy { tr(if d.hot.is_some() { "Turning off…" } else { "Turning on…" }).to_string() } else if let Some(t) = &trouble { hotspot::words(t) }
+        else if let Some(h) = &d.hot { match h.devices { 0 => tr("Nobody has joined yet").to_string(), 1 => tr("1 device has joined").to_string(), n => trf("{} devices have joined", &[&n]) } }
+        else { tr("Share this computer's internet with your phone").to_string() };
+    let label = tr("Install");
+    let bw = if get { p.width_k(label, 13.0 * s, 5) / s + 32.0 } else { 0.0 };
+    let room = (w - 58.0 - 12.0 - 52.0 - 10.0 - if get { bw + 8.0 } else { 0.0 }) * s;
+    p.text_k(pm, tr("Hotspot"), (x + 58.0) * s, (y + 19.0) * s, 13.0 * s, text, 5);
+    let t = cut(p, &say, 11.0 * s, 0, room);
+    p.text_k(pm, &t, (x + 58.0) * s, (y + 37.0) * s, 11.0 * s, if trouble.is_some() && !busy { danger } else { sub }, 0);
+    let tx = x + w - 12.0 - 52.0;
+    toggle(p, pm, tx, y + 12.0, d.hot.is_some() != busy, s);
+    if !busy { hits.push((tx, y + 12.0, 52.0, 32.0, Hit::Hot(d.hot.is_none()))); }
+    if get {
+        let bx = tx - 8.0 - bw;
+        Painter::pill(pm, bx * s, (y + 11.0) * s, bw * s, 34.0 * s, 10.0 * s, accent);
+        p.text_k(pm, label, (bx + 16.0) * s, (y + 28.0) * s, 13.0 * s, on_accent, 5);
+        hits.push((bx, y + 11.0, bw, 34.0, Hit::HotGet));
+    }
+    let Some(h) = &d.hot else { return rh };
+    // (others see the screen: neither the code nor the password)
+    let private = crate::notify::presenting();
+    let (cx, cy) = (x + 14.0, y + 56.0);
+    let white = Color::WHITE;
+    Painter::pill(pm, cx * s, cy * s, CODE * s, CODE * s, 12.0 * s, white);
+    match hotspot::code(h).filter(|_| !private) {
+        Some(m) => {
+            // (whole pixels for each of its squares, or a camera sees seams; a quiet edge of four)
+            let n = m.len();
+            let q = (CODE * s / (n as f32 + 7.0)).floor().max(1.0);
+            let (ox, oy) = (((cx + CODE / 2.0) * s - q * n as f32 / 2.0).round(), ((cy + CODE / 2.0) * s - q * n as f32 / 2.0).round());
+            let mut ink = tiny_skia::Paint::default();
+            ink.set_color(Color::BLACK);
+            ink.anti_alias = false;
+            for (r, row) in m.iter().enumerate() {
+                let mut k = 0;
+                while k < n {
+                    if !row[k] { k += 1; continue; }
+                    let from = k;
+                    while k < n && row[k] { k += 1; }
+                    if let Some(b) = tiny_skia::Rect::from_xywh(ox + from as f32 * q, oy + r as f32 * q, (k - from) as f32 * q, q) { pm.fill_rect(b, &ink, tiny_skia::Transform::identity(), None); }
+                }
+            }
+        }
+        None => glyph(p, pm, "visibility_off", cx + CODE / 2.0, cy + CODE / 2.0, 32.0, Color::from_rgba8(120, 120, 120, 255), s),
+    }
+    let (ix, iw) = (cx + CODE + 18.0, w - 14.0 - CODE - 18.0 - 14.0);
+    for (i, (k, v)) in [("Name", h.ssid.clone()), ("Password", if private { "••••••••".into() } else { h.psk.clone() })].into_iter().enumerate() {
+        let ky = cy + 12.0 + i as f32 * 44.0;
+        p.text_k(pm, tr(k), ix * s, ky * s, 11.0 * s, sub, 0);
+        let v = cut(p, &v, 15.0 * s, 5, iw * s);
+        p.text_k(pm, &v, ix * s, (ky + 18.0) * s, 15.0 * s, text, 5);
+    }
+    let hint = cut(p, tr("A phone's camera joins by the code"), 11.0 * s, 0, iw * s);
+    p.text_k(pm, &hint, ix * s, (cy + 100.0) * s, 11.0 * s, sub, 0);
+    let label = tr("New password");
+    let bw = p.width_k(label, 13.0 * s, 5) / s + 24.0 + 32.0;
+    let by = cy + CODE - 40.0;
+    Painter::pill(pm, ix * s, by * s, bw * s, 40.0 * s, 10.0 * s, if hover == Some(&Hit::HotNew) { high } else { control });
+    glyph(p, pm, "refresh", ix + 16.0 + 9.0, by + 20.0, 18.0, text, s);
+    p.text_k(pm, label, (ix + 16.0 + 24.0) * s, (by + 20.0) * s, 13.0 * s, text, 5);
+    if !busy { hits.push((ix, by, bw, 40.0, Hit::HotNew)); }
+    rh
 }
 
 /// the page's content height for these (logical, before the 600 cap)
@@ -607,9 +755,12 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                     let act = d.active();
                     let ic = if !d.wifi_on { "wifi_off" } else { act.map_or("wifi_find", |n| bars(n.strength)) };
                     let title = if !d.wifi_on { "Wi-Fi is off".to_string() } else { act.map_or("Not connected".into(), |n| n.ssid.clone()) };
-                    let sub_t = if !d.wifi_on { "Turn it on to see the networks around you".to_string() } else { act.map_or("Pick a network below to get online".into(), |n| {
+                    let title = if d.hot.is_some() { crate::i18n::tr("Hotspot is on").to_string() } else { title };
+                    let ic = if d.hot.is_some() { "wifi_tethering" } else { ic };
+                    let sub_t = if d.hot.is_some() { crate::i18n::tr("Your own Wi-Fi connection waits while it's on").to_string() } else if !d.wifi_on { "Turn it on to see the networks around you".to_string() } else { act.map_or("Pick a network below to get online".into(), |n| {
                         [crate::i18n::tr("Connected").to_string(), crate::i18n::tr(word(n.strength)).to_string(), band_words(n), d.ip(if n.dev.is_empty() { &dev.name } else { &n.dev })].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ") }) };
-                    hero(p, pm, &mut y, ic, &title, &sub_t, d.wifi_on, d.wifi_on && act.is_some(), true, Hit::Switch, hits);
+                    hero(p, pm, &mut y, ic, &title, &sub_t, d.wifi_on, d.wifi_on && (act.is_some() || d.hot.is_some()), true, Hit::Switch, hits);
+                    if !cfg!(any(target_os = "openbsd", target_os = "freebsd")) { y += gap; y += hotspot_card(p, pm, x0, y, pw, s, d, hover, hits, paint, edge); }
                     if !d.wifi_on {
                         empty(p, pm, &mut y, "wifi_off", "Wi-Fi is off", "Turn it on and the networks around you show up here.", Some(("Turn on Wi-Fi", "wifi", Hit::TurnOn)), hits);
                     } else if d.nets.is_empty() {
@@ -681,7 +832,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                         let note = trouble.clone().unwrap_or_else(|| if !st.pw.is_empty() && st.pw.chars().count() < min { crate::i18n::trf("At least {} characters", &[&(min)]) } else { "Enter connects  ·  Esc cancels".into() });
                                         p.text_k(pm, &note, (px + 4.0) * s, (py + 44.0 + 8.0 + 7.0) * s, 11.0 * s, if trouble.is_some() { danger } else { sub }, 0);
                                     } else {
-                                        let info = [if n.security.is_empty() { "Open".to_string() } else { n.security.clone() }, format!("{}% signal", n.strength), if n.active { d.ip(if n.dev.is_empty() { &dev.name } else { &n.dev }) } else { String::new() }]
+                                        let info = [if n.security.is_empty() { crate::i18n::tr("No password").to_string() } else { n.security.clone() }, crate::i18n::trf("{}% signal", &[&n.strength]), if n.active { d.ip(if n.dev.is_empty() { &dev.name } else { &n.dev }) } else { String::new() }]
                                             .into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ");
                                         p.text_k(pm, &info, (px + 4.0) * s, (py + 20.0) * s, 13.0 * s, sub, 0);
                                         let mut bx = px + pw2;

@@ -917,6 +917,43 @@ pub fn field<'a>(text: &'a mut String, hint: &str) -> egui::TextEdit<'a> {
     egui::TextEdit::singleline(text).hint_text(hint).margin(egui::Margin::symmetric(10, 6))
 }
 
+#[cfg(test)]
+mod field_tests {
+    use super::*;
+    use egui_kittest::Harness;
+
+    /// a long text's cursor stays in sight wherever it's put, in every way a field is laid out
+    #[test]
+    fn a_long_text_follows_its_cursor() {
+        use egui::{Align, Layout, text::{CCursor, CCursorRange}};
+        for (what, layout) in [("a column", Layout::top_down(Align::Min)), ("from the right", Layout::right_to_left(Align::Center)), ("centred", Layout::top_down(Align::Center))] {
+            let seen = std::rc::Rc::new(std::cell::Cell::new((0.0f32, 0.0f32, 0.0f32)));
+            let at = std::rc::Rc::new(std::cell::Cell::new(0usize));
+            let (s, a) = (seen.clone(), at.clone());
+            let mut text = "/mnt/somewhere/a folder with a long name/and one more in it/".repeat(3);
+            let n = text.chars().count();
+            let mut h = Harness::builder().with_accessibility_check(false).with_size(vec2(300.0, 60.0)).build_ui(move |ui| {
+                ui.with_layout(layout, |ui| {
+                    let id = egui::Id::unique("long");
+                    let mut st = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                    st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(a.get()))));
+                    st.store(ui.ctx(), id);
+                    ui.memory_mut(|m| m.request_focus(id));
+                    let out = field(&mut text, "").id(id).desired_width(200.0).show(ui);
+                    let x = out.galley_pos.x - out.galley.rect.left() + out.galley.pos_from_cursor(CCursor::new(a.get())).min.x;
+                    s.set((x, out.text_clip_rect.left(), out.text_clip_rect.right()));
+                });
+            });
+            for to in [0, n / 4, n / 2, n * 3 / 4, n, n / 3, 0] {
+                at.set(to);
+                (0..3).for_each(|_| h.step());
+                let (x, l, r) = seen.get();
+                assert!(x >= l - 1.5 && x <= r + 1.5, "{what}: the cursor at {to} of {n} is at {x}, the field from {l} to {r}");
+            }
+        }
+    }
+}
+
 /// a magnifying glass, `size` tall, centred on `c` (drawn, so it needs no font of its own)
 pub fn search_glyph(p: &egui::Painter, c: egui::Pos2, size: f32, color: Color32) {
     let r = size * 0.32;

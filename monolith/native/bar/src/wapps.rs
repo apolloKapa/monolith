@@ -286,7 +286,7 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
         if !bare { tile(pm, cx, cy, tt, &shape, r * tt / t, sm, if hov { hover_c } else { fill_c }, edge); }
         else if hov { tile(pm, cx, cy, tt, "squircle", tt * 0.28, 0.8, alpha(text, 0.1), None); }
         let ip = (tt * icon_k).round().max(4.0) as u32;
-        match icon_of(&app.icon, ip).or_else(|| (app.icon != app.id).then(|| icon_of(&app.id.trim_end_matches(".desktop").to_lowercase(), ip)).flatten()) {
+        match crate::appicons::of(&app.id).and_then(|n| icon_of(&n, ip)).or_else(|| icon_of(&app.icon, ip)).or_else(|| (app.icon != app.id).then(|| icon_of(&app.id.trim_end_matches(".desktop").to_lowercase(), ip)).flatten()) {
             Some(pic) => crate::draw::blit_over(pm, &pic, (cx - pic.width() as f32 / 2.0).round() as i32, (cy - pic.height() as f32 / 2.0).round() as i32, None),
             None => {
                 // (no icon: its first letter)
@@ -365,7 +365,7 @@ mod apps_picture {
                 let (w, h) = (cw - 20, ch - 20);
                 let mut px = tiny_skia::Pixmap::new(w, h).unwrap();
                 { let mut pm = px.as_mut(); super::paint(&mut p, &mut pm, w as f32, h as f32, 1.0, &now, pat); }
-                sheet.draw_pixmap((c as u32 * cw + 10) as i32, (r as u32 * ch + 10) as i32, px.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                crate::draw::blit_over(&mut sheet.as_mut(), &px, (c as u32 * cw + 10) as i32, (r as u32 * ch + 10) as i32, None);
             }
         }
         // (the shell's pixels are blue first: turned back for the picture)

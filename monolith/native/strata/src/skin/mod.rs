@@ -9,6 +9,7 @@ mod aero;
 mod aqua;
 pub mod draw;
 mod finish;
+mod manga;
 mod settings;
 
 use std::sync::Arc;
@@ -43,6 +44,7 @@ pub fn look_of(conf: &serde_json::Value, style: &serde_json::Value) -> draw::Loo
         festive: style["festive"].as_bool() == Some(true),
         aero: style["aero"].as_bool() == Some(true),
         aqua: style["aqua"].as_bool() == Some(true),
+        manga: style["manga"].as_bool() == Some(true),
         animations: anim && !still,
         still: anim && still,
     }
@@ -64,7 +66,7 @@ impl Source {
     pub fn plain(&self) -> bool {
         let l = self.look();
         let lava = self.conf["theme"]["lava"]["on"].as_bool() == Some(true);
-        l.material.is_empty() && !l.grain && !l.edge_light && !l.chamfer && !l.festive && !l.aero && !l.aqua && !l.liquid && !l.blobs && !lava
+        l.material.is_empty() && !l.grain && !l.edge_light && !l.chamfer && !l.festive && !l.aero && !l.aqua && !l.manga && !l.liquid && !l.blobs && !lava
     }
 }
 

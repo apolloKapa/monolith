@@ -264,8 +264,8 @@ pub fn pickable() -> Vec<Pickable> {
 pub fn media(at: &std::path::Path, s: &Settings) -> bool {
     match what_is_on(at) {
         Some(On::Photos) if s.autorun_photos => {
-            if let Ok(exe) = std::env::current_exe() {
-                let _ = util::spawn_detached(std::process::Command::new(exe).arg("--import").arg(at));
+            if let Ok(exe) = util::own_exe() {
+                let _ = util::spawn_detached(std::process::Command::new(exe).arg("--import").arg(util::uri_of(at)));
             }
             true
         }
@@ -285,8 +285,8 @@ pub fn media(at: &std::path::Path, s: &Settings) -> bool {
             started
         }
         Some(On::Program(_)) if s.autorun_program => {
-            if let Ok(exe) = std::env::current_exe() {
-                let _ = util::spawn_detached(std::process::Command::new(exe).arg("--autorun").arg(at));
+            if let Ok(exe) = util::own_exe() {
+                let _ = util::spawn_detached(std::process::Command::new(exe).arg("--autorun").arg(util::uri_of(at)));
             }
             true
         }
@@ -377,8 +377,8 @@ pub fn helper() -> Result<(), String> {
                         notify(&trf("{} is ready", &[&f.name]), &at.to_string_lossy());
                     }
                     if f.removable && !media(&at, &s) && s.automount_open {
-                        if let Ok(exe) = std::env::current_exe() {
-                            let _ = util::spawn_detached(std::process::Command::new(exe).arg(&at));
+                        if let Ok(exe) = util::own_exe() {
+                            let _ = util::spawn_detached(std::process::Command::new(exe).arg(util::uri_of(&at)));
                         }
                     }
                 }
@@ -407,7 +407,7 @@ pub fn sync(s: &Settings) {
     }
     let f = autostart_file();
     if s.automount || s.automount_internal {
-        let Ok(exe) = std::env::current_exe() else { return };
+        let Ok(exe) = util::own_exe() else { return };
         let entry = format!(
             "[Desktop Entry]\nType=Application\nName={}\nComment={}\nExec=\"{}\" --automount\nIcon=strata\nNoDisplay=true\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
             tr("Strata drive mounting"),

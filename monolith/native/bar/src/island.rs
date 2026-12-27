@@ -143,7 +143,7 @@ impl Spec {
             len_px: n("lengthPx", 1200.0),
             min_w: n("minWidth", 460.0),
             show: s("show", "always").to_string(),
-            margin: if floats { n("margin", 8.0).max(0.0) as u32 } else { 0 },
+            margin: if floats { n("margin", 8.0).clamp(0.0, 600.0) as u32 } else { 0 },
             zones, free,
             gap: n("gap", 2.0) as f32,
             section_gap: n("sectionGap", 14.0) as f32,
@@ -221,6 +221,8 @@ pub struct Data {
     pub artist: String, pub art: bool, pub app: (String, String),
     /// Bluetooth: on, how many devices are connected (None: no adapter)
     pub bt: Option<(bool, usize)>,
+    /// the Wi-Fi network's name and strength, how much comes in and goes out (status.rs)
+    pub link: crate::status::Link,
     /// which bar this is (a number of its own), and where the pointer is along it (logical; None: not on it)
     pub bar_id: usize, pub hover: Option<f32>,
     /// the taskbar's apps being arranged (one held a second): how many are pinned, the one carried
@@ -245,6 +247,37 @@ pub fn play_parts(mh: f32, text_w: f32, there: bool) -> (f32, f32, f32) {
     let c = mh.clamp(16.0, 34.0);
     (c, text_w.max(0.0), if there { c } else { 0.0 })
 }
+/// the Now playing module's look along a bar (Bar → Now playing → Look): "classic" (today's),
+/// "segments" or "record". Anything else: classic
+pub fn media_look(spec: &Spec) -> &'static str {
+    match spec.opt("media.look").as_str() { Some("segments") => "segments", Some("record") => "record", _ => "classic" }
+}
+/// the Segments look's parts (logical): the gap at its ends, the song piece's pad before the
+/// cover, the cover, the gap to the text, the pad after it, back and next, play, the gap between
+/// pieces. From the module's height (34 at most, as drawn; smaller bars: all of it smaller)
+pub fn seg_parts(mh: f32) -> (f32, [f32; 8]) {
+    let c = mh.clamp(16.0, 34.0);
+    let u = c / 34.0;
+    (c, [2.0, 3.0 * u, 28.0 * u, 7.0 * u, 10.0 * u, 28.0 * u, 32.0 * u, 2.0])
+}
+/// the Segments look's length along a bar (logical)
+pub fn seg_len(mh: f32, text_w: f32, there: bool) -> f32 {
+    let (_, [end, pad, cover, gap, after, side, play, between]) = seg_parts(mh);
+    end + pad + cover + if text_w > 0.0 { gap + text_w + after } else { pad } + if there { 3.0 * between + 2.0 * side + play } else { 0.0 } + end
+}
+/// the Record look's parts (logical): the gap at its ends, the sleeve, how far the disc comes out,
+/// the disc, the gap to the text, the gap to the buttons, back and next, play, between buttons
+pub fn rec_parts(mh: f32) -> (f32, [f32; 9]) {
+    let c = mh.clamp(16.0, 34.0);
+    let u = c / 34.0;
+    (c, [4.0, 31.0 * u, 16.0 * u, 29.0 * u, 8.0 * u, 8.0 * u, 27.0 * u, 25.0 * u, 4.0 * u])
+}
+/// the Record look's length along a bar (logical); the disc's room is there whenever a player is
+pub fn rec_len(mh: f32, text_w: f32, there: bool) -> f32 {
+    let (_, [end, sleeve, out, _, gap, to_keys, side, play, between]) = rec_parts(mh);
+    end + sleeve + if there { out } else { 0.0 } + if text_w > 0.0 { gap + text_w } else { 0.0 } + if there { to_keys + 2.0 * side + play + 2.0 * between } else { 0.0 } + end
+}
+
 /// the module's length along a bar (logical, #62): its ends, the cover, the text, three buttons
 #[cfg(test)]
 pub fn play_len(mh: f32, text_w: f32, there: bool) -> f32 {
@@ -256,7 +289,22 @@ pub fn play_len(mh: f32, text_w: f32, there: bool) -> f32 {
 pub fn slot(spec: &Spec) -> f32 { cell_of(spec) + 4.0 }
 /// an app's cell on the taskbar (logical): the bar's thickness less the room round it
 fn cell_of(spec: &Spec) -> f32 { (spec.height as f32 - 10.0).clamp(22.0, 56.0) }
-/// where the app carried lands among the pinned ones
+/// how many places the app carried from `f` has: a pinned one stays among the pinned ones, an open
+/// one that isn't goes anywhere (put among the pinned ones, it's pinned there)
+pub fn reach(f: usize, pinned_n: usize, n: usize) -> usize { if f < pinned_n { pinned_n } else { n } }
+/// what letting go of an app does
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Landed { Nothing,
+    /// a pinned one to another place among them; an open one among the open ones; an open one pinned
+    /// at a place (all in the whole list: the pinned ones first, then the open ones)
+    Pinned(usize, usize), Open(usize, usize), Pin(usize, usize) }
+/// `keys`: what's shown, each one's place in the whole list; the one at `from` of them put at `to`
+pub fn landed(keys: &[usize], pinned_n: usize, from: usize, to: usize) -> Landed {
+    let (Some(&f), Some(&t)) = (keys.get(from), keys.get(to)) else { return Landed::Nothing };
+    if f == t { Landed::Nothing } else if f < pinned_n { if t < pinned_n { Landed::Pinned(f, t) } else { Landed::Nothing } }
+    else if t < pinned_n { Landed::Pin(f, t) } else { Landed::Open(f, t) }
+}
+/// where the app carried lands among the first `pinned_n` (reach)
 pub fn drop_index(drag: Option<(usize, f32)>, pinned_n: usize, slot: f32) -> Option<usize> {
     let (f, d) = drag?;
     Some(((f as f32 + d / slot).round().max(0.0) as usize).min(pinned_n.saturating_sub(1)))
@@ -289,7 +337,7 @@ fn apps(p: &mut Painter, mut pm: Option<&mut PixmapMut>, spec: &Spec, d: &Data, 
         let pos = a0 + match d.drag { Some((f, off)) if f == i => off * s, _ => d.offs.get(i).copied().unwrap_or(0.0) * s };
         let (x, y) = xy(pos);
         if let Some(pm) = pm.as_deref_mut() {
-            if d.edit && carried { Painter::pill(pm, x, y, cell, cell, r, hi); }
+            if carried { Painter::pill(pm, x, y, cell, cell, r, hi); }
             else if a.focused && !d.edit { Painter::pill(pm, x, y, cell, cell, r, sel); }
             // (a window of it opened behind the one you're in and waits: its cell in the accent's
             // tint and a long mark, till it's clicked)
@@ -422,7 +470,7 @@ impl Data {
             weather: Some(Weather { temp: 18.0, code: 2, day: true, feels: 16.0, city: String::new(), hours: Vec::new(), rain: Vec::new(), days: Vec::new() }),
             ws: (1..=4u64).map(|i| crate::niri::Workspace { id: 1_000_000 + i, idx: i, output: None, active: i == 2, focused: i == 2, has_windows: i <= 3 }).collect(),
             title: "Notes — Text editor".into(), media: "Song title".into(), layout: "English (US)".into(), battery: Some((0.72, false)), apps: Vec::new(), tray: 0, vram: 24, gtemp: 55.0,
-            artist: "Artist".into(), art: false, app: ("Text editor".into(), "org.gnome.TextEditor".into()), bt: Some((true, 1)), bar_id: usize::MAX, hover: None,
+            artist: "Artist".into(), art: false, app: ("Text editor".into(), "org.gnome.TextEditor".into()), bt: Some((true, 1)), link: crate::status::Link { ssid: "Home".into(), strength: 82, speed: Some((3_600_000, 240_000)) }, bar_id: usize::MAX, hover: None,
             pl: Some(Play { title: "Song title".into(), artist: "Artist".into(), playing: true, frac: Some(0.4), there: true, art: String::new() }), ..Default::default() }
     }
 }
@@ -1039,7 +1087,30 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             w
         }
         "gaming" => glyph(p, pm, "sports_esports", d.game, if d.game { accent } else { text }, Hit::Gaming, hits),
-        "network" => glyph(p, pm, if d.net.is_empty() { "signal_disconnected" } else { &d.net }, true, text, Hit::Net, hits),
+        // (#91: its signal in four steps; the network's name and the speeds beside it when asked)
+        "network" => {
+            let ic = net_icon(d);
+            let name = if !spec.on("net.name", false) { String::new() } else if d.net == "wifi" { d.link.ssid.clone() } else if d.net == "lan" { crate::i18n::tr("Ethernet").into() } else { String::new() };
+            let speed = d.link.speed.filter(|_| spec.on("net.speed", false) && d.net != "signal_disconnected");
+            if name.is_empty() && speed.is_none() { return glyph(p, pm, ic, true, text, Hit::Net, hits); }
+            let mut w = 7.0 * s + 18.0 * s;
+            if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &icon(ic).to_string(), x + 7.0 * s, mid, 18.0 * s, text, 6); }
+            if !name.is_empty() {
+                crate::i18n::as_it_is(|| { let t = p.fit(&name, small, 0, 140.0 * s); if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, x + w + 6.0 * s, mid, small, text, false); } w += 6.0 * s + p.width(&t, small); });
+            }
+            if let Some((down, up)) = speed {
+                // (as wide whatever the number: nothing beside it moves)
+                let room = p.width("888 KB", small).ceil();
+                for (ic, v) in [("arrow_downward", down), ("arrow_upward", up)] {
+                    let t = short_rate(v);
+                    if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon(ic).to_string(), x + w + 6.0 * s, mid, 12.0 * s, dim, true); p.text(pm, &t, x + w + 20.0 * s, mid, small, text, false); }
+                    w += 20.0 * s + room;
+                }
+            }
+            w += 7.0 * s;
+            hits.push((x / s, (x + w) / s, Hit::Net));
+            w
+        }
         // (its look: Bar → Power button; the symbol in red unless another is picked)
         "power" => {
             // (each one its own: "power#2" reads bar.powerLook2 and the rest, the first one's when unset)
@@ -1066,6 +1137,17 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
         "convert" => glyph(p, pm, "swap_horiz", false, text, Hit::Convert, hits),
         "download" => glyph(p, pm, "download", false, text, Hit::Download, hits),
         "shuffle" => glyph(p, pm, "shuffle", false, text, Hit::Shuffle, hits),
+        // (the system's logo: a click shows what this computer is (#98))
+        "about" => {
+            let w = 32.0 * s;
+            if let Some(pm) = pm.as_deref_mut() {
+                let g = crate::desk::distro_auto().to_string();
+                let gw = p.width_k(&g, 18.0 * s, 4);
+                p.text_k(pm, &g, x + (w - gw) / 2.0, mid, 18.0 * s, text, 4);
+            }
+            hits.push((x / s, (x + w) / s, Hit::About));
+            w
+        }
         // (Desktop mode's taskbar ends in it, as Windows' does: the desktop shown, the windows back)
         "showdesk" => {
             let w = 14.0 * s;
@@ -1307,14 +1389,14 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             let what = spec.word("title.text", "title");
             let full = match what.as_str() { "app" => d.app.0.clone(), "both" => format!("{}  ·  {}", d.app.0, d.title), _ => d.title.clone() };
             let max = spec.num("title.maxWidth", 220.0) * s;
-            let mut t = full.clone();
-            if p.width(&t, small) > max { while p.width(&format!("{t}…"), small) > max && t.chars().count() > 1 { t.pop(); } t.push('…'); }
+            // (in one pass: letter by letter, a page's title of thousands stopped the shell for a while)
+            let t = p.fit(&full, small, 0, max);
             let mut cx = x + 9.0 * s;
             match spec.word("title.icon", "generic").as_str() {
                 "none" => {}
                 "app" => {
                     if let Some(pm) = pm.as_deref_mut() {
-                        if let Some(ic) = crate::dock::icon_by_id(&d.app.1, (16.0 * s) as u32) { pm.draw_pixmap(cx.round() as i32, (mid - 8.0 * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+                        if let Some(ic) = crate::dock::icon_by_id(&d.app.1, (16.0 * s) as u32) { crate::draw::blit_over(pm, &ic, cx.round() as i32, (mid - 8.0 * s).round() as i32, None); }
                     }
                     cx += 22.0 * s;
                 }
@@ -1330,11 +1412,14 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             // nothing (two lines when the bar is tall enough), a thin line of how far in, then
             // back, play/pause, next. A click on the cover or the song opens its player card)
             let Some(pl) = &d.pl else { return 0.0 };
+            // (Bar → Now playing → Look: Segments or Record in place of today's)
+            let look = media_look(spec);
+            if look != "classic" { return media_other(p, pm, look, x, mid, s, mh, spec, d, pl, hits); }
             let what = spec.word("media.text", "title");
             let two = what == "both" && mh / s >= 24.0 && !pl.artist.is_empty();
             // (no more than the bar has room for, #62)
             let max = spec.num("media.maxWidth", 200.0).min(PL_CAP.with(|c| c.get())) * s;
-            let fit = |p: &mut Painter, t: &str, px: f32| { let mut t = t.to_string(); if p.width(&t, px) > max { while p.width(&format!("{t}…"), px) > max && t.chars().count() > 1 { t.pop(); } t.push('…'); } t };
+            let fit = |p: &mut Painter, t: &str, px: f32| p.fit(t, px, 0, max);
             let title = if pl.title.is_empty() { "Nothing playing".to_string() } else { pl.title.clone() };
             let artist = if pl.there { pl.artist.clone() } else { "Not playing".to_string() };
             // (squeezed past a few letters: no text at all)
@@ -1544,6 +1629,187 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
     w
 }
 
+/// the Now playing module as Segments or Record (Bar → Now playing → Look), along a top or bottom
+/// bar. What moves by itself (the song's line as a wave, the disc turning and sliding) is drawn
+/// apart, as the bar's visualiser is: over the kept picture, in its own box alone
+#[allow(clippy::too_many_arguments)]
+fn media_other(p: &mut Painter, mut pm: Option<&mut PixmapMut>, look: &str, x: f32, mid: f32, s: f32, mh: f32, spec: &Spec, d: &Data, pl: &Play, hits: &mut Vec<(f32, f32, Hit)>) -> f32 {
+    let (text, dim, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
+    let on = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    let square = crate::draw::look().square;
+    let seg = look == "segments";
+    let c = (mh / s).clamp(16.0, 34.0);
+    let u = c / 34.0;
+    // (the title a little bigger than the bar's small text, as drawn; never smaller than it)
+    let (tpx, small) = ((13.0 * u).max(11.0) * s, 11.0 * s);
+    let what = spec.word("media.text", "title");
+    let two = what == "both" && c >= 30.0 && !pl.artist.is_empty();
+    let max = spec.num("media.maxWidth", 200.0).min(PL_CAP.with(|c| c.get())) * s;
+    let fit = |p: &mut Painter, t: &str, px: f32| p.fit(t, px, 0, max);
+    let title = if pl.title.is_empty() { "Nothing playing".to_string() } else { pl.title.clone() };
+    let artist = if pl.there { pl.artist.clone() } else { "Not playing".to_string() };
+    let lines: Vec<(String, f32, Color)> = match if max < 24.0 * s { "none" } else { what.as_str() } {
+        "none" => Vec::new(),
+        _ if two || (!pl.there && c >= 30.0) => vec![(fit(p, &title, small), small, text), (fit(p, &artist, small * 0.88), small * 0.88, dim)],
+        "artist" if !artist.is_empty() && pl.there => vec![(fit(p, &artist, tpx), tpx, text)],
+        "both" if !artist.is_empty() && pl.there => vec![(fit(p, &format!("{title}  ·  {artist}"), tpx), tpx, text)],
+        _ => vec![(fit(p, &title, tpx), tpx, text)],
+    };
+    let tw = lines.iter().map(|l| p.width(&l.0, l.1)).fold(0.0f32, f32::max) / s;
+    let frac = pl.frac.filter(|_| pl.there && tw > 0.0);
+    let hov = |a: f32, b: f32| d.bar_id != usize::MAX && d.hover.is_some_and(|hx| hx >= a / s && hx <= b / s);
+    // (a piece's own shade on the bar: the ink, faint; it follows the bar, solid or see-through)
+    let tile = |over: bool| alpha(text, if over { 0.15 } else { 0.08 });
+    // the text and the song's line under it; `tx`: where they start (px)
+    let words = |p: &mut Painter, pm: &mut PixmapMut, tx: f32| {
+        let one = lines.len() == 1 && frac.is_some();
+        let n = lines.len() as f32;
+        for (k, (t, px, col)) in lines.iter().enumerate() {
+            let at = if one { mid - 3.5 * u * s } else { mid + (k as f32 - (n - 1.0) / 2.0) * small * 1.15 - if frac.is_some() { 1.5 * u * s } else { 0.0 } };
+            p.text(pm, t, tx, at, *px, *col, false);
+        }
+        if let Some(f) = frac {
+            // (one line: 2 under it, as drawn; two: along the foot, a smaller wave)
+            let (ly, amp) = if one { (mid / s + 8.5 * u, 2.2 * u) } else { (mid / s + c / 2.0 - 3.0 * u, 1.2 * u) };
+            let (lx, track) = (tx / s, alpha(dim, 0.35));
+            let draw = move |pm: &mut PixmapMut, _: &[f32]| crate::songline::thin(pm, crate::songline::Of::Dock, lx, ly, tw, f, 1.5, amp, 12.0, 2.4 * u.max(0.8), s, accent, track);
+            if crate::digitfade::recording() { crate::digitfade::note_vis(std::rc::Rc::new(draw), (tx - 2.0 * s, (ly - amp - 3.5) * s, tx + (tw + 2.0) * s, (ly + amp + 3.5) * s)); } else { draw(pm, &[]); }
+        }
+    };
+    let glyph_name = |k: u8| match k { 0 => "skip_previous", 2 => "skip_next", _ if pl.playing => "pause", _ => "play_arrow" };
+    if seg {
+        let (_, [end, pad, cover, gap, after, side, play, between]) = seg_parts(mh / s);
+        let (ro, ri) = if square { (0.0, 0.0) } else { (c / 2.0 * s, 5.0 * u * s) };
+        let mut cx = x + end * s;
+        let song_w = (pad + cover + if tw > 0.0 { gap + tw + after } else { pad }) * s;
+        let (top, hh) = (mid - c / 2.0 * s, c * s);
+        if let Some(pm) = pm.as_deref_mut() {
+            // (alone, with no buttons after it: round at both ends)
+            crate::wsegs::seg(pm, cx, top, song_w, hh, if pl.there { [ro, ri, ri, ro] } else { [ro; 4] }, tile(hov(cx, cx + song_w)));
+            let (cs, cxx) = (cover * s, cx + pad * s);
+            let r = if square { 0.0 } else if spec.on("media.round", true) { cs / 2.0 } else { (cs * 0.24).min(6.0 * s) };
+            let drawn = pl.there && spec.on("media.art", true) && PL_ART.with(|a| a.borrow().as_ref().map(|art| cover_at(pm, art, cxx, mid - cs / 2.0, cs, r)).is_some());
+            if !drawn {
+                crate::draw::exact(|| Painter::pill_plain(pm, cxx, mid - cs / 2.0, cs, cs, r, alpha(text, 0.1)));
+                p.text_k(pm, &icon("music_note").to_string(), cxx + cs / 2.0 - 7.0 * s, mid, 14.0 * s, dim, 6);
+            }
+            if tw > 0.0 { words(p, pm, cx + (pad + cover + gap) * s); }
+        }
+        hits.push((cx / s, (cx + song_w) / s, Hit::Media));
+        cx += song_w;
+        if pl.there {
+            for k in 0..3u8 {
+                cx += between * s;
+                let bw = if k == 1 { play } else { side } * s;
+                if let Some(pm) = pm.as_deref_mut() {
+                    let over = hov(cx, cx + bw);
+                    let fill = if k == 1 { if over { crate::draw::lerp(accent, on, 0.12) } else { accent } } else { tile(over) };
+                    crate::wsegs::seg(pm, cx, top, bw, hh, if k == 2 { [ri, ro, ro, ri] } else { [ri; 4] }, fill);
+                    crate::cc::glyph_f(p, pm, glyph_name(k), (cx + bw / 2.0) / s, mid / s, (if k == 1 { 18.0 } else { 17.0 } * u).max(12.0), if k == 1 { on } else { text }, s, true);
+                }
+                hits.push((cx / s, (cx + bw) / s, Hit::Player(k)));
+                cx += bw;
+            }
+        }
+        return cx + end * s - x;
+    }
+    // Record: the cover as a sleeve, the disc out of its right side while the song plays
+    let (_, [end, sleeve, out, disc, gap, to_keys, side, play, between]) = rec_parts(mh / s);
+    let mut cx = x + end * s;
+    let (sl, top) = (sleeve * s, mid - sleeve / 2.0 * s);
+    if let Some(pm) = pm.as_deref_mut() {
+        let r = if square { 0.0 } else { 3.0 * u * s };
+        if pl.there {
+            // (behind the sleeve's right edge and past it: drawn from the edge on only)
+            let (edge, rad, reach) = (cx + sl, disc / 2.0 * s, out * s);
+            let (rim, label) = (alpha(text, 0.22), accent);
+            let draw = move |pm: &mut PixmapMut, _: &[f32]| {
+                let k = crate::songline::out(crate::songline::Of::Dock);
+                if k <= 0.01 { return; }
+                record_disc(pm, edge + reach * k - rad, mid, rad, crate::songline::spun(crate::songline::Of::Dock), rim, label, Some(edge - r.min(2.0 * s)));
+            };
+            if crate::digitfade::recording() { crate::digitfade::note_vis(std::rc::Rc::new(draw), (edge - 3.0 * s, mid - rad - 2.0 * s, edge + reach + 2.0 * s, mid + rad + 2.0 * s)); } else { draw(pm, &[]); }
+        }
+        let drawn = pl.there && spec.on("media.art", true) && PL_ART.with(|a| a.borrow().as_ref().map(|art| cover_at(pm, art, cx, top, sl, r)).is_some());
+        if !drawn {
+            crate::draw::exact(|| Painter::pill_plain(pm, cx, top, sl, sl, r, p.colors.m("surface_container_highest", (42, 42, 42), 1.0)));
+            p.text_k(pm, &icon("music_note").to_string(), cx + sl / 2.0 - 7.0 * s, mid, 14.0 * s, dim, 6);
+        }
+    }
+    cx += sl + if pl.there { out * s } else { 0.0 };
+    if tw > 0.0 {
+        cx += gap * s;
+        if let Some(pm) = pm.as_deref_mut() { words(p, pm, cx); }
+        cx += tw * s;
+    }
+    hits.push((x / s, cx / s, Hit::Media));
+    if pl.there {
+        cx += to_keys * s;
+        for k in 0..3u8 {
+            let bw = if k == 1 { play } else { side } * s;
+            if let Some(pm) = pm.as_deref_mut() {
+                let over = hov(cx, cx + bw);
+                if k == 1 {
+                    // (a rounded square while it plays, a round play button when it doesn't)
+                    let r = if square { 0.0 } else if pl.playing { 8.0 * u * s } else { bw / 2.0 };
+                    crate::draw::exact(|| Painter::pill_plain(pm, cx, mid - bw / 2.0, bw, bw, r, if over { crate::draw::lerp(accent, on, 0.12) } else { accent }));
+                    crate::cc::glyph_f(p, pm, glyph_name(k), (cx + bw / 2.0) / s, mid / s, (16.0 * u).max(11.0), on, s, true);
+                } else {
+                    if over { crate::draw::exact(|| Painter::pill_plain(pm, cx, mid - bw / 2.0, bw, bw, if square { 0.0 } else { bw / 2.0 }, tile(true))); }
+                    crate::cc::glyph_f(p, pm, glyph_name(k), (cx + bw / 2.0) / s, mid / s, (17.0 * u).max(12.0), text, s, true);
+                }
+            }
+            hits.push((cx / s, (cx + bw) / s, Hit::Player(k)));
+            cx += bw + if k < 2 { between * s } else { 0.0 };
+        }
+    }
+    cx + end * s - x
+}
+
+/// a record (px): black, a rim, two soft sheens that turn with it (`spun`: seconds played, once
+/// round in 1.8), a label with its hole. `from`: only what's right of this x is drawn (the rest is
+/// behind its sleeve)
+pub(crate) fn record_disc(pm: &mut PixmapMut, cx: f32, cy: f32, rad: f32, spun: f32, rim: Color, label: Color, from: Option<f32>) {
+    let side = (rad * 2.0).ceil() as u32 + 2;
+    let Some(mut layer) = Pixmap::new(side, side) else { return };
+    let (ox, oy) = ((cx - rad).floor() - 1.0, (cy - rad).floor() - 1.0);
+    let (lx, ly) = (cx - ox, cy - oy);
+    {
+        let mut lm = layer.as_mut();
+        crate::faces::circle(&mut lm, lx, ly, rad, Color::from_rgba8(14, 14, 16, 255));
+        let turn = spun / 1.8 * std::f32::consts::TAU;
+        for half in 0..2 {
+            let a = turn + half as f32 * std::f32::consts::PI;
+            let mut pb = tiny_skia::PathBuilder::new();
+            let (r0, r1, wide) = (rad * 0.4, rad * 0.94, 0.26f32);
+            pb.move_to(lx + r0 * (a - wide).cos(), ly + r0 * (a - wide).sin());
+            for i in 0..=8 { let t = a - wide + 2.0 * wide * i as f32 / 8.0; pb.line_to(lx + r1 * t.cos(), ly + r1 * t.sin()); }
+            for i in (0..=8).rev() { let t = a - wide + 2.0 * wide * i as f32 / 8.0; pb.line_to(lx + r0 * t.cos(), ly + r0 * t.sin()); }
+            pb.close();
+            if let Some(path) = pb.finish() { crate::faces::fill(&mut lm, &path, Color::from_rgba(1.0, 1.0, 1.0, 0.13).unwrap_or(Color::WHITE)); }
+        }
+        crate::faces::ring(&mut lm, lx, ly, rad - 0.5, 1.0, rim);
+        crate::faces::circle(&mut lm, lx, ly, rad * 0.31, label);
+        crate::faces::circle(&mut lm, lx, ly, (rad * 0.07).max(0.8), Color::from_rgba8(14, 14, 16, 255));
+        // (the sleeve's shadow on it, soft, where it comes out)
+        if let Some(edge) = from {
+            let reach = rad * 0.5;
+            for i in 0..reach.ceil() as i32 {
+                let a = 0.4 * (1.0 - i as f32 / reach).max(0.0).powi(2);
+                let col = (edge - ox + i as f32).round() as i32;
+                if col < 0 || col >= side as i32 { continue; }
+                for row in 0..side as usize {
+                    let px = &mut lm.data_mut()[(row * side as usize + col as usize) * 4..][..4];
+                    if px[3] == 0 { continue; }
+                    for ch in &mut px[..3] { *ch = (*ch as f32 * (1.0 - a)) as u8; }
+                }
+            }
+        }
+    }
+    let clip = from.map(|e| (e.round() as i32, 0, pm.width() as i32, pm.height() as i32));
+    crate::draw::blit_over(pm, &layer, ox as i32, oy as i32, clip);
+}
+
 /// a module lit under the pointer (the shell's Mod: the raised colour, fading in and out)
 #[allow(clippy::too_many_arguments)]
 fn hover_pill(p: &mut Painter, pm: &mut PixmapMut, d: &Data, name: &str, cx: f32, mid: f32, w: f32, mh: f32, s: f32) {
@@ -1568,8 +1834,10 @@ fn zone(p: &mut Painter, mut pm: Option<&mut PixmapMut>, mods: &[String], x: f32
             // (put somewhere else on the bar: on its way there)
             let cx = cx + (flip_dx(d, m, cx / s) * s).round();
             // (a shade off the bar's own colour: in the bar's colour a pill on an opaque bar didn't show)
-            if spec.pills { Painter::pill(pm, cx, mid - mh / 2.0, w, mh, mh / 2.0, p.colors.m("surface_container_high", (40, 40, 44), 0.9)); }
-            hover_pill(p, pm, d, crate::barpage::kind_of(m), cx, mid, w, mh, s);
+            // (Now playing as Segments or Record: its own pieces, each lit under the pointer by itself)
+            let own = crate::barpage::kind_of(m) == "media" && media_look(spec) != "classic";
+            if spec.pills && !own { Painter::pill(pm, cx, mid - mh / 2.0, w, mh, mh / 2.0, p.colors.m("surface_container_high", (40, 40, 44), 0.9)); }
+            if !own { hover_pill(p, pm, d, crate::barpage::kind_of(m), cx, mid, w, mh, s); }
             module(p, Some(pm), m, cx, mid, s, mh, spec, d, tray, levels, hits);
         }
         cx += w;
@@ -1869,6 +2137,8 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     let rx = bx + bw - pad - rw;
     let lmx = (((lx + lw) + (if cw > 0.0 { cx } else { rx })) / 2.0 - lmw / 2.0).round();
     let mrx = (((if cw > 0.0 { cx + cw } else { lx + lw }) + rx) / 2.0 - mrw / 2.0).round();
+    // (nothing in the middle: each was put halfway from the left to the right, one on the other)
+    let (lmx, mrx) = if cw <= 0.0 && lmw > 0.0 && mrw > 0.0 { let (a, b) = between_both(lx + lw, rx, lmw, mrw); (a.round(), b.round()) } else { (lmx, mrx) };
     let mut places = [(&left, lx, lw), (&z[2], lmx, lmw), (&z[3], cx, cw), (&z[4], mrx, mrw), (&right, rx, rw)];
     // (a bar that fits its modules: the zones one after another, the group in the middle)
     if spec.len_mode == "fit" {
@@ -1895,7 +2165,7 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
         if mw <= 0.0 { continue; }
         let x = (bx + bw * *at as f32 - mw / 2.0).clamp(bx + pad, (bx + bw - pad - mw).max(bx + pad)).round();
         let x = x + (flip_dx(d, m, x / s) * s).round();
-        hover_pill(p, &mut pm, d, m, x, mid, mw, mh, s);
+        if !(crate::barpage::kind_of(m) == "media" && media_look(spec) != "classic") { hover_pill(p, &mut pm, d, m, x, mid, mw, mh, s); }
         module(p, Some(&mut pm), m, x, mid, s, mh, spec, d, tray, levels, &mut hits);
     }
     flip_end();
@@ -1904,6 +2174,13 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
 }
 
 thread_local! { static PL_CAP: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::INFINITY) }; }
+
+/// where left-of-middle and right-of-middle (`a` and `b` wide) go with nothing in the middle: the
+/// room from `from` to `to` left over is the same before, between and after them
+pub fn between_both(from: f32, to: f32, a: f32, b: f32) -> (f32, f32) {
+    let gap = ((to - from - a - b) / 3.0).max(0.0);
+    (from + gap, from + gap + a + gap)
+}
 
 /// how much wider the zones (left, left-middle, centre, middle-right, right) are than `room` lets
 /// them be without overlapping; `centred`: the centre zone sits in the middle of the bar
@@ -2019,6 +2296,15 @@ fn upright_number(name: &str, spec: &Spec, d: &Data) -> Option<(&'static str, bo
         _ => None,
     }
 }
+/// the network's icon: the cable, the signal in four steps, or none
+pub fn net_icon(d: &Data) -> &str {
+    if d.net.is_empty() { "signal_disconnected" } else if d.net == "wifi" && d.link.strength > 0 { crate::netpage::bars(d.link.strength) } else { &d.net }
+}
+/// a speed in a few letters: "0 KB", "812 KB", "3.4 MB", "112 MB"
+fn short_rate(v: u32) -> String {
+    let k = v as f32 / 1024.0;
+    if k < 999.5 { format!("{} KB", k.round()) } else if k < 10188.0 { format!("{:.1} MB", k / 1024.0) } else { format!("{} MB", (k / 1024.0).round()) }
+}
 /// an arc from the top, clockwise, `f` of the way round
 fn level_arc(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, w: f32, f: f32, col: Color) {
     let sweep = std::f32::consts::TAU * f.clamp(0.0, 1.0);
@@ -2079,6 +2365,14 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
             let h = (cell_of(spec) + 4.0) * s;
             if let Some(pm) = pm { start_mark(p, pm, d, cx, y + h / 2.0, s); }
             hits.push((y / s, (y + h) / s, Hit::Start));
+            h
+        }
+        // (its icon alone: a name or two speeds have no room across)
+        "network" => {
+            let h = 32.0 * s;
+            let ic = icon(net_icon(d)).to_string();
+            if let Some(pm) = pm.as_deref_mut() { let w = p.width_k(&ic, 18.0 * s, 6); p.text_k(pm, &ic, cx - w / 2.0, y + h / 2.0, 18.0 * s, text, 6); }
+            hits.push((y / s, (y + h) / s, Hit::Net));
             h
         }
         "tray" => {
@@ -2428,6 +2722,10 @@ mod desk_tests {
         assert_eq!(first.side, 2);
         assert_eq!(first.zones[1], vec!["start", "taskbar"]);
         assert_eq!(first.zones[5], vec!["clock", "media", "tray", "power"]);
+        // (nothing in the middle: the two between never one on the other, each with the same room round it)
+        let (a, b) = super::between_both(100.0, 1000.0, 120.0, 60.0);
+        assert_eq!((a, b), (340.0, 700.0));
+        assert!(a + 120.0 <= b && b + 60.0 <= 1000.0);
         // (between the zones: they stay there, either side of the apps)
         let between = json!({ "modules": { "left": ["clock"], "leftMid": ["weather"], "center": ["media"], "midRight": ["stats"], "right": ["power"] } });
         let b = Spec::of(&json!({ "bar": between, "desktop": { "enabled": true } }));
@@ -2443,6 +2741,17 @@ mod desk_tests {
     fn carried_app_makes_room() {
         // (the first of four carried a slot and a half along: it lands second, the second steps back)
         assert_eq!(super::drop_index(Some((0, 60.0)), 4, 42.0), Some(1));
+        // (a pinned one stays with the pinned ones; an open one goes anywhere, and is pinned there)
+        assert_eq!((super::reach(1, 4, 6), super::reach(5, 4, 6)), (4, 6));
+        use super::{landed, Landed};
+        let all: Vec<usize> = (0..6).collect();
+        assert_eq!(landed(&all, 4, 0, 2), Landed::Pinned(0, 2));
+        assert_eq!(landed(&all, 4, 5, 1), Landed::Pin(5, 1));
+        assert_eq!(landed(&all, 4, 5, 4), Landed::Open(5, 4));
+        assert_eq!(landed(&all, 4, 3, 3), Landed::Nothing);
+        // (a dock that doesn't show them all: their places in the whole list)
+        assert_eq!(landed(&[0, 2, 3, 5], 4, 3, 1), Landed::Pin(5, 2));
+        assert_eq!(landed(&[0, 2, 3, 5], 4, 0, 1), Landed::Pinned(0, 2));
         assert_eq!(super::shift_for(Some((0, 60.0)), 4, 1, 42.0), -42.0);
         assert_eq!(super::shift_for(Some((0, 60.0)), 4, 2, 42.0), 0.0);
         assert_eq!(super::shift_for(Some((3, -100.0)), 4, 1, 42.0), 42.0);
@@ -2646,7 +2955,7 @@ mod star_test {
             for f in 0..8 {
                 let lit = if f == 0 { 1 } else { 3 };
                 last = at(&mut p, lit);
-                sheet.draw_pixmap((cw * f) as i32, (ch * row as u32) as i32, last.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                crate::draw::blit_over(&mut sheet.as_mut(), &last, (cw * f) as i32, (ch * row as u32) as i32, None);
                 assert!((0..cw).all(|x| last.pixel(x, 0).unwrap().alpha() == 0 && last.pixel(x, ch - 1).unwrap().alpha() == 0), "{anim}: inside the bar");
                 if f > 0 { std::thread::sleep(std::time::Duration::from_millis(if f == 7 { 0 } else { 55 })); }
             }
@@ -2743,7 +3052,7 @@ mod side_tests {
             let mut l = l.clone();
             l["modules"] = mods.clone(); l["workspaces"] = "stars".into(); l["clock"] = json!({"hour12": false});
             let (px, _) = draw(&mut p, &bar(l), &data(), h - 20, s);
-            all.draw_pixmap((k as u32 * 80 * s + 20) as i32, 20, px.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            crate::draw::blit_over(&mut all.as_mut(), &px, (k as u32 * 80 * s + 20) as i32, 20, None);
         }
         all.save_png(std::env::var("SHEET").unwrap()).unwrap();
     }

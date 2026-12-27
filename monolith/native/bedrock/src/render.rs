@@ -9,7 +9,7 @@ use smithay::{
             },
             AsRenderElements, RenderElement, Wrap,
         },
-        Color32F, ImportAll, ImportMem, Renderer,
+        gles::GlesTexture, Bind, Color32F, ImportAll, ImportMem, Offscreen, Renderer,
     },
     desktop::space::{
         SpaceElement,
@@ -60,6 +60,8 @@ smithay::backend::renderer::element::render_elements! {
     Window=Wrap<E>,
     Custom=CustomRenderElements<R>,
     Preview=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WindowRenderElement<R>>>>,
+    Zoom=crate::zoom::ZoomElement,
+    Lens=crate::behind::Lens,
 }
 
 impl<R: Renderer + ImportAll + ImportMem + RoundRenderer, E: RenderElement<R> + std::fmt::Debug> std::fmt::Debug
@@ -71,6 +73,8 @@ impl<R: Renderer + ImportAll + ImportMem + RoundRenderer, E: RenderElement<R> + 
             Self::Window(arg0) => f.debug_tuple("Window").field(arg0).finish(),
             Self::Custom(arg0) => f.debug_tuple("Custom").field(arg0).finish(),
             Self::Preview(arg0) => f.debug_tuple("Preview").field(arg0).finish(),
+            Self::Zoom(arg0) => f.debug_tuple("Zoom").field(arg0).finish(),
+            Self::Lens(arg0) => f.debug_tuple("Lens").field(arg0).finish(),
             Self::_GenericCatcher(arg0) => f.debug_tuple("_GenericCatcher").field(arg0).finish(),
         }
     }
@@ -148,9 +152,11 @@ pub fn output_elements<R>(
     show_window_preview: bool,
 ) -> (Vec<OutputRenderElements<R, WindowRenderElement<R>>>, Color32F)
 where
-    R: Renderer + ImportAll + ImportMem + RoundRenderer,
+    R: Renderer + ImportAll + ImportMem + RoundRenderer + Bind<GlesTexture>,
     R::TextureId: Clone + Send + 'static,
 {
+    // (what's behind the glass: nothing asked of this screen's pictures yet this frame, behind.rs)
+    crate::behind::frame(output);
     // (locked: the lock screen's surface alone, over black; the pointer stays)
     if let Some(view) = crate::lock::view_of(output) {
         let scale = output.current_scale().fractional_scale();
@@ -187,23 +193,22 @@ where
         }
 
         // (Overlay panels stay over a fullscreen window: notifications, the volume, the launcher)
-        let overlay = layer_elements(renderer, output, &[Layer::Overlay]);
+        let overlay = layer_elements(renderer, output, &[Layer::Overlay], Some(crate::behind::Level::UnderPanels));
         // (its own dialogs over it: they opened behind it, unseen, with the keys)
         let dialogs = match space.output_geometry(output) {
             Some(g) if space.elements().any(|e| e.over_full()) => window_elements(renderer, space, output, g, &|e| e.over_full()),
             _ => Vec::new(),
         };
-        let elements = custom_elements
+        let mut elements = custom_elements
             .into_iter()
             .map(OutputRenderElements::from)
-            .chain(overlay.into_iter().map(OutputRenderElements::Space))
-            .chain(dialogs)
-            .chain(
-                window_render_elements
-                    .into_iter()
-                    .map(|e| OutputRenderElements::Window(Wrap::from(e))),
-            )
+            .chain(overlay)
             .collect::<Vec<_>>();
+        // (glass over a fullscreen window: the window is what's behind it)
+        crate::behind::cut(output, crate::behind::Level::UnderPanels, elements.len());
+        elements.extend(dialogs);
+        elements.extend(window_render_elements.into_iter().map(|e| OutputRenderElements::Window(Wrap::from(e))));
+        crate::behind::draw(renderer, output, &elements, CLEAR_COLOR_FULLSCREEN);
         (elements, CLEAR_COLOR_FULLSCREEN)
     } else {
         let mut output_render_elements = custom_elements
@@ -219,23 +224,33 @@ where
         // window still growing to fullscreen goes over the bar already: at its end the bar isn't
         // there one frame and gone the next)
         let growing = output.user_data().get::<FullscreenSurface>().and_then(|f| f.get());
-        let over = layer_elements(renderer, output, &[Layer::Overlay]);
-        output_render_elements.extend(over.into_iter().map(OutputRenderElements::Space));
+        let over = layer_elements(renderer, output, &[Layer::Overlay], Some(crate::behind::Level::UnderPanels));
+        output_render_elements.extend(over);
         if let (Some(output_geo), Some(g)) = (space.output_geometry(output), growing.as_ref()) {
             output_render_elements.extend(window_elements(renderer, space, output, output_geo, &|e| e != g && e.over_full()));
             output_render_elements.extend(window_elements(renderer, space, output, output_geo, &|e| e == g));
         }
-        let top = layer_elements(renderer, output, &[Layer::Top]);
-        output_render_elements.extend(top.into_iter().map(OutputRenderElements::Space));
+        let top = layer_elements(renderer, output, &[Layer::Top], Some(crate::behind::Level::UnderPanels));
+        output_render_elements.extend(top);
+        // (what's behind the panels' glass: all from here on, the windows and what's under them)
+        crate::behind::cut(output, crate::behind::Level::UnderPanels, output_render_elements.len());
         if let Some(output_geo) = space.output_geometry(output) {
             output_render_elements.extend(ghost_elements(renderer, output, output_geo));
             WALL.with(|w| *w.borrow_mut() = wallpaper(output));
-            output_render_elements.extend(window_elements(renderer, space, output, output_geo, &|e| growing.as_ref() != Some(e) && !(growing.is_some() && e.over_full())));
+            // (and what's really behind each see-through one: behind.rs)
+            crate::behind::windows(Some(output));
+            let windows = window_elements(renderer, space, output, output_geo, &|e| growing.as_ref() != Some(e) && !(growing.is_some() && e.over_full()));
+            crate::behind::placed(output, output_render_elements.len());
+            crate::behind::windows(None);
+            output_render_elements.extend(windows);
             WALL.with(|w| *w.borrow_mut() = None);
         }
-        let lower = layer_elements(renderer, output, &[Layer::Bottom, Layer::Background]);
-        output_render_elements.extend(lower.into_iter().map(OutputRenderElements::Space));
+        // (and behind a see-through window: the widgets and the wallpaper)
+        crate::behind::cut(output, crate::behind::Level::UnderWindows, output_render_elements.len());
+        let lower = layer_elements(renderer, output, &[Layer::Bottom, Layer::Background], None);
+        output_render_elements.extend(lower);
 
+        crate::behind::draw(renderer, output, &output_render_elements, CLEAR_COLOR);
         (output_render_elements, CLEAR_COLOR)
     }
 }
@@ -410,7 +425,8 @@ where
     };
     // (front to back: the dragged window drawn, the preview goes next)
     let mut passed = false;
-    for e in space.elements().collect::<Vec<_>>().into_iter().rev() {
+    let all = space.elements().collect::<Vec<_>>();
+    for (i, e) in all.iter().copied().enumerate().rev() {
         if passed {
             v.extend(snap_el(&mut snap));
         }
@@ -425,13 +441,22 @@ where
         let box_at = loc - output_geo.loc;
         let at = (box_at - SpaceElement::geometry(e).loc).to_physical_precise_round(scale);
         let fx = e.fx();
-        let alpha = fx.map_or(1.0, |f| f.alpha);
+        let alpha = fx.map_or(1.0, |f| f.alpha) * e.opacity();
+        // (see-through, over another window: that one is behind it too, not the wallpaper alone)
+        let over = all[..i].iter().any(|u| space.element_bbox(u).is_some_and(|b| b.overlaps(bbox) && output_geo.overlaps(b)) && !(u.home().is_some_and(|h| h != name) && !u.held()) && keep(u));
+        let grown = fx.filter(|f| (f.sx - 1.0).abs() > 1e-3 || (f.sy - 1.0).abs() > 1e-3).map(|f| (f.sx, f.sy, (box_at.to_f64() + f.anchor).to_physical(scale).to_i32_round::<i32>().to_f64()));
+        crate::behind::window(crate::wm::win_id(e), over, grown);
         let elements: Vec<WindowRenderElement<R>> = AsRenderElements::<R>::render_elements(e, renderer, at, Scale::from(scale), alpha);
         keep_picture(e, &elements, box_at.to_physical_precise_round(scale), scale, alpha);
         match fx {
             Some(f) if (f.sx - 1.0).abs() > 1e-3 || (f.sy - 1.0).abs() > 1e-3 => {
                 let origin = (box_at.to_f64() + f.anchor).to_physical(scale).to_i32_round();
                 for el in elements {
+                    // (its glass is already where it's seen)
+                    if let WindowRenderElement::Lens(l) = el {
+                        v.push(OutputRenderElements::Lens(l));
+                        continue;
+                    }
                     let grown = RescaleRenderElement::from_element(el, origin, Scale { x: f.sx, y: f.sy });
                     let moved = RelocateRenderElement::from_element(grown, (0, 0), Relocate::Relative);
                     if let Some(c) = CropRenderElement::from_element(moved, scale, screen) {
@@ -441,13 +466,19 @@ where
             }
             _ => v.extend(elements.into_iter().map(|el| OutputRenderElements::Space(SpaceRenderElements::Element(Wrap::from(el))))),
         }
+        crate::behind::window_done(v.len());
         if drag_id == Some(crate::wm::win_id(e)) {
             passed = true;
         }
     }
     // (the dragged window the last one here, or on another screen: under it, or over them all)
     if let Some(el) = snap_el(&mut snap) {
-        if passed { v.push(el) } else { v.insert(0, el) }
+        if passed {
+            v.push(el)
+        } else {
+            v.insert(0, el);
+            crate::behind::shifted(1);
+        }
     }
     v
 }
@@ -462,11 +493,23 @@ pub fn render_output<'a, 'd, R>(
     damage_tracker: &'d mut OutputDamageTracker,
     age: usize,
     show_window_preview: bool,
+    // (the part of it shown over the whole screen: zoom.rs)
+    zoomed: Option<Rectangle<f64, Physical>>,
 ) -> Result<RenderOutputResult<'d>, OutputDamageTrackerError<R::Error>>
 where
-    R: Renderer + ImportAll + ImportMem + RoundRenderer,
+    R: Renderer + ImportAll + ImportMem + RoundRenderer + Offscreen<GlesTexture> + Bind<GlesTexture>,
     R::TextureId: Clone + Send + 'static,
 {
+    if let Some(part) = zoomed {
+        let (scene, clear) = output_elements(output, space, [], renderer, show_window_preview);
+        if let Some((el, states)) = crate::zoom::picture(renderer, output, &scene, clear, part) {
+            let mut all: Vec<OutputRenderElements<R, WindowRenderElement<R>>> = custom_elements.into_iter().map(OutputRenderElements::from).collect();
+            all.push(OutputRenderElements::Zoom(el));
+            let mut r = damage_tracker.render_output(renderer, framebuffer, age, &all, clear)?;
+            r.states.states.extend(states.states);
+            return Ok(r);
+        }
+    }
     let (elements, clear_color) =
         output_elements(output, space, custom_elements, renderer, show_window_preview);
     damage_tracker.render_output(renderer, framebuffer, age, &elements, clear_color)
@@ -510,33 +553,120 @@ pub fn layer_origin(map: &LayerMap, layer: &LayerSurface) -> Point<i32, Logical>
 }
 
 /// the panels of these layers on a screen, the front one first (the layers in the order given)
+/// `glass`: the picture their see-through parts show a piece of (None: panels under the windows,
+/// with the wallpaper alone behind them)
 fn layer_elements<R>(
     renderer: &mut R,
     output: &Output,
     layers: &[Layer],
-) -> Vec<SpaceRenderElements<R, WindowRenderElement<R>>>
+    glass: Option<crate::behind::Level>,
+) -> Vec<OutputRenderElements<R, WindowRenderElement<R>>>
 where
     R: Renderer + ImportAll + ImportMem + RoundRenderer,
     R::TextureId: Clone + Send + 'static,
 {
     let scale = output.current_scale().fractional_scale();
+    // (found before the panels are gone through: it looks through them itself, and looking again
+    // from inside never came back)
+    let wall = if glass.is_some() && crate::behind::can() { wallpaper(output) } else { None };
     let map = layer_map_for_output(output);
     let mut v = Vec::new();
     for want in layers {
         for surface in map.layers().rev().filter(|l| l.layer() == *want) {
             let loc = layer_origin(&map, surface);
+            let at: Point<i32, Physical> = loc.to_physical_precise_round(scale);
             v.extend(
                 AsRenderElements::<R>::render_elements::<WaylandSurfaceRenderElement<R>>(
                     surface,
                     renderer,
-                    loc.to_physical_precise_round(scale),
+                    at,
                     Scale::from(scale),
                     1.0,
                 )
                 .into_iter()
-                .map(SpaceRenderElements::Surface),
+                .map(|e| OutputRenderElements::Space(SpaceRenderElements::Surface(e))),
             );
+            // (right under it: what's really behind its glass and its blurred parts)
+            if let Some(level) = glass {
+                v.extend(panel_glass(renderer, output, level, surface.wl_surface(), at, scale, &wall));
+            }
         }
     }
     v
+}
+
+/// a panel's pieces of the picture behind it: its panes of glass (Monolith's shell, glass.rs),
+/// or the parts it asked to have blurred (ext-background-effect, blur.rs), in that order. Where
+/// that picture can't be had (the screen is on another graphics card than draws it) a pane gets
+/// the wallpaper under it, blurred, as a see-through title bar has: never a clear hole
+fn panel_glass<R>(
+    renderer: &mut R,
+    output: &Output,
+    level: crate::behind::Level,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    at: Point<i32, Physical>,
+    scale: f64,
+    wall: &Option<Wall>,
+) -> Vec<OutputRenderElements<R, WindowRenderElement<R>>>
+where
+    R: Renderer + ImportAll + ImportMem + RoundRenderer,
+    R::TextureId: Clone + Send + smithay::backend::renderer::Texture + 'static,
+{
+    use crate::glass::{Look, Pane};
+    let (panes, look) = match crate::glass::of(surface) {
+        Some(a) => (a.panes, a.look),
+        None => {
+            let Some(size) = smithay::backend::renderer::utils::with_renderer_surface_state(surface, |s| s.surface_size()).flatten() else { return Vec::new() };
+            let parts = crate::blur::parts(surface, Rectangle::from_size(size));
+            if parts.is_empty() {
+                return Vec::new();
+            }
+            let far = crate::titlebar::look().as_ref().map_or(24.0, |l| l.behind);
+            let flat = |r: &Rectangle<i32, Logical>| Pane { x: r.loc.x as f32, y: r.loc.y as f32, w: r.size.w as f32, h: r.size.h as f32, r: 0.0, k: 1.0, rows: None, lens: false, corner: (0.0, 0.0), ears: None };
+            (parts.iter().map(flat).collect(), Look { frost: far / 2.0, vivid: 1.0, tint: [0.0; 3], mix: 0.0, dark: true, limit: 0.0 })
+        }
+    };
+    if panes.is_empty() || !crate::behind::can() {
+        return Vec::new();
+    }
+    #[derive(Default)]
+    struct Kept(std::cell::RefCell<(Vec<crate::behind::Mine>, Vec<crate::shell::ssd::Under>)>);
+    // (the surface's own box: nothing of its glass past it)
+    let within = smithay::backend::renderer::utils::with_renderer_surface_state(surface, |s| s.surface_size())
+        .flatten()
+        .map(|size| Rectangle::<i32, Physical>::new(at, size.to_f64().to_physical(scale).to_i32_round()));
+    let screen = crate::behind::size_of(output);
+    smithay::wayland::compositor::with_states(surface, |st| {
+        let kept = st.data_map.get_or_insert(Kept::default);
+        let mut kept = kept.0.borrow_mut();
+        let (mine, under) = &mut *kept;
+        mine.resize_with(panes.len(), Default::default);
+        under.resize_with(panes.len(), || (smithay::backend::renderer::element::Id::new(), Default::default(), None));
+        let mut v = Vec::new();
+        for ((p, mine), under) in panes.iter().zip(mine.iter_mut()).zip(under.iter_mut()) {
+            let b = Rectangle::<f64, Physical>::new((at.x as f64 + p.x as f64 * scale, at.y as f64 + p.y as f64 * scale).into(), (p.w as f64 * scale, p.h as f64 * scale).into());
+            if let Some(l) = crate::behind::lens(renderer, output, level, mine, b, p, &look, scale, 1.0, within) {
+                v.push(OutputRenderElements::Lens(l));
+                continue;
+            }
+            // (a blur can't fade: only under a pane that's nearly all there)
+            if p.k < 0.6 {
+                continue;
+            }
+            let Some(geo) = crate::behind::shown(b, p, scale, screen).and_then(|g| match within {
+                Some(w) => g.intersection(w),
+                None => Some(g),
+            }) else {
+                continue;
+            };
+            let was = WALL.with(|w| w.replace(wall.clone()));
+            let r = if p.rows.is_some() { 0.0 } else { p.r * scale as f32 };
+            let g = crate::shell::glass_under::<R>(renderer, geo, (r, r), look.frost * 2.0 * scale as f32, 1.0, under);
+            WALL.with(|w| *w.borrow_mut() = was);
+            if let Some(g) = g {
+                v.push(OutputRenderElements::Window(Wrap::from(WindowRenderElement::Glass(g))));
+            }
+        }
+        v
+    })
 }

@@ -21,6 +21,7 @@
 //! something moves (the intro, a chapter turning, a hover easing, the finale, a sheen now and
 //! then on the first page): otherwise nothing is drawn or sent at all.
 
+use crate::i18n::Caps as _;
 use std::time::Instant;
 
 use serde_json::Value;
@@ -48,7 +49,7 @@ pub const MOVES: &[(&str, &str, &str, &str)] = &[("lively", "Lively", "Springy m
     ("gentle", "Gentle", "Smooth and quick, hardly any bounce", "waves"), ("calm", "Calm", "Soft fades only: nothing zooms, slides far or bounces", "self_improvement")];
 /// how heavy it is
 pub const PERF: &[(&str, &str, &str, &str)] = &[("best", "Best looks", "Blur behind panels, see-through panels and shadows", "auto_awesome"),
-    ("balanced", "Balanced", "See-through panels and shadows, no blur", "tune"), ("light", "Light", "Solid panels, no blur or shadows: easiest on older PCs", "speed")];
+    ("balanced", "Balanced", "See-through panels and shadows, no blur", "tune"), ("light", "Lightweight", "Solid panels, no blur or shadows: easiest on older PCs", "speed")];
 /// things to try, under the keys
 const TIPS: &[(&str, &str)] = &[("right_click", "Right-click the desktop: wallpaper, widgets, theme"), ("dashboard_customize", "Widgets: right-click → Edit widgets"),
     ("touch_app", "Hold a dock app to edit the dock"), ("view_carousel", "Every bar module opens its menu")];
@@ -628,7 +629,7 @@ fn rail(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, hover: Option
 fn head(p: &mut Painter, pm: &mut PixmapMut, c: &Pal, g: &Geo, step: usize, title: &str, line: &str, ent: f32, s: f32) -> f32 {
     let (x, mut y) = (g.sx, g.top);
     let a0 = rise(ent, 0);
-    let eyebrow = trf("Step {} of {}", &[&step, &(STEPS - 2)]).to_uppercase();
+    let eyebrow = trf("Step {} of {}", &[&step, &(STEPS - 2)]).caps();
     let mut ex = x;
     for ch in eyebrow.chars() {
         let cs = ch.to_string();
