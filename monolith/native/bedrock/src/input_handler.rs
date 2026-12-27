@@ -349,6 +349,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             self.wm.kb_layout = layout;
             self.wm.ipc_dirty = true;
         }
+        if let Some(id) = self.wm.focused {
+            self.wm.kb_layout_per_window.insert(id, layout);
+        }
         // (a tap of Super: its action, the key itself handed on as it was)
         // (only in Desktop mode, as the start menu: on the tiling layouts Super is held for keys,
         // and a tap opening the launcher got in the way)

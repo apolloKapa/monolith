@@ -405,6 +405,8 @@ pub struct Wm {
     pub quit_key_taken: bool,
     /// the keyboard layout last seen in use (a change by the keys themselves is told the bar)
     pub kb_layout: u32,
+    /// each window's own keyboard layout (as niri: a window keeps the language it was left in)
+    pub kb_layout_per_window: HashMap<u64, u32>,
     /// the screens turned off (dpms-off): nothing drawn till a key or the mouse turns them on
     pub screens_off: bool,
     /// each window's title and app name as last looked at (wm_title_seen)
@@ -510,6 +512,7 @@ impl Wm {
             binds: Vec::new(),
             quit_key_taken: false,
             kb_layout: 0,
+            kb_layout_per_window: HashMap::new(),
             screens_off: false,
             titles_seen: HashMap::new(),
             boxes_seen: 0,
@@ -2767,6 +2770,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         match k.set_xkb_config(self, xkb) {
                             Ok(()) => {
                                 self.wm.kb_layout = 0;
+                                self.wm.kb_layout_per_window.clear();
                                 self.wm.ipc_dirty = true;
                             }
                             // (refused: the keyboard goes on as it was, and so do the settings
@@ -3307,6 +3311,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 ctx.set_layout(smithay::input::keyboard::Layout((cur + 1) % n));
             }
         });
+        if let Some(id) = self.wm.focused {
+            let cur = keyboard.with_xkb_state(self, |ctx| ctx.xkb().lock().unwrap().active_layout().0);
+            self.wm.kb_layout = cur;
+            self.wm.kb_layout_per_window.insert(id, cur);
+        }
         self.wm.ipc_dirty = true;
     }
 
