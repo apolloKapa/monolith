@@ -538,12 +538,21 @@ wiz_packages() {
 
 wiz_review() {
     wiz_pkg_gather || return 1
-    local p m n_new=0 n_here=0 n_off=0 dname label
+    local p m n_new=0 n_here=0 n_off=0 dname label g o
+    pkg_groups_prepare
     for p in "${WIZ_PKGS[@]}"; do
+        # (the apps' own packages: counted below as the app picked, as the Packages page counts
+        # them. Counted one by one here, the two pages gave different numbers: 19 to install
+        # there, 17 here)
+        pkg_group_r "$p"; [ "$REPLY" = apps ] && continue
         pick_of_r "$p"; m=$REPLY
         if [ "$m" = x ] && ! pkg_needed "$p"; then n_off=$(( n_off + 1 ))
         elif [ -n "${WIZ_MISSING[$p]:-}" ]; then n_new=$(( n_new + 1 ))
         else n_here=$(( n_here + 1 )); fi
+    done
+    for g in "${APP_GROUPS[@]}"; do
+        o=$(app_pick "$g"); [ "$o" = none ] && continue
+        if [ -n "${WIZ_APP_HERE[$g;$o]:-}" ]; then n_here=$(( n_here + 1 )); else n_new=$(( n_new + 1 )); fi
     done
     dname="$(compositor_name)"
     case "$WIZ_MODE" in update) label="Update" ;; reinstall) label="Reinstall" ;; *) label="Install" ;; esac

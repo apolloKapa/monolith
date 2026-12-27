@@ -56,10 +56,22 @@ resolve_sddm_backend() {
 sddm_cursor_theme() {
     local want="" size="" t dir
     local niri_input="$HOME/.config/niri/config/input.kdl"
-    if [ -f "$niri_input" ]; then
+    local hypr_cursor="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/monolith/cursor.lua"
+    # your own pointer: the one this desktop has now (the shell sets it there), else the one niri's
+    # config names, else Hyprland's
+    want="${XCURSOR_THEME:-}"; size="${XCURSOR_SIZE:-}"
+    if [ -z "$want" ] && [ -f "$niri_input" ]; then
         want=$(sed -n 's/^[[:space:]]*xcursor-theme[[:space:]]*"\([^"]*\)".*/\1/p' "$niri_input" | head -n 1)
         size=$(sed -n 's/^[[:space:]]*xcursor-size[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$niri_input" | head -n 1)
     fi
+    if [ -z "$want" ] && [ -f "$hypr_cursor" ]; then
+        want=$(sed -n 's/^hl\.env("XCURSOR_THEME", "\([^"]*\)").*/\1/p' "$hypr_cursor" | head -n 1)
+        size=$(sed -n 's/^hl\.env("XCURSOR_SIZE", "\([0-9][0-9]*\)").*/\1/p' "$hypr_cursor" | head -n 1)
+    fi
+    # (a name and a number, nothing else: they go into a settings file)
+    case "$want" in *[!A-Za-z0-9._\ -]*) want="" ;; esac
+    case "$size" in *[!0-9]*) size="" ;; esac
+    [ -n "$size" ] && { [ "$size" -ge 8 ] && [ "$size" -le 256 ]; } 2>/dev/null || size=""
     for t in "$want" breeze_cursors Breeze_Light Adwaita; do
         [ -n "$t" ] || continue
         for dir in /usr/share/icons /usr/local/share/icons; do
@@ -457,7 +469,7 @@ sddm_conf_text() {
         printf 'CursorTheme=%s\nCursorSize=%s\n' "$cursor_theme" "$cursor_size"
     fi
     if [ "$server" = wayland ] || [ "$server" = x11 ]; then
-        printf '\n[General]\nDisplayServer=%s\nGreeterEnvironment=QT_WAYLAND_DISABLE_WINDOWDECORATION=1\nInputMethod=\n' "$server"
+        printf '\n[General]\nDisplayServer=%s\nGreeterEnvironment=QT_WAYLAND_DISABLE_WINDOWDECORATION=1%s\nInputMethod=\n' "$server" "${cursor_theme:+,XCURSOR_PATH=$(sddm_pointer_path)}"
         # (with X11 too: an SDDM that was on Wayland makes one more login screen on it, at the next
         # log out, and its own command for that is a weston that may not start: a black screen)
         printf '\n[Wayland]\nCompositorCommand=%s\n' "${compositor:-$SDDM_WAYLAND_CMD}"
@@ -476,6 +488,13 @@ sddm_theme_conf() {
     [ "$(sddm_current_in "$conf")" = monolith ] && return 0
     sudo mkdir -p "$SDDM_ETC/sddm.conf.d" || return 1
     if [ -s "$conf" ]; then sddm_set_current "$conf" monolith; else sddm_conf_text | sddm_put_file "$conf"; fi
+}
+
+# an [ INFO ] line with its {} filled in (said in English; `monolith login-theme` has no T of its own)
+sddm_info() {
+    local out="$1"; shift
+    while [ $# -gt 0 ]; do out="${out/\{\}/"$1"}"; shift; done
+    echo -e "  \e[36m[ INFO ]\e[0m $out"
 }
 
 # an update: a login screen Monolith put on Wayland before 8.2.0, with one program named for it. One
@@ -500,11 +519,126 @@ sddm_mend_conf() {
         text+=$'\n\n[X11]\nDisplayCommand='"$SDDM_SHARE/themes/monolith/Xsetup"
     fi
     if printf '%s\n' "$text" | sddm_put_file "$conf"; then
-        echo -e "  \e[36m[ INFO ]\e[0m $(T "The login screen's settings are repaired: after a log out it could stay black. From the next restart it runs on {}" "$([ "$server" = x11 ] && echo X11 || echo Wayland)")"
+        sddm_info "The login screen's settings are repaired: after a log out it could stay black. From the next restart it runs on {}" "$([ "$server" = x11 ] && echo X11 || echo Wayland)"
         return 0
     fi
     install_warn "$(T "The login screen's settings couldn't be repaired: after a log out it may stay black. Try: {}" "monolith install")"
     return 1
+}
+
+# --- the pointer ----------------------------------------------------------------------------------
+# On X11 the login window (Qt) doesn't look at the CursorTheme SDDM hands it: it takes the theme
+# called "default", and where there's none (Gentoo, a bare install) the X server's own arrow, 8 by 14
+# pixels whatever the screen: easy to lose on a big one. So the login screen gets a "default" of its
+# own, in the folder the shell hands your look to: one file that says which theme it is. Only the
+# login screen is told where (XCURSOR_PATH, in GreeterEnvironment): nothing of the system's changes.
+sddm_pointer_path() {
+    local p="$SDDM_LOOK_DIR/icons" d
+    for d in ${MONOLITH_SDDM_ICONS:-/usr/share/icons /usr/local/share/icons /usr/share/pixmaps}; do [ -d "$d" ] && p="$p:$d"; done
+    printf '%s' "$p"
+}
+sddm_pointer_default() {
+    local d="$SDDM_LOOK_DIR/icons/default"
+    mkdir -p "$d" 2>/dev/null || return 1
+    printf '[Icon Theme]\nName=Default\nComment=The pointer of the login screen (written by Monolith)\nInherits=%s\n' "$1" > "$d/index.theme" || return 1
+    chmod 755 "$SDDM_LOOK_DIR/icons" "$d" 2>/dev/null; chmod 644 "$d/index.theme" 2>/dev/null
+    return 0
+}
+# KEY under [SECTION] as SDDM will read it: the last one in the files it reads (the package's own
+# folder, sddm.conf.d by name, then sddm.conf). "FILE<tab>VALUE", or nothing
+sddm_setting() {
+    local f v last=""
+    for f in "${MONOLITH_SDDM_VENDOR:-/usr/lib/sddm/sddm.conf.d}"/* "$SDDM_ETC"/sddm.conf.d/* "$SDDM_ETC/sddm.conf"; do
+        [ -f "$f" ] || continue
+        v="$(awk -v sec="$1" -v key="$2" '
+            /^[[:space:]]*\[/ { t = $0; gsub(/^[[:space:]]*\[|\][[:space:]]*$/, "", t); s = (t == sec) }
+            s && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" { sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); v = $0; got = 1 }
+            END { if (got) print v; exit !got }' "$f" 2>/dev/null)" && last="$f	$v"
+    done
+    [ -z "$last" ] || printf '%s\n' "$last"
+}
+# KEY=VALUE under [SECTION] of FILE: its line changed, or added (the section too). The rest stays
+sddm_set_line() {
+    local text
+    text="$(awk -v sec="$2" -v key="$3" -v v="$4" '
+        function flush() { while (held > 0) { print ""; held-- } }
+        /^[[:space:]]*$/ { held++; next }
+        /^[[:space:]]*\[/ { if (s && !done) { print key "=" v; done = 1 }
+                            flush(); t = $0; gsub(/^[[:space:]]*\[|\][[:space:]]*$/, "", t); s = (t == sec); print; next }
+        s && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" { flush(); if (!done) { print key "=" v; done = 1 }; next }
+        { flush(); print }
+        END { if (!done) { if (!s) { print ""; print "[" sec "]" } print key "=" v } }' "$1")" || return 1
+    printf '%s\n' "$text" | sddm_put_file "$1"
+}
+# A command in SDDM's settings that names a program that's gone: its line is turned off, in whichever
+# file it's in, so SDDM uses its own again. Another shell's installer points SDDM at its own programs
+# (Ryoku: SessionCommand=/usr/share/ryoku/…/ryoku-wayland-session, read after Monolith's file); with
+# that shell removed every login, on any desktop, ended at once and showed the login screen again.
+# A copy of the file is kept beside sddm.conf.d first. Said once; 1: one couldn't be changed
+SDDM_DEAD_KEYS='SessionCommand|CompositorCommand|DisplayCommand|DisplayStopCommand|ServerPath|XephyrPath|XauthPath'
+sddm_dead_lines() {   # FILE: the line numbers of its settings whose program isn't there
+    local f="$1" n key val prog
+    while IFS=$'\t' read -r n key val; do
+        prog="${val%% *}"
+        case "$prog" in
+            "") continue ;;
+            /*) [ -e "${MONOLITH_SDDM_ROOT:-}$prog" ] && continue ;;
+            *) PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin command -v "$prog" >/dev/null 2>&1 && continue ;;
+        esac
+        echo "$n"
+    done < <(awk -v keys="^[[:space:]]*(${SDDM_DEAD_KEYS})[[:space:]]*=" '
+        $0 ~ keys { k = $0; sub(/[[:space:]]*=.*/, "", k); gsub(/[[:space:]]/, "", k); v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); print NR "\t" k "\t" v }' "$f" 2>/dev/null)
+}
+sddm_mend_dead() {
+    local f lines text keep rc=0 said=false
+    for f in "$SDDM_ETC"/sddm.conf.d/* "$SDDM_ETC/sddm.conf"; do
+        [ -f "$f" ] || continue
+        case "$(basename "$f")" in .*) continue ;; esac
+        lines="$(sddm_dead_lines "$f" | paste -sd ' ' -)"
+        [ -n "$lines" ] || continue
+        keep="$(sddm_keep_copy "$f" "$SDDM_ETC/$(basename "$f").before-monolith")" || { rc=1; continue; }
+        text="$(awk -v at=" $lines " 'index(at, " " NR " ") { print "# monolith-off (this program is gone): " $0; next } { print }' "$f")" || { rc=1; continue; }
+        # (not noted in the record of changes: its line in the file says what was done, and the
+        # uninstaller takes a record that exists for a whole one)
+        if printf '%s\n' "$text" | sddm_put_file "$f"; then said=true; else rc=1; fi
+    done
+    [ "$said" = false ] || sddm_info "A login setting that pointed at a removed program was turned off: logging in works again from the next restart"
+    return $rc
+}
+
+# The pointer put right, for a new login screen and for one set up before this (an update, `monolith
+# login-theme`): a theme named when nothing SDDM reads names one, the login screen's own "default",
+# and the login window told where it is. Another file's settings aren't touched; one that wins
+# over Monolith's keeps the last word
+sddm_mend_pointer() {
+    local conf="$SDDM_ETC/sddm.conf.d/10-monolith.conf" out theme="" size="" win f past=false later=false env path said=false
+    [ -f "$conf" ] && [ "$(sddm_current_in "$conf")" = monolith ] || return 0
+    win="$(sddm_setting Theme CursorTheme)"; theme="${win#*	}"
+    if [ -z "$theme" ]; then
+        out="$(sddm_cursor_theme)" || return 0
+        { read -r theme; read -r size; } <<< "$out"
+        [ -n "$theme" ] || return 0
+        sddm_set_line "$conf" Theme CursorTheme "$theme" || return 1
+        win="$(sddm_setting Theme CursorSize)"
+        [ -n "${win#*	}" ] || [ -z "$size" ] || sddm_set_line "$conf" Theme CursorSize "$size" || return 1
+        said=true
+    fi
+    sddm_pointer_default "$theme" || return 0
+    # (told once; a file read after Monolith's that sets the login window's environment keeps it)
+    win="$(sddm_setting General GreeterEnvironment)"; env="${win#*	}"
+    case ",$env," in *,XCURSOR_PATH=*) ;; *)
+        for f in "$SDDM_ETC"/sddm.conf.d/* "$SDDM_ETC/sddm.conf"; do
+            [ "$past" = true ] && [ "$f" = "${win%%	*}" ] && later=true
+            [ "$f" = "$conf" ] && past=true
+        done
+        if [ "$later" = false ]; then
+            path="$(sddm_pointer_path)"
+            sddm_set_line "$conf" General GreeterEnvironment "${env:+$env,}XCURSOR_PATH=$path" || return 1
+            said=true
+        fi ;;
+    esac
+    [ "$said" = false ] || sddm_info "The login screen shows your pointer ({}) from the next restart" "$theme"
+    return 0
 }
 
 # Current= under [Theme] set to monolith in FILE (another file that SDDM reads after Monolith's). A
@@ -577,6 +711,7 @@ setup_sddm() {
         install_warn "SDDM's settings couldn't be backed up or written. The login screen you have stays."
         return 0
     fi
+    sddm_mend_pointer || true
     local win
     if ! sddm_theme_active; then
         win="$(sddm_theme_winner)"

@@ -972,12 +972,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             (i, if layout::wide(b.size) { p.x < c.x } else { p.y < c.y })
         });
         let prev_focus = self.wm.screens[s].ws().focus;
+        // (the window it's a dialog of: on the canvas it goes over that one's middle)
+        let over = self.wm.windows.iter().find(|(p, x)| **p != id && child_of(&w, x)).map(|(p, _)| *p);
         let ws = self.wm.screens[s].ws_mut();
         ws.split_at = split_at.or(prev_focus.map(|f| (f, false)));
         let at = ws.focus.and_then(|f| ws.wins.iter().position(|x| x.id == f)).map_or(ws.wins.len(), |i| i + 1);
         let mut win = Win::new(id);
         // (Hyprland's own default: dialogs and fixed-size windows float)
         win.floating = is_dialog(&w);
+        win.over = over;
         // (an X11 window says its size before it shows: a floating one keeps it)
         #[cfg(feature = "xwayland")]
         if let Some(x) = w.0.x11_surface() {
@@ -1739,11 +1742,33 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
     }
 
+    /// on the canvas a window's dialogs stay in front of it: they are over its middle, and raised
+    /// by a click it would cover them
+    fn dialogs_up(&mut self, id: u64) {
+        if self.wm.mode_of(id) != Mode::Drift {
+            return;
+        }
+        let mut of = vec![id];
+        for _ in 0..4 {
+            let mut kids: Vec<u64> = self.wm.screens.iter().flat_map(|s| s.wss.iter()).flat_map(|k| k.wins.iter()).filter(|w| w.over.is_some_and(|p| of.contains(&p))).map(|w| w.id).collect();
+            if kids.is_empty() {
+                break;
+            }
+            kids.sort_by_key(|k| self.wm.stack.iter().position(|x| x == k).unwrap_or(0));
+            for k in &kids {
+                self.wm.stack.retain(|x| x != k);
+                self.wm.stack.push(*k);
+            }
+            of = kids;
+        }
+    }
+
     /// brought in front of the others by a key that made it bigger or floating. (It may have had the
     /// keys only from the pointer over it, which doesn't raise: the window clicked last stayed over it)
     fn wm_raise(&mut self, id: u64) {
         self.wm.stack.retain(|x| *x != id);
         self.wm.stack.push(id);
+        self.dialogs_up(id);
         #[cfg(feature = "xwayland")]
         if let Some(x) = self.wm.windows.get(&id).and_then(|w| w.0.x11_surface().cloned()) {
             if let Some(xwm) = self.xwm.as_mut() {
@@ -1789,6 +1814,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
                 self.wm.stack.retain(|x| *x != id);
                 self.wm.stack.push(id);
+                self.dialogs_up(id);
                 self.wm.attention.retain(|x| *x != id);
                 self.wm.focused = Some(id);
                 #[cfg(feature = "xwayland")]
@@ -3803,22 +3829,35 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let cam = ws.cam;
                 let name = self.wm.screens[s].name.clone();
                 let area = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| areas(&self.space, &o)).map(|a| a.0);
+                // (a dialog says whose it is after it was first placed: known by now)
+                let owner = self.wm.windows.iter().find(|(p, x)| **p != id && child_of(w, x)).map(|(p, _)| *p);
                 let ws = &mut self.wm.screens[s].wss[k];
+                let owner_at = owner.and_then(|p| ws.wins.iter().find(|x| x.id == p && !x.minimized)).and_then(|x| x.canvas);
                 if let (Some(x), Some(area)) = (ws.wins.iter_mut().find(|x| x.id == id), area) {
                     if x.guessed {
                         x.guessed = false;
+                        x.over = owner.or(x.over);
                         if let Some(c) = x.canvas {
                             // (its middle kept where it was put)
                             let mid = c.loc + Point::from((c.size.w / 2, c.size.h / 2));
                             let want = Rectangle::new(mid - Point::from((size.w / 2, size.h / 2)), size);
                             let view = Rectangle::<f64, Logical>::new(want.to_f64().loc + Point::from((want.size.w as f64 / 2.0, want.size.h as f64 / 2.0)) - Point::from((area.size.w as f64 / (2.0 * z), area.size.h as f64 / (2.0 * z))), (area.size.w as f64 / z, area.size.h as f64 / z).into());
-                            let r = layout::free_spot(&others, size, view, None);
+                            // (a dialog: over the middle of the window it belongs to. Beside it, as any
+                            // new window, the view glided over to it and left its window half out of sight)
+                            let r = match owner_at {
+                                Some(o) => Rectangle::new((o.loc.x + o.size.w / 2 - size.w / 2, o.loc.y + o.size.h / 2 - size.h / 2).into(), size),
+                                None => layout::free_spot(&others, size, view, None),
+                            };
                             x.canvas = Some(r);
                             // (the view after it, when that took it out of sight)
                             let v = Rectangle::<f64, Logical>::new(cam, (area.size.w as f64 / z, area.size.h as f64 / z).into());
                             let rf = r.to_f64();
-                            let inside = rf.loc.x >= v.loc.x && rf.loc.y >= v.loc.y && rf.loc.x + rf.size.w <= v.loc.x + v.size.w && rf.loc.y + rf.size.h <= v.loc.y + v.size.h;
-                            if !inside {
+                            let within = |at: Point<f64, Logical>| rf.loc.x >= at.x && rf.loc.y >= at.y && rf.loc.x + rf.size.w <= at.x + v.size.w && rf.loc.y + rf.size.h <= at.y + v.size.h;
+                            let inside = within(v.loc);
+                            if owner_at.is_some() && within(ws.shown_cam()) {
+                                // (the view had set off for the place first guessed: it stays where it is)
+                                ws.cam = ws.shown_cam();
+                            } else if !inside {
                                 ws.view = Some(ws.shown_cam());
                                 ws.cam = Point::from((rf.loc.x + rf.size.w / 2.0 - v.size.w / 2.0, rf.loc.y + rf.size.h / 2.0 - v.size.h / 2.0));
                             }

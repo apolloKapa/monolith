@@ -36,7 +36,45 @@ pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacit
     pub player: Option<String>,
     /// the bar's modules in the dock (dock.modules, Dock → Modules): the ones before the apps and
     /// the ones after them; how big they are (1: made for the dock's size)
-    pub before: Vec<String>, pub after: Vec<String>, pub mod_size: f32 }
+    pub before: Vec<String>, pub after: Vec<String>, pub mod_size: f32,
+    /// the apps grow under the pointer, their neighbours with them (Dock → Magnify on hover →
+    /// "Its neighbours too"): None off
+    pub mag: Option<Mag> }
+
+/// Dock → Magnify on hover, the neighbours too: how big the app under the pointer gets (1.6: 160 %),
+/// how many apps either side of it grow with it, and how long it takes to come up (seconds)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Mag { pub max: f32, pub reach: f32, pub secs: f32 }
+
+/// The apps as they are under the pointer: each point along the dock is moved away from the
+/// pointer by how much the apps between the two have grown, so what's under the pointer stays
+/// under it and the rest makes room. `px`: the pointer; `lo..hi`: the apps, at rest; `r`: how far
+/// either side it reaches; `a`: how much bigger the one under the pointer is (0.6: 160 %). All in
+/// the picture's pixels. What's before or after the apps moves with their ends, its size its own
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Lens { a: f32, r: f32, px: f32, lo: f32, hi: f32 }
+
+impl Lens {
+    fn g(&self, x: f32) -> f32 {
+        let u = ((x.clamp(self.lo, self.hi) - self.px) / self.r).clamp(-1.0, 1.0);
+        self.a * self.r * (u / 2.0 + (std::f32::consts::PI * u).sin() / std::f32::consts::TAU)
+    }
+    /// how far the point at `x` (at rest) is moved
+    pub fn d(&self, x: f32) -> f32 { self.g(x) - self.g(self.px) }
+    /// in whole pixels: how far before its place at rest the dock starts now (0 or less), and how
+    /// much longer it is
+    pub fn fit(&self) -> (i32, i32) {
+        let (a, b) = (self.d(self.lo).floor(), self.d(self.hi).ceil());
+        (a as i32, (b - a) as i32)
+    }
+    /// where the point at `x` (at rest) is in the dock's picture, which starts where the dock does now
+    pub fn to(&self, x: f32) -> f32 { x + self.d(x) - self.d(self.lo).floor() }
+}
+
+/// an app drawn bigger than its cell (paint_big): which, its middle along the dock's picture, its
+/// size, and its own zoom (pressed: a little smaller)
+#[derive(Clone, Copy, Debug)]
+pub struct Big { pub i: usize, pub mid: f32, pub size: f32, pub zoom: f32 }
 
 /// a colour's code ("#rrggbb")
 pub fn code(t: &str) -> Option<(u8, u8, u8)> {
@@ -118,7 +156,34 @@ impl Spec {
             before: crate::barpage::dock_zones(&v).swap_remove(0),
             after: crate::barpage::dock_zones(&v).swap_remove(1),
             mod_size: n("moduleSize", 1.0).clamp(0.6, 1.4) as f32,
+            mag: (d["magnify"].as_bool() == Some(true) && d["magnifyKind"].as_str() == Some("wave")).then(|| Mag {
+                max: n("magnifySize", 1.6).clamp(1.1, 2.5) as f32,
+                reach: n("magnifyReach", 2.0).clamp(1.0, 5.0) as f32,
+                secs: n("magnifySpeed", 0.15).clamp(0.0, 0.6) as f32,
+            }),
         }
+    }
+    /// how much of an icon's cell its picture takes: the tile the tinted, clear and dark looks stand on is bigger
+    fn icon_part(&self) -> f32 { if self.icon_look == "normal" { 0.68 } else { 0.78 } }
+    /// the room magnifying needs (logical, whole): past each of the dock's two ends, and past its
+    /// side away from the screen's edge, where the big icons stand out of it
+    pub fn mag_room(&self) -> (u32, u32) {
+        let Some(m) = self.mag else { return (0, 0) };
+        let end = ((m.max - 1.0) * (self.cell + self.spacing) * m.reach / 2.0).ceil() as u32 + 1;
+        let f = self.icon_part();
+        (end, (self.cell * (f * m.max - 0.5 - f / 2.0) - 8.0).max(0.0).ceil() as u32 + 2)
+    }
+    /// the lens for `n` apps, `before` (logical) of modules before them, the pointer at `px` along
+    /// the dock at rest (logical), `k` of the way up; in the picture's pixels (`s`: its scale).
+    /// None: nothing grows
+    pub fn lens(&self, n: usize, before: f32, px: f32, k: f32, s: f32) -> Option<Lens> {
+        let m = self.mag?;
+        if n == 0 || k <= 0.001 { return None; }
+        let lo = (8.0 + before + if self.start.is_some() { self.cell + self.spacing } else { 0.0 }) * s;
+        let hi = lo + (n as f32 * self.cell + (n as f32 - 1.0) * self.spacing) * s;
+        let l = Lens { a: (m.max - 1.0) * k.min(1.0), r: (m.reach * (self.cell + self.spacing) * s).max(1.0), px: px * s, lo, hi };
+        // (the pointer too far from the apps for any to grow)
+        (l.d(lo) != 0.0 || l.d(hi) != 0.0).then_some(l)
     }
     /// where a dragged app lands (arranging): its slot, dragged `d` px from slot `f`
     pub fn drop_index(&self, f: usize, d: f32, pinned_n: usize) -> usize {
@@ -213,24 +278,26 @@ fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a)
 /// arranging (an app held half a second, or `monolith dock`): the pinned ones' count; the one dragged
 /// (arranging or not) and how far
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Edit { pub on: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)> }
+pub struct Edit { pub on: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)>,
+    /// magnifying: the apps as they are under the pointer now
+    pub mag: Option<Lens> }
 
 /// the dock's colour when it's part of the Frame's frame: the frame's, all but solid
 pub fn joined_card(c: &crate::palette::Colors, spec: &Spec) -> Color { let f = c.frame(); Color::from_rgba(f.red(), f.green(), f.blue(), spec.opacity.clamp(0.98, 1.0)).unwrap_or(f) }
 
 /// the dock's picture (paint_in), in its own colour if it has one
 #[allow(clippy::too_many_arguments)]
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32], mo: &mut crate::draw::Motion, t: f32, pl: Option<(&Player, f32)>, md: Option<&Mods>) -> Vec<(f32, f32, Hit)> {
-    let Some(c) = spec.colour else { return paint_in(p, canvas, w, h, s, spec, apps, hover, ed, zoom, mo, t, pl, md) };
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32], mo: &mut crate::draw::Motion, t: f32, pl: Option<(&Player, f32)>, md: Option<&Mods>, bigs: &mut Vec<Big>) -> Vec<(f32, f32, Hit)> {
+    let Some(c) = spec.colour else { return paint_in(p, canvas, w, h, s, spec, apps, hover, ed, zoom, mo, t, pl, md, bigs) };
     let on = on_colour(&p.colors, c);
     let was = std::mem::replace(&mut p.colors, on);
-    let hits = paint_in(p, canvas, w, h, s, spec, apps, hover, ed, zoom, mo, t, pl, md);
+    let hits = paint_in(p, canvas, w, h, s, spec, apps, hover, ed, zoom, mo, t, pl, md, bigs);
     p.colors = was;
     hits
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_in(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32], mo: &mut crate::draw::Motion, t: f32, pl: Option<(&Player, f32)>, md: Option<&Mods>) -> Vec<(f32, f32, Hit)> {
+fn paint_in(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32], mo: &mut crate::draw::Motion, t: f32, pl: Option<(&Player, f32)>, md: Option<&Mods>, bigs: &mut Vec<Big>) -> Vec<(f32, f32, Hit)> {
     use crate::draw::{mid as id, OUT_BACK, OUT_CUBIC};
     let moving = crate::draw::anim_speed() > 0.0;
     canvas.fill(0);
@@ -277,6 +344,8 @@ fn paint_in(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &S
     let slot = cell + spec.spacing * s;
     let reach = ed.drag.map_or(0, |(f, _)| crate::island::reach(f, ed.pinned_n, apps.len()));
     let target = ed.drag.map(|(f, d)| spec.drop_index(f, d / s, reach));
+    // (magnifying: not while the apps are arranged or one is carried)
+    let lens = ed.mag.filter(|_| !ed.on && ed.drag.is_none());
     // (the start button, first: the distribution's logo or the app grid, in the accent; it opens
     // the launcher. Lit under the pointer like an app)
     if let Some(grid) = spec.start {
@@ -314,10 +383,19 @@ fn paint_in(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &S
         let sel = p.colors.m("secondary_container", (79, 79, 79), 1.0);
         // (the one held: drawn last, over the others it passes)
         if dragged { held = Some((i, xs, grow)); hits.push((x_slot / s, (x_slot + cell) / s, Hit::App(i))); x = x_slot + slot; continue; }
+        // (magnified: where it starts now and how long it is; its tile and dots in its middle)
+        let (xl, len) = match lens { Some(l) => { let a0 = l.to(xs); (a0, l.to(xs + cell) - a0) } None => (xs, cell) };
+        let xs = if lens.is_some() { xl + (len - cell) / 2.0 } else { xs };
         if a.focused && !ed.on && hover != Some(i) { let (px, py) = at(xs, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), sel); }
         if hover == Some(i) || ed.drag.is_some_and(|(f, _)| f == i) { let (px, py) = at(xs, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), if a.focused && !ed.on { sel } else { hi }); }
-        // (it grows under the pointer and gives when pressed: `zoom`)
-        { let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0); icon(p, &mut pm, spec, a, cx, cy, cell, zoom.get(i).copied().unwrap_or(1.0) * grow, wig); }
+        // (it grows under the pointer and gives when pressed: `zoom`. With its neighbours growing
+        // too it's the lens that makes it bigger: only the press is left of its own)
+        let z = zoom.get(i).copied().unwrap_or(1.0);
+        let z = if spec.mag.is_some() && !ed.on { z.min(1.0) } else { z };
+        // (magnified: drawn once this picture is on the dock's surface, where it can stand out of
+        // the dock: paint_big)
+        if lens.is_some() { bigs.push(Big { i, mid: xl + len / 2.0, size: len, zoom: z * grow }); }
+        else { let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0); icon(p, &mut pm, spec, a, cx, cy, cell, z * grow, wig, 0); }
         if spec.dots && a.running && !ed.on {
             let dw = if a.focused { 10.0 } else { 5.0 } * s;
             // (on the screen's side of the icon)
@@ -344,6 +422,8 @@ fn paint_in(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &S
         hits.push((x_slot / s, (x_slot + cell) / s, Hit::App(i)));
         x = x_slot + slot;
     }
+    // (magnified: what comes after the apps is as much further on as they have grown)
+    if let Some(l) = lens { x = l.to(x); }
     // (the player after the apps, sliding open with the dock: #62)
     if let Some((pv, k)) = pl.filter(|x| x.1 > 0.001 && !ed.on) {
         let x0 = x - spec.spacing * s;
@@ -365,7 +445,7 @@ fn paint_in(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &S
             let (px, py) = at(xs, y);
             Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), hi);
             let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0);
-            icon(p, &mut pm, spec, a, cx, cy, cell, zoom.get(i).copied().unwrap_or(1.0) * grow, 0.0);
+            icon(p, &mut pm, spec, a, cx, cy, cell, zoom.get(i).copied().unwrap_or(1.0) * grow, 0.0, 0);
         }
     }
     // (popping in as arranging starts)
@@ -513,6 +593,41 @@ fn player(p: &mut Painter, pm: &mut PixmapMut, spec: &Spec, pv: &Player, x0: f32
     for k in 0..3u8 { button(p, pm, bx0 + k as f32 * btn, y + (cell - btn) / 2.0, k, hits); }
 }
 
+/// The magnified apps, over the dock's picture once it's on its surface (`x0`, `y0`: where that
+/// picture starts there). Each stands where it rests on the screen edge's side and grows away
+/// from the edge, out of the dock
+pub fn paint_big(p: &mut Painter, pm: &mut PixmapMut, spec: &Spec, apps: &[App], bigs: &[Big], x0: f32, y0: f32, s: f32) {
+    let Some(m) = spec.mag else { return };
+    // (in the dock's own colours, as its picture is)
+    let was = spec.colour.map(|c| { let on = on_colour(&p.colors, c); std::mem::replace(&mut p.colors, on) });
+    let cell = spec.cell * s;
+    let f = spec.icon_part();
+    // (where its picture's edge nearest the screen's edge is at rest, across the dock)
+    let (near, far) = (8.0 * s + cell * (0.5 - f / 2.0), 8.0 * s + cell * (0.5 + f / 2.0));
+    // (the pictures they're made from: up to 130 % the two it has at rest; past that one in
+    // between and the biggest. One for every size on the way would be dozens of each app)
+    let rest = if f == 0.68 { (cell * 0.68).round() } else { ((cell * 0.78).round() * 0.7).round() };
+    let top_px = (rest * m.max).ceil() as u32;
+    let (low_px, mid_px) = (((rest * 1.3).ceil() as u32).min(top_px), ((rest * (1.3 * m.max).sqrt()).ceil() as u32).min(top_px));
+    for b in bigs {
+        let Some(a) = apps.get(b.i) else { continue };
+        let half = f * b.size / 2.0;
+        let (cx, cy) = match spec.edge.as_str() {
+            "top" => (x0 + b.mid, y0 + near + half),
+            "left" => (x0 + near + half, y0 + b.mid),
+            "right" => (x0 + far - half, y0 + b.mid),
+            _ => (x0 + b.mid, y0 + far - half),
+        };
+        let k = b.size / cell;
+        // (as it rests, or, as the app ships it, up to 130 %: drawn the way it is under a pointer.
+        // On a tile every size that way would be a picture recoloured)
+        if k <= 1.001 || (f == 0.68 && k <= 1.3) { icon(p, pm, spec, a, cx, cy, cell, k * b.zoom, 0.0, 0); continue; }
+        let src = [low_px, mid_px, top_px].into_iter().find(|v| rest * k <= *v as f32).unwrap_or(top_px);
+        icon(p, pm, spec, a, cx, cy, b.size, b.zoom, 0.0, src);
+    }
+    if let Some(w) = was { p.colors = w; }
+}
+
 thread_local! {
     /// icons recoloured for a look: (icon, px, look, tint) -> picture
     static LOOKED: std::cell::RefCell<Vec<((String, u32, u8, (u8, u8, u8)), tiny_skia::Pixmap)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -522,14 +637,19 @@ thread_local! {
 /// the app ships it; tinted, clear and dark on a rounded square tile, the icon recoloured (tinted:
 /// shades of the tint by its brightness; clear: pale see-through greys on a sheet of glass; dark: a
 /// touch dimmer, less saturated)
+/// `src`: the size of the picture it's made from (0: its own size; magnified, one of a few, made
+/// smaller to fit, its cell not rounded to whole pixels)
 #[allow(clippy::too_many_arguments)]
-fn icon(p: &Painter, pm: &mut PixmapMut, spec: &Spec, a: &crate::desk::App, cx: f32, cy: f32, cell: f32, zoom: f32, deg: f32) {
-    if spec.icon_look == "normal" { crate::desk::draw_app_icon(pm, a, cx, cy, (cell * 0.68).round(), zoom, deg); return; }
+fn icon(p: &Painter, pm: &mut PixmapMut, spec: &Spec, a: &crate::desk::App, cx: f32, cy: f32, cell: f32, zoom: f32, deg: f32, src: u32) {
+    if spec.icon_look == "normal" {
+        if src > 0 { crate::desk::draw_app_icon_from(pm, a, cx, cy, cell * 0.68 * zoom, src); } else { crate::desk::draw_app_icon(pm, a, cx, cy, (cell * 0.68).round(), zoom, deg); }
+        return;
+    }
     let look = match spec.icon_look.as_str() { "tinted" => 1u8, "clear" => 2, _ => 3 };
     let acc = p.colors.accent;
     // (the canvas's colours go blue first: draw::c; the tint as R, G, B)
     let tint = spec.icon_tint.unwrap_or(((acc.blue() * 255.0) as u8, (acc.green() * 255.0) as u8, (acc.red() * 255.0) as u8));
-    let tile = (cell * 0.78 * zoom).round();
+    let tile = if src > 0 { cell * 0.78 * zoom } else { (cell * 0.78 * zoom).round() };
     let (tx, ty) = (cx - tile / 2.0, cy - tile / 2.0);
     let tr = if crate::draw::look().square || crate::draw::look().chamfer { 0.0 } else { tile * 0.24 };
     let rgb = |r: u8, g: u8, b: u8, al: f32| crate::draw::c(r, g, b, (al * 255.0) as u8);
@@ -557,7 +677,7 @@ fn icon(p: &Painter, pm: &mut PixmapMut, spec: &Spec, a: &crate::desk::App, cx: 
             Painter::pill_plain(pm, tx + 1.0 + inset, yy, tile - 2.0 - 2.0 * inset, tile / 2.0 / steps as f32 + 0.5, 0.0, rgb(255, 255, 255, 0.16 * (1.0 - f)));
         }
     }
-    let px = (tile * 0.7).round().max(8.0) as u32;
+    let px = if src > 0 { src } else { (tile * 0.7).round().max(8.0) as u32 };
     let key = (a.icon.clone(), px, look, tint);
     let pic = LOOKED.with(|c| c.borrow().iter().find(|e| e.0 == key).map(|e| e.1.clone()));
     let pic = match pic {
@@ -604,7 +724,50 @@ mod tests {
     fn spec(edge: &str, player: Option<&str>) -> Spec {
         Spec { colour: None, line: None, enabled: true, cell: 56.0, spacing: 4.0, opacity: 1.0, border: true, dots: true, margin: 12, radius: -1.0, running: true, hidden: Vec::new(), exclusive: false,
             show: "always".into(), hide_delay: 400, on_top: false, top: false, edge: edge.into(), scope: "all".into(), own_screen: false, max_apps: 0,
-            icon_look: "normal".into(), icon_tint: None, glass: false, start: None, joined: false, player: player.map(String::from), before: Vec::new(), after: Vec::new(), mod_size: 1.0 }
+            icon_look: "normal".into(), icon_tint: None, glass: false, start: None, joined: false, player: player.map(String::from), before: Vec::new(), after: Vec::new(), mod_size: 1.0, mag: None }
+    }
+
+    // (magnifying: what's under the pointer stays under it, nothing is moved further than the room
+    // kept for it, the apps never overlap, and the one under the pointer is the biggest)
+    #[test]
+    fn lens_keeps_the_pointer() {
+        for (max, reach) in [(1.1, 1.0), (1.6, 2.0), (2.5, 5.0)] {
+            let mut sp = spec("bottom", None);
+            sp.mag = Some(Mag { max, reach, secs: 0.15 });
+            let (end, _) = sp.mag_room();
+            for n in [1usize, 2, 7, 20] {
+                let (lo, hi) = (8.0, 8.0 + n as f32 * 56.0 + (n as f32 - 1.0) * 4.0);
+                for px in [-40.0, 0.0, 8.0, 30.0, 36.0, 200.0, hi - 1.0, hi, hi + 30.0, hi + 500.0] {
+                    for k in [0.2, 1.0] {
+                        let Some(l) = sp.lens(n, 0.0, px, k, 1.0) else { continue };
+                        assert!(l.d(px).abs() < 1e-3, "the pointer's point stays: {max} {n} {px}");
+                        let (off, more) = l.fit();
+                        assert!(off <= 0 && -off <= end as i32 && off + more <= end as i32 && more >= 0, "inside its room: {off} {more} {end}");
+                        let mut last = f32::MIN;
+                        let mut sizes = Vec::new();
+                        for i in 0..n {
+                            let a = lo + i as f32 * 60.0;
+                            let (x0, x1) = (l.to(a), l.to(a + 56.0));
+                            assert!(x0 >= last - 1e-3 && x1 - x0 >= 56.0 - 1e-3 && x1 - x0 <= 56.0 * max + 1e-2, "in order, no smaller, no bigger than said");
+                            last = x1;
+                            sizes.push((a, x1 - x0));
+                        }
+                        assert!(l.to(hi) <= hi + more as f32 + 1e-3);
+                        if (lo..hi).contains(&px) && k == 1.0 {
+                            let under = sizes.iter().find(|(a, _)| px >= *a && px < a + 60.0).unwrap().1;
+                            assert!(sizes.iter().all(|(_, z)| *z <= under + 0.6 * 56.0 * (max - 1.0)), "the one under the pointer is about the biggest");
+                        }
+                    }
+                }
+            }
+            // (far from the apps: nothing)
+            assert!(sp.lens(5, 0.0, 8.0 + 5.0 * 60.0 + reach * 60.0 + 10.0, 1.0, 1.0).is_none());
+            assert!(sp.lens(0, 0.0, 20.0, 1.0, 1.0).is_none());
+        }
+        // (off: no room, no lens)
+        let sp = spec("bottom", None);
+        assert_eq!(sp.mag_room(), (0, 0));
+        assert!(sp.lens(5, 0.0, 40.0, 1.0, 1.0).is_none());
     }
 
     // (#62: the player adds its length as it opens, none when shut, and the dock is as it was then)
@@ -678,7 +841,7 @@ mod tests {
             let spec = Spec { colour, line, ..spec("bottom", None) };
             let (w, h) = (300u32, 72u32);
             let mut cv = vec![0u8; (w * h * 4) as usize];
-            paint(&mut p, &mut cv, w, h, 1.0, &spec, &[], None, Edit { on: false, pinned_n: 0, drag: None }, &[], &mut Default::default(), 0.0, None, None);
+            paint(&mut p, &mut cv, w, h, 1.0, &spec, &[], None, Edit { on: false, pinned_n: 0, drag: None, mag: None }, &[], &mut Default::default(), 0.0, None, None, &mut Vec::new());
             let i = (w / 2 * 4) as usize;
             (cv[i + 2], cv[i + 1], cv[i])
         };

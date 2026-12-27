@@ -460,7 +460,7 @@ fn head(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
     let back = Hit::Set("appicon:app", "");
     if let Some(pm) = pm.as_deref_mut() {
         let (ow, oc) = crate::draw::outline(text, accent);
-        crate::prefs::boxed(pm, x, y, w, H, 16.0, high, ow, oc, s);
+        crate::prefs::boxed(pm, x, y, w, H, 16.0, crate::prefrail::card(p, high), ow, oc, s);
         if st.hover.as_ref() == Some(&back) { Painter::pill(pm, (x + 10.0) * s, (y + 28.0) * s, 40.0 * s, 40.0 * s, 20.0 * s, highest); }
         crate::cc::glyph_f(p, pm, "arrow_back", x + 30.0, y + H / 2.0, 22.0, text, s, false);
         let px = (64.0 * s).round() as u32;

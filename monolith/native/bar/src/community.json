@@ -1815,6 +1815,22 @@
     ]
   },
   "dock.magnify": true,
+  "dock.magnifyKind": [
+    "one",
+    "wave"
+  ],
+  "dock.magnifyReach": [
+    1,
+    5
+  ],
+  "dock.magnifySize": [
+    1.1,
+    2.5
+  ],
+  "dock.magnifySpeed": [
+    0,
+    0.6
+  ],
   "dock.margin": [
     0,
     200

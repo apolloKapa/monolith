@@ -18,6 +18,9 @@ ask() { local a; printf '%s [y/N] ' "$1"; read -r a; case "$a" in y | Y | yes | 
 [ "$EUID" -eq 0 ] && die "Run it as your normal user, not root (it asks for sudo itself)."
 [ -e /etc/NIXOS ] && die "On NixOS, Monolith's login screen is set in your system's configuration: programs.monolith.loginScreen."
 [ -f "$INSTALL_DIR/modules/sddm.sh" ] || die "Monolith's installer files aren't here; run: monolith install"
+# (the installer's way of saying things, for the parts it shares with this)
+T() { local out="$1"; shift; while [ $# -gt 0 ]; do out="${out/\{\}/"$1"}"; shift; done; printf '%s' "$out"; }
+install_warn() { printf '  \e[33m[ WARN ]\e[0m %s\n' "$1" >&2; }
 source "$INSTALL_DIR/modules/sddm.sh"
 
 # (SDDM itself is the system's: installed with its package manager, never here)
@@ -72,7 +75,9 @@ sudo -v || die "No password given. Nothing was changed."
 sddm_put_theme "$root" || die "The login theme couldn't be copied. The login screen you have stays as it is."
 sddm_need_qtcore || true
 sddm_mend_conf || true
+sddm_mend_dead || true
 sddm_theme_conf || die "The theme's files are in place, but SDDM couldn't be told to use it ($SDDM_ETC/sddm.conf.d/10-monolith.conf). The login screen you have stays."
+sddm_mend_pointer || true
 
 # another file SDDM reads after Monolith's may pick its own theme (KDE's kde_settings.conf,
 # sddm.conf): changed only when you say so, a copy kept

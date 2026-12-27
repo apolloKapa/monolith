@@ -554,11 +554,11 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
     let t = tones(p);
     if let Some(text) = kind.strip_prefix("note:") {
         let lines = wrap(p, text, 10.0 * s, (w - 12.0) * s);
-        if let Some(pm) = pm.as_deref_mut() { for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (x + 6.0) * s, (y + 7.0 + i as f32 * 14.0) * s, 10.0 * s, t.sub, 0); } }
+        if let Some(pm) = pm.as_deref_mut() { for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (x + crate::prefrail::in_()) * s, (y + 7.0 + i as f32 * 14.0) * s, 10.0 * s, t.sub, 0); } }
         return lines.len() as f32 * 14.0;
     }
     if let Some(text) = kind.strip_prefix("label:") {
-        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, text, (x + 6.0) * s, (y + 10.0) * s, 13.0 * s, t.text, 5); }
+        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, text, (x + crate::prefrail::in_()) * s, (y + 10.0) * s, 13.0 * s, t.text, 5); }
         return 20.0;
     }
     let bar = st.v["bar"].clone();

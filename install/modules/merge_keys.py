@@ -40,6 +40,7 @@ WAS = "monolith-was: "      # (your bind, above the one Monolith put in its plac
 # anything belonging to a desktop shell, a bar or a shell's helper tools
 SHELL = re.compile(r"""(?ix)
     \b(quickshell|qs\s+(ipc|-c|-p|msg)|inir|serpantinumd?|noctalia|caelestia|illogical|end-4|dms\b|dankmaterial|
+       ryoku[\w-]*|ryogami|ryotunes|ryoshot|
        ags\b|astal|eww\b|waybar|hyprpanel|nwg-(panel|drawer|dock|bar)|ironbar|yambar|
        rofi|wofi|fuzzel|anyrun|walker|tofi|bemenu|dmenu|vicinae|ulauncher|kickoff|
        wlogout|nwg-bar|swaync(-client)?|mako(ctl)?|dunst(ctl)?|fnott|
@@ -73,6 +74,7 @@ INTENTS = [
     (r"notif|swaync|mako|dunst|fnott", "msg toggle notifications"),
     (r"overview|switcher|expo|window.?list|alt.?tab", "msg toggle switcher"),
     (r"cheat|keybind|hotkey|shortcut", "msg toggle cheatsheet"),
+    (r"quick.?settings", "msg toggle system"),
     (r"setting|config\b|prefs|preferences", "msg toggle settings"),
     (r"music|media|player|mpris", "msg toggle music"),
     (r"volume|audio|sound|mixer", "msg toggle volume"),
@@ -89,8 +91,12 @@ INTENTS = [
 # notifications, the wallpaper, idle locking): turned off, or there'd be two of each (Monolith locks
 # and sleeps on idle itself: Settings -> Lock & idle). Helpers (the clipboard
 # watcher Monolith's clipboard reads, idle, polkit...) stay.
+# (Ryoku: every command of its own. Its config starts its whole session with one of them
+# (ryoku-host session start), which brings its bar back however the bar was stopped, and the rest
+# set its pointer, its icons and its lights over Monolith's)
 AUTOSTART_OFF = re.compile(r"""(?ix)
     \b(quickshell|qs\b|inir|serpantinumd?|noctalia|caelestia|dms\s+run|ags\b|astal|eww\b|waybar|hyprpanel|
+       ryoku[\w-]*|ryogami|ryotunes|
        nwg-(panel|dock|drawer)|ironbar|yambar|swaync|mako|dunst|fnott|
        hyprpaper|swww(-daemon)?|awww(-daemon)?|swaybg|mpvpaper|wpaperd|waypaper|
        hypridle|swayidle)\b""")
@@ -967,6 +973,11 @@ def merge_hypr(cfg_dir, keymap, monolith, fmt):
                 key = lua_key(parts[0], variables)
                 em = re.search(r'exec_cmd\(\s*"((?:[^"\\]|\\.)*)"', parts[1])
                 cmd = em.group(1) if em else None
+                # (a shell's own shortcut, hl.dsp.global("ryoku:launcher"): its key as much as one
+                # that runs its command. Left on, it was a dead key once the shell was off)
+                gm = None if em else re.search(r'dsp\.global\(\s*"((?:[^"\\]|\\.)*)"', parts[1])
+                if gm:
+                    cmd = "global " + gm.group(1)
                 opts = parts[2]
             else:
                 m = CONF_BIND.match(text)
@@ -983,6 +994,8 @@ def merge_hypr(cfg_dir, keymap, monolith, fmt):
                     mods = mods.replace(v, variables[v])
                 key = (norm_mods(mods), f[1])
                 cmd = ", ".join(f[3:]) if f[2] == "exec" else None
+                if f[2] == "global" and len(f) > 3:
+                    cmd = "global " + f[3]
             # a loop's keys (SUPER + 1..0, say): taken, whatever they do; unless it's another
             # shell's (its workspace keys): then it's turned off and Monolith's go there
             if key and key[0] == "loop" and cmd and shellish(cmd):
@@ -1003,6 +1016,13 @@ def merge_hypr(cfg_dir, keymap, monolith, fmt):
                 if lua and bind_name(lines[a].strip()[len(c + MARK):]):
                     names.add(bind_name(lines[a].strip()[len(c + MARK):]))
                 counts["stock off"] = counts.get("stock off", 0) + 1
+                continue
+            # (a shell's bind on every key, Caelestia's "catchall" that closes its launcher: off, and
+            # nothing of Monolith's there. Carried over, any key pressed with Super opened a menu)
+            if key and str(key[1]).lower() == "catchall" and cmd and shellish(cmd):
+                if not again:
+                    turn_off(lines, a, b); changed = True
+                    counts["off"] += 1
                 continue
             if key and lone_modifier(key) and cmd and (shellish(cmd) or "monolith" in cmd):
                 if not again:

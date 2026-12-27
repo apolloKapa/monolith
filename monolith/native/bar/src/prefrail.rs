@@ -18,11 +18,16 @@ pub const EDGE: f32 = X + W;
 const BTN: (f32, f32) = (42.0, 30.0);
 const STEP: f32 = 32.0;
 /// a gap between two groups of parts, with its little line in the middle
-const GAP: f32 = 14.0;
+const GAP: f32 = 16.0;
 /// the page: under the tabs' line
 pub const PAGE_TOP: f32 = 106.0;
-/// the first row, this far under it
-pub const LEAD: f32 = 12.0;
+/// a page's first part, this far under it (a row, which has room of its own above: less)
+pub const LEAD: (f32, f32) = (18.0, 8.0);
+/// a group's name: how far down its words' middle is and how tall it is, at a page's start and
+/// after a row
+pub fn heading(first: bool) -> (f32, f32) { if first { (8.0, 21.0) } else { (25.0, 38.0) } }
+/// a switch: how wide, how tall
+pub const SWITCH: (f32, f32) = (48.0, 28.0);
 /// the found settings' card: how wide, and at most how tall
 pub const FOUND_W: f32 = 400.0;
 const FOUND_H: f32 = 446.0;
@@ -31,6 +36,39 @@ type Hits = Vec<(f32, f32, f32, f32, Hit)>;
 
 /// this window has its pages on top (a page in another menu's box never has)
 pub fn on(st: &Prefs) -> bool { st.guest.is_none() && crate::prefs::get(&st.v, "menus.settingsLook").as_str() == Some("rail") }
+
+thread_local! { static DRAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// this page is being drawn with its pages on top: its buttons, headings and picture are that
+/// look's (kept while what's given back lives)
+pub fn drawing(on: bool) -> Drawing { Drawing(DRAWN.with(|d| d.replace(on))) }
+pub fn drawn() -> bool { DRAWN.with(|d| d.get()) }
+pub struct Drawing(bool);
+impl Drop for Drawing { fn drop(&mut self) { DRAWN.with(|d| d.set(self.0)); } }
+
+/// a card on a page (a list's row, a box that says something): the look's one fill, a step above the
+/// window; `list` in the list's look
+pub fn card(p: &Painter, list: tiny_skia::Color) -> tiny_skia::Color { if drawn() { p.colors.m("surface_container", (20, 20, 20), 1.0) } else { list } }
+/// a plain button: a step under what's lit, where that still shows on the window (Paper, Manga and
+/// Cyberpunk have it the window's own shade: the brighter one there)
+pub fn button_fill(p: &Painter) -> tiny_skia::Color {
+    let c = &p.colors;
+    let light = |c: tiny_skia::Color| 0.3 * c.red() + 0.59 * c.green() + 0.11 * c.blue();
+    let high = c.m("surface_container_high", (26, 26, 26), 1.0);
+    if (light(high) - light(c.m("surface", (19, 19, 19), 1.0))).abs() >= 0.05 { high } else { c.m("surface_container_highest", (42, 42, 42), 1.0) }
+}
+/// a list's own switch, its right end at `right`: as the rows' are
+pub fn switch(p: &mut Painter, pm: &mut PixmapMut, right: f32, mid: f32, on: bool, s: f32) {
+    let c = &p.colors;
+    let (accent, on_accent, highest, sub, text) = (c.accent, c.m("on_primary", (0, 0, 0), 1.0), c.m("surface_container_highest", (42, 42, 42), 1.0), c.m("on_surface_variant", (160, 160, 160), 1.0), c.text);
+    let (w, h) = SWITCH;
+    let x = right - w;
+    boxed(pm, x, mid - h / 2.0, w, h, h / 2.0, if on { accent } else { highest }, if on { 0.0 } else { 2.0 }, alpha(text, 0.45), s);
+    let (d, cx) = if on { (22.0, right - h / 2.0) } else { (14.0, x + h / 2.0) };
+    Painter::pill(pm, (cx - d / 2.0) * s, (mid - d / 2.0) * s, d * s, d * s, d / 2.0 * s, if on { on_accent } else { sub });
+    if on { glyph_f(p, pm, "check", cx, mid, 16.0, accent, s, false); }
+}
+/// how far in from a page's edge its small words start: at the edge itself here, as the headings do
+pub fn in_() -> f32 { if drawn() { 0.0 } else { 6.0 } }
 
 /// the page's column in a window this wide: its left and width. 900 at most, in the middle of what
 /// the rail leaves
@@ -167,8 +205,8 @@ pub fn top(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: &m
     glyph_f(p, pm, cat.icon, px + 19.0, 34.0, 20.0, text, s, false);
     let tx = px + 50.0 + 10.0 * (1.0 - pop);
     let room = (pw - find_w - 50.0 - 20.0) * s;
-    let t = p.fit(cat.title, 18.0 * s, 5, room);
-    p.text_k(pm, &t, tx * s, 25.0 * s, 18.0 * s, alpha(text, pop), 5);
+    let t = p.fit(cat.title, 18.0 * s, 3, room);
+    p.text_k(pm, &t, tx * s, 25.0 * s, 18.0 * s, alpha(text, pop), 3);
     let t = p.fit(cat.desc, 12.0 * s, 0, room);
     p.text_k(pm, &t, tx * s, 45.0 * s, 12.0 * s, alpha(sub, pop), 0);
 
@@ -200,7 +238,7 @@ pub fn top(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: &m
     p.text_k(pm, &ver, (px + pw - vw) * s, (ty + th / 2.0) * s, 12.0 * s, sub, 0);
     Painter::pill_plain(pm, px * s, (ty + th) * s, pw * s, s.max(1.0), 0.0, hair);
     // (as wide as in the open one's weight, so picking another moves none)
-    let each: Vec<f32> = cat.tabs.iter().map(|t| p.width_k(t.1, 13.0 * s, 5) / s).collect();
+    let each: Vec<f32> = cat.tabs.iter().map(|t| p.width_k(t.1, 13.0 * s, 3) / s).collect();
     let open = cat.tabs.iter().position(|t| t.0 == st.tab).unwrap_or(0);
     let gap = 26.0;
     let more_w = p.width_k("More", 13.0 * s, 5) / s + 20.0;
@@ -212,7 +250,7 @@ pub fn top(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: &m
         let is = *k == open;
         let hk = st.motion.to(id("rlth", ci * 64 + k), (!is && st.hover == Some(Hit::Tab(t.0))) as u8 as f32, 160.0, OUT_CUBIC);
         let off = if is { 0.0 } else { (each[*k] - p.width_k(t.1, 13.0 * s, 0) / s) / 2.0 };
-        p.text_k(pm, t.1, (x + off) * s, (ty + th / 2.0) * s, 13.0 * s, if is { text } else { lerp(sub, text, hk) }, if is { 5 } else { 0 });
+        p.text_k(pm, t.1, (x + off) * s, (ty + th / 2.0) * s, 13.0 * s, if is { text } else { lerp(sub, text, hk) }, if is { 3 } else { 0 });
         if is { under = (x, each[*k]); }
         hits.push((x - gap / 2.0, ty, each[*k] + gap, th, Hit::Tab(t.0)));
         x += each[*k] + gap;
@@ -360,5 +398,22 @@ mod tests {
         assert_eq!(seat.len(), gaps.len());
         let (a, b) = span(crate::prefs::H as f32, 10.0);
         assert!(tall <= b - a, "{tall} in {}", b - a);
+    }
+
+    #[test]
+    fn groups_have_a_name_here_and_a_line_in_the_list() {
+        use crate::prefs::{with_lines, Ctl, Row};
+        let row = |ctl: Ctl| -> &'static Row { crate::prefs::intern_row(Row { page: "General", key: "", def: crate::prefs::Lit::Null, icon: "", title: if matches!(ctl, Ctl::Info) { "a" } else { "" }, desc: "", ctl, show: crate::prefs::Show::Always }) };
+        let said = |l: Vec<&'static Row>| -> Vec<&'static str> { with_lines(l).iter().map(|r| if let Ctl::Custom(k) = r.ctl { k } else { "row" }).collect() };
+        let (info, line, one, two, name) = (row(Ctl::Info), row(Ctl::Custom("line")), row(Ctl::Custom("line:One")), row(Ctl::Custom("line:Two")), row(Ctl::Custom("name:First")));
+        // (a group none of whose rows are here gives its line's name to the next one; a line has no name of its own)
+        assert_eq!(said(vec![name, info, one, two, info, line, info]), ["name:First", "row", "line:Two", "row", "line", "row"]);
+        // (a name above everything is no reason for a line)
+        assert_eq!(said(vec![name, one, info, two]), ["name:First", "row"]);
+        // (each name is in the words there are to translate)
+        let en: serde_json::Value = serde_json::from_str(include_str!("../../../shell/i18n/en.json")).unwrap();
+        for (page, l) in crate::prefs_order::ORDER { for o in *l {
+            if let Some(t) = o.strip_prefix("--- ").or_else(|| o.strip_prefix('+')) { assert!(en[t].is_string(), "{page}: {t}"); }
+        } }
     }
 }

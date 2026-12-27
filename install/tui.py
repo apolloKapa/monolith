@@ -708,16 +708,27 @@ class App:
     def nav(self, page):
         """the page's places to be on, in lines: [[row, ...], ...] (cards and buttons side by
         side, a grid's cells in its columns)"""
-        lines, cur, grid = [], [], int(page.opts.get("grid", "0") or 0)
+        lines, cur, grid = [], [], getattr(page, "grid_now", int(page.opts.get("grid", "0") or 0))
         cells, btns = [], []
+
+        def cards():
+            # (the cards as they are drawn: in rows when they don't all fit side by side. They
+            # were one line whatever the width, so Down from the first row went to the buttons
+            # and the cards under it were only reached with Right)
+            n = max(1, getattr(page, "card_cols", {}).get(cur[0].id, len(cur)))
+            for i in range(0, len(cur), n):
+                row = [c for c in cur[i:i + n] if c.extra != "off"]
+                if row:
+                    lines.append(row)
+
         for r in page.rows:
-            if r.extra == "off":
-                continue
             if r.kind == "card":
                 cur.append(r)
                 continue
+            if r.extra == "off":
+                continue
             if cur:
-                lines.append(cur)
+                cards()
                 cur = []
             if r.kind == "item":
                 lines.append([r])
@@ -726,7 +737,7 @@ class App:
             elif r.kind == "btn":
                 btns.append(r)
         if cur:
-            lines.append(cur)
+            cards()
         if cells:
             g = max(1, grid)
             for i in range(0, len(cells), g):
@@ -768,6 +779,15 @@ class App:
         elif k in ("down", "j"):
             j = ci if len(lines[(li + 1) % len(lines)]) > 1 and lines[li][0].kind == lines[(li + 1) % len(lines)][0].kind else (ci * len(lines[(li + 1) % len(lines)]) // max(1, len(lines[li])))
             go(li + 1, j)
+        elif k in ("left", "h", "right", "l") and row.kind == "card":
+            # (through all the cards, row after row and round again, as when they were one line)
+            a = b = li
+            while a > 0 and lines[a - 1][0].kind == "card":
+                a -= 1
+            while b + 1 < len(lines) and lines[b + 1][0].kind == "card":
+                b += 1
+            flat = [(i, j) for i in range(a, b + 1) for j in range(len(lines[i]))]
+            go(*flat[(flat.index((li, ci)) + (1 if k in ("right", "l") else -1)) % len(flat)])
         elif k in ("left", "h"):
             if len(lines[li]) > 1:
                 go(li, (ci - 1) % len(lines[li]))
@@ -1415,7 +1435,9 @@ class App:
         """a page's title and the line under it; how many lines it took"""
         fr.grad(x, y, clip(self.tr(title), w))
         n = 1
-        for ln in wrap(self.tr(sub), w)[:2] if sub else []:
+        # (all of it, up to four lines: at two the Packages page's ended mid-sentence at 80
+        # columns, and in Greek and Russian at 120 too. A very short terminal keeps two)
+        for ln in wrap(self.tr(sub), w)[:4 if fr.h >= 22 else 2] if sub else []:
             fr.put(x, y + n, ln, MUTED)
             n += 1
         return n + 1
@@ -1520,7 +1542,7 @@ class App:
         tr = self.tr
         focus = next((r for r in p.rows if r.id == p.focus and r.kind in FOCUS), None)
         btns = [r for r in p.rows if r.kind == "btn"]
-        grid = max(1, int(p.opts.get("grid", "0") or 0))
+        grid = self.grid_of(p, cw_)
 
         # the body as blocks: (height, draw(y), [focusable ids])
         blocks = []
@@ -1567,10 +1589,14 @@ class App:
         total = sum(b[0] for b in blocks)
         while blocks and blocks[-1][1] is None:
             total -= blocks.pop()[0]
-        sub_lines = wrap(tr(p.sub), cw_)[:2] if p.sub else []
+        sub_lines = wrap(tr(p.sub), cw_)[:4 if fr.h >= 22 else 2] if p.sub else []
         head_h = 2 + len(sub_lines)
         desc_h = 4 if any(r.desc for r in p.rows if r.kind in FOCUS) else 0
-        btn_h = 2 if btns else 0
+        # (the buttons in as many rows as they need: in a narrow terminal, or a language with long
+        # words, the last ones ran off the right edge and Exit was out of sight)
+        labels = [" " + clip(tr(b.label), max(1, cw_ - 4)) + " " for b in btns]
+        gap, brows = self.btn_rows(labels, cw_)
+        btn_h = len(brows) + 1 if btns else 0
         need = head_h + total + btn_h + (1 if desc_h else 0) + desc_h
         if need < ch:
             y0 += (ch - need) * 2 // 5
@@ -1579,7 +1605,7 @@ class App:
             self.window(fr, x0, y0, cw_, ch)
         y = y0 + self.head(fr, x0, y0, cw_, p.title, p.sub)
         bottom = y0 + ch
-        btn_y = bottom - desc_h - (2 if desc_h else 1) if btns else None
+        btn_y = bottom - desc_h - (2 if desc_h else 1) - (len(brows) - 1) if btns else None
         body_h = (btn_y - 1 if btns else bottom - desc_h - (1 if desc_h else 0)) - y
         if total > body_h:
             at, top, hgt = 0, None, 1
@@ -1612,12 +1638,11 @@ class App:
             if p.scroll + body_h < total:
                 fr.put(x0 + cw_ - 1, y + body_h - 1, self.glyph("▼", "v"), DIM)
         # the buttons, in the middle
-        if btns:
-            labels = [" " + tr(b.label) + " " for b in btns]
-            tw = sum(width(l) + 2 for l in labels) + 3 * (len(btns) - 1)
+        for n, row in enumerate(brows):
+            tw = sum(width(labels[i]) + 2 for i in row) + gap * (len(row) - 1)
             x = x0 + max(0, (cw_ - tw) // 2)
-            for b, lab in zip(btns, labels):
-                x = self.button(fr, b, lab, x, btn_y, b.id == p.focus) + 3
+            for i in row:
+                x = self.button(fr, btns[i], labels[i], x, btn_y + n, btns[i].id == p.focus) + gap
         # what the one it's on does
         if desc_h:
             dy = bottom - desc_h
@@ -1625,6 +1650,8 @@ class App:
             text = ""
             if focus is not None:
                 text = tr("Enter picks {}" + A + focus.label) if focus.kind == "card" else tr(focus.desc)
+                if focus.kind == "card" and focus.id in getattr(p, "cut", ()):
+                    text = tr(focus.desc.split(L)[0])
                 if focus.kind == "card" and focus.extra == "off":
                     text = tr(focus.vkind)
             for n, ln in enumerate(wrap(text, cw_ - 2)[:3] if text else []):
@@ -1662,6 +1689,24 @@ class App:
             fr.put(x + w - vw - 2, y, lt, ac, bg, 1 if on else 0)
             fr.put(x + w - 2 - width(rt), y, rt, ac, bg, 1 if on else 0)
 
+    def btn_rows(self, labels, cw_):
+        """a page's buttons in rows that fit its width: the space between two, and each row's buttons"""
+        ws = [width(l) + 2 for l in labels]
+        if not ws:
+            return 3, []
+        for gap in (3, 1):
+            if sum(ws) + gap * (len(ws) - 1) <= cw_:
+                return gap, [list(range(len(ws)))]
+        rows, cur, used = [], [], 0
+        for i, w in enumerate(ws):
+            if cur and used + 2 + w > cw_:
+                rows.append(cur)
+                cur, used = [], 0
+            used += (2 if cur else 0) + w
+            cur.append(i)
+        rows.append(cur)
+        return 2, rows
+
     def button(self, fr, b, label, x, y, on):
         w = width(label) + 2
         style = b.vkind or "plain"
@@ -1687,6 +1732,10 @@ class App:
         # read whole; the rest on the next rows: at 14 wide every tag and word was cut short)
         cols = max(1, min(n, (cw_ + gap) // (28 + gap)))
         each = (cw_ - gap * (cols - 1)) // cols
+        # (for the arrow keys: nav)
+        if not hasattr(p, "card_cols"):
+            p.card_cols = {}
+        p.card_cols[group[0].id] = cols
         body = [wrap(self.tr(c.desc.split(L)[0]), each - 4) for c in group]
         # (tall enough for all of each card's words; a short terminal: one line of them, so a row
         # of cards still fits)
@@ -1694,6 +1743,9 @@ class App:
         # (each row as tall as its own longest card)
         cap = 12 if fr.h >= 30 else 5
         hgts = [min(cap, 4 + max(len(body[i]) for i in range(len(group)) if i // cols == r)) for r in range(rows)]
+        # (the cards whose words don't all fit, as in a terminal of 24 lines: the one you're on has
+        # them whole under the buttons. Its first line alone, cut mid-sentence, said nothing)
+        p.cut = {c.id for i, c in enumerate(group) if len(body[i]) > hgts[i // cols] - 4}
 
         # (a block per row of cards: as one block, a short terminal scrolled to the bottom of the
         # whole group and showed one card's bottom edge alone)
@@ -1718,10 +1770,24 @@ class App:
                 tag = self.tr(c.vkind)
                 if tag:
                     fr.put(x + 2, yy + 2, clip(tag, each - 4), YELLOW if c.extra in ("warn", "off") else CYAN, bg)
-                for k, ln in enumerate(body[i][:hgt - 4]):
-                    fr.put(x + 2, yy + 3 + k, ln, DIM if off else MUTED, bg)
+                shown = body[i][:hgt - 4]
+                if shown and len(body[i]) > len(shown):
+                    last = clip(shown[-1], each - 5)
+                    shown = shown[:-1] + [last if last.endswith("…") else last + "…"]
+                for k, ln in enumerate(shown):
+                    fr.put(x + 2, yy + 3 + k, clip(ln, each - 4), DIM if off else MUTED, bg)
         return [(hgts[r] + (1 if r < rows - 1 else 0), (lambda y0, r=r: draw(y0, r)), [c.id for i, c in enumerate(group) if i // cols == r])
                 for r in range(rows)]
+
+    def grid_of(self, p, cw_):
+        """a grid's columns here: as many as asked for, fewer when a name wouldn't fit in its cell (a
+        narrow terminal cut "Português" and "Nederlands" with room to spare). Kept for the arrow keys"""
+        grid = max(1, int(p.opts.get("grid", "0") or 0))
+        longest = max([width(r.label) for r in p.rows if r.kind == "cell"] or [0])
+        while grid > 1 and max(10, min(26, (cw_ - 2 * (grid - 1)) // grid)) - 3 < longest:
+            grid -= 1
+        p.grid_now = grid
+        return grid
 
     def cells_block(self, fr, group, x0, cw_, grid, p):
         each = max(10, min(26, (cw_ - 2 * (grid - 1)) // grid))

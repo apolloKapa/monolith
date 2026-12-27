@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Other desktop shells' processes (Noctalia, Caelestia, DankMaterialShell, illogical impulse,
-HyprPanel, Waybar, Serpantinum): found by what runs, not by one way of writing its command line.
+HyprPanel, Waybar, Serpantinum, Ryoku): found by what runs, not by one way of writing its command line.
 A Quickshell shell runs as qs / quickshell (or Noctalia's own noctalia-qs) with its config named
 (-c noctalia-shell, --config=noctalia, -n -c …) or its folder given (-p /etc/xdg/quickshell/
 noctalia-shell, …/noctalia/shell.qml): each of those is the shell. Matching a few fixed spellings
 missed some, and Noctalia's bar stayed up next to Monolith's.
 
     other_shells.py list [--shell NAME] [--except NAME] [--session]    pid and shell, one a line
-    other_shells.py stop [--shell NAME] [--except NAME] [--session]    those stopped (TERM); their names printed
+    other_shells.py stop [--shell NAME] [--except NAME] [--session]    those stopped (TERM; a service's
+                          own process: the service stopped); their names printed
     other_shells.py units [--shell NAME] [--wide]    the systemd user services that start one, a line each
                           (tabs between): unit, shell, its file, enabled or not, active or not, its pid
     other_shells.py entry FILE [--wide]              the shell a .desktop file starts, if it's one
@@ -45,6 +46,10 @@ SHELLS = {
     "HyprPanel": (set(), {"hyprpanel"}),
     "Waybar": (set(), {"waybar"}),
     "Serpantinum": (set(), {"serpantinumd"}),
+    # (its bar is `ryoku-shell daemon`, which starts and ends its own Quickshell windows. Its login
+    # cover is a Quickshell of its own, qs -p …/reload-cover, started by Ryoku's Hyprland config and
+    # taken down by its bar: with the bar kept out it stood over the desktop for 45 s)
+    "Ryoku": ({"reload-cover"}, {"ryoku-shell"}),
 }
 # (--wide: what does one of Monolith's jobs without being a whole shell; the same shape)
 MORE = {
@@ -66,11 +71,14 @@ MORE = {
     "swaybg": (set(), {"swaybg"}),
     "mpvpaper": (set(), {"mpvpaper"}),
     "wpaperd": (set(), {"wpaperd"}),
+    # (Ryoku's wallpaper program, a service of its session)
+    "ryogami": (set(), {"ryogami"}),
 }
 # (a service named exactly so is the shell's, whatever script of yours it starts it with)
 UNITS = {"Noctalia": {"noctalia", "noctalia-shell"}, "Caelestia": {"caelestia", "caelestia-shell"},
          "DankMaterialShell": {"dms", "dms-shell", "dankmaterialshell"}, "illogical impulse": {"illogical-impulse"},
-         "HyprPanel": {"hyprpanel"}, "Waybar": {"waybar"}, "Serpantinum": {"serpantinum", "serpantinumd"}}
+         "HyprPanel": {"hyprpanel"}, "Waybar": {"waybar"}, "Serpantinum": {"serpantinum", "serpantinumd"},
+         "Ryoku": {"ryoku-shell"}}
 QS = {"qs", "quickshell", "noctalia-qs"}
 # what started it, if it's one of these, is not the shell (an editor with its file, a shell script)
 NEVER = {"bash", "sh", "dash", "zsh", "fish", "sudo", "doas", "su", "env", "nvim", "vim", "vi", "nano",
@@ -123,6 +131,16 @@ def which(args, wide=False):
         p = prog(script)
     # (qs ipc / msg / log / list / kill …: a short command to a shell, not the shell)
     if p in QS and len(args) > 1 and args[1] in ("ipc", "msg", "log", "list", "kill"):
+        return None
+    # (ryoku-shell quit / lock / settings …: a short command to Ryoku's bar, not the bar)
+    if p == "ryoku-shell" and "daemon" not in args[1:]:
+        return None
+    # (ryoku-host session start …: the line Ryoku's Hyprland config starts its whole session with,
+    # the bar among it. Not known, a config that starts Ryoku passed for one that starts no shell)
+    if p == "ryoku-host":
+        return "Ryoku" if args[1:3] == ["session", "start"] else None
+    # (ryogami wallpaper ui / random …: a command to Ryoku's wallpaper program, which runs bare)
+    if p == "ryogami" and len(args) > 1:
         return None
     conf = qs_config(args[1:]) if p in QS else set()
     for name, (qs_names, progs) in ({**SHELLS, **MORE} if wide else SHELLS).items():
@@ -507,6 +525,23 @@ def same_session(pid):
     return any(os.environ.get(k) and env.get(k) == os.environ[k] for k in DISPLAY_KEYS)
 
 
+def service_of(pid):
+    """The systemd user service this process is the main one of, or None (never the service a whole
+    session runs in: there the main process is the compositor)."""
+    try:
+        path = open("/proc/%d/cgroup" % pid).read().strip().split("\n")[-1].split(":", 2)[2]
+    except (OSError, IndexError):
+        return None
+    unit = path.rsplit("/", 1)[-1]
+    if "/user@" not in path or not unit.endswith(".service") or unit.startswith("user@"):
+        return None
+    try:
+        r = ctl("show", "-p", "MainPID", "--value", unit)
+    except OSError:
+        return None
+    return unit if r.returncode == 0 and r.stdout.strip() == str(pid) else None
+
+
 def ancestors():
     out, p = set(), os.getpid()
     while p > 1:
@@ -586,6 +621,17 @@ def main(argv):
     stopped = []
     for pid, name in hits:
         try:
+            # (a service's own process: the service is stopped, for this login. Ended by hand, one
+            # that says Restart=always was back two seconds later. Asked for, not waited for:
+            # Ryoku's has no time limit for stopping, and a stop that hangs would hang this)
+            unit = service_of(pid)
+            # (already asked and still there, its own stop command stuck: ended by hand after all.
+            # A service on its way down isn't started again)
+            stuck = unit and ctl("show", "-p", "ActiveState", "--value", unit).stdout.strip() == "deactivating"
+            if unit and not stuck and ctl("stop", "--no-block", unit).returncode == 0:
+                if name not in stopped:
+                    stopped.append(name)
+                continue
             os.kill(pid, signal.SIGTERM)
             if name not in stopped:
                 stopped.append(name)

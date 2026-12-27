@@ -136,7 +136,7 @@ pub fn card(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: 
     let l = list();
     if l.is_empty() {
         if let Some(pm) = pm {
-            crate::prefs::boxed(pm, x, y, w, 48.0, 16.0, high, ow, oc, s);
+            crate::prefs::boxed(pm, x, y, w, 48.0, 16.0, crate::prefrail::card(p, high), ow, oc, s);
             let t = p.fit(crate::i18n::tr("Nothing yet. Ctrl+Z anywhere in Settings takes your last change back."), 12.0 * s, 0, (w - 36.0) * s);
             p.text_k(pm, &t, (x + 18.0) * s, (y + 24.0) * s, 12.0 * s, sub, 0);
         }
@@ -147,7 +147,7 @@ pub fn card(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: 
         let hit = Hit::Set("undo:do", crate::prefs::intern(&i.to_string()));
         let bw = crate::prefs::button_w(p, "Undo", "undo", s);
         if let Some(pm) = pm.as_deref_mut() {
-            crate::prefs::boxed(pm, x, cy, w, 56.0, 16.0, high, ow, oc, s);
+            crate::prefs::boxed(pm, x, cy, w, 56.0, 16.0, crate::prefrail::card(p, high), ow, oc, s);
             let room = (w - bw - 48.0) * s;
             let t = p.fit(&name(c), 13.5 * s, 5, room);
             p.text_k(pm, &t, (x + 18.0) * s, (cy + 19.0) * s, 13.5 * s, text, 5);

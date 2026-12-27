@@ -260,7 +260,7 @@ pub fn found(p: &mut crate::draw::Painter, mut pm: Option<&mut tiny_skia::Pixmap
         let hit = Hit::Set(add, crate::prefs::intern(id));
         if let Some(pm) = pm.as_deref_mut() {
             let hot = st.hover.as_ref() == Some(&hit);
-            crate::prefs::boxed(pm, x, yy, w, H, 12.0, if hot { highest } else { high }, 0.0, high, s);
+            crate::prefs::boxed(pm, x, yy, w, H, 12.0, if hot { highest } else { crate::prefrail::card(p, high) }, 0.0, high, s);
             let (name, icon) = app_named(id);
             if let Some(ic) = crate::pages::app_icon(p, &icon, (26.0 * s).round() as u32) { crate::draw::blit_over(pm, &ic, ((x + 14.0) * s).round() as i32, ((yy + 10.0) * s).round() as i32, None); }
             let t = p.fit(&name, 13.0 * s, 0, (w - 110.0) * s);

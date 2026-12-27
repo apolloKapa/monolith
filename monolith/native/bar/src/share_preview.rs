@@ -388,6 +388,7 @@ fn desktop(
                     0.,
                     None,
                     None,
+                    &mut Vec::new(),
                 );
             }
             panel(out, &pic, x, y, soft.as_ref());

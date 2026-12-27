@@ -778,12 +778,13 @@ reclaim_notifications() {
 
 # another shell's bar next to Monolith's: whatever started it this login (a line in the compositor's
 # config the installer didn't recognise, a service, an autostart entry, a script of yours), it's
-# stopped in this session, a few times over the first half minute (some start late). Recognised
+# stopped in this session, a few times over the first half minute (some start late; the first look
+# is early for Ryoku's login cover, which stands over the whole desktop). Recognised
 # however it was started (shell/scripts/other_shells.py); other sessions' are left alone, and
 # Serpantinum, which keeps running in its own sessions
 reclaim_shell() {
     local d out
-    for d in 3 7 20; do
+    for d in 1 2 7 20; do
         sleep "$d"
         out=$(python3 "$here/shell/scripts/other_shells.py" stop --session --except Serpantinum 2>/dev/null)
         [ -n "$out" ] && echo "$(date '+%F %T') stopped another shell running in this session: $out" >> "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/shell.log"

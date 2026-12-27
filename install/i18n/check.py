@@ -7,11 +7,36 @@ own (monolith/shell/i18n), with the same {} places.
     MONOLITH_TUI_MISSES=/tmp/misses.txt bash install/preview.sh --lang de
                                             records what a run showed untranslated
 """
-import json, os, sys
+import json, os, re, sys
 here = os.path.dirname(os.path.abspath(__file__))
 shell = os.path.join(here, "..", "..", "monolith", "shell", "i18n")
 keys = json.load(open(os.path.join(here, "en.json"), encoding="utf-8"))
 bad = 0
+
+# The pages' own texts (modules/wizard.sh) that en.json doesn't list: such a text is shown in English
+# in every language and nothing above notices (Bedrock's texts and the Welcome page's first paragraph
+# were, until 8.2.1). Names that are the same everywhere are let through.
+NAMES = {"Portage", "DriftWM", "Hyprland", "Bedrock", "Umbriel", "Monolith", "Strata", "Vessel"}
+try:
+    shell_en = set(json.load(open(os.path.join(shell, "de.json"), encoding="utf-8")))
+except (OSError, ValueError):
+    shell_en = set()
+unlisted = []
+for n, line in enumerate(open(os.path.join(here, "..", "modules", "wizard.sh"), encoding="utf-8"), 1):
+    if line.lstrip().startswith("#"):
+        continue
+    # (every quoted text, and the ones handed to T inside a $( ), which the plain pairing of quotes skips)
+    for m in list(re.finditer(r'"((?:[^"\\]|\\.)*)"', line)) + list(re.finditer(r'\bT "((?:[^"\\]|\\.)*)"', line)):
+        # (what comes after $A fills the {} places: only the text before it is looked up)
+        t = re.split(r"\$\{?A\}?", m.group(1))[0].replace('\\"', '"').replace("\\`", "`").replace("\\\\", "\\")
+        if "$" in t or "%s" in t or "\\e" in t or not re.search(r"[A-Za-z]{3,}", t):
+            continue
+        if not (re.match(r"[A-Z]|\{\} ", t) and (" " in t or len(t) > 3)) or re.fullmatch(r"[A-Z_0-9]+", t):
+            continue
+        if t not in keys and t not in shell_en and t not in NAMES and t not in unlisted:
+            unlisted.append(t)
+            print("wizard.sh:%d  not in en.json: %r" % (n, t))
+bad += len(unlisted)
 for f in sorted(os.listdir(here)):
     if not f.endswith(".json") or f == "en.json":
         continue
