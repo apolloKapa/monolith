@@ -13,6 +13,8 @@ use ttf_parser::{Face, GlyphId};
 
 /// (the size fontdue cuts curves for: its FontSettings::default().scale)
 const CUT_SCALE: f32 = 40.0;
+/// (letters taller than this get finer curves than fontdue's)
+const BIG: f32 = 256.0;
 
 enum Bytes { Own(Vec<u8>), Fixed(&'static [u8]), Shared(std::sync::Arc<Vec<u8>>) }
 
@@ -64,8 +66,11 @@ impl Seg {
 struct Outline { v: Vec<Seg>, m: Vec<Seg>, b: [f32; 4], start: (f32, f32), prev: (f32, f32), area: f32, max_area: f32 }
 
 impl Outline {
-    fn new(units: f32) -> Outline {
-        Outline { v: Vec::new(), m: Vec::new(), b: [f32::MAX, f32::MIN, f32::MAX, f32::MIN], start: (0.0, 0.0), prev: (0.0, 0.0), area: 0.0, max_area: 3.0 * 2.0 * (units / CUT_SCALE) }
+    /// (`px`: the size it's for. Up to BIG the curves are cut as fontdue cuts them, for a letter of 40;
+    /// a letter several hundred pixels tall showed those cuts as corners, so past it they're cut for its own size)
+    fn new(units: f32, px: f32) -> Outline {
+        let cut = if px > BIG { px } else { CUT_SCALE };
+        Outline { v: Vec::new(), m: Vec::new(), b: [f32::MAX, f32::MIN, f32::MAX, f32::MIN], start: (0.0, 0.0), prev: (0.0, 0.0), area: 0.0, max_area: 3.0 * 2.0 * (units / cut) }
     }
     fn push(&mut self, s: (f32, f32), e: (f32, f32)) {
         if s.1.to_bits() != e.1.to_bits() {
@@ -306,7 +311,7 @@ impl Font {
         let id = GlyphId(index);
         let advance = face.glyph_hor_advance(id).map_or(0.0, |a| a as f32);
         let advance_h = face.glyph_ver_advance(id).map_or(0.0, |a| a as f32);
-        let mut o = Outline::new(self.units);
+        let mut o = Outline::new(self.units, px);
         face.outline_glyph(id, &mut o);
         let (v, m, raw) = o.finish();
         let scale = px / self.units;

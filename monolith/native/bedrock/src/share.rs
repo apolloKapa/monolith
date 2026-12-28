@@ -56,7 +56,7 @@ use smithay::{
 
 use crate::{
     render::CustomRenderElements,
-    screencopy::{fill, pointer_elements, pointer_shot, read_back, seen_size, served, PointerShot},
+    screencopy::{fetch, fill, later, Coming, FETCH, pointer_elements, pointer_shot, read_back, seen_size, served, PointerShot},
     shell::WindowElement,
     state::{AnvilState, Backend, ClientState},
 };
@@ -96,6 +96,8 @@ struct Session {
     ended: bool,
     frame: Option<ExtImageCopyCaptureFrameV1>,
     pending: Option<Pending>,
+    /// its picture, asked for and not there yet, and what changed in it
+    coming: Option<(Coming, Vec<Rectangle<i32, BufferCoords>>)>,
     /// what redraw::changes said at the last look, and when that was
     looked: (u64, Instant),
     /// a hidden window told to draw on
@@ -209,6 +211,7 @@ impl Session {
         self.told = size;
         self.turning = None;
         self.tracker = None;
+        self.coming = None;
         self.res.buffer_size(size.w as u32, size.h as u32);
         // (the first: no see-through parts, as most who receive a share want it)
         self.res.shm_format(wl_shm::Format::Xrgb8888);
@@ -412,14 +415,29 @@ impl<B: Backend + 'static> AnvilState<B> {
                 _ => s.turning = Some((size, Instant::now())),
             }
         }
-        let Some(since) = s.pending.as_ref().map(|p| p.since) else { return };
+        let Some(since) = s.pending.as_ref().map(|p| p.since) else {
+            s.coming = None;
+            return;
+        };
         if self.is_locked() {
+            s.coming = None;
             // (nothing of the desktop is given while it's locked. A share that was going on waits
             // and goes on after; a picture asked for now is refused, as before (screencopy.rs))
             if !s.given {
                 if let Some(p) = s.pending.take() {
                     p.frame.failed(FailureReason::Unknown);
                 }
+            }
+            return;
+        }
+        // (asked for at a look before: there now?)
+        if let Some((c, boxes)) = s.coming.take() {
+            let Some(b) = s.pending.as_ref().map(|p| p.buffer.clone()) else { return };
+            let whole = Rectangle::from_size(s.told);
+            let mut filled = Ok(());
+            match fetch(self, &c, &mut |px, size| { filled = fill(&b, px, size, whole); Ok(()) }) {
+                None => s.coming = Some((c, boxes)),
+                Some(r) => self.share_given(s, boxes, r.and(filled)),
             }
             return;
         }
@@ -458,7 +476,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             Ok(())
         };
         // what changed, in the buffer's pixels (empty: nothing), and then the picture
-        let drawn: Result<Vec<Rectangle<i32, BufferCoords>>, String> = match (&window, &screen) {
+        let (drawn, coming) = later(|| -> Option<Result<Vec<Rectangle<i32, BufferCoords>>, String>> { Some(match (&window, &screen) {
             (Some((id, w)), screen) => {
                 let k = screen.as_ref().map_or(1.0, |o| o.current_scale().fractional_scale());
                 let psize: Size<i32, Physical> = (told.w, told.h).into();
@@ -495,8 +513,9 @@ impl<B: Backend + 'static> AnvilState<B> {
                     Err(e) => Err(e),
                 }
             }
-            (None, None) => return s.stop(),
-        };
+            (None, None) => return None,
+        }) });
+        let Some(drawn) = drawn else { return s.stop() };
         let boxes = match drawn {
             Ok(b) => b,
             Err(e) => {
@@ -508,7 +527,17 @@ impl<B: Backend + 'static> AnvilState<B> {
                 return;
             }
         };
+        if let Some(c) = coming {
+            s.coming = Some((c, boxes));
+            return;
+        }
         let Some(filled) = filled else { return }; // (nothing new: it goes on waiting)
+        self.share_given(s, boxes, filled);
+    }
+
+    /// the picture is in its buffer (or isn't, and why): the app told
+    fn share_given(&mut self, s: &mut Session, boxes: Vec<Rectangle<i32, BufferCoords>>, filled: Result<(), String>) {
+        let told = s.told;
         let Some(p) = s.pending.take() else { return };
         match filled {
             Ok(()) => {
@@ -557,16 +586,21 @@ impl<B: Backend + 'static> AnvilState<B> {
         waits
     }
 
+    /// how often: soon again while a picture is on its way
+    fn shares_every(&self) -> Duration {
+        if self.shares.sessions.iter().any(|s| s.coming.is_some()) { FETCH } else { LOOK }
+    }
+
     /// looked at now, and again and again while one waits (no timer goes while none does)
     fn shares_go(&mut self) {
         if !self.shares_look() || self.shares.ticking {
             return;
         }
         self.shares.ticking = true;
-        let on = self.handle.insert_source(Timer::from_duration(LOOK), |_, _, state| {
+        let on = self.handle.insert_source(Timer::from_duration(self.shares_every()), |_, _, state| {
             if state.shares_look() {
                 // (nothing is given while it's locked: only looked at now and then)
-                TimeoutAction::ToDuration(if state.is_locked() { Duration::from_millis(250) } else { LOOK })
+                TimeoutAction::ToDuration(if state.is_locked() { Duration::from_millis(250) } else { state.shares_every() })
             } else {
                 state.shares.ticking = false;
                 TimeoutAction::Drop
@@ -642,6 +676,7 @@ impl<B: Backend + 'static> Dispatch<ExtImageCopyCaptureManagerV1, ()> for AnvilS
                     ended: false,
                     frame: None,
                     pending: None,
+                    coming: None,
                     looked: (0, now),
                     nudged: now,
                 });

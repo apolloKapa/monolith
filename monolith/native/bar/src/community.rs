@@ -305,6 +305,22 @@ fn export_is_visual_only() {
     assert!(validate(&out).is_ok());
 }
 
+/// a widget of your own can run commands: a shared theme never carries one, going out or coming in
+#[test]
+fn a_widget_of_your_own_stays_home() {
+    let own = json!({"id":"y","type":"custom","face":"empty","x":0.2,"y":0.2,"w":300,"h":200,"dh":1440,"opts":{"pieces":[{"t":"button","press":"cmd","cmd":"private"}]}});
+    let clock = json!({"id":"x","type":"clock","face":"digital","x":0.1,"y":0.1,"w":300,"h":100,"dh":1440,"opts":{}});
+    let entry = json!({"files":{},"look":{},"screens":[{"name":"DP-1","w":2560,"h":1440}],"data":{"theme":{"radius":12},"widgets":{"items":[own.clone(), clock.clone()]},"lock":{"items":[own.clone()]}}});
+    let out = portable_settings(&entry).unwrap();
+    assert!(!out.to_string().contains("private") && !out.to_string().contains("custom"), "{out}");
+    assert_eq!(out["widgets.items"].as_array().unwrap().len(), 1);
+    // (one written by hand, coming in)
+    let rows = vec![own, clock];
+    let c = rules::catalogue();
+    assert_eq!(kept(&c["widgets.items"]["items"], &rows, true).len(), 1);
+    assert!(kept(&c["lock.items"]["items"], &rows[..1], true).is_empty());
+}
+
 // (its settings, a wallpaper, the words and pictures of its widgets)
 const PROFILE_LIMIT: u64 = 4 * 1024 * 1024;
 
@@ -731,7 +747,7 @@ fn theme_round_trip_in_temporary_home() {
         assert_eq!(desktop.len(), 3);
         assert_eq!(desktop[1].kind, "visualizer");
         assert_eq!(desktop[2].kind, "date");
-        assert_eq!(crate::widgets::load_lock().0[0].kind, "clock");
+        assert_eq!(crate::widgets::load_lock(None).0[0].kind, "clock");
         assert_eq!(actual["lock"]["items"][0]["opts"]["font"], "Inter");
         assert_eq!(actual["bar"]["modules"]["right"][0], "power#2");
         let bytes = std::fs::read(actual["wallpaper"]["path"].as_str().unwrap()).unwrap();

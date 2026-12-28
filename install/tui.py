@@ -23,6 +23,7 @@ import os
 import random
 import select
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -477,6 +478,34 @@ class App:
         self.pk = None
         # password
         self.au = None
+        # (the password, once sudo took it, kept for as long as the install runs and nowhere but
+        # here: a sudo of the install that asks again gets it (ask_*), so nothing asks under the
+        # panel. Where each call of sudo has its own memory of the password, or none at all,
+        # every step asked again, its prompt somewhere on the panel and the keys shared with it)
+        self.secret = None
+        self.ask = None          # the socket sudo's askpass program asks at
+        self.pending = []        # (asker, its sudo) waiting for the password page, or for a trial
+        self.asked = {}          # how often each sudo asked (twice: it turned the password down)
+        self.trial = None        # (sudo, when): a typed password handed over, not yet known good
+        self.ask_bad = 0
+        self.no_more = False     # the page was left: later askers get nothing
+        self.back = "progress"   # the page to go back to
+        self.keys_were = True    # whether the keys were read there
+        if getattr(args, "ask", "") and sys.platform.startswith("linux"):
+            try:
+                if os.path.exists(args.ask):
+                    os.unlink(args.ask)
+                k = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                old = os.umask(0o177)
+                try:
+                    k.bind(args.ask)
+                finally:
+                    os.umask(old)
+                k.listen(8)
+                k.setblocking(False)
+                self.ask = k
+            except OSError as e:
+                sys.stderr.write("ask: %s\n" % e)
         # progress
         self.pg = None
         self.toast = ("", 0.0)
@@ -521,6 +550,158 @@ class App:
             except Exception as e:   # (a request it can't make sense of must not take the screen down)
                 sys.stderr.write("request: %r\n" % (e,))
                 self.reply("error")
+            # (the password asked for halfway stays up over whatever page the install went on to)
+            if self.au is not None and self.au.get("over") and self.mode != "auth":
+                self.back = self.mode
+                self.mode = "auth"
+
+    # ---- sudo asking again -------------------------------------------------------------------
+    def ask_who(self, conn):
+        """The sudo that is asking, or None: the asker must be this user's, started by a sudo
+        (root's, by its name and its rights) that the install itself started. Anything else
+        that finds the socket gets nothing"""
+        try:
+            pid, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+            if uid != os.getuid():
+                return None
+
+            def parent(q):
+                with open("/proc/%d/stat" % q) as fh:
+                    return int(fh.read().rsplit(")", 1)[1].split()[1])
+            sudo = parent(pid)
+            name, euid = "", -1
+            with open("/proc/%d/status" % sudo) as fh:
+                for ln in fh:
+                    if ln.startswith("Name:"):
+                        name = ln.split(None, 1)[1].strip()
+                    elif ln.startswith("Uid:"):
+                        euid = int(ln.split()[2])
+            if name not in ("sudo", "sudo-rs") or euid != 0:
+                return None
+            q, top = sudo, self.args.ppid
+            for _ in range(64):
+                q = parent(q)
+                if q == top:
+                    return sudo
+                if q <= 1:
+                    break
+        except (OSError, ValueError, IndexError, struct.error):
+            pass
+        return None
+
+    def ask_give(self, conn, what):
+        try:
+            conn.setblocking(True)
+            conn.settimeout(1.0)
+            if what:
+                conn.sendall(what.encode("utf-8") + b"\n")
+        except OSError:
+            pass
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+    def ask_accept(self):
+        """A sudo of the install wants the password. The one sudo took on the first page is given
+        at once. One typed on the page put up halfway can't be tried with a sudo of our own (sudo
+        lets one of them ask at a time on a terminal: ours waited for the one waiting for us), so
+        the asker itself tries it: asking again means it was turned down. Until that's known
+        nobody else is given it, as every wrong try counts towards locking the account"""
+        while True:
+            try:
+                conn, _ = self.ask.accept()
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError:
+                return
+            sudo = self.ask_who(conn)
+            if sudo is None or self.no_more:
+                self.ask_give(conn, "")
+                continue
+            n = self.asked.get(sudo, 0) + 1
+            self.asked[sudo] = n
+            if len(self.asked) > 4096:
+                self.asked = {sudo: n}
+            if self.secret is not None and self.trial is None and n == 1:
+                self.ask_give(conn, self.secret)
+                continue
+            if self.secret is not None and self.trial is not None and self.trial[0] != sudo:
+                # (another one while the trial runs: it waits for how that ends)
+                self.pending.append((conn, sudo))
+                continue
+            refused = self.secret is not None
+            if refused:
+                self.secret = None
+                self.trial = None
+                self.ask_bad += 1
+                self.pending.insert(0, (conn, sudo))
+            else:
+                self.pending.append((conn, sudo))
+            self.ask_page(refused)
+
+    def ask_page(self, refused):
+        if self.au is None:
+            self.back = self.mode if self.mode != "auth" else self.back
+            # (while it installs the keys aren't read: they are for this page)
+            self.keys_were = self.term.raw
+            self.term.keys(True)
+            self.flush_keys()
+            self.au = {"title": "Your password", "text": "sudo asks for your password again to go on installing. It goes to sudo and nowhere else.", "pw": [], "msg": "", "bad": 0, "check": None, "t": self.now, "shake": 0.0, "since": 0.0, "said": "", "over": True}
+            self.mode = "auth"
+        if refused:
+            self.au["bad"] = self.ask_bad
+            self.au["shake"] = self.now
+            self.au["msg"] = "That password wasn't accepted. Try again."
+            if self.ask_bad >= 2:
+                self.au["msg"] = "That password wasn't accepted. Careful: after a few wrong tries the system can lock the account for some minutes."
+
+    def ask_close(self):
+        self.au = None
+        self.mode = self.back
+        if not self.keys_were:
+            self.term.keys(False)
+
+    def ask_typed(self, pw):
+        """the password typed on the page put up halfway: to the first asker, as a trial"""
+        self.secret = pw
+        if self.pending:
+            conn, sudo = self.pending.pop(0)
+            self.ask_give(conn, pw)
+            self.trial = (sudo, self.now)
+        self.ask_close()
+
+    def ask_tick(self):
+        """the trial went well: its sudo didn't ask again (a refusal comes after the system's
+        pause for wrong passwords, two or three seconds), or is done already. The others waiting get
+        the password now"""
+        if self.trial is None:
+            return
+        sudo, t = self.trial
+        alive = os.path.exists("/proc/%d" % sudo)
+        if self.now - t < 6.0 and alive:
+            return
+        self.trial = None
+        if not alive and self.asked.get(sudo, 0) >= 3:
+            # (its last try, and it's gone without a word: not known. Typed again when asked for)
+            self.secret = None
+            if self.pending:
+                self.ask_page(False)
+            return
+        self.ask_bad = 0
+        for conn, _ in self.pending:
+            self.ask_give(conn, self.secret or "")
+        self.pending = []
+
+    def ask_left(self):
+        """the page left: the steps that asked go without, and say so; nothing asks again"""
+        self.no_more = True
+        self.secret = None
+        self.trial = None
+        for conn, _ in self.pending:
+            self.ask_give(conn, "")
+        self.pending = []
+        self.ask_close()
 
     def request(self, f):
         cmd = f[0]
@@ -1047,10 +1228,19 @@ class App:
         au = self.au
         if au is None or au["check"] is not None:
             return
-        if k == "enter":
+        if k == "enter" and au.get("over"):
+            if au["pw"]:
+                pw = "".join(au["pw"])
+                au["pw"] = []
+                self.ask_typed(pw)
+        elif k == "enter":
             if not au["pw"]:
                 return
             self.check_password()
+        elif k in ("esc", "ctrl-c") and au.get("over"):
+            # (left: the step that asked goes without, and says so; nothing asks again)
+            au["pw"] = []
+            self.ask_left()
         elif k == "esc":
             au["pw"] = []
             self.au = None
@@ -1075,6 +1265,7 @@ class App:
         au = self.au
         pw = "".join(au["pw"])
         au["pw"] = []
+        au["tried"] = pw
         au["since"] = self.now
         if self.demo:
             # (the preview: nothing is asked of the system; "demo" is the right one)
@@ -1136,7 +1327,10 @@ class App:
                 self.reply("plain")
                 return
         au["check"] = None
+        tried = au.pop("tried", None)
         if ok:
+            # (kept only where a sudo of the install can ask for it again)
+            self.secret = tried if self.ask is not None else None
             self.au = None
             self.mode = "busy"
             self.busy_text = "Starting"
@@ -2075,6 +2269,8 @@ class App:
                 fds = [self.req]
                 if self.term.raw:
                     fds.append(self.term.fd)
+                if self.ask is not None:
+                    fds.append(self.ask)
                 try:
                     r, _, _ = select.select(fds, [], [], max(0.0, min(0.25, nxt - self.now)))
                 except InterruptedError:
@@ -2082,6 +2278,9 @@ class App:
                 self.now = time.monotonic()
                 if self.req in r:
                     self.read_requests()
+                if self.ask is not None and self.ask in r:
+                    self.ask_accept()
+                self.ask_tick()
                 if self.term.fd in r:
                     self.read_keys()
                 elif self.keybuf == b"\x1b":
@@ -2097,6 +2296,15 @@ class App:
                     self.draw()
                     nxt = self.now + (1 / 30 if self.animating() else 1 / 10 if self.anim and self.term.true else 1 / 4)
         finally:
+            self.secret = None
+            for conn, _ in self.pending:
+                self.ask_give(conn, "")
+            if self.ask is not None:
+                try:
+                    self.ask.close()
+                    os.unlink(self.args.ask)
+                except OSError:
+                    pass
             self.term.leave()
 
 
@@ -2128,6 +2336,7 @@ def main():
     ap.add_argument("--i18n", default="")
     ap.add_argument("--shell-i18n", default="")
     ap.add_argument("--ppid", type=int, default=0)
+    ap.add_argument("--ask", default="", help="a socket sudo's askpass program asks for the password at")
     args = ap.parse_args()
     try:
         app = App(args)

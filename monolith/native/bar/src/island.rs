@@ -207,6 +207,8 @@ impl Spec {
 pub struct Data {
     pub cpu: u32, pub mem: u32, pub gpu: u32, pub temp: f32,
     pub notes: usize, pub dnd: bool, pub net: String, pub volume: Option<(f32, bool)>,
+    /// the microphone's level and whether it's muted (its own module, #100)
+    pub mic: Option<(f32, bool)>,
     pub game: bool, pub night: bool, pub awake: bool, pub osk: bool,
     pub hms: (u32, u32, u32), pub date: (String, String),
     pub weather: Option<Weather>,
@@ -458,7 +460,7 @@ thread_local! {
     /// each bar's workspace switch on its way (Bar → Workspaces → Switching animation): the lit
     /// mark's start and end (x, w, logical), when it started, how long it takes
     static WS_PART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static WS_MOVE: std::cell::RefCell<std::collections::HashMap<usize, ((f32, f32), (f32, f32), std::time::Instant, f32, u64)>> = std::cell::RefCell::new(Default::default());
+    static WS_MOVE: std::cell::RefCell<std::collections::HashMap<usize, ((f32, f32), (f32, f32), std::time::Instant, f32, u64, (f32, f32), u64)>> = std::cell::RefCell::new(Default::default());
 }
 
 impl Data {
@@ -466,7 +468,7 @@ impl Data {
     /// three with windows), a song, a battery at 72 %…
     pub fn sample() -> Data {
         let (hms, d1, d2) = crate::stats::clock_parts();
-        Data { cpu: 12, mem: 48, gpu: 30, temp: 52.0, notes: 2, dnd: false, net: "wifi".into(), volume: Some((0.6, false)), game: false, night: false, awake: false, osk: false, hms, date: (d1, d2),
+        Data { cpu: 12, mem: 48, gpu: 30, temp: 52.0, notes: 2, dnd: false, net: "wifi".into(), volume: Some((0.6, false)), mic: Some((0.8, false)), game: false, night: false, awake: false, osk: false, hms, date: (d1, d2),
             weather: Some(Weather { temp: 18.0, code: 2, day: true, feels: 16.0, city: String::new(), hours: Vec::new(), rain: Vec::new(), days: Vec::new() }),
             ws: (1..=4u64).map(|i| crate::niri::Workspace { id: 1_000_000 + i, idx: i, output: None, active: i == 2, focused: i == 2, has_windows: i <= 3 }).collect(),
             title: "Notes — Text editor".into(), media: "Song title".into(), layout: "English (US)".into(), battery: Some((0.72, false)), apps: Vec::new(), tray: 0, vram: 24, gtemp: 55.0,
@@ -531,6 +533,21 @@ fn ws_look(st: &str, active: bool, busy: bool, accent: Color, mid: Color, text: 
         // (four-pointed stars: the one you're on big, in the text's colour, white on a dark bar)
         "stars" => { let z = if active { 19.0 } else if busy { 12.0 } else { 10.0 }; l(z, z, 0.0, if active { text } else if busy { mid } else { alpha(text, 0.28) }, 0.0, false) }
         _ => l(if active { 26.0 } else { 9.0 }, 9.0, 1.0, if active { accent } else if busy { mid } else { faint }, 0.0, false),
+    }
+}
+
+/// how the lit workspace's mark goes from one to another
+const WS_GLIDE: [f32; 4] = [0.3, 0.05, 0.2, 1.0];
+/// how far on its way the number it left is gone from it, and the new one begins
+const WS_SWAP: f32 = 0.25;
+/// a step of its way drawn, `k` of the way there: one that took long is told in the log (a choppy
+/// switch can be read back from it)
+fn ws_step(bar: usize, k: f32) {
+    thread_local! { static LAST: std::cell::Cell<Option<(usize, f32, std::time::Instant)>> = const { std::cell::Cell::new(None) }; }
+    let now = std::time::Instant::now();
+    if let Some((b, was, t)) = LAST.with(|l| l.replace(Some((bar, k, now)))) {
+        let ms = now.duration_since(t).as_secs_f64() * 1000.0;
+        if b == bar && was < k && (40.0..400.0).contains(&ms) { crate::prof::slow("a step of the workspace mark", ms); }
     }
 }
 
@@ -786,7 +803,7 @@ pub fn ws_label(kind: &str, n: u32) -> String {
 
 /// a mark drawn: `l` long and `t` thick about (cx, cy), in the look it has between empty and busy
 #[allow(clippy::too_many_arguments)]
-fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool, cx: f32, cy: f32, w: f32, h: f32, sc: f32, s: f32, cols: (Color, Color, Color, Color, Color), small: f32, swing: f32) {
+fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool, cx: f32, cy: f32, w: f32, h: f32, sc: f32, s: f32, cols: (Color, Color, Color, Color, Color), small: f32, swing: f32, clear: f32) {
     let (accent, dim, text, high, on_accent) = cols;
     let (la, lb) = (ws_look(st, lit, false, accent, dim, text, high), ws_look(st, lit, true, accent, dim, text, high));
     let fill = alpha(blend(la.fill, lb.fill, m.kb), m.there);
@@ -816,14 +833,18 @@ fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool,
         if fill.alpha() > 0.003 { Painter::outlined(pm, x, y, w, h, r, fill, edge, line); }
         else { Painter::edge_only(pm, x, y, w, h, r, edge, line); }
     } else if fill.alpha() > 0.003 { Painter::pill(pm, x, y, w, h, r, fill); }
-    if lb.num && m.there > 0.3 {
+    if lb.num && clear > 0.02 { let ink = if lit { on_accent } else { blend(p.colors.faint, text, m.kb) }; ws_num(p, pm, m, cx, cy, sc, small, alpha(ink, clear)); }
+}
+/// a workspace's number (or letter, or numeral) on its mark
+#[allow(clippy::too_many_arguments)]
+fn ws_num(p: &mut Painter, pm: &mut PixmapMut, m: &WsMark, cx: f32, cy: f32, sc: f32, small: f32, ink: Color) {
+    if m.there > 0.3 {
         let (kind, font) = WS_LABEL.with(|l| l.borrow().clone());
         let t = ws_label(&kind, m.idx as u32);
         let k = if font.is_empty() { 5 } else { p.font_k(&font, 5) };
         // (a longer label, like VIII, smaller so it still fits its mark)
         let size = small * sc.clamp(0.6, 1.3) * if t.chars().count() > 2 { 0.8 } else { 1.0 };
         let tw = p.width_k(&t, size, k);
-        let ink = if lit { on_accent } else { blend(p.colors.faint, text, m.kb) };
         p.text_k(pm, &t, cx - tw / 2.0, cy, size, alpha(ink, m.there), k);
     }
 }
@@ -1052,6 +1073,30 @@ pub fn ear_oval_px(pm: &mut PixmapMut, x: f32, y0: f32, ew: f32, eh: f32, right:
 
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
+/// a level as a ring about (cx, cy): its track all the way round, `frac` of it from the top,
+/// clockwise, round at its ends (the sound's and the microphone's ring, #100)
+#[allow(clippy::too_many_arguments)]
+fn level_ring(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, w: f32, frac: f32, col: Color, track: Color) {
+    use tiny_skia::{Paint, PathBuilder, Stroke, Transform};
+    use std::f32::consts::PI;
+    let mut stroke = |a0: f32, a1: f32, col: Color| {
+        let mut pb = PathBuilder::new();
+        let n = ((a1 - a0).abs() / 0.05).ceil().max(2.0) as usize;
+        for i in 0..=n {
+            let a = a0 + (a1 - a0) * i as f32 / n as f32;
+            let (px, py) = (cx + r * a.cos(), cy + r * a.sin());
+            if i == 0 { pb.move_to(px, py); } else { pb.line_to(px, py); }
+        }
+        if let Some(path) = pb.finish() {
+            let mut paint = Paint::default(); paint.set_color(col); paint.anti_alias = true;
+            pm.stroke_path(&path, &paint, &Stroke { width: w, line_cap: tiny_skia::LineCap::Round, ..Default::default() }, Transform::identity(), None);
+        }
+    };
+    stroke(0.0, 2.0 * PI, track);
+    let f = frac.clamp(0.0, 1.0);
+    if f > 0.002 { stroke(-PI / 2.0, -PI / 2.0 + 2.0 * PI * f, col); }
+}
+
 /// one module at x (its left end), drawn when `pm` is given; its width. `hits` gets its range
 #[allow(clippy::too_many_arguments)]
 fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, mid: f32, s: f32, mh: f32, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], levels: &[f32], hits: &mut Vec<(f32, f32, Hit)>) -> f32 {
@@ -1197,18 +1242,28 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             hits.push((x / s, (x + w) / s, Hit::Notes));
             w
         }
-        "sound" => {
-            let (v, muted) = d.volume.unwrap_or((0.0, true));
-            let ic = if muted || v == 0.0 { "volume_off" } else if v < 0.4 { "volume_down" } else { "volume_up" };
-            // (its number: shown unless switched off, with a % after it when asked)
-            let (shown, sign) = (spec.opt("soundPercent").as_bool() != Some(false), if spec.on("sound.sign", false) { "%" } else { "" });
+        "sound" | "mic" => {
+            let is_mic = name == "mic";
+            let (v, muted) = if is_mic { d.mic } else { d.volume }.unwrap_or((0.0, true));
+            let ic = if is_mic { if muted { "mic_off" } else { "mic" } } else if muted || v == 0.0 { "volume_off" } else if v < 0.4 { "volume_down" } else { "volume_up" };
+            // (its number: shown unless switched off, with a % after it when asked. Its ring
+            // (#100): the level round the icon, in the accent; the microphone's is on from the start)
+            let (shown, sign, ring) = if is_mic { (spec.on("mic.number", false), if spec.on("mic.sign", false) { "%" } else { "" }, spec.on("mic.ring", true)) }
+                else { (spec.opt("soundPercent").as_bool() != Some(false), if spec.on("sound.sign", false) { "%" } else { "" }, spec.on("sound.ring", false)) };
             let t = format!("{}{sign}", (v * 100.0).round());
+            // (the ring as big as the module's height lets it be, 24 at most; the icon smaller, inside it)
+            let rd = if ring { (mh - 4.0 * s).min(24.0 * s).max(16.0 * s) } else { 18.0 * s };
             if let Some(pm) = pm.as_deref_mut() {
-                p.text_k(pm, &icon(ic).to_string(), x + 7.0 * s, mid, 18.0 * s, if muted { dim } else { text }, 6);
-                if shown { p.text(pm, &t, x + 31.0 * s, mid, small, text, false); }
+                if ring {
+                    let cx = x + 7.0 * s + rd / 2.0;
+                    level_ring(pm, cx, mid, rd / 2.0 - 1.25 * s, 2.0 * s, if muted { 0.0 } else { v }, accent, alpha(text, 0.2));
+                    let px = (rd * 0.58).round();
+                    p.text_k(pm, &icon(ic).to_string(), cx - px / 2.0, mid, px, if muted { dim } else { text }, 6);
+                } else { p.text_k(pm, &icon(ic).to_string(), x + 7.0 * s, mid, 18.0 * s, if muted { dim } else { text }, 6); }
+                if shown { p.text(pm, &t, x + 7.0 * s + rd + 6.0 * s, mid, small, text, false); }
             }
-            let w = 7.0 * s + 18.0 * s + if shown { 6.0 * s + p.width(&format!("100{sign}"), small).max(p.width(&t, small)).ceil() } else { 0.0 } + 7.0 * s;
-            hits.push((x / s, (x + w) / s, Hit::Sound));
+            let w = 7.0 * s + rd + if shown { 6.0 * s + p.width(&format!("100{sign}"), small).max(p.width(&t, small)).ceil() } else { 0.0 } + 7.0 * s;
+            hits.push((x / s, (x + w) / s, if is_mic { Hit::Mic } else { Hit::Sound }));
             w
         }
         "tray" => {
@@ -1297,19 +1352,43 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             let moving = (anim != "none" && st != "stockings" && crate::draw::animations_on()).then(|| lit_at).flatten().and_then(|(lx, lw, id)| WS_MOVE.with(|w| {
                 let lx = lx - x;
                 let mut w = w.borrow_mut();
-                let e = w.entry(d.bar_id).or_insert(((lx, lw), (lx, lw), std::time::Instant::now() - std::time::Duration::from_secs(5), 0.0, id));
+                let e = w.entry(d.bar_id).or_insert(((lx, lw), (lx, lw), std::time::Instant::now() - std::time::Duration::from_secs(5), 0.0, id, (lx, lw), id));
                 if e.4 != id {
-                    // (another one lit: from where the mark is now (part way, if it was still going) to there)
-                    let k = (e.2.elapsed().as_secs_f32() * 1000.0 / e.3.max(1.0)).min(1.0);
-                    let from = (e.0 .0 + (e.1 .0 - e.0 .0) * k, e.0 .1 + (e.1 .1 - e.0 .1) * k);
-                    let ms = crate::draw::ms(match anim.as_str() { "bouncy" => 520.0, "hop" => 360.0, "fade" => 260.0, "grow" => 300.0, _ => 320.0 }) * 1000.0;
-                    *e = (from, (lx, lw), std::time::Instant::now(), ms, id);
+                    // (another one lit: from where the mark is now to there. Part way, that's where it was
+                    // last drawn: it was reckoned as if it went evenly, and jumped when you went on quickly)
+                    let from = if e.2.elapsed().as_secs_f32() * 1000.0 < e.3 { e.5 } else { e.1 };
+                    // (whose number it still carries: the one before's, till that has faded)
+                    let had = if e.2.elapsed().as_secs_f32() * 1000.0 < e.3 * WS_SWAP { e.6 } else { e.4 };
+                    let ms = crate::draw::ms(match anim.as_str() { "bouncy" => 520.0, "hop" => 360.0, "fade" => 260.0, "grow" => 300.0, _ => 360.0 }) * 1000.0;
+                    *e = (from, (lx, lw), std::time::Instant::now(), ms, id, from, had);
                 }
                 // (the same one lit but the marks moved, a workspace added or gone: its place kept up)
                 else if (e.1 .0 - lx).abs() > 0.5 || (e.1 .1 - lw).abs() > 0.5 { e.1 = (lx, lw); }
                 let k = (e.2.elapsed().as_secs_f32() * 1000.0 / e.3.max(1.0)).min(1.0);
-                (k < 1.0).then_some((e.0, e.1, k))
+                (k < 1.0).then_some((e.0, e.1, k, e.6))
             }));
+            // (one that goes over to its new place: where it is now: its left side, its width, how
+            // tall, how far up)
+            let gliding: Option<(f32, f32, f32, f32)> = moving.filter(|_| st != "stars" && matches!(anim.as_str(), "worm" | "slide" | "bouncy" | "hop")).map(|((fx, fw), (tx, tw), k, _)| {
+                let lh = ws_look(&st, true, true, accent, dim, text, high).across * s;
+                let e = crate::draw::curve(WS_GLIDE, k);
+                let bounce = { let c = 1.70158 * 1.3; 1.0 + (c + 1.0) * (k - 1.0).powi(3) + c * (k - 1.0).powi(2) };
+                let t = if anim == "bouncy" { bounce } else { e };
+                let (l, rest) = (x + fx + (tx - fx) * t, fw + (tw - fw) * t);
+                let arc = (e * std::f32::consts::PI).sin();
+                match anim.as_str() {
+                    // (a worm: longer on its way, by half a mark at most. It reached all the way
+                    // from the old place to the new: a slab over four workspaces, their numbers in it)
+                    "worm" => {
+                        let more = ((tx - fx).abs() * 0.3).min(lh.max(rest) * 0.55) * arc;
+                        // (a mark taller than it's wide, Lines: thinner the further it's stretched)
+                        let thin = lh.min(fw.min(tw).max(lh * 0.3));
+                        (l - more / 2.0, rest + more, (lh - more * if rest < lh * 0.6 { 1.0 } else { 0.12 }).clamp(thin, lh), 0.0)
+                    }
+                    "hop" => (l, rest, lh, (k * std::f32::consts::PI).sin() * lh * 0.55),
+                    _ => (l, rest, lh, 0.0),
+                }
+            });
             let cols = (accent, dim, text, high, on_accent);
             if let (true, Some(pm)) = (lines, pm.as_deref_mut()) {
                 // (in the middle of each gap, as much there as the mark after it)
@@ -1325,61 +1404,72 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                 let over = !m.gone && d.hover.is_some_and(|hx| hx * s >= at - 4.0 * s && hx * s <= at + lw + 4.0 * s);
                 let sc = ws_scale(d, &anim, m, over);
                 // (the lit one drawn by the switch's animation while it's on its way, below)
-                if let Some(pm) = pm.as_deref_mut() { ws_draw(p, pm, &st, m, m.active && moving.is_none(), at + lw / 2.0, mid, lw, m.across * s, sc, s, cols, small, ws_swing(d, &anim, m.id)); }
+                if let Some(pm) = pm.as_deref_mut() { 
+                    // (the numbers beside the mark going over them fade as it comes, and are never cut in half by it)
+                    let clear = gliding.map_or(1.0, |(l, w, _, _)| { let c = at + lw / 2.0; (((l - c).max(c - l - w) - 5.0 * s) / (7.0 * s)).clamp(0.0, 1.0) });
+                    ws_draw(p, pm, &st, m, m.active && moving.is_none(), at + lw / 2.0, mid, lw, m.across * s, sc, s, cols, small, ws_swing(d, &anim, m.id), clear);
+                }
                 if !m.gone { hits.push(((at - 4.0 * s) / s, (at + lw + 4.0 * s) / s, Hit::Workspace(m.id))); }
             }
             // the switch on its way: the lit mark from the one before to this one, as picked
-            if let (Some(((fx, fw), (tx, tw), k)), Some(pm)) = (moving, pm.as_deref_mut()) {
+            if let (Some(((fx, fw), (tx, tw), k, had)), Some(pm)) = (moving, pm.as_deref_mut()) {
                 WS_PART.with(|c| c.set(true));
+                ws_step(d.bar_id, k);
                 let (fx, tx) = (fx + x, tx + x);
                 let lit = ws_look(&st, true, true, accent, dim, text, high);
                 let lh = lit.across * s;
-                let ease = |t: f32| 1.0 - (1.0 - t).powi(3);
+                // (off gently and in gently: at full speed from its first picture it seemed to jump)
+                let ease = |t: f32| crate::draw::curve(WS_GLIDE, t);
                 let e = ease(k);
                 let r = |w: f32| ws_r(w, lh, lit.round, s);
+                // (where the lit mark is drawn, how much of it is there, and the numbers under it)
+                let mut on: Vec<([f32; 4], f32)> = Vec::new();
+                let mut shown = (fx + (tx - fx) * e, fw + (tw - fw) * e);
                 if st == "stars" { star_moving(pm, &anim, (fx, fw), (tx, tw), mid, lh, k, lit.fill); }
+                else if let Some((l, w, th, up)) = gliding {
+                    Painter::pill(pm, l, mid - th / 2.0 - up, w, th, r(w).min(th / 2.0), lit.fill);
+                    shown = (l, w);
+                    // (one number in its middle, whole: the one it left, then the one it's going to)
+                    if lit.num {
+                        let out = 1.0 - (k / WS_SWAP).min(1.0);
+                        let come = ((k - WS_SWAP) / WS_SWAP).clamp(0.0, 1.0);
+                        for (m, a) in marks.iter().filter_map(|m| if m.active && !m.gone { Some((m, come)) } else if m.id == had { Some((m, out)) } else { None }) {
+                            if a > 0.02 { ws_num(p, pm, m, l + w / 2.0, mid - up, ws_scale(d, &anim, m, false), small, alpha(on_accent, a)); }
+                        }
+                    }
+                }
                 else { match anim.as_str() {
-                    // a worm: its front goes first, its back follows
-                    "worm" => {
-                        let (a, b) = (ease((k * 1.6).min(1.0)), ease(((k - 0.25) / 0.75).clamp(0.0, 1.0)));
-                        let (fl, fr_) = (fx, fx + fw);
-                        let (tl, tr) = (tx, tx + tw);
-                        let right = tx > fx;
-                        let (l, rr) = if right { (fl + (tl - fl) * b, fr_ + (tr - fr_) * a) } else { (fl + (tl - fl) * a, fr_ + (tr - fr_) * b) };
-                        // (a mark taller than it's wide, Lines: thinner the further it's stretched,
-                        // down to a third of its height, and tall again as it gathers at the new
-                        // place. At its full height all the way it was a ball over three workspaces)
-                        let len = (rr - l).max(1.0);
-                        let rest = fw + (tw - fw) * e;
-                        let thin = lh.min(fw.min(tw).max(lh * 0.3));
-                        let th = (lh - (len - rest).max(0.0) * 1.5).clamp(thin, lh);
-                        Painter::pill(pm, l, mid - th / 2.0, len, th, r(len).min(th / 2.0), lit.fill);
-                    }
-                    // sliding over, or past it and back (bouncy)
-                    "slide" | "bouncy" => {
-                        let t = if anim == "bouncy" { let c = 1.70158 * 1.3; 1.0 + (c + 1.0) * (k - 1.0).powi(3) + c * (k - 1.0).powi(2) } else { e };
-                        let (cxx, ww) = (fx + (tx - fx) * t, fw + (tw - fw) * t);
-                        Painter::pill(pm, cxx, mid - lh / 2.0, ww, lh, r(ww), lit.fill);
-                    }
-                    // a hop: up out of the old place and down into the new one
-                    "hop" => {
-                        let (cxx, ww) = (fx + (tx - fx) * e, fw + (tw - fw) * e);
-                        let lift = (k * std::f32::consts::PI).sin() * lh * 0.55;
-                        Painter::pill(pm, cxx, mid - lh / 2.0 - lift, ww, lh, r(ww), lit.fill);
-                    }
                     // the old one fading out as the new one fades in
                     "fade" => {
                         let mut a = lit.fill; a.set_alpha(a.alpha() * (1.0 - e));
                         let mut b = lit.fill; b.set_alpha(b.alpha() * e);
                         Painter::pill(pm, fx, mid - lh / 2.0, fw, lh, r(fw), a);
                         Painter::pill(pm, tx, mid - lh / 2.0, tw, lh, r(tw), b);
+                        on.push(([fx, mid - lh / 2.0, fw, lh], 1.0 - e));
+                        on.push(([tx, mid - lh / 2.0, tw, lh], e));
                     }
                     // the new one growing from its middle
                     _ => {
                         let (ww, hh) = (tw * e, lh * (0.4 + 0.6 * e));
                         Painter::pill(pm, tx + (tw - ww) / 2.0, mid - hh / 2.0, ww.max(1.0), hh, r(ww).min(hh / 2.0), lit.fill);
+                        on.push(([tx + (tw - ww) / 2.0, mid - hh / 2.0, ww.max(1.0), hh], 1.0));
                     }
                 } }
+                // (one that fades or grows where it is: the numbers under it in its own ink, as far as it covers them)
+                if lit.num {
+                    for ([bx, by, bw, bh], a) in on {
+                        let (x0, y0) = (bx.floor(), by.floor());
+                        let Some(mut part) = tiny_skia::Pixmap::new((bx + bw - x0).round().max(1.0) as u32, (by + bh - y0).round().max(1.0) as u32) else { continue };
+                        for (m, at) in marks.iter().zip(&slots) {
+                            let lw = m.along * s;
+                            if at + lw < bx || *at > bx + bw { continue; }
+                            let over = !m.gone && d.hover.is_some_and(|hx| hx * s >= at - 4.0 * s && hx * s <= at + lw + 4.0 * s);
+                            ws_num(p, &mut part.as_mut(), m, at + lw / 2.0 - x0, mid - y0, ws_scale(d, &anim, m, over), small, alpha(on_accent, a));
+                        }
+                        crate::draw::blit_over(pm, &part, x0 as i32, y0 as i32, None);
+                    }
+                }
+                WS_MOVE.with(|w| if let Some(e) = w.borrow_mut().get_mut(&d.bar_id) { e.5 = (shown.0 - x, shown.1); });
             }
             cx + 7.0 * s - x
         }
@@ -2281,7 +2371,12 @@ pub fn paint_mini(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
 /// filled in or not, the text, and its colour (1 the accent, 2 dimmed). None: an icon alone, or nothing
 fn upright_number(name: &str, spec: &Spec, d: &Data) -> Option<(&'static str, bool, String, u8)> {
     match name {
-        "sound" if spec.opt("soundPercent").as_bool() != Some(false) => {
+        // (with its ring it's drawn as along a bar: the ring, and the number beside it)
+        "mic" if spec.on("mic.number", false) && !spec.on("mic.ring", true) => {
+            let (v, muted) = d.mic.unwrap_or((0.0, true));
+            Some((if muted { "mic_off" } else { "mic" }, true, format!("{}{}", (v * 100.0).round(), if spec.on("mic.sign", false) { "%" } else { "" }), if muted { 2 } else { 0 }))
+        }
+        "sound" if spec.opt("soundPercent").as_bool() != Some(false) && !spec.on("sound.ring", false) => {
             let (v, muted) = d.volume.unwrap_or((0.0, true));
             let ic = if muted || v == 0.0 { "volume_off" } else if v < 0.4 { "volume_down" } else { "volume_up" };
             Some((ic, true, format!("{}{}", (v * 100.0).round(), if spec.on("sound.sign", false) { "%" } else { "" }), if muted { 2 } else { 0 }))
@@ -2414,7 +2509,7 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
                 let cell = if numbered { lh * m.there } else { lh };
                 let over = !m.gone && d.hover.is_some_and(|hy| hy * s >= cy - gap / 2.0 && hy * s <= cy + cell + gap / 2.0);
                 let sc = ws_scale(d, &anim, m, over);
-                if let Some(pm) = pm.as_deref_mut() { ws_draw(p, pm, &st, m, m.active, cx, cy + cell / 2.0, lw, lh, sc, s, cols, small, ws_swing(d, &anim, m.id)); }
+                if let Some(pm) = pm.as_deref_mut() { ws_draw(p, pm, &st, m, m.active, cx, cy + cell / 2.0, lw, lh, sc, s, cols, small, ws_swing(d, &anim, m.id), 1.0); }
                 if !m.gone { hits.push(((cy - gap / 2.0) / s, (cy + cell + gap / 2.0) / s, Hit::Workspace(m.id))); }
                 last = Some(cy + cell);
                 cy += cell + gap * m.there;
@@ -2511,7 +2606,7 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
         }
         // (an icon and a number: the number under it. As along a bar they were squeezed into the
         // width, too small to read)
-        "sound" | "notifications" | "bluetooth" | "keyboard" if upright_number(name, spec, d).is_some() => {
+        "sound" | "mic" | "notifications" | "bluetooth" | "keyboard" if upright_number(name, spec, d).is_some() => {
             let Some((ic, lit, t, tint)) = upright_number(name, spec, d) else { return 0.0 };
             let ink = match tint { 1 => accent, 2 => dim, _ => text };
             let tpx = 10.5 * s;
@@ -2522,7 +2617,7 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
             if !ic.is_empty() { centred(p, pm.as_deref_mut(), &icon(ic).to_string(), cy + 9.0 * s, 18.0 * s, ink, if lit { 6 } else { 1 }); cy += 20.0 * s; }
             centred(p, pm.as_deref_mut(), &t, cy + 5.5 * s, tpx, if tint == 2 { dim } else { text }, 3);
             cy += 11.0 * s + 6.0 * s;
-            hits.push((y / s, cy / s, match name { "sound" => Hit::Sound, "notifications" => Hit::Notes, "bluetooth" => Hit::Bt, _ => Hit::Keyboard }));
+            hits.push((y / s, cy / s, match name { "sound" => Hit::Sound, "mic" => Hit::Mic, "notifications" => Hit::Notes, "bluetooth" => Hit::Bt, _ => Hit::Keyboard }));
             cy - y
         }
         "battery" if d.battery.is_some() && spec.word("battery.look", "icon") != "text" && spec.on("battery.percent", true) && spec.word("battery.pctPlace", "beside") != "inside" => {
@@ -2970,6 +3065,40 @@ mod star_test {
         if let Ok(out) = std::env::var("STARS_PNG") { sheet.save_png(out).unwrap(); }
         assert!(off.iter().all(|o| o.1.abs() < 1.6), "the lit star's place, off by: {off:?}");
     }
+    /// on to another workspace while the mark is still on its way: it goes on from where it is
+    /// (it jumped), and the numbers it's over are there all the way (they were gone)
+    #[test]
+    fn the_mark_never_jumps_and_keeps_its_numbers() {
+        for (n, anim) in ["worm", "slide", "hop"].into_iter().enumerate() {
+            let spec = Spec::of(&serde_json::json!({"bar": {"style": "island", "workspaces": "numbers", "ws": {"anim": anim}}}));
+            let mut p = Painter::new();
+            p.colors.accent = Color::WHITE;
+            let data = |lit: u64| Data { ws: (1..=6u64).map(|i| crate::niri::Workspace { id: 170 + i, idx: i, output: None, active: i == lit, focused: i == lit, has_windows: false, ..Default::default() }).collect(), bar_id: 9100 + n, ..Data::sample() };
+            // (the mark's left and right side, and the dark pixels in it: its numbers)
+            let mut at = |lit: u64| {
+                let mut pm = Pixmap::new(400, 76).unwrap();
+                sample_of(&mut p, &mut pm.as_mut(), 38.0, 2.0, &spec, &data(lit));
+                let on: Vec<u32> = (0..400).filter(|x| (0..76).filter(|y| { let c = pm.pixel(*x, *y).unwrap(); c.alpha() > 200 && c.red() > 200 }).count() > 12).collect();
+                let (a, b) = (on.first().copied().unwrap_or(0), on.last().copied().unwrap_or(0));
+                let dark = (a..=b).map(|x| (30..46).filter(|y| { let c = pm.pixel(x, *y).unwrap(); c.alpha() > 200 && c.red() < 90 }).count()).sum::<usize>();
+                (a as f32, b as f32, dark)
+            };
+            let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+            at(1);
+            at(5);
+            wait(130);
+            let was = at(5);
+            let now = at(2);
+            assert!((was.0 - now.0).abs() < 14.0 && (was.1 - now.1).abs() < 14.0, "{anim}: from {was:?} to {now:?}");
+            wait(700);
+            let end = at(2);
+            assert!(end.2 > 4, "{anim}: its number: {end:?}");
+            at(3);
+            wait(330);
+            let near = at(3);
+            assert!(near.2 > 4, "{anim}: its number before it has quite come to rest: {near:?}");
+        }
+    }
     fn sample_of(p: &mut Painter, pm: &mut PixmapMut, mid: f32, s: f32, spec: &Spec, d: &Data) { module(p, Some(pm), "workspaces", 0.0, mid, s, (spec.height as f32 - 10.0) * s, spec, d, &[], &[], &mut Vec::new()); }
 }
 
@@ -2991,6 +3120,36 @@ mod side_tests {
         let mut px = tiny_skia::Pixmap::new(w, h).unwrap();
         let hits = paint_side(p, px.data_mut(), w, h, s as f32, spec, d, &[], &[]);
         (px, hits)
+    }
+    // (#100: the ring makes the sound's module wider by what the ring is wider than the icon, hits
+    // go where they did, and the microphone is a module of its own with its own hit)
+    #[test]
+    fn the_level_ring_and_the_microphone_module() {
+        let mut p = Painter::new();
+        let d = Data::sample();
+        let wide = |p: &mut Painter, b: serde_json::Value, name: &str| { let mut hits = Vec::new(); let w = module(p, None, name, 10.0, 20.0, 1.0, 30.0, &bar(b), &d, &[], &[], &mut hits); (w, hits) };
+        let (plain, h0) = wide(&mut p, json!({}), "sound");
+        let (ringed, h1) = wide(&mut p, json!({"sound": {"ring": true}}), "sound");
+        assert_eq!(ringed - plain, 6.0, "the ring is 24 across, the icon 18");
+        assert!(matches!(h0[0].2, Hit::Sound) && matches!(h1[0].2, Hit::Sound));
+        let (alone, _) = wide(&mut p, json!({"soundPercent": false, "sound": {"ring": true}}), "sound");
+        assert_eq!(alone, 7.0 + 24.0 + 7.0);
+        // (in a slim module the ring is smaller, never under 16)
+        let mut hits = Vec::new();
+        let slim = module(&mut p, None, "sound", 0.0, 9.0, 1.0, 18.0, &bar(json!({"soundPercent": false, "sound": {"ring": true}})), &d, &[], &[], &mut hits);
+        assert_eq!(slim, 7.0 + 16.0 + 7.0);
+        let (mic, hm) = wide(&mut p, json!({}), "mic");
+        assert_eq!(mic, 7.0 + 24.0 + 7.0, "its ring is on from the start, its number off");
+        assert!(matches!(hm[0].2, Hit::Mic));
+        let (mic_n, _) = wide(&mut p, json!({"mic": {"ring": false, "number": true}}), "mic");
+        assert!(mic_n > 7.0 + 18.0 + 7.0);
+        // (drawn: the ring's accent is there, three quarters round for the sample's 60 %… of the sound)
+        let mut pm = Pixmap::new(80, 40).unwrap();
+        let mut hits = Vec::new();
+        module(&mut p, Some(&mut pm.as_mut()), "sound", 10.0, 20.0, 1.0, 30.0, &bar(json!({"soundPercent": false, "sound": {"ring": true}})), &d, &[], &[], &mut hits);
+        // (the top of the ring: 12 o'clock, where the level starts)
+        let top = pm.pixel(10 + 7 + 12, 20 - 11).unwrap();
+        assert!(top.alpha() > 100, "nothing drawn where the ring starts");
     }
     // (the line took its room from one side only: everything stood off to it, the pills against it)
     #[test]

@@ -15,6 +15,10 @@ static START: Once = Once::new();
 
 /// whether `pactl subscribe` is running now: while it isn't (no pactl, no sound server yet), what
 /// would have waited for its word looks for itself every few seconds
+/// how often the sound server was reached: another number, another one (it may have started again)
+pub fn round() -> u32 { ROUND.load(Ordering::Relaxed) }
+static ROUND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub fn running() -> bool { RUNNING.load(Ordering::Relaxed) }
 
 /// every line `pactl subscribe` prints from now on ("Event 'change' on sink #56", …)
@@ -43,6 +47,9 @@ fn run() {
         if let Ok(mut child) = cmd.spawn() {
             if let Some(out) = child.stdout.take() {
                 RUNNING.store(true, Ordering::Relaxed);
+                ROUND.fetch_add(1, Ordering::Relaxed);
+                // (there again, or for the first time: whoever keeps something of a server looks anew)
+                LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|tx| tx.send("Event 'change' on server #0".into()).is_ok());
                 for line in BufReader::new(out).lines() {
                     let Ok(line) = line else { break };
                     LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|tx| tx.send(line.clone()).is_ok());

@@ -396,9 +396,9 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null; then
     if [ "$WIZ_ON" = true ] && ! sudo -n true 2>/dev/null; then
         wiz_password; _pw=$?
         if [ "$_pw" -eq 2 ] || [ "$_pw" -eq 3 ]; then wizard_stop; early_said "Nothing was changed."; exit 0; fi
-        sudo -n true 2>/dev/null || wizard_stop
+        sudo_quiet || wizard_stop
     fi
-    if ! sudo -n true 2>/dev/null; then
+    if ! sudo_quiet; then
         if declare -F pm_sudo_asks_root >/dev/null && pm_sudo_asks_root; then
             printf '\n%sMonolith needs root'"'"'s password once, to install its packages (openSUSE'"'"'s sudo asks for root'"'"'s; yours, if you'"'"'ve changed that).%s\n' "$BOLD" "$RESET"
         else
@@ -407,7 +407,7 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null; then
     fi
     # (asked only when it's needed: `sudo -v` wants the password of anyone who's also in a group that
     # gives one, with NOPASSWD of their own too, and it asked behind the installer's pages)
-    sudo -n true 2>/dev/null || sudo -v || { wizard_stop; die "Monolith needs sudo to install its packages."; }
+    sudo_quiet || sudo -v || { wizard_stop; die "Monolith needs sudo to install its packages."; }
     ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 60; done ) &
     SUDO_KEEPALIVE=$!
     trap 'cleanup_terminal; pm_cleanup; kill "$SUDO_KEEPALIVE" 2>/dev/null' EXIT
@@ -603,6 +603,8 @@ if [ "$OPT_SDDM" = true ]; then
     fi
 # (an update: the login theme's files brought up to date, when it's Monolith's)
 elif [ "$INSTALL_STATE" = current ]; then
+    # (Ryoku's login screen left over Monolith's, or by a Ryoku that's gone: Monolith's again)
+    [ "$PM_NAME" = pkg ] || sddm_ryoku_takeover "$PROJECT_ROOT" || true
     sddm_refresh_theme "$PROJECT_ROOT"
     sddm_mend_conf || true
     sddm_mend_pointer || true

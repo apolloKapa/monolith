@@ -332,7 +332,8 @@ sddm_refresh_theme() {
         return 1
     fi
     # (its designs too: a new one, or a change to one)
-    files="Main.qml metadata.desktop theme.conf Xsetup Wsetup $(cd "$src" && echo designs/*.qml)"
+    # (and the pictures a design brings: Monolith's desert and slab)
+    files="Main.qml metadata.desktop theme.conf Xsetup Wsetup grain.png $(cd "$src" && echo designs/*.qml designs/*.png)"
     for f in $files; do
         [ -f "$src/$f" ] || continue
         cmp -s "$src/$f" "$dest/$f" && { [[ "$f" != [XW]setup ]] || [ -x "$dest/$f" ]; } || n=$((n + 1))
@@ -606,6 +607,65 @@ sddm_mend_dead() {
     return $rc
 }
 
+# --- Ryoku's login screen, left behind -----------------------------------------------------------
+# Ryoku sets its own login screen up in files SDDM reads after Monolith's (99-ryoku.conf,
+# zz-ryoku.conf, and 10-ryoku-wayland.conf: its theme with its picture, and its own program to show
+# it with) and, where sddm.conf names a theme, in a block of its own there. They went on picking
+# Ryoku's login screen over Monolith's at every install and update, with Ryoku removed too. Known
+# as Ryoku's by the names and the marks its installer writes
+SDDM_RYOKU_FILES="99-ryoku.conf zz-ryoku.conf 10-ryoku-wayland.conf"
+SDDM_RYOKU_MARK="ryoku-shell-install greeter selection"
+sddm_ryoku_block() { grep -qsF "# BEGIN $SDDM_RYOKU_MARK" "$SDDM_ETC/sddm.conf" && grep -qsF "# END $SDDM_RYOKU_MARK" "$SDDM_ETC/sddm.conf"; }
+sddm_ryoku_here() {
+    local f
+    for f in $SDDM_RYOKU_FILES; do [ -f "$SDDM_ETC/sddm.conf.d/$f" ] && return 0; done
+    sddm_ryoku_block
+}
+# left behind: over a login screen that was Monolith's (its 10-monolith.conf is there), or by a
+# Ryoku that's gone (none of its programs left). A Ryoku that is installed, on a PC whose login
+# screen was never Monolith's, keeps its own: that one is asked about (the installer's Login
+# screen switch, `monolith login-theme`)
+sddm_ryoku_left() {
+    sddm_ryoku_here || return 1
+    [ -s "$SDDM_ETC/sddm.conf.d/10-monolith.conf" ] && return 0
+    ! command -v ryoku-shell >/dev/null 2>&1 && ! command -v ryoku-host >/dev/null 2>&1
+}
+# its files moved out of SDDM's way and its block taken out of sddm.conf, a copy of each kept first
+# beside sddm.conf.d (NAME.before-monolith; not in it: SDDM reads every file in there). 1: one
+# couldn't be, and is as it was
+sddm_ryoku_out() {
+    local f p text rc=0 any=false
+    for f in $SDDM_RYOKU_FILES; do
+        p="$SDDM_ETC/sddm.conf.d/$f"
+        [ -f "$p" ] || continue
+        if sddm_keep_copy "$p" "$SDDM_ETC/$f.before-monolith" >/dev/null && sudo rm -f "$p"; then any=true; else rc=1; fi
+    done
+    p="$SDDM_ETC/sddm.conf"
+    if sddm_ryoku_block; then
+        text="$(awk -v m="$SDDM_RYOKU_MARK" 'index($0, "# BEGIN " m) { off = 1; next } index($0, "# END " m) { off = 0; next } !off { print }' "$p")"
+        if sddm_keep_copy "$p" "$p.before-monolith" >/dev/null && printf '%s\n' "$text" | sddm_put_file "$p"; then any=true; else rc=1; fi
+    fi
+    [ "$any" = false ] || sddm_info "Ryoku's login screen settings were moved out of the way (copies kept: {})" "$SDDM_ETC/*.before-monolith"
+    return $rc
+}
+# an update, or an install that leaves the login screen as it is: Ryoku's left-behind login screen
+# gives way to Monolith's (its theme's files, and 10-monolith.conf picking it). Nothing where SDDM
+# isn't installed, or where nothing of Ryoku's is left behind
+sddm_ryoku_takeover() {
+    sddm_ryoku_left || return 0
+    find_sddm_binary sddm >/dev/null || return 0
+    if ! sddm_ryoku_out; then
+        install_warn "$(T "Ryoku's login screen settings couldn't be moved out of the way. Try: {}" "monolith login-theme")"
+        return 1
+    fi
+    if sddm_put_theme "$1" && sddm_theme_conf; then
+        sddm_info "Monolith's login screen takes the place of Ryoku's; it shows from your next login"
+        return 0
+    fi
+    install_warn "$(T "Ryoku's login screen is out of the way, but Monolith's couldn't be put in its place. Try: {}" "monolith login-theme")"
+    return 1
+}
+
 # The pointer put right, for a new login screen and for one set up before this (an update, `monolith
 # login-theme`): a theme named when nothing SDDM reads names one, the login screen's own "default",
 # and the login window told where it is. Another file's settings aren't touched; one that wins
@@ -707,6 +767,9 @@ setup_sddm() {
         install_warn "Monolith's login theme couldn't be copied. The login screen you have stays."
         return 0
     fi
+    # (Monolith's login screen was asked for: Ryoku's settings for its own, read after Monolith's,
+    # would keep the last word)
+    if sddm_ryoku_here; then sddm_ryoku_out || true; fi
     if ! sddm_write_conf "$sddm_display_server" "$sddm_compositor_cmd" "$aside"; then
         install_warn "SDDM's settings couldn't be backed up or written. The login screen you have stays."
         return 0

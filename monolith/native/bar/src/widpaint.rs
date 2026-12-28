@@ -12,6 +12,8 @@ use crate::wspec::{self, Ctl, Opt};
 #[path = "widwall.rs"]
 mod wall;
 pub use wall::{looks, Room};
+#[path = "widbench.rs"]
+mod bench;
 
 #[derive(Clone, Copy)]
 struct Pal { accent: Color, on_accent: Color, text: Color, sub: Color, frame: Color, high: Color, control: Color, danger: Color, hair: Color, cont: Color, on_cont: Color }
@@ -175,7 +177,7 @@ impl Ui<'_, '_> {
                 let now = r.0;
                 let at = match r.1.iter().position(|e| e.key == key) {
                     Some(i) => i,
-                    None if keep => { if r.1.len() >= 24 { if let Some(i) = (0..r.1.len()).min_by_key(|i| r.1[*i].used) { r.1.swap_remove(i); } } r.1.push(Ring { key, sides: Default::default(), used: now }); r.1.len() - 1 }
+                    None if keep => { if r.1.len() >= 96 { if let Some(i) = (0..r.1.len()).min_by_key(|i| r.1[*i].used) { r.1.swap_remove(i); } } r.1.push(Ring { key, sides: Default::default(), used: now }); r.1.len() - 1 }
                     None => return false,
                 };
                 r.1[at].used = now;
@@ -318,7 +320,7 @@ fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zon
             x0 < vx + vw && x1 > vx && y0 < vy + vh && y1 > vy };
         if !near {
             zones.push(Zone { r: own, turn: g.turn(), hit: Hit::Item(i) });
-            edge_zones(zones, i, g.own(), g.turn());
+            if !e.fixed(i) { edge_zones(zones, i, g.own(), g.turn()); }
             if e.selected == Some(i) { top = Some((i, g)); }
             continue;
         }
@@ -342,18 +344,20 @@ fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zon
             ui.text_c(&t, own[0] + own[2] / 2.0, own[1] + own[3] / 2.0, 13.0, alpha(c.text, 0.55), 0);
         }
         zones.push(Zone { r: own, turn: g.turn(), hit: Hit::Item(i) });
-        edge_zones(zones, i, g.own(), g.turn());
-        if hot && !sel { corners(ui, own, g.turn()); }
+        if !e.fixed(i) { edge_zones(zones, i, g.own(), g.turn()); }
+        if hot && !sel && !e.fixed(i) { corners(ui, own, g.turn()); }
         if sel { top = Some((i, g)); }
     }
     // the chosen one's handles over everything: its corners, and the round one that twists it
     if let Some((i, g)) = top {
         let own = g.own();
         zones.push(Zone { r: own, turn: g.turn(), hit: Hit::Item(i) });
-        edge_zones(zones, i, g.own(), g.turn());
+        if !e.fixed(i) { edge_zones(zones, i, g.own(), g.turn()); }
         // (on whole pixels with its outline)
         let own = if g.turn().is_none() { [(own[0] * s).floor() / s, (own[1] * s).floor() / s, own[2], own[3]] } else { own };
-        corners(ui, own, g.turn());
+        if !e.fixed(i) { corners(ui, own, g.turn()); }
+        // (a part of the lock screen's design isn't turned)
+        if e.part(i).is_some() { return; }
         let corner = turn_pt(own[0] + own[2], own[1], g.turn());
         let knob = turn_pt(own[0] + own[2] + 18.0, own[1] - 18.0, g.turn());
         ui.line(corner, knob, alpha(c.accent, 0.8), 1.5);
@@ -456,7 +460,8 @@ fn opt_height(e: &mut Edit, o: &Opt, v: &Value, cw: f32) -> f32 {
     match &o.ctl {
         Ctl::Toggle(_) => 28.0,
         Ctl::Header => 26.0,
-        Ctl::Dropdown(..) | Ctl::Font | Ctl::Choice(..) | Ctl::Text(_) => 20.0 + 34.0,
+        Ctl::Dropdown(..) | Ctl::Font | Ctl::Icon | Ctl::App | Ctl::Choice(..) | Ctl::Text(_) => 20.0 + 34.0,
+        Ctl::Go(_) => 40.0,
         Ctl::Slider { .. } => 20.0 + 30.0,
         // (a row each, then the box to add one)
         Ctl::Apps => 20.0 + v.as_array().map_or(0, |l| l.len()) as f32 * 32.0 + 34.0,
@@ -474,7 +479,12 @@ fn opt_height(e: &mut Edit, o: &Opt, v: &Value, cw: f32) -> f32 {
 fn slider_text(key: &str, v: f64) -> String {
     match key {
         "opacity" | "bgOpacity" | "blurStrength" => format!("{:.0} %", v * 100.0),
-        "rotation" => format!("{v:.0}°"),
+        "rotation" | "turn" | "gradTurn" => format!("{v:.0}°"),
+        // (your own widget's pieces)
+        "x" | "y" | "w" | "h" => format!("{:.1} %", v * 100.0),
+        "alpha" | "track" | "cardA" => format!("{:.0} %", v * 100.0),
+        k if k.ends_with("Pc") => format!("{v:.0} %"),
+        "size" if v < 1.0 => "Fits".into(),
         "lyricsOffset" => format!("{v:+.1} s"),
         "radius" if v < 0.0 => "Auto".into(),
         "radius" | "lineThickness" | "shadowDistance" => format!("{v:.0} px"),
@@ -502,6 +512,18 @@ fn opt_row(ui: &mut Ui, e: &mut Edit, k: usize, o: &Opt, v: &Value, x: f32, y: f
             return;
         }
         Ctl::Header => { ui.text(&o.label, x, y + 16.0, 12.5, c.accent, 5); return; }
+        // (a wide button of its own: onto the workbench)
+        Ctl::Go(name) => {
+            let hk = ui.hov(Hit::Go(k), hov == Some(Hit::Go(k)));
+            ui.rect(x, y, cw, 38.0, 11.0, lerp(c.accent, c.on_accent, 0.12 * hk));
+            let t = ui.fit(crate::i18n::tr(name), 12.5, 5, cw - 60.0);
+            let tw = ui.w(&t, 12.5, 5);
+            let tx = x + (cw - tw - 26.0) / 2.0;
+            ui.icon("edit", tx + 9.0, y + 19.0, 18.0, c.on_accent, true);
+            ui.text(&t, tx + 26.0, y + 19.0, 12.5, c.on_accent, 5);
+            zones.push(Zone { r: [x, y, cw, 38.0], turn: None, hit: Hit::Go(k) });
+            return;
+        }
         _ => {}
     }
     let t = ui.fit(&o.label, 11.0, 0, if o.ctl == Ctl::Colour { cw - 70.0 } else { cw });
@@ -513,6 +535,18 @@ fn opt_row(ui: &mut Ui, e: &mut Edit, k: usize, o: &Opt, v: &Value, x: f32, y: f
             let label = list.iter().find(|(a, _)| *a == cur).map(|(_, b)| b.clone()).unwrap_or(cur);
             let open = matches!(&e.drop, Some(d) if d.what == DropWhat::Opt(k));
             ui.drop_field(zones, x, y, cw, 34.0, 9.0, &label, open, hov == Some(Hit::Drop(k)), Hit::Drop(k));
+        }
+        Ctl::Icon | Ctl::App => {
+            let cur = val_str(v);
+            let open = matches!(&e.drop, Some(d) if d.what == DropWhat::Opt(k));
+            let icon = o.ctl == Ctl::Icon;
+            let label = if icon { match cur.as_str() { "" => "No icon".to_string(), "play" => "Play or pause".into(), _ => crate::glyphs::names().iter().find(|n| n.0 == cur).map_or(cur.replace('_', " "), |n| n.1.clone()) } }
+                else if cur.is_empty() { "Pick an app".into() } else { e.app_list().iter().find(|a| a.id == cur).map_or(cur.clone(), |a| a.name.clone()) };
+            let inset = if icon && !cur.is_empty() { 28.0 } else { 0.0 };
+            ui.drop_field(zones, x, y, cw, 34.0, 9.0, "", open, hov == Some(Hit::Drop(k)), Hit::Drop(k));
+            if inset > 0.0 { ui.icon(if cur == "play" { "play_arrow" } else { &cur }, x + 20.0, y + 17.0, 19.0, c.text, false); }
+            let t = ui.fit(&label, 12.5, 0, cw - 44.0 - inset);
+            ui.text(&t, x + 12.0 + inset, y + 17.0, 12.5, c.text, 0);
         }
         Ctl::Font => {
             let cur = val_str(v);
@@ -663,7 +697,7 @@ fn opt_row(ui: &mut Ui, e: &mut Edit, k: usize, o: &Opt, v: &Value, x: f32, y: f
             if list.len() >= crate::wapps::MAX { ui.text(&crate::i18n::trf("That's the most it shows ({})", &[&crate::wapps::MAX]), x + 4.0, yy + 17.0, 12.0, c.sub, 0); }
             else { ui.drop_field(zones, x, yy, cw, 34.0, 9.0, if list.is_empty() { "Add an app (type to find one)" } else { "Add another app" }, open, hov == Some(Hit::Drop(k)), Hit::Drop(k)); }
         }
-        Ctl::Toggle(_) | Ctl::Header => {}
+        Ctl::Toggle(_) | Ctl::Header | Ctl::Go(_) => {}
     }
 }
 
@@ -683,7 +717,8 @@ const HEAD_H: f32 = 60.0;
 fn gallery(e: &Edit, i: usize, kind: &str, cw: f32) -> Gallery {
     let all = wspec::faces(kind);
     let none = Gallery { tabs: Vec::new(), tab: 0, tiles: Vec::new(), h: 0.0, cols: 3, tw: 0.0, th: 0.0 };
-    if all.len() < 2 { return none; }
+    // (your own widget: its looks are what a new one starts as; put together, it has none)
+    if all.len() < 2 || kind == crate::wcustom::KIND && (e.building() || e.items[i]["opts"]["pieces"].is_array()) { return none; }
     let groups = wspec::face_groups(kind);
     let cur = wspec::face_id(kind, e.items[i]["face"].as_str().unwrap_or(""));
     // (the group shown: the one picked on its tabs, else the one its look is in)
@@ -701,7 +736,7 @@ fn gallery(e: &Edit, i: usize, kind: &str, cw: f32) -> Gallery {
 
 fn chosen_lay(_p: &mut Painter, _s: f32, e: &mut Edit, name: &str, lw: f32, lh: f32) -> Option<Chosen> {
     let i = e.selected?;
-    if e.adding || i >= e.items.len() || !matches!(e.drag, None | Some(Drag::Slide { .. })) || e.screen_of(i) != name { return None; }
+    if e.adding || i >= e.items.len() || !matches!(e.drag, None | Some(Drag::Slide { .. } | Drag::Piece { .. } | Drag::PieceSize { .. })) || e.screen_of(i) != name { return None; }
     let g = geo(&e.items[i], lw, lh);
     let kind = e.items[i]["type"].as_str().unwrap_or("").to_string();
     let panel_w = PANEL_W.min(lw - 32.0);
@@ -711,7 +746,7 @@ fn chosen_lay(_p: &mut Painter, _s: f32, e: &mut Edit, name: &str, lw: f32, lh: 
     let rows: Vec<(Opt, Value, f32)> = opts.into_iter().map(|o| { let v = e.value(i, &o); let h = opt_height(e, &o, &v, cw); (o, v, h) }).collect();
     let content: f32 = gal.h + rows.iter().map(|r| r.2).sum::<f32>() + 10.0 * rows.len().saturating_sub(1) as f32;
     // (on the side away from it: the widget stays in sight)
-    let dock = if g.x + g.bw / 2.0 > lw / 2.0 { 'l' } else { 'r' };
+    let dock = if !e.building() && g.x + g.bw / 2.0 > lw / 2.0 { 'l' } else { 'r' };
     let x = if dock == 'l' { 16.0 } else { lw - 16.0 - panel_w };
     let top = 112.0;
     // (clear of the strip along the bottom while it's open)
@@ -726,10 +761,12 @@ fn chosen_lay(_p: &mut Painter, _s: f32, e: &mut Edit, name: &str, lw: f32, lh: 
 
 /// the panel's head: the kind's icon and name, the look it has, a quarter turn, remove
 fn bar(ui: &mut Ui, e: &mut Edit, l: &Chosen, zones: &mut Vec<Zone>) {
+    if e.building() { bench::head(ui, e, l.bar, zones); return; }
     let c = ui.c;
     let i = l.i;
     let [x0, y0, w, h] = l.bar;
-    let (tname, ticon) = wspec::type_name(&l.kind);
+    let part = e.group(i);
+    let (tname, ticon) = part.map_or_else(|| wspec::type_name(&l.kind), |g| (g.name, g.icon));
     let face = wspec::face_id(&l.kind, e.items[i]["face"].as_str().unwrap_or(""));
     let looks = wspec::faces(&l.kind);
     ui.panel(x0, y0, w, h, 16.0);
@@ -741,14 +778,19 @@ fn bar(ui: &mut Ui, e: &mut Edit, l: &Chosen, zones: &mut Vec<Zone>) {
     // (the buttons from the right: remove, a quarter turn, a picture for the Picture widget)
     let mut bx = x0 + w - hp - 32.0;
     let mut btns: Vec<(&str, Hit, bool)> = vec![("delete", Hit::Remove(i), true), ("rotate_right", Hit::Turn(i), false)];
+    // (a part of the design: back where it was drawn; what holds the password stays)
+    if let Some(g) = part { btns = if g.stays { Vec::new() } else { vec![("delete", Hit::Remove(i), true)] }; btns.push(("undo", Hit::Turn(i), false)); }
+    if l.kind == crate::wcustom::KIND { btns.push(("edit", Hit::Build(i), false)); }
     if l.kind == "image" { btns.push(("add_photo_alternate", Hit::Picture(i), false)); }
+    // (a second one of it; a part of the lock screen's design is the only one)
+    if part.is_none() { btns.push(("content_copy", Hit::Twin(i), false)); }
     for (n, (ic, hit, danger)) in btns.iter().enumerate() {
         let k = ui.hov(*hit, e.hover == Some(*hit));
         if *danger { if k > 0.01 { ui.rect(bx, mid_y - 16.0, 32.0, 32.0, 10.0, alpha(c.danger, 0.2 * k)); } }
         else { ui.rect(bx, mid_y - 16.0, 32.0, 32.0, 10.0, lerp(c.high, c.control, k)); }
         ui.icon(ic, bx + 16.0, mid_y, 19.0, if *danger { c.danger } else { c.text }, false);
         zones.push(Zone { r: [bx, mid_y - 16.0, 32.0, 32.0], turn: None, hit: *hit });
-        if n == 0 { ui.rect(bx - 6.0, mid_y - 11.0, 1.0, 22.0, 0.0, c.hair); bx -= 12.0; }
+        if n == 0 && btns.len() > 1 { ui.rect(bx - 6.0, mid_y - 11.0, 1.0, 22.0, 0.0, c.hair); bx -= 12.0; }
         bx -= 38.0;
     }
     let tx = x0 + hp + 48.0;
@@ -910,11 +952,20 @@ fn tool_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32) -> Tool 
     let snap = e.snap();
     let armed = e.reset_armed.is_some_and(|t| t.elapsed().as_secs() < 4);
     let has_presets = !e.presets().is_empty();
+    if e.building() {
+        // (the workbench's own: back and forth, ready-made pieces, done)
+        let parts: Vec<(String, &str, bool, Hit)> = vec![("Undo".into(), "undo", false, Hit::Undo), ("Redo".into(), "redo", false, Hit::Redo), ("$".into(), "", false, Hit::Start), ("Done".into(), "check", true, Hit::BuildDone)];
+        let lead = 22.0 + 8.0 + tw(p, "Workbench", 13.0, 5) + 12.0;
+        let total = lead + parts.iter().map(|(l, ..)| 8.0 + if l == "$" { 170.0 } else { 48.0 + tw(p, l, 12.5, 5) }).sum::<f32>() + 16.0;
+        let hint = if e.piece().is_none() { "Click a piece to change it  ·  add one at the left  ·  double-click words to type" } else if lw < 1500.0 { "Drag to move  ·  pull an edge to size it" } else { "Drag to move (Ctrl: freely)  ·  pull an edge to size it (Shift: in its shape)  ·  Ctrl Z undoes  ·  Ctrl D copies  ·  Delete" };
+        let hw = tw(p, hint, 11.5, 0);
+        return Tool { parts, short: false, total, bx: ((lw - total) / 2.0).round(), by: 18.0, lead, hint, hw };
+    }
     // (name, icon, lit, hit); "": the two-way switch, "#": the grid's size
     let mut parts: Vec<(String, &str, bool, Hit)> = vec![(String::new(), "", false, Hit::Tool)];
     if e.screens.len() > 1 { parts.push((name.to_string(), "monitor", false, Hit::Screen)); }
     parts.push(("Add widget".into(), "add", e.adding, Hit::Add));
-    if has_presets { parts.push(("Presets".into(), "auto_awesome_mosaic", e.presets_open, Hit::Presets)); }
+    if has_presets { parts.push((if e.design.is_some() { "Parts" } else { "Presets" }.into(), "auto_awesome_mosaic", e.presets_open, Hit::Presets)); }
     parts.push(("Grid".into(), if snap { "grid_on" } else { "grid_off" }, snap, Hit::Grid));
     if snap { parts.push(("#".into(), "", false, Hit::GridSize)); }
     parts.push(("Distances".into(), "straighten", e.distances(), Hit::Distances));
@@ -936,7 +987,9 @@ fn tool_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32) -> Tool 
     let none = e.on(name).is_empty();
     // (what to do next: nothing chosen, pick one; one chosen, how to move it)
     let hint = if e.adding && lw < 1500.0 { "Drag a card or one of its looks onto the screen  ·  type to find one" }
-        else if e.adding { "Drag a card or one of its looks onto the screen  ·  click one for a free place  ·  pull a widget's edge to resize it  ·  type to find one" } else if none { "Nothing here yet: Add widget" } else if e.selected.is_none() { "Click a widget to change its look and settings  ·  drag one to move it" }
+        else if e.adding { "Drag a card or one of its looks onto the screen  ·  click one for a free place  ·  pull a widget's edge to resize it  ·  type to find one" } else if none { "Nothing here yet: Add widget" }
+        else if e.design.is_some() && e.selected.is_none() { "Click a part to change it  ·  drag one to move it  ·  Parts brings back what was taken away" }
+        else if e.selected.is_some_and(|i| e.part(i).is_some()) { if e.selected.is_some_and(|i| e.fixed(i)) { "Drag to move" } else { "Drag to move  ·  pull an edge to resize" } } else if e.selected.is_none() { "Click a widget to change its look and settings  ·  drag one to move it" }
         else if lw < 1500.0 { "Drag to move  ·  pull an edge to resize  ·  the round handle turns it" }
         else { "Drag to move (Ctrl: freely)  ·  pull an edge to resize  ·  the round handle turns it" };
     let hw = tw(p, hint, 11.5, 0);
@@ -982,7 +1035,7 @@ fn toolbar(ui: &mut Ui, e: &mut Edit, t: &Tool, lw: f32, zones: &mut Vec<Zone>) 
     zones.push(Zone { r: [bx, by, total, 52.0], turn: None, hit: Hit::Tool });
     let mid_y = by + 26.0;
     ui.icon("dashboard_customize", bx + 8.0 + 11.0, mid_y, 22.0, c.accent, false);
-    ui.text("Editing", bx + 8.0 + 30.0, mid_y, 13.0, c.text, 5);
+    ui.text(if e.building() { "Workbench" } else { "Editing" }, bx + 8.0 + 30.0, mid_y, 13.0, c.text, 5);
     let mut x = bx + 8.0 + t.lead;
     for (label, icon, lit, hit) in &t.parts {
         // (a thin line between the groups: adding, the grid, starting over and done)
@@ -990,6 +1043,10 @@ fn toolbar(ui: &mut Ui, e: &mut Edit, t: &Tool, lw: f32, zones: &mut Vec<Zone>) 
         if label.is_empty() {
             ui.segmented(zones, 1, x, by + 7.0, 240.0, 38.0, &["Desktop".to_string(), "Lock screen".to_string()], Some(e.lock as usize), |j| hov == Some(Hit::Mode(j == 1)), |j| Hit::Mode(j == 1));
             x += 248.0;
+        } else if label == "$" {
+            let open = matches!(&e.drop, Some(d) if d.what == DropWhat::Start);
+            ui.drop_field(zones, x, by + 7.0, 170.0, 38.0, 10.0, "Start from…", open, hov == Some(Hit::Start), Hit::Start);
+            x += 178.0;
         } else if label == "#" {
             let open = matches!(&e.drop, Some(d) if d.what == DropWhat::Grid);
             ui.drop_field(zones, x, by + 7.0, 104.0, 38.0, 10.0, &format!("{} px", e.grid() as i32), open, hov == Some(Hit::GridSize), Hit::GridSize);
@@ -1023,15 +1080,18 @@ fn preset_strip(ui: &mut Ui, e: &mut Edit, bx: [f32; 4], zones: &mut Vec<Zone>) 
     ui.panel(sx, sy, sw, 132.0, 18.0);
     zones.push(Zone { r: [sx, sy, sw, 132.0], turn: None, hit: Hit::Strip });
     for (j, pi) in list.iter().enumerate() {
-        let (_, pname, icon, items) = wspec::PRESETS[*pi];
+        // (a design: its parts, there or taken away)
+        let part = e.design.and_then(|_| e.parts().get(*pi).copied());
+        let (pname, icon, items) = part.map_or_else(|| { let x = wspec::PRESETS[*pi]; (x.1, x.2, x.3.len()) }, |g| (g.0.name, g.0.icon, 0));
+        let gone = part.is_some_and(|g| !g.1);
         let (cx, cy) = (sx + 12.0 + j as f32 * (cw + 8.0), sy + 12.0);
         let hk = ui.hov(Hit::Preset(*pi), e.hover == Some(Hit::Preset(*pi)));
         ui.rect(cx, cy, cw, 108.0, 12.0, lerp(c.high, c.control, hk));
-        ui.rect(cx + cw / 2.0 - 22.0, cy + 10.0, 44.0, 44.0, 22.0, c.cont);
-        ui.icon(icon, cx + cw / 2.0, cy + 32.0, 22.0, c.on_cont, false);
+        ui.rect(cx + cw / 2.0 - 22.0, cy + 10.0, 44.0, 44.0, 22.0, if gone { c.control } else { c.cont });
+        ui.icon(icon, cx + cw / 2.0, cy + 32.0, 22.0, if gone { c.sub } else { c.on_cont }, false);
         let t = ui.fit(crate::i18n::tr(pname), 12.0, 5, cw - 8.0);
-        ui.text_c(&t, cx + cw / 2.0, cy + 70.0, 12.0, c.text, 5);
-        let t = ui.fit(crate::i18n::tr(&format!("{} widgets", items.len())), 11.0, 0, cw - 8.0);
+        ui.text_c(&t, cx + cw / 2.0, cy + 70.0, 12.0, if gone { c.sub } else { c.text }, 5);
+        let t = ui.fit(crate::i18n::tr(&match part { Some(g) => if g.1 { "Shown".to_string() } else { "Hidden".into() }, None => format!("{items} widgets") }), 11.0, 0, cw - 8.0);
         ui.text_c(&t, cx + cw / 2.0, cy + 88.0, 11.0, c.sub, 0);
         zones.push(Zone { r: [cx, cy, cw, 108.0], turn: None, hit: Hit::Preset(*pi) });
     }
@@ -1052,6 +1112,8 @@ fn list_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32, lh: f32)
         DropWhat::Look(i) => (e.items.get(*i).map(|it| wspec::face_id(it["type"].as_str().unwrap_or(""), it["face"].as_str().unwrap_or("")).to_string()).unwrap_or_default(), 1000 + *i),
         DropWhat::Grid => (format!("{}", e.grid() as i32), 1),
         DropWhat::Style => (e.style.to_string(), 2),
+        DropWhat::Start => (String::from("?"), 3),
+        DropWhat::Menu(i) => (String::from("?"), 5000 + *i),
         DropWhat::Opt(k) => (e.selected.and_then(|i| e.options(i).get(*k).map(|o| val_str(&e.value(i, o)))).unwrap_or_default(), 2000 + *k),
     };
     let searching = items.len() > 12 || !filter.is_empty();
@@ -1061,7 +1123,7 @@ fn list_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32, lh: f32)
     let room = (lh - 8.0 - (at[1] + at[3] + 4.0)).max(at[1] - 4.0 - 8.0) - 12.0 - head;
     let rows = items.len().clamp(1, e.drop_most()).min(((room / rh).floor() as usize).max(3)) as f32;
     let hgt = 12.0 + head + rows * rh;
-    let widest = if fonts { 440.0 } else if items.len() > 40 { 240.0 } else { items.iter().map(|(_, n)| p.width_k(n, 12.5 * s, 0) / s).fold(0.0, f32::max) + 60.0 };
+    let widest = if fonts { 440.0 } else if items.len() > 40 { 240.0 } else { items.iter().map(|(_, n)| p.width_k(n, 12.5 * s, 0) / s).fold(0.0, f32::max) + if matches!(what, DropWhat::Menu(_)) { 88.0 } else { 60.0 } };
     let w = at[2].max(widest).clamp(140.0, if fonts { 440.0 } else { 380.0 }).min(lw - 16.0);
     let x = at[0].clamp(8.0, (lw - w - 8.0).max(8.0));
     let mut y = at[1] + at[3] + 4.0;
@@ -1087,6 +1149,7 @@ fn drop_list(ui: &mut Ui, e: &mut Edit, l: &List, zones: &mut Vec<Zone>) {
     let scroll = match &mut e.drop { Some(d) => { d.scroll = d.scroll.clamp(0.0, room); d.scroll } None => 0.0 };
     if items.is_empty() { ui.text("Nothing by that name", win[0] + 10.0, win[1] + 17.0, 12.0, c.sub, 0); return; }
     let hov = e.hover;
+    let icons = e.drop_icons();
     let cur = &l.cur;
     ui.sub(win, zones, |u, z| {
         for (j, (v, n)) in items.iter().enumerate() {
@@ -1096,7 +1159,7 @@ fn drop_list(ui: &mut Ui, e: &mut Edit, l: &List, zones: &mut Vec<Zone>) {
             let on = v == cur;
             let hk = u.hov(Hit::DropItem(j), hov == Some(Hit::DropItem(j)) && !on);
             if on { u.rect(win[0], ry + 1.0, win[2], rh - 2.0, 9.0, c.cont); } else if hk > 0.01 { u.rect(win[0], ry + 1.0, win[2], rh - 2.0, 9.0, alpha(c.high, hk)); }
-            let ink = if on { c.on_cont } else { c.text };
+            let ink = if on { c.on_cont } else if l.tag >= 5000 && v == crate::widedit::M_GONE { c.danger } else { c.text };
             // (a font: its name in that font, once it's made; till then, or when the font can't
             // write it, in the shell's)
             let own = (l.fonts && !v.is_empty()).then(|| crate::draw::name_pic(v, 16.0 * u.s)).flatten().flatten();
@@ -1104,8 +1167,9 @@ fn drop_list(ui: &mut Ui, e: &mut Edit, l: &List, zones: &mut Vec<Zone>) {
                 Some(pic) => crate::draw::put_name(&mut u.pm, &pic, (win[0] + 12.0 - u.ox) * u.s, (ry + rh / 2.0 - u.oy) * u.s, ink, (win[2] - 44.0) * u.s),
                 None => {
                     let px = if l.fonts { 14.0 } else { 12.5 };
-                    let t = u.fit(n, px, if on { 5 } else { 0 }, win[2] - 44.0);
-                    u.text(&t, win[0] + 12.0, ry + rh / 2.0, px, ink, if on { 5 } else { 0 });
+                    let inset = if icons && !v.is_empty() { u.icon(if v == "play" { "play_arrow" } else { v }, win[0] + 21.0, ry + rh / 2.0, 19.0, ink, false); 28.0 } else { 0.0 };
+                    let t = u.fit(n, px, if on { 5 } else { 0 }, win[2] - 44.0 - inset);
+                    u.text(&t, win[0] + 12.0 + inset, ry + rh / 2.0, px, ink, if on { 5 } else { 0 });
                 }
             }
             if on { u.icon("check", win[0] + win[2] - 16.0, ry + rh / 2.0, 16.0, c.on_cont, false); }
@@ -1155,9 +1219,9 @@ fn pick_card(ui: &mut Ui, e: &mut Edit, c: &crate::cpick::CPick, typing: Option<
 const ROOM: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Part { Opts, Bar, Tool, Presets, List, Pick, Style }
+enum Part { Opts, Bar, Tool, Presets, List, Pick, Style, Scrim, Bench, Pieces }
 /// bottom to top
-const ORDER: [Part; 7] = [Part::Opts, Part::Bar, Part::Tool, Part::Style, Part::Presets, Part::List, Part::Pick];
+const ORDER: [Part; 10] = [Part::Scrim, Part::Bench, Part::Pieces, Part::Opts, Part::Bar, Part::Tool, Part::Style, Part::Presets, Part::List, Part::Pick];
 
 /// how a panel is laid now: moved by so much (gliding to where it goes), its size, how solid
 /// how dark the screen behind the widgets is made while they're arranged
@@ -1170,7 +1234,7 @@ struct Laid { dx: f32, dy: f32, sc: f32, a: f32 }
 /// where it grows from (shares of its box), what's on it to press
 struct Sheet { uid: usize, tag: usize, key: u64, back: Back, px: Pixmap, org: (f32, f32), bx: [f32; 4], grow: (f32, f32), zones: Vec<Zone>, want: bool, inner: bool, fresh: bool, plain: bool, laid: Laid, rect: [i32; 4],
     /// drawn again where it was: the part of its picture that isn't as before (px; None: all of it)
-    diff: Option<[i32; 4]> }
+    diff: Option<Vec<[i32; 4]>> }
 
 pub struct Stage {
     /// the wall while widgets are added (widwall.rs)
@@ -1185,12 +1249,17 @@ pub struct Stage {
     /// each widget's picture counted: it changed when its number does
     gens: std::collections::HashMap<String, u64>,
     scene_zones: Vec<Zone>,
-    sheets: [Option<Sheet>; 8],
+    sheets: [Option<Sheet>; 10],
     /// each panel's own box with its shadow, kept while the panel's away: the settings go while a
     /// widget is carried and come back when it's let go, and the box was drawn anew each time (5 ms)
-    backs: [Back; 8],
+    backs: [Back; 10],
     /// panels on their way out
     leaving: Vec<Sheet>,
+    /// the workbench's widget in parts, and what lies over it (widbench.rs)
+    layers: Option<crate::wcustom::Layers>,
+    marks: Vec<bench::Mark>,
+    /// when something on the bench last changed
+    moved_at: Option<std::time::Instant>,
     motion: Motion,
     pal: Option<Pal>,
     uid: usize,
@@ -1216,6 +1285,8 @@ fn scene(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, lw: f
     // (the desktop's own widgets arranged: the dimming is under them (the editor's veil surface);
     // the lock screen's drawn here: on a dimmed scene)
     if e.hosted() { ui.pm.fill(tiny_skia::Color::TRANSPARENT); } else { ui.pm.fill(crate::draw::c(0, 0, 0, (VEIL * 255.0) as u8)); }
+    // (the workbench over it all: nothing of the desktop to arrange now)
+    if e.building() { return; }
     // (the grid: its lines are exactly where widgets snap)
     if e.snap() {
         let g = e.grid();
@@ -1233,6 +1304,7 @@ fn scene_parts(e: &Edit, name: &str, lw: f32, lh: f32, gens: &mut std::collectio
     let key = |f: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| { let mut h = std::collections::hash_map::DefaultHasher::new(); f(&mut h); h.finish() };
     let bits = |h: &mut std::collections::hash_map::DefaultHasher, v: &[f32]| { for x in v { x.to_bits().hash(h); } };
     let mut out = Vec::new();
+    if e.building() { return vec![(key(&|h| { 77u8.hash(h); bits(h, &[lw, lh]); }), [0.0, 0.0, lw, lh])]; }
     out.push((key(&|h| { e.snap().hash(h); bits(h, &[e.grid(), lw, lh]); }), [0.0, 0.0, lw, lh]));
     let hover_i = match e.hover { Some(Hit::Item(i)) | Some(Hit::Edge(i, _)) | Some(Hit::Twist(i)) => Some(i), _ => None };
     let held = match e.drag { Some(Drag::Move { i, .. }) | Some(Drag::Resize { i, .. }) | Some(Drag::Twist { i, .. }) => Some(i), _ => None };
@@ -1388,7 +1460,9 @@ fn changed(a: &Pixmap, b: &Pixmap) -> [i32; 4] {
 
 fn part_of(h: &Hit) -> Option<Part> {
     Some(match h {
-        Hit::Bar | Hit::Look(_) | Hit::Picture(_) | Hit::Turn(_) | Hit::Tune | Hit::Remove(_) => Part::Bar,
+        Hit::Bar | Hit::Look(_) | Hit::Picture(_) | Hit::Turn(_) | Hit::Tune | Hit::Remove(_) | Hit::Twin(_) | Hit::Build(_) | Hit::Dup | Hit::DelPiece => Part::Bar,
+        Hit::Undo | Hit::Redo | Hit::Start | Hit::BuildDone => Part::Tool,
+        Hit::Go(_) => Part::Opts,
         Hit::Panel | Hit::Face(_) | Hit::Group(_) | Hit::Toggle(_) | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..) => Part::Opts,
         Hit::DropItem(_) | Hit::DropList | Hit::DropBar => Part::List,
         Hit::CpOpen(_) => Part::Opts,
@@ -1430,7 +1504,7 @@ impl Default for Stage { fn default() -> Stage { Stage::new() } }
 
 impl Stage {
     pub fn new() -> Stage {
-        Stage { wall: None, scene: None, size: (0, 0), s: 1.0, parts: Vec::new(), settled: 0, gens: Default::default(), scene_zones: Vec::new(), sheets: Default::default(), backs: Default::default(), leaving: Vec::new(), motion: Motion::default(), pal: None, uid: 0, veil: 0.0, zones: Vec::new(), moving: false, drew: 0 }
+        Stage { wall: None, layers: None, marks: Vec::new(), moved_at: None, scene: None, size: (0, 0), s: 1.0, parts: Vec::new(), settled: 0, gens: Default::default(), scene_zones: Vec::new(), sheets: Default::default(), backs: Default::default(), leaving: Vec::new(), motion: Motion::default(), pal: None, uid: 0, veil: 0.0, zones: Vec::new(), moving: false, drew: 0 }
     }
 
     /// closed and faded away: nothing of it shows any more
@@ -1467,9 +1541,9 @@ impl Stage {
                 // (the pointer onto another row: two rows of a panel of 430 000 pixels. Only they
                 // are told to the screen; the whole panel was, 4 ms of each frame)
                 let same = sh.org == org && sh.bx == bx && (sh.px.width(), sh.px.height()) == (px.width(), px.height());
-                let was = if sh.fresh { sh.diff } else { Some([0, 0, 0, 0]) };
+                let was = if sh.fresh { sh.diff.take() } else { Some(Vec::new()) };
                 sh.diff = match (same, was, changed(&sh.px, &px)) {
-                    (true, Some(a), b) => Some(if a[2] == 0 { b } else if b[2] == 0 { a } else { let (x, y) = (a[0].min(b[0]), a[1].min(b[1])); [x, y, (a[0] + a[2]).max(b[0] + b[2]) - x, (a[1] + a[3]).max(b[1] + b[3]) - y] }),
+                    (true, Some(mut a), b) => { a.push(b); Some(a) }
                     _ => None,
                 };
                 sh.px = px; sh.org = org; sh.bx = bx; sh.grow = grow; sh.zones = zones; sh.inner = inner; sh.fresh = true; sh.key = key; sh.back = back;
@@ -1484,6 +1558,60 @@ impl Stage {
                 self.sheets[at] = Some(Sheet { uid, tag, key, back, px, org, bx, grow, zones, want: true, inner, fresh: true, plain, laid: Laid { dx: 0.0, dy: 0.0, sc: 1.0, a: 0.0 }, rect: [0, 0, 0, 0], diff: None });
             }
         }
+    }
+
+    /// the workbench's middle: drawn whole when it comes, after that only what changed of it
+    #[allow(clippy::too_many_arguments)]
+    fn bench_put(&mut self, e: &mut Edit, ctx: &crate::widgets::Ctx, lw: f32, lh: f32, bb: Option<[f32; 4]>, tones: u64, p: &mut Painter, s: f32) {
+        let at = Part::Bench as usize;
+        let (Some(bx), Some((r, z)), Some(pal)) = (bb, e.bench(lw, lh), self.pal) else {
+            (self.layers, self.marks) = (None, Vec::new());
+            return self.put(Part::Bench, 0, 0, None, (0.5, 0.5), p, s, 0, |_, _| {});
+        };
+        let key = bench::bench_key(e, bb) ^ tones;
+        if !self.layers.as_ref().is_some_and(|l| l.more) && self.sheets[at].as_ref().is_some_and(|sh| sh.key == key) { return; }
+        self.moved_at = Some(std::time::Instant::now());
+        crate::prof::mark("to bench");
+        let hurt = bench::layers(p, &mut self.layers, e, ctx, r, z, s, tones);
+        crate::prof::mark("pieces");
+        let mut zones = Vec::new();
+        let marks = bench::marks(e, &pal, r, s, &mut zones);
+        let was = std::mem::replace(&mut self.marks, marks);
+        let full = self.layers.take();
+        let pic = full.as_ref().map(|l| &l.full);
+        if self.sheets[at].as_ref().is_none_or(|sh| sh.bx != bx) {
+            let marks = std::mem::take(&mut self.marks);
+            self.put(Part::Bench, 0, key, bb, (0.5, 0.5), p, s, 0, |ui, zs| { bench::bench(ui, pic, r, &marks); *zs = zones; });
+            self.marks = marks;
+            // (another size of picture: the widget hasn't moved, so it doesn't glide)
+            if let Some(sh) = &self.sheets[at] { self.motion.set(mid("gx", sh.uid), bx[0]); self.motion.set(mid("gy", sh.uid), bx[1]); }
+        } else if let Some(sh) = &mut self.sheets[at] {
+            let (ox, oy) = (((r[0] - sh.org.0) * s).round() as i32, ((r[1] - sh.org.1) * s).round() as i32);
+            let mut v: Vec<[i32; 4]> = hurt.iter().map(|q| [q[0] + ox, q[1] + oy, q[2], q[3]]).collect();
+            v.extend(bench::differ(&was, &self.marks).into_iter().map(|q| {
+                let (x, y) = (((q[0] - sh.org.0) * s).floor() as i32, ((q[1] - sh.org.1) * s).floor() as i32);
+                [x, y, ((q[0] + q[2] - sh.org.0) * s).ceil() as i32 - x, ((q[1] + q[3] - sh.org.1) * s).ceil() as i32 - y]
+            }));
+            let (pw, ph) = (sh.px.width() as i32, sh.px.height() as i32);
+            let v = merge(v.into_iter().map(|q| { let (x, y) = (q[0].max(0), q[1].max(0)); [x, y, (q[0] + q[2]).min(pw) - x, (q[1] + q[3]).min(ph) - y] }).collect());
+            for q in &v {
+                let Some(mut px) = Pixmap::new(q[2] as u32, q[3] as u32) else { continue };
+                {
+                    let mut ui = Ui { p, pm: px.as_mut(), s, ox: sh.org.0 + q[0] as f32 / s, oy: sh.org.1 + q[1] as f32 / s, c: pal, m: &mut self.motion, salt: 0, back: None };
+                    bench::bench(&mut ui, pic, r, &self.marks);
+                }
+                let (row, sw) = (q[2] as usize * 4, pw as usize * 4);
+                let dst = sh.px.data_mut();
+                for (y, line) in px.data().chunks_exact(row).enumerate() { let o = (q[1] as usize + y) * sw + q[0] as usize * 4; dst[o..o + row].copy_from_slice(line); }
+            }
+            // (one still to be laid whole stays so)
+            sh.diff = match if sh.fresh { sh.diff.take() } else { Some(Vec::new()) } { Some(mut d) => { d.extend(v); Some(d) } None => None };
+            (sh.key, sh.zones, sh.fresh) = (key, zones, true);
+            self.drew += 1;
+        }
+        if full.as_ref().is_some_and(|l| l.more) { e.more = true; }
+        self.layers = full;
+        crate::prof::mark("bench");
     }
 
     fn forget(&mut self, sh: &Sheet) { for k in ["show", "fade", "gx", "gy"] { self.motion.forget(mid(k, sh.uid)); } }
@@ -1579,7 +1707,7 @@ impl Stage {
             let grow = if dock == 'r' { (1.0, 0.0) } else { (0.0, 0.0) };
             let (kb, ko) = if !fresh && !glide_o { (old(self, Part::Bar), old(self, Part::Opts)) } else { match &l {
                 Some(l) => (
-                    keyed(&(l.i, &l.kind, e.items[l.i]["face"].as_str(), l.bar, hb)),
+                    if e.building() { keyed(&(l.bar, hb, e.piece().map(|(j, o)| (j, crate::wcustom::label(&o), o["t"].to_string())))) } else { keyed(&(l.i, &l.kind, e.items[l.i]["face"].as_str(), l.bar, hb)) },
                     {
                         // (all but how far they're scrolled: the same and only scrolled, they're one long picture moved)
                         e.opt_key = keyed(&(l.i, l.panel, ho, l.rows.iter().map(|r| (r.0.key.as_str(), r.1.to_string(), r.2)).collect::<Vec<_>>(), e.field.as_ref().map(|f| (f.k, f.kind as u8, f.buf.as_str())), &drop_now, format!("{:?}", e.drag), e.thumbs.len(), e.previews.len(), l.gal.tab, (tones, e.cpick.as_ref().map(|c| (c.row, c.code())), name, s.to_bits())));
@@ -1588,6 +1716,18 @@ impl Stage {
                 ),
                 None => (0, 0),
             } };
+            // (the workbench: under the panels)
+            {
+                let on = !shut && e.build.as_ref().is_some_and(|b| e.screen_of(b.i) == name);
+                let (bb, lb) = if on { (bench::bench_box(e, name, lw, lh), bench::list_box(e, name, lh)) } else { (None, None) };
+                self.put(Part::Scrim, 0, keyed(&(lw, lh, tones)), on.then_some([0.0, 0.0, lw, lh]), (0.5, 0.5), p, s, 0, |ui, z| bench::scrim(ui, lw, lh, z));
+                self.bench_put(e, ctx, lw, lh, bb, tones, p, s);
+                self.put(Part::Pieces, 0, bench::list_key(e, lb) ^ tones, lb, (0.0, 0.0), p, s, 0, |ui, z| if let Some(b) = lb { bench::list(ui, e, b, z) });
+            }
+            // (a piece in your hand: the panel's numbers once it rests a moment, or is let go. The
+            // panel takes longer to draw than all the rest)
+            let held = matches!(e.drag, Some(Drag::Piece { .. } | Drag::PieceSize { .. })) && ko != old(self, Part::Opts) && self.sheets[Part::Opts as usize].is_some();
+            let ko = if held && self.moved_at.is_some_and(|t| t.elapsed().as_millis() < 110) { e.more = true; old(self, Part::Opts) } else { ko };
             self.put(Part::Opts, tag, ko, l.as_ref().and_then(|l| l.panel), grow, p, s, tag + 1, |ui, z| if let Some(l) = &l { opts(ui, e, l, ctx, z) });
             self.put(Part::Bar, tag, kb, l.as_ref().map(|l| l.bar), grow, p, s, tag + 1, |ui, z| if let Some(l) = &l { bar(ui, e, l, z) });
         }
@@ -1637,10 +1777,10 @@ impl Stage {
                 else { (m.to(mid("show", sh.uid), 0.0, 180.0, EXIT), m.to(mid("fade", sh.uid), 0.0, 180.0, OUT_CUBIC)) };
             // (it glides to where it's moved while it's there)
             let (gx, gy) = if sh.want && !sh.plain { (m.to(mid("gx", sh.uid), sh.bx[0], 280.0, OUT_CUBIC), m.to(mid("gy", sh.uid), sh.bx[1], 280.0, OUT_CUBIC)) } else { (sh.bx[0] + sh.laid.dx, sh.bx[1] + sh.laid.dy) };
-            let laid = Laid { dx: gx - sh.bx[0], dy: gy - sh.bx[1], sc: if zoom { 0.94 + 0.06 * k } else { 1.0 }, a: ko };
+            let laid = Laid { dx: gx - sh.bx[0], dy: gy - sh.bx[1], sc: if zoom && sh.bx[2] < lw - 1.0 { 0.94 + 0.06 * k } else { 1.0 }, a: ko };
             match sh.diff.take().filter(|_| sh.fresh && laid == sh.laid && laid.sc == 1.0 && laid.a >= 1.0 && sh.rect == sh.land(s)) {
                 // (drawn again where it stands: what's different, a pixel more each way)
-                Some(d) => if d[2] > 0 { dirty.push([sh.rect[0] + d[0] - 1, sh.rect[1] + d[1] - 1, d[2] + 3, d[3] + 3]); },
+                Some(l) => for d in l { if d[2] > 0 { dirty.push([sh.rect[0] + d[0] - 1, sh.rect[1] + d[1] - 1, d[2] + 3, d[3] + 3]); } },
                 None => if sh.fresh || laid != sh.laid {
                     dirty.push(sh.rect);
                     sh.laid = laid;
@@ -1782,6 +1922,75 @@ mod tests {
                 assert!((a - c).abs() <= 40, "part at {ox},{oy} {pw}x{ph}: pixel {px},{py} is {a}, drawn whole {c}");
             } }
         }
+    }
+
+    /// The workbench keeps each piece's picture and draws only where something changed. After every
+    /// step its picture is the one drawn from nothing, and what the screen was told is all of it
+    #[test]
+    fn the_workbench_is_what_is_drawn_anew() {
+        let (w, h) = (1600u32, 900u32);
+        let mut p = Painter::new();
+        let mut e = Edit::new(vec![("A".into(), (w as f32, h as f32))], "A".into(), false);
+        e.items.clear(); e.cache.clear();
+        e.build_new();
+        let i = e.build.as_ref().unwrap().i;
+        let pc = |t: &str, x: f64, y: f64, w: f64, h: f64, more: serde_json::Value| { let mut o = serde_json::json!({ "t": t, "x": x, "y": y, "w": w, "h": h }); for (k, v) in more.as_object().unwrap() { o[k] = v.clone(); } o };
+        e.items[i]["opts"] = serde_json::json!({ "pieces": [
+            pc("shape", 0.0, 0.0, 1.0, 0.4, serde_json::json!({ "col": "accent", "col2": "#7a3cff", "alpha": 0.5, "gradTurn": 30 })),
+            pc("text", 0.05, 0.1, 0.6, 0.2, serde_json::json!({ "words": "Some words", "glow": true })),
+            pc("shape", 0.3, 0.5, 0.2, 0.3, serde_json::json!({ "shape": "star", "turn": 15, "col": "#ffcc33" })),
+            pc("ring", 0.6, 0.5, 0.2, 0.3, serde_json::json!({ "shows": "own" })),
+            pc("icon", 0.1, 0.6, 0.1, 0.2, serde_json::json!({ "off": true })),
+        ] });
+        let media = crate::widgets::Media::default();
+        let ctx = crate::widgets::Ctx { fp: Default::default(), sys: Default::default(), weather: None, feed: &[], editing: true, frost: false, media: &media, art: None, hover: None, notes: 0, volume: 0.0, avatar: None, lyrics: None, levels: &[], hold: None };
+        let all = [0, 0, w as i32, h as i32];
+        let mut st = Stage::new();
+        let mut shown = vec![0u8; (w * h * 4) as usize];
+        let mut n = 0;
+        let mut step = |st: &mut Stage, e: &mut Edit, p: &mut Painter, what: &str, there: bool| {
+            n += 1;
+            for r in merge(st.update(p, w, h, 1.0, e, "A", &ctx, true, false)) { st.compose(&mut shown, r); }
+            while st.layers.as_ref().is_some_and(|l| l.more) { for r in merge(st.update(p, w, h, 1.0, e, "A", &ctx, true, false)) { st.compose(&mut shown, r); } }
+            let mut anew = Stage::new();
+            anew.update(p, w, h, 1.0, e, "A", &ctx, true, false);
+            while anew.layers.as_ref().is_some_and(|l| l.more) { anew.update(p, w, h, 1.0, e, "A", &ctx, true, false); }
+            let (a, b) = (st.sheets[Part::Bench as usize].as_ref().unwrap(), anew.sheets[Part::Bench as usize].as_ref().unwrap());
+            assert_eq!((a.bx, a.zones.len()), (b.bx, b.zones.len()), "step {n} ({what})");
+            let bad = a.px.data().chunks_exact(4).zip(b.px.data().chunks_exact(4)).position(|(a, b)| a.iter().zip(b).any(|(x, y)| (*x as i32 - *y as i32).abs() > 40));
+            assert!(bad.is_none(), "step {n} ({what}): pixel {},{} isn't as drawn anew", bad.unwrap() as u32 % a.px.width(), bad.unwrap() as u32 / a.px.width());
+            if there {
+                let mut now = vec![0u8; shown.len()];
+                st.compose(&mut now, all);
+                let bad = shown.chunks_exact(4).zip(now.chunks_exact(4)).position(|(a, b)| a != b);
+                assert!(bad.is_none(), "step {n} ({what}): the screen wasn't told of pixel {},{}", bad.unwrap() as u32 % w, bad.unwrap() as u32 / w);
+            }
+        };
+        step(&mut st, &mut e, &mut p, "opened", false);
+        std::thread::sleep(std::time::Duration::from_millis(360));
+        for _ in 0..2 { step(&mut st, &mut e, &mut p, "there", true); }
+        let ([rx, ry, rw, rh], _) = e.bench(w as f32, h as f32).unwrap();
+        let mid = |e: &Edit, j: usize| { let a = crate::wcustom::at(&e.pieces()[j]); (rx + (a[0] + a[2] / 2.0) * rw, ry + (a[1] + a[3] / 2.0) * rh) };
+        for j in [3, 2, 1] { e.hover = Some(Hit::Piece(j)); step(&mut st, &mut e, &mut p, "hover", true); }
+        // (each carried over the others, past the widget's side and back; the turned one too)
+        for j in [3usize, 2, 1] {
+            let (x, y) = mid(&e, j);
+            e.press("A", Some(Zone { r: [0.0; 4], turn: None, hit: Hit::Piece(j) }), x, y);
+            step(&mut st, &mut e, &mut p, "held", false);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            for _ in 0..2 { step(&mut st, &mut e, &mut p, "held", true); }
+            for k in 1..16 { let t = k as f32 / 15.0; e.motion("A", x + (t * 9.0).sin() * 420.0, y - t * 230.0 + (t * 5.0).cos() * 60.0); step(&mut st, &mut e, &mut p, "carried", false); }
+            e.release("A");
+            step(&mut st, &mut e, &mut p, "let go", false);
+        }
+        // (sized by a corner, out and in)
+        let (x, y) = mid(&e, 3);
+        e.press("A", Some(Zone { r: [0.0; 4], turn: None, hit: Hit::PieceEdge(3, 12) }), x, y);
+        for k in 1..14 { let t = k as f32; e.motion("A", x + (t * 0.5).sin() * 160.0, y + t * 4.0); step(&mut st, &mut e, &mut p, "sized", false); }
+        e.release("A");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        for _ in 0..2 { step(&mut st, &mut e, &mut p, "at rest", true); }
+        for hit in [Hit::RowUp(1), Hit::RowEye(2), Hit::RowEye(4), Hit::DelPiece] { e.press("A", Some(Zone { r: [0.0; 4], turn: None, hit }), 0.0, 0.0); e.release("A"); step(&mut st, &mut e, &mut p, "the list", false); }
     }
 
     /// The scene is kept and only what changed is drawn again and told to the screen. After

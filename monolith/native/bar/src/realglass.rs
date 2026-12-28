@@ -79,6 +79,8 @@ struct Surf {
     shown: Shown,
     sent: Vec<f32>,
     look: [f32; 8],
+    /// a blur of its own, whatever the style (soft)
+    own: Option<[f32; 8]>,
 }
 
 struct State {
@@ -98,6 +100,7 @@ pub fn start(manager: MonolithGlassManagerV1, qh: QueueHandle<crate::App>) {
 fn bytes(v: &[f32]) -> Vec<u8> { v.iter().flat_map(|f| f.to_ne_bytes()).collect() }
 
 fn send(s: &mut Surf, look: [f32; 8]) {
+    let look = s.own.unwrap_or(look);
     let mut v: Vec<f32> = Vec::with_capacity(s.rest.len() * 16);
     for p in &s.rest {
         let q = s.shown.of(p);
@@ -115,7 +118,7 @@ fn with_surf(surface: &WlSurface, make: bool, f: impl FnOnce(&mut Surf)) {
             Some(i) => i,
             None if make && surface.is_alive() => {
                 let obj = st.manager.get_glass(surface, &st.qh, ());
-                st.surfs.push(Surf { surface: surface.clone(), obj, rest: Vec::new(), shown: Shown::default(), sent: Vec::new(), look: [f32::NAN; 8] });
+                st.surfs.push(Surf { surface: surface.clone(), obj, rest: Vec::new(), shown: Shown::default(), sent: Vec::new(), look: [f32::NAN; 8], own: None });
                 st.surfs.len() - 1
             }
             None => return,
@@ -150,6 +153,29 @@ pub fn place(surface: &WlSurface, how: Shown) {
 /// no glass behind it (the style isn't glass any more)
 pub fn none(surface: &WlSurface) {
     with_surf(surface, false, |s| { if !s.rest.is_empty() || !s.sent.is_empty() { s.rest.clear(); send(s, [0.0; 8]); } });
+}
+
+/// (as none, but not a blur of its own: asked each frame of what isn't glass)
+pub fn unglass(surface: &WlSurface) {
+    let mut own = false;
+    with_surf(surface, false, |s| own = s.own.is_some());
+    if !own { none(surface); }
+}
+
+/// parts of a surface with what's behind them blurred and nothing else, in any style: `far` how
+/// much (px). None: no such blur any more
+pub fn soft(surface: &WlSurface, panes: Option<Vec<Pane>>, far: f32) {
+    let Some(panes) = panes else {
+        let mut had = false;
+        with_surf(surface, false, |s| had = s.own.take().is_some());
+        if had { none(surface); }
+        return;
+    };
+    with_surf(surface, true, |s| {
+        s.own = Some([far, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        s.rest = panes;
+        send(s, [0.0; 8]);
+    });
 }
 
 /// surfaces that are gone are let go of (asked once a second)

@@ -171,7 +171,7 @@ pub enum How {
     Custom(Vec<String>),
     /// a song as a video: on its cover art, a waveform, a visualiser
     SongVideo(Look),
-    /// a video made small enough to send (under 10 MB, as Discord takes without Nitro)
+    /// a video made small enough to send (under 10 MB)
     Small,
     AnimWebp,
     /// a picture from the middle of a video
@@ -210,6 +210,8 @@ pub enum How {
     Trim(f64, f64),
     /// Edit: its loudness evened out, to what streaming apps play at (a copy beside it)
     Even,
+    /// Compress: made smaller, or to fit a size (smaller.rs)
+    Smaller(crate::smaller::Want),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -283,7 +285,7 @@ fn audio_targets(t: &Tools) -> Vec<Target> {
         .collect()
 }
 
-fn h264(t: &Tools) -> &'static str {
+pub fn h264(t: &Tools) -> &'static str {
     if t.encoders.contains("libx264") { "libx264" } else if t.encoders.contains("libopenh264") { "libopenh264" } else { "mpeg4" }
 }
 
@@ -308,7 +310,7 @@ fn song_video_targets(t: &Tools) -> Vec<Target> {
 fn video_more_targets(t: &Tools) -> Vec<Target> {
     let small = if !t.ffprobe { Some(tr("needs ffprobe").to_string()) } else if t.ffmpeg && !t.encoders.contains("libx264") { Some(trf("this ffmpeg has no {}", &[&"libx264"])) } else { need_ffmpeg(t, "") };
     vec![
-        target(tr("MP4 under 10 MB (Discord)"), "mp4", Group::Video, How::Small, small),
+        target(tr("MP4 under 10 MB"), "mp4", Group::Video, How::Small, small),
         target(tr("Animated WebP"), "webp", Group::Video, How::AnimWebp, need_ffmpeg(t, "libwebp_anim")),
         target(tr("Picture from the middle (PNG)"), "png", Group::Image, How::Still, need_ffmpeg(t, "png")),
         target(tr("Contact sheet (JPG)"), "jpg", Group::Image, How::Sheet, need_ffmpeg(t, "mjpeg")),
@@ -545,7 +547,7 @@ fn custom() -> Vec<(String, Vec<String>, String, Vec<String>)> {
         .collect()
 }
 
-fn ext_of(name: &str) -> String {
+pub fn ext_of(name: &str) -> String {
     let e = util::split_ext(name).1.to_lowercase();
     match e.as_str() {
         "jpeg" | "jpe" => "jpg".into(),
@@ -738,7 +740,7 @@ fn ffmpeg(job: &Job, base: u64, input: &Path, args: &[String], out: &Path) -> Re
 
 /// a picture read by ourselves (an SVG drawn), the way it is meant to be seen (turned as its
 /// camera says)
-fn load_image(path: &Path, quality: u8) -> Result<image::DynamicImage, String> {
+pub fn load_image(path: &Path, quality: u8) -> Result<image::DynamicImage, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     if ext_of(&path.to_string_lossy()) == "svg" {
         use resvg::tiny_skia::{Pixmap, Transform};
@@ -772,18 +774,22 @@ fn load_image(path: &Path, quality: u8) -> Result<image::DynamicImage, String> {
     Ok(img)
 }
 
+/// no see-through in a JPEG: it goes on white
+pub fn on_white(img: &image::DynamicImage) -> image::RgbImage {
+    let rgba = img.to_rgba8();
+    image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let p = rgba.get_pixel(x, y);
+        let a = p[3] as u32;
+        let f = |c: u8| ((c as u32 * a + 255 * (255 - a)) / 255) as u8;
+        image::Rgb([f(p[0]), f(p[1]), f(p[2])])
+    })
+}
+
 fn save_image(img: image::DynamicImage, out: &Path, ext: &str, quality: u8) -> Result<(), String> {
     let e = |x: image::ImageError| x.to_string();
     match ext {
         "jpg" => {
-            // (no see-through in a JPEG: it goes on white)
-            let rgba = img.to_rgba8();
-            let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
-            for (x, y, p) in rgba.enumerate_pixels() {
-                let a = p[3] as u32;
-                let f = |c: u8| ((c as u32 * a + 255 * (255 - a)) / 255) as u8;
-                rgb.put_pixel(x, y, image::Rgb([f(p[0]), f(p[1]), f(p[2])]));
-            }
+            let rgb = on_white(&img);
             let f = std::fs::File::create(out).map_err(|x| x.to_string())?;
             let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(f), pick(quality, [75, 88, 95]));
             enc.encode_image(&rgb).map_err(e)
@@ -918,10 +924,10 @@ fn stage_one(job: &Job, src: &Path, at: &Path) -> Result<(), String> {
     Ok(())
 }
 
-struct WorkDir(PathBuf);
+pub struct WorkDir(pub PathBuf);
 
 impl WorkDir {
-    fn new(dest: &Path) -> Result<WorkDir, String> {
+    pub fn new(dest: &Path) -> Result<WorkDir, String> {
         let p = dest.join(format!(".strata-work-{}-{}", std::process::id(), WORK.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir(&p).map_err(|e| match e.kind() {
             std::io::ErrorKind::PermissionDenied => tr("You aren't allowed to write in this folder").to_string(),
@@ -944,7 +950,7 @@ impl Drop for WorkDir {
 }
 
 /// a finished result given its name in `dest` (one nothing has yet)
-fn keep(made: &Path, dest: &Path, name: &str) -> Result<PathBuf, String> {
+pub fn keep(made: &Path, dest: &Path, name: &str) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
     let to = util::unique(dest, name);
     // (a folder that is only read can't go to another one: its rights come back once it is there)
@@ -963,7 +969,7 @@ fn keep(made: &Path, dest: &Path, name: &str) -> Result<PathBuf, String> {
 
 /// ffmpeg with these arguments (its inputs and its output among them), its progress shown as the
 /// part `share` (from, to: 0..1) of this file's share of the bar, for a result `len` seconds long
-fn ffmpeg_with(job: &Job, base: u64, len: Option<f64>, share: (f64, f64), args: &[std::ffi::OsString]) -> Result<(), String> {
+pub fn ffmpeg_with(job: &Job, base: u64, len: Option<f64>, share: (f64, f64), args: &[std::ffi::OsString]) -> Result<(), String> {
     let mut c = Command::new("ffmpeg");
     c.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-progress", "pipe:1", "-nostats"]).args(args);
     ops::run(job, &mut c, |line| {
@@ -975,12 +981,12 @@ fn ffmpeg_with(job: &Job, base: u64, len: Option<f64>, share: (f64, f64), args: 
 }
 
 /// arguments for ffmpeg, from words and paths
-fn argv(words: &[&str]) -> Vec<std::ffi::OsString> {
+pub fn argv(words: &[&str]) -> Vec<std::ffi::OsString> {
     words.iter().map(std::ffi::OsString::from).collect()
 }
 
 /// a file read as a file and nothing else (never a list naming others, or an address)
-fn input_of(path: &Path) -> Vec<std::ffi::OsString> {
+pub fn input_of(path: &Path) -> Vec<std::ffi::OsString> {
     let mut v = argv(&["-protocol_whitelist", "file", "-i"]);
     v.push(path.into());
     v
@@ -1730,7 +1736,7 @@ fn jpeg_turn_lossless(job: &Job, input: &Path, out: &Path, words: &str) -> bool 
 
 /// a WebP that moves, or a TIFF with more than one page (or one that can't be read that far):
 /// turned, only one picture of it would be kept (#514)
-fn many_pictures(b: &[u8], from: &str) -> bool {
+pub fn many_pictures(b: &[u8], from: &str) -> bool {
     match from {
         // (VP8X's flags: the animation bit)
         "webp" => b.len() > 21 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" && &b[12..16] == b"VP8X" && b[20] & 0x02 != 0,
@@ -1976,13 +1982,7 @@ fn natural_key(p: &Path) -> (usize, String) {
 fn shrink(input: &Path, out: &Path, quality: u8) -> Result<(), String> {
     let img = load_image(input, 2)?;
     let img = if img.width().max(img.height()) > 2048 { img.resize(2048, 2048, image::imageops::FilterType::Lanczos3) } else { img };
-    let rgba = img.to_rgba8();
-    let rgb = image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
-        let p = rgba.get_pixel(x, y);
-        let a = p[3] as u32;
-        let f = |c: u8| ((c as u32 * a + 255 * (255 - a)) / 255) as u8;
-        image::Rgb([f(p[0]), f(p[1]), f(p[2])])
-    });
+    let rgb = on_white(&img);
     let mut enc = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut enc, pick(quality, [72, 80, 88])).encode_image(&rgb).map_err(|e| e.to_string())?;
     std::fs::write(out, enc).map_err(|e| e.to_string())
@@ -2170,7 +2170,7 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
         How::Even => trim_or_even(job, base, &input, &from, &out, None, quality)?,
         How::Trace => trace(job, &work.0, &input, &out, quality)?,
         How::TextArt => text_art(&input, &out, quality)?,
-        How::Pack | How::Repack | How::Custom(_) | How::Together(_) | How::MergePdf => unreachable!(),
+        How::Pack | How::Repack | How::Custom(_) | How::Together(_) | How::MergePdf | How::Smaller(_) => unreachable!(),
     }
     if !out.is_file() {
         return Err(trf("“{}” couldn't be converted", &[&name]));
@@ -2227,6 +2227,37 @@ fn replace_with(job: &Job, src: &Path, new: &Path) -> Result<(PathBuf, PathBuf, 
     }
     job.replaced.lock().unwrap().push(ops::Changed::of(src.to_path_buf(), (in_trash.clone(), record.clone(), src.to_path_buf())));
     Ok((asked, in_trash, record))
+}
+
+/// `replace_with`, for a new one that may be of another kind (`to`, its ending): it takes the old
+/// one's name with its own ending
+pub fn replace_as(job: &Job, src: &Path, new: &Path, to: &str) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if ext_of(&name) == to {
+        return Ok(replace_with(job, src, new)?.0);
+    }
+    job.check_stop()?;
+    let dir = src.parent().ok_or(tr("No folder"))?;
+    let named = format!("{}.{to}", util::split_ext(&name).0);
+    // (a link can't be a link to another kind of file: the new one goes beside it)
+    if std::fs::symlink_metadata(src).is_ok_and(|m| m.file_type().is_symlink()) {
+        return keep(new, dir, &named);
+    }
+    if let Ok(m) = std::fs::metadata(src) {
+        let _ = std::fs::set_permissions(new, std::fs::Permissions::from_mode(m.permissions().mode() & 0o7777));
+    }
+    let at = keep(new, dir, &named)?;
+    match ops::trash_one(src) {
+        Ok(old) => {
+            job.replaced.lock().unwrap().push(ops::Changed::moved(at.clone(), src.to_path_buf(), old));
+            Ok(at)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&at);
+            Err(e)
+        }
+    }
 }
 
 /// "./name": a name no tool can take for an option (-x) or a list (@x)
@@ -2505,6 +2536,8 @@ pub fn start_named(ctx: &egui::Context, sources: Vec<PathBuf>, target: Target, q
         How::Trim(..) => trf("Trimming “{}”", &[&one]),
         How::Even if n == 1 => trf("Evening out “{}”", &[&one]),
         How::Even => trf("Evening out {} files", &[&n]),
+        How::Smaller(_) if n == 1 => trf("Compressing “{}”", &[&one]),
+        How::Smaller(_) => trf("Compressing {} files", &[&n]),
         How::Ocr if n == 1 => trf("Reading the text in “{}”", &[&one]),
         _ if n == 1 => trf("Converting “{}” to {}", &[&one, &target.label]),
         _ => trf("Converting {} files to {}", &[&n, &target.label]),
@@ -2535,6 +2568,7 @@ pub fn start_named(ctx: &egui::Context, sources: Vec<PathBuf>, target: Target, q
                     }
                     made.push(keep(&out, &dest, &name)?);
                 }
+                How::Smaller(w) => crate::smaller::all(job, &sources, w, &dest, &mut made)?,
                 How::MergePdf => {
                     let name = pack_name(&sources, &dest, "pdf");
                     let work = WorkDir::new(&dest)?;

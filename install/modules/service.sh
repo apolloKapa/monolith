@@ -264,24 +264,6 @@ disable_system_service() {
     esac
 }
 
-enable_user_service() {
-    local svc="$1"
-    local init_sys="$2"
-
-    case "$init_sys" in
-        systemd)
-            systemctl --user daemon-reload 2>/dev/null || true
-            systemctl --user enable --now "$svc.service" 2>/dev/null || systemctl --user enable "$svc.service" 2>/dev/null || true
-            ;;
-        dinit)
-            dinitctl --user enable "$svc" 2>/dev/null || dinitctl --user start "$svc" 2>/dev/null || true
-            ;;
-        *)
-            true
-            ;;
-    esac
-}
-
 setup_services() {
     local init_sys
     init_sys=$(detect_init_system)
@@ -350,7 +332,6 @@ setup_services() {
         return 0
     fi
 
-    enable_user_service "easyeffects" "$init_sys"
     # (switched off on the Packages page: one that's here already is left as it is, started or not.
     # The same for power profiles and Bluetooth below)
     svc_off() { declare -f pick_of >/dev/null && [ "$(pick_of "$1")" = x ]; }

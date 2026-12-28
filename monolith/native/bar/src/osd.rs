@@ -15,7 +15,9 @@ pub const H: u32 = 60;
 pub const SHOW_MS: u64 = 1400;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Level { pub volume: f32, pub muted: bool, pub brightness: bool, pub mic: bool }
+pub struct Level { pub volume: f32, pub muted: bool, pub brightness: bool, pub mic: bool,
+    /// the microphone's level moved, nothing more: the bar's module is drawn again, no pop-up
+    pub quiet: bool }
 
 /// where the shell's OSD sits (Settings → OSD: osd.x, osd.y as shares of the room; "bottom" or "top")
 pub fn place() -> (f32, f32) {
@@ -102,10 +104,10 @@ pub fn wanted(kind: &str) -> bool {
 }
 
 fn read() -> Option<Level> {
-    if crate::audio::backend() != crate::audio::Backend::Wp { let (volume, muted) = crate::audio::get(false)?; return Some(Level { volume, muted, brightness: false, mic: false }); }
+    if crate::audio::backend() != crate::audio::Backend::Wp { let (volume, muted) = crate::audio::get(false)?; return Some(Level { volume, muted, brightness: false, mic: false, quiet: false }); }
     let o = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?;
     let s = String::from_utf8_lossy(&o.stdout);
-    Some(Level { volume: s.split_whitespace().nth(1)?.parse().ok()?, muted: s.contains("MUTED"), brightness: false, mic: false })
+    Some(Level { volume: s.split_whitespace().nth(1)?.parse().ok()?, muted: s.contains("MUTED"), brightness: false, mic: false, quiet: false })
 }
 
 /// The level as drawn, on its way to the level set: pulled like a weight on a firm spring that
@@ -156,8 +158,12 @@ pub fn watch(tx: Sender<Level>) {
             let (mut out, mut inp) = (!first, first);
             while let Ok(m) = heard.try_recv() { if m { inp = true } else { out = true } }
             if inp {
+                let before = MIC.lock().ok().and_then(|g| *g);
                 let m = mic();
-                if let (Some((volume, muted)), Some(was)) = (m, quiet) { if muted != was && tx.send(Level { volume, muted, brightness: false, mic: true }).is_err() { return; } }
+                if let (Some((volume, muted)), Some(was)) = (m, quiet) {
+                    if muted != was { if tx.send(Level { volume, muted, brightness: false, mic: true, quiet: false }).is_err() { return; } }
+                    else if m != before && tx.send(Level { volume, muted, brightness: false, mic: true, quiet: true }).is_err() { return; }
+                }
                 quiet = m.map(|m| m.1).or(quiet);
             }
             if !out { continue; }
@@ -360,7 +366,7 @@ mod cols_test {
     /// the one that changed is the bright one, whichever are there
     #[test]
     fn the_one_that_changed_is_picked() {
-        let l = |mic, brightness| Level { volume: 0.4, muted: false, brightness, mic };
+        let l = |mic, brightness| Level { volume: 0.4, muted: false, brightness, mic, quiet: false };
         let of = |l, v, m, b| { let (c, hot) = cols(l, 0.3, v, m, b); (c.len(), hot, c[hot].at, c[hot].value) };
         assert_eq!(of(l(false, false), None, Some((0.7, false)), Some(0.5)), (3, 0, 0.3, 0.4));
         assert_eq!(of(l(true, false), Some((0.7, false)), None, Some(0.5)), (3, 1, 0.3, 0.4));

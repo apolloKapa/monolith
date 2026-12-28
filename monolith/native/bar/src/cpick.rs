@@ -126,6 +126,8 @@ impl CPick {
 pub const PRESETS: [&str; 9] = ["#ffffff", "#000000", "#ff5c5c", "#ffb84d", "#ffe066", "#5cd65c", "#4dd2ff", "#5c7cff", "#c45cff"];
 
 fn rr(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    // (a style without round corners: only what's a full round, a colour's dot, the knobs, stays so)
+    let r = if crate::draw::look().square && r < w.min(h) / 2.0 - 0.01 { 0.0 } else { r };
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
     if r < 0.01 { return tiny_skia::Rect::from_xywh(x, y, w, h).map(tiny_skia::PathBuilder::from_rect); }
     let mut pb = tiny_skia::PathBuilder::new();
@@ -256,10 +258,7 @@ pub fn card(p: &mut Painter, pm: &mut PixmapMut, c: &CPick, bounds: (f32, f32, f
     hits.push((fx, yy, fw, 34.0, 4));
     yy += 34.0 + 12.0;
     // a row of colours: the accent, the text, the quieter text, then the usual ones
-    let acc = p.colors.accent;
-    let hex_of = |c: Color| format!("#{:02x}{:02x}{:02x}", (c.blue() * 255.0) as u8, (c.green() * 255.0) as u8, (c.red() * 255.0) as u8);
-    let mut list: Vec<String> = vec![hex_of(acc), hex_of(text), hex_of(sub)];
-    list.extend(PRESETS.iter().map(|x| x.to_string()));
+    let list = presets(p);
     let mut line = text; line.set_alpha(0.3);
     for (k, hx) in list.iter().enumerate() {
         let (px, py) = (ix + (k % 9) as f32 * 28.0, yy + (k / 9) as f32 * 28.0);
@@ -269,11 +268,18 @@ pub fn card(p: &mut Painter, pm: &mut PixmapMut, c: &CPick, bounds: (f32, f32, f
     hits
 }
 
-/// the code of preset `k` (the accent, the text, the quieter text, then the usual ones)
-pub fn preset(p: &Painter, k: usize) -> String {
+/// the colours offered: the accent, the text, the quieter text, then the usual ones, each once
+/// (a theme in black and white had white in there twice)
+pub fn presets(p: &Painter) -> Vec<String> {
     let hex_of = |c: Color| format!("#{:02x}{:02x}{:02x}", (c.blue() * 255.0) as u8, (c.green() * 255.0) as u8, (c.red() * 255.0) as u8);
-    match k { 0 => hex_of(p.colors.accent), 1 => hex_of(p.colors.text), 2 => hex_of(p.colors.m("on_surface_variant", (160, 160, 160), 1.0)), n => PRESETS.get(n - 3).map_or("#ffffff".into(), |x| x.to_string()) }
+    let own = [p.colors.accent, p.colors.text, p.colors.m("on_surface_variant", (160, 160, 160), 1.0)].map(hex_of);
+    let mut list: Vec<String> = Vec::new();
+    for x in own.into_iter().chain(PRESETS.iter().map(|x| x.to_string())) { if !list.contains(&x) { list.push(x); } }
+    list
 }
+
+/// the code of preset `k` of those
+pub fn preset(p: &Painter, k: usize) -> String { presets(p).get(k).cloned().unwrap_or_else(|| "#ffffff".into()) }
 
 #[cfg(test)]
 mod tests {

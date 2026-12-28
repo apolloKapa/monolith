@@ -237,6 +237,9 @@ pub fn read() -> Vals {
 /// one setting written (its place, "idle.lockAfter"), everything else as it was
 pub fn write(path: &str, value: serde_json::Value) -> bool { write_all(&[(path, value)]) }
 
+/// the settings are on the disk for good (written without waiting for it: secure::LIGHT)
+pub fn settle() { if let Ok(f) = std::fs::File::open(file()) { let _ = f.sync_all(); } }
+
 /// several settings that belong together, in one go: all of them written or none
 pub fn write_all(list: &[(&str, serde_json::Value)]) -> bool { write_in(&file(), list) }
 fn write_in(f: &std::path::Path, list: &[(&str, serde_json::Value)]) -> bool {

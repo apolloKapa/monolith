@@ -542,13 +542,16 @@ else done_ "shell, command, state and caches removed"; fi
 rm -rf "$DATA/fonts/monolith" "$DATA/fonts/monolith-microsoft"
 rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/fontconfig/conf.d/60-monolith-microsoft.conf"
 command -v fc-cache >/dev/null && fc-cache -f >/dev/null 2>&1
+# (the cursor theme you use now stays, though Monolith brought it: gone, the pointer would be the plain one)
+cursor_now="$(gsettings get org.gnome.desktop.interface cursor-theme 2>/dev/null | tr -d "'")"
 for d in "$DATA"/icons/*/; do
     [ -f "$d/.monolith-icon-pack" ] || continue
+    if [ -n "$cursor_now" ] && [ "$(basename "$d")" = "$cursor_now" ] && [ -d "$d/cursors" ]; then rm -f "$d/.monolith-icon-pack"; continue; fi
     if [ -n "$packs_used" ] && printf '%s\n' "$packs_used" | grep -qxF -e "$(basename "$d")"; then
         warn "the icon pack $(basename "$d") is still set in GTK, Qt or KDE Plasma and couldn't be changed there: kept in $DATA/icons"
     else rm -rf "$d"; fi
 done
-rm -f "$DATA/applications/monolith-appimages.desktop" "$DATA/applications/monolith-settings.desktop" "$DATA/applications/monolith-theme.desktop" "$DATA/applications/monolith-phone.desktop" "$DATA/applications/monolith-clips.desktop"
+rm -f "$DATA/applications/monolith-appimages.desktop" "$DATA/applications/monolith-settings.desktop" "$DATA/applications/monolith-theme.desktop" "$DATA/applications/monolith-phone.desktop" "$DATA/applications/monolith-clips.desktop" "$DATA/applications/monolith-clicker.desktop"
 # Bedrock, Monolith's compositor: the program and its start script (a Bedrock session running now
 # keeps going till you log out), the keys Monolith made for it and its screen-sharing files.
 # Your own ~/.config/bedrock/config.toml stays, and keymap.kdl (it is only there with keys you changed)

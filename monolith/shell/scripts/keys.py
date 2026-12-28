@@ -451,7 +451,7 @@ MENU = {"launcher": "Open the launcher", "system": "Control center", "settings":
 MONO = ["msg toggle launcher", "msg toggle system", "msg toggle settings", "msg toggle network", "msg toggle sidebar", "msg toggle volume",
         "msg toggle music", "msg toggle calendar", "msg toggle notifications", "msg toggle clipboard", "msg toggle emoji",
         "msg toggle wallpaper", "msg toggle switcher", "msg toggle cheatsheet", "msg toggle wellbeing", "msg toggle power",
-        "msg toggle autohide", "clip", "clip 15", "clip 30", "clip 60", "clip mark", "clip record", "clips", "whiteboard", "whiteboard over", "keyboard", "overlay", "overlay keys", "overlay keys reset", "phone", "lock", "screenshot", "screenshot --edit", "screenshot --full", "screenshot --full --edit",
+        "msg toggle autohide", "clip", "clip 15", "clip 30", "clip 60", "clip mark", "clip record", "clips", "point", "whiteboard", "whiteboard over", "clicker toggle", "clicker", "keyboard", "overlay", "overlay keys", "overlay keys reset", "phone", "lock", "screenshot", "screenshot --edit", "screenshot --full", "screenshot --full --edit",
         "zoom in", "zoom out", "zoom toggle", "brightness up", "brightness down", "desk maximize", "desk show", "appimages", "restart"]
 ACTIONS = {"close-window": "Close the window", "center-column": "Centre the window", "switch-preset-column-width": "Next width", "fullscreen-window": "Fullscreen", "maximize-column": "Maximise",
            "toggle-window-floating": "Float or tile the window", "toggle-overview": "Overview", "quit": "Log out",
@@ -485,6 +485,8 @@ def describe_cmd(cmd):
             return "Save a clip" if not n else "Save the last minute" if n == "60" else "Save the last %s seconds" % n
         if first == "clips":
             return "Your clips' window"
+        if first == "point":
+            return "Settings from your desktop"
         if first == "whiteboard":
             return "Whiteboard" + (" over your apps" if "over" in sub.split() else "")
         if first == "overlay":
@@ -492,6 +494,9 @@ def describe_cmd(cmd):
             return ("Keys on screen" if "keys" in w else "Performance overlay") + (": count from zero" if "reset" in w else ": move it" if "move" in w else "")
         if first == "keyboard":
             return "Virtual keyboard"
+        if first == "clicker":
+            w = (sub.split() + [""])[1]
+            return {"toggle": "Chisel (autoclicker): start or stop", "start": "Chisel (autoclicker): start", "stop": "Chisel (autoclicker): stop"}.get(w, "Chisel (autoclicker)")
         if sub.split()[:2] == ["desk", "show"]:
             return "Show the desktop (Desktop mode)"
         return {"lock": "Lock the screen", "phone": "Your phone's screen", "restart": "Restart the shell", "appimages": "AppImages", "desk": "Maximise (floating windows too)",

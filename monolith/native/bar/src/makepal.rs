@@ -799,19 +799,29 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
     let lang = crate::i18n::lang();
     let words: Vec<String> = std::iter::once(format!("lang={lang}")).chain([("t_wrong", "Wrong password"), ("t_caps", "Caps Lock is on"), ("t_password", "password"),
         ("t_sleep", "Sleep"), ("t_restart", "Restart"), ("t_off", "Power off"),
-        ("t_enter", "press Enter"), ("t_learn", "Press Enter this once, it's done for you from then on"), ("t_again", "Wrong password. Press Enter yourself this time"), ("t_type", "Type your password this time")].iter().map(|(k, w)| format!("{k}={}", crate::i18n::tr(w)))).collect();
+        ("t_enter", "press Enter"), ("t_learn", "Press Enter this once, it's done for you from then on"), ("t_again", "Wrong password. Press Enter yourself this time"), ("t_type", "Type your password this time"),
+        // (the six full designs' own words)
+        ("t_switch", "Click to switch"), ("t_last", "Last to log in"), ("t_same", "Your keys and your desktop are the same in all of them"), ("t_start0", "Start"),
+        ("t_lay_bedrock", "Tiles and floats"), ("t_lay_niri", "One long strip"), ("t_lay_hyprland", "Splits and splits"), ("t_lay_sway", "Tabs and rows"), ("t_lay_mango", "A main one and a stack"),
+        ("t_lay_driftwm", "An endless canvas"), ("t_lay_umbriel", "Scrolls or stacks"), ("t_lay_monolith", "The one you picked last"), ("t_lay_other", "Its own desktop"),
+        ("t_board", "Board"), ("t_from", "From"), ("t_login", "Login"), ("t_to", "To"), ("t_passenger", "Passenger"), ("t_date", "Date"), ("t_leaves", "Leaves"), ("t_keys", "Keys"), ("t_passw", "Password"), ("t_seat", "Seat 1"),
+        ("t_oneway_night", "One way, tonight"), ("t_oneway_day", "One way, today"), ("t_thetime", "the time"), ("t_aslong", "as long as your password"), ("t_enterkey", "Enter"), ("t_day", "Day"), ("t_desktop", "Desktop")].iter().map(|(k, w)| format!("{k}={}", crate::i18n::tr(w))))
+        // (with a name put in: the theme's own mark for it is %1)
+        .chain([("t_where", "Where to, {}?"), ("t_start", "Start {}")].iter().map(|(k, w)| format!("{k}={}", crate::i18n::tr(w).replace("{}", "%1")))).collect();
     // (the pictures' own times and sizes too: one replaced at the same path with the colours fixed
     // changed nothing here, and the login screen kept the old one (#576))
     let rev = |f: &str| std::fs::metadata(f).ok().map(|m| format!("{}:{}", m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()), m.len())).unwrap_or_default();
     // (who gets in without a password: SDDM's rules say, the login screen can't read them itself)
     let nopass = format!("nopass={}", crate::prefs::login_nopass_users().join(" "));
-    let login_key = format!("{nopass}|{still}@{}|{avatar}@{}|{font}|{}|{h12}|{}", rev(&still), rev(&avatar), made.login.join("|"), words.join("|"));
+    let ours = format!("ours={}", crate::pages::ours().join(" "));
+    let login_key = format!("{nopass}|{ours}|{still}@{}|{avatar}@{}|{font}|{}|{h12}|{}", rev(&still), rev(&avatar), made.login.join("|"), words.join("|"));
     if l.login != login_key {
         l.login = login_key;
         let mut args = vec![still, avatar, font];
         args.extend(made.login.iter().cloned());
         args.push(h12);
         args.push(nopass);
+        args.push(ours);
         args.extend(words);
         if let Ok(mut c) = Command::new("python3").arg(scripts.join("login_sync.py")).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
     }
@@ -965,7 +975,7 @@ mod own_colours {
     }
 }
 
-/// the login screen's layout (Settings → Lock & idle → Login screen) added to what login_sync.py
+/// the login screen's layout (Settings → Lock & login → Login screen) added to what login_sync.py
 /// is told, and the colour of its buttons when one of your own is picked
 pub fn login_layout(v: &Value, mut login: Vec<String>) -> Vec<String> {
     let w = |k: &str, d: &str| v["login"][k].as_str().filter(|x| !x.is_empty()).unwrap_or(d).to_string();
@@ -976,6 +986,18 @@ pub fn login_layout(v: &Value, mut login: Vec<String>) -> Vec<String> {
         format!("dim={}", v["login"]["dim"].as_f64().unwrap_or(50.0).clamp(0.0, 100.0).round() as i64),
     ]);
     login.push(format!("autoenter={}", v["login"]["autoenter"].as_bool() == Some(true)));
+    // (more of its look and its ways: each a word or a number the theme knows)
+    let n = |k: &str, d: f64, lo: f64, hi: f64| v["login"][k].as_f64().unwrap_or(d).clamp(lo, hi).round() as i64;
+    login.extend([
+        format!("size={}", n("size", 100.0, 60.0, 140.0)), format!("vignette={}", n("vignette", 0.0, 0.0, 100.0)), format!("grain={}", n("grain", 0.0, 0.0, 100.0)), format!("rest={}", n("rest", 0.0, 0.0, 3600.0)),
+        format!("datestyle={}", w("dateStyle", "long")), format!("dots={}", w("dots", "dots")), format!("name={}", w("name", "full")), format!("tint={}", w("tint", "theme")), format!("powerplace={}", w("powerPlace", "right")),
+        format!("powersleep={}", b("powerSleep")), format!("powerrestart={}", b("powerRestart")), format!("poweroff={}", b("powerOff")), format!("intro={}", b("intro")),
+    ]);
+    // (a font of its own: its name, as fonts are named)
+    let f: String = v["login"]["font"].as_str().unwrap_or("").trim().chars().filter(|c| c.is_alphanumeric() || " _.-".contains(*c)).take(60).collect();
+    if !f.is_empty() { login.push(format!("ownfont={f}")); }
+    // (a full design's own parts: each on unless switched off)
+    for (name, _) in crate::loginart::PARTS { login.push(format!("part{name}={}", v["login"]["part"][*name].as_bool() != Some(false))); }
     // (a line of your own: one line, not too long for the screen)
     let g: String = v["login"]["greeting"].as_str().unwrap_or("").replace(['\n', '\r'], " ").trim().chars().take(80).collect();
     if !g.is_empty() { login.push(format!("greeting={g}")); }

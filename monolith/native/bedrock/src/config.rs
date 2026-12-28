@@ -316,7 +316,7 @@ pub struct PointerConf {
     pub speed: Option<f64>,
     pub natural_scroll: Option<bool>,
     pub left_handed: Option<bool>,
-    /// touchpads: tap to click, off while typing
+    /// touchpads: tap to click (on unless said otherwise), off while typing
     pub tap: Option<bool>,
     pub disable_while_typing: Option<bool>,
 }
@@ -542,6 +542,9 @@ fn assemble(p: &std::path::Path, live: Option<&Config>) -> Result<(Config, Vec<S
     for (mine, s) in [(&mut c.input.mouse, &saved.mouse), (&mut c.input.touchpad, &saved.touchpad)] {
         if s.accel_profile.is_some() { mine.accel_profile = s.accel_profile.clone(); }
         if s.speed.is_some() { mine.speed = s.speed; }
+        if s.natural_scroll.is_some() { mine.natural_scroll = s.natural_scroll; }
+        if s.tap.is_some() { mine.tap = s.tap; }
+        if s.disable_while_typing.is_some() { mine.disable_while_typing = s.disable_while_typing; }
     }
     // (the keyboard's languages and switch keys: Monolith couldn't keep them on Bedrock (#13))
     if let Some(l) = saved.keyboard.layout.clone().filter(|l| !l.trim().is_empty()) { c.input.layout = Some(l); }
@@ -1139,12 +1142,15 @@ mod files_tests {
         let p = scratch("broken");
         let f = |n: &str| p.with_file_name(n);
         std::fs::write(&p, "[input]\nvariant = \"dvorak\"\n[input.mouse]\nspeed = 0.1\nnatural_scroll = true\n").unwrap();
-        std::fs::write(f("input.toml"), "[mouse]\nspeed = 0.35\naccel_profile = \"adaptive\"\n[touchpad]\nspeed = -0.2\n[keyboard]\nlayout = \"us,gr\"\noptions = \"grp:alt_shift_toggle\"\n").unwrap();
+        std::fs::write(f("input.toml"), "[mouse]\nspeed = 0.35\naccel_profile = \"adaptive\"\n[touchpad]\nspeed = -0.2\ntap = false\nnatural_scroll = true\n[keyboard]\nlayout = \"us,gr\"\noptions = \"grp:alt_shift_toggle\"\n").unwrap();
         std::fs::write(f("animations.toml"), "open_ms = 180\nmove_ease = \"spring 0.6\"\n").unwrap();
         std::fs::write(f("outputs.toml"), "[DP-1]\nscale = 2.0\n").unwrap();
         let (live, bad) = assemble(&p, None).unwrap();
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!((live.input.mouse.speed, live.input.touchpad.speed), (Some(0.35), Some(-0.2)));
+        // (the touchpad's switches in Settings: they were hidden on Bedrock, and not read)
+        let t = &live.input.touchpad;
+        assert_eq!((t.tap, t.natural_scroll, t.disable_while_typing, live.input.mouse.natural_scroll), (Some(false), Some(true), None, Some(true)));
         assert_eq!(live.output["DP-1"].scale, Some(2.0));
 
         // (each cut off in the middle of a line, as a save that was interrupted leaves it)

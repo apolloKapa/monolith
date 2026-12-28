@@ -147,7 +147,9 @@ impl Keep {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found { pub id: String, pub group: String, pub title: String, pub status: String, pub text: String, pub fix: String, pub step: String, pub ignored: bool, pub repaired: Option<bool> }
 #[derive(Clone, Default)]
-struct Page { list: Vec<Found>, at: u64, busy: String, asked: bool, all: bool, days: Vec<String> }
+struct Page { list: Vec<Found>, at: u64, busy: String, asked: bool, all: bool, days: Vec<String>,
+    /// it was asked and gave no answer (its command isn't there, or broke off)
+    failed: bool }
 static PAGE: std::sync::Mutex<Option<Page>> = std::sync::Mutex::new(None);
 fn page<R>(f: impl FnOnce(&mut Page) -> R) -> R { let mut g = PAGE.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(Page::default)) }
 
@@ -178,7 +180,7 @@ pub fn ask(args: &[&str]) {
         if let Some(d) = Duration::from_millis(500).checked_sub(t0.elapsed()) { std::thread::sleep(d); }
         let got = read(&out);
         let days = crate::settings::copies().iter().filter_map(|c| c.file_stem().map(|n| n.to_string_lossy().to_string())).collect();
-        page(|p| { p.busy.clear(); p.days = days; if let Some((at, l)) = got { p.at = at; p.list = l; } });
+        page(|p| { p.busy.clear(); p.days = days; p.failed = got.is_none(); if let Some((at, l)) = got { p.at = at; p.list = l; } });
         crate::pages::redraw();
     });
 }
@@ -226,29 +228,55 @@ pub fn card(p: &mut Painter, kind: &str, x: f32, y: f32, w: f32, mut pm: Option<
     match kind {
         "health:top" => {
             let (fixes, yours) = (pg.list.iter().filter(bad).filter(|f| f.status == "fix").count(), pg.list.iter().filter(bad).filter(|f| f.status == "you").count());
-            let (busy, first) = (!pg.busy.is_empty(), pg.list.is_empty());
-            let total = 88.0 + 52.0;
-            if let Some(pm) = pm.as_deref_mut() {
-                crate::prefs::boxed(pm, x, y, w, total, 18.0, crate::prefrail::card(p, high), ow, oc, s);
-                let wrong = fixes + yours > 0;
-                Painter::pill(pm, (x + 18.0) * s, (y + 18.0) * s, 52.0 * s, 52.0 * s, 14.0 * s, if wrong && !busy { accent } else { highest });
-                crate::cc::glyph_f(p, pm, if busy || first { "progress_activity" } else if wrong { "build" } else { "verified" }, x + 44.0, y + 44.0, 28.0, if wrong && !busy { on_accent } else { accent }, s, true);
-                let head = if first { crate::i18n::tr("Looking…").to_string() } else if !wrong { crate::i18n::tr("Everything's fine").to_string() } else if fixes + yours == 1 { crate::i18n::tr("1 thing isn't right").to_string() } else { crate::i18n::trf("{} things aren't right", &[&(fixes + yours)]) };
-                let line = if pg.busy.starts_with("--repair") { crate::i18n::tr("Repairing, then looking again…").to_string() } else if busy { crate::i18n::tr("Looking…").to_string() }
+            let (busy, failed) = (!pg.busy.is_empty(), pg.failed && pg.busy.is_empty());
+            let first = pg.list.is_empty() && !failed;
+            let wrong = fixes + yours > 0;
+            let repairs = pg.busy.starts_with("--repair");
+            let head = if failed { crate::i18n::tr("The check didn't run").to_string() } else if first || busy && !repairs { crate::i18n::tr("Looking…").to_string() } else if !wrong { crate::i18n::tr("Everything's fine").to_string() } else if fixes + yours == 1 { crate::i18n::tr("1 thing isn't right").to_string() } else { crate::i18n::trf("{} things aren't right", &[&(fixes + yours)]) };
+            let line = if repairs { crate::i18n::tr("Repairing, then looking again…").to_string() } else if first { String::new() }
+                    else if failed { crate::i18n::tr("In a terminal, monolith doctor says more").to_string() }
                     else if fixes > 0 && yours > 0 { crate::i18n::trf("{} can be repaired here, {} need a step of yours", &[&fixes, &yours]) } else if fixes > 0 { crate::i18n::tr("It can be repaired here").to_string() } else if yours > 0 { crate::i18n::tr("It needs a step of yours: written below").to_string() }
                     else { crate::i18n::trf("{} things looked at, {}", &[&pg.list.iter().filter(|f| f.status != "skip").count(), &ago(pg.at)]) };
-                let room = (w - 18.0 - 52.0 - 14.0 - 18.0) * s;
-                let head = p.fit(&head, 19.0 * s, 3, room);
-                let line = p.fit(&line, 12.0 * s, 0, room);
-                p.text_k(pm, &head, (x + 84.0) * s, (y + 34.0) * s, 19.0 * s, text, 3);
-                p.text_k(pm, &line, (x + 84.0) * s, (y + 57.0) * s, 12.0 * s, sub, 0);
+            let mut acts: Vec<(&'static str, &'static str, bool, Hit)> = Vec::new();
+            if fixes > 0 { acts.push((if fixes == 1 { "Repair it" } else { "Repair all" }, "build", true, hit("repair"))); }
+            acts.push(("Check again", "refresh", false, hit("check")));
+            acts.push(("Restart the shell", "restart_alt", false, hit("restart")));
+            acts.push(("Copy a report", "content_copy", false, hit("report")));
+            let aw = acts.iter().map(|a| crate::prefs::button_w(p, a.0, a.1, s)).sum::<f32>() + 8.0 * (acts.len() - 1) as f32;
+            // (as Updates & about begins: the badge, the words, the buttons at the end, or under the
+            // words where there's no room beside them)
+            let bare = crate::prefisl::on(st);
+            let r = if w < 460.0 { 36.0 } else { 48.0 };
+            let edge = if bare { 14.0 } else { 22.0 };
+            let tx = x + edge + 2.0 * r + 22.0;
+            let all = x + w - 18.0 - tx;
+            // (room for the widest words: the buttons don't move when it begins to look)
+            let need = [head.as_str(), crate::i18n::tr("Everything's fine"), crate::i18n::tr("Looking…")].into_iter().map(|t| p.width_k(t, 28.0 * s, 3) / s).fold(0.0, f32::max);
+            let beside = need + 28.0 + aw <= all;
+            let room = if beside { all - 28.0 - aw } else { all };
+            let hpx = [28.0f32, 25.0, 22.0, 19.0].into_iter().find(|k| p.width_k(&head, k * s, 3) <= room * s).unwrap_or(19.0);
+            let words = 28.0 + 12.0 + 19.0;
+            // (the buttons under the words: as many rows as they need)
+            let rows = if beside { 0 } else { let (mut n, mut bx) = (1, 0.0); for a in &acts { let bw = crate::prefs::button_w(p, a.0, a.1, s); if bx > 0.0 && bx + bw > all { n += 1; bx = 0.0; } bx += bw + 8.0; } n };
+            let inner = words + rows as f32 * 46.0 + if beside { 0.0 } else { 6.0 };
+            let total = inner.max(2.0 * r) + 2.0 * if bare { 14.0 } else { 22.0 };
+            let top = y + (total - inner) / 2.0;
+            if let Some(pm) = pm.as_deref_mut() {
+                crate::prefs::boxed(pm, x, y, w, total, 18.0, crate::prefrail::card(p, high), crate::prefrail::edge(ow), oc, s);
+                let looks = busy || first;
+                crate::badge::draw(p, pm, "health", x + edge + r, y + total / 2.0, r, if looks { "refresh" } else if failed { "priority_high" } else if wrong { "build" } else { "check" }, if failed { highest } else { accent }, if failed { text } else { on_accent }, if failed { crate::badge::Turn::No } else if looks { crate::badge::Turn::Fast } else { crate::badge::Turn::Slow }, s);
+                let head = p.fit(&head, hpx * s, 3, room * s);
+                let line = p.fit(&line, 13.0 * s, 0, room * s);
+                p.text_k(pm, &head, tx * s, (top + 14.0) * s, hpx * s, text, 3);
+                p.text_k(pm, &line, tx * s, (top + 28.0 + 12.0 + 9.5) * s, 13.0 * s, sub, 0);
             }
-            let mid = y + 88.0 + 18.0;
-            let mut bx = x + 18.0;
-            if fixes > 0 { bx += crate::pages::press(p, pm.as_deref_mut(), bx, mid, if fixes == 1 { "Repair it" } else { "Repair all" }, "build", true, hit("repair"), st, hits, s) + 8.0; }
-            bx += crate::pages::press(p, pm.as_deref_mut(), bx, mid, "Check again", "refresh", false, hit("check"), st, hits, s) + 8.0;
-            bx += crate::pages::press(p, pm.as_deref_mut(), bx, mid, "Restart the shell", "restart_alt", false, hit("restart"), st, hits, s) + 8.0;
-            crate::pages::press(p, pm.as_deref_mut(), bx, mid, "Copy a report", "content_copy", false, hit("report"), st, hits, s);
+            let (mut bx, mut mid) = if beside { (x + w - 18.0 - aw, y + total / 2.0) } else { (tx, top + words + 6.0 + 27.0) };
+            for (label, icon, main, ht) in acts {
+                let bw = crate::prefs::button_w(p, label, icon, s);
+                if !beside && bx > tx && bx + bw > tx + all { bx = tx; mid += 46.0; }
+                crate::pages::press(p, pm.as_deref_mut(), bx, mid, label, icon, main, ht, st, hits, s);
+                bx += bw + 8.0;
+            }
             Some(total)
         }
         "health:list" => {
@@ -273,7 +301,7 @@ pub fn card(p: &mut Painter, kind: &str, x: f32, y: f32, w: f32, mut pm: Option<
                 let step = if r < 3 && !f.step.is_empty() { crate::pages::wrap(p, &f.step, 11.5 * s, (room - 20.0) * s) } else { Vec::new() };
                 let h = (34.0 + lines.len() as f32 * 17.0 + if step.is_empty() { 0.0 } else { 12.0 + step.len() as f32 * 16.0 } + 6.0).max(if r >= 3 { 44.0 } else { 60.0 });
                 if let Some(pm) = pm.as_deref_mut() {
-                    crate::prefs::boxed(pm, x, cy, w, h, 16.0, if r >= 3 { faint(high, 0.6) } else { high }, ow, oc, s);
+                    crate::prefs::boxed(pm, x, cy, w, h, 16.0, crate::prefrail::plain(if r >= 3 { faint(high, 0.6) } else { high }), crate::prefrail::edge(ow), oc, s);
                     let (icon, ink) = match r { 0 => ("error", error), 1 => ("handyman", accent), 2 => ("info", sub), 3 => ("check_circle", accent), _ => ("visibility_off", sub) };
                     crate::cc::glyph_f(p, pm, icon, x + 28.0, cy + if lines.is_empty() && step.is_empty() { h / 2.0 } else { 26.0 }, 22.0, ink, s, r != 2);
                     let t = p.fit(crate::i18n::tr(&f.title), 14.0 * s, 5, room * s);
@@ -295,7 +323,8 @@ pub fn card(p: &mut Painter, kind: &str, x: f32, y: f32, w: f32, mut pm: Option<
             }
             if quiet > 0 {
                 let label = if pg.all { crate::i18n::tr("Show less").to_string() } else { crate::i18n::trf("Show the {} that are fine", &[&quiet]) };
-                crate::pages::press(p, pm.as_deref_mut(), x, cy + 20.0, crate::prefs::intern(&label), "", false, hit("all"), st, hits, s);
+                let bx = if crate::prefisl::on(st) { x + 14.0 } else { x };
+                crate::pages::press(p, pm.as_deref_mut(), bx, cy + 20.0, crate::prefs::intern(&label), "", false, hit("all"), st, hits, s);
                 cy += 48.0;
             }
             Some((cy - y - 8.0).max(1.0))
@@ -316,7 +345,7 @@ pub fn card(p: &mut Painter, kind: &str, x: f32, y: f32, w: f32, mut pm: Option<
             let top = 16.0 + lines.len() as f32 * 17.0 + 10.0;
             let total = if spots.is_empty() { top } else { top + (row + 1) as f32 * 48.0 + 6.0 };
             if let Some(pm) = pm.as_deref_mut() {
-                crate::prefs::boxed(pm, x, y, w, total, 16.0, crate::prefrail::card(p, high), ow, oc, s);
+                crate::prefs::boxed(pm, x, y, w, total, 16.0, crate::prefrail::card(p, high), crate::prefrail::edge(ow), oc, s);
                 let mut ly = y + 24.0;
                 for t in &lines { p.text_k(pm, t, (x + 18.0) * s, ly * s, 12.0 * s, sub, 0); ly += 17.0; }
             }

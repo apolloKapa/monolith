@@ -28,6 +28,7 @@ pub mod round;
 #[cfg(feature = "xwayland")]
 pub mod sats;
 pub mod ghost;
+pub mod nudge;
 pub mod outman;
 pub mod lock;
 pub mod mem;
@@ -36,6 +37,7 @@ pub mod procinfo;
 #[cfg(feature = "memprof")]
 pub mod memprof;
 pub mod screencopy;
+pub mod vpointer;
 pub mod gamma;
 pub mod share;
 pub mod shortbus;

@@ -29,7 +29,9 @@ fn disk() -> Option<String> {
     Some(crate::i18n::trf("{} of {} used", &[&g(used), &g(all)]))
 }
 
-/// the computer's name for the top, the system's under it, and the lines
+/// the system's name for the top, the computer's under it, and the lines (the other way round
+/// until #107: the big line was the computer's model, "QEMU Standard PC" or a board's number,
+/// and the system's name, the one that's looked for, small under it)
 fn facts() -> (String, String, Vec<(&'static str, String)>) {
     let a = crate::pages::about_now();
     let g = |k: &str| a.info.get(k).filter(|v| !v.trim().is_empty()).cloned();
@@ -52,7 +54,7 @@ fn facts() -> (String, String, Vec<(&'static str, String)>) {
     rows.push(("Kernel", g("kernel").unwrap_or_else(dots)));
     match up { Some(u) => rows.push(u), None if a.info.is_empty() => rows.push(("Uptime", dots())), None => {} }
     let name = g("host").or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())).unwrap_or_else(|| "…".into());
-    (if a.info.is_empty() { dots() } else { name }, g("os").unwrap_or_else(dots), rows)
+    (g("os").unwrap_or_else(dots), if a.info.is_empty() { dots() } else { name }, rows)
 }
 
 /// how tall it is with what's known now
@@ -65,7 +67,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
     pm.fill(Color::TRANSPARENT);
     let (wl, hl) = (w as f32 / s, h as f32 / s);
-    let (name, os, rows) = facts();
+    let (os, name, rows) = facts();
     let c = &p.colors;
     let (text, accent, frame, hair) = (c.text, c.accent, c.frame(), c.hair);
     let sub = c.m("on_surface_variant", (160, 160, 160), 1.0);
@@ -84,7 +86,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     crate::cc::glyph_f(p, &mut pm, "close", wl - 30.0 - e, 28.0 + e, 20.0, crate::draw::lerp(sub, text, hk), s, false);
     hits.push((wl - 48.0 - e, 10.0 + e, 36.0, 36.0, Hit::Close));
 
-    // the system's logo, the computer, the system
+    // the system's logo, the system, the computer
     let logo = crate::desk::distro_auto();
     p.logos_ready(&[logo], 92.0 * s);
     let g = logo.to_string();
@@ -96,9 +98,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
         p.text_k(pm, &t, (wl * s - tw) / 2.0, y * s, px * s, col, wt);
     };
     // (a long name smaller, down to 14, before any of it is cut off)
-    let nw = p.width_k(&name, 20.0 * s, 5) / s;
-    mid(p, &mut pm, &name, 156.0, (19.6 * (wl - 56.0) / nw.max(1.0)).clamp(12.0, 20.0), text, 5);
-    mid(p, &mut pm, &os, 181.0, 13.0, sub, 0);
+    let nw = p.width_k(&os, 20.0 * s, 5) / s;
+    mid(p, &mut pm, &os, 156.0, (19.6 * (wl - 56.0) / nw.max(1.0)).clamp(12.0, 20.0), text, 5);
+    mid(p, &mut pm, &name, 181.0, 13.0, sub, 0);
 
     // what's in it: what a line is up to the middle's left, the rest after it
     // (as wide as the longest of them, in any language)

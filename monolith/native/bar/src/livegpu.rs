@@ -501,6 +501,58 @@ fn buf_size(sw: i32, sh: i32, scale: i32, q: f64, vp: bool) -> (i32, i32) {
 /// they read as a picture of too few pixels, at any size (the owner's 4K ones at 16 Mb/s: "pixelated").
 /// Edges and detail stay as they are. At Full and High quality; below, the picture is meant to be cheap
 fn smooth(quality: f64) -> &'static str { if quality >= 0.74 { "yes" } else { "no" } }
+/// whether a picture of 16 whole bits a colour can be drawn into and read smoothly with this
+/// context (OpenGL ES 3 with EXT_texture_norm16, and the driver takes one as a drawing target).
+/// mpv's working pictures are made of that then ("rgba16"): as many bits as its own first choice,
+/// 16-bit floats, which with the Radeon driver held another 55 MB of ordinary memory for a 1440p
+/// video (drm-memory-gtt in the player's fdinfo; 72 while it starts), for the same picture: a held
+/// frame differs by one step of 255 in a few places, under grain that changes with every frame.
+/// Asked for without being there, mpv would drop its smoothing altogether: so it's tried here first.
+/// (The context must be current.)
+unsafe fn norm16(egl: &Egl) -> bool {
+    let lib = Lib::open(&["libGLESv2.so.2", "libGLESv2.so"]).ok();
+    let f = |n: &[u8]| -> Option<*mut c_void> {
+        let p = lib.as_ref().and_then(|l| l.ptr(n).ok()).unwrap_or(null_mut());
+        let p = if p.is_null() { (egl.get_proc_address)(n.as_ptr() as *const c_char) } else { p };
+        (!p.is_null()).then_some(p)
+    };
+    let go = || -> Option<bool> {
+        macro_rules! g { ($n:literal) => { std::mem::transmute_copy(&f($n)?) } }
+        let get_string: unsafe extern "C" fn(u32) -> *const c_char = g!(b"glGetString\0");
+        let get_error: unsafe extern "C" fn() -> u32 = g!(b"glGetError\0");
+        let gen_textures: unsafe extern "C" fn(c_int, *mut u32) = g!(b"glGenTextures\0");
+        let delete_textures: unsafe extern "C" fn(c_int, *const u32) = g!(b"glDeleteTextures\0");
+        let bind_texture: unsafe extern "C" fn(u32, u32) = g!(b"glBindTexture\0");
+        let tex_image_2d: unsafe extern "C" fn(u32, c_int, c_int, c_int, c_int, c_int, u32, u32, *const c_void) = g!(b"glTexImage2D\0");
+        let tex_parameteri: unsafe extern "C" fn(u32, u32, c_int) = g!(b"glTexParameteri\0");
+        let gen_framebuffers: unsafe extern "C" fn(c_int, *mut u32) = g!(b"glGenFramebuffers\0");
+        let delete_framebuffers: unsafe extern "C" fn(c_int, *const u32) = g!(b"glDeleteFramebuffers\0");
+        let bind_framebuffer: unsafe extern "C" fn(u32, u32) = g!(b"glBindFramebuffer\0");
+        let framebuffer_texture_2d: unsafe extern "C" fn(u32, u32, u32, u32, c_int) = g!(b"glFramebufferTexture2D\0");
+        let check: unsafe extern "C" fn(u32) -> u32 = g!(b"glCheckFramebufferStatus\0");
+        let text = |what: u32| { let p = get_string(what); if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() } };
+        // (mpv knows the format on ES 3 with the extension only)
+        if !text(0x1F02).contains("OpenGL ES 3") || !text(0x1F03).split(' ').any(|e| e == "GL_EXT_texture_norm16") { return Some(false); }
+        while get_error() != 0 {}
+        let (mut tex, mut fbo) = (0u32, 0u32);
+        gen_textures(1, &mut tex);
+        bind_texture(0x0DE1, tex);
+        tex_image_2d(0x0DE1, 0, 0x805B, 16, 16, 0, 0x1908, 0x1403, null()); // RGBA16, unsigned short
+        for (k, v) in [(0x2801, 0x2601), (0x2800, 0x2601)] { tex_parameteri(0x0DE1, k, v); }
+        gen_framebuffers(1, &mut fbo);
+        bind_framebuffer(0x8D40, fbo);
+        framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+        let ok = check(0x8D40) == 0x8CD5 && get_error() == 0;
+        bind_framebuffer(0x8D40, 0);
+        bind_texture(0x0DE1, 0);
+        delete_framebuffers(1, &fbo);
+        delete_textures(1, &tex);
+        while get_error() != 0 {}
+        Some(ok)
+    };
+    go().unwrap_or(false)
+}
+
 /// the screens a video plays on aren't all as wide for their height: each cuts its own part out of
 /// the whole video. (A player each before: the video decoded twice, and with NVIDIA's decoder some
 /// 450 MB for each of them)
@@ -646,6 +698,8 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     opt("vd-lavc-threads", &threads.join().unwrap_or(4).to_string());
     opt("framedrop", "decoder+vo");
     opt("deband", smooth(quality));
+    // (its working pictures in 16 whole bits where the card can: less ordinary memory, see norm16)
+    if norm16(egl) { opt("fbo-format", "rgba16"); }
     // (MONOLITH_LIVE_MPV: more of mpv's options, "name=value;name=value", to try one out or to work
     // round a driver)
     if let Ok(more) = std::env::var("MONOLITH_LIVE_MPV") { for kv in more.split(';') { if let Some((k, v)) = kv.split_once('=') { opt(k.trim(), v.trim()); } } }

@@ -16,7 +16,11 @@ files and folders into other formats from the right-click menu.
   *Convert what is inside* turns a whole folder of music or pictures into a folder of another
   format. Nothing is ever written over: results get a free name beside the original. A song can
   become a video (cover art, waveform, visualiser), a video a GIF, WebP, contact sheet or an MP4
-  small enough for Discord, and pictures or scanned PDFs give their text (OCR).
+  small enough to send, and pictures or scanned PDFs give their text (OCR).
+- **Compresses.** Right-click a video, song or picture → *Compress this video…*: lighter or
+  smaller by three steps, or to fit a size (10 MB, 25, 50, 100 or your own), with a
+  video's height to choose. The small one goes beside the original or takes its place (the
+  original goes to the trash, Undo brings it back). What wouldn't get smaller is left alone.
 - **Quick edits.** Right-click → *Edit*: turn photos (losslessly for JPEGs), remove their
   location and camera info, make a smaller copy to send; trim a song or video, even out its
   loudness. Undo brings the old file back.

@@ -47,6 +47,7 @@ mod side_icons;
 mod shots;
 mod skin;
 mod sizes;
+mod smaller;
 mod sums;
 mod tags;
 mod tidy;

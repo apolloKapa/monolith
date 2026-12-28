@@ -228,8 +228,16 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         }
         ("Devices", "Microphone level") => { let d = devices_now(); d.mics.iter().find(|m| m.2).or(d.mics.first()).map(|m| m.1.clone()).unwrap_or_else(|| "No microphone".into()) }
         ("Devices", "Look through the camera") => { let c = devices_now().camera; if c.is_empty() { "No camera found".into() } else { c } }
+        // (a design that lays the whole screen out has only so much room to grow: the theme holds it there)
+        ("Login", "Size") => match word(v, "login.design", "").as_str() {
+            "monolith" => "This design always fills the screen: only its corner buttons change size".into(),
+            "everyone" | "panels" | "plan" => "This design fills the screen: it can get smaller, not bigger".into(),
+            "whereto" => crate::i18n::trf("This design has room up to {} %", &[&110]),
+            "ticket" => crate::i18n::trf("This design has room up to {} %", &[&120]),
+            _ => "Everything on the login screen, bigger or smaller".into(),
+        },
         ("Dock", "Glass") => if liquid() { "The Liquid glass style makes everything glass, the dock too".into() } else { "Liquid glass: the dock as a pane of glass that bends and frosts what's behind it, whatever the style".into() },
-        ("Dock", "Icons") => match word(v, "dock.iconStyle", "normal").as_str() { "tinted" => "Every icon in shades of one colour, on dark tiles", "clear" => "Pale, see-through icons on clear glass tiles", "dark" => "A little dimmer, on dark tiles", _ => "As each app made them" }.into(),
+        ("Dock", "Icons") => match word(v, "dock.iconStyle", "normal").as_str() { "tinted" => "Every icon in shades of one colour, on dark tiles", "tintedopen" => "In shades of one colour; the apps you have open keep their own colours", "clear" => "Pale, see-through icons on clear glass tiles", "dark" => "A little dimmer, on dark tiles", _ => "As each app made them" }.into(),
         ("WorkspaceSwitch", "Feel") => if word(v, "animations.workspaceSwitch.feel", "smooth") == "bouncy" { "Goes a little past and settles back".into() } else { "Eases in and stops, no bounce".into() },
         ("Menus", "Hanging from the bar") => if word(v, "menus.hangLook", "same") == "under" { "A darker shade than the bar, as if the menu hung from behind it".into() } else { "The bar's own shade: the bar and the menu read as one piece".into() },
         ("Capture", "File type") => match word(v, "capture.format", "png").as_str() { "png" => "PNG: exact, bigger files", "jpg" => "JPEG: small, slightly blurry text", _ => "WebP: small and sharp" }.into(),
@@ -240,8 +248,8 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             _ if get(v, "idle.lockAfter").as_f64() == Some(0.0) => "Counting, but nothing locks by itself: Lock after is off".into(),
             _ => "Counting now: lock, dim, turn the screens off and sleep after the times below (playing media and Stay awake hold it off)".into(),
         } } else { "Off: nothing happens when you're away (no lock, the screens stay on, no sleep)".into() },
-        ("Idle", "Each screen its own lock screen") => if on(v, "lock.perScreen", false) { "Every screen has its own widgets and its own place for the password box (e.g. the clock on one, the password and news on the other)".into() } else { "Off: every screen shows the same lock screen".into() },
-        ("Idle", "Password box on") => { let s = word(v, "lock.passwordScreen", ""); if s.is_empty() { "Every screen".into() } else { crate::i18n::trf("Only {}. You can type on any screen: the others show the dots and point you to it", &[&(s)]) } }
+        ("LockScreen", "Each screen its own lock screen") => if on(v, "lock.perScreen", false) { "Every screen has its own widgets and its own place for the password box (e.g. the clock on one, the password and news on the other)".into() } else { "Off: every screen shows the same lock screen".into() },
+        ("LockScreen", "Password box on") => { let s = word(v, "lock.passwordScreen", ""); if s.is_empty() { "Every screen".into() } else { crate::i18n::trf("Only {}. You can type on any screen: the others show the dots and point you to it", &[&(s)]) } }
         ("Idle", "Run a command when you're away") => if on(v, "idle.enabled", false) { "After the time you set; the second command runs when you're back (optional)".into() } else { "These run only while When you're away is on".into() },
         ("Night", "Schedule") => match word(v, "nightlight.schedule", "always").as_str() {
             "sun" => if get(v, "weather.location").is_object() { "From sunset to sunrise where you are" } else { if crate::clockfmt::h12() { "8:00 PM to 7:00 AM until your location is set (General → You & weather)" } else { "20:00 to 07:00 until your location is set (General → You & weather)" } },
@@ -832,6 +840,14 @@ pub fn wm_have(k: &str) -> Option<crate::wmswitch::Have> {
     Some(match l.iter().find(|x| x.0 == k).map(|x| x.1.as_str()) { Some("set up") => Ready, Some("new") => New, _ => Missing })
 }
 fn extras_now() -> Extras { EXTRAS.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+/// the desktops Monolith is set up on, as far as it's known here: this one, and those the Extras
+/// card last heard were ready (the login screen's "Where to?" says "the same in all of them" only
+/// when every desktop it lists is one of these)
+pub fn ours() -> Vec<String> {
+    let mut out = vec![wm_key().to_string()];
+    for (k, st) in extras_now().wms.unwrap_or_default() { if st == "set up" && !out.contains(&k) { out.push(k); } }
+    out
+}
 
 /// one block's height in the About card's band (side by side: the band's; stacked: each's)
 fn band_one(side: bool, band: f32) -> f32 { if side { band } else { 44.0 } }
@@ -855,6 +871,7 @@ fn logo_svg(key: &str) -> Option<&'static [u8]> {
         "umbriel" => include_bytes!("../logos/umbriel.svg"),
         "strata" => include_bytes!("../logos/strata.svg"),
         "vessel" => include_bytes!("../logos/vessel.svg"),
+        "chisel" => include_bytes!("../logos/chisel.svg"),
         "bedrock" => include_bytes!("../logos/bedrock.svg"),
         _ => return None,
     })
@@ -899,7 +916,7 @@ pub fn about_ask(on: bool) { about(|a| a.asking = on); }
 
 pub fn tones(p: &Painter) -> (tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color) {
     let c = &p.colors;
-    (c.m("surface_container", (20, 20, 20), 1.0), c.m("surface_container_high", (26, 26, 26), 1.0), c.m("surface_container_highest", (42, 42, 42), 1.0), c.text, c.m("on_surface_variant", (160, 160, 160), 1.0), c.accent)
+    (c.m("surface_container", (20, 20, 20), 1.0), c.m("surface_container_high", (26, 26, 26), 1.0), c.m("surface_container_highest", (42, 42, 42), 1.0), c.text, crate::prefrail::dim(c), c.accent)
 }
 fn fade(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 pub fn wrap(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> { crate::prefs::wrap(p, t, px, room, 40) }
@@ -1611,7 +1628,7 @@ fn edit_whole(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f3
     let total = 14.0 + 40.0 + 12.0 + PREVIEW_H + 12.0 + 26.0 + 12.0 + 2.0 * 62.0 + 6.0 + 14.0;
     if let Some(pm) = pm.as_deref_mut() {
         let (ow, oc) = crate::draw::outline(text, accent);
-        crate::prefs::boxed(pm, x, y, w, total, 22.0, crate::prefrail::card(p, high), ow, oc, s);
+        crate::prefs::boxed(pm, x, y, w, total, 22.0, crate::prefrail::card(p, high), crate::prefrail::edge(ow), oc, s);
         crate::cc::glyph_f(p, pm, "tune", x + 16.0 + 10.0, y + 14.0 + 20.0, 20.0, accent, s, false);
         p.text_k(pm, "The whole theme", (x + 16.0 + 30.0) * s, (y + 14.0 + 12.0) * s, 13.0 * s, text, 5);
         p.text_k(pm, "Turns every colour at once. A colour you set yourself below stays as you set it", (x + 16.0 + 30.0) * s, (y + 14.0 + 30.0) * s, 11.0 * s, sub, 0);
@@ -2012,7 +2029,7 @@ fn appimage_list(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w:
         let (bw1, bw2) = (crate::prefs::button_w(p, "Run", "", s), crate::prefs::button_w(p, label, "", s));
         if let Some(pm) = pm.as_deref_mut() {
             let (ow, oc) = crate::draw::outline(text, accent);
-            crate::prefs::boxed(pm, x, yy, w, 64.0, 12.0, crate::prefrail::card(p, high), ow, oc, s);
+            crate::prefs::boxed(pm, x, yy, w, 64.0, 12.0, crate::prefrail::card(p, high), crate::prefrail::edge(ow), oc, s);
             crate::prefs::bubble(p, pm, "deployed_code", x + 31.0, yy + 32.0, 38.0, 14.0, highest, text, s, 0.0, 1.0);
             p.text_k(pm, &it.name, (x + 62.0) * s, (yy + 24.0) * s, 13.0 * s, text, 5);
             p.text_k(pm, &format!("{:.0} MB  ·  {}", it.size as f64 / 1048576.0, crate::i18n::tr(if it.added { "In your apps" } else { "Not in your apps" })), (x + 62.0) * s, (yy + 42.0) * s, 11.0 * s, sub, 0);
@@ -2120,7 +2137,7 @@ fn sound_head(p: &mut Painter, pm: Option<&mut PixmapMut>, g: &str, title: &str,
     let sub = tones(p).4;
     let mut pm = pm;
     if let Some(pm) = pm.as_deref_mut() {
-        if crate::prefrail::drawn() { crate::cc::caps_px(p, pm, title, x, y + 20.0, w * 0.7, 11.0, s, sub); }
+        if crate::prefrail::drawn() { crate::prefrail::head_words(p, pm, title, x, y + if crate::prefrail::isl() { 26.0 } else { 20.0 }, w * 0.7, s, sub); }
         else { p.text_k(pm, title, (x + 8.0) * s, (y + 4.0 + 16.0) * s, 12.0 * s, sub, 5); }
     }
     if on(&st.v, "sounds.enabled", false) && SOUND_EVENTS.iter().any(|e| e.1 == g) {
@@ -2201,8 +2218,14 @@ pub fn themes_add(kind: &'static str) {
             say("preferences-desktop-font", &if n == 1 { "Added a font".to_string() } else { crate::i18n::trf("Added {} fonts", &[&(n)]) }, if n > 0 { "Pick it in Settings → Appearance → Font" } else { "Nothing could be copied" });
             return;
         }
+        // (a cursor theme still packed, as a site hands it out: the script unpacks it)
+        let (kind, packed) = if kind == "cursorfile" { ("cursors", true) } else { (kind, false) };
         let what = if kind == "icons" { "icon pack" } else { "cursor theme" };
-        let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--directory", &format!("--title=Pick {} folder", if kind == "icons" { "an icon pack's" } else { "a cursor theme's" }), &format!("--filename={home}/Downloads/")]).output() else { return };
+        let Ok(o) = (if packed {
+            std::process::Command::new("zenity").args(["--file-selection", "--title=Pick a cursor theme's archive", &format!("--filename={home}/Downloads/"), "--file-filter=Archives | *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.tar.zst *.tar *.zip"]).output()
+        } else {
+            std::process::Command::new("zenity").args(["--file-selection", "--directory", &format!("--title=Pick {} folder", if kind == "icons" { "an icon pack's" } else { "a cursor theme's" }), &format!("--filename={home}/Downloads/")]).output()
+        }) else { return };
         let d = String::from_utf8_lossy(&o.stdout).trim().to_string();
         if d.is_empty() { return; }
         let Some(dir) = crate::helper::shell_dir() else { return };
@@ -2243,20 +2266,24 @@ fn theme_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, cursors: bool, x: f3
     let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
     let cw = (w - 8.0) / 2.0;
     let isz = if cursors { 32.0 } else { 30.0 };
+    let (group, mut picked) = (if cursors { "cursor theme" } else { "icon theme" }, None);
     for (i, (name, title, samples)) in list.iter().enumerate() {
         let (cx, cy) = (x + (i % 2) as f32 * (cw + 8.0), y + (i / 2) as f32 * 104.0);
         let on = name == cur;
         let hit = Hit::Set(if cursors { "look:cursor" } else { "look:icons" }, crate::prefs::intern(name));
         if let Some(pm) = pm.as_deref_mut() {
             let hov = st.hover.as_ref() == Some(&hit);
-            let fill = if on { acc_box } else if hov { tones(p).2 } else { high };
-            crate::prefs::boxed(pm, cx, cy, cw, 96.0, 14.0, fill, if on { 2.0 } else { 0.0 }, accent, s);
+            let t = crate::pick::tile(group, i, on, hov);
+            if on { picked = Some((cx, cy, cw, 96.0)); }
+            crate::prefs::boxed(pm, cx, cy, cw, 96.0, 14.0, t.fill(high, tones(p).2, acc_box), 0.0, accent, s);
             let pad = crate::draw::pad_in(14.0, cw, 96.0, 14.0);
             p.text_k(pm, title, (cx + pad) * s, (cy + 10.0 + 8.5) * s, 13.0 * s, text, 5);
-            if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 16.0 + 9.0, cy + 9.0 + 9.0, 18.0, accent, s, true); }
+            if t.k > 0.01 { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 16.0 + 9.0, cy + 9.0 + 9.0, 18.0 * (0.6 + 0.4 * t.k), fade(accent, t.k), s, true); }
             // (cursors on a light grey, so a dark and a light one both show)
             let tile = if cursors { let (h, g) = (high, (0xa4 as f32 / 255.0, 0xa4 as f32 / 255.0, 0xac as f32 / 255.0)); tiny_skia::Color::from_rgba(h.red() + (g.2 - h.red()) * 0.6, h.green() + (g.1 - h.green()) * 0.6, h.blue() + (g.0 - h.blue()) * 0.6, 1.0).unwrap_or(h) } else { container };
             Painter::pill(pm, (cx + 10.0) * s, (cy + 36.0) * s, (cw - 20.0) * s, 50.0 * s, 12.0 * s, tile);
+            // (only as many as the card has room for: a narrow page had them run out of it)
+            let samples = &samples[..samples.len().min((((cw - 32.0 + 10.0) / (isz + 10.0)).floor() as usize).max(1))];
             let n = samples.len() as f32;
             let row_w = n * isz + (n - 1.0).max(0.0) * 10.0;
             let px = (isz * s).round() as u32;
@@ -2270,6 +2297,7 @@ fn theme_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, cursors: bool, x: f3
         }
         hits.push((cx, cy, cw, 96.0, hit));
     }
+    if let Some(pm) = pm { crate::pick::ring(pm, group, picked, (x, y), 14.0, 2.0, accent, s); }
     list.len().div_ceil(2) as f32 * 104.0 - 8.0
 }
 
@@ -2577,9 +2605,10 @@ fn mini_screens(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32,
         if let Some(pm) = pm.as_deref_mut() {
             let hov = st.hover.as_ref() == Some(&hit);
             let (ow, oc) = crate::draw::outline(text, accent);
-            crate::prefs::boxed(pm, bx, y, bw, h, 20.0, if on { acc_box } else if hov { high } else { container }, if on { 0.0 } else { ow }, oc, s);
-            let (fg, fg2) = if on { (on_acc_box, on_acc_box) } else { (text, sub) };
-            crate::cc::glyph_f(p, pm, "desktop_windows", bx + 20.0 + 16.0, y + h / 2.0, 32.0, if on { on_acc_box } else { accent }, s, on);
+            let t = crate::pick::tile("mini screen", k, on, hov);
+            crate::prefs::boxed(pm, bx, y, bw, h, 20.0, t.fill(container, high, acc_box), ow * (1.0 - t.k), oc, s);
+            let (fg, fg2) = (crate::draw::lerp(text, on_acc_box, t.k), crate::draw::lerp(sub, on_acc_box, t.k));
+            crate::cc::glyph_f(p, pm, "desktop_windows", bx + 20.0 + 16.0, y + h / 2.0, 32.0, crate::draw::lerp(accent, on_acc_box, t.k), s, on);
             let tx = bx + 20.0 + 32.0 + 16.0;
             p.text_k(pm, name, tx * s, (y + h / 2.0 - 14.0) * s, 15.0 * s, fg, 5);
             p.text_k(pm, what, tx * s, (y + h / 2.0 + 6.0) * s, 11.0 * s, fg2, 0);
@@ -2622,7 +2651,7 @@ fn mini_card(p: &mut Painter, pm: Option<&mut PixmapMut>, i: usize, x: f32, y: f
     let (ix, iy) = (x + 14.0, y);
     if let Some(pm) = pm.as_deref_mut() {
         let (ow, oc) = crate::draw::outline(text, accent);
-        crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
+        crate::prefs::boxed(pm, x, y, w, total, 20.0, crate::prefrail::plain(container), crate::prefrail::edge(ow), oc, s);
         crate::cc::glyph_f(p, pm, "view_agenda", ix + 9.0, iy + 14.0 + 20.0, 18.0, accent, s, true);
         p.text_k(pm, &crate::i18n::trf("Mini bar {}", &[&(i + 1)]), (ix + 26.0) * s, (iy + 14.0 + 20.0) * s, 13.0 * s, text, 5);
         p.text_k(pm, "When it shows", ix * s, (iy + y_show + 20.0) * s, 11.0 * s, text, 0);
@@ -2765,7 +2794,7 @@ pub fn pictures_gen() -> u64 { PICS_GEN.load(std::sync::atomic::Ordering::Relaxe
 
 /// (shared, not copied: a copy of the picture at every call, every frame, for each of the Bar
 /// page's six little screens)
-fn picture(path: &str, w: u32, h: u32) -> Option<std::sync::Arc<tiny_skia::Pixmap>> {
+pub fn picture(path: &str, w: u32, h: u32) -> Option<std::sync::Arc<tiny_skia::Pixmap>> {
     type Key = (String, u32, u32);
     static PICS: std::sync::Mutex<Vec<(Key, Option<Option<std::sync::Arc<tiny_skia::Pixmap>>>)>> = std::sync::Mutex::new(Vec::new());
     // (one still being made finds its place gone and is dropped)
@@ -3034,7 +3063,8 @@ fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
         // (only the cards on the picture: a scroll showed a row or two of them, and drew all)
         if let Some(pm) = pm.as_deref_mut().filter(|pm| on_picture(pm, cy, 138.0, s)) {
             let hov = st.hover.as_ref() == Some(&hit);
-            Painter::pill(pm, cx * s, cy * s, cw * s, 138.0 * s, 16.0 * s, if card.on { acc_box } else if hov { highest } else { high });
+            let t = crate::pick::tile("style", i, card.on, hov);
+            Painter::pill(pm, cx * s, cy * s, cw * s, 138.0 * s, 16.0 * s, t.fill(high, highest, acc_box));
             // (in from the corners as far as their roundness needs, as the shell's StyleCard)
             // (as far as its corners as drawn need, Roundness and the style on them: the preview and
             // the words keep inside the curve, the preview shorter when the corners take more room)
@@ -3048,8 +3078,8 @@ fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
                 p.text_k(pm, &card.name, (cx + pad) * s, ny * s, 13.0 * s, fade(text, words), 5);
                 let room = (cw - 2.0 * pad) * s;
                 let d = p.fit(crate::i18n::tr(&card.desc), 10.0 * s, 0, room);
-                p.text_k(pm, &d, (cx + pad) * s, dy * s, 10.0 * s, fade(if card.on { on_ink } else { sub }, words), 0);
-                if card.on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 18.0 + 9.0, ny + 0.5, 18.0, fade(accent, words), s, true); }
+                p.text_k(pm, &d, (cx + pad) * s, dy * s, 10.0 * s, fade(crate::draw::lerp(sub, on_ink, t.k), words), 0);
+                if t.k > 0.01 { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 18.0 + 9.0, ny + 0.5, 18.0 * (0.6 + 0.4 * t.k), fade(accent, words * t.k), s, true); }
             }
             if n > 1 {
                 // (apart: they take the whole card, its words gone)
@@ -3096,6 +3126,7 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
         return 18.0;
     }
     let cw = (w - 24.0) / 4.0;
+    let mut picked = None;
     // (colours made from the wallpaper (Matugen): a card of its own, first, the wallpaper behind it)
     if matu {
         if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, "From your wallpaper", (x + crate::prefrail::in_()) * s, (yy + 7.0) * s, 11.0 * s, sub, 0); }
@@ -3105,6 +3136,7 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
             let hov = st.hover.as_ref() == Some(&hit);
             matugen_card(p, pm, x, yy, cw, cur == "wallpaper", hov, s);
         }
+        if cur == "wallpaper" { picked = Some((x, yy, cw, 92.0)); }
         hits.push((x, yy, cw, 92.0, hit));
         yy += 100.0 + 6.0;
     }
@@ -3117,18 +3149,21 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
         for (i, t) in list.iter().enumerate() {
             let (cx, cy) = (x + (i % 4) as f32 * (cw + 8.0), yy + (i / 4) as f32 * 100.0);
             let on = t.0 == cur;
+            if on { picked = Some((cx, cy, cw, 92.0)); }
             let hit = Hit::Set("theme.palette", crate::prefs::intern(&t.0));
             if let Some(pm) = pm.as_deref_mut().filter(|_| cy + 92.0 > 0.0 && cy < 1200.0) {
                 let k = &t.2;
                 let ink = hexc(&k["text"]).unwrap_or(text);
                 let hov = st.hover.as_ref() == Some(&hit);
-                crate::prefs::boxed(pm, cx, cy, cw, 92.0, 14.0, hexc(&k["base"]).unwrap_or(high), if on { 3.0 } else { 1.0 }, if on { accent } else { fade(ink, if hov { 0.4 } else { 0.15 }) }, s);
+                let mark = crate::pick::tile("colour theme", if part { i + 1 } else { i + 1000 }, on, hov);
+                let tk = mark.k;
+                crate::prefs::boxed(pm, cx, cy, cw, 92.0, 14.0, hexc(&k["base"]).unwrap_or(high), 1.0, fade(ink, 0.15 + 0.25 * mark.hov), s);
                 let pad = crate::draw::pad_in(14.0, cw, 92.0, 12.0);
                 let mut name = t.0.clone();
                 let room = (cw - 2.0 * pad - 30.0) * s;
                 name = p.fit(&name, 13.0 * s, 5, room);
                 p.text_k(pm, &name, (cx + pad) * s, (cy + 10.0 + 9.0) * s, 13.0 * s, ink, 5);
-                if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 9.0, cy + 10.0 + 9.0, 18.0, hexc(&k["mauve"]).unwrap_or(accent), s, true); }
+                if tk > 0.01 { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 9.0, cy + 10.0 + 9.0, 18.0 * (0.6 + 0.4 * tk), fade(hexc(&k["mauve"]).unwrap_or(accent), tk), s, true); }
                 let a = if t.3.is_object() { &t.3 } else { k };
                 let (rx, ry, rw) = (cx + pad, cy + 10.0 + 18.0 + 6.0, cw - 2.0 * pad);
                 rrect(pm, rx * s, ry * s, rw * s, 26.0 * s, 6.0 * s, hexc(if t.3.is_object() { &a["base"] } else { &a["surface0"] }).unwrap_or(tones(p).0));
@@ -3142,6 +3177,7 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
         }
         yy += list.len().div_ceil(4) as f32 * 100.0;
     }
+    if let Some(pm) = pm { crate::pick::ring(pm, "colour theme", picked, (x, y), 14.0, 3.0, accent, s); }
     (yy - y - 8.0).max(0.0)
 }
 pub fn theme_count() -> usize { theme_list().len() }
@@ -3197,11 +3233,11 @@ fn matugen_card(p: &mut Painter, pm: &mut PixmapMut, cx: f32, cy: f32, cw: f32, 
         Painter::pill(pm, cx * s, cy * s, cw * s, ch * s, r * s, tiny_skia::Color::from_rgba(0.0, 0.0, 0.0, if hov { 0.28 } else { 0.38 }).unwrap_or(high));
     }
     let white = tiny_skia::Color::from_rgba(1.0, 1.0, 1.0, 1.0).unwrap_or(text);
-    let line = if on { accent } else { fade(white, if hov { 0.45 } else { 0.2 }) };
-    Painter::outlined(pm, cx * s, cy * s, cw * s, ch * s, r * s, tiny_skia::Color::TRANSPARENT, if on { 3.0 } else { 1.0 } * s, line);
+    let t = crate::pick::tile("colour theme", 0, on, hov);
+    Painter::outlined(pm, cx * s, cy * s, cw * s, ch * s, r * s, tiny_skia::Color::TRANSPARENT, s, fade(white, 0.2 + 0.25 * t.hov));
     let pad = crate::draw::pad_in(14.0, cw, ch, 12.0);
     p.text_k(pm, "Matugen", (cx + pad) * s, (cy + 10.0 + 9.0) * s, 13.0 * s, white, 5);
-    if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 9.0, cy + 10.0 + 9.0, 18.0, accent, s, true); }
+    if t.k > 0.01 { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 9.0, cy + 10.0 + 9.0, 18.0 * (0.6 + 0.4 * t.k), fade(accent, t.k), s, true); }
     for (n, c) in dots.iter().enumerate() {
         rrect(pm, (cx + pad + n as f32 * 16.0) * s, (cy + ch - pad - 12.0) * s, 12.0 * s, 12.0 * s, 6.0 * s, *c);
     }
@@ -3227,7 +3263,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
     }
     // a few words in small type over a group (a muted Label, 6 in and 8 down)
     if let Some(t) = kind.strip_prefix("small:") {
-        if let Some(pm) = pm { let c = p.colors.m("on_surface_variant", (160, 160, 160), 1.0); p.text_k(pm, t, (x + crate::prefrail::in_()) * s, (y + 11.0) * s, 11.0 * s, c, 0); }
+        if let Some(pm) = pm { let c = crate::prefrail::dim(&p.colors); p.text_k(pm, t, (x + crate::prefrail::in_()) * s, (y + 11.0) * s, 11.0 * s, c, 0); }
         return Some(19.0);
     }
     // a group's title in big type (a Label with Theme.sizeTitle, strong)
@@ -3244,11 +3280,17 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             if let Some(pm) = pm {
                 let (container, _, _, text, sub, accent) = tones(p);
                 let (ow, oc) = crate::draw::outline(text, accent);
-                crate::prefs::boxed(pm, x, y, w, 104.0, 16.0, container, ow, oc, s);
+                crate::prefs::boxed(pm, x, y, w, 104.0, 16.0, crate::prefrail::plain(container), crate::prefrail::edge(ow), oc, s);
                 let fam = get(&st.v, "theme.font").as_str().filter(|f| !f.is_empty()).map(String::from).or_else(|| crate::draw::style_value("font").as_str().map(String::from)).unwrap_or_else(|| "JetBrains Mono".into());
                 p.text_k(pm, &crate::i18n::trf("Preview: {}", &[&(fam)]), (x + 18.0) * s, (y + 21.0) * s, 11.0 * s, sub, 0);
-                p.text_k(pm, "The quick brown fox jumps over the lazy dog", (x + 18.0) * s, (y + 50.0) * s, 26.0 * s, text, 0);
-                p.text_k(pm, "Settings  ·  21:47  ·  Wi-Fi on  ·  0123456789  ·  Àéîõü", (x + 18.0) * s, (y + 81.0) * s, 15.0 * s, sub, 0);
+                // (a wide font: a little smaller, so the sentence stays in its box)
+                let small = |p: &mut Painter, t: &str, px: f32| { let have = p.width(t, px * s) / s; px * ((w - 36.0) / have.max(1.0)).min(1.0) };
+                let line = "The quick brown fox jumps over the lazy dog";
+                let px = small(p, line, 26.0);
+                p.text_k(pm, line, (x + 18.0) * s, (y + 50.0) * s, px * s, text, 0);
+                let line = "Settings  ·  21:47  ·  Wi-Fi on  ·  0123456789  ·  Àéîõü";
+                let px = small(p, line, 15.0);
+                p.text_k(pm, line, (x + 18.0) * s, (y + 81.0) * s, px * s, sub, 0);
             }
             return Some(104.0);
         }
@@ -3357,7 +3399,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let (pick, clear) = (Hit::Set("avatar:pick", "pick"), Hit::Set("avatar:clear", "clear"));
             let (d, ring) = (64.0, 73.0);
             let (w1, w2) = (crate::prefs::button_w(p, "Change picture", "image", s), if set { crate::prefs::button_w(p, "Remove", "delete", s) + 8.0 } else { 0.0 });
-            let inset = crate::draw::pad_in(18.0, w, 101.0, 20.0);
+            let inset = if crate::prefrail::isl() { 4.0 } else { crate::draw::pad_in(18.0, w, 101.0, 20.0) };
             let tx = x + inset + ring + 17.0;
             let end = x + w - inset;
             let beside = end - tx - w1 - w2 - 20.0 >= 200.0;
@@ -3365,7 +3407,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let (ax, ay) = (x + inset + ring / 2.0, y + 50.5);
             let mut pm = pm;
             if let Some(pm) = pm.as_deref_mut() {
-                crate::prefs::boxed(pm, x, y, w, h, 18.0, container, ow, oc, s);
+                // (Islands: it's on a piece of its own already)
+                if !crate::prefrail::isl() { crate::prefs::boxed(pm, x, y, w, h, 18.0, container, ow, oc, s); }
                 let line = if st.hover.as_ref() == Some(&pick) { accent } else { fade(text, 0.3) };
                 if let Some(c) = tiny_skia::PathBuilder::from_circle(ax * s, ay * s, (ring - 1.5) / 2.0 * s) {
                     let mut ink = tiny_skia::Paint::default();
@@ -3496,6 +3539,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             return Some(crate::term::STAGE);
         }
         "term:says" => return part(p, pm, &format!("text:{}", crate::term::says(&st.v)), x, y, w, s, st, hits),
+        "lock:designs" => return Some(crate::lockdesign::gallery(p, pm, x, y, w, s, st, hits)),
         "login:designs" => {
             if !crate::prefs::login_theme(&st.v) { return Some(0.0); }
             return Some(crate::loginart::gallery(p, pm, x, y, w, s, st, hits));
@@ -3533,7 +3577,15 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                             
                             let (fw, fh) = (pw as f32, ph as f32);
                             let k = fw / 1920.0;
+                            let acc = lv["accent"].as_str().and_then(|h| { let h = h.trim().trim_start_matches('#'); (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten() })
+                                .map_or(accent, |c| tiny_skia::Color::from_rgba8((c & 0xff) as u8, (c >> 8 & 0xff) as u8, (c >> 16) as u8, 255));
                             let dim = lv["dim"].as_f64().unwrap_or(50.0).clamp(0.0, 100.0) as f32 / 50.0;
+                            // (what the shade is made of: the theme's dark, your accent in it, or black)
+                            let ground = match lv["tint"].as_str() {
+                                Some("accent") => (0.06 * 0.58 + acc.red() * 0.42, 0.06 * 0.58 + acc.green() * 0.42, 0.07 * 0.58 + acc.blue() * 0.42),
+                                Some("black") => (0.0, 0.0, 0.0),
+                                _ => (0.06, 0.06, 0.07),
+                            };
                             if let (true, Some(mut shade)) = (dim > 0.0, tiny_skia::Pixmap::new(pw, ph)) {
                                 // (darker towards the bottom, in bands: the theme's gradient; on a
                                 // picture of its own, laid on rounded as the preview is)
@@ -3543,14 +3595,23 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                                     let a = if t < 0.55 { 0.18 + (0.32 - 0.18) * t / 0.55 } else { 0.32 + (0.72 - 0.32) * (t - 0.55) / 0.45 };
                                     let band = fh / n as f32;
                                     let mut sk = tiny_skia::Paint::default();
-                                    sk.set_color(tiny_skia::Color::from_rgba(0.06, 0.06, 0.07, (a * dim).min(1.0)).unwrap_or(tiny_skia::Color::BLACK));
+                                    sk.set_color(tiny_skia::Color::from_rgba(ground.0, ground.1, ground.2, (a * dim).min(1.0)).unwrap_or(tiny_skia::Color::BLACK));
                                     let (t0, t1) = ((i as f32 * band).round(), ((i + 1) as f32 * band).round());
                                     if let Some(rc) = tiny_skia::Rect::from_xywh(0.0, t0, fw, t1 - t0) { shade.fill_rect(rc, &sk, tiny_skia::Transform::identity(), None); }
                                 }
                                 blit_round(q, &shade, 0.0, 0.0, 12.0 * s);
                             }
-                            let acc = lv["accent"].as_str().and_then(|h| { let h = h.trim().trim_start_matches('#'); (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten() })
-                                .map_or(accent, |c| tiny_skia::Color::from_rgba8((c & 0xff) as u8, (c >> 8 & 0xff) as u8, (c >> 16) as u8, 255));
+                            // (darker edges: black, more of it the further from the middle)
+                            let edges = lv["vignette"].as_f64().unwrap_or(0.0).clamp(0.0, 100.0) as f32 / 100.0;
+                            if let (true, Some(mut vg)) = (edges > 0.0, tiny_skia::Pixmap::new(pw, ph)) {
+                                let (cx, cy, far) = (fw / 2.0, fh / 2.0, (fw * fw + fh * fh).sqrt() / 2.0);
+                                for (i, px) in vg.data_mut().chunks_exact_mut(4).enumerate() {
+                                    let (dx, dy) = ((i as u32 % pw) as f32 - cx, (i as u32 / pw) as f32 - cy);
+                                    let t = (((dx * dx + dy * dy).sqrt() / far - 0.33) / 0.67).clamp(0.0, 1.0);
+                                    px[3] = (t * t * (3.0 - 2.0 * t) * 0.9 * edges * 255.0) as u8;
+                                }
+                                blit_round(q, &vg, 0.0, 0.0, 12.0 * s);
+                            }
                             let design = lv["design"].as_str().unwrap_or("plain").to_string();
                             crate::loginart::sketch(p, q, 0.0, 0.0, fw, fh, &lv, &design, acc, s);
                             });
@@ -3969,7 +4030,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let mut pm = pm;
             if let Some(pm) = pm.as_deref_mut() {
                 let (ow, oc) = crate::draw::outline(text, accent);
-                crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
+                crate::prefs::boxed(pm, x, y, w, total, 20.0, crate::prefrail::plain(container), crate::prefrail::edge(ow), oc, s);
                 let lp = (80.0 * s).round() as u32;
                 if let Some(pic) = logo_pic(if vessel { "vessel" } else { "strata" }, lp) {
                     crate::draw::blit_over(pm, &pic.as_ref(), ((x + pad) * s).round() as i32, ((y + pad) * s).round() as i32, None);
@@ -3994,6 +4055,29 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             } else {
                 press(p, pm.as_deref_mut(), bx, mid, if vessel { "Install Vessel" } else { "Install Strata" }, "download", true, Hit::Set("extras:do", put), st, hits, s);
             }
+            return Some(total);
+        }
+        // Extras → Chisel: the autoclicker, part of the shell itself: nothing to install, only to open
+        "extras:chisel" => {
+            let pad = 22.0;
+            let (container, _, _, text, sub, accent) = tones(p);
+            let room = w - 2.0 * pad - 96.0;
+            let lines = wrap(p, &crate::i18n::tr("Monolith's autoclicker. Set the time between two clicks, which button it presses and how often, and where: at the pointer, or at a place you pick on the screen. Its hotkey starts and stops it with the window shut too."), 12.5 * s, room * s);
+            let notes = wrap(p, &crate::i18n::tr("It comes with Monolith, so there's nothing to install or update. The launcher finds it too, and monolith chisel opens it from a terminal or a shortcut."), 11.5 * s, (w - 2.0 * pad) * s);
+            let top_h = (26.0 + 20.0 + lines.len() as f32 * 18.0 + 10.0 + 20.0).max(96.0);
+            let total = pad + top_h + 16.0 + 40.0 + 12.0 + notes.len() as f32 * 16.0 + pad;
+            let mut pm = pm;
+            if let Some(pm) = pm.as_deref_mut() {
+                let (ow, oc) = crate::draw::outline(text, accent);
+                crate::prefs::boxed(pm, x, y, w, total, 20.0, crate::prefrail::plain(container), crate::prefrail::edge(ow), oc, s);
+                if let Some(pic) = logo_pic("chisel", (80.0 * s).round() as u32) { crate::draw::blit_over(pm, &pic.as_ref(), ((x + pad) * s).round() as i32, ((y + pad) * s).round() as i32, None); }
+                let tx = x + pad + 96.0;
+                p.text_k(pm, "Chisel", tx * s, (y + pad + 12.0) * s, 20.0 * s, text, 5);
+                p.text_k(pm, "Part of Monolith", tx * s, (y + pad + 34.0) * s, 12.0 * s, accent, 0);
+                for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, tx * s, (y + pad + 58.0 + i as f32 * 18.0) * s, 12.5 * s, text, 0); }
+                for (i, l) in notes.iter().enumerate() { p.text_k(pm, l, (x + pad) * s, (y + pad + top_h + 16.0 + 40.0 + 12.0 + 8.0 + i as f32 * 16.0) * s, 11.5 * s, sub, 0); }
+            }
+            press(p, pm.as_deref_mut(), x + pad, y + pad + top_h + 16.0 + 20.0, "Open Chisel", "mouse", true, Hit::Set("extras:do", "chisel-open"), st, hits, s);
             return Some(total);
         }
         // Extras → Packs: Microsoft's fonts (#99): which there are, and the buttons that put them in
@@ -4022,7 +4106,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let mut pm = pm;
             if let Some(pm) = pm.as_deref_mut() {
                 let (ow, oc) = crate::draw::outline(text, accent);
-                crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
+                crate::prefs::boxed(pm, x, y, w, total, 20.0, crate::prefrail::plain(container), crate::prefrail::edge(ow), oc, s);
                 Painter::pill(pm, (x + pad) * s, (y + pad) * s, 48.0 * s, 48.0 * s, 16.0 * s, highest);
                 crate::cc::glyph_f(p, pm, "text_fields", x + pad + 24.0, y + pad + 24.0, 26.0, accent, s, false);
                 p.text_k(pm, "Microsoft fonts", (x + tx) * s, (y + pad + 10.0) * s, 18.0 * s, text, 5);
@@ -4065,7 +4149,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let mut pm = pm;
             if let Some(pm) = pm.as_deref_mut() {
                 let (ow, oc) = crate::draw::outline(text, accent);
-                crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
+                crate::prefs::boxed(pm, x, y, w, total, 20.0, crate::prefrail::plain(container), crate::prefrail::edge(ow), oc, s);
                 for (i, l) in lines.iter().enumerate() {
                     p.text_k(pm, l, (x + pad) * s, (y + pad + 9.0 + i as f32 * 18.0) * s, 12.5 * s, text, 0);
                 }
@@ -4126,7 +4210,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             if let Some(pm) = pm {
                 let (container, _, _, text, sub, accent) = tones(p);
                 let (ow, oc) = crate::draw::outline(text, accent);
-                crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
+                crate::prefs::boxed(pm, x, y, w, total, 20.0, crate::prefrail::plain(container), crate::prefrail::edge(ow), oc, s);
                 let (lx, ty) = (x + pad, y + pad);
                 let top = p.colors.m("primary", (200, 200, 255), 1.0);
                 let bottom = p.colors.m("tertiary", (200, 160, 220), 1.0);
@@ -4221,37 +4305,57 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             }
             let more = a.newer && a.log.len() > LOG_FEW;
             let log_h = if rows.is_empty() { 0.0 } else { 44.0 + rows.iter().map(|r| r.h + 4.0).sum::<f32>() + if more { 44.0 } else { 6.0 } };
-            let total = 36.0 + 52.0 + if log_h > 0.0 { 12.0 + log_h } else { 0.0 };
             // (the buttons: from the right)
             let check_label = if a.state == "checking" { "Checking…" } else if a.newer { "Check again" } else { "Check for updates" };
             let bw2 = if a.newer { crate::prefs::button_w(p, "Update now", "download", s) + 14.0 } else { 0.0 };
             let bw1 = crate::prefs::button_w(p, check_label, "refresh", s);
-            let mid = y + 18.0 + 26.0;
-            let bx1 = x + w - 18.0 - bw2 - bw1;
+            // (big, at the top of the page: the badge, the words, the buttons at the end, or under
+            // the words where there's no room beside them)
+            let off = crate::net::off();
+            let head = if a.state == "checking" { "Looking for updates…".to_string() }
+                else if a.newer { crate::i18n::trf("A new version is here{}", &[&(if !a.new_version.is_empty() && !["new", "git", mine.as_str()].contains(&a.new_version.as_str()) { format!(": {}", a.new_version) } else { String::new() })]) }
+                else if off { crate::i18n::tr("Not looking for updates").to_string() }
+                else if a.state == "offline" { "Couldn't reach GitHub".to_string() } else if a.state == "failed" { crate::i18n::tr("Couldn't check for updates").to_string() } else { "Monolith is up to date".to_string() };
+            let mut sub_t = crate::i18n::trf("You have {}", &[&(if mine.is_empty() { "?" } else { &mine })]);
+            if a.newer && !a.log.is_empty() { sub_t += &format!("  ·  {} {} since", a.log.len(), if a.log.len() == 1 { "change" } else { "changes" }); }
+            // (after one that couldn't check: what's shown is from the last one that could, #924)
+            if !a.checked.is_empty() { sub_t += &if matches!(a.state.as_str(), "offline" | "failed") { format!("  ·  last checked {}", crate::clockfmt::kept(&a.checked)) } else { format!("  ·  checked {}", crate::clockfmt::kept(&a.checked)) }; }
+            if off { sub_t += &format!("  ·  {}", crate::i18n::tr(crate::net::WHERE)); } else if a.state == "offline" { sub_t += "  ·  check your connection"; }
+            if a.newer && crate::helper::packaged() { sub_t += &format!("  ·  {}", crate::i18n::tr("It comes with your system's update")); }
+            // (Islands: only a new version has a box of its own there)
+            let bare = crate::prefisl::on(st) && !a.newer;
+            let r = if w < 460.0 { 36.0 } else { 48.0 };
+            let edge = if bare { 14.0 } else { 22.0 };
+            let tx = x + edge + 2.0 * r + 22.0;
+            let all_w = x + w - 18.0 - tx;
+            let beside = p.width_k(&head, 28.0 * s, 3) / s + 28.0 + bw1 + bw2 <= all_w;
+            let room = if beside { all_w - 28.0 - bw1 - bw2 } else { all_w };
+            let hpx = [28.0f32, 25.0, 22.0, 19.0].into_iter().find(|k| p.width_k(&head, k * s, 3) <= room * s).unwrap_or(19.0);
+            let head = p.fit(&head, hpx * s, 3, room * s);
+            let mut subs = wrap(p, &sub_t, 13.0 * s, room * s);
+            subs.truncate(3);
+            let words = hpx + 12.0 + subs.len() as f32 * 19.0 + if beside { 0.0 } else { 52.0 };
+            let tall = words.max(2.0 * r) + 2.0 * if bare { 14.0 } else { 22.0 };
+            // (Islands: its piece adds its own room below)
+            let total = tall + if log_h > 0.0 { log_h + 14.0 } else if bare { -8.0 } else { 0.0 };
+            let top = y + (tall - words) / 2.0;
+            let mid = if beside { y + tall / 2.0 } else { top + words - 20.0 };
+            let bx1 = if beside { x + w - 18.0 - bw2 - bw1 } else { tx };
             let mut pm = pm;
             if let Some(pm) = pm.as_deref_mut() {
                 let (ow, oc) = crate::draw::outline(text, accent);
-                crate::prefs::boxed(pm, x, y, w, total, 18.0, if a.newer { acc_box } else { high }, ow, oc, s);
-                Painter::pill(pm, (x + 18.0) * s, (y + 18.0) * s, 52.0 * s, 52.0 * s, 10.0 * s, if a.newer { accent } else { highest });
-                let off = crate::net::off();
-                let icon = if a.state == "checking" { "progress_activity" } else if a.newer { "upgrade" } else if off { "cloud_off" } else if a.state == "offline" { "cloud_off" } else if a.state == "failed" { "error" } else { "verified" };
-                crate::cc::glyph_f(p, pm, icon, x + 18.0 + 26.0, y + 18.0 + 26.0, 28.0, if a.newer { on_accent } else { accent }, s, true);
-                let head = if a.state == "checking" { "Looking for updates…".to_string() }
-                    else if a.newer { crate::i18n::trf("A new version is here{}", &[&(if !a.new_version.is_empty() && !["new", "git", mine.as_str()].contains(&a.new_version.as_str()) { format!(": {}", a.new_version) } else { String::new() })]) }
-                    else if off { crate::i18n::tr("Not looking for updates").to_string() }
-                    else if a.state == "offline" { "Couldn't reach GitHub".to_string() } else if a.state == "failed" { crate::i18n::tr("Couldn't check for updates").to_string() } else { "Monolith is up to date".to_string() };
-                let mut sub_t = crate::i18n::trf("You have {}", &[&(if mine.is_empty() { "?" } else { &mine })]);
-                if a.newer && !a.log.is_empty() { sub_t += &format!("  ·  {} {} since", a.log.len(), if a.log.len() == 1 { "change" } else { "changes" }); }
-                // (after one that couldn't check: what's shown is from the last one that could, #924)
-                if !a.checked.is_empty() { sub_t += &if matches!(a.state.as_str(), "offline" | "failed") { format!("  ·  last checked {}", crate::clockfmt::kept(&a.checked)) } else { format!("  ·  checked {}", crate::clockfmt::kept(&a.checked)) }; }
-                if off { sub_t += &format!("  ·  {}", crate::i18n::tr(crate::net::WHERE)); } else if a.state == "offline" { sub_t += "  ·  check your connection"; }
-                if a.newer && crate::helper::packaged() { sub_t += &format!("  ·  {}", crate::i18n::tr("It comes with your system's update")); }
-                let tx = x + 18.0 + 52.0 + 14.0;
-                p.text_k(pm, &head, tx * s, (mid - 10.0) * s, 19.0 * s, ink, 3);
-                p.text_k(pm, &sub_t, tx * s, (mid + 13.0) * s, 12.0 * s, fade(ink, 0.75), 0);
+                crate::prefs::boxed(pm, x, y, w, total, 18.0, if a.newer { acc_box } else { crate::prefrail::plain(high) }, if a.newer { ow } else { crate::prefrail::edge(ow) }, oc, s);
+                let icon = if a.state == "checking" { "refresh" } else if a.newer { "upgrade" } else if off { "cloud_off" } else if a.state == "offline" { "cloud_off" } else if a.state == "failed" { "error" } else { "verified" };
+                let turn = if a.state == "checking" { crate::badge::Turn::Fast } else if a.newer || icon == "verified" { crate::badge::Turn::Slow } else { crate::badge::Turn::No };
+                let good = turn != crate::badge::Turn::No;
+                // (the badge is the scalloped shape itself: in it, only the tick)
+                let icon = if icon == "verified" { "check" } else { icon };
+                crate::badge::draw(p, pm, "about", x + edge + r, y + tall / 2.0, r, icon, if good { accent } else { highest }, if good { on_accent } else { ink }, turn, s);
+                p.text_k(pm, &head, tx * s, (top + hpx / 2.0) * s, hpx * s, ink, 3);
+                for (k, l) in subs.iter().enumerate() { p.text_k(pm, l, tx * s, (top + hpx + 12.0 + 9.5 + k as f32 * 19.0) * s, 13.0 * s, fade(ink, 0.75), 0); }
             }
             if log_h > 0.0 {
-                let (bx, by, bw) = (lx, y + 18.0 + 52.0 + 12.0, lw_);
+                let (bx, by, bw) = (lx, y + tall, lw_);
                 let sub = fade(ink, 0.72);
                 let hair = fade(ink, 0.1);
                 if let Some(pm) = pm.as_deref_mut() {
@@ -4296,7 +4400,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 }
             }
             press(p, pm.as_deref_mut(), bx1, mid, check_label, "refresh", false, Hit::Set("about:do", "check"), st, hits, s);
-            if a.newer { press(p, pm.as_deref_mut(), x + w - 18.0 - bw2 + 14.0, mid, "Update now", "download", true, Hit::Set("about:do", "update"), st, hits, s); }
+            if a.newer { press(p, pm.as_deref_mut(), bx1 + bw1 + 14.0, mid, "Update now", "download", true, Hit::Set("about:do", "update"), st, hits, s); }
             return Some(total);
         }
         // the changelog: a row per version, newest first; pressed, it opens to what changed in it
@@ -4332,7 +4436,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let mut pm = pm;
             if let Some(pm) = pm.as_deref_mut() {
                 let (ow, oc) = crate::draw::outline(text, accent);
-                crate::prefs::boxed(pm, x, y, w, total, 18.0, crate::prefrail::card(p, high), ow, oc, s);
+                crate::prefs::boxed(pm, x, y, w, total, 18.0, crate::prefrail::card(p, high), crate::prefrail::edge(ow), oc, s);
                 crate::cc::glyph_f(p, pm, "history", x + 26.0, y + 24.0, 19.0, accent, s, false);
                 p.text_k(pm, "Changelog", (x + 44.0) * s, (y + 24.0) * s, 14.0 * s, text, 5);
                 let n = crate::i18n::trf("{} versions", &[&log.len()]);
@@ -4611,22 +4715,28 @@ fn power_looks(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, 
     let cols = ((w + 8.0) / 104.0).floor().max(3.0) as usize;
     let cw = (w - (cols - 1) as f32 * 8.0) / cols as f32;
     let ch = 78.0;
+    let mut picked = None;
     for (i, (key, name)) in all.iter().enumerate() {
         let (cx, cy) = (x + (i % cols) as f32 * (cw + 8.0), y + (i / cols) as f32 * (ch + 8.0));
         let on = cur == *key;
         let hit = Hit::Set(look_key, key);
         if let Some(pm) = pm.as_deref_mut() {
             let hov = st.hover.as_ref() == Some(&hit);
-            crate::prefs::boxed(pm, cx, cy, cw, ch, 14.0, if on { acc_box } else if hov { highest } else { high }, if on { 2.0 } else { 0.0 }, accent, s);
+            let t = crate::pick::tile("power look", i, on, hov);
+            if on { picked = Some((cx, cy, cw, ch)); }
+            t.draw(pm, (cx, cy, cw, ch), s, |pm| {
+            crate::prefs::boxed(pm, cx, cy, cw, ch, 14.0, t.fill(high, highest, acc_box), 0.0, accent, s);
             // (the first four in the colour picked below, as the bar will show them)
-            let tint = if i < 4 { col } else if on { on_box } else { accent };
+            let tint = if i < 4 { col } else { crate::draw::lerp(accent, on_box, t.k) };
             power_mark(p, pm, key, (cx + cw / 2.0) * s, (cy + 30.0) * s, 28.0 * s, tint, own && i < 4);
             let label = p.fit(name, 10.5 * s, 0, (cw - 10.0) * s);
             let lw = p.width(&label, 10.5 * s);
-            p.text_k(pm, &label, (cx + cw / 2.0) * s - lw / 2.0, (cy + 62.0) * s, 10.5 * s, if on { on_box } else { text }, 0);
+            p.text_k(pm, &label, (cx + cw / 2.0) * s - lw / 2.0, (cy + 62.0) * s, 10.5 * s, crate::draw::lerp(text, on_box, t.k), 0);
+            });
         }
         hits.push((cx, cy, cw, ch, hit));
     }
+    if let Some(pm) = pm { crate::pick::ring(pm, "power look", picked, (x, y), 14.0, 2.0, accent, s); }
     all.len().div_ceil(cols) as f32 * (ch + 8.0) - 8.0
 }
 
@@ -4645,23 +4755,29 @@ fn start_logos(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, 
     let cols = ((w + 8.0) / 104.0).floor().max(3.0) as usize;
     let cw = (w - (cols - 1) as f32 * 8.0) / cols as f32;
     let ch = 78.0;
+    let mut picked = None;
     for (i, (key, name, g)) in all.iter().enumerate() {
         let (cx, cy) = (x + (i % cols) as f32 * (cw + 8.0), top + (i / cols) as f32 * (ch + 8.0));
         let on = cur == *key;
         let hit = Hit::Set("desktop.startLogo", key);
         if let Some(pm) = pm.as_deref_mut() {
             let hov = st.hover.as_ref() == Some(&hit);
-            crate::prefs::boxed(pm, cx, cy, cw, ch, 14.0, if on { acc_box } else if hov { highest } else { high }, if on { 2.0 } else { 0.0 }, accent, s);
+            let t = crate::pick::tile("start logo", i, on, hov);
+            if on { picked = Some((cx, cy, cw, ch)); }
+            t.draw(pm, (cx, cy, cw, ch), s, |pm| {
+            crate::prefs::boxed(pm, cx, cy, cw, ch, 14.0, t.fill(high, highest, acc_box), 0.0, accent, s);
             let gs = g.to_string();
             let px = 28.0 * s;
             let gw = p.width_k(&gs, px, 4);
-            p.text_k(pm, &gs, (cx + cw / 2.0) * s - gw / 2.0, (cy + 30.0) * s, px, if on { on_box } else { accent }, 4);
+            p.text_k(pm, &gs, (cx + cw / 2.0) * s - gw / 2.0, (cy + 30.0) * s, px, crate::draw::lerp(accent, on_box, t.k), 4);
             let label = p.fit(name, 10.5 * s, 0, (cw - 10.0) * s);
             let lw = p.width(&label, 10.5 * s);
-            p.text_k(pm, &label, (cx + cw / 2.0) * s - lw / 2.0, (cy + 62.0) * s, 10.5 * s, if on { on_box } else { text }, 0);
+            p.text_k(pm, &label, (cx + cw / 2.0) * s - lw / 2.0, (cy + 62.0) * s, 10.5 * s, crate::draw::lerp(text, on_box, t.k), 0);
+            });
         }
         hits.push((cx, cy, cw, ch, hit));
     }
+    if let Some(pm) = pm { crate::pick::ring(pm, "start logo", picked, (x, top), 14.0, 2.0, accent, s); }
     24.0 + all.len().div_ceil(cols) as f32 * (ch + 8.0) - 8.0
 }
 

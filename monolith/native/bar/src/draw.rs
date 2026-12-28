@@ -26,6 +26,8 @@ impl Drop for TextShadowOff { fn drop(&mut self) { let was = self.0; TEXT_SHADOW
 
 pub struct Painter {
     font: Option<Font>,
+    /// all text in the fixed-width font while this is set: its number for plain and for strong words
+    one: Option<(u8, u8)>,
     icons: Option<Font>,
     /// Noto Emoji (its one-colour outlines: where there's no colour picture of one)
     emoji: Option<Font>,
@@ -858,6 +860,7 @@ impl Painter {
         let want = shell_font();
         let src = [text_font_file(&want, "medium"), text_font_file(&want, "black"), text_font_file(&want, "demibold")];
         let mut p = Painter {
+            one: None,
             font: None,
             icons: None,
             emoji: None,
@@ -975,6 +978,22 @@ impl Painter {
         }
     }
 
+    /// its bold, when the system has one as wide
+    fn mono_bold(&mut self) -> Option<u8> {
+        let key = "monospace:bold";
+        let i = match self.custom.iter().position(|c| c.0 == key) {
+            Some(i) => { self.custom_at[i] = std::time::Instant::now(); i }
+            None => {
+                let slot = self.custom_slot()?;
+                let f = font_file("monospace:weight=bold").and_then(|f| OwnFont::read(&f)).filter(|f| (f.advance('i', 100.0) - f.advance('M', 100.0)).abs() < 0.5);
+                let line = f.as_ref().and_then(|f| f.line()).unwrap_or((0.8, -0.2));
+                self.custom_put(slot, (key.to_string(), f, line, 5));
+                slot
+            }
+        };
+        self.custom[i].1.is_some().then_some(16 + i as u8)
+    }
+
     /// a font by its family's name (a widget's Font setting), as a font number for the text
     /// calls; `fallback` (0, 3 or 5: its weight too) when it isn't installed or can't be written with
     pub fn font_k(&mut self, family: &str, fallback: u8) -> u8 {
@@ -990,7 +1009,13 @@ impl Painter {
     }
 
     /// a line's ascent and descent (negative) in font `k` at `px`
+    /// all text in the fixed-width font from here on, or as it was again
+    pub fn one_font(&mut self, on: bool) {
+        self.one = None;
+        if on { let a = self.mono_k().0; self.one = Some((a, self.mono_bold().unwrap_or(a))); }
+    }
     fn line(&self, px: f32, k: u8) -> (f32, f32) {
+        let k = match (self.one, k) { (Some(o), 0) => o.0, (Some(o), 3 | 5) => o.1, _ => k };
         if k >= 16 { if let Some(c) = self.custom.get((k - 16) as usize) { return (c.2.0 * px, c.2.1 * px); } }
         match k {
             4 => self.nerd_metrics.map(|(a, d)| (a * px, d * px)).or_else(|| self.nerd.as_ref().and_then(|n| n.as_ref()).and_then(|f| f.horizontal_line_metrics(px)).map(|m| (m.ascent, m.descent))).unwrap_or((px * 0.8, -px * 0.2)),
@@ -1089,6 +1114,7 @@ impl Painter {
         self.glyph_bytes += n;
     }
     pub(crate) fn glyph_k(&mut self, ch: char, px: f32, k: u8) -> Option<&(Metrics, Vec<u8>)> {
+        let k = match (self.one, k) { (Some(o), 0) => o.0, (Some(o), 3 | 5) => o.1, _ => k };
         // (in text: nothing is drawn for one that isn't seen, and it takes no room)
         if (matches!(k, 0 | 3 | 5) || k >= 16) && unseen(ch) { return None; }
         let key = (ch, (px * 4.0) as u32, k);
@@ -1109,7 +1135,13 @@ impl Painter {
                 let back = c.3;
                 match c.1.as_ref().and_then(|f| f.rasterize(ch, px)) {
                     Some(g) => { self.keep_glyph(key, g); }
-                    None => return self.glyph_k(ch, px, back),
+                    // (from the shell's own font, whatever all text is in now)
+                    None => {
+                        let one = self.one.take();
+                        let there = self.glyph_k(ch, px, back).is_some();
+                        self.one = one;
+                        return if there { self.glyphs.get(&(ch, (px * 4.0) as u32, back)) } else { None };
+                    }
                 }
             }
             return self.glyphs.get(&key);
@@ -1744,7 +1776,20 @@ pub fn style_now() -> serde_json::Value {
 /// one value of the style in use
 pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
 
+thread_local! { static BOXY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// what's drawn while this is kept has no round corners and none of the style's effects (Settings
+/// as a terminal draws)
+pub struct Boxy(bool);
+pub fn boxy() -> Boxy { Boxy(BOXY.with(|b| b.replace(true))) }
+impl Drop for Boxy { fn drop(&mut self) { BOXY.with(|b| b.set(self.0)); } }
+
 pub fn look() -> Look {
+    let l = look_set();
+    if !BOXY.with(|b| b.get()) { return l; }
+    Look { round: 0.0, square: true, chamfer: false, wavy: false, hard_shadow: 0.0, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, manga: false, ..l }
+}
+
+fn look_set() -> Look {
     use std::cell::Cell;
     thread_local! {
         static L: Cell<(Look, Option<std::time::Instant>, Option<(std::time::SystemTime, u64)>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, manga: false, lean: false }, None, None)) };
@@ -1899,6 +1944,25 @@ fn corner(r: f32, w: f32, h: f32, l: &Look) -> f32 {
     (r + l.round).clamp(2.0, half)
 }
 
+/// (ox^n + oy^n)^(1/n), a continuous corner's measure: three powers for every pixel of a box's
+/// edge, and down a straight side the very same numbers row after row. The last few asked for
+/// are kept, and given again as they were worked out
+#[inline]
+fn corner_root(ox: f32, oy: f32, n: f32) -> f32 {
+    use std::cell::Cell;
+    // (a key no real one equals: the bits of a number that isn't one)
+    thread_local! { static KEPT: [Cell<(u32, u32, u32, f32)>; 16] = const { [const { Cell::new((u32::MAX, 0, 0, 0.0)) }; 16] }; }
+    let key = (ox.to_bits(), oy.to_bits(), n.to_bits());
+    let i = ((key.0 ^ key.1.rotate_left(13) ^ key.2.rotate_left(7)).wrapping_mul(0x9E37_79B1) >> 28) as usize;
+    KEPT.with(|k| {
+        let was = k[i].get();
+        if (was.0, was.1, was.2) == key { return was.3; }
+        let v = (ox.powf(n) + oy.powf(n)).powf(1.0 / n);
+        k[i].set((key.0, key.1, key.2, v));
+        v
+    })
+}
+
 /// how far from a box's edge a point is (under 0: inside), its corners round (r) or cut straight
 /// across (chamfer: `r` is then how big the cut is)
 #[inline]
@@ -1917,7 +1981,7 @@ pub(crate) fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f
     if n > 2.05 {
         let (qx, qy) = ((px - mx).abs() - (hx - e), (py - my).abs() - (hy - e));
         let (ox, oy) = ((qx.max(0.0) / e), (qy.max(0.0) / e));
-        let lp = (ox.powf(n) + oy.powf(n)).powf(1.0 / n) * e;
+        let lp = corner_root(ox, oy, n) * e;
         return lp + qx.max(qy).min(0.0) - e;
     }
     let (qx, qy) = ((px - mx).abs() - (hx - r), (py - my).abs() - (hy - r));
@@ -2497,9 +2561,58 @@ pub fn frame_line(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, thick: f32
     }
 }
 
+// ── a big picture's memory, used again ──
+
+/// A window's worth of bytes for the length of one draw: a copy to put back, to blend from, to
+/// compare with. Asked of the system each time, memory that big is mapped in, cleared page by
+/// page as it's written, and handed back, at every draw: in Settings that took longer than the
+/// drawing itself. These are kept from one draw to the next (bufs_tick lets go of them when
+/// nothing has asked for a while)
+pub struct Buf(Vec<u8>);
+
+thread_local! { static BUFS: std::cell::RefCell<(Vec<Vec<u8>>, Option<std::time::Instant>)> = const { std::cell::RefCell::new((Vec::new(), None)) }; }
+/// smaller ones are quick to ask for
+const BUF_MIN: usize = 128 * 1024;
+/// how many are kept at most
+const BUF_KEPT: usize = 8;
+
+impl Buf {
+    fn take(len: usize) -> Vec<u8> {
+        if len < BUF_MIN { return Vec::with_capacity(len); }
+        BUFS.with(|b| {
+            let mut b = b.borrow_mut();
+            b.1 = Some(std::time::Instant::now());
+            // (the smallest that's big enough)
+            let i = b.0.iter().enumerate().filter(|(_, v)| v.capacity() >= len).min_by_key(|(_, v)| v.capacity()).map(|(i, _)| i);
+            match i { Some(i) => b.0.swap_remove(i), None => Vec::with_capacity(len) }
+        })
+    }
+    /// a copy of `src`
+    pub fn of(src: &[u8]) -> Buf { let mut v = Buf::take(src.len()); v.extend_from_slice(src); Buf(v) }
+    /// `len` bytes, all zero
+    pub fn zeroed(len: usize) -> Buf { let mut v = Buf::take(len); v.resize(len, 0); Buf(v) }
+}
+impl std::ops::Deref for Buf { type Target = [u8]; fn deref(&self) -> &[u8] { &self.0 } }
+impl std::ops::DerefMut for Buf { fn deref_mut(&mut self) -> &mut [u8] { &mut self.0 } }
+impl Drop for Buf {
+    fn drop(&mut self) {
+        if self.0.capacity() < BUF_MIN { return; }
+        let mut v = std::mem::take(&mut self.0);
+        v.clear();
+        // (try_with: at the very end the thread's own things may be gone already)
+        let _ = BUFS.try_with(|b| { if let Ok(mut b) = b.try_borrow_mut() { if b.0.len() < BUF_KEPT { b.0.push(v); } } });
+    }
+}
+/// now and then: the kept ones go back to the system once nothing has taken one for two seconds
+pub fn bufs_tick() {
+    BUFS.with(|b| { let mut b = b.borrow_mut(); if b.1.is_some_and(|t| t.elapsed().as_secs() >= 2) { b.0 = Vec::new(); b.1 = None; } });
+}
+#[cfg(test)]
+pub fn bufs_kept() -> usize { BUFS.with(|b| b.borrow().0.len()) }
+
 /// what's above and below a list that scrolls, kept while the list is drawn and put back after:
 /// a row half out of its list never shows over what's around it (a clip, for everything drawn)
-pub struct Outside { y0: usize, y1: usize, top: Vec<u8>, bottom: Vec<u8>, tap: Option<crate::finish::TapOutside>, real: Option<usize> }
+pub struct Outside { y0: usize, y1: usize, top: Buf, bottom: Buf, tap: Option<crate::finish::TapOutside>, real: Option<usize> }
 
 impl Outside {
     /// the canvas's rows above `y0` and from `y1` down (pixels), as they are now
@@ -2510,7 +2623,7 @@ impl Outside {
         let d = d.data();
         // (a carried glass menu's recipe: where those pixels look is kept with them)
         // (Bedrock's glass: the panes laid from here on end where the list does, as their pixels do)
-        Outside { y0, y1, top: d[..y0 * w * 4].to_vec(), bottom: d[y1 * w * 4..].to_vec(), tap: crate::finish::tap_keep(w, h, y0, y1), real: crate::finish::real_mark() }
+        Outside { y0, y1, top: Buf::of(&d[..y0 * w * 4]), bottom: Buf::of(&d[y1 * w * 4..]), tap: crate::finish::tap_keep(w, h, y0, y1), real: crate::finish::real_mark() }
     }
     /// put back (only between `x0` and `x1`: what else was drawn beside the list since stays)
     pub fn back(&self, pm: &mut PixmapMut, x0: f32, x1: f32) {
@@ -2936,22 +3049,37 @@ pub fn blit_over(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: i32, y: i32, cl
     let (dw, dh) = (pm.width() as i32, pm.height() as i32);
     let (cx0, cy0, cx1, cy1) = clip.map_or((0, 0, dw, dh), |c| (c.0.max(0), c.1.max(0), c.2.min(dw), c.3.min(dh)));
     let (sw, sh) = (src.width() as i32, src.height() as i32);
-    let dst = pm.data_mut();
     let sd = src.data();
-    for row in 0..sh {
-        let dy = y + row;
-        if dy < cy0 || dy >= cy1 { continue; }
-        let (a, b) = ((cx0 - x).max(0), sw.min(cx1 - x));
-        if a >= b { continue; }
-        let s = &sd[((row * sw + a) * 4) as usize..((row * sw + b) * 4) as usize];
-        let d = &mut dst[((dy * dw + x + a) * 4) as usize..((dy * dw + x + b) * 4) as usize];
-        for (dp, sp) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
-            let ia = 255 - sp[3] as u32;
-            if ia == 255 { continue; }
-            if ia == 0 { dp.copy_from_slice(sp); continue; }
-            for c in 0..4 { dp[c] = (sp[c] as u32 + (dp[c] as u32 * ia + 127) / 255) as u8; }
+    let (a, b) = ((cx0 - x).max(0), sw.min(cx1 - x));
+    let (y0, y1) = (cy0.max(y), cy1.min(y + sh));
+    if a >= b || y0 >= y1 { return; }
+    let some = |first: i32, part: &mut [u8]| {
+        for (n, line) in part.chunks_exact_mut(dw as usize * 4).enumerate() {
+            let row = first + n as i32 - y;
+            let s = &sd[((row * sw + a) * 4) as usize..((row * sw + b) * 4) as usize];
+            let d = &mut line[((x + a) * 4) as usize..((x + b) * 4) as usize];
+            // (sixteen solid ones in a row are copied in one go: most of a big picture is)
+            for (dp, sp) in d.chunks_mut(64).zip(s.chunks(64)) {
+                if sp.iter().skip(3).step_by(4).fold(255u8, |m, v| m & v) == 255 { dp.copy_from_slice(sp); continue; }
+                for (dp, sp) in dp.chunks_exact_mut(4).zip(sp.chunks_exact(4)) {
+                    let ia = 255 - sp[3] as u32;
+                    if ia == 255 { continue; }
+                    if ia == 0 { dp.copy_from_slice(sp); continue; }
+                    for c in 0..4 { dp[c] = (sp[c] as u32 + (dp[c] as u32 * ia + 127) / 255) as u8; }
+                }
+            }
         }
-    }
+    };
+    let dst = &mut pm.data_mut()[(y0 * dw * 4) as usize..(y1 * dw * 4) as usize];
+    // (a picture as big as a window: four parts of it at once)
+    let rows = (y1 - y0) as usize;
+    if rows * (b - a) as usize > 600_000 {
+        let each = rows.div_ceil(4);
+        std::thread::scope(|sc| for (n, part) in dst.chunks_mut(each * dw as usize * 4).enumerate() {
+            let (some, first) = (&some, y0 + (n * each) as i32);
+            if n == 3 { some(first, part); } else { sc.spawn(move || some(first, part)); }
+        });
+    } else { some(y0, dst); }
 }
 
 #[cfg(test)]
@@ -2966,6 +3094,14 @@ mod blit_test {
             super::blit_over(&mut a.as_mut(), &top, x, y, None);
             b.draw_pixmap(x, y, top.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
             assert!(a.data().iter().zip(b.data()).all(|(a, b)| a.abs_diff(*b) <= 2), "at {x}, {y}");
+        }
+        // (big enough to be done in parts: the same)
+        let (under, top) = (make(1100, 900, 5), make(1000, 803, 11));
+        for (x, y) in [(0, 0), (31, 50), (-40, -21), (200, 300)] {
+            let (mut a, mut b) = (under.clone(), under.clone());
+            super::blit_over(&mut a.as_mut(), &top, x, y, None);
+            b.draw_pixmap(x, y, top.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            assert!(a.data().iter().zip(b.data()).all(|(a, b)| a.abs_diff(*b) <= 2), "big, at {x}, {y}");
         }
     }
 }
@@ -3540,6 +3676,39 @@ fn jiggle_for(cw: u32, ch: u32, x: f32, y: f32, w: f32, h: f32) -> Jig {
 #[cfg(test)]
 mod jig_tests {
     use super::*;
+
+    /// whole-window copies come from memory that's kept between draws, and what's taken is never
+    /// what the last one left in it
+    #[test]
+    fn copies_use_kept_memory_again() {
+        let src = vec![7u8; 300_000];
+        let a = Buf::of(&src);
+        assert!(a[..] == src[..]);
+        let at = a.as_ptr();
+        drop(a);
+        assert_eq!(bufs_kept(), 1);
+        let z = Buf::zeroed(200_000);
+        assert_eq!(z.as_ptr(), at, "the kept one, used again");
+        assert!(z.len() == 200_000 && z.iter().all(|b| *b == 0), "and cleared");
+        drop(z);
+        // (a small one isn't worth keeping)
+        drop(Buf::of(&[1, 2, 3]));
+        assert_eq!(bufs_kept(), 1);
+    }
+
+    /// a continuous corner's measure, remembered: the number the three powers give, to the bit
+    #[test]
+    fn a_remembered_corner_is_the_same_number() {
+        let mut seed = 3u32;
+        let mut next = || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) as f32 / 16_777_216.0 };
+        for _ in 0..20_000 {
+            let (ox, oy, n) = (next() * 1.2, next() * 1.2, 2.0 + (next() * 8.0).floor() * 0.25);
+            let want = (ox.powf(n) + oy.powf(n)).powf(1.0 / n);
+            // (asked twice: worked out, then remembered)
+            assert_eq!(corner_root(ox, oy, n).to_bits(), want.to_bits());
+            assert_eq!(corner_root(ox, oy, n).to_bits(), want.to_bits());
+        }
+    }
     /// a bubble pushed aside by more and less, wobbling, and one pointed at
     /// how long a bubble takes to work out (cargo test --release blob_timing -- --ignored --nocapture)
     #[test]
@@ -3935,6 +4104,37 @@ mod spare_font_test {
             // (a few shades of 255 on the smallest marks, where the two cut a bend into straight
             // pieces differently: not seen)
             assert!(worst < 10.0, "{file}: {worst} apart a dot");
+        }
+    }
+    /// every logo of the pickers, from the font as it's found (#115; MONOLITH_LOGO_FONT: another file)
+    #[test]
+    fn every_logo_draws() {
+        let Some(file) = std::env::var("MONOLITH_LOGO_FONT").ok().or_else(nerd_file) else { return };
+        let Some(lazy) = SpareFont::read(&file).filter(|f| f.has(crate::desk::LOGOS[0].2)) else { return };
+        let whole = std::env::var_os("MONOLITH_LOGO_WHOLE").and_then(|_| load(&file));
+        for (key, _, ch) in crate::desk::LOGOS {
+            for px in [15.0f32, 28.0, 56.0] {
+                if own_logo(*ch, px).is_some() { continue; }
+                let g = lazy.rasterize(*ch, px);
+                assert!(g.as_ref().is_some_and(|(m, b)| m.width > 3 && b.len() == m.width * m.height), "{key} at {px}");
+                if let (Some(w), Some((lm, _))) = (&whole, g) {
+                    let (m, _) = w.rasterize(*ch, px);
+                    assert!((m.width as i64 - lm.width as i64).abs() <= 1 && (m.height as i64 - lm.height as i64).abs() <= 1 && (m.xmin - lm.xmin).abs() <= 1 && (m.ymin - lm.ymin).abs() <= 1, "{key} at {px}: {m:?} {lm:?}");
+                }
+            }
+        }
+    }
+    /// (by hand: which of the fonts in MONOLITH_FONT_LIST the whole-font reader falls over)
+    #[test]
+    #[ignore]
+    fn which_fonts_fall_over() {
+        std::panic::set_hook(Box::new(|_| {}));
+        for f in std::fs::read_to_string(std::env::var("MONOLITH_FONT_LIST").unwrap()).unwrap().lines() {
+            let t = std::time::Instant::now();
+            let r = std::panic::catch_unwind(|| load(f).map(|x| crate::desk::LOGOS.iter().filter(|l| x.lookup_glyph_index(l.2) != 0).map(|l| x.rasterize(l.2, 28.0).1.len()).sum::<usize>()));
+            let ms = t.elapsed().as_millis();
+            let lazy = std::panic::catch_unwind(|| SpareFont::read(f).map(|x| crate::desk::LOGOS.iter().filter_map(|l| x.rasterize(l.2, 28.0)).count()));
+            if r.is_err() || lazy.is_err() || ms > 1500 { eprintln!("FONT {f}: whole {} ({ms} ms), lazy {}", if r.is_err() { "PANIC" } else { "ok" }, if lazy.is_err() { "PANIC" } else { "ok" }); }
         }
     }
     /// a font that isn't one is refused, not kept

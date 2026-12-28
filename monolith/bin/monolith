@@ -22,9 +22,12 @@
 #   monolith clip mark                           mark this moment, to find it in the clip
 #   monolith clip record                         record from now on; the same again ends it
 #   monolith clips                               your clips: watch, cut, share
+#   monolith point                               a label on everything on your desktop: press one, Settings opens there (for a key)
 #   monolith whiteboard [over]                   draw on the whole screen (over: on top of your apps)
+#   monolith clicker [toggle|start|stop]         Chisel, the autoclicker: its window; toggle: start or stop clicking (for a key)
 #   monolith phone [pair]                        your Android phone's screen in a window (scrcpy); pair: over Wi-Fi, once
 #   monolith widgets [lock]                      arrange the desktop's (or lock screen's) widgets
+#   monolith widgets make                         a widget of your own, put together from pieces
 #   monolith timer <minutes> | record [region]
 #   monolith sound-check                         sound without systemd: check it as at login, fix it if broken
 #   monolith set <setting> <json> | get <setting>
@@ -321,6 +324,7 @@ native_msg() {
         wellbeing|screentime) "$(native_bin)" msg wellbeing ;;
         clips) "$(native_bin)" msg clips ;;
         whiteboard|board) "$(native_bin)" msg whiteboard ;;
+        chisel|clicker|autoclicker) "$(native_bin)" msg clicker ;;
         keyboard|osk) "$(native_bin)" msg keyboard ;;
         autohide) "$(native_bin)" msg autohide ;;
         autostart) "$(native_bin)" msg settings software ;;
@@ -1293,7 +1297,12 @@ case "$1" in
         *) "$(native_bin)" msg "clip" "$2" ;;
         esac ;;
     clips) "$(native_bin)" msg clips ;;
+    point) "$(native_bin)" msg point ;;
     whiteboard|board) if [ "${2:-}" = over ]; then "$(native_bin)" msg whiteboard over; else "$(native_bin)" msg whiteboard; fi ;;
+    chisel|clicker|autoclicker) case "${2:-}" in
+        ""|toggle|start|stop|show|hide) "$(native_bin)" msg clicker ${2:+"$2"} ;;
+        *) echo "monolith clicker, or monolith clicker toggle, start or stop" >&2; exit 1 ;;
+        esac ;;
     # (the shell finds the phone and shows it, or opens the page that says what's missing: phone.rs)
     phone) case "${2:-}" in
         "") exec "$(native_bin)" msg phone ;;
@@ -1475,12 +1484,14 @@ case "$1" in
         packaged && { echo "Monolith came with your system here: its own rollback goes back (NixOS: sudo nixos-rebuild switch --rollback)." >&2; exit 1; }
         old="$HOME/.local/share/monolith-before"; home_now="$HOME/.local/share/monolith"; bins="$HOME/.local/bin"
         [ -s "$old/share/version.txt" ] && [ -x "$old/bin/monolith-bar" ] || { echo "No earlier version is kept: one is from the next update on." >&2; exit 1; }
-        [ "$(cd "$here" && pwd -P)" = "$(cd "$home_now" 2>/dev/null && pwd -P)" ] || { echo "This Monolith isn't the installed one ($here)." >&2; exit 1; }
+        # (run by the kept one too: the older one in place has no rollback of its own, see below)
+        case "$(cd "$here" && pwd -P)" in
+            "$(cd "$home_now" 2>/dev/null && pwd -P)" | "$(cd "$old/share" && pwd -P)") ;;
+            *) echo "This Monolith isn't the installed one ($here)." >&2; exit 1 ;;
+        esac
         was="$(xargs < "$home_now/version.txt")"; to="$(xargs < "$old/share/version.txt")"
         if [ "${2:-}" != --yes ]; then
-            # (8.1.3 and older don't have this command: from there only an update goes forward again)
-            if grep -q '^ *rollback)' "$old/share/bin/monolith" 2>/dev/null; then again="The same command brings $was back."; else again="Monolith $to can't do this itself: an update (monolith install --update) goes forward again."; fi
-            printf 'Monolith %s → %s. Your settings stay as they are. %s\nGo on? [y/N] ' "$was" "$to" "$again"
+            printf 'Monolith %s → %s. Your settings stay as they are. The same command brings %s back.\nGo on? [y/N] ' "$was" "$to" "$was"
             read -r a; case "$a" in y | Y | yes) ;; *) exit 1 ;; esac
         fi
         # (all of it made ready first, then renamed: cut off halfway, one of the two is always whole)
@@ -1494,6 +1505,13 @@ case "$1" in
         mv "$home_now" "$tmp/share" && mv "$old/share" "$home_now" || { [ -d "$home_now" ] || mv "$tmp/share" "$home_now"; rm -f "$bins"/.*.next; echo "It couldn't be swapped. Nothing was changed." >&2; exit 1; }
         for f in monolith-bar bedrock start-bedrock; do [ ! -f "$bins/.$f.next" ] || mv -f "$bins/.$f.next" "$bins/$f"; done
         rm -rf "$old" && mv "$tmp" "$old"
+        # (8.1.3 and older don't know this command, and nothing led forward again (#115): it's given to
+        # them, run by the newer one kept beside them)
+        cmd="$home_now/bin/monolith"
+        if ! grep -q '^ *rollback)' "$cmd" 2>/dev/null && [ "$(grep -c '^case "$1" in$' "$cmd" 2>/dev/null)" = 1 ]; then
+            awk '{ print } $0 == "case \"$1\" in" { print "    rollback) exec \"$HOME/.local/share/monolith-before/share/bin/monolith\" \"$@\" ;;" }' "$cmd" > "$cmd.new" \
+                && bash -n "$cmd.new" && chmod 755 "$cmd.new" && mv -f "$cmd.new" "$cmd" || rm -f "$cmd.new"
+        fi
         printf '%s\n' "$to" > "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/rolled-back"
         echo "Monolith $to is back."
         if running; then exec "$home_now/bin/monolith" restart; fi ;;
@@ -1528,7 +1546,7 @@ case "$1" in
         echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1
         ;;
     # Monolith's login screen theme for the SDDM that's here already, and nothing else of the
-    # installer (Settings → Lock & idle → Login screen → Set it up; install/login-theme.sh asks first)
+    # installer (Settings → Lock & login → Login screen → Set it up; install/login-theme.sh asks first)
     # (login-password: no password asked there, for your account only; install/login-password.sh)
     login-theme|login-password)
         if packaged; then echo "Monolith is part of this system's configuration here (NixOS): its login screen is programs.monolith.loginScreen there."; exit 0; fi

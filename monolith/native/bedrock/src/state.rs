@@ -892,6 +892,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         let commit_timing_manager_state = CommitTimingManagerState::new::<Self>(&dh);
         let extras = crate::lock::Extras::new(&dh, handle.clone());
         crate::screencopy::init::<BackendData>(&dh);
+        crate::vpointer::init::<BackendData>(&dh);
         let shares = crate::share::init::<BackendData>(&dh);
         crate::outman::init::<BackendData>(&dh);
         crate::gamma::init::<BackendData>(&dh);
@@ -1495,6 +1496,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         }
     }
 
+    #[allow(clippy::type_complexity)]
     pub fn post_repaint(
         &mut self,
         output: &Output,
@@ -1504,6 +1506,27 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
     ) {
         let time = time.into();
         let throttle = Some(Duration::from_secs(1));
+        // (A surface is told to draw its next frame once in each refresh of its screen, not at
+        // each pass: a pass can come several times within one (a resting screen woken, a pass
+        // that drew nothing), and an app that draws whenever it's told then ran far ahead of the
+        // screen, its frames thrown away and the rest unevenly spaced. As niri does it)
+        let cycle = crate::redraw::cycle(output);
+        let due = |surface: &WlSurface, states: &smithay::wayland::compositor::SurfaceData| -> Option<Output> {
+            let primary = surface_primary_scanout_output(surface, states)?;
+            let Some(c) = cycle else { return Some(primary) };
+            if primary != *output {
+                return Some(primary);
+            }
+            states.data_map.insert_if_missing_threadsafe(|| FrameTold(std::sync::Mutex::new(None)));
+            let told = states.data_map.get::<FrameTold>()?;
+            let mut told = told.0.lock().unwrap_or_else(|e| e.into_inner());
+            let now = (output.downgrade(), c);
+            if told.as_ref() == Some(&now) {
+                return None;
+            }
+            *told = Some(now);
+            Some(primary)
+        };
 
         #[allow(clippy::mutable_key_type)]
         let mut clients: HashMap<ClientId, Client> = HashMap::new();
@@ -1546,7 +1569,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 window.send_frame(output, time, throttle, |_, _| None);
             }
             if on.contains(output) {
-                window.send_frame(output, time, throttle, surface_primary_scanout_output);
+                window.send_frame(output, time, throttle, due);
                 if let Some(dmabuf_feedback) = dmabuf_feedback.as_ref() {
                     window.send_dmabuf_feedback(output, surface_primary_scanout_output, |surface, _| {
                         select_dmabuf_feedback(
@@ -1591,7 +1614,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 }
             });
 
-            layer_surface.send_frame(output, time, throttle, surface_primary_scanout_output);
+            layer_surface.send_frame(output, time, throttle, due);
             if let Some(dmabuf_feedback) = dmabuf_feedback.as_ref() {
                 layer_surface.send_dmabuf_feedback(output, surface_primary_scanout_output, |surface, _| {
                     select_dmabuf_feedback(
@@ -1900,3 +1923,7 @@ pub trait Backend {
         serde_json::json!({})
     }
 }
+
+
+/// which refresh of which screen a surface was last told to draw its next frame in (post_repaint)
+struct FrameTold(std::sync::Mutex<Option<(smithay::output::WeakOutput, u32)>>);

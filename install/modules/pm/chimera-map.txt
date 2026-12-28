@@ -59,8 +59,6 @@ xdg-desktop-portal-gtk    xdg-desktop-portal-gtk
 slurp                     slurp
 wmctrl                    none
 power-profiles-daemon     power-profiles-daemon
-easyeffects               easyeffects
-lsp-plugins-lv2           lsp-plugins
 qt5-wayland               none
 qt5-quickcontrols         none
 qt5-quickcontrols2        none

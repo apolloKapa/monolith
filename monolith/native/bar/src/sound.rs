@@ -97,7 +97,7 @@ pub fn read() -> Data {
     #[cfg(test)]
     READS.fetch_add(1, Ordering::Relaxed);
     let dev = |mic: bool| move |v: &serde_json::Value| { let (icon, kind) = looks(v, mic); Dev { name: v["name"].as_str().unwrap_or("").into(), desc: v["description"].as_str().unwrap_or("").into(), vol: vol(v), muted: v["mute"].as_bool() == Some(true), icon, kind } };
-    let sinks: Vec<Dev> = json(&["list", "sinks"]).as_array().into_iter().flatten().map(dev(false)).collect();
+    let sinks: Vec<Dev> = json(&["list", "sinks"]).as_array().into_iter().flatten().filter(|v| !v["name"].as_str().is_some_and(crate::eq::ours)).map(dev(false)).collect();
     let src_name = text(&["get-default-source"]);
     let all = json(&["list", "sources"]);
     let source = all.as_array().into_iter().flatten().find(|v| v["name"].as_str() == Some(src_name.as_str()));
@@ -105,7 +105,7 @@ pub fn read() -> Data {
     let source = source.map(dev(true));
     // (an output's own sound can be recorded as well: that's no microphone)
     let sources: Vec<Dev> = all.as_array().into_iter().flatten().filter(|v| v["monitor_source"].as_str().is_none_or(str::is_empty) && v["properties"]["device.class"].as_str() != Some("monitor")).map(dev(true)).collect();
-    let streams = json(&["list", "sink-inputs"]).as_array().into_iter().flatten().map(|v| {
+    let streams = json(&["list", "sink-inputs"]).as_array().into_iter().flatten().filter(|v| !v["properties"]["node.name"].as_str().is_some_and(crate::eq::ours)).map(|v| {
         let pr = &v["properties"];
         Stream { index: v["index"].as_u64().unwrap_or(0) as u32, app: pr["application.name"].as_str().unwrap_or("App").into(), media: pr["media.name"].as_str().unwrap_or("").into(), vol: vol(v), muted: v["mute"].as_bool() == Some(true), corked: v["corked"].as_bool() == Some(true),
             icon: ["application.icon_name", "application.id", "application.process.binary", "application.name"].iter().find_map(|k| pr[*k].as_str().filter(|x| !x.is_empty())).unwrap_or("").to_lowercase() }

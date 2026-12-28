@@ -1,6 +1,6 @@
 //! The Media page (hub/MediaPage.qml): the song over a wash of its cover (tinted with the cover's
 //! colour), its cover, title, artist and album, the output and the player, the seek line, the
-//! controls; then Equaliser (EasyEffects, written as the shell writes it), Audio (the output, the
+//! controls; then Equaliser (eq.rs), Audio (the output, the
 //! volume, the balance) and Lyrics.
 
 use std::process::Command;
@@ -20,43 +20,10 @@ const TABS: [(&str, &str); 4] = [("equalizer", "Equaliser"), ("tune", "Audio"), 
 
 pub fn page_h(_playing: bool) -> f32 { TOP_H + 18.0 + 40.0 + 14.0 + TAB_H }
 
-pub const FREQS: [u32; 10] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+use crate::eq::{Eq, FREQS};
 pub const PRESETS: [(&str, [f32; 10]); 6] = [("Flat", [0.0; 10]), ("Bass", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), ("Treble", [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 4.0, 5.0, 6.0]),
     ("Vocal", [-2.0, -2.0, -1.0, 1.0, 3.0, 4.0, 3.0, 1.0, 0.0, -1.0]), ("Rock", [4.0, 3.0, 1.0, -1.0, -2.0, -1.0, 1.0, 3.0, 4.0, 4.0]), ("Electronic", [5.0, 4.0, 1.0, 0.0, -2.0, 1.0, 0.0, 2.0, 4.0, 5.0])];
 
-/// the equaliser as set (eq.*), and whether it can work here ("app": no EasyEffects, "lv2": no LSP plugins)
-#[derive(Clone, Default, PartialEq, Debug)]
-pub struct Eq { pub gains: [f32; 10], pub preset: String, pub enabled: bool, pub missing: String }
-
-pub fn eq_read() -> Eq {
-    let v: serde_json::Value = (*crate::settings::current()).clone();
-    let mut gains = [0.0; 10];
-    for (i, g) in v["eq"]["gains"].as_array().into_iter().flatten().take(10).enumerate() { gains[i] = g.as_f64().unwrap_or(0.0) as f32; }
-    // (Flathub's EasyEffects has LSP's plugins inside it)
-    let missing = if ee_flatpak() { "ok".to_string() } else { String::from_utf8_lossy(&Command::new("sh").args(["-c", "command -v easyeffects >/dev/null || { echo app; exit; }; IFS=:; for d in ${LV2_PATH:-} \"$HOME/.lv2\" /usr/lib64/lv2 /usr/lib/lv2 /usr/local/lib64/lv2 /usr/local/lib/lv2 /usr/lib/x86_64-linux-gnu/lv2 /run/current-system/sw/lib/lv2 \"$HOME/.nix-profile/lib/lv2\" \"/etc/profiles/per-user/$USER/lib/lv2\"; do [ -n \"$d\" ] && ls -d \"$d\"/lsp-plugins*.lv2 >/dev/null 2>&1 && { echo ok; exit; }; done; echo lv2"]).output().map(|o| o.stdout).unwrap_or_default()).trim().to_string() };
-    Eq { gains, preset: v["eq"]["preset"].as_str().unwrap_or("Flat").into(), enabled: v["eq"]["enabled"].as_bool() == Some(true), missing: if missing == "ok" { String::new() } else { missing } }
-}
-
-const EE_ID: &str = "com.github.wwmm.easyeffects";
-
-/// EasyEffects is here only as Flathub's Flatpak (an installed program comes first): its presets,
-/// its socket and how it's started are the sandbox's. Without this the page said it wasn't
-/// installed, and the presets went where the Flatpak never looks
-pub fn ee_flatpak() -> bool { ee_flatpak_in(&std::env::var("HOME").unwrap_or_default(), &std::env::var("PATH").unwrap_or_default(), "/var/lib/flatpak") }
-
-fn ee_flatpak_in(home: &str, path: &str, system: &str) -> bool {
-    let on_path = path.split(':').any(|d| !d.is_empty() && std::path::Path::new(d).join("easyeffects").is_file());
-    !on_path && [format!("{home}/.local/share/flatpak/app/{EE_ID}/current"), format!("{system}/app/{EE_ID}/current")].iter().any(|d| std::path::Path::new(d).exists())
-}
-
-/// where EasyEffects reads its output presets from
-fn ee_presets(flatpak: bool) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    if flatpak { return format!("{home}/.var/app/{EE_ID}/data/easyeffects/output"); }
-    format!("{}/easyeffects/output", std::env::var("XDG_DATA_HOME").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{home}/.local/share")))
-}
-
-/// how far a band's knob goes from the middle of its track, for a track this tall: it stays
 /// whole inside the track at +12 and −12 (it went half out of it, cut off by what's above)
 pub fn eq_reach(track_h: f32) -> f32 { (track_h / 2.0 - 13.0).max(8.0) }
 
@@ -73,104 +40,6 @@ pub fn eq_wave(from: &[f32; 10], to: &[f32; 10], ms: f32) -> ([f32; 10], bool) {
         out[i] = from[i] + (to[i] - from[i]) * k + nod;
     }
     (out, ms < 9.0 * step + dur)
-}
-
-/// the equaliser kept (eq.*) and put on
-pub fn eq_apply(e: &Eq) {
-    // (the three in one write: one at a time, a write that stopped halfway brought the new curve
-    // back under the old name. And a failed one is said (#658))
-    let mut all = crate::settings::current()["eq"].as_object().cloned().unwrap_or_default();
-    all.insert("gains".into(), serde_json::json!(e.gains.iter().map(|g| *g as f64).collect::<Vec<_>>()));
-    all.insert("preset".into(), e.preset.clone().into());
-    all.insert("enabled".into(), e.enabled.into());
-    if !crate::settings::write("eq", serde_json::Value::Object(all)) {
-        crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-error", crate::i18n::tr("The equalizer wasn't saved"), crate::i18n::tr("It's on for now, but comes back as it was")]).spawn());
-    }
-    eq_send(e);
-}
-
-/// EasyEffects' own record of the output preset loaded last (its rc file; the Flatpak's in its sandbox)
-fn ee_last(flatpak: bool) -> Option<String> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let conf = if flatpak { format!("{home}/.var/app/{EE_ID}/config") } else { std::env::var("XDG_CONFIG_HOME").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{home}/.config")) };
-    let t = std::fs::read_to_string(format!("{conf}/easyeffects/db/easyeffectsrc")).ok()?;
-    let mut sec = "";
-    for l in t.lines() {
-        let l = l.trim();
-        if l.starts_with('[') { sec = l; continue; }
-        if sec == "[Presets]" { if let Some(v) = l.strip_prefix("lastLoadedOutputPreset=") { return Some(v.trim().to_string()).filter(|v| !v.is_empty()); } }
-    }
-    None
-}
-/// the preset that was on before Monolith's (put back when the equalizer's switched off (#659))
-fn before_file() -> String { format!("{}/monolith/eq-before", std::env::var("XDG_STATE_HOME").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()))) }
-
-/// what's waiting to go to EasyEffects (the newest only), and whether its sender is at work
-static EQ_NEXT: std::sync::Mutex<(Option<(String, String, bool, bool)>, bool)> = std::sync::Mutex::new((None, false));
-
-/// the equaliser put on, nothing kept (a band while it's dragged): EasyEffects' preset written and
-/// loaded (started if it isn't). One at a time and the newest only: each change started a program
-/// of its own that waited half a second before it said anything, so a change was heard a second
-/// late and a few quick ones arrived out of order
-pub fn eq_send(e: &Eq) {
-    let band = |i: usize| serde_json::json!({ "frequency": FREQS[i], "gain": if e.enabled { e.gains[i] } else { 0.0 }, "mode": "RLC (BT)", "mute": false, "q": 1.5, "slope": "x1", "solo": false, "type": "Bell" });
-    let mut left = serde_json::Map::new();
-    for i in 0..10 { left.insert(format!("band{i}"), band(i)); }
-    let preset = serde_json::json!({ "output": { "blocklist": [], "plugins_order": ["equalizer#0"], "equalizer#0": { "balance": 0.0, "bypass": !e.enabled, "input-gain": 0.0, "output-gain": 0.0,
-        "mode": "IIR", "num-bands": 10, "split-channels": false, "pitch-left": 0.0, "pitch-right": 0.0, "left": left.clone(), "right": left } } });
-    let flatpak = ee_flatpak();
-    let file = format!("{}/monolith.json", ee_presets(flatpak));
-    let text = preset.to_string();
-    let on = e.enabled;
-    {
-        let mut n = EQ_NEXT.lock().unwrap_or_else(|p| p.into_inner());
-        n.0 = Some((file, text, on, flatpak));
-        if n.1 { return; }
-        n.1 = true;
-    }
-    std::thread::spawn(move || loop {
-        let job = { let mut n = EQ_NEXT.lock().unwrap_or_else(|p| p.into_inner()); let j = n.0.take(); if j.is_none() { n.1 = false; } j };
-        let Some((file, text, on, flatpak)) = job else { return };
-        if let Some(dir) = std::path::Path::new(&file).parent() { let _ = std::fs::create_dir_all(dir); }
-        // (switched on: the preset that was on (another one's limiter, say) remembered. Switched
-        // off: that one put back, rather than Monolith's with its equalizer bypassed, which left the
-        // rest of that chain out (#659))
-        let before = before_file();
-        if on {
-            if let Some(prev) = ee_last(flatpak).filter(|p| p != "monolith") { if let Some(d) = std::path::Path::new(&before).parent() { let _ = std::fs::create_dir_all(d); } let _ = std::fs::write(&before, prev); }
-        } else if let Some(prev) = std::fs::read_to_string(&before).ok().map(|p| p.trim().to_string()).filter(|p| !p.is_empty() && !p.contains(['/', '\n', ':']) && std::path::Path::new(&file).with_file_name(format!("{p}.json")).is_file()) {
-            let ee = if flatpak { format!("flatpak run --command=easyeffects {EE_ID}") } else { "easyeffects".into() };
-            let back = eq_tell(&format!("load_preset:output:{prev}\n")) || Command::new("sh").args(["-c", &format!("{ee} -l \"$1\" >/dev/null 2>&1"), "_", &prev]).status().is_ok_and(|s| s.success());
-            if back { let _ = std::fs::remove_file(&before); continue; }
-        }
-        if std::fs::write(&file, &text).is_err() { continue; }
-        // (running: told over its own socket, as its "-l" does: at once, no program started)
-        // (turned on: EasyEffects' own bypass off too. It's kept between its runs, so one switched
-        // on in its window or tray made this switch do nothing you could hear)
-        // (one line a connection: EasyEffects 7 read a single message from each)
-        if eq_tell("load_preset:output:monolith\n") { if on { eq_tell("global_bypass:0\n"); } std::thread::sleep(std::time::Duration::from_millis(40)); continue; }
-        let ee = if flatpak { format!("flatpak run --command=easyeffects {EE_ID}") } else { "easyeffects".into() };
-        // (the bypass lifted only once the preset is in: lifted after a failed load, effects you had
-        // bypassed came back on (#660); and a load that failed is said)
-        let unbypass = if on { format!(" && {ee} -b 2 >/dev/null 2>&1") } else { String::new() };
-        let ok = Command::new("sh").args(["-c", &format!("pgrep -x easyeffects >/dev/null || setsid -f {ee} --service-mode >/dev/null 2>&1; for i in $(seq 1 30); do pactl list short sinks 2>/dev/null | grep -q easyeffects_sink && {{ [ $i -gt 1 ] && sleep 0.5; {ee} -l monolith{unbypass}; exit $?; }}; sleep 0.5; done; exit 1")]).status().is_ok_and(|s| s.success());
-        if !ok { crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-error", crate::i18n::tr("The equalizer couldn't be put on"), crate::i18n::tr("EasyEffects didn't load it")]).spawn()); }
-    });
-}
-
-/// a line to the running EasyEffects, over the socket its own command line talks to it by
-fn eq_tell(line: &str) -> bool {
-    use std::io::Write;
-    let mut dirs: Vec<String> = Vec::new();
-    if let Ok(t) = std::env::var("TMPDIR") { dirs.push(t); }
-    dirs.push("/tmp".into());
-    if let Ok(r) = std::env::var("XDG_RUNTIME_DIR") { dirs.push(format!("{r}/app/{EE_ID}")); dirs.push(r); }
-    for d in dirs {
-        let Ok(mut s) = std::os::unix::net::UnixStream::connect(format!("{d}/EasyEffectsServer")) else { continue };
-        let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(300)));
-        if s.write_all(line.as_bytes()).is_ok() && s.flush().is_ok() { return true; }
-    }
-    false
 }
 
 /// the player's extras the page shows (playerctl): its name, shuffle, repeat
@@ -765,8 +634,8 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
             if !e.missing.is_empty() { hits.retain(|h| !matches!(h.4, Hit::EqToggle | Hit::Preset(_) | Hit::Band(_))); }
             if !e.missing.is_empty() {
                 Painter::pill(pm, bx0 * s, by0 * s, bw * s, bh * s, 22.0 * s, alpha(p.colors.frame(), 0.92 / p.colors.see.max(0.01)));
-                let (t1, t2) = if e.missing == "app" { ("The equalizer needs EasyEffects", "Install easyeffects; the equalizer runs through it.") }
-                    else { ("The equalizer needs LSP's plugins as LV2", "EasyEffects is here, but its equalizer can't load without them, so it does nothing.") };
+                let (t1, t2) = if e.missing == "old" { ("The equalizer needs a newer WirePlumber", "Version 0.5 or newer. It comes with your system's updates.") }
+                    else { ("The equalizer needs PipeWire", "Your sound doesn't run on it. The volume and everything else work as they are.") };
                 let lines = crate::netpage::balanced(p, t2, 11.0 * s, (bw - 60.0) * s);
                 let total = 34.0 + 8.0 + 17.0 + 8.0 + lines.len() as f32 * 14.5;
                 let mut yy = by0 + (bh - total) / 2.0;
@@ -1057,45 +926,6 @@ fn languages(p: &mut Painter, pm: &mut PixmapMut, mo: &mut crate::draw::Motion, 
         let tw = p.width_k(&name, 12.0 * s, k) / s;
         p.text_k(pm, &name, (cx + (cw - tw) / 2.0) * s, (cy + ch / 2.0) * s, 12.0 * s, text, k);
         hits.push((cx, cy, cw, ch, Hit::LyrLang(i)));
-    }
-}
-
-#[cfg(test)]
-mod ee_flatpak_test {
-    #[test]
-    fn flatpak_found_only_without_a_program() {
-        let d = std::env::temp_dir().join(format!("eefp-{}", std::process::id()));
-        let (home, bin, sys) = (d.join("home"), d.join("bin"), d.join("sys"));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&bin).unwrap(); std::fs::create_dir_all(&sys).unwrap();
-        let (h, b, s) = (home.to_str().unwrap(), bin.to_str().unwrap(), sys.to_str().unwrap());
-        assert!(!super::ee_flatpak_in(h, b, s), "nothing installed");
-        std::fs::create_dir_all(sys.join("app/com.github.wwmm.easyeffects/current")).unwrap();
-        assert!(super::ee_flatpak_in(h, b, s), "system Flatpak");
-        std::fs::write(bin.join("easyeffects"), "").unwrap();
-        assert!(!super::ee_flatpak_in(h, b, s), "a program on PATH comes first");
-        std::fs::remove_file(bin.join("easyeffects")).unwrap();
-        std::fs::remove_dir_all(sys.join("app")).unwrap();
-        std::fs::create_dir_all(home.join(".local/share/flatpak/app/com.github.wwmm.easyeffects/current")).unwrap();
-        assert!(super::ee_flatpak_in(h, b, s), "user Flatpak");
-        assert!(super::ee_presets(true).ends_with("/.var/app/com.github.wwmm.easyeffects/data/easyeffects/output"));
-        let _ = std::fs::remove_dir_all(&d);
-    }
-}
-
-/// the real send, for the sandboxed EasyEffects test (MONO_EQ="1 6,5,4,…": on + gains)
-#[cfg(test)]
-mod eq_live_test {
-    #[test]
-    #[ignore]
-    fn eq_send_live() {
-        let a = std::env::var("MONO_EQ").expect("MONO_EQ");
-        let (on, g) = a.split_once(' ').unwrap();
-        let mut gains = [0.0f32; 10];
-        for (i, x) in g.split(',').enumerate() { gains[i] = x.parse().unwrap(); }
-        super::eq_send(&super::Eq { gains, preset: "Custom".into(), enabled: on == "1", missing: String::new() });
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        while super::EQ_NEXT.lock().unwrap().1 { std::thread::sleep(std::time::Duration::from_millis(50)); }
     }
 }
 

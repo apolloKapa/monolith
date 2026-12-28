@@ -22,7 +22,8 @@ pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacit
     pub colour: Option<(u8, u8, u8)>,
     /// the outline's (Dock → Outline colour): None the theme's, or a shade of the dock's own colour
     pub line: Option<(u8, u8, u8)>,
-    /// the icons' look ("normal", "tinted", "clear", "dark") and the tint (None: the accent);
+    /// the icons' look ("normal", "tinted", "tintedopen" (tinted, the open apps in their own colours, #108),
+    /// "clear", "dark") and the tint (None: the accent);
     /// liquid glass of its own (Dock → Glass)
     pub icon_look: String, pub icon_tint: Option<(u8, u8, u8)>, pub glass: bool,
     /// Desktop mode's start button first in the dock (Dock → Start button): None off, Some(grid)
@@ -146,7 +147,7 @@ impl Spec {
             scope: d["runningScope"].as_str().unwrap_or("all").to_string(),
             own_screen: d["ownScreen"].as_bool() == Some(true),
             max_apps: n("maxApps", 0.0).max(0.0) as usize,
-            icon_look: d["iconStyle"].as_str().filter(|x| ["tinted", "clear", "dark"].contains(x)).unwrap_or("normal").to_string(),
+            icon_look: d["iconStyle"].as_str().filter(|x| ["tinted", "tintedopen", "clear", "dark"].contains(x)).unwrap_or("normal").to_string(),
             icon_tint: d["iconTint"].as_str().and_then(code),
             colour: own_colour(d),
             line: d["outlineColour"].as_str().and_then(code),
@@ -641,11 +642,13 @@ thread_local! {
 /// smaller to fit, its cell not rounded to whole pixels)
 #[allow(clippy::too_many_arguments)]
 fn icon(p: &Painter, pm: &mut PixmapMut, spec: &Spec, a: &crate::desk::App, cx: f32, cy: f32, cell: f32, zoom: f32, deg: f32, src: u32) {
-    if spec.icon_look == "normal" {
+    // (tinted, open apps in colour: an app with a window keeps its own picture, without the tile, and
+    // stands out among the tinted ones (#108))
+    if spec.icon_look == "normal" || (spec.icon_look == "tintedopen" && a.running) {
         if src > 0 { crate::desk::draw_app_icon_from(pm, a, cx, cy, cell * 0.68 * zoom, src); } else { crate::desk::draw_app_icon(pm, a, cx, cy, (cell * 0.68).round(), zoom, deg); }
         return;
     }
-    let look = match spec.icon_look.as_str() { "tinted" => 1u8, "clear" => 2, _ => 3 };
+    let look = match spec.icon_look.as_str() { "tinted" | "tintedopen" => 1u8, "clear" => 2, _ => 3 };
     let acc = p.colors.accent;
     // (the canvas's colours go blue first: draw::c; the tint as R, G, B)
     let tint = spec.icon_tint.unwrap_or(((acc.blue() * 255.0) as u8, (acc.green() * 255.0) as u8, (acc.red() * 255.0) as u8));
@@ -663,9 +666,13 @@ fn icon(p: &Painter, pm: &mut PixmapMut, spec: &Spec, a: &crate::desk::App, cx: 
         _ => (rgb(23, 23, 26, 0.92), rgb(255, 255, 255, 0.14)),
     };
     // (rotated with the rest while arranging: the tile's wiggle is the icon's; drawn upright, it's small)
-    Painter::pill(pm, tx, ty, tile, tile, tr, line);
-    crate::notify::clear_inside(pm, tx + 1.0, ty + 1.0, tile - 2.0, tile - 2.0, (tr - 1.0).max(0.0));
-    Painter::pill(pm, tx + 1.0, ty + 1.0, tile - 2.0, tile - 2.0, (tr - 1.0).max(0.0), body);
+    // (open in colour: no tile at all, so an app opened loses only its tint (#108))
+    let bare = spec.icon_look == "tintedopen";
+    if !bare {
+        Painter::pill(pm, tx, ty, tile, tile, tr, line);
+        crate::notify::clear_inside(pm, tx + 1.0, ty + 1.0, tile - 2.0, tile - 2.0, (tr - 1.0).max(0.0));
+        Painter::pill(pm, tx + 1.0, ty + 1.0, tile - 2.0, tile - 2.0, (tr - 1.0).max(0.0), body);
+    }
     if look == 2 {
         // (a sheen across the top, as on glass: white fading out by the middle, inside the tile)
         let steps = 12;
@@ -677,7 +684,9 @@ fn icon(p: &Painter, pm: &mut PixmapMut, spec: &Spec, a: &crate::desk::App, cx: 
             Painter::pill_plain(pm, tx + 1.0 + inset, yy, tile - 2.0 - 2.0 * inset, tile / 2.0 / steps as f32 + 0.5, 0.0, rgb(255, 255, 255, 0.16 * (1.0 - f)));
         }
     }
-    let px = if src > 0 { src } else { (tile * 0.7).round().max(8.0) as u32 };
+    // (without a tile as big as in full colour)
+    let side = if !bare { tile * 0.7 } else if src > 0 { cell * 0.68 * zoom } else { (cell * 0.68).round() * zoom };
+    let px = if src > 0 { src } else { side.round().max(8.0) as u32 };
     let key = (a.icon.clone(), px, look, tint);
     let pic = LOOKED.with(|c| c.borrow().iter().find(|e| e.0 == key).map(|e| e.1.clone()));
     let pic = match pic {
@@ -711,7 +720,7 @@ fn icon(p: &Painter, pm: &mut PixmapMut, spec: &Spec, a: &crate::desk::App, cx: 
             ic
         }
     };
-    let k = (tile * 0.7) / pic.width().max(1) as f32;
+    let k = side / pic.width().max(1) as f32;
     let half = pic.width() as f32 * k / 2.0;
     let t = tiny_skia::Transform::from_scale(k, k).post_translate(cx - half, cy - half).post_rotate_at(deg, cx, cy);
     pm.draw_pixmap(0, 0, pic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, t, None);
@@ -725,6 +734,23 @@ mod tests {
         Spec { colour: None, line: None, enabled: true, cell: 56.0, spacing: 4.0, opacity: 1.0, border: true, dots: true, margin: 12, radius: -1.0, running: true, hidden: Vec::new(), exclusive: false,
             show: "always".into(), hide_delay: 400, on_top: false, top: false, edge: edge.into(), scope: "all".into(), own_screen: false, max_apps: 0,
             icon_look: "normal".into(), icon_tint: None, glass: false, start: None, joined: false, player: player.map(String::from), before: Vec::new(), after: Vec::new(), mod_size: 1.0, mag: None }
+    }
+
+    // (tinted has its tile, tinted with the open apps in colour has none: only the icon (#108))
+    #[test]
+    fn open_in_colour_has_no_tiles() {
+        let p = Painter::new();
+        let a = crate::desk::App { icon: "no-such-icon-anywhere".into(), ..Default::default() };
+        let inked = |look: &str| {
+            let mut sp = spec("bottom", None);
+            sp.icon_look = look.into();
+            let mut pm = tiny_skia::Pixmap::new(56, 56).unwrap();
+            icon(&p, &mut pm.as_mut(), &sp, &a, 28.0, 28.0, 56.0, 1.0, 0.0, 0);
+            // (just inside the tile's left edge, outside the icon)
+            pm.pixel(8, 28).unwrap().alpha() > 0
+        };
+        assert!(inked("tinted"));
+        assert!(!inked("tintedopen"));
     }
 
     // (magnifying: what's under the pointer stays under it, nothing is moved further than the room

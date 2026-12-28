@@ -13,7 +13,7 @@ REQUIRED_PKGS=(
     "fontconfig"         # fc-match, fc-list: how the shell finds fonts
     "ffmpeg" "unzip" "python-websockets" "python-jeepney" "python-pillow"
     "mpv"                # libmpv: live wallpapers played on the graphics card (about 1% of a core; ffmpeg's way without it)
-    "grim" "playerctl" "satty" "xdg-desktop-portal-gtk" "slurp" "wmctrl" "power-profiles-daemon" "easyeffects" "lsp-plugins-lv2" "qt5-wayland" "qt5-quickcontrols" "qt5-quickcontrols2" "qt5-graphicaleffects" "qt6-wayland"
+    "grim" "playerctl" "satty" "xdg-desktop-portal-gtk" "slurp" "wmctrl" "power-profiles-daemon" "qt5-wayland" "qt5-quickcontrols" "qt5-quickcontrols2" "qt5-graphicaleffects" "qt6-wayland"
     "qt5ct" "qt6ct" "adwaita-icon-theme" "gpu-screen-recorder" "wf-recorder" "adw-gtk-theme" "wl-gammarelay-rs"
     "wlsunset" "upower"   # night light, and batteries (the battery widgets, a mouse's or headset's)
     "fastfetch" "nano"   # Theme -> Fastfetchlings: the presets, and an editor to write them in
@@ -415,7 +415,7 @@ pkg_group_r() {
             | xorg-xwayland | xwayland | libinput | libdisplay-info | mesa* | pixman | libxkbcommon | libdrm \
             | wayland | drm-kmod) REPLY=desktop ;;
         polkit* | dbus* | seatd | elogind | sndio | gsed | gnugrep | findutils | gawk | coreutils | diffutils) REPLY=system ;;
-        pipewire* | wireplumber | libpulse | pavucontrol | alsa-utils | pamixer | easyeffects | lsp-plugins-lv2 \
+        pipewire* | wireplumber | libpulse | pavucontrol | alsa-utils | pamixer \
             | cava | songrec | playerctl | mpv) REPLY=sound ;;
         grim | slurp | satty | gpu-screen-recorder | wf-recorder | cliphist | wl-clip-persist | wl-clipboard \
             | zbar | tesseract*) REPLY=screen ;;

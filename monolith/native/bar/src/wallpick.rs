@@ -40,6 +40,49 @@ pub fn dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(format!("{home}/Pictures/Wallpapers")))
 }
 
+/// A wallpaper whose file isn't where it was (Downloads tidied, a folder renamed): the one of the
+/// same name in the wallpapers folder takes its place. A video played on till the next start and
+/// then simply stood still, with nothing said. What's still missing is returned, to be told of
+pub fn find_moved() -> Vec<String> {
+    let v = crate::settings::current();
+    let gone = |p: &str| p.starts_with('/') && !Path::new(p).exists() && !crate::wengine::is_engine(Path::new(p));
+    let path = v["wallpaper"]["path"].as_str().unwrap_or("");
+    let own = v["wallpaper"]["screens"].as_object();
+    if !gone(path) && !own.is_some_and(|m| m.values().any(|x| x.as_str().is_some_and(gone))) { return Vec::new(); }
+    let all: Vec<PathBuf> = list().into_iter().filter(|p| !crate::wengine::is_engine(p)).collect();
+    let (todo, lost) = moved(path, own, &all, &gone);
+    for (k, x) in todo { crate::settings::write(k, x); }
+    lost
+}
+fn moved(path: &str, own: Option<&serde_json::Map<String, serde_json::Value>>, all: &[PathBuf], gone: &dyn Fn(&str) -> bool) -> (Vec<(&'static str, serde_json::Value)>, Vec<String>) {
+    let (mut todo, mut lost) = (Vec::new(), Vec::new());
+    let mut find = |p: &str| -> Option<String> {
+        let f = all.iter().find(|a| a.file_name() == Path::new(p).file_name() && !gone(&a.to_string_lossy())).map(|a| a.to_string_lossy().into_owned());
+        if f.is_none() && !lost.iter().any(|l| l == p) { lost.push(p.to_string()); }
+        f
+    };
+    if gone(path) { if let Some(f) = find(path) { todo.push(("wallpaper.path", f.into())); } }
+    if let Some(m) = own {
+        let mut m = m.clone();
+        let mut changed = false;
+        for x in m.values_mut() { if let Some(f) = x.as_str().filter(|p| gone(p)).and_then(&mut find) { *x = f.into(); changed = true; } }
+        if changed { todo.push(("wallpaper.screens", m.into())); }
+    }
+    (todo, lost)
+}
+#[cfg(test)]
+#[test]
+fn a_wallpaper_that_moved_is_found_again() {
+    let all: Vec<PathBuf> = ["/w/a.jpg", "/w/Live/cat.mp4"].iter().map(PathBuf::from).collect();
+    let gone = |p: &str| p.starts_with("/d/");
+    let own = serde_json::json!({"DP-1": "/d/a.jpg", "DP-2": "/w/a.jpg", "DP-3": "/d/other.png"});
+    let (todo, lost) = moved("/d/cat.mp4", own.as_object(), &all, &gone);
+    assert_eq!(todo[0], ("wallpaper.path", "/w/Live/cat.mp4".into()));
+    assert_eq!(todo[1], ("wallpaper.screens", serde_json::json!({"DP-1": "/w/a.jpg", "DP-2": "/w/a.jpg", "DP-3": "/d/other.png"})));
+    assert_eq!(lost, ["/d/other.png"]);
+    assert_eq!(moved("/w/a.jpg", None, &all, &gone), (vec![], vec![]));
+}
+
 pub fn current() -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;
     v["wallpaper"]["path"].as_str().map(String::from)

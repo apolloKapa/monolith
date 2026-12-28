@@ -33,9 +33,10 @@ pub struct IconSurf { key: String, layer: LayerSurface, pool: Option<SlotPool>, 
 /// see-through surface just the box's size, moved and resized as the box is (a surface over the
 /// whole screen drawn anew at each move of the mouse took 60-80 ms a time: with a fast mouse
 /// Hyprland, never read in time, cut the shell off). Drawn at most once a frame
-struct Band { from: (f64, f64), at: (f64, f64), surf: Option<IconSurf>, size: (u32, u32), req: (i32, i32, u32, u32), conf: (u32, u32), due: bool, last: Instant }
+struct Band { from: (f64, f64), at: (f64, f64), surf: Option<IconSurf>, size: (u32, u32), req: (i32, i32, u32, u32), conf: (u32, u32), due: bool, last: Instant, born: Instant }
 
-struct Press { key: String, from: (f64, f64), at: (f64, f64), moved: bool, ghost: Option<IconSurf> }
+/// (`ghosts`: the copies that follow the pointer, the held icon's first, each with where its icon lies)
+struct Press { key: String, from: (f64, f64), at: (f64, f64), moved: bool, ghosts: Vec<(IconSurf, (i32, i32))> }
 
 /// A file's name being typed anew: what's before the caret and what's after it. It starts with
 /// the caret before the name's ending (".txt" stays behind it) and the name itself as good as
@@ -50,6 +51,10 @@ pub struct DeskIcons {
     hover: Option<String>,
     press: Option<Press>,
     band: Option<Band>,
+    /// the box let go, fading away: since when, and how bright it was then
+    band_out: Option<(Band, Instant, f32)>,
+    /// the cells a widget covers (no icon is put there: under a widget it can't be clicked)
+    shut: HashSet<(u32, u32)>,
     /// the last icon clicked, and when (a second click soon after opens it)
     clicked: Option<(String, Instant)>,
     out: Option<wl_output::WlOutput>,
@@ -77,6 +82,11 @@ const RENAME_W: u32 = 230;
 /// how often a drag's picture is brought up to date at most (a 240 Hz screen's frame)
 const FRAME: Duration = Duration::from_micros(4166);
 const RENAME_H: u32 = 40;
+/// how long the selection's box takes to come and to go (at the normal speed), and how many
+/// icons' copies follow the pointer at most
+const BAND_IN: f32 = 0.11;
+const BAND_OUT: f32 = 0.16;
+const GHOSTS: usize = 48;
 
 impl DeskIcons {
     fn item(&self, key: &str) -> Option<&Item> { self.items.iter().find(|i| i.key == key) }
@@ -125,6 +135,7 @@ impl App {
         self.icons.sel.clear();
         self.icons.press = None;
         self.icons.band = None;
+        self.icons.band_out = None;
         self.icons.hover = None;
         self.icons.out = None;
     }
@@ -180,10 +191,12 @@ impl App {
         (self.icons.scale, self.icons.size, self.icons.origin, self.icons.grid) = (scale, o.size, origin, grid);
         let (mut items, whole) = deskicons::scan(&deskicons::folder(), &o);
         let saved = deskicons::load_cells();
-        let mut blocked = self.icon_cells_under_widgets(&out, origin, grid, o.size);
+        let shut = self.icon_cells_under_widgets(&out, origin, grid, o.size);
+        let mut blocked = shut.clone();
         let room = (x0, y0, x1, y1);
         blocked.extend(self.carpet_cells(&v, room));
-        let over = deskicons::place(&mut items, &saved, grid.0, grid.1, &blocked);
+        let over = deskicons::place(&mut items, &saved, grid.0, grid.1, &blocked, &shut);
+        self.icons.shut = shut;
         // (kept only from a whole reading: a folder that couldn't be read for a moment wrote its
         // empty desktop over every icon's place (#293))
         // (a smaller screen than they were put in place on, for a moment: the big one off, or not there yet at
@@ -241,6 +254,14 @@ impl App {
         out
     }
 
+    /// The widgets cover other cells than when the icons were last laid out (one was moved, added
+    /// or resized; at the start they come after the icons). Not while one is held in the editor
+    pub(crate) fn icons_widgets_moved(&self) -> bool {
+        let Some(out) = self.icons.out.clone() else { return false };
+        if self.widedit_holding() || self.icons.press.is_some() { return false; }
+        self.icon_cells_under_widgets(&out, self.icons.origin, self.icons.grid, self.icons.size) != self.icons.shut
+    }
+
     /// every icon's surface where its cell is: made if it has none yet, moved if it's elsewhere
     fn icons_layout(&mut self) {
         let Some(out) = self.icons.out.clone() else { return };
@@ -296,28 +317,46 @@ impl App {
         if buffer.attach_to(s).is_ok() { sf.layer.commit(); }
     }
 
-    /// the copy of the held icon that follows the pointer
+    /// the copies of the held icons that follow the pointer: each drawn once it may be
+    /// (only the one held had a copy: of several selected, the others stayed where they were,
+    /// faint, and nothing showed that they came along)
     fn draw_icon_ghost(&mut self) {
         let ic = &mut self.icons;
-        let Some(g) = ic.press.as_mut().and_then(|p| p.ghost.as_mut()).filter(|g| g.configured) else { return };
-        let Some(it) = ic.items.iter().find(|i| i.key == g.key) else { return };
+        let Some(p) = ic.press.as_mut() else { return };
         let (cw, ch) = deskicons::cell(ic.size);
         let (w, h) = ((cw as i32) * ic.scale, (ch as i32) * ic.scale);
-        let pool = match &mut g.pool { Some(p) => p, None => { let Ok(p) = SlotPool::new((w * h * 4 * 2) as usize, &self.shm) else { return }; g.pool.insert(p) } };
-        let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        let look = deskicons::Look { hover: false, selected: true, faint: false };
-        deskicons::paint(&mut self.painter, canvas, w as u32, h as u32, ic.scale as f32, it, ic.size, look, ic.trash_full && it.kind == Kind::Trash, ic.thumbs.get(&g.key));
-        let s = g.layer.wl_surface();
-        s.set_buffer_scale(ic.scale);
-        s.damage_buffer(0, 0, w, h);
-        if buffer.attach_to(s).is_ok() { g.layer.commit(); }
+        for (g, _) in p.ghosts.iter_mut().filter(|(g, _)| g.configured && g.drawn.is_empty()) {
+            let Some(it) = ic.items.iter().find(|i| i.key == g.key) else { continue };
+            let pool = match &mut g.pool { Some(p) => p, None => { let Ok(p) = SlotPool::new((w * h * 4 * 2) as usize, &self.shm) else { continue }; g.pool.insert(p) } };
+            let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
+            let look = deskicons::Look { hover: false, selected: true, faint: false };
+            deskicons::paint(&mut self.painter, canvas, w as u32, h as u32, ic.scale as f32, it, ic.size, look, ic.trash_full && it.kind == Kind::Trash, ic.thumbs.get(&g.key));
+            g.drawn = "1".into();
+            let s = g.layer.wl_surface();
+            s.set_buffer_scale(ic.scale);
+            s.damage_buffer(0, 0, w, h);
+            if buffer.attach_to(s).is_ok() { g.layer.commit(); }
+        }
     }
 
     /// the box as it is now, on its own surface (once that's been told the size asked for)
-    fn draw_icon_band(&mut self) {
+    fn draw_icon_band(&mut self) { self.band_draw(false); }
+
+    /// The selection's box (`leaving`: the one let go, on its way out). Its corners are the
+    /// system's (Roundness, the style's own cut), and it comes and goes softly: it was a plain
+    /// square that was there at once and gone at once
+    fn band_draw(&mut self, leaving: bool) {
         let sc = self.icons.scale.max(1);
         let accent = self.painter.colors.accent;
-        let Some(bd) = &mut self.icons.band else { return };
+        let (bd, a) = if leaving {
+            let Some((bd, since, a0)) = self.icons.band_out.as_mut() else { return };
+            let a = *a0 * (1.0 - fade(*since, BAND_OUT));
+            (bd, a)
+        } else {
+            let Some(bd) = self.icons.band.as_mut() else { return };
+            let a = fade(bd.born, BAND_IN);
+            (bd, a)
+        };
         let (x, y, bw, bh) = bd.req;
         if bd.conf != (bw, bh) { return; }
         let Some(g) = bd.surf.as_mut().filter(|g| g.configured) else { return };
@@ -328,17 +367,31 @@ impl App {
         canvas.fill(0);
         if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, h as u32) {
             let (mut fill, mut line) = (accent, accent);
-            fill.set_alpha(0.22); line.set_alpha(0.85);
+            fill.set_alpha(0.22 * a); line.set_alpha(0.85 * a);
             let (fw, fh) = (w as f32, h as f32);
             let t = sc as f32;
-            crate::draw::Painter::pill(&mut pm, 0.0, 0.0, fw, fh, 0.0, fill);
-            for (lx, ly, lw, lh) in [(0.0, 0.0, fw, t), (0.0, fh - t, fw, t), (0.0, 0.0, t, fh), (fw - t, 0.0, t, fh)] { crate::draw::Painter::pill(&mut pm, lx, ly, lw, lh, 0.0, line); }
+            let r = crate::draw::radius().min(16.0) * t;
+            crate::draw::Painter::outlined_plain(&mut pm, 0.0, 0.0, fw, fh, r, fill, t, line);
         }
         if g.at != (x, y) { g.at = (x, y); g.layer.set_margin(y, 0, 0, x); }
         let sf = g.layer.wl_surface();
         sf.set_buffer_scale(sc);
         sf.damage_buffer(0, 0, w, h);
         if buffer.attach_to(sf).is_ok() { g.layer.commit(); }
+    }
+
+    /// the box let go: it fades away where it is (at once with animations off)
+    fn icon_band_end(&mut self) {
+        let Some(bd) = self.icons.band.take() else { return };
+        if bd.surf.is_none() || !crate::draw::motion().on { return; }
+        let a = fade(bd.born, BAND_IN);
+        self.icons.band_out = Some((bd, Instant::now(), a));
+        let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(FRAME * 2), |_, _, app: &mut App| {
+            let Some((_, since, _)) = &app.icons.band_out else { return calloop::timer::TimeoutAction::Drop };
+            if fade(*since, BAND_OUT) >= 1.0 { app.icons.band_out = None; return calloop::timer::TimeoutAction::Drop; }
+            app.band_draw(true);
+            calloop::timer::TimeoutAction::ToDuration(FRAME * 2)
+        });
     }
 
     /// the box's corner at (x, y) on the icons' screen: what it touches selected, its surface
@@ -354,7 +407,17 @@ impl App {
             let layer = self.icon_layer_on(&out, (r.0, r.1), (r.2, r.3), true, Layer::Bottom);
             let bd = self.icons.band.as_mut().unwrap();
             bd.req = r;
+            bd.born = Instant::now();
             bd.surf = Some(IconSurf { key: String::new(), layer, pool: None, at: (r.0, r.1), configured: false, drawn: String::new() });
+            // (it comes in softly: drawn on until it's all there, the pointer moving or not)
+            if crate::draw::motion().on {
+                let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(FRAME * 2), |_, _, app: &mut App| {
+                    let Some(bd) = &app.icons.band else { return calloop::timer::TimeoutAction::Drop };
+                    let done = fade(bd.born, BAND_IN) >= 1.0;
+                    app.draw_icon_band();
+                    if done { calloop::timer::TimeoutAction::Drop } else { calloop::timer::TimeoutAction::ToDuration(FRAME * 2) }
+                });
+            }
         }
         let ic = &self.icons;
         let bd = ic.band.as_ref().unwrap();
@@ -406,8 +469,9 @@ impl App {
             return true;
         }
         if self.carpet_configure(layer) { return true; }
-        if let Some(g) = self.icons.press.as_mut().and_then(|p| p.ghost.as_mut()).filter(|g| &g.layer == layer) {
+        if let Some((g, _)) = self.icons.press.as_mut().and_then(|p| p.ghosts.iter_mut().find(|(g, _)| &g.layer == layer)) {
             g.configured = true;
+            g.drawn.clear();
             self.draw_icon_ghost();
             return true;
         }
@@ -417,6 +481,13 @@ impl App {
             self.draw_icon_band();
             // (the pointer went on while the size was asked for)
             self.icon_band_tick();
+            return true;
+        }
+        if let Some((bd, _, _)) = self.icons.band_out.as_mut().filter(|(b, _, _)| b.surf.as_ref().is_some_and(|g| &g.layer == layer)) {
+            bd.conf = (c.new_size.0, c.new_size.1);
+            bd.req = (bd.req.0, bd.req.1, c.new_size.0, c.new_size.1);
+            if let Some(g) = bd.surf.as_mut() { g.configured = true; }
+            self.band_draw(true);
             return true;
         }
         if let Some(r) = &mut self.icons.rename {
@@ -430,6 +501,7 @@ impl App {
         self.icons.surfs.retain(|s| &s.layer != layer);
         self.carpet_closed(layer);
         if self.icons.band.as_ref().is_some_and(|b| b.surf.as_ref().is_some_and(|g| &g.layer == layer)) { self.icons.band = None; }
+        if self.icons.band_out.as_ref().is_some_and(|(b, _, _)| b.surf.as_ref().is_some_and(|g| &g.layer == layer)) { self.icons.band_out = None; }
         if self.icons.rename.as_ref().is_some_and(|r| &r.p.layer == layer || &r.p.cover == layer) { self.icons.rename = None; }
     }
 
@@ -477,7 +549,7 @@ impl App {
                 PointerEventKind::Press { button: 0x110, .. } => {
                     if !self.icons.sel.is_empty() { self.icons.sel.clear(); self.icons_draw_all(); }
                     self.icon_keys_off();
-                    self.icons.band = Some(Band { from: e.position, at: e.position, surf: None, size, req: (0, 0, 0, 0), conf: (0, 0), due: false, last: Instant::now() });
+                    self.icons.band = Some(Band { from: e.position, at: e.position, surf: None, size, req: (0, 0, 0, 0), conf: (0, 0), due: false, last: Instant::now(), born: Instant::now() });
                     // (Hyprland: over an icon the pointer is the icon's, and the box would end. Where
                     // the pointer is comes from Hyprland, and the box ends when the button really comes up)
                     if crate::hypr::here() { self.icon_hold_watch(); }
@@ -490,7 +562,7 @@ impl App {
                     // (Hyprland: the pointer going over an icon, the button still held, comes as a
                     // Leave and a release that didn't happen. The box ends at the real one: icon_up)
                     if crate::hypr::here() { return false; }
-                    self.icons.band = None;
+                    self.icon_band_end();
                 }
                 _ => {}
             }
@@ -528,7 +600,7 @@ impl App {
                     self.icon_open_chosen();
                 } else {
                     self.icons.clicked = Some((key.clone(), Instant::now()));
-                    self.icons.press = Some(Press { key, from: (x, y), at: (x, y), moved: false, ghost: None });
+                    self.icons.press = Some(Press { key, from: (x, y), at: (x, y), moved: false, ghosts: Vec::new() });
                     if crate::hypr::here() { self.icon_hold_watch(); }
                 }
                 self.icons_draw_all();
@@ -568,16 +640,28 @@ impl App {
         let size = deskicons::cell(self.icons.size);
         let Some(start) = self.icons.press.as_mut().filter(|p| p.key == key).map(|p| { p.at = (x, y); let (dx, dy) = (x - p.from.0, y - p.from.1); !p.moved && dx * dx + dy * dy > 36.0 }) else { return };
         if start {
-            let layer = self.icon_layer(&out, at, size, true);
+            // (the one held, then the others selected that can be seen: each its own copy, made
+            // last first so the held one's lies on top)
+            let ic = &self.icons;
+            let mut who: Vec<(String, (i32, i32))> = vec![(key.clone(), at)];
+            who.extend(ic.items.iter().filter(|it| it.key != key && ic.sel.contains(&it.key) && !ic.hidden(it.cell)).filter_map(|it| ic.surfs.iter().find(|s| s.key == it.key).map(|s| (it.key.clone(), s.at))).take(GHOSTS - 1));
+            let mut ghosts: Vec<(IconSurf, (i32, i32))> = who.into_iter().rev().map(|(key, home)| {
+                let layer = self.icon_layer(&out, home, size, true);
+                (IconSurf { key, layer, pool: None, at: home, configured: false, drawn: String::new() }, home)
+            }).collect();
+            ghosts.reverse();
             let p = self.icons.press.as_mut().unwrap();
             p.moved = true;
-            p.ghost = Some(IconSurf { key: key.clone(), layer, pool: None, at, configured: false, drawn: String::new() });
+            p.ghosts = ghosts;
             self.icons.clicked = None;
             self.icons_draw_all();
         }
         if let Some(p) = self.icons.press.as_mut().filter(|p| p.moved) {
-            let to = (at.0 + (x - p.from.0).round() as i32, at.1 + (y - p.from.1).round() as i32);
-            if let Some(g) = p.ghost.as_mut().filter(|g| g.at != to) { g.at = to; g.layer.set_margin(to.1, 0, 0, to.0); g.layer.commit(); }
+            let by = ((x - p.from.0).round() as i32, (y - p.from.1).round() as i32);
+            for (g, home) in p.ghosts.iter_mut() {
+                let to = (home.0 + by.0, home.1 + by.1);
+                if g.at != to { g.at = to; g.layer.set_margin(to.1, 0, 0, to.0); g.layer.commit(); }
+            }
         }
         if self.icons.press.as_ref().is_some_and(|p| p.moved) { self.carpet_near(at.0 as f64 + x, at.1 as f64 + y); }
         // (held over the AppImages window: it lights up as for files from a file manager)
@@ -639,7 +723,7 @@ impl App {
     /// Hyprland: the button really came up (Desktop mode's script, `monolith msg desk iconUp`):
     /// a drag dropped where the pointer is
     pub(crate) fn icon_up(&mut self) {
-        if self.icons.band.is_some() { self.icon_poll(); self.icons.band = None; return; }
+        if self.icons.band.is_some() { self.icon_poll(); self.icon_band_end(); return; }
         if self.carpet_held() { self.icon_poll(); self.carpet_up(); return; }
         if !self.icons.press.as_ref().is_some_and(|p| p.moved) { return; }
         self.icon_poll();
@@ -722,11 +806,14 @@ impl App {
             let want = ((it.cell.0 as i64 + dc).clamp(0, cols as i64 - 1) as u32, (it.cell.1 as i64 + dr).clamp(0, rows as i64 - 1) as u32);
             // (where its corner is open first: there they're seen again when it's opened)
             let within = |bare: bool| -> Option<(u32, u32)> {
-                let out: HashSet<(u32, u32)> = (0..cols).flat_map(|c| (0..rows).map(move |r| (c, r))).filter(|c| !under.contains(c) || taken.contains(c) || bare && ic.hidden(*c)).collect();
+                let out: HashSet<(u32, u32)> = (0..cols).flat_map(|c| (0..rows).map(move |r| (c, r))).filter(|c| !under.contains(c) || taken.contains(c) || ic.shut.contains(c) || bare && ic.hidden(*c)).collect();
                 deskicons::free_near(&out, if under.contains(&want) { want } else { target }, cols, rows)
             };
             let c = within(true).or_else(|| within(false));
-            let Some(c) = c.or_else(|| deskicons::free_near(&taken, want, cols, rows)) else { continue };
+            // (not under a widget: let go there it lay beneath it and couldn't be picked up again.
+            // It lands beside the widget; only a desktop with no other room left puts it there)
+            let open = || { let both: HashSet<(u32, u32)> = taken.union(&ic.shut).copied().collect(); deskicons::free_near(&both, want, cols, rows) };
+            let Some(c) = c.or_else(open).or_else(|| deskicons::free_near(&taken, want, cols, rows)) else { continue };
             taken.insert(c);
             to.push((it.key.clone(), c));
         }
@@ -1037,6 +1124,14 @@ impl App {
         r.p.shadow_frame(None, r.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(surf).is_ok() { r.p.layer.commit(); }
     }
+}
+
+/// how far a fade begun at `since` has come (0 to 1, eased; 1 at once with animations off)
+fn fade(since: Instant, secs: f32) -> f32 {
+    let m = crate::draw::motion();
+    if !m.on { return 1.0; }
+    let k = (since.elapsed().as_secs_f32() / (secs / m.speed).max(0.001)).clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k)
 }
 
 /// the box from where it was started to where the pointer is, on the screen (a pixel at least each way)

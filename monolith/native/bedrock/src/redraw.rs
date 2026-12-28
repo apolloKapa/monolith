@@ -41,6 +41,61 @@ pub fn missed() {
     }
 }
 
+/// How long after a refresh the next picture is drawn, in thousandths of the time between two
+/// refreshes (`bedrock msg repaint-delay N`, BEDROCK_REPAINT_DELAY). 0: at once. It was 600, as
+/// Anvil has it, to show an app's frame a little sooner: at 240 Hz that left 1.7 ms to draw and
+/// hand over the picture, and it was missed for one refresh in ten (the owner's two 240 Hz
+/// screens, measured 27 December: 9 to 12 % of the refreshes skipped with a new frame always
+/// there). niri and Hyprland draw at once
+pub static DELAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// the delay from BEDROCK_REPAINT_DELAY, once at the start
+pub fn delay_from_env() {
+    if let Some(n) = std::env::var("BEDROCK_REPAINT_DELAY").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+        DELAY.store(n.min(900), Ordering::Relaxed);
+    }
+}
+
+/// A screen's refreshes counted (real ones, and the reckoned ones of a screen that draws nothing):
+/// a surface is told to draw its next frame once in each, not at every pass. Kept with the
+/// output; a screen without it (the nested window) tells at each pass, as before
+pub struct Cycle(pub std::sync::atomic::AtomicU32);
+
+/// which refresh `output` is in, if it counts them
+pub fn cycle(output: &smithay::output::Output) -> Option<u32> {
+    output.user_data().get::<Cycle>().map(|c| c.0.load(Ordering::Relaxed))
+}
+
+/// the next refresh of `output` has begun
+pub fn next_cycle(output: &smithay::output::Output) {
+    output.user_data().insert_if_missing_threadsafe(|| Cycle(std::sync::atomic::AtomicU32::new(0)));
+    if let Some(c) = output.user_data().get::<Cycle>() {
+        c.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// the frame log's counts for a screen since its last line: pictures handed to the screen, and
+/// refreshes that went by without one although the next was drawn in time (a picture late)
+static FLIPS: std::sync::Mutex<Vec<(String, u32, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// a picture of `output` was shown; `skipped`: refreshes that passed between it and the one before
+/// though it was handed over within one
+pub fn shown(output: &str, skipped: u32) {
+    if !FRAME_TRACE.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut f = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+    match f.iter_mut().find(|x| x.0 == output) {
+        Some(x) => { x.1 += 1; x.2 += skipped; }
+        None => f.push((output.to_string(), 1, skipped)),
+    }
+}
+
+fn shown_take(output: &str) -> (u32, u32) {
+    let mut f = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+    f.iter_mut().find(|x| x.0 == output).map(|x| { let r = (x.1, x.2); x.1 = 0; x.2 = 0; r }).unwrap_or((0, 0))
+}
+
 /// after a pass: rest, or look again next refresh. Rests only when the pass drew nothing and
 /// nothing moves by itself (an animation, an animated pointer, a commit waiting for its time)
 /// (BEDROCK_REDRAW_ALWAYS=1: never rests, every refresh looked at as before)
@@ -83,7 +138,8 @@ pub fn trace_frame(output: &str, took: Duration, moving: bool) {
             s.5 += SCANOUT.swap(false, Ordering::Relaxed) as u32;
             if now.duration_since(s.1) >= Duration::from_secs(1) {
                 let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-                tracing::info!("frames: {output} {} passes in {:.1} s, {:.3} ms each, longest {:.2} ms, {} straight on screen (no drawing)", s.2, now.duration_since(s.1).as_secs_f64(), ms(s.3) / s.2 as f64, ms(s.4), s.5);
+                let (flips, late) = shown_take(output);
+                tracing::info!("frames: {output} {} passes in {:.1} s, {:.3} ms each, longest {:.2} ms, {} straight on screen (no drawing); {flips} pictures shown, {late} refreshes skipped with one due", s.2, now.duration_since(s.1).as_secs_f64(), ms(s.3) / s.2 as f64, ms(s.4), s.5);
                 *s = (output.to_string(), now, 0, Duration::ZERO, Duration::ZERO, 0);
             }
         }

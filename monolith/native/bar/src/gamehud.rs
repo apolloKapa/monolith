@@ -11,6 +11,11 @@ use tiny_skia::{Color, PixmapMut};
 
 use crate::draw::{lerp, Painter};
 
+/// `overlay` or `keys` only while game mode is on (else whenever it's switched on)
+pub fn only_playing(v: &Value, what: &str) -> bool { v["gaming"][format!("{what}When")].as_str() == Some("game") }
+/// … and whether it's to be on the screen now (`game`: game mode is on)
+pub fn shown(v: &Value, what: &str, game: bool) -> bool { v["gaming"][what].as_bool() == Some(true) && (game || !only_playing(v, what)) }
+
 // ── the performance overlay ──
 
 /// everything it can show: its id, its name, its icon in the editor
@@ -608,6 +613,17 @@ pub fn paint_pad(p: &mut Painter, pm: &mut PixmapMut, d: &Pad, c: &mut Counts, n
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // (#112: switched on for game mode it waits for it; who had it on always keeps it)
+    #[test]
+    fn only_while_playing() {
+        let v = |on: bool, when: &str| serde_json::json!({ "gaming": { "overlay": on, "overlayWhen": when } });
+        assert!(!shown(&v(true, "game"), "overlay", false));
+        assert!(shown(&v(true, "game"), "overlay", true));
+        assert!(shown(&v(true, "always"), "overlay", false));
+        assert!(shown(&serde_json::json!({ "gaming": { "overlay": true } }), "overlay", false));
+        assert!(!shown(&v(false, "always"), "overlay", true) && !shown(&v(false, "game"), "overlay", true));
+    }
     fn at(t0: Instant, ms: u64) -> Instant { t0 + Duration::from_millis(ms) }
 
     #[test]

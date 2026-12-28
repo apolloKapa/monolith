@@ -26,8 +26,56 @@ use crate::{draw, faces, goodbye, lock, prof, settings, sounds, stats, wall, wid
 type Rect = (i32, i32, i32, i32);
 
 /// a piece of the lock screen: its picture and where it rests (px)
-pub struct Layer { pix: Pixmap, x: i32, y: i32, key: String, painted: Instant }
-impl Layer { fn rect(&self) -> Rect { (self.x, self.y, self.pix.width() as i32, self.pix.height() as i32) } }
+pub struct Layer {
+    pix: Pixmap, x: i32, y: i32, key: String, painted: Instant,
+    /// a design's piece: which; what it's about (something else: it fades to it)
+    id: u8, turn: Option<String>,
+    /// something in it moves (a button lighting up): drawn again with the next frame
+    stirs: bool,
+    /// on its way from another picture (none: from nothing) to `whole`, since when
+    from: Option<(Option<Pixmap>, Instant)>, whole: Option<Pixmap>,
+}
+/// how long a picture takes to become the next one (ms)
+const TURN: f32 = 240.0;
+impl Layer {
+    fn new(pix: Pixmap, x: i32, y: i32, key: String) -> Layer { Layer { pix, x, y, key, painted: Instant::now(), id: 0, turn: None, stirs: false, from: None, whole: None } }
+    fn rect(&self) -> Rect { (self.x, self.y, self.pix.width() as i32, self.pix.height() as i32) }
+    /// about `turn` now, on its way there `from` another picture (of its size)
+    fn coming(mut self, from: Option<(Option<Pixmap>, Instant)>, turn: Option<String>) -> Layer {
+        self.turn = turn;
+        self.from = from.filter(|(f, _)| f.as_ref().is_some_and(|f| f.width() == self.pix.width() && f.height() == self.pix.height()));
+        if self.from.is_some() { self.whole = Some(self.pix.clone()); self.step(); }
+        self
+    }
+    /// its picture this far on its way; false: it's there
+    fn step(&mut self) -> bool {
+        let Some((from, at)) = &self.from else { return false };
+        let ms = draw::ms(TURN);
+        let t = if ms > 0.0 { at.elapsed().as_secs_f32() / ms } else { 1.0 };
+        let Some(whole) = &self.whole else { self.from = None; return false };
+        if t >= 1.0 || whole.data().len() != self.pix.data().len() { if let Some(w) = self.whole.take() { self.pix = w; } self.from = None; return false; }
+        mix(self.pix.data_mut(), from.as_ref().map(|f| f.data()), Some(whole.data()), draw::curve(draw::OUT_CUBIC, t));
+        true
+    }
+    /// going: less of it with every frame; false: gone
+    fn leave(&mut self) -> bool {
+        let Some((Some(from), at)) = &self.from else { return false };
+        let ms = draw::ms(TURN * 0.7);
+        let t = if ms > 0.0 { at.elapsed().as_secs_f32() / ms } else { 1.0 };
+        if t >= 1.0 { return false; }
+        mix(self.pix.data_mut(), Some(from.data()), None, draw::curve(draw::OUT_CUBIC, t));
+        true
+    }
+}
+/// `to` as far as `t`, the rest still `from` (none: nothing there). What's the same in both stays as
+/// it is all the way: a see-through panel doesn't dim while what's on it changes
+fn mix(out: &mut [u8], from: Option<&[u8]>, to: Option<&[u8]>, t: f32) {
+    let a = (t.clamp(0.0, 1.0) * 256.0) as u32;
+    for (i, o) in out.iter_mut().enumerate() {
+        let (f, n) = (from.and_then(|f| f.get(i)).copied().unwrap_or(0) as u32, to.and_then(|f| f.get(i)).copied().unwrap_or(0) as u32);
+        *o = ((n * a + f * (256 - a)) >> 8) as u8;
+    }
+}
 
 fn meet(a: Rect, b: Rect) -> bool { a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3 }
 
@@ -46,6 +94,15 @@ pub struct LockSurf {
     isl: Option<Layer>,
     faces: Vec<Layer>,
     faces_stamp: String,
+    /// a design's pieces, and which design they and the backdrop are of (None: your own)
+    parts: Vec<Layer>,
+    /// a design's pieces that aren't there any more, on their way out
+    gone: Vec<Layer>,
+    /// something in its pictures is still moving
+    stirs: bool,
+    design: Option<crate::lockdesign::Design>,
+    /// when a design's next piece is due by itself (a timer is set for it)
+    wake_at: Option<Instant>,
     who: Option<Layer>,
     /// the password column's buttons (logical, on the screen)
     hits: Vec<(f32, f32, f32, f32, u8)>,
@@ -65,13 +122,13 @@ pub struct LockSurf {
 }
 impl LockSurf {
     pub fn new(output: wl_output::WlOutput, surface: SessionLockSurface, scale: i32, shot: Option<goodbye::Shot>, back: Option<Pixmap>) -> LockSurf {
-        LockSurf { output, surface, size: (0, 0), scale, pool: None, back, shot, frame: Vec::new(), composed: false, isl: None, faces: Vec::new(), faces_stamp: String::new(), who: None, slots: Vec::new(), frame_no: 0, changes: Vec::new(), hits: Vec::new(), frame_asked: false, drawn_at: Instant::now(), wait: false, last: None }
+        LockSurf { output, surface, size: (0, 0), scale, pool: None, back, shot, frame: Vec::new(), composed: false, isl: None, faces: Vec::new(), faces_stamp: String::new(), gone: Vec::new(), stirs: false, parts: Vec::new(), design: None, wake_at: None, who: None, slots: Vec::new(), frame_no: 0, changes: Vec::new(), hits: Vec::new(), frame_asked: false, drawn_at: Instant::now(), wait: false, last: None }
     }
     /// its size changed: everything made again
     pub fn resized(&mut self, size: (u32, u32)) {
         if self.size == size { return; }
         self.size = size;
-        self.pool = None; self.slots.clear(); self.changes.clear(); self.composed = false; self.isl = None; self.faces.clear(); self.faces_stamp.clear(); self.who = None;
+        self.pool = None; self.slots.clear(); self.changes.clear(); self.composed = false; self.isl = None; self.faces.clear(); self.faces_stamp.clear(); self.parts.clear(); self.who = None;
     }
 }
 
@@ -122,6 +179,9 @@ pub struct LockWin {
     fp_child: Arc<Mutex<Option<std::process::Child>>>,
     fp_token: Option<calloop::RegistrationToken>,
     ticking: bool,
+    /// a design's part open (the Rail's), and since when it's locked
+    tab: u8,
+    since: Instant,
 }
 impl LockWin {
     /// 0 → 1 as it locks, back to 0 as it unlocks (linear: each piece eases its own stretch of it)
@@ -153,6 +213,8 @@ impl App {
 
     fn lock_start(&mut self, quick: bool) {
         if self.lock.is_some() { return; }
+        // (nothing clicks on behind a locked screen)
+        self.clk_end();
         // (no way in to play: locked at once, no picture of the desktop taken at all)
         if quick || crate::locktrans::pick(false).is_none() || self.bars.is_empty() { self.lock_pending = None; self.lock_begin(Vec::new(), quick); return; }
         if self.lock_pending.is_some() { return; }
@@ -165,6 +227,7 @@ impl App {
         let shots = Arc::new(Mutex::new((0usize, Vec::new())));
         let wait = if open { Duration::from_millis(280) } else { Duration::ZERO };
         let frame = self.painter.colors.frame;
+        let (design, tones) = (crate::lockdesign::shown(!self.media.title.is_empty()), crate::lockdesign::Tones::of(&self.painter));
         for n in &names {
             let (n, shots, wp) = (n.clone(), shots.clone(), wall::path_for(n));
             std::thread::spawn(move || {
@@ -175,7 +238,7 @@ impl App {
                 // as the desktop's picture is in: the backdrop, if it's not ready, is made after)
                 let back_slot = Arc::new(Mutex::new(None));
                 let bs = back_slot.clone();
-                std::thread::spawn(move || { let b = size.and_then(|(w, h)| lock::backdrop(wp.as_ref(), w, h, frame)); if let Ok(mut s) = bs.lock() { *s = b; } });
+                std::thread::spawn(move || { let b = size.and_then(|(w, h)| match design { Some(d) => crate::lockdesign::backdrop(d, wp.as_ref(), w, h, tones), None => lock::backdrop(wp.as_ref(), w, h, frame) }); if let Ok(mut s) = bs.lock() { *s = b; } });
                 let shot = px.as_ref().and_then(|px| goodbye::shot(px, px.width(), px.height()));
                 let back = back_slot.lock().ok().and_then(|mut s| s.take());
                 if let Ok(mut g) = shots.lock() { g.0 += 1; g.1.push((n, shot, back)); }
@@ -220,24 +283,34 @@ impl App {
                 return;
             }
         };
+        let design = crate::lockdesign::shown(!self.media.title.is_empty());
         let mut surfaces = Vec::new();
         for b in &self.bars {
             let s = self.compositor.create_surface(&self.qh);
             let ls = session.create_lock_surface(s, &b.output, &self.qh);
             let (shot, back) = shots.iter().position(|x| x.0 == b.name).map(|i| shots.swap_remove(i)).map_or((None, None), |x| (x.1, x.2));
-            surfaces.push(LockSurf::new(b.output.clone(), ls, b.scale, shot, back));
+            surfaces.push(LockSurf { design, ..LockSurf::new(b.output.clone(), ls, b.scale, shot, back) });
         }
         let (fp_stop, fp_child) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
         // (the reader listens while a Fingerprint widget is on the lock screen to show it)
         let mut fp_token = None;
-        if widgets::load_lock().0.iter().any(|i| i.kind == "fingerprint") {
+        if design.is_some() || widgets::load_lock(None).0.iter().any(|i| i.kind == "fingerprint") {
             let (tx, rx) = calloop::channel::channel::<lock::FpEvent>();
             fp_token = self.handle.insert_source(rx, |e, _, app: &mut App| { if let calloop::channel::Event::Msg(ev) = e { app.fp_event(ev); } }).ok();
             let (stop, child) = (fp_stop.clone(), fp_child.clone());
             std::thread::spawn(move || lock::fp_listen(tx, stop, child));
         }
         self.lock = Some(LockWin { session: Some(session), surfaces, password: String::new(), checking: false, wrong: false, message: String::new(), began: Instant::now(), started: false, leaving: None,
-            quick: quick || crate::locktrans::pick(false).is_none(), shake: None, hover: None, hold: None, bye: None, fp_st: 0, fp_since: Instant::now(), fp_there: false, fp_stop, fp_child, fp_token, ticking: false });
+            quick: quick || crate::locktrans::pick(false).is_none(), shake: None, hover: None, hold: None, bye: None, fp_st: 0, fp_since: Instant::now(), fp_there: false, fp_stop, fp_child, fp_token, ticking: false, tab: 0, since: Instant::now() });
+        // (a design counts the seconds and the minutes itself: drawn again as each begins)
+        if design.is_some() {
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(1000)), |_, _, app: &mut App| {
+                if app.lock.is_none() { return TimeoutAction::Drop; }
+                app.redraw_lock();
+                let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() as u64);
+                TimeoutAction::ToDuration(Duration::from_millis(1010 - ms.min(1000)))
+            });
+        }
         self.clips_locked();
     }
 
@@ -266,7 +339,7 @@ impl App {
     /// new colours: every part is a picture kept, made again in them
     pub fn lock_recolour(&mut self) {
         let Some(l) = &mut self.lock else { return };
-        for ls in &mut l.surfaces { (ls.back, ls.isl, ls.who, ls.last, ls.composed) = (None, None, None, None, false); ls.faces_stamp.clear(); }
+        for ls in &mut l.surfaces { (ls.back, ls.isl, ls.who, ls.last, ls.composed) = (None, None, None, None, false); ls.faces_stamp.clear(); ls.parts.clear(); }
         self.redraw_lock();
     }
 
@@ -282,7 +355,7 @@ impl App {
         // the keys typed waited behind it all: the lock screen froze while a song played. Now a
         // frame waits until the one before it is on the screen; what changed meanwhile is in it)
         let paced = self.lock.as_ref().is_some_and(|l| l.started && !l.moving() && l.hold.is_none() && l.shake.is_none() && !crate::typed::moving()
-            && l.surfaces.get(i).is_some_and(|s| s.composed && s.size.0 > 0));
+            && l.surfaces.get(i).is_some_and(|s| s.composed && !s.stirs && s.size.0 > 0));
         let pace_id = if paced {
             let Some(sfc) = self.lock.as_ref().and_then(|l| l.surfaces.get(i)).map(|s| s.surface.wl_surface().clone()) else { return };
             if self.hold(&sfc) { return; }
@@ -295,10 +368,13 @@ impl App {
         let anim = draw::animations_on();
         let trans_in = crate::locktrans::pick(false);
         let intensity = draw::intensity();
+        // (a design picked: its backdrop and pieces, in place of the island and the password column)
+        let design = crate::lockdesign::shown(!self.media.title.is_empty());
+        let tones = crate::lockdesign::Tones::of(&self.painter);
         let light = { let a = self.painter.colors.accent; [crate::draw::lerp_f(a.blue(), 1.0, 0.6), crate::draw::lerp_f(a.green(), 1.0, 0.6), crate::draw::lerp_f(a.red(), 1.0, 0.6)] };
         let Some(l) = &mut self.lock else { return };
         let first = !l.started;
-        if first { l.began = Instant::now(); }
+        if first { l.began = Instant::now(); crate::stir::forget(); }
         let e = l.enter();
         let moving = l.moving();
         let (typed, checking, wrong, message) = (l.password.chars().count(), l.checking, l.wrong, l.message.clone());
@@ -311,10 +387,11 @@ impl App {
         let hover = l.hover.filter(|h| h.0 == i).map(|h| h.1);
         let fp = widgets::Fp { st: l.fp_st, t: l.fp_since.elapsed().as_secs_f32(), there: l.fp_there };
         let bye = l.bye.as_ref().map(|b| (b.action, b.began.elapsed().as_secs_f32() * 1000.0, b.closing.map(|c| c.elapsed().as_secs_f32() * 1000.0)));
+        let (tab, since) = (l.tab, l.since);
         let Some(ls) = l.surfaces.get_mut(i) else { return };
         if ls.size.0 == 0 { return; }
         // (dots gliding in, a button filling, the box shaking: with every frame the screen has)
-        let brisk = crate::typed::moving() || l.hold.is_some() || shake_dx != 0.0;
+        let brisk = crate::typed::moving() || l.hold.is_some() || shake_dx != 0.0 || ls.stirs;
         // (its own frames are already coming: what changed shows with the next one)
         if ls.frame_asked && !self.in_frame && (moving || brisk) { return; }
         // (with only a clock's hand sweeping or the music moving a widget, 60 frames a second,
@@ -338,12 +415,16 @@ impl App {
         let (w, h) = (ls.size.0 * sc as u32, ls.size.1 * sc as u32);
         let (lw, lh) = (ls.size.0 as f32, ls.size.1 as f32);
         let name = self.bars.iter().find(|b| b.output == ls.output).map(|b| b.name.clone()).unwrap_or_default();
+        // (another design than it was made for, a song begun or over under the Record: all of it anew)
+        if ls.design != design { ls.design = design; ls.back = None; ls.parts.clear(); ls.isl = None; ls.who = None; ls.faces.clear(); ls.faces_stamp.clear(); ls.hits.clear(); ls.composed = false; }
         if ls.back.as_ref().is_none_or(|b| b.width() != w || b.height() != h) {
-            ls.back = lock::backdrop(wall::path_for(&name).as_ref(), w, h, self.painter.colors.frame);
+            ls.back = match design { Some(d) => crate::lockdesign::backdrop(d, wall::path_for(&name).as_ref(), w, h, tones), None => lock::backdrop(wall::path_for(&name).as_ref(), w, h, self.painter.colors.frame) };
             ls.composed = false;
+            // (another backdrop: all of the screen is new, not only where its pieces are)
+            ls.last = None;
         }
         let Some(back) = &ls.back else { return };
-        let (items, at, pass_screen) = widgets::load_lock();
+        let (items, at, pass_screen) = widgets::load_lock(design);
         // (each screen its own lock screen: its widgets, its place for the password box)
         let lv = settings::get("lock");
         let (items, at) = if lv["perScreen"].as_bool() == Some(true) {
@@ -360,19 +441,112 @@ impl App {
         let hms = stats::clock_parts().0;
         let mut dirty: Vec<Rect> = Vec::new();
         let mut live = false;
+        // (all in and staying: from here on what changes does it over a moment)
+        let turning = anim && !moving && ls.composed && bye.is_none();
+        let mut stirs = false;
+        crate::stir::on_screen(i + 1);
+        // (how long till a design's piece wants drawing again by itself)
+        let mut due: Option<Duration> = None;
 
         // ── the island ──
+        if design.is_none() {
         let (iw, ih) = lock::island_size(&mut self.painter, s, weather);
         let ikey = format!("{}|{:?}|{iw}", stats::long_date(), weather.map(|w| (w.temp.round() as i32, w.code, w.day)));
         if ls.isl.as_ref().is_none_or(|l| l.key != ikey) {
             if let Some(mut pix) = Pixmap::new(((iw * s).ceil() as u32).max(1), ((ih * s).ceil() as u32).max(1)) {
                 lock::island(&mut self.painter, &mut pix.as_mut(), iw, s, weather);
                 if let Some(old) = &ls.isl { dirty.push(old.rect()); }
-                let layer = Layer { pix, x: (((lw - iw) / 2.0) * s).round() as i32, y: 0, key: ikey, painted: Instant::now() };
+                let layer = Layer::new(pix, (((lw - iw) / 2.0) * s).round() as i32, 0, ikey);
                 dirty.push(layer.rect());
                 ls.isl = Some(layer);
             }
         }
+        }
+
+        // ── a design's pieces: each drawn again only when what it shows changed ──
+        let mut design_hits = None;
+        if let Some(d) = design {
+            // (what came since it was locked, an app at a time: whose, how many, when; never what)
+            let mut came: Vec<crate::lockdesign::Came> = Vec::new();
+            for n in self.history.iter().filter(|n| n.born >= since) {
+                match came.iter_mut().find(|c| c.app == n.app) {
+                    Some(c) => c.n += 1,
+                    None => {
+                        let secs = n.at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                        let (_, sec) = crate::ics::here(secs);
+                        came.push(crate::lockdesign::Came { app: if n.app.is_empty() { crate::i18n::tr("Notification").to_string() } else { n.app.clone() }, n: 1, when: crate::clockfmt::hm_as(crate::clockfmt::h12(), sec / 3600, sec / 60 % 60) });
+                    }
+                }
+            }
+            let v = crate::lockdesign::View { lw, lh, s, quiet: password.is_none(), typed, message: &message, checking, wrong, caps: self.caps, user: &user, avatar: self.avatar.as_ref(), hover, hold, fp, hms, weather,
+                media: &media_now, art: self.media_art.as_ref().map(|a| &a.1), lyrics: &self.lyrics.lines, line, came: &came, mins: since.elapsed().as_secs() / 60, tab, net: &self.status.net, still: false,
+                parts: crate::lockdesign::parts(), fit: tones.fit, places: crate::lockdesign::places(d) };
+            let (pieces, hits) = crate::lockdesign::layout(d, &mut self.painter, &v);
+            let busy = crate::typed::moving() || hold.is_some();
+            let mut was = std::mem::take(&mut ls.parts);
+            for pc in &pieces {
+                live |= pc.moves;
+                let key = format!("{}|{}", pc.id, pc.key);
+                let (x, y) = (((pc.at[0] + if pc.shakes { shake_dx } else { 0.0 }) * s).round() as i32, (pc.at[1] * s).round() as i32);
+                let (pw, ph) = (((pc.at[2] * s).ceil() as u32).max(1), ((pc.at[3] * s).ceil() as u32).max(1));
+                let old = was.iter().position(|f| f.id == pc.id).map(|n| was.remove(n));
+                let same = old.as_ref().is_some_and(|f| f.pix.width() == pw && f.pix.height() == ph);
+                let fresh = same && old.as_ref().is_some_and(|f| f.key == key && !f.stirs && !(pc.typing && busy) && pc.live.is_none_or(|ms| f.painted.elapsed() < Duration::from_millis(ms)));
+                // (a piece that turns or runs by itself is waited for, not looked at with every refresh of the
+                // screen: at 240 Hz that was the whole design laid out 240 times a second for 30 pictures)
+                if let Some(ms) = pc.live {
+                    let left = match &old { Some(f) if fresh => Duration::from_millis(ms).saturating_sub(f.painted.elapsed()), _ => Duration::from_millis(ms) };
+                    due = Some(due.map_or(left, |d| d.min(left)));
+                }
+                let mut f = match old {
+                    Some(mut f) if fresh => {
+                        let on = f.from.is_some();
+                        if on || (f.x, f.y) != (x, y) { dirty.push(f.rect()); f.x = x; f.y = y; if on { f.step(); } dirty.push(f.rect()); }
+                        stirs |= f.from.is_some();
+                        ls.parts.push(f);
+                        continue;
+                    }
+                    Some(f) => f,
+                    None => {
+                        let mut f = Layer::new(match Pixmap::new(pw, ph) { Some(p) => p, None => continue }, x, y, String::new());
+                        f.id = pc.id;
+                        if turning { f.from = Some((None, Instant::now())); }
+                        f
+                    }
+                };
+                dirty.push(f.rect());
+                // (about something else now: from what shows to what it'll be; where that's of
+                // another size or at another place, the old one goes on its own)
+                if turning && !f.key.is_empty() && pc.turn.is_some() && pc.turn != f.turn {
+                    if same && (f.x, f.y) == (x, y) { f.from = Some((Some(f.pix.clone()), Instant::now())); }
+                    else {
+                        let mut g = Layer::new(f.pix.clone(), f.x, f.y, String::new());
+                        g.from = Some((Some(f.pix.clone()), Instant::now()));
+                        ls.gone.push(g);
+                        f.from = Some((None, Instant::now()));
+                    }
+                }
+                if !same { match Pixmap::new(pw, ph) { Some(p) => f.pix = p, None => continue } f.whole = None; if f.from.as_ref().is_some_and(|(o, _)| o.as_ref().is_some_and(|o| o.width() != pw || o.height() != ph)) { f.from = None; } }
+                let mut pix = if f.from.is_some() { match f.whole.take().or_else(|| Pixmap::new(pw, ph)) { Some(p) => p, None => continue } } else { match Pixmap::new(1, 1) { Some(p) => std::mem::replace(&mut f.pix, p), None => continue } };
+                pix.fill(tiny_skia::Color::TRANSPARENT);
+                crate::stir::begin();
+                crate::lockdesign::paint(d, pc.id, pc.k, &mut self.painter, &mut pix.as_mut(), &v);
+                f.stirs = crate::stir::stirring();
+                (f.x, f.y, f.key, f.painted, f.turn) = (x, y, key, Instant::now(), pc.turn.clone());
+                if f.from.is_some() { f.whole = Some(pix); f.step(); } else { f.pix = pix; }
+                stirs |= f.stirs || f.from.is_some();
+                dirty.push(f.rect());
+                ls.parts.push(f);
+            }
+            // (what the design doesn't show any more fades out where it was)
+            for mut f in was {
+                dirty.push(f.rect());
+                if turning { let now = f.pix.clone(); f.from = Some((Some(now), Instant::now())); f.whole = None; ls.gone.push(f); }
+            }
+            ls.gone.retain_mut(|f| { dirty.push(f.rect()); let on = turning && f.leave(); stirs |= on; on });
+            design_hits = Some(hits);
+        }
+        prof::mark("design");
 
         // ── the widgets, where the widget editor put them ──
         let stamp = format!("{items:?}|{w}x{h}|{}|{:?}", settings::get("widgets.shadow"), crate::shadow::look_in(&self.painter.colors));
@@ -419,7 +593,19 @@ impl App {
             let key = if spec.face == "cyber" { format!("{key}|{:?}", crate::wcyber::scheme()) } else { key };
             // (a hand that sweeps is drawn again 60 times a second, however often the screen is)
             let step = if sweeps && !scans { widgets::sweep_step((fit.w.min(fit.h) as i32 * sc) as f32) } else { Duration::from_millis(if waves && !scans { 30 } else { 15 }) };
-            if ls.faces.get(j).is_some_and(|f| f.key == key && (!(sweeps || scans || fades || waves) || f.painted.elapsed() < step)) { continue; }
+            if ls.faces.get(j).is_some_and(|f| f.key == key && (!(sweeps || scans || fades || waves) || f.painted.elapsed() < step)) {
+                let f = &mut ls.faces[j];
+                if f.from.is_some() { f.step(); dirty.push(f.rect()); stirs |= f.from.is_some(); }
+                continue;
+            }
+            // (what it's about: another song, one more notification; it fades to it. A clock turns
+            // its digits by itself, and what follows a number all the time has no moment to do it in)
+            let turn = match spec.kind.as_str() {
+                "clock" | "usage" | "cpu" | "ram" | "temp" | "disk" | "battery" | "visualizer" | "fingerprint" => None,
+                "media" => Some(format!("{}|{}|{:?}", media.title, media.playing, self.media_art.as_ref().map(|a| &a.0))),
+                _ => Some(key.clone()),
+            };
+            let from = ls.faces.get_mut(j).and_then(|f| if turning && turn.is_some() && f.turn.is_some() && f.turn != turn { Some((Some(f.pix.clone()), Instant::now())) } else { f.from.take() });
             let (pw, ph) = ((fit.w as i32 * sc) as u32, (fit.h as i32 * sc) as u32);
             let (lpw, lph) = ((bw as i32 * sc) as u32, (bh as i32 * sc) as u32);
             let old = if j < ls.faces.len() { Some(std::mem::replace(&mut ls.faces[j].pix, Pixmap::new(1, 1).unwrap())) } else { None };
@@ -436,7 +622,8 @@ impl App {
                 }
                 // (turned: the shape it makes casts it, whatever it is)
                 let (pix, room) = match widgets::with_shadow(&self.painter, &pix, &fit, s) { Some(b) => b, None => (pix, 0) };
-                let layer = Layer { pix, x: (x * s).round() as i32 - room, y: (y * s).round() as i32 - room, key, painted: Instant::now() };
+                let layer = Layer::new(pix, (x * s).round() as i32 - room, (y * s).round() as i32 - room, key).coming(from, turn);
+                stirs |= layer.from.is_some();
                 dirty.push(layer.rect());
                 if j < ls.faces.len() { ls.faces[j] = layer; } else { ls.faces.push(layer); }
                 continue;
@@ -446,7 +633,8 @@ impl App {
             let Some(mut face) = (if (lpw.max(1), lph.max(1)) == (pw.max(1), ph.max(1)) { Some(pix) } else { Pixmap::new(pw.max(1), ph.max(1)) }) else { continue };
             crate::digitfade::scoped((spec.kind == "clock").then(|| crate::digitfade::lock(&name, j)), || widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx));
             let (pix, room) = match widgets::with_shadow(&self.painter, &face, &fit, s) { Some(b) => b, None => (face, 0) };
-            let layer = Layer { pix, x: (x * s).round() as i32 - room, y: (y * s).round() as i32 - room, key, painted: Instant::now() };
+            let layer = Layer::new(pix, (x * s).round() as i32 - room, (y * s).round() as i32 - room, key).coming(from, turn);
+            stirs |= layer.from.is_some();
             dirty.push(layer.rect());
             if j < ls.faces.len() { ls.faces[j] = layer; } else { ls.faces.push(layer); }
         }
@@ -456,6 +644,11 @@ impl App {
         // ── the password column (or, on a screen without it, what's typed) ──
         let typing = crate::typed::moving();
         let holding = hold.is_some();
+        // (a design has the password in it: no column of its own, the buttons are the design's)
+        if let (Some(hits), true) = (design_hits, password.is_some()) {
+            if let Some(old) = ls.who.take() { dirty.push(old.rect()); }
+            ls.hits = hits;
+        } else {
         let (wkey, wsize, wat) = match password {
             Some((px, py)) => {
                 let col_h = 64.0 + 14.0 + 44.0;
@@ -466,32 +659,49 @@ impl App {
             None => (format!("note|{typed}|{message}"), lock::NOTE, ((lw - lock::NOTE.0) / 2.0, lh * 0.94 - lock::NOTE.1)),
         };
         let (wx, wy) = (((wat.0 + shake_dx) * s).round() as i32, (wat.1 * s).round() as i32);
-        let stale = ls.who.as_ref().is_none_or(|l| l.key != wkey) || (password.is_some() && (typing || holding));
+        let stale = ls.who.as_ref().is_none_or(|l| l.key != wkey || l.stirs) || (password.is_some() && (typing || holding));
         if stale {
             if let Some(mut pix) = Pixmap::new((wsize.0 * s).ceil() as u32, (wsize.1 * s).ceil() as u32) {
                 ls.hits.clear();
+                crate::stir::begin();
                 if password.is_some() {
                     let v = lock::Who { typed, message: &message, checking, wrong, avatar: self.avatar.as_ref(), user: &user, hover, hold };
                     ls.hits = lock::who(&mut self.painter, &mut pix.as_mut(), s, &v).into_iter().map(|(x, y, w, h, id)| (x + wat.0, y + wat.1, w, h, id)).collect();
                 } else { lock::note(&mut self.painter, &mut pix.as_mut(), s, typed, &message); }
                 if let Some(old) = &ls.who { dirty.push(old.rect()); }
-                let layer = Layer { pix, x: wx, y: wy, key: wkey, painted: Instant::now() };
+                let mut layer = Layer::new(pix, wx, wy, wkey);
+                layer.stirs = crate::stir::stirring();
+                stirs |= layer.stirs;
                 dirty.push(layer.rect());
                 ls.who = Some(layer);
             }
         } else if let Some(wl) = &mut ls.who {
             if (wl.x, wl.y) != (wx, wy) { dirty.push(wl.rect()); wl.x = wx; wl.y = wy; dirty.push(wl.rect()); }
         }
+        }
         let typing = typing || crate::typed::moving();
+        crate::stir::on_screen(0);
+        ls.stirs = stirs;
+        live |= stirs;
         prof::mark("box");
 
         // ── put together ──
         let full = moving || !ls.composed;
+        if full { ls.gone.clear(); }
         if !full && dirty.is_empty() {
             // (nothing new to show: no frame of this one's to wait for)
             if let Some(e) = pace_id.as_ref().and_then(|id| self.pace.get_mut(id)) { e.0 = None; }
             // (only the next frame asked for, if something's about to move)
             if (live || typing || holding || shake_dx != 0.0) && !ls.frame_asked { ls.frame_asked = true; let sf = ls.surface.wl_surface(); sf.frame(&self.qh, FrameCallbackData(sf.clone())); sf.commit(); }
+            else if let (Some(d), false) = (due, ls.frame_asked) { let (now, d) = (Instant::now(), d.max(Duration::from_millis(4)));
+                if !ls.wake_at.is_some_and(|t| t > now && t <= now + d + Duration::from_millis(2)) {
+                    ls.wake_at = Some(now + d);
+                    let _ = self.handle.insert_source(Timer::from_duration(d), move |_, _, app: &mut App| {
+                        if let Some(ls) = app.lock.as_mut().and_then(|l| l.surfaces.get_mut(i)) { ls.wake_at = None; }
+                        app.draw_lock(i);
+                        TimeoutAction::Drop
+                    });
+                } }
             return;
         }
         if ls.pool.is_none() { ls.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); ls.slots.clear(); ls.changes.clear(); }
@@ -537,6 +747,7 @@ impl App {
                 let up = if k >= 0.9995 { 0.0 } else { (51.0 + 12.0) * (1.0 - k) * s };
                 pieces.push(lock::Placed { pix: &il.pix, x: il.x as f32, y: il.y as f32 - up, z: 1.0, opacity: 1.0 });
             }
+            for (j, f) in ls.parts.iter().enumerate() { let n = j.min(5) as f32; pieces.push(rise(f, e, piece(e, 0.14 + n * 0.05, 0.72 + n * 0.05), 26.0 * s)); }
             for (j, f) in ls.faces.iter().enumerate() { let n = j.min(4) as f32; pieces.push(rise(f, e, piece(e, 0.22 + n * 0.06, 0.78 + n * 0.04), 26.0 * s)); }
             if let Some(wl) = &ls.who { pieces.push(rise(wl, e, piece(e, 0.42, 1.0), 30.0 * s)); }
             let dim = bye.as_ref().map(|(_, ms_in, closing)| 256 - (0.72 * goodbye::At::new(*ms_in, *closing, draw::anim_speed()).bg.clamp(0.0, 1.0) * 256.0) as u32);
@@ -565,17 +776,26 @@ impl App {
             // (in: the desktop's picture let go of at once; nothing of it is kept while locked)
             if e >= 1.0 && ls.shot.is_some() { ls.shot = None; }
         } else {
-            // (what changed, and every piece touching it: back to the backdrop there, drawn again)
-            let mut layers: Vec<(&Layer, bool)> = ls.isl.iter().chain(ls.faces.iter()).chain(ls.who.iter()).map(|l| (l, false)).collect();
-            loop {
-                let mut grew = false;
-                for (l, on) in layers.iter_mut() {
-                    if !*on && dirty.iter().any(|d| meet(*d, l.rect())) { *on = true; dirty.push(l.rect()); grew = true; }
+            // (what changed: back to the backdrop there, and every piece that reaches in drawn again, there
+            // only. A piece touching a change used to be drawn whole, and what touched it in turn: a small
+            // label turning on a record had the record and its cover drawn whole thirty times a second)
+            let mut boxes: Vec<Rect> = Vec::with_capacity(dirty.len());
+            for mut d in dirty.drain(..) {
+                if d.2 <= 0 || d.3 <= 0 { continue; }
+                // (boxes that meet become one: none is drawn over twice)
+                while let Some(k) = boxes.iter().position(|b| meet(*b, d)) {
+                    let b = boxes.swap_remove(k);
+                    let (x0, y0) = (b.0.min(d.0), b.1.min(d.1));
+                    d = (x0, y0, (b.0 + b.2).max(d.0 + d.2) - x0, (b.1 + b.3).max(d.1 + d.3) - y0);
                 }
-                if !grew { break; }
+                boxes.push(d);
             }
+            dirty = boxes;
             for r in &dirty { lock::restore(&mut ls.frame, back.data(), wu, hu, *r); }
-            for (l, on) in &layers { if *on { lock::blit(&mut ls.frame, wu, hu, &l.pix, l.x, l.y); } }
+            for l in ls.isl.iter().chain(ls.parts.iter()).chain(ls.gone.iter()).chain(ls.faces.iter()).chain(ls.who.iter()) {
+                let lr = l.rect();
+                for r in dirty.iter().filter(|r| meet(**r, lr)) { lock::blit_in(&mut ls.frame, wu, hu, &l.pix, l.x, l.y, *r); }
+            }
             prof::mark("laid");
             // (into the buffer: only what changed since the frame it holds, when every frame
             // since is still known; else all of it)
@@ -595,6 +815,15 @@ impl App {
         sf.set_buffer_scale(sc);
         ls.drawn_at = Instant::now();
         if (moving || live || typing || holding || shake_dx != 0.0) && !ls.frame_asked { ls.frame_asked = true; sf.frame(&self.qh, FrameCallbackData(sf.clone())); }
+        else if let (Some(d), false) = (due, ls.frame_asked) { let (now, d) = (Instant::now(), d.max(Duration::from_millis(4)));
+                if !ls.wake_at.is_some_and(|t| t > now && t <= now + d + Duration::from_millis(2)) {
+                    ls.wake_at = Some(now + d);
+                    let _ = self.handle.insert_source(Timer::from_duration(d), move |_, _, app: &mut App| {
+                        if let Some(ls) = app.lock.as_mut().and_then(|l| l.surfaces.get_mut(i)) { ls.wake_at = None; }
+                        app.draw_lock(i);
+                        TimeoutAction::Drop
+                    });
+                } }
         if buffer.attach_to(sf).is_ok() { sf.commit(); }
         if first { if let Some(l) = &mut self.lock { l.started = true; l.began = Instant::now(); } }
     }
@@ -624,6 +853,8 @@ impl App {
     pub(crate) fn lock_key(&mut self, e: &KeyEvent) {
         let Some(l) = &mut self.lock else { return };
         if l.checking || !l.typing() { return; }
+        // (typing goes to the password: the Rail shows it again)
+        if !matches!(e.keysym, Keysym::Return | Keysym::KP_Enter) { l.tab = 0; }
         match e.keysym {
             Keysym::Return | Keysym::KP_Enter => { self.lock_submit(); }
             Keysym::Escape => { crate::secure::wipe(&mut l.password); l.wrong = false; l.message.clear(); }
@@ -839,6 +1070,14 @@ impl App {
         let (x, y) = (e.position.0 as f32, e.position.1 as f32);
         let at = l.surfaces[i].hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4);
         let busy = !l.typing();
+        // (pressed: what's under the pointer is drawn as it gives)
+        if let (PointerEventKind::Press { button: 0x110, .. }, false, true) = (&e.kind, busy, at.is_some()) {
+            crate::stir::pressed();
+            let s = l.surfaces[i].scale as f32;
+            let (px, py) = ((x * s) as i32, (y * s) as i32);
+            let ls = &mut l.surfaces[i];
+            for f in ls.parts.iter_mut().chain(ls.who.iter_mut()) { let r = f.rect(); if px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3 { f.stirs = true; } }
+        }
         let was = l.hover;
         match e.kind {
             PointerEventKind::Leave { .. } => { l.hover = None; self.lock_release(); }
@@ -849,6 +1088,14 @@ impl App {
             }
             PointerEventKind::Press { button: 0x110, .. } if !busy => match at {
                 Some(lock::GO) => { self.lock_submit(); self.redraw_lock(); return; }
+                // (a design's own: the song's buttons, the Rail's parts)
+                Some(id @ crate::lockdesign::PREV..=crate::lockdesign::NEXT) => {
+                    crate::hub::act("playerctl", vec![["previous", "play-pause", "next"][(id - crate::lockdesign::PREV) as usize].into()]);
+                    if id == crate::lockdesign::PLAY { self.media_flip(); }
+                    self.redraw_lock();
+                    return;
+                }
+                Some(id) if (crate::lockdesign::TAB..crate::lockdesign::TAB + 5).contains(&id) => { l.tab = id - crate::lockdesign::TAB; self.redraw_lock(); return; }
                 Some(id @ (lock::SLEEP | lock::REBOOT | lock::OFF)) => {
                     let base = l.hold.as_ref().filter(|h| h.id == id && !h.done).map_or(0.0, |h| h.level());
                     if l.hold.as_ref().is_some_and(|h| h.done) { return; }

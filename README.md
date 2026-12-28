@@ -95,7 +95,7 @@ Then it:
 7. on niri: writes the niri config (old one backed up) and generates the display and workspace setup from the monitors it finds. On Hyprland: backs up `~/.config/hypr` and adds Monolith's part to it
 8. sets up SDDM and wallpapers, if picked (the SDDM theme is off by default when you already use another one)
 9. creates `~/.config/monolith/settings.json` from the defaults in `config/monolith/settings.json` (an existing one is kept); the shell reads its dock apps, terminal, font and wallpaper folder from it until you change them in Settings
-10. enables PipeWire, NetworkManager, power-profiles-daemon and EasyEffects (systemd, OpenRC, runit, dinit or s6)
+10. enables PipeWire, NetworkManager and power-profiles-daemon (systemd, OpenRC, runit, dinit or s6)
 11. **starts Monolith right away** if you run it from inside niri or Hyprland (from any other session it waits until you log in there), so no reboot is needed
 
 fastfetch always gets Monolith's look; the config that was there before is kept as `~/.config/fastfetch/config.jsonc.pre-monolith`. The installer also makes kitty show it when it opens: fish gets `~/.config/fish/conf.d/monolith-fastfetch.fish`, bash/zsh a marked block at the end of `~/.bashrc`/`~/.zshrc` (skipped if your shell already runs fastfetch; remove it and updates won't add it back).
@@ -234,7 +234,7 @@ After editing a niri file, `niri validate` tells you if something's wrong.
 | Gaming | game mode: performance power profile, do not disturb, screen kept awake, and optionally the shell stripped down (its animations, blur, transparency, shadows and effects off; on Hyprland, Hyprland's own too), and the bar tucked away. It survives a shell restart and puts everything back when it's off. With or without it: a performance overlay (frame rate, CPU, GPU, memory… what you pick, where you drag it) and your keys on screen with keys a second. Also ending a stuck program, LACT and Steam. Beside it in the same tab, every page of Settings → Gaming: the performance overlay, keys on screen and clips |
 | Calendar | the month, the weather now, by hour and by day |
 | Network (`Mod+N`) | Wi-Fi (connect, forget, passwords), Ethernet, Bluetooth devices (connect, pair, forget) |
-| Media (`Mod+X`) | the player, synced lyrics, an equaliser (EasyEffects), the output, volume and left/right balance |
+| Media (`Mod+X`) | the player, synced lyrics, an equaliser (PipeWire's own filters), the output, volume and left/right balance |
 | Wellbeing (`Mod+G`) | screen time for a day (against the day before, the busiest hour, the weekly average), hour by hour, and each app's share |
 | Tools | timer, notes, unit converter |
 | Clips (`monolith clips`) | the last moments of your screen, saved with a key (off until Settings → Gaming → Clips is on; needs gpu-screen-recorder, the graphics card does the work): watch, cut, join, star and find them, mark moments, record a whole session, make a version to share (tall, square, under 10 MB, GIF, slower, with words) or get a link that's gone by itself after up to 3 days |
@@ -253,12 +253,14 @@ Settings → Desktop → Desktop mode turns Monolith into a classic desktop: the
 
 | Section | What's in it |
 |---|---|
-| General | you and the weather (your city or your connection's location), **profiles & backup** (save all settings under a name and switch, e.g. `monolith profile Gaming`; back up to a file and bring it back), updates and about (the changelog, and what a waiting update brings before you install it) |
-| Appearance | 14 styles that restyle the whole shell (Material, Liquid glass, Frutiger Aero, Aqua Aero, Terminal, Paper, Fjord, Doodle, Cyberpunk, Concrete, Industrial, Fluid, Christmas, Luxe) and 124 colour themes, or colours from the wallpaper; dark or light (apps can follow), font, icons, cursor, effects (blur, opacity, shadows, grain, panel finishes), other apps' colours (kitty, GTK, Qt), Fastfetchlings (the terminal greeting: fastfetch presets with live previews) |
+| General | you and the weather (your city or your connection's location), **profiles & backup** (save all settings under a name and switch, e.g. `monolith profile Gaming`; back up to a file and bring it back), community themes |
+| Updates & system | updates and about (the changelog, and what a waiting update brings before you install it), the system check, this computer, and Monolith on your other desktops |
+| Lock & login | **the lock screen**, what happens when you're away (lock, dim, screens off, sleep), and the login screen |
+| Appearance | 14 styles that restyle the whole shell (Material, Liquid glass, Frutiger Aero, Aqua Aero, Terminal, Paper, Fjord, Doodle, Cyberpunk, Concrete, Industrial, Fluid, Christmas, Luxe) and 124 colour themes, or colours from the wallpaper; dark or light (apps can follow), font, icons, cursor, effects (blur, opacity, shadows, grain, panel finishes), other apps' colours (kitty, GTK, Qt), the Settings window itself (seven layouts, or your desktop as its menu: `monolith point`), accessibility |
 | Language | the whole shell in 17 languages: English, Čeština, Deutsch, Ελληνικά, Español, Français, Italiano, 日本語, 한국어, Nederlands, Polski, Português, Română, Русский, Türkçe, Українська and 简体中文 (General → Language, or the welcome tour) |
 | Wallpaper | the wallpaper and the **playlist** |
 | Animations | overall speed, windows, how menus open, how workspaces switch |
-| Bar | style, position, layout and modules, auto-hide, mini bars, which screens have the bar and dock |
+| Bar | style, position, layout and modules, auto-hide, mini bars, the start and power buttons, which screens have the bar and dock |
 | Menus & launcher | the launcher and its apps, where each menu opens |
 | Dock | position, size, auto-hide, magnify, pinned apps |
 | Desktop | Desktop mode, widgets (arranged in a full-screen editor) and quick access (a tool strip on a screen edge) |
@@ -268,11 +270,11 @@ Settings → Desktop → Desktop mode turns Monolith into a classic desktop: the
 | Keyboard shortcuts | every key by purpose: change it by pressing the new keys, take its keys away, delete it, or add one for an app (type its name) or for something of Monolith's |
 | Notifications | how long they stay, style, where they pop up, **what happens while an app is fullscreen** (show on another screen, hold them for one summary afterwards, or show over it), what a swipe does |
 | Sound | sound effects, notification tones, the volume and brightness pop-up |
-| Lock & idle | what happens when you're away (lock, dim, screens off, sleep), and **the lock screen** |
 | Screenshots | folder, file type, the editor, the preview card, which tools the capture menu has |
 | System monitor | what clicking the bar's stats opens, warnings when video memory, memory or a temperature stays too high |
 | Apps & startup | default apps, startup apps, AppImages, and another icon for any app (from a pack or a picture of yours) |
-| Terminal | how see-through your terminal is, blur, background, font, size, cursor, scrollback and more, for kitty, foot, Ghostty and Alacritty |
+| Terminal | how see-through your terminal is, blur, background, font, size, cursor, scrollback and more, for kitty, foot, Ghostty and Alacritty; Fastfetchlings (the greeting: fastfetch presets with live previews) |
+| Extras | Strata, Vessel and Chisel (the autoclicker), and fonts |
 
 Every setting shows a dot when it's changed from the default, and ↺ puts it back.
 
@@ -493,6 +495,7 @@ Settings works on Umbriel too: Displays (kept as `[output.NAME]` tables), Keyboa
 | `monolith capture-in <seconds> [screen]` | the capture menu after a countdown |
 | `monolith edit-image <file>` / `pin-image <file>` | a picture in the screenshot editor / pinned over the windows |
 | `monolith record-menu` | the capture menu, set to video |
+| `monolith point` | a label on everything on your desktop: press one, or type, and Settings opens there |
 | `monolith clip [SECONDS\|mark\|record]`, `monolith clips` | save what just happened, mark this moment, record until it's run again; the window with your clips |
 | `monolith overlay [show\|hide\|move]` | the performance overlay over any game; move: drag it where you want it |
 | `monolith overlay keys [show\|hide\|reset]` | your keys on screen, with keys a second; reset: count from zero |
@@ -531,6 +534,7 @@ Helper scripts in `bin/` (installed to `~/.local/bin`):
 | `sddm/` | the SDDM login theme |
 | `config/monolith/settings.json` | default settings |
 | `config/icons/` | the bundled icon pack |
+| `config/cursors/` | the bundled cursor packs, in one archive |
 | `bin/` | helper scripts |
 | `monolith/tools/` | generators: the interface sounds (`make_sounds.py`), the emoji list (`make_emoji.py`) |
 | `.github/workflows/native.yml` | builds `monolith-bar` for each release and attaches it |
@@ -579,6 +583,8 @@ Copyright (C) 2026 apolloKapa
 Monolith's earlier versions were a fork of [Serpantinum](https://github.com/ilyamiro/serpantinum) by [@ilyamiro](https://github.com/ilyamiro) (GNU AGPL-3.0). That shell is gone; the installer and the rest of this repo grew out of that version and stay under the [GNU AGPL-3.0](LICENSE).
 
 The YAMIS icon pack (`config/icons/YAMIS`, "yet another monochrome icon set") is by [Dirn](https://bitbucket.org/dirn-typo/yet-another-monochrome-icon-set), licensed under the GNU GPL-3.0, and ships unchanged.
+
+The cursor packs (`config/cursors/cursors.tar.xz`) ship unchanged, each with its license and where it's from: [Bibata Modern Ice](https://github.com/ful1e5/Bibata_Cursor) by ful1e5, [Layan](https://github.com/vinceliuice/Layan-cursors) (three kinds) and [WhiteSur](https://github.com/vinceliuice/WhiteSur-cursors) by vinceliuice, and [Future](https://github.com/yeyushengfan258/Future-cursors) by yeyushengfan258, all licensed under the GNU GPL-3.0.
 
 The emoji search's short names and tags (`:sob:`, `:thumbsup:`) come from GitHub's [gemoji](https://github.com/github/gemoji) (MIT license); the emoji list itself is generated from Unicode's `emoji-test.txt` (`tools/make_emoji.py`).
 

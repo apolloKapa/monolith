@@ -77,7 +77,7 @@ let
     "cliphist" "wl-clip-persist" "jq" "socat" "inotify-tools" "pamixer" "brightnessctl" "ddcutil"
     "acpi" "iw" "bluez" "libnotify" "lm_sensors" "bc" "matugen" "imagemagick" "wget" "file"
     "psmisc" "procps" "fontconfig" "ffmpeg" "unzip" "mpv" "grim" "playerctl" "satty" "slurp"
-    "wmctrl" "easyeffects" "lsp-plugins" "adwaita-icon-theme" "wf-recorder" "adw-gtk3"
+    "wmctrl" "adwaita-icon-theme" "wf-recorder" "adw-gtk3"
     "wl-gammarelay-rs" "wlsunset" "fastfetch" "nano" "zenity" "xdg-utils" "curl" "git"
     "xwayland-satellite" "swaylock" "ffmpegthumbnailer" "mission-center" "wooz"
     "libsForQt5.qt5ct" "qt6Packages.qt6ct" "qadwaitadecorations-qt6" "kdePackages.qtwayland"

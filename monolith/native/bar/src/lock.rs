@@ -377,6 +377,25 @@ pub fn blit(dst: &mut [u8], dw: usize, dh: usize, src: &Pixmap, x: i32, y: i32) 
     if dst.len() == dw * dh * 4 { blit_rows(dst, dw, 0, dh, src, x, y); }
 }
 
+/// the part of a layer that falls in the box `r`, over the picture
+pub fn blit_in(dst: &mut [u8], dw: usize, dh: usize, src: &Pixmap, x: i32, y: i32, r: (i32, i32, i32, i32)) {
+    if dst.len() != dw * dh * 4 { return; }
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let (x0, x1) = (x.max(0).max(r.0), (x + sw).min(dw as i32).min(r.0 + r.2));
+    let (r0, r1) = (y.max(0).max(r.1), (y + sh).min(dh as i32).min(r.1 + r.3));
+    if x0 >= x1 || r0 >= r1 { return; }
+    let sd = src.data();
+    for yy in r0..r1 {
+        let srow = &sd[((yy - y) * sw + (x0 - x)) as usize * 4..((yy - y) * sw + (x1 - x)) as usize * 4];
+        let at = yy as usize * dw;
+        let drow = &mut dst[(at + x0 as usize) * 4..(at + x1 as usize) * 4];
+        for (d, s) in drow.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
+            let p = px(s);
+            if p >> 24 == 255 { d.copy_from_slice(s); } else if p >> 24 > 0 { d.copy_from_slice(&over(px(d), p).to_le_bytes()); }
+        }
+    }
+}
+
 /// a box of `src` (the backdrop) back into the picture
 pub fn restore(dst: &mut [u8], src: &[u8], dw: usize, dh: usize, r: (i32, i32, i32, i32)) {
     let (x0, x1) = (r.0.max(0) as usize, ((r.0 + r.2).max(0) as usize).min(dw));
@@ -505,16 +524,23 @@ pub fn who(p: &mut Painter, pm: &mut PixmapMut, s: f32, v: &Who) -> Vec<(f32, f3
     let hint_a = crate::typed::hint(crate::draw::mid("typed-lock", 0), v.typed == 0);
     if hint_a > 0.01 {
         let hint = if !v.message.is_empty() { v.message.to_string() } else if v.checking { "Checking…".into() } else { format!("{}  ·  password", v.user) };
-        p.text_k(pm, &hint, (tx + 4.0) * s, mid * s, 15.0 * s, alpha(if v.message.is_empty() { sub } else { danger }, hint_a), 0);
+        crate::stir::words(p, pm, "lhint", &hint, tx + 4.0, mid, 15.0, alpha(if v.message.is_empty() { sub } else { danger }, hint_a), 0, 0.0, false, s);
     }
     // the arrow
     let gx = fx + fw - 8.0 - 48.0;
     let gr = crate::draw::theme_corner(48.0, 10.0);
-    Painter::pill(pm, gx * s, (mid - 24.0) * s, 48.0 * s, 48.0 * s, gr * s, accent);
-    if v.hover == Some(GO) { Painter::pill(pm, gx * s, (mid - 24.0) * s, 48.0 * s, 48.0 * s, gr * s, crate::draw::c(255, 255, 255, 36)); }
-    let arrow = crate::glyphs::icon(if v.checking { "hourglass_top" } else { "arrow_forward" }).to_string();
-    let aw = p.width_k(&arrow, 22.0 * s, 1);
-    p.text_k(pm, &arrow, (gx + 24.0) * s - aw / 2.0, mid * s, 22.0 * s, p.colors.m("on_primary", (0, 0, 0), 1.0), 1);
+    // (pointed at it lights up, pressed it gives, and it turns into an hourglass while it's checked)
+    let k = crate::stir::lit("lkgo", v.hover == Some(GO));
+    let z = if v.hover == Some(GO) { crate::stir::give() } else { 1.0 };
+    let (gd, gi) = (48.0 * z, 24.0 * (1.0 - z));
+    Painter::pill(pm, (gx + gi) * s, (mid - 24.0 + gi) * s, gd * s, gd * s, gr * s, accent);
+    if k > 0.004 { Painter::pill(pm, (gx + gi) * s, (mid - 24.0 + gi) * s, gd * s, gd * s, gr * s, crate::draw::c(255, 255, 255, (36.0 * k).round() as u8)); }
+    let (name, on) = (if v.checking { "hourglass_top" } else { "arrow_forward" }, p.colors.m("on_primary", (0, 0, 0), 1.0));
+    if crate::stir::turn("ligo", name, 260.0).0.is_some() { crate::stir::icon(p, pm, "ligo", name, gx + 24.0, mid, 22.0 * z, on, false, s); } else {
+        let arrow = crate::glyphs::icon(name).to_string();
+        let aw = p.width_k(&arrow, 22.0 * z * s, 1);
+        p.text_k(pm, &arrow, (gx + 24.0) * s - aw / 2.0, mid * s, 22.0 * z * s, on, 1);
+    }
     hits.push((gx, mid - 24.0, 48.0, 48.0, GO));
     // sleep, restart, power off: held, a button opens up with its name and fills red from the left
     let by = top + fh + 14.0;
@@ -526,10 +552,13 @@ pub fn who(p: &mut Painter, pm: &mut PixmapMut, s: f32, v: &Who) -> Vec<(f32, f3
     for (i, (ic, name, id)) in items.iter().enumerate() {
         let bw = widths[i];
         let (open, level) = match v.hold { Some((h, o, l)) if h == *id => (o, l), _ => (0.0, 0.0) };
+        let k = crate::stir::lit(&format!("lkp{id}"), v.hover == Some(*id) && level <= 0.0);
+        let z = if v.hover == Some(*id) { crate::stir::give() } else { 1.0 };
         // (drawn once plain and, held, once red: the red one shows as far as it has filled)
         let draw = |p: &mut Painter, pm: &mut PixmapMut, ox: f32, oy: f32, red: bool| {
-            Painter::pill(pm, ox * s, oy * s, bw * s, 44.0 * s, br * s, if red { danger } else { frame(0.75) });
-            if !red && v.hover == Some(*id) && level <= 0.0 { Painter::pill(pm, ox * s, oy * s, bw * s, 44.0 * s, br * s, alpha(text, 0.08)); }
+            let (qx, qy, qw, qh) = (ox + bw * (1.0 - z) / 2.0, oy + 22.0 * (1.0 - z), bw * z, 44.0 * z);
+            Painter::pill(pm, qx * s, qy * s, qw * s, qh * s, br * s, if red { danger } else { frame(0.75) });
+            if !red && k > 0.004 { Painter::pill(pm, qx * s, qy * s, qw * s, qh * s, br * s, alpha(text, 0.08 * k)); }
             let col = if red { on_err } else { text };
             let g = crate::glyphs::icon(ic).to_string();
             let gw = p.width_k(&g, 20.0 * s, 1) / s;
@@ -673,5 +702,30 @@ mod tests {
         compose(&mut b, w, h, &Ground::Flat(&back), &[Placed { pix: &l, x: 30.0, y: 20.004, z: 0.99999, opacity: 0.9996 }], None);
         let worst = a.iter().zip(&b).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap();
         assert!(worst <= 3, "off by {worst}");
+    }
+}
+
+#[cfg(test)]
+mod boxes {
+    use super::*;
+
+    /// a layer drawn box by box is the layer drawn whole
+    #[test]
+    fn a_layer_in_boxes_is_the_layer_whole() {
+        let (w, h) = (40usize, 30usize);
+        let mut layer = Pixmap::new(17, 13).unwrap();
+        for (i, px) in layer.data_mut().chunks_exact_mut(4).enumerate() { let a = (i * 37 % 256) as u8; px.copy_from_slice(&[(a as u16 * 200 / 255) as u8, (a as u16 * 90 / 255) as u8, (a as u16 * 30 / 255) as u8, a]); }
+        let ground: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect();
+        for (x, y) in [(5, 4), (-6, -3), (30, 24)] {
+            let mut whole = ground.clone();
+            blit(&mut whole, w, h, &layer, x, y);
+            let mut parts = ground.clone();
+            for r in [(0, 0, 11, 30), (11, 0, 29, 9), (11, 9, 29, 21)] { blit_in(&mut parts, w, h, &layer, x, y, r); }
+            assert!(whole == parts, "at {x},{y}");
+            // (and nothing outside its box)
+            let mut one = ground.clone();
+            blit_in(&mut one, w, h, &layer, x, y, (8, 6, 4, 4));
+            for yy in 0..h { for xx in 0..w { if !(8..12).contains(&xx) || !(6..10).contains(&yy) { assert_eq!(one[(yy * w + xx) * 4..][..4], ground[(yy * w + xx) * 4..][..4]); } } }
+        }
     }
 }

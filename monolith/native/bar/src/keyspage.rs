@@ -54,6 +54,21 @@ pub fn load(tab: &str) {
         if !AGAIN.swap(false, Ordering::SeqCst) { BUSY.store(false, Ordering::SeqCst); return; }
     });
 }
+/// Settings opened: the shortcuts are read behind it once, so their page needn't wait for them the
+/// first time it's turned to (a tenth of a second with everything standing still)
+pub fn warm() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if cfg!(test) || DONE.swap(true, Ordering::SeqCst) || BUSY.swap(true, Ordering::SeqCst) { return; }
+    std::thread::spawn(|| {
+        let made = MADE.load(Ordering::SeqCst);
+        ask();
+        // (none changed meanwhile: this list is the one the page would have waited for)
+        TOUCHED.store(false, Ordering::SeqCst);
+        if MADE.load(Ordering::SeqCst) != made { TOUCHED.store(true, Ordering::SeqCst); }
+        while AGAIN.swap(false, Ordering::SeqCst) { if ask() { crate::pages::redraw_listed(); } }
+        BUSY.store(false, Ordering::SeqCst);
+    });
+}
 /// keys.py asked; whether anything is different now
 fn ask() -> bool {
     let made = MADE.load(Ordering::SeqCst);

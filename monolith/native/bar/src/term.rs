@@ -101,7 +101,7 @@ pub fn says(v: &Value) -> String {
     let t = &v["terminal"];
     let here: Vec<&str> = t["_here"].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str()).collect();
     if let Some(o) = t["_other"].as_str().filter(|o| !o.is_empty()) {
-        return trf("Monolith can't set {} up. It can for kitty, foot, Ghostty and Alacritty: pick one in Menus & launcher → Launcher → Terminal app", &[&o]);
+        return trf("Monolith can't set {} up. It can for kitty, foot, Ghostty and Alacritty: pick one in Apps & startup → Default apps → Terminal app", &[&o]);
     }
     if here.is_empty() { return tr("There's no terminal here that Monolith can set up: kitty, foot, Ghostty and Alacritty are the ones").to_string(); }
     let mut s = trf("These are for {}. What you don't change stays as its own config has it", &[&here.join(", ")]);

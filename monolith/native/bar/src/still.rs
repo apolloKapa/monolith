@@ -95,7 +95,7 @@ mod tests {
         }
         assert!(says("Animations", "theme.animations", "Animations", &on).is_some() && says("Animations", "theme.animations", "Animations", &off).is_none());
         assert!(says("Effects", "theme.blur", "Blur behind panels", &on).is_none(), "looks stay");
-        assert!(says("Idle", "", "Try the lock animation", &on).is_some());
+        assert!(says("LockScreen", "", "Try the lock animation", &on).is_some());
         let page = crate::prefs_order::ORDER.iter().find(|p| p.0 == "Animations").unwrap().1;
         assert_eq!(page.iter().find(|t| !t.starts_with(['#', '~', '@', '-'])), Some(&"Animations"));
     }

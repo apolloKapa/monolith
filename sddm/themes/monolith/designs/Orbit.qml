@@ -7,6 +7,8 @@ Item {
     readonly property real s: ui.s
     readonly property real cx: ui.across(0)
     readonly property real cy: height * 0.40
+    // (its parts, each with a switch in Settings: shown unless switched off)
+    function has(n) { return ui.cfg("part" + n, "true") !== "false"; }
     opacity: ui.part(0, 0.6)
     scale: 0.94 + 0.06 * ui.part(0, 0.7)
     transformOrigin: Item.Center
@@ -41,11 +43,11 @@ Item {
             }
         }
     }
-    Ring { size: 420 * o.s; dots: 3; turn: 70000 }
-    Ring { size: 540 * o.s; dots: 5; dot: 5 * o.s; turn: 130000; back: true }
+    Ring { visible: o.has("Rings"); size: 420 * o.s; dots: 3; turn: 70000 }
+    Ring { visible: o.has("Rings"); size: 540 * o.s; dots: 5; dot: 5 * o.s; turn: 130000; back: true }
     // (sixty marks, lit up to the second it is)
     Repeater {
-        model: 60
+        model: o.has("Seconds") ? 60 : 0
         Item {
             required property int index
             x: o.cx; y: o.cy

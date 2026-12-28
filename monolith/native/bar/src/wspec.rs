@@ -51,6 +51,8 @@ pub static KINDS: &[Kind] = &[
     Kind { id: "text", name: "Text", icon: "text_fields", size: (320, 90), lim: [60.0, 30.0, 1600.0, 600.0], aspect: (0.3, 12.0), faces: &[f("default", "Text"), fs("cyber", "Cyberpunk", (1.4, 6.0), (420, 140)), fs("manga", "Manga", (1.2, 6.0), (320, 130))] },
     Kind { id: "image", name: "Picture", icon: "image", size: (300, 200), lim: [60.0, 60.0, 1600.0, 1200.0], aspect: (0.25, 4.0), faces: &[
         f("rounded", "Rounded"), f("rect", "Square corners"), fs("round", "Round", (1.0, 1.0), (200, 200)), f("cyber", "Cyberpunk"), f("manga", "Manga")] },
+    Kind { id: "custom", name: "Your own", icon: "dashboard_customize", size: (320, 150), lim: [50.0, 40.0, 1800.0, 1200.0], aspect: (0.05, 30.0), faces: &[
+        f("clock", "Clock and weather"), fs("player", "Player", (0.05, 30.0), (400, 140)), fs("computer", "Computer", (0.05, 30.0), (340, 170)), fs("countdown", "Countdown", (0.05, 30.0), (240, 170)), fs("buttons", "Buttons", (0.05, 30.0), (340, 110)), fs("empty", "Empty", (0.05, 30.0), (300, 180))] },
     Kind { id: "user", name: "You", icon: "account_circle", size: (280, 150), lim: [220.0, 120.0, 600.0, 300.0], aspect: (1.4, 3.0), faces: &[f("default", "Card"), fs("segments", "Segments", (1.5, 2.8), (300, 150)), fs("cyber", "Cyberpunk", (1.6, 4.0), (380, 160)), fs("manga", "Manga", (1.6, 2.6), (290, 150))] },
     Kind { id: "greeting", name: "Greeting", icon: "waving_hand", size: (460, 100), lim: [160.0, 50.0, 1400.0, 400.0], aspect: (1.5, 8.0), faces: &[f("text", "Text"), fs("cyber", "Cyberpunk", (1.8, 6.0), (460, 150)), fs("manga", "Manga", (1.8, 6.0), (400, 130))] },
     Kind { id: "notifications", name: "Notifications", icon: "notifications", size: (360, 190), lim: [240.0, 80.0, 700.0, 600.0], aspect: (0.8, 5.0), faces: &[f("list", "List"), f("cyber", "Cyberpunk"), f("manga", "Manga")] },
@@ -196,20 +198,22 @@ pub enum Ctl {
     /// a list of apps (opts.apps: {id, name, icon}): each to move up or take out, and one to add
     Apps,
     Header,
+    /// one of the shell's icons (its name), one app (its id), a button that opens the workbench
+    Icon, App, Go(&'static str),
 }
 /// a setting: where it's kept (the item's opts; "store:a.b": the shell's own setting a.b), its name
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opt { pub key: String, pub label: String, pub ctl: Ctl }
 
-fn o(key: &str, label: &str, ctl: Ctl) -> Opt { Opt { key: key.into(), label: label.into(), ctl } }
-fn tg(key: &str, label: &str, def: bool) -> Opt { o(key, label, Ctl::Toggle(def)) }
-fn sl(key: &str, label: &str, def: f64, from: f64, to: f64, step: f64) -> Opt { o(key, label, Ctl::Slider { def, from, to, step }) }
+pub(crate) fn o(key: &str, label: &str, ctl: Ctl) -> Opt { Opt { key: key.into(), label: label.into(), ctl } }
+pub(crate) fn tg(key: &str, label: &str, def: bool) -> Opt { o(key, label, Ctl::Toggle(def)) }
+pub(crate) fn sl(key: &str, label: &str, def: f64, from: f64, to: f64, step: f64) -> Opt { o(key, label, Ctl::Slider { def, from, to, step }) }
 fn list(l: &[(&str, &str)]) -> Vec<(String, String)> { l.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
-fn dd(key: &str, label: &str, def: &str, l: &[(&str, &str)]) -> Opt { o(key, label, Ctl::Dropdown(def.into(), list(l))) }
-fn ddv(key: &str, label: &str, def: &str, l: Vec<(String, String)>) -> Opt { o(key, label, Ctl::Dropdown(def.into(), l)) }
-fn ch(key: &str, label: &str, def: &str, l: &[(&str, &str)]) -> Opt { o(key, label, Ctl::Choice(def.into(), list(l))) }
-fn col(key: &str, label: &str) -> Opt { o(key, label, Ctl::Colour) }
-fn head(label: &str) -> Opt { o("", label, Ctl::Header) }
+pub(crate) fn dd(key: &str, label: &str, def: &str, l: &[(&str, &str)]) -> Opt { o(key, label, Ctl::Dropdown(def.into(), list(l))) }
+pub(crate) fn ddv(key: &str, label: &str, def: &str, l: Vec<(String, String)>) -> Opt { o(key, label, Ctl::Dropdown(def.into(), l)) }
+pub(crate) fn ch(key: &str, label: &str, def: &str, l: &[(&str, &str)]) -> Opt { o(key, label, Ctl::Choice(def.into(), list(l))) }
+pub(crate) fn col(key: &str, label: &str) -> Opt { o(key, label, Ctl::Colour) }
+pub(crate) fn head(label: &str) -> Opt { o("", label, Ctl::Header) }
 fn nums<T: std::fmt::Display>(l: &[T], unit: &str) -> Vec<(String, String)> { l.iter().map(|v| (v.to_string(), format!("{v}{unit}"))).collect() }
 
 /// the colours a Colour setting offers before any #rrggbb: (value, name)
@@ -219,7 +223,7 @@ pub const COLOURS: &[(&str, &str)] = &[("", "Theme"), ("text", "Text"), ("accent
 pub fn carded(t: &str, id: &str) -> bool {
     matches!((t, id), ("battery", "default") | ("media", "full" | "lyrics" | "controls" | "card" | "cassette") | ("notes", "default") | ("github", "default")
         | ("weather", "compact" | "full" | "round") | ("notifications", "list") | ("cpu" | "ram" | "temp" | "disk", "default")
-        | ("calendar", "month") | ("convert", "default") | ("download", "default") | ("usage", "rings" | "bars" | "segments") | ("clock", "analog" | "words" | "orbit" | "binary" | "day" | "segments" | "tuner") | ("user", "default" | "segments") | ("wellbeing", "card" | "week" | "apps") | ("apps", _))
+        | ("calendar", "month") | ("convert", "default") | ("download", "default") | ("usage", "rings" | "bars" | "segments") | ("clock", "analog" | "words" | "orbit" | "binary" | "day" | "segments" | "tuner") | ("user", "default" | "segments") | ("wellbeing", "card" | "week" | "apps") | ("apps" | "custom", _))
 }
 fn background() -> Vec<Opt> {
     vec![dd("background", "Background", "blur", &[("blur", "Blur"), ("normal", "Opacity"), ("clear", "Clear")]),
@@ -379,6 +383,10 @@ fn options_raw(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     }
     if t == "media" && id == "full" { v.extend([tg("showBars", "Visualiser behind it", true), tg("continuous", "Smooth visualiser", false)]); }
     if t == "clock" && matches!(id, "analog" | "materialAnalog" | "lumen") { v.push(tg("showSeconds", "Seconds hand", true)); }
+    if t == crate::wcustom::KIND {
+        v.extend([o("", "Put it together", Ctl::Go("Open the workbench")), o("name", "Its name", Ctl::Text(String::new()))]);
+        v.extend([head("Its card's colour"), col("cardCol", "Card colour"), col("cardCol2", "Second colour (it blends into it)"), sl("gradTurn", "Which way it blends", 90.0, 0.0, 345.0, 15.0), sl("cardA", "How solid that colour is", 1.0, 0.0, 1.0, 0.05)]);
+    }
     if t == "clock" && matches!(id, "orbit" | "binary" | "manga") { v.push(tg("showSeconds", "Seconds", true)); }
     if t == "clock" && id == "binary" { v.push(tg("showDigits", "The digits under it", true)); }
     if t == "clock" && id == "outline" { v.extend([tg("showDate", "Day and date", true), o("font", "Font", Ctl::Font)]); }
@@ -577,6 +585,7 @@ pub const CATEGORIES: &[(&str, &str, &[&str])] = &[
     ("media", "Media", &["media", "visualizer", "image", "convert", "download"]),
     ("system", "System", &["usage", "cpu", "ram", "temp", "disk", "battery"]),
     ("info", "Info", &["weather", "notifications", "github"]),
+    ("own", "Your own", &["custom"]),
     ("you", "Personal", &["user", "greeting", "notes", "text", "wellbeing", "apps", "fingerprint"]),
 ];
 

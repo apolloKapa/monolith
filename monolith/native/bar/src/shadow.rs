@@ -512,13 +512,20 @@ impl Link {
 
 /// a layer surface that remembers where it was told to be, so its shadow can be told the same.
 /// Used as the layer surface it holds; only what places it goes through here
-pub struct Placed { inner: LayerSurface, pub link: std::rc::Rc<std::cell::RefCell<Link>>,
+pub struct Placed { inner: LayerSurface,
+    /// a window of its own instead (Settings as an app: setapp.rs), which the desktop places; the layer is never shown then
+    app: Option<smithay_client_toolkit::shell::xdg::window::Window>, pub link: std::rc::Rc<std::cell::RefCell<Link>>,
     /// shown smaller than it's drawn (a big menu on a small screen: fit_of): its size and place
     /// are given as drawn, and go to the screen this much smaller, its picture shrunk to that
     zoom: std::rc::Rc<std::cell::RefCell<(f32, Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>)>> }
 impl Placed {
-    pub fn new(inner: LayerSurface, own: Option<Own>) -> Placed {
-        Placed { inner, link: std::rc::Rc::new(std::cell::RefCell::new(Link { place: Place { anchor: Anchor::empty(), size: (0, 0), margin: (0, 0, 0, 0), zone: 0 }, own })), zoom: std::rc::Rc::new(std::cell::RefCell::new((1.0, None))) }
+    pub fn new(inner: LayerSurface, own: Option<Own>) -> Placed { Placed::over(inner, None, own) }
+    pub fn window(unused: LayerSurface, w: smithay_client_toolkit::shell::xdg::window::Window) -> Placed { Placed::over(unused, Some(w), None) }
+    pub fn win(&self) -> Option<&smithay_client_toolkit::shell::xdg::window::Window> { self.app.as_ref() }
+    pub fn wl_surface(&self) -> &wayland_client::protocol::wl_surface::WlSurface { match &self.app { Some(w) => w.wl_surface(), None => self.inner.wl_surface() } }
+    pub fn commit(&self) { match &self.app { Some(w) => w.commit(), None => self.inner.commit() } }
+    fn over(inner: LayerSurface, app: Option<smithay_client_toolkit::shell::xdg::window::Window>, own: Option<Own>) -> Placed {
+        Placed { inner, app, link: std::rc::Rc::new(std::cell::RefCell::new(Link { place: Place { anchor: Anchor::empty(), size: (0, 0), margin: (0, 0, 0, 0), zone: 0 }, own })), zoom: std::rc::Rc::new(std::cell::RefCell::new((1.0, None))) }
     }
     /// shown `k` of its size from now on (through a viewport; without one it stays as it is)
     pub fn zoom(&self, k: f32, v: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>) { if v.is_some() && k < 1.0 { *self.zoom.borrow_mut() = (k, v); } }
@@ -548,7 +555,7 @@ impl Placed {
     }
 }
 impl std::ops::Deref for Placed { type Target = LayerSurface; fn deref(&self) -> &LayerSurface { &self.inner } }
-impl Clone for Placed { fn clone(&self) -> Placed { Placed { inner: self.inner.clone(), link: self.link.clone(), zoom: self.zoom.clone() } } }
+impl Clone for Placed { fn clone(&self) -> Placed { Placed { inner: self.inner.clone(), app: self.app.clone(), link: self.link.clone(), zoom: self.zoom.clone() } } }
 impl PartialEq<LayerSurface> for Placed { fn eq(&self, o: &LayerSurface) -> bool { &self.inner == o } }
 impl PartialEq for Placed { fn eq(&self, o: &Placed) -> bool { self.inner == o.inner } }
 

@@ -135,6 +135,9 @@
     "none"
   ],
   "bar.mediaPeek": true,
+  "bar.mic.number": true,
+  "bar.mic.ring": true,
+  "bar.mic.sign": true,
   "bar.minWidth": [
     200,
     2000
@@ -166,6 +169,7 @@
           "notifications",
           "network",
           "sound",
+          "mic",
           "battery",
           "keyboard",
           "gaming",
@@ -238,6 +242,7 @@
       "notifications",
       "network",
       "sound",
+      "mic",
       "battery",
       "keyboard",
       "gaming",
@@ -1213,6 +1218,7 @@
     "dodge",
     "edge"
   ],
+  "bar.sound.ring": true,
   "bar.sound.sign": true,
   "bar.soundPercent": true,
   "bar.stats": {
@@ -1801,6 +1807,7 @@
   "dock.iconStyle": [
     "normal",
     "tinted",
+    "tintedopen",
     "clear",
     "dark"
   ],
@@ -1858,6 +1865,7 @@
       "notifications",
       "network",
       "sound",
+      "mic",
       "battery",
       "keyboard",
       "gaming",
@@ -1981,6 +1989,16 @@
     "bubbles",
     "tone",
     "instant"
+  ],
+  "lock.design": [
+    "free",
+    "tuner",
+    "outline",
+    "record",
+    "rail",
+    "dots",
+    "porthole",
+    "away"
   ],
   "lock.items": {
     "items": {
@@ -2858,27 +2876,66 @@
     "off"
   ],
   "login.date": true,
+  "login.dateStyle": [
+    "long",
+    "short",
+    "numbers"
+  ],
   "login.design": [
     "plain",
     "orbit",
     "split",
     "poster",
     "card",
-    "terminal"
+    "terminal",
+    "everyone",
+    "whereto",
+    "monolith",
+    "panels",
+    "ticket",
+    "plan"
   ],
   "login.dim": [
     0,
     100
   ],
+  "login.dots": [
+    "dots",
+    "stars",
+    "squares",
+    "none"
+  ],
+  "login.grain": [
+    0,
+    100
+  ],
+  "login.intro": true,
   "login.layout": [
     "left",
     "center",
     "right"
   ],
+  "login.powerPlace": [
+    "right",
+    "center"
+  ],
   "login.shape": [
     "pill",
     "rounded",
     "square"
+  ],
+  "login.size": [
+    70,
+    130
+  ],
+  "login.tint": [
+    "theme",
+    "accent",
+    "black"
+  ],
+  "login.vignette": [
+    0,
+    100
   ],
   "look.active": {
     "a": {

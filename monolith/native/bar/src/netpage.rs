@@ -189,6 +189,9 @@ fn saved_profiles() -> Vec<(String, String)> {
     }).collect()
 }
 
+#[cfg(test)]
+pub fn saved_id(ssid: &str) -> Option<String> { saved_profiles().into_iter().find(|p| p.0 == ssid).map(|p| p.1) }
+
 /// a saved network forgotten: by its profile's id when it's known, else a profile of its name
 pub fn forget(target: &str) {
     if target.len() == 36 && target.chars().filter(|c| *c == '-').count() == 4 {
@@ -256,6 +259,9 @@ fn fields(line: &str) -> Vec<String> {
 }
 
 pub fn read() -> Data { read_steps(true, &mut |_, _| {}) }
+/// the same with no new scan: after joining or leaving one. A scan takes seconds, and the page said
+/// "Not connected" all that time
+pub fn read_now() -> Data { read_steps(false, &mut |_, _| {}) }
 
 /// the same, saying what it has as it goes: after the connections (step 1, a tenth of a second),
 /// after the Wi-Fi list (2), and whole at the end. It was one piece: five nmcli calls, one of
@@ -391,7 +397,7 @@ pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
 /// the page's state besides its data: the tab, the row opened (asking a password, or its details),
 /// what's typed, a connection under way, what went wrong
 #[derive(Clone, Default)]
-pub struct State { pub tab: usize, pub open: Option<String>, pub asking: bool, pub pw: String, pub reveal: bool, pub busy: Option<String>, pub error: Option<(String, String)>, pub scanning: bool, pub discovering: bool,
+pub struct State { pub tab: usize, pub open: Option<String>, pub asking: bool, pub pw: String, pub login: crate::wifilogin::Login, pub reveal: bool, pub busy: Option<String>, pub error: Option<(String, String)>, pub scanning: bool, pub discovering: bool,
     /// scrolled how far, how far it can go (set as it's drawn), the row opened as last drawn and
     /// where that row is in the page (from its top). The page stopped at 600 px with no way to
     /// the rows under that (#430)
@@ -477,7 +483,9 @@ impl State {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Hit { Tab(usize), Switch, Rescan, Row(String), Expand(String), Eye, Connect(String), Forget(String), Disconnect, Wired(String, bool), BtRow(String), BtSwitch, Discover, TurnOn, Hot(bool), HotNew, HotGet }
+pub enum Hit { Tab(usize), Switch, Rescan, Row(String), Expand(String), Eye, Connect(String), Forget(String), Disconnect, Wired(String, bool), BtRow(String), BtSwitch, Discover, TurnOn, Hot(bool), HotNew, HotGet,
+    /// the form of a network that logs you in (wifilogin.rs), and the saved login to be another
+    Login(crate::wifilogin::Press), Relogin(String) }
 
 /// connecting (on a thread): nmcli's code and what it said
 /// The password goes to nmcli on its input (`--ask`: its own prompt, answered here), never on
@@ -510,8 +518,19 @@ pub fn connect(ssid: &str, pw: &str) -> (i32, String) {
     }
 }
 
+/// a file picked in the desktop's own dialog (zenity, else kdialog), by these patterns. None: none
+/// was, or there's no such dialog here (said then)
+pub fn file_dialog(title: &str, patterns: &str) -> Option<String> {
+    let o = Command::new("sh").args(["-c", "if command -v zenity >/dev/null; then zenity --file-selection --title=\"$1\" --file-filter=\"$2\" --file-filter='* | *'; elif command -v kdialog >/dev/null; then kdialog --title \"$1\" --getopenfilename \"$HOME\" \"$2\"; else notify-send -a Monolith \"$3\" \"$4\"; fi",
+        "sh", title, patterns, crate::i18n::tr("No file chooser"), crate::i18n::tr("Install zenity or kdialog to pick a file.")]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    o.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|p| !p.is_empty())
+}
+
 /// what went wrong, as the shell says it; whether to ask for the password again
 pub fn trouble(said: &str, secure: bool, had_pw: bool, was_saved: bool) -> (String, bool) {
+    // (a login's, in our words already: wifilogin.rs)
+    if let Some(t) = said.strip_prefix('\u{1}') { return (t.to_string(), true); }
+    if let Some(t) = said.strip_prefix('\u{2}') { return (t.to_string(), false); }
     let l = said.to_lowercase();
     let secrets = ["secrets were required", "no secrets", "psk", "password", "key-mgmt", "wireless-security"].iter().any(|k| l.contains(k));
     let timeout = l.contains("timeout");
@@ -548,7 +567,7 @@ fn bubble(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, size: f32, ic: &s
     glyph_f(p, pm, ic, x + size / 2.0, y + size / 2.0, (size * 0.56).round(), if on { p.colors.m("on_primary", (0, 0, 0), 1.0) } else { p.colors.text }, s, on);
 }
 
-fn cut(p: &mut Painter, t: &str, px: f32, k: u8, room: f32) -> String {
+pub(crate) fn cut(p: &mut Painter, t: &str, px: f32, k: u8, room: f32) -> String {
     let mut x = t.to_string();
     if p.width_k(&x, px, k) <= room { return x; }
     while p.width_k(&format!("{x}…"), px, k) > room && x.chars().count() > 1 { x.pop(); }
@@ -775,7 +794,8 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                             let busy = st.busy.as_deref() == Some(n.ssid.as_str());
                             let asking = st.asking && !n.active;
                             let trouble = st.error.as_ref().filter(|(e, _)| e == &n.ssid).map(|(_, m)| m.clone());
-                            let extra = if opened { (if asking { 44.0 + 8.0 + 15.0 } else { 40.0 }) + 14.0 } else { 0.0 };
+                            let login = st.asking && crate::wifilogin::asks(&n.security);
+                            let extra = if opened { (if login { crate::wifilogin::height(&st.login, pw - 28.0) } else if asking { 44.0 + 8.0 + 15.0 } else { 40.0 }) + 14.0 } else { 0.0 };
                             let rh = 56.0 + extra;
                             if opened { st.open_span.set((y - top, y - top + rh)); }
                             if paint {
@@ -783,7 +803,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                 bubble(p, pm, x0 + 10.0, y + 10.0, 36.0, bars(n.strength), n.active, s);
                                 let bad = trouble.is_some() && !opened && !busy;
                                 let sub_t = if busy { "Connecting…".to_string() } else if let (true, Some(t)) = (bad, &trouble) { t.clone() } else if n.active { [crate::i18n::tr("Connected").to_string(), band_words(n)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ") } else {
-                                    [crate::i18n::tr(if n.saved { "Saved" } else if n.secure { "Needs a password" } else { "Open, no password" }).to_string(), crate::i18n::tr(word(n.strength)).to_string(), band_words(n)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ") };
+                                    [crate::i18n::tr(if n.saved { "Saved" } else if crate::wifilogin::asks(&n.security) { "Needs a username and password" } else if n.secure { "Needs a password" } else { "Open, no password" }).to_string(), crate::i18n::tr(word(n.strength)).to_string(), band_words(n)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ") };
                                 let room = (pw - 58.0 - 8.0 - 12.0 - 60.0) * s;
                                 let t = cut(p, &n.ssid, 13.0 * s, 5, room);
                                 p.text_k(pm, &t, (x0 + 58.0) * s, (y + 19.0) * s, 13.0 * s, text, 5);
@@ -805,7 +825,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                 // opened: the password asked for, or its details and what to do
                                 if opened {
                                     let (px, py, pw2) = (x0 + 14.0, y + 58.0, pw - 28.0);
-                                    if asking {
+                                    if login {
+                                        crate::wifilogin::draw(p, pm, px, py, pw2, s, &st.login, &st.pw, st.reveal, busy, trouble.as_deref(), hover, hits);
+                                    } else if asking {
                                         let label = if busy { "Connecting…" } else { "Connect" };
                                         let lw = p.width_k(label, 13.0 * s, 5) / s;
                                         let bw = (lw + 32.0).max(96.0);
@@ -834,12 +856,12 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                     } else {
                                         let info = [if n.security.is_empty() { crate::i18n::tr("No password").to_string() } else { n.security.clone() }, crate::i18n::trf("{}% signal", &[&n.strength]), if n.active { d.ip(if n.dev.is_empty() { &dev.name } else { &n.dev }) } else { String::new() }]
                                             .into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ");
-                                        p.text_k(pm, &info, (px + 4.0) * s, (py + 20.0) * s, 13.0 * s, sub, 0);
                                         let mut bx = px + pw2;
                                         let mut buttons: Vec<(&str, &str, bool, Hit)> = Vec::new();
                                         if !n.active { buttons.push(("Connect", "", true, Hit::Connect(n.ssid.clone()))); }
                                         // (OpenBSD: joining and leaving are root's (ifconfig); shown, not changed)
                                         if n.active && !cfg!(any(target_os = "openbsd", target_os = "freebsd")) { buttons.push(("Disconnect", "link_off", false, Hit::Disconnect)); }
+                                        if n.saved && crate::wifilogin::asks(&n.security) { buttons.push(("Change login", "person", false, Hit::Relogin(n.ssid.clone()))); }
                                         if n.saved { buttons.push(("Forget", "delete", false, Hit::Forget(if n.uuid.is_empty() { n.ssid.clone() } else { n.uuid.clone() }))); }
                                         for (label, ic, primary, hit) in buttons {
                                             let lw = p.width_k(label, 13.0 * s, 5) / s;
@@ -853,6 +875,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                             hits.push((bx, py, bw, 40.0, hit));
                                             bx -= 8.0;
                                         }
+                                        // (as much of it as the buttons leave room for)
+                                        let info = cut(p, &info, 13.0 * s, 0, (bx - px - 8.0).max(0.0) * s);
+                                        p.text_k(pm, &info, (px + 4.0) * s, (py + 20.0) * s, 13.0 * s, sub, 0);
                                     }
                                 }
                             }
@@ -994,6 +1019,22 @@ pflog0: flags=141<UP,RUNNING,PROMISC> mtu 33136\n\tgroups: pflog\n";
 mod key_tests {
     use super::*;
     /// where the keys go, on the page as it's really drawn
+    #[test]
+    fn a_login_form_stays_in_its_row() {
+        let net = |s: &str, sec: &str| Net { ssid: s.into(), security: sec.into(), secure: true, strength: 80, ..Default::default() };
+        let d = Data { read: true, listed: true, wifi_on: true, devices: vec![Dev { name: "w".into(), kind: "wifi".into(), state: "disconnected".into(), conn: String::new() }], nets: vec![net("Campus", "WPA2 802.1X"), net("Home", "WPA2")], ..Default::default() };
+        for more in [false, true] {
+            let mut st = State { open: Some("Campus".into()), asking: true, pw: "x".into(), login: crate::wifilogin::Login::new("Campus"), ..Default::default() };
+            st.login.user = "me".into();
+            st.login.more = more;
+            let l = spots(&d, &st);
+            let at = |h: &Hit| l.iter().find(|t| &t.4 == h).map(|t| (t.1, t.1 + t.3));
+            let (go, next) = (at(&Hit::Connect("Campus".into())).unwrap(), at(&Hit::Row("Home".into())).unwrap());
+            assert!(go.1 + 6.0 < next.0, "{more}: {go:?} {next:?}");
+            assert_eq!(at(&Hit::Login(crate::wifilogin::Press::Way(0))).is_some(), more);
+            assert!(at(&Hit::Eye).is_some());
+        }
+    }
     fn spots(d: &Data, st: &State) -> Vec<Spot> {
         let (mut p, mut pm, mut out) = (Painter::new(), tiny_skia::Pixmap::new(480, 900).unwrap(), Vec::new());
         draw(&mut p, &mut pm.as_mut(), 0.0, 1.0, 440.0, d, st, None, &mut out, true, st.tab as f32);

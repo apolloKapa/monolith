@@ -36,6 +36,8 @@ pub struct Job {
     pub undo: Mutex<Option<Undo>>,
     /// files changed in place
     pub replaced: Mutex<Vec<Changed>>,
+    /// what it says once it's done, in place of its title
+    pub said: Mutex<Option<String>>,
     /// when it started, and how long it was held paused since (for the time left)
     pub started: std::time::Instant,
     pub held_ms: AtomicU64,
@@ -193,13 +195,19 @@ impl Binned {
 #[derive(Clone, Debug)]
 pub struct Changed {
     pub now: PathBuf,
+    /// where the old one was: another ending, when its kind changed
+    pub was: PathBuf,
     made: Option<Print>,
     pub old: Binned,
 }
 
 impl Changed {
     pub fn of(now: PathBuf, old: (PathBuf, PathBuf, PathBuf)) -> Changed {
-        Changed { made: Print::of(&now), now, old: Binned::of(old) }
+        Changed::moved(now.clone(), now, old)
+    }
+
+    pub fn moved(now: PathBuf, was: PathBuf, old: (PathBuf, PathBuf, PathBuf)) -> Changed {
+        Changed { made: Print::of(&now), now, was, old: Binned::of(old) }
     }
 }
 
@@ -425,6 +433,7 @@ pub fn spawn(title: impl Into<String>, ctx: &egui::Context, work: impl FnOnce(&J
         gone: Mutex::new(Vec::new()),
         undo: Mutex::new(None),
         replaced: Mutex::new(Vec::new()),
+        said: Mutex::new(None),
         started: std::time::Instant::now(),
         held_ms: AtomicU64::new(0),
         route: Mutex::new(None),
@@ -2062,7 +2071,7 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
             let mut made = Vec::new();
             let mut beside = Vec::new();
             let r = (|| {
-                for Changed { now, made: print, old } in &items {
+                for Changed { now, was, made: print, old } in &items {
                     job.check_stop()?;
                     let name = now.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     // (another file may have that name in the trash by now (#835))
@@ -2074,7 +2083,7 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
                     // one put beside it; it went to the trash (#834). Gone: the earlier one just
                     // comes back)
                     if here.is_none() || here != *print {
-                        let at = restore_one(&old.file, &old.info, now)?;
+                        let at = restore_one(&old.file, &old.info, was)?;
                         if here.is_some() {
                             beside.push((name, at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
                         }
@@ -2084,7 +2093,10 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
                     // (the changed one to the trash, the old one back in its place; the old one
                     // can't be put back: the changed one comes back out, never neither (#228))
                     let (t2, r2, origin) = trash_one(now)?;
-                    if let Err(e) = std::fs::rename(&old.file, now) {
+                    // (of another kind, and something has its old name by now: that isn't written over)
+                    let taken = was != now && std::fs::symlink_metadata(was).is_ok();
+                    let put = if taken { Err(std::io::ErrorKind::AlreadyExists.into()) } else { std::fs::rename(&old.file, was) };
+                    if let Err(e) = put {
                         let why = say(e, words!("Couldn't put “{}” back: {}"), now);
                         return Err(match std::fs::rename(&t2, now) {
                             Ok(()) => {
@@ -2095,8 +2107,8 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
                         });
                     }
                     let _ = std::fs::remove_file(&old.info);
-                    back.push(Changed::of(now.clone(), (t2, r2, origin)));
-                    made.push(now.clone());
+                    back.push(Changed::moved(was.clone(), now.clone(), (t2, r2, origin)));
+                    made.push(was.clone());
                 }
                 match beside.first() {
                     None => Ok(()),
@@ -2521,7 +2533,7 @@ mod tests {
         let fifo = std::ffi::CString::new(d.join("src/pipes/p").to_string_lossy().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
         let mut skipped = 0;
-        let job = Job { id: 0, title: String::new(), done: AtomicU64::new(0), total: AtomicU64::new(0), cancel: AtomicBool::new(false), paused: AtomicBool::new(false), finished: AtomicBool::new(false), note: Mutex::new(String::new()), error: Mutex::new(None), made: Mutex::new(Vec::new()), joined: Mutex::new(Vec::new()), gone: Mutex::new(Vec::new()), undo: Mutex::new(None), replaced: Mutex::new(Vec::new()), started: std::time::Instant::now(), held_ms: AtomicU64::new(0), route: Mutex::new(None), left: Mutex::new(Vec::new()), what: Mutex::new(None), unit: AtomicU8::new(0), items: AtomicU64::new(0), items_done: AtomicU64::new(0), pace: Mutex::new(crate::pace::Pace::default()), limit: AtomicU64::new(0) };
+        let job = Job { id: 0, title: String::new(), done: AtomicU64::new(0), total: AtomicU64::new(0), cancel: AtomicBool::new(false), paused: AtomicBool::new(false), finished: AtomicBool::new(false), note: Mutex::new(String::new()), error: Mutex::new(None), made: Mutex::new(Vec::new()), joined: Mutex::new(Vec::new()), gone: Mutex::new(Vec::new()), undo: Mutex::new(None), replaced: Mutex::new(Vec::new()), said: Mutex::new(None), started: std::time::Instant::now(), held_ms: AtomicU64::new(0), route: Mutex::new(None), left: Mutex::new(Vec::new()), what: Mutex::new(None), unit: AtomicU8::new(0), items: AtomicU64::new(0), items_done: AtomicU64::new(0), pace: Mutex::new(crate::pace::Pace::default()), limit: AtomicU64::new(0) };
         copy_counting(&d.join("src/pipes"), &d.join("dst/pipes"), &job, &mut skipped, None).unwrap();
         assert_eq!(skipped, 1, "the pipe is counted, not quietly dropped");
         let _ = std::fs::remove_dir_all(&d);
