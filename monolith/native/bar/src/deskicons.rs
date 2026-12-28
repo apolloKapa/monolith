@@ -162,14 +162,25 @@ pub fn scan(dir: &Path, o: &Opts) -> (Vec<Item>, bool) {
 /// Each item its cell: the one kept for it when that's on the grid and free, else the first
 /// free one, down each column from the left (Windows' order). More items than cells: the ones
 /// with no cell are given back (shown as one "N more" icon: they were stacked in the last cell,
-/// one hiding the next (#294)). `blocked`: cells a widget covers, where an icon goes only if you
-/// put it there yourself (or there's no room left anywhere else)
-pub fn place(items: &mut [Item], saved: &HashMap<String, (u32, u32)>, cols: u32, rows: u32, blocked: &HashSet<(u32, u32)>) -> Vec<usize> {
+/// one hiding the next (#294)). `blocked`: cells a widget or the carpet covers, where a new icon
+/// goes only when there's no room left anywhere else. `shut`: the widgets' cells alone: an icon
+/// kept there moves to the nearest free cell beside it (under a widget it took no clicks, so it
+/// could never be moved out again)
+pub fn place(items: &mut [Item], saved: &HashMap<String, (u32, u32)>, cols: u32, rows: u32, blocked: &HashSet<(u32, u32)>, shut: &HashSet<(u32, u32)>) -> Vec<usize> {
     let (cols, rows) = (cols.max(1), rows.max(1));
     let mut taken: HashSet<(u32, u32)> = HashSet::new();
-    let mut loose = Vec::new();
+    let (mut loose, mut moved) = (Vec::new(), Vec::new());
     for (i, it) in items.iter_mut().enumerate() {
-        match saved.get(&it.key) { Some(&c) if c.0 < cols && c.1 < rows && taken.insert(c) => it.cell = c, _ => loose.push(i) }
+        match saved.get(&it.key) {
+            // (its place is under a widget now: it can't be clicked there. It moves beside it)
+            Some(&c) if c.0 < cols && c.1 < rows && shut.contains(&c) => moved.push((i, c)),
+            Some(&c) if c.0 < cols && c.1 < rows && taken.insert(c) => it.cell = c,
+            _ => loose.push(i),
+        }
+    }
+    for (i, was) in moved {
+        let both: HashSet<(u32, u32)> = taken.union(blocked).copied().collect();
+        match free_near(&both, was, cols, rows) { Some(c) => { taken.insert(c); items[i].cell = c; } None => loose.push(i) }
     }
     let mut over = Vec::new();
     for i in loose {
@@ -548,10 +559,10 @@ mod tests {
     #[test]
     fn icons_go_down_the_left_and_stay_where_put() {
         let mut items: Vec<Item> = ["a", "b", "c", "d", "e"].iter().map(|k| item(k, Kind::File)).collect();
-        place(&mut items, &HashMap::new(), 3, 2, &HashSet::new());
+        place(&mut items, &HashMap::new(), 3, 2, &HashSet::new(), &HashSet::new());
         assert_eq!(items.iter().map(|i| i.cell).collect::<Vec<_>>(), vec![(0, 0), (0, 1), (1, 0), (1, 1), (2, 0)]);
         let saved: HashMap<String, (u32, u32)> = [("c".to_string(), (0, 0)), ("d".to_string(), (9, 9)), ("e".to_string(), (0, 0))].into();
-        place(&mut items, &saved, 3, 2, &HashSet::new());
+        place(&mut items, &saved, 3, 2, &HashSet::new(), &HashSet::new());
         let at = |k: &str| items.iter().find(|i| i.key == k).unwrap().cell;
         assert_eq!(at("c"), (0, 0));
         assert_eq!((at("a"), at("b"), at("d"), at("e")), ((0, 1), (1, 0), (1, 1), (2, 0)));
@@ -559,7 +570,7 @@ mod tests {
         let cells: HashSet<(u32, u32)> = items.iter().map(|i| i.cell).collect();
         assert_eq!(cells.len(), 5);
         // (more icons than cells: none off the grid)
-        let over = place(&mut items, &HashMap::new(), 2, 2, &HashSet::new());
+        let over = place(&mut items, &HashMap::new(), 2, 2, &HashSet::new(), &HashSet::new());
         assert!(items.iter().all(|i| i.cell.0 < 2 && i.cell.1 < 2));
         // (the one with no cell is given back, for the "N more" icon (#294))
         assert_eq!(over.len(), 1);
@@ -570,12 +581,29 @@ mod tests {
     fn icons_go_round_a_widget() {
         let mut items = vec![item("a", Kind::File), item("b", Kind::File), item("c", Kind::File)];
         let blocked: HashSet<(u32, u32)> = [(0, 0), (0, 1)].into_iter().collect();
-        place(&mut items, &HashMap::new(), 2, 3, &blocked);
+        place(&mut items, &HashMap::new(), 2, 3, &blocked, &HashSet::new());
         assert_eq!(items.iter().map(|i| i.cell).collect::<Vec<_>>(), vec![(0, 2), (1, 0), (1, 1)]);
-        // (put there by you: it stays)
+        // (kept under the carpet: it stays)
         let saved: HashMap<String, (u32, u32)> = [("a".to_string(), (0, 0))].into_iter().collect();
-        place(&mut items, &saved, 2, 3, &blocked);
+        place(&mut items, &saved, 2, 3, &blocked, &HashSet::new());
         assert_eq!(items[0].cell, (0, 0));
+    }
+
+    /// an icon whose place a widget covers now moves to the free cell nearest it, and the others stay
+    #[test]
+    fn an_icon_under_a_widget_moves_out() {
+        let mut items = vec![item("a", Kind::File), item("b", Kind::File), item("c", Kind::File)];
+        let saved: HashMap<String, (u32, u32)> = [("a".to_string(), (1, 1)), ("b".to_string(), (1, 2)), ("c".to_string(), (0, 0))].into_iter().collect();
+        let shut: HashSet<(u32, u32)> = [(1, 0), (1, 1)].into_iter().collect();
+        place(&mut items, &saved, 3, 3, &shut, &shut);
+        assert_eq!(items[1].cell, (1, 2));
+        assert_eq!(items[2].cell, (0, 0));
+        assert_eq!(items[0].cell, (0, 1));
+        // (no room beside it at all: it stays on the desktop all the same)
+        let all: HashSet<(u32, u32)> = (0..3).flat_map(|c| (0..3).map(move |r| (c, r))).collect();
+        place(&mut items, &saved, 3, 3, &all, &all);
+        let cells: HashSet<(u32, u32)> = items.iter().map(|i| i.cell).collect();
+        assert_eq!(cells.len(), 3);
     }
 
     #[test]

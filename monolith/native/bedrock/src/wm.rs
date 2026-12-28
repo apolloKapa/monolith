@@ -106,6 +106,61 @@ pub struct Anim {
     ease: Ease,
 }
 
+/// The workspaces of a screen as they slide by, one column of them: each its own row, a screen
+/// high, and the view going from one row to another. Every window is placed by it, so a switch in
+/// the middle of another just sends the view on to its row. (Each went one screen on from where it
+/// was just then: one passed by quickly stopped half way over the next workspace, and was gone at
+/// once a moment later)
+#[derive(Debug, Clone)]
+pub struct Column {
+    /// each workspace on its way and its row
+    rows: Vec<(usize, i32)>,
+    from: f64,
+    to: i32,
+    start: Instant,
+    v0: f64,
+    ms: f64,
+    ease: Ease,
+}
+
+impl Column {
+    fn new(ws: usize) -> Column {
+        Column { rows: vec![(ws, 0)], from: 0.0, to: 0, start: Instant::now(), v0: 0.0, ms: 0.0, ease: Ease::default() }
+    }
+    fn row(&self, ws: usize) -> Option<i32> {
+        self.rows.iter().find(|r| r.0 == ws).map(|r| r.1)
+    }
+    fn over(&self, t: f64) -> bool {
+        self.ms <= 0.0 || t >= self.ease.settle_s(self.ms)
+    }
+    /// where the view is after `t` seconds (in rows), and how fast it goes (rows a second)
+    fn view(&self, t: f64) -> (f64, f64) {
+        if self.over(t) {
+            return (self.to as f64, 0.0);
+        }
+        let (x, v) = motion(t, self.ms, self.v0, self.ease);
+        let way = self.to as f64 - self.from;
+        (self.from + way * x, way * v)
+    }
+    /// The view sent on to a workspace, `t` seconds into the last switch: to its row if it's still
+    /// going by, else to a new one past all the others (`down`: a later workspace)
+    fn go(&mut self, ws: usize, down: bool, t: f64, ms: f64, ease: Ease) {
+        let (at, v) = self.view(t);
+        let row = self.row(ws).unwrap_or_else(|| {
+            let all = self.rows.iter().map(|r| r.1);
+            let r = if down { all.max().unwrap_or(0) + 1 } else { all.min().unwrap_or(0) - 1 };
+            self.rows.push((ws, r));
+            r
+        });
+        let way = row as f64 - at;
+        // (its speed kept, not faster than the spring's own pace: it'd overshoot. Back the way it
+        // came, it sets off from rest)
+        let most = 0.9 * 10.0 / (ms / 1000.0).max(0.001);
+        let v0 = if way.abs() > 0.001 { (v / way).clamp(0.0, most) } else { 0.0 };
+        *self = Column { rows: std::mem::take(&mut self.rows), from: at, to: row, start: Instant::now(), v0, ms, ease };
+    }
+}
+
 /// how an animation moves, as Settings → Animations set it: a spring (its damping ratio: 1
 /// settles without going past, less bounces) or a timed curve (niri's). Only the time reached
 /// Bedrock: Bounce and Curve changed on screen and nothing here (#297, #298)
@@ -2869,6 +2924,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 self.wm.ipc_dirty = true;
                 for o in self.outputs() { self.backend_data.reset_buffers(&o); }
             }
+            // (how long after a refresh the next picture is drawn, in thousandths of the time
+            // between two: 0 at once (as it is), 600 as it was before; for comparing on real screens)
+            "repaint-delay" => {
+                let n: u32 = arg.trim().parse().map_err(|_| "repaint-delay: a number from 0 to 900 (thousandths of the time between two refreshes)".to_string())?;
+                crate::redraw::DELAY.store(n.min(900), std::sync::atomic::Ordering::Relaxed);
+                tracing::info!("repaint-delay {}: the next picture is drawn {}", n.min(900), if n == 0 { "as soon as a refresh has come".to_string() } else { format!("{:.0} % of the way to the next refresh", n.min(900) as f64 / 10.0) });
+            }
             "debug-frames" => {
                 let t = &crate::redraw::FRAME_TRACE;
                 let on = !t.load(std::sync::atomic::Ordering::Relaxed);
@@ -3224,6 +3286,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let from_ws = self.wm.screens[s].active;
         let carried = self.carry_held(s, from_ws, to);
         // (the windows shown now, to slide away)
+        // (and the glides they're on: the layout below ends those of windows not shown any more)
+        let going: HashMap<u64, Anim> = self.wm.screens[s].wss[from_ws].wins.iter().filter_map(|x| Some((x.id, *self.wm.anims.get(&x.id)?))).collect();
+        let shown: HashMap<u64, Point<f64, Logical>> = going.iter().map(|(id, a)| (*id, self.wm.shown_at(*id, a.to))).collect();
         let leaving: Vec<(u64, WindowElement, Point<i32, Logical>)> = if from_ws != to && self.wm.ws_ms > 0 {
             self.wm.screens[s].wss[from_ws]
                 .wins
@@ -3302,21 +3367,34 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         } else if from_ws != to && self.wm.ws_ms > 0 {
             let name = self.wm.screens[s].name.clone();
             let h = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| self.space.output_geometry(&o)).map_or(1080, |g| g.size.h);
-            let d = if to > from_ws { 1 } else { -1 };
-            let start = Instant::now();
+            let (ms, ease) = (self.wm.ws_ms as f64, self.wm.ws_ease);
+            // (one that's over: a new column, from the workspace shown)
+            let mut col = self.wm.screens[s].column.take().filter(|c| c.row(from_ws) == Some(c.to) && !c.over(c.start.elapsed().as_secs_f64())).unwrap_or_else(|| Column::new(from_ws));
+            let was = col.to;
+            col.go(to, to > from_ws, col.start.elapsed().as_secs_f64(), ms, ease);
+            let (start, v0, view) = (col.start, col.v0, col.from);
             for id in arriving(self) {
                 let Some(w) = self.wm.windows.get(&id).cloned() else { continue };
                 // (a fullscreen one slides in too: drawn as any window till it's in place)
                 let Some(at) = self.space.element_location(&w) else { continue };
-                let from = at + Point::from((0, d * h));
-                self.wm.anims.insert(id, Anim { from: from.to_f64(), to: at, start, v0: 0.0, ms: self.wm.ws_ms as f64, ease: self.wm.ws_ease });
-                self.space.map_element(w, from, false);
+                let from = at.to_f64() + Point::from((0.0, (col.to as f64 - view) * h as f64));
+                self.wm.anims.insert(id, Anim { from, to: at, start, v0, ms, ease });
+                self.space.map_element(w, from.to_i32_round(), false);
             }
-            for (id, w, at) in leaving {
+            // (those of the workspace just left, and of any before it still going by)
+            let before: Vec<u64> = self.wm.leaving.iter().copied().filter(|x| !self.wm.sending.contains(x) && !leaving.iter().any(|l| l.0 == *x)).collect();
+            let before: Vec<_> = before.into_iter().filter_map(|id| { let w = self.wm.windows.get(&id)?.clone(); let at = self.space.element_location(&w)?; Some((id, w, at)) }).collect();
+            for (id, w, at) in leaving.into_iter().chain(before) {
+                let Some(row) = self.wm.find(id).filter(|f| f.0 == s).and_then(|f| col.row(f.1)) else { continue };
+                // (its own place on its workspace: where it was going, less how far that row was
+                // from the view's; one that rests is in it)
+                let home = going.get(&id).or_else(|| self.wm.anims.get(&id)).map_or(at, |a| a.to - Point::from((0, (row - was) * h)));
+                let from = shown.get(&id).copied().unwrap_or_else(|| self.wm.shown_at(id, at));
                 self.wm.leaving.insert(id);
-                self.wm.anims.insert(id, Anim { from: at.to_f64(), to: at - Point::from((0, d * h)), start, v0: 0.0, ms: self.wm.ws_ms as f64, ease: self.wm.ws_ease });
+                self.wm.anims.insert(id, Anim { from, to: home + Point::from((0, (row - col.to) * h)), start, v0, ms, ease });
                 self.space.map_element(w, at, false);
             }
+            self.wm.screens[s].column = Some(col);
         }
         self.wm_focus(f);
         if f.is_none() {
@@ -5371,6 +5449,34 @@ mod motion_tests {
         assert!(same_app(w(None, "osu!.exe"), w(Some(7), "osu!.exe")));
         // (neither says anything: not taken for the same)
         assert!(!same_app(w(None, ""), w(None, "")));
+    }
+
+    #[test]
+    fn workspaces_slide_by_as_one_column() {
+        let e = Ease::Spring(1.0);
+        // from the third to the second, and on to the first before that's over
+        let mut c = Column::new(2);
+        c.go(1, false, 0.0, 400.0, e);
+        assert_eq!((c.to, c.from), (-1, 0.0));
+        let (at, v) = c.view(0.05);
+        assert!(at < 0.0 && at > -1.0 && v < 0.0);
+        c.go(0, false, 0.05, 400.0, e);
+        assert_eq!(c.to, -2);
+        // (no jump, and as fast as it was)
+        assert!((c.view(0.0).0 - at).abs() < 1e-9 && (c.view(0.0).1 - v).abs() < 1e-6, "{:?} {at} {v}", c.view(0.0));
+        // the one passed by ends a whole screen away, never half over the first
+        assert_eq!(c.row(1).unwrap() - c.to, 1);
+        assert_eq!(c.view(9.0), (-2.0, 0.0));
+        // back again in the middle: its own row, not a second one
+        c.go(1, true, 0.05, 400.0, e);
+        assert_eq!((c.to, c.rows.len()), (-1, 3));
+        // one never shown so far, up from there: past the others, over none of them
+        c.go(5, true, 0.05, 400.0, e);
+        assert_eq!(c.to, 1);
+        let mut rows: Vec<i32> = c.rows.iter().map(|r| r.1).collect();
+        rows.sort();
+        rows.dedup();
+        assert_eq!(rows.len(), c.rows.len());
     }
 
     #[test]

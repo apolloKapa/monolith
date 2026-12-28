@@ -3238,3 +3238,68 @@ fn arrows_and_chosen_apps() {
     let list = std::fs::read_to_string(home.join(".config/mimeapps.list")).unwrap();
     assert!(list.contains("wordprocessingml.document=fake-open.desktop") && list.contains("application/octet-stream=fake-open.desktop"), "{list}");
 }
+
+/// Compress: a video, then songs and pictures together, by the menu and the window it opens
+#[test]
+#[ignore]
+fn compress() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let mut b = Bench::new(1040.0, 680.0, &out);
+    b.wait(200);
+    b.settled();
+    let open = |b: &mut Bench, dir: &str| {
+        let p = home.join(dir);
+        b.app(|a| { let id = a.active(); let ctx = egui::Context::default(); a.perform(Action::Go(id, Place::Dir(p)), &ctx); });
+        b.wait(300);
+        b.settled();
+    };
+    let done = |b: &mut Bench| {
+        b.until("it was done", |a| a.sh.jobs.is_empty() && a.sh.toast.is_some());
+        b.h.step();
+        b.app(|a| a.sh.toast.as_ref().map(|t| (t.text.clone(), t.error)).unwrap())
+    };
+    open(&mut b, "Videos");
+    let p = b.at("holiday.mp4");
+    b.right_click(p);
+    b.wait(300);
+    b.shot("c1-menu");
+    b.h.get_by_label("Compress this video…").click();
+    b.wait(700);
+    b.shot("c2-window");
+    b.h.get_by_label("Fit a size").click();
+    b.wait(500);
+    b.shot("c3-size");
+    b.h.get_by_label("25").click();
+    b.wait(200);
+    assert!(b.app(|a| matches!(&a.dialog, Some(Dialog::Compress { mb, .. }) if mb == "25")));
+    b.h.get_by_label("Small").click();
+    b.wait(400);
+    b.h.get_by_label("Compress").click();
+    let (said, wrong) = done(&mut b);
+    assert!(!wrong && said.contains("smaller"), "{said}");
+    b.shot("c4-done");
+    assert!(home.join("Videos/holiday (small).mp4").is_file());
+    assert_eq!(b.app(|a| (a.sh.settings.smaller.level, a.sh.settings.smaller.mb)), (2, 25.0));
+    open(&mut b, "Music");
+    b.key(Modifiers::COMMAND, Key::A);
+    b.wait(200);
+    let p = b.at("demo.mp3");
+    b.right_click(p);
+    b.wait(300);
+    b.h.get_by_label("Compress these files…").click();
+    b.wait(700);
+    b.h.get_by_label("Balanced").click();
+    b.h.get_by_label("Replace the originals (they go to the trash)").click();
+    b.wait(400);
+    b.shot("c5-songs");
+    b.h.get_by_label("Compress").click();
+    let (said, wrong) = done(&mut b);
+    assert!(!wrong && said.contains("Left as they were: 1"), "{said}");
+    b.shot("c6-songs-done");
+    b.app(|a| a.sh.toast = None);
+    assert!(home.join("Music/field recording.mp3").is_file() && !home.join("Music/field recording.flac").exists());
+    b.key(Modifiers::COMMAND, Key::Z);
+    done(&mut b);
+    b.shot("c7-undone");
+    assert!(!home.join("Music/field recording.mp3").exists() && home.join("Music/field recording.flac").is_file());
+}

@@ -501,7 +501,10 @@ impl Wall {
         let b = room.small;
         let (sw, sh) = ((b[2] * s).round() as u32, (b[3] * s).round() as u32);
         let path = crate::wink::wall_of(name);
-        let want = format!("{path:?} {sw}x{sh} {}", e.lock);
+        // (a design of the lock screen: its own backdrop. Its round window is cut anew once it's let go of, not at every step)
+        let design = e.design.map(|d| { let mut t = crate::lockdesign::Tones::of(p); t.win = e.places[0]; (d, t) });
+        let want = format!("{path:?} {sw}x{sh} {} {:?}", e.lock, design.map(|(d, t)| (d, t.win)));
+        let want = match &self.paper { Some(x) if e.drag.is_some() && design.is_some() => x.0.clone(), _ => want };
         if self.paper.as_ref().is_none_or(|x| x.0 != want) {
             let slot: Paper = Arc::new(Mutex::new(None));
             self.paper = Some((want.clone(), slot.clone()));
@@ -510,7 +513,8 @@ impl Wall {
             let lock = e.lock;
             std::thread::spawn(move || {
                 let t = Instant::now();
-                let px = if lock { crate::lock::backdrop(path.as_ref(), sw, sh, (f.blue(), f.green(), f.red())) }
+                let px = if let Some((d, t)) = design { crate::lockdesign::backdrop(d, path.as_ref(), sw, sh, t) }
+                    else if lock { crate::lock::backdrop(path.as_ref(), sw, sh, (f.blue(), f.green(), f.red())) }
                     else { path.and_then(|x| crate::wall::render_big(&x, sw, sh)).and_then(|v| Pixmap::from_vec(v, tiny_skia::IntSize::from_wh(sw, sh)?)) };
                 if crate::widedit::told() { eprintln!("wall paper read in {:.0} ms", t.elapsed().as_secs_f32() * 1000.0); }
                 // (in its frame)
@@ -600,6 +604,8 @@ impl Wall {
                     let twisting = matches!(e.drag, Some(Drag::Twist { .. }));
                     for (j, (at, icon, hit)) in [(knob, "rotate_right", Hit::Twist(*i)), (bin, "delete", Hit::Remove(*i))].into_iter().enumerate() {
                         if twisting && j == 1 { continue; }
+                        // (a part of the lock screen's design isn't turned, and what holds the password stays)
+                        if e.group(*i).is_some_and(|g| j == 0 || g.stays) { continue; }
                         let on = e.hover == Some(hit) || twisting && j == 0;
                         let (fill, ink) = match (j, on) { (0, false) => (pal.accent, pal.on_accent), (0, true) => (pal.text, pal.frame), (_, false) => (pal.frame, pal.text), (_, true) => (pal.danger, pal.frame) };
                         if let Some(px) = self.pic(format!("knob {icon} {on}"), p, m, pal, s, 26.0, 26.0, |ui| { ui.rect(0.0, 0.0, 26.0, 26.0, 13.0, pal.hair); ui.rect(1.0, 1.0, 24.0, 24.0, 12.0, fill); ui.icon(icon, 13.0, 13.0, 15.0, ink, false); }) {
@@ -854,9 +860,17 @@ impl Wall {
                 let rest = slot_of(i, e.hand as f32);
                 let rl = main.map_or(0.0, |ms| if (slot - ms).abs() < 0.01 { 0.0 } else { (slot - ms).signum() * 0.42 / (1.0 + (slot - ms).abs() * 0.35) });
                 let (x, y, a) = room.seat(rest + rl);
-                // (as wide as where it stood leaning too: raised at once under the pointer, it straightens
-                // by a fifth of its width, and mustn't slip from under it to the next)
-                if e.picked == Some(k.id) { zones.push(Zone { r: [x - cw * 0.74, y - ch * 0.84, cw * 1.48, ch * 1.9], turn: None, hit: Hit::Card(i) }); }
+                // (the raised card is as wide as it shows, no wider: it was 0.74 of a card to each side,
+                // a fifth of a card past its edge, and the pointer had to go that far onto the next
+                // card before that one rose (the owner: "i have to move it more outside"). The fifth
+                // was for a card raised by its far edge while it leant away: it straightens by that
+                // much and slipped from under the pointer to the next. That is kept only on the side
+                // the pointer was on when it rose, as far as that place, till the pointer has been on
+                // the card itself)
+                if e.picked == Some(k.id) {
+                    let (l, r) = picked_span(x, cw, e.ptr.0, &mut e.rose_at);
+                    zones.push(Zone { r: [l, y - ch * 0.84, r - l, ch * 1.9], turn: None, hit: Hit::Card(i) });
+                }
                 else { zones.push(Zone { r: [x - cw / 2.0, y - ch / 2.0, cw, ch * 1.6], turn: Some((x, y, a)), hit: Hit::Card(i) }); }
             }
         }
@@ -993,6 +1007,19 @@ fn lean_of(i: usize, slots: &[f32], up: &[f32]) -> f32 {
     (l * (1.0 - up[i])).clamp(-0.42, 0.42)
 }
 const CARD: u64 = 6;
+/// the raised card's sides for the pointer (cards()): what it shows (1.1 its size, and a hair), and
+/// on the side the pointer stood when it rose (`rose`) out to that place, 0.74 of a card at most.
+/// `rose` is forgotten once the pointer is on the card
+fn picked_span(x: f32, cw: f32, ptr: f32, rose: &mut Option<f32>) -> (f32, f32) {
+    let (shown, most) = (cw * 0.57, cw * 0.74);
+    let (mut l, mut r) = (x - shown, x + shown);
+    if ptr >= l && ptr <= r { *rose = None; }
+    if let Some(at) = *rose {
+        if at < l { l = (at - 4.0).max(x - most); }
+        if at > r { r = (at + 4.0).min(x + most); }
+    }
+    (l, r)
+}
 
 /// the look being dragged is that picture
 /// the widget on the small screen that shows its handle and bin: the one under the pointer, or being turned
@@ -1146,6 +1173,25 @@ mod tests {
     }
     /// one card up: the others lean away as they always did, it stands straight. One coming down as
     /// its neighbour goes up: no card steps aside by more than a little from one frame to the next
+    #[test]
+    fn the_raised_card_is_as_wide_as_it_shows() {
+        let (x, cw) = (1000.0, 200.0);
+        // (raised with the pointer on it: its own width, the next card starts at its edge)
+        let mut rose = Some(1040.0);
+        assert_eq!(picked_span(x, cw, 1040.0, &mut rose), (886.0, 1114.0));
+        assert_eq!(rose, None);
+        // (raised by its far edge, 0.69 of a card out: still it there, and no further than 4 px on)
+        let mut rose = Some(1138.0);
+        let (l, r) = picked_span(x, cw, 1138.0, &mut rose);
+        assert_eq!((l, r), (886.0, 1142.0));
+        assert!(rose.is_some());
+        // (the pointer comes onto the card: from then on only what shows)
+        assert_eq!(picked_span(x, cw, 1100.0, &mut rose), (886.0, 1114.0));
+        assert_eq!(picked_span(x, cw, 1138.0, &mut rose), (886.0, 1114.0));
+        // (never wider than it was before)
+        let mut rose = Some(700.0);
+        assert_eq!(picked_span(x, cw, 700.0, &mut rose).0, 852.0);
+    }
     #[test]
     fn cards_lean_without_a_jump() {
         let slots: Vec<f32> = (0..9).map(|i| i as f32 - 4.0).collect();

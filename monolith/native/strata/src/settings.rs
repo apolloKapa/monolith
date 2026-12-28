@@ -93,6 +93,8 @@ pub struct Settings {
     pub info: bool,
     /// 0 smaller files, 1 balanced, 2 best quality
     pub quality: u8,
+    /// Compress, as it was last asked for
+    pub smaller: crate::smaller::Want,
     /// converting what is inside a folder: the other files come along
     pub rest: bool,
     pub single_click: bool,
@@ -153,7 +155,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::Icons, zoom: 64.0, hidden: false, sort: SortBy::Name, descending: false, folders_first: true, previews: true, colours: Colours::Auto, round_follow: true, roundness: crate::theme::ROUND_OWN, sidebar: 190.0, sidebar_shown: true, info: false, quality: 1, rest: true, single_click: false, automount: false, automount_internal: false, automount_open: false, automount_pick: false, automount_only: BTreeMap::new(), deep_search: true, archives_as_folders: true, folder_sizes: true, side_tree: false, per_folder: false, restore_tabs: false, tools: TOOLS_SHOWN.iter().map(|s| s.to_string()).collect(), status_size: true, status_bytes: false, status_type: true, status_date: false, date_style: 0, icon_tint: 2, side_icons: crate::side_icons::Style::Set, close_button: false, autorun_photos: true, autorun_video: false, autorun_program: true, look_checker: false, look_keep_zoom: false, job_details: false, keys: BTreeMap::new(), saved_look: None }
+        Settings { view: View::Icons, zoom: 64.0, hidden: false, sort: SortBy::Name, descending: false, folders_first: true, previews: true, colours: Colours::Auto, round_follow: true, roundness: crate::theme::ROUND_OWN, sidebar: 190.0, sidebar_shown: true, info: false, quality: 1, smaller: Default::default(), rest: true, single_click: false, automount: false, automount_internal: false, automount_open: false, automount_pick: false, automount_only: BTreeMap::new(), deep_search: true, archives_as_folders: true, folder_sizes: true, side_tree: false, per_folder: false, restore_tabs: false, tools: TOOLS_SHOWN.iter().map(|s| s.to_string()).collect(), status_size: true, status_bytes: false, status_type: true, status_date: false, date_style: 0, icon_tint: 2, side_icons: crate::side_icons::Style::Set, close_button: false, autorun_photos: true, autorun_video: false, autorun_program: true, look_checker: false, look_keep_zoom: false, job_details: false, keys: BTreeMap::new(), saved_look: None }
     }
 }
 
@@ -222,6 +224,7 @@ impl Settings {
             sidebar_shown: b("sidebarShown", d.sidebar_shown),
             info: b("info", d.info),
             quality: j["quality"].as_u64().unwrap_or(1).min(2) as u8,
+            smaller: crate::smaller::Want::read(&j["smaller"]),
             rest: b("rest", d.rest),
             single_click: b("singleClick", d.single_click),
             automount: b("automount", d.automount),
@@ -313,6 +316,7 @@ impl Settings {
             "sidebarShown": self.sidebar_shown,
             "info": self.info,
             "quality": self.quality,
+            "smaller": self.smaller.json(),
             "rest": self.rest,
             "singleClick": self.single_click,
             "automount": self.automount,

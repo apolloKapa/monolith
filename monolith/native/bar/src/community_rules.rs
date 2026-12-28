@@ -13,21 +13,21 @@ use serde_json::{json, Map, Value};
 /// behave (not how they look), and what the shell keeps for itself
 const HOME: &[&str] = &[
     // (this PC and who uses it)
-    "about.", "appicon:", "icons.apps", "apps.", "audio.", "audioprof.", "awake.", "binds.", "calendar.holidays", "clip.", "clips.", "daily.", "defapp:", "device.", "displays.", "eq.", "experimental.", "fastfetch.", "gaming.", "hud.", "pad.", "pad-add", "pad-key", "pad:",
+    "about.", "appicon:", "icons.apps", "apps.", "audio.", "audioprof.", "awake.", "binds.", "calendar.holidays", "clicker.", "clip.", "clips.", "daily.", "defapp:", "device.", "displays.", "eq.", "experimental.", "fastfetch.", "gaming.", "hud.", "pad.", "pad-add", "pad-key", "pad:",
     "general.", "github.", "idle.", "input.", "internet.", "kb:", "launches", "lyrics.files", "lyrics.online", "lyrics.translate", "lyrics.translateTo", "media.", "network.", "nightlight.",
     "notes", "phone.", "profile", "settings.", "software", "status.", "updates.", "weather.", "wellbeing.", "welcome", "hypr.", "niri-", "niri:", "wpctl:", "quick:", "weather:", "wscount:",
     // (what the desktop does, not how it looks)
     "board.", "capture.", "quick.", "sounds.", "sysmon.", "scr", "desk:", "desk.", "lock:", "bind", "menu", "modpreview", "ws:",
     "alttab.hyprDelay", "alttab.hyprShow",
-    "bar.battery.low", "bar.clock.hour12", "bar.hiddenScreens", "bar.sound.menu", "bar.sound.scroll", "bar.sound.step", "bar.tray.apps", "bar.tray.showIdle", "bar.ws.scroll", "bar.wsBeforeChristmas",
+    "bar.battery.low", "bar.clock.hour12", "bar.hiddenScreens", "bar.sound.menu", "bar.sound.scroll", "bar.mic.scroll", "bar.sound.step", "bar.tray.apps", "bar.tray.showIdle", "bar.ws.scroll", "bar.wsBeforeChristmas",
     "bar.style.reset", "bar.modules.reset", "bar.notif.hideEmpty", "bar.bt.hideOff", "bar.net.dropdown",
     "desktop.enabled", "desktop.carpet.enabled", "desktop.doubleClickMs", "desktop.floating", "desktop.icons.enabled", "desktop.icons.home", "desktop.icons.trash", "desktop.icons.items", "desktop.menu", "desktop.newWindows",
     "desktop.noBar", "desktop.sizes", "desktop.snap", "desktop.titlebars", "desktop.was",
     "dock.apps", "dock.edit", "dock.hiddenScreens", "dock.hideDelay", "dock.maxApps", "dock.onTop", "dock.ownScreen", "dock.pinned", "dock.playerApp", "dock.running", "dock.runningScope",
-    "lock.media", "lock.now", "lock.passwordScreen", "lock.passwordAt", "lock.perScreen", "lock.preview", "lock.actions",
+    "lock.media", "lock.designWidgets", "lock.designSize", "lock.designAcross", "lock.designDown", "lock.part", "lock.place", "lock.designItems", "lock.now", "lock.passwordScreen", "lock.passwordAt", "lock.perScreen", "lock.preview", "lock.actions",
     "health.", "switch.",
-    "login:", "login.autoenter", "login.clearpicture", "login.pickpicture", "login.picture", "login.greeting", "login.face", "login.power", "login.session", "login.sessionName",
-    "menus.clickAway", "menus.settingsLook", "menus.edgeDelay", "menus.edgeHideDelay", "menus.edgeHover", "menus.edgeHoverDesk", "menus.scrollSpeed",
+    "login:", "login.part", "login.autoenter", "login.clearpicture", "login.pickpicture", "login.picture", "login.greeting", "login.face", "login.power", "login.powerSleep", "login.powerRestart", "login.powerOff", "login.name", "login.rest", "login.font", "login.session", "login.sessionName",
+    "menus.clickAway", "menus.settingsLook", "menus.settingsAs", "menus.size", "menus.islandBack", "menus.desertSky", "menus.forestSky", "menus.islandSolid", "menus.islandBlur", "menus.lookBack", "menus.lookSolid", "menus.lookBlur", "menus.edgeDelay", "menus.edgeHideDelay", "menus.edgeHover", "menus.edgeHoverDesk", "menus.scrollSpeed",
     "notifications.dnd", "notifications.fullscreen", "notifications.fullscreenSound", "notifications.presenting", "notifications.sound", "notifications.soundFile", "notifications.soundStyle",
     "notifications.soundVolume", "notifications.timeout", "notifications.tone", "notifications.muted", "notifications.group", "notifications.preview",
     "osd.enabled", "osd.show",
@@ -41,7 +41,7 @@ const HOME: &[&str] = &[
     "wallpaper.browsePreview", "wallpaper.dir", "wallpaper.engineTab", "wallpaper.favourites", "wallpaper.jpg", "wallpaper.liveBattery", "wallpaper.liveEach", "wallpaper.liveFps", "wallpaper.livePause", "wallpaper.livePauseWhen",
     "wallpaper.liveQuality", "wallpaper.liveSound", "wallpaper.liveSpeed", "wallpaper.liveVolume", "wallpaper.next", "wallpaper.online", "wallpaper.path", "wallpaper.pick", "wallpaper.pickerPos",
     "wallpaper.playlist", "wallpaper.screens", "wallpaper.tab", "wallpaper.view", "wallpaper.wh", "wallpaper.workshop",
-    "widgets.github", "widgets.desktop", "widgets.lock", "widgets.pickimage", "widgets.clearimage", "widgets.imagePath", "widgets.gridSize", "widgets.addStyle", "widgets.followStyle", "widgets.snap", "widgets.distances",
+    "widgets.github", "widgets.make", "widgets.desktop", "widgets.lock", "widgets.pickimage", "widgets.clearimage", "widgets.imagePath", "widgets.gridSize", "widgets.addStyle", "widgets.followStyle", "widgets.snap", "widgets.distances",
     "cava.eq", "cava.method", "cava.source", "cava.framerate", "cava.sleepTimer", "cava.channels", "cava.monoOption",
     // (words the source uses for something else)
     "bar.powerColourX", "windows.changed",
@@ -118,7 +118,8 @@ fn widget_opts() -> (Map<String, Value>, Map<String, Value>) {
     use crate::wspec::{options_for, Ctl as W, KINDS};
     let mut opts: Map<String, Value> = Map::new();
     let mut shared: Map<String, Value> = Map::new();
-    for k in KINDS { for f in k.faces {
+    // (your own widget stays home: a piece of it can start apps and commands)
+    for k in KINDS.iter().filter(|k| k.id != crate::wcustom::KIND) { for f in k.faces {
         let mut seen: Vec<String> = Vec::new();
         let mut todo = vec![json!({}), json!({ "shadow": "soft" })];
         while let Some(o) = todo.pop() {
@@ -137,7 +138,7 @@ fn widget_opts() -> (Map<String, Value>, Map<String, Value>) {
                     W::Colour => colour(),
                     W::Font => json!({ "family": true }),
                     // (words, a file, the apps picked: they stay home)
-                    W::Text(_) | W::File | W::Apps | W::Header => continue,
+                    W::Text(_) | W::File | W::Apps | W::App | W::Icon | W::Go(_) | W::Header => continue,
                 };
                 let (into, key) = match op.key.strip_prefix("store:") { Some(s) => (&mut shared, s.to_string()), None => (&mut opts, op.key.clone()) };
                 let old = into.remove(&key);
@@ -207,7 +208,8 @@ pub fn catalogue() -> Value {
         ("bar.ws.dividers", json!(true)), ("bar.ws.hideEmpty", json!(true)), ("bar.ws.gap", json!([-1, 16])),
         ("bar.stats", json!({ "any": [{ "list": ["cpu", "mem", "temp", "gpu", "vram", "gtemp"], "max": 6 }, { "icons": true, "gap": [0, 20] }] })),
         ("bar.media.text", words(&["title", "artist", "both", "none"])), ("bar.media.look", words(&["classic", "segments", "record"])), ("bar.media.maxWidth", json!([60, 600])), ("bar.media.art", json!(true)), ("bar.media.round", json!(true)),
-        ("bar.sound.sign", json!(true)), ("bar.weather.icon", json!(true)), ("bar.weather.feels", json!(true)), ("bar.weather.unit", json!(true)), ("bar.weather.desc", json!(true)),
+        ("bar.sound.sign", json!(true)), ("bar.sound.ring", json!(true)), ("bar.mic.ring", json!(true)), ("bar.mic.number", json!(true)), ("bar.mic.sign", json!(true)),
+        ("bar.weather.icon", json!(true)), ("bar.weather.feels", json!(true)), ("bar.weather.unit", json!(true)), ("bar.weather.desc", json!(true)),
         ("bar.title.text", words(&["title", "app", "both"])), ("bar.title.icon", words(&["generic", "app", "none"])), ("bar.title.maxWidth", json!([60, 800])),
         ("notifications.ring", json!(true)), ("bar.notif.count", json!(true)), ("bar.net.name", json!(true)), ("bar.net.speed", json!(true)),
         ("bar.battery.look", words(&["icon", "cell", "ring", "text"])), ("bar.battery.percent", json!(true)), ("bar.battery.pctPlace", words(&["beside", "inside"])),
@@ -229,8 +231,10 @@ pub fn catalogue() -> Value {
         ("menus.edgeAt", json!({ "map": [0, 1], "key": "role", "max": 32 })), ("menus.edgeLen", json!({ "map": [0.05, 1], "key": "role", "max": 32 })),
         ("menus.moved", json!({ "map": { "x": [-4000, 4000], "y": [-4000, 4000] }, "key": "role", "max": 32 })),
         // (the login screen's own picture is a file: it stays home, the words picked instead of it go)
-        ("login.design", words(&["plain", "orbit", "split", "poster", "card", "terminal"])), ("login.background", words(&["wallpaper", "mono", "colours", "black"])), ("login.accent", hex.clone()),
+        ("login.design", words(&["plain", "orbit", "split", "poster", "card", "terminal", "everyone", "whereto", "monolith", "panels", "ticket", "plan"])), ("login.background", words(&["wallpaper", "mono", "colours", "black"])), ("login.accent", hex.clone()),
         ("lock.password", json!({ "x": [0, 1], "y": [0, 1] })),
+        // (the lock screen's design: its word; what's switched off in it and where it sits stay yours)
+        ("lock.design", Value::Array(crate::lockdesign::DESIGNS.iter().map(|d| json!(d.0)).collect())),
         // ── the window manager's (winlook.rs) ──
         ("look.version", json!({ "one": [2] })),
         ("look.screens", json!({ "each": { "w": [200, 16384], "h": [200, 16384] }, "max": 8 })),
@@ -255,9 +259,9 @@ pub fn catalogue() -> Value {
     let old = |o: &mut Map<String, Value>| for (k, r) in WAS_OPTS() { let was = o.remove(k); o.insert(k.to_string(), match was { Some(x) => both(x, r), None => r }); };
     let mut opts = opts;
     old(&mut opts);
-    let kinds: Vec<&str> = crate::wspec::KINDS.iter().map(|k| k.id).collect();
+    let kinds: Vec<&str> = crate::wspec::KINDS.iter().map(|k| k.id).filter(|k| *k != crate::wcustom::KIND).collect();
     let mut faces: Vec<&str> = vec![""];
-    for k in crate::wspec::KINDS { for f in k.faces { if !faces.contains(&f.id) { faces.push(f.id); } } }
+    for k in crate::wspec::KINDS.iter().filter(|k| k.id != crate::wcustom::KIND) { for f in k.faces { if !faces.contains(&f.id) { faces.push(f.id); } } }
     let item = |kinds: Vec<&str>| json!({ "items": { "x": [0, 1], "y": [0, 1], "w": [1, 8192], "h": [1, 8192], "dh": [0, 16384], "on": [0, 7], "type": kinds, "face": faces, "opts": opts } });
     m.insert("widgets.items".into(), item(kinds.iter().copied().filter(|k| crate::widgets::on_desktop(k)).collect()));
     m.insert("lock.items".into(), item(kinds.iter().copied().filter(|k| crate::widgets::on_lock(k)).collect()));

@@ -31,12 +31,12 @@ Item {
     Rectangle {
         width: parent.width; height: 44 * o.s
         y: -(1 - o.ui.part(0, 0.5)) * height
-        visible: line.text !== ""
+        visible: line.text !== "" && o.ui.cfg("partTopBar", "true") !== "false"
         color: Qt.alpha(o.ui.colours.surface, 0.72)
         Text {
             id: line
             anchors.centerIn: parent
-            text: (o.ui.showDate ? o.ui.clock.toLocaleDateString(Qt.locale(o.ui.cfg("locale", "")), "dddd d MMMM") : "") + (o.ui.showDate && o.ui.clockSize !== "off" ? "   " : "")
+            text: (o.ui.showDate ? o.ui.dateText(o.ui.clock, "dddd d MMMM") : "") + (o.ui.showDate && o.ui.clockSize !== "off" ? "   " : "")
                 + (o.ui.clockSize === "off" ? "" : o.ui.cfg("hour12", "false") === "true" ? Qt.formatTime(o.ui.clock, "h:mm AP") : Qt.formatTime(o.ui.clock, "hh:mm"))
             font.family: o.ui.font; font.pixelSize: 18 * o.s; font.weight: Font.DemiBold
             color: o.ui.colours.text

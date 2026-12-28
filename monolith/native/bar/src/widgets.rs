@@ -40,20 +40,31 @@ pub fn load() -> Vec<Spec> {
 }
 
 /// the lock screen's widgets, where its password box goes (a share of the screen) and on which screen
-pub fn load_lock() -> (Vec<Spec>, Option<(f64, f64)>, String) {
+/// (`design`: with it shown, the widgets put on that one, and your own only when asked for there too)
+pub fn load_lock(design: Option<crate::lockdesign::Design>) -> (Vec<Spec>, Option<(f64, f64)>, String) {
     let v: serde_json::Value = std::fs::read_to_string(crate::settings::path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let l = &v["lock"];
     let at = l["password"]["x"].as_f64().zip(l["password"]["y"].as_f64());
     // ("Media on the lock screen" off: its media widgets left off; the switch did nothing)
-    let mut items = parse(&l["items"], true);
+    let own = design.is_none() || l["designWidgets"].as_bool() == Some(true);
+    let mut items = if own { parse(&l["items"], true) } else { Vec::new() };
+    if let Some(d) = design { items.extend(parse(&l["designItems"][crate::lockdesign::word(d)], true)); }
     if l["media"].as_bool() == Some(false) { items.retain(|i| i.kind != "media"); }
     (items, at, l["passwordScreen"].as_str().unwrap_or("").to_string())
 }
 
+/// a part of the lock screen's design, or what's behind it: they're widgets only while they're
+/// arranged in the widget editor
+pub fn of_lock(kind: &str) -> bool { matches!(kind, LOCK_PART | LOCK_BACK) }
+pub const LOCK_PART: &str = "lock-part";
+pub const LOCK_BACK: &str = "lock-back";
+
 /// a look this shell draws
 pub fn drawn(kind: &str, face: &str) -> bool {
+    if of_lock(kind) { return true; }
     if face == "dot" && matches!(kind, "clock" | "date" | "weather" | "media" | "cpu" | "ram" | "temp" | "disk" | "battery" | "wellbeing") { return true; }
     if face == "cyber" || kind == "fingerprint" { return true; }
+    if kind == crate::wcustom::KIND { return true; }
     if face == "manga" { return !matches!(kind, "apps" | "convert" | "download"); }
     matches!((kind, face), ("clock", "stretched" | "lumen" | "words" | "flip" | "orbit" | "binary" | "day" | "digital" | "minimal" | "stacked" | "lockscreen" | "analog" | "material" | "materialAnalog" | "segments" | "tuner" | "outline")
         | ("date", "full" | "compact") | ("greeting", "text") | ("user", "default" | "segments") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics" | "karaoke" | "cassette")
@@ -65,6 +76,8 @@ pub fn drawn(kind: &str, face: &str) -> bool {
 /// a kind the lock screen can show: every one (they're only looked at there: nothing on them is pressed)
 /// (the Apps widget starts apps, the Convert widget takes files: not on the lock screen)
 pub fn on_lock(kind: &str) -> bool { kind != "apps" && kind != "convert" && kind != "download" }
+/// it shows the song or plays one: the players are listened to while it's there
+pub fn hears(spec: &Spec) -> bool { spec.kind == "media" || spec.kind == crate::wcustom::KIND && crate::wcustom::wants_song(&spec.opts, &spec.face) }
 /// a kind the desktop shows
 pub fn on_desktop(kind: &str) -> bool { kind != "fingerprint" }
 
@@ -455,12 +468,28 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
 }
 
 pub(crate) fn paint_as(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx, user: &str) -> Vec<(f32, f32, f32, f32, u8)> {
+    if of_lock(&spec.kind) {
+        canvas.fill(0);
+        if spec.kind == LOCK_BACK { crate::lockdesign::paint_back(p, canvas, w, h, &spec.screen); }
+        else if let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) { crate::lockdesign::paint_part(p, &mut pm, s, &spec.opts, c); }
+        return Vec::new();
+    }
     let hits = paint_face(p, canvas, w, h, s, spec, c, user);
     // (its opacity, set in the widget editor: the whole picture, premultiplied, times it)
     // (game mode stripping the shell down: solid)
     let a = if crate::settings::lean() { 1.0 } else { spec.opts["opacity"].as_f64().unwrap_or(1.0).clamp(0.05, 1.0) };
     if a < 0.999 { let k = (a * 256.0) as u16; for b in canvas.iter_mut() { *b = ((*b as u16 * k) >> 8) as u8; } }
     hits
+}
+
+/// your own widget on the workbench, kept in parts (wcustom::layers)
+pub fn custom_layers(p: &mut Painter, keep: &mut Option<crate::wcustom::Layers>, w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx, key: u64, from: u64) -> Vec<[i32; 4]> {
+    let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
+    let user = user.as_str();
+    let _no_ink_shadow = crate::draw::TextShadowOff::set(shadow_look(p, spec).is_some());
+    let hms = crate::stats::clock_parts().0;
+    let now = crate::faces::Now { hms, user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
+    crate::wcustom::layers(p, keep, w, h, s, &now, &spec.face, key, from)
 }
 
 fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx, user: &str) -> Vec<(f32, f32, f32, f32, u8)> {
@@ -611,6 +640,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
             }
         }
         ("github", _) => crate::github::paint(p, &mut pm, wf, hf, s, &now),
+        (crate::wcustom::KIND, f) => return crate::wcustom::paint(p, &mut pm, wf, hf, s, &now, f, &spec.id),
         ("apps", f) => return crate::wapps::paint(p, &mut pm, wf, hf, s, &now, f),
         ("convert", _) => return crate::wconvert::paint(p, &mut pm, wf, hf, s, &now, &spec.id),
         ("download", _) => return crate::wdownload::paint(p, &mut pm, wf, hf, s, &now, &spec.id),
@@ -642,8 +672,8 @@ pub fn glass(spec: &Spec) -> bool {
 /// the shadow (or glow) a widget casts: its own Shadow setting, else Settings → Desktop's; None
 /// when off. Its colour: its own Shadow colour, else the theme's shadow (a glow: the accent)
 pub fn shadow_look(p: &crate::draw::Painter, spec: &Spec) -> Option<crate::shadow::Look> {
-    // (the Manga look draws its own, whatever the settings say)
-    if spec.face == "manga" { return None; }
+    // (the Manga look draws its own, whatever the settings say; the lock screen's design casts none)
+    if spec.face == "manga" || of_lock(&spec.kind) { return None; }
     let opts = &spec.opts;
     let mode = opts["shadow"].as_str().filter(|m| ["off", "soft", "strong", "glow"].contains(m)).map(String::from)
         .unwrap_or_else(|| crate::settings::get("widgets.shadow").as_str().unwrap_or("off").to_string());
@@ -766,7 +796,7 @@ fn radius_base(spec: &Spec) -> Result<f32, i32> {
         ("cpu" | "ram" | "temp" | "disk", _) => crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 }),
         ("battery", _) => crate::draw::theme_corner(80.0, 12.0),
         ("weather", "compact") => crate::draw::theme_corner(80.0, 14.0),
-        ("usage" | "calendar" | "notes" | "apps" | "convert" | "download", _) | ("wellbeing", "week" | "apps") | ("media", "lyrics" | "card") => crate::draw::theme_corner(80.0, 16.0),
+        ("usage" | "calendar" | "notes" | "apps" | "convert" | "download" | "custom", _) | ("wellbeing", "week" | "apps") | ("media", "lyrics" | "card") => crate::draw::theme_corner(80.0, 16.0),
         ("media", "full" | "cassette") => crate::draw::theme_corner(80.0, 14.0),
         ("notifications", _) => crate::draw::theme_corner(54.0, 8.0),
         _ => crate::draw::themed(26.0) };
@@ -783,7 +813,7 @@ fn rounding_inset(spec: &Spec) -> Option<(f32, f32)> {
     // meters' cards are filled by their level, right to the edge, their words well inside; the
     // leaning weather pill isn't a box; drawn already moved in: not again)
     let dot = spec.face == "dot";
-    if !(crate::wspec::carded(&spec.kind, id) || dot) || spec.kind == "notifications" || (matches!(spec.kind.as_str(), "battery" | "cpu" | "ram" | "temp" | "disk") && id == "default") || (spec.kind == "weather" && id == "round") || crate::draw::look().square || spec.opts["_inset"].as_bool() == Some(true) { return None; }
+    if !(crate::wspec::carded(&spec.kind, id) || dot) || matches!(spec.kind.as_str(), "notifications" | crate::wcustom::KIND) || (matches!(spec.kind.as_str(), "battery" | "cpu" | "ram" | "temp" | "disk") && id == "default") || (spec.kind == "weather" && id == "round") || crate::draw::look().square || spec.opts["_inset"].as_bool() == Some(true) { return None; }
     let (lw, lh) = (spec.w as f32, spec.h as f32);
     // (the corner it has against the one its look was laid out for: Roundness at its default, 12,
     // and no Rounding of its own. Both rounder ones, the global Roundness and its own Rounding, move

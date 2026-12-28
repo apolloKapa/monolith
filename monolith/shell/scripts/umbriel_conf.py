@@ -88,6 +88,11 @@ vec4 animation(vec2 uv) {
 """
 
 
+# apps that draw their own frame and shadow (made()): left without Umbriel's border and shadow.
+# OnlyOffice as an X11 window (its two names over the versions), from its package and from Flatpak
+OWN_FRAME = ["^(DesktopEditors|ONLYOFFICE|ONLYOFFICE Desktop Editors|onlyoffice-desktopeditors|org[.]onlyoffice[.]desktopeditors)$"]
+
+
 def shader():
     """The fade's shader beside the config (Umbriel finds it from the file that names it)."""
     try:
@@ -364,6 +369,11 @@ def made(mode):
                 part["enabled"] = False
         an["enabled"] = False
         c["animation"] = an
+    # (apps that draw their own frame and shadow inside their window: Umbriel's border and shadow
+    # went round the whole of it, a blue outline well outside what's seen of the app (#106:
+    # OnlyOffice). First among the rules, so one of yours for the same app has the last word)
+    c["window_rule"] = [{"match": {"app_id": p}, "border_width": 0, "corner_radius": 0, "shadow": False} for p in OWN_FRAME] \
+        + [r for r in (c.get("window_rule") or []) if isinstance(r, dict)]
     # (window opacity: two rules at the end, so they win; Monolith's Settings window stays solid,
     # it's glass of its own)
     f, u = mine.get("monolith.opacity.focused"), mine.get("monolith.opacity.unfocused")

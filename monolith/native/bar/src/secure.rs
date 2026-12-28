@@ -20,6 +20,8 @@ pub fn wipe(s: &mut String) {
 pub struct Secret(pub String);
 impl Drop for Secret { fn drop(&mut self) { wipe(&mut self.0); } }
 
+/// not waiting until the disk has it: a value on its way to another (a slider held)
+pub static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// written whole or not at all, readable by you alone (0600); its folder made 0700 if it's new
 pub fn write_private(path: &Path, data: &[u8]) -> bool {
     // (a link into a dotfiles folder stays one: written where it points, when that folder can be)
@@ -34,7 +36,7 @@ pub fn write_private(path: &Path, data: &[u8]) -> bool {
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("native-{}-{n}", std::process::id()));
     let ok = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)
-        .and_then(|mut f| { f.write_all(data)?; f.sync_all() }).is_ok();
+        .and_then(|mut f| { f.write_all(data)?; if LIGHT.load(std::sync::atomic::Ordering::Relaxed) { Ok(()) } else { f.sync_all() } }).is_ok();
     // (an old file kept its mode through the rename of a new one: the new one's is 0600 already)
     let done = ok && std::fs::rename(&tmp, path).is_ok() || { let _ = std::fs::remove_file(&tmp); false };
     // (the settings written: read again at once by what asks next, not when it next looks)

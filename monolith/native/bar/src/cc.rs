@@ -67,7 +67,7 @@ pub fn net_height(content: f32) -> u32 { (NAV_Y + content.min(600.0) + 10.0).cei
 
 /// game mode and its settings, as the Gaming page shows them
 #[derive(Clone, Default)]
-pub struct Gaming { pub clips: bool, pub active: bool, pub overlay: bool, pub keys: bool, pub lean: bool, pub hide_island: bool, pub armed: bool, pub focused_app: String }
+pub struct Gaming { pub clips: bool, pub active: bool, pub overlay: bool, pub keys: bool, pub overlay_game: bool, pub keys_game: bool, pub lean: bool, pub hide_island: bool, pub armed: bool, pub focused_app: String }
 
 pub struct View<'a> {
     /// what moves by itself on it (tiles, tabs, buttons: the shell's Behaviors), and what's held
@@ -2493,6 +2493,8 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, y0: f32, s: f32, v: &View, mo: &m
         // ("(Hyprland's too)" only on Hyprland: cut off the translated words' last bracket elsewhere)
         let dt = crate::i18n::tr(d);
         let dt = if d.ends_with("(Hyprland's too)") && !crate::hypr::here() { dt.rfind(" (").filter(|_| dt.ends_with(')')).map_or(dt, |i| &dt[..i]) } else { dt };
+        // (on: when it's there)
+        let dt = match i { 0 if g.overlay => crate::i18n::tr(if g.overlay_game { "While game mode is on" } else { "Always" }), 3 if g.keys => crate::i18n::tr(if g.keys_game { "While game mode is on" } else { "Always" }), _ => dt };
         let dt = p.fit(dt, 10.5 * s, 0, room * s);
         p.text_k(pm, &dt, lx * s, (ty + 18.0) * s, 10.5 * s, sub, 0);
         let on = [g.overlay, g.lean, g.hide_island, g.keys][i];

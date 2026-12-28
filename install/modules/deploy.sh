@@ -202,11 +202,47 @@ install_icon_packs() {
     done
 }
 
-# extras next to the shell: the bundled icon packs, ~/.local/bin on the PATH, kitty's fastfetch
+# the cursor packs that come with Monolith (config/cursors/cursors.tar.xz: six themes, as their
+# makers ship them): the same way, next to the icon packs, where Settings → Appearance → Cursor
+# shows them. One the system has already isn't put there twice
+install_cursor_packs() {
+    local archive="$1/config/cursors/cursors.tar.xz" box pack name dest old n=0
+    local icons_home="${XDG_DATA_HOME:-$HOME/.local/share}/icons"
+    [ -f "$archive" ] || return 0
+    mkdir -p "$icons_home"
+    box="$icons_home/.monolith-cursors-new"
+    rm -rf "$box"
+    if ! mkdir "$box" || ! { tar -xJf "$archive" -C "$box" 2>/dev/null \
+        || python3 -c 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2])' "$archive" "$box" 2>/dev/null; }; then
+        rm -rf "$box"
+        deploy_warn "The cursor packs couldn't be unpacked (the ones there before stay): {}" "$icons_home"
+        return 0
+    fi
+    for pack in "$box"/*/; do
+        name="$(basename "$pack")"
+        dest="$icons_home/$name" old="$icons_home/.$name.monolith-old"
+        [ -e "$dest" ] || [ ! -d "$old" ] || mv "$old" "$dest"
+        if [ -e "$dest" ]; then
+            [ -f "$dest/.monolith-icon-pack" ] || continue
+        elif [ -d "/usr/share/icons/$name/cursors" ] || [ -d "/usr/local/share/icons/$name/cursors" ]; then continue; fi
+        if [ -d "$pack/cursors" ] && touch "$pack/.monolith-icon-pack" && rm -rf "$old" \
+            && { [ ! -e "$dest" ] || mv "$dest" "$old"; } && mv "${pack%/}" "$dest"; then
+            rm -rf "$old"; n=$((n + 1))
+        else
+            [ -e "$dest" ] || [ ! -e "$old" ] || mv "$old" "$dest"
+            deploy_warn "The cursor pack {} couldn't be copied (the one there before stays): {}" "$name" "$icons_home"
+        fi
+    done
+    rm -rf "$box"
+    [ "$n" = 0 ] || echo -e "  ${C_GREEN}cursors:${RESET} $n packs installed to $icons_home"
+}
+
+# extras next to the shell: the bundled icon and cursor packs, ~/.local/bin on the PATH, kitty's fastfetch
 deploy_dotfiles_extras() {
     local project_root="$1"
     mkdir -p "$BIN_DIR" "$HOME/.config"
     install_icon_packs "$project_root"
+    install_cursor_packs "$project_root"
     ensure_bin_on_path
     setup_kitty_config "$project_root"
     setup_foot_config "$project_root"
@@ -487,6 +523,11 @@ install_desktop_entry() {
     printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Phone screen" "Name[es]=Pantalla del teléfono" \
         "Comment=Your Android phone's screen in a window" "Exec=\"$BIN_DIR/monolith\" phone" "Icon=phone" \
         "Categories=Utility;" "Keywords=android;scrcpy;mirror;phone;móvil;teléfono;" > "$apps_dir/monolith-phone.desktop"
+    # Chisel, the autoclicker: clicks for you where the pointer is
+    printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Chisel" "GenericName=Autoclicker" \
+        "Comment=Clicks for you where the pointer is, as fast as you set it" "Comment[es]=Hace clic por ti donde está el puntero, a la velocidad que elijas" \
+        "Exec=\"$BIN_DIR/monolith\" clicker" "Icon=input-mouse" \
+        "Categories=Utility;" "Keywords=chisel;autoclicker;auto;click;clicker;mouse;macro;ratón;clic;" > "$apps_dir/monolith-clicker.desktop"
     # (its command without quotes: xdg-open on a desktop that isn't GNOME, KDE and the like (niri,
     # Hyprland, Bedrock, …) takes the first word as it stands, quotes and all, finds no such program
     # and hands the link to the web browser. Chromium-like browsers open links with it, so Direct

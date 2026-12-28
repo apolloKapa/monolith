@@ -7,7 +7,8 @@
                         a theme from anywhere (a download, unpacked) made one of the choices: the
                         folder, or the themes inside it, copied into ~/.local/share/icons (an
                         icon pack without an index.theme gets one). JSON: {"added": [names]} or
-                        {"error": "why not"}
+                        {"error": "why not"}. FOLDER may be an archive as it was downloaded
+                        (.tar.gz, .tar.xz, .tar.bz2, .zip): unpacked first, somewhere of its own
 
 Cursor themes are Xcursor files; their pictures are unpacked here (no extra libraries) into
 ~/.cache/monolith/cursor-previews. The lists are cached until a theme folder changes.
@@ -19,6 +20,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 
 HOME = os.path.expanduser("~")
@@ -302,8 +304,10 @@ def files_of(d):
 
 
 def add(kind, folder):
+    if os.path.isfile(folder) and folder.lower().endswith(ARCHIVES):
+        return add_archive(kind, folder)
     if not os.path.isdir(folder):
-        return {"error": "That isn't a folder"}
+        return {"error": "That isn't a folder, nor an archive of one"}
     test = is_cursor_theme if kind == "cursors" else is_icon_theme
     found = find(folder, test)
     if not found:
@@ -316,7 +320,13 @@ def add(kind, folder):
     taken = {n for n, _d in themes()}
     added = []
     for src in found:
-        name = re.sub(r"[^A-Za-z0-9._ +-]", "_", os.path.basename(src)).strip() or "Theme"
+        name = os.path.basename(src)
+        # (a repository as it was downloaded keeps its themes in "dist", "dist-white"…: named
+        # after the folder around it then, without the commit GitHub puts on its end)
+        if re.fullmatch(r"(dist|build|out)([-_].+)?", name, flags=re.I) and os.path.realpath(src) != os.path.realpath(folder):
+            around = re.sub(r"-[0-9a-f]{40}$|-(main|master)$", "", os.path.basename(os.path.dirname(src)))
+            name = (around + name[len(name.split("-")[0].split("_")[0]):]) if around else name
+        name = re.sub(r"[^A-Za-z0-9._ +-]", "_", name).strip() or "Theme"
         dest = os.path.join(dest_root, name)
         # (one that's a choice already, where themes live: nothing to copy)
         if os.path.dirname(os.path.realpath(src)) in {os.path.realpath(r) for r in ROOTS} and os.path.realpath(src) != os.path.realpath(dest):
@@ -361,6 +371,69 @@ def add(kind, folder):
             subprocess.run(["gtk-update-icon-cache", "-q", "-f", "-t", os.path.join(dest_root, name)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return {"added": added}
+
+
+# ---- archives (#101) ---------------------------------------------------------------------------
+ARCHIVES = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".tar", ".zip")
+MOST = 300 << 20   # (an archive never unpacks to more than this: cursor themes are a few MB)
+
+
+def unpack(archive, dest):
+    """An archive's files into `dest`, none of them outside it; None, or why not."""
+    low = archive.lower()
+    total = 0
+    try:
+        if low.endswith(".zip"):
+            import zipfile
+            with zipfile.ZipFile(archive) as z:
+                for m in z.infolist():
+                    total += m.file_size
+                    if total > MOST or os.path.isabs(m.filename) or ".." in m.filename.replace("\\", "/").split("/"):
+                        return "That archive isn't a cursor theme's"
+                z.extractall(dest)
+            return None
+        import tarfile
+        with tarfile.open(archive) as t:
+            keep = []
+            for m in t:
+                total += m.size
+                parts = m.name.split("/")
+                if total > MOST or m.name.startswith("/") or ".." in parts or not (m.isfile() or m.isdir() or m.issym()):
+                    return "That archive isn't a cursor theme's"
+                if m.issym():
+                    # (a link stays inside the folder it's in: cursor themes link their pointers to each other)
+                    where = os.path.normpath(os.path.join(os.path.dirname(m.name), m.linkname))
+                    if m.linkname.startswith("/") or where.startswith(".."):
+                        return "That archive isn't a cursor theme's"
+                # (nobody's set-user bits or odd rights come along)
+                m.mode = 0o755 if m.isdir() or m.mode & 0o100 else 0o644
+                keep.append(m)
+            try:
+                t.extractall(dest, members=keep, filter="data")
+            except TypeError:
+                t.extractall(dest, members=keep)
+        return None
+    except Exception:  # (tarfile's and zipfile's own errors, a file cut short, no room)
+        return "Couldn't open that archive: it's damaged, or not an archive at all"
+
+
+def add_archive(kind, archive):
+    tmp = tempfile.mkdtemp(prefix="monolith-theme-")
+    try:
+        # (in a folder named as the archive: a theme lying bare in the archive gets that name)
+        stem = os.path.basename(archive)
+        for e in sorted(ARCHIVES, key=len, reverse=True):
+            if stem.lower().endswith(e):
+                stem = stem[:-len(e)]
+                break
+        box = os.path.join(tmp, re.sub(r"[^A-Za-z0-9._ +-]", "_", stem).strip(" .") or "Theme")
+        os.mkdir(box)
+        why = unpack(archive, box)
+        if why:
+            return {"error": why}
+        return add(kind, tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

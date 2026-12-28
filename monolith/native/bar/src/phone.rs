@@ -314,7 +314,7 @@ pub fn card(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: 
     total += pad;
     if let Some(pm) = pm.as_deref_mut() {
         let (ow, oc) = crate::draw::outline(text, accent);
-        crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
+        crate::prefs::boxed(pm, x, y, w, total, 20.0, crate::prefrail::plain(container), crate::prefrail::edge(ow), oc, s);
         let c = p.colors.m("primary_container", (60, 60, 80), 1.0);
         Painter::pill(pm, (x + pad) * s, yy * s, 44.0 * s, 44.0 * s, 22.0 * s, c);
         crate::cc::glyph_f(p, pm, "phonelink", x + pad + 22.0, yy + 22.0, 22.0, accent, s, false);

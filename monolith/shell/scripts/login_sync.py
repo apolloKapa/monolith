@@ -12,6 +12,7 @@ Called by the shell (core/LoginSync.qml) when any of it changes:
   login_sync.py WALLPAPER AVATAR FONT MODE key=#rrggbb ... look=LOOK animated=true|false
                 blur=none|soft|strong layout=center|left|right clock=big|small|off date= showface= power=
                 session=true|false sessionname=true|false autoenter=true|false nopass=USER... shape=pill|rounded|square dim=0..100 greeting=TEXT
+                design=WORD partNAME=true|false (a design's own parts, PARTS below) keymap=us ours=SESSION...
 LOOK (Settings, or the installer's login screen menu): wallpaper, mono, colours or black.
 WALLPAPER is a still picture (a live one's frame). Work already done is skipped (a stamp per part)."""
 import os, sys, pwd, subprocess
@@ -153,6 +154,11 @@ def system_font(name):
     return ''
 
 
+# (quoted: SDDM reads the file as an INI file, where a comma would make a value a list)
+def quoted(v):
+    return '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
 lines = ['[General]', f'mode={"light" if mode == "light" else "dark"}', f'user={pwd.getpwuid(os.getuid()).pw_name}']
 f = system_font(font)
 if f:
@@ -171,16 +177,50 @@ lines.append(f'animated={"false" if colors.get("animated") == "false" else "true
 lines.append(f'hour12={"true" if colors.get("hour12") == "true" else "false"}')
 if have_face:
     lines.append(f'face={D}/face.png')
-# how it's laid out (Settings → Lock & idle → Login screen): only the words the theme knows
-for name, allowed in (('design', ('plain', 'orbit', 'split', 'poster', 'card', 'terminal')), ('layout', ('center', 'left', 'right')), ('clock', ('big', 'small', 'off')), ('shape', ('pill', 'rounded', 'square')),
+# how it's laid out (Settings → Lock & login → Login screen): only the words the theme knows
+# (a design's own parts, each a switch: the theme shows one unless it's "false")
+PARTS = ('Others', 'Hint',                              # everyone: the other accounts' cards, the small line under a name
+         'Title', 'Pictures', 'Says', 'SameKeys',       # whereto: "Where to?", the small pictures, the line under a name, "the same in all"
+         'Scene', 'Slab', 'Line',                       # monolith: the desert and moon, the slab, the line under the password
+         'Ground', 'Labels',                            # panels: the dark ground between them, the words on the power buttons
+         'Stub', 'Barcode', 'Band', 'Fields',           # ticket: its stub, the barcode, the dark band, passenger/date/leaves/keys
+         'Sheet', 'Grid', 'Frame', 'Measures',          # plan: the flat sheet, its grid, its frame, the measuring lines
+         'Rings', 'Seconds',                            # orbit: the two rings, the sixty marks
+         'Brand', 'Edge',                               # split: the word Monolith, the accent line down the panel's edge
+         'TwoTone',                                     # poster: the minutes in your accent
+         'TopBar',                                      # card: the line along the top
+         'Lines', 'Header')                             # terminal: the screen's lines, its first line
+for name, allowed in (('design', ('plain', 'orbit', 'split', 'poster', 'card', 'terminal', 'everyone', 'whereto', 'monolith', 'panels', 'ticket', 'plan')), ('layout', ('center', 'left', 'right')), ('clock', ('big', 'small', 'off')), ('shape', ('pill', 'rounded', 'square')),
                       ('date', ('true', 'false')), ('showface', ('true', 'false')), ('power', ('true', 'false')), ('session', ('true', 'false')), ('sessionname', ('true', 'false')),
-                      ('autoenter', ('true', 'false'))):
+                      ('autoenter', ('true', 'false')),
+                      # (more of its look: the date's style, what a typed character shows as, which name, each power button,
+                      # coming in or there at once, the shade's colour)
+                      ('datestyle', ('long', 'short', 'numbers')), ('dots', ('dots', 'stars', 'squares', 'none')), ('name', ('full', 'login')),
+                      ('powersleep', ('true', 'false')), ('powerrestart', ('true', 'false')), ('poweroff', ('true', 'false')),
+                      ('intro', ('true', 'false')), ('tint', ('theme', 'accent', 'black')), ('powerplace', ('right', 'center'))) + tuple((f'part{n}', ('true', 'false')) for n in PARTS):
     v = colors.get(name, '')
     if v in allowed:
         lines.append(f'{name}={v}')
+# (the keyboard's layout, for the designs that show it: SDDM itself doesn't know it on Wayland)
+v = colors.get('keymap', '')
+if v and len(v) <= 24 and all(ch.isalnum() or ch in '_-,()' for ch in v):
+    lines.append(f'keymap={quoted(v) if "," in v else v}')
+# (the desktops Monolith is set up on, by their session file's name: "the same in all of them" is only said of those)
+ours = [w for w in colors.get('ours', '').split() if len(w) <= 40 and all(ch.isalnum() or ch in '_.-' for ch in w)]
+if ours:
+    lines.append(f'ours={" ".join(ours)}')
 v = colors.get('version', '')
 if v and len(v) < 20 and all(ch.isalnum() or ch in '.-' for ch in v):
     lines.append(f'version={v}')
+# (numbers: its size in percent, darker edges and grain 0..100, seconds left alone before it clears)
+for name, lo, hi in (('size', 60, 140), ('vignette', 0, 100), ('grain', 0, 100), ('rest', 0, 3600)):
+    v = colors.get(name, '')
+    if v.isdigit() and lo <= int(v) <= hi:
+        lines.append(f'{name}={v}')
+# (a font of its own, by its name)
+v = colors.get('ownfont', '').strip()
+if v and len(v) <= 60 and all(ch.isalnum() or ch in ' _.-' for ch in v):
+    lines.append(f'ownfont={quoted(v)}')
 dim = colors.get('dim', '')
 if dim.isdigit() and 0 <= int(dim) <= 100:
     lines.append(f'dim={dim}')
@@ -192,14 +232,16 @@ for name in ('primary', 'onPrimary', 'surface', 'onSurface', 'onSurfaceVariant',
 nopass = [u for u in colors.get('nopass', '').split() if all(ch.isalnum() or ch in '_.-' for ch in u)]
 if nopass:
     lines.append(f'nopass={" ".join(nopass)}')
-# the screen's words in your language (shell's tr), and its language for the date (#53). Quoted:
-# SDDM reads this as an INI file, where a comma would make a value a list
-def quoted(v):
-    return '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
+# the screen's words in your language (shell's tr), and its language for the date (#53)
 lang = colors.get('lang', '')
 if lang and all(ch.isalnum() or ch == '-' for ch in lang):
     lines.append(f'locale={lang.replace("-", "_")}')
-for name in ('t_wrong', 't_caps', 't_password', 't_sleep', 't_restart', 't_off', 't_enter', 't_learn', 't_again', 't_type', 'greeting'):
+for name in ('t_wrong', 't_caps', 't_password', 't_sleep', 't_restart', 't_off', 't_enter', 't_learn', 't_again', 't_type', 'greeting',
+             # (the six full designs' own words; %1 in t_where is your name, in t_start the desktop)
+             't_switch', 't_last', 't_where', 't_same', 't_start', 't_start0', 't_lay_bedrock', 't_lay_niri', 't_lay_hyprland', 't_lay_sway',
+             't_lay_mango', 't_lay_driftwm', 't_lay_umbriel', 't_lay_monolith', 't_lay_other', 't_board', 't_from', 't_login', 't_to',
+             't_passenger', 't_date', 't_leaves', 't_keys', 't_passw', 't_seat', 't_oneway_night', 't_oneway_day', 't_thetime', 't_aslong',
+             't_enterkey', 't_day', 't_desktop'):
     v = colors.get(name, '').replace('\n', ' ').strip()
     if v:
         lines.append(f'{name}={quoted(v)}')

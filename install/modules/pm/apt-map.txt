@@ -74,8 +74,6 @@ xdg-desktop-portal-gtk    xdg-desktop-portal-gtk
 slurp                     slurp
 wmctrl                    wmctrl
 power-profiles-daemon     power-profiles-daemon|tuned-ppd   # (they conflict: the one that's there stays)
-easyeffects               easyeffects
-lsp-plugins-lv2           lsp-plugins-lv2
 qt5-wayland               qtwayland5
 qt5-quickcontrols         qml-module-qtquick-controls
 qt5-quickcontrols2        qml-module-qtquick-controls2

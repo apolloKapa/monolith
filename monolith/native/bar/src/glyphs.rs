@@ -689,6 +689,15 @@ pub fn icon(name: &str) -> char {
     ICONS.binary_search_by(|(k, _)| (*k).cmp(name)).ok().and_then(|i| char::from_u32(ICONS[i].1)).unwrap_or('\u{e88e}')
 }
 
+/// the icons there are to pick from, each picture once, by the first of its names
+pub fn names() -> &'static [(String, String)] {
+    static L: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    L.get_or_init(|| {
+        let mut seen = std::collections::HashSet::new();
+        ICONS.iter().filter(|i| seen.insert(i.1)).map(|i| (i.0.to_string(), { let t = i.0.replace('_', " "); let mut c = t.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default() })).collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     /// every icon named in the settings is one there is: an unknown one shows as an "i"

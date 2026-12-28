@@ -57,6 +57,7 @@ KEY_NAMES = [
     "Move the window to the screen down", "Focus first", "Focus last", "Your own actions", "Mouse",
     "Touchpad", "Centre the window", "Change how windows are arranged", "Keys on screen: count from zero",
     "Open a Terminal", "Switch windows, without the pictures", "Task manager", "Wellbeing (screen time)",
+    "Chisel (autoclicker)", "Chisel (autoclicker): start or stop", "Chisel (autoclicker): start", "Chisel (autoclicker): stop",
     "Whiteboard over your apps", "Your phone's screen", "Your mango config (config.conf)",
     "Your sway config", "Your Bedrock config (config.toml)",
 ]

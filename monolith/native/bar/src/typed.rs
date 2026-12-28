@@ -109,18 +109,19 @@ pub fn select_all(shown: &str) {
 /// nothing selected, the caret back at the end
 pub fn unselect() { CUR.with(|c| *c.borrow_mut() = None); }
 
-/// what's on the clipboard, as one line of text (nothing if it isn't text, or wl-paste isn't there)
+/// what's on the clipboard as text (nothing if it isn't text, or wl-paste isn't there)
 fn clipboard_text() -> String {
     let out = std::process::Command::new("timeout").args(["1", "wl-paste", "--no-newline", "--type", "text"]).stderr(std::process::Stdio::null()).output();
     let t = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    // (a field is one line: line breaks and tabs become spaces, other control characters go)
     // Only the line break(s) at the very end go (copied lines end in one); spaces you meant stay:
     // "blue " then "sky" made "bluesky" (#222)
-    t.trim_end_matches(['\n', '\r']).chars().map(|c| if c == '\n' || c == '\t' || c == '\r' { ' ' } else { c }).filter(|c| !c.is_control()).collect::<String>()
+    t.trim_end_matches(['\n', '\r']).to_string()
 }
+/// a field is one line: line breaks and tabs become spaces, other control characters go
+fn one_line(t: &str) -> String { t.chars().map(|c| if c == '\n' || c == '\t' || c == '\r' { ' ' } else { c }).filter(|c| !c.is_control()).collect() }
 /// copied: whether the clipboard took it (wl-copy hands it to its own copy that stays, and says
 /// so at once)
-fn copy(t: &str) -> bool {
+pub fn copy(t: &str) -> bool {
     if t.is_empty() { return false; }
     let mut c = std::process::Command::new("wl-copy");
     c.arg("--").arg(t).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -132,11 +133,12 @@ fn copy(t: &str) -> bool {
 /// PASTE_WAKE and hands the field a Keysym::XF86_Paste, which puts this in
 pub static PASTED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 pub static PASTE_WAKE: std::sync::OnceLock<std::sync::Mutex<calloop::channel::Sender<()>>> = std::sync::OnceLock::new();
-fn paste_ask() {
+pub fn paste_ask() {
     std::thread::spawn(|| {
         let t = clipboard_text();
         if t.is_empty() { return; }
-        if let Ok(mut p) = PASTED.lock() { *p = Some(t); }
+        // (two pastes one right after the other: both, the second used to take the first's place)
+        if let Ok(mut p) = PASTED.lock() { p.get_or_insert_default().push_str(&t); }
         if let Some(w) = PASTE_WAKE.get() { if let Ok(w) = w.lock() { let _ = w.send(()); } }
     });
 }
@@ -178,7 +180,7 @@ pub fn edit(text: &mut String, sym: smithay_client_toolkit::seat::keyboard::Keys
     let out = match sym {
         // (a paste read (paste_ask) put in now)
         Keysym::XF86_Paste => {
-            let Some(t) = PASTED.lock().ok().and_then(|mut p| p.take()) else { return Edit::Handled };
+            let Some(t) = PASTED.lock().ok().and_then(|mut p| p.take()).map(|t| one_line(&t)) else { return Edit::Handled };
             chars.drain(a..b); let add: Vec<char> = t.chars().take(max.saturating_sub(chars.len())).collect(); let k = add.len(); chars.splice(a..a, add); caret = a + k; anchor = caret; Edit::Changed
         }
         Keysym::a | Keysym::A if ctrl => { if n == 0 { return Edit::Handled; } caret = n; anchor = 0; Edit::Handled }
@@ -257,7 +259,7 @@ impl Drop for Aside {
 /// something typed is still on its way: another frame is wanted
 pub fn moving() -> bool { BUSY.with(|b| b.get().is_some_and(|t| Instant::now() < t)) }
 
-fn busy_for(secs: f32) {
+pub(crate) fn busy_for(secs: f32) {
     let t = Instant::now() + Duration::from_secs_f32(secs.max(0.0));
     BUSY.with(|b| if b.get().is_none_or(|o| o < t) { b.set(Some(t)); });
 }
@@ -401,7 +403,7 @@ impl Painter {
     /// one letter of a text at `x`, at `scale` about its own middle, `dy` lower, `alpha` of itself.
     /// At scale 1 with no offset it falls exactly where text_k draws it.
     #[allow(clippy::too_many_arguments)]
-    fn glyph_moved(&mut self, pm: &mut PixmapMut, ch: char, x: f32, mid: f32, px: f32, col: Color, k: u8, scale: f32, dy: f32, alpha: f32) {
+    pub(crate) fn glyph_moved(&mut self, pm: &mut PixmapMut, ch: char, x: f32, mid: f32, px: f32, col: Color, k: u8, scale: f32, dy: f32, alpha: f32) {
         if alpha <= 0.003 || scale <= 0.01 { return; }
         let (asc, desc) = self.metrics(px, k);
         let base = (mid + (asc + desc) / 2.0).round();

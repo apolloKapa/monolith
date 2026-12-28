@@ -18,10 +18,10 @@ pub enum Hit { Preset(u32), Less, More, Start, Pause, NewNote, Note(usize), Pin,
 /// the page's own state: the note open (its id) and whether you're writing in it (the cursor, in
 /// characters), the custom timer length, the converter's choices and amount
 #[derive(Clone, Debug, PartialEq)]
-pub struct Tools { pub sel: Option<String>, pub editing: bool, pub cursor: usize, pub custom: u32, pub kind: usize, pub from: usize, pub to: usize, pub amount: String, pub amount_on: bool,
+pub struct Tools { pub sel: Option<String>, pub editing: bool, pub pen: crate::notetext::Pen, pub custom: u32, pub kind: usize, pub from: usize, pub to: usize, pub amount: String, pub amount_on: bool,
     /// the first note the list shows (it shows nine): older ones were out of reach (#64)
     pub notes_top: usize }
-impl Default for Tools { fn default() -> Self { Tools { sel: None, editing: false, cursor: 0, custom: 20, kind: 0, from: 0, to: 1, amount: "1".into(), amount_on: false, notes_top: 0 } } }
+impl Default for Tools { fn default() -> Self { Tools { sel: None, editing: false, pen: Default::default(), custom: 20, kind: 0, from: 0, to: 1, amount: "1".into(), amount_on: false, notes_top: 0 } } }
 
 /// how many notes the list shows at once
 pub const NOTES_SHOWN: usize = 9;
@@ -35,7 +35,11 @@ pub struct Timer { pub total: u64, pub remaining: u64, pub timing: bool, pub end
 impl Timer {
     /// paused or going again: what's left kept while it waits, its end set again when it goes
     pub fn pause_toggle(&mut self) {
-        if self.timing { self.timing = false; self.ends = None; }
+        if self.timing {
+            // (what's left to the moment: its last tick was up to a second ago, and it went back by one)
+            if let Some(e) = self.ends { self.remaining = (e.saturating_duration_since(std::time::Instant::now()).as_secs_f64().ceil() as u64).min(self.remaining).max(1); }
+            self.timing = false; self.ends = None;
+        }
         else { self.timing = true; self.ends = Some(std::time::Instant::now() + std::time::Duration::from_secs(self.remaining)); }
     }
     /// minutes added (its end later too)
@@ -96,13 +100,16 @@ pub fn create() -> String {
 
 /// a note's text saved. Not saved (the settings file couldn't be written): said, once a minute at
 /// most, while what's typed stays on screen to copy (#66: it looked saved, and the old text came back)
-pub fn set_content(id: &str, content: &str) {
+pub fn set_content(id: &str, content: &str) { change(id, |n| &mut n.content, content) }
+/// and its title. (Without one it goes by its first line)
+pub fn set_title(id: &str, title: &str) { change(id, |n| &mut n.title, title) }
+fn change(id: &str, of: fn(&mut Note) -> &mut String, to: &str) {
     let mut l = notes();
     if let Some(n) = l.iter_mut().find(|n| n.id == id) {
-        if n.content != content {
-            n.content = content.to_string();
+        if of(n) != to {
+            *of(n) = to.to_string();
             n.updated = now();
-            if !save(&l) {
+            if save(&l) { crate::stir::saved(id); } else {
                 static SAID: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
                 let mut s = SAID.lock().unwrap_or_else(|e| e.into_inner());
                 if s.is_none_or(|t| t.elapsed().as_secs() >= 60) {
@@ -137,29 +144,6 @@ pub fn remove(id: &str) -> bool {
 }
 
 fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
-
-/// the words of `t` broken into lines that fit `room` (its own line breaks kept); each line's
-/// start (in characters)
-fn lines(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<(usize, String)> {
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    for para in t.split('\n') {
-        let chars: Vec<char> = para.chars().collect();
-        let mut start = 0usize;
-        if chars.is_empty() { out.push((at, String::new())); }
-        while start < chars.len() {
-            let mut end = start;
-            while end < chars.len() && p.width(&chars[start..=end].iter().collect::<String>(), px) <= room { end += 1; }
-            if end == start { end = start + 1; }
-            // (at a space when the line is cut)
-            if end < chars.len() { if let Some(sp) = chars[start..end].iter().rposition(|c| *c == ' ') { if sp > 0 { end = start + sp + 1; } } }
-            out.push((at + start, chars[start..end].iter().collect()));
-            start = end;
-        }
-        at += chars.len() + 1;
-    }
-    out
-}
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, t: &Tools, timer: Timer, notes: &[Note], hover: Option<Hit>) -> Vec<(f32, f32, f32, f32, Hit)> {
@@ -259,22 +243,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, t: &
     let ep = crate::draw::pad_in(12.0, ew, eh, 12.0);
     if let Some(n) = t.sel.as_ref().and_then(|id| notes.iter().find(|n| &n.id == id)) {
         hits.push((ex, ey, ew, eh, Hit::Editor));
-        let ls = lines(p, &n.content, 12.0 * s, (ew - 2.0 * ep) * s);
-        let mut yy = ey + ep + 8.0;
-        let total = n.content.chars().count();
-        let cur = t.cursor.min(total);
-        for (k, (start, l)) in ls.iter().enumerate() {
-            if yy > ey + eh - 40.0 - (ep - 12.0) { break; }
-            p.text_k(pm, l, (ex + ep) * s, yy * s, 12.0 * s, text, 0);
-            let end = start + l.chars().count();
-            let next_start = ls.get(k + 1).map_or(usize::MAX, |n| n.0);
-            if t.editing && cur >= *start && (cur < next_start || k + 1 == ls.len()) && cur <= end.max(*start) + 1 {
-                let before: String = l.chars().take(cur - start).collect();
-                let cxp = ex + ep + p.width(&before, 12.0 * s) / s;
-                Painter::pill(pm, cxp * s, (yy - 8.0) * s, 1.5 * s, 16.0 * s, 0.0, text);
-            }
-            yy += 18.0;
-        }
+        let mut mark = accent;
+        mark.set_alpha(mark.alpha() * 0.32);
+        crate::i18n::as_it_is(|| crate::notetext::draw(p, pm, "tools", &n.content, &t.pen, (ex + ep, ey + ep - 1.0, ew - 2.0 * ep, eh - 2.0 * ep - 34.0), (ex, ey), 12.0, 18.0, s, text, mark, text, t.editing));
         if n.content.is_empty() && !t.editing { p.text_k(pm, "Click to write", (ex + ep) * s, (ey + ep + 8.0) * s, 12.0 * s, sub, 0); }
         // pin it, take it away
         let by = ey + eh - 36.0 - (ep - 12.0);

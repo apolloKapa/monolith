@@ -70,6 +70,8 @@ pub struct Extras<B: Backend + 'static> {
     /// the pointer moved by hand since Bedrock started: screens coming on no longer put it on the
     /// main one
     pub pointer_moved: bool,
+    /// the pointer pushed at the edge of a game that hides it (nudge.rs)
+    pub edge: crate::nudge::Edge,
     /// when the pointer was last used, whether it's hidden for having stood still (look.toml's
     /// cursor_hide_ms), and whether a timer is waiting to do that
     pub pointer_used: std::time::Instant,
@@ -116,6 +118,7 @@ impl<B: Backend + 'static> Extras<B> {
             idle_inhibit: IdleInhibitManagerState::new::<AnvilState<B>>(dh),
             inhibitors: Vec::new(),
             pointer_moved: false,
+            edge: Default::default(),
             pointer_used: std::time::Instant::now(),
             pointer_away: false,
             pointer_timer: false,

@@ -61,8 +61,6 @@ xdg-desktop-portal-gtk    xdg-desktop-portal-gtk
 slurp                     slurp
 wmctrl                    wmctrl
 power-profiles-daemon     -                    # (apmd: apm -A / -H / -L)
-easyeffects               none
-lsp-plugins-lv2           none
 qt5-wayland               none
 qt5-quickcontrols         none
 qt5-quickcontrols2        none

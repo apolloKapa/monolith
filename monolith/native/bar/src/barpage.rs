@@ -13,7 +13,7 @@ use crate::prefs::{get, Btn, Ctl, Hit, Lit, Prefs, Row, Show};
 /// the modules: (id, name, icon), as core/barmods.js names them
 pub const MODS: &[(&str, &str, &str)] = &[("cc", "Control center", "page_info"), ("search", "Search", "search"), ("clock", "Clock", "schedule"), ("weather", "Weather", "partly_cloudy_day"),
     ("workspaces", "Workspaces", "view_week"), ("media", "Now playing", "music_note"), ("title", "Window title", "title"), ("live", "Running tasks", "radio_button_checked"),
-    ("tray", "Tray", "apps"), ("stats", "System stats", "memory"), ("notifications", "Notifications", "notifications"), ("network", "Network", "wifi"), ("sound", "Sound", "volume_up"),
+    ("tray", "Tray", "apps"), ("stats", "System stats", "memory"), ("notifications", "Notifications", "notifications"), ("network", "Network", "wifi"), ("sound", "Sound", "volume_up"), ("mic", "Microphone", "mic"),
     ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("gaming", "Game mode", "sports_esports"), ("power", "Power", "power_settings_new"),
     ("updates", "Monolith updates", "upgrade"), ("bluetooth", "Bluetooth", "bluetooth"), ("visualizer", "Visualizer", "graphic_eq"), ("nightlight", "Night light", "nightlight"),
     ("awake", "Stay awake", "coffee"), ("osk", "Virtual keyboard", "keyboard_hide"), ("convert", "Convert", "swap_horiz"), ("download", "Download", "download"), ("shuffle", "Shuffle wallpaper", "shuffle"), ("about", "About this computer", "info"), ("start", "Start menu", "grid_view"), ("taskbar", "Taskbar apps", "apps")];
@@ -22,7 +22,7 @@ const ZONES: [&str; 8] = ["outLeft", "left", "leftMid", "center", "midRight", "r
 
 /// the modules with settings of their own: (id, name, icon)
 const TABS: &[(&str, &str, &str)] = &[("clock", "Clock", "schedule"), ("workspaces", "Workspaces", "view_week"), ("visualizer", "Visualiser", "graphic_eq"), ("stats", "System stats", "memory"),
-    ("media", "Now playing", "music_note"), ("sound", "Sound", "volume_up"), ("weather", "Weather", "partly_cloudy_day"), ("title", "Window title", "title"),
+    ("media", "Now playing", "music_note"), ("sound", "Sound", "volume_up"), ("mic", "Microphone", "mic"), ("weather", "Weather", "partly_cloudy_day"), ("title", "Window title", "title"),
     ("notifications", "Notifications", "notifications"), ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("network", "Network", "wifi"), ("bluetooth", "Bluetooth", "bluetooth"), ("awake", "Stay awake", "coffee"), ("power", "Power button", "power_settings_new"), ("tray", "Tray", "apps")];
 
 pub(crate) fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -203,11 +203,21 @@ pub fn rows() -> Vec<&'static Row> {
         "sound" => {
             put(Some(bare("modpreview:sound")));
             put(have("bar.soundPercent"));
+            put(Some(toggle("bar.sound.ring", false, "data_usage", "Ring around the icon", "The volume as a ring round the icon, in your accent. With Volume number off, the ring alone")));
             put(Some(toggle("bar.sound.sign", false, "percent", "% after the number", "")));
             put(Some(toggle("bar.sound.scroll", true, "mouse", "Scroll to change the volume", "The wheel over the sound icon")));
             put(Some(number("bar.sound.step", 5.0, 1.0, 20.0, "%", "stairs", "Volume step", "How much one wheel notch changes")));
             put(Some(choice("bar.sound.menu", "canal", "equalizer", "Sound menu", "What a click opens. Canal: the ring and the waves, with your microphones and each app. Classic: the one before it", MENU2)));
             put(Some(toggle("audio.overdrive", false, "volume_up", "Louder than 100 %", "Up to 150 % in its menu and with the wheel. It can sound distorted; the volume keys stop at 100 %")));
+        }
+        "mic" => {
+            // (#100: the microphone as a module of its own, with the sound's ring)
+            put(Some(bare("modpreview:mic")));
+            if !zones(&v).iter().flatten().any(|m| kind_of(m) == "mic") { put(Some(bare("note:The microphone isn't on the bar now: drag it onto it above"))); }
+            put(Some(toggle("bar.mic.ring", true, "data_usage", "Ring around the icon", "Its level as a ring round the icon, in your accent")));
+            put(Some(toggle("bar.mic.number", false, "mic", "Level number", "Beside the microphone icon")));
+            put(Some(toggle("bar.mic.sign", false, "percent", "% after the number", "")));
+            put(Some(toggle("bar.mic.scroll", true, "mouse", "Scroll to change the level", "The wheel over the microphone icon. A click mutes it, and again brings it back")));
         }
         "weather" => {
             put(Some(bare("modpreview:weather")));
@@ -254,10 +264,10 @@ pub fn rows() -> Vec<&'static Row> {
             put(have("bar.net.dropdown"));
         }
         "awake" => {
-            // (the same switch as Lock & idle's: looked for where the cup is, #71)
+            // (the same switch as Lock & login's: looked for where the cup is, #71)
             if !zones(&v).iter().flatten().any(|m| kind_of(m) == "awake") { put(Some(bare("note:Stay awake isn't on the bar now: drag it onto it above"))); }
             put(Some(toggle(crate::awake::KEY, false, "coffee", "Stay awake from login", "On: Stay awake (the coffee cup on the bar) is switched on each time you log in. Off: only when you click it")));
-            if v["idle"]["enabled"].as_bool() != Some(true) { put(Some(bare("note:Nothing locks or sleeps by itself now: When you're away is off (Lock & idle)"))); }
+            if v["idle"]["enabled"].as_bool() != Some(true) { put(Some(bare("note:Nothing locks or sleeps by itself now: When you're away is off (Lock & login)"))); }
         }
         "power" => {
             // (the same settings as Bar → Power button, where the module's own are looked for)
@@ -553,9 +563,11 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
     if let Some(h) = crate::pages::part(p, pm.as_deref_mut(), kind, x, y, w, s, st, hits) { return h; }
     let t = tones(p);
     if let Some(text) = kind.strip_prefix("note:") {
-        let lines = wrap(p, text, 10.0 * s, (w - 12.0) * s);
-        if let Some(pm) = pm.as_deref_mut() { for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (x + crate::prefrail::in_()) * s, (y + 7.0 + i as f32 * 14.0) * s, 10.0 * s, t.sub, 0); } }
-        return lines.len() as f32 * 14.0;
+        // (Islands: as big as what the rows say under their names)
+        let (px, lh) = if crate::prefrail::isl() { (12.0, 17.0) } else { (10.0, 14.0) };
+        let lines = wrap(p, text, px * s, (w - 12.0) * s);
+        if let Some(pm) = pm.as_deref_mut() { for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (x + crate::prefrail::in_()) * s, (y + lh / 2.0 + i as f32 * lh) * s, px * s, t.sub, 0); } }
+        return lines.len() as f32 * lh;
     }
     if let Some(text) = kind.strip_prefix("label:") {
         if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, text, (x + crate::prefrail::in_()) * s, (y + 10.0) * s, 13.0 * s, t.text, 5); }

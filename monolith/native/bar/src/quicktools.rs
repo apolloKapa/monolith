@@ -13,7 +13,8 @@ use std::f32::consts::PI;
 use tiny_skia::{Color, PathBuilder, Paint, PixmapMut, Stroke, Transform};
 
 use crate::cc::glyph_f;
-use crate::draw::Painter;
+use crate::draw::{lerp, Painter, OUT_CUBIC};
+use crate::stir;
 
 /// what can be pressed in a tool
 #[derive(Clone, Debug, PartialEq)]
@@ -23,7 +24,7 @@ pub enum Hit {
     // converter
     Kind(usize), From(usize), To(usize), Swap, Amount, CopyResult, Other(usize),
     // notes
-    NewNote, Note(usize), NoteBack, NotePin, NoteDelete, NoteText, NotesTo(usize), HistTo(usize),
+    NewNote, Note(usize), NoteBack, NotePin, NoteDelete, NoteTitle, NoteText, NotesTo(usize), HistTo(usize),
     // timer
     Preset(u32), Add(u32), Less, More, Start, Pause, Stop,
     // the timer or the stopwatch (true); the stopwatch: start/pause, a lap, reset, copy the time, copy
@@ -48,8 +49,10 @@ pub struct State {
     /// the first row of the timers' history shown (it keeps 50: the older ones were out of reach (#702))
     pub hist_top: usize,
     pub kind: usize, pub from: usize, pub to: usize, pub amount: String,
-    /// the note open, where you're writing in it (characters)
-    pub note: Option<String>, pub cursor: usize,
+    /// the note open, where you're writing in it
+    pub note: Option<String>, pub pen: crate::notetext::Pen,
+    /// writing its title, at the top, and where in it
+    pub titling: bool, pub title: crate::notetext::Pen,
     pub mins: u32,
     pub graph: usize,
     /// something was typed in the open tool (leaving the bar doesn't put it away then)
@@ -128,7 +131,7 @@ impl Default for State {
     fn default() -> State {
         let v = crate::prefs::load();
         State { expr: String::new(), result: String::new(), sci: v["quick"]["calcSci"].as_bool() == Some(true), deg: true, ans: "0".into(), said: String::new(), notes_top: 0, hist_top: 0,
-            kind: 0, from: 0, to: 1, amount: "1".into(), note: None, cursor: 0, mins: 20, graph: 0, typing: false, draw: Default::default(),
+            kind: 0, from: 0, to: 1, amount: "1".into(), note: None, pen: Default::default(), titling: false, title: Default::default(), mins: 20, graph: 0, typing: false, draw: Default::default(),
             sw: Stopwatch::default(), sw_mode: false, show_hist: false, hist: history() }
     }
 }
@@ -314,8 +317,10 @@ fn cut(p: &mut Painter, t: &str, px: f32, k: u8, room: f32, s: f32) -> String {
 #[allow(clippy::too_many_arguments)]
 fn chip(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, h: f32, label: &str, on: bool, lit: bool, ik: &Ink, s: f32) -> f32 {
     let w = text_w(p, label, 12.0, 0, s) + 22.0;
-    rbox(pm, x, y, w, h, 0.0, if on { ik.acc_box } else if lit { ik.high } else { ik.control }, s);
-    p.text_k(pm, label, (x + 11.0) * s, (y + h / 2.0) * s, 12.0 * s, if on { ik.on_acc_box } else { ik.text }, 0);
+    let (k, q) = (stir::lit(&format!("chip{label}"), lit), stir::to(&format!("chipon{label}"), on as u8 as f32, 200.0, OUT_CUBIC));
+    let g = if lit { stir::give() } else { 1.0 };
+    rbox(pm, x + w * (1.0 - g) / 2.0, y + h * (1.0 - g) / 2.0, w * g, h * g, 0.0, lerp(lerp(ik.control, ik.high, k), ik.acc_box, q), s);
+    p.text_k(pm, label, (x + 11.0) * s, (y + h / 2.0) * s, 12.0 * s, lerp(ik.text, ik.on_acc_box, q), 0);
     w
 }
 /// chips that wrap onto more lines; returns their height
@@ -336,12 +341,23 @@ fn chips(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, labels: &[
 /// a button: icon and words, the accent one when it's the main thing
 #[allow(clippy::too_many_arguments)]
 fn button(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, icon: &str, label: &str, primary: bool, lit: bool, ik: &Ink, s: f32) {
-    rbox(pm, x, y, w, h, 0.0, if primary { if lit { alpha(ik.accent, 0.85) } else { ik.accent } } else if lit { ik.control } else { ik.high }, s);
-    let fg = if primary { ik.on_accent } else { ik.text };
+    button_as(p, pm, label, 1.0, (x, y, w, h), icon, label, primary, lit, ik, s);
+}
+/// the same for one whose words change (Pause, Resume): `kind` is what it's known by, `a` how much
+/// of it is there
+#[allow(clippy::too_many_arguments)]
+fn button_as(p: &mut Painter, pm: &mut PixmapMut, kind: &str, a: f32, (x, y, w, h): (f32, f32, f32, f32), icon: &str, label: &str, primary: bool, lit: bool, ik: &Ink, s: f32) {
+    let k = stir::lit(&format!("btn{kind}"), lit);
+    let g = if lit { stir::give() } else { 1.0 } * (0.9 + 0.1 * a.min(1.1));
+    let see = |c: Color| alpha(c, a.clamp(0.0, 1.0));
+    let fill = if primary { lerp(ik.accent, alpha(ik.accent, 0.85), k) } else { lerp(ik.high, ik.control, k) };
+    rbox(pm, x + w * (1.0 - g) / 2.0, y + h * (1.0 - g) / 2.0, w * g, h * g, 0.0, see(fill), s);
+    let fg = see(if primary { ik.on_accent } else { ik.text });
     let tw = text_w(p, label, 13.0, 5, s) + if icon.is_empty() { 0.0 } else { 24.0 };
-    let mut tx = x + (w - tw) / 2.0;
-    if !icon.is_empty() { glyph_f(p, pm, icon, tx + 9.0, y + h / 2.0, 18.0, fg, s, primary); tx += 24.0; }
-    p.text_k(pm, label, tx * s, (y + h / 2.0) * s, 13.0 * s, fg, 5);
+    // (its words another length: the icon goes along to where they begin)
+    let mut tx = x + stir::to(&format!("btnx{kind}"), (w - tw) / 2.0, 220.0, OUT_CUBIC);
+    if !icon.is_empty() { stir::icon(p, pm, &format!("btni{kind}"), icon, tx + 9.0, y + h / 2.0, 18.0, fg, primary, s); tx += 24.0; }
+    stir::words(p, pm, &format!("btnw{kind}"), label, tx, y + h / 2.0, 13.0, fg, 5, 0.0, kind == "timerstart", s);
 }
 fn title(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, t: &str, ik: &Ink, s: f32) { p.text_k(pm, t, x * s, (y + 11.0) * s, 16.0 * s, ik.text, 5); }
 
@@ -372,6 +388,8 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, tool: &str, cb: (f32, 
     let Some(mut layer) = tiny_skia::Pixmap::new(lw.max(1), lh.max(1)) else { return hits };
     {
         let mut lm = layer.as_mut();
+        // (the notes' box stays while one page takes the other's place: it's drawn under them)
+        if tool == "notes" && a < 1.0 { notes_box(p, &mut lm, (0.0, 0.0, cb.2, cb.3), s); }
         let room = (0.0, 0.0, cb.2, cb.3);
         match tool {
             "calc" => calc(p, &mut lm, s, room, st, hover, &mut hits),
@@ -384,7 +402,27 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, tool: &str, cb: (f32, 
         }
     }
     if a >= 1.0 {
-        crate::quickdraw::over(pm, ((cb.0 * s).round() as i32, (cb.1 * s).round() as i32), None, &layer, (0, 0), (lw as i32, lh as i32));
+        let at = ((cb.0 * s).round() as i32, (cb.1 * s).round() as i32);
+        // (another of its pages: it turns into it)
+        match tool {
+            "notes" => {
+                notes_box(p, pm, cb, s);
+                let open = st.note.as_ref().filter(|id| d.notes.iter().any(|n| &n.id == *id)).cloned().unwrap_or_default();
+                let new = d.notes.iter().find(|n| n.id == open).is_some_and(|n| n.title.is_empty() && n.content.is_empty());
+                let way = |was: &str| if open.is_empty() { if d.notes.iter().any(|n| n.id == was) { stir::Way::Side(-1.0) } else { stir::Way::Out } } else if new { stir::Way::In } else { stir::Way::Side(1.0) };
+                stir::page(pm, tool, &open, layer, at, (0, 0, lw as i32, lh as i32), way, s);
+            }
+            "timer" => {
+                let wide = cb.2 > 760.0;
+                let mw = if wide { (cb.2 - 14.0) * 0.6 } else { cb.2 };
+                let page = |hist: bool, sw: bool| if hist && !wide { "2" } else if sw { "1" } else { "0" };
+                let now = page(st.show_hist, st.sw_mode);
+                // (its head stays where it is, the history beside it too)
+                let top = (36.0 * s).round() as i32;
+                stir::page(pm, tool, now, layer, at, (0, top, (mw * s).ceil() as i32 + if wide { 0 } else { 2 }, lh as i32 - top), |was| stir::Way::Side(if now > was { 1.0 } else { -1.0 }), s);
+            }
+            _ => crate::quickdraw::over(pm, at, None, &layer, (0, 0), (lw as i32, lh as i32)),
+        }
         for h in &mut hits { h.0 += cb.0; h.1 += cb.1; }
         return hits;
     }
@@ -534,7 +572,7 @@ fn conv(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f3
 /// a note's first line (its title), and when it was last changed
 /// a note's lines as they're drawn: (the letter each starts at, its text). Broken at spaces where
 /// `fits` says no, and inside a word that's wider than the box by itself (a link)
-fn note_lines(text: &str, fits: &mut dyn FnMut(&str) -> bool) -> Vec<(usize, String)> {
+pub fn note_lines(text: &str, fits: &mut dyn FnMut(&str) -> bool) -> Vec<(usize, String)> {
     let (mut out, mut count) = (Vec::new(), 0usize);
     for para in text.split('\n') {
         let (mut line, mut start) = (String::new(), count);
@@ -562,7 +600,7 @@ fn note_lines(text: &str, fits: &mut dyn FnMut(&str) -> bool) -> Vec<(usize, Str
 }
 
 fn note_title(n: &crate::toolspage::Note) -> String {
-    if !n.title.is_empty() { return crate::i18n::theirs(&n.title); }
+    if !n.title.trim().is_empty() { return crate::i18n::theirs(&n.title); }
     n.content.lines().find(|l| !l.trim().is_empty()).map(|l| crate::i18n::theirs(l.trim())).unwrap_or_else(|| "Empty note".into())
 }
 fn ago(ms: u64) -> String {
@@ -572,11 +610,13 @@ fn ago(ms: u64) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn notes_box(p: &Painter, pm: &mut PixmapMut, (x, y, w, h): (f32, f32, f32, f32), s: f32) { rbox(pm, x, y + 38.0, w, h - 38.0, 4.0, ink(p).container, s); }
+#[allow(clippy::too_many_arguments)]
 fn notes(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f32, f32), st: &State, d: &Data, hover: Option<&Hit>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     let ik = ink(p);
     let open = st.note.as_ref().and_then(|id| d.notes.iter().find(|n| &n.id == id));
     let top = y + 38.0;
-    rbox(pm, x, top, w, h - 38.0, 4.0, ik.container, s);
+    stir::note_open(open.map(|n| n.id.as_str()));
     match open {
         None => {
             title(p, pm, x, y + 4.0, "Notes", &ik, s);
@@ -601,55 +641,87 @@ fn notes(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
                     if can { hits.push((bx, y, 30.0, 30.0, hh)); }
                 }
             }
-            let mut ny = top + 8.0;
+            let mut row = top + 8.0;
             for (i, n) in d.notes.iter().enumerate().skip(first) {
-                if ny + 54.0 > y + h - 8.0 { break; }
+                if row + 54.0 > y + h - 8.0 { break; }
                 let hh = Hit::Note(i);
-                rbox(pm, x + 8.0, ny, w - 16.0, 54.0, 0.0, if hover == Some(&hh) { ik.control } else { ik.high }, s);
+                hits.push((x + 8.0, row, w - 16.0, 54.0, hh.clone()));
+                // (its place in the list changed: it goes there)
+                let ny = stir::to(&format!("note{}", n.id), row, 320.0, crate::draw::SPRING);
+                row += 60.0;
+                let lit = hover == Some(&hh);
+                let k = stir::lit(&format!("noteh{}", n.id), lit);
+                let g = if lit { stir::give() } else { 1.0 };
+                let mut fill = lerp(ik.high, ik.control, k);
+                // (just written in: it glows a moment, so it's seen where it went)
+                let glow = stir::glow(&n.id);
+                if glow > 0.0 { fill = lerp(fill, ik.accent, 0.38 * glow); }
+                rbox(pm, x + 8.0 + (w - 16.0) * (1.0 - g) / 2.0, ny + 27.0 * (1.0 - g), (w - 16.0) * g, 54.0 * g, 0.0, fill, s);
                 if n.pinned { glyph_f(p, pm, "keep", x + w - 30.0, ny + 18.0, 16.0, ik.accent, s, true); }
                 let t = cut(p, &note_title(n), 13.0, 5, w - 64.0, s);
                 p.text_k(pm, &t, (x + 20.0) * s, (ny + 18.0) * s, 13.0 * s, ik.text, 5);
-                let first = n.content.lines().filter(|l| !l.trim().is_empty()).nth(1).unwrap_or("");
+                // (its first line, or the one after when that's what it goes by)
+                let first = n.content.lines().filter(|l| !l.trim().is_empty()).nth(if n.title.trim().is_empty() { 1 } else { 0 }).unwrap_or("");
                 let line = cut(p, &format!("{}{}", ago(n.updated), if first.is_empty() { String::new() } else { format!("  ·  {first}") }), 11.0, 0, w - 48.0, s);
                 p.text_k(pm, &line, (x + 20.0) * s, (ny + 37.0) * s, 11.0 * s, ik.sub, 0);
-                hits.push((x + 8.0, ny, w - 16.0, 54.0, hh));
-                ny += 60.0;
             }
         }
         Some(n) => {
             // back, the note's title, pin and delete
-            if hover == Some(&Hit::NoteBack) { rbox(pm, x - 4.0, y, 32.0, 32.0, 0.0, ik.high, s); }
-            glyph_f(p, pm, "arrow_back", x + 12.0, y + 16.0, 20.0, ik.text, s, false);
-            hits.push((x - 4.0, y, 32.0, 32.0, Hit::NoteBack));
-            let t = cut(p, &note_title(n), 16.0, 5, w - 120.0, s);
-            p.text_k(pm, &t, (x + 36.0) * s, (y + 15.0) * s, 16.0 * s, ik.text, 5);
+            let k = stir::lit("noteback", hover == Some(&Hit::NoteBack));
+            if k > 0.01 { rbox(pm, x, y, 32.0, 32.0, 0.0, alpha(ik.high, k), s); }
+            glyph_f(p, pm, "arrow_back", x + 16.0 - 2.0 * k, y + 16.0, 20.0, ik.text, s, false);
+            hits.push((x, y, 32.0, 32.0, Hit::NoteBack));
+            // (the title is written right here; without one it's the note's first line)
+            let mut mark = ik.accent;
+            mark.set_alpha(mark.alpha() * 0.32);
+            let (bx, bw) = (x + 36.0, w - 36.0 - 76.0);
+            let writing = st.titling;
+            let k = stir::to("notetitle", (writing || hover == Some(&Hit::NoteTitle)) as u8 as f32, 160.0, OUT_CUBIC);
+            let q = stir::to("notetitling", writing as u8 as f32, 160.0, OUT_CUBIC);
+            if k > 0.01 { rbox(pm, bx, y, bw, 32.0, 0.0, alpha(lerp(ik.high, ik.container, q), k), s); }
+            let room = bw - 16.0;
+            let named = !n.title.trim().is_empty();
+            if (!writing && named) || n.title.is_empty() {
+                let empty = n.content.trim().is_empty();
+                let t = if !named && empty { crate::i18n::tr("Title").to_string() } else { note_title(n) };
+                let t = cut(p, &t, 16.0, 5, room, s);
+                p.text_k(pm, &t, (bx + 8.0) * s, (y + 16.0) * s, 16.0 * s, if named || !writing && !empty { ik.text } else { ik.sub }, 5);
+            }
+            crate::i18n::as_it_is(|| crate::notetext::draw_line(p, pm, "quick-title", &n.title, &st.title, (bx + 8.0, y + 5.0, room, 22.0), (bx, y), 16.0, 5, s, ik.text, mark, ik.accent, writing));
+            hits.push((bx, y, bw, 32.0, Hit::NoteTitle));
             for (k, (ic, hh, on)) in [("keep", Hit::NotePin, n.pinned), ("delete", Hit::NoteDelete, false)].into_iter().enumerate() {
                 let bx = x + w - 32.0 - k as f32 * 38.0;
-                if hover == Some(&hh) || on { rbox(pm, bx, y, 32.0, 32.0, 0.0, if on { ik.acc_box } else { ik.high }, s); }
-                glyph_f(p, pm, ic, bx + 16.0, y + 16.0, 18.0, if on { ik.on_acc_box } else { ik.sub }, s, on);
+                let lit = hover == Some(&hh);
+                let (k, q) = (stir::lit(&format!("nh{ic}"), lit), stir::to(&format!("nh{ic}on"), on as u8 as f32, 240.0, crate::draw::OUT_BACK));
+                let g = if lit { stir::give() } else { 1.0 };
+                if k > 0.01 || q > 0.01 { rbox(pm, bx + 16.0 * (1.0 - g), y + 16.0 * (1.0 - g), 32.0 * g, 32.0 * g, 0.0, lerp(alpha(ik.high, k), ik.acc_box, q.clamp(0.0, 1.0)), s); }
+                crate::prefs::glyph_turn(p, pm, ic, bx + 16.0, y + 16.0, 18.0, lerp(ik.sub, ik.on_acc_box, q.clamp(0.0, 1.0)), s, on, 0.0, 1.0 + 0.5 * (q - on as u8 as f32).abs().min(0.6));
                 hits.push((bx, y, 32.0, 32.0, hh));
             }
             // the text, wrapped, with the cursor where you're writing
             let (tx, tw) = (x + 14.0, w - 28.0);
             let px = 13.5;
             let lh = 20.0;
-            let mut cursor_at: Option<(f32, f32)> = None;
             // (your own words, never looked up)
-            crate::i18n::as_it_is(|| {
-                let lines = note_lines(&n.content, &mut |t| text_w(p, t, px, 0, s) <= tw);
-                // (as many lines as fit, the cursor's among them: past the box's foot you typed blind)
-                let fit = (((h - 38.0 - 14.0 - 8.0) / lh).floor() as usize).max(1);
-                let at = lines.iter().rposition(|l| st.cursor >= l.0).unwrap_or(0);
-                let from = (at + 1).saturating_sub(fit);
-                for (k, (start, line)) in lines.iter().enumerate().skip(from).take(fit) {
-                    let ty = top + 14.0 + (k - from) as f32 * lh;
-                    p.text_k(pm, line, tx * s, (ty + lh / 2.0) * s, px * s, ik.text, 0);
-                    if k == at { cursor_at = Some((tx + text_w(p, &line.chars().take(st.cursor - start).collect::<String>(), px, 0, s), ty)); }
-                }
-            });
-            if n.content.is_empty() { p.text_k(pm, "Write something…", tx * s, (top + 14.0 + lh / 2.0) * s, px * s, ik.sub, 0); }
-            if let Some((cx, cy)) = cursor_at.or(Some((tx, top + 14.0))) { if cy + lh <= y + h - 8.0 { Painter::pill(pm, cx * s, (cy + 2.0) * s, 1.5 * s, (lh - 4.0) * s, 0.0, ik.accent); } }
+            crate::i18n::as_it_is(|| crate::notetext::draw(p, pm, "quick", &n.content, &st.pen, (tx, top + 14.0, tw, h - 38.0 - 14.0 - 8.0), (x, top), px, lh, s, ik.text, mark, ik.accent, !st.titling));
+            // (nothing written yet: the hint, and it goes as the first letter comes)
+            let k = stir::to("notehint", n.content.is_empty() as u8 as f32, 160.0, OUT_CUBIC);
+            if k > 0.01 { p.text_k(pm, "Write something…", (tx + 4.0) * s, (top + 14.0 + lh / 2.0) * s, px * s, alpha(ik.sub, k), 0); }
             hits.push((x, top, w, h - 38.0, Hit::NoteText));
+            // (it keeps itself as you write: said once you've stopped for a moment)
+            let ago = stir::saved_ago(&n.id).unwrap_or(99.0);
+            let (from, until) = (0.45, 2.2);
+            if ago < until { stir::again_in(if ago < from { from - ago } else { until - ago } + 0.01); }
+            let k = stir::there("notesaved", ago >= from && ago < until);
+            if k > 0.01 {
+                let sw = text_w(p, "Saved", 11.5, 0, s) + 38.0;
+                let e = crate::draw::pad_in(crate::draw::theme_corner((h - 38.0).min(w), 4.0), w, h - 38.0, 10.0);
+                let (sx, sy) = (x + w - e - sw, y + h - e - 26.0 + 10.0 * (1.0 - k));
+                rbox(pm, sx, sy, sw, 26.0, 0.0, alpha(ik.high, k.min(1.0)), s);
+                crate::prefs::glyph_turn(p, pm, "check", sx + 16.0, sy + 13.0, 16.0, alpha(ik.accent, k.min(1.0)), s, false, -60.0 * (1.0 - k), 0.4 + 0.6 * k);
+                p.text_k(pm, "Saved", (sx + 27.0) * s, (sy + 13.0) * s, 11.5 * s, alpha(ik.sub, k.min(1.0)), 0);
+            }
         }
     }
 }
@@ -663,7 +735,7 @@ fn timer(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
     TIMER_WIDE.store(wide, std::sync::atomic::Ordering::Relaxed);
     let mw = if wide { (w - 14.0) * 0.6 } else { w };
     let hist_here = st.show_hist && !wide;
-    title(p, pm, x, y + 4.0, if hist_here { "History" } else if st.sw_mode { "Stopwatch" } else { "Timer" }, &ik, s);
+    stir::words(p, pm, "timerhead", if hist_here { "History" } else if st.sw_mode { "Stopwatch" } else { "Timer" }, x, y + 15.0, 16.0, ik.text, 5, 0.0, false, s);
     // (timer or stopwatch, and the history's button when narrow)
     let mut rx = x + mw;
     if !wide {
@@ -698,41 +770,59 @@ fn timer(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
 /// stopwatch is in sight then, and drawn every frame. It was taken as hidden by the history (#704)
 pub static TIMER_WIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+thread_local! { /** the stopwatch's time as last shown, and since when it winds back */ static SW_SHOWN: std::cell::Cell<(f64, Option<std::time::Instant>)> = const { std::cell::Cell::new((0.0, None)) }; }
 /// the stopwatch: its time (click: copy it), start/pause, a lap, reset, the laps
 #[allow(clippy::too_many_arguments)]
 fn stopwatch(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f32, f32), st: &State, hover: Option<&Hit>, ik: &Ink, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     let sw = &st.sw;
     let ms = sw.ms();
+    // (reset: it winds back to nothing)
+    let shown_ms = SW_SHOWN.with(|c| {
+        let (last, at) = c.get();
+        if ms > 0.0 { c.set((ms, None)); return ms; }
+        let secs = crate::draw::ms(420.0);
+        let at = at.unwrap_or_else(std::time::Instant::now);
+        let t = if secs > 0.0 && last > 0.0 { at.elapsed().as_secs_f32() / secs } else { 1.0 };
+        if t >= 1.0 { c.set((0.0, None)); return 0.0; }
+        c.set((last, Some(at)));
+        stir::keep_on();
+        last * (1.0 - crate::draw::curve(OUT_CUBIC, t) as f64)
+    });
     let ty = y + 44.0;
-    rbox(pm, x, ty, w, 110.0, 0.0, if hover == Some(&Hit::SwCopy) { ik.high } else { ik.container }, s);
+    let hk = stir::lit("swcopy", hover == Some(&Hit::SwCopy));
+    let run = stir::to("swrun", sw.running() as u8 as f32, 260.0, OUT_CUBIC);
+    rbox(pm, x, ty, w, 110.0, 0.0, lerp(ik.container, ik.high, hk), s);
     hits.push((x, ty, w, 110.0, Hit::SwCopy));
-    let t = fmt_ms(ms);
+    let t = fmt_ms(shown_ms);
     let tw = text_w(p, &t, 46.0, 3, s);
-    p.text_k(pm, &t, (x + (w - tw) / 2.0) * s, (ty + 55.0) * s, 46.0 * s, if sw.running() { ik.accent } else { ik.text }, 3);
-    if hover == Some(&Hit::SwCopy) { glyph_f(p, pm, "content_copy", x + w - 22.0, ty + 92.0, 16.0, ik.sub, s, false); }
+    p.text_k(pm, &t, (x + (w - tw) / 2.0) * s, (ty + 55.0) * s, 46.0 * s, lerp(ik.text, ik.accent, run), 3);
+    if hk > 0.01 { glyph_f(p, pm, "content_copy", x + w - 22.0, ty + 92.0, 16.0, alpha(ik.sub, hk), s, false); }
     // start / pause, a lap, reset
     let by = ty + 120.0;
     let small = 96.0;
     let main = w - 2.0 * (small + 8.0);
     let go = if sw.running() { "Pause" } else if ms > 0.0 { "Resume" } else { "Start" };
-    button(p, pm, x, by, main, 42.0, if sw.running() { "pause" } else { "play_arrow" }, go, true, hover == Some(&Hit::SwGo), ik, s);
+    button_as(p, pm, "swgo", 1.0, (x, by, main, 42.0), if sw.running() { "pause" } else { "play_arrow" }, go, true, hover == Some(&Hit::SwGo), ik, s);
     hits.push((x, by, main, 42.0, Hit::SwGo));
     let (lx, rx2) = (x + main + 8.0, x + main + 8.0 + small + 8.0);
     // (a lap only while it runs, reset once there's a time: else dimmed)
-    let dim = |p: &mut Painter, pm: &mut PixmapMut, bx: f32, icon: &str, label: &str| {
-        rbox(pm, bx, by, small, 42.0, 0.0, alpha(ik.high, 0.5), s);
-        let fg = alpha(ik.text, 0.35);
+    for (bx, icon, label, can, hh) in [(lx, "flag", "Lap", sw.running(), Hit::SwLap), (rx2, "restart_alt", "Reset", ms > 0.0, Hit::SwReset)] {
+        let lit = can && hover == Some(&hh);
+        let (q, k) = (stir::to(&format!("sw{icon}"), can as u8 as f32, 220.0, OUT_CUBIC), stir::lit(&format!("swh{icon}"), lit));
+        let g = if lit { stir::give() } else { 1.0 };
+        rbox(pm, bx + small * (1.0 - g) / 2.0, by + 21.0 * (1.0 - g), small * g, 42.0 * g, 0.0, alpha(lerp(ik.high, ik.control, k), 0.5 + 0.5 * q), s);
+        let fg = alpha(ik.text, 0.35 + 0.65 * q);
         let tw = text_w(p, label, 13.0, 5, s) + 24.0;
         let tx = bx + (small - tw) / 2.0;
         glyph_f(p, pm, icon, tx + 9.0, by + 21.0, 18.0, fg, s, false);
         p.text_k(pm, label, (tx + 24.0) * s, (by + 21.0) * s, 13.0 * s, fg, 5);
-    };
-    if sw.running() { button(p, pm, lx, by, small, 42.0, "flag", "Lap", false, hover == Some(&Hit::SwLap), ik, s); hits.push((lx, by, small, 42.0, Hit::SwLap)); }
-    else { dim(p, pm, lx, "flag", "Lap"); }
-    if ms > 0.0 { button(p, pm, rx2, by, small, 42.0, "restart_alt", "Reset", false, hover == Some(&Hit::SwReset), ik, s); hits.push((rx2, by, small, 42.0, Hit::SwReset)); }
-    else { dim(p, pm, rx2, "restart_alt", "Reset"); }
+        if can { hits.push((bx, by, small, 42.0, hh)); }
+    }
     // the laps: how many, copy them all; each with how long it took and the time at it
     let mut ly = by + 54.0;
+    // (a new lap: it comes in at the top and the others make room)
+    if sw.laps.is_empty() { stir::set("laps", 0.0); }
+    let behind = (sw.laps.len() as f32 - stir::to("laps", sw.laps.len() as f32, 300.0, crate::draw::SPRING)).clamp(-0.2, 1.0);
     if sw.laps.is_empty() {
         let l = "Laps show up here";
         let lw = text_w(p, l, 12.0, 0, s);
@@ -741,7 +831,7 @@ fn stopwatch(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f3
     }
     let n = sw.laps.len();
     let cnt = format!("{n} lap{}", if n == 1 { "" } else { "s" });
-    p.text_k(pm, &cnt, x * s, (ly + 14.0) * s, 12.0 * s, ik.sub, 0);
+    stir::words(p, pm, "lapcount", &cnt, x, ly + 14.0, 12.0, ik.sub, 0, 0.0, false, s);
     let cl = "Copy laps";
     let cw = text_w(p, cl, 12.0, 0, s) + 40.0;
     rbox(pm, x + w - cw, ly, cw, 28.0, 0.0, if hover == Some(&Hit::CopyLaps) { ik.high } else { ik.control }, s);
@@ -752,15 +842,20 @@ fn stopwatch(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f3
     for (i, at) in sw.laps.iter().enumerate() {
         if ly + 34.0 > y + h { break; }
         let split = at - sw.laps.get(i + 1).copied().unwrap_or(0.0);
-        if i % 2 == 0 { rbox(pm, x, ly, w, 34.0, -4.0, ik.container, s); }
-        let mid = ly + 17.0;
-        p.text_k(pm, &crate::i18n::trf("Lap {}", &[&(n - i)]), (x + 12.0) * s, mid * s, 12.0 * s, ik.sub, 0);
+        // (the first fades in where it comes, the others slide down from the place above)
+        let a = if i == 0 { 1.0 - behind.max(0.0) } else { 1.0 };
+        let dy = -36.0 * behind * if i == 0 { 0.4 } else { 1.0 };
+        let see = |c: Color| alpha(c, a);
+        // (the stripes go with their laps: counted from the oldest)
+        if (n - i) % 2 == 1 { rbox(pm, x, ly + dy, w, 34.0, -4.0, see(ik.container), s); }
+        let mid = ly + dy + 17.0;
+        p.text_k(pm, &crate::i18n::trf("Lap {}", &[&(n - i)]), (x + 12.0) * s, mid * s, 12.0 * s, see(ik.sub), 0);
         let sp = format!("+{}", fmt_ms(split));
         let spw = text_w(p, &sp, 12.0, 5, s);
-        p.text_k(pm, &sp, (x + (w - spw) / 2.0) * s, mid * s, 12.0 * s, ik.text, 5);
+        p.text_k(pm, &sp, (x + (w - spw) / 2.0) * s, mid * s, 12.0 * s, see(ik.text), 5);
         let tt = fmt_ms(*at);
         let ttw = text_w(p, &tt, 12.0, 3, s);
-        p.text_k(pm, &tt, (x + w - 12.0 - ttw) * s, mid * s, 12.0 * s, ik.text, 3);
+        p.text_k(pm, &tt, (x + w - 12.0 - ttw) * s, mid * s, 12.0 * s, see(ik.text), 3);
         ly += 36.0;
     }
 }
@@ -791,14 +886,21 @@ fn history_list(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32,
             if can { hits.push((bx, by, 30.0, 30.0, hh)); }
         }
     }
-    let mut ry = y + 6.0;
+    let mut next = y + 6.0;
     for (i, e) in st.hist.iter().enumerate().skip(first) {
+        let ry = next;
         if ry + 40.0 > y + bh - 4.0 { break; }
         let (rx, rw) = (x + 6.0, w - 12.0);
         let row = Hit::Hist(i);
         let copy = Hit::HistCopy(i);
-        if hover == Some(&row) || hover == Some(&copy) { rbox(pm, rx, ry, rw, 40.0, -4.0, ik.high, s); }
-        hits.push((rx, ry, rw - 36.0, 40.0, row));
+        let at = match e { Past::Timer { at, .. } | Past::Run { at, .. } => *at };
+        let home = ry;
+        // (a new one on top: the others go down to make room,)
+        let ry = stir::to(&format!("hist{at}"), home, 320.0, crate::draw::SPRING);
+        let k = stir::lit(&format!("histh{at}"), hover == Some(&row) || hover == Some(&copy));
+        if k > 0.01 { rbox(pm, rx, ry, rw, 40.0, -4.0, alpha(ik.high, k), s); }
+        let hits_y = home;
+        hits.push((rx, hits_y, rw - 36.0, 40.0, row));
         let (icon, l1, l2) = match e {
             Past::Timer { at, s: secs } => ("timer", format!("{} timer", fmt_long(*secs)), crate::i18n::trf("Started {} · click to start again", &[&(ago((*at).max(0) as u64))])),
             Past::Run { at, ms, laps } => ("timer_play", format!("{}{}", fmt_ms(*ms), if laps.is_empty() { String::new() } else { format!(" · {} laps", laps.len()) }), crate::i18n::trf("Stopwatch, {}", &[&(ago((*at).max(0) as u64))])),
@@ -813,8 +915,8 @@ fn history_list(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32,
         let (cx, cy) = (rx + rw - 32.0, ry + 7.0);
         if hover == Some(&copy) { rbox(pm, cx, cy, 26.0, 26.0, 0.0, ik.control, s); }
         glyph_f(p, pm, "content_copy", cx + 13.0, cy + 13.0, 14.0, ik.sub, s, false);
-        hits.push((cx, cy, 26.0, 26.0, copy));
-        ry += 42.0;
+        hits.push((cx, hits_y + 7.0, 26.0, 26.0, copy));
+        next += 42.0;
     }
     // clear it all
     let cl = "Clear history";
@@ -830,42 +932,61 @@ fn history_list(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32,
 fn timer_body(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f32, f32), st: &State, d: &Data, hover: Option<&Hit>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     let ik = ink(p);
     let t = d.timer;
-    // the ring: what's left
+    // the ring: what's left, to the moment (its seconds are counted in whole ones, the ring isn't)
     let r = (w.min(h * 0.45) / 2.0 - 16.0).clamp(60.0, 120.0);
     let (cx, cy) = (x + w / 2.0, y + 44.0 + r + 8.0);
-    let frac = if t.total > 0 { t.remaining as f32 / t.total as f32 } else { 0.0 };
-    ring(pm, cx, cy, r, 10.0, frac, ik.accent, ik.control, s);
-    let big = if t.total > 0 { crate::toolspage::fmt(t.remaining) } else { "—".into() };
-    let bw = text_w(p, &big, 34.0, 3, s);
-    p.text_k(pm, &big, (cx - bw / 2.0) * s, (cy - 4.0) * s, 34.0 * s, ik.text, 3);
+    let left = match t.ends.filter(|_| t.timing) { Some(e) => e.saturating_duration_since(std::time::Instant::now()).as_secs_f32(), None => t.remaining as f32 };
+    let frac = if t.total > 0 { (left / t.total as f32).clamp(0.0, 1.0) } else { 0.0 };
+    // (started, stopped, minutes added: it sweeps to where it is)
+    let frac = stir::catch_up("timerring", &format!("{} {:?} {}", t.total, t.ends, t.timing), frac, if t.total > 0 { 750.0 } else { 420.0 });
+    let on = stir::to("timeron", t.timing as u8 as f32, 260.0, OUT_CUBIC);
+    // (paused: it rests, paler)
+    let ink_now = lerp(alpha(ik.accent, 0.55), ik.accent, on);
+    let beat = stir::to("timerthere", (t.total > 0) as u8 as f32, 420.0, crate::draw::OUT_BACK);
+    ring(pm, cx, cy, r, 10.0 + 2.0 * (beat - beat.clamp(0.0, 1.0)).abs() * 8.0, frac, ink_now, ik.control, s);
+    let secs = if t.timing && t.ends.is_some() { left.ceil() as u64 } else { t.remaining };
+    let big = if t.total > 0 { crate::toolspage::fmt(secs) } else { "—".into() };
+    stir::words(p, pm, "timerbig", &big, cx, cy - 4.0, 34.0, ik.text, 3, 0.5, true, s);
     let say = if t.total == 0 { "Pick a time".to_string() } else if t.remaining == 0 { "Done".into() } else if t.timing { format!("of {}", crate::toolspage::fmt(t.total)) } else { "Paused".into() };
-    let sw = text_w(p, &say, 12.0, 0, s);
-    p.text_k(pm, &say, (cx - sw / 2.0) * s, (cy + 26.0) * s, 12.0 * s, ik.sub, 0);
+    stir::words(p, pm, "timersay", &say, cx, cy + 26.0, 12.0, ik.sub, 0, 0.5, false, s);
+    if t.timing && left > 0.0 {
+        // (again when the ring has gone half a pixel on, and when the next second is up)
+        let step = 0.5 * t.total as f32 / (2.0 * PI * r * s).max(1.0);
+        stir::again_in(step.clamp(0.033, 1.0).min((left - left.floor()).max(0.004) + 0.004));
+    }
     let mut yy = cy + r + 22.0;
     // (one going: Pause and Stop first, right under the ring. Last, they were past the bottom of a
-    // short panel (#705))
-    if t.total > 0 {
+    // short panel (#705)). They come and go with it, and what's under them makes room
+    let (going, over) = (t.total > 0, t.total > 0 && t.remaining == 0);
+    let k = stir::there("timerrow", going);
+    if k > 0.01 {
         let half = (w - 8.0) / 2.0;
-        let pl = if t.remaining == 0 { crate::i18n::clear() } else if t.timing { "Pause" } else { "Resume" };
-        button(p, pm, x, yy, if t.remaining > 0 { half } else { w }, 40.0, if t.timing { "pause" } else { "play_arrow" }, pl, false, hover == Some(&Hit::Pause), &ik, s);
-        hits.push((x, yy, if t.remaining > 0 { half } else { w }, 40.0, Hit::Pause));
-        if t.remaining > 0 {
-            button(p, pm, x + half + 8.0, yy, half, 40.0, "stop", "Stop", false, hover == Some(&Hit::Stop), &ik, s);
-            hits.push((x + half + 8.0, yy, half, 40.0, Hit::Stop));
+        let q = stir::to("timerstop", (!over) as u8 as f32, 260.0, OUT_CUBIC);
+        let pw = w - (half + 8.0) * q;
+        let pl = if over { crate::i18n::clear() } else if t.timing || !going { "Pause" } else { "Resume" };
+        let ry = yy - 14.0 * (1.0 - k);
+        button_as(p, pm, "timerpause", k, (x, ry, pw, 40.0), if over { "check" } else if t.timing || !going { "pause" } else { "play_arrow" }, pl, false, hover == Some(&Hit::Pause), &ik, s);
+        if going { hits.push((x, yy, if over { w } else { half }, 40.0, Hit::Pause)); }
+        if q > 0.01 {
+            button_as(p, pm, "timerstop", k * q, (x + pw + 8.0, ry, half, 40.0), "stop_circle", "Stop", false, hover == Some(&Hit::Stop), &ik, s);
+            if going && !over { hits.push((x + half + 8.0, yy, half, 40.0, Hit::Stop)); }
         }
-        yy += 48.0;
+        yy += 48.0 * k;
     }
     // add a minute or more to one running
-    if t.total > 0 && t.remaining > 0 {
+    let k = stir::there("timeradd", going && !over);
+    if k > 0.01 {
         let mut ax = x;
+        let mut row = tiny_skia::Pixmap::new(pm.width(), (40.0 * s).ceil() as u32);
         for m in [1u32, 5, 10] {
             let l = format!("+{m} min");
             let hh = Hit::Add(m);
-            let cw = chip(p, pm, ax, yy, 28.0, &l, false, hover == Some(&hh), &ik, s);
-            hits.push((ax, yy, cw, 28.0, hh));
+            let cw = match row.as_mut() { Some(r) => chip(p, &mut r.as_mut(), ax, 0.0, 28.0, &l, false, hover == Some(&hh), &ik, s), None => 0.0 };
+            if going && !over { hits.push((ax, yy, cw, 28.0, hh)); }
             ax += cw + 6.0;
         }
-        yy += 40.0;
+        if let Some(r) = row { pm.draw_pixmap(0, ((yy - 14.0 * (1.0 - k)) * s).round() as i32, r.as_ref(), &tiny_skia::PixmapPaint { opacity: k.clamp(0.0, 1.0), ..Default::default() }, Transform::identity(), None); }
+        yy += 40.0 * k;
     }
     // the usual lengths
     let presets = [1u32, 3, 5, 10, 15, 20, 25, 30, 45, 60, 90];
@@ -873,14 +994,15 @@ fn timer_body(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f
     let lref: Vec<&str> = labels.iter().map(|l| l.as_str()).collect();
     yy += chips(p, pm, x, yy, w, &lref, usize::MAX, |i| Hit::Preset(presets[i]), hover, &ik, s, hits) + 14.0;
     // your own length: less, more, start it
-    rbox(pm, x, yy, 40.0, 44.0, 0.0, if hover == Some(&Hit::Less) { ik.control } else { ik.high }, s);
-    glyph_f(p, pm, "remove", x + 20.0, yy + 22.0, 20.0, ik.text, s, false);
-    hits.push((x, yy, 40.0, 44.0, Hit::Less));
-    rbox(pm, x + 46.0, yy, 40.0, 44.0, 0.0, if hover == Some(&Hit::More) { ik.control } else { ik.high }, s);
-    glyph_f(p, pm, "add", x + 66.0, yy + 22.0, 20.0, ik.text, s, false);
-    hits.push((x + 46.0, yy, 40.0, 44.0, Hit::More));
+    for (bx, ic, hh) in [(x, "remove", Hit::Less), (x + 46.0, "add", Hit::More)] {
+        let lit = hover == Some(&hh);
+        let (k, g) = (stir::lit(&format!("tm{ic}"), lit), if lit { stir::give() } else { 1.0 });
+        rbox(pm, bx + 20.0 * (1.0 - g), yy + 22.0 * (1.0 - g), 40.0 * g, 44.0 * g, 0.0, lerp(ik.high, ik.control, k), s);
+        glyph_f(p, pm, ic, bx + 20.0, yy + 22.0, 20.0, ik.text, s, false);
+        hits.push((bx, yy, 40.0, 44.0, hh));
+    }
     let lbl = crate::i18n::trf("Start {} min", &[&(st.mins)]);
-    button(p, pm, x + 92.0, yy, w - 92.0, 44.0, "play_arrow", &lbl, true, hover == Some(&Hit::Start), &ik, s);
+    button_as(p, pm, "timerstart", 1.0, (x + 92.0, yy, w - 92.0, 44.0), "play_arrow", &lbl, true, hover == Some(&Hit::Start), &ik, s);
     hits.push((x + 92.0, yy, w - 92.0, 44.0, Hit::Start));
     let _ = (yy, h);
 }

@@ -986,6 +986,24 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
             }
         });
     }
+    // (the files themselves smaller, not put in an archive)
+    let small: Vec<Entry> = sel.iter().filter(|e| crate::smaller::takes(e)).cloned().collect();
+    if !small.is_empty() {
+        let name = if small.len() > 1 { tr("Compress these files…") } else {
+            match small[0].kind {
+                Kind::Video => tr("Compress this video…"),
+                Kind::Audio => tr("Compress this sound…"),
+                _ => tr("Compress this picture…"),
+            }
+        };
+        match crate::smaller::missing(&small) {
+            Some(why) => { menu::Item::new(ic::COMPRESS, name).on(false).show(ui, sh).on_disabled_hover_text(why); }
+            None => if menu::item(ui, sh, ic::COMPRESS, name).on_hover_text(tr("Takes less room, or fits a size you choose")).clicked() {
+                sh.act(Action::CompressAsk(small, dir.clone()));
+                ui.close();
+            }
+        }
+    }
     if !pack.is_empty() {
         menu::sub(ui, sh, ic::COMPRESS, tr("Compress to"), |ui, sh| {
             menu::bare(ui);
@@ -4869,7 +4887,7 @@ impl App {
                 Dialog::Conflict { .. } => 600.0,
                 Dialog::Copies { .. } => 560.0,
                 Dialog::Settings => (ctx.content_rect().width() - 80.0).clamp(560.0, 900.0),
-                Dialog::Collection { .. } | Dialog::Rar => 480.0,
+                Dialog::Collection { .. } | Dialog::Rar | Dialog::Compress { .. } => 480.0,
                 _ if wide => 470.0,
                 _ => 380.0,
             });
@@ -5467,6 +5485,68 @@ impl App {
                             });
                         }
                     }
+                }
+                Dialog::Compress { paths, dest, bytes, kinds, turns, want, mb } => {
+                    use crate::smaller::{FIT, HEIGHTS, SIZES, mb_of, mb_text};
+                    let one = paths.len() == 1;
+                    ui.label(egui::RichText::new(if one { trf("Compress “{}”", &[&paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()]) } else { trf("Compress {} files", &[&paths.len()]) }).size(15.0));
+                    let mut about: Vec<String> = Vec::new();
+                    if !one {
+                        about.extend([Kind::Video, Kind::Audio, Kind::Image].into_iter().zip(*kinds).filter(|(_, n)| *n > 0).map(|(k, n)| kind_words(k, n)));
+                    }
+                    about.push(util::size_text(*bytes));
+                    ui.label(egui::RichText::new(about.join("  ·  ")).size(12.0).color(t.dim));
+                    ui.add_space(2.0);
+                    if let Some(k) = segments(ui, &t, Id::unique("compress-level"), &[tr("Light"), tr("Balanced"), tr("Small"), tr("Fit a size")], want.level as usize) {
+                        want.level = k as u8;
+                    }
+                    ui.label(egui::RichText::new(match want.level {
+                        0 => tr("Hard to tell from the original."),
+                        1 => tr("Much smaller, and still looks and sounds good."),
+                        2 => tr("As small as is sensible: softer to look at, videos at most 720p."),
+                        _ => tr("Each file as good as it can be at that size"),
+                    }).size(12.0).color(t.dim));
+                    if want.level == FIT {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(tr("Each file under")).color(t.dim));
+                            ui.add(egui::TextEdit::singleline(mb).desired_width(64.0));
+                            ui.label(egui::RichText::new("MB").color(t.dim)); // (not words)
+                            ui.add_space(6.0);
+                            for m in SIZES {
+                                if ui.selectable_label(mb_of(mb) == Some(m), mb_text(m)).clicked() {
+                                    *mb = mb_text(m);
+                                }
+                            }
+                        });
+                    }
+                    if kinds[0] > 0 {
+                        ui.add_space(2.0);
+                        ui.label(egui::RichText::new(tr("Video size")).color(t.dim));
+                        let at = HEIGHTS.iter().position(|h| *h == want.height).unwrap_or(0);
+                        if let Some(k) = segments(ui, &t, Id::unique("compress-height"), &[tr("Automatic"), "1080p", "720p", "480p"], at) {
+                            want.height = HEIGHTS[k];
+                        }
+                    }
+                    ui.add_space(2.0);
+                    ui.checkbox(&mut want.replace, if one { tr("Replace the original (it goes to the trash)") } else { tr("Replace the originals (they go to the trash)") });
+                    if !turns.is_empty() {
+                        ui.label(egui::RichText::new(trf("Changes kind, to be small: {}", &[&turns.join(", ")])).size(12.0).color(t.dim));
+                    }
+                    let size = mb_of(mb);
+                    let ok = want.level != FIT || size.is_some();
+                    if !ok {
+                        ui.label(egui::RichText::new(tr("A size in MB, like 10 or 9.5")).size(12.0).color(t.error));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(ok, egui::Button::new(egui::RichText::new(tr("Compress")).strong())).clicked() || (ok && enter) {
+                            want.mb = size.unwrap_or(want.mb);
+                            act = Some(Action::Compress(paths.clone(), *want, dest.clone()));
+                            answer = Some(None);
+                        }
+                        if ui.button(tr("Cancel")).clicked() {
+                            answer = Some(None);
+                        }
+                    });
                 }
                 Dialog::Trim { path, target, from, to, len, measuring } => {
                     if let Some(Ok(got)) = measuring.as_ref().map(|r| r.try_recv()) {

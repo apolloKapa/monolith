@@ -224,6 +224,10 @@ impl Backend for UdevData {
                 if let Some(t) = s.vblank_throttle_timer.take() {
                     state.handle.remove(t);
                 }
+                if let Some(t) = s.est_timer.take() {
+                    state.handle.remove(t);
+                }
+                (s.flip, s.again) = (None, false);
                 if let Err(e) = s.drm_output.with_compositor(|c| c.clear()) {
                     warn!("screen {crtc:?} not turned off: {e}");
                 }
@@ -475,6 +479,7 @@ impl Backend for UdevData {
 }
 
 pub fn run_udev() {
+    crate::redraw::delay_from_env();
     let mut event_loop = EventLoop::try_new().unwrap();
     let mut display = Display::new().unwrap();
     // (libwayland keeps 4 KB for an app that's busy and drops it when that fills: the shell
@@ -976,6 +981,18 @@ struct SurfaceData {
     idle_timer: Option<RegistrationToken>,
     /// this pass is the resting screen's own look (one that draws = a missed wake, redraw::missed)
     looking: bool,
+    /// a picture was handed to the screen and its refresh hasn't come: nothing is drawn till it
+    /// has (since when: one that never comes is given up after a while)
+    flip: Option<Instant>,
+    /// a pass drew nothing: the screen waits for when its next refresh would be before it looks
+    /// again, so it's looked at once a refresh at most whatever happens meanwhile
+    est_timer: Option<RegistrationToken>,
+    /// something changed while it waited for the reckoned refresh: looked at when that comes
+    again: bool,
+    /// a pass waits for the loop's turn to end
+    queued: bool,
+    /// the last real refresh: when it was heard of, and the screen's own count
+    last_vblank: Option<(Instant, u64)>,
     /// frames turned down one after the other (frame_refused)
     refused: u32,
 }
@@ -1110,7 +1127,11 @@ impl AnvilState<UdevData> {
         self.commits_held(output)
     }
 
-    /// the resting screens drawn again now (something may look different, crate::redraw)
+    /// Something may look different (crate::redraw): a resting screen is drawn when this turn of
+    /// the loop ends; one that waits for its refresh (a real one, or a reckoned one after a pass
+    /// that drew nothing) is looked at when that comes. Each event drew every resting screen at
+    /// once and they rested again: 2000 passes a second on a 240 Hz screen while the mouse moved
+    /// on the other, and each of them told its apps to draw
     pub fn wake_resting(&mut self) {
         let mut todo = Vec::new();
         for (node, dev) in self.backend_data.backends.iter_mut() {
@@ -1118,13 +1139,58 @@ impl AnvilState<UdevData> {
                 if let Some(t) = s.idle_timer.take() {
                     self.handle.remove(t);
                     todo.push((*node, *crtc));
+                } else if s.est_timer.is_some() {
+                    s.again = true;
+                } else if s.flip.is_some_and(|t| t.elapsed() > FLIP_LOST) {
+                    // (a refresh that never came: the screen was taken away meanwhile)
+                    s.flip = None;
+                    todo.push((*node, *crtc));
                 }
             }
         }
         for (node, crtc) in todo {
-            let now = self.clock.now();
-            self.render(node, Some(crtc), now);
+            self.queue_pass(node, crtc);
         }
+    }
+
+    /// a pass for this screen when the loop's turn ends: after everything that's come in by then
+    /// (an app's frame that arrived with the refresh is in the picture), and once however often
+    /// it's asked for
+    fn queue_pass(&mut self, node: DrmNode, crtc: crtc::Handle) {
+        let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) else { return };
+        if std::mem::replace(&mut s.queued, true) {
+            return;
+        }
+        self.handle.insert_idle(move |data| {
+            if let Some(s) = data.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
+                s.queued = false;
+            }
+            data.pass(node, crtc);
+        });
+    }
+
+    /// A pass in step with the screen: not while a picture waits for its refresh (the pass that
+    /// follows the refresh has what's changed since), and for the refresh that comes next
+    fn pass(&mut self, node: DrmNode, crtc: crtc::Handle) {
+        let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) else { return };
+        if s.flip.is_some_and(|t| t.elapsed() <= FLIP_LOST) {
+            return;
+        }
+        s.flip = None;
+        let last = s.last_presentation_time;
+        let target = self.next_refresh(node, crtc, last);
+        self.render_surface(node, crtc, target);
+    }
+
+    /// when this screen's next refresh is due, reckoned from its last one
+    fn next_refresh(&self, node: DrmNode, crtc: crtc::Handle, last: Option<Time<Monotonic>>) -> Time<Monotonic> {
+        let now = self.clock.now();
+        let frame = self.space.outputs().chain(self.backend_data.mirrors.iter().map(|(o, _)| o))
+            .find(|o| o.user_data().get::<UdevOutputId>() == Some(&UdevOutputId { device_id: node, crtc }))
+            .and_then(|o| o.current_mode())
+            .map(|m| Duration::from_secs_f64(1_000f64 / m.refresh.max(1) as f64))
+            .unwrap_or(Duration::from_millis(16));
+        now + until_refresh(last.map(|l| Time::elapsed(&l, now)), frame)
     }
 
     fn device_added(&mut self, node: DrmNode, path: &Path) -> Result<(), DeviceAddError> {
@@ -1541,6 +1607,11 @@ impl AnvilState<UdevData> {
                 vblank_throttle_timer: None,
                 idle_timer: None,
                 looking: false,
+                flip: None,
+                est_timer: None,
+                again: false,
+                queued: false,
+                last_vblank: None,
                 refused: 0,
             };
 
@@ -1852,6 +1923,16 @@ impl AnvilState<UdevData> {
             }
         }
         surface.last_presentation_time = Some(clock);
+        // (the refresh of the picture handed over: the next may be drawn; and whether refreshes
+        // went by between this picture and the one before though it was handed over in time)
+        let handed = surface.flip.take();
+        let skipped = match (surface.last_vblank, handed) {
+            (Some((t, q)), Some(h)) if seq as u64 > q + 1 && h.saturating_duration_since(t) < frame_duration => (seq as u64 - q - 1) as u32,
+            _ => 0,
+        };
+        surface.last_vblank = Some((Instant::now(), seq as u64));
+        crate::redraw::next_cycle(&output);
+        crate::redraw::shown(&output.name(), skipped);
 
         let submit_result = surface
             .drm_output
@@ -1906,61 +1987,24 @@ impl AnvilState<UdevData> {
         if schedule_render {
             let next_frame_target = clock + frame_duration;
 
-            // What are we trying to solve by introducing a delay here:
-            //
-            // Basically it is all about latency of client provided buffers.
-            // A client driven by frame callbacks will wait for a frame callback
-            // to repaint and submit a new buffer. As we send frame callbacks
-            // as part of the repaint in the compositor the latency would always
-            // be approx. 2 frames. By introducing a delay before we repaint in
-            // the compositor we can reduce the latency to approx. 1 frame + the
-            // remaining duration from the repaint to the next VBlank.
-            //
-            // With the delay it is also possible to further reduce latency if
-            // the client is driven by presentation feedback. As the presentation
-            // feedback is directly sent after a VBlank the client can submit a
-            // new buffer during the repaint delay that can hit the very next
-            // VBlank, thus reducing the potential latency to below one frame.
-            //
-            // Choosing a good delay is a topic on its own so we just implement
-            // a simple strategy here. We just split the duration between two
-            // VBlanks into two steps, one for the client repaint and one for the
-            // compositor repaint. Theoretically the repaint in the compositor should
-            // be faster so we give the client a bit more time to repaint. On a typical
-            // modern system the repaint in the compositor should not take more than 2ms
-            // so this should be safe for refresh rates up to at least 120 Hz. For 120 Hz
-            // this results in approx. 3.33ms time for repainting in the compositor.
-            // A too big delay could result in missing the next VBlank in the compositor.
-            //
-            // A more complete solution could work on a sliding window analyzing past repaints
-            // and do some prediction for the next repaint.
-            let repaint_delay = Duration::from_secs_f64(frame_duration.as_secs_f64() * 0.6f64);
-
-            let timer = if surface
-                .render_node
-                .map(|render_node| render_node != self.backend_data.primary_gpu)
-                .unwrap_or(true)
-            {
-                // However, if we need to do a copy, that might not be enough.
-                // (And without actual comparision to previous frames we cannot really know.)
-                // So lets ignore that in those cases to avoid thrashing performance.
-                trace!("scheduling repaint timer immediately on {:?}", crtc);
-                Timer::immediate()
+            // (Drawn at once, when this turn of the loop ends: the picture has the whole time
+            // to the next refresh. Anvil waited 60 % of it first, so an app's frame showed a
+            // little sooner; at 240 Hz that left 1.7 ms, and one refresh in ten was missed
+            // (crate::redraw::DELAY, which can still ask for a wait))
+            let delay = crate::redraw::DELAY.load(Ordering::Relaxed);
+            let own_card = surface.render_node.map(|render_node| render_node == self.backend_data.primary_gpu).unwrap_or(false);
+            if delay == 0 || !own_card {
+                self.queue_pass(dev_id, crtc);
             } else {
-                trace!(
-                    "scheduling repaint timer with delay {:?} on {:?}",
-                    repaint_delay,
-                    crtc
-                );
-                Timer::from_duration(repaint_delay)
-            };
-
-            self.handle
-                .insert_source(timer, move |_, _, data| {
-                    data.render(dev_id, Some(crtc), next_frame_target);
-                    TimeoutAction::Drop
-                })
-                .expect("failed to schedule frame timer");
+                let wait = Duration::from_secs_f64(frame_duration.as_secs_f64() * delay.min(900) as f64 / 1000.0);
+                self.handle
+                    .insert_source(Timer::from_duration(wait), move |_, _, data| {
+                        data.pass(dev_id, crtc);
+                        TimeoutAction::Drop
+                    })
+                    .expect("failed to schedule frame timer");
+            }
+            let _ = next_frame_target;
         }
     }
 
@@ -2080,14 +2124,18 @@ impl AnvilState<UdevData> {
             }
         };
 
-        if let Some(crtc) = crtc {
-            self.render_surface(node, crtc, frame_target);
-        } else {
-            let crtcs: Vec<_> = device_backend.surfaces.keys().copied().collect();
-            for crtc in crtcs {
-                self.render_surface(node, crtc, frame_target);
-            }
+        // (asked for outright: a screen turned on, set up again, come back to, a refused frame
+        // tried again. Whatever the screen waited for is forgotten)
+        let crtcs: Vec<_> = match crtc {
+            Some(crtc) => vec![crtc],
+            None => device_backend.surfaces.keys().copied().collect(),
         };
+        for crtc in crtcs {
+            if let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
+                s.flip = None;
+            }
+            self.render_surface(node, crtc, frame_target);
+        }
     }
 
     fn render_surface(&mut self, node: DrmNode, crtc: crtc::Handle, frame_target: Time<Monotonic>) {
@@ -2157,6 +2205,10 @@ impl AnvilState<UdevData> {
             if let Some(t) = s.idle_timer.take() {
                 self.handle.remove(t);
             }
+            if let Some(t) = s.est_timer.take() {
+                self.handle.remove(t);
+            }
+            s.again = false;
         }
         // (asked before the pass: whether something moves by itself, so a still pass may rest)
         let moving = self.keeps_moving(&view);
@@ -2260,6 +2312,7 @@ impl AnvilState<UdevData> {
             Ok((has_rendered, states)) => {
                 if has_rendered {
                     surface.refused = 0;
+                    surface.flip = Some(Instant::now());
                 }
                 let dmabuf_feedback = surface.dmabuf_feedback.clone();
                 if !mirroring {
@@ -2317,48 +2370,52 @@ impl AnvilState<UdevData> {
             return;
         }
 
-        if reschedule && rest {
-            // (nothing changed and nothing moves: rest; drawn again at once when something
-            // says so (wake_resting), else looked at every IDLE_POLL)
+        if reschedule {
+            // (Nothing drawn: the screen waits for when its next refresh would be. Then: drawn
+            // again when something changed meanwhile or moves by itself; else it rests, drawn at
+            // once when something says so (wake_resting) and looked at every IDLE_POLL. It
+            // rested at once, and each event while it did brought a new pass)
+            let _ = rest;
+            let last = self.backend_data.backends.get(&node).and_then(|d| d.surfaces.get(&crtc)).and_then(|s| s.last_presentation_time);
+            let frame = output.current_mode().map(|m| Duration::from_secs_f64(1_000f64 / m.refresh.max(1) as f64)).unwrap_or(Duration::from_millis(16));
+            let wait = until_refresh(last.map(|l| Time::elapsed(&l, self.clock.now())), frame);
+            let out = output.clone();
             let token = self
                 .handle
-                .insert_source(Timer::from_duration(crate::redraw::IDLE_POLL), move |_, _, data| {
-                    if let Some(s) = data.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
-                        s.idle_timer = None;
-                        s.looking = true;
+                .insert_source(Timer::from_duration(wait), move |_, _, data| {
+                    crate::redraw::next_cycle(&out);
+                    let again = match data.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
+                        Some(s) => {
+                            s.est_timer = None;
+                            std::mem::take(&mut s.again)
+                        }
+                        None => return TimeoutAction::Drop,
+                    };
+                    let view = data.backend_data.mirrors.iter().find(|(o, _)| *o == out).and_then(|(_, m)| data.space.outputs().find(|o| o.name() == *m).cloned()).unwrap_or_else(|| out.clone());
+                    if again || !crate::redraw::rest(false, data.keeps_moving(&view)) {
+                        data.pass(node, crtc);
+                        return TimeoutAction::Drop;
                     }
-                    let now = data.clock.now();
-                    data.render(node, Some(crtc), now);
+                    let token = data
+                        .handle
+                        .insert_source(Timer::from_duration(crate::redraw::IDLE_POLL), move |_, _, data| {
+                            if let Some(s) = data.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
+                                s.idle_timer = None;
+                                s.looking = true;
+                            }
+                            data.pass(node, crtc);
+                            TimeoutAction::Drop
+                        })
+                        .ok();
+                    if let Some(s) = data.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
+                        s.idle_timer = token;
+                    }
                     TimeoutAction::Drop
                 })
                 .ok();
             if let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
-                s.idle_timer = token;
+                s.est_timer = token;
             }
-        } else if reschedule {
-            let output_refresh = match output.current_mode() {
-                Some(mode) => mode.refresh,
-                None => return,
-            };
-
-            // If reschedule is true we either hit a temporary failure or more likely rendering
-            // did not cause any damage on the output. In this case we just re-schedule a repaint
-            // after approx. one frame to re-test for damage.
-            let next_frame_target = frame_target + Duration::from_millis(1_000_000 / output_refresh as u64);
-            let reschedule_timeout =
-                Duration::from(next_frame_target).saturating_sub(self.clock.now().into());
-            trace!(
-                "reschedule repaint timer with delay {:?} on {:?}",
-                reschedule_timeout,
-                crtc,
-            );
-            let timer = Timer::from_duration(reschedule_timeout);
-            self.handle
-                .insert_source(timer, move |_, _, data| {
-                    data.render(node, Some(crtc), next_frame_target);
-                    TimeoutAction::Drop
-                })
-                .expect("failed to schedule frame timer");
         } else {
             let elapsed = start.elapsed();
             tracing::trace!(?elapsed, "rendered surface");
@@ -2367,6 +2424,21 @@ impl AnvilState<UdevData> {
 
         profiling::finish_frame!();
     }
+}
+
+/// a picture handed over whose refresh hasn't come after this long is given up (the screen was
+/// taken away): drawing goes on
+const FLIP_LOST: Duration = Duration::from_millis(250);
+
+/// How long till a screen's next refresh, `since` its last one having passed (none known: one
+/// whole `frame`). Never less than a fifth of a frame: a pass just before the refresh would have
+/// its next look right behind it
+fn until_refresh(since: Option<Duration>, frame: Duration) -> Duration {
+    let f = frame.as_nanos().max(1);
+    let Some(since) = since else { return frame };
+    let left = f - since.as_nanos() % f;
+    let left = if left < f / 5 { left + f } else { left };
+    Duration::from_nanos(left as u64)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2642,7 +2714,9 @@ fn pointer_settings(device: &mut smithay::reexports::input::Device, input: &crat
     let _ = device.config_scroll_set_natural_scroll_enabled(c.natural_scroll.unwrap_or_else(|| device.config_scroll_default_natural_scroll_enabled()));
     let _ = device.config_left_handed_set(c.left_handed.unwrap_or_else(|| device.config_left_handed_default()));
     if touchpad {
-        let _ = device.config_tap_set_enabled(c.tap.unwrap_or_else(|| device.config_tap_default_enabled()));
+        // (a tap clicks unless you'd rather not, as on other desktops: libinput's own is off, and
+        // a laptop's touchpad did nothing when it was tapped)
+        let _ = device.config_tap_set_enabled(c.tap.unwrap_or(true));
         let _ = device.config_dwt_set_enabled(c.disable_while_typing.unwrap_or_else(|| device.config_dwt_default_enabled()));
     }
     tracing::info!("{}: {} settings applied", device.name(), if touchpad { "touchpad" } else { "mouse" });
@@ -2669,5 +2743,29 @@ fn port_name(backends: &HashMap<DrmNode, BackendData>, node: DrmNode, info: &con
         format!("{base}-card{}", node.minor())
     } else {
         base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::until_refresh;
+    use std::time::Duration;
+
+    /// the wait to a screen's next refresh: what's left of the time between two, a whole one when
+    /// none is known, and one more when the refresh is nearly there
+    #[test]
+    fn the_next_refresh_is_reckoned_from_the_last() {
+        let us = Duration::from_micros;
+        let frame = us(4000);
+        assert_eq!(until_refresh(None, frame), frame);
+        assert_eq!(until_refresh(Some(us(1000)), frame), us(3000));
+        assert_eq!(until_refresh(Some(us(9000)), frame), us(3000));
+        assert_eq!(until_refresh(Some(us(3500)), frame), us(4500));
+        assert_eq!(until_refresh(Some(us(0)), frame), frame);
+        // (never nothing: a pass would follow itself at once)
+        for since in (0..20000).step_by(37) {
+            let w = until_refresh(Some(us(since)), frame);
+            assert!(w >= frame / 5 && w <= frame + frame / 5, "{since}: {w:?}");
+        }
     }
 }

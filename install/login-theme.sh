@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `monolith login-theme`: Monolith's login screen theme put in place for the SDDM this computer
-# has already (Settings → Lock & idle → Login screen → Set it up). Only the theme: its files and
+# has already (Settings → Lock & login → Login screen → Set it up). Only the theme: its files and
 # fonts, the folder the shell hands your look to, and SDDM told to use it
 # (sddm.conf.d/10-monolith.conf). Other display managers, services and the rest of SDDM's settings
 # are left as they are, and nothing is removed. Asks before doing anything; sudo asks your password.
@@ -72,6 +72,8 @@ if [ -z "$root" ]; then
 fi
 
 sudo -v || die "No password given. Nothing was changed."
+# (Ryoku's own login screen settings, read after Monolith's: out of the way, copies kept)
+if sddm_ryoku_here; then sddm_ryoku_out || echo "Some of Ryoku's login screen settings couldn't be moved out of the way."; fi
 sddm_put_theme "$root" || die "The login theme couldn't be copied. The login screen you have stays as it is."
 sddm_need_qtcore || true
 sddm_mend_conf || true
@@ -101,4 +103,4 @@ if ! sddm_theme_active; then
     exit 1
 fi
 echo -e "\e[32mMonolith's login theme is in place.\e[0m It shows the next time you log in."
-echo "Its settings: Settings → Lock & idle → Login screen."
+echo "Its settings: Settings → Lock & login → Login screen."

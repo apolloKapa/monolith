@@ -22,10 +22,12 @@ Item {
                 // (as tall as its digits, whatever room the font keeps over and under them)
                 height: font.pixelSize * 0.84
                 verticalAlignment: Text.AlignVCenter
-                font.pixelSize: (o.ui.clockSize === "small" ? 260 : 390) * o.s
+                // (never taller than the screen has room for, whatever Size is set to)
+                font.pixelSize: Math.min((o.ui.clockSize === "small" ? 260 : 390) * o.s, o.height * 0.362)
                 font.weight: Font.Black
                 font.letterSpacing: -12 * o.s
-                color: index === 0 ? o.ui.colours.text : o.ui.colours.primary
+                // (the minutes in your accent, unless that's switched off)
+                color: index === 0 || o.ui.cfg("partTwoTone", "true") === "false" ? o.ui.colours.text : o.ui.colours.primary
                 renderType: Text.CurveRendering
             }
         }

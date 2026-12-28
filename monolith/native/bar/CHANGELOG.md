@@ -3,6 +3,149 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.2.5 (28 December 2026)
+### A widget of your own
+- New: make your own widgets, without code. The workbench puts one big in the middle of the screen, and you build it from pieces: text, icons, pictures, shapes, rings, bars, graphs and buttons. Drag a piece, pull its edges (they catch on the widget and on the other pieces), put it over or under the others, hide it, copy it, and undo any of it with Ctrl+Z. It stays smooth with a big widget full of pieces: only what you move is drawn again.
+- Each piece shows what you like: the time, a countdown, the processor, memory and temperatures, the battery, the song, the weather, your notifications and more, or words of yours with any of it in between ("CPU {cpu} at {cpuTemp}"). Font, size, colours that blend, outline, angle, opacity: all of it is yours, and what you leave alone follows your colours and style.
+- A piece can do something when it's pressed: play or skip the song, open an app, a link or one of Monolith's menus, lock the screen, or run a command.
+- And it can change by itself: red once the processor passes 80 degrees, there only while a song plays, or only at night.
+- It begins with something ready-made if you want (a clock with weather, a player, your computer, a countdown, buttons), or with nothing. It's in Settings → Desktop → A widget of your own, in the widget editor under Your own, and at `monolith widgets make`. On the lock screen such a widget shows, but nothing on it can be pressed. A theme you share leaves it out.
+### Settings, a new look
+- New: Islands. Settings is loose pieces over a drawn forest: along the top the groups (General, Look, Desktop, Hardware, Sound & alerts, Tools, Apps), the parts of the open one and its pages, and under it every group of a page on a piece of its own, in two columns. The forest takes a hint of your colours, and the pieces follow your style, Roundness and opacity. It's what Settings opens as unless you picked another look: Settings → Look → Appearance → Settings window. Pages on top is gone; if you had it, you get Islands.
+- Islands is yours to change, right under Settings window: **Behind the pieces** (the forest, a desert at night, or nothing: only the pieces, floating over your desktop), **How solid the pieces are** (from solid to invisible, where only the words and buttons are left) and **Blur behind the pieces** (the drawing, or with nothing behind them your desktop, goes soft behind each piece).
+- **The sky behind the pieces can move.** With the desert, **Desert sky** gives you stars that shine and dim, and now and then one that falls. With the forest, **Forest sky** has the same stars, or rain falling in front of the trees. They sit right under Behind the pieces, and nothing moves until you pick one. It goes on while you hold the window and carry it around. It's light on your computer too: only the spots that change are drawn, and it stands still with animations off.
+- Four other ways to lay Settings out, picked from small pictures in Settings → Look → Appearance → Settings window: **Index cards** (a box of cards: a tab brings its row to the front, the open card stands out a tone lighter than the tabs behind it), **List at the side** (as it was), **Terminal** (three framed boxes, `[x]` for a switch, bars of blocks for a number, a page by its number, `/` to search, `r` as it came, `u` undo, `q` closes) and **Cross** (parts go sideways and pages down, as on a game console, over your wallpaper, and the arrow keys do all of it).
+- The forest and the desert aren't only for Islands: with any of the others, **Behind it** puts one of them there, with the same moving stars or rain, and **How solid it is** and **Blur the background** say how much of it you see. Until you pick one, each keeps what it has of its own.
+- With Terminal and Index cards one more button there gives the whole shell the style that goes with it (Terminal, Paper). The layout never changes your style by itself.
+- New: Settings can be an app of its own (#114). Settings → Look → Appearance → Settings window → **Opens as**: Menu, as it was, or **App window**. As an app it's in Alt+Tab and the dock, tiles, floats and goes fullscreen like any window, stays while you open other menus, and closes when you close it. Its key brings it to the front, and pressed again closes it. Drag it by its empty top, size it by its sides.
+- New: your desktop is the menu. `monolith point` puts a label on your bar, dock, mini bars, widgets, windows and the rest, right where they are on your screen, also when one is off or hidden, with the other parts of Settings down one side. Press one (or the thing itself), or type to search, and Settings opens there. For a key of your own: Settings → Tools → Keyboard shortcuts → Monolith shortcut, "Settings from your desktop". Try it with Show in Settings → Look → Appearance → Settings window.
+- Settings is sorted anew, so things are where you'd look for them: **Updates & system** (updates, the system check, this computer, other desktops), **Lock & login** (the lock screen, when you're away and the login screen, each its own page), the start button's logo beside the power button in Bar, the terminal app in Default apps, the terminal greeting in Terminal, the shutdown animation under its own heading, and window corners beside the gaps. The search finds everything under its old name.
+- Settings works by the keyboard alone, in every look: up and down go from setting to setting, left and right change it, Enter does what a click does (and picks from an open list), Tab turns to the next page (Ctrl+Tab to the next part), Page Up and Page Down go through a long one.
+- Fixed: System check said "0 things looked at, 499561 h ago" while it was still looking for the first time.
+- Fixed: after a click in Settings' search box, the rain, the stars and Cyberpunk's lines behind Settings stood still, and moved only when you did something. They were part of a picture of the page that search keeps ready.
+- Settings is lighter to draw, with not a pixel changed: what it copied whole for every picture (the window without its page, for the cut where a page scrolls under its head) is a hundred rows now, and the memory for it is kept and used again. A moving sky, the pointer over the rows, scrolling and turning pages all take less of the processor. On Bedrock the Displays page opens without a script it didn't need.
+- Settings' search knows your language: it finds a setting by the name you see ("Schatten", "σκιά") as well as by its English one, accents or not. A setting that isn't on its page at the moment, because it goes with another one that's off, says so in the list. Enter closes the list and shows what was found.
+- The colour picker has square corners in styles without round ones, and offers each colour once. The font preview and the icon packs' pictures stay inside their cards on narrow pages and with wide fonts.
+- Page and group names in Settings are translated in all 17 languages.
+- Updates & about begins with what you came for: whether Monolith is up to date, big and across the top, beside a badge that turns slowly. While it looks, its tick bends into an arrow that goes round, slows down and bends back into the tick (with Reduce motion or Animations off nothing moves). System check begins the same way. A long line there no longer runs into its button.
+- Tidier pages: a page's main switch goes across the top, words about a page no longer run into what's beside them, no more boxes in boxes, and choices too wide for a column are a list.
+- Another layout for Settings, or something else behind Islands, opens in a soft circle out of the place you press, over the one before (with Reduce motion it fades).
+- Fixed: a held slider ran behind your hand, by seconds with a fast mouse. It's where your hand is now, and what it changes follows.
+- Fixed: System check said "Looking…" for good when its command couldn't run. It says so now.
+- Settings, AppImages and Clips can be made bigger or smaller: drag a corner or a side, and the window stays that size. What's in it rearranges as you drag, also while it hangs out of the bar. A double click on a corner puts it back; all three at once: Settings → Look → Appearance → Settings window → **Size of the windows**.
+- Settings → Apps → Apps & startup → Default apps: the Terminal app clears and comes back with the others when you refresh.
+- The wallpaper transition that takes another one each time is called Shuffle.
+### Chisel, an autoclicker
+- New: Chisel, an autoclicker of Monolith's own (`monolith chisel`, or "Chisel" or "autoclicker" in the launcher). Its window is drawn by the shell itself, so it follows your style, colours, Roundness, Transparency, font and language like every other part, and floats over everything. It takes the keyboard only while you type a number or set its key. Hold it anywhere that isn't a button to move it; it remembers where you put it.
+- **Click interval**: the time between two clicks in hours, minutes, seconds and milliseconds, typed or turned with the wheel, down to one millisecond. **Uneven timing** makes each gap a little shorter or longer, as a hand does.
+- **Click options** and **Click repeat**: the left, middle or right button, as single clicks, double clicks or the button held down, until you stop it or for as many clicks as you say. **Start after** counts down first.
+- **Cursor position**: it clicks where the pointer is, or at a place you pick on the screen (any of your screens; its X and Y can be typed too). At a picked place the pointer is put back with every click, so it asks for a hotkey first: that's how you stop it.
+- Started from its window to click where the pointer is, it counts down three seconds, so you can put the pointer there. While it clicks, only its Stop button takes the mouse: the clicks go through the rest of the window.
+- **Hotkey setting** gives it a key in the window itself: press the keys, done. It starts and stops it with the window shut too, and is said on Start and Stop. A key another shortcut has is never taken. It's in Settings → Tools → Keyboard shortcuts → Monolith as well ("Chisel (autoclicker): start or stop"). A small pop-up says when it goes on and off.
+- It stops when the screen locks. It works on every desktop that lets programs click (Hyprland, niri, sway, mango and the like), and through the kernel's own input where that is open to you (as with Steam installed; there it can't click at a picked place).
+- It can sit in the desktop's right-click menu too (Settings → Desktop → Right-click menu: Chisel).
+- Chisel has a logo and its own card (Settings → Apps → Extras → Monolith's apps), and its window moves: it opens and closes like your menus do, its lists fold out, numbers roll, Start and Stop turn into each other, and what you press gives a little.
+### Lock screen
+- Seven designs to choose from, next to the lock screen you arrange yourself (which stays as it is, and stays the one you get): Tuner (the day as a radio dial), Outline (the hour filled, the minutes an outline), Record (what's playing as a turning record, with its lyrics), Rail (a strip of tabs down the side: you, what came, the song, today, the weather), Dots (everything in lit dots, your password too), Porthole (the wallpaper sharp through a round window, a ring of ticks that fills as you type) and While you were away (which apps wrote to you, how many times and when: never what they said). Settings → General → Lock & login → Lock screen, as pictures of your own wallpaper and colours.
+- Every design follows your style, colours, Roundness, Transparency and fonts, and every one can be changed: each of its parts has a switch right under the pictures (the time, the date, the weather, today's events, the three power buttons, battery and network, your picture, your name, the arrow button, the lyrics, the song and its buttons, what came, the fingerprint line, the seconds: only the ones the chosen design has are shown), Design size makes it bigger or smaller, Design across and Design down move it, and Your widgets on the design puts the widgets from Arrange the lock screen over it.
+- Every design can be arranged by hand: Settings → General → Lock & login → Lock screen → Arrange the lock screen (or `monolith widgets lock`) shows the design you picked as it really looks, and you drag its parts where you want them, pull a corner to make one bigger or smaller, click one for its switches, take one away or bring it back with **Parts**, and add widgets of your own on top. Each design keeps its own arrangement, the pictures in Settings follow it, and Reset puts everything back.
+- Arrange the lock screen stays in Settings with Each screen its own lock screen on (it was hidden with two screens).
+- In every design: a wrong password shakes the box and says so, Caps Lock is told, a fingerprint works, the power buttons are held as before, and with several screens the password is asked on the one picked in Password box on while the others stay quiet. Record with nothing playing is your own lock screen until a song starts.
+- A lock screen with something moving on it (a song's line, a turning record, a clock's hand) is lighter: only the boxes that changed are drawn again. Every piece touching a change used to be drawn whole, and what touched that one too.
+- Very big digits and letters (a clock several hundred pixels tall) are round: their curves were cut for a small letter and showed corners.
+- Every lock screen moves when you use it: buttons light up and give as you press them, play turns into pause, the arrow turns into an hourglass while your password is checked, and another song, another minute or a message fades in. In Rail, the highlight glides from part to part and its page turns into the next. With Animations off, all of it is at once.
+- Record: the backdrop was the old one in places when a song began while the screen was locked.
+### Login screen
+- Six more designs, next to Plain, Orbit, Split, Poster, Card and Terminal (Plain stays the one you get): Everyone (a card for each account, yours in the middle), Where to? (pick the desktop first, each with a small picture of how it lays windows out), Monolith (a dark slab in a desert under the moon, the time and your password on it), Three panels (the time, you, and the desktops with the power buttons), Ticket (a boarding pass: from Login to your desktop, with a stub that tears off as you log in) and Plan (the screen as a technical drawing). Settings → General → Lock & login → Login screen → Design.
+- Every choice of the login screen works in each of them (background, blur, shade, where it sits, clock, date, your own line, the password box's corners, your picture, accent, Press Enter for me, power buttons, session), and each design's own parts have switches right under the designs while it's picked: the other accounts and the line under a name; the question, the desktops' pictures and their lines; the desert and the moon, the slab, the line under the password; the dark ground and the words on the power buttons; the ticket's stub, barcode, dark band and small print; the plan's sheet, grid, frame and measuring lines.
+- An update brings the designs' pictures along with their files (it copied the designs only).
+- More to set on the login screen, each working in all twelve designs (Settings → General → Lock & login → Login screen):
+  - **Size**: everything on it bigger or smaller, 70 to 130 %.
+  - **Font**: a font for the login screen alone, by its name.
+  - **Date's style**: written out, short (Sun 27 Dec), or in numbers as your language writes them.
+  - **Typed characters**: dots, stars, squares, or nothing at all (not even how many you've typed).
+  - **Your name**: your account's full name, or the name you log in with.
+  - **Shade's colour** (the theme's, your accent, black), **Darker edges** and **Grain**, under Behind it.
+  - **Coming in**: the clock, the password box and the corners arrive one after another, or are there at once.
+  - **Clear when idle**: left alone for as long as you say, everything but the background fades away; a key or the mouse brings it back, and what you type goes into the password box as before.
+  - **Sleep button**, **Restart button**, **Power off button**: each of the three on its own.
+  - **Where the power buttons sit**: at the right, or in the middle along the bottom (#109).
+- The six older designs got switches for their own parts too: Orbit's rings and second marks, Split's word and accent line, Poster's minutes in your accent, Card's line along the top, Terminal's screen lines and first line.
+- Buttons on the login screen give a little when pressed, and the picture pops in when you change to another account.
+- Left idle, a design with a scene of its own keeps it: the desert with its blank slab, the three panels, the drawing's sheet. Only what's written on them fades.
+- Size: a design that fills the screen can get smaller but not bigger (Settings says how far each one goes), so nothing ever leaves the screen.
+- Poster: its digits stay on the screen at any size.
+- Settings' big preview of the login screen shows the shade's colour and the darker edges, and the sketches follow the size, the date's style, the typed characters and the power buttons you picked.
+- Ryoku's login screen stayed after Ryoku was removed or replaced: its settings files are read after Monolith's and kept the last word, with its picture and its own program to show it. Left over a login screen that was Monolith's, or by a Ryoku that's gone, they are moved out of the way (copies kept beside sddm.conf.d as NAME.before-monolith) and Monolith's login screen takes their place: with an update, with an install whose Login screen switch is on, and with `monolith login-theme`.
+### Bar
+- Switching workspaces looks smooth: the lit mark sets off gently instead of at full speed and stays a small block with one whole number in it, the old one fading into the new (it was a long slab, empty till it stopped). Switching again while it's moving goes on from where it is instead of jumping.
+- **A ring for the volume** (#100): Settings → Desktop → Bar → Modules → Sound → Ring around the icon. The volume as a ring round the sound icon, in your accent; with Volume number off, the ring alone.
+- **Microphone**, a module of its own (#100): its level as a ring or a number, a click mutes it and again brings it back, the wheel changes its level. Drag it onto the bar in Settings → Desktop → Bar → Modules.
+### Wi-Fi
+- New: campus and office networks (WPA-Enterprise, eduroam). Networks that ask who you are had the same single password field as your home Wi-Fi, so there was no way in. Now you get a username, a password and the certificate to trust: your system's, a file from your school, or none (with a warning about what that means). What few schools need, another way of logging in or an anonymous outer name, is under More. Click the network's icon in the bar, then the network.
+- A login that doesn't work says what's wrong when it can: the username or password, the certificate, the server's name, or another way of logging in. What you typed stays.
+- A saved login that stopped working opens its form filled in, only the password is missing. Change login, under the network's arrow, does it whenever you like; if the new one doesn't work, the old one is kept.
+- Fixed: after joining a network, the page said "Not connected" for some seconds more.
+
+### Sound
+- Your volume and microphone level come back as you left them (#113). The sound server saves a level only about a second after you change it, so one set right before you log out, restart or shut down was lost, and the one before it came back. Monolith writes it down at once and puts it back at the next start. A level changed on another desktop stays as it is there, and a microphone or an output found muted stays muted.
+- **The equalizer is Monolith's own now, and light.** It ran through EasyEffects, a whole effects studio: over 100 MB of memory while it was on, and closed, it came back by itself. It runs on PipeWire's own filters now, some 4 MB, and nothing at all while it's off, which it is on a new computer until you turn it on. Your bands and preset stay as they are (Media → Equaliser), a band you drag is heard at once, and it follows whatever output is in use.
+- EasyEffects isn't installed with Monolith any more, nor are its plugins. One you have stays, for its other effects: Monolith's preset is taken out of it once, so nothing is equalized twice. If you don't use it, you can remove it. The equalizer needs PipeWire with WirePlumber 0.5 or newer; its page says so where that's missing.
+- Alpine: left/right balance does something now (its tool is in a package of its own, which the installer leaves out no more).
+### Dock
+- Fixed: with more than one screen, the app under the pointer lit up and grew in the dock of every screen. Now only in the one you're pointing at, and so do the start button, the player's buttons and the taskbar's apps.
+- **Tinted, open in colour** (#108): Settings → Desktop → Dock → Icons. Every icon in shades of one colour, and the apps you have open in their own colours, so they stand out. No icon has a tile there.
+### Notes
+- A note in Quick access has a title you write yourself: the line at the top, beside the back arrow. A new note begins there, Enter goes on to the note, and a click (or Up from the note's very start) goes back to it. Without one the note goes by its first line, as before.
+- A key held down goes on in the widget editor too: letters and Backspace where you type, the arrows, and undo.
+- Notes (in Quick access and on the Control center's Tools page) are written in as in any text box (#111): a click puts the cursor where you press; a drag, Shift, a double or triple click or Ctrl+A selects; Ctrl+C, X and V copy, cut and paste, line breaks too; Ctrl+Z and Ctrl+Y undo and redo; Ctrl with Backspace, Delete or the arrows goes by whole words; Up, Down, Home and End go by the lines you see, a key held down repeats, and a long note scrolls.
+- The back button's highlight in Quick access is whole again (it was cut off at the left).
+- Pasting twice in quick succession pastes twice, in every text box.
+- Notes in Quick access move: a note opens out of the list and goes back into it, letters come in as you type them, a saved note glows for a moment, and a new or deleted one finds its place smoothly.
+- The Timer in Quick access too: its ring fills as you start it, the digits roll, Pause, Stop and the +minutes come in, and laps slide into the list. Pausing it no longer puts a second back on, and its Stop button has the right icon.
+### Game mode
+- The performance overlay and Keys on screen can wait for Game mode (#112): Settings → Tools → Gaming → Performance overlay (or Keys on screen) → Shown: Always, or While game mode is on. Switched on under While playing in the Control center they now wait for it; what you had on already stays on always.
+### Cursors
+- **More cursors** (#101), there from the start in Settings → Look → Appearance → Dark mode, font & icons → Cursor: Bibata Modern Ice, Layan, Layan White, Layan Border, WhiteSur and Future. They come with Monolith, as its icon pack does, so there's nothing to download; one your system has already isn't added twice. All GPL-3.0, unchanged, each with its license.
+- **From a downloaded file**: a cursor theme as a site hands it out (.tar.gz, .tar.xz, .zip) is added without unpacking it yourself. This is the way for packs that are only on gnome-look.org, such as Future-cyan.
+### Live wallpapers
+- Less memory: about 55 MB less ordinary memory for a 1440p video on a Radeon card (more for 4K), with the same picture. The player's working pictures are kept as 16-bit whole numbers where the card can do that; as 16-bit fractions the driver held that much more beside the card's own memory.
+- The wallpaper picker's Video shows only your own videos. Wallpaper Engine's have their own filter beside it. (With that one turned off in Settings → Wallpaper, they're in Video as before.)
+- New: a Refresh button beside Add video and Open folder. The other filters have it at the end of the filter row, where an empty ring stood that nobody could guess the meaning of.
+- Fixed: a wallpaper whose file was moved, for example out of Downloads, stood still after the next start with nothing said. The one with the same name in your wallpapers folder now takes over, and if there's none you're told once.
+
+### Widgets
+- New: **Duplicate**. A second one of a widget, with its look, size, turn and all its settings, a step beside the first: in the menu you get by right-clicking a widget, and while you arrange them by a right click too, on the copy button of the chosen widget's bar, and with Ctrl+D. Your own widgets too.
+- Add widget: moving the pointer off the raised card onto the next one did nothing until it was well past the card's edge (the raised card kept the room it takes when it's raised). The next card rises as soon as the pointer is on what you see of it.
+### Bedrock
+- Switching desktops quickly, over one on the way to the next, slides cleanly. The windows of the one you passed stopped half way over the screen for a moment and then vanished. The desktops now move as one column, and turning back in the middle picks up from where they are.
+- Tap to click on a touchpad works on Bedrock, and is on unless you switch it off. It was off, and its switch was hidden there. With it come the touchpad's natural scrolling and "Off while typing", and natural scrolling for the mouse: Settings → Hardware → Devices → Keyboard & mouse. The touchpad's settings now come right after the mouse's.
+- Playing with two screens, a game could stop hearing its clicks and keys after a while (Geometry Dash). It hides the pointer while you play and doesn't hold it, so small moves took it over to the other screen without you seeing, and the clicks and the keyboard went there with it. In a fullscreen game that hides the pointer, it now stops at the edge of the game's screen. Push firmly and it still goes over, and in a menu that shows the pointer nothing changes.
+- A Liquid glass menu (Settings, the control center, the app list) follows the pointer while you move it with Super and a drag. On Bedrock it stood where it was until you let go, and then jumped there: its new place was held back to go with a new picture, which Bedrock's own glass never needs.
+- Sharing your screen while you play no longer makes everything lag. For each picture it gave, Bedrock waited for the graphics card, and a game keeps the card busy: with the card at about 75 % it stood still for a quarter of the time, up to 22 milliseconds at once, and every click and frame waited with it. It asks for the picture and fetches it when it's there now, and stands still no more than with nothing shared. Screenshots go the same way.
+- The log says how long each picture of a screen share takes, and what it goes on.
+- A click always goes to what is under the pointer at that moment. After the pointer had moved with a button held, or when a window opened, closed or let clicks through under a resting pointer, the next click could still go to what was there before.
+- Smoother, in games most of all. Bedrock waited more than half of every frame before it drew, and on a 240 Hz screen that left it under two milliseconds: about one picture in ten reached the screen a refresh late (9 to 12 in 100 measured on a 240 Hz screen, 6 to 7 on a second one), which is the stutter niri and Hyprland don't have. It draws right after each refresh now, as they do: once per refresh, and never while the last picture is still on its way to the screen.
+- A screen was looked at up to 2,000 times a second while anything moved on another screen, and apps were told to draw their next picture several times per refresh. Each screen is looked at once per refresh, and each app is told once.
+- `bedrock msg repaint-delay N` (0 to 900, thousandths of a frame) sets how long Bedrock waits after a refresh before it draws, while it runs: 0 is the new way, 600 the old one. `BEDROCK_REPAINT_DELAY` sets it from the start. The frame log (`bedrock msg debug-frames`) also counts the pictures shown and the refreshes missed.
+- Bedrock lets programs press the mouse's buttons, move it and turn its wheel (the virtual pointer other desktops have): Chisel, remote-desktop servers and tools like wlrctl work there. Not for sandboxed apps; a button such a program still holds when it closes is let go.
+### Desktop icons
+- An icon that ended up under a widget couldn't be taken hold of again: the widget lies over it and took the click. Icons no longer go under a widget: one dropped there lands in the nearest free place beside it, and one a widget is put over moves out by itself.
+- The box you drag to select several icons has round corners like everything else, following Roundness, and fades in and out.
+- Dragging one of several selected icons shows all of them moving with the pointer (up to 48), not only the one you hold.
+### Strata
+- New: compress videos, songs and pictures. Right-click one or several → Compress this video… Pick Light, Balanced or Small, or Fit a size: 10, 25, 50, 100, or your own. A video's size (1080p, 720p, 480p) is yours to choose too, or worked out for you.
+- The small file goes beside the original, or takes its place: then the original goes to the trash, and Undo brings it back. At the end it says how much smaller it got. A file that wouldn't get smaller is left as it is.
+- MP4, MOV, MKV, WebM, MP3, M4A, OGG, Opus and JPG stay what they are. WAV and FLAC become MP3, AVI and the like MP4, and PNG WebP, because those kinds can't be small.
+### Installer
+- `monolith rollback` goes both ways (#115): back to the version before, and the same command again brings the newer one back, also when the version before is one that didn't know the command yet.
+- A password asked for halfway through an install or update (a sudo that doesn't remember the one given at the start: some systems keep it per program, or not at all) was asked on the terminal under the progress page: its prompt sat somewhere on the picture, the keys were shared with the page, and the step was given up as failed after a wait. sudo now asks the installer itself: it answers with the password you gave at the start, and shows its own password page if that one isn't taken. A wrong password there says so and can be typed again; Esc leaves it, and the steps that needed it say they couldn't run.
+- Where sudo never remembers a password the installer fell back to its plain look for the whole install. It keeps its full-screen pages there too.
+### Umbriel
+- OnlyOffice as a floating window had a blue outline well outside what's seen of the app: it draws its own frame and shadow inside its window, and Umbriel's border went round all of it. It gets no border and no shadow from Umbriel (#106).
+### About this computer
+- The card's big title is the system's name, with the computer's model under it (#107).
+
 ## 8.2.1 (27 December 2026)
 ### Dock
 - Magnify on hover can grow the neighbours too, the way a Mac's dock does: the app under the pointer is the biggest, the ones beside it a little less, and the dock makes room as the wave follows the pointer. Settings → Dock → Size and look → Magnify on hover, then What grows → Its neighbours too. Under it: How big it gets (110 to 250 %), How far it reaches (1 to 5 apps either side) and How fast it grows.
@@ -10,7 +153,8 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 - "That app" is the magnify there was: nothing about it changed.
 ### Settings
 - The carpet couldn't be found with the desktop's icons off: its switch only showed once Icons on the desktop was on. It always shows now (Settings → Desktop → Desktop mode → Carpet → Carpet on the desktop), turns the icons on with it, and goes off when they do.
-- Settings with its pages on top is redrawn. The groups on a page have names in place of the lines between them, your picture's card is lower with its buttons at the end, every box to type or pick in has the same thin outline, and sliders and switches are slimmer. The icons down the side reach the window's whole height, and pages go down to its end. Pick it in Settings → Appearance → Dark mode, font & icons → Settings window; the list at the side stays as it was.
+- Settings' groups have names in place of the lines between them, every box to type or pick in has the same thin outline, and sliders and switches are slimmer. In **Pages on top** a press on your picture brings the menu out of it in small: every part by its name, with the open one's pages.
+- Picking from pictures moves now: the ring glides from one to the next, and the one you press gives way a little and comes back. So it is for the lock and login screens, colour themes, styles, icons and cursors, Settings' own looks, the start button's logo and the power button.
 - Buttons in Settings that open a terminal now close Settings first: Extras' install and remove buttons, Other desktops, the Pokes sprite tool, snapshots, the clean-up steps, OpenRGB and the title bars' build. The terminal opened behind Settings, where nobody saw it ask.
 ### Bedrock
 - Canvas layout: a dialog (Save changes?, a file picker) opens over the middle of the window it belongs to and stays in front of it. It was placed beside it like any new window, and the view glided over to it and left its window half out of sight.
@@ -126,7 +270,7 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 - A widget deleted while it's being dragged no longer ends the shell.
 - Window opacity and app rules no longer write niri's window rules at the same moment: one could take the other's away, or your own.
 - A notification taken out of the list is said to be closed to its app, also when its pop-up is long gone.
-- Settings can have its pages on top: a slim row of icons floats at the side, and the open part's pages are tabs over the page, with the search beside its name. Pages that don't fit go under More. Settings → Appearance → Dark mode, font & icons → Settings window. The list at the side stays what you have until you pick it.
+- Settings can have its pages on top: a slim row of icons floats at the side, and the open part's pages are tabs over the page, with the search beside its name. Pages that don't fit go under More. Settings → Appearance → Settings window. The list at the side stays what you have until you pick it.
 - A new install starts with one of its wallpapers by chance. It took the first by name, and of the ten the installer picks at random that was nearly always the same picture, so everyone started with it.
 - Publish your look: when your wallpaper can't be read as a picture, the notification says it isn't in the file and where to pick it by hand. Such a theme went out without a wallpaper and nobody was told.
 - Settings → Appearance answers a click at once. After every click it asked two helper programs for a list of icon packs that no row shows any more, 45 ms each time.
@@ -460,102 +604,3 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 - Convert and Download on the bar and the dock: two modules that open them in a menu. On the bar, holding a file or a link over the icon opens it too, to drop it there. Settings → Bar → Layout & modules, or Dock → Modules (#86).
 - Mouse buttons as shortcuts: the buttons at your mouse's side can open an app, close a window or do any other shortcut. Settings → Keyboard shortcuts: press the button where it asks for the keys. Devices → Keyboard & mouse has a button to it. The middle button works with Super, Ctrl or Alt. On Umbriel the side ones need one of those too; DriftWM can't do it (#85).
 - The Karaoke lyrics widget has the Mask look, with the translation under each line, its language and the soft shade, as Simple lyrics has: How lines come in → Mask (#87).
-
-## 8.1.1 (23 December 2026)
-### Installing and updating
-- Installs and updates no longer stop with "no connection?" while your connection is fine. A git setting of yours (GitHub over SSH, an old proxy, a wrong certificate path) was enough to make the download fail, and any failure was called a network error. Now it tries again without those settings, then downloads Monolith without git, and if it still can't, it says what really went wrong.
-- The installer no longer starts NetworkManager next to another service that keeps your PC online (iwd, systemd-networkd, dhcpcd, ConnMan). The two together could cut the Wi-Fi. If both already run, it says so.
-- Settings only says "check your connection" when GitHub really can't be reached.
-- The installer's Packages page: Enter does something on every row. It shows an app's alternatives, changes a package, opens what you searched for, or says why it can't. A Done button at the bottom goes back.
-- Picking the window manager: the picked one is pure white, the one you're on with the arrows grey.
-### New
-- The welcome tour has a Profile step: start from a whole look (BSDs, Edge, Gentoo rice, Liquid mac or Minimal) or from none. It's put on as you pick it, "No profile" puts back what you had, and it stays in Settings → Profiles.
-- Virtual keyboard: keys on the screen for a mouse or a finger, on your own layout and languages, with AltGr, held keys and an optional F row. At the bottom or floating. It's a module for the bar and the dock, a button in Settings → Devices → Keyboard & mouse, and `monolith keyboard` for a keybind.
-- Calendar: switching between the month and Orbit is animated. Each day flies from its square to its place on its orbit, today's becomes the Sun, and back again.
-- The virtual keyboard glides between the bottom of the screen and floating instead of jumping. Its new size button lets you drag any edge or corner, with the mouse or a finger; Settings → Input has its size and its keys' height too.
-- The performance overlay has an editor: Settings → Gaming → Performance overlay. Drag in what you want to see, in your order: frame rate, frame time and its graph, use, temperature, clock and power of the CPU and GPU, the GPU's fan, memory, swap, network, disk, battery, clock. Rows or one line, size, colour, background. The frame rate needs Bedrock.
-- Keys on screen: the keys and mouse buttons you pick, lit while you press them, with keys a second (KPS), the most, the average, the total and BPM. Arrange them as on your keyboard, with trails if you like. Settings → Gaming → Keys on screen, or the control center's Gaming page.
-- Both can be dragged anywhere on the screen, and work whenever they're on. The overlay only showed in game mode. `monolith overlay` and `monolith overlay keys` switch them, for a shortcut of yours.
-- The Network menu (Wi-Fi, Ethernet, Bluetooth) works from the keyboard: the arrows go through it, Enter connects or pairs, Left and Right change the tab, Delete forgets a paired device, and for a saved network goes to its Forget button.
-- Touchscreens: a finger works on the bar, the dock and the menus.
-- Modules on the dock: the bar's modules before or after your apps. Settings → Dock → Modules.
-- Public holidays in the calendar, in a colour of their own with their names: 37 countries, from your weather's place or picked by hand (Settings → General → You & weather → Public holidays), worked out on your PC (#84).
-- Download and Convert widgets: × beside each finished file takes it off the list, and × in the top right corner clears them all. The files stay where they were saved.
-- The emoji menu is a grid now: tabs for each kind (smileys, people, animals, food, travel, activities, objects, symbols, flags), the ones you used last first, and the name of the one you point at below. Flags and joined emojis show as they are, not as letters or half of them.
-- Super + Tab shows your windows as cards with their pictures, titles, apps and workspaces, the last used first: Super + Tab, then Enter goes back to the window before. The arrows, Tab, the mouse or typing pick another.
-- Control center: with nothing playing the cover sits in the middle of the media card. With music on it glides to the side as the menu opens and the record comes out, turning slowly; pause, and it runs down to a stop. The record came out only the first time the menu was opened.
-### Keyboard shortcuts
-- Super + P is easier to read: your shortcuts by what they're for, with the groups down the side, plain names and the keys drawn as keys. A group takes you to its shortcuts, and a click on a shortcut opens it in Settings to change it. The ten workspaces are one line, not ten.
-- Looking for keys finds them, there and in Settings: "super s" gives the shortcuts with Super and S, not every one with an s in its name.
-- The microphone key is called "Microphone on or off". It said "Sound on or off", like the one for the sound.
-- Settings → Keyboard shortcuts is new. Each thing is one row with every key it has: click a set of keys to press others, × takes it away, + adds one more. A dot marks what you changed, and the arrow beside it puts that one back. Adding is one box for apps, Monolith's actions and commands, and "Press keys" finds what a key does.
-- Adding one: type an app, an action or a command, or pick from two menus, one with everything Monolith does and one for windows (close, fullscreen, float, workspaces, screens), each with the keys it has already. Its keys are recorded right there, and it stays with the others of its kind.
-- Bedrock: a shortcut can minimise the window.
-- Bedrock: a window you make bigger with Super + T comes to the front. With the pointer over it but another window clicked last, that one stayed on top of it. The same for fullscreen and floating.
-- Every shortcut in the list works on your desktop now. Up to 35 of them did nothing on some desktops (Bedrock and DriftWM the most, then sway, mango, Hyprland and Umbriel) and were listed all the same. The ones the desktop can do were added, the ones it can't are left out, and a change that didn't take is undone and said.
-- A shortcut you take away is really gone: Bedrock, Umbriel and DriftWM did their own action on that key instead.
-- Scrolling with Super, Ctrl or Alt can be a shortcut.
-- Keys are saved as they are on your keyboard. On AZERTY, QWERTZ or Dvorak the wrong letter was saved.
-- sway's shortcuts can be changed in Settings when Monolith made them. On Hyprland there are as many window actions to pick as elsewhere, and a reset.
-- Bedrock: the wheel can have shortcuts, and first and last window, the next and previous workspace, and widths have actions of their own. After an update they need a new login.
-- Umbriel: Monolith's zoom shortcuts use Umbriel's own live zoom.
-- Bedrock: Super + Enter opens the terminal you picked instead of always kitty. DriftWM: Alt + Print takes its screenshot.
-### Bar, dock and widgets
-- Notifications go along when the bar moves to another edge. One joined to the bar was left hanging in the air where the bar had been.
-- Clock widgets: a digit no longer stays half faded for a minute when the computer was busy just as it changed.
-- Control center: going from one page to another, the wallpaper behind its glass no longer jumps at the end.
-- Menus are smoother. The Fluid waves and the lava lamp behind an open menu, and in Settings while you scroll, moved 13 to 17 times a second. They go up to 60 now and take about a quarter of the time to draw.
-- The bar on the left or right looks better. Everything stands in the middle of it (with a line along its inside, it was all pushed against the line), single icons sit in round pills that show on a dark bar, and the clock is bigger and its digits fade as they change.
-- There, the volume, battery, notifications, Bluetooth and keyboard layout have their number under the icon. They were squeezed into the width, too small to read. Now playing has a ring round the cover that shows how far in the song is.
-- A side bar slides out past its edge when it hides. It faded where it stood, with the frame's line running down the middle of it.
-- Hiding the bar with its key (Super + A) works with a menu open, like the search in the middle of the screen: the bar goes, the menu stays. Opening one no longer brings a hidden bar back, unless the menu comes out of the bar.
-- A side bar with a lot on it no longer draws the clock on top of the next modules.
-- Liquid glass: the Island bar and the curves that join it to the screen's edge are one piece of glass. A bright line ran down where they met, and the curves had no light on them. Its shadow starts right at the bar; there was a thin pale line between them on a light wallpaper.
-- With the Frame style and a see-through theme, the dock no longer has a pale strip along its foot where the frame's line showed through.
-- With the Frame style, a menu that comes out of the frame fades its own colours (the Fluid waves, the lava lamp, the song's) into the frame. They ended in a hard edge and a square corner under the frame's curves.
-- A clock widget that fills its box no longer has its digits cut off at the bottom while they change.
-### Lighter
-- With Liquid glass, the settings file was read again for every picture of every menu and widget. Now only when it changed: about half the processor use while music plays with the record and media widgets on the desktop, and menus draw faster.
-- Widgets that move all the time now draw at the same moments, 60 times a second, so the compositor puts the screen together once for all of them.
-- The wallpaper picker lets go of its large pictures 10 seconds after it closes (it held them for 2 minutes), and the glass of closed menus is let go too.
-
-### Wallpapers
-- Wallpaper picker: going between Classic, Gallery and Grid is smooth. Each picture of it takes about half as long to draw, and the stop before the grid came in is mostly gone. The strip, the shadows and the badges leave gradually too, instead of all at once.
-- Wallpaper picker: another tab or filter moves the wallpapers that are in both to their new places, and the rest fade. They were swapped at once.
-- The wallpaper picker fills the whole screen with a clear background, so you see your desktop behind it. The bar, the dock, the frame and the widgets step aside while it's open and come back when you close it; your windows stay where they are.
-- The picker's cards use the whole width: Classic is one row of leaning pictures from side to side with a large one in the middle, no longer bent, and Gallery's cards are larger and spread out. The row goes round: past the last wallpaper comes the first.
-- Switching between Classic, Gallery and Grid is animated: each picture moves from its place in one to its place in the other, and the highlight slides along the buttons.
-- A new wallpaper now comes in a different way each time by default, live wallpapers too. There are eight new transitions (diagonal, curtain, blinds, slices, clock hand, drops, rising water, dissolve), and each one is used before any repeats. Pick a single one, or none, in Settings → Wallpaper → Transition.
-- When you apply a wallpaper, the picker steps aside so you see it fill the screen, then comes back. A click or a key brings it back at once.
-- The picker is much smoother on large screens. Its pictures take less than half the time to draw, opening no longer stutters, and only what moved is sent to the screen.
-- The wallpaper picker keeps small copies on disk and reads several at once, so it opens much faster from the second time on. "Preview on the desktop" follows the arrows right away instead of waiting until you stop (#83).
-- Making previews of videos is as it was before 8.1.0: ffmpeg runs at normal priority and without time limits (#77).
-### Strata
-- Right-click a picture, a GIF or a video → Use as wallpaper (#81). `monolith wallpaper set <file>` does the same from a terminal.
-- RAR in the compress window says what to install on your distro, and can be picked as soon as it's there (#82).
-- Back, Forward and the other buttons at the top no longer make the window shrink and grow back. Pressing one counted as dragging the window by its top bar.
-- The app you pick for a file is remembered: "Always for…" in Open with is ticked from the start, untick it for just this once. A double-click now uses your choice for every type; before, Word files, Markdown, CSV and many others still opened in another app even when one was chosen.
-- A file no app opens yet asks which app to use. It opened in the browser, or nothing happened.
-### Umbriel
-- Super and drag, which moves any window with or without a title bar, is shown in Settings → Windows and in the list of shortcuts. New under Title bars: a thin strip to drag windows by (#64).
-### Bedrock
-- A menu that opens has the keyboard at once, also for keys from a virtual keyboard: they went to the window behind it.
-- Bedrock keeps to its own files. It shared niri's shortcuts file, an update went over niri's config on every desktop, and Monolith's start added a line to it. Shortcuts you changed on Bedrock come along once, into ~/.config/bedrock/keymap.kdl; niri's files are left alone.
-- The pointer you pick in Settings → Appearance → Dark mode, font & icons → Cursor is used on Bedrock, at once and by the apps you start, and its size can be set there. Before, only the icons changed.
-- "Hide the pointer when it's still" works on Bedrock.
-- A window you're dragging comes along when you switch workspace, floating or not. It stayed behind, out of sight.
-### Power modes
-- Power saver, Balanced and Performance stay as you pick them. An older reading could put the old one back in the menu, quick clicks could end on the wrong mode, and leaving game mode undid a mode picked during it. If your system refuses a change, Monolith says so.
-### Settings
-- Profile previews: one whose wallpaper wasn't there when its preview was made (a drive plugged in later, a video) gets a new preview once it's back.
-- The search goes to the setting itself and rings it for a moment, instead of only opening its page.
-- Long choices in drop-down lists are translated (#64).
-- On Hyprland, pointer themes with a space or brackets in their name work.
-- The welcome tour and the Cursor setting name the desktop you're on (Bedrock was called Umbriel and niri).
-### Installer
-- The shell builds on FreeBSD again, and Bedrock on Alpine, Chimera and Void with musl.
-- openSUSE: installs that came with busybox's diffutils couldn't take the login screen and the screenshot editor.
-- The browser picked in the installer becomes the default also when Flatpak was only just installed.
-- Bedrock built on your PC takes about 20 MB instead of up to 190.
-- The note about a missing D-Bus session is no longer shown for Bedrock, which makes its own.
-- Only one install or update runs at a time. Two at once emptied each other's downloads.

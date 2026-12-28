@@ -1441,7 +1441,7 @@ pub fn real() -> bool { REAL.load(AtOrd::Relaxed) }
 #[allow(clippy::too_many_arguments)]
 pub fn glass_ctx_on(surface: &wayland_client::protocol::wl_surface::WlSurface, on: bool, name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32), origin: (i32, i32), scale: f32) -> GlassCtx {
     if !real() { return if on { glass_ctx(name, path, screen, origin, scale) } else { GlassCtx }; }
-    if !on { crate::realglass::none(surface); return GlassCtx; }
+    if !on { crate::realglass::unglass(surface); return GlassCtx; }
     thread_local! { static NOTHING: Arc<Backdrop> = Arc::new(Backdrop { w: 4, h: 4, px: vec![0; 4 * 4 * 3] }); }
     let bd = NOTHING.with(|b| b.clone());
     let (ox, oy) = (origin.0 as f32, origin.1 as f32);

@@ -73,7 +73,8 @@ OPT_SDDM=true
 # another login screen theme is set up already (e.g. Serpantinum's): leave it unless asked
 if declare -f sddm_theme_winner >/dev/null; then
     _sddm_theme="$(sddm_theme_winner)"; _sddm_theme="${_sddm_theme#*	}"
-    [ -n "$_sddm_theme" ] && [ "$_sddm_theme" != monolith ] && OPT_SDDM=false
+    # (but not Ryoku's left over Monolith's, or by a Ryoku that's gone: that one gives way)
+    [ -n "$_sddm_theme" ] && [ "$_sddm_theme" != monolith ] && ! { declare -F sddm_ryoku_left >/dev/null && sddm_ryoku_left; } && OPT_SDDM=false
     unset _sddm_theme
 fi
 # (OpenBSD has no sddm: the desktop starts from the console, `monolith session`)
@@ -113,7 +114,7 @@ setup_kept() {
     SETUP_FRESH=("$NIRI_MODE" "$OPT_SDDM" "$WALLPAPERS" "$SDDM_WAYLAND")
     WALLPAPERS=none
     ! grep -qs monolith "$NIRI_DIR/config.kdl" "$NIRI_DIR/config/keybinds.kdl" || NIRI_MODE=keep
-    sddm_theme_active || OPT_SDDM=false
+    sddm_theme_active || sddm_ryoku_left || OPT_SDDM=false
     case "$(sed -n 's/^DisplayServer=//p' "$SDDM_ETC/sddm.conf.d/10-monolith.conf" 2>/dev/null | tail -n 1)" in
         x11*) SDDM_WAYLAND=false ;;
         wayland) SDDM_WAYLAND=true ;;
@@ -979,7 +980,7 @@ steps_write() {
 PROG_WIZ=false
 progress_begin() {
     tui_ok || return 0
-    if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null && ! sudo -n true 2>/dev/null; then return 0; fi
+    if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null && ! sudo -n true 2>/dev/null && ! { declare -F sudo_quiet >/dev/null && sudo_quiet; }; then return 0; fi
     mkdir -p "${PROG_LOG%/*}" && : > "$PROG_LOG" || return 0
     PROG_DIR=$(mktemp -d 2>/dev/null) || return 0
     PROG_TITLE=$1

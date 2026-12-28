@@ -273,15 +273,24 @@ pub fn blur_rects(w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
     let r = if r >= 4 && crate::draw::look().smooth > 0.01 { r + 2 } else { r };
     let r = r.max(0).min(w / 2).min(h / 2);
     let mut out = vec![(0, r, w, h - 2 * r)];
+    // (rows as far in as each other are one piece: Bedrock draws so many for a window, no more)
+    let mut run: Option<(i32, i32, i32)> = None;
+    let mut put = |run: &mut Option<(i32, i32, i32)>| if let Some((inset, y, n)) = run.take() {
+        out.push((inset, y, w - 2 * inset, n));
+        out.push((inset, h - y - n, w - 2 * inset, n));
+    };
     // (a row at a time, each as far in as the round corner is there, and a pixel more so the
     // blur stays under the corner's soft edge: in six steps it stood out round it as stairs)
     for y in 0..r {
         let dy = r as f32 - y as f32 - 0.5;
         let inset = (r as f32 - ((r * r) as f32 - dy * dy).max(0.0).sqrt()).ceil() as i32 + 1;
         if w - 2 * inset <= 0 { continue; }
-        out.push((inset, y, w - 2 * inset, 1));
-        out.push((inset, h - 1 - y, w - 2 * inset, 1));
+        match &mut run {
+            Some((i, _, n)) if *i == inset => *n += 1,
+            _ => { put(&mut run); run = Some((inset, y, 1)); }
+        }
     }
+    put(&mut run);
     out
 }
 

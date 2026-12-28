@@ -1,31 +1,22 @@
-//! Settings with its pages on top (Appearance → Settings window): a slim floating rail with an icon
-//! for each part, and over the page the part's name, the search and its pages as tabs. The list
-//! down the side (prefs.rs) stays the one a new install has. Only where things sit differs: the
-//! same parts, pages, rows, and every way in.
+//! What every layout of Settings but the list at the side has in common (Islands: prefisl.rs; Index
+//! cards, Cross and Terminal: preflooks.rs, prefterm.rs): the search box and what it finds, a part's
+//! pages as tabs, the flat rows, and which layout is on.
 
 use tiny_skia::PixmapMut;
 
-use crate::draw::{lerp, mid as id, Painter, OUT_BACK, OUT_CUBIC};
+use crate::draw::{lerp, mid as id, Painter, OUT_CUBIC};
 use crate::cc::glyph_f;
 use crate::prefs::{alpha, boxed, glyph_turn, Cat, Hit, Prefs};
 
-/// the rail: this far in from the window's side, this wide
-pub const X: f32 = 10.0;
-pub const W: f32 = 58.0;
-/// everything left of here is the rail's
-pub const EDGE: f32 = X + W;
-/// a part's button, and the step from one to the next
-const BTN: (f32, f32) = (42.0, 30.0);
-const STEP: f32 = 32.0;
-/// a gap between two groups of parts, with its little line in the middle
-const GAP: f32 = 16.0;
-/// the page: under the tabs' line
-pub const PAGE_TOP: f32 = 106.0;
-/// a page's first part, this far under it (a row, which has room of its own above: less)
-pub const LEAD: (f32, f32) = (18.0, 8.0);
 /// a group's name: how far down its words' middle is and how tall it is, at a page's start and
 /// after a row
-pub fn heading(first: bool) -> (f32, f32) { if first { (8.0, 21.0) } else { (25.0, 38.0) } }
+pub fn heading(first: bool) -> (f32, f32) { if isl() { crate::prefisl::HEADING } else if term() { if first { (11.0, 24.0) } else { (31.0, 44.0) } } else if first { (8.0, 21.0) } else { (25.0, 38.0) } }
+/// a group's name: small capitals here, a word as it's written on a piece of its own
+pub fn head_words(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, w: f32, s: f32, col: tiny_skia::Color) {
+    if term() { crate::prefterm::heading(p, pm, x, mid, w, t, col.alpha() / p.colors.m("on_surface_variant", (160, 160, 160), 1.0).alpha().max(0.01), s); }
+    else if isl() { let t = p.fit(t, 13.0 * s, 3, w * s); p.text_k(pm, &t, x * s, mid * s, 13.0 * s, col, 3); } else { crate::cc::caps_px(p, pm, t, x, mid, w, 11.0, s, col); }
+}
+fn term() -> bool { crate::preflooks::now() == Some(crate::preflooks::Look::Term) }
 /// a switch: how wide, how tall
 pub const SWITCH: (f32, f32) = (48.0, 28.0);
 /// the found settings' card: how wide, and at most how tall
@@ -35,19 +26,41 @@ const FOUND_H: f32 = 446.0;
 type Hits = Vec<(f32, f32, f32, f32, Hit)>;
 
 /// this window has its pages on top (a page in another menu's box never has)
-pub fn on(st: &Prefs) -> bool { st.guest.is_none() && crate::prefs::get(&st.v, "menus.settingsLook").as_str() == Some("rail") }
+/// (Islands has them there too: what's the same in both asks this, where they differ prefisl::on)
+pub fn on(st: &Prefs) -> bool { st.guest.is_none() && look(&st.v) != "list" }
+/// the dimmer words (Islands: brighter the less there is behind them)
+pub fn dim(c: &crate::palette::Colors) -> tiny_skia::Color {
+    let sub = c.m("on_surface_variant", (160, 160, 160), 1.0);
+    if isl() || crate::prefisl::behind() { crate::prefisl::dim(sub, c.text) } else { sub }
+}
+/// how the window is laid out: Islands unless another was picked
+pub fn look(v: &serde_json::Value) -> &str {
+    // (one that isn't there any more, Three panels or Pages on top: Islands)
+    match v["menus"]["settingsLook"].as_str() { Some(l @ ("cards" | "list" | "terminal" | "cross")) => l, _ => "islands" }
+}
 
-thread_local! { static DRAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! { static DRAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static ISL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// this page is being drawn with its pages on top: its buttons, headings and picture are that
 /// look's (kept while what's given back lives)
-pub fn drawing(on: bool) -> Drawing { Drawing(DRAWN.with(|d| d.replace(on))) }
+pub fn drawing(on: bool, isl: bool) -> Drawing { Drawing(DRAWN.with(|d| d.replace(on)), ISL.with(|d| d.replace(isl))) }
+/// this page is being drawn as islands
+pub fn isl() -> bool { ISL.with(|d| d.get()) }
 pub fn drawn() -> bool { DRAWN.with(|d| d.get()) }
-pub struct Drawing(bool);
-impl Drop for Drawing { fn drop(&mut self) { DRAWN.with(|d| d.set(self.0)); } }
+pub struct Drawing(bool, bool);
+impl Drop for Drawing { fn drop(&mut self) { DRAWN.with(|d| d.set(self.0)); ISL.with(|d| d.set(self.1)); } }
 
 /// a card on a page (a list's row, a box that says something): the look's one fill, a step above the
 /// window; `list` in the list's look
-pub fn card(p: &Painter, list: tiny_skia::Color) -> tiny_skia::Color { if drawn() { p.colors.m("surface_container", (20, 20, 20), 1.0) } else { list } }
+pub fn card(p: &Painter, list: tiny_skia::Color) -> tiny_skia::Color { if isl() { tiny_skia::Color::TRANSPARENT } else if drawn() { p.colors.m("surface_container", (20, 20, 20), 1.0) } else { seen(list) } }
+/// a heading that is a whole sentence: said as it's written (a screen's name, make and size isn't one)
+pub fn sentence(t: &str) -> bool { t.ends_with('.') || (t.chars().count() > 48 && !t.contains('·')) }
+/// a card that's the same in the list's look and with the pages on top; Islands has it straight on
+/// the piece it's in (no box in a box)
+pub fn plain(list: tiny_skia::Color) -> tiny_skia::Color { if isl() { tiny_skia::Color::TRANSPARENT } else { seen(list) } }
+/// the list's cards over the forest: as solid as you set them
+fn seen(c: tiny_skia::Color) -> tiny_skia::Color { if crate::prefisl::behind() && !drawn() { alpha(c, c.alpha() * crate::prefisl::set_solid()) } else { c } }
+/// a card's outline, where it's drawn at all
+pub fn edge(ow: f32) -> f32 { if isl() { 0.0 } else { ow } }
 /// a plain button: a step under what's lit, where that still shows on the window (Paper, Manga and
 /// Cyberpunk have it the window's own shade: the brighter one there)
 pub fn button_fill(p: &Painter) -> tiny_skia::Color {
@@ -59,7 +72,7 @@ pub fn button_fill(p: &Painter) -> tiny_skia::Color {
 /// a list's own switch, its right end at `right`: as the rows' are
 pub fn switch(p: &mut Painter, pm: &mut PixmapMut, right: f32, mid: f32, on: bool, s: f32) {
     let c = &p.colors;
-    let (accent, on_accent, highest, sub, text) = (c.accent, c.m("on_primary", (0, 0, 0), 1.0), c.m("surface_container_highest", (42, 42, 42), 1.0), c.m("on_surface_variant", (160, 160, 160), 1.0), c.text);
+    let (accent, on_accent, highest, sub, text) = (c.accent, c.m("on_primary", (0, 0, 0), 1.0), c.m("surface_container_highest", (42, 42, 42), 1.0), dim(c), c.text);
     let (w, h) = SWITCH;
     let x = right - w;
     boxed(pm, x, mid - h / 2.0, w, h, h / 2.0, if on { accent } else { highest }, if on { 0.0 } else { 2.0 }, alpha(text, 0.45), s);
@@ -70,28 +83,6 @@ pub fn switch(p: &mut Painter, pm: &mut PixmapMut, right: f32, mid: f32, on: boo
 /// how far in from a page's edge its small words start: at the edge itself here, as the headings do
 pub fn in_() -> f32 { if drawn() { 0.0 } else { 6.0 } }
 
-/// the page's column in a window this wide: its left and width. 900 at most, in the middle of what
-/// the rail leaves
-pub fn column(wl: f32) -> (f32, f32) {
-    let (a, b) = (EDGE + 24.0, wl - 28.0);
-    let w = (b - a).min(900.0).max(200.0);
-    (a + (b - a - w) / 2.0, w)
-}
-
-/// where the rail's parts scroll: from under your picture to its rounded foot
-fn span(hl: f32, wm: f32) -> (f32, f32) { (wm + 10.0 + 32.0 + 8.0, hl - wm - 8.0) }
-
-/// each part's top in the rail, from the first's, and how tall they all are
-fn seats(gaps: &[bool]) -> (Vec<f32>, f32) {
-    let mut y = 0.0;
-    let mut out = Vec::with_capacity(gaps.len());
-    for (k, g) in gaps.iter().enumerate() {
-        if *g && k > 0 { y += GAP; }
-        out.push(y);
-        y += STEP;
-    }
-    (out, (y - (STEP - BTN.1)).max(0.0))
-}
 
 /// which pages have a tab when they don't all fit: as many as do from the first on, the open one
 /// always among them, and the rest go into "More". `each`: their widths, `gap` between two, `more`:
@@ -117,132 +108,47 @@ pub fn version() -> String {
     crate::i18n::trf("Monolith {}", &[v])
 }
 
-/// the rail's panel, drawn once with the window's own background
-pub fn panel(p: &Painter, pm: &mut PixmapMut, wl: f32, hl: f32, wm: f32, s: f32) {
-    // (its rows have no boxes of their own: on a see-through window (Liquid Glass, Transparency)
-    // they get a soft backing, as much as the window itself lacks, or a white widget behind
-    // it went right through the words. A solid window has none)
-    let lack = (0.62 - p.colors.frame().alpha()).max(0.0);
-    if lack > 0.01 {
-        let mut f = p.colors.m("surface", (19, 19, 19), 1.0);
-        f.set_alpha(lack);
-        let r = crate::draw::drawn_corner(20.0, wl, hl);
-        crate::draw::exact(|| Painter::pill_plain(pm, 2.0 * s, 2.0 * s, (wl - 4.0) * s, (hl - 4.0) * s, r * s, f));
-    }
-    let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent);
-    crate::draw::capped(crate::draw::theme_corner(56.0, 6.0) * s, || boxed(pm, X, wm, W, hl - 2.0 * wm, 18.0, p.colors.m("surface_container", (20, 20, 20), 1.0), ow, oc, s));
-}
 
-/// the rail: your picture, then a button for each part. Gives back where its parts scroll
-pub fn rail(p: &mut Painter, pm: &mut PixmapMut, hl: f32, wm: f32, s: f32, st: &mut Prefs, cats: &'static [Cat], hits: &mut Hits) -> (f32, f32) {
+
+/// the search's box, `at` (x, y, width, height)
+pub fn find_box(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &mut Prefs, at: (f32, f32, f32, f32), container: tiny_skia::Color, hits: &mut Hits) {
+    let (fx, fy, find_w, fh) = at;
     let c = &p.colors;
-    let (text, sub, accent, hair) = (c.text, c.m("on_surface_variant", (160, 160, 160), 1.0), c.accent, c.hair);
-    let (on_accent, highest) = (c.m("on_primary", (0, 0, 0), 1.0), c.m("surface_container_highest", (42, 42, 42), 1.0));
-    let cx = X + W / 2.0;
-    let sc = st.motion.to(id("rlme", 0), if st.hover == Some(Hit::Me) { 1.08 } else { 1.0 }, 260.0, OUT_BACK);
-    crate::pages::avatar(p, pm, cx, wm + 26.0, 32.0 * sc, s);
-    hits.push((cx - 20.0, wm + 6.0, 40.0, 40.0, Hit::Me));
-
-    let (top, bottom) = span(hl, wm);
-    let gaps: Vec<bool> = cats.iter().map(|c| c.gap).collect();
-    let (seat, tall) = seats(&gaps);
-    let cur = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == st.tab));
-    st.max_side = (tall - (bottom - top)).max(0.0);
-    st.side_scroll = st.side_scroll.min(st.max_side);
-    // (a short window: the open part always in sight when it changes)
-    if let Some(at) = cur.filter(|c| st.rail_at != Some(*c)).and_then(|c| seat.get(c)) {
-        st.rail_at = cur;
-        if *at < st.side_scroll { st.side_scroll = *at; } else if at + BTN.1 > st.side_scroll + bottom - top { st.side_scroll = (at + BTN.1 - (bottom - top)).min(st.max_side); }
-    }
-    if (st.side_glide.to - st.side_scroll).abs() > 0.01 { st.side_glide.go(st.side_scroll, false); }
-    let now = st.side_glide.now();
-    if st.side_glide.moving() { st.motion.moving = true; }
-    let cut = (st.max_side > 0.0).then(|| crate::draw::Outside::keep(pm, top * s, bottom * s));
-    let x = cx - BTN.0 / 2.0;
-    // (the open part's button glides to the one picked)
-    if let Some(at) = cur.and_then(|c| seat.get(c)) {
-        let y = top - now + st.motion.to(id("rlon", 0), *at, 260.0, OUT_CUBIC);
-        Painter::pill(pm, x * s, y * s, BTN.0 * s, BTN.1 * s, 10.0 * s, accent);
-    }
-    for (k, cat) in cats.iter().enumerate() {
-        let y = top - now + seat[k];
-        if y + BTN.1 < top - GAP || y > bottom { continue; }
-        if cat.gap && k > 0 { crate::draw::divider(pm, (cx - 12.0) * s, (y - GAP / 2.0 - 1.0) * s, 24.0 * s, s, lerp(hair, sub, 0.35)); }
-        let hit = Hit::Cat(k);
-        let is = cur == Some(k);
-        let hk = st.motion.to(id("rlh", k), (!is && st.hover.as_ref() == Some(&hit)) as u8 as f32, 160.0, OUT_CUBIC);
-        let ck = st.motion.to(id("rlc", k), is as u8 as f32, 220.0, OUT_CUBIC);
-        if hk > 0.003 { Painter::pill(pm, x * s, y * s, BTN.0 * s, BTN.1 * s, 10.0 * s, alpha(highest, hk)); }
-        let sz = st.motion.to(id("rls", k), if st.pressed.as_ref() == Some(&hit) { 0.88 } else { 1.0 }, 200.0, OUT_BACK);
-        glyph_f(p, pm, cat.icon, cx, y + BTN.1 / 2.0, 18.0 * sz, lerp(lerp(sub, text, hk), on_accent, ck), s, is);
-        hits.push((x, y, BTN.0, STEP, hit));
-    }
-    if let Some(c) = cut { c.back(pm, 0.0, EDGE * s); }
-    (top, bottom)
-}
-
-/// what's over the page: the open part's name, the search, its pages as tabs, and what hangs from
-/// them (the found settings, the pages under "More", a part's name beside the rail). Drawn after
-/// the page; its hits come before every other
-#[allow(clippy::too_many_arguments)]
-pub fn top(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: &mut Prefs, cats: &'static [Cat], rail: (f32, f32)) -> Hits {
-    let mut hits: Hits = Vec::new();
-    let c = &p.colors;
-    let (text, sub, accent, hair) = (c.text, c.m("on_surface_variant", (160, 160, 160), 1.0), c.accent, c.hair);
-    let (container, high, highest, frame) = (c.m("surface_container", (20, 20, 20), 1.0), c.m("surface_container_high", (26, 26, 26), 1.0), c.m("surface_container_highest", (42, 42, 42), 1.0), c.frame());
-    let solid = { let mut f = frame; f.set_alpha(1.0); f };
+    let (text, sub, accent, hair) = (c.text, dim(c), c.accent, c.hair);
     let (ow, oc) = crate::draw::outline(text, accent);
     let (ow, oc) = if ow > 0.0 { (ow, oc) } else { (1.0, hair) };
-    let (px, pw) = column(wl);
-    let ci = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == st.tab)).unwrap_or(0);
-    let cat = &cats[ci];
-
-    // the part: its icon, its name and what it's about
-    let find_w = 260.0f32.min(pw * 0.4);
-    let pop = st.motion.arrive(id("rlcat", ci), 0.0, 1.0, 0.0, 320.0, OUT_CUBIC);
-    if st.rail_cat != Some(ci) { st.motion.set(id("rlcat", ci), 0.0); st.rail_cat = Some(ci); st.motion.moving = true; }
-    Painter::pill(pm, px * s, 15.0 * s, 38.0 * s, 38.0 * s, 10.0 * s, high);
-    glyph_f(p, pm, cat.icon, px + 19.0, 34.0, 20.0, text, s, false);
-    let tx = px + 50.0 + 10.0 * (1.0 - pop);
-    let room = (pw - find_w - 50.0 - 20.0) * s;
-    let t = p.fit(cat.title, 18.0 * s, 3, room);
-    p.text_k(pm, &t, tx * s, 25.0 * s, 18.0 * s, alpha(text, pop), 3);
-    let t = p.fit(cat.desc, 12.0 * s, 0, room);
-    p.text_k(pm, &t, tx * s, 45.0 * s, 12.0 * s, alpha(sub, pop), 0);
-
-    // the search
-    let (fx, fy, fh) = (px + pw - find_w, 15.0, 38.0);
-    {
-        let fk = st.motion.to(id("findf", 0), st.searching as u8 as f32, 160.0, OUT_CUBIC);
-        boxed(pm, fx, fy, find_w, fh, 10.0, container, ow + (2.0f32.max(ow) - ow) * fk, lerp(oc, accent, fk), s);
-        let tk = st.motion.to(id("findx", 0), (!st.query.is_empty()) as u8 as f32, 200.0, OUT_CUBIC);
-        glyph_f(p, pm, "search", fx + 21.0, fy + fh / 2.0, 16.0, lerp(sub, accent, fk), s, false);
-        let tid = id("typed-find", 0);
-        let shown = crate::typed::fit_end(p, &st.query, 13.0 * s, (find_w - 38.0 - 34.0) * s);
-        let end = p.typed(pm, tid, &shown, (fx + 38.0) * s, (fy + fh / 2.0) * s, 13.0 * s, text, 0) / s;
-        let ha = crate::typed::hint(tid, st.query.is_empty());
-        if ha > 0.01 { let t = p.fit("Search settings", 13.0 * s, 0, (find_w - 48.0) * s); p.text_k(pm, &t, (fx + 38.0) * s, (fy + fh / 2.0) * s, 13.0 * s, crate::typed::faded(sub, ha), 0); }
-        if st.searching { Painter::pill(pm, (end + 1.0 - ha) * s, (fy + 10.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
-        if tk > 0.01 {
-            let (ix, iy) = (fx + find_w - 19.0, fy + fh / 2.0);
-            glyph_turn(p, pm, "close", ix, iy, 17.0, alpha(sub, tk), s, false, -90.0 * (1.0 - tk), 0.5 + 0.5 * tk);
-            hits.push((ix - 15.0, iy - 15.0, 30.0, 30.0, Hit::FindClear));
-        }
-        hits.push((fx, fy, find_w, fh, Hit::Search));
+    let fk = st.motion.to(id("findf", 0), st.searching as u8 as f32, 160.0, OUT_CUBIC);
+    boxed(pm, fx, fy, find_w, fh, 10.0, container, ow + (2.0f32.max(ow) - ow) * fk, lerp(oc, accent, fk), s);
+    let tk = st.motion.to(id("findx", 0), (!st.query.is_empty()) as u8 as f32, 200.0, OUT_CUBIC);
+    glyph_f(p, pm, "search", fx + 21.0, fy + fh / 2.0, 16.0, lerp(sub, accent, fk), s, false);
+    let tid = id("typed-find", 0);
+    let shown = crate::typed::fit_end(p, &st.query, 13.0 * s, (find_w - 38.0 - 34.0) * s);
+    let end = p.typed(pm, tid, &shown, (fx + 38.0) * s, (fy + fh / 2.0) * s, 13.0 * s, text, 0) / s;
+    let ha = crate::typed::hint(tid, st.query.is_empty());
+    if ha > 0.01 { let t = p.fit("Search settings", 13.0 * s, 0, (find_w - 48.0) * s); p.text_k(pm, &t, (fx + 38.0) * s, (fy + fh / 2.0) * s, 13.0 * s, crate::typed::faded(sub, ha), 0); }
+    if st.searching { Painter::pill(pm, (end + 1.0 - ha) * s, (fy + 10.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
+    if tk > 0.01 {
+        let (ix, iy) = (fx + find_w - 19.0, fy + fh / 2.0);
+        glyph_turn(p, pm, "close", ix, iy, 17.0, alpha(sub, tk), s, false, -90.0 * (1.0 - tk), 0.5 + 0.5 * tk);
+        hits.push((ix - 15.0, iy - 15.0, 30.0, 30.0, Hit::FindClear));
     }
+    hits.push((fx, fy, find_w, fh, Hit::Search));
+}
 
-    // its pages, the version at the row's end
-    let (ty, th) = (62.0, 42.0);
-    let ver = version();
-    let vw = p.width_k(&ver, 12.0 * s, 0) / s;
-    p.text_k(pm, &ver, (px + pw - vw) * s, (ty + th / 2.0) * s, 12.0 * s, sub, 0);
-    Painter::pill_plain(pm, px * s, (ty + th) * s, pw * s, s.max(1.0), 0.0, hair);
+/// a part's pages as tabs, `at` (left, width, top, height), in `room`; those that don't fit are in a
+/// list under "More"
+#[allow(clippy::too_many_arguments)]
+pub fn tabs(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &mut Prefs, cat: &'static Cat, ci: usize, at: (f32, f32, f32, f32), room: f32, hits: &mut Hits, over: &mut Hits) {
+    let (px, pw, ty, th) = at;
+    let c = &p.colors;
+    let (text, sub, accent, hair, high) = (c.text, dim(c), c.accent, c.hair, c.m("surface_container_high", (26, 26, 26), 1.0));
+    let solid = { let mut f = c.frame(); f.set_alpha(1.0); f };
     // (as wide as in the open one's weight, so picking another moves none)
     let each: Vec<f32> = cat.tabs.iter().map(|t| p.width_k(t.1, 13.0 * s, 3) / s).collect();
     let open = cat.tabs.iter().position(|t| t.0 == st.tab).unwrap_or(0);
     let gap = 26.0;
     let more_w = p.width_k("More", 13.0 * s, 5) / s + 20.0;
-    let l = fit(&each, open, pw - vw - gap, gap, more_w + gap);
+    let l = fit(&each, open, room, gap, more_w + gap);
     let mut x = px;
     let mut under = (px, each.get(open).copied().unwrap_or(0.0));
     for k in &l {
@@ -269,7 +175,6 @@ pub fn top(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: &m
         hits.push((x - gap / 2.0, ty, more_w + gap, th, Hit::MoreTabs));
     }
 
-    let mut over: Hits = Vec::new();
     // the pages that didn't fit, as a list under "More"
     let mk = st.motion.to(id("rlmo", 0), st.more_tabs as u8 as f32, 180.0, OUT_CUBIC);
     if mk > 0.01 && !rest.is_empty() {
@@ -287,15 +192,24 @@ pub fn top(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: &m
         });
         if st.more_tabs { for (n, k) in rest.iter().enumerate() { over.push((lx + 6.0, ly + 6.0 + n as f32 * 38.0, lw - 12.0, 38.0, Hit::Tab(cat.tabs[*k].0))); } }
     }
+}
+
+/// what the search found, in a card under its box: `at` its right end, the box's foot, the window's height
+pub fn found(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &mut Prefs, cats: &'static [Cat], at: (f32, f32, f32), over: &mut Hits) {
+    let (right, foot, hl) = at;
+    let c = &p.colors;
+    let (text, sub, hair, high) = (c.text, dim(c), c.hair, c.m("surface_container_high", (26, 26, 26), 1.0));
+    let solid = { let mut f = c.frame(); f.set_alpha(1.0); f };
     // what the search found, under its box
     let find = st.searching && !st.query.trim().is_empty();
     let fo = st.motion.to(id("rlfo", 0), find as u8 as f32, 180.0, OUT_CUBIC);
     if fo > 0.01 {
         let n = st.results.len();
         let full = if n == 0 { 52.0 } else { n as f32 * 48.0 + 10.0 };
-        let lh = full.min(FOUND_H).min(hl - fy - fh - 24.0);
-        let (lx, ly) = (px + pw - FOUND_W, fy + fh + 6.0);
+        let lh = full.min(FOUND_H).min(hl - foot - 24.0);
+        let (lx, ly) = (right - FOUND_W, foot + 6.0);
         st.max_res = (full - lh).max(0.0);
+        if let Some(k) = st.res_show.take() { st.res_scroll = crate::prefs::reveal_to(k as f32 * 48.0, 58.0, st.res_scroll, lh); }
         st.res_scroll = st.res_scroll.min(st.max_res);
         if (st.res_glide.to - st.res_scroll).abs() > 0.01 { st.res_glide.go(st.res_scroll, false); }
         let now = st.res_glide.now();
@@ -328,24 +242,6 @@ pub fn top(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: &m
             over.push((lx, ly, FOUND_W, lh, Hit::Set("noop", "")));
         }
     }
-    // a part's name beside its button
-    let at = if let Some(Hit::Cat(k)) = st.hover { Some(k) } else { None };
-    let nk = st.motion.to(id("rlnk", 0), at.is_some() as u8 as f32, 120.0, OUT_CUBIC);
-    if at.is_some() { st.rail_name = at; }
-    if let (true, Some(k)) = (nk > 0.02, st.rail_name.filter(|k| *k < cats.len())) {
-        let gaps: Vec<bool> = cats.iter().map(|c| c.gap).collect();
-        let y = rail.0 - st.side_glide.now() + seats(&gaps).0[k] + BTN.1 / 2.0;
-        let w = p.width_k(cats[k].title, 12.0 * s, 0) / s + 20.0;
-        let x = X + W / 2.0 + BTN.0 / 2.0 + 10.0;
-        let fill = { let mut f = highest; f.set_alpha(1.0); f };
-        let mut pb = tiny_skia::PathBuilder::new();
-        pb.move_to((x - 5.0) * s, y * s); pb.line_to((x + 1.0) * s, (y - 5.0) * s); pb.line_to((x + 1.0) * s, (y + 5.0) * s); pb.close();
-        if let Some(path) = pb.finish() { crate::faces::fill(pm, &path, alpha(fill, nk)); }
-        crate::draw::exact(|| Painter::pill_plain(pm, x * s, (y - 14.0) * s, w * s, 28.0 * s, if crate::draw::look().square { 0.0 } else { 8.0 * s }, alpha(fill, nk)));
-        p.text_k(pm, cats[k].title, (x + 10.0) * s, y * s, 12.0 * s, alpha(text, nk), 0);
-    }
-    over.extend(hits);
-    over
 }
 
 /// a card hanging under something (px, logical box), drawn in a picture of its own and faded in
@@ -361,6 +257,61 @@ fn hung(pm: &mut PixmapMut, at: (f32, f32, f32, f32), k: f32, fill: tiny_skia::C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LOOK=list|rail|islands… LOOK_OUT=<folder> [LOOK_TABS=a,b] [LOOK_SCROLL=1] … --ignored settings_look_pictures :
+    /// every page of Settings as a picture, to compare a look before and after a change
+    #[test]
+    #[ignore]
+    fn settings_look_pictures() {
+        let (Ok(look), Ok(dir)) = (std::env::var("LOOK"), std::env::var("LOOK_OUT")) else { return };
+        let only: Vec<String> = std::env::var("LOOK_TABS").map(|t| t.split(',').map(String::from).collect()).unwrap_or_default();
+        let s: f32 = std::env::var("LOOK_S").ok().and_then(|x| x.parse().ok()).unwrap_or(1.0);
+        let mut p = crate::draw::Painter::new();
+        let (w, h) = ((crate::prefs::W as f32 * s) as u32, (crate::prefs::H as f32 * s) as u32);
+        for cat in crate::prefs_data::CATS { for t in cat.tabs {
+            if !only.is_empty() && !only.iter().any(|o| o == t.0) { continue; }
+            let mut st = Prefs::new(t.0);
+            st.v["menus"]["settingsLook"] = serde_json::json!(look);
+            // (LOOK_MENUS: more of the menus' settings, as JSON)
+            if let Some(m) = std::env::var("LOOK_MENUS").ok().and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok()) { for (k, x) in m.as_object().unwrap() { st.v["menus"][k] = x.clone(); } }
+            // (the rows this look has: some are only there in one)
+            st.again();
+            st.motion.instant = true;
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            for _ in 0..4 { crate::prefs::paint(&mut p, &mut buf, w, h, s, 1.0, &mut st); std::thread::sleep(std::time::Duration::from_millis(if only.is_empty() { 60 } else { 150 })); }
+            if std::env::var_os("LOOK_SCROLL").is_some() { st.scroll = std::env::var("LOOK_SCROLL").ok().and_then(|x| x.parse::<f32>().ok()).filter(|x| *x > 1.0).map_or(st.max_scroll, |x| x.min(st.max_scroll)); st.pending_scroll = true; for _ in 0..2 { crate::prefs::paint(&mut p, &mut buf, w, h, s, 1.0, &mut st); } }
+            // (the screen's order of colours: a picture file's is the other way round)
+            for q in buf.chunks_exact_mut(4) { q.swap(0, 2); }
+            tiny_skia::PixmapRef::from_bytes(&buf, w, h).unwrap().to_owned().save_png(format!("{dir}/{}.png", t.0)).unwrap();
+        } }
+    }
+
+    /// a layout that isn't there any more is Islands, and every one there is can have the forest
+    /// and the desert behind it, with what moves in their sky
+    #[test]
+    fn every_layout_has_the_drawings_and_the_old_ones_are_islands() {
+        for (l, _) in crate::preflooks::LOOKS { let crate::prefs::Lit::S(l) = l else { panic!() }; assert_eq!(look(&serde_json::json!({ "menus": { "settingsLook": l } })), *l); }
+        for old in ["panels", "rail", "", "something"] { assert_eq!(look(&serde_json::json!({ "menus": { "settingsLook": old } })), "islands"); }
+        assert_eq!(look(&serde_json::Value::Null), "islands");
+        let mut p = Painter::new();
+        let (w, h) = (crate::prefs::W, crate::prefs::H);
+        for (l, _) in crate::preflooks::LOOKS { let crate::prefs::Lit::S(l) = l else { panic!() }; for (back, sky) in [("forest", "rain"), ("desert", "stars")] {
+            let mut st = Prefs::new("general");
+            st.v["menus"] = serde_json::json!({ "settingsLook": l, "islandBack": back, "lookBack": back, "forestSky": sky, "desertSky": sky });
+            st.again();
+            st.motion.instant = true;
+            assert!(crate::prefisl::scenic(&st) && crate::prefisl::mine(&st.v).sky != crate::sky::Mode::Still, "{l}");
+            let mut one = vec![0u8; (w * h * 4) as usize];
+            crate::prefs::paint(&mut p, &mut one, w, h, 1.0, 1.0, &mut st);
+            // (its page over nothing, as the moving sky needs it: there's a hole in it to see it through)
+            let mut two = vec![0u8; one.len()];
+            let mut sky = crate::sky::Sky::default();
+            sky.rest(&one, w as usize, |c| { crate::prefs::paint(&mut p, c, w, h, 1.0, 1.0, &mut st); two.copy_from_slice(c); });
+            let open = two.chunks_exact(4).filter(|q| q[3] < 250).count();
+            assert!(open > (w * h / 50) as usize, "{l} {back}: {open} px of the sky are to be seen");
+            assert!(sky.on(), "{l}");
+        } }
+    }
 
     #[test]
     fn every_page_has_a_tab_or_is_under_more() {
@@ -381,24 +332,6 @@ mod tests {
         assert_eq!(fit(&[900.0, 900.0], 1, 300.0, 26.0, 80.0), vec![1]);
     }
 
-    #[test]
-    fn the_column_is_in_the_middle_and_inside() {
-        let (x, w) = column(1160.0);
-        assert_eq!(w, 900.0);
-        assert!(x >= EDGE + 24.0 && x + w <= 1132.0);
-        assert!(((x - (EDGE + 24.0)) - (1132.0 - x - w)).abs() < 0.01);
-        let (x, w) = column(700.0);
-        assert!(x == EDGE + 24.0 && x + w == 672.0);
-    }
-
-    #[test]
-    fn all_parts_fit_the_rail_of_a_whole_window() {
-        let gaps: Vec<bool> = crate::prefs_data::CATS.iter().map(|c| c.gap).collect();
-        let (seat, tall) = seats(&gaps);
-        assert_eq!(seat.len(), gaps.len());
-        let (a, b) = span(crate::prefs::H as f32, 10.0);
-        assert!(tall <= b - a, "{tall} in {}", b - a);
-    }
 
     #[test]
     fn groups_have_a_name_here_and_a_line_in_the_list() {

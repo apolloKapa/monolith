@@ -549,6 +549,9 @@ pub enum Action {
     NewFolder(PaneId),
     NewFile(PaneId),
     Convert(Vec<PathBuf>, Target, PathBuf),
+    /// Compress…: how small first, then done
+    CompressAsk(Vec<Entry>, PathBuf),
+    Compress(Vec<PathBuf>, crate::smaller::Want, PathBuf),
     /// copies of the same file in a folder, found and shown
     FindCopies(PathBuf),
     /// a map of what fills a folder
@@ -905,6 +908,8 @@ pub enum Dialog {
     Fills { pane: PaneId, dir: PathBuf, survey: Arc<crate::tidy::Survey>, into: Vec<usize> },
     /// a song or video cut: from, to (as typed: "1:05", "65.5"), and how long it is
     /// `len`: None while it is measured or when it couldn't be (#522, #523)
+    /// `kinds`: videos, sounds, pictures; `turns`: what becomes another kind ("WAV → MP3"); `mb`: as typed
+    Compress { paths: Vec<PathBuf>, dest: PathBuf, bytes: u64, kinds: [usize; 3], turns: Vec<String>, want: crate::smaller::Want, mb: String },
     Trim { path: PathBuf, target: Target, from: String, to: String, len: Option<f64>, measuring: Option<Receiver<Option<f64>>> },
 }
 
@@ -2582,6 +2587,25 @@ impl App {
                 let j = convert::start(ctx, paths, target, self.sh.settings.quality, dest);
                 self.job(j);
             }
+            Action::CompressAsk(entries, dest) => {
+                let of = |k: Kind| entries.iter().filter(|e| e.kind == k).count();
+                let want = self.sh.settings.smaller;
+                self.dialog = Some(Dialog::Compress {
+                    bytes: entries.iter().map(|e| e.size).sum(),
+                    kinds: [of(Kind::Video), of(Kind::Audio), of(Kind::Image)],
+                    turns: crate::smaller::turns(&entries),
+                    paths: entries.into_iter().map(|e| e.path).collect(),
+                    mb: crate::smaller::mb_text(want.mb),
+                    dest,
+                    want,
+                });
+            }
+            Action::Compress(paths, want, dest) => {
+                self.sh.settings.smaller = want;
+                self.perform(Action::Save, ctx);
+                let j = convert::start(ctx, paths, crate::smaller::target(want), self.sh.settings.quality, dest);
+                self.job(j);
+            }
             Action::ConvertInside(folders, kind, target) => {
                 let j = convert::start_inside(ctx, folders, kind, target, self.sh.settings.quality, self.sh.settings.rest);
                 self.job(j);
@@ -3640,7 +3664,8 @@ impl App {
                     Some(e) => self.toast(e, true, ctx),
                     None if j.stopped() => self.toast(trf("Stopped: {}", &[&j.title]), false, ctx),
                     None => {
-                        self.toast(done_text(&j.title), false, ctx);
+                        let said = j.said.lock().unwrap().take();
+                        self.toast(said.unwrap_or_else(|| done_text(&j.title)), false, ctx);
                         if let Some(t) = &mut self.sh.toast {
                             t.undo = can_undo;
                         }

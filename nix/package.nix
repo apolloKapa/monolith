@@ -65,6 +65,8 @@ rustPlatform.buildRustPackage {
     cp -r ${src}/config/kitty $data/kitty
     # the icon packs that come with Monolith (Settings → Theme → Icons)
     cp -r ${src}/config/icons/. $out/share/icons/
+    # and the cursor packs (Settings → Appearance → Cursor)
+    tar -xJf ${src}/config/cursors/cursors.tar.xz -C $out/share/icons
     # (copies out of the store can't be written to: made writable before anything is added)
     chmod -R u+w $data $out/share/icons
     cp ${src}/config/niri/config/keybinds.kdl $data/install/niri-keybinds.kdl

@@ -68,8 +68,6 @@ xdg-desktop-portal-gtk    xdg-desktop-portal-gtk
 slurp                     slurp
 wmctrl                    wmctrl
 power-profiles-daemon     power-profiles-daemon|tuned-ppd   # Fedora 41+ ships tuned-ppd, which conflicts with it
-easyeffects               easyeffects
-lsp-plugins-lv2           lsp-plugins-lv2
 qt5-wayland               qt5-qtwayland
 qt5-quickcontrols         qt5-qtquickcontrols
 qt5-quickcontrols2        qt5-qtquickcontrols2

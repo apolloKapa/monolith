@@ -57,7 +57,10 @@ pub fn pick(out: bool) -> Option<Trans> {
     let name_in = v["animIn"].as_str().unwrap_or("theme");
     let t_in = from_name(name_in).unwrap_or_else(style);
     let t = if out {
-        match v["animOut"].as_str().unwrap_or("same") { "same" => t_in, "theme" => style(), n => from_name(n).unwrap_or(t_in) }
+        match v["animOut"].as_str().unwrap_or("same") {
+            // (the Porthole: its window opens to the screen's edges, when no way out of your own is picked)
+            "same" if name_in == "theme" && v["design"].as_str() == Some("porthole") => Trans::Iris,
+            "same" => t_in, "theme" => style(), n => from_name(n).unwrap_or(t_in) }
     } else { t_in };
     if t == Trans::Instant { return None; }
     if m.reduced { return Some(Trans::Fade); }

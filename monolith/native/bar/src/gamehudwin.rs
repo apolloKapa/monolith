@@ -40,7 +40,8 @@ impl App {
 
     /// both as the settings say now: up, gone, or changed. Every second, and at once when one's changed
     pub fn huds_sync(&mut self, v: &serde_json::Value) {
-        let on = |k: &str| v["gaming"][k].as_bool() == Some(true) && self.lock.is_none();
+        // (being moved: there, whether game mode is on or not)
+        let on = |k: &str| crate::gamehud::shown(v, k, self.game.is_some() || self.huds.moving) && self.lock.is_none();
         let (hud, pad) = (on("overlay"), on("keys"));
         // the frames and the keys: asked for only while something shows them
         let h = hud.then(|| Hud::of(v));
@@ -250,7 +251,13 @@ impl App {
     /// `monolith overlay …`: the numbers or the keys shown, hidden or the other way round; moved; counted from zero
     pub fn hud_cmd(&mut self, what: &str) {
         let v = settings::raw();
-        let flip = |k: &str, to: Option<bool>| { let on = v["gaming"][k].as_bool() == Some(true); settings::write(&format!("gaming.{k}"), to.unwrap_or(!on).into()); };
+        // (one that waits for game mode, asked for outside it: it's to be seen now, so always)
+        let game = self.game.is_some();
+        let flip = |k: &str, to: Option<bool>| {
+            let to = to.unwrap_or(!crate::gamehud::shown(&v, k, game));
+            if to && !game && crate::gamehud::only_playing(&v, k) { settings::write(&format!("gaming.{k}When"), "always".into()); }
+            settings::write(&format!("gaming.{k}"), to.into());
+        };
         match what {
             "" => flip("overlay", None), "show" => flip("overlay", Some(true)), "hide" => flip("overlay", Some(false)),
             "keys" => flip("keys", None), "keys show" => flip("keys", Some(true)), "keys hide" => flip("keys", Some(false)),

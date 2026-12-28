@@ -302,33 +302,61 @@ fn serve<B: Backend + 'static>(state: &mut AnvilState<B>, frame: &ZwlrScreencopy
         // (the pixels go from where the graphics card's copy lies straight into the app's buffer)
         let mut filled: Option<Result<(), String>> = None;
         let rect = data.rect;
-        let drawn = B::capture(state, output, pointer, false, &mut |pixels, size| {
-            filled = Some(fill(buffer, pixels, size, rect));
-            Ok(())
+        let (drawn, coming) = later(|| {
+            B::capture(state, output, pointer, false, &mut |pixels, size| {
+                filled = Some(fill(buffer, pixels, size, rect));
+                Ok(())
+            })
         });
-        match drawn {
-            Ok(()) => match filled.unwrap_or_else(|| Err("nothing drawn".into())) {
-                Ok(()) => {
-                    frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
-                    // (what changed, in the part asked for (its own pixels); unknown: all of it)
-                    if let Some(d) = &damage {
-                        for c in d {
-                            frame.damage(c.loc.x as u32, c.loc.y as u32, c.size.w as u32, c.size.h as u32);
-                        }
-                        if d.is_empty() { frame.damage(0, 0, data.rect.size.w as u32, data.rect.size.h as u32); }
-                    }
-                    let t = std::time::Duration::from(state.clock.now());
-                    let secs = t.as_secs();
-                    frame.ready((secs >> 32) as u32, secs as u32, t.subsec_nanos());
-                    served(&output.name());
-                }
-                Err(e) => {
-                    tracing::warn!("screencopy: {e}");
+        if let (Ok(()), Some(c)) = (&drawn, coming) {
+            let (frame, buffer) = (frame.clone(), buffer.clone());
+            let on = state.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(FETCH), move |_, _, state| {
+                use smithay::reexports::calloop::timer::TimeoutAction;
+                if !frame.is_alive() { return TimeoutAction::Drop; }
+                let Some(data) = frame.data::<FrameData>() else { return TimeoutAction::Drop };
+                if state.is_locked() {
                     frame.failed();
+                    return TimeoutAction::Drop;
                 }
-            },
+                let mut filled = Ok(());
+                match fetch(state, &c, &mut |pixels, size| { filled = fill(&buffer, pixels, size, data.rect); Ok(()) }) {
+                    None => TimeoutAction::ToDuration(FETCH),
+                    Some(r) => {
+                        given(state, &frame, data, damage.as_deref(), r.and(filled));
+                        TimeoutAction::Drop
+                    }
+                }
+            });
+            if let Err(e) = on {
+                tracing::warn!("screencopy: {e}");
+            }
+            return;
+        }
+        given(state, frame, data, damage.as_deref(), drawn.and_then(|()| filled.unwrap_or_else(|| Err("nothing drawn".into()))));
+    }
+}
+
+/// the picture is in its buffer (or isn't, and why): the app told
+fn given<B: Backend + 'static>(state: &mut AnvilState<B>, frame: &ZwlrScreencopyFrameV1, data: &FrameData, damage: Option<&[Rectangle<i32, BufferCoords>]>, done: Result<(), String>) {
+    let Some(output) = data.output.as_ref() else { return };
+    {
+        match done {
+            Ok(()) => {
+                frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
+                // (what changed, in the part asked for (its own pixels); unknown: all of it)
+                if let Some(d) = damage {
+                    for c in d {
+                        frame.damage(c.loc.x as u32, c.loc.y as u32, c.size.w as u32, c.size.h as u32);
+                    }
+                    if d.is_empty() { frame.damage(0, 0, data.rect.size.w as u32, data.rect.size.h as u32); }
+                }
+                let t = std::time::Duration::from(state.clock.now());
+                let secs = t.as_secs();
+                frame.ready((secs >> 32) as u32, secs as u32, t.subsec_nanos());
+                served(&output.name());
+            }
             Err(e) => {
-                tracing::warn!("screencopy: couldn't draw {}: {e}", output.name());
+                tracing::warn!("screencopy: {}: {e}", output.name());
                 frame.failed();
             }
         }
@@ -442,7 +470,12 @@ pub(crate) fn served(what: &str) {
             *n += 1;
             let secs = now.duration_since(*since).as_secs_f64();
             if secs >= 10.0 {
-                tracing::info!("screencopy: {} frames of {} in {:.0} s", *n, what, secs);
+                let (all, most) = COST.with(|c| c.take());
+                let each = all.map(|x| x / (*n).max(1) as f64);
+                tracing::info!(
+                    "screencopy: {} frames of {} in {:.0} s ({:.1} ms each: memory {:.1}, drawing {:.1}, asking {:.1}, waiting {:.1}, copying {:.1}; the longest part {:.1})",
+                    *n, what, secs, each.iter().sum::<f64>(), each[0], each[1], each[2], each[3], each[4], most
+                );
                 *seen = (now, 0);
             }
         }
@@ -450,6 +483,113 @@ pub(crate) fn served(what: &str) {
             tracing::info!("screencopy: capture of {} started", what);
             *seen = (now, 1);
         }
+    }
+}
+
+/// a picture the graphics card was asked for and hasn't given yet. Waited for on the spot, Bedrock
+/// stood still for as long as the card was busy, and with a game that is long: every click and
+/// every frame of everything else waited with it, at each picture of a screen share
+pub(crate) struct Coming {
+    map: smithay::backend::renderer::gles::GlesMapping,
+    size: Size<i32, BufferCoords>,
+    /// passed once the picture is there
+    fence: usize,
+    since: std::time::Instant,
+}
+
+/// the longest it's looked for; waited for on the spot then
+const COMING: std::time::Duration = std::time::Duration::from_millis(100);
+/// how often it's looked for
+pub(crate) const FETCH: std::time::Duration = std::time::Duration::from_millis(1);
+
+thread_local! {
+    static LATER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static KEPT: std::cell::RefCell<Option<Coming>> = const { std::cell::RefCell::new(None) };
+    /// fences of pictures given or given up, to be let go of with the renderer at hand
+    static DONE: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Coming {
+    fn new(renderer: &mut GlesRenderer, map: smithay::backend::renderer::gles::GlesMapping, size: Size<i32, BufferCoords>) -> Option<Coming> {
+        use smithay::backend::renderer::gles::ffi;
+        let old = DONE.with(|d| std::mem::take(&mut *d.borrow_mut()));
+        let fence = renderer
+            .with_context(|gl| unsafe {
+                for f in old {
+                    gl.DeleteSync(f as *const _);
+                }
+                let f = gl.FenceSync(ffi::SYNC_GPU_COMMANDS_COMPLETE, 0);
+                gl.Flush();
+                f as usize
+            })
+            .ok()
+            .filter(|f| *f != 0)?;
+        Some(Coming { map, size, fence, since: std::time::Instant::now() })
+    }
+
+    /// there now (or given up waiting for from afar)?
+    fn there(&self, renderer: &mut GlesRenderer) -> bool {
+        use smithay::backend::renderer::gles::ffi;
+        self.since.elapsed() >= COMING
+            || renderer.with_context(|gl| unsafe { gl.ClientWaitSync(self.fence as *const _, 0, 0) } != ffi::TIMEOUT_EXPIRED).unwrap_or(true)
+    }
+}
+
+impl Drop for Coming {
+    fn drop(&mut self) {
+        let _ = DONE.try_with(|d| d.borrow_mut().push(self.fence));
+    }
+}
+
+/// `draw` run with its picture only asked for: what's coming, if it is
+pub(crate) fn later<T>(draw: impl FnOnce() -> T) -> (T, Option<Coming>) {
+    LATER.with(|l| l.set(true));
+    let r = draw();
+    LATER.with(|l| l.set(false));
+    (r, KEPT.with(|k| k.borrow_mut().take()))
+}
+
+/// what was coming handed to `into`, if it's there; None: not yet, look again
+pub(crate) fn fetch<B: Backend + 'static>(state: &mut AnvilState<B>, c: &Coming, into: &mut dyn FnMut(&[u8], Size<i32, BufferCoords>) -> Result<(), String>) -> Option<Result<(), String>> {
+    let mut there = false;
+    let r = B::gles(state, &mut |renderer| {
+        there = c.there(renderer);
+        if !there {
+            return Ok(());
+        }
+        let mut cost = Cost::start();
+        let b = renderer.map_texture(&c.map).map_err(|e| e.to_string())?;
+        cost.part(3);
+        let r = into(b, c.size);
+        cost.part(4);
+        r
+    });
+    (there || r.is_err()).then_some(r)
+}
+
+/// how long a picture's parts take, in ms: its memory, drawing it, asking for it back, waiting for
+/// it, copying it to the app. Said in the log with the frames given: all of it is time Bedrock does
+/// nothing else in
+struct Cost(std::time::Instant);
+
+thread_local! {
+    static COST: std::cell::Cell<([f64; 5], f64)> = const { std::cell::Cell::new(([0.0; 5], 0.0)) };
+}
+
+impl Cost {
+    fn start() -> Cost {
+        Cost(std::time::Instant::now())
+    }
+
+    fn part(&mut self, i: usize) {
+        let ms = self.0.elapsed().as_secs_f64() * 1000.0;
+        self.0 = std::time::Instant::now();
+        COST.with(|c| {
+            let (mut all, mut most) = c.get();
+            all[i] += ms;
+            most = f64::max(most, ms);
+            c.set((all, most));
+        });
     }
 }
 
@@ -522,17 +662,31 @@ pub(crate) fn read_back<E: smithay::backend::renderer::element::RenderElement<Gl
     tracker: &mut OutputDamageTracker,
     into: &mut dyn FnMut(&[u8], Size<i32, BufferCoords>) -> Result<(), String>,
 ) -> Result<(), String> {
+    let mut cost = Cost::start();
     let mut tex: GlesTexture = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, size).map_err(|e| e.to_string())?;
     let mut fb = renderer.bind(&mut tex).map_err(|e| e.to_string())?;
+    cost.part(0);
     tracker.render_output(renderer, &mut fb, 0, elements, clear).map_err(|e| format!("{e:?}"))?;
+    cost.part(1);
     // (read back as the client's buffer has it (B, G, R, X in memory): its rows copied as they
     // are. The pixels were turned round one by one before, a quarter of a core and more for a
     // 1440p screen share at 60 frames a second. A driver that can't read that order: as before)
     // (and handed on where they lie: a copy of the whole screen was made here first, 15 MB for each
     // frame of a 1440p screen share)
     if let Ok(map) = renderer.copy_framebuffer(&fb, Rectangle::from_size(size), Fourcc::Argb8888) {
+        cost.part(2);
+        if LATER.with(|l| l.get()) {
+            // (fetched when it's there: `fetch`. Not waited for even a millisecond here: asked to wait
+            // for one, the driver stood still for up to nine with the card busy)
+            let Some(c) = Coming::new(renderer, map, size) else { return Err("couldn't mark when the picture is there".into()) };
+            KEPT.with(|k| *k.borrow_mut() = Some(c));
+            return Ok(());
+        }
         if let Ok(b) = renderer.map_texture(&map) {
-            return into(b, size);
+            cost.part(3);
+            let r = into(b, size);
+            cost.part(4);
+            return r;
         }
     }
     let map = renderer.copy_framebuffer(&fb, Rectangle::from_size(size), Fourcc::Abgr8888).map_err(|e| e.to_string())?;

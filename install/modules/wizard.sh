@@ -52,6 +52,32 @@ PY
 
 # the display started and answering: 0. No python, no terminal for it, MONOLITH_PLAIN or
 # MONOLITH_CLASSIC_UI set: 1, and the plain menu is used
+# sudo while the full-screen display is up: a password it wants again (the one given at the start
+# forgotten, or never remembered: some systems keep it per program, or not at all) is asked of the
+# display, which answers with the one it was given or puts its password page up. Before, sudo
+# asked on the terminal under the panel: its prompt somewhere on the picture, the keys shared with
+# the display, and the step given up as failed after sudo's wait. Only where there is a sudo (a
+# function by this name must not make doas systems look as if they had one), and exported, so the
+# bash programs an install runs (makepkg) ask the same way
+if type -P sudo >/dev/null 2>&1; then
+    sudo() {
+        if [ -n "${MONOLITH_ASK_SOCK:-}" ] && [ -S "$MONOLITH_ASK_SOCK" ]; then command sudo -A "$@"; else command sudo "$@"; fi
+    }
+    export -f sudo
+fi
+# the display can be asked for the password
+wiz_asks() { [ "$WIZ_ON" = true ] && [ -n "${MONOLITH_ASK_SOCK:-}" ] && [ -S "$MONOLITH_ASK_SOCK" ]; }
+# sudo runs without asking on the terminal: it remembers the password, or the display gives it
+sudo_quiet() { command sudo -n true 2>/dev/null || { wiz_asks && sudo true 2>/dev/null; }; }
+# this sudo can ask a program for the password (-A): not every one can (older sudo-rs)
+sudo_can_ask() {
+    type -P sudo >/dev/null 2>&1 || return 1
+    local e
+    e=$(LC_ALL=C SUDO_ASKPASS=/bin/false command sudo -A -n true 2>&1 </dev/null)
+    case "$e" in *[Uu]sage*|*unrecognized*|*"invalid option"*|*unexpected*|*"not supported"*|*"unknown option"*) return 1 ;; esac
+    return 0
+}
+
 wizard_start() {
     [ "$WIZ_ON" = true ] && return 0
     [ -z "${MONOLITH_CLASSIC_UI:-}" ] || return 1
@@ -70,10 +96,17 @@ wizard_start() {
     # (read-write on both: opening one end of a pipe alone waits for the other, for ever if the
     # display never starts)
     exec {UI_W}<>"$WIZ_DIR/req" {UI_RD}<>"$WIZ_DIR/rep" || { rm -rf "$WIZ_DIR"; return 1; }
+    local ask=()
+    if [ "$(id -u)" -ne 0 ] && [ -x "$INSTALL_DIR/askpass.py" ] && sudo_can_ask; then ask=(--ask "$WIZ_DIR/ask"); fi
     python3 "$py" --req "$WIZ_DIR/req" --rep "$WIZ_DIR/rep" --i18n "$INSTALL_DIR/i18n" \
-        --shell-i18n "$PROJECT_ROOT/monolith/shell/i18n" --ppid $$ < /dev/tty > /dev/tty 2> "$WIZ_DIR/err" &
+        --shell-i18n "$PROJECT_ROOT/monolith/shell/i18n" --ppid $$ "${ask[@]}" < /dev/tty > /dev/tty 2> "$WIZ_DIR/err" &
     WIZ_PID=$!
     WIZ_ON=true
+    if [ ${#ask[@]} -gt 0 ]; then
+        # (an askpass program of your own is put back when the display closes)
+        WIZ_ASKPASS_WAS=${SUDO_ASKPASS-}; WIZ_ASKPASS_SET=${SUDO_ASKPASS+x}
+        export SUDO_ASKPASS="$INSTALL_DIR/askpass.py" MONOLITH_ASK_SOCK="$WIZ_DIR/ask"
+    fi
     [ -n "$INSTALL_LANG" ] || INSTALL_LANG="$(wizard_lang_guess)"
     if ! ui_send hello; then return 1; fi
     ui_send init "version=${TARGET_VERSION:-} (${TARGET_COMMIT:-})" "lang=$INSTALL_LANG" "steps=${1:-$WIZ_STEPS}" "intro=${2:-1}" || return 1
@@ -92,6 +125,10 @@ wizard_stop() {
         wait "$WIZ_PID" 2>/dev/null
     fi
     exec {UI_W}>&- {UI_RD}<&- 2>/dev/null
+    if [ -n "${MONOLITH_ASK_SOCK:-}" ]; then
+        unset MONOLITH_ASK_SOCK SUDO_ASKPASS
+        [ -z "${WIZ_ASKPASS_SET:-}" ] || export SUDO_ASKPASS="$WIZ_ASKPASS_WAS"
+    fi
     # (what it said when it stopped by itself, kept for whoever looks into it)
     if [ -s "$WIZ_DIR/err" ]; then mkdir -p "$HOME/.cache/monolith" 2>/dev/null && cp -f "$WIZ_DIR/err" "$HOME/.cache/monolith/installer-display.log" 2>/dev/null; fi
     [ -n "$WIZ_DIR" ] && rm -rf "$WIZ_DIR"

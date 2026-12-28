@@ -72,8 +72,6 @@ xdg-desktop-portal-gtk    sys-apps/xdg-desktop-portal-gtk
 slurp                     gui-apps/slurp
 wmctrl                    x11-misc/wmctrl
 power-profiles-daemon     sys-power/power-profiles-daemon
-easyeffects               media-sound/easyeffects
-lsp-plugins-lv2           media-libs/lsp-plugins
 qt5-wayland               -
 qt5-quickcontrols         -
 qt5-quickcontrols2        -

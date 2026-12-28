@@ -89,7 +89,7 @@ INTENTS = [
 
 # started at login by another shell setup and doing a job Monolith does itself (a shell or bar,
 # notifications, the wallpaper, idle locking): turned off, or there'd be two of each (Monolith locks
-# and sleeps on idle itself: Settings -> Lock & idle). Helpers (the clipboard
+# and sleeps on idle itself: Settings -> Lock & login). Helpers (the clipboard
 # watcher Monolith's clipboard reads, idle, polkit...) stay.
 # (Ryoku: every command of its own. Its config starts its whole session with one of them
 # (ryoku-host session start), which brings its bar back however the bar was stopped, and the rest

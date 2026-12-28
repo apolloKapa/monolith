@@ -90,7 +90,7 @@ Other surfaces
    Search: usage ranking, `:` emojis (tools/make_emoji.py from Unicode data), `/` `~` files,
    IPC `hub search <text>`.
    Also done: digital wellbeing (screen time, week, limits), media lyrics (LRCLIB) and
-   equaliser (EasyEffects preset), video/GIF + per-screen wallpapers, dock menu + own pinned
+   equaliser (PipeWire's filters, eq.rs), video/GIF + per-screen wallpapers, dock menu + own pinned
    list, notification sounds and position, bin/monolith-next (try / back).
    Also done (2026-11-05, second pass): island (recording / timer / updates in the status
    line's middle), first-launch welcome (Settings → welcome), updater (git fetch + ff-only pull,

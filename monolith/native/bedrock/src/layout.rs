@@ -419,6 +419,8 @@ pub struct Screen {
     pub name: String,
     pub wss: Vec<Ws>,
     pub active: usize,
+    /// the workspaces sliding by, while they do
+    pub column: Option<crate::wm::Column>,
 }
 
 pub const WORKSPACES: usize = 10;
@@ -472,7 +474,7 @@ pub fn give_back(others: &mut [Screen], away: Away, desk: bool) -> Screen {
 
 impl Screen {
     pub fn new(name: &str) -> Screen {
-        Screen { name: name.to_string(), wss: vec![Ws::default(); WORKSPACES], active: 0 }
+        Screen { name: name.to_string(), wss: vec![Ws::default(); WORKSPACES], active: 0, column: None }
     }
     pub fn ws(&self) -> &Ws {
         &self.wss[self.active]

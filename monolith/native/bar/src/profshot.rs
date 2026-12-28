@@ -607,7 +607,7 @@ pub fn card(p: &mut Painter, pm: Option<&mut PixmapMut>, name: &str, x: f32, y: 
     { let mut w = work(); if !w.seen.contains(&c.name) { if w.seen.len() >= 6 { w.seen.remove(0); } w.seen.push(c.name.clone()); } }
     let (container, high, highest, text, sub, accent) = crate::pages::tones(p);
     let (ow, oc) = ow_oc;
-    crate::prefs::boxed(pm, x, y, w, l.h, 12.0, crate::prefrail::card(p, high), ow, oc, s);
+    crate::prefs::boxed(pm, x, y, w, l.h, 12.0, crate::prefrail::card(p, high), crate::prefrail::edge(ow), oc, s);
     for (lock, b) in [(false, l.home), (true, l.lock)] {
         let hit = Hit::Set("shot:big", crate::prefs::intern(&format!("{}{}", if lock { "L" } else { "H" }, c.name)));
         let (bx, by) = (((x + b[0]) * s).round(), ((y + b[1]) * s).round());

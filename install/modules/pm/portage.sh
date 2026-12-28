@@ -144,12 +144,6 @@ portage_write_conf() {
             "# Thunar's panel bits, LibreWolf's system libvpx" \
             "dev-libs/libdbusmenu gtk3" \
             "media-libs/libvpx postproc" \
-            "# no manual: its doc flag pulls in GNOME's help viewer and with it webkit-gtk, a browser" \
-            "# engine that takes hours to build" \
-            "media-sound/easyeffects -doc" \
-            "# the equalizer (Media → Equalizer) is EasyEffects running LSP's: it loads them as LV2," \
-            "# and Gentoo builds them as VST3 only, so the equalizer did nothing" \
-            "media-libs/lsp-plugins lv2" \
             ${librewolf_llvm:+"# LibreWolf on the same LLVM as the installed Rust (no old Rust bootstrap chain)"} \
             ${librewolf_llvm:+"$librewolf_llvm"} \
             | sudo tee "$f" >/dev/null
@@ -329,7 +323,6 @@ portage_use_lacking() {
 # (what of Monolith doesn't work without them)
 portage_use_for() {
     case "$1" in
-        media-libs/lsp-plugins) echo "the equalizer" ;;
         media-video/pipewire) echo "sound" ;;
         sys-apps/util-linux) echo "the idle, lock and clipboard watchers" ;;
         gui-wm/niri) echo "screen sharing on niri" ;;

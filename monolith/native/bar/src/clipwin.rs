@@ -104,6 +104,10 @@ fn after(a: After) -> Result<(std::path::PathBuf, u32, bool), String> {
     clips::note(&to, |n| { n.game = a.game; n.marks = marks; n.own = true; });
     Ok((to, i.map_or(0, |i| i.secs.round() as u32), a.whole))
 }
+impl ClipWin {
+    /// another size: drawn anew
+    pub fn resized(&mut self) { self.st.stale(); }
+}
 
 /// the overlays on the clip, as they'd have been on the screen
 fn lay(file: &std::path::Path, i: &Info, mut o: Over) -> Result<(), String> {
@@ -220,7 +224,8 @@ impl App {
     /// what the overlays would show, written down for the clips that get them (the ones that are on
     /// the screen are in the picture already)
     fn clips_diary(&mut self, o: &Opts, v: &serde_json::Value, now: Instant) {
-        let seen = |k: &str| v["gaming"][k].as_bool() == Some(true);
+        let game = self.game.is_some();
+        let seen = |k: &str| gamehud::shown(v, k, game);
         let (hud, pad) = ((o.hud && !seen("overlay")).then(|| gamehud::Hud::of(v)), (o.pad && !seen("keys")).then(|| gamehud::Pad::of(v)));
         let want = hud.as_ref().is_some_and(|h| h.wants(&["fps", "frametime", "graph"]));
         if want != self.clips.frames.is_some() { self.clips.fps = None; self.clips.frames = want.then(|| keyfeed::frames(self.clips_keys_tx.clone())); }
@@ -319,7 +324,8 @@ impl App {
     }
     fn clips_after(&mut self, o: &Opts, v: &serde_json::Value, only: Option<u32>) -> After {
         let app = self.niri.apps().1.map(|a| self.app_name(&a)).unwrap_or_default();
-        let seen = |k: &str| v["gaming"][k].as_bool() == Some(true);
+        let game = self.game.is_some();
+        let seen = |k: &str| gamehud::shown(v, k, game);
         let hud = (o.hud && !seen("overlay") && !self.clips.diary.nums.is_empty()).then(|| gamehud::Hud::of(v));
         let pad = (o.pad && !seen("keys")).then(|| gamehud::Pad::of(v)).filter(|p| !p.keys.is_empty());
         let over = (hud.is_some() || pad.is_some()).then(|| {
@@ -477,9 +483,10 @@ impl App {
             self.clip_win = None;
             self.close_others("clips");
             let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
-            let p = self.make_panel(output, "monolith-native-clips", Layer::Overlay, Anchor::TOP | Anchor::LEFT, (clippage::W, clippage::H), (0, 0), KeyboardInteractivity::OnDemand);
+            let size = self.size_open("clips", screen);
+            let p = self.make_panel(output, "monolith-native-clips", Layer::Overlay, Anchor::TOP | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::OnDemand);
             p.layer.set_exclusive_zone(-1);
-            let (top, left) = menu_place(screen, (clippage::W, clippage::H), "clips", (0, 0), p.framed);
+            let (top, left) = menu_place(screen, size, "clips", (0, 0), p.framed);
             let mut p = p; p.join_to(join_page("clips", p.framed), draw::menu_anim_for("appimages"));
             p.layer.set_margin(top, 0, 0, left);
             self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
@@ -541,15 +548,17 @@ impl App {
     pub fn draw_clips(&mut self) {
         let _prof = prof::Span::new("draw_clips");
         let _lines_at = finish::scan_rest();
-        let _glass = match self.clip_win.as_ref() { Some(x) => self.glass_panel(&x.p), None => finish::GlassCtx };
         if let Some(s) = self.clip_win.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
+        self.size_apply(5);
+        let _glass = match self.clip_win.as_ref() { Some(x) => self.glass_panel(&x.p), None => finish::GlassCtx };
+        let sizing = self.sizing.is_some();
         let Some(w) = &mut self.clip_win else { return };
         if !w.p.configured { return; }
         w.p.first_draw();
         let progress = w.p.progress(150.0, 110.0);
         if w.p.closing.is_some() && progress <= 0.0 { w.p.gone(); self.clip_win = None; #[cfg(target_env = "gnu")] unsafe { libc::malloc_trim(0); } return; }
         let sc = w.p.scale;
-        let (pw, ph) = (clippage::W as i32 * sc, clippage::H as i32 * sc);
+        let (pw, ph) = (w.p.size.0 as i32 * sc, w.p.size.1 as i32 * sc);
         if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
         let fx_anim = w.p.anim.or_fade(); let fade_a = w.p.alpha(); blur_follow(&mut w.p, &self.compositor, progress, fade_a, fx_anim);
         let jd = w.p.join_now(&self.painter.colors, progress, None);
@@ -564,8 +573,8 @@ impl App {
             if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() && w.st.held.is_none() && (w.st.paused || w.st.open.is_none()) { for q in &w.hits { eprintln!("cz {:?} @ {:.0} {:.0}", q.4, q.0 + q.2 / 2.0, q.1 + q.3 / 2.0); } }
         }
         if let Some(d) = &jd { d.finish(canvas, pw, ph, None); }
-        // (the video as big as its place, once that's known)
-        if w.st.open.is_some() {
+        // (the video as big as its place, once that's known; while the window's dragged bigger, once it's let go)
+        if w.st.open.is_some() && !sizing {
             let want = clippage::fitted(w.st.video, sc as f32, w.st.clip().and_then(|c| c.info));
             if want != w.asked && want.0 > 0 { w.asked = want; if let Some(q) = &mut w.player { q.say(&format!("size {} {}", want.0, want.1)); } }
         }
@@ -586,6 +595,8 @@ impl App {
         let (x, y) = (x as f32, y as f32);
         w.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4)
     }
+    /// something to click is there
+    pub fn clips_at(&self, x: f64, y: f64) -> bool { self.clip_win.as_ref().is_some_and(|w| w.st.held.is_some()) || self.clips_hit(x, y).is_some() }
     pub fn clips_cursor(&self, x: f64, y: f64) -> CursorShape {
         match self.clip_win.as_ref().and_then(|w| w.st.held).or_else(|| self.clips_hit(x, y)) { Some(Hit::From | Hit::To) => CursorShape::EwResize, Some(Hit::Sheet) | None => CursorShape::Default, Some(Hit::Title) if self.clip_win.as_ref().is_some_and(|w| w.st.typing.is_some()) => CursorShape::Text, Some(_) => CursorShape::Pointer }
     }

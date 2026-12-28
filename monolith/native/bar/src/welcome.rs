@@ -1151,7 +1151,7 @@ fn chapter(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usiz
             p.text_k(pm, &title, (cx - tw / 2.0) * s, (y + px * 0.6 + lift(ta)) * s, px * s, alpha(c.text, ta), 3);
             y += px * 1.25 + 6.0;
             let la = out_cubic(seg(k, 0.35, 0.65));
-            for l in balanced(p, "Enjoy Monolith. Settings has everything else, and this tour is in Settings → General → Updates & about whenever you want it again.", 16.0 * s, g.sw.min(600.0) * s, 0) {
+            for l in balanced(p, "Enjoy Monolith. Settings has everything else, and this tour is in Settings → Updates & system → Updates & about whenever you want it again.", 16.0 * s, g.sw.min(600.0) * s, 0) {
                 let lw2 = p.width(&l, 16.0 * s) / s;
                 p.text_k(pm, &l, (cx - lw2 / 2.0) * s, (y + 11.0 + lift(la)) * s, 16.0 * s, alpha(c.sub, la), 0);
                 y += 24.0;

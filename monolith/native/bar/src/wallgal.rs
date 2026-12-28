@@ -118,7 +118,7 @@ pub struct Gal {
     pub desk: bool,
     /// what's shown now (places in the whole list), and what it was worked out from
     pub shown: Rc<Vec<usize>>,
-    made_of: Option<(usize, Filter, Option<usize>, Option<String>, u64, u64)>,
+    made_of: Option<(usize, Filter, Option<usize>, Option<String>, u64, u64, bool)>,
     stamp: u64,
     favs: std::collections::HashSet<usize>,
     /// History's order, as it was when it was picked (a wallpaper put on doesn't jump away)
@@ -222,12 +222,15 @@ fn mix(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
 
 // ── what's shown ──
 
-/// the places in `list` a tab, a filter, a colour and a search leave, in order
+/// the places in `list` a tab, a filter, a colour and a search leave, in order. `apart`: Wallpaper
+/// Engine's have their own tab, so they're not in Video too
 #[allow(clippy::too_many_arguments)]
-fn pick(list: &[PathBuf], tab: usize, filter: Filter, favs: &std::collections::HashSet<usize>, past: &[String], hue: Option<&std::collections::HashSet<usize>>, search: &str) -> Vec<usize> {
+fn pick(list: &[PathBuf], tab: usize, filter: Filter, favs: &std::collections::HashSet<usize>, past: &[String], hue: Option<&std::collections::HashSet<usize>>, search: &str, apart: bool) -> Vec<usize> {
     let q = search.trim().to_lowercase();
-    let mut v: Vec<usize> = (0..list.len()).filter(|&k| match tab { 1 => moving(&list[k]), 2 => favs.contains(&k), 3 => crate::wengine::is_engine(&list[k]), _ => !moving(&list[k]) })
-        .filter(|&k| match filter { Filter::All | Filter::History => true, Filter::Favs => favs.contains(&k), Filter::Video => moving(&list[k]), Filter::Engine => crate::wengine::is_engine(&list[k]) })
+    // (Wallpaper Engine's have a filter of their own: Video is your own videos then)
+    let video = |p: &PathBuf| moving(p) && !(apart && crate::wengine::is_engine(p));
+    let mut v: Vec<usize> = (0..list.len()).filter(|&k| match tab { 1 => video(&list[k]), 2 => favs.contains(&k), 3 => crate::wengine::is_engine(&list[k]), _ => !moving(&list[k]) })
+        .filter(|&k| match filter { Filter::All | Filter::History => true, Filter::Favs => favs.contains(&k), Filter::Video => video(&list[k]), Filter::Engine => crate::wengine::is_engine(&list[k]) })
         .filter(|k| hue.is_none_or(|h| h.contains(k)))
         .filter(|&k| q.is_empty() || name_of(&list[k], false).to_lowercase().contains(&q)).collect();
     if filter == Filter::History {
@@ -243,7 +246,8 @@ impl State {
     /// the one you're on wherever it is now
     pub fn sync(&mut self) -> Rc<Vec<usize>> {
         let known = if self.gal.hue.is_some() { crate::wallinfo::colours() } else { 0 };
-        let key = (self.tab, self.gal.filter, self.gal.hue, self.gal.search.clone(), self.gal.stamp, known);
+        let apart = self.engine_tab();
+        let key = (self.tab, self.gal.filter, self.gal.hue, self.gal.search.clone(), self.gal.stamp, known, apart);
         if self.gal.made_of.as_ref() == Some(&key) { return self.gal.shown.clone(); }
         let same_view = self.gal.made_of.as_ref().is_some_and(|k| (k.0, k.1, k.2, &k.3) == (key.0, key.1, key.2, &key.3));
         let first = self.gal.made_of.is_none();
@@ -252,7 +256,7 @@ impl State {
             self.gal.favs = self.list.iter().enumerate().filter(|(_, p)| set.contains(p.to_string_lossy().as_ref())).map(|(i, _)| i).collect();
         }
         let hue = self.gal.hue.map(|h| crate::wallinfo::with_hue(&self.list, h));
-        let v = pick(&self.list, self.tab, self.gal.filter, &self.gal.favs, &self.gal.past, hue.as_ref(), self.gal.search.as_deref().unwrap_or(""));
+        let v = pick(&self.list, self.tab, self.gal.filter, &self.gal.favs, &self.gal.past, hue.as_ref(), self.gal.search.as_deref().unwrap_or(""), apart);
         let (tab, was) = (self.tab, self.gal.shown.clone());
         let old = self.sel[tab];
         // (the one that was in the middle; coming to another tab, the one it was left on)
@@ -1086,14 +1090,18 @@ fn choice(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, mo: &mut Motion, id: &
 
 /// a small text button (30 high): icon and words; its width
 #[allow(clippy::too_many_arguments)]
-fn small_button(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, mo: &mut Motion, st_hover: Option<Hit>, press: Option<Hit>, x: f32, my: f32, icon: &str, label: &str, on: bool, hit: Hit, s: f32, hits: &mut Hits) -> f32 {
+fn small_button(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, mo: &mut Motion, st_hover: Option<Hit>, press: Option<Hit>, x: f32, my: f32, icon: &str, label: &str, on: bool, hit: Hit, s: f32, hits: &mut Hits) -> f32 { small_turned(p, pm, t, mo, st_hover, press, x, my, icon, label, on, hit, s, hits, 0.0) }
+/// the same, its icon turned by so many degrees
+#[allow(clippy::too_many_arguments)]
+fn small_turned(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, mo: &mut Motion, st_hover: Option<Hit>, press: Option<Hit>, x: f32, my: f32, icon: &str, label: &str, on: bool, hit: Hit, s: f32, hits: &mut Hits, deg: f32) -> f32 {
     let w = small_w(p, label, s);
     let hot = mo.to(hid("sb", hit), (st_hover == Some(hit)) as u8 as f32, 160.0, EFFECT);
     let on = mo.to(hid("so", hit), on as u8 as f32, 200.0, EFFECT);
     let z = 1.0 - 0.02 * mo.to(hid("sp", hit), (press == Some(hit)) as u8 as f32, 120.0, EFFECT);
     ground(pm, t, x + w * (1.0 - z) / 2.0, my - 15.0 * z, w * z, 30.0 * z, 15.0, on, hot, s);
     let ink = draw::lerp(t.text, t.accent, on);
-    crate::cc::glyph_f(p, pm, icon, if label.is_empty() { x + w / 2.0 } else { x + 19.0 }, my, 15.0, ink, s, false);
+    let cx = if label.is_empty() { x + w / 2.0 } else { x + 19.0 };
+    if deg == 0.0 { crate::cc::glyph_f(p, pm, icon, cx, my, 15.0, ink, s, false); } else { crate::prefs::glyph_turn(p, pm, icon, cx, my, 15.0, ink, s, false, deg, 1.0); }
     if !label.is_empty() { p.text_k(pm, label, (x + 31.0) * s, my * s, 10.5 * s, t.text, 0); }
     hits.push((x, my - 15.0, w, 30.0, hit));
     w
@@ -1316,12 +1324,19 @@ pub(super) fn filters(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut S
     {
         let w = 34.0 + pg;
         let hot = mo.to(mid("rh", 0), (hov == Some(Hit::Refresh)) as u8 as f32, 160.0, EFFECT);
+        // (the videos' tab has Refresh among its own buttons: nothing here till something's read. It's
+        // the last in its row, so nothing moves for it)
+        if tab == 1 && !open && reading.is_none() && pg < 1.0 { return; }
         ground(pm, t, x, my - 17.0, w, 34.0, 17.0, 0.0, hot, s);
         hits.push((x, my - 17.0, w, 34.0, Hit::Refresh));
         let (done, all) = reading.unwrap_or((st.list.len(), st.list.len()));
         let share = if all > 0 { done as f32 / all as f32 } else { 1.0 };
-        ring(pm, x + 17.0, my, 14.0, 0.0, 360.0, fade(t.text, 0.14), s);
-        if open && draw::anim_speed() > 0.0 && !draw::reduced_motion() { ring(pm, x + 17.0, my, 14.0, (st.born.elapsed().as_secs_f32() / 0.9).fract() * 360.0, 260.0, t.accent, s); g.again = Some(g.again.unwrap_or(33).min(33)); }
+        // (at rest it says what it does)
+        let rest = !open && reading.is_none() && pg < 1.0;
+        if rest { crate::cc::glyph_f(p, pm, "refresh", x + 17.0, my, 16.0, draw::lerp(t.sub, t.text, hot), s, false); }
+        else { ring(pm, x + 17.0, my, 14.0, 0.0, 360.0, fade(t.text, 0.14), s); }
+        if rest {}
+        else if open && draw::anim_speed() > 0.0 && !draw::reduced_motion() { ring(pm, x + 17.0, my, 14.0, (st.born.elapsed().as_secs_f32() / 0.9).fract() * 360.0, 260.0, t.accent, s); g.again = Some(g.again.unwrap_or(33).min(33)); }
         else if reading.is_some() { ring(pm, x + 17.0, my, 14.0, -90.0, 360.0 * share.max(0.03), t.accent, s); }
         else if hot > 0.01 { ring(pm, x + 17.0, my, 14.0, -90.0, 270.0, fade(t.accent, hot), s); }
         if pg > 60.0 {
@@ -1353,7 +1368,7 @@ fn ring(pm: &mut PixmapMut, cx: f32, cy: f32, d: f32, from: f32, sweep: f32, c: 
 }
 
 /// the live tab's own buttons, and the desktop preview's
-const LIVE_B: [(&str, &str, Hit); 3] = [("add", "Add video…", Hit::LiveAdd), ("folder_open", "Open folder", Hit::LiveOpen), ("travel_explore", "Wallpaper Engine", Hit::LiveWe)];
+const LIVE_B: [(&str, &str, Hit); 4] = [("add", "Add video…", Hit::LiveAdd), ("folder_open", "Open folder", Hit::LiveOpen), ("refresh", "Refresh", Hit::Refresh), ("travel_explore", "Wallpaper Engine", Hit::LiveWe)];
 const DESK: &str = "Preview on the desktop";
 /// how the row under the filters stands: all of it together in the middle, under them (how many there
 /// are, the live tab's buttons, the desktop preview and the views were at the two ends of the
@@ -1466,7 +1481,11 @@ pub(super) fn views(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut Sta
     let mut x = r.live;
     let named = r.named;
     if live {
-        for (icon, label, hit) in LIVE_B { x += small_button(p, pm, t, mo, hov, press, x, my, icon, if named { label } else { "" }, false, hit, s, hits) + 8.0; }
+        for (icon, label, hit) in LIVE_B {
+            // (Refresh turns while the folder's being read: whole turns, so it stops upright)
+            let deg = g.refresh.filter(|_| hit == Hit::Refresh && !draw::reduced_motion() && draw::anim_speed() > 0.0).map_or(0.0, |r| (r.elapsed().as_secs_f32() / 0.6).fract() * 360.0);
+            x += small_turned(p, pm, t, mo, hov, press, x, my, icon, if named { label } else { "" }, false, hit, s, hits, deg) + 8.0;
+        }
         // (the gear: sound, pausing and this wallpaper's own frame rate, quality and the rest)
         small_button(p, pm, t, mo, hov, press, x, my, "settings", "", side, Hit::LiveTune, s, hits);
     }
@@ -2307,7 +2326,7 @@ mod tests {
         let l: Vec<PathBuf> = ["/w/Alps.jpg", "/w/beach.png", "/w/Live/city.mp4", "/w/Live/alpaca.gif", "/w/dunes.jpg"].iter().map(PathBuf::from).collect();
         let favs = set(&[1, 2, 4]);
         let past = vec!["/w/dunes.jpg".to_string(), "/w/Live/city.mp4".into(), "/w/Alps.jpg".into(), "/gone.jpg".into()];
-        let f = |tab, k, hue: Option<&std::collections::HashSet<usize>>, q| pick(&l, tab, k, &favs, &past, hue, q);
+        let f = |tab, k, hue: Option<&std::collections::HashSet<usize>>, q| pick(&l, tab, k, &favs, &past, hue, q, true);
         assert_eq!(f(0, Filter::All, None, ""), [0, 1, 4]);
         assert_eq!(f(1, Filter::All, None, ""), [2, 3]);
         assert_eq!(f(2, Filter::All, None, ""), [1, 2, 4]);
@@ -2320,6 +2339,12 @@ mod tests {
         assert_eq!(f(0, Filter::All, None, " ALP "), [0]);
         assert_eq!(f(1, Filter::All, None, "alp"), [3]);
         assert!(f(0, Filter::All, None, "zzz").is_empty());
+        // (Wallpaper Engine's only in their own tab, unless that's off: then with the videos)
+        let e: Vec<PathBuf> = ["/w/Live/city.mp4", "/s/workshop/content/431960/7/a.mp4", "/s/workshop/content/431960/8/project.json"].iter().map(PathBuf::from).collect();
+        let g = |tab, k, apart| pick(&e, tab, k, &set(&[0, 1]), &[], None, "", apart);
+        assert_eq!((g(1, Filter::All, true), g(3, Filter::All, true)), (vec![0], vec![1, 2]));
+        assert_eq!(g(1, Filter::All, false), [0, 1, 2]);
+        assert_eq!((g(2, Filter::All, true), g(2, Filter::Video, true)), (vec![0, 1], vec![0]));
         // (its name, not what kind of file it is)
         assert!(f(0, Filter::All, None, "jpg").is_empty());
     }
