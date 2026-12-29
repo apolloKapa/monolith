@@ -180,7 +180,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // (locked: the keys to the lock screen alone, no actions; a VT switch still works)
         if self.is_locked() {
             self.focus_lock();
-            return keyboard
+            let action = keyboard
                 .input(self, keycode, state, serial, time, |data, modifiers, handle| {
                     if let KeyState::Pressed = state {
                         if let Some(KeyAction::VtSwitch(vt)) = process_keyboard_shortcut(*modifiers, handle.modified_sym()) {
@@ -195,6 +195,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     FilterResult::Forward
                 })
                 .unwrap_or(KeyAction::None);
+            // (the language changed by the keys themselves while locked (Alt+Shift): the bar
+            // told, so its lock-screen pill follows; no window has the keys, so no window
+            // is given this layout as its own)
+            let layout = keyboard.with_xkb_state(self, |ctx| ctx.xkb().lock().unwrap().active_layout().0);
+            if layout != self.wm.kb_layout {
+                self.wm.kb_layout = layout;
+                self.wm.ipc_dirty = true;
+            }
+            return action;
         }
 
         self.menu_keys(serial);
