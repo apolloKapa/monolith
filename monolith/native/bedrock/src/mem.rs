@@ -160,6 +160,11 @@ pub fn report() -> serde_json::Value {
     v["glass_kb"] = glass.iter().map(|(_, _, s)| s.w as u64 * s.h as u64 * 4 / 1024).sum::<u64>().into();
     v["glass"] = glass.iter().map(|(n, l, s)| format!("{n} {l:?} {}x{}", s.w, s.h)).collect::<Vec<_>>().into();
     v["glass_draws"] = crate::behind::draws().into();
+    // (whose graphics driver: NVIDIA's counts its own memory as this program's)
+    v["drivers"] = crate::nvpool::drivers().into();
+    if crate::nvpool::nvidia() {
+        v["nvidia_pool_off"] = std::env::var_os("HOME").is_some_and(|h| crate::nvpool::file(std::path::Path::new(&h)).exists()).into();
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         let m = unsafe { gnu::mallinfo2() };

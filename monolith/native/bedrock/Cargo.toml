@@ -81,5 +81,8 @@ codegen-units = 1
 # and a drag it starts that leaves the pointer with the X11 window it came from
 # (src/wayland/selection/data_device/: mod.rs, dnd_grab.rs, server_dnd_grab.rs), an X11 window's first state read (read_initial_net_state),
 # and in src/backend/libinput/mod.rs)
+# (wayland-backend 0.3.17 with one change, marked "Bedrock:": an event sent to a client that is being
+# torn down is dropped, where it stopped the whole compositor (src/sys/server_impl/mod.rs))
 [patch.crates-io]
 smithay = { path = "vendor/smithay" }
+wayland-backend = { path = "vendor/wayland-backend" }

@@ -2513,9 +2513,35 @@ pub fn slide_end(key: &str) -> Option<f64> {
 // ── Menu opening, Workspace switching (their previews) ──
 
 /// a picture drawn onto the page inside rounded corners (a preview's stage: what's in it is cut off at its edge)
+/// The rows between its corners are whole rows of the picture: copied as they are, when the
+/// picture has nothing see-through there. Only the rows with a corner in them go through the
+/// shape (all of it did, pixel by pixel: a third of each picture of the Bar page)
 pub(crate) fn blit_round(pm: &mut PixmapMut, pic: &tiny_skia::Pixmap, x0: f32, y0: f32, r: f32) {
     let (w0, h0) = (pic.width() as f32, pic.height() as f32);
     let r = r.min(w0 / 2.0).min(h0 / 2.0);
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    // (on whole pixels, as the pages put them: the middle rows from `a` to `b` of the canvas)
+    // (and wholly on the canvas: at the canvas's own edge the shape's last pixel comes out fainter)
+    let whole = x0.fract() == 0.0 && y0.fract() == 0.0 && x0 >= 0.0 && y0 >= 0.0 && x0 + w0 <= cw as f32 && y0 + h0 <= ch as f32;
+    let (xi, yi) = (x0 as i32, y0 as i32);
+    if !whole { return blit_round_whole(pm, pic, x0, y0, r); }
+    let (a, b) = (yi + r.ceil() as i32 + 1, yi + pic.height() as i32 - r.ceil() as i32 - 1);
+    let (xa, xb) = (xi, xi + pic.width() as i32);
+    let solid = |row: i32| pic.data()[((row - yi) as usize * pic.width() as usize + (xa - xi) as usize) * 4..((row - yi) as usize * pic.width() as usize + (xb - xi) as usize) * 4].chunks_exact(4).all(|p| p[3] == 255);
+    if b - a < 8 || xb <= xa || !(a..b).all(solid) { return blit_round_whole(pm, pic, x0, y0, r); }
+    blit_round_in(pm, pic, x0, y0, r, 0, a);
+    let (pw, n) = (pic.width() as usize, (xb - xa) as usize * 4);
+    let data = pm.data_mut();
+    for row in a..b {
+        let from = ((row - yi) as usize * pw + (xa - xi) as usize) * 4;
+        let to = (row as usize * cw as usize + xa as usize) * 4;
+        data[to..to + n].copy_from_slice(&pic.data()[from..from + n]);
+    }
+    blit_round_in(pm, pic, x0, y0, r, b, ch);
+}
+/// all of it through the shape
+fn blit_round_whole(pm: &mut PixmapMut, pic: &tiny_skia::Pixmap, x0: f32, y0: f32, r: f32) {
+    let (w0, h0) = (pic.width() as f32, pic.height() as f32);
     let k = 0.5523 * r;
     let mut pb = tiny_skia::PathBuilder::new();
     pb.move_to(x0 + r, y0); pb.line_to(x0 + w0 - r, y0); pb.cubic_to(x0 + w0 - r + k, y0, x0 + w0, y0 + r - k, x0 + w0, y0 + r);
@@ -2527,6 +2553,63 @@ pub(crate) fn blit_round(pm: &mut PixmapMut, pic: &tiny_skia::Pixmap, x0: f32, y
         paint.anti_alias = true;
         paint.shader = tiny_skia::Pattern::new(pic.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, 1.0, tiny_skia::Transform::from_translate(x0, y0));
         pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    }
+}
+/// the same, only on the canvas's rows from `top` to `bottom`
+fn blit_round_in(pm: &mut PixmapMut, pic: &tiny_skia::Pixmap, x0: f32, y0: f32, r: f32, top: i32, bottom: i32) {
+    let (w0, h0) = (pic.width() as f32, pic.height() as f32);
+    let (cw, ch) = (pm.width(), pm.height() as i32);
+    let (top, bottom) = (top.clamp(0, ch), bottom.clamp(0, ch));
+    // (no further than the picture reaches)
+    let (top, bottom) = (top.max((y0.floor() as i32 - 1).clamp(0, ch)), bottom.min((y0 + h0).ceil() as i32 + 1));
+    if bottom <= top { return; }
+    let k = 0.5523 * r;
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x0 + r, y0); pb.line_to(x0 + w0 - r, y0); pb.cubic_to(x0 + w0 - r + k, y0, x0 + w0, y0 + r - k, x0 + w0, y0 + r);
+    pb.line_to(x0 + w0, y0 + h0 - r); pb.cubic_to(x0 + w0, y0 + h0 - r + k, x0 + w0 - r + k, y0 + h0, x0 + w0 - r, y0 + h0);
+    pb.line_to(x0 + r, y0 + h0); pb.cubic_to(x0 + r - k, y0 + h0, x0, y0 + h0 - r + k, x0, y0 + h0 - r);
+    pb.line_to(x0, y0 + r); pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0); pb.close();
+    let Some(path) = pb.finish() else { return };
+    let mut paint = tiny_skia::Paint::default();
+    paint.anti_alias = true;
+    // (those rows as a canvas of their own, the shape moved up by as many whole pixels)
+    let up = top as f32;
+    let rows = &mut pm.data_mut()[top as usize * cw as usize * 4..bottom as usize * cw as usize * 4];
+    let Some(mut band) = PixmapMut::from_bytes(rows, cw, (bottom - top) as u32) else { return };
+    let Some(path) = path.transform(tiny_skia::Transform::from_translate(0.0, -up)) else { return };
+    paint.shader = tiny_skia::Pattern::new(pic.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, 1.0, tiny_skia::Transform::from_translate(x0, y0 - up));
+    band.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+}
+#[cfg(test)]
+mod blit_round_test {
+    use super::*;
+    /// the fast way gives the pixels of the whole shape: pictures of many sizes, round and square,
+    /// on and half off the canvas, on whole pixels and between them, with see-through parts
+    #[test]
+    fn rows_copied_are_the_rows_drawn() {
+        let ground = || { let mut p = tiny_skia::Pixmap::new(400, 300).unwrap(); for (i, d) in p.data_mut().chunks_exact_mut(4).enumerate() { let a = ((i * 7) % 256) as u32; d[3] = a as u8; d[0] = (a * ((i * 3) % 256) as u32 / 255) as u8; d[1] = (a * ((i * 11) % 256) as u32 / 255) as u8; d[2] = (a / 2) as u8; } p };
+        let picture = |w: u32, h: u32, holes: bool| { let mut p = tiny_skia::Pixmap::new(w, h).unwrap(); for (i, d) in p.data_mut().chunks_exact_mut(4).enumerate() { let a = if holes && i % 97 < 9 { 120u32 } else { 255 }; d[3] = a as u8; d[0] = (a * ((i * 5) % 256) as u32 / 255) as u8; d[1] = (a * ((i * 13) % 256) as u32 / 255) as u8; d[2] = (a * ((i * 29) % 256) as u32 / 255) as u8; } p };
+        let mut n = 0;
+        for (w, h) in [(200u32, 120u32), (64, 40), (333, 211), (20, 14), (390, 290), (120, 300)] {
+            for r in [0.0f32, 6.0, 12.0, 18.5, 27.0, 400.0] {
+                for (x, y) in [(10.0f32, 8.0f32), (0.0, 0.0), (-30.0, -20.0), (250.0, 190.0), (33.5, 20.0), (40.0, 21.25), (-500.0, 10.0), (20.0, 320.0), (3.0, 5.0), (7.0, 0.0)] {
+                    for holes in [false, true] {
+                        let pic = picture(w, h, holes);
+                        let (mut a, mut b) = (ground(), ground());
+                        blit_round_whole(&mut a.as_mut(), &pic, x, y, r.min(w as f32 / 2.0).min(h as f32 / 2.0));
+                        blit_round(&mut b.as_mut(), &pic, x, y, r);
+                        if a.data() != b.data() {
+                            let bad: Vec<(usize, usize)> = a.data().chunks_exact(4).zip(b.data().chunks_exact(4)).enumerate().filter(|(_, (p, q))| p != q).map(|(i, _)| (i % 400, i / 400)).collect();
+                            let (fx, fy) = bad[0];
+                            let i = (fy * 400 + fx) * 4;
+                            panic!("{w}x{h} r {r} at {x},{y} holes {holes}: {} pixels differ, the first at {fx},{fy} ({:?} drawn, {:?} here), the last at {:?}", bad.len(), &a.data()[i..i + 4], &b.data()[i..i + 4], bad[bad.len() - 1]);
+                        }
+                        n += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(n, 720);
     }
 }
 /// (Theme.m("surface_container_lowest", "#101014"): the stand-in while a style's or a theme's colours are in use)
@@ -2858,11 +2941,12 @@ fn style_list() -> std::rc::Rc<Vec<Value>> {
     L.with(|l| l.borrow_mut().get_or_insert_with(|| Rc::new(crate::helper::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default())).clone())
 }
 /// the colour themes: (name, what it's like, its colours, its apps' colours), read once
-fn theme_list() -> Vec<(String, String, Value, Value)> {
-    use std::cell::RefCell;
-    thread_local! { static L: RefCell<Option<Vec<(String, String, Value, Value)>>> = const { RefCell::new(None) }; }
-    L.with(|l| l.borrow_mut().get_or_insert_with(|| {
-        let Some(dir) = crate::helper::shell_dir() else { return Vec::new() };
+/// (handed out as it is kept: a copy of every theme's colours was made for each picture of the page)
+fn theme_list() -> std::rc::Rc<Vec<(String, String, Value, Value)>> {
+    use std::{cell::RefCell, rc::Rc};
+    thread_local! { static L: RefCell<Option<Rc<Vec<(String, String, Value, Value)>>>> = const { RefCell::new(None) }; }
+    L.with(|l| l.borrow_mut().get_or_insert_with(|| Rc::new({
+        let Some(dir) = crate::helper::shell_dir() else { return Rc::new(Vec::new()) };
         let mut names: Vec<String> = std::fs::read_dir(dir.join("themes")).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(String::from)).filter(|n| n != "Matugen").collect();
         // (as the shell listed them: by name, capitals and small letters together)
         names.sort_by_key(|n| n.to_lowercase());
@@ -2870,7 +2954,7 @@ fn theme_list() -> Vec<(String, String, Value, Value)> {
             let d: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("themes").join(format!("{n}.json"))).ok()?).ok()?;
             Some((n, d["desc"].as_str().unwrap_or("").to_string(), d["colors"].clone(), d["apps"].clone()))
         }).collect()
-    }).clone())
+    })).clone())
 }
 /// (Look.paletteName: the one picked, else the style's own colours or the wallpaper's)
 pub fn palette_name(v: &Value) -> String {
@@ -2884,6 +2968,22 @@ pub fn palette_name(v: &Value) -> String {
 
 /// whether a part this high at y (page units) falls on the picture at all
 fn on_picture(pm: &PixmapMut, y: f32, h: f32, s: f32) -> bool { (y + h) * s >= 0.0 && y * s <= pm.height() as f32 }
+
+/// A card's little window, drawn once and laid from then on for as long as nothing it goes by
+/// changed and what's under it is the same, pixel for pixel (kept::over): the picture is the
+/// one drawing it again gives. Its half a dozen smooth shapes were drawn anew for every card of
+/// every picture: a fifth of each picture of the Style page
+#[allow(clippy::too_many_arguments)]
+fn style_window_kept(p: &mut Painter, pm: &mut PixmapMut, sty: &Value, x: f32, y: f32, w: f32, h: f32, s: f32) {
+    let hs = (sty["hardShadow"].as_f64().unwrap_or(0.0) as f32).max(0.0);
+    let (l, t) = ((x * s).floor() as i32, (y * s).floor() as i32);
+    let area = (l - 1, t - 1, ((x + w + hs) * s).ceil() as i32 + 1, ((y + h + hs) * s).ceil() as i32 + 1);
+    // (all it goes by: the style, the colours it borrows from the theme, its letters' font, its size and where it falls in a pixel)
+    let named = palette_name(&crate::settings::current()) != "wallpaper";
+    let roles: [u32; 4] = [("surface", (0x16, 0x16, 0x1c)), ("surface_container_high", (0x26, 0x26, 0x2e)), ("primary", (0xb6, 0xc4, 0xff)), ("on_surface", (0xe6, 0xe6, 0xee))].map(|(n, d)| if named { 0 } else { let c = p.colors.m(n, d, 1.0).to_color_u8(); u32::from_le_bytes([c.red(), c.green(), c.blue(), c.alpha()]) });
+    let key = ("style window", sty.to_string(), named, roles, crate::draw::look().square, p.fonts_key(), [x * s - l as f32, y * s - t as f32, w, h, s].map(f32::to_bits));
+    crate::kept::over(pm, key, area, |pm| style_window(p, pm, sty, &sty["colors"], x, y, w, h, s, false));
+}
 
 /// a style's little window at (x, y), `w` × `h`: its own background, outline and hard shadow, a tile
 /// with "Aa" in its accent and three lines beside it. `whole`: all of its box filled (a piece of a
@@ -3091,8 +3191,10 @@ fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
                     style_piece(p, pm, piece, q, n, (bx, by, bw, h), r, s, k, lift);
                 }
             } else {
-                let sty = list.iter().find(|x| x["id"].as_str() == Some(card.id.as_str())).cloned().unwrap_or_default();
-                style_window(p, pm, &sty, &sty["colors"], bx, by, bw, bh, s, false);
+                // (the style as the list has it: it was copied whole for every card of every picture)
+                static NONE: Value = Value::Null;
+                let sty = list.iter().find(|x| x["id"].as_str() == Some(card.id.as_str())).unwrap_or(&NONE);
+                style_window_kept(p, pm, sty, bx, by, bw, bh, s);
             }
         }
         if apart {
@@ -3113,6 +3215,7 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
     let filter = typed.unwrap_or_else(|| THEME_FILTER.lock().map(|f| f.clone()).unwrap_or_default()).to_lowercase();
     let words: Vec<&str> = filter.split_whitespace().collect();
     let shown: Vec<&(String, String, Value, Value)> = all.iter().filter(|t| {
+        if words.is_empty() { return true; }
         let hay = format!("{} {} {}", t.0, t.1, if lum_of(&t.2["base"]) < 0.5 { "dark" } else { "light" }).to_lowercase();
         words.iter().all(|w| hay.contains(w))
     }).collect();
@@ -3132,6 +3235,9 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
         if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, "From your wallpaper", (x + crate::prefrail::in_()) * s, (yy + 7.0) * s, 11.0 * s, sub, 0); }
         yy += 14.0 + 8.0;
         let hit = Hit::Set("theme.palette", crate::prefs::intern("wallpaper"));
+        // (its wallpaper read ahead, while the card is still further down the page: from the
+        // moment the page is measured, which is before any of it is drawn)
+        card_picture_soon(&crate::wall::still_of(&matugen_now().0), (cw * s).round() as u32, (92.0 * s).round() as u32);
         if let Some(pm) = pm.as_deref_mut().filter(|_| yy + 92.0 > 0.0 && yy < 1200.0) {
             let hov = st.hover.as_ref() == Some(&hit);
             matugen_card(p, pm, x, yy, cw, cur == "wallpaper", hov, s);
@@ -3166,12 +3272,21 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
                 if tk > 0.01 { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 9.0, cy + 10.0 + 9.0, 18.0 * (0.6 + 0.4 * tk), fade(hexc(&k["mauve"]).unwrap_or(accent), tk), s, true); }
                 let a = if t.3.is_object() { &t.3 } else { k };
                 let (rx, ry, rw) = (cx + pad, cy + 10.0 + 18.0 + 6.0, cw - 2.0 * pad);
-                rrect(pm, rx * s, ry * s, rw * s, 26.0 * s, 6.0 * s, hexc(if t.3.is_object() { &a["base"] } else { &a["surface0"] }).unwrap_or(tones(p).0));
+                // (the theme's little picture, ten filled shapes: kept (kept::over), and used again
+                // while what's under it is the same pixel for pixel. Scrolling moves it by whole
+                // pixels: it's kept by where it lies within a pixel, not by where on the page)
+                let low = tones(p).0;
+                let bits = |c: tiny_skia::Color| [c.red().to_bits(), c.green().to_bits(), c.blue().to_bits(), c.alpha().to_bits()];
+                let key = ("theme picture", &t.0, crate::draw::look().square, [(rx * s).fract().to_bits(), (ry * s).fract().to_bits(), (rw * s).to_bits(), s.to_bits()], bits(low), bits(accent), bits(text));
+                let area = ((rx * s).floor() as i32 - 1, (ry * s).floor() as i32 - 1, ((rx + rw) * s).ceil() as i32 + 1, ((ry + 26.0 + 6.0 + 12.0) * s).ceil() as i32 + 1);
+                crate::kept::over(pm, key, area, |pm| {
+                rrect(pm, rx * s, ry * s, rw * s, 26.0 * s, 6.0 * s, hexc(if t.3.is_object() { &a["base"] } else { &a["surface0"] }).unwrap_or(low));
                 rrect(pm, (rx + 6.0) * s, (ry + 6.0) * s, 34.0 * s, 14.0 * s, 7.0 * s, hexc(&a["mauve"]).unwrap_or(accent));
                 rrect(pm, (rx + 48.0) * s, (ry + 10.5) * s, rw * 0.4 * s, 5.0 * s, 2.5 * s, fade(hexc(&a["text"]).unwrap_or(text), 0.6));
                 for (n, name) in ["red", "peach", "yellow", "green", "teal", "blue", "pink"].iter().enumerate() {
                     if let Some(c) = hexc(&k[*name]) { rrect(pm, (rx + n as f32 * 16.0) * s, (ry + 26.0 + 6.0) * s, 12.0 * s, 12.0 * s, 6.0 * s, c); }
                 }
+                });
             }
             hits.push((cx, cy, cw, 92.0, hit));
         }
@@ -3203,17 +3318,40 @@ fn matugen_now() -> (String, Vec<tiny_skia::Color>) {
 }
 
 /// a picture `w` x `h` px, cropped to fill, kept for the next frame (the Matugen card's wallpaper)
-fn card_picture(path: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
+fn card_picture(path: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> { card_picture_or(path, w, h, true) }
+/// The same picture, begun on a thread of its own before its card shows: the page's first
+/// picture says the card is coming. Reading the wallpaper took about 100 ms in the middle of the
+/// scroll that brought the card into view: the page stood still for that long
+fn card_picture_soon(path: &str, w: u32, h: u32) { let _ = card_picture_or(path, w, h, false); }
+/// `wanted`: the picture itself, waited for if it's still being read. Not wanted: only begun
+fn card_picture_or(path: &str, w: u32, h: u32, wanted: bool) -> Option<tiny_skia::Pixmap> {
     use std::cell::RefCell;
-    thread_local! { static KEPT: RefCell<Option<(String, u32, u32, Option<tiny_skia::Pixmap>)>> = const { RefCell::new(None) }; }
+    enum Pic { Ready(Option<tiny_skia::Pixmap>), Read(std::thread::JoinHandle<Option<Vec<u8>>>) }
+    thread_local! { static KEPT: RefCell<Option<(String, u32, u32, Pic)>> = const { RefCell::new(None) }; }
     fn rest() { KEPT.with(|k| *k.borrow_mut() = None); }
     rests(rest);
     if path.is_empty() || w == 0 || h == 0 { return None; }
+    let made = |px: Option<Vec<u8>>| px.and_then(|px| tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(w, h)?));
     KEPT.with(|k| {
-        if let Some((p, kw, kh, pic)) = k.borrow().as_ref() { if p == path && *kw == w && *kh == h { return pic.clone(); } }
-        let pic = crate::wall::render(&std::path::PathBuf::from(path), w, h).and_then(|px| tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(w, h)?));
-        *k.borrow_mut() = Some((path.to_string(), w, h, pic.clone()));
-        pic
+        let mut k = k.borrow_mut();
+        let same = k.as_ref().is_some_and(|(p, kw, kh, _)| p == path && *kw == w && *kh == h);
+        if !same {
+            let pic = if wanted { Pic::Ready(made(crate::wall::render(&std::path::PathBuf::from(path), w, h))) } else {
+                let at = std::path::PathBuf::from(path);
+                match std::thread::Builder::new().name("card picture".into()).spawn(move || crate::wall::render(&at, w, h)) { Ok(t) => Pic::Read(t), Err(_) => return None }
+            };
+            *k = Some((path.to_string(), w, h, pic));
+        }
+        if !wanted { return None; }
+        // (still being read: waited for, the very picture it would have read here)
+        if let Some((_, _, _, pic)) = k.as_mut() {
+            if let Pic::Read(_) = pic {
+                let Pic::Read(t) = std::mem::replace(pic, Pic::Ready(None)) else { return None };
+                *pic = Pic::Ready(made(t.join().ok().flatten()));
+            }
+            if let Pic::Ready(p) = pic { return p.clone(); }
+        }
+        None
     })
 }
 

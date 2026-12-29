@@ -306,6 +306,10 @@ pub struct GlesRenderer {
     non_opaque_damage: Vec<Rectangle<i32, Physical>>,
     opaque_damage: Vec<Rectangle<i32, Physical>>,
 
+    // (Bedrock: read-back buffers that were let go, kept a moment to be used again: its name,
+    // its size in bytes, when it came back. See `copy_framebuffer`)
+    spare_pbos: Vec<(ffi::types::GLuint, isize, std::time::Instant)>,
+
     // cleanup
     destruction_callback: Receiver<CleanupResource>,
     destruction_callback_sender: Sender<CleanupResource>,
@@ -636,6 +640,8 @@ impl GlesRenderer {
             non_opaque_damage: Vec::with_capacity(16),
             opaque_damage: Vec::with_capacity(16),
 
+            spare_pbos: Vec::new(),
+
             destruction_callback: rx,
             destruction_callback_sender: tx,
 
@@ -735,12 +741,23 @@ impl GlesRenderer {
                     self.gl.DeleteRenderbuffers(1, &rbo);
                 },
                 CleanupResource::Mapping(pbo, mapping) => unsafe {
+                    // (Bedrock: kept for the next read-back of that size instead of deleted. A
+                    // screen share made and deleted one a frame, 15 MB each for a 1440p screen,
+                    // fifty times a second; a driver that pools what's freed (NVIDIA's) grew
+                    // until the card had no memory left, and the session ended with it)
+                    let mut size: ffi::types::GLint = 0;
+                    self.gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, pbo);
                     if !mapping.is_null() {
-                        self.gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, pbo);
                         self.gl.UnmapBuffer(ffi::PIXEL_PACK_BUFFER);
-                        self.gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, 0);
                     }
-                    self.gl.DeleteBuffers(1, &pbo);
+                    self.gl
+                        .GetBufferParameteriv(ffi::PIXEL_PACK_BUFFER, ffi::BUFFER_SIZE, &mut size);
+                    self.gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, 0);
+                    if size > 0 && self.spare_pbos.len() < 3 {
+                        self.spare_pbos.push((pbo, size as isize, std::time::Instant::now()));
+                    } else {
+                        self.gl.DeleteBuffers(1, &pbo);
+                    }
                 },
                 CleanupResource::Program(program) => unsafe {
                     self.gl.DeleteProgram(program);
@@ -749,6 +766,18 @@ impl GlesRenderer {
                     self.gl.DeleteSync(sync);
                 },
             }
+        }
+        // (Bedrock: the kept read-back buffers nobody took for two seconds: the capture is over)
+        if !self.spare_pbos.is_empty() {
+            let now = std::time::Instant::now();
+            let gl = &self.gl;
+            self.spare_pbos.retain(|e| {
+                let keep = now.saturating_duration_since(e.2) < std::time::Duration::from_secs(2);
+                if !keep {
+                    unsafe { gl.DeleteBuffers(1, &e.0) };
+                }
+                keep
+            });
         }
     }
 
@@ -1288,14 +1317,28 @@ impl ExportMem for GlesRenderer {
         let (_, format, layout) = fourcc_to_gl_formats(fourcc).ok_or(GlesError::UnknownPixelFormat)?;
 
         let mut pbo = 0;
+        let bpp = gl_bpp(format, layout).ok_or(GlesError::UnsupportedPixelLayout)? / 8;
+        let size = (region.size.w * region.size.h * bpp as i32) as isize;
+        // (Bedrock: one of that size that was let go a moment ago, if there is one)
+        let spare = self
+            .spare_pbos
+            .iter()
+            .position(|e| e.1 == size)
+            .map(|i| self.spare_pbos.swap_remove(i).0);
         let err = unsafe {
             self.gl.GetError(); // clear errors
-            self.gl.GenBuffers(1, &mut pbo);
-            self.gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, pbo);
-            let bpp = gl_bpp(format, layout).ok_or(GlesError::UnsupportedPixelLayout)? / 8;
-            let size = (region.size.w * region.size.h * bpp as i32) as isize;
-            self.gl
-                .BufferData(ffi::PIXEL_PACK_BUFFER, size, ptr::null(), ffi::STREAM_READ);
+            match spare {
+                Some(kept) => {
+                    pbo = kept;
+                    self.gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, pbo);
+                }
+                None => {
+                    self.gl.GenBuffers(1, &mut pbo);
+                    self.gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, pbo);
+                    self.gl
+                        .BufferData(ffi::PIXEL_PACK_BUFFER, size, ptr::null(), ffi::STREAM_READ);
+                }
+            }
             self.gl
                 .ReadBuffer(if matches!(target.0, GlesTargetInternal::Surface { .. }) {
                     ffi::BACK

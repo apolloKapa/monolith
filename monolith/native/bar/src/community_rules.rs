@@ -113,13 +113,16 @@ fn both_sorts(v: &Value) -> u8 { if v.is_boolean() { 0 } else if v[0].is_number(
 
 fn colour() -> Value { json!({ "colors": crate::wspec::COLOURS.iter().map(|c| c.0).collect::<Vec<_>>() }) }
 
+/// a widget that may go to others. (Your own widget and the Terminal stay home: they run commands)
+fn at_large(kind: &str) -> bool { kind != crate::wcustom::KIND && kind != crate::wterm::KIND }
+
 /// a widget's own settings, over every kind, look and choice there is (some only show with others set)
 fn widget_opts() -> (Map<String, Value>, Map<String, Value>) {
     use crate::wspec::{options_for, Ctl as W, KINDS};
     let mut opts: Map<String, Value> = Map::new();
     let mut shared: Map<String, Value> = Map::new();
     // (your own widget stays home: a piece of it can start apps and commands)
-    for k in KINDS.iter().filter(|k| k.id != crate::wcustom::KIND) { for f in k.faces {
+    for k in KINDS.iter().filter(|k| at_large(k.id)) { for f in k.faces {
         let mut seen: Vec<String> = Vec::new();
         let mut todo = vec![json!({}), json!({ "shadow": "soft" })];
         while let Some(o) = todo.pop() {
@@ -259,9 +262,9 @@ pub fn catalogue() -> Value {
     let old = |o: &mut Map<String, Value>| for (k, r) in WAS_OPTS() { let was = o.remove(k); o.insert(k.to_string(), match was { Some(x) => both(x, r), None => r }); };
     let mut opts = opts;
     old(&mut opts);
-    let kinds: Vec<&str> = crate::wspec::KINDS.iter().map(|k| k.id).filter(|k| *k != crate::wcustom::KIND).collect();
+    let kinds: Vec<&str> = crate::wspec::KINDS.iter().map(|k| k.id).filter(|k| at_large(k)).collect();
     let mut faces: Vec<&str> = vec![""];
-    for k in crate::wspec::KINDS.iter().filter(|k| k.id != crate::wcustom::KIND) { for f in k.faces { if !faces.contains(&f.id) { faces.push(f.id); } } }
+    for k in crate::wspec::KINDS.iter().filter(|k| at_large(k.id)) { for f in k.faces { if !faces.contains(&f.id) { faces.push(f.id); } } }
     let item = |kinds: Vec<&str>| json!({ "items": { "x": [0, 1], "y": [0, 1], "w": [1, 8192], "h": [1, 8192], "dh": [0, 16384], "on": [0, 7], "type": kinds, "face": faces, "opts": opts } });
     m.insert("widgets.items".into(), item(kinds.iter().copied().filter(|k| crate::widgets::on_desktop(k)).collect()));
     m.insert("lock.items".into(), item(kinds.iter().copied().filter(|k| crate::widgets::on_lock(k)).collect()));

@@ -3345,7 +3345,21 @@ where
                         Ok(())
                     },
                 )
-                .expect("Lost track of cursor device");
+                ;
+            // (Bedrock: the cursor's picture couldn't be written, the card or the system out of
+            // memory for it (ENOMEM, a user's session of 29 Dec 2026). That was a panic, and the
+            // whole session with it. The pointer is drawn with the rest of the screen instead,
+            // as it is when there's no cursor plane, and the plane is tried again next time)
+            let ret = match ret {
+                Ok(ret) => ret,
+                Err(err) => {
+                    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        warn!("the cursor's picture couldn't be written ({err}): the pointer is drawn with the screen");
+                    }
+                    return None;
+                }
+            };
 
             if let Err(err) = ret {
                 debug!("{err}");

@@ -232,6 +232,9 @@ mod endtask;
 mod winframes;
 mod wapps;
 mod wconvert;
+mod vt;
+mod wterm;
+mod runcmd;
 mod wdownload;
 mod wall;
 mod wallpick;
@@ -1078,6 +1081,12 @@ struct WEditWin {
 /// of it): a frame draws and damages only what changed
 struct WSurf { /// all of it as last put together
     flat: Vec<u8>, name: String, layer: LayerSurface, pool: Option<SlotPool>, bufs: Vec<(smithay_client_toolkit::shm::slot::Buffer, Option<Vec<[i32; 4]>>)>, stage: widpaint::Stage, size: (u32, u32), scale: i32, configured: bool, hits: Vec<widedit::Zone>, dirty: bool, anim: bool }
+
+/// whether a widget may have the keyboard: a Terminal you type in, when it's clicked (Hyprland gives
+/// it to one that may have it as it comes: there it's asked for by the click, App::term_pressed)
+fn term_keys(s: &widgets::Spec) -> KeyboardInteractivity {
+    if s.kind == wterm::KIND && wterm::types(&s.opts) && !hypr::here() { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::None }
+}
 
 /// a workspace switch's effect playing on a screen (wsfx.rs)
 /// shutting down, restarting, logging out, going to sleep: the goodbye that plays first (goodbye.rs)
@@ -2038,6 +2047,8 @@ struct App {
     paste_on: Option<wl_surface::WlSurface>,
     /// Super, Ctrl, Alt, Shift held (a shortcut being recorded)
     mods4: [bool; 4],
+    /// the wheel over a Terminal widget, what's left of a line
+    term_wheel: f64,
     /// HDMI scaling changes asked for (only the last one, once they stop, is put in)
     /// a screen's slider moved (HDMI scaling, HDR's brightness): the count of that one's changes, to
     /// save it once they stop. One count for all dropped the first screen's change when a second one
@@ -2227,18 +2238,44 @@ fn mini_has(place: &str, module: &str) -> bool {
 /// when the picture came from the older settings).
 pub(crate) fn avatar_path() -> Option<String> {
     let home = std::env::var("HOME").unwrap_or_default();
-    let read = |f: &str| std::fs::read_to_string(format!("{home}/.config/monolith/{f}")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_default();
-    [read("next.json")["general"]["avatar"].as_str().map(String::from), read("settings.json")["general"]["avatarPath"].as_str().map(String::from), Some(format!("{home}/.face")), Some(format!("{home}/.face.icon"))]
+    // (what each settings file says, read again only when the file changed: both were read and
+    // taken apart whole each time this was asked, a millisecond or more with big settings)
+    type Said = (String, Option<std::time::SystemTime>, u64, Option<String>);
+    static SAID: std::sync::Mutex<Vec<Said>> = std::sync::Mutex::new(Vec::new());
+    let read = |f: &str, a: &str, b: &str| -> Option<String> {
+        let file = format!("{home}/.config/monolith/{f}");
+        let meta = std::fs::metadata(&file).ok();
+        let (at, len) = (meta.as_ref().and_then(|m| m.modified().ok()), meta.map_or(0, |m| m.len()));
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = said.iter().find(|s| s.0 == file && s.1 == at && s.2 == len) { return s.3.clone(); }
+        let v = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_default();
+        let out = v[a][b].as_str().map(String::from);
+        said.retain(|s| s.0 != file);
+        said.push((file, at, len, out.clone()));
+        out
+    };
+    [read("next.json", "general", "avatar"), read("settings.json", "general", "avatarPath"), Some(format!("{home}/.face")), Some(format!("{home}/.face.icon"))]
         .into_iter().flatten()
         .map(|p| { let p = p.trim_start_matches("file://"); match p.strip_prefix("~/") { Some(rest) => format!("{home}/{rest}"), None => p.to_string() } })
         .find(|p| !p.is_empty() && std::path::Path::new(p).is_file())
 }
 
 /// your picture: the one picked in the settings, else ~/.face
+/// Read from its file once, and again only when the file is another one or was changed (its
+/// path, time and size). Settings asked every three seconds, to follow a new picture, and each
+/// time the whole file was read and made small again in the middle of a picture of Settings:
+/// 60 to 130 ms that the window stood still for, every three seconds, on every page
 fn avatar() -> Option<tiny_skia::Pixmap> {
+    type Kept = (String, Option<std::time::SystemTime>, u64, Option<tiny_skia::Pixmap>);
+    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
     let path = avatar_path()?;
-    let px = wall::render(&std::path::PathBuf::from(path), 168, 168)?;
-    tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(168, 168)?)
+    let meta = std::fs::metadata(&path).ok();
+    let (at, len) = (meta.as_ref().and_then(|m| m.modified().ok()), meta.map_or(0, |m| m.len()));
+    let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, t, l, pic)) = k.as_ref() { if *p == path && *t == at && *l == len { return pic.clone(); } }
+    let pic = wall::render(&std::path::PathBuf::from(&path), 168, 168).and_then(|px| tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(168, 168)?));
+    *k = Some((path, at, len, pic.clone()));
+    pic
 }
 
 /// your pinned apps and the screens without a taskbar, from the settings
@@ -2652,6 +2689,7 @@ fn main() {
         caps: false,
         paste_on: None,
         mods4: [false; 4],
+        term_wheel: 0.0,
         slid: Default::default(),
         media: widgets::Media::default(),
         media_art: None,
@@ -2801,6 +2839,12 @@ fn main() {
     ev.handle().insert_source(ics_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(()) = e { if app.hub.as_ref().is_some_and(|h| h.tab == 4) { app.draw_hub(); } }
     }).expect("calendars source");
+    // (a Terminal widget's program wrote something, on its thread)
+    let (term_tx, term_rx) = channel::channel::<String>();
+    let _ = wterm::WAKE.set(std::sync::Mutex::new(term_tx));
+    ev.handle().insert_source(term_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(id) = e { if let Some(i) = app.widgets.iter().position(|w| w.spec.id == id) { app.draw_widget(i); } }
+    }).expect("terminal source");
     // (a Convert widget's job moved on, on its thread: those widgets drawn again)
     let (cv_tx, cv_rx) = channel::channel::<()>();
     let _ = wconvert::REDRAW.set(cv_tx);
@@ -7279,6 +7323,46 @@ impl App {
         }
     }
 
+    /// a Terminal widget pressed: it's typed in from now on (Hyprland gives the keyboard to one that
+    /// asks for it alone: asked for as it's clicked, then shared, so a click elsewhere takes it)
+    fn term_pressed(&mut self, i: usize, at: (f32, f32), b: Option<u8>) {
+        let (id, opts) = (self.widgets[i].spec.id.clone(), self.widgets[i].spec.opts.clone());
+        if wterm::pressed(&id, &opts, at, b) && hypr::here() && self.kb_on.as_ref() != Some(self.widgets[i].layer.wl_surface()) {
+            let l = &self.widgets[i].layer;
+            l.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            l.commit();
+        }
+        self.draw_widget(i);
+    }
+    /// the Terminal widget that has the keyboard
+    fn term_typed(&self) -> Option<usize> {
+        let s = self.kb_on.as_ref()?;
+        self.widgets.iter().position(|w| w.spec.kind == wterm::KIND && w.layer.wl_surface() == s && wterm::types(&w.spec.opts))
+    }
+    fn term_key(&mut self, i: usize, e: &KeyEvent) {
+        let id = self.widgets[i].spec.id.clone();
+        let [logo, ctrl, alt, shift] = self.mods4;
+        if e.keysym == Keysym::XF86_Paste {
+            if let Some(t) = typed::PASTED.lock().ok().and_then(|mut p| p.take()) { wterm::paste(&id, &t); }
+            return;
+        }
+        // (Ctrl+Shift+V as in every terminal, Shift+Insert; Ctrl+V alone is the program's)
+        if (ctrl && shift && matches!(typed::latin(e.keysym), Keysym::v | Keysym::V)) || (shift && matches!(e.keysym, Keysym::Insert | Keysym::KP_Insert)) { self.paste_on = self.kb_on.clone(); typed::paste_ask(); return; }
+        if logo { return; }
+        wterm::key(&id, e.keysym, e.utf8.as_deref(), (shift, alt, ctrl));
+        self.draw_widget(i);
+    }
+    /// the keyboard came to a surface, or left: the Terminal that has it shows its cursor solid
+    fn term_keys_moved(&mut self, to: Option<&wl_surface::WlSurface>) {
+        let now = if to.is_some() { self.term_typed() } else { None };
+        wterm::type_in(now.map(|i| self.widgets[i].spec.id.as_str()));
+        for i in 0..self.widgets.len() {
+            if self.widgets[i].spec.kind != wterm::KIND { continue; }
+            if hypr::here() { let l = &self.widgets[i].layer; l.set_keyboard_interactivity(if now == Some(i) { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::None }); l.commit(); }
+            self.draw_widget(i);
+        }
+    }
+
     /// a piece of your own widget pressed
     fn own_press(&mut self, a: wcustom::Press, out: &wl_output::WlOutput) {
         use wcustom::Press::*;
@@ -7291,7 +7375,7 @@ impl App {
             Page(p) => self.open_page(out, &p),
             App(id) => { std::thread::spawn(move || if !launcher::start(&id) { reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", &i18n::trf("Couldn't start {}", &[&id])]).spawn()); }); }
             Link(l) => reap::bg(std::process::Command::new("xdg-open").arg(l).spawn()),
-            Cmd(c) => reap::bg(std::process::Command::new("sh").args(["-c", &c]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()),
+            Cmd(c, how) => runcmd::run(c, how),
         }
     }
 
@@ -9961,7 +10045,14 @@ impl App {
         if self.share_pick.as_ref().is_some_and(|w| w.p.closing.is_none() && !w.st.alive()) { self.close_share_pick(); sharepick::gone_note(); }
         // (the frames' scratch layers let go once nothing's drawn with them for a few seconds)
         draw::scratch_idle();
-        finish::glass_idle();
+        // (Settings open, also as a guest in the hub: what it draws with stays, however long it sits still)
+        let settings = self.pst().is_some();
+        finish::glass_idle(settings);
+        // (Settings closed: its backdrop's pictures, a window's size each)
+        if !settings && (prefisl::idle() | draw::stacks_rest()) {
+            #[cfg(target_env = "gnu")]
+            unsafe { libc::malloc_trim(0); }
+        }
         realglass::tidy();
         wmanga::idle();
         // (the Frame style's border: its screens there once the bars are (at the start they weren't yet))
@@ -13515,7 +13606,8 @@ impl App {
         updates::ABOUT_OPEN.store(self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none() && w.st.file() == "About"), std::sync::atomic::Ordering::Relaxed);
         // (Islands over its forest: nothing of the window is glass, or the glass would show the
         // desktop with the forest gone)
-        let _glass = match self.settings_win.as_ref() { Some(x) if preflooks::solid(&x.st) || prefisl::on(&x.st) && !prefisl::mine(&x.st.v).loose => { realglass::unglass(x.p.layer.wl_surface()); finish::GlassCtx } Some(x) => self.glass_for(Some(x.p.layer.wl_surface()), &x.p.output, self.glass_at.get(&x.p.layer.wl_surface().id()).copied(), x.p.size.0 as f32), None => finish::GlassCtx };
+        // (over the style's plain background it is glass as any menu is)
+        let _glass = match self.settings_win.as_ref() { Some(x) if preflooks::solid(&x.st) || prefisl::on(&x.st) && prefisl::mine(&x.st.v).scene => { realglass::unglass(x.p.layer.wl_surface()); finish::GlassCtx } Some(x) => self.glass_for(Some(x.p.layer.wl_surface()), &x.p.output, self.glass_at.get(&x.p.layer.wl_surface().id()).copied(), x.p.size.0 as f32), None => finish::GlassCtx };
         let Some(w) = &mut self.settings_win else { return };
         if !w.p.configured { return; }
         w.p.first_draw();
@@ -14296,6 +14388,13 @@ impl App {
             prefs::Do::Write(key, value) if key.starts_with("swayhdr:") => {
                 prefs::sway_hdr(&key[8..], value.as_bool() == Some(true));
                 let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(1500)), |_, _, app: &mut App| { if let Some(st) = app.pst() { st.refresh(); } app.draw_settings(); TimeoutAction::Drop });
+                self.draw_settings();
+                return;
+            }
+            // (Bedrock: games and X11 apps at a scaled screen's real size; kept in its look.toml)
+            prefs::Do::Write(key, value) if key == "bedrock:x11real" => {
+                winlook::bedrock_x11_real_set(value.as_bool() == Some(true));
+                if let Some(st) = self.pst() { st.refresh(); }
                 self.draw_settings();
                 return;
             }
@@ -15809,6 +15908,7 @@ impl App {
         let first = order.first().cloned().unwrap_or_default();
         let first_h = self.bars.iter().find(|b| b.name == first).map(|b| b.wall.size.1).unwrap_or(0);
         let stand = profiles::community::fit::stand_ins(&specs.iter().map(|s| s.screen.as_str()).collect::<Vec<_>>(), &order.iter().map(String::as_str).collect::<Vec<_>>());
+        let terms: std::collections::HashSet<String> = specs.iter().filter(|s| s.kind == wterm::KIND).map(|s| s.id.clone()).collect();
         let mut placed = Vec::new();
         let mut redraw = Vec::new();
         let mut draw_now = Vec::new();
@@ -15860,6 +15960,7 @@ impl App {
                 if resized { w.layer.set_size(boxed.0, boxed.1); w.pool = None; w.last.clear(); }
                 if looks { w.vis.forget(); }
                 w.spec = spec; w.rot = rot; w.boxed = boxed;
+                if looks && w.spec.kind == wterm::KIND { w.layer.set_keyboard_interactivity(term_keys(&w.spec)); w.layer.commit(); }
                 // (Liquid glass bends what's behind it: moved, it's drawn again over its new place)
                 if looks || (moved && liquid) { w.drawn.clear(); if !resized { redraw.push(id.clone()); } }
                 // (resized while it's held in the editor: drawn at its new size now, with the
@@ -15882,7 +15983,7 @@ impl App {
             layer.set_margin(y, 0, 0, x);
             placed.push((layer.wl_surface().id(), (x, y)));
             layer.set_size(boxed.0, boxed.1);
-            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            layer.set_keyboard_interactivity(term_keys(&spec));
             // (a widget's own frosted background: its option, when Effects has blur on; a turned
             // one has its tinted card: what's frosted is a box that can't be turned)
             let blur = (widgets::glass(&spec) && rot == 0.0).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
@@ -15902,6 +16003,9 @@ impl App {
         if !redraw.is_empty() { self.widget_redraw_soon(redraw); }
         self.glass_at.extend(placed);
         for id in draw_now { if let Some(i) = self.widgets.iter().position(|w| w.layer.wl_surface().id() == id) { self.draw_widget(i); } }
+        // (a Terminal taken away: what runs in it ends. Not while the lock screen's widgets are
+        // arranged, the desktop's put away meanwhile)
+        if self.widedit.as_ref().is_none_or(|w| w.closing || w.e.hosted() && !w.e.lock) { wterm::keep(&terms); }
         self.frames_over_widgets();
         // the media playing read only while a media widget shows it (or idle waits on it)
         // (the widget editor's and the lock screen's media widgets too)
@@ -16053,6 +16157,7 @@ impl App {
             ("notes", _) => format!("{:?}", wfaces::notes_stamp()),
             ("calendar", _) => format!("{}|{}", stats::long_date(), holidays::stamp()),
             ("convert" | "download", _) => format!("{}", wconvert::stamp()),
+            (wterm::KIND, _) => String::new(),
             // (all it shows: the city, feels-like and the forecast's values too; two places with
             // the same weather now kept the old city on the widget (#127))
             ("weather", _) => format!("{}|{:?}|{}", hms.0, self.status.weather.as_ref(), clockfmt::h12()),
@@ -16408,6 +16513,7 @@ impl App {
             ("notes", _) => format!("{:?}", wfaces::notes_stamp()),
             ("calendar", _) => format!("{}|{}", stats::long_date(), holidays::stamp()),
             ("convert" | "download", _) => format!("cv|{:?}|{}", w.hover, wconvert::stamp()),
+            (wterm::KIND, _) => { wterm::start(&w.spec.id, &w.spec.opts); format!("{}|{:?}|{}", wterm::stamp(&w.spec.id), w.hover, self.painter.waiting()) }
             (wcustom::KIND, face) => {
                 let media = widgets::Media { pos: if self.media.playing { self.media.at(self.media_at.elapsed().as_secs_f64()) } else { self.media.pos }, ..self.media.clone() };
                 let f = wcustom::Facts { hms, user: "", sys: sys_of(&self.stats), media: &media, volume: self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0), weather: self.status.weather.as_ref(), notes: self.history.len() };
@@ -16511,7 +16617,8 @@ impl App {
         // each frame, and the compositor took all of it in again and put it together anew, for a
         // hand a few pixels wide)
         prof::mark("paint");
-        if changed.is_none() && live { changed = Some(diff_damage(&mut w.last, canvas, pw as usize, ph as usize)); } else if changed.is_none() { w.last = Vec::new(); }
+        let term = w.spec.kind == wterm::KIND;
+        if changed.is_none() && (live || term) { changed = Some(diff_damage(&mut w.last, canvas, pw as usize, ph as usize)); } else if changed.is_none() { w.last = Vec::new(); }
         prof::mark("diff");
         let s = w.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -16531,7 +16638,7 @@ impl App {
             // (a Visualiser's shadow is the shape of its bars, worked out from the whole picture:
             // 20 times a second at most, a soft shadow that far behind doesn't show; and once
             // more after the last picture, so it never stays as the bars were)
-            if fast && l.is_some() && w.shadow_at.elapsed() < Duration::from_millis(50) {
+            if (fast || term && w.spec.opts["background"] == "clear") && l.is_some() && w.shadow_at.elapsed() < Duration::from_millis(50) {
                 if !w.shadow_wait {
                     w.shadow_wait = true;
                     let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(60)), move |_, _, app: &mut App| {
@@ -21462,11 +21569,12 @@ impl SeatHandler for App {
 }
 
 impl KeyboardHandler for App {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) { self.kb_on = Some(s.clone()); if self.icon_has_keys(s) { self.icon_keys_here(); } }
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) { self.kb_on = Some(s.clone()); if self.icon_has_keys(s) { self.icon_keys_here(); } self.term_keys_moved(Some(s)); }
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32) {
         if self.kb_on.as_ref() == Some(s) { self.kb_on = None; }
         // (the keyboard gone from the icon that had it, to a window or a menu: it doesn't keep asking)
         if self.icon_has_keys(s) { self.icon_keys_off(); }
+        self.term_keys_moved(None);
         // (Settings recording a shortcut's keys, the keyboard gone (a shortcut the desktop kept ran,
         // its menu took the keys): it stops, so what's typed next isn't taken for the keys)
         if self.settings_win.as_mut().is_some_and(|w| w.p.layer.wl_surface() == s && w.st.rec_focus_lost()) { self.draw_settings(); }
@@ -21526,6 +21634,7 @@ impl App {
         else if self.mini_edit.is_some() { if matches!(e.keysym, Keysym::Escape | Keysym::Return | Keysym::KP_Enter) { self.mini_edit_end(); } }
         else if self.icon_renaming() { self.icon_rename_key(&e); }
         else if self.kb_on.as_ref().is_some_and(|s| self.icon_has_keys(s)) { self.icon_key(&e); }
+        else if let Some(i) = self.term_typed() { self.term_key(i, &e); }
         // (Menus share one window with tabs: Tab and Shift+Tab go from menu to menu)
         else if matches!(e.keysym, Keysym::Tab | Keysym::ISO_Left_Tab) && menutabs::on() && self.tab_now().is_some() && !self.guest_types()
             && !self.hub.as_ref().is_some_and(|h| (h.tab == 8 && (h.tl.editing || h.tl.amount_on)) || (h.tab == 5 && h.net.tab == 0 && h.net.asking && h.net.open.is_some())) {
@@ -21574,6 +21683,8 @@ impl App {
     /// a key held down, again: the keys that make sense again and again (taking letters out,
     /// typing one, moving along the text or a list), never one that does something once (Enter, Escape, Tab)
     fn key_repeated(&mut self, e: KeyEvent) {
+        // (a terminal takes every key held: it's the program's to say what that does)
+        if self.lock.is_none() && !self.alt_has_keys() && self.capture.is_none() && self.mag.is_none() { if let Some(i) = self.term_typed() { self.term_key(i, &e); return; } }
         if matches!(e.keysym, Keysym::Return | Keysym::KP_Enter | Keysym::Escape | Keysym::Tab | Keysym::ISO_Left_Tab) { return; }
         let texty = matches!(e.keysym, Keysym::BackSpace | Keysym::Delete | Keysym::Left | Keysym::Right | Keysym::KP_Left | Keysym::KP_Right) || e.utf8.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()));
         self.snap_at = Instant::now();
@@ -22405,6 +22516,8 @@ impl App {
                             // (the Apps widget's tiles by their own shape (#626))
                             && (self.widgets[wi].spec.kind != "apps" || wapps::hit(&self.widgets[wi].spec.opts, b, x as f32, y as f32))).map(|b| b.4);
                         match b {
+                            // (the Terminal: typed in from now on; a click goes to its program too)
+                            b if self.widgets[wi].spec.kind == wterm::KIND => self.term_pressed(wi, (x as f32, y as f32), b),
                             // (your own widget: what the piece pressed is set to do)
                             Some(b) if self.widgets[wi].spec.kind == wcustom::KIND => { let sp = &self.widgets[wi].spec; if let Some(a) = wcustom::press(&sp.opts, &sp.face, b) { let out = self.widgets[wi].output.clone(); self.own_press(a, &out); } }
                             Some(which @ (faces::PREV | faces::PLAY | faces::NEXT)) => {
@@ -22828,6 +22941,16 @@ impl App {
                     if on_picker { if let Some(pk) = &mut self.picker { pk.st.hover = None; } self.picker_preview(); self.draw_picker(); }
                     // (a Convert widget's button no longer lit once the pointer has left it)
                     if let Some(wi) = on_widget.filter(|&wi| matches!(self.widgets[wi].spec.kind.as_str(), "convert" | "download") && self.widgets[wi].hover.is_some()) { self.widgets[wi].hover = None; self.draw_widget(wi); }
+                }
+                // the wheel over a Terminal widget: its program's, else back through what it wrote
+                PointerEventKind::Axis { vertical, .. } if on_widget.is_some_and(|i| self.widgets[i].spec.kind == wterm::KIND) => {
+                    let i = on_widget.unwrap_or(0);
+                    self.term_wheel += if vertical.value120 != 0 { vertical.value120 as f64 / 40.0 } else if vertical.discrete != 0 { vertical.discrete as f64 * 3.0 } else { vertical.absolute / 5.0 };
+                    let n = self.term_wheel.trunc();
+                    self.term_wheel -= n;
+                    let at = self.widgets[i].own(x, y);
+                    let w = &self.widgets[i];
+                    if wterm::wheel(&w.spec.id, &w.spec.opts, (at.0 as f32, at.1 as f32), n as i32) { self.draw_widget(i); }
                 }
                 // the wheel over the bar (or a mini bar): the next or previous workspace over the
                 // workspaces, the volume over the sound module (Bar → Workspaces / Sound: on unless switched off)

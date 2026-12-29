@@ -71,6 +71,8 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             tracing::error!("Xwayland ended: its windows are closed");
             data.xwm = None;
             data.xdisplay = None;
+            data.xclient = None;
+            data.x11_scale = 1.0;
             data.xout = None;
             let gone: Vec<WindowElement> = data.wm.windows.values().chain(data.space.elements()).filter(|w| w.0.x11_surface().is_some()).cloned().collect();
             data.wm.sats.clear();

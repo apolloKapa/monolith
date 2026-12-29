@@ -47,7 +47,7 @@ pub struct Painter {
     nerd: Option<Option<Font>>,
     /// its ascent and descent per pixel (kept, the font isn't)
     nerd_metrics: Option<(f32, f32)>,
-    glyphs: HashMap<(char, u32, u8), (Metrics, Vec<u8>)>,
+    glyphs: HashMap<(char, u32, u8), (Metrics, Vec<u8>), GlyphHash>,
     /// what the glyphs kept take, about (they were never let go: every size a zoom, a spring or a
     /// drag in the widget editor went through stayed, #23)
     glyph_bytes: usize,
@@ -872,7 +872,7 @@ impl Painter {
             nerd_metrics: None,
             filled: None,
             semi: None,
-            glyphs: HashMap::new(), glyph_bytes: 0,
+            glyphs: HashMap::default(), glyph_bytes: 0,
             custom: Vec::new(), custom_at: Vec::new(),
             missing: Default::default(), spare: Default::default(), spare_fonts: Default::default(), spare_want: Vec::new(), spare_busy: false, spare_asked: Default::default(),
             src,
@@ -979,7 +979,7 @@ impl Painter {
     }
 
     /// its bold, when the system has one as wide
-    fn mono_bold(&mut self) -> Option<u8> {
+    pub(crate) fn mono_bold(&mut self) -> Option<u8> {
         let key = "monospace:bold";
         let i = match self.custom.iter().position(|c| c.0 == key) {
             Some(i) => { self.custom_at[i] = std::time::Instant::now(); i }
@@ -1014,7 +1014,7 @@ impl Painter {
         self.one = None;
         if on { let a = self.mono_k().0; self.one = Some((a, self.mono_bold().unwrap_or(a))); }
     }
-    fn line(&self, px: f32, k: u8) -> (f32, f32) {
+    pub(crate) fn line(&self, px: f32, k: u8) -> (f32, f32) {
         let k = match (self.one, k) { (Some(o), 0) => o.0, (Some(o), 3 | 5) => o.1, _ => k };
         if k >= 16 { if let Some(c) = self.custom.get((k - 16) as usize) { return (c.2.0 * px, c.2.1 * px); } }
         match k {
@@ -1112,6 +1112,13 @@ impl Painter {
         }
         if let Some(old) = self.glyphs.insert(key, g) { self.glyph_bytes = self.glyph_bytes.saturating_sub(old.1.len() + 48); }
         self.glyph_bytes += n;
+    }
+    /// which fonts the words are written in, as one number: for what's kept by how it was drawn
+    pub(crate) fn fonts_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&self.src, self.one).hash(&mut h);
+        h.finish()
     }
     pub(crate) fn glyph_k(&mut self, ch: char, px: f32, k: u8) -> Option<&(Metrics, Vec<u8>)> {
         let k = match (self.one, k) { (Some(o), 0) => o.0, (Some(o), 3 | 5) => o.1, _ => k };
@@ -1260,13 +1267,26 @@ impl Painter {
         }
     }
 
+    /// words written from right to left (Arabic, Hebrew, Persian, Urdu) in the order they're seen,
+    /// Arabic's letters joined. Only the lyrics had it: a song's title in the bar, a notification,
+    /// a window's name came out backwards with every letter standing alone
+    fn seen<'a>(&mut self, s: &'a str) -> std::borrow::Cow<'a, str> {
+        if s.is_ascii() || crate::rtl::is_seen(s) || !s.chars().any(crate::rtl::is) { return std::borrow::Cow::Borrowed(s); }
+        if let Some(v) = crate::rtl::kept(s) { return std::borrow::Cow::Owned(v); }
+        // (asked for once, so the fonts know whether they have the joined shape)
+        let v = crate::rtl::seen(s, &mut |c| { let _ = self.glyph(c, 14.0, false); self.lacks(c) }).unwrap_or_else(|| s.to_string());
+        crate::rtl::keep(s, &v);
+        std::borrow::Cow::Owned(v)
+    }
+
     pub fn width(&mut self, s: &str, px: f32) -> f32 {
         let s = crate::i18n::drawn(s);
+        let s = self.seen(s);
         s.chars().map(|ch| self.glyph(ch, px, false).map_or(0.0, |(m, _)| m.advance_width)).sum()
     }
 
     pub fn width_k(&mut self, s: &str, px: f32, k: u8) -> f32 {
-        let s = if k == 1 || k == 2 { s } else { crate::i18n::drawn(s) };
+        let s = if k == 1 || k == 2 { std::borrow::Cow::Borrowed(s) } else { self.seen(crate::i18n::drawn(s)) };
         s.chars().map(|ch| self.glyph_k(ch, px, k).map_or(0.0, |(m, _)| m.advance_width)).sum()
     }
 
@@ -1274,12 +1294,24 @@ impl Painter {
     /// pass over its letters: cut one letter at a time, measuring all of it again each time, a
     /// long name took a good part of a frame, at every frame
     pub fn fit(&mut self, s: &str, px: f32, k: u8, room: f32) -> String {
-        let s = if k == 1 || k == 2 { s } else { crate::i18n::drawn(s) };
+        let s = if k == 1 || k == 2 { std::borrow::Cow::Borrowed(s) } else { self.seen(crate::i18n::drawn(s)) };
+        let s: &str = &s;
         let adv = |p: &mut Self, ch: char| if k == 0 { p.glyph(ch, px, false) } else { p.glyph_k(ch, px, k) }.map_or(0.0, |(m, _)| m.advance_width);
         let mut total = 0.0;
         for ch in s.chars() { total += adv(self, ch); }
         if total <= room { return s.to_string(); }
         let ell = adv(self, '…');
+        // (a line read from the right begins at its right end: that end is kept, the dots at the left)
+        if s.starts_with(crate::rtl::SEEN_RTL) {
+            let (mut acc, mut cut) = (0.0, s.len());
+            for (i, ch) in s.char_indices().rev() {
+                let w = adv(self, ch);
+                if acc + w + ell > room || i == 0 { break; }
+                acc += w;
+                cut = i;
+            }
+            return format!("{}…{}", crate::rtl::SEEN_RTL, &s[cut..]);
+        }
         let mut acc = 0.0;
         let mut cut = 0;
         for (i, ch) in s.char_indices() {
@@ -1367,7 +1399,7 @@ impl Painter {
     pub fn text_k(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
         let _part = crate::prof::Part::new(&crate::prof::TEXT_NS);
         // (words of the shell's own in the language picked: i18n.rs; never icons or emoji)
-        let s = if k == 1 || k == 2 { s } else { crate::i18n::drawn(s) };
+        let s = if k == 1 || k == 2 { std::borrow::Cow::Borrowed(s) } else { self.seen(crate::i18n::drawn(s)) };
         let (asc, desc) = self.line(px, k);
         let base = (mid + (asc + desc) / 2.0).round();
         let (w, h) = (pm.width() as i32, pm.height() as i32);
@@ -1561,7 +1593,7 @@ impl Painter {
                 // table for what's kept of what's under; per pixel in floats it was most of a
                 // hub's draw in the outlined styles, 9 ms of 11)
                 let span = &mut row[(l * 4) as usize..((rr + 1) * 4) as usize];
-                if fs[3] == 255 { for d in span.chunks_exact_mut(4) { d.copy_from_slice(&fs); } }
+                if fs[3] == 255 { fill4(span, fs); }
                 else if fs[3] > 0 || fs != [0; 4] {
                     let lut = keep.get_or_insert_with(|| { let ia = 255 - fs[3] as u32; std::array::from_fn::<u8, 256, _>(|v| ((v as u32 * ia + 127) / 255) as u8) });
                     for d in span.chunks_exact_mut(4) { for k in 0..4 { d[k] = fs[k].saturating_add(lut[d[k] as usize]); } }
@@ -1615,7 +1647,9 @@ impl Painter {
             let (cw, ch) = (pm.width() as f32, pm.height() as f32);
             if !(x <= 2.0 && y <= 2.0 && w >= cw - 4.0 && h >= ch - 4.0) {
                 let accent = AERO_ACCENT.with(|a| a.get());
-                crate::aero::gloss(pm, x, y, w, h, r, 1.0, if h < 30.0 { 0.8 } else { 1.0 }, accent);
+                // (the corner its fill has, Roundness in it: given the corner as asked for, the gloss's
+                // rim stood out past the fill's rounder corners, a light crescent at each)
+                crate::aero::gloss(pm, x, y, w, h, corner_now(r, w, h), 1.0, if h < 30.0 { 0.8 } else { 1.0 }, accent);
             }
         }
     }
@@ -1663,22 +1697,39 @@ impl Painter {
         }
     }
     /// a rounded box, plain (no bubble, no glass)
-    pub fn pill_plain(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
-        if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
+    /// a box's shape as pill_plain draws it: its middle, its half sizes, its corner, whether that's
+    /// cut straight, and its continuous corner
+    fn pill_shape(x: f32, y: f32, w: f32, h: f32, r: f32) -> (f32, f32, f32, f32, f32, bool, (f32, f32)) {
         // (the look's own corners: rounder or less with Roundness and the style, square, or cut)
         let lk = look();
         let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
+        let (hx, hy) = (w / 2.0, h / 2.0);
+        let cut = lk.chamfer && r > 1.5;
+        let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
+        // (its continuous corner worked out once for the box, not for each pixel of its edge)
+        (x + hx, y + hy, hx, hy, r, cut, smooth_corner(r, hx.min(hy), lk.smooth))
+    }
+    /// the canvas's pixels (x0, y0, x1, y1) that are wholly inside that box, as one rectangle: its
+    /// middle, clear of its corners. None: too small to have one
+    fn pill_inside(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<[i32; 4]> {
+        if !(w > 0.0 && h > 0.0) { return None; }
+        let (mx, my, hx, hy, r, cut, sn) = Self::pill_shape(x, y, w, h, r);
+        let m = r.max(sn.0) + 2.0;
+        let (x0, x1) = (((x + m).ceil() as i32).max(0), ((x + w - m).floor() as i32).min(pm.width() as i32));
+        let (y0, y1) = (((y + m).ceil() as i32).max(0), ((y + h - m).floor() as i32).min(pm.height() as i32));
+        if x1 <= x0 || y1 <= y0 { return None; }
+        // (the shape bulges nowhere inwards: its four corners in, all of it is)
+        let within = |px: i32, py: i32| box_sdf(px as f32 + 0.5, py as f32 + 0.5, mx, my, hx, hy, r, cut, sn) <= -0.5;
+        (within(x0, y0) && within(x1 - 1, y0) && within(x0, y1 - 1) && within(x1 - 1, y1 - 1)).then_some([x0, y0, x1, y1])
+    }
+    pub fn pill_plain(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
+        if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
         let (cw, ch) = (pm.width() as i32, pm.height() as i32);
         let cp = col.premultiply().to_color_u8();
         let src = [cp.red(), cp.green(), cp.blue(), cp.alpha()];
         let sa = cp.alpha() as u32;
-        let (hx, hy) = (w / 2.0, h / 2.0);
-        let (mx, my) = (x + hx, y + hy);
-        let cut = lk.chamfer && r > 1.5;
-        let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
+        let (mx, my, hx, hy, r, cut, corner_sn) = Self::pill_shape(x, y, w, h, r);
         // the signed distance from a pixel's middle to the box's edge (< 0 inside)
-        // (its continuous corner worked out once for the box, not for each pixel of its edge)
-        let corner_sn = smooth_corner(r, hx.min(hy), lk.smooth);
         let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut, corner_sn) };
         let blend = |d: &mut [u8], cov: u32| {
             if cov >= 255 && sa == 255 { d.copy_from_slice(&src); return; }
@@ -1712,13 +1763,209 @@ impl Painter {
             }
             if l > rr { continue; }
             let span = &mut row[(l * 4) as usize..((rr + 1) * 4) as usize];
-            if sa == 255 { for d in span.chunks_exact_mut(4) { d.copy_from_slice(&src); } }
+            if sa == 255 { fill4(span, src); }
             else {
                 // (what's under, kept by the colour's see-through part: one table for the box)
                 let lut = keep.get_or_insert_with(|| { let ia = 255 - sa; std::array::from_fn::<u8, 256, _>(|v| ((v as u32 * ia + 127) / 255) as u8) });
                 for d in span.chunks_exact_mut(4) { for k in 0..4 { d[k] = src[k].saturating_add(lut[d[k] as usize]); } }
             }
         }
+    }
+    /// Rounded boxes of one colour laid one over the other (x, y, w, h, r each: a soft shadow's
+    /// layers), the very pixels pill_plain gives for each in turn. Row by row: a stretch where the
+    /// same layers are solid gets what they'd do to it in one go (a table), and only the few pixels
+    /// at a layer's edge go through the layers one at a time. Settings' loose pieces filled their
+    /// whole card six times for each frame drawn: half of what a frame took
+    /// `hidden`: pixels something laid right after overwrites whatever is there (outlined_hides):
+    /// nothing is laid on those
+    pub fn pills_stacked(pm: &mut PixmapMut, boxes: &[[f32; 5]], col: Color, hidden: Option<&Hidden>) {
+        if col.alpha() <= 0.0 { return; }
+        if boxes.len() < 2 || boxes.len() > 8 { for b in boxes { Self::pill_plain(pm, b[0], b[1], b[2], b[3], b[4], col); } return; }
+        let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+        let cp = col.premultiply().to_color_u8();
+        let src = [cp.red(), cp.green(), cp.blue(), cp.alpha()];
+        let sa = cp.alpha() as u32;
+        // (each layer as pill_plain sees it: its shape, and the canvas's pixels it may touch)
+        // (`uy`: its rows whether they're on the canvas or not)
+        #[derive(Clone, Copy)]
+        struct Layer { mx: f32, my: f32, hx: f32, hy: f32, r: f32, cut: bool, sn: (f32, f32), x0: i32, x1: i32, y0: i32, y1: i32, uy: (i32, i32) }
+        let layers: Vec<Layer> = boxes.iter().filter(|b| b[2] > 0.0 && b[3] > 0.0).filter_map(|b| {
+            let (mx, my, hx, hy, r, cut, sn) = Self::pill_shape(b[0], b[1], b[2], b[3], b[4]);
+            let uy = (b[1].floor() as i32, (b[1] + b[3]).ceil() as i32);
+            let (y0, y1) = (uy.0.max(0), uy.1.min(ch));
+            let (x0, x1) = ((b[0].floor() as i32).max(0), ((b[0] + b[2]).ceil() as i32).min(cw));
+            (x0 < x1 && y0 < y1).then_some(Layer { mx, my, hx, hy, r, cut, sn, x0, x1, y0, y1, uy })
+        }).collect();
+        if layers.is_empty() { return; }
+        // (what one layer does to a solid pixel, and what 2, 3, ... of them do: tables)
+        let ia = 255 - sa;
+        let once: [u8; 256] = std::array::from_fn(|v| ((v as u32 * ia + 127) / 255) as u8);
+        let one = |k: usize, v: u8| src[k].saturating_add(once[v as usize]);
+        let mut times: Vec<[[u8; 256]; 4]> = Vec::with_capacity(layers.len() + 1);
+        times.push(std::array::from_fn(|_| std::array::from_fn(|v| v as u8)));
+        for n in 0..layers.len() { let was = times[n]; times.push(std::array::from_fn(|k| std::array::from_fn(|v| one(k, was[k][v])))); }
+        let edge = |d: &mut [u8; 4], cov: u32| {
+            if cov >= 255 && sa == 255 { *d = src; return; }
+            let a = sa * cov / 255;
+            for k in 0..4 { d[k] = ((src[k] as u32 * cov / 255) + (d[k] as u32 * (255 - a) + 127) / 255) as u8; }
+        };
+        let (top, bottom) = (layers.iter().map(|l| l.y0).min().unwrap_or(0), layers.iter().map(|l| l.y1).max().unwrap_or(0));
+        let nl = layers.len();
+        // (a row's shape: its pixels at a layer's edge (where, which layer, how much of the pixel
+        // it covers), in order; where the solid stretches begin and end; each layer's solid
+        // stretch. It depends on the boxes alone, not on what's on the canvas)
+        // (measured from the whole pixel the first layer's middle is in, (ox, oy): the very numbers
+        // measuring from the canvas's corner gives (a number less its own whole part loses nothing,
+        // nor does one near it), and the same ones wherever the stack is moved to by whole pixels,
+        // however much of it is on the canvas. `py`, the pixels: from there too)
+        let (ox, oy) = (layers[0].mx.floor() as i32, layers[0].my.floor() as i32);
+        let (fx, fy) = (ox as f32, oy as f32);
+        let shape = |py: i32, edges: &mut Vec<(i32, u8, u32)>, cuts: &mut Vec<i32>, solid: &mut [(i32, i32); 8]| {
+            let yc = py as f32 + 0.5;
+            for (i, l) in layers.iter().enumerate() {
+                solid[i] = (0, 0);
+                let l = &Layer { mx: l.mx - fx, my: l.my - fy, x0: l.x0 - ox, x1: l.x1 - ox, y0: l.uy.0 - oy, y1: l.uy.1 - oy, ..*l };
+                if py < l.y0 || py >= l.y1 { continue; }
+                let sdf = |px: i32| box_sdf(px as f32 + 0.5, yc, l.mx, l.my, l.hx, l.hy, l.r, l.cut, l.sn);
+                // (pill_plain's own walk: from the left until a pixel is wholly in, then from the right)
+                let mut a = l.x0;
+                while a < l.x1 {
+                    let d = sdf(a);
+                    if d <= -0.5 { break; }
+                    let cov = ((0.5 - d).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                    if cov > 0 { edges.push((a, i as u8, cov)); }
+                    a += 1;
+                }
+                let mut b = l.x1 - 1;
+                while b >= a {
+                    let d = sdf(b);
+                    if d <= -0.5 { break; }
+                    let cov = ((0.5 - d).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                    if cov > 0 { edges.push((b, i as u8, cov)); }
+                    b -= 1;
+                }
+                if a <= b { solid[i] = (a, b + 1); cuts.push(a); cuts.push(b + 1); }
+            }
+            edges.sort_unstable_by_key(|e| (e.0, e.1));
+            cuts.sort_unstable();
+            cuts.dedup();
+        };
+        let data = pm.data_mut();
+        let mut was: Vec<[u8; 4]> = Vec::new();
+        // (a row laid on the canvas from its shape)
+        let mut lay = |py: i32, edges: &[(i32, u8, u32)], cuts: &[i32], solid: &[(i32, i32); 8]| {
+            // (the row of the canvas, and what's hidden counted from the stack's corner as the rest is)
+            let (ha, hb) = hidden.map_or((0, 0), |h| h.at(py + oy));
+            let (ha, hb) = if hb > ha { (ha - ox, hb - ox) } else { (0, 0) };
+            let shown = |x: i32| !(x >= ha && x < hb);
+            let row = &mut data[((py + oy) * cw * 4) as usize..((py + oy + 1) * cw * 4) as usize];
+            // (a pixel counted from the stack's corner, in the canvas's row)
+            let spot = |x: i32| ((x + ox) * 4) as usize;
+            // (the edge pixels as they are now: the stretches below go over them too)
+            was.clear();
+            let mut last = i32::MIN;
+            for e in edges.iter().filter(|e| shown(e.0)) {
+                if e.0 != last { last = e.0; was.push([row[spot(e.0)], row[spot(e.0) + 1], row[spot(e.0) + 2], row[spot(e.0) + 3]]); }
+            }
+            for c in cuts.windows(2) {
+                let (a, b) = (c[0], c[1]);
+                let n = solid[..nl].iter().filter(|s| s.0 <= a && b <= s.1).count();
+                if n == 0 { continue; }
+                let t = &times[n];
+                // (not under what hides it: before that, and after it)
+                let parts = if hb > ha { [(a, ha.clamp(a, b)), (hb.clamp(a, b), b)] } else { [(a, b), (b, b)] };
+                for (from, to) in parts {
+                    if to <= from { continue; }
+                    for d in row[spot(from)..spot(to)].chunks_exact_mut(4) { for k in 0..4 { d[k] = t[k][d[k] as usize]; } }
+                }
+            }
+            // (the edge pixels: every layer in its turn, from what was there)
+            let (mut i, mut seen) = (0, 0);
+            while i < edges.len() {
+                let x = edges[i].0;
+                let mut j = i;
+                while j < edges.len() && edges[j].0 == x { j += 1; }
+                if shown(x) {
+                    let mut d = was[seen];
+                    seen += 1;
+                    let mut at = i;
+                    for (li, s) in solid[..nl].iter().enumerate() {
+                        if x >= s.0 && x < s.1 { for k in 0..4 { d[k] = one(k, d[k]); } }
+                        else if at < j && edges[at].1 as usize == li { edge(&mut d, edges[at].2); at += 1; }
+                    }
+                    row[spot(x)..spot(x) + 4].copy_from_slice(&d);
+                }
+                i = j;
+            }
+        };
+        // (the same boxes as a moment ago, there or a whole number of pixels from there (a piece
+        // of Settings that hasn't moved, or scrolls): each row's shape is kept from when it was
+        // first on the canvas. Working the shapes out, a power for each pixel of six corners
+        // four times over, was a third of each picture of Settings)
+        let key = StackKey::of(layers.iter().map(|l| [l.mx - fx, l.my - fy, l.hx, l.hy, l.r, if l.cut { 1.0 } else { 0.0 }, l.sn.0, l.sn.1, (l.x0 - ox) as f32, (l.x1 - ox) as f32, (l.uy.0 - oy) as f32, (l.uy.1 - oy) as f32]));
+        let first = layers.iter().map(|l| l.uy.0).min().unwrap_or(0) - oy;
+        let count = (layers.iter().map(|l| l.uy.1).max().unwrap_or(0) - oy - first).max(0) as usize;
+        // (seen a moment ago and here again: kept from now on. Not at once: a piece under the
+        // fingers on a touchpad is somewhere else within a pixel for every picture)
+        let kept = key.and_then(|k| stack_kept(&k).or_else(|| stack_seen(&k).then(|| stack_keep(k, StackShape::new(first, count)))));
+        let mut edges: Vec<(i32, u8, u32)> = Vec::new();
+        let mut solid = [(0i32, 0i32); 8];
+        let mut cuts: Vec<i32> = Vec::with_capacity(16);
+        let mut kept = kept.as_ref().map(|k| k.borrow_mut());
+        for py in top - oy..bottom - oy {
+            if let Some(k) = kept.as_mut() {
+                let i = match k.row(py) { Some(i) => i, None => {
+                    edges.clear();
+                    cuts.clear();
+                    shape(py, &mut edges, &mut cuts, &mut solid);
+                    k.put(py, &edges, &cuts, solid)
+                } };
+                let r = &k.uniq[i];
+                if r.edges.0 == r.edges.1 && r.cuts.0 == r.cuts.1 { continue; }
+                lay(py, &k.edges[r.edges.0 as usize..r.edges.1 as usize], &k.cuts[r.cuts.0 as usize..r.cuts.1 as usize], &r.solid);
+                continue;
+            }
+            edges.clear();
+            cuts.clear();
+            shape(py, &mut edges, &mut cuts, &mut solid);
+            if edges.is_empty() && cuts.is_empty() { continue; }
+            lay(py, &edges, &cuts, &solid);
+        }
+    }
+    /// The pixels that `outlined` with these overwrites whatever lies there, row by row: a
+    /// solid fill's middle, or a whole card of Bedrock's glass. None when what's under may show
+    /// (a see-through fill, the Fluid style's bubbles, glass that bends a copy of the wallpaper),
+    /// or it can't be said. What's laid under it first needn't be laid there
+    #[allow(clippy::too_many_arguments)]
+    pub fn outlined_hides(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color, bw: f32, line: Color) -> Option<Hidden> {
+        if !(w > 0.0 && h > 0.0) || BUBBLY.with(|b| b.get()) || look().manga { return None; }
+        let lined = !(bw <= 0.0 || line.alpha() <= 0.003);
+        if GLASSY.with(|b| b.get()) {
+            // (pill's own way for a card of glass: not the menu's own box, big enough, clear of the canvas's edges)
+            let (cw, ch) = (pm.width() as f32, pm.height() as f32);
+            if w >= cw - 8.0 && h >= ch - 40.0 { return None; }
+            if !(w >= 56.0 && h >= 56.0 && r > 2.0 && x > 4.0 && x + w < cw - 4.0 && (y > 4.0 || y + h < ch - 4.0)) { return None; }
+            if crate::finish::glass_live() {
+                // (a whole card: the fill solid enough for all of its glass)
+                if (fill.alpha() - 0.02) / 0.11 < 1.0 { return None; }
+                return crate::finish::real_hides(pm, x, y, w, h, r);
+            }
+            // (no glass to make it of (Islands over its forest: the window isn't glass): pill fills
+            // it plainly and lays the light on its rim, so a solid one hides as any solid card does)
+        }
+        if fill.premultiply().to_color_u8().alpha() != 255 || (fill.alpha() * 255.0).round() < 255.0 { return None; }
+        let [x0, y0, x1, y1] = Self::pill_inside(pm, x, y, w, h, r)?;
+        // (past the line, which a pen may press wider)
+        let m = if lined { (bw.max(1.0) * 2.0).ceil() as i32 + 1 } else { 0 };
+        if !(x1 - x0 > 2 * m && y1 - y0 > 2 * m) { return None; }
+        // (and the rows above and below that, between its corners: its straight top and bottom
+        // cover those as wholly. Left out, a card's shadow was laid across its whole width there,
+        // as many rows as its corners are tall, only to be written over)
+        let (ya, yb) = ((y.ceil() as i32 + 1 + m).max(0), ((y + h).floor() as i32 - 1 - m).min(pm.height() as i32));
+        let (mx, my, hx, hy, rr, cut, sn) = Self::pill_shape(x, y, w, h, r);
+        let deep = |px: i32, py: i32| box_sdf(px as f32 + 0.5, py as f32 + 0.5, mx, my, hx, hy, rr, cut, sn) <= -(m as f32) - 0.5;
+        let tall = ya <= y0 + m && yb >= y1 - m && deep(x0 + m, ya) && deep(x1 - m - 1, ya) && deep(x0 + m, yb - 1) && deep(x1 - m - 1, yb - 1);
+        Some(if tall { Hidden::rect([x0 + m, ya, x1 - m, yb]) } else { Hidden::rect([x0 + m, y0 + m, x1 - m, y1 - m]) })
     }
 
 }
@@ -1963,6 +2210,143 @@ fn corner_root(ox: f32, oy: f32, n: f32) -> f32 {
     })
 }
 
+/// The rows of a stack of rounded boxes (`Painter::pills_stacked`), kept: each row's edge pixels
+/// and solid stretches, as worked out from the boxes, by its place in the stack (from row
+/// `first`), worked out when the row is first on the canvas. Rows that are the same (all those
+/// down its straight sides) are kept once
+struct StackShape { first: i32, rows: Vec<u32>, uniq: Vec<StackRow>, edges: Vec<(i32, u8, u32)>, cuts: Vec<i32> }
+#[derive(Clone, Copy)]
+struct StackRow { edges: (u32, u32), cuts: (u32, u32), solid: [(i32, i32); 8] }
+impl StackShape {
+    fn new(first: i32, count: usize) -> StackShape { StackShape { first, rows: vec![0; count], uniq: Vec::new(), edges: Vec::new(), cuts: Vec::new() } }
+    fn bytes(&self) -> usize { self.rows.len() * 4 + self.uniq.len() * std::mem::size_of::<StackRow>() + self.edges.len() * 12 + self.cuts.len() * 4 }
+    /// a row worked out before: which of `uniq` it is
+    fn row(&self, py: i32) -> Option<usize> { self.rows.get((py - self.first) as usize).filter(|i| **i > 0).map(|i| *i as usize - 1) }
+    /// a row worked out now
+    fn put(&mut self, py: i32, edges: &[(i32, u8, u32)], cuts: &[i32], solid: [(i32, i32); 8]) -> usize {
+        // (the same as the row worked out before it, as down a straight side: that one)
+        let same = self.uniq.last().is_some_and(|r| self.edges[r.edges.0 as usize..r.edges.1 as usize] == *edges && self.cuts[r.cuts.0 as usize..r.cuts.1 as usize] == *cuts && r.solid == solid);
+        if !same {
+            let (e0, c0) = (self.edges.len() as u32, self.cuts.len() as u32);
+            self.edges.extend_from_slice(edges);
+            self.cuts.extend_from_slice(cuts);
+            self.uniq.push(StackRow { edges: (e0, self.edges.len() as u32), cuts: (c0, self.cuts.len() as u32), solid });
+        }
+        let i = self.uniq.len() - 1;
+        if let Some(r) = self.rows.get_mut((py - self.first) as usize) { *r = i as u32 + 1; }
+        i
+    }
+}
+/// what a stack's rows depend on, bit for bit: each layer's shape and the canvas's pixels it may touch
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct StackKey { n: u8, v: [[u32; 12]; 8] }
+impl StackKey {
+    fn of(layers: impl Iterator<Item = [f32; 12]>) -> Option<StackKey> {
+        let mut k = StackKey { n: 0, v: [[0; 12]; 8] };
+        for l in layers {
+            if k.n as usize >= 8 { return None; }
+            k.v[k.n as usize] = l.map(f32::to_bits);
+            k.n += 1;
+        }
+        Some(k)
+    }
+    fn hash(&self) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); Hash::hash(self, &mut h); h.finish() }
+}
+/// how much of them is kept (bytes, stacks): the longest unused go first
+const STACKS_KEPT: (usize, usize) = (6 << 20, 48);
+thread_local! {
+    static STACKS: std::cell::RefCell<Vec<(StackKey, std::rc::Rc<std::cell::RefCell<StackShape>>, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+    // (stacks seen once, by their hash: the last few)
+    static STACKS_SEEN: std::cell::RefCell<(Vec<u64>, usize)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+fn stack_kept(k: &StackKey) -> Option<std::rc::Rc<std::cell::RefCell<StackShape>>> {
+    STACKS.with(|s| {
+        let mut s = s.borrow_mut();
+        let i = s.iter().position(|e| e.0 == *k)?;
+        // (the last asked for is the last to go; nearly always it's the same few, in turn)
+        let mut e = s.remove(i);
+        e.2 = std::time::Instant::now();
+        let out = e.1.clone();
+        s.push(e);
+        Some(out)
+    })
+}
+/// true: this stack was here a moment ago too (and it is noted that it's here now)
+fn stack_seen(k: &StackKey) -> bool {
+    let h = k.hash();
+    STACKS_SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.0.contains(&h) { return true; }
+        if s.0.len() < 64 { s.0.push(h); } else { let at = s.1 % 64; s.0[at] = h; s.1 = at + 1; }
+        false
+    })
+}
+fn stack_keep(k: StackKey, shape: StackShape) -> std::rc::Rc<std::cell::RefCell<StackShape>> {
+    let out = std::rc::Rc::new(std::cell::RefCell::new(shape));
+    STACKS.with(|s| {
+        let mut s = s.borrow_mut();
+        s.push((k, out.clone(), std::time::Instant::now()));
+        // (their rows come as they're shown: counted again each time one is added)
+        let mut total: usize = s.iter().map(|e| e.1.try_borrow().map_or(0, |x| x.bytes())).sum();
+        while s.len() > 1 && (total > STACKS_KEPT.0 || s.len() > STACKS_KEPT.1) { total -= s.remove(0).1.try_borrow().map_or(0, |x| x.bytes()); }
+    });
+    out
+}
+/// the kept stacks not used for ten seconds are let go (once a second, from the shell's rest;
+/// not while Settings is open: sitting still, its next picture would work them all out again).
+/// True: something went
+pub fn stacks_rest() -> bool { stacks_rest_at(std::time::Instant::now()) }
+fn stacks_rest_at(now: std::time::Instant) -> bool {
+    STACKS.with(|s| {
+        let mut s = s.borrow_mut();
+        let n = s.len();
+        s.retain(|e| now.saturating_duration_since(e.2) < std::time::Duration::from_secs(10));
+        if s.is_empty() && n > 0 { s.shrink_to_fit(); STACKS_SEEN.with(|x| *x.borrow_mut() = (Vec::new(), 0)); }
+        s.len() < n
+    })
+}
+/// how many stacks are kept, and their bytes (for the tests and `debug mem`)
+pub fn stacks_kept() -> (usize, usize) { STACKS.with(|s| { let s = s.borrow(); (s.len(), s.iter().map(|e| e.1.borrow().bytes()).sum()) }) }
+
+/// The letters' map looked up quickly: a letter, its size and its weight are three small numbers,
+/// mixed in a few multiplications. The standard hash (made to stand up to hostile keys) took
+/// longer than finding the letter did: a twelfth of a picture of Settings went on it, a page's
+/// words being measured letter by letter for every picture
+#[derive(Default, Clone, Copy)]
+pub struct GlyphHasher(u64);
+impl std::hash::Hasher for GlyphHasher {
+    fn finish(&self) -> u64 { let h = self.0; (h ^ (h >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ (h >> 32) }
+    fn write(&mut self, bytes: &[u8]) { for b in bytes { self.write_u64(*b as u64); } }
+    fn write_u8(&mut self, v: u8) { self.write_u64(v as u64); }
+    fn write_u32(&mut self, v: u32) { self.write_u64(v as u64); }
+    fn write_u64(&mut self, v: u64) { self.0 = (self.0.rotate_left(23) ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15); }
+    fn write_usize(&mut self, v: usize) { self.write_u64(v as u64); }
+}
+pub type GlyphHash = std::hash::BuildHasherDefault<GlyphHasher>;
+
+/// Pixels of a canvas that what's laid next overwrites whatever is there: from row `top` down,
+/// each row's pixels (from, to)
+pub struct Hidden { pub top: i32, pub rows: Vec<(i32, i32)> }
+impl Hidden {
+    pub fn rect(q: [i32; 4]) -> Hidden { Hidden { top: q[1], rows: vec![(q[0], q[2]); (q[3] - q[1]).max(0) as usize] } }
+    fn at(&self, py: i32) -> (i32, i32) { if py < self.top { (0, 0) } else { self.rows.get((py - self.top) as usize).copied().unwrap_or((0, 0)) } }
+}
+
+/// one pixel's four bytes written all along `dst` (as long as whole pixels go): the first, then
+/// what's written copied on, twice as much each time. Pixel by pixel a flat fill called the
+/// library's copy once for every pixel of a card
+pub(crate) fn fill4(dst: &mut [u8], px: [u8; 4]) {
+    let n = dst.len() & !3;
+    if n == 0 { return; }
+    dst[..4].copy_from_slice(&px);
+    let mut have = 4;
+    while have < n {
+        let take = have.min(n - have);
+        dst.copy_within(0..take, have);
+        have += take;
+    }
+}
+
 /// how far from a box's edge a point is (under 0: inside), its corners round (r) or cut straight
 /// across (chamfer: `r` is then how big the cut is)
 #[inline]
@@ -2044,6 +2428,8 @@ pub fn blob_canvas(w: u32, h: u32) { BLOB_CANVAS.with(|c| c.set(Some((w, h)))); 
 /// while it's held, boxes are drawn plain: no blobs, no glass (a miniature: a little screen with
 /// its bar and a window on a card, monitors to arrange. As blobs they came out a doodled mess)
 pub struct Plain(bool, bool);
+/// what's drawn now is drawn as Liquid glass draws it (cards of glass)
+pub fn glassy() -> bool { GLASSY.with(|b| b.get()) }
 impl Drop for Plain { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); } }
 pub fn plain() -> Plain { Plain(BUBBLY.with(|b| b.replace(false)), GLASSY.with(|b| b.replace(false))) }
 
@@ -3080,6 +3466,167 @@ pub fn blit_over(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: i32, y: i32, cl
             if n == 3 { some(first, part); } else { sc.spawn(move || some(first, part)); }
         });
     } else { some(y0, dst); }
+}
+
+#[cfg(test)]
+mod stacked_test {
+    use super::*;
+
+    /// the layers of a soft shadow laid together are the pixels of each laid in turn: over a
+    /// ground with every value in it, solid and see-through, round and square, odd sizes
+    #[test]
+    fn stacked_pills_are_the_pills_one_by_one() {
+        let ground = |w: u32, h: u32| { let mut p = Pixmap::new(w, h).unwrap(); for (i, d) in p.data_mut().chunks_exact_mut(4).enumerate() { let a = ((i * 7) % 256) as u32; d[3] = a as u8; d[0] = (((i * 13) % 256) as u32 * a / 255) as u8; d[1] = (((i * 29) % 256) as u32 * a / 255) as u8; d[2] = (((i * 3) % 256) as u32 * a / 255) as u8; } p };
+        for (n, (w, h, r, alpha)) in [(300.0f32, 180.0f32, 18.0f32, 0.035f32), (300.0, 180.0, 18.0, 1.0), (97.5, 64.25, 0.0, 0.4), (40.0, 30.0, 12.0, 0.2), (260.0, 22.0, 9.0, 0.6), (500.0, 400.0, 60.0, 0.011)].into_iter().enumerate() {
+            let col = Color::from_rgba(0.1, 0.0, 0.3, alpha).unwrap();
+            let layers: [[f32; 5]; 6] = std::array::from_fn(|i| { let o = 1.0 + i as f32 * 2.5; [40.3 - o, 30.0 - o + 6.0, w + 2.0 * o, h + 2.0 * o, if r > 0.0 { r + o } else { 0.0 }] });
+            let (mut a, mut b) = (ground(600, 520), ground(600, 520));
+            for l in &layers { Painter::pill_plain(&mut a.as_mut(), l[0], l[1], l[2], l[3], l[4], col); }
+            Painter::pills_stacked(&mut b.as_mut(), &layers, col, None);
+            assert!(a.data() == b.data(), "case {n}");
+            // (and exactly as given, the way a card's shadow is drawn)
+            let (mut a, mut b) = (ground(600, 520), ground(600, 520));
+            exact(|| { for l in &layers { Painter::pill_plain(&mut a.as_mut(), l[0], l[1], l[2], l[3], l[4], col); } });
+            exact(|| Painter::pills_stacked(&mut b.as_mut(), &layers, col, None));
+            assert!(a.data() == b.data(), "case {n}, exact");
+        }
+        // (half off the canvas)
+        let col = Color::from_rgba(0.0, 0.0, 0.0, 0.3).unwrap();
+        let layers = [[-50.0f32, -20.0, 300.0, 200.0, 20.0], [-55.0, -25.0, 310.0, 210.0, 25.0], [420.0, 380.0, 300.0, 300.0, 30.0]];
+        let (mut a, mut b) = (ground(600, 520), ground(600, 520));
+        for l in &layers { Painter::pill_plain(&mut a.as_mut(), l[0], l[1], l[2], l[3], l[4], col); }
+        Painter::pills_stacked(&mut b.as_mut(), &layers, col, None);
+        assert!(a.data() == b.data(), "off the canvas");
+    }
+
+    /// the same boxes laid a second and a third time come from their kept rows: the very pixels
+    /// of the first time, over another ground, in another colour, and with a part hidden
+    #[test]
+    fn kept_rows_give_the_same_pixels() {
+        STACKS.with(|s| s.borrow_mut().clear());
+        STACKS_SEEN.with(|s| *s.borrow_mut() = (Vec::new(), 0));
+        let ground = |k: usize| { let mut p = Pixmap::new(600, 520).unwrap(); for (i, d) in p.data_mut().chunks_exact_mut(4).enumerate() { let a = ((i * k) % 256) as u32; d[3] = a as u8; d[0] = (a * ((i * 3) % 256) as u32 / 255) as u8; d[1] = (a * ((i * 11) % 256) as u32 / 255) as u8; d[2] = (a / 2) as u8; } p };
+        for (n, (w, h, r)) in [(300.0f32, 180.0f32, 18.0f32), (97.5, 64.25, 0.0), (500.0, 400.0, 26.0)].into_iter().enumerate() {
+            let layers: [[f32; 5]; 6] = std::array::from_fn(|i| { let o = 1.0 + i as f32 * 2.5; [40.3 - o, 30.0 - o + 6.0, w + 2.0 * o, h + 2.0 * o, if r > 0.0 { r + o } else { 0.0 }] });
+            let hides = Hidden::rect([60, 50, (30.0 + w) as i32, (20.0 + h) as i32]);
+            for (turn, (k, alpha, hid)) in [(7usize, 0.035f32, false), (7, 0.035, false), (13, 0.6, false), (5, 0.3, true), (7, 0.035, false)].into_iter().enumerate() {
+                let col = Color::from_rgba(0.1, 0.0, 0.3, alpha).unwrap();
+                let (mut a, mut b) = (ground(k), ground(k));
+                if hid {
+                    // (laid one by one, then what's hidden put back as it was: nothing was laid there)
+                    let was = a.clone();
+                    exact(|| { for l in &layers { Painter::pill_plain(&mut a.as_mut(), l[0], l[1], l[2], l[3], l[4], col); } });
+                    for y in 50..(20.0 + h) as usize { let (i, j) = ((y * 600 + 60) * 4, (y * 600 + (30.0 + w) as usize) * 4); a.data_mut()[i..j].copy_from_slice(&was.data()[i..j]); }
+                } else {
+                    exact(|| { for l in &layers { Painter::pill_plain(&mut a.as_mut(), l[0], l[1], l[2], l[3], l[4], col); } });
+                }
+                exact(|| Painter::pills_stacked(&mut b.as_mut(), &layers, col, hid.then_some(&hides)));
+                assert!(a.data() == b.data(), "case {n}, turn {turn}");
+                // (the first time it's only noted, the second it's kept, and used from the third)
+                assert_eq!(stacks_kept().0, n + usize::from(turn >= 1), "case {n}, turn {turn}");
+            }
+        }
+        // (moved by whole pixels it's the same stack, kept once; by half a pixel it's another)
+        let at = |x: f32, y: f32| -> [[f32; 5]; 6] { std::array::from_fn(|i| { let o = 1.0 + i as f32 * 2.5; [x - o, y - o + 6.0, 300.0 + 2.0 * o, 180.0 + 2.0 * o, 18.0 + o] }) };
+        let col = Color::from_rgba(0.0, 0.0, 0.0, 0.2).unwrap();
+        for (turn, (x, y, kept)) in [(40.25f32, 30.5f32, 3usize), (40.25, 30.5, 4), (47.25, 33.5, 4), (140.25, 230.5, 4), (20.25, 16.5, 4), (40.75, 30.5, 4), (40.75, 30.5, 5), (41.75, 91.5, 5)].into_iter().enumerate() {
+            let layers = at(x, y);
+            let hides = Hidden::rect([x as i32 + 20, y as i32 + 20, x as i32 + 280, y as i32 + 160]);
+            let (mut a, mut b) = (ground(7 + turn), ground(7 + turn));
+            let was = a.clone();
+            exact(|| { for l in &layers { Painter::pill_plain(&mut a.as_mut(), l[0], l[1], l[2], l[3], l[4], col); } });
+            for yy in y as usize + 20..y as usize + 160 { let (i, j) = ((yy * 600 + x as usize + 20) * 4, (yy * 600 + x as usize + 280) * 4); a.data_mut()[i..j].copy_from_slice(&was.data()[i..j]); }
+            exact(|| Painter::pills_stacked(&mut b.as_mut(), &layers, col, Some(&hides)));
+            assert!(a.data() == b.data(), "moved, turn {turn}");
+            assert_eq!(stacks_kept().0, kept, "moved, turn {turn}");
+        }
+        // (half off the canvas's top or bottom it's the same stack still: a tall piece that scrolls)
+        for (turn, y) in [-29.5f32, -100.5, 400.5, 330.5, -160.5].into_iter().enumerate() {
+            let layers = at(40.25, y);
+            let (mut a, mut b) = (ground(7 + turn), ground(7 + turn));
+            exact(|| { for l in &layers { Painter::pill_plain(&mut a.as_mut(), l[0], l[1], l[2], l[3], l[4], col); } });
+            exact(|| Painter::pills_stacked(&mut b.as_mut(), &layers, col, None));
+            assert!(a.data() == b.data(), "off the canvas, turn {turn}");
+            assert_eq!(stacks_kept().0, 5, "off the canvas, turn {turn}");
+        }
+        // (off its side it's another: fewer of its pixels are there)
+        for turn in 0..3 {
+            let layers = at(-39.75, 30.5);
+            let (mut a, mut b) = (ground(7), ground(7));
+            exact(|| { for l in &layers { Painter::pill_plain(&mut a.as_mut(), l[0], l[1], l[2], l[3], l[4], col); } });
+            exact(|| Painter::pills_stacked(&mut b.as_mut(), &layers, col, None));
+            assert!(a.data() == b.data(), "off the side, turn {turn}");
+            assert_eq!(stacks_kept().0, 5 + usize::from(turn >= 1), "off the side, turn {turn}");
+        }
+        // (a straight side's rows are kept once: far fewer rows kept than the stack is tall)
+        STACKS.with(|s| for e in s.borrow().iter() { let e = e.1.borrow(); assert!(e.uniq.len() * 2 < e.rows.len().max(1) || e.rows.len() < 120, "{} rows kept of {}", e.uniq.len(), e.rows.len()); });
+        // (let go when they haven't been used for a while)
+        assert!(!stacks_rest_at(std::time::Instant::now()));
+        assert!(stacks_rest_at(std::time::Instant::now() + std::time::Duration::from_secs(11)));
+        assert_eq!(stacks_kept(), (0, 0));
+    }
+
+    /// what a solid card hides needn't be laid under it: a shadow's layers with their middle left
+    /// out where the card says it overwrites, then the card, are the same picture as all of it
+    #[test]
+    fn what_a_solid_card_hides_is_left_out() {
+        let ground = |w: u32, h: u32| { let mut p = Pixmap::new(w, h).unwrap(); for (i, d) in p.data_mut().chunks_exact_mut(4).enumerate() { let a = ((i * 7) % 256) as u32; d[3] = a as u8; d[0] = (((i * 13) % 256) as u32 * a / 255) as u8; d[1] = (((i * 29) % 256) as u32 * a / 255) as u8; d[2] = (((i * 3) % 256) as u32 * a / 255) as u8; } p };
+        let shade = Color::from_rgba(0.0, 0.0, 0.0, 0.035).unwrap();
+        let line = Color::from_rgba(1.0, 1.0, 1.0, 0.22).unwrap();
+        let mut hid = 0;
+        for (x, y, w, h, r, bw, fa) in [(40.0f32, 30.0f32, 420.0f32, 300.0f32, 26.0f32, 1.0f32, 1.0f32), (40.5, 30.25, 333.3, 250.0, 26.0, 2.0, 1.0), (40.0, 30.0, 420.0, 300.0, 26.0, 0.0, 1.0), (40.0, 30.0, 420.0, 300.0, 26.0, 1.0, 0.94), (40.0, 30.0, 60.0, 44.0, 26.0, 1.0, 1.0)] {
+            let fill = Color::from_rgba(0.08, 0.08, 0.09, fa).unwrap();
+            let layers: [[f32; 5]; 6] = std::array::from_fn(|i| { let o = 1.0 + i as f32 * 2.5; [x - o, y - o + 6.0, w + 2.0 * o, h + 2.0 * o, r + o] });
+            let (mut a, mut b) = (ground(520, 400), ground(520, 400));
+            exact(|| Painter::pills_stacked(&mut a.as_mut(), &layers, shade, None));
+            Painter::outlined(&mut a.as_mut(), x, y, w, h, r, fill, bw, line);
+            let hides = Painter::outlined_hides(&b.as_mut(), x, y, w, h, r, fill, bw, line);
+            if fa < 1.0 { assert!(hides.is_none(), "a see-through fill hides nothing"); }
+            hid += hides.is_some() as usize;
+            exact(|| Painter::pills_stacked(&mut b.as_mut(), &layers, shade, hides.as_ref()));
+            Painter::outlined(&mut b.as_mut(), x, y, w, h, r, fill, bw, line);
+            assert!(a.data() == b.data(), "{w}x{h} line {bw} fill {fa}");
+        }
+        assert!(hid >= 3, "{hid}");
+    }
+
+    /// the same under Liquid glass with no glass to make the card of (Islands over its forest):
+    /// the card is filled plainly with the light on its rim, and hides what a solid card hides
+    #[test]
+    fn a_solid_card_with_the_light_on_it_hides_too() {
+        let ground = |w: u32, h: u32| { let mut p = Pixmap::new(w, h).unwrap(); for (i, d) in p.data_mut().chunks_exact_mut(4).enumerate() { let a = ((i * 7) % 256) as u32; d[3] = a as u8; d[0] = (((i * 13) % 256) as u32 * a / 255) as u8; d[1] = (((i * 5) % 256) as u32 * a / 255) as u8; d[2] = (((i * 29) % 256) as u32 * a / 255) as u8; } p };
+        let shade = Color::from_rgba(0.0, 0.0, 0.0, 0.035).unwrap();
+        let line = Color::from_rgba(1.0, 1.0, 1.0, 0.22).unwrap();
+        assert!(!crate::finish::glass_live());
+        GLASSY.with(|b| b.set(true));
+        let mut hid = 0;
+        for (x, y, w, h, r, bw, fa) in [(40.0f32, 30.0f32, 420.0f32, 300.0f32, 26.0f32, 1.0f32, 1.0f32), (40.5, 30.25, 333.3, 250.0, 26.0, 2.0, 1.0), (40.0, 30.0, 420.0, 300.0, 26.0, 0.0, 1.0), (40.0, 30.0, 420.0, 300.0, 26.0, 1.0, 0.6), (40.0, 30.0, 420.0, 40.0, 14.0, 1.0, 1.0)] {
+            let fill = Color::from_rgba(0.08, 0.08, 0.09, fa).unwrap();
+            let layers: [[f32; 5]; 6] = std::array::from_fn(|i| { let o = 1.0 + i as f32 * 2.5; [x - o, y - o + 6.0, w + 2.0 * o, h + 2.0 * o, r + o] });
+            let (mut a, mut b) = (ground(520, 400), ground(520, 400));
+            exact(|| Painter::pills_stacked(&mut a.as_mut(), &layers, shade, None));
+            Painter::outlined(&mut a.as_mut(), x, y, w, h, r, fill, bw, line);
+            let hides = Painter::outlined_hides(&b.as_mut(), x, y, w, h, r, fill, bw, line);
+            if fa < 1.0 || h < 56.0 { assert!(hides.is_none(), "{w}x{h} fill {fa} hides nothing"); }
+            hid += hides.is_some() as usize;
+            exact(|| Painter::pills_stacked(&mut b.as_mut(), &layers, shade, hides.as_ref()));
+            Painter::outlined(&mut b.as_mut(), x, y, w, h, r, fill, bw, line);
+            let same = a.data() == b.data();
+            if !same { GLASSY.with(|b| b.set(false)); }
+            assert!(same, "{w}x{h} line {bw} fill {fa}");
+        }
+        GLASSY.with(|b| b.set(false));
+        assert!(hid >= 3, "{hid}");
+    }
+
+    #[test]
+    fn a_flat_fill_writes_every_whole_pixel() {
+        for n in [0usize, 3, 4, 5, 8, 12, 36, 37, 4000, 4003] {
+            let mut v = vec![9u8; n];
+            fill4(&mut v, [1, 2, 3, 4]);
+            for (i, b) in v.iter().enumerate() { assert_eq!(*b, if i < n & !3 { [1, 2, 3, 4][i % 4] } else { 9 }, "{n} at {i}"); }
+        }
+    }
 }
 
 #[cfg(test)]

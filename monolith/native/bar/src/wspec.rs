@@ -67,6 +67,8 @@ pub static KINDS: &[Kind] = &[
     Kind { id: "convert", name: "Convert", icon: "swap_horiz", size: (340, 280), lim: [250.0, 180.0, 900.0, 900.0], aspect: (0.6, 3.5), faces: &[f("default", "Card")] },
     // (a link saved from its page as sound or video, at the quality picked: wdownload.rs)
     Kind { id: "download", name: "Download", icon: "download", size: (340, 380), lim: [280.0, 250.0, 900.0, 900.0], aspect: (0.6, 3.0), faces: &[f("default", "Card")] },
+    // (a command of yours always running in a terminal: wterm.rs)
+    Kind { id: "terminal", name: "Terminal", icon: "terminal", size: (680, 450), lim: [180.0, 90.0, 2600.0, 1800.0], aspect: (0.3, 8.0), faces: &[f("default", "Card")] },
     Kind { id: "fingerprint", name: "Fingerprint", icon: "fingerprint", size: (150, 150), lim: [70.0, 70.0, 500.0, 500.0], aspect: (1.0, 1.0), faces: &[
         f("default", "Normal"), fs("dot", "Dot", (1.0, 1.0), (170, 170)), fs("cyber", "Cyberpunk", (0.8, 1.3), (190, 220)), fs("manga", "Manga", (0.8, 1.3), (180, 200))] },
 ];
@@ -223,7 +225,7 @@ pub const COLOURS: &[(&str, &str)] = &[("", "Theme"), ("text", "Text"), ("accent
 pub fn carded(t: &str, id: &str) -> bool {
     matches!((t, id), ("battery", "default") | ("media", "full" | "lyrics" | "controls" | "card" | "cassette") | ("notes", "default") | ("github", "default")
         | ("weather", "compact" | "full" | "round") | ("notifications", "list") | ("cpu" | "ram" | "temp" | "disk", "default")
-        | ("calendar", "month") | ("convert", "default") | ("download", "default") | ("usage", "rings" | "bars" | "segments") | ("clock", "analog" | "words" | "orbit" | "binary" | "day" | "segments" | "tuner") | ("user", "default" | "segments") | ("wellbeing", "card" | "week" | "apps") | ("apps" | "custom", _))
+        | ("calendar", "month") | ("convert", "default") | ("download", "default") | ("terminal", "default") | ("usage", "rings" | "bars" | "segments") | ("clock", "analog" | "words" | "orbit" | "binary" | "day" | "segments" | "tuner") | ("user", "default" | "segments") | ("wellbeing", "card" | "week" | "apps") | ("apps" | "custom", _))
 }
 fn background() -> Vec<Opt> {
     vec![dd("background", "Background", "blur", &[("blur", "Blur"), ("normal", "Opacity"), ("clear", "Clear")]),
@@ -431,6 +433,7 @@ fn options_raw(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     // (what it makes, first: also picked on the widget itself)
     if t == "convert" { v.insert(0, ddv("format", "Makes", crate::wconvert::DEFAULT, crate::wconvert::choices())); }
     if t == "download" { v.insert(0, ddv("format", "Makes", crate::wdownload::DEFAULT, crate::wdownload::choices())); }
+    if t == crate::wterm::KIND { v.splice(0..0, crate::wterm::options(opts)); }
     if t == "github" { v.push(o("store:widgets.github.user", "GitHub username", Ctl::Text(String::new()))); }
     // (the Apps widget: its apps first, the reason it's there; the rest after the usual ones)
     if t == "apps" { v.splice(0..0, [head("Apps"), o("apps", "Apps (a click starts one)", Ctl::Apps), head("Widget")]); v.extend(apps(id, opts)); }
@@ -583,7 +586,7 @@ pub const CATEGORIES: &[(&str, &str, &[&str])] = &[
     ("all", "All", &[]),
     ("time", "Time", &["clock", "date", "calendar"]),
     ("media", "Media", &["media", "visualizer", "image", "convert", "download"]),
-    ("system", "System", &["usage", "cpu", "ram", "temp", "disk", "battery"]),
+    ("system", "System", &["terminal", "usage", "cpu", "ram", "temp", "disk", "battery"]),
     ("info", "Info", &["weather", "notifications", "github"]),
     ("own", "Your own", &["custom"]),
     ("you", "Personal", &["user", "greeting", "notes", "text", "wellbeing", "apps", "fingerprint"]),

@@ -1219,10 +1219,19 @@ fn bar_write(canvas: &mut [u8], cw: i32, ch: i32, b: &Bar) -> bool {
     let row: Vec<u8> = (x0..x1).flat_map(|px| part(crate::draw::box_sdf(px as f32 + 0.5, my, mx, my, hx, hy, r, false, sn))).collect();
     // (the columns clear of both ends' corners)
     let (ml, mr) = ((((mx - (hx - cz)).ceil() as i32).clamp(x0, x1)), (((mx + (hx - cz)).floor() as i32).clamp(x0, x1)));
-    for py in y0..y1 {
+    // (the rows clear of both ends, one stretch of them, come first: a bar is nearly all such rows)
+    let straight = |py: i32| ((py as f32 + 0.5) - my).abs() <= hy - cz;
+    let (mut na, mut nz) = (y0, y1);
+    while na < y1 && !straight(na) { na += 1; }
+    while nz > na && !straight(nz - 1) { nz -= 1; }
+    let n = row.len();
+    for py in na..nz {
+        let at = py as usize * stride + x0 as usize * 4;
+        canvas[at..at + n].copy_from_slice(&row);
+    }
+    for py in (y0..na).chain(nz..y1) {
         let yc = py as f32 + 0.5;
         let line = &mut canvas[py as usize * stride + x0 as usize * 4..py as usize * stride + x1 as usize * 4];
-        if (yc - my).abs() <= hy - cz { line.copy_from_slice(&row); continue; }
         // a row through the corners: its ends pixel by pixel, between them one colour
         let (a, z) = if ml < mr { (ml, mr) } else { (x1, x1) };
         for px in (x0..a).chain(z..x1) {
@@ -2155,7 +2164,7 @@ mod vis_tests {
         let p = Painter::new();
         // (the usual gap, and none: bars that share a pixel column)
         for o in [serde_json::json!({}), serde_json::json!({ "barSpacing": "0", "barWidth": "7", "anchor": "middle" }), serde_json::json!({ "anchor": "top", "dynamicOpacity": false, "roundness": "0" })] {
-            let (w, h) = (403u32, 151u32);
+          for (w, h) in [(403u32, 151u32), (1207, 420)] {
             let mut keep = VisKeep::default();
             // (two buffers handed back in turn, as a compositor does)
             let mut bufs = [vec![0u8; (w * h * 4) as usize], vec![0u8; (w * h * 4) as usize]];
@@ -2174,6 +2183,7 @@ mod vis_tests {
                 }
                 assert!(shown == whole, "frame {k} of {o}: the screen is {} pixels behind", shown.chunks(4).zip(whole.chunks(4)).filter(|(a, b)| a != b).count());
             }
+          }
         }
     }
 

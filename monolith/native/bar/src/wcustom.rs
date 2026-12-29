@@ -284,7 +284,10 @@ pub fn options(o_: &Value) -> Vec<Opt> {
     match opt_str(o_, "press", "") {
         "app" => v.push(o("app", "App", Ctl::App)),
         "link" => v.push(o("link", "Link", Ctl::Text(String::new()))),
-        "cmd" => v.push(o("cmd", "Command", Ctl::Text(String::new()))),
+        "cmd" => {
+            v.push(o("cmd", "Command", Ctl::Text(String::new())));
+            v.push(dd("cmdIn", "Where it runs", "", &[("", "By itself: a terminal if it needs one"), ("terminal", "In a terminal"), ("alone", "Without a window")]));
+        }
         _ => {}
     }
     v.push(head("Changes by itself"));
@@ -876,7 +879,8 @@ pub fn layers(p: &mut Painter, keep: &mut Option<Layers>, w: u32, h: u32, s: f32
 // ── a press ──
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Press { Play, Prev, Next, Mute, Lock, Page(String), App(String), Link(String), Cmd(String) }
+pub enum Press { Play, Prev, Next, Mute, Lock, Page(String), App(String), Link(String), /// and where it runs (runcmd::run)
+    Cmd(String, String) }
 pub fn press(opts: &Value, face: &str, code: u8) -> Option<Press> {
     let l = pieces(opts, face);
     let o = l.get(code.checked_sub(BASE)? as usize)?;
@@ -884,7 +888,7 @@ pub fn press(opts: &Value, face: &str, code: u8) -> Option<Press> {
     Some(match opt_str(o, "press", "") {
         "" => return None,
         "play" => Press::Play, "prev" => Press::Prev, "next" => Press::Next, "mute" => Press::Mute, "lock" => Press::Lock,
-        "app" => Press::App(own("app")?), "link" => Press::Link(link(&own("link")?)?), "cmd" => Press::Cmd(own("cmd")?),
+        "app" => Press::App(own("app")?), "link" => Press::Link(link(&own("link")?)?), "cmd" => Press::Cmd(own("cmd")?, opt_str(o, "cmdIn", "").into()),
         p if PRESSES.iter().any(|x| x.0 == p) => Press::Page(p.into()),
         _ => return None,
     })

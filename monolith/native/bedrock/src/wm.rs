@@ -1698,6 +1698,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         };
         if sig != self.wm.screens_sig {
             self.wm.screens_sig = sig;
+            // (a screen's scale changed, or a screen came or went: X11 apps follow)
+            #[cfg(feature = "xwayland")]
+            self.x11_scale_apply();
             self.desk_resnap();
             self.relayout();
         }
@@ -2133,7 +2136,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     #[cfg(feature = "xwayland")]
     pub fn x11_pointer(&mut self) {
         let Some(xwm) = self.xwm.as_mut() else { return };
-        let image = crate::cursor::Cursor::load().get_image(1, Duration::ZERO);
+        // (as big on a screen as the other pointers, in Xwayland's own count)
+        let image = crate::cursor::Cursor::load().get_image((self.x11_scale.round() as u32).clamp(1, 4), Duration::ZERO);
         let size = Size::from((image.width as u16, image.height as u16));
         if let Err(e) = xwm.set_cursor(&image.pixels_rgba, size, Point::from((image.xhot as u16, image.yhot as u16))) {
             tracing::warn!("X11's pointer not set: {e}");
@@ -2262,6 +2266,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
         let systemd = BackendData::OWN_SESSION && std::path::Path::new("/run/systemd/system").exists();
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // (a guest in a window, see main: the bus is the desktop's around it, and keeps its names)
+        if std::env::var_os("BEDROCK_GUEST").is_some() {
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            return done;
+        }
         let flag = done.clone();
         // (on a thread: the compositor never waits on the bus or systemd)
         std::thread::spawn(move || {
@@ -2867,6 +2876,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 if let Err(e) = self.screens_reread(screens) {
                     trouble.push(e);
                 }
+                // (Settings → Display → Real size for games and X11 apps, switched)
+                #[cfg(feature = "xwayland")]
+                self.x11_scale_apply();
                 if crate::cursor::in_use() != pointer {
                     self.pointer_changed();
                 }

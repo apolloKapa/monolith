@@ -739,6 +739,8 @@ impl Edit {
         let Some(it) = self.items.get_mut(i) else { return };
         if !it["opts"].is_object() { it["opts"] = json!({}); }
         // ("": the setting taken out, the widget's own again)
+        // (a Terminal's command typed here: it may run)
+        if it["type"] == crate::wterm::KIND && key == "command" { crate::wterm::allow(v.as_str().unwrap_or("")); }
         if v.as_str() == Some("") { if let Some(m) = it["opts"].as_object_mut() { m.remove(key); } } else { it["opts"][key] = v; }
         self.touch(i);
     }

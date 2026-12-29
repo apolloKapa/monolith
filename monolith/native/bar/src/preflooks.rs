@@ -536,6 +536,9 @@ fn cards_put(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: 
     if let Some(at) = st.card_rows.iter().position(|r| *r as usize == mine) { st.card_rows.swap(at, 2); }
     let paper = p.colors.m("surface", (19, 19, 19), 1.0);
     let ink = p.colors.text;
+    // (Liquid glass: the front card is glass, so the tab that runs into it is glass too. Filled
+    // with the card's own colour it was a solid block standing on a see-through card (#118))
+    let glass = words.is_none() && crate::draw::glassy() && crate::finish::glass_live();
     // the tabs, those at the back first
     under(p, |p| {
         let c = &p.colors;
@@ -563,8 +566,23 @@ fn cards_put(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: 
                 let fill = lerp(lerp(shade, text, 0.07 * hk), paper, ck);
                 let r = crate::draw::corner_now(14.0, tw1, 60.0);
                 // (the line along a tab's top that parts it from the row behind)
-                lid(pm, x, y - up, tw1, SHEET - y + up + 4.0, r, lerp(lerp(fill, text, 0.2), if day { lerp(fill, text, EDGE_INK) } else { fill }, ck), s);
-                lid(pm, x, y - up + 1.0, tw1, SHEET - y + up + 3.0, r, fill, s);
+                if is && glass {
+                    // (a card of glass reaching well under the front card's top, which is laid
+                    // over its foot: what shows is a tab, round at its top, ending on the card)
+                    boxed(pm, x, y - up, tw1, SHEET - y + up + 40.0, 14.0, paper, 0.0, paper, s);
+                } else {
+                    // (a tab is two filled shapes, the same ones at every picture of a page that's
+                    // scrolled: kept, and used again where what's under them is the very same)
+                    let edge = lerp(lerp(fill, text, 0.2), if day { lerp(fill, text, EDGE_INK) } else { fill }, ck);
+                    let (ty, th) = (y - up, SHEET - y + up + 4.0);
+                    let bits = |c: Color| [c.red().to_bits(), c.green().to_bits(), c.blue().to_bits(), c.alpha().to_bits()];
+                    let key = ("cards tab", [x.to_bits(), ty.to_bits(), tw1.to_bits(), th.to_bits(), r.to_bits(), s.to_bits()], bits(edge), bits(fill));
+                    let area = ((x * s).floor() as i32 - 1, (ty * s).floor() as i32 - 1, ((x + tw1) * s).ceil() as i32 + 1, ((ty + th) * s).ceil() as i32 + 1);
+                    crate::kept::over(pm, key, area, |pm| {
+                        lid(pm, x, y - up, tw1, SHEET - y + up + 4.0, r, edge, s);
+                        lid(pm, x, y - up + 1.0, tw1, SHEET - y + up + 3.0, r, fill, s);
+                    });
+                }
                 let col = lerp(lerp(sub, text, 0.6 + 0.4 * hk), ink, ck);
                 let (px, wt) = (13.0, if is { 3 } else { 0 });
                 let room = (tw1 - 14.0 - 24.0) * s;
@@ -586,6 +604,7 @@ fn cards_put(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: 
     let row = &rows[mine];
     let tw = (wl - 2.0 * EDGE) / row.len().max(1) as f32;
     let k = ci - row.start;
+    if glass { return; }
     if st.card_rows[2] as usize == mine { let i = if light(&p.colors) { 1.0 } else { 0.0 }; Painter::pill_plain(pm, (EDGE + k as f32 * tw + i) * s, (SHEET - 1.0) * s, (tw - 2.0 * i - if k + 1 < row.len() { 6.0 } else { 0.0 }) * s, 22.0 * s, 0.0, paper); }
 }
 
