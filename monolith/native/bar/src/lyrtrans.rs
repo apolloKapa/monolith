@@ -35,7 +35,7 @@ pub fn local(v: &Value) -> bool { v["capture"]["translator"].as_str() == Some("o
 /// THE ONE PLACE THE WORDS ARE SENT FROM. Every request for a translation goes through here, so
 /// a rule about going online is one line at its top (`local(v)`: nothing leaves this PC).
 fn ask(texts: &[String], to: &str, v: &Value) -> Option<(Vec<String>, String)> {
-    crate::translate::translate(texts, to, v).ok()
+    crate::translate::translate_lyrics(texts, to, v).ok()
 }
 
 /// the files a translation may be in: beside the lyrics, with the language before the .lrc
@@ -111,7 +111,7 @@ pub fn get(l: &Lyrics, to: &str) -> Vec<Option<String>> {
     if texts.is_empty() { return none; }
     let v: Value = (*crate::settings::current()).clone();
     // (kept from last time: by the words themselves, the language and who translated)
-    let by = if local(&v) { format!("ollama {}", v["capture"]["translateModel"].as_str().unwrap_or("")) } else { "google".into() };
+    let by = if local(&v) { format!("ollama poetic1 {}", v["capture"]["translateModel"].as_str().unwrap_or("")) } else { "google".into() };
     let name = format!("{:x}.json", md5::compute(format!("{to}\u{1}{by}\u{1}{}", texts.join("\n"))));
     let kept = folder().map(|d| d.join(&name));
     if let Some(k) = kept.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
