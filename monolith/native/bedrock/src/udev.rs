@@ -858,6 +858,8 @@ pub fn run_udev() {
             crate::redraw::trace_loop(own.elapsed());
             // (memory kept small: mem.rs)
             crate::mem::tick(busy);
+            // (what captures were drawn on, let go once no one captures)
+            crate::screencopy::sheets_rest();
         }
     }
 }

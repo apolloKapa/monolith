@@ -622,6 +622,8 @@ pub fn run_winit() {
             }
             display_handle.flush_clients().unwrap();
             crate::mem::tick(busy);
+            // (what captures were drawn on, let go once no one captures)
+            crate::screencopy::sheets_rest();
         }
         // (BEDROCK_REDRAW_LOG: passes per 5 s in the log, to measure resting)
         if std::env::var_os("BEDROCK_REDRAW_LOG").is_some() && pass_log.elapsed() >= Duration::from_secs(5) {

@@ -241,7 +241,7 @@ fn toml_part(text: &str, part: &str) -> Map<String, Value> {
 
 /// how Bedrock's windows look: its own, config.toml's [look] over it, look.toml's over that
 fn bedrock() -> Value {
-    let mut b = json!({ "gap_in": 6, "gap_out": 10, "border": 2, "border_active": "#89b4fa", "border_inactive": "#45475a", "corner_radius": "monolith", "cursor_theme": "", "cursor_size": 0 });
+    let mut b = json!({ "gap_in": 6, "gap_out": 10, "border": 2, "border_active": "#89b4fa", "border_inactive": "#45475a", "corner_radius": "monolith", "cursor_theme": "", "cursor_size": 0, "x11_real": 0 });
     let f = look_file();
     let texts = [(std::fs::read_to_string(f.with_file_name("config.toml")).unwrap_or_default(), "look"), (std::fs::read_to_string(&f).unwrap_or_default(), "")];
     for (t, part) in texts { for (k, v) in toml_part(&t, part) { if b.get(&k).is_some() { b[k] = v; } } }
@@ -303,6 +303,10 @@ pub fn bedrock_cursor_env() -> Vec<(&'static str, String)> {
     let of = |s: &str| bedrock_spec(s).and_then(|v| v.as_str().map(|t| t.trim_matches('"').to_string())).filter(|t| !t.is_empty());
     [("XCURSOR_THEME", of("cursor|xcursor-theme")), ("XCURSOR_SIZE", of("cursor|xcursor-size"))].into_iter().filter_map(|(k, v)| Some((k, v?))).collect()
 }
+
+/// Display → Real resolution for games, on Bedrock (xscale.rs there)
+pub fn bedrock_x11_real() -> bool { bedrock()["x11_real"].as_i64().is_some_and(|n| n != 0) }
+pub fn bedrock_x11_real_set(on: bool) -> bool { bedrock_set(&Map::from_iter([("x11_real".to_string(), json!(i64::from(on)))])) }
 
 /// Input → Hide the pointer when it's still, on Bedrock (ms; 0: never)
 pub fn bedrock_pointer_hide(ms: i64) -> bool { bedrock_set(&Map::from_iter([("cursor_hide_ms".to_string(), json!(ms))])) }

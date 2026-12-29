@@ -380,12 +380,12 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "SettingsWin", key: "", def: Lit::Null, icon: "ads_click", title: "Your desktop is the menu", desc: "A label on your bar, dock, widgets and windows, right where they are. Press one and Settings opens there. For a key of your own: monolith point, or Keyboard shortcuts", ctl: Ctl::Button { label: "Show", act: "point" }, show: Show::Always },
     Row { page: "SettingsWin", key: "", def: Lit::Null, icon: "terminal", title: "The whole shell like this", desc: "The Terminal style: the bar, the menus and everything else drawn as a terminal draws too", ctl: Ctl::Button { label: "Use it", act: "style:terminal" }, show: Show::When(term_only) },
     Row { page: "SettingsWin", key: "", def: Lit::Null, icon: "notes", title: "The whole shell on paper", desc: "The Paper style: the bar, the menus and everything else on paper too", ctl: Ctl::Button { label: "Use it", act: "style:paper" }, show: Show::When(cards_only) },
-    Row { page: "SettingsWin", key: "menus.islandBack", def: Lit::S("forest"), icon: "layers", title: "Behind the pieces", desc: "A forest, a desert at night, or nothing: only the pieces, over your desktop", ctl: Ctl::Choice(&[(Lit::S("forest"), "Forest"), (Lit::S("desert"), "Desert"), (Lit::S("none"), "Nothing")]), show: Show::When(islands) },
+    Row { page: "SettingsWin", key: "menus.islandBack", def: Lit::S("forest"), icon: "layers", title: "Behind the pieces", desc: "A forest, a desert at night, your style's plain background, or nothing: only the pieces, over your desktop", ctl: Ctl::Choice(&[(Lit::S("forest"), "Forest"), (Lit::S("desert"), "Desert"), (Lit::S("plain"), "Plain"), (Lit::S("none"), "Nothing")]), show: Show::When(islands) },
     Row { page: "SettingsWin", key: "menus.lookBack", def: Lit::S("own"), icon: "layers", title: "Behind it", desc: "What this layout has of its own, a forest, or a desert at night", ctl: Ctl::Choice(&[(Lit::S("own"), "Its own"), (Lit::S("forest"), "Forest"), (Lit::S("desert"), "Desert")]), show: Show::When(others) },
     Row { page: "SettingsWin", key: "menus.desertSky", def: Lit::S("still"), icon: "star", title: "Desert sky", desc: "Stars that shine and dim, and now and then one that falls", ctl: Ctl::Choice(&[(Lit::S("still"), "Nothing moves"), (Lit::S("stars"), "Moving stars")]), show: Show::When(deserted) },
     Row { page: "SettingsWin", key: "menus.forestSky", def: Lit::S("still"), icon: "rainy", title: "Forest sky", desc: "Stars that shine and dim and now and then fall, or rain", ctl: Ctl::Choice(&[(Lit::S("still"), "Nothing moves"), (Lit::S("stars"), "Moving stars"), (Lit::S("rain"), "Rain")]), show: Show::When(wooded) },
     Row { page: "SettingsWin", key: "menus.islandSolid", def: Lit::N(0.94), icon: "opacity", title: "How solid the pieces are", desc: "Lower shows more of what's behind them. At 0 only what's on them is left", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 2.0, scale: 0.01, unit: "%", zero: "Invisible" }, show: Show::When(islands) },
-    Row { page: "SettingsWin", key: "menus.islandBlur", def: Lit::B(false), icon: "blur_on", title: "Blur behind the pieces", desc: "What's behind them is soft. It shows as soon as the pieces aren't fully solid", ctl: Ctl::Toggle, show: Show::When(islands) },
+    Row { page: "SettingsWin", key: "menus.islandBlur", def: Lit::B(false), icon: "blur_on", title: "Blur behind the pieces", desc: "What's behind them is soft. It shows as soon as the pieces aren't fully solid", ctl: Ctl::Toggle, show: Show::When(islands_over) },
     Row { page: "SettingsWin", key: "menus.lookSolid", def: Lit::N(0.8), icon: "opacity", title: "How solid it is", desc: "Lower shows more of what's behind it", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 2.0, scale: 0.01, unit: "%", zero: "Invisible" }, show: Show::When(others_scene) },
     Row { page: "SettingsWin", key: "menus.lookBlur", def: Lit::B(false), icon: "blur_on", title: "Blur the background", desc: "What's behind it is soft. It shows as soon as it isn't fully solid", ctl: Ctl::Toggle, show: Show::When(others_scene) },
     Row { page: "Menus", key: "menus.hangLook", def: Lit::S("same"), icon: "layers", title: "Hanging from the bar", desc: "", ctl: Ctl::Choice(&[(Lit::S("same"), "Same colour as the bar"), (Lit::S("under"), "Darker, behind the bar")]), show: Show::When(bar_hangs) },
@@ -1330,6 +1330,10 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         }
     }
     out.push(card("disp:card:end"));
+    // (Bedrock, for all its screens: what a game is told a scaled screen's size is)
+    if crate::umbriel::bedrock() {
+        out.push(intern_row(Row { page: "Display", key: "bedrock:x11real", def: Lit::B(false), icon: "sports_esports", title: "Real resolution for games", desc: "On a scaled screen, games and other X11 apps see the screen's real resolution and stay sharp, not the smaller scaled one stretched. A few old X11 apps get small. For apps opened after the change", ctl: Ctl::Toggle, show: Show::Always }));
+    }
     out
 }
 
@@ -1867,6 +1871,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(n) = r.key.strip_prefix("swayhdr:") { return (defapps().get(&format!("hdr:{n}")).is_some_and(|x| x.0 == "1")).into(); }
     if r.key == "login:nopass" { return Value::Bool(login_nopass()); }
     if let Some(n) = r.key.strip_prefix("mainscreen:") { return Value::Bool(main_screen().as_deref() == Some(n)); }
+    if r.key == "bedrock:x11real" { return Value::Bool(crate::winlook::bedrock_x11_real()); }
     if let Some(n) = r.key.strip_prefix("hyprhdr:") { return (defapps().get(&format!("hdr:{n}")).is_some_and(|x| x.0 == "1")).into(); }
     if let Some(n) = r.key.strip_prefix("bright:") { return num(defapps().get(&format!("bright:{n}")).and_then(|x| x.0.parse::<f64>().ok()).unwrap_or(50.0)); }
     if let Some(n) = r.key.strip_prefix("hyprsdr:") { return num(defapps().get(&format!("sdr:{n}")).and_then(|x| x.0.parse::<f64>().ok()).unwrap_or(1.0)); }
@@ -2528,6 +2533,8 @@ fn lock_has_seconds(v: &Value) -> bool { crate::lockdesign::design_has(v, "secon
 fn term_only(v: &Value) -> bool { crate::prefrail::look(v) == "terminal" && v["theme"]["style"].as_str() != Some("terminal") }
 fn cards_only(v: &Value) -> bool { crate::prefrail::look(v) == "cards" && v["theme"]["style"].as_str() != Some("paper") }
 fn islands(v: &Value) -> bool { crate::prefrail::look(v) == "islands" }
+/// … with something behind the pieces that a blur would show: not the style's plain background
+fn islands_over(v: &Value) -> bool { islands(v) && !crate::prefisl::mine(v).plain }
 fn others(v: &Value) -> bool { !islands(v) }
 fn others_scene(v: &Value) -> bool { !islands(v) && crate::prefisl::mine(v).scene }
 fn wooded(v: &Value) -> bool { let m = crate::prefisl::mine(v); m.scene && !m.sand }
@@ -4000,7 +4007,8 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
     let sky = if scenic { crate::preflooks::under(p, |p| crate::prefisl::sky(p, w as usize, h as usize)) } else { None };
     let more = if own { crate::preflooks::of(st) } else { None };
     let (term, lean) = (more == Some(crate::preflooks::Look::Term), more == Some(crate::preflooks::Look::Cross));
-    let scan = own && !isl && !crate::preflooks::solid(st) && (crate::draw::look().chamfer || crate::aqua::keeps()) && crate::draw::animations_on();
+    // (Islands over the style's plain background: what moves on that moves there too)
+    let scan = own && (!isl || mine.plain) && !crate::preflooks::solid(st) && (crate::draw::look().chamfer || crate::aqua::keeps()) && crate::draw::animations_on();
     // (Christmas: the snow falls through the window too: its background drawn again as it does.
     // Kept, the flakes on it hung still while those on the cards fell)
     let bg_key = if crate::finish::knit_on() { format!("{bg_key} knit") } else { bg_key };
@@ -4306,7 +4314,11 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
     let mut before: Option<crate::draw::Buf> = (st.rising || page_op < 0.999).then(|| crate::draw::Buf::of(pm.as_ref().data()));
     let mut rising = page_op < 0.999;
     if st.pending_scroll || (st.glide.to - st.scroll).abs() > 0.01 { st.glide.go(st.scroll, false); }
-    let page_now = st.glide.now();
+    // (while it glides the page is a whole number of pixels from where it's going: every piece,
+    // card and word then falls on the pixels as it will at rest, and what was worked out for one
+    // picture (shadows, corners, letters) serves the next. In between pixels all of it was
+    // worked out anew for each picture of a scroll)
+    let page_now = { let (now, to) = (st.glide.now(), st.glide.to); if now == to { to } else { to - ((to - now) * s).round() / s } };
     if st.glide.moving() { st.motion.moving = true; }
     let rows = st.rows.clone();
     let lead = if let Some(g) = geo { g.lead } else if !rail { 0.0 } else if isl { crate::prefisl::LEAD } else { 0.0 };

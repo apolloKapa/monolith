@@ -967,7 +967,8 @@ case "$1" in
         clipboard_history
         [ "$2" = "--login" ] && (reclaim_notifications "$t0") >/dev/null 2>&1 &
         [ "$2" = "--login" ] && (reclaim_shell) >/dev/null 2>&1 &
-        [ "$2" = "--login" ] && (sleep 2; python3 "$here/shell/scripts/startup.py" run) &
+        # (not in a Bedrock that is a guest in a window of your desktop: your apps are running)
+        [ "$2" = "--login" ] && [ -z "${BEDROCK_GUEST:-}" ] && (sleep 2; python3 "$here/shell/scripts/startup.py" run) &
         # (Bedrock drawing on the processor: no graphics driver that draws, or its safe mode after
         # the driver failed at the login. Said on screen, with what went wrong: slow with no reason
         # given reads as "Monolith is slow")

@@ -36,22 +36,25 @@ pub fn on(st: &Prefs) -> bool { st.guest.is_none() && crate::prefrail::look(&st.
 /// the page in a window this wide: its left and width
 pub fn column(wl: f32) -> (f32, f32) { (SIDE, wl - 2.0 * SIDE) }
 
-/// how you want it: a drawing behind the pieces (`scene`) or nothing (`loose`, Islands alone), how
+/// how you want it: a drawing behind the pieces (`scene`), the style's own menu background (`plain`)
+/// or nothing (`loose`), the last two Islands alone, how
 /// solid they are, what's behind them blurred. The other layouts keep what's theirs unless you pick
 /// a drawing, and have a solidity of their own: with Islands' at 0 their cards would be gone
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Mine { pub scene: bool, pub loose: bool, pub sand: bool, pub solid: f32, pub blur: bool, pub sky: crate::sky::Mode }
+pub struct Mine { pub scene: bool, pub loose: bool, pub plain: bool, pub sand: bool, pub solid: f32, pub blur: bool, pub sky: crate::sky::Mode }
 
 pub fn mine(v: &serde_json::Value) -> Mine {
     let m = &v["menus"];
     let isl = crate::prefrail::look(v) == "islands";
     let (back, solid, blur) = if isl { ("islandBack", "islandSolid", "islandBlur") } else { ("lookBack", "lookSolid", "lookBlur") };
     let (sand, none) = (m[back].as_str() == Some("desert"), m[back].as_str() == Some("none"));
-    let scene = if isl { !none } else { sand || m[back].as_str() == Some("forest") };
-    Mine { scene, loose: isl && none, sand, solid: m[solid].as_f64().unwrap_or(if isl { 0.94 } else { 0.8 }).clamp(0.0, 1.0) as f32, blur: m[blur].as_bool() == Some(true),
+    // (Islands' "plain": the pieces on the window as the style draws any menu, its colour, its material, its glass)
+    let plain = isl && m[back].as_str() == Some("plain");
+    let scene = if isl { !none && !plain } else { sand || m[back].as_str() == Some("forest") };
+    Mine { scene, loose: isl && none, plain, sand, solid: m[solid].as_f64().unwrap_or(if isl { 0.94 } else { 0.8 }).clamp(0.0, 1.0) as f32, blur: m[blur].as_bool() == Some(true),
         sky: if scene { crate::sky::mode(v, sand) } else { crate::sky::Mode::Still } }
 }
-const NONE: Mine = Mine { scene: false, loose: false, sand: false, solid: 0.94, blur: false, sky: crate::sky::Mode::Still };
+const NONE: Mine = Mine { scene: false, loose: false, plain: false, sand: false, solid: 0.94, blur: false, sky: crate::sky::Mode::Still };
 thread_local! { static ME: std::cell::Cell<Mine> = const { std::cell::Cell::new(NONE) }; }
 /// the window being drawn has these (`own`: not a page in another menu, which has none of it)
 pub fn take(v: &serde_json::Value, own: bool) -> Mine { let m = if own { mine(v) } else { NONE }; ME.with(|c| c.set(m)); m }
@@ -77,15 +80,19 @@ pub fn dim(sub: Color, text: Color) -> Color { lerp(sub, text, (0.9 - me().solid
 pub fn piece(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, k: f32, s: f32) {
     let r = crate::draw::corner_now(R, w, h);
     let me = me();
-    if me.blur && !me.loose { frosted(pm, x, y, w, h, R, k, s); }
+    if me.blur && me.scene { frosted(pm, x, y, w, h, R, k, s); }
     // (see-through: the shadow would show through it)
     let shade = Color::from_rgba(0.0, 0.0, 0.0, 0.035 * k * ((me.solid - 0.5) * 2.0).clamp(0.0, 1.0)).unwrap_or(Color::TRANSPARENT);
-    for i in 0..if shade.alpha() > 0.001 { 6 } else { 0 } {
-        let o = 1.0 + i as f32 * 2.5;
-        crate::draw::exact(|| Painter::pill_plain(pm, (x - o) * s, (y - o + 6.0) * s, (w + 2.0 * o) * s, (h + 2.0 * o) * s, if r > 0.0 { (r + o) * s } else { 0.0 }, shade));
-    }
     let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent);
-    crate::prefs::boxed(pm, x, y, w, h, R, alpha(fill(p), k), ow, alpha(oc, k * me.solid.sqrt()), s);
+    let (fill, line) = (alpha(fill(p), k), alpha(oc, k * me.solid.sqrt()));
+    if shade.alpha() > 0.001 {
+        // (six layers, each a little wider: laid together, a stretch they share only once)
+        let layers: [[f32; 5]; 6] = std::array::from_fn(|i| { let o = 1.0 + i as f32 * 2.5; [(x - o) * s, (y - o + 6.0) * s, (w + 2.0 * o) * s, (h + 2.0 * o) * s, if r > 0.0 { (r + o) * s } else { 0.0 }] });
+        // (not under the piece itself, where its own fill overwrites whatever is there)
+        let hides = Painter::outlined_hides(pm, x * s, y * s, w * s, h * s, R * s, fill, ow * s, line);
+        crate::draw::exact(|| Painter::pills_stacked(pm, &layers, shade, hides.as_ref()));
+    }
+    crate::prefs::boxed(pm, x, y, w, h, R, fill, ow, line, s);
 }
 
 /// the forest under a piece, blurred
@@ -126,6 +133,25 @@ pub fn soft_under(pm: &mut PixmapMut, shape: &tiny_skia::Pixmap) {
 }
 
 thread_local! { static SOFT: std::cell::RefCell<Option<(String, tiny_skia::Pixmap)>> = const { std::cell::RefCell::new(None) }; }
+thread_local! { static KEPT: std::cell::RefCell<Option<(String, tiny_skia::Pixmap)>> = const { std::cell::RefCell::new(None) }; }
+// (when the scene was last laid: its pictures are let go a while after)
+thread_local! { static USED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) }; }
+
+/// the scene's pictures (a window's size each, the soft one too) are let go once Settings hasn't
+/// drawn with them for two minutes: closed, they were kept for good. Not sooner: drawing the
+/// forest again is most of what Settings' first picture takes (60 of its 80 ms), and opened
+/// again a moment later it should be there at once, as the pages' own pictures are (kept_idle).
+/// Once a second, from the shell's rest; true: something went
+pub const SCENE_KEPT_S: u64 = 120;
+pub fn idle() -> bool { idle_at(std::time::Instant::now()) }
+fn idle_at(now: std::time::Instant) -> bool {
+    let Some(t) = USED.with(|u| u.get()) else { return false };
+    if now.saturating_duration_since(t) < std::time::Duration::from_secs(SCENE_KEPT_S) { return false; }
+    USED.with(|u| u.set(None));
+    let a = KEPT.with(|k| k.borrow_mut().take().is_some());
+    let b = SOFT.with(|k| k.borrow_mut().take().is_some());
+    a || b
+}
 
 // ── the forest ──
 
@@ -159,8 +185,7 @@ pub fn sky(p: &Painter, w: usize, h: usize) -> Option<(crate::sky::Mode, crate::
 
 /// what's behind the pieces, with the window's corners: drawn once for a size and its colours
 pub fn scene(p: &Painter, pm: &mut PixmapMut, at: (f32, f32, f32, f32), r: f32) {
-    use std::cell::RefCell;
-    thread_local! { static KEPT: RefCell<Option<(String, tiny_skia::Pixmap)>> = const { RefCell::new(None) }; }
+    USED.with(|u| u.set(Some(std::time::Instant::now())));
     let (w, h) = (pm.width(), pm.height());
     let c = &p.colors;
     let key = format!("{} {} {w} {h} {at:?} {r} {:?} {:?} {:?} {}", me().sand, fixed(), c.accent, c.text, c.m("surface", (19, 19, 19), 1.0), crate::draw::corner_now(r, at.2, at.3));
@@ -500,9 +525,27 @@ pub fn tuck(pm: &mut PixmapMut, kept: Under, shape: &[u8], boxes: &[[f32; 4]], h
     cut(CUT, true);
     if me().loose { cut(hl - 1.0, false); } else {
         let data = pm.data_mut();
-        let a = ((hl - 90.0).max(0.0) * s) as usize * w * 4;
-        for (o, k) in data[a..].chunks_exact_mut(4).zip(shape[a..].chunks_exact(4)) {
-            if k[3] < 255 { for v in o { *v = (*v as u16 * k[3] as u16 / 255) as u8; } }
+        let row = (((hl - 90.0).max(0.0) * s) as usize).min(h);
+        let a = row * w * 4;
+        // (a solid window: where it is, is in what's kept of it. One you see through, glass or
+        // Transparency, is nowhere whole there: cut by that, the page's last 90 px were gone
+        // with it, a piece ending in a straight line above an empty band (Plain behind the
+        // pieces under Liquid glass). Its shape is drawn for the cut then: the window's own
+        // corners; none when it comes out of the Frame, which is the whole picture)
+        let mid = (((hl - 45.0).max(0.0) * s) as usize).min(h.saturating_sub(1));
+        let solid = h == 0 || [w / 4, w / 2, w * 3 / 4].iter().all(|x| shape[(mid * w + x.min(&(w.saturating_sub(1)))) * 4 + 3] == 255);
+        if solid {
+            for (o, k) in data[a..].chunks_exact_mut(4).zip(shape[a..].chunks_exact(4)) {
+                if k[3] < 255 { for v in o { *v = (*v as u16 * k[3] as u16 / 255) as u8; } }
+            }
+        } else if !crate::joined::on() && row < h {
+            let Some(mut m) = tiny_skia::Pixmap::new(w as u32, (h - row) as u32) else { return };
+            Painter::pill_plain(&mut m.as_mut(), 0.0, -(row as f32), w as f32, hl * s, WINDOW_R * s, Color::WHITE);
+            for ((o, k), b) in data[a..].chunks_exact_mut(4).zip(m.data().chunks_exact(4)).zip(shape[a..].chunks_exact(4)) {
+                let k = k[3] as i32;
+                if k >= 255 { continue; }
+                for (o, b) in o.iter_mut().zip(b) { *o = (*b as i32 + (*o as i32 - *b as i32) * k / 255) as u8; }
+            }
         }
     }
 }
@@ -529,6 +572,9 @@ pub fn under_rows(data: &[u8], w: usize, h: usize, hl: f32, s: f32) -> Vec<(usiz
         (y1 > y0 && data.len() >= y1 * w * 4).then(|| (y0, crate::draw::Buf::of(&data[y0 * w * 4..y1 * w * 4])))
     }).collect()
 }
+
+/// the Settings window's corner (prefs::paint_once draws it so)
+pub const WINDOW_R: f32 = 22.0;
 
 /// where a scrolled piece is cut: a gap under the top one
 const CUT: f32 = PAGE_TOP + 6.0;
@@ -697,6 +743,39 @@ const PINES: [(f32, f32, u8, &[(u16, u16)]); 5] = [
 mod tests {
     use super::*;
 
+    /// the backdrop's pictures stay while Settings draws with them and go two minutes after
+    #[test]
+    fn the_scene_is_let_go_after_settings_closed() {
+        let t0 = std::time::Instant::now();
+        let pic = || tiny_skia::Pixmap::new(8, 8).map(|p| ("k".to_string(), p));
+        KEPT.with(|k| *k.borrow_mut() = pic());
+        SOFT.with(|k| *k.borrow_mut() = pic());
+        USED.with(|u| u.set(Some(t0)));
+        assert!(!idle_at(t0 + std::time::Duration::from_secs(SCENE_KEPT_S - 1)));
+        assert!(KEPT.with(|k| k.borrow().is_some()) && SOFT.with(|k| k.borrow().is_some()));
+        assert!(idle_at(t0 + std::time::Duration::from_secs(SCENE_KEPT_S + 1)));
+        assert!(KEPT.with(|k| k.borrow().is_none()) && SOFT.with(|k| k.borrow().is_none()));
+        // (nothing kept: nothing to do, and no memory given back for nothing each second)
+        assert!(!idle_at(t0 + std::time::Duration::from_secs(SCENE_KEPT_S * 4)));
+    }
+
+    /// Islands over the style's plain background is neither a drawing nor nothing: the window is
+    /// drawn as any menu, so it is neither `scene` (the forest's sky, its blur, no glass) nor
+    /// `loose` (no window at all). Another layout has no such choice
+    #[test]
+    fn plain_is_the_window_itself() {
+        let of = |look: &str, back: &str| mine(&serde_json::json!({ "menus": { "settingsLook": look, "islandBack": back, "lookBack": back } }));
+        let (f, n, p) = (of("islands", "forest"), of("islands", "none"), of("islands", "plain"));
+        assert!(f.scene && !f.loose && !f.plain);
+        assert!(n.loose && !n.scene && !n.plain);
+        assert!(p.plain && !p.scene && !p.loose && p.sky == crate::sky::Mode::Still);
+        let c = of("cards", "plain");
+        assert!(!c.plain && !c.scene && !c.loose);
+        // (and Settings offers it)
+        let row = crate::prefs::CUSTOM.iter().find(|r| r.key == "menus.islandBack").unwrap();
+        assert!(matches!(row.ctl, crate::prefs::Ctl::Choice(c) if c.iter().any(|(v, _)| matches!(v, crate::prefs::Lit::S("plain")))));
+    }
+
     /// the cut where a page goes under its head, from the rows `under_rows` takes: the very picture
     /// it is from the whole window
     #[test]
@@ -717,6 +796,33 @@ mod tests {
             assert!(rows.iter().map(|r| r.1.len()).sum::<usize>() < kept.len() / 2, "most of the window copied after all");
             assert!(draw(Under::Rows(&rows)) == whole, "loose {loose}");
         }
+        ME.with(|c| c.set(NONE));
+    }
+
+    /// a window you see through (glass; Plain behind the pieces): the page stays on it to its
+    /// very end, cut only at the window's corners. A solid one: as its alpha says, as ever
+    #[test]
+    fn the_page_stays_on_a_window_you_see_through() {
+        let (w, h, s) = (400usize, 300usize, 1.0f32);
+        let hl = h as f32;
+        ME.with(|c| c.set(Mine { loose: false, ..NONE }));
+        let page: Vec<u8> = vec![200; w * h * 4];
+        let at = |d: &[u8], x: usize, y: usize| d[(y * w + x) * 4 + 3];
+        // (glass: nothing of the window in its picture but a faint rim)
+        let mut glass = vec![0u8; w * h * 4];
+        { let mut pm = PixmapMut::from_bytes(&mut glass, w as u32, h as u32).unwrap(); Painter::pill_plain(&mut pm, 0.0, 0.0, w as f32, hl, WINDOW_R, Color::from_rgba8(255, 255, 255, 20)); }
+        let mut out = page.clone();
+        tuck(&mut PixmapMut::from_bytes(&mut out, w as u32, h as u32).unwrap(), Under::All(&glass), &glass, &[], hl, s);
+        for (x, y) in [(200, 299), (200, 220), (30, 290), (370, 290), (5, 260), (394, 260)] { assert_eq!(at(&out, x, y), 200, "the page at {x},{y}"); }
+        // (outside its corners: the window as kept, which is nothing there)
+        for (x, y) in [(0, 299), (399, 299), (2, 297), (397, 297)] { assert_eq!(at(&out, x, y), at(&glass, x, y), "the corner at {x},{y}"); }
+        // (a solid window: every pixel as before, the page times the window's alpha)
+        let mut solid = vec![0u8; w * h * 4];
+        { let mut pm = PixmapMut::from_bytes(&mut solid, w as u32, h as u32).unwrap(); Painter::pill_plain(&mut pm, 0.0, 0.0, w as f32, hl, WINDOW_R, Color::from_rgba8(30, 30, 30, 255)); }
+        let mut out = page.clone();
+        tuck(&mut PixmapMut::from_bytes(&mut out, w as u32, h as u32).unwrap(), Under::All(&solid), &solid, &[], hl, s);
+        let from = (hl - 90.0) as usize * w * 4;
+        for (i, (o, k)) in out[from..].chunks_exact(4).zip(solid[from..].chunks_exact(4)).enumerate() { assert_eq!(o[3], (200u16 * k[3] as u16 / 255) as u8, "pixel {i}"); }
         ME.with(|c| c.set(NONE));
     }
 

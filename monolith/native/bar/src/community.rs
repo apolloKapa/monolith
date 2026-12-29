@@ -309,16 +309,18 @@ fn export_is_visual_only() {
 #[test]
 fn a_widget_of_your_own_stays_home() {
     let own = json!({"id":"y","type":"custom","face":"empty","x":0.2,"y":0.2,"w":300,"h":200,"dh":1440,"opts":{"pieces":[{"t":"button","press":"cmd","cmd":"private"}]}});
+    // (nor a Terminal: its command runs by itself)
+    let term = json!({"id":"z","type":"terminal","face":"default","x":0.2,"y":0.2,"w":300,"h":200,"dh":1440,"opts":{"command":"private"}});
     let clock = json!({"id":"x","type":"clock","face":"digital","x":0.1,"y":0.1,"w":300,"h":100,"dh":1440,"opts":{}});
-    let entry = json!({"files":{},"look":{},"screens":[{"name":"DP-1","w":2560,"h":1440}],"data":{"theme":{"radius":12},"widgets":{"items":[own.clone(), clock.clone()]},"lock":{"items":[own.clone()]}}});
+    let entry = json!({"files":{},"look":{},"screens":[{"name":"DP-1","w":2560,"h":1440}],"data":{"theme":{"radius":12},"widgets":{"items":[own.clone(), term.clone(), clock.clone()]},"lock":{"items":[own.clone(), term.clone()]}}});
     let out = portable_settings(&entry).unwrap();
-    assert!(!out.to_string().contains("private") && !out.to_string().contains("custom"), "{out}");
+    assert!(!out.to_string().contains("private") && !out.to_string().contains("custom") && !out.to_string().contains("terminal"), "{out}");
     assert_eq!(out["widgets.items"].as_array().unwrap().len(), 1);
     // (one written by hand, coming in)
-    let rows = vec![own, clock];
+    let rows = vec![own, term, clock];
     let c = rules::catalogue();
     assert_eq!(kept(&c["widgets.items"]["items"], &rows, true).len(), 1);
-    assert!(kept(&c["lock.items"]["items"], &rows[..1], true).is_empty());
+    assert!(kept(&c["lock.items"]["items"], &rows[..2], true).is_empty());
 }
 
 // (its settings, a wallpaper, the words and pictures of its widgets)

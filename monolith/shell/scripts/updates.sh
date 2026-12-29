@@ -20,13 +20,15 @@ git_auth() {
 
 # commits' messages (GitHub's compare JSON on stdin, or with "raw" git's NUL-separated ones) →
 # one line each: the title (cut at 200), and a tab and the rest of it when there's more
-changes='import json,sys
+changes='import json,re,sys
+# (not for the reader: who signed a commit off or wrote it along, a tool that says it made it)
+credit = re.compile(r"(?i)\s*([a-z]+-)+by:|.*Generated with \[")
 def line(m):
     m = m.strip()
     if not m: return
     t, _, b = m.partition("\n")
     t = t if len(t) <= 200 else t[:199].rstrip() + "\u2026"
-    b = b.strip()
+    b = "\n".join(l for l in b.split("\n") if not credit.match(l)).strip()
     print(t + ("\t" + b.replace("\\", "\\\\").replace("\t", " ").replace("\n", "\\n") if b else ""))
 try:
     if sys.argv[1:] == ["raw"]:

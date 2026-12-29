@@ -63,7 +63,8 @@ impl Light {
 #[inline]
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t] }
 
-/// The Frutiger Aero finish on one shape at (x, y), `w` × `h` px, corner `r`, scale `s`, over its
+/// The Frutiger Aero finish on one shape at (x, y), `w` × `h` px, corner `r` (as it's drawn:
+/// draw::corner_now, Roundness already in it), scale `s`, over its
 /// flat fill; `k` how strong (cards 1, the big panels gentler), `accent` the style's blue. Made
 /// the way the glossy buttons of the time were drawn, in four layers:
 /// 1. a gradient down the shape: lighter at the top, deeper at the bottom;
@@ -79,7 +80,7 @@ pub fn gloss(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     let k = k * gloss_k();
     if k <= 0.01 || w < 6.0 || h < 6.0 { return; }
     let (l, t) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0));
-    let key = ("gloss", [x - l as f32, y - t as f32, w, h, r, s, k, accent.red(), accent.green(), accent.blue()].map(f32::to_bits));
+    let key = ("gloss", [x - l as f32, y - t as f32, w, h, r, s, k, accent.red(), accent.green(), accent.blue(), crate::draw::look().smooth].map(f32::to_bits));
     crate::kept::over(pm, key, (l, t, (x + w).ceil() as i32, (y + h).ceil() as i32), |pm| gloss_drawn(pm, x, y, w, h, r, s, k, accent));
 }
 #[allow(clippy::too_many_arguments)]
@@ -88,6 +89,12 @@ fn gloss_drawn(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f3
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
     let (x0, y0, x1, y1) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw), ((y + h).ceil() as i32).min(ch));
     if x0 >= x1 || y0 >= y1 { return; }
+    // (the shape's own edge, as its fill was drawn: continuous corners too. Measured as a plain
+    // rounded box, the rim ran outside the fill at the corners and lit what was behind it)
+    let (hx, hy) = (w / 2.0, h / 2.0);
+    let (mx, my) = (x + hx, y + hy);
+    let sn = crate::draw::smooth_corner(r, hx.min(hy), crate::draw::look().smooth);
+    let edge = |px: f32, py: f32| crate::draw::box_sdf(px, py, mx, my, hx, hy, r, false, sn);
     // (the shell's colours are kept as the canvas takes them, blue first: draw::c)
     let acc = [accent.red(), accent.green(), accent.blue()];
     let data = pm.data_mut();
@@ -120,7 +127,7 @@ fn gloss_drawn(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f3
     let glow_h = (h * 0.32).min(46.0 * s).max(1.0);
     let glow = if gel { mix3(base, cyan, 0.7) } else { mix3(white, acc, 0.35) };
     let fine = h >= 16.0 * s && w >= 16.0 * s;
-    let side = r.max(m + br).max(2.0 * rim_w + 0.5) + 1.0;
+    let side = r.max(sn.0).max(m + br).max(2.0 * rim_w + 0.5) + 1.0;
     for py in y0..y1 {
         let yc = py as f32 + 0.5;
         let row = (py * cw) as usize * 4;
@@ -134,7 +141,7 @@ fn gloss_drawn(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f3
         if mid.0 < mid.1 {
             let mut l = Light::default();
             let xc = x + w / 2.0;
-            if sdf(xc, yc, x, y, w, h, r) <= 0.5 {
+            if edge(xc, yc) <= 0.5 {
                 l.add(top, up.powf(1.2) * g_top * kk);
                 l.add(bottom, down.powf(1.2) * g_bot * kk);
                 let fb = (y + h - yc) / glow_h;
@@ -151,8 +158,9 @@ fn gloss_drawn(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f3
         }
         for px in (x0..mid.0).chain(mid.1..x1) {
             let xc = px as f32 + 0.5;
-            let d = sdf(xc, yc, x, y, w, h, r);
-            if d > 0.5 { continue; }
+            let d = edge(xc, yc);
+            // (only where the fill is, by its own measure: a pixel it left alone stays so)
+            if ((0.5 - d).clamp(0.0, 1.0) * 255.0 + 0.5) as u32 == 0 { continue; }
             let i = row + px as usize * 4;
             let q = &mut data[i..i + 4];
             // 1. the gradient
@@ -244,6 +252,29 @@ mod test {
         // (the top brighter than the bottom middle)
         let at = |x: usize, y: usize| after[(y * 120 + x) * 4 + 2];
         assert!(at(60, 14) > at(60, 60));
+    }
+
+    /// The gloss stays on its card: a card over something solid (a piece of Settings over the
+    /// forest), its corners as they're drawn (continuous, Roundness in them). What the card's fill
+    /// didn't touch, the gloss doesn't either: its rim lit a crescent of the forest at each corner
+    #[test]
+    fn gloss_keeps_to_the_cards_own_corners() {
+        for (w, h, r) in [(300.0f32, 180.0f32, 18.0f32), (300.0, 180.0, 42.0), (120.0, 64.0, 26.0), (260.5, 90.25, 30.0)] {
+            let mut pix = tiny_skia::Pixmap::new(360, 240).unwrap();
+            // (white under a black card: the faintest touch of the card shows)
+            for q in pix.data_mut().chunks_exact_mut(4) { q.copy_from_slice(&[255, 255, 255, 255]); }
+            let ground = pix.data().to_vec();
+            crate::draw::Painter::pill_plain(&mut pix.as_mut(), 20.3, 20.0, w, h, r, Color::from_rgba8(0, 0, 0, 255));
+            let filled = pix.data().to_vec();
+            gloss_drawn(&mut pix.as_mut(), 20.3, 20.0, w, h, crate::draw::corner_now(r, w, h), 1.0, 1.0, Color::from_rgba8(220, 160, 30, 255));
+            let after = pix.data();
+            let (mut out, mut lit) = (0, 0);
+            for i in (0..after.len()).step_by(4) {
+                if filled[i..i + 4] == ground[i..i + 4] { if after[i..i + 4] != ground[i..i + 4] { out += 1; } } else if after[i..i + 4] != filled[i..i + 4] { lit += 1; }
+            }
+            assert_eq!(out, 0, "{w}x{h} corner {r}: the gloss lit {out} pixels the card isn't on");
+            assert!(lit > 1000, "{w}x{h}: the gloss lit too little ({lit})");
+        }
     }
 
     /// a card's middle lit a row at a time looks as it did lit pixel by pixel (its own sides do still)

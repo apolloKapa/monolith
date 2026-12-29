@@ -92,9 +92,56 @@ pub fn shown(t: &str, shapes: bool) -> String {
     out.into_iter().collect()
 }
 
+/// a line that is already in the order it's seen begins with one of these (never drawn, no
+/// width): the first when the line reads from left to right, the second from right to left
+pub const SEEN: char = '\u{200e}';
+pub const SEEN_RTL: char = '\u{200f}';
+/// `t` was put in order already
+pub fn is_seen(t: &str) -> bool { t.starts_with([SEEN, SEEN_RTL]) }
+
+/// a whole line as it's drawn from left to right: its words where they're read, each as `shown`
+/// gives it. None: nothing in it reads from right to left, or it was done already. `lacks`: a
+/// letter no font has (a word's Arabic letters stay apart then, as they came)
+pub fn seen(t: &str, lacks: &mut dyn FnMut(char) -> bool) -> Option<String> {
+    if is_seen(t) || !t.chars().any(is) { return None; }
+    let words: Vec<&str> = t.split(' ').collect();
+    let dirs: Vec<Option<bool>> = words.iter().map(|w| word(w)).collect();
+    let base = line(t);
+    let mut out = String::with_capacity(t.len() + 4);
+    out.push(if base { SEEN_RTL } else { SEEN });
+    for (n, i) in order(&dirs, base).into_iter().enumerate() {
+        if n > 0 { out.push(' '); }
+        let j = shown(words[i], true);
+        if j.chars().any(&mut *lacks) { out.push_str(&shown(words[i], false)); } else { out.push_str(&j); }
+    }
+    Some(out)
+}
+
+thread_local! { static KEPT: std::cell::RefCell<std::collections::HashMap<String, String>> = std::cell::RefCell::new(std::collections::HashMap::new()); }
+/// a line put in order before (the same titles are drawn for every picture)
+pub fn kept(t: &str) -> Option<String> { KEPT.with(|k| k.borrow().get(t).cloned()) }
+pub fn keep(t: &str, v: &str) { KEPT.with(|k| { let mut k = k.borrow_mut(); if k.len() >= 256 { k.clear(); } k.insert(t.to_string(), v.to_string()); }) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// a line is put in the order it's seen once, and marked: put in again, it stays
+    #[test]
+    fn a_line_is_put_in_order_once() {
+        let mut none = |_: char| false;
+        assert_eq!(seen("hello world", &mut none), None);
+        // (Hebrew: the words change places and each is turned round)
+        assert_eq!(seen("שלום עולם", &mut none).as_deref(), Some("\u{200f}םלוע םולש"));
+        // (a line that begins in English keeps its order, the Hebrew word in it turned round)
+        assert_eq!(seen("Song שלום (live)", &mut none).as_deref(), Some("\u{200e}Song םולש (live)"));
+        let once = seen("مرحبا بالعالم - Track 2", &mut none).unwrap();
+        assert!(once.starts_with(SEEN_RTL) && once.contains("Track 2") && once.chars().any(|c| (0xfe70..=0xfefc).contains(&(c as u32))), "{once}");
+        assert_eq!(seen(&once, &mut none), None);
+        // (a font without the joined shapes: the letters as they came, still turned round)
+        let mut all = |c: char| (0xfe70..=0xfefc).contains(&(c as u32));
+        let apart = seen("مرحبا", &mut all).unwrap();
+        assert_eq!(apart, "\u{200f}ابحرم");
+    }
     #[test]
     fn which_way_a_line_reads() {
         assert!(line("שלום עולם") && line("«مرحبا» hi") && line("12 שלום"));

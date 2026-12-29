@@ -736,7 +736,7 @@ fn gallery(e: &Edit, i: usize, kind: &str, cw: f32) -> Gallery {
 
 fn chosen_lay(_p: &mut Painter, _s: f32, e: &mut Edit, name: &str, lw: f32, lh: f32) -> Option<Chosen> {
     let i = e.selected?;
-    if e.adding || i >= e.items.len() || !matches!(e.drag, None | Some(Drag::Slide { .. } | Drag::Piece { .. } | Drag::PieceSize { .. })) || e.screen_of(i) != name { return None; }
+    if e.adding || i >= e.items.len() || !matches!(e.drag, None | Some(Drag::Slide { .. } | Drag::Piece { .. } | Drag::PieceSize { .. } | Drag::Bar { .. })) || e.screen_of(i) != name { return None; }
     let g = geo(&e.items[i], lw, lh);
     let kind = e.items[i]["type"].as_str().unwrap_or("").to_string();
     let panel_w = PANEL_W.min(lw - 32.0);
@@ -1922,6 +1922,23 @@ mod tests {
                 assert!((a - c).abs() <= 40, "part at {ox},{oy} {pw}x{ph}: pixel {px},{py} is {a}, drawn whole {c}");
             } }
         }
+    }
+
+    /// the settings' panel stays while its scroll bar (or an open list's) is held: it went away
+    /// with every drag but a slider's and a piece's, and the bar under the pointer with it (#119).
+    /// A widget carried across the screen still sends it away
+    #[test]
+    fn a_held_scroll_bar_keeps_its_panel() {
+        let mut p = Painter::new();
+        let mut e = Edit::new(vec![("A".into(), (1600.0, 900.0))], "A".into(), false);
+        e.items.clear(); e.cache.clear();
+        e.build_new();
+        assert!(chosen_lay(&mut p, 1.0, &mut e, "A", 1600.0, 900.0).is_some_and(|l| l.panel.is_some()), "the panel shows to begin with");
+        for list in [false, true] {
+            e.drag = Some(Drag::Bar { list, y0: 300.0, s0: 0.0, k: 1.0 });
+            assert!(chosen_lay(&mut p, 1.0, &mut e, "A", 1600.0, 900.0).is_some_and(|l| l.panel.is_some()), "gone with a scroll bar held (list {list})");
+        }
+        e.drag = None;
     }
 
     /// The workbench keeps each piece's picture and draws only where something changed. After every

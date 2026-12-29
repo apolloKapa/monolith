@@ -571,10 +571,17 @@ pub fn glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, shine: 
     let key = ((w * 8.0) as u32, (h * 8.0) as u32, (r * 8.0) as u32, shine.to_bits(), (((x - x0 as f32) * 8.0) as u32) | ((((y - y0 as f32) * 8.0) as u32) << 8) | (((crate::draw::look().smooth * 100.0) as u32) << 16));
     let lit = LIGHTS.with(|l| {
         let mut l = l.borrow_mut();
-        if let Some(i) = l.iter().position(|e| e.0 == key) { let e = l.remove(i); let v = e.1.clone(); l.push(e); return v; }
-        let v = std::rc::Rc::new(light_px(x - x0 as f32, y - y0 as f32, w, h, r, shine));
-        while !l.is_empty() && l.iter().map(|e| e.1.len()).sum::<usize>() + v.len() > 600_000 { l.remove(0); }
-        l.push((key, v.clone()));
+        let now = std::time::Instant::now();
+        let v = match l.iter().position(|e| e.0 == key) {
+            Some(i) => { let mut e = l.remove(i); e.2 = now; let v = e.1.clone(); l.push(e); v }
+            None => { let v = std::rc::Rc::new(light_px(x - x0 as f32, y - y0 as f32, w, h, r, shine)); l.push((key, v.clone(), now)); v }
+        };
+        // (the least lately used go first. Ones used a moment ago are what the page showing needs
+        // again for its next picture: they stay past the first size. It was the first size and no
+        // more: a big Settings window's cards came to more than that, each pushed the others out,
+        // and every card's light was worked out again for every picture)
+        let mut total: usize = l.iter().map(|e| e.1.len()).sum();
+        while l.len() > 1 && (total > LIGHTS_KEPT.1 || total > LIGHTS_KEPT.0 && now.duration_since(l[0].2) > std::time::Duration::from_millis(400)) { total -= l.remove(0).1.len(); }
         v
     });
     let data = pm.data_mut();
@@ -590,19 +597,51 @@ pub fn glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, shine: 
         for k in 0..3 { c[k] = data[i + k] as f32 * (1.0 - dark); }
         a += (255.0 - a) * add;
         for k in 0..3 { c[k] = c[k] * (1.0 - add) + 255.0 * add + p.rb[k] as f32 / 16.0; }
-        data[i + 3] = a.round().clamp(0.0, 255.0) as u8;
-        for k in 0..3 { data[i + k] = c[k].round().clamp(0.0, a.round().clamp(0.0, 255.0)) as u8; }
+        let ar = half_up(a).clamp(0, 255);
+        data[i + 3] = ar as u8;
+        for k in 0..3 { data[i + k] = if c[k] <= 0.0 { 0 } else { half_up(c[k]).min(ar) as u8 }; }
     }
 }
+
+/// f32::round for a number that isn't below zero (and far under 2^23): halves go up. On a
+/// processor without a rounding instruction of its own (plain x86-64) `round` is a call into the
+/// maths library, seven of them for every pixel of a glass card's light: a sixth of a Settings
+/// picture's time
+#[inline(always)]
+fn half_up(v: f32) -> i32 { let t = v as i32; t + i32::from(v - t as f32 >= 0.5) }
 
 /// a pixel of `glass`'s light: where (from the pane's whole px), shade and light (255ths), the
 /// rainbow's colour (16ths of a level, blue, green, red)
 struct LightPx { dx: i16, dy: i16, dark: u8, add: u8, rb: [i16; 3] }
 type LightKey = (u32, u32, u32, u32, u32);
-thread_local! { static LIGHTS: RefCell<Vec<(LightKey, std::rc::Rc<Vec<LightPx>>)>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { static LIGHTS: RefCell<Vec<(LightKey, std::rc::Rc<Vec<LightPx>>, std::time::Instant)>> = const { RefCell::new(Vec::new()) }; }
+/// how many pixels of light are kept: this many of those not used for a moment, and up to the
+/// second number while they're in use (12 bytes each)
+const LIGHTS_KEPT: (usize, usize) = (600_000, 2_400_000);
+
+/// the light of panes not drawn for `old` is let go, the longest unused first, until `keep`
+/// pixels are left (`glass_idle`, once a second): how many pixels went
+fn lights_rest(now: std::time::Instant, old: std::time::Duration, keep: usize) -> usize {
+    LIGHTS.with(|l| {
+        let mut l = l.borrow_mut();
+        let had: usize = l.iter().map(|e| e.1.len()).sum();
+        let mut total = had;
+        // (the list is in the order of use, the longest unused first)
+        while total > keep && l.first().is_some_and(|e| now.saturating_duration_since(e.2) > old) { total -= l.remove(0).1.len(); }
+        had - total
+    })
+}
 
 /// the light's pixels for a pane `w` x `h`, corners `r`, at (fx0, fy0) within its first pixel
-fn light_px(fx0: f32, fy0: f32, w: f32, h: f32, r: f32, shine: f32) -> Vec<LightPx> {
+fn light_px(fx0: f32, fy0: f32, w: f32, h: f32, r: f32, shine: f32) -> Vec<LightPx> { light_px_by(fx0, fy0, w, h, r, shine, true) }
+/// … `kept`: along a straight edge every pixel as deep in has the same light, so its powers,
+/// exps and cosines are worked out once for each depth on each side, not for every pixel of the
+/// edge (a scrolling page asked for every card's light anew for each picture: a third of the
+/// drawing). Without: each pixel by itself, the same numbers
+fn light_px_by(fx0: f32, fy0: f32, w: f32, h: f32, r: f32, shine: f32, kept: bool) -> Vec<LightPx> {
+    const SLOTS: usize = 64;
+    type Terms = (f32, f32, f32, [f32; 3]);
+    let mut memo: Vec<Option<((u32, u32, u32), Terms)>> = vec![None; if kept { 4 * SLOTS } else { 0 }];
     let mut out = Vec::new();
     let s = 1.0f32;
     let bz = (w.min(h) * 0.3).clamp(6.0, 28.0) * s;
@@ -626,24 +665,36 @@ fn light_px(fx0: f32, fy0: f32, w: f32, h: f32, r: f32, shine: f32) -> Vec<Light
             if d >= 0.5 { continue; }
             let cover = (0.5 - d).clamp(0.0, 1.0);
             // (how deep and which way it faces: from the pane's rounding contours, see `lean`)
-            let (inset, nx, ny) = lean(hx - fx.abs(), hy - fy.abs(), r, hx.min(hy));
-            let (nx, ny) = (nx * fx.signum(), ny * fy.signum());
+            let (inset, nx0, ny0) = lean(hx - fx.abs(), hy - fy.abs(), r, hx.min(hy));
+            let (nx, ny) = (nx0 * fx.signum(), ny0 * fy.signum());
             if inset > bz + 1.0 { continue; }
-            let facing = nx * light.0 + ny * light.1;
-            let lit = facing.max(0.0).powf(1.4);
-            let back = (-facing).max(0.0).powi(2);
-            let hair = (-inset / s).exp();
-            let glow = (-inset / (4.5 * s)).exp();
-            let rim = (hair * (0.22 + 0.8 * lit + 0.35 * back) + glow * 0.12 * (0.3 + lit)) * shine;
-            let sheen = (-inset / (bz * 0.5)).exp() * lit * lit * 0.18 * shine;
-            let shade = 0.14 * (-inset / (bz * 0.5)).exp() * back;
-            let band = (inset - bz * 0.45) / (bz * 0.2 + 1.0);
-            // (faint: stronger, it gathered in the corners as a smear of colour)
-            let bw = (-band * band).exp() * (0.014 + 0.028 * lit) * shine;
-            let hue = nx * 0.6 + ny * 0.4 + inset / (bz * 1.7);
-            let tau = std::f32::consts::TAU;
-            // (blue, green, red: the canvas's order)
-            let rb = [((tau * (hue + 0.67)).cos() * 0.5) * bw, ((tau * (hue + 0.33)).cos() * 0.5) * bw, ((tau * hue).cos() * 0.5) * bw];
+            let terms = |inset: f32, nx: f32, ny: f32| -> Terms {
+                let facing = nx * light.0 + ny * light.1;
+                let lit = facing.max(0.0).powf(1.4);
+                let back = (-facing).max(0.0).powi(2);
+                let hair = (-inset / s).exp();
+                let glow = (-inset / (4.5 * s)).exp();
+                let rim = (hair * (0.22 + 0.8 * lit + 0.35 * back) + glow * 0.12 * (0.3 + lit)) * shine;
+                let sheen = (-inset / (bz * 0.5)).exp() * lit * lit * 0.18 * shine;
+                let shade = 0.14 * (-inset / (bz * 0.5)).exp() * back;
+                let band = (inset - bz * 0.45) / (bz * 0.2 + 1.0);
+                // (faint: stronger, it gathered in the corners as a smear of colour)
+                let bw = (-band * band).exp() * (0.014 + 0.028 * lit) * shine;
+                let hue = nx * 0.6 + ny * 0.4 + inset / (bz * 1.7);
+                let tau = std::f32::consts::TAU;
+                // (blue, green, red: the canvas's order)
+                (rim, sheen, shade, [((tau * (hue + 0.67)).cos() * 0.5) * bw, ((tau * (hue + 0.33)).cos() * 0.5) * bw, ((tau * hue).cos() * 0.5) * bw])
+            };
+            // (a straight edge: a place for each side and each pixel in from it; what's kept there
+            // is used only when it was worked out from these very numbers)
+            let slot = if memo.is_empty() || !((nx0 == 1.0 && ny0 == 0.0) || (nx0 == 0.0 && ny0 == 1.0)) { usize::MAX }
+                else if nx0 == 1.0 { usize::from(fx.signum() >= 0.0) * SLOTS + (at.min(x1 - 1 - at) as usize) % SLOTS }
+                else { (2 + usize::from(fy.signum() >= 0.0)) * SLOTS + (py.min(y1 - 1 - py) as usize) % SLOTS };
+            let key = (inset.to_bits(), nx.to_bits(), ny.to_bits());
+            let (rim, sheen, shade, rb) = match memo.get(slot) {
+                Some(Some((k, t))) if *k == key => *t,
+                _ => { let t = terms(inset, nx, ny); if let Some(e) = memo.get_mut(slot) { *e = Some((key, t)); } t }
+            };
             let add = ((rim + sheen) * cover).clamp(0.0, 1.0);
             let dark = (shade * cover).clamp(0.0, 1.0);
             let q = |v: f32| (v * 255.0 * cover * 16.0).round() as i16;
@@ -831,10 +882,15 @@ pub fn glass_free() {
 /// the panes and lenses nothing was drawn with for a while, let go (asked once a second). Settings
 /// or the picker, closed, left up to 24 MB of theirs for the rest of the session. What stays on
 /// screen (the bar, the dock, the widgets) is drawn oftener than that, or made again in a moment
-pub fn glass_idle() {
+pub fn glass_idle(settings: bool) {
     const KEEP: std::time::Duration = std::time::Duration::from_secs(75);
     let gone = FINALS.with(|f| { let mut f = f.borrow_mut(); let n = f.len(); f.retain(|e| e.3.elapsed() < KEEP); if f.is_empty() { f.shrink_to_fit(); } n - f.len() })
-        + SHAPES.with(|c| { let mut c = c.borrow_mut(); let n = c.len(); c.retain(|e| e.2.elapsed() < KEEP); n - c.len() });
+        + SHAPES.with(|c| { let mut c = c.borrow_mut(); let n = c.len(); c.retain(|e| e.2.elapsed() < KEEP); n - c.len() })
+        // (the light of panes not drawn for ten seconds, down to what was kept before 8.2.6: a
+        // closed Settings window's cards held up to 29 MB of it until something else was drawn
+        // in glass. Not while Settings is open: sitting still, its next picture would work
+        // every card's light out again)
+        + usize::from(!settings && lights_rest(std::time::Instant::now(), std::time::Duration::from_secs(10), LIGHTS_KEPT.0) > 80_000);
     if gone > 0 {
         #[cfg(target_env = "gnu")]
         unsafe { libc::malloc_trim(0); }
@@ -1523,10 +1579,47 @@ pub fn real_kept(kind: &str, key: &str) {
     });
 }
 
+/// Where a whole card of Bedrock's glass laid at this box (glass_card, as solid as can be)
+/// overwrites the canvas whatever is there, row by row: all of it but the pixels its edge only
+/// partly covers. None: no such glass is being drawn here
+pub fn real_hides(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<crate::draw::Hidden> {
+    let (cw, ch) = (pm.width(), pm.height());
+    // (glass_eared's own way in: Bedrock's glass, and on the canvas it is drawn for)
+    let s = CTX.with(|c| c.borrow().as_ref().filter(|c| c.real.is_some() && c.canvas.get().is_none_or(|k| k == (cw, ch))).map(|c| c.s))?;
+    let (x0, y0, wi, hi) = (x.round() as i32, y.round() as i32, w.round() as i32, h.round() as i32);
+    if wi < 4 || hi < 4 || wi > 16000 || hi > 16000 { return None; }
+    let r = crate::draw::corner_now(r, wi as f32, hi as f32).min(wi as f32 / 2.0).min(hi as f32 / 2.0).max(0.0);
+    // (the very shape glass_eared lays: kept, so it's made once for the two)
+    let sh = shape_for(wi as usize, hi as usize, r, s, None);
+    let cw = cw as i32;
+    Some(crate::draw::Hidden { top: y0, rows: sh.whole.iter().map(|&(a, b)| ((x0 + a as i32).clamp(0, cw), (x0 + b as i32).clamp(0, cw))).collect() })
+}
+
+/// each row's pixels (from, to) the shape covers whole: its flat middle and the rim's pixels
+/// next to it, as far as they are wholly in (lay_real overwrites those, and blends the rest)
+fn whole_rows(rows: &[Row], bev: &[Bev]) -> Vec<(u16, u16)> {
+    rows.iter().map(|r| {
+        if r.xe <= r.xs || r.xa < r.xs || r.xb < r.xa || r.xe < r.xb { return (0, 0); }
+        let (left, right) = ((r.xa - r.xs) as usize, (r.xe - r.xb) as usize);
+        let at = r.at as usize;
+        if at + left + right > bev.len() { return (0, 0); }
+        // (the row as one line of pixels: the rim's left part, the flat middle, the rim's right part)
+        let whole = |x: u16| if x < r.xa { bev[at + (x - r.xs) as usize].cover == 255 } else if x < r.xb { true } else { bev[at + left + (x - r.xb) as usize].cover == 255 };
+        let Some(a) = (r.xs..r.xe).find(|&x| whole(x)) else { return (0, 0) };
+        let b = (a..r.xe).find(|&x| !whole(x)).unwrap_or(r.xe);
+        // (one stretch, as a shape without dents has it: if more follows, only this one is said)
+        (a, b)
+    }).collect()
+}
+
 /// the pane as Bedrock's glass has it: its tint and its rim's light, see-through by what the
 /// glass lets through (`lay` with nothing behind, and the alpha said)
 #[allow(clippy::too_many_arguments)]
-fn lay_real(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, op: f32, tint: ([i32; 3], i32)) {
+fn lay_real(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, op: f32, tint: ([i32; 3], i32)) { lay_real_by(data, cw, ch, x0, y0, sh, op, tint, true) }
+/// `quick`: the rim from its kept pixels (Shape::skin), a row's whole stretches copied in
+#[allow(clippy::too_many_arguments)]
+fn lay_real_by(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, op: f32, tint: ([i32; 3], i32), quick: bool) {
+    let skin = quick.then(|| sh.skin(tint));
     let opq = (op.clamp(0.0, 1.0) * 256.0) as i32;
     let whole = opq >= 255;
     let (tc, ta) = tint;
@@ -1545,8 +1638,7 @@ fn lay_real(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, op:
             if xb > xa {
                 let dst = &mut data[line + xa as usize * 4..line + xb as usize * 4];
                 if whole {
-                    let px = [flat[0] as u8, flat[1] as u8, flat[2] as u8, flat_a as u8];
-                    for d in dst.chunks_exact_mut(4) { d.copy_from_slice(&px); }
+                    crate::draw::fill4(dst, [flat[0] as u8, flat[1] as u8, flat[2] as u8, flat_a as u8]);
                 } else {
                     let k = 256 - opq;
                     for d in dst.chunks_exact_mut(4) {
@@ -1558,6 +1650,27 @@ fn lay_real(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, op:
         }
         let mut bi = row.at as usize;
         for (a, b) in [(row.xs, row.xa), (row.xb, row.xe)] {
+            // (a stretch all on the canvas: its finished pixels, copied where they cover whole,
+            // mixed with what's there along the edge)
+            if let Some(sk) = skin.as_ref().filter(|_| b > a && x0 + a as i32 >= 0 && x0 + b as i32 <= cw) {
+                let n = (b - a) as usize;
+                let at = line + (x0 + a as i32) as usize * 4;
+                let (dst, sk, bv, runs) = (&mut data[at..at + n * 4], &sk[bi * 4..(bi + n) * 4], &sh.bev[bi..bi + n], &sh.runs()[bi..bi + n]);
+                bi += n;
+                let mut i = 0;
+                while i < n {
+                    let a = if whole { bv[i].cover as i32 } else { (bv[i].cover as i32 * opq) >> 8 };
+                    if a >= 255 {
+                        let j = (i + runs[i].max(1) as usize).min(n);
+                        dst[i * 4..j * 4].copy_from_slice(&sk[i * 4..j * 4]);
+                        i = j;
+                        continue;
+                    }
+                    if a > 0 { for c in 0..4 { dst[i * 4 + c] = ((sk[i * 4 + c] as i32 * a + dst[i * 4 + c] as i32 * (255 - a)) / 255) as u8; } }
+                    i += 1;
+                }
+                continue;
+            }
             for xx in a..b {
                 let bv = sh.bev[bi];
                 bi += 1;
@@ -1618,13 +1731,62 @@ pub fn glass_from(name: &str, path: &std::path::Path, px: &[u8], w: u32, h: u32)
 /// a bevel pixel: how much of it is the pane, how it reads the copy (255: the nearest px; 1: smoothly;
 /// 0: smoothly, red and blue apart), light added, Fresnel, where it
 /// looks from its own place and the prism's split (both in 1/16 of the wallpaper copy's px)
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Bev { cover: u8, mix: u8, add: u8, fres: u8, dx: i16, dy: i16, cx: i8, cy: i8 }
 /// a row of the pane: covered from `xs` to `xe`, flat from `xa` to `xb`; its bevel pixels start at `at`
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Row { xs: u16, xa: u16, xb: u16, xe: u16, at: u32 }
 /// a pane's lens, for its size (px), corners and scale
-struct Shape { w: usize, h: usize, rows: Vec<Row>, bev: Vec<Bev>, fxs: f32, fys: f32, add_flat: u8 }
+struct Shape { w: usize, h: usize, rows: Vec<Row>, bev: Vec<Bev>, fxs: f32, fys: f32, add_flat: u8, whole: Vec<(u16, u16)>, skins: std::cell::RefCell<Vec<Skin>>, runs: std::cell::OnceCell<Vec<u16>> }
+/// a rim as Bedrock's glass has it under one tint: each of its pixels' colour and alpha, finished
+type Skin = (([i32; 3], i32), std::rc::Rc<Vec<u8>>);
+impl Shape {
+    /// for each rim pixel, how many from it on (in `bev`'s order) the shape covers whole: a
+    /// stretch's length read off, not counted pixel by pixel at every picture
+    fn runs(&self) -> &[u16] {
+        self.runs.get_or_init(|| {
+            let mut v = vec![0u16; self.bev.len()];
+            let mut n = 0u16;
+            for i in (0..self.bev.len()).rev() { n = if self.bev[i].cover == 255 { n.saturating_add(1) } else { 0 }; v[i] = n; }
+            v
+        })
+    }
+    /// the rim's pixels under this tint, four bytes each in `bev`'s order (worked out once: a
+    /// page of glass cards laid every rim pixel by pixel for each picture, two fifths of the
+    /// time a scrolled page took)
+    fn skin(&self, tint: ([i32; 3], i32)) -> std::rc::Rc<Vec<u8>> {
+        let mut k = self.skins.borrow_mut();
+        if let Some(i) = k.iter().position(|e| e.0 == tint) { let e = k.remove(i); let v = e.1.clone(); k.push(e); return v; }
+        let (tc, ta) = tint;
+        // (a pixel's colour comes from one number of its own, its alpha from another: each
+        // answer worked out once for the tint, then looked up)
+        let col: [[u8; 256]; 3] = std::array::from_fn(|c| std::array::from_fn(|x| (x as i32 + (((tc[c] - x as i32) * ta) >> 8)).clamp(0, 255) as u8));
+        let alp: [u8; 256] = std::array::from_fn(|fr| (255 - ((255 * (((256 - fr as i32) * (256 - ta)) >> 8)) >> 8)) as u8);
+        let mut v = Vec::with_capacity(self.bev.len() * 4);
+        for bv in &self.bev {
+            let (add, fr) = (bv.add as i32, bv.fres as i32);
+            let x = (add + (((255 - add) * fr) >> 8)) as usize;
+            v.extend_from_slice(&[col[0][x], col[1][x], col[2][x], alp[fr as usize]]);
+        }
+        let v = std::rc::Rc::new(v);
+        // (every theme's card has its own tint on one shape: as many as are in use are kept, the
+        // one used longest ago let go first, and all the shapes' together stay under SKINS_MB)
+        let held = SKINS.with(|n| { n.set(n.get() + v.len()); n.get() });
+        let most = if held > SKINS_MB << 20 { 2 } else { 48 };
+        while k.len() >= most { let e = k.remove(0); SKINS.with(|n| n.set(n.get().saturating_sub(e.1.len()))); }
+        k.push((tint, v.clone()));
+        v
+    }
+}
+impl Drop for Shape {
+    fn drop(&mut self) { let n: usize = self.skins.borrow().iter().map(|e| e.1.len()).sum(); if n > 0 { let _ = SKINS.try_with(|k| k.set(k.get().saturating_sub(n))); } }
+}
+/// the most the kept rims take together (MB)
+const SKINS_MB: usize = 12;
+thread_local! {
+    /// the bytes of rims kept now, over all shapes
+    static SKINS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// the wallpaper copy's px to a logical px
 const BK: f32 = 1.0;
@@ -1634,7 +1796,13 @@ const BK: f32 = 1.0;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Ears { pub e: f32, pub edge: f32, pub up: bool }
 
-fn make_shape(w: usize, h: usize, r: f32, s: f32, sm: f32, ears: Option<Ears>) -> Shape {
+fn make_shape(w: usize, h: usize, r: f32, s: f32, sm: f32, ears: Option<Ears>) -> Shape { make_shape_by(w, h, r, s, sm, ears, true) }
+/// `quick`: a straight stretch of an edge worked out once. Along the top or the bottom every pixel
+/// of a row is the same there, and down a side every pixel of a column, but for the stroke's light
+/// (brighter towards the top). Each was worked out by itself, 10 ms and more for a big card the
+/// first time it was drawn: every page of Settings came in with a hitch under Liquid glass.
+/// Without it, pixel by pixel as before (the tests hold the two against each other)
+fn make_shape_by(w: usize, h: usize, r: f32, s: f32, sm: f32, ears: Option<Ears>, quick: bool) -> Shape {
     let ew = ears.map_or(0.0, |k| k.e);
     let (hx, hy) = ((w as f32 / 2.0 - ew) / s, h as f32 / 2.0 / s);
     // (the outline: continuous corners when they're on, as every box, line and fill of the shell
@@ -1661,8 +1829,16 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32, sm: f32, ears: Option<Ears>) -
     let maxd = hx.min(hy);
     let mut rows = Vec::with_capacity(h);
     let mut bev: Vec<Bev> = Vec::new();
+    // (a side's column: its pixel, and the lights its `add` is made of)
+    #[derive(Clone, Copy)]
+    struct Col { bev: Bev, spec: f32, st: f32, glow: f32, env: f32 }
+    let quick = quick && ears.is_none();
+    let mut cols: Vec<Option<Col>> = if quick { vec![None; w] } else { Vec::new() };
+    // (where the outline's corner begins, from the middle: box_sdf's own measure)
+    let ec = if corner_sn.1 > 2.05 { corner_sn.0 } else { r };
     for yy in 0..h {
         let py = (yy as f32 + 0.5 - h as f32 / 2.0) / s;
+        let mut row_same: Option<Bev> = None;
         // the flat span, where the surface is level: inside the bevel's box by `zr` (a rounded box too)
         let (mut xa, mut xb) = (0usize, 0usize);
         if py.abs() < hy - zr - 0.5 {
@@ -1682,6 +1858,36 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32, sm: f32, ears: Option<Ears>) -
         while xx < w {
             if xb > xa && xx == xa { xx = xb; continue; }
             let px = (xx as f32 + 0.5 - w as f32 / 2.0) / s;
+            let (mut for_row, mut for_col) = (false, false);
+            if quick {
+                let (u, v) = (hx - px.abs(), hy - py.abs());
+                let (qx, qy) = (px.abs() - (hx - ec), py.abs() - (hy - ec));
+                let (uf, vf) = (u.max(0.0), v.max(0.0));
+                if u > v && qx <= qy.min(0.0) && u >= vf + round_at(vf) {
+                    // (the top's or the bottom's straight stretch: nothing here asks where along it)
+                    if let Some(b) = row_same {
+                        bev.push(b);
+                        if xs == usize::MAX { xs = xx; }
+                        xe = xx + 1;
+                        xx += 1;
+                        continue;
+                    }
+                    for_row = true;
+                } else if u <= v && qy <= qx.min(0.0) && v >= uf + round_at(uf) {
+                    // (a side's straight stretch: the same down it, but the stroke brighter towards the top)
+                    if let Some(c) = cols[xx] {
+                        let top_bias = 0.5 + 0.5 * (-py / hy).clamp(-1.0, 1.0);
+                        let stroke = c.st * (0.4 + 0.6 * top_bias) * 0.5;
+                        let add = ((c.spec + stroke + c.glow + c.env) * 255.0).clamp(0.0, 255.0) as u8;
+                        bev.push(Bev { add, ..c.bev });
+                        if xs == usize::MAX { xs = xx; }
+                        xe = xx + 1;
+                        xx += 1;
+                        continue;
+                    }
+                    for_col = true;
+                }
+            }
             // (beside the screen's edge the side isn't straight: it's the ear's curve, so its light and
             // its bend run along that and out to the edge. The body had its own straight side there: a
             // bright line down through where each ear joins it, and no light on the ears at all)
@@ -1722,8 +1928,11 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32, sm: f32, ears: Option<Ears>) -
             let rim = (1.0 - depth) * (1.0 - depth);
             let spec = if rim > 0.004 { spec_of(n) * 0.32 * rim } else { 0.0 };
             let add = ((spec + stroke + glow + env) * 255.0).clamp(0.0, 255.0) as u8;
-            bev.push(Bev { cover: (cover * 255.0) as u8, mix, add, fres: (fres * 0.2 * 255.0).clamp(0.0, 255.0) as u8,
-                dx: (ofx * BK * 16.0).clamp(-32000.0, 32000.0) as i16, dy: (ofy * BK * 16.0).clamp(-32000.0, 32000.0) as i16, cx: cxy.0, cy: cxy.1 });
+            let made = Bev { cover: (cover * 255.0) as u8, mix, add, fres: (fres * 0.2 * 255.0).clamp(0.0, 255.0) as u8,
+                dx: (ofx * BK * 16.0).clamp(-32000.0, 32000.0) as i16, dy: (ofy * BK * 16.0).clamp(-32000.0, 32000.0) as i16, cx: cxy.0, cy: cxy.1 };
+            bev.push(made);
+            if for_row { row_same = Some(made); }
+            if for_col { cols[xx] = Some(Col { bev: made, spec, st, glow, env }); }
             if xs == usize::MAX { xs = xx; }
             xe = xx + 1;
             xx += 1;
@@ -1735,7 +1944,8 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32, sm: f32, ears: Option<Ears>) -
     }
     // (grown as it was filled: up to twice what it holds)
     bev.shrink_to_fit();
-    Shape { w, h, rows, bev, fxs: 1.0, fys: 1.0, add_flat }
+    let whole = whole_rows(&rows, &bev);
+    Shape { w, h, rows, bev, fxs: 1.0, fys: 1.0, add_flat, whole, skins: Default::default(), runs: Default::default() }
 }
 
 fn shape_for(w: usize, h: usize, r: f32, s: f32, ears: Option<Ears>) -> std::rc::Rc<Shape> {
@@ -1746,7 +1956,7 @@ fn shape_for(w: usize, h: usize, r: f32, s: f32, ears: Option<Ears>) -> std::rc:
         if let Some(i) = c.iter().position(|e| e.0 == key) { let mut e = c.remove(i); let v = e.1.clone(); e.2 = std::time::Instant::now(); c.push(e); return v; }
         let v = std::rc::Rc::new(make_shape(w, h, r, s, sm, ears));
         // (a few MB of lenses at most)
-        while c.len() > 96 || c.iter().map(|e| e.1.bev.len() * 10).sum::<usize>() > 12_000_000 { c.remove(0); }
+        while c.len() > 96 || c.iter().map(|e| e.1.bev.len() * 10).sum::<usize>() > 12_000_000 || (c.len() > 8 && SKINS.with(|n| n.get()) > SKINS_MB << 20) { c.remove(0); }
         c.push((key, v.clone(), std::time::Instant::now()));
         v
     })
@@ -3055,6 +3265,83 @@ mod colour_tests {
 
 #[cfg(test)]
 mod ear_tests {
+    /// a whole pane of Bedrock's glass overwrites the pixels its shape says it covers whole,
+    /// whatever was there (what's laid under it there is left out: Painter::outlined_hides)
+    #[test]
+    fn a_whole_real_pane_overwrites_what_it_covers() {
+        for &(wi, hi, r) in &[(420i32, 300i32, 26.0f32), (64, 60, 12.0), (900, 90, 40.0), (300, 300, 150.0), (57, 200, 0.0)] {
+            let sh = super::shape_for(wi as usize, hi as usize, r, 1.0, None);
+            let (cw, ch, x0, y0) = (wi + 40, hi + 30, 17, 11);
+            let ground = |k: usize| -> Vec<u8> { (0..(cw * ch * 4) as usize).map(|i| ((i * k) % 251) as u8).collect() };
+            let (mut a, mut b) = (ground(7), ground(13));
+            super::lay_real(&mut a, cw, ch, x0, y0, &sh, 1.0, ([20, 20, 24], 77));
+            super::lay_real(&mut b, cw, ch, x0, y0, &sh, 1.0, ([20, 20, 24], 77));
+            assert_eq!(sh.whole.len(), hi as usize);
+            let mut n = 0;
+            for (yy, &(p0, p1)) in sh.whole.iter().enumerate() {
+                for x in p0 as i32..p1 as i32 { let i = (((y0 + yy as i32) * cw + x0 + x) * 4) as usize; assert_eq!(a[i..i + 4], b[i..i + 4], "{wi}x{hi} at {x},{yy}"); n += 1; }
+            }
+            // (nearly all of it: only its edge lets what's under through, and there the two differ)
+            assert!(n as f32 > (wi * hi) as f32 * 0.7, "{wi}x{hi}: {n}");
+            assert!(a != b);
+        }
+    }
+
+    /// the rim copied in from its kept pixels is the rim worked out pixel by pixel: whole or
+    /// half faded, any tint, on the canvas or partly off it
+    #[test]
+    fn the_kept_rim_is_the_rim() {
+        for &(wi, hi, r) in &[(420i32, 300i32, 26.0f32), (64, 60, 12.0), (900, 90, 40.0), (300, 300, 150.0), (57, 200, 0.0)] {
+            let sh = super::shape_for(wi as usize, hi as usize, r, 1.0, None);
+            for &(x0, y0) in &[(17i32, 11i32), (-9, -6), (33, 25)] {
+                for &(op, tint) in &[(1.0f32, ([20, 20, 24], 77)), (0.6, ([20, 20, 24], 77)), (1.0, ([250, 180, 90], 200)), (0.999, ([0, 0, 0], 0)), (1.0, ([255, 255, 255], 256))] {
+                    let (cw, ch) = (wi + 40, hi + 30);
+                    let ground: Vec<u8> = (0..(cw * ch * 4) as usize).map(|i| ((i * 7) % 251) as u8).collect();
+                    let (mut a, mut b) = (ground.clone(), ground.clone());
+                    super::lay_real_by(&mut a, cw, ch, x0, y0, &sh, op, tint, true);
+                    super::lay_real_by(&mut b, cw, ch, x0, y0, &sh, op, tint, false);
+                    assert!(a == b, "{wi}x{hi} at {x0},{y0} op {op} tint {tint:?}");
+                    assert!(a != ground);
+                }
+            }
+        }
+    }
+
+    /// a pane's lens with its straight edges worked out once is the lens worked out pixel by
+    /// pixel: big and small, round, continuous and square, at one scale and another
+    #[test]
+    fn a_quick_shape_is_the_shape() {
+        let mut n = 0;
+        for &(w, h) in &[(900usize, 520usize), (64, 64), (57, 300), (300, 57), (1200, 90), (11, 9), (420, 421), (130, 700)] {
+            for &r in &[0.0f32, 7.0, 18.0, 26.0, 400.0] {
+                for &s in &[1.0f32, 1.5] {
+                    for &sm in &[0.0f32, 0.49, 1.0] {
+                        let (a, b) = (super::make_shape_by(w, h, r * s, s, sm, None, true), super::make_shape_by(w, h, r * s, s, sm, None, false));
+                        assert_eq!(a.rows, b.rows, "rows of {w}x{h} r{r} s{s} sm{sm}");
+                        assert_eq!(a.bev.len(), b.bev.len(), "{w}x{h} r{r} s{s} sm{sm}");
+                        if let Some(i) = (0..a.bev.len()).find(|&i| a.bev[i] != b.bev[i]) { panic!("{w}x{h} r{r} s{s} sm{sm}: pixel {i} of {}: {:?} for {:?}", a.bev.len(), a.bev[i], b.bev[i]); }
+                        n += 1;
+                    }
+                }
+            }
+        }
+        assert!(n > 200);
+    }
+
+    /// …and much sooner made: cargo test --release a_big_shape_is_made_quickly -- --nocapture
+    #[test]
+    fn a_big_shape_is_made_quickly() {
+        let t = std::time::Instant::now();
+        let a = super::make_shape_by(1600, 900, 26.0, 1.0, 0.49, None, false);
+        let slow = t.elapsed();
+        let t = std::time::Instant::now();
+        let b = super::make_shape_by(1600, 900, 26.0, 1.0, 0.49, None, true);
+        let quick = t.elapsed();
+        eprintln!("a 1600x900 pane's lens: {slow:?} pixel by pixel, {quick:?} quick ({} bevel pixels)", a.bev.len());
+        assert_eq!(a.bev.len(), b.bev.len());
+        assert!(quick < slow, "{quick:?} against {slow:?}");
+    }
+
     /// a notification painted on a picture of its own and laid on half as faint, smaller: its
     /// glass with it
     #[test]
@@ -3099,6 +3386,85 @@ mod ear_tests {
                 assert!((first as f32 - (e - want)).abs() < 2.5, "{up}: row {i} begins at {first}");
             }
             for i in 0..h { for x in 0..w / 2 { assert!((at(x, i).0 - at(w - 1 - x, i).0).abs() <= 2, "{up}: {x},{i} isn't as its other side"); } }
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod light_tests {
+    use super::*;
+
+    /// what wasn't drawn for a while is let go by the rest, down to what may stay; what was
+    /// drawn just now stays whatever its size
+    #[test]
+    fn the_rest_lets_old_light_go() {
+        LIGHTS.with(|l| l.borrow_mut().clear());
+        let t0 = std::time::Instant::now();
+        let v = std::rc::Rc::new(light_px(0.0, 0.0, 200.0, 120.0, 20.0, 0.5));
+        let n = v.len();
+        let (s, ten) = (std::time::Duration::from_secs, std::time::Duration::from_secs(10));
+        LIGHTS.with(|l| { let mut l = l.borrow_mut(); for (k, at) in [(1, 0), (2, 1), (3, 8)] { l.push(((k, k, k, k, k), v.clone(), t0 + s(at))); } });
+        // (12 s on: the first two are old, the third isn't. Room for two: only the oldest goes)
+        assert_eq!(lights_rest(t0 + s(12), ten, n * 2), n);
+        assert_eq!(LIGHTS.with(|l| l.borrow().iter().map(|e| e.0 .0).collect::<Vec<_>>()), [2, 3]);
+        // (room for none: the old one goes, the one drawn 4 s ago stays)
+        assert_eq!(lights_rest(t0 + s(12), ten, 0), n);
+        assert_eq!(LIGHTS.with(|l| l.borrow().iter().map(|e| e.0 .0).collect::<Vec<_>>()), [3]);
+        // (and it too, once it's old)
+        assert_eq!(lights_rest(t0 + s(30), ten, 0), n);
+        assert_eq!(LIGHTS.with(|l| l.borrow().len()), 0);
+        // (within what may stay, nothing goes however old)
+        LIGHTS.with(|l| l.borrow_mut().push(((9, 9, 9, 9, 9), v.clone(), t0)));
+        assert_eq!(lights_rest(t0 + s(300), ten, n), 0);
+        LIGHTS.with(|l| l.borrow_mut().clear());
+    }
+
+    /// the light worked out once for each depth of a straight edge is the light of every pixel
+    /// worked out by itself
+    #[test]
+    fn the_light_kept_along_an_edge_is_the_light() {
+        for (fx, fy, w, h, r, shine) in [(0.0f32, 0.0f32, 420.0f32, 300.0f32, 26.0f32, 0.55f32), (0.375, 0.625, 333.3, 61.7, 18.0, 0.5), (0.5, 0.0, 64.0, 64.0, 32.0, 1.0), (0.0, 0.875, 900.0, 58.0, 4.0, 0.55), (0.125, 0.125, 57.0, 240.0, 12.5, 0.3), (0.0, 0.0, 1400.0, 700.0, 24.0, 0.55)] {
+            let (a, b) = (light_px_by(fx, fy, w, h, r, shine, false), light_px_by(fx, fy, w, h, r, shine, true));
+            assert_eq!(a.len(), b.len(), "{w}x{h}");
+            assert!(a.len() > 200, "{w}x{h}: {}", a.len());
+            for (p, q) in a.iter().zip(b.iter()) { assert!((p.dx, p.dy, p.dark, p.add, p.rb) == (q.dx, q.dy, q.dark, q.add, q.rb), "{w}x{h} at {} {}", p.dx, p.dy); }
+        }
+    }
+
+    /// halves up is f32::round for what the light is laid with
+    #[test]
+    fn halves_go_up_as_round_does() {
+        let mut v = 0.0f32;
+        while v < 400.0 { assert_eq!(half_up(v), v.round() as i32, "{v}"); v += 0.003_906_25; }
+        for v in [0.0f32, 0.49999997, 0.5, 0.50000006, 1.4999999, 1.5, 254.5, 254.49998, 255.0, 255.49998, 127.5, 2.5, 3.5] { assert_eq!(half_up(v), v.round() as i32, "{v}"); }
+        let mut x = 0x3000_0000u32;
+        while x < 0x4380_0000 { let v = f32::from_bits(x); assert_eq!(half_up(v), v.round() as i32, "{v}"); x += 9973; }
+    }
+
+    /// and the light laid with it is the light laid with f32::round
+    #[test]
+    fn the_light_is_laid_as_round_laid_it() {
+        let ground = |w: u32, h: u32| { let mut p = tiny_skia::Pixmap::new(w, h).unwrap(); for (i, d) in p.data_mut().chunks_exact_mut(4).enumerate() { let a = ((i * 7) % 256) as u32; d[3] = a as u8; d[0] = (((i * 13) % 256) as u32 * a / 255) as u8; d[1] = (((i * 5) % 256) as u32 * a / 255) as u8; d[2] = (((i * 29) % 256) as u32 * a / 255) as u8; } p };
+        for (x, y, w, h, r, shine) in [(20.0f32, 14.0f32, 300.0f32, 200.0f32, 22.0f32, 0.55f32), (20.375, 14.625, 233.3, 61.7, 18.0, 1.0)] {
+            let (mut a, mut b) = (ground(360, 240), ground(360, 240));
+            glass(&mut a.as_mut(), x, y, w, h, r, shine);
+            let rr = crate::draw::corner_now(r, w, h).min(w / 2.0).min(h / 2.0).max(0.0);
+            let (x0, y0) = (x.floor() as i32, y.floor() as i32);
+            let data = b.data_mut();
+            for p in light_px_by(x - x0 as f32, y - y0 as f32, w, h, rr, shine, false) {
+                let i = (((y0 + p.dy as i32) * 360 + x0 + p.dx as i32) * 4) as usize;
+                let (dark, add) = (p.dark as f32 / 255.0, p.add as f32 / 255.0);
+                let a0 = data[i + 3] as f32;
+                let mut al = a0 + (255.0 - a0) * dark;
+                let mut c = [0f32; 3];
+                for k in 0..3 { c[k] = data[i + k] as f32 * (1.0 - dark); }
+                al += (255.0 - al) * add;
+                for k in 0..3 { c[k] = c[k] * (1.0 - add) + 255.0 * add + p.rb[k] as f32 / 16.0; }
+                data[i + 3] = al.round().clamp(0.0, 255.0) as u8;
+                for k in 0..3 { data[i + k] = c[k].round().clamp(0.0, al.round().clamp(0.0, 255.0)) as u8; }
+            }
+            assert!(a.data() == b.data(), "{w}x{h}");
         }
     }
 }

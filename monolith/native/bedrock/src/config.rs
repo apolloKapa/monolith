@@ -60,6 +60,8 @@ pub struct LookConf {
     pub cursor_size: Option<u32>,
     /// the pointer hidden after so long without moving (ms; 0: never)
     pub cursor_hide_ms: u64,
+    /// games and other X11 apps see a scaled screen's real size (xscale.rs)
+    pub x11_real: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -162,6 +164,8 @@ pub struct LookSaved {
     pub cursor_theme: Option<String>,
     pub cursor_size: Option<u32>,
     pub cursor_hide_ms: Option<u64>,
+    /// Settings → Display → Real size for games and X11 apps (1: on)
+    pub x11_real: Option<i64>,
 }
 
 /// opacity.toml: how solid app windows are (Settings → Windows → Window opacity): the focused one,
@@ -237,6 +241,7 @@ impl Default for LookConf {
             cursor_theme: None,
             cursor_size: None,
             cursor_hide_ms: 0,
+            x11_real: false,
         }
     }
 }
@@ -600,6 +605,7 @@ fn assemble(p: &std::path::Path, live: Option<&Config>) -> Result<(Config, Vec<S
     if l.cursor_theme.is_some() { c.look.cursor_theme = l.cursor_theme; }
     if l.cursor_size.is_some() { c.look.cursor_size = l.cursor_size; }
     if let Some(x) = l.cursor_hide_ms { c.look.cursor_hide_ms = x; }
+    if let Some(x) = l.x11_real { c.look.x11_real = x != 0; }
     Ok((c, bad))
 }
 

@@ -68,6 +68,8 @@ impl Drop for Card { fn drop(&mut self) { CARD.with(|c| c.set(self.0)); } }
 pub fn card(d: Option<Drawn>) -> Card { Card(CARD.with(|c| c.replace(d.map(|d| Laid { edge: d.join.edge, fill: d.fill, d, area: None })))) }
 /// for what keeps a drawn card: which card it is
 pub fn stamp() -> String { CARD.with(|c| c.get()).map_or(String::new(), |l| format!(" joined {} {:?} {:?}", l.edge, l.fill, (l.d.at, l.d.n, l.d.join))) }
+/// this menu comes out of the Frame: its picture is the card whole, with no corners of its own
+pub fn on() -> bool { CARD.with(|c| c.get()).is_some() }
 /// the card laid: the whole canvas in the frame's colour. False: not joined, the menu draws its own
 pub fn lay(pm: &mut PixmapMut) -> bool {
     let Some(l) = CARD.with(|c| c.get()) else { return false };

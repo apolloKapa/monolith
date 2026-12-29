@@ -431,7 +431,8 @@ fn worker() {
 /// a picture read and made to fit; cropped to fill a small box, whole inside a large one
 fn load(a: &Ask, key: &str) -> Option<Pixmap> {
     let (small, big) = (file_of(key, a.lock, true), file_of(key, a.lock, false));
-    let f = if !a.large && small.exists() { small } else { big };
+    // (the small one only where it's shown no bigger than it is: a card's picture is up to 640 wide now, twice that on a 200 % screen)
+    let f = if !a.large && a.w <= SMALL && small.exists() { small } else { big };
     if !f.exists() { return None; }
     let (w, h) = if a.large { let s = read_side(key)["size"].clone(); fit(s[0].as_f64().unwrap_or(16.0) as f32, s[1].as_f64().unwrap_or(9.0) as f32, a.w as f32, a.h as f32) } else { (a.w, a.h) };
     Pixmap::from_vec(crate::wall::render(&f, w, h)?, tiny_skia::IntSize::from_wh(w, h)?)
@@ -491,7 +492,9 @@ fn pic(name: &str, lock: bool, large: bool, w: u32, h: u32) -> (Option<Rc<Pixmap
             return (x.pic.clone(), x.failed);
         }
         // (with very many profiles: the ones longest out of sight let go)
-        while s.pics.len() >= 40 { let Some(k) = s.pics.iter().min_by_key(|x| x.1.used).map(|x| x.0.clone()) else { break }; s.pics.remove(&k); }
+        // (and no more than 16 MB of them: they're up to 0.9 MB each now, not 80 kB)
+        let bytes = |s: &Shelf| s.pics.values().filter_map(|x| x.pic.as_ref()).map(|p| p.data().len()).sum::<usize>();
+        while s.pics.len() >= 40 || (s.pics.len() > 8 && bytes(s) > 16 << 20) { let Some(k) = s.pics.iter().min_by_key(|x| x.1.used).map(|x| x.0.clone()) else { break }; s.pics.remove(&k); }
         ask(&a);
         s.pics.insert(key, Held { ask: a, pic: None, failed: false, used: Instant::now() });
         (None, false)
@@ -550,33 +553,27 @@ struct Lay { h: f32, home: [f32; 4], lock: [f32; 4], text: [f32; 3], btns: Vec<(
 /// `shape`: a screen's width by its height; `pad`: the room inside the card's edge; `btns`: each
 /// button's width; `words`: how tall the name and the date are in a given width
 fn lay(w: f32, shape: f32, pad: f32, btns: &[f32], words: impl Fn(f32) -> f32) -> Lay {
-    const GAP: f32 = 8.0;
+    const GAP: f32 = 10.0;
     const B: f32 = 40.0;
     let all: f32 = btns.iter().sum::<f32>() + 6.0 * (btns.len().max(1) - 1) as f32;
-    // the two pictures, the same size: `k` of their full one
-    let pic = |k: f32| { let h = (108.0 * k).floor(); ((h * shape).floor(), h) };
-    let left = |k: f32| pic(k).0 * 2.0 + GAP;
-    let whole = 108.0 * shape * 2.0;
-    let room = w - pad * 2.0 - 18.0;
-    // beside the words when their buttons fit there, the pictures as small as three quarters for it
-    let k = ((room - all.max(180.0) - GAP) / whole).min(1.0);
-    if k >= 0.75 {
-        let (w1, h1) = pic(k);
-        let x = pad + left(k) + 18.0;
-        let tw = w - pad - x;
-        let th = words(tw);
-        let inner = h1.max(th + 10.0 + B);
-        let top = pad + (inner - h1) / 2.0;
-        let mut bx = w - pad - all;
-        let by = pad + inner - B;
-        let btns = btns.iter().map(|b| { let at = (bx, by); bx += b + 6.0; at }).collect();
-        return Lay { h: inner + pad * 2.0, home: [pad, top, w1, h1], lock: [pad + w1 + GAP, top, w1, h1], text: [x, pad + 2.0, tw], btns };
-    }
-    // a narrow page: the pictures over the words, the buttons in as many rows as they take
+    // (the two pictures side by side across the whole card, as big as it lets them be: they were
+    // 108 high beside the words, too small to tell one desktop from another. `TALL` at most: a
+    // 16:9 screen's is 640 wide then, the size the small pictures are kept in)
     let inner = (w - pad * 2.0).max(60.0);
-    let k = ((inner - GAP) / whole).min(1.5);
-    let (w1, h1) = pic(k);
+    let w1 = ((inner - GAP) / 2.0).min(TALL * shape).floor().max(1.0);
+    let h1 = (w1 / shape).floor().max(1.0);
     let ty = pad + h1 + 12.0;
+    let pics = ([pad, pad, w1, h1], [pad + w1 + GAP, pad, w1, h1]);
+    // under them the words, and the buttons beside the words when there's room for both
+    let tw = inner - all - 18.0;
+    if tw >= 180.0 {
+        let row = words(tw).max(B);
+        let mut bx = pad + inner - all;
+        let by = ty + row - B;
+        let btns = btns.iter().map(|b| { let at = (bx, by); bx += b + 6.0; at }).collect();
+        return Lay { h: ty + row + pad, home: pics.0, lock: pics.1, text: [pad, ty, tw], btns };
+    }
+    // a narrow page: the buttons under the words, in as many rows as they take
     let mut y = ty + words(inner) + 10.0;
     let mut x = pad;
     let at = btns.iter().map(|b| {
@@ -585,8 +582,10 @@ fn lay(w: f32, shape: f32, pad: f32, btns: &[f32], words: impl Fn(f32) -> f32) -
         x += b + 6.0;
         at
     }).collect();
-    Lay { h: y + B + pad, home: [pad, pad, w1, h1], lock: [pad + w1 + GAP, pad, w1, h1], text: [pad, ty, inner], btns: at }
+    Lay { h: y + B + pad, home: pics.0, lock: pics.1, text: [pad, ty, inner], btns: at }
 }
+/// the tallest a card's pictures get
+const TALL: f32 = 360.0;
 
 /// a profile's card (`pm` None: only how tall it is)
 #[allow(clippy::too_many_arguments)]
@@ -1020,9 +1019,13 @@ mod test {
                 }
             }
         }
-        // (the usual page: one row, as tall as its pictures)
+        // (the usual page: the two pictures across the card, the words and the buttons in a row under them)
         let l = lay(864.0, 16.0 / 9.0, 12.0, &[96.0, 96.0, 96.0, 40.0], |_| 50.0);
-        assert!(l.h < 160.0 && l.text[0] > l.lock[0]);
+        assert!(l.home[2] > 400.0 && l.lock[0] + l.lock[2] > 864.0 - 14.0, "{l:?}");
+        assert!(l.text[1] > l.home[1] + l.home[3] && l.btns.iter().all(|b| b.1 > l.home[1] + l.home[3] && (b.1 - l.btns[0].1).abs() < 0.1), "{l:?}");
+        // (a very wide one: no taller than TALL; a screen on its side too)
+        assert!(lay(2400.0, 16.0 / 9.0, 12.0, &[96.0, 96.0, 96.0, 40.0], |_| 50.0).home[3] <= TALL);
+        assert!(lay(864.0, 0.5, 12.0, &[96.0, 96.0, 96.0, 40.0], |_| 50.0).home[3] <= TALL);
     }
 
     #[test]

@@ -102,7 +102,23 @@ fn main() {
     };
     match backend.as_str() {
         "--winit" => {
-            // (only to try it out: a test session isn't to get in front of the real one)
+            // (a guest: in a window of a desktop whose session bus it shares. That bus and its
+            // portals are the desktop's, not this one's: told this one's display names, the bus
+            // started every portal after that on a display that goes with this window, and the
+            // login that follows stopped the ones running. Typed in a terminal, a bare `bedrock`
+            // ended screen sharing on the desktop around it until the next login.
+            // BEDROCK_OWN_BUS=1: the bus is this one's alone (dbus-run-session), as at a login)
+            // (no address given: the bus at the usual place in the runtime folder is found all the same)
+            let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
+                || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("bus").exists());
+            if bus && !std::env::var("BEDROCK_OWN_BUS").is_ok_and(|v| v == "1") {
+                std::env::set_var("BEDROCK_GUEST", "1");
+                // (`monolith start --login` leaves the portals be when it reads this)
+                std::env::set_var("BEDROCK_PORTALS_FRESH", "1");
+                tracing::info!("a guest on this desktop's session bus: its portals and display names are left alone");
+            } else {
+                std::env::remove_var("BEDROCK_GUEST");
+            }
             if std::env::var_os("BEDROCK_FIRST").is_some() {
                 first_in_line();
             }
@@ -114,6 +130,9 @@ fn main() {
             bedrock::winit::run_winit();
         }
         "--tty-udev" => {
+            std::env::remove_var("BEDROCK_GUEST");
+            // (before the graphics library loads: it reads this once, then)
+            bedrock::nvpool::limit();
             tracing::info!("Bedrock {} on the screens", env!("CARGO_PKG_VERSION"));
             bedrock::watchdog::start();
             first_in_line();

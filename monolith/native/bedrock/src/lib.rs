@@ -32,6 +32,7 @@ pub mod nudge;
 pub mod outman;
 pub mod lock;
 pub mod mem;
+pub mod nvpool;
 pub mod onefont;
 pub mod procinfo;
 #[cfg(feature = "memprof")]
@@ -48,6 +49,8 @@ pub mod started;
 pub mod xdrag;
 #[cfg(feature = "xwayland")]
 pub mod xout;
+#[cfg(feature = "xwayland")]
+pub mod xscale;
 pub mod state;
 #[cfg(feature = "udev")]
 pub mod udev;

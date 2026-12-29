@@ -653,6 +653,41 @@ pub(crate) fn seen_size(output: &Output) -> Option<Size<i32, Physical>> {
     output.current_mode().map(|m| output.current_transform().transform_size(m.size))
 }
 
+thread_local! {
+    /// what captures are drawn on, kept from one frame to the next: which renderer's, its size, when last drawn on
+    static SHEETS: std::cell::RefCell<Vec<(smithay::backend::renderer::ContextId<GlesTexture>, Size<i32, BufferCoords>, GlesTexture, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// how long a sheet nobody draws on is kept
+const SHEET_KEPT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The picture a capture is drawn on. One was made on the card for every frame and let go after
+/// it: 15 MB for a 1440p screen, fifty times a second while a screen is shared. A driver that
+/// keeps what's let go in a pool of its own (NVIDIA's) grew with every frame until the card had
+/// no memory left: "Lost track of cursor device: Cannot allocate memory", and the session ended
+/// (a user's log, 29 December 2026). The same one is drawn on again now (all of it, every time:
+/// `render_output` at age 0), and let go two seconds after the last frame (`sheets_rest`)
+fn sheet(renderer: &mut GlesRenderer, size: Size<i32, BufferCoords>) -> Result<GlesTexture, String> {
+    use smithay::backend::renderer::Renderer;
+    let ctx = renderer.context_id();
+    let now = std::time::Instant::now();
+    if let Some(t) = SHEETS.with(|s| s.borrow_mut().iter_mut().find(|e| e.0 == ctx && e.1 == size).map(|e| { e.3 = now; e.2.clone() })) { return Ok(t); }
+    let tex: GlesTexture = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, size).map_err(|e| e.to_string())?;
+    SHEETS.with(|s| {
+        let mut s = s.borrow_mut();
+        // (a few at most: a screen or two shared, a window's picture)
+        if s.len() >= 4 { s.remove(0); }
+        s.push((ctx, size, tex.clone(), now));
+    });
+    Ok(tex)
+}
+
+/// the sheets no capture drew on for two seconds are let go (the card's memory: 15 MB each for a
+/// 1440p screen). From the loop's rest; how many went
+pub fn sheets_rest() -> usize { sheets_rest_at(std::time::Instant::now()) }
+fn sheets_rest_at(now: std::time::Instant) -> usize {
+    SHEETS.with(|s| { let mut s = s.borrow_mut(); let n = s.len(); s.retain(|e| now.saturating_duration_since(e.3) < SHEET_KEPT); n - s.len() })
+}
+
 /// `elements` drawn off the screen, `size` big, and the pixels (B, G, R, X in memory) handed to `into`
 pub(crate) fn read_back<E: smithay::backend::renderer::element::RenderElement<GlesRenderer>>(
     renderer: &mut GlesRenderer,
@@ -663,7 +698,7 @@ pub(crate) fn read_back<E: smithay::backend::renderer::element::RenderElement<Gl
     into: &mut dyn FnMut(&[u8], Size<i32, BufferCoords>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut cost = Cost::start();
-    let mut tex: GlesTexture = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, size).map_err(|e| e.to_string())?;
+    let mut tex: GlesTexture = sheet(renderer, size)?;
     let mut fb = renderer.bind(&mut tex).map_err(|e| e.to_string())?;
     cost.part(0);
     tracker.render_output(renderer, &mut fb, 0, elements, clear).map_err(|e| format!("{e:?}"))?;

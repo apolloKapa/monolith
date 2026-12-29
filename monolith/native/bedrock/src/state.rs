@@ -203,6 +203,10 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub xwm: Option<X11Wm>,
     #[cfg(feature = "xwayland")]
     pub xdisplay: Option<u32>,
+    /// Xwayland as a client, and the scale its apps are counted at now (xscale.rs)
+    #[cfg(feature = "xwayland")]
+    pub xclient: Option<Client>,
+    pub x11_scale: f64,
     /// when Xwayland last started
     pub x_began: Option<std::time::Instant>,
     /// how many times in a row it ended right after, and its place in the event loop
@@ -1005,6 +1009,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             xwm: None,
             #[cfg(feature = "xwayland")]
             xdisplay: None,
+            #[cfg(feature = "xwayland")]
+            xclient: None,
+            x11_scale: 1.0,
             x_began: None,
             x_tries: 0,
             x_token: None,
@@ -1051,12 +1058,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                     x11_socket,
                     display_number,
                 } => {
-                    let xwayland_scale = std::env::var("ANVIL_XWAYLAND_SCALE")
-                        .ok()
-                        .and_then(|s| s.parse::<f64>().ok())
-                        .unwrap_or(1.);
-                    data.client_compositor_state(&client)
-                        .set_client_scale(xwayland_scale);
+                    // (a new Xwayland counts at 1 until it's told)
+                    data.xclient = Some(client.clone());
+                    data.x11_scale = 1.0;
                     let wm = match X11Wm::start_wm(data.handle.clone(), x11_socket, client.clone()) {
                         Ok(wm) => wm,
                         Err(e) => {
@@ -1069,6 +1073,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                     data.xwm = Some(wm);
                     data.x11_pointer();
                     data.xdisplay = Some(display_number);
+                    data.x11_scale_apply();
                     data.x11_out_start(display_number);
                     data.maybe_autostart();
                 }
@@ -1081,6 +1086,31 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             Ok(t) => self.x_token = Some(t),
             Err(e) => tracing::error!("Failed to insert the XWaylandSource into the event loop: {}", e),
         }
+    }
+
+    /// X11 apps counted at the scale wanted now (the switch in Settings → Display, the screens'
+    /// scales): Xwayland's screens are told anew, the apps the scale, the pointer made to match.
+    /// Nothing when it is that already
+    pub fn x11_scale_apply(&mut self) {
+        use smithay::wayland::compositor::CompositorHandler;
+        let Some(client) = self.xclient.clone() else { return };
+        // (BEDROCK_X11_SCALE: a scale by hand, for a test)
+        let by_hand = std::env::var("BEDROCK_X11_SCALE").ok().and_then(|s| s.parse::<f64>().ok()).filter(|k| (0.5..=8.0).contains(k));
+        let k = by_hand.unwrap_or_else(|| crate::xscale::wanted(self.wm.config.look.x11_real, self.space.outputs().map(|o| o.current_scale().fractional_scale())));
+        if (k - self.x11_scale).abs() < 1e-6 { return; }
+        tracing::info!("X11 apps are counted at {k} now (it was {})", self.x11_scale);
+        self.client_compositor_state(&client).set_client_scale(k);
+        self.x11_scale = k;
+        // (each screen said again: its size in Xwayland's own count)
+        for o in self.space.outputs().cloned().collect::<Vec<_>>() {
+            o.change_current_state(None, None, None, None);
+        }
+        if let Some(d) = self.xdisplay {
+            let pointer = self.wm.config.look.cursor_size.or_else(|| std::env::var("XCURSOR_SIZE").ok().and_then(|s| s.parse().ok())).filter(|n| (8..=256).contains(n)).unwrap_or(24);
+            crate::xscale::tell(d, k, pointer);
+        }
+        self.x11_pointer();
+        self.relayout();
     }
 
     /// Xwayland gone: started again for the next X11 app. At once, or a while later when it had only just

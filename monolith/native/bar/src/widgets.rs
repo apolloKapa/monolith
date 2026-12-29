@@ -65,17 +65,18 @@ pub fn drawn(kind: &str, face: &str) -> bool {
     if face == "dot" && matches!(kind, "clock" | "date" | "weather" | "media" | "cpu" | "ram" | "temp" | "disk" | "battery" | "wellbeing") { return true; }
     if face == "cyber" || kind == "fingerprint" { return true; }
     if kind == crate::wcustom::KIND { return true; }
-    if face == "manga" { return !matches!(kind, "apps" | "convert" | "download"); }
+    if face == "manga" { return !matches!(kind, "apps" | "convert" | "download" | "terminal"); }
     matches!((kind, face), ("clock", "stretched" | "lumen" | "words" | "flip" | "orbit" | "binary" | "day" | "digital" | "minimal" | "stacked" | "lockscreen" | "analog" | "material" | "materialAnalog" | "segments" | "tuner" | "outline")
         | ("date", "full" | "compact") | ("greeting", "text") | ("user", "default" | "segments") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics" | "karaoke" | "cassette")
         | ("media", "full" | "cover" | "card") | ("visualizer", "bars" | "continuous" | "mirror" | "dots") | ("wellbeing", "card" | "ring" | "week" | "apps") | ("github", "default") | ("usage", "rings" | "bars" | "segments") | ("weather", "full" | "compact" | "round")
         | ("apps", "grid" | "staggered" | "honeycomb" | "circle" | "diamond" | "pyramid" | "wave" | "zigzag")
         | ("cpu" | "ram" | "temp" | "disk", "default" | "circle") | ("battery", "default" | "circle" | "cell" | "tall" | "minimal")
-        | ("calendar", "month") | ("convert", "default") | ("download", "default") | ("notes", "default") | ("text", "default") | ("image", "rounded" | "rect" | "round") | ("notifications", "list"))
+        | ("calendar", "month") | ("convert", "default") | ("download", "default") | ("terminal", "default") | ("notes", "default") | ("text", "default") | ("image", "rounded" | "rect" | "round") | ("notifications", "list"))
 }
 /// a kind the lock screen can show: every one (they're only looked at there: nothing on them is pressed)
-/// (the Apps widget starts apps, the Convert widget takes files: not on the lock screen)
-pub fn on_lock(kind: &str) -> bool { kind != "apps" && kind != "convert" && kind != "download" }
+/// (the Apps widget starts apps, the Convert widget takes files, the Terminal runs what you say: not
+/// on the lock screen)
+pub fn on_lock(kind: &str) -> bool { kind != "apps" && kind != "convert" && kind != "download" && kind != crate::wterm::KIND }
 /// it shows the song or plays one: the players are listened to while it's there
 pub fn hears(spec: &Spec) -> bool { spec.kind == "media" || spec.kind == crate::wcustom::KIND && crate::wcustom::wants_song(&spec.opts, &spec.face) }
 /// a kind the desktop shows
@@ -644,6 +645,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
         ("apps", f) => return crate::wapps::paint(p, &mut pm, wf, hf, s, &now, f),
         ("convert", _) => return crate::wconvert::paint(p, &mut pm, wf, hf, s, &now, &spec.id),
         ("download", _) => return crate::wdownload::paint(p, &mut pm, wf, hf, s, &now, &spec.id),
+        (crate::wterm::KIND, _) => return crate::wterm::paint(p, &mut pm, wf, hf, s, &now, &spec.id),
         _ => {}
     }
     Vec::new()
@@ -796,7 +798,7 @@ fn radius_base(spec: &Spec) -> Result<f32, i32> {
         ("cpu" | "ram" | "temp" | "disk", _) => crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 }),
         ("battery", _) => crate::draw::theme_corner(80.0, 12.0),
         ("weather", "compact") => crate::draw::theme_corner(80.0, 14.0),
-        ("usage" | "calendar" | "notes" | "apps" | "convert" | "download" | "custom", _) | ("wellbeing", "week" | "apps") | ("media", "lyrics" | "card") => crate::draw::theme_corner(80.0, 16.0),
+        ("usage" | "calendar" | "notes" | "apps" | "convert" | "download" | "terminal" | "custom", _) | ("wellbeing", "week" | "apps") | ("media", "lyrics" | "card") => crate::draw::theme_corner(80.0, 16.0),
         ("media", "full" | "cassette") => crate::draw::theme_corner(80.0, 14.0),
         ("notifications", _) => crate::draw::theme_corner(54.0, 8.0),
         _ => crate::draw::themed(26.0) };
