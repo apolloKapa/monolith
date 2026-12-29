@@ -16,7 +16,7 @@ const TAB_H: f32 = 290.0;
 
 /// (the same with nothing playing: the tabs are there either way)
 /// the Media page's tabs: (icon, name)
-const TABS: [(&str, &str); 4] = [("equalizer", "Equaliser"), ("tune", "Audio"), ("apps", "Apps"), ("lyrics", "Lyrics")];
+pub const TABS: [(&str, &str); 4] = [("equalizer", "Equaliser"), ("tune", "Audio"), ("apps", "Apps"), ("lyrics", "Lyrics")];
 
 pub fn page_h(_playing: bool) -> f32 { TOP_H + 18.0 + 40.0 + 14.0 + TAB_H }
 
@@ -318,7 +318,12 @@ pub(crate) fn line_slider(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, frac: f3
 /// and a motion layer: hovers, presses, the play button's pop, the parts coming in one after
 /// another, a new song's cover crossfading. All of it once, nothing that keeps drawing)
 #[allow(clippy::too_many_arguments)]
-pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, f32), v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, tab_pos: f32) {
+pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, f32), v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, tab_pos: f32) { all(p, pm, top, s, panel, v, hits, tab_pos, None) }
+/// what's under the tabs alone, in `at` (the newer control center has its own page around it)
+#[allow(clippy::too_many_arguments)]
+pub fn body(p: &mut Painter, pm: &mut PixmapMut, s: f32, at: [f32; 4], v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, tab_pos: f32) { all(p, pm, at[1], s, (at[2] + 22.0, at[3]), v, hits, tab_pos, Some(at)) }
+#[allow(clippy::too_many_arguments)]
+fn all(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, f32), v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, tab_pos: f32, only: Option<[f32; 4]>) {
     use crate::draw::{mid as id, OUT_BACK, OUT_CUBIC};
     let text = p.colors.text;
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
@@ -338,6 +343,8 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     let mut inn = |n: usize, delay: f32| mo.arrive(id(&format!("mpin{}", v.visit), n), 0.0, 1.0, delay, 250.0, OUT_CUBIC);
     let k_in = [inn(0, 0.0), inn(1, 40.0), inn(2, 80.0), inn(3, 100.0), inn(4, 120.0), inn(5, 160.0)];
     drop(inn);
+    // (the body alone: there with its page)
+    let k_in = if only.is_some() { [1.0; 6] } else { k_in };
     let idle = v.media.title.is_empty();
     // (a new song: when it came; the record before it kept to fade out)
     let song = format!("{}\u{1}{}\u{1}{:?}", v.media.title, v.media.artist, v.art.map(|a| (crate::draw::pic_key(a), a.width())));
@@ -355,7 +362,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     let k_track = since.map_or(1.0, |t| (t.elapsed().as_secs_f32() / dur(300.0)).min(1.0));
     let k_words = since.map_or(1.0, |t| (t.elapsed().as_secs_f32() / dur(400.0)).min(1.0));
     if k_track < 1.0 || k_words < 1.0 { mo.moving = true; }
-    if idle {
+    if idle && only.is_none() {
         staged(pm, k_in[0], (0.0, top * s, cw_px, (top + TOP_H + 8.0) * s), |pm| {
             let lines = crate::netpage::balanced(p, "Play something in any app (a music player, a browser, a video) and it shows up here", 13.0 * s, (pw - 64.0) * s);
             let total = 72.0 + 10.0 + 27.0 + 8.0 + lines.len() as f32 * 17.0;
@@ -379,7 +386,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     let cut = |p: &mut Painter, t: &str, px: f32, k: u8, room: f32| { let mut x = t.to_string(); if p.width_k(&x, px, k) <= room { return x; } while p.width_k(&format!("{x}…"), px, k) > room && x.chars().count() > 1 { x.pop(); } format!("{x}…") };
     let (tx, ty) = (x0 + 8.0, top + 8.0);
     let cs = TOP_H - 8.0;
-    if !idle {
+    if !idle && only.is_none() {
     // the panel's material: the cover, blurred and a little more colourful, under a veil of the
     // panel's own colour (lighter at the top), in the page's box; the record's glow in the tone.
     // Made when the cover, the size or the colours change, then laid over as it is
@@ -444,12 +451,13 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                 *c = record(v.art, d, look.square, 20.0 * s, tone, crate::draw::c(card.0, card.1, card.2, 255), text).map(|pic| (key.clone(), pic));
             }
             let at = ((tx * s).round() as i32, (ty * s).round() as i32);
-            // (a record turns while the song plays, a turn every 8 s; a square cover stays still)
+            // (a record turns while the song plays, a turn every 8 s, and runs up and down as one does; a square cover stays still)
             let turn = if look.square { 0.0 } else {
                 let (mut a, last) = TURN.with(|t| t.get());
                 let now = std::time::Instant::now();
-                if v.media.playing {
-                    if let Some(l) = last { a = (a + now.duration_since(l).as_secs_f32().min(0.25) * 45.0) % 360.0; }
+                let fast = crate::songline::speed(crate::songline::Of::Shell);
+                if v.media.playing || fast > 0.0 {
+                    if let Some(l) = last { a = (a + now.duration_since(l).as_secs_f32().min(0.25) * 45.0 * fast) % 360.0; }
                     TURN.with(|t| t.set((a, Some(now))));
                 } else { TURN.with(|t| t.set((a, None))); }
                 a
@@ -541,7 +549,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     // the tabs: pills, the one picked filled with the tone and gliding there
     let tby = top + TOP_H + 18.0;
     let (tbx, tbw) = (x0 + 8.0, pw - 16.0);
-    staged(pm, k_in[4], (tbx * s, tby * s, (tbx + tbw) * s, (tby + 40.0) * s), |pm| {
+    if only.is_none() { staged(pm, k_in[4], (tbx * s, tby * s, (tbx + tbw) * s, (tby + 40.0) * s), |pm| {
         Painter::pill(pm, tbx * s, tby * s, tbw * s, 40.0 * s, 20.0 * s, alpha(text, 0.05));
         let seg = (tbw - 8.0) / TABS.len() as f32;
         let sx = tbx + 4.0 + seg * tab_pos;
@@ -559,9 +567,10 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
             p.text_k(pm, label, (lx + 24.0) * s, (tby + 20.0) * s, 13.0 * s, col, k);
             hits.push((tbx + 4.0 + seg * i as f32, tby + 4.0, seg, 32.0, Hit::Tab(i)));
         }
-    });
+    }); }
     // the tab's body
-    let (bx0, by0, bw, bh) = (x0 + 10.0, tby + 40.0 + 14.0, pw - 20.0, TAB_H - 18.0);
+    let (bx0, by0, bw, bh) = only.map_or((x0 + 10.0, tby + 40.0 + 14.0, pw - 20.0, TAB_H - 18.0), |b| (b[0], b[1], b[2], b[3]));
+    let (x0, pw) = only.map_or((x0, pw), |b| (b[0] - 6.0, b[2] + 12.0));
     let card_fill = if light { crate::draw::c(0, 0, 0, 14) } else { crate::draw::c(0, 0, 0, 64) };
     // (a tab picked: its body slides in from that side, drawn by itself and laid in; the body
     // before isn't shown under it, the two ran through each other)

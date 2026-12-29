@@ -74,6 +74,9 @@ pub fn bedrock_rekey() {
     let k = crate::makepal::shell_dir().into_iter().flat_map(|d| [d.join("../install/modules/bedrock_keys.py"), d.join("../../install/modules/bedrock_keys.py")])
         .find(|p| p.exists()).unwrap_or_else(|| std::path::PathBuf::from(format!("{h}/.local/share/monolith/install/modules/bedrock_keys.py")));
     std::thread::spawn(move || {
+        // (one at a time: of two at once, the one that had read the keys first could be the last to write)
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         if std::process::Command::new("python3").arg(&k).output().is_ok_and(|o| o.status.success()) {
             // (over its socket: by its name it was only found with ~/.local/bin in the PATH, and the new
             // keys then waited for the next login)

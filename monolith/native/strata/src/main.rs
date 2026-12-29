@@ -17,6 +17,7 @@ mod dir;
 mod exif;
 mod fonts;
 mod git;
+mod glass;
 mod gz;
 mod icons;
 mod inside;
@@ -249,7 +250,17 @@ fn main() {
             }
         }
     }
+    /// what's behind the window can be shown as glass, or blurred: asked before the colours are read
+    fn glass_for(cc: &eframe::CreationContext) {
+        use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+        if let (Ok(d), Ok(w)) = (cc.display_handle(), cc.window_handle()) {
+            if let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) = (d.as_raw(), w.as_raw()) {
+                glass::start(d.display.as_ptr(), w.surface.as_ptr());
+            }
+        }
+    }
     let r = eframe::run_native("strata", options, Box::new(move |cc| {
+        glass_for(cc);
         let mut app = app::App::new(&cc.egui_ctx, start);
         app.sh.presenting = presenting;
         if pick.is_none() {

@@ -44,6 +44,8 @@ pub fn look_of(conf: &serde_json::Value, style: &serde_json::Value) -> draw::Loo
         festive: style["festive"].as_bool() == Some(true),
         aero: style["aero"].as_bool() == Some(true),
         aqua: style["aqua"].as_bool() == Some(true),
+        noir: style["noir"].as_bool() == Some(true),
+        charcoal: style["noir"].as_bool() == Some(true) && th["mode"].as_str() == Some("light"),
         manga: style["manga"].as_bool() == Some(true),
         animations: anim && !still,
         still: anim && still,
@@ -58,6 +60,8 @@ pub struct Source {
     /// the shell's panel fill (its frame colour, at Panel opacity)
     pub fill: Color32,
     pub accent: Color32,
+    /// what's behind the window shows through it (glass.rs): no frost of its own then
+    pub glass: bool,
 }
 
 impl Source {
@@ -161,7 +165,7 @@ fn make(job: &Job, still: &mut Option<(String, Pixmap)>) -> Option<ColorImage> {
             draw::Painter::pill_plain(&mut m, 0.0, 0.0, fw, fh, 0.0, canvas(src.fill));
             finish::panel(&mut m, 0.0, 0.0, fw, fh, 0.0, s, accent);
             if look.liquid {
-                frost_sheen(&mut m, fw, fh);
+                if !src.glass { frost_sheen(&mut m, fw, fh); }
                 finish::glass(&mut m, 0.0, 0.0, fw, fh, 0.0, 0.5);
             }
             finish::waves(&mut m, 0.0, 0.0, fw, fh, accent, 0.0, 0.5);
@@ -282,7 +286,7 @@ mod tests {
             conf: std::sync::Arc::new(j(r#"{"theme":{"radius":12}}"#)),
             style: std::sync::Arc::new(j(r#"{"liquid":true,"radiusScale":1.4}"#)),
             fill: egui::Color32::from_rgb(30, 28, 36).gamma_multiply(see("{}")),
-            accent: egui::Color32::from_rgb(200, 190, 255),
+            accent: egui::Color32::from_rgb(200, 190, 255), glass: false,
         };
         let job = super::Job { src, pw: 400, ph: 600, scale: 1.0, key: "a".into() };
         let img = super::make(&job, &mut None).expect("a picture");
@@ -300,11 +304,12 @@ mod tests {
         for (name, conf, st) in [
             ("cyberpunk", r#"{"theme":{"radius":7}}"#, r#"{"chamfer":true,"radiusScale":1.5}"#),
             ("aqua", r#"{"theme":{"radius":7}}"#, r#"{"aero":true,"aqua":true,"radiusScale":1.4}"#),
+            ("darkaero", r#"{"theme":{"radius":7,"mode":"dark"}}"#, r#"{"aero":true,"noir":true,"radiusScale":0.9}"#),
             ("christmas", r#"{"theme":{"radius":7}}"#, r#"{"festive":true,"radiusScale":1.5}"#),
             ("lava", r#"{"theme":{"radius":7,"lava":{"on":true}}}"#, r#"{"radiusScale":1.8}"#),
             ("concrete", r#"{"theme":{"radius":7}}"#, r#"{"square":true,"material":"concrete"}"#),
         ] {
-            let src = super::Source { conf: style(conf), style: style(st), fill: egui::Color32::from_rgb(26, 17, 17), accent: egui::Color32::from_rgb(255, 180, 170) };
+            let src = super::Source { conf: style(conf), style: style(st), fill: egui::Color32::from_rgb(26, 17, 17), accent: egui::Color32::from_rgb(255, 180, 170), glass: false };
             let n = 10;
             let time = |w: u32, h: u32, scale: f32, resize: bool| {
                 let mut still = None;

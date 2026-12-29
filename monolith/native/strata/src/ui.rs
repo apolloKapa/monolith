@@ -174,7 +174,14 @@ fn pill(t: &Theme, h: f32) -> CornerRadius {
 
 /// a card's edge: the style's frame (Terminal's thin accent line, Concrete's heavy ink), else faint
 fn card_stroke(t: &Theme) -> Stroke {
+    // (glass: its lit rim)
+    if t.glass.is_some() && t.frame <= 0.0 { return Stroke::new(1.0, Color32::from_white_alpha(if t.dark { 46 } else { 150 })); }
     if t.frame > 0.0 { Stroke::new(t.frame, t.frame_colour) } else { Stroke::new(1.0, alpha(t.outline, 0.45)) }
+}
+
+/// what the cards on the window are filled with: solid, or in Liquid glass a film over what's behind
+fn card_fill(t: &Theme) -> Color32 {
+    if t.glass.is_some() { t.bg.gamma_multiply(0.42) } else { t.bg }
 }
 
 /// the style's hard shadow under a card (Concrete, Doodle): solid ink, down and to the right
@@ -862,7 +869,7 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         sh.act(Action::Paste(paths[0].clone()));
         ui.close();
     }
-    if menu::item_keys(ui, sh, ic::PATH, if one { tr("Copy its path") } else { tr("Copy their paths") }, "copy_path").clicked() {
+    if menu::item_keys(ui, sh, ic::PATH, if one { tr("Copy path") } else { tr("Copy paths") }, "copy_path").clicked() {
         sh.act(Action::CopyText(paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"), crate::app::paths_said(paths.len())));
         ui.close();
     }
@@ -1923,8 +1930,8 @@ fn path_bar(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId, rect: Rect) {
     let t = sh.theme.clone();
     let r = round(&t, rect.height());
     let typing = pane.edit_path.is_some();
-    let edge = if typing { Stroke::new(t.frame.max(1.0), alpha(t.accent, 0.8)) } else if t.frame > 0.0 { card_stroke(&t) } else { Stroke::NONE };
-    ui.painter().rect(rect, r, if typing { t.raised } else { t.bg }, edge, StrokeKind::Inside);
+    let edge = if typing { Stroke::new(t.frame.max(1.0), alpha(t.accent, 0.8)) } else if t.frame > 0.0 || t.glass.is_some() { card_stroke(&t) } else { Stroke::NONE };
+    ui.painter().rect(rect, r, if typing { t.raised } else { card_fill(&t) }, edge, StrokeKind::Inside);
     // (Tab pressed in it: the folder being typed completed (App::raw_input took the key))
     let complete = std::mem::take(&mut pane.complete);
     if let Some((text, fresh)) = pane.edit_path.as_mut() {
@@ -2384,7 +2391,7 @@ fn crumb_menu(ui: &mut Ui, sh: &mut Sh, id: PaneId, name: &str, p: &Path, here: 
         ui.close();
     }
     menu::sep(ui);
-    if menu::item(ui, sh, ic::PATH, tr("Copy the path")).on_hover_text(p.to_string_lossy()).clicked() {
+    if menu::item(ui, sh, ic::PATH, tr("Copy path")).on_hover_text(p.to_string_lossy()).clicked() {
         sh.act(Action::CopyText(p.to_string_lossy().into_owned(), trf("Copied the path of “{}”", &[&name])));
         ui.close();
     }
@@ -3339,6 +3346,7 @@ impl App {
         // (the window is the side bar's and the bars' colour; the folders and the details are
         // rounded cards on it)
         // (in the shell's style: its menus' background, material, effects and all (skin.rs))
+        crate::glass::show(t.glass);
         let ppp = ui.ctx().pixels_per_point();
         match t.skin.as_ref().and_then(|src| self.skin.background(ui.ctx(), src, full.width(), full.height(), ppp)) {
             Some(tex) => { ui.painter().image(tex.id(), full, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE); }
@@ -4340,7 +4348,7 @@ impl App {
             let focus = fade(ui, Id::unique(("pane-focus", tab, p)), n > 1 && p == active);
             let edge = card_stroke(&t);
             hard_shadow(ui, &t, card, card_round(&t));
-            ui.painter().rect(card, card_round(&t), t.bg, Stroke::new(edge.width.max(if focus > 0.0 { 1.5 } else { 1.0 }), edge.color.lerp_to_gamma(alpha(t.accent, 0.9), focus)), StrokeKind::Inside);
+            ui.painter().rect(card, card_round(&t), card_fill(&t), Stroke::new(edge.width.max(if focus > 0.0 { 1.5 } else { 1.0 }), edge.color.lerp_to_gamma(alpha(t.accent, 0.9), focus)), StrokeKind::Inside);
             let mut r = card.shrink2(vec2(3.0, 4.0));
             if pressed.is_some_and(|pos| card.contains(pos)) && ui.rect_contains_pointer(card) && !egui::Popup::is_any_open(ui.ctx()) {
                 tabs[tab].active = p;
@@ -4798,7 +4806,7 @@ impl App {
     fn info_panel(&mut self, ui: &mut Ui, rect: Rect) {
         let t = self.sh.theme.clone();
         hard_shadow(ui, &t, rect, card_round(&t));
-        ui.painter().rect(rect, card_round(&t), t.bg, card_stroke(&t), StrokeKind::Inside);
+        ui.painter().rect(rect, card_round(&t), card_fill(&t), card_stroke(&t), StrokeKind::Inside);
         let id = self.active();
         let Some(pane) = self.tabs.get(id.0).and_then(|tb| tb.panes.get(id.1)) else { return };
         let sel = pane.sel_info(ui.ctx().input(|i| i.time));

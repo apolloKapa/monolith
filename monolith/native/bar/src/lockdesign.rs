@@ -783,7 +783,7 @@ fn record(p: &mut Painter, v: &View, ps: &mut Pass) {
     let (ld, lc) = (dd * 0.34, (dx + dd / 2.0, dy + dd / 2.0));
     let playing = v.media.playing && anim;
     if let Some(mut g) = ps.piece(pc(2, format!("label|{}|{}", v.media.title, v.art.is_some()), [lc.0 - ld / 2.0, lc.1 - ld / 2.0, ld, ld]).turns().live(33, playing).moves(sliding)) {
-        let turn = if v.still { 20.0 } else { crate::songline::spun(of) * 45.0 % 360.0 };
+        let turn = if v.still { 20.0 } else { (crate::songline::spun(of) * 45.0 % 360.0) as f32 };
         let (x, y) = (lc.0 - ld / 2.0, lc.1 - ld / 2.0);
         match v.art {
             Some(a) => g.pic(a, x, y, ld, ld, ld / 2.0, turn),
@@ -837,7 +837,7 @@ fn record(p: &mut Painter, v: &View, ps: &mut Pass) {
     }
     let ly = top + words_h;
     let frac = if v.media.len > 0.0 { (v.media.pos / v.media.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
-    let waves = playing && crate::songline::waves(of);
+    let waves = (playing && crate::songline::waves(of)) || (anim && crate::songline::going_back(of));
     if let Some(mut g) = ps.piece(pc(6, format!("l|{}|{}|{}", v.media.pos as i64, v.media.len as i64, v.media.playing), [x, ly, w, 54.0 * z]).live(33, waves)) {
         crate::songline::line(g.pm, of, x - g.ox, ly + 12.0 * z - g.oy, w, frac, 3.5 * z, g.s, ink.accent, fade(ink.text, 0.25));
         g.plain(x + (w * frac - 2.5 * z).clamp(0.0, w - 5.0 * z), ly, 5.0 * z, 24.0 * z, 2.5 * z, ink.accent);
@@ -1302,7 +1302,7 @@ fn away(p: &mut Painter, v: &View, ps: &mut Pass) {
     if !song { return; }
     let sy = if v.came.is_empty() { top } else { top + col_h + 12.0 * z };
     let of = crate::songline::Of::Shell;
-    let live = v.media.playing && crate::draw::animations_on() && !v.still && crate::songline::waves(of);
+    let live = !v.still && ((v.media.playing && crate::draw::animations_on() && crate::songline::waves(of)) || crate::songline::going_back(of));
     let bx = x + w - 64.0 * z;
     ps.hit(bx, sy + 18.0 * z, 46.0 * z, 46.0 * z, PLAY);
     // (the card stands still; only its line, a piece of its own, is drawn as the song goes)

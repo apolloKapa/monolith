@@ -1301,8 +1301,8 @@ case "$1" in
     point) "$(native_bin)" msg point ;;
     whiteboard|board) if [ "${2:-}" = over ]; then "$(native_bin)" msg whiteboard over; else "$(native_bin)" msg whiteboard; fi ;;
     chisel|clicker|autoclicker) case "${2:-}" in
-        ""|toggle|start|stop|show|hide) "$(native_bin)" msg clicker ${2:+"$2"} ;;
-        *) echo "monolith clicker, or monolith clicker toggle, start or stop" >&2; exit 1 ;;
+        ""|toggle|start|stop|show|hide|install|remove) "$(native_bin)" msg clicker ${2:+"$2"} ;;
+        *) echo "monolith clicker, or monolith clicker toggle, start, stop, remove or install" >&2; exit 1 ;;
         esac ;;
     # (the shell finds the phone and shows it, or opens the page that says what's missing: phone.rs)
     phone) case "${2:-}" in

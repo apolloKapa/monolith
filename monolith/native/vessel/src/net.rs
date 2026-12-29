@@ -347,6 +347,36 @@ fn newer_ge_tags(list: &Value, newest: &str) -> Vec<String> {
     tags
 }
 
+pub const DW_LIST: &str = "https://dawn.wine/api/v1/repos/dawn-winery/dwproton/releases?limit=30";
+
+/// the DWProton release one check installs: only the newest (its versions come every week or two, 1.4 GB each
+/// unpacked), and not when it or a newer one is here
+fn next_dw<'a>(list: &'a Value, newest: &str, src: &ProtonSource, me: &str) -> Option<&'a Value> {
+    let tag = |r: &Value| r["tag_name"].as_str().unwrap_or("").to_string();
+    let on = |r: &Value, k: &str| r[k].as_bool().unwrap_or(false);
+    let last = list.as_array()?.iter()
+        .filter(|r| !on(r, "draft") && !on(r, "prerelease") && tag(r).to_lowercase().starts_with("dwproton"))
+        .filter(|r| build_for(src, r, me).is_some())
+        .max_by(|a, b| util::natural_cmp(&tag(a), &tag(b)))?;
+    (newest.is_empty() || util::natural_cmp(&tag(last), newest) == std::cmp::Ordering::Greater).then_some(last)
+}
+
+/// the newest DWProton, when it's newer than the newest one on this PC or there is none yet (its switch is off
+/// until someone turns it on, so they want one)
+fn install_new_dw(report: Report) -> (Vec<String>, Option<String>) {
+    let newest = runners::newest_of(runners::NEWEST_DW).map(|v| v.name).unwrap_or_default();
+    let list = match http_json(DW_LIST, &[]) {
+        Ok(l) => l,
+        Err(e) => return (vec![], Some(e)),
+    };
+    let src = PROTON_SOURCES.iter().find(|p| p.key == "dw").expect("DWProton source");
+    match next_dw(&list, &newest, src, &machine()).map(|r| install_release(src, r, report)) {
+        None => (vec![], None),
+        Some(Ok(name)) => (vec![name], None),
+        Some(Err(e)) => (vec![], Some(e)),
+    }
+}
+
 /// the GE-Proton releases newer than the newest one on this PC (the oldest GE_CATCH_UP of them);
 /// nothing when there's no GE-Proton yet (that's the button in Settings). Returns the names installed and
 /// the error that stopped it, if one did
@@ -377,22 +407,38 @@ pub static GE_INSTALLED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(V
 /// how often Vessel looks for a new GE-Proton while it runs (in the tray too)
 const GE_EVERY: Duration = Duration::from_secs(6 * 3600);
 
+/// a switch was turned on: `watch_ge` looks now, not at its next time
+static LOOK_NOW: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+pub fn look_now() {
+    *LOOK_NOW.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    LOOK_NOW.1.notify_all();
+}
+
 /// a thread for the life of Vessel: a little after start and every few hours, installs new GE-Proton
-/// releases (Settings → "Get new GE-Proton releases by themselves"). Games on "newest GE-Proton" move on to the
+/// and DWProton releases (Settings → "Get new … releases by themselves"). Games on "newest GE-Proton" move on to the
 /// new one; a version picked by name stays picked, the newest one too
 pub fn watch_ge(wake: std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(8));
         loop {
-            if store::settings().auto_ge {
-                check_ge_once(&wake);
+            let s = store::settings();
+            if s.auto_ge {
+                check_once(&wake, "GE-Proton", install_new_ge);
             }
-            std::thread::sleep(GE_EVERY);
+            if s.auto_dw {
+                check_once(&wake, "DWProton", install_new_dw);
+            }
+            let asked = LOOK_NOW.0.lock().unwrap_or_else(|e| e.into_inner());
+            let (mut asked, _) = LOOK_NOW.1.wait_timeout_while(asked, GE_EVERY, |a| !*a).unwrap_or_else(|e| e.into_inner());
+            *asked = false;
         }
     });
 }
 
-fn check_ge_once(wake: &std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>) {
+type Installer = fn(Report) -> (Vec<String>, Option<String>);
+
+fn check_once(wake: &std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>, what: &str, install: Installer) {
     let repaint = || {
         if let Some(c) = wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             c.request_repaint();
@@ -410,10 +456,10 @@ fn check_ge_once(wake: &std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>)
         *GE_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
         repaint();
     };
-    let (done, err) = install_new_ge(&report);
+    let (done, err) = install(&report);
     *GE_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     if let Some(e) = err {
-        eprintln!("vessel: getting the new GE-Proton failed: {e}");
+        eprintln!("vessel: getting the new {what} failed: {e}");
     }
     if !done.is_empty() {
         GE_INSTALLED.lock().unwrap_or_else(|e| e.into_inner()).extend(done);
@@ -691,12 +737,63 @@ mod tests {
         assert_eq!(runners::default_proton(&store::settings()), ten);
     }
 
+    #[test]
+    fn only_the_newest_dwproton() {
+        let src = PROTON_SOURCES.iter().find(|p| p.key == "dw").unwrap();
+        let rel = |n: u32, arch: &str| json!({"tag_name": format!("dwproton-11.0-{n}"), "draft": n == 22, "prerelease": n == 23,
+            "assets": [{"name": format!("dwproton-11.0-{n}{arch}.sha512sum")}, {"name": format!("dwproton-11.0-{n}{arch}.tar.xz")}]});
+        // (a draft, a try-out and one for another CPU don't count; 20 is newer than 9)
+        let list = Value::Array([9, 20, 19, 22, 23, 21].map(|n| rel(n, if n == 21 { "-aarch64" } else { "-x86_64" })).to_vec());
+        let next = |newest: &str| next_dw(&list, newest, src, "x86_64").map(|r| r["tag_name"].as_str().unwrap().to_string());
+        assert_eq!(next("").as_deref(), Some("dwproton-11.0-20"));
+        assert_eq!(next("dwproton-11.0-9").as_deref(), Some("dwproton-11.0-20"));
+        assert_eq!((next("dwproton-11.0-20"), next("dwproton-12.0-1")), (None, None));
+        assert!(next_dw(&json!({"message": "not now"}), "", src, "x86_64").is_none());
+    }
+
+    #[test]
+    fn the_newest_dwproton_moves_on() {
+        let _h = util::scratch::home();
+        let dir = runners::proton_install_dir();
+        let ge = util::scratch::proton(&join(&dir, "GE-Proton11-9"));
+        let dw = |n: u32| util::scratch::proton(&join(&dir, &format!("dwproton-11.0-{n}-x86_64")));
+        let e = store::Entry { id: "a".into(), runner: "proton".into(), version: runners::NEWEST_DW.into(), ..store::Entry::new() };
+        let s = store::settings();
+        // (none here: the default runs it, and that's said)
+        assert_eq!(runners::runner_path(&e, &s), ge);
+        assert!(runners::runs_with(&e, &s).1.contains("Newest DWProton"));
+        let nine = dw(9);
+        assert_eq!(runners::runner_path(&e, &s), nine);
+        let ten = dw(10);
+        assert_eq!((runners::runner_path(&e, &s), runners::runs_with(&e, &s).1), (ten.clone(), String::new()));
+        // as the default, for games with nothing picked; a game's own "newest GE-Proton" stays one
+        assert_eq!(runners::default_proton(&s), ge);
+        store::save_settings(&[("proton", runners::NEWEST_DW.into())]).unwrap();
+        let s = store::settings();
+        let own = |v: &str| store::Entry { version: v.into(), ..e.clone() };
+        assert_eq!((runners::runner_path(&own(""), &s), runners::runner_path(&own(runners::NEWEST_GE), &s)), (ten, ge));
+    }
+
+    /// the real check for DWProton, twice: `cargo test dw_live -- --ignored --nocapture` (downloads into a scratch home!)
+    #[test]
+    #[ignore]
+    fn dw_live() {
+        // (tar needs the PC's own xz)
+        let path = std::env::var_os("PATH").unwrap();
+        let _h = util::scratch::home();
+        unsafe { std::env::set_var("PATH", path) };
+        let (got, err) = install_new_dw(&|_| {});
+        println!("{got:?} {err:?}");
+        assert!(err.is_none() && got.len() == 1 && runners::newest_of(runners::NEWEST_DW).is_some_and(|v| v.name == got[0]));
+        assert_eq!(install_new_dw(&|_| {}), (vec![], None));
+    }
+
     /// the real automatic check, once: `cargo test ge_live -- --ignored --nocapture` (downloads!)
     #[test]
     #[ignore]
     fn ge_live() {
         println!("newest before: {}", newest_ge());
-        check_ge_once(&Default::default());
+        check_once(&Default::default(), "GE-Proton", install_new_ge);
         println!("installed: {:?}", GE_INSTALLED.lock().unwrap());
         println!("newest after: {}, default proton setting: {:?}", newest_ge(), store::settings().proton);
     }

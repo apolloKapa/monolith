@@ -59,6 +59,10 @@ pub struct Card {
     /// held and sliding off it stays joined, its top along the bar's edge, the top lagging the
     /// hand a little so it stretches as it's pulled and settles when the hand stops
     pub join: Option<(tiny_skia::Color, f32, f32, f32)>,
+    /// the bar's line, carried round it while it's joined (its colour, its width)
+    pub line: Option<(tiny_skia::Color, f32)>,
+    /// where the bar's line is open for it, as last drawn (logical, on the screen)
+    pub mouth: Option<(f32, f32)>,
     /// where its top is (logical x), following the card's place
     top_x: Option<f32>,
     /// joined: its picture as a card of its own (round all round), shown once it's torn off
@@ -75,7 +79,7 @@ pub struct Card {
 impl Card {
     pub fn new(id: u32, pic: Pixmap, w: f32, h: f32, home: (f32, f32)) -> Card {
         Card { id, pic, w, h, home, phase: Phase::Held, dx: 0.0, px: home.0, py: home.1, vx: 0.0, vy: 0.0, spin: 0.0, rot: 0.0, travelled: 0.0,
-            theta: 0.0, omega: 0.0, last_dx: 0.0, ptr_v: 0.0, ptr_a: 0.0, since: Instant::now(), back_from: 0.0, fade: 1.0, frames: 0, from_list: false, scattered: false, dangle: true, join: None, top_x: None, free_pic: None, rip: false, torn: None, flown: 0.0 }
+            theta: 0.0, omega: 0.0, last_dx: 0.0, ptr_v: 0.0, ptr_a: 0.0, since: Instant::now(), back_from: 0.0, fade: 1.0, frames: 0, from_list: false, scattered: false, dangle: true, join: None, line: None, mouth: None, top_x: None, free_pic: None, rip: false, torn: None, flown: 0.0 }
     }
     /// held or springing back: hanging off the stack
     pub fn hanging(&self) -> bool { matches!(self.phase, Phase::Held | Phase::Back) }
@@ -300,7 +304,8 @@ impl Card {
     }
 
     /// drawn at the screen's scale `s`; returns the box it may touch (pixels: x, y, w, h)
-    pub fn draw(&self, pm: &mut PixmapMut, s: f32) -> (i32, i32, i32, i32) {
+    pub fn draw(&mut self, pm: &mut PixmapMut, s: f32) -> (i32, i32, i32, i32) {
+        self.mouth = None;
         if let (true, Some((col, ear, b0, b1))) = (self.attached(), self.join) { return self.draw_joined(pm, s, col, ear, b0, b1); }
         if let (Some(_), Some(torn)) = (self.join, self.torn) { return self.draw_torn(pm, s, torn); }
         let (pos, angle, pivot) = if self.hanging() || self.phase == Phase::Drop {
@@ -368,10 +373,12 @@ impl Card {
     }
     // joined to the bar: its top on the bar's edge where the top is, its bottom where the card
     // is, and the ears at the top's two corners (the one it's pulled away from drawn out longer)
-    fn draw_joined(&self, pm: &mut PixmapMut, s: f32, col: tiny_skia::Color, ear: f32, b0: f32, b1: f32) -> (i32, i32, i32, i32) {
+    fn draw_joined(&mut self, pm: &mut PixmapMut, s: f32, col: tiny_skia::Color, ear: f32, b0: f32, b1: f32) -> (i32, i32, i32, i32) {
         let x = self.at_x();
         let y = if self.hanging() { self.home.1 } else { self.py };
         let top = self.top_x.unwrap_or(x);
+        // (at home until the real card hides: the two side by side showed double for a frame)
+        let (x, top) = if self.frames < 2 && self.hanging() { (self.home.0, self.home.0) } else { (x, top) };
         let lean = (x - top) / self.h.max(1.0);
         let fade = self.fade.clamp(0.0, 1.0);
         if fade > 0.003 {
@@ -381,18 +388,26 @@ impl Card {
             let er = er.min(b1 - top - self.w).min(self.h / 2.0).max(0.0);
             // (the ears and the card one picture, leaned together: the ears' sides follow the card's)
             let m = (el.max(er) * s).ceil();
-            if let Some(mut all) = Pixmap::new(self.pic.width() + 2 * m as u32, self.pic.height()) {
-                crate::draw::blit_over(&mut all.as_mut(), &self.pic, m as i32, 0, None);
-                crate::island::ear_px(&mut all.as_mut(), m - el * s, 0.0, el * s, false, true, col);
-                crate::island::ear_px(&mut all.as_mut(), m + self.pic.width() as f32, 0.0, er * s, true, true, col);
-                let t = Transform::from_row(1.0, 0.0, lean, 1.0, top * s - m, y * s);
+            // (and room over them for the bar's line, opened there and carried on round the card)
+            let up = self.line.map_or(0.0, |l| (l.1 * s).ceil() + 1.0);
+            if let Some(mut all) = Pixmap::new(self.pic.width() + 2 * m as u32, self.pic.height() + up as u32) {
+                crate::draw::blit_over(&mut all.as_mut(), &self.pic, m as i32, up as i32, None);
+                crate::island::ear_px(&mut all.as_mut(), m - el * s, up, el * s, false, true, col);
+                crate::island::ear_px(&mut all.as_mut(), m + self.pic.width() as f32, up, er * s, true, true, col);
+                if let Some((lc, lw)) = self.line {
+                    let r = crate::notify::corner(self.w, self.h) * s;
+                    crate::notify::draw_line(&mut all.as_mut(), (m, m + self.pic.width() as f32), up, self.h * s, r, (el * s, er * s), 1.0, (lc, lw * s), col);
+                    self.mouth = Some((top - el, top + self.w + er));
+                }
+                let t = Transform::from_row(1.0, 0.0, lean, 1.0, top * s - m - lean * up, y * s - up);
                 let paint = PixmapPaint { opacity: fade, quality: if lean.abs() < 0.001 { FilterQuality::Nearest } else { FilterQuality::Bilinear }, ..Default::default() };
                 pm.draw_pixmap(0, 0, all.as_ref(), &paint, t, None);
             }
         }
         let reach = ear + self.h * 0.35 + 4.0;
+        let over = self.line.map_or(0, |l| (l.1 * s).ceil() as i32 + 1);
         let x0 = x.min(top) - reach;
-        (((x0) * s).floor() as i32, (y * s).floor() as i32 - 1, ((x.max(top) - x0 + self.w + reach) * s).ceil() as i32, ((self.h + 4.0) * s).ceil() as i32)
+        (((x0) * s).floor() as i32, (y * s).floor() as i32 - 1 - over, ((x.max(top) - x0 + self.w + reach) * s).ceil() as i32, ((self.h + 4.0) * s).ceil() as i32 + over)
     }
 }
 

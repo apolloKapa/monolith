@@ -236,6 +236,12 @@ impl Turn {
     pub fn hurry(&self) -> bool { self.0 != 0 && THERE.with(|t| t.borrow().iter().any(|x| x.id == self.0 && x.hurry)) }
     pub fn done(&mut self) { let id = self.0; THERE.with(|t| t.borrow_mut().retain(|x| x.id != id)); }
 }
+/// is a menu out of the top of this screen between `a` and `b` (logical), coming, there or going:
+/// the bar has no edge of its own there then (`base`: where the bar ends)
+pub fn covers(screen: &wayland_client::backend::ObjectId, (a, b): (f32, f32), base: f32) -> bool {
+    THERE.with(|t| t.borrow().iter().any(|x| &x.screen == screen && meets(&x.at, a, b, base)))
+}
+fn meets(at: &[f32; 4], a: f32, b: f32, base: f32) -> bool { at[1] <= base + 24.0 && at[0] < b && at[0] + at[2] > a }
 impl Drop for Turn { fn drop(&mut self) { self.done(); } }
 
 // ── its shape ──
@@ -316,6 +322,32 @@ impl Drawn {
         } }
     }
 
+    /// Settings goes on into the bar: what's in the last stretch before the edge it comes out of
+    /// fades into the frame's colour. Its cards, its background and an outline of its own were cut
+    /// off straight there, another colour than the bar's, with a line across. Before `finish`
+    pub fn melt(&self, canvas: &mut [u8], w: i32, h: i32) {
+        let (w, h) = (w.max(0) as usize, h.max(0) as usize);
+        if canvas.len() < w * h * 4 || self.fill.alpha() < 0.995 { return; }
+        // (at the bottom the page runs under the edge: a longer fade there. Elsewhere only the margin)
+        let deep = ((if self.join.edge == 1 { 30.0 } else { 9.0 }) * self.sc / self.z).round() as usize;
+        let c = self.fill.premultiply().to_color_u8();
+        let c = [c.red() as i32, c.green() as i32, c.blue() as i32, c.alpha() as i32];
+        // (how much of the menu's own there is, `v` pixels from the edge)
+        let own = |v: usize| { let k = ((v as f32 - 0.1 * deep as f32) / (0.9 * deep as f32)).clamp(0.0, 1.0); (k * k * (3.0 - 2.0 * k) * 256.0) as i32 };
+        let mix = |px: &mut [u8], k: i32| for (b, c) in px.iter_mut().zip(c) { *b = (c + ((*b as i32 - c) * k >> 8)) as u8; };
+        if self.join.edge < 2 {
+            for v in 0..deep.min(h) {
+                let y = if self.join.edge == 0 { v } else { h - 1 - v };
+                let k = own(v);
+                for px in canvas[y * w * 4..(y + 1) * w * 4].chunks_exact_mut(4) { mix(px, k); }
+            }
+        } else {
+            for row in canvas[..w * h * 4].chunks_exact_mut(w.max(1) * 4) {
+                for v in 0..deep.min(w) { let x = if self.join.edge == 2 { v } else { w - 1 - v }; mix(&mut row[x * 4..x * 4 + 4], own(v)); }
+            }
+        }
+    }
+
     /// the picture under it: where it is (in the menu's surface `size`, logical, as shown on the
     /// screen) and how big
     pub fn skirt_box(&self, rect: (f32, f32, f32, f32), size: (f32, f32)) -> ((i32, i32), (i32, i32)) {
@@ -394,6 +426,13 @@ impl Drawn {
         let (long, far) = (sh.u1 - sh.u0, sh.vis + f);
         match self.join.edge { 0 => clear(sh.u0, base, long, sh.vis), 1 => clear(sh.u0, base - sh.vis, long, sh.vis), 2 => clear(base, sh.u0, sh.vis, long), _ => clear(base - sh.vis, sh.u0, sh.vis, long) }
         match self.join.edge { 0 => clear(0.0, base + far, pwf, phf), 1 => clear(0.0, 0.0, pwf, base - far), 2 => clear(base + far, 0.0, pwf, phf), _ => clear(0.0, 0.0, base - far, phf) }
+        // (but for a sliver along the edge, under the menu: shown smaller, or on a scaled screen, its
+        // last row is only partly there, and what's behind showed through as a line along the bar)
+        if self.fill.alpha() > 0.995 && self.k >= 1.0 {
+            let deep = (2.0 * s).min(sh.vis);
+            let (x, y, w, h) = match self.join.edge { 0 => (sh.u0, base - 1.0, long, deep + 1.0), 1 => (sh.u0, base - deep, long, deep + 1.0), 2 => (base - 1.0, sh.u0, deep + 1.0, long), _ => (base - deep, sh.u0, deep + 1.0, long) };
+            crate::draw::Painter::pill_plain(&mut pm, x, y, w, h, 0.0, fill);
+        }
     }
 }
 
@@ -497,6 +536,25 @@ mod test {
         assert!(fades(700, 600, 1.0).is_none(), "a menu that floats keeps them whole");
     }
 
+    // (Settings out of the bar: at the join it's the bar's very colour, further in its own)
+    #[test]
+    fn settings_runs_into_the_bar() {
+        let page = || vec![200u8; 300 * 200 * 4];
+        let at = |c: &[u8], x: usize, y: usize| c[(y * 300 + x) * 4];
+        let bar = (0.1f32 * 255.0).round() as u8;
+        for (edge, join, near, inside) in [(0, (150, 0), (150, 4), (150, 12)), (1, (150, 199), (150, 185), (150, 165)), (2, (0, 100), (4, 100), (12, 100)), (3, (299, 100), (295, 100), (285, 100))] {
+            let mut c = page();
+            d(j(edge, false), 100.0, 300.0, 1.0, 1.0).melt(&mut c, 300, 200);
+            let mid = at(&c, near.0, near.1);
+            assert!(at(&c, join.0, join.1).abs_diff(bar) <= 1 && mid > bar && mid < 200, "edge {edge}: {} {mid}", at(&c, join.0, join.1));
+            assert_eq!(at(&c, inside.0, inside.1), 200, "edge {edge}");
+        }
+        // (a see-through bar has nothing to run into)
+        let mut c = page();
+        d(j(1, false), 100.0, 300.0, 1.0, 0.6).melt(&mut c, 300, 200);
+        assert!(c == page());
+    }
+
     fn j(edge: u8, corner: bool) -> Join { Join { edge, base: if edge == 0 { 45.0 } else { 10.0 }, lo: 30.0, hi: 30.0, fr: 20.0, corner } }
     fn d(join: Join, at: f32, n: f32, k: f32, op: f32) -> Drawn {
         Drawn { k, a: 1.0, fill: Color::from_rgba(0.1, 0.1, 0.1, op).unwrap(), line: Some((Color::WHITE, 2.0)), r: 16.0, join, at, n, z: 1.0, sc: 1.0 }
@@ -570,6 +628,13 @@ mod test {
     }
 
     /// a menu waits only for one that's going, where it comes itself, and only till that's gone
+    #[test]
+    fn a_menu_under_a_notification_is_seen() {
+        // (the control center over the bar's middle; a menu at the right end; one low on the screen)
+        assert!(super::meets(&[20.0, 40.0, 1280.0, 560.0], 470.0, 860.0, 42.0));
+        assert!(!super::meets(&[900.0, 40.0, 360.0, 400.0], 470.0, 860.0, 42.0));
+        assert!(!super::meets(&[500.0, 700.0, 360.0, 400.0], 470.0, 860.0, 42.0));
+    }
     #[test]
     fn a_menu_waits_for_the_one_going_back_in() {
         let id = wayland_client::backend::ObjectId::null();

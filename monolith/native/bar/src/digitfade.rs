@@ -129,19 +129,25 @@ pub fn text_k(p: &mut crate::draw::Painter, pm: &mut tiny_skia::PixmapMut, tag: 
         REC.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.calls.push(Call { scope, tag, s: s.to_string(), x, mid, px, col, k, end: cx }); });
         return cx;
     }
+    each(p, tag, s, x, px, k, &mut |p, now, cx, dy, a| p.text_k(pm, now, cx, mid + dy, px, if a < 1.0 { alpha(col, a) } else { col }, k))
+}
+/// a clock's digits one by one, those on their way too: `draw` gets the digit, where it goes, how
+/// far above or below its line and how much of it is there, and says where it ended
+#[allow(clippy::too_many_arguments)]
+pub fn each(p: &mut crate::draw::Painter, tag: u32, s: &str, x: f32, px: f32, k: u8, draw: &mut dyn FnMut(&mut crate::draw::Painter, &str, f32, f32, f32) -> f32) -> f32 {
     let mut cx = x;
     for (i, ch) in s.chars().enumerate() {
         let mut b = [0u8; 4];
         let now = &*ch.encode_utf8(&mut b);
         match step(tag, i, ch) {
-            None => { cx = p.text_k(pm, now, cx, mid, px, col, k); }
+            None => { cx = draw(p, now, cx, 0.0, 1.0); }
             Some((was, u)) => {
                 let (oa, olift, na, ndrop) = fade(u);
                 let mut b2 = [0u8; 4];
-                if oa > 0.0 { p.text_k(pm, was.encode_utf8(&mut b2), cx, mid - olift * px, px, alpha(col, oa), k); }
+                if oa > 0.0 { draw(p, was.encode_utf8(&mut b2), cx, -olift * px, oa); }
                 // (the new one's room taken as it is, whatever it shows yet)
                 let end = cx + p.width_k(now, px, k);
-                if na > 0.0 { p.text_k(pm, now, cx, mid + ndrop * px, px, alpha(col, na), k); }
+                if na > 0.0 { draw(p, now, cx, ndrop * px, na); }
                 cx = end;
             }
         }

@@ -6,7 +6,11 @@
 //! clicks only its Stop button takes the mouse: the clicks go through the rest of it to what's under
 //! it. Started from here, clicking where the pointer is, it counts down first; the key (`monolith
 //! clicker toggle`) starts and stops it with the window shut too. A place to click is picked on the
-//! screen itself (clickpick.rs).
+//! screen itself (clickpick.rs). With a taskbar or a dock there it's on it as an app is, and can be
+//! minimised to it.
+//!
+//! Its key can be a single one (Z), which other shortcuts can't: the desktop takes it from every app,
+//! so it's one only while Chisel is open, minimised or clicking (`clicker.key`; clk_alone_sync).
 
 use super::*;
 use crate::clicker::{self, Conf, Kind, Msg, Pace, Why};
@@ -16,6 +20,8 @@ use smithay_client_toolkit::seat::pointer::PointerEventKind as P;
 use std::sync::atomic::Ordering;
 use tiny_skia::{Color, PixmapMut};
 
+/// its name on the taskbar: the launcher's entry's (install/modules/deploy.sh)
+pub const ID: &str = "monolith-clicker";
 pub const W: u32 = 580;
 pub const H: u32 = 504;
 const PAD: f32 = 16.0;
@@ -47,11 +53,11 @@ impl Field {
 pub enum Drop { Button, Each, Delay }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Hit { Close, Start, Stop, Num(Field), Uneven, Open(Drop), Button(u32), Each(Kind), Delay(u32), Until, Here, There, Pick, Keys, Shut }
+pub enum Hit { Close, Mini, Start, Stop, Num(Field), Uneven, Open(Drop), Button(u32), Each(Kind), Delay(u32), Until, Here, There, Pick, Keys, Shut }
 
 /// what it last did, for the line under its name
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum Note { #[default] None, Stopped(u64), Done(u64), Failed(Why), KeyTaken, NeedsKey, NoScreen }
+pub enum Note { #[default] None, Stopped(u64), Done(u64), Failed(Why), KeyTaken, NeedsKey, NoScreen, /** a single key was set: when it works */ Alone }
 
 /// the key that starts and stops it: not looked up yet, none, or its name and how it's written
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -59,6 +65,9 @@ pub enum KeyIs { #[default] Unknown, None, Some(String, String) }
 static KEY_IS: std::sync::Mutex<KeyIs> = std::sync::Mutex::new(KeyIs::Unknown);
 /// setting the key: what came of it (Err: why not, in words), until it's looked at
 static KEY_SET: std::sync::Mutex<Option<Result<(), String>>> = std::sync::Mutex::new(None);
+/// its single key should be a shortcut now; and one change of the shortcuts at a time
+static ALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static KEYS_AT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 struct Win {
     layer: shadow::Placed, shadow: Option<shadow::Shadow>, blur: BarBlur, out: wl_output::WlOutput, pool: Option<SlotPool>, scale: i32, configured: bool,
@@ -97,10 +106,10 @@ impl Win {
 fn way_in() -> draw::Anim { match draw::menu_anim() { draw::Anim::Zoom => draw::Anim::Pop, a => a } }
 
 #[derive(Default)]
-pub struct Clicker { win: Option<Win>, run: Option<clicker::Run>, conf: Conf, note: Note, /** why the key wasn't taken */ why: String, pub pick: Vec<crate::clickpick::Pick> }
+pub struct Clicker { win: Option<Win>, /** minimised to the taskbar */ mini: bool, run: Option<clicker::Run>, conf: Conf, note: Note, /** why the key wasn't taken */ why: String, pub pick: Vec<crate::clickpick::Pick> }
 
 /// what the window shows
-pub struct View<'a> { pub conf: &'a Conf, pub state: u8, pub left: u32, pub count: u64, pub note: Note, pub why: &'a str, pub key: &'a KeyIs, pub hover: Option<Hit>, pub way: u8, pub typing: Option<(Field, &'a str)>, pub fresh: bool, pub open: Option<Drop>, pub keying: bool }
+pub struct View<'a> { pub conf: &'a Conf, /** there's a taskbar to go to */ pub mini: bool, pub state: u8, pub left: u32, pub count: u64, pub note: Note, pub why: &'a str, pub key: &'a KeyIs, pub hover: Option<Hit>, pub way: u8, pub typing: Option<(Field, &'a str)>, pub fresh: bool, pub open: Option<Drop>, pub keying: bool }
 
 fn num(n: f64) -> String { if (n - n.round()).abs() < 0.05 { format!("{}", n.round() as i64) } else { format!("{n:.1}") } }
 /// "10 a second", "every 2 s"
@@ -177,6 +186,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
         (_, Note::Failed(_)) => (i18n::tr("The clicks stopped going out").to_string(), bad),
         (_, Note::KeyTaken) => (v.why.to_string(), bad),
         (_, Note::NeedsKey) => (i18n::tr("Set a hotkey first: it's how you stop it once the pointer is held there").to_string(), bad),
+        (_, Note::Alone) => (match v.key { KeyIs::Some(k, _) => i18n::trf("{} starts and stops it while Chisel is open. Other apps don't get that key then", &[k]), _ => String::new() }, sub),
         (_, Note::NoScreen) => (i18n::tr("That screen isn't there: pick the location again").to_string(), bad),
         (_, Note::Stopped(n)) => (i18n::trf("Stopped after {}", &[&clicks_words(n)]), sub),
         (_, Note::Done(n)) => (i18n::trf("Done: {}", &[&clicks_words(n)]), sub),
@@ -198,6 +208,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
         Painter::pill(&mut pm, (cx - 14.0) * s, (cy - 14.0) * s, 28.0 * s, 28.0 * s, draw::theme_corner(28.0, 2.0) * s, draw::lerp(field, text, 0.12 * k));
         crate::cc::glyph_f(p, &mut pm, "close", cx, cy, 17.0, text, s, false);
         hits.push((cx - 17.0, cy - 17.0, 34.0, 34.0, Hit::Close));
+        if v.mini {
+            let k = hov(mo, Hit::Mini, 10);
+            let cx = cx - 34.0;
+            Painter::pill(&mut pm, (cx - 14.0) * s, (cy - 14.0) * s, 28.0 * s, 28.0 * s, draw::theme_corner(28.0, 2.0) * s, draw::lerp(field, text, 0.12 * k));
+            crate::cc::glyph_f(p, &mut pm, "remove", cx, cy, 17.0, text, s, false);
+            hits.push((cx - 17.0, cy - 17.0, 34.0, 34.0, Hit::Mini));
+        }
     }
 
     // (what can't be changed now: paler, and nothing to press. Under an open list too)
@@ -367,7 +384,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
     // its key
     let b = (PAD, KEYS.0, full, KEYS.1);
     let k = if a >= 1.0 { hov(mo, Hit::Keys, 9) } else { 0.0 };
-    let (fill, t) = if v.keying { (draw::lerp(field, accent, 0.25), i18n::tr("Press the keys… (Esc: never mind)")) } else { (fade(draw::lerp(draw::lerp(card, field, 0.6), text, 0.06 * k), a), i18n::tr("Hotkey setting")) };
+    let (fill, t) = if v.keying { (draw::lerp(field, accent, 0.25), i18n::tr("Press a key, or keys together… (Esc: never mind)")) } else { (fade(draw::lerp(draw::lerp(card, field, 0.6), text, 0.06 * k), a), i18n::tr("Hotkey setting")) };
     big(p, &mut pm, give(Hit::Keys, b), t, fill, fade(text, a));
     if a >= 1.0 { hits.push((b.0, b.1, b.2, b.3, Hit::Keys)); }
 
@@ -416,7 +433,7 @@ fn keys_py(args: &[&str]) -> Option<serde_json::Value> {
 /// the key `monolith clicker toggle` has (keys.py's list), looked up off the main thread
 fn key_lookup(tell: channel::Sender<Msg>) {
     std::thread::spawn(move || {
-        let found = keys_py(&["list"]).map(|v| key_of(&v));
+        let found = alone().or_else(|| keys_py(&["list"]).map(|v| key_of(&v)));
         if let Ok(mut x) = KEY_IS.lock() { if let Some(k) = found { *x = k; } else if *x == KeyIs::Unknown { *x = KeyIs::None; } }
         let _ = tell.send(Msg::Changed);
     });
@@ -429,26 +446,131 @@ pub fn key_of(list: &serde_json::Value) -> KeyIs {
     });
     match hit { Some(it) => { let k = it["key"].as_str().unwrap_or("").to_string(); KeyIs::Some(it["label"].as_str().map_or(k.clone(), str::to_string), k) } None => KeyIs::None }
 }
-/// these keys given to it (instead of the ones it has), if nothing else has them
-fn key_take(keys: String, tell: channel::Sender<Msg>) {
+/// the single key set for it, which is a shortcut only while it's open
+fn alone() -> Option<KeyIs> { settings::raw()["clicker"]["key"].as_str().filter(|k| !k.is_empty()).map(|k| KeyIs::Some(k.replace('+', " + "), k.to_string())) }
+/// the shortcuts changed: Settings' list looks again; Bedrock's own copy of the keys is made again
+/// and read, or the key worked only after the next login
+fn keys_turned() {
+    crate::keyspage::touched();
+    if crate::umbriel::bedrock() { crate::profiles::bedrock_rekey(); }
+}
+/// that single key made a shortcut or taken back, as ALONE says when it's this one's turn. Err: why
+/// it can't be one
+fn alone_turn(key: &str) -> Result<(), String> {
+    let _one = KEYS_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let want = ALONE.load(Ordering::Relaxed);
+    let Some(list) = keys_py(&["list"]) else { return Err(String::new()) };
+    // (only ever its own: a shortcut of yours on that key stays. Another single key it still has, the
+    // settings having changed meanwhile (another profile), goes too)
+    let mine: Vec<&str> = list["items"].as_array().into_iter().flatten().filter(|it| matches!(key_of(&serde_json::json!({ "items": [it] })), KeyIs::Some(..))).filter_map(|it| it["key"].as_str()).collect();
+    let mut gone = false;
+    for k in mine.iter().filter(|k| **k != key && prefs::typing_key(k)) { gone |= keys_py(&["remove", k]).is_some(); }
+    if mine.contains(&key) == want { if gone { keys_turned(); } return Ok(()); }
+    let v = if want { keys_py(&["add", key, r#"{"type": "monolith", "sub": "clicker toggle"}"#, "--alone"]) } else { keys_py(&["remove", key]) };
+    match v {
+        Some(v) if v["ok"].as_bool() == Some(true) => { keys_turned(); Ok(()) }
+        Some(v) => Err(v["error"].as_str().unwrap_or("").to_string()),
+        None => Err(String::new()),
+    }
+}
+/// these keys given to it (instead of the ones it has), if nothing else has them. `single`: one key
+/// used for typing
+fn key_take(keys: String, single: bool, tell: channel::Sender<Msg>) {
     let was = KEY_IS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     std::thread::spawn(move || {
+        // (the single one it had goes back to the apps first)
+        let old = settings::raw()["clicker"]["key"].as_str().unwrap_or("").to_string();
+        let was = if old.is_empty() { was } else {
+            if old == keys { if let Ok(mut x) = KEY_SET.lock() { *x = Some(Ok(())); } let _ = tell.send(Msg::Changed); return; }
+            let on = ALONE.swap(false, Ordering::Relaxed);
+            let _ = alone_turn(&old);
+            ALONE.store(on, Ordering::Relaxed);
+            KeyIs::None
+        };
+        if single {
+            ALONE.store(true, Ordering::Relaxed);
+            let said = alone_turn(&keys);
+            if said.is_ok() {
+                if let KeyIs::Some(_, k) = &was { let _one = KEYS_AT.lock(); keys_py(&["remove", k]); keys_turned(); }
+                settings::write("clicker.key", keys.clone().into());
+                if let Ok(mut x) = KEY_IS.lock() { *x = KeyIs::Some(keys.replace('+', " + "), keys.clone()); }
+            } else if !old.is_empty() { let _ = alone_turn(&old); }
+            if let Ok(mut x) = KEY_SET.lock() { *x = Some(said); }
+            let _ = tell.send(Msg::Changed);
+            return;
+        }
         let v = match &was { KeyIs::Some(_, old) => keys_py(&["change", old, &keys]), _ => keys_py(&["add", &keys, r#"{"type": "monolith", "sub": "clicker toggle"}"#]) };
         let said = match v {
             Some(v) if v["ok"].as_bool() == Some(true) => {
-                // (Settings' list looks again; Bedrock's own copy of the keys is made again and read, or
-                // the key worked only after the next login)
-                crate::keyspage::touched();
-                if crate::umbriel::bedrock() { crate::profiles::bedrock_rekey(); }
+                if !old.is_empty() { settings::write("clicker.key", "".into()); }
+                keys_turned();
                 if let Some(l) = keys_py(&["list"]) { if let Ok(mut x) = KEY_IS.lock() { *x = key_of(&l); } }
                 Ok(())
             }
-            Some(v) => Err(v["error"].as_str().unwrap_or("").to_string()),
-            None => Err(String::new()),
+            v => { if !old.is_empty() { let _ = alone_turn(&old); } Err(v.as_ref().and_then(|v| v["error"].as_str()).unwrap_or("").to_string()) }
         };
         if let Ok(mut x) = KEY_SET.lock() { *x = Some(said); }
         let _ = tell.send(Msg::Changed);
     });
+}
+
+/// taken out (Settings → Apps → Extras: Remove): in no menu and no launcher, and nothing starts it.
+/// It's a part of the shell, so it isn't deleted: Install has it back at once
+pub fn removed(v: &serde_json::Value) -> bool { v["clicker"]["removed"].as_bool() == Some(true) }
+/// its desktop file for other launchers, shown or not
+fn file_as(text: &str, gone: bool) -> String {
+    let mut t: String = text.lines().filter(|l| !l.starts_with("NoDisplay=")).map(|l| format!("{l}\n")).collect();
+    if gone { t += "NoDisplay=true\n"; }
+    t
+}
+/// that file as the setting says (looked at when the shell starts too: an update writes it anew)
+pub fn file_sync() {
+    let gone = removed(&settings::raw());
+    std::thread::spawn(move || {
+        let data = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/share")));
+        let Some(f) = data.map(|d| d.join("applications/monolith-clicker.desktop")) else { return };
+        let Ok(old) = std::fs::read_to_string(&f) else { return };
+        let new = file_as(&old, gone);
+        if new == old { return; }
+        // (whole or not at all)
+        let part = f.with_extension("new");
+        if std::fs::write(&part, new).is_err() || std::fs::rename(&part, &f).is_err() { let _ = std::fs::remove_file(&part); }
+    });
+}
+/// its shortcuts taken away and kept in mind (`clicker.had`), or given back where nothing else has them
+fn keys_gone(gone: bool) {
+    std::thread::spawn(move || {
+        {
+            let _one = KEYS_AT.lock().unwrap_or_else(|e| e.into_inner());
+            if gone {
+                let single = settings::raw()["clicker"]["key"].as_str().unwrap_or("").to_string();
+                let Some(list) = keys_py(&["list"]) else { return };
+                let mine: Vec<String> = list["items"].as_array().into_iter().flatten().filter(|it| matches!(key_of(&serde_json::json!({ "items": [it] })), KeyIs::Some(..))).filter_map(|it| it["key"].as_str()).filter(|k| *k != single).map(String::from).collect();
+                if mine.is_empty() { return; }
+                let went: Vec<String> = mine.into_iter().filter(|k| keys_py(&["remove", k]).is_some_and(|v| v["ok"].as_bool() == Some(true))).collect();
+                settings::write("clicker.had", serde_json::json!(went));
+            } else {
+                let had: Vec<String> = settings::raw()["clicker"]["had"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).map(String::from).collect();
+                if had.is_empty() { return; }
+                for k in &had { keys_py(&["add", k, r#"{"type": "monolith", "sub": "clicker toggle"}"#]); }
+                settings::write("clicker.had", serde_json::json!([]));
+            }
+        }
+        if let Ok(mut x) = KEY_IS.lock() { *x = KeyIs::Unknown; }
+        keys_turned();
+    });
+}
+
+/// its logo as a file, for the taskbar (which has icons by name or by path); else the launcher's name
+pub fn icon() -> String {
+    static AT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    AT.get_or_init(|| {
+        let dir = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".cache")));
+        let Some(p) = dir.map(|d| d.join("monolith/chisel.svg")) else { return ID.into() };
+        let logo: &[u8] = include_bytes!("../logos/chisel.svg");
+        let there = std::fs::read(&p).is_ok_and(|b| b == logo) || (p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&p, logo).is_ok());
+        if there { p.to_string_lossy().into_owned() } else { ID.into() }
+    }).clone()
 }
 
 fn osd_level() -> osd::Level { osd::Level { volume: 1.0, muted: false, brightness: false, mic: false, quiet: false } }
@@ -456,15 +578,49 @@ fn osd_level() -> osd::Level { osd::Level { volume: 1.0, muted: false, brightnes
 impl App {
     pub fn clk_is(&self, s: &wl_surface::WlSurface) -> bool { self.clk.win.as_ref().is_some_and(|w| w.layer.wl_surface() == s) }
     pub fn clk_carried(&self) -> bool { self.clk.win.as_ref().is_some_and(|w| w.held) }
+    /// open or minimised: it's on the taskbar
+    pub fn clk_there(&self) -> bool { self.clk_open() || self.clk.mini }
+    /// there's somewhere to minimise it to: the taskbar, or a dock that shows what's open
+    fn clk_can_mini(&self) -> bool { self.desk() || (self.dock_spec.running && self.bars.iter().any(|b| b.dock.is_some())) }
+    fn clk_mini(&mut self) { self.clk_hide(); self.clk.mini = true; self.clk_alone_sync(); self.redraw_bars(); }
+    /// its button on the taskbar: brought back, or minimised
+    pub fn clk_task(&mut self) { if self.clk_open() { self.clk_mini(); } else { self.clk_show(); } }
+    /// its single key is a shortcut while it's open, minimised or clicking, and the apps' otherwise
+    pub fn clk_alone_sync(&mut self) {
+        let want = self.clk_there() || self.clk.run.is_some();
+        if ALONE.swap(want, Ordering::Relaxed) == want { return; }
+        let Some(KeyIs::Some(_, key)) = alone() else { return };
+        let tell = self.clk_tx.clone();
+        std::thread::spawn(move || { if let Err(why) = alone_turn(&key) { if ALONE.load(Ordering::Relaxed) { if let Ok(mut x) = KEY_SET.lock() { *x = Some(Err(why)); } let _ = tell.send(Msg::Changed); } } });
+    }
+    /// the shell has started: a single key left a shortcut by one that ended with Chisel open is the
+    /// apps' again
+    pub fn clk_alone_begin() { if let Some(KeyIs::Some(_, key)) = alone() { std::thread::spawn(move || { let _ = alone_turn(&key); }); } }
     pub fn clk_open(&self) -> bool { self.clk.win.as_ref().is_some_and(|w| !w.closing) }
     pub fn clk_going(&self) -> bool { self.clk.run.is_some() }
 
-    /// `monolith clicker [toggle | start | stop | show | hide]`
+    /// `monolith clicker [toggle | start | stop | show | hide | remove | install]`
     pub fn clk_cmd(&mut self, what: &str) {
+        let gone = removed(&settings::raw());
         match what {
-            "" => if self.clk_open() { self.clk_hide(); } else { self.clk_show(); },
+            "remove" | "install" => {
+                if gone == (what == "remove") { return; }
+                self.clk_stop();
+                self.clk_cmd("hide");
+                settings::write("clicker.removed", (!gone).into());
+                file_sync();
+                keys_gone(!gone);
+                return;
+            }
+            // (opened though it's taken out: to where it can be had again)
+            "" | "show" if gone => { if let Some(o) = self.focused_output() { self.open_settings(&o, "ownapps"); } return; }
+            "toggle" | "start" if gone => { self.flash_osd_as("clicker", osd_level(), Some(i18n::tr("Chisel isn't installed").to_string()), Some("mouse")); return; }
+            _ => {}
+        }
+        match what {
+            "" => if self.clk_open() { self.clk_hide(); self.clk_alone_sync(); } else { self.clk_show(); },
             "show" => if !self.clk_open() { self.clk_show(); },
-            "hide" => self.clk_hide(),
+            "hide" => { self.clk_hide(); self.clk.mini = false; self.clk_alone_sync(); self.redraw_bars(); }
             "toggle" => if self.clk_going() { self.clk_stop(); } else { self.clk_start(false); },
             "start" => if !self.clk_going() { self.clk_start(false); },
             "stop" => self.clk_stop(),
@@ -502,6 +658,7 @@ impl App {
         self.clk_quiet();
         self.clk.note = Note::None;
         self.clk.run = Some(clicker::start(c, spot, self.clk_tx.clone()));
+        self.clk_alone_sync();
         sounds::play("click");
         if !self.clk_open() {
             let words = if c.kind == Kind::Hold { i18n::tr("Chisel on").to_string() } else { format!("{} · {}", i18n::tr("Chisel on"), pace_words(c.every)) };
@@ -514,6 +671,7 @@ impl App {
     /// stopped by you
     pub fn clk_stop(&mut self) {
         if self.clk.run.take().is_none() { return; }
+        self.clk_alone_sync();
         let n = clicker::COUNT.load(Ordering::Relaxed);
         self.clk.note = Note::Stopped(n);
         sounds::play("click");
@@ -530,6 +688,7 @@ impl App {
         if let Msg::Ended(why) = m {
             // (from one before: another is going already, or was stopped by you)
             if clicker::STATE.load(Ordering::Relaxed) != 0 || self.clk.run.take().is_none() { return; }
+            self.clk_alone_sync();
             let n = clicker::COUNT.load(Ordering::Relaxed);
             self.clk.note = match why { None => Note::Done(n), Some(w) => Note::Failed(w) };
             if !self.clk_open() {
@@ -540,7 +699,7 @@ impl App {
             }
         // (the keys it was given: its own now, or another shortcut's: others can be pressed at once)
         match KEY_SET.lock().ok().and_then(|mut k| k.take()) {
-            Some(Ok(())) => { if matches!(self.clk.note, Note::KeyTaken | Note::NeedsKey) { self.clk.note = Note::None; } self.clk_keying(false); }
+            Some(Ok(())) => { if alone().is_some() { self.clk.note = Note::Alone; } else if matches!(self.clk.note, Note::KeyTaken | Note::NeedsKey | Note::Alone) { self.clk.note = Note::None; } self.clk_keying(false); }
             Some(Err(why)) => { self.clk.note = Note::KeyTaken; self.clk.why = if why.is_empty() { i18n::tr("That didn't work").to_string() } else { why }; self.clk_keying(true); }
             None => {}
         }
@@ -586,6 +745,9 @@ impl App {
         self.clk.win = Some(Win { shadow, blur: BarBlur::new(self.blur.as_ref(), &layer, &self.qh), layer, out, pool: None, scale, configured: false, opened: None, closing: false, at, screen,
             hits: Vec::new(), hover: None, mo: Motion::default(), held: false, moved: (0.0, 0.0), narrow: false, typing: None, open: None, keying: false, last: Vec::new(), said: String::new(), from: None });
         self.clk_narrow();
+        self.clk.mini = false;
+        self.clk_alone_sync();
+        if self.clk_can_mini() { self.redraw_bars(); }
         sounds::play("open");
         // (looked up at each opening: it may have been changed in Settings since)
         key_lookup(self.clk_tx.clone());
@@ -615,6 +777,8 @@ impl App {
         let back = Duration::from_secs_f32(draw::menu_timing().1 / 1000.0 * (1.0 - there).clamp(0.0, 1.0));
         w.opened = Some(Instant::now().checked_sub(back).unwrap_or_else(Instant::now));
         w.closing = true;
+        self.redraw_bars();
+        let Some(w) = self.clk.win.as_mut() else { return };
         if let Ok(r) = Region::new(&self.compositor) { w.layer.wl_surface().set_input_region(Some(r.wl_region())); }
         sounds::play("close");
         self.rel_sync();
@@ -643,6 +807,7 @@ impl App {
         let _glass = match &self.clk.win { Some(w) => self.glass_for_h(Some(w.layer.wl_surface()), &w.out, Some(w.at), W as f32, H), None => finish::GlassCtx };
         let blur_on = self.bar_blur;
         let key = KEY_IS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mini = self.clk_can_mini();
         let (conf, note, why) = (self.clk.conf, self.clk.note, self.clk.why.clone());
         let Some(wd) = &mut self.clk.win else { return };
         let anim = way_in();
@@ -657,7 +822,7 @@ impl App {
         let Some(pool) = &mut wd.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let typed = wd.typing.as_ref().map(|t| t.1.clone().unwrap_or_else(|| t.0.of(&conf).to_string())).unwrap_or_default();
-        let view = View { conf: &conf, state: clicker::STATE.load(Ordering::Relaxed), left: clicker::LEFT.load(Ordering::Relaxed), count: clicker::COUNT.load(Ordering::Relaxed), note, why: &why, key: &key, hover: wd.hover, way: clicker::WAY.load(Ordering::Relaxed),
+        let view = View { conf: &conf, mini, state: clicker::STATE.load(Ordering::Relaxed), left: clicker::LEFT.load(Ordering::Relaxed), count: clicker::COUNT.load(Ordering::Relaxed), note, why: &why, key: &key, hover: wd.hover, way: clicker::WAY.load(Ordering::Relaxed),
             typing: wd.typing.as_ref().map(|t| (t.0, typed.as_str())), fresh: wd.typing.as_ref().is_some_and(|t| t.1.is_none()), open: wd.open, keying: wd.keying };
         stir::begin();
         wd.hits = paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &view, &mut wd.mo);
@@ -761,6 +926,8 @@ impl App {
         self.clk_keys_sync();
         self.draw_clk();
     }
+    /// a number being typed while its key is a single one: that key is let through too
+    pub fn clk_typed_alone(&self) -> Option<wl_surface::WlSurface> { self.clk.win.as_ref().filter(|w| w.typing.is_some() && !w.closing && alone().is_some()).map(|w| w.layer.wl_surface().clone()) }
     /// whether its key is being set (main.rs: the desktop's own shortcuts let through to it)
     pub fn clk_recording(&self) -> Option<wl_surface::WlSurface> { self.clk.win.as_ref().filter(|w| w.keying && !w.closing).map(|w| w.layer.wl_surface().clone()) }
 
@@ -772,8 +939,8 @@ impl App {
             match prefs::keys_said(e.raw_code, e.keysym, mods) {
                 prefs::RecKey::Wait => {}
                 prefs::RecKey::Cancel | prefs::RecKey::Clear => { if matches!(self.clk.note, Note::KeyTaken | Note::NeedsKey) { self.clk.note = Note::None; } self.clk_keying(false); }
-                prefs::RecKey::Keys(k) => { self.clk_keying(false); key_take(k, self.clk_tx.clone()); }
-                prefs::RecKey::Bare(_) => { self.clk.note = Note::KeyTaken; self.clk.why = i18n::tr("A key used for typing needs Super, Ctrl or Alt with it").to_string(); self.draw_clk(); }
+                prefs::RecKey::Keys(k) => { self.clk_keying(false); key_take(k, false, self.clk_tx.clone()); }
+                prefs::RecKey::Bare(k) => { self.clk_keying(false); key_take(k, true, self.clk_tx.clone()); }
             }
             return;
         }
@@ -815,7 +982,8 @@ impl App {
         let keying = self.clk.win.as_ref().is_some_and(|w| w.keying);
         self.clk_done(true);
         match h {
-            Hit::Close => self.clk_hide(),
+            Hit::Close => { self.clk_hide(); self.clk_alone_sync(); }
+            Hit::Mini => self.clk_mini(),
             Hit::Start => self.clk_start(true),
             Hit::Stop => self.clk_stop(),
             Hit::Num(f) => self.clk_type(f),
@@ -905,7 +1073,7 @@ mod tests {
         (hits, px)
     }
 
-    fn view<'a>(conf: &'a Conf, key: &'a KeyIs) -> View<'a> { View { conf, state: 0, left: 0, count: 0, note: Note::None, why: "", key, hover: None, way: 1, typing: None, fresh: false, open: None, keying: false } }
+    fn view<'a>(conf: &'a Conf, key: &'a KeyIs) -> View<'a> { View { conf, mini: false, state: 0, left: 0, count: 0, note: Note::None, why: "", key, hover: None, way: 1, typing: None, fresh: false, open: None, keying: false } }
     fn apart(hits: &[(f32, f32, f32, f32, Hit)]) {
         for b in hits { assert!(b.0 >= 0.0 && b.1 >= 0.0 && b.0 + b.2 <= W as f32 && b.1 + b.3 <= H as f32, "{b:?}"); }
         for (i, a) in hits.iter().enumerate() { for b in &hits[i + 1..] {
@@ -915,6 +1083,17 @@ mod tests {
     }
 
     /// every part is on the window, nothing lies on another, and what can't be changed can't be pressed
+    #[test]
+    fn taken_out_its_file_is_hidden_and_shown_again() {
+        let f = "[Desktop Entry]\nName=Chisel\nExec=x\n";
+        let g = super::file_as(f, true);
+        assert_eq!(g, format!("{f}NoDisplay=true\n"));
+        assert_eq!(super::file_as(&g, true), g);
+        assert_eq!(super::file_as(&g, false), f);
+        assert!(super::removed(&serde_json::json!({ "clicker": { "removed": true } })) && !super::removed(&serde_json::json!({})));
+        let v = |gone: bool| serde_json::json!({ "clicker": { "removed": gone }, "desktop": { "menu": { "tiles": ["lock", "clicker"], "rows": ["settings"] } } });
+        assert_eq!((crate::menu::desk_layout(&v(false)).0.len(), crate::menu::desk_layout(&v(true)).0.len()), (2, 1));
+    }
     #[test]
     fn its_parts_fit_and_only_stop_is_live_while_it_clicks() {
         let key = KeyIs::None;

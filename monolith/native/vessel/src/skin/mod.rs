@@ -46,6 +46,8 @@ pub fn look_of(conf: &serde_json::Value, style: &serde_json::Value) -> draw::Loo
         festive: style["festive"].as_bool() == Some(true),
         aero: style["aero"].as_bool() == Some(true),
         aqua: style["aqua"].as_bool() == Some(true),
+        noir: style["noir"].as_bool() == Some(true),
+        charcoal: style["noir"].as_bool() == Some(true) && th["mode"].as_str() == Some("light"),
         manga: style["manga"].as_bool() == Some(true),
         animations: anim && !still,
         still: anim && still,
@@ -261,6 +263,7 @@ mod tests {
         for (name, conf, st) in [
             ("cyberpunk", r#"{"theme":{"radius":7}}"#, r#"{"chamfer":true,"radiusScale":1.5}"#),
             ("aqua", r#"{"theme":{"radius":7}}"#, r#"{"aero":true,"aqua":true,"radiusScale":1.4}"#),
+            ("darkaero", r#"{"theme":{"radius":7,"mode":"dark"}}"#, r#"{"aero":true,"noir":true,"radiusScale":0.9}"#),
             ("christmas", r#"{"theme":{"radius":7}}"#, r#"{"festive":true,"radiusScale":1.5}"#),
             ("lava", r#"{"theme":{"radius":7,"lava":{"on":true}}}"#, r#"{"radiusScale":1.8}"#),
             ("concrete", r#"{"theme":{"radius":7}}"#, r#"{"square":true,"material":"concrete"}"#),

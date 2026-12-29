@@ -80,7 +80,7 @@ pub fn gloss(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     let k = k * gloss_k();
     if k <= 0.01 || w < 6.0 || h < 6.0 { return; }
     let (l, t) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0));
-    let key = ("gloss", [x - l as f32, y - t as f32, w, h, r, s, k, accent.red(), accent.green(), accent.blue(), crate::draw::look().smooth].map(f32::to_bits));
+    let key = ("gloss", [x - l as f32, y - t as f32, w, h, r, s, k, accent.red(), accent.green(), accent.blue(), crate::draw::look().smooth, crate::draw::look().noir as u8 as f32 + crate::draw::look().charcoal as u8 as f32].map(f32::to_bits));
     crate::kept::over(pm, key, (l, t, (x + w).ceil() as i32, (y + h).ceil() as i32), |pm| gloss_drawn(pm, x, y, w, h, r, s, k, accent));
 }
 #[allow(clippy::too_many_arguments)]
@@ -109,6 +109,8 @@ fn gloss_drawn(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f3
     // (a dark fill, the style in dark mode: its words are light, and the white gloss over the top
     // half hid them; there it's glass at night, a faint sheen)
     let night = sa > 140.0 && 0.0722 * base[0] + 0.7152 * base[1] + 0.2126 * base[2] < 0.34 && 0.7152 * accent.green() + 0.2126 * accent.blue() + 0.0722 * accent.red() > 0.0722 * base[0] + 0.7152 * base[1] + 0.2126 * base[2] + 0.08;
+    // (Dark Aero: its fills are black or silver, and shine in their own way)
+    if crate::draw::look().noir && sa > 20.0 && mx < 0.42 { return black_glass(data, (cw, x0, y0, x1, y1), (y, h), s, k.min(1.2), (big, crate::draw::look().charcoal), &edge); }
     let kk = k.min(1.0) * if night { 0.24 } else { 1.0 };
     // (canvas order: blue first)
     let white = [1.0f32, 1.0, 1.0];
@@ -189,6 +191,41 @@ fn gloss_drawn(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f3
     }
 }
 
+/// Dark Aero's black glass: a sheen over the top half that ends in a crisp line, black under it
+/// (a big panel: a band of light across it, as on the start menus of the time), a silver edge,
+/// bright at the top, with a black line inside it. In light mode it's `charcoal`, with a full sheen; in
+/// dark mode true black, with hardly any
+#[allow(clippy::too_many_arguments)]
+fn black_glass(data: &mut [u8], (cw, x0, y0, x1, y1): (i32, i32, i32, i32, i32), (y, h): (f32, f32), s: f32, k: f32, (big, charcoal): (bool, bool), edge: &dyn Fn(f32, f32) -> f32) {
+    let (silver, black) = ([0.96f32, 0.93, 0.9], [0.0f32; 3]);
+    let rim_w = 1.1 * s;
+    // (gentler on a card, whose words lie across the line, than on a button)
+    let card = 1.0 - 0.5 * smooth(44.0 * s, 80.0 * s, h);
+    let line = if big { (h * 0.42).min(210.0 * s) } else { h * 0.5 };
+    for py in y0..y1 {
+        let yc = py as f32 + 0.5;
+        let (d0, t) = (yc - y, ((yc - y) / h).clamp(0.0, 1.0));
+        let above = smooth(line + 0.6, line - 0.6, d0);
+        let f = (d0 / line).clamp(0.0, 1.0);
+        let (shine, dim) = if big {
+            // (the band: bright at its crisp top, gone a little further down)
+            let below = ((d0 - line) / (90.0 * s).min(h * 0.4)).clamp(0.0, 1.0);
+            (if charcoal { 0.1 * (1.0 - (d0 / (34.0 * s)).min(1.0)) * above + 0.13 * (1.0 - below).powf(1.6) * (1.0 - above) } else { 0.035 * (1.0 - (d0 / (22.0 * s)).min(1.0)) * above + 0.045 * (1.0 - below).powf(2.4) * (1.0 - above) }, 0.3 * f * above)
+        } else { (if charcoal { 0.24 - 0.12 * f } else { 0.13 - 0.09 * f } * card * above + if charcoal { 0.05 } else { 0.02 } * ((t - 0.75) * 4.0).max(0.0), 0.34 * card * (1.0 - above) * (1.0 - ((t - 0.5) * 1.4).max(0.0))) };
+        for px in x0..x1 {
+            let d = edge(px as f32 + 0.5, yc);
+            if ((0.5 - d).clamp(0.0, 1.0) * 255.0 + 0.5) as u32 == 0 { continue; }
+            let i = ((py * cw + px) * 4) as usize;
+            let q = &mut data[i..i + 4];
+            if dim > 0.0 { toward(q, black, dim * k); }
+            if shine > 0.0 { toward(q, silver, shine * k); }
+            let inner = -d;
+            if inner < rim_w + 0.5 { toward(q, silver, smooth(rim_w + 0.5, rim_w - 0.5, inner) * (0.5 - 0.3 * t) * k.min(1.0)); }
+            else if inner < 2.0 * rim_w + 0.5 { toward(q, black, smooth(2.0 * rim_w + 0.5, 2.0 * rim_w - 0.5, inner) * 0.5 * k.min(1.0)); }
+        }
+    }
+}
+
 /// a little glass bubble (a ring with a lit crescent and a speck of highlight) at (cx, cy), radius
 /// `r` px, `a` how visible, over what's there (premultiplied); used by the ambient layer, the menus'
 /// way in and the lock's
@@ -231,6 +268,24 @@ pub fn bubble(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, a: f32, tint: [f32; 
 mod test {
     use super::*;
 
+    /// Dark Aero's black glass keeps to its shape, stays dark enough for light words, and is lit at its edge
+    #[test]
+    fn black_glass_is_dark_and_stays_inside() {
+        for (big, charcoal) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (w, h) = (120i32, 60i32);
+            let mut d = vec![0u8; (w * h * 4) as usize];
+            let inside = |x: f32, y: f32| ((x - 60.0).abs() - 50.0).max((y - 30.0).abs() - 25.0);
+            for y in 0..h { for x in 0..w { if inside(x as f32 + 0.5, y as f32 + 0.5) < 0.0 { d[((y * w + x) * 4) as usize..][..4].copy_from_slice(&[26, 24, 22, 255]); } } }
+            super::black_glass(&mut d, (w, 0, 0, w, h), (5.0, 50.0), 1.0, 1.0, (big, charcoal), &inside);
+            for y in 0..h { for x in 0..w {
+                let (q, e) = (&d[((y * w + x) * 4) as usize..][..4], inside(x as f32 + 0.5, y as f32 + 0.5));
+                assert!(q[..3].iter().all(|b| *b <= q[3]), "{x},{y}: {q:?}");
+                if e > 0.6 { assert_eq!(q, [0; 4], "{x},{y}"); }
+                if e < -4.0 { assert!(q[1] < 90, "{x},{y}: {q:?}"); }
+            } }
+            assert!(d[((5 * w + 60) * 4 + 1) as usize] > 110);
+        }
+    }
     /// the gloss lightens what's under it and never reaches outside the shape or makes an empty
     /// pixel solid
     #[test]

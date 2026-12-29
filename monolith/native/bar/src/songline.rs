@@ -14,12 +14,21 @@ use crate::draw::Painter;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Of { Shell = 0, Dock = 1 }
 
-/// playing or not, since when (the shell's clock, s), how high the wave was then (0..1)
+/// playing or not, since when (the shell's clock, s), how high the wave was then (0..1), how fast
+/// what turns with it turned then (1: its playing speed)
 #[derive(Clone, Copy)]
-struct Side { playing: bool, since: f64, from: f32 }
-static SIDES: Mutex<[Side; 2]> = Mutex::new([Side { playing: false, since: -9.0, from: 0.0 }; 2]);
-/// how long each has played in all, up to when it last started or stopped (s, by the shell's clock)
-static SPUN: Mutex<[f32; 2]> = Mutex::new([0.0; 2]);
+struct Side { playing: bool, since: f64, from: f32, speed: f32 }
+static SIDES: Mutex<[Side; 2]> = Mutex::new([Side { playing: false, since: -9.0, from: 0.0, speed: 0.0 }; 2]);
+/// how far what turns with each has come, up to when it last started or stopped (in seconds at
+/// its playing speed)
+static SPUN: Mutex<[f64; 2]> = Mutex::new([0.0; 2]);
+/// a record takes this long to come up to its speed, and to run down to a stop (s)
+const UP: f32 = 1.2;
+pub const DOWN: f32 = 1.8;
+/// a song gone back to its start: its line runs back there in this long (s)
+const BACK: f32 = 0.55;
+/// how far ahead of the song its line was shown as it went back (a part of the line), and when
+static AHEAD: Mutex<[(f32, f64); 2]> = Mutex::new([(0.0, -9.0); 2]);
 /// what comes out with the playing (the Record look's disc) takes this long, out or back (s)
 const OUT: f32 = 0.38;
 
@@ -55,16 +64,62 @@ pub fn set(of: Of, playing: bool) {
     let s = &mut g[of as usize];
     if s.playing != playing {
         let now = crate::draw::clock();
-        if s.playing { SPUN.lock().unwrap_or_else(|e| e.into_inner())[of as usize] += (now - s.since).max(0.0) as f32; }
-        *s = Side { playing, since: now, from: high };
+        let (come, speed) = turning_at(s, now);
+        SPUN.lock().unwrap_or_else(|e| e.into_inner())[of as usize] += come;
+        *s = Side { playing, since: now, from: high, speed };
     }
 }
-/// how long it has played in all (s): it goes on while it plays and stands still while it doesn't.
-/// What turns with the song (a disc) turns by this
-pub fn spun(of: Of) -> f32 {
-    let s = SIDES.lock().unwrap_or_else(|e| e.into_inner())[of as usize];
-    SPUN.lock().unwrap_or_else(|e| e.into_inner())[of as usize] + if s.playing { (crate::draw::clock() - s.since).max(0.0) as f32 } else { 0.0 }
+/// what turns with the song, `t` s after it started or stopped, turning at `v` then: how far it has
+/// come since (s at its playing speed) and how fast it turns. As a real record: up to its speed as
+/// it starts, down to a stop as it's paused; `k` how fast the shell's animations go (0: at once)
+fn turned(playing: bool, t: f64, v: f32, k: f32) -> (f64, f32) {
+    let (goal, over) = if playing { (1.0, UP) } else { (0.0, DOWN) };
+    if k <= 0.0 { return (t * goal, goal as f32); }
+    let over = (over / k) as f64;
+    let left = 1.0 - (t / over).clamp(0.0, 1.0);
+    let off = v as f64 - goal;
+    (t * goal + off * over / 3.0 * (1.0 - left.powi(3)), (goal + off * left * left) as f32)
 }
+fn turning_at(s: &Side, now: f64) -> (f64, f32) {
+    turned(s.playing, (now - s.since).max(0.0), s.speed, if crate::draw::animations_on() { crate::draw::anim_speed().max(0.05) } else { 0.0 })
+}
+/// how far what turns with the song (a record) has come in all (s at its playing speed): it runs up
+/// as the song starts, goes on while it plays, and runs down as it's paused
+pub fn spun(of: Of) -> f64 {
+    let s = SIDES.lock().unwrap_or_else(|e| e.into_inner())[of as usize];
+    SPUN.lock().unwrap_or_else(|e| e.into_inner())[of as usize] + turning_at(&s, crate::draw::clock()).0
+}
+/// how fast it turns now: 1 its playing speed, 0 it stands
+pub fn speed(of: Of) -> f32 {
+    let s = SIDES.lock().unwrap_or_else(|e| e.into_inner())[of as usize];
+    turning_at(&s, crate::draw::clock()).1
+}
+
+/// the song's place is `now` (s, of how many), and was `was` a moment ago: gone back (the button
+/// pressed, another song), its line runs back there from where it was shown instead of jumping
+pub fn placed(of: Of, was: (f64, f64), now: (f64, f64)) -> bool {
+    let part = |(at, len): (f64, f64)| if len > 0.0 { (at / len).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let shown = (part(was) + ahead(of)).min(1.0);
+    let off = shown - part(now);
+    if was.0 - now.0 < 1.2 || off < 0.01 || !crate::draw::animations_on() || crate::draw::still() { return false; }
+    AHEAD.lock().unwrap_or_else(|e| e.into_inner())[of as usize] = (off, crate::draw::clock());
+    true
+}
+/// how much of the way back is left, `t` s after it set off: 1 all of it, 0 there. It eases off and in
+fn left(t: f32) -> f32 {
+    let k = (t / BACK).clamp(0.0, 1.0);
+    1.0 - if k < 0.5 { 4.0 * k * k * k } else { 1.0 - (2.0 - 2.0 * k).powi(3) / 2.0 }
+}
+/// how far ahead of the song its line is still shown (a part of the line): 0 but on its way back
+pub fn ahead(of: Of) -> f32 {
+    let (off, since) = AHEAD.lock().unwrap_or_else(|e| e.into_inner())[of as usize];
+    if off <= 0.0 || !crate::draw::animations_on() { return 0.0; }
+    off * left((crate::draw::clock() - since) as f32 * crate::draw::anim_speed().max(0.05))
+}
+/// the line is on its way back now
+pub fn going_back(of: Of) -> bool { ahead(of) > 0.0 }
+/// where the song is shown (s): where it is (`at`), or on the way back there
+pub fn shown(of: Of, at: f64, len: f64) -> f64 { if len > 0.0 { (at + ahead(of) as f64 * len).min(len) } else { at } }
 /// how far out what comes with the playing is, `t` s after it started or stopped: 0 in, 1 out
 fn out_at(playing: bool, t: f32) -> f32 {
     let k = (t / OUT).clamp(0.0, 1.0);
@@ -87,15 +142,15 @@ pub fn sliding(of: Of) -> bool {
 pub fn moves(of: Of) -> bool {
     if !crate::draw::animations_on() { return false; }
     let s = SIDES.lock().unwrap_or_else(|e| e.into_inner())[of as usize];
-    s.playing || since(&s) < SETTLE + 0.05
+    s.playing || since(&s) < SETTLE + 0.05 || going_back(of)
 }
 /// how much of its way to rest is left: 1 while it plays, 0 at rest
 pub fn slack(of: Of) -> f32 {
     let s = SIDES.lock().unwrap_or_else(|e| e.into_inner())[of as usize];
     if s.playing { 1.0 } else if !crate::draw::animations_on() { 0.0 } else { (1.0 - since(&s) / SETTLE).clamp(0.0, 1.0) }
 }
-/// the same for the lines that only wave with Wavy lines on
-pub fn waves(of: Of) -> bool { crate::draw::look().wavy && moves(of) }
+/// the same for the lines that only wave with Wavy lines on (all of them run back)
+pub fn waves(of: Of) -> bool { (crate::draw::look().wavy && moves(of)) || going_back(of) }
 
 /// once round in 2.2 s, by the clock
 fn phase() -> f32 { if crate::draw::still() { 0.0 } else { (crate::draw::clock() % 2.2) as f32 * std::f32::consts::TAU / 2.2 } }
@@ -159,6 +214,34 @@ pub fn slider(pm: &mut PixmapMut, of: Of, x: f32, mid: f32, w: f32, frac: f32, s
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_record_runs_up_and_runs_down() {
+        // (paused at full speed: slower and slower, never back, and it stands after DOWN)
+        let (mut at, mut fast) = (0.0, 1.0);
+        for i in 1..=40 {
+            let (a, v) = turned(false, i as f64 * 0.05, 1.0, 1.0);
+            assert!(a >= at && v <= fast && a - at < 0.0501, "{i}: {a} {v}");
+            (at, fast) = (a, v);
+        }
+        assert_eq!(fast, 0.0);
+        assert_eq!(turned(false, 60.0, 1.0, 1.0).0, at, "it stands where it stopped");
+        assert!(at > 0.3 && at < DOWN as f64);
+        // (started: from standing to its speed, then on at it)
+        assert!(turned(true, 0.0, 0.0, 1.0) == (0.0, 0.0) && turned(true, 0.3, 0.0, 1.0).1 < 0.6);
+        assert_eq!(turned(true, UP as f64, 0.0, 1.0).1, 1.0);
+        assert!((turned(true, 9.0, 0.0, 1.0).0 - turned(true, 8.0, 0.0, 1.0).0 - 1.0).abs() < 1e-6);
+        // (started again while it runs down: from the speed it has)
+        let v = turned(false, 0.5, 1.0, 1.0).1;
+        assert!((turned(true, 0.0, v, 1.0).1 - v).abs() < 1e-5);
+        // (Animations off: at once)
+        assert_eq!((turned(false, 3.0, 1.0, 0.0), turned(true, 3.0, 0.0, 0.0)), ((0.0, 0.0), (3.0, 1.0)));
+    }
+    #[test]
+    fn the_line_runs_back_in_small_steps() {
+        assert_eq!((left(0.0), left(BACK), left(9.0)), (1.0, 0.0, 0.0));
+        let mut was = 1.0;
+        for i in 1..=66 { let v = left(BACK * i as f32 / 66.0); assert!(v <= was && was - v < 0.05, "{i}"); was = v; }
+    }
     #[test]
     fn the_string_sets_off_where_it_was_and_comes_to_rest() {
         // (paused: from as high as it was to flat, past it the other way on the way there)

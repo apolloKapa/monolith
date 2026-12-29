@@ -1,5 +1,5 @@
 //! The network's drop-down (#91, Alexbyxd's design): what you're connected with, the other two going
-//! round it; its facts as cards, a click copies one; how much is coming in and going out; the
+//! round it; its facts as cards, a click copies one (an address is dots till its eye is pressed); how much is coming in and going out; the
 //! networks near (or the cables, or the Bluetooth devices). "More" is the control center's Network
 //! page, where a password is typed and networks are forgotten.
 
@@ -39,7 +39,7 @@ pub const BT: usize = 2;
 const KINDS: [(&str, &str); 3] = [("wifi", "Wi-Fi"), ("lan", "Ethernet"), ("bluetooth", "Bluetooth")];
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Hit { More, Tab(usize), Switch, Copy(usize, String), Vpn, Row(String), Scan, SignIn }
+pub enum Hit { More, Tab(usize), Switch, Copy(usize, String), /** a card's address seen, or dots again */ See(&'static str), Vpn, Row(String), Scan, SignIn }
 
 /// what the menu remembers while it's open
 pub struct State {
@@ -52,6 +52,8 @@ pub struct State {
     pub scanning: bool,
     /// the card just copied
     pub copied: Option<(usize, Instant)>,
+    /// the addresses to be seen, by their cards' names: none when it opens
+    pub seen: Vec<&'static str>,
     /// the other tab's things coming in, where the tabs' highlight is
     k: Tween,
     at: Tween,
@@ -69,7 +71,7 @@ impl State {
     /// `feed`: true while it's open (netpage reads by it too)
     pub fn new(tall: bool, tab: usize, data: Data, feed: Arc<AtomicBool>) -> State {
         flow_read(feed.clone());
-        State { tab, tall, data, busy: crate::netpage::pending(), error: None, scanning: false, copied: None, k: Tween::at(1.0), at: Tween::at(tab as f32), mo: Motion::default(),
+        State { tab, tall, data, busy: crate::netpage::pending(), error: None, scanning: false, copied: None, seen: Vec::new(), k: Tween::at(1.0), at: Tween::at(tab as f32), mo: Motion::default(),
             came: Instant::now() - Duration::from_secs(9), t0: Instant::now(), spot: (0.0, 0.0), base: None, feed }
     }
     pub fn to_tab(&mut self, t: usize) {
@@ -81,6 +83,7 @@ impl State {
         self.k.go(1.0, crate::draw::ms(240.0), crate::draw::OUT_CUBIC);
         self.at.go(t as f32, crate::draw::ms(260.0), crate::draw::OUT_CUBIC);
     }
+    pub fn see(&mut self, name: &'static str) { if self.seen.contains(&name) { self.seen.retain(|n| *n != name); } else { self.seen.push(name); } }
     pub fn step(&mut self, by: i32) { self.to_tab((self.tab as i32 + by).rem_euclid(3) as usize); }
     /// a second went by: new speeds
     pub fn ticked(&mut self) { self.came = Instant::now(); if self.copied.is_some_and(|c| c.1.elapsed() > Duration::from_millis(1400)) { self.copied = None; } }
@@ -150,7 +153,15 @@ fn dev_of(d: &Data, tab: usize) -> Option<&Dev> {
 fn dash(t: &str) -> String { if t.is_empty() { "—".into() } else { t.into() } }
 fn speed(mbit: u32) -> String { if mbit == 0 { "—".into() } else if mbit >= 1000 { format!("{} Gb/s", (mbit as f32 / 100.0).round() / 10.0) } else { format!("{mbit} Mb/s") } }
 
-/// one card: what it is, what it says, whether a click copies it
+/// an address that isn't shown
+pub const DOTS: &str = "•••••••";
+/// a long address as two lines, broken after a colon or a comma near its middle
+fn halves(t: &str) -> Option<(&str, &str)> {
+    let at = t.char_indices().filter(|(_, c)| matches!(c, ':' | ',')).map(|(i, _)| i + 1).min_by_key(|i| i.abs_diff(t.len() / 2 + 1))?;
+    Some((t[..at].trim(), t[at..].trim()))
+}
+
+/// one card: what it is, what it says, whether a click copies it (an address: hidden by dots)
 struct Fact { icon: &'static str, name: &'static str, value: String, copy: bool }
 
 fn facts(d: &Data, tab: usize, total: (u64, u64)) -> Vec<Fact> {
@@ -182,8 +193,8 @@ fn facts(d: &Data, tab: usize, total: (u64, u64)) -> Vec<Fact> {
     out
 }
 
-/// the three lines beside what goes round: how it is, with what, where
-fn lines(d: &Data, tab: usize) -> (String, String, String) {
+/// the three lines beside what goes round: how it is, with what, where (`seen`: the address too)
+fn lines(d: &Data, tab: usize, seen: bool) -> (String, String, String) {
     let join = |v: Vec<String>| v.into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
     if tab == BT {
         let n = d.bt.iter().filter(|b| b.connected).count();
@@ -199,7 +210,7 @@ fn lines(d: &Data, tab: usize) -> (String, String, String) {
     let how = if d.portal && up { tr("Sign in to go online") } else if up { tr("Connected") } else if v.state.starts_with("connecting") { tr("Connecting…") }
         else if tab == WIFI && !d.wifi_on { tr("Wi-Fi is off") } else if tab == WIRED && v.state == "unavailable" { tr("Cable unplugged") } else { tr("Not connected") };
     let with = if !up { String::new() } else if tab == WIFI { d.active().map_or(v.conn.clone(), |n| join(vec![n.ssid.clone(), format!("{}%", n.strength), n.security.clone()])) } else { v.conn.clone() };
-    (how.into(), with, join(vec![v.name.clone(), if up { d.ip(&v.name) } else { String::new() }]))
+    (how.into(), with, join(vec![v.name.clone(), if up && seen { d.ip(&v.name) } else { String::new() }]))
 }
 
 /// is a tab's thing on (its switch; what goes round is bright)
@@ -327,7 +338,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             hits.push((r - bw, y + HERO / 2.0 - 16.0, bw, 32.0, Hit::SignIn));
             r -= bw + 12.0;
         }
-        let (a, b, c) = lines(&d, tab);
+        let (a, b, c) = lines(&d, tab, state.seen.contains(&"Address"));
         let (a, b, c, bad) = match (&busy, &error) { (Some(n), _) if tab == WIFI => (trf("Connecting to {}…", &[n]), String::new(), c, false), (_, Some(e)) => (a, b, tr(e).to_string(), true), _ => (a, b, c, false) };
         let room = (r - tx).max(20.0) * s;
         let n = 1 + !b.is_empty() as usize + !c.is_empty() as usize;
@@ -350,20 +361,33 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let hot = hit.is_some() && hover == hit.as_ref();
             card(pm, &mut state.mo, &l, (x, cy, cw, CARD), s, 100 + i, hot, copied == Some(i));
             let ip = crate::draw::pad_in(16.0, cw, CARD, 12.0);
+            // (an address: its eye in the corner, over the card's own click)
+            let seen = !f.copy || state.seen.contains(&f.name);
+            let sk = state.mo.to(mid("netseen", tab * 16 + i), seen as u8 as f32, 160.0, ease);
+            let eye = if f.copy { 19.0 } else { 0.0 };
             let hk = state.mo.to(mid("netcopy", i), (hot && f.copy) as u8 as f32, 160.0, ease);
             // (each after the one before it when the tab turns)
             let a = ((dk * 1.6 - i as f32 * 0.07).clamp(0.0, 1.0)).max(if dk >= 1.0 { 1.0 } else { 0.0 });
             let good = f.name == "VPN" && d.vpns.iter().any(|v| v.active);
             p.text_k(pm, &icon(f.icon).to_string(), (x + ip) * s, (cy + 17.0) * s, 13.0 * s, alpha(if good { accent } else { l.sub }, a), 1);
-            let name = p.fit(if copied == Some(i) { "Copied" } else { f.name }, 10.5 * s, 0, (cw - 2.0 * ip - 36.0) * s);
+            let name = p.fit(if copied == Some(i) { "Copied" } else { f.name }, 10.5 * s, 0, (cw - 2.0 * ip - 36.0 - eye) * s);
             p.text_k(pm, &name, (x + ip + 19.0) * s, (cy + 17.0) * s, 10.5 * s, alpha(if copied == Some(i) { accent } else { l.sub }, a), 0);
-            if hk > 0.01 || copied == Some(i) { crate::cc::glyph(p, pm, if copied == Some(i) { "check" } else { "content_copy" }, x + cw - ip - 6.0, cy + 17.0, 13.0, alpha(if copied == Some(i) { accent } else { text }, hk.max((copied == Some(i)) as u8 as f32)), s); }
-            // (a long one a little smaller before it's cut)
+            if hk > 0.01 || copied == Some(i) { crate::cc::glyph(p, pm, if copied == Some(i) { "check" } else { "content_copy" }, x + cw - ip - 6.0 - eye, cy + 17.0, 13.0, alpha(if copied == Some(i) { accent } else { text }, hk.max((copied == Some(i)) as u8 as f32)), s); }
+            if f.copy {
+                let e = Hit::See(f.name);
+                let ek = state.mo.to(mid("neteye", i), (hover == Some(&e)) as u8 as f32, 160.0, ease);
+                crate::cc::glyph(p, pm, if seen { "visibility_off" } else { "visibility" }, x + cw - ip - 6.0, cy + 17.0, 14.0, alpha(crate::draw::lerp(l.sub, text, ek), a), s);
+                hits.push((x + cw - ip - 20.0, cy + 2.0, 28.0, 29.0, e));
+            }
+            if sk < 1.0 { p.text_k(pm, DOTS, (x + ip) * s, (cy + 36.0) * s, 12.5 * s, alpha(l.sub, a * (1.0 - sk)), 5); }
+            // (a long one a little smaller before it's cut; an IPv6 one or two DNS servers on two lines)
             let room = (cw - 2.0 * ip) * s;
             let full = tnum_w(p, &f.value, 12.5 * s, 5);
             let px = if full > room { (12.5 * room / full).max(10.0) } else { 12.5 };
-            let v = crate::i18n::as_it_is(|| p.fit(&f.value, px * s, 5, room));
-            crate::i18n::as_it_is(|| tnum(p, pm, &v, (x + ip) * s, (cy + 36.0) * s, px * s, alpha(if good { accent } else if f.value == "—" { l.sub } else { text }, a), 5));
+            let ink = alpha(if good { accent } else if f.value == "—" { l.sub } else { text }, a * sk);
+            let two = if f.copy && full * 10.0 / 12.5 > room { halves(&f.value) } else { None };
+            let rows: Vec<(&str, f32, f32)> = match two { Some((u, v)) => { let w = tnum_w(p, u, 10.0 * s, 5).max(tnum_w(p, v, 10.0 * s, 5)); let px = (10.0 * room / w).clamp(8.0, 10.0); vec![(u, 31.0, px), (v, 42.0, px)] } None => vec![(f.value.as_str(), 36.0, px)] };
+            if sk > 0.0 { crate::i18n::as_it_is(|| for (t, dy, px) in rows { let v = p.fit(t, px * s, 5, room); tnum(p, pm, &v, (x + ip) * s, (cy + dy) * s, px * s, ink, 5); }); }
             if let Some(h) = hit { hits.push((x, cy, cw, CARD, h)); }
         }
         y += GRID + GAP;
@@ -489,6 +513,20 @@ mod tests {
         assert_eq!((lit(&d, WIFI), lit(&d, WIRED), switch(&d, WIFI), switch(&d, WIRED), switch(&d, BT)), (true, false, Some(true), None, None));
         assert_eq!((speed(0), speed(866), speed(1000), speed(2500)), ("—".into(), "866 Mb/s".into(), "1 Gb/s".into(), "2.5 Gb/s".into()));
         assert_eq!((first_tab("lan", &d), first_tab("wifi", &d), first_tab("signal_disconnected", &d)), (WIRED, WIFI, WIFI));
+    }
+
+    #[test]
+    fn addresses_are_dots_till_their_eye_is_pressed() {
+        let d = some();
+        let hid: Vec<&str> = [WIFI, WIRED].iter().flat_map(|t| facts(&d, *t, (0, 0))).filter(|f| f.copy).map(|f| f.name).collect();
+        assert!(["Address", "Gateway", "DNS", "MAC"].iter().all(|n| hid.contains(n)) && !hid.contains(&"Signal"), "{hid:?}");
+        assert_eq!((lines(&d, WIFI, false).2, lines(&d, WIFI, true).2), ("wlan0".into(), "wlan0 · 192.168.1.42".into()));
+        let mut st = State::new(true, WIFI, d, Arc::new(AtomicBool::new(false)));
+        assert!(st.seen.is_empty());
+        st.see("MAC"); st.see("DNS"); st.see("MAC");
+        assert_eq!(st.seen, vec!["DNS"]);
+        assert_eq!(halves("2001:db8:1:2:3:4:5:6"), Some(("2001:db8:1:", "2:3:4:5:6")));
+        assert_eq!((halves("192.168.1.1, 1.1.1.1"), halves("192.168.1.1")), (Some(("192.168.1.1,", "1.1.1.1")), None));
     }
 
     #[test]

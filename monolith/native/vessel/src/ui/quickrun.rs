@@ -86,7 +86,8 @@ impl QuickRun {
         runners_list.push(("Native (run it as a Linux program)".into(), "native".into(), String::new()));
         // what it's set to (its library entry), else the default Proton/Wine
         let want_v = if !e.version.is_empty() {
-            e.version.clone()
+            // (its "newest": the one that is now)
+            runners::newest_of(&e.version).map_or_else(|| e.version.clone(), |v| v.path)
         } else {
             match e.runner.as_str() {
                 "proton" => runners::default_proton(&s),

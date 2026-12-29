@@ -971,6 +971,20 @@ pub fn whole(path: &PathBuf) -> Option<Pixmap> {
     Some(px)
 }
 
+/// a picture in its own shape, at most `w` by `h` (never bigger than it is), blue first
+pub fn fitted(path: &PathBuf, w: u32, h: u32) -> Option<Pixmap> {
+    let src = decode_for(path, w, h)?;
+    let k = (w as f32 / src.width() as f32).min(h as f32 / src.height() as f32).min(1.0);
+    let (ow, oh) = (((src.width() as f32 * k).round() as u32).max(1), ((src.height() as f32 * k).round() as u32).max(1));
+    let mut out = if k < 1.0 {
+        let mut o = Pixmap::new(ow, oh)?;
+        o.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, Transform::from_scale(ow as f32 / src.width() as f32, oh as f32 / src.height() as f32), None);
+        o
+    } else { src };
+    for p in out.data_mut().chunks_exact_mut(4) { p.swap(0, 2); }
+    Some(out)
+}
+
 /// a picture drawn small (`w` x `h`, cropped to fill): the blurred washes are these drawn big
 pub fn render_pixmap(src: &Pixmap, w: u32, h: u32) -> Option<Pixmap> {
     let mut out = Pixmap::new(w, h)?;

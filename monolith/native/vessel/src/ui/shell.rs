@@ -41,6 +41,8 @@ pub struct Look {
     pub monolith: bool,
     /// Monolith's No animations is on: nothing moves here either, whatever theme is picked
     pub still: bool,
+    /// Monolith's Desktop mode is on and gives Vessel no title bar: it has its own minimise and close
+    pub bare: bool,
 }
 
 static STILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -113,6 +115,7 @@ pub fn shell_style(id: &str) -> serde_json::Value {
         "material" | "fluid" => serde_json::json!({ "radiusScale": 1.8 }),
         "christmas" => serde_json::json!({ "radiusScale": 1.5 }),
         "aero" | "aqua" => serde_json::json!({ "radiusScale": 1.4 }),
+        "darkaero" => serde_json::json!({ "radiusScale": 0.9 }),
         "doodle" => serde_json::json!({ "radiusScale": 1.3 }),
         "manga" => serde_json::json!({ "radiusScale": 0.6 }),
         "industrial" => serde_json::json!({ "radiusScale": 0.8 }),
@@ -260,9 +263,17 @@ pub fn load_with(look: &str, theme: &str, accent: &str, round_follow: bool, roun
             t.radius = roundness.clamp(0.0, ROUND_MAX);
         }
     }
-    let still = json(monolith_files().2).is_some_and(|c| c["theme"]["still"].as_bool() == Some(true));
+    let conf = json(monolith_files().2).unwrap_or_default();
+    let still = conf["theme"]["still"].as_bool() == Some(true);
+    let bare = no_title_bar(&conf["desktop"]);
     STILL.store(still, std::sync::atomic::Ordering::Relaxed);
-    Look { theme: t, font, skin, round, monolith, still }
+    Look { theme: t, font, skin, round, monolith, still, bare }
+}
+
+/// Desktop mode (Settings → Desktop mode) with title bars off, or Vessel among the apps without one
+fn no_title_bar(desktop: &serde_json::Value) -> bool {
+    let left_out = desktop["noBar"].as_array().is_some_and(|l| l.iter().any(|a| a.as_str().is_some_and(|a| a.eq_ignore_ascii_case("vessel"))));
+    desktop["enabled"].as_bool() == Some(true) && (desktop["titlebars"].as_bool() == Some(false) || left_out)
 }
 
 /// Watches the shell's files by their dates. `changed` is asked every frame and looks about once
@@ -305,6 +316,13 @@ mod tests {
 
     fn j(s: &str) -> serde_json::Value {
         serde_json::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn its_own_minimise_where_desktop_mode_gives_no_title_bar() {
+        assert!(no_title_bar(&j(r#"{"enabled":true,"titlebars":false}"#)));
+        assert!(no_title_bar(&j(r#"{"enabled":true,"noBar":["firefox","Vessel"]}"#)));
+        for has in [r#"{"enabled":true}"#, r#"{"titlebars":false}"#, r#"{"enabled":true,"titlebars":true,"noBar":["steam"]}"#, "null"] { assert!(!no_title_bar(&j(has)), "{has}"); }
     }
 
     fn palette(mode: &str, shell: &str) -> serde_json::Value {

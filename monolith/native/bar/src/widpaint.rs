@@ -331,7 +331,7 @@ fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zon
             match g.turn() {
                 // (laid over with the shell's own blend: tiny-skia's draw_pixmap took most of a frame)
                 None => crate::draw::blit_over(&mut ui.pm, px, ((own[0] - ui.ox) * s).round() as i32, ((own[1] - ui.oy) * s).round() as i32, None),
-                Some((cx, cy, a)) => ui.pm.draw_pixmap(((own[0] - ui.ox) * s).round() as i32, ((own[1] - ui.oy) * s).round() as i32, px.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_rotate_at(a, (cx - ui.ox) * s, (cy - ui.oy) * s), None),
+                Some((cx, cy, a)) => crate::draw::blit_turned(&mut ui.pm, px, ((own[0] - ui.ox) * s).round() as i32, ((own[1] - ui.oy) * s).round() as i32, a, (cx - ui.ox) * s, (cy - ui.oy) * s),
             }
         }
         let sel = e.selected == Some(i);

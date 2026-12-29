@@ -931,7 +931,7 @@ mod tests {
         let mut p = crate::draw::Painter::new();
         let art = tiny_skia::Pixmap::new(300, 300).map(|mut a| { a.fill(tiny_skia::Color::from_rgba8(90, 60, 200, 255)); a });
         let media = crate::widgets::Media { title: "A Song With a Name".into(), artist: "Some Artist".into(), playing: true, pos: 85.0, len: 219.0, ..Default::default() };
-        let weather = crate::desk::Weather { temp: 7.0, code: 2, day: true, feels: 5.0, city: "Somewhere".into(), hours: vec![], rain: vec![], days: vec![] };
+        let weather = crate::desk::Weather { temp: 7.0, code: 2, day: true, feels: 5.0, city: "Somewhere".into(), hours: vec![], rain: vec![], days: vec![], ..Default::default() };
         for face in ["cyber", "manga"] { for (k, w, h) in [("clock", 440u32, 190u32), ("date", 380, 150), ("weather", 320, 190), ("media", 400, 200), ("visualizer", 600, 180), ("calendar", 300, 280), ("cpu", 200, 170), ("github", 560, 180), ("user", 290, 150), ("wellbeing", 300, 230)] {
             let spec = crate::widgets::from_items(&serde_json::json!([{"type": k, "face": face, "x": 0, "y": 0, "w": w, "h": h, "opts": {}}]), false).remove(0);
             let mut pm = tiny_skia::Pixmap::new(w * 2, h * 2).unwrap();
@@ -954,7 +954,7 @@ mod tests {
         let Ok(dir) = std::env::var("CYBER_PNG") else { return };
         let mut p = crate::draw::Painter::new();
         let media = crate::widgets::Media { title: "A Song With a Name".into(), artist: "Some Artist".into(), playing: true, pos: 85.0, len: 219.0, ..Default::default() };
-        let weather = crate::desk::Weather { temp: 7.0, code: 2, day: true, feels: 5.0, city: "Somewhere".into(), hours: vec![], rain: vec![], days: vec![] };
+        let weather = crate::desk::Weather { temp: 7.0, code: 2, day: true, feels: 5.0, city: "Somewhere".into(), hours: vec![], rain: vec![], days: vec![], ..Default::default() };
         let levels: Vec<f32> = (0..36).map(|i| ((i as f32 * 0.7).sin() * 0.4 + 0.5) * (1.0 - i as f32 / 60.0)).collect();
         for (scheme, which) in [("hud", super::Scheme::Hud), ("yellow", super::Scheme::Yellow), ("edgerunners", super::Scheme::Edge)] {
         PICKED.with(|p| p.set(Some(which)));

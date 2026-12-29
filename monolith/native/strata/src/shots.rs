@@ -1867,7 +1867,7 @@ fn everyday() {
     b.h.get_by_role_and_label(Role::Link, "Day one").click_secondary();
     b.wait(200);
     b.shot("q02-step-menu");
-    b.h.get_by_label("Copy the path").click();
+    b.h.get_by_label("Copy path").click();
     b.until("the path was copied", |a| a.sh.toast.as_ref().is_some_and(|t| t.text.contains("Day one")));
     assert_eq!(crate::clip::test_text(), Some(deep.parent().unwrap().to_string_lossy().into_owned()));
     assert_eq!(b.here(), deep, "copying a step's path doesn't go there");

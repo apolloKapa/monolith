@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="monolith_glass_v1">
+  <copyright>
+    Monolith's own: its shell tells Bedrock where its panels are glass, and Bedrock draws what is
+    really behind them there (the windows and the widgets, not the wallpaper alone), frosted and
+    bent as the glass bends it. GPL-3.0-or-later, as Monolith.
+  </copyright>
+
+  <interface name="monolith_glass_manager_v1" version="3">
+    <description summary="glass behind a surface">
+      Only Bedrock offers this. A surface has one glass object at most. From version 3 on a
+      window can have glass too (before, only a panel's was drawn).
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="get_glass">
+      <arg name="id" type="new_id" interface="monolith_glass_surface_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="monolith_glass_surface_v1" version="3">
+    <description summary="a surface's panes of glass">
+      Both lists count at once (said right before or after the picture they go with). The
+      surface draws its panes see-through: what shows through them is what Bedrock draws behind.
+    </description>
+    <request name="destroy" type="destructor">
+      <description summary="no glass behind it any more (at once)"/>
+    </request>
+    <request name="set_panes">
+      <description summary="where the glass is">
+        16 numbers a pane (32 bit floats, as the machine has them), in the surface's own
+        coordinates: x, y, width, height, corner, how much it is glass (0 to 1), the rows it
+        shows in (first, one past the last; both 0: all of it), its kind (0 bends at its edge,
+        1 flat), the continuous corner's reach and power (0: plain round), an ear's size, the
+        row its ears start at, 1 when they hang from it, 1 for all of a window (version 3: whatever
+        size it has, under its title bar too, with its rounded corners; the numbers before it but
+        for how much and its kind don't count), then one not used. An empty list: none.
+      </description>
+      <arg name="panes" type="array"/>
+    </request>
+    <request name="set_look">
+      <description summary="how the glass shows what is behind it">
+        8 numbers: frost (px of blur), how vivid (1: as it is), the tint (red, green, blue, 0 to
+        1), how much of the tint, 1 for a dark theme, and the brightness it is held under (dark)
+        or over (light), 0 for none.
+      </description>
+      <arg name="look" type="array"/>
+    </request>
+    <request name="add_panes" since="2">
+      <description summary="more panes than one message holds">
+        Panes after the ones said already, as in set_panes (which starts the list anew). A
+        message holds 63 at most: a longer one ends the connection.
+      </description>
+      <arg name="panes" type="array"/>
+    </request>
+  </interface>
+</protocol>

@@ -316,6 +316,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         let read = crate::config::saved_outputs_checked();
         let mut saved = read.clone().unwrap_or_default();
         let before = B::screens(self);
+        let spots: Vec<(String, crate::places::Spot)> = self.space.outputs().filter_map(|o| self.space.output_geometry(o).map(|g| (o.name(), (g.loc.x, g.loc.y, g.size.w, g.size.h)))).collect();
         let mut done: Vec<(String, OutputConf, OutputConf)> = Vec::new();
         for (name, c) in &changes {
             let old = self.wm.config.output.get(name).cloned().unwrap_or_default();
@@ -361,6 +362,9 @@ impl<B: Backend + 'static> AnvilState<B> {
             }
             done.push((name.clone(), old, new));
         }
+        for (n, c) in self.screens_carried(&spots, &changes) {
+            saved.insert(n, c);
+        }
         // (on now either way; not kept for the next login said as a failure, the file left as it
         // was when it couldn't be read)
         let kept = read.and_then(|_| crate::config::save_outputs(&saved));
@@ -371,6 +375,31 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.relayout();
         self.outman_changed();
         kept.map_err(|e| format!("changed for now, but not kept: {e}"))
+    }
+}
+
+impl<B: Backend + 'static> AnvilState<B> {
+    /// the screens beside one that's another size now moved along with it (crate::places), those that
+    /// have a place set: their settings as they are after it
+    fn screens_carried(&mut self, before: &[(String, crate::places::Spot)], changes: &[(String, OutputConf)]) -> Vec<(String, OutputConf)> {
+        let now: Vec<(String, (i32, i32))> = self.space.outputs().filter_map(|o| self.space.output_geometry(o).map(|g| (o.name(), (g.size.w, g.size.h)))).collect();
+        let both: Vec<(&String, crate::places::Spot, (i32, i32))> = before.iter().filter_map(|(n, s)| now.iter().find(|x| x.0 == *n).map(|x| (n, *s, x.1))).collect();
+        // (a place asked for that's the one it had isn't a wish: some tools send every screen's along)
+        let given: Vec<Option<(i32, i32)>> = both
+            .iter()
+            .map(|(n, s, _)| changes.iter().find(|c| c.0 == **n).and_then(|c| c.1.position).map(|[x, y]| (x, y)).filter(|p| *p != (s.0, s.1)))
+            .collect();
+        let at = crate::places::carried(&both.iter().map(|b| b.1).collect::<Vec<_>>(), &both.iter().map(|b| b.2).collect::<Vec<_>>(), &given);
+        let mut out = Vec::new();
+        for ((n, s, _), (x, y)) in both.iter().zip(at) {
+            if (x, y) == (s.0, s.1) || given[both.iter().position(|b| b.0 == *n).unwrap_or(0)].is_some() {
+                continue;
+            }
+            let Some(c) = self.wm.config.output.get_mut(*n).filter(|c| c.position.is_some()) else { continue };
+            c.position = Some([x, y]);
+            out.push(((*n).clone(), c.clone()));
+        }
+        out
     }
 }
 

@@ -96,6 +96,8 @@ pub struct Settings {
     pub proton: String,
     /// installs new GE-Proton releases by itself
     pub auto_ge: bool,
+    /// …and the newest DWProton
+    pub auto_dw: bool,
     pub wine: String,
     pub windows_runner: String,
     pub prefix_root: String,
@@ -186,6 +188,7 @@ pub fn settings() -> Settings {
         sort: get_str(&m, "sort", "name"),
         proton: get_str(&m, "proton", ""),
         auto_ge: get_bool(&m, "auto_ge", true),
+        auto_dw: get_bool(&m, "auto_dw", false),
         wine: get_str(&m, "wine", ""),
         windows_runner: get_str(&m, "windows_runner", "proton"),
         prefix_root: get_str(&m, "prefix_root", &default_prefix_root()),

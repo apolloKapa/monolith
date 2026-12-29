@@ -21,6 +21,8 @@ regex = { version = "1", default-features = false, features = ["std", "unicode"]
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
+# (glass.rs: Monolith's own protocol, made from its file)
+wayland-scanner = "0.31.11"
 raw-window-handle = "0.6"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 # (Properties → Checksum)

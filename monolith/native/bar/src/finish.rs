@@ -172,7 +172,7 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     let lk = crate::draw::look();
     if lk.chamfer { cyber(pm, x, y, w, h, s, accent); }
     if lk.festive { knit(pm, x, y, w, h, s); festive(pm, x, y, w, h, s); }
-    if lk.manga { crate::manga::page(pm, x, y, w, h, s, accent); }
+    if lk.manga { crate::joined::faded(pm, |pm| crate::manga::page(pm, x, y, w, h, s, accent)); }
     if lk.aero { crate::aero::gloss(pm, x, y, w, h, crate::draw::corner_now(r, w, h), s, 0.7, accent); }
     // (Aqua Aero's sea in the glass, over its gloss and under what's on it; a menu that lays it on
     // by itself (Settings, scan_later) gets it from there)

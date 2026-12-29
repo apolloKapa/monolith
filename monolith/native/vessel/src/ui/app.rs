@@ -58,6 +58,21 @@ struct Sorted {
     others: Vec<String>,
 }
 
+/// what the automatic check put in, and whether games with nothing picked use it now (`default`: the default
+/// Proton in Settings, "" is the newest GE-Proton)
+fn installed_text(got: &[String], default: &str) -> String {
+    let kind = |begins: &str| got.iter().filter(|n| n.to_lowercase().starts_with(begins)).cloned().collect::<Vec<_>>();
+    [(kind("ge-proton"), default.is_empty()), (kind("dwproton"), default == runners::NEWEST_DW)].into_iter().filter_map(|(l, now)| {
+        let newest = l.last()?;
+        Some(match (l.len(), now) {
+            (1, true) => format!("{newest} is installed and is now the default."),
+            (1, false) => format!("{newest} is installed."),
+            (_, true) => format!("{} are installed; {newest} is now the default.", l.join(", ")),
+            (_, false) => format!("{} are installed; {newest} is the newest.", l.join(", ")),
+        })
+    }).collect::<Vec<_>>().join(" ")
+}
+
 fn sort_paths(paths: &[String]) -> Sorted {
     let mut out = Sorted::default();
     for p in paths {
@@ -680,17 +695,15 @@ impl VesselApp {
                 }
             }
         }
-        // the automatic GE-Proton check (a thread of its own, see net::watch_ge)
+        // the automatic GE-Proton and DWProton check (a thread of its own, see net::watch_ge)
         let ge_status = net::GE_STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some((text, _)) = ge_status {
             self.say(text, 3.0);
         }
         let got: Vec<String> = std::mem::take(&mut *net::GE_INSTALLED.lock().unwrap_or_else(|e| e.into_inner()));
-        if let Some(newest) = got.last() {
+        if !got.is_empty() {
             self.s = store::settings();
-            let default = if self.s.proton.is_empty() { " and is now the default" } else { "" };
-            let text = if got.len() == 1 { format!("{newest} is installed{default}.") }
-                       else { format!("{} are installed; {newest}{}.", got.join(", "), if default.is_empty() { " is the newest" } else { " is now the default" }) };
+            let text = installed_text(&got, &self.s.proton);
             self.say(text, 12.0);
         }
         self.poll_drop(ctx);
@@ -795,6 +808,14 @@ impl VesselApp {
                 muted(ui, &t, &sub);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.look.bare {
+                    if Btn::new("✕").kind(Kind::Tool).size(16.0).tip("Close").show(ui, &t).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if Btn::new("−").kind(Kind::Tool).size(16.0).tip("Minimise").show(ui, &t).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                }
                 if Btn::new("⚙").kind(Kind::Tool).size(16.0).tip("Settings").show(ui, &t).clicked() {
                     self.open_settings(&ctx, false);
                 }
@@ -2601,6 +2622,14 @@ impl eframe::App for Wrapper {
 mod tests {
     use super::*;
     use crate::util::scratch;
+
+    #[test]
+    fn new_protons_are_named() {
+        let l = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(installed_text(&l(&["GE-Proton11-9", "GE-Proton11-10"]), ""), "GE-Proton11-9, GE-Proton11-10 are installed; GE-Proton11-10 is now the default.");
+        assert_eq!(installed_text(&l(&["GE-Proton11-10", "dwproton-11.0-20"]), ""), "GE-Proton11-10 is installed and is now the default. dwproton-11.0-20 is installed.");
+        assert_eq!(installed_text(&l(&["dwproton-11.0-20"]), runners::NEWEST_DW), "dwproton-11.0-20 is installed and is now the default.");
+    }
 
     #[derive(Debug)]
     struct Dropped(std::path::PathBuf);

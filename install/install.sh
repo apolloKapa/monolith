@@ -608,6 +608,7 @@ elif [ "$INSTALL_STATE" = current ]; then
     sddm_refresh_theme "$PROJECT_ROOT"
     sddm_mend_conf || true
     sddm_mend_pointer || true
+    sddm_mend_drawn || true
 fi
 # (whatever the login screen is: a setting of SDDM's that names a program that's gone, left by a
 # shell that was removed, ends every login at once. Turned off, with a copy kept)

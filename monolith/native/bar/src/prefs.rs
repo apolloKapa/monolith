@@ -76,8 +76,10 @@ fn some_app_rule(v: &Value) -> bool { v["windows"]["apps"].as_object().is_some_a
 /// sway has no opacity of its own for windows not focused
 fn not_sway(_: &Value) -> bool { !crate::sway::here() }
 
-/// Frutiger Aero or Aqua Aero (Aqua is Frutiger Aero under the sea: the same settings, and its own)
-fn aero_like(v: &Value) -> bool { matches!(v["theme"]["style"].as_str(), Some("aero" | "aqua")) }
+/// the two with the sun over them (Dark Aero has a switch of its own for its light)
+fn aero_sun(v: &Value) -> bool { matches!(v["theme"]["style"].as_str(), Some("aero" | "aqua")) }
+/// Frutiger, Aqua or Dark Aero (Aqua is Frutiger Aero under the sea, Dark in black glass: the same settings, and their own)
+fn aero_like(v: &Value) -> bool { matches!(v["theme"]["style"].as_str(), Some("aero" | "aqua" | "darkaero")) }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Ctl {
@@ -197,7 +199,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Styles", key: "theme.wavyLines", def: Lit::B(false), icon: "airwave", title: "Wavy lines", desc: "Sliders, progress bars, dividers and the frames you drag (a screenshot's area, a widget's border) wave instead of running straight", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Styles", key: "theme.continuousCorners", def: Lit::B(true), icon: "crop_square", title: "Smooth corners", desc: "Corners that ease into the sides (like iOS) instead of plain arcs", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Styles", key: "theme.cornerSmoothing", def: Lit::N(0.6), icon: "line_curve", title: "Corner smoothing", desc: "How gradually the corners ease in", ctl: Ctl::Number { from: 10.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Not("theme.continuousCorners", Lit::B(true), Lit::B(false)) },
-    Row { page: "Styles", key: "widgets.followStyle", def: Lit::B(true), icon: "widgets", title: "Widgets take the style's look", desc: "Cyberpunk and Manga bring their own looks for the widgets on the desktop and the lock screen: one of each kind on a screen takes it. Another style gives them back as they were", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Styles", key: "widgets.followStyle", def: Lit::B(true), icon: "widgets", title: "Widgets take the style's look", desc: "Cyberpunk, Manga, Paper and the three Aeros bring their own looks for the widgets on the desktop and the lock screen: one of each kind on a screen takes it. Another style gives them back as they were", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Styles", key: "theme.christmas.lights", def: Lit::B(true), icon: "light", title: "Lights", desc: "A string of lights twinkling along the bar", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
     Row { page: "Styles", key: "theme.christmas.snow", def: Lit::B(true), icon: "snowflake", title: "Snow", desc: "Snow on the menus and the dock, and falling in the menus", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
     Row { page: "Styles", key: "theme.christmas.knit", def: Lit::B(true), icon: "texture", title: "Knitted pattern", desc: "The menus' background knitted like a winter jumper: reindeer, snowflakes and pines", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
@@ -209,7 +211,10 @@ pub static CUSTOM: &[Row] = &[
     // looked like those had got out of them)
     Row { page: "Styles", key: "theme.aqua.bubbles", def: Lit::B(false), icon: "bubble_chart", title: "Floating bubbles", desc: "A few glass bubbles drift up over your wallpaper, under your windows", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aqua")) },
     Row { page: "Styles", key: "theme.aero.effects", def: Lit::B(true), icon: "animation", title: "Bubble animations", desc: "Menus are blown open like a bubble, notifications float in, and the lock screen comes in bubbles. Off: the plain animations", ctl: Ctl::Toggle, show: Show::When(aero_like) },
-    Row { page: "Styles", key: "theme.aero.rays", def: Lit::B(true), icon: "wb_sunny", title: "Light rays", desc: "Soft sunlight slanting across the wallpaper, slowly shifting", ctl: Ctl::Toggle, show: Show::When(aero_like) },
+    Row { page: "Styles", key: "theme.aero.rays", def: Lit::B(true), icon: "wb_sunny", title: "Light rays", desc: "Soft sunlight slanting across the wallpaper, slowly shifting", ctl: Ctl::Toggle, show: Show::When(aero_sun) },
+    // (Dark Aero's own, off as made: its wallpaper is black, and there's no sun over it)
+    Row { page: "Styles", key: "theme.darkaero.rays", def: Lit::B(false), icon: "flare", title: "Light rays", desc: "Soft light slanting across the wallpaper, slowly shifting", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("darkaero")) },
+    Row { page: "Styles", key: "theme.darkaero.bubbles", def: Lit::B(false), icon: "bubble_chart", title: "Floating bubbles", desc: "A few glass bubbles drift up over your wallpaper, under your windows", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("darkaero")) },
     Row { page: "Styles", key: "theme.aero.shimmer", def: Lit::B(false), icon: "water", title: "Moving light", desc: "Light rippling over the wallpaper as on water (an animated background)", ctl: Ctl::Toggle, show: Show::When(aero_like) },
     Row { page: "Styles", key: "theme.aero.fps", def: Lit::N(30.0), icon: "speed", title: "Ambient smoothness", desc: "How many times a second the bubbles and light move. Nothing is drawn while a window covers the screen", ctl: Ctl::Choice(&[(Lit::N(15.0), "Battery saver"), (Lit::N(30.0), "Normal"), (Lit::N(60.0), "Smooth")]), show: Show::When(aero_like) },
     Row { page: "Styles", key: "theme.fluid.waves", def: Lit::B(true), icon: "waves", title: "Waves", desc: "Waves of your accent colour flow in the menus' corners", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("fluid")) },
@@ -388,6 +393,13 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "SettingsWin", key: "menus.islandBlur", def: Lit::B(false), icon: "blur_on", title: "Blur behind the pieces", desc: "What's behind them is soft. It shows as soon as the pieces aren't fully solid", ctl: Ctl::Toggle, show: Show::When(islands_over) },
     Row { page: "SettingsWin", key: "menus.lookSolid", def: Lit::N(0.8), icon: "opacity", title: "How solid it is", desc: "Lower shows more of what's behind it", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 2.0, scale: 0.01, unit: "%", zero: "Invisible" }, show: Show::When(others_scene) },
     Row { page: "SettingsWin", key: "menus.lookBlur", def: Lit::B(false), icon: "blur_on", title: "Blur the background", desc: "What's behind it is soft. It shows as soon as it isn't fully solid", ctl: Ctl::Toggle, show: Show::When(others_scene) },
+    Row { page: "HubLook", key: "menus.hubLook", def: Lit::S("classic"), icon: "page_info", title: "Control center", desc: "Its pages listed down the side or along the top, every one in the same menu. Classic is how it always was", ctl: Ctl::Gallery("hubwin"), show: Show::Always },
+    Row { page: "HubLook", key: "menus.hubList", def: Lit::S("normal"), icon: "menu_open", title: "Width of the list", desc: "The list of pages at the side", ctl: Ctl::Choice(&[(Lit::S("narrow"), "Narrow"), (Lit::S("normal"), "Normal"), (Lit::S("wide"), "Wide")]), show: Show::When(hub_side) },
+    Row { page: "HubLook", key: "menus.hubTurn", def: Lit::S("slide"), icon: "swipe_right", title: "From page to page", desc: "The new page slides in card by card, or the one fades into the other", ctl: Ctl::Choice(&[(Lit::S("slide"), "Slide"), (Lit::S("blend"), "Fade")]), show: Show::When(hub_newer) },
+    Row { page: "HubLook", key: "menus.hubSong", def: Lit::S("right"), icon: "music_note", title: "The song on Controls", desc: "Which side its card is on", ctl: Ctl::Choice(&[(Lit::S("left"), "Left"), (Lit::S("right"), "Right")]), show: Show::When(hub_newer) },
+    Row { page: "HubLook", key: "menus.hubChip", def: Lit::B(true), icon: "memory", title: "The processor with depth", desc: "Monitor's chip, a column for each of its threads. Off: plain bars", ctl: Ctl::Toggle, show: Show::When(hub_newer) },
+    Row { page: "HubLook", key: "menus.hubPillars", def: Lit::B(true), icon: "water_drop", title: "Glass pillars", desc: "Overview's CPU and memory, filled like glasses. Off: plain bars", ctl: Ctl::Toggle, show: Show::When(hub_newer) },
+    Row { page: "HubLook", key: "menus.hubWaves", def: Lit::B(true), icon: "waves", title: "Waves on Media", desc: "A sheet of waves that moves with the sound. Off: plain bars", ctl: Ctl::Toggle, show: Show::When(hub_newer) },
     Row { page: "Menus", key: "menus.hangLook", def: Lit::S("same"), icon: "layers", title: "Hanging from the bar", desc: "", ctl: Ctl::Choice(&[(Lit::S("same"), "Same colour as the bar"), (Lit::S("under"), "Darker, behind the bar")]), show: Show::When(bar_hangs) },
     Row { page: "Menus", key: "menus.edgeMotion", def: Lit::S("slide"), icon: "swipe_right", title: "Out of the bar or a side", desc: "How a menu comes out of the bar or a side of the screen", ctl: Ctl::Choice(&[(Lit::S("slide"), "Slides out whole"), (Lit::S("unroll"), "Unrolls")]), show: Show::Always },
     Row { page: "Menus", key: "menus.position", def: Lit::S("center"), icon: "open_in_new", title: "Floating", desc: "Where a menu not hanging from the bar opens", ctl: Ctl::Choice(&[(Lit::S("center"), "Middle of the screen"), (Lit::S("top-center"), "Top, under the bar"), (Lit::S("bottom"), "Bottom"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Always },
@@ -715,6 +727,7 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
     let leak = |t: String| -> &'static str { Box::leak(t.into_boxed_str()) };
     match src {
         "setwin" => crate::preflooks::LOOKS,
+        "hubwin" => crate::preflooks::HUBS,
         "styles" => STYLES.get_or_init(|| {
             let Some(dir) = crate::makepal::shell_dir() else { return Vec::new() };
             crate::makepal::styles(&dir).iter().filter_map(|s| Some((Lit::S(leak(s["id"].as_str()?.to_string())), leak(s["name"].as_str()?.to_string())))).collect()
@@ -1112,9 +1125,12 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
                 ctl: Ctl::Button { label: "Go back to it", act: "rollback" }, show: Show::Always }));
         }
         out.extend(crate::snaps::rows());
-        for (id, title, what) in &a.checks {
+        for c in &a.checks {
+            let id = &c.id;
             let icon = match id.as_str() { "world" => "list_alt", "depclean" | "orphans" => "account_tree", "distfiles" => "download", "pkgcache" => "inventory_2", "aurcache" => "build", "flatunused" => "deployed_code", "flatdata" => "folder_delete", _ => "cleaning_services" };
-            out.push(intern_row(Row { page: "About", key: "", def: Lit::Null, icon, title: intern(title), desc: intern(what), ctl: Ctl::Button { label: if id == "world" { "Show" } else { "Clean…" }, act: intern(&format!("clean:{id}")) }, show: Show::Always }));
+            out.push(intern_row(Row { page: "About", key: "", def: Lit::Null, icon, title: intern(&c.title), desc: intern(&c.says()),
+                // (nothing there to clean: no button for it)
+                ctl: if c.state == "none" || (c.state == "look" && c.what.is_empty()) { Ctl::Info } else { Ctl::Button { label: if id == "world" { "Show" } else { "Clean…" }, act: intern(&format!("clean:{id}")) } }, show: Show::Always }));
         }
         return out;
     }
@@ -2235,6 +2251,7 @@ pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
 
 /// a niri row written into niri's config (niri reads it again by itself)
 pub fn niri_write(key: &str, val: &Value) -> bool {
+    crate::places::follow(key);
     outputs_forget();
     if crate::hypr::here() { return hypr_write(key, val); }
     if crate::mango::here() { return mango_write(key, val); }
@@ -2532,6 +2549,8 @@ fn lock_has_finger(v: &Value) -> bool { crate::lockdesign::design_has(v, "finger
 fn lock_has_seconds(v: &Value) -> bool { crate::lockdesign::design_has(v, "seconds") }
 fn term_only(v: &Value) -> bool { crate::prefrail::look(v) == "terminal" && v["theme"]["style"].as_str() != Some("terminal") }
 fn cards_only(v: &Value) -> bool { crate::prefrail::look(v) == "cards" && v["theme"]["style"].as_str() != Some("paper") }
+fn hub_newer(v: &Value) -> bool { crate::cc::hublook::name(v) != "classic" }
+fn hub_side(v: &Value) -> bool { crate::cc::hublook::name(v) == "side" }
 fn islands(v: &Value) -> bool { crate::prefrail::look(v) == "islands" }
 /// … with something behind the pieces that a blur would show: not the style's plain background
 fn islands_over(v: &Value) -> bool { islands(v) && !crate::prefisl::mine(v).plain }
@@ -2842,6 +2861,8 @@ pub struct Prefs {
     pub side_scroll: f32,
     /// the page and the side list as drawn: gliding to `scroll` / `side_scroll` after a wheel's notch
     pub glide: crate::draw::Glide, pub side_glide: crate::draw::Glide,
+    /// Cross: how far the wheel has turned toward the next part of its row, and when it last did
+    row_turn: (f32, Option<std::time::Instant>),
     pub max_scroll: f32,
     pub max_side: f32,
     pub v: Value,
@@ -3001,7 +3022,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { nav: false, says: Vec::new(), card_rows: [2, 1, 0], look_was: None, cross_h: 0.0, kb: None, in_view: Vec::new(), res_show: None, more_tabs: false, res_scroll: 0.0, max_res: 0.0, res_glide: Default::default(), isl: Default::default(), rail_at: None, rail_cat: None, rec_from: None, rec_held: [false; 4], pending_scroll: false, found: None, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, reveal: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_shown: POP_ROWS, pop_track: [0.0; 3], pop_bar: None, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, dock_top: 0.0, cp_shown: Default::default(), cp_presets: Vec::new(), cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None, page_kept: None, guest: None };
+        let mut p = Prefs { row_turn: (0.0, None), nav: false, says: Vec::new(), card_rows: [2, 1, 0], look_was: None, cross_h: 0.0, kb: None, in_view: Vec::new(), res_show: None, more_tabs: false, res_scroll: 0.0, max_res: 0.0, res_glide: Default::default(), isl: Default::default(), rail_at: None, rail_cat: None, rec_from: None, rec_held: [false; 4], pending_scroll: false, found: None, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, reveal: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_shown: POP_ROWS, pop_track: [0.0; 3], pop_bar: None, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, dock_top: 0.0, cp_shown: Default::default(), cp_presets: Vec::new(), cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None, page_kept: None, guest: None };
         p.refresh();
         p
     }
@@ -3765,27 +3786,52 @@ impl Prefs {
         changed
     }
 
-    /// the wheel: over the sidebar it, else the page
-    pub fn wheel(&mut self, x: f32, dy: f32, notch: bool) {
-        if crate::profshot::is_big() { return; }
+    /// the wheel: over the sidebar it, over Cross's row of parts that, else the page. `d`: how far
+    /// across and down (the row takes the bigger of the two)
+    pub fn wheel(&mut self, (x, y): (f32, f32), (dx, dy): (f32, f32), notch: bool) -> Do {
+        if crate::profshot::is_big() { return Do::Nothing; }
         // (a list open: the wheel goes through its choices when there are more than fit, and it
         // stays open either way; it went to the page under it, which closed the list)
         if let Some(i) = self.popup {
             let n = self.pop_list(i).len();
             let fit = self.pop_shown.clamp(1, POP_ROWS);
             if n > fit { self.popup_top = (self.popup_top as i64 + dy.signum() as i64).clamp(0, (n - fit) as i64) as usize; }
-            return;
+            return Do::Nothing;
         }
         // (the pages on top: over the found settings those, over the rail the rail)
         let rail = crate::prefrail::on(self);
         if rail && self.searching && !self.query.trim().is_empty() && { let (a, b) = if let Some(l) = crate::preflooks::of(self) { crate::preflooks::found_span(l, W as f32) } else if crate::prefisl::on(self) { crate::prefisl::found_span(W as f32) } else { (0.0, 0.0) }; x >= a && x <= b } {
             self.res_glide.to = self.res_scroll; self.res_glide.by(dy, notch, 0.0, self.max_res); self.res_scroll = self.res_glide.to;
-            return;
+            return Do::Nothing;
         }
         self.more_tabs = false;
+        if crate::preflooks::of(self).is_some_and(|l| crate::preflooks::over_row(l, y)) { return self.turn_part(if dx.abs() > dy.abs() { dx } else { dy }, notch); }
         if let Some(l) = crate::preflooks::of(self).filter(|l| !crate::preflooks::over_parts(*l, x)) { let _ = l; self.glide.to = self.scroll; self.glide.by(dy, notch, 0.0, self.max_scroll); self.scroll = self.glide.to; self.popup = None; }
         else if self.guest.is_none() && x < if crate::preflooks::of(self).is_some() { f32::MAX } else if crate::prefisl::on(self) { 0.0 } else { SIDE + PAD } { self.side_glide.to = self.side_scroll; self.side_glide.by(dy, notch, 0.0, self.max_side); self.side_scroll = self.side_glide.to; }
         else { self.glide.to = self.scroll; self.glide.by(dy, notch, 0.0, self.max_scroll); self.scroll = self.glide.to; self.popup = None; }
+        Do::Nothing
+    }
+
+    /// Cross: the wheel over its row of parts: a notch opens the one beside, as the arrow keys do; a
+    /// touchpad one after each stretch
+    fn turn_part(&mut self, d: f32, notch: bool) -> Do {
+        let step = if notch { crate::draw::notch_px() } else { 72.0 };
+        let now = std::time::Instant::now();
+        // (what was left of another movement doesn't count)
+        if self.row_turn.0 * d < 0.0 || self.row_turn.1.is_none_or(|t| now.duration_since(t).as_millis() > 400) { self.row_turn.0 = 0.0; }
+        self.row_turn = (self.row_turn.0 + d / step, Some(now));
+        let by = (self.row_turn.0 + 0.001 * d.signum()).trunc();
+        self.row_turn.0 -= by;
+        if by == 0.0 { return Do::Nothing; }
+        let cats = cats_now();
+        let at = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == self.tab)).unwrap_or(0);
+        let to = (at as i64 + by as i64).clamp(0, cats.len() as i64 - 1) as usize;
+        if to == at { return Do::Nothing; }
+        let done = self.press(Hit::Cat(to));
+        self.nav = true;
+        // (the row slides on under the pointer: what it was on isn't there any more)
+        self.hover = None;
+        done
     }
 }
 
@@ -4092,7 +4138,7 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
     // (between the drawing and the page: Islands' top piece, the list's card…)
     let between = |p: &mut Painter, pm: &mut PixmapMut| if isl { crate::prefisl::panel(p, pm, wl, s); } else if let Some(l) = more { crate::preflooks::over(l, p, pm, wl, hl, at, (22.0 - fw) * s, s); } else { list_ground(p, pm, wl, hl, top, side_h, s); };
     if own && (!cached || scan) {
-        if scenic { crate::preflooks::under(p, |p| crate::prefisl::scene(p, &mut pm, at, (22.0 - fw) * s)); }
+        if scenic { crate::preflooks::under(p, |p| crate::joined::faded(&mut pm, |pm| crate::prefisl::scene(p, pm, at, (22.0 - fw) * s))); }
         if scenic || isl || more.is_none() {
             // (something moves in its sky: that comes between the scene, which is kept, and the pieces)
             if sky.is_none() { between(p, &mut pm); }
@@ -4460,9 +4506,13 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                 let name = ["small:", "title:", "line:", "name:"].iter().find_map(|k| kind.strip_prefix(k));
                 if let Some(t) = name {
                     let (mid, tall) = crate::prefrail::heading(y <= start);
+                    // (a button on it: a little room before the first row)
+                    let tall = if kind == "small:Clean up" { tall.max(mid + 18.0) } else { tall };
                     if in_view(y, tall) {
                         let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + page_now - ptop).max(0.0) * 0.15).min(120.0), 280.0, OUT_CUBIC);
-                        crate::prefrail::head_words(p, &mut pm, t.trim_start_matches('^'), px0, y + mid + (1.0 - e) * 16.0 + shift_all, pw, s, alpha(sub, e * page_op));
+                        let at = y + mid + (1.0 - e) * 16.0 + shift_all;
+                        let own = crate::pages::head_button(p, Some(&mut pm), kind, px0 + pw, at, e * page_op, st, &mut hits, s);
+                        crate::prefrail::head_words(p, &mut pm, t.trim_start_matches('^'), px0, at, pw - own, s, alpha(sub, e * page_op));
                         if e < 0.999 { rising = true; }
                     } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
                     y += tall;
@@ -4575,7 +4625,7 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
         let desc_t = said.clone().unwrap_or_else(|| desc_now(st, r, &val));
         if st.hover.as_ref().and_then(Hit::row) == Some(i) { st.says.push((i, desc_t.clone())); }
         // (Cross: a setting is its name; what it's for is said at the card's foot)
-        let mut lines = if desc_t.is_empty() || (lean && said.is_none() && !matches!(r.ctl, Ctl::Info | Ctl::Multi(_)) && place.is_none()) { Vec::new() } else { wrap(p, &desc_t, desc_px * s, text_room * s, 6) };
+        let mut lines = if desc_t.is_empty() || (lean && said.is_none() && !matches!(r.ctl, Ctl::Info | Ctl::Multi(_)) && !matches!(r.ctl, Ctl::Button { act, .. } if act.starts_with("clean:")) && place.is_none()) { Vec::new() } else { wrap(p, &desc_t, desc_px * s, text_room * s, 6) };
         // (Edit colours: its words change with each colour set, its buttons with them. It keeps the
         // most lines it has had on this page, so the editor under it never moves as you pick)
         if r.title == "Edit colours" {
@@ -4767,8 +4817,11 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                     let side = if rail { 0.0 } else { 14.0 };
                     let (gx, gy, gw) = (px0 + side, y + rh - pre, pw - 2.0 * side);
                     let boxes = gallery_boxes(src, gx, gy, gw);
-                    let cur = crate::preflooks::LOOKS.iter().position(|l| matches!(l.0, Lit::S(id) if id == crate::prefrail::look(&st.v)));
-                    let tiles: Vec<crate::pick::Tile> = boxes.iter().map(|b| crate::pick::tile("settings look", b.0, cur == Some(b.0), st.hover == Some(Hit::Opt(i, b.0)))).collect();
+                    let hub = src == "hubwin";
+                    let now = if hub { crate::cc::hublook::name(&st.v) } else { crate::prefrail::look(&st.v) };
+                    let group = if hub { "hub look" } else { "settings look" };
+                    let cur = dyn_opts(src).iter().position(|l| matches!(l.0, Lit::S(id) if id == now));
+                    let tiles: Vec<crate::pick::Tile> = boxes.iter().map(|b| crate::pick::tile(group, b.0, cur == Some(b.0), st.hover == Some(Hit::Opt(i, b.0)))).collect();
                     // (its cards drawn once and kept, until the colours change: drawing all of them
                     // again for every move of the pointer made the page drag. Only the one picked,
                     // and one on its way, is drawn itself)
@@ -4781,7 +4834,7 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                             let (cw, ch) = (((gw + 2.0 * m) * s).ceil() as u32, ((pre + 2.0 * m) * s).ceil() as u32);
                             if let Some(mut px) = tiny_skia::Pixmap::new(cw.max(1), ch.max(1)) {
                                 let mut cpm = px.as_mut();
-                                for (k, bx, by, bw, bh) in &boxes { crate::preflooks::mini(p, &mut cpm, *k, bx - gx + m, by - gy + m, *bw, *bh, s, 0.0, 0.0); }
+                                for (k, bx, by, bw, bh) in &boxes { crate::preflooks::mini(p, &mut cpm, src, *k, bx - gx + m, by - gy + m, *bw, *bh, s, 0.0, 0.0); }
                                 *g = Some((key.clone(), px));
                             }
                         }
@@ -4794,9 +4847,9 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                     let mut on = None;
                     for ((k, bx, by, bw, bh), t) in boxes.iter().zip(&tiles) {
                         if cur == Some(*k) { on = Some((*bx, *by, *bw, *bh)); }
-                        if !still(t) { t.draw(&mut pm, (*bx, *by, *bw, *bh), s, |pm| crate::preflooks::mini(p, pm, *k, *bx, *by, *bw, *bh, s, t.k, t.hov)); }
+                        if !still(t) { t.draw(&mut pm, (*bx, *by, *bw, *bh), s, |pm| crate::preflooks::mini(p, pm, src, *k, *bx, *by, *bw, *bh, s, t.k, t.hov)); }
                     }
-                    crate::pick::ring(&mut pm, "settings look", on, (gx, gy), 14.0, 2.0, accent, s);
+                    crate::pick::ring(&mut pm, group, on, (gx, gy), 14.0, 2.0, accent, s);
                     for (k, bx, by, bw, bh) in boxes { if in_view(by, bh) { hits.push((bx, by, bw, bh, Hit::Opt(i, k))); } }
                 }
                 Ctl::Multi(_) if boxed_chips => {
@@ -5483,6 +5536,12 @@ fn alone_ok(k: &str) -> bool {
         || k.strip_prefix('F').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// keys (as combo writes them) that are a single one used for typing
+pub fn typing_key(k: &str) -> bool {
+    let parts: Vec<&str> = k.split('+').collect();
+    !parts.iter().any(|p| matches!(*p, "Super" | "Ctrl" | "Alt")) && parts.last().is_some_and(|k| !k.is_empty() && !alone_ok(k))
+}
+
 /// the keys as keys.py takes them: "Super+Shift+B"
 fn combo(mods: [bool; 4], key: &str) -> String {
     let mut parts: Vec<&str> = ["Super", "Ctrl", "Alt", "Shift"].iter().zip(mods).filter(|(_, on)| *on).map(|(n, _)| *n).collect();
@@ -5563,15 +5622,6 @@ pub fn border_side(niri: &serde_json::Map<String, Value>, side: &str) -> (String
     }
     let c = raw("color").trim_matches('"').to_string();
     (if c.is_empty() { if side == "active" { "#ffffff".into() } else { "#505050".into() } } else { c }, String::new(), 180.0)
-}
-
-/// package cleanup's checks (scripts/cleanup.sh status): (id, title, what it found)
-fn cleanup() -> &'static Mutex<Vec<(String, String, String)>> { static C: OnceLock<Mutex<Vec<(String, String, String)>>> = OnceLock::new(); C.get_or_init(|| Mutex::new(Vec::new())) }
-fn cleanup_load() {
-    let out = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("sh").arg(d.join("scripts/cleanup.sh")).arg("status").stderr(std::process::Stdio::null()).output().ok())
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-    let l = out.lines().filter_map(|l| { let mut p = l.splitn(3, '\t'); Some((p.next()?.to_string(), p.next()?.to_string(), p.next().unwrap_or("").to_string())) }).collect();
-    *cleanup().lock().unwrap_or_else(|e| e.into_inner()) = l;
 }
 
 /// the screens in order (the main one first) and each one's workspaces (scripts/workspaces.py read)
@@ -6477,12 +6527,14 @@ pub fn gallery(src: &str) -> &'static [Card] {
 }
 
 /// a gallery's shape: how many across, a card's height
-fn gallery_grid(src: &str) -> (usize, f32) { if src == "setwin" { (crate::preflooks::LOOKS.len(), 112.0) } else if src == "styles" { (3, 124.0) } else { (4, 62.0) } }
+/// the galleries of layouts drawn small (preflooks.rs): this window's, the control center's
+fn small_ones(src: &str) -> Option<usize> { match src { "setwin" => Some(crate::preflooks::LOOKS.len()), "hubwin" => Some(crate::preflooks::HUBS.len()), _ => None } }
+fn gallery_grid(src: &str) -> (usize, f32) { if src == "hubwin" { (3, 124.0) } else if src == "setwin" { (crate::preflooks::LOOKS.len(), 112.0) } else if src == "styles" { (3, 124.0) } else { (4, 62.0) } }
 
 /// the order its cards are shown in: the styles as they come; the colour themes dark first, then
 /// the light ones under their own heading
 fn gallery_order(src: &str) -> (Vec<usize>, usize) {
-    if src == "setwin" { let n = crate::preflooks::LOOKS.len(); return ((0..n).collect(), n); }
+    if let Some(n) = small_ones(src) { return ((0..n).collect(), n); }
     let cards = gallery(src);
     if src == "styles" { return ((0..cards.len()).collect(), cards.len()); }
     let dark: Vec<usize> = (0..cards.len()).filter(|k| !cards[*k].light).collect();
@@ -6510,7 +6562,7 @@ fn gallery_boxes(src: &str, x: f32, y: f32, w: f32) -> Vec<(usize, f32, f32, f32
 fn gallery_labels(src: &str, y: f32) -> Vec<(&'static str, f32)> {
     let (cols, ch) = gallery_grid(src);
     let (order, dark) = gallery_order(src);
-    if src == "styles" || src == "setwin" || dark == order.len() || dark == 0 { return Vec::new(); }
+    if src == "styles" || small_ones(src).is_some() || dark == order.len() || dark == 0 { return Vec::new(); }
     vec![("Light themes", y + 4.0 + dark.div_ceil(cols) as f32 * (ch + 8.0) + 14.0)]
 }
 
@@ -7333,6 +7385,7 @@ mod key_record_tests {
         // that opened the app on every press, DriftWM)
         assert_eq!(rec_key(Some("Space"), [false; 4]), RecKey::Bare("Space".into()));
         assert_eq!(rec_key(Some("Return"), [false; 4]), RecKey::Bare("Return".into()));
+        assert!(typing_key("Z") && typing_key("Shift+Z") && !typing_key("F6") && !typing_key("Super+Z") && !typing_key("XF86Tools") && !typing_key(""));
         assert_eq!(rec_key(Some("A"), [false, false, false, true]), RecKey::Bare("Shift+A".into()));
         assert_eq!(rec_key(Some("Space"), [true, false, false, false]), RecKey::Keys("Super+Space".into()));
         assert_eq!(rec_key(Some("Space"), [false, false, true, false]), RecKey::Keys("Alt+Space".into()));

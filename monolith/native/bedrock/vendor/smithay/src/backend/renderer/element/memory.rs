@@ -498,7 +498,9 @@ impl<R: Renderer> MemoryRenderBufferRenderElement<R> {
             .or_else(|| src.map(|src| Size::from((src.size.w as i32, src.size.h as i32))))
             .unwrap_or_else(|| inner.mem.size().to_logical(inner.scale, inner.transform));
 
-        let src = src.unwrap_or_else(|| Rectangle::from_size(size.to_f64()));
+        // Bedrock: all of the picture, squeezed into `size` (a title bar drawn at the screen's own
+        // sharpness had only its top left part shown on a scaled screen, its buttons cut off)
+        let src = src.unwrap_or_else(|| Rectangle::from_size(inner.mem.size().to_logical(inner.scale, inner.transform).to_f64()));
 
         Ok(MemoryRenderBufferRenderElement {
             id: buffer.id.clone(),

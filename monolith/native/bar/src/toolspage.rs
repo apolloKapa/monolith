@@ -11,6 +11,9 @@ use crate::draw::Painter;
 
 pub const W: f32 = 940.0;
 pub const H: f32 = 470.0;
+thread_local! { static ROOM: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) }; }
+/// how much room it has down, when that's more than its own height (its cards reach to the end of it)
+pub fn room(h: f32) { ROOM.with(|r| r.set(h)); }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Preset(u32), Less, More, Start, Pause, NewNote, Note(usize), Pin, Delete, Editor, Kind(usize), From(usize), To(usize), Amount, NotesUp, NotesDown }
@@ -158,7 +161,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, t: &
     let x0 = (wf - W) / 2.0;
     let (cw1, cw2, gap) = (250.0, 380.0, 10.0);
     let cw3 = W - cw1 - cw2 - 2.0 * gap;
-    let ch = H - 10.0;
+    let ch = ROOM.with(|r| r.get()).max(H) - 10.0;
     let chip = |p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, label: &str, on: bool, hit: Hit, hits: &mut Vec<(f32, f32, f32, f32, Hit)>| -> f32 {
         let w = p.width(label, 12.0 * s) / s + 22.0;
         Painter::pill(pm, x * s, y * s, w * s, 30.0 * s, 15.0 * s, if on { accent } else if hover == Some(hit) { highest } else { high });

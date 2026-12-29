@@ -99,15 +99,37 @@ pub fn start(manager: MonolithGlassManagerV1, qh: QueueHandle<crate::App>) {
 
 fn bytes(v: &[f32]) -> Vec<u8> { v.iter().flat_map(|f| f.to_ne_bytes()).collect() }
 
+/// how many panes one message holds (Wayland's 4096 bytes, less its head): one more and the
+/// compositor ends the connection, the whole shell with it (the logos to pick from are ninety)
+const HOLDS: usize = 63;
+
+/// a pane with none of it in the rows it shows in (scrolled away): not worth a word
+fn away(q: &Pane) -> bool { q.rows.1 > q.rows.0 && (q.y + q.h <= q.rows.0 || q.y >= q.rows.1) }
+
+/// at most `most` of them, in their order: the smallest go without
+fn fit(mut v: Vec<[f32; 16]>, most: usize) -> Vec<[f32; 16]> {
+    if v.len() <= most { return v; }
+    let mut by: Vec<usize> = (0..v.len()).collect();
+    by.sort_by(|a, b| (v[*b][2] * v[*b][3]).total_cmp(&(v[*a][2] * v[*a][3])));
+    by.truncate(most);
+    by.sort_unstable();
+    let mut k = 0;
+    v.retain(|_| { k += 1; by.binary_search(&(k - 1)).is_ok() });
+    v
+}
+
 fn send(s: &mut Surf, look: [f32; 8]) {
     let look = s.own.unwrap_or(look);
-    let mut v: Vec<f32> = Vec::with_capacity(s.rest.len() * 16);
-    for p in &s.rest {
-        let q = s.shown.of(p);
-        if q.k > 0.003 && q.w >= 2.0 && q.h >= 2.0 { v.extend(q.floats()); }
-    }
+    let all: Vec<[f32; 16]> = s.rest.iter().map(|p| s.shown.of(p)).filter(|q| q.k > 0.003 && q.w >= 2.0 && q.h >= 2.0 && !away(q)).map(|q| q.floats()).collect();
+    // (a Bedrock from before `add_panes`, still running after an update: what one message holds)
+    let more = s.obj.version() >= 2;
+    let v: Vec<f32> = fit(all, if more { 256 } else { HOLDS }).concat();
     if !v.is_empty() && look != s.look { s.obj.set_look(bytes(&look)); s.look = look; }
-    if v != s.sent { s.obj.set_panes(bytes(&v)); s.sent = v; }
+    if v != s.sent {
+        s.obj.set_panes(bytes(&v[..v.len().min(HOLDS * 16)]));
+        for c in v.chunks(HOLDS * 16).skip(1) { s.obj.add_panes(bytes(c)); }
+        s.sent = v;
+    }
 }
 
 fn with_surf(surface: &WlSurface, make: bool, f: impl FnOnce(&mut Surf)) {
@@ -211,5 +233,22 @@ mod tests {
         assert_eq!((small.x, small.w, small.r), (5.0, 50.0, 6.0));
         assert_eq!(p.floats().len(), 16);
         assert_eq!(&p.floats()[..6], &[10.0, 20.0, 100.0, 50.0, 12.0, 1.0]);
+    }
+
+    /// a page of ninety logos: one message with all of them ended the shell (#115)
+    #[test]
+    fn a_message_never_holds_too_many_panes() {
+        // (its head and the list's length: 12 bytes)
+        assert!(HOLDS * 16 * 4 + 12 <= 4096 && (HOLDS + 1) * 16 * 4 + 12 > 4096);
+        let all: Vec<[f32; 16]> = (0..90).map(|i| { let mut f = [0.0; 16]; f[0] = i as f32; f[2] = if i == 40 { 900.0 } else { 20.0 + i as f32 }; f[3] = 50.0; f }).collect();
+        assert_eq!(fit(all.clone(), 90), all);
+        let cut = fit(all, HOLDS);
+        assert_eq!(cut.len(), HOLDS);
+        // (the big ones, in their order)
+        assert!(cut.windows(2).all(|w| w[0][0] < w[1][0]) && cut.iter().any(|f| f[0] == 40.0) && cut.iter().all(|f| f[0] >= 27.0));
+        // (scrolled out of the rows it shows in, above and below; a line of it still in)
+        let p = Pane { x: 0.0, y: 10.0, w: 50.0, h: 20.0, k: 1.0, ..Default::default() };
+        assert!(away(&Pane { rows: (30.0, 90.0), ..p }) && away(&Pane { rows: (2.0, 10.0), ..p }));
+        assert!(!away(&Pane { rows: (29.0, 90.0), ..p }) && !away(&p));
     }
 }
