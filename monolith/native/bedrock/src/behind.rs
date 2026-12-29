@@ -146,9 +146,34 @@ pub fn window_lens<R: RoundRenderer>(renderer: &mut R, mine: &mut Mine, whole: R
         Some(g) => (grow(at, g), r * g.0 as f32, rows.map(|(a, b)| (a * g.1 as f32, b * g.1 as f32)), far * g.0 as f32),
         None => (at, r, rows, far),
     };
-    let pane = Pane { x: 0.0, y: 0.0, w: (at.size.w / scale) as f32, h: (at.size.h / scale) as f32, r, k: 1.0, rows, lens: false, corner: (0.0, 0.0), ears: None };
+    let pane = Pane { x: 0.0, y: 0.0, w: (at.size.w / scale) as f32, h: (at.size.h / scale) as f32, r, k: 1.0, rows, lens: false, corner: (0.0, 0.0), ears: None, all: false };
     let look = Look { frost: far / 2.0, vivid: 1.0, tint: [0.0; 3], mix: 0.0, dark: true, limit: 0.0 };
     let lens = lens(renderer, &output, level, mine, at, &pane, &look, scale, alpha, None)?;
+    WINDOWS.with_borrow_mut(|w| w.asked = true);
+    Some(lens)
+}
+
+/// a window that's glass (Strata, in Liquid glass): `pane` behind it, bent and tinted as `look`
+/// says. `whole`: the window's box on the screen (its title bar too), rounded `r`; `rows`: the
+/// window's own of it (logical, from its top); `at`: where its surface's corner is
+#[allow(clippy::too_many_arguments)]
+pub fn window_glass<R: RoundRenderer>(renderer: &mut R, mine: &mut Mine, whole: Rectangle<f64, Physical>, rows: (f32, f32), r: f32, at: Point<f64, Physical>, pane: &Pane, look: &Look, scale: f64, alpha: f32) -> Option<Lens> {
+    let (output, level, grown) = WINDOWS.with_borrow(|w| Some((w.output.clone()?, w.now?, w.grown)))?;
+    let (mut at, mut pane) = if pane.all {
+        (whole, Pane { x: 0.0, y: 0.0, w: (whole.size.w / scale) as f32, h: (whole.size.h / scale) as f32, r, rows: Some(rows), corner: (0.0, 0.0), ears: None, ..*pane })
+    } else {
+        (Rectangle::new((at.x + pane.x as f64 * scale, at.y + pane.y as f64 * scale).into(), (pane.w as f64 * scale, pane.h as f64 * scale).into()), Pane { ears: None, ..*pane })
+    };
+    let (mut within, mut look) = (whole, *look);
+    if let Some(g) = grown {
+        let (kx, ky) = (g.0 as f32, g.1 as f32);
+        at = grow(at, g);
+        within = grow(within, g);
+        pane = Pane { x: pane.x * kx, y: pane.y * ky, w: pane.w * kx, h: pane.h * ky, r: pane.r * kx, rows: pane.rows.map(|(a, b)| (a * ky, b * ky)), corner: (pane.corner.0 * kx, pane.corner.1), ..pane };
+        look.frost *= kx;
+    }
+    let within = Rectangle::new((within.loc.x.floor() as i32, within.loc.y.floor() as i32).into(), ((within.size.w.ceil() as i32) + 1, (within.size.h.ceil() as i32) + 1).into());
+    let lens = lens(renderer, &output, level, mine, at, &pane, &look, scale, alpha, Some(within))?;
     WINDOWS.with_borrow_mut(|w| w.asked = true);
     Some(lens)
 }
@@ -432,7 +457,7 @@ mod tests {
     use super::*;
 
     fn pane(y: f32, h: f32, rows: Option<(f32, f32)>) -> Pane {
-        Pane { x: 0.0, y, w: 100.0, h, r: 12.0, k: 1.0, rows, lens: true, corner: (0.0, 0.0), ears: None }
+        Pane { x: 0.0, y, w: 100.0, h, r: 12.0, k: 1.0, rows, lens: true, corner: (0.0, 0.0), ears: None, all: false }
     }
 
     /// a window on a Canvas at half its size: its glass where it's seen, not cut where the full one leaves the screen

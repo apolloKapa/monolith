@@ -189,8 +189,15 @@ pub fn styles(dir: &Path) -> Vec<Value> {
 pub fn schemed(mut style: Value, theme: &Value) -> Value {
     let set = theme["cyber"]["colours"].as_str().and_then(|k| style["schemes"].as_array()?.iter().find(|s| s["id"] == k)).map(|s| s["colors"].clone());
     if let Some(c) = set { style["colors"] = c; }
+    // (a style with a set of its own for light mode, Dark Aero's charcoal: what's in it takes the place
+    // of the style's)
+    if theme["mode"].as_str() == Some("light") && let Some(l) = style["light"].as_object().cloned() && let Some(s) = style.as_object_mut() { s.extend(l); }
     style
 }
+
+/// whether the colours in use, `name`, are turned round for dark or light. Never a style's that has a
+/// set of its own for each
+fn turned_round(theme: &Value, style: &Value, name: &str) -> bool { theme["paletteFlip"].as_str() == Some(name) && !(name == "style" && style["light"].is_object()) }
 
 /// what the shell's palette is made from, and what came of it
 pub struct Made { pub palette: Value, pub apps_mode: String, pub login: Vec<String>, pub accent: String, pub danger: String, pub corner: i64 }
@@ -271,7 +278,7 @@ pub fn editing(v: &Value, dir: &Path) -> Option<(String, Map<String, Value>, Map
     let overrides = theme["overrides"][&key].as_object().cloned().unwrap_or_default();
     // (turned round for dark or light: shown as they are on screen, a white picked there is white.
     // The colours from before the turn were shown, and a white came out black (#570))
-    if theme["paletteFlip"].as_str() == Some(name.as_str()) { return Some((key.clone(), flip(&base), turned(&base, &theme["adjust"][&key], &overrides))); }
+    if turned_round(theme, &style, &name) { return Some((key.clone(), flip(&base), turned(&base, &theme["adjust"][&key], &overrides))); }
     let raw = edited(&base, &theme["adjust"][&key], &overrides);
     Some((key, base, raw))
 }
@@ -306,7 +313,7 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let raw: Option<Map<String, Value>> = base.as_ref().map(|b| edited(b, &theme["adjust"][&edit_key], &overrides));
     let lum_base = |m: &Map<String, Value>| C::of(m.get("base").unwrap_or(&Value::Null)).unwrap_or(C { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }).lum();
     let native_mode = raw.as_ref().map(|m| if lum_base(m) < 0.5 { "dark" } else { "light" }).unwrap_or("");
-    let flipped = raw.is_some() && theme["paletteFlip"].as_str() == Some(name.as_str());
+    let flipped = raw.is_some() && turned_round(theme, &style, &name);
     let colors: Option<Map<String, Value>> = raw.as_ref().map(|m| if flipped { turned(base.as_ref().unwrap_or(m), &theme["adjust"][&edit_key], &overrides) } else { m.clone() });
     let from_file = name != "style" && name != "wallpaper";
     // (the edits on the apps' own set too, where a theme has one: Twilight's apps kept their
@@ -434,6 +441,8 @@ pub fn palette_mode(v: &Value) -> Option<(String, String)> {
     let picked = picked_of(theme);
     if picked == "wallpaper" { return None; }
     let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { return None };
+    // (nothing to turn round: it has colours for either mode)
+    if name == "style" && style["light"].is_object() { return None; }
     let base = if name == "style" { style["colors"].clone() } else { read_json(dir.join(format!("themes/{name}.json")))["colors"].clone() };
     let lum = C::of(&base["base"]).map(|c| c.lum())?;
     Some((name, if lum < 0.5 { "dark".into() } else { "light".into() }))
@@ -826,6 +835,16 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
         if let Ok(mut c) = Command::new("python3").arg(scripts.join("login_sync.py")).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
     }
 }
+
+    /// Dark Aero: true black in dark mode, its charcoal in light, never turned round to white
+    #[test]
+    fn dark_aero_has_a_set_for_each_mode() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shell");
+        for flip in ["", "style"] {
+            let base = |mode: &str| compute(&json!({"theme": {"style": "darkaero", "mode": mode, "palette": "", "paletteFlip": flip}}), &dir).palette["colors"]["background"]["default"]["color"].as_str().unwrap().to_string();
+            assert_eq!((base("dark").as_str(), base("light").as_str()), ("#000000", "#0c0e10"), "{flip}");
+        }
+    }
 
 #[cfg(test)]
 mod own_colours {

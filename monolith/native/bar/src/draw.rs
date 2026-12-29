@@ -921,6 +921,8 @@ impl Painter {
         self.font = None; self.bold = None; self.semi = None; self.icons = None; self.filled = None;
         self.glyphs.clear(); self.glyph_bytes = 0; self.missing.clear(); self.lines.clear(); self.spare.clear(); self.spare_fonts.clear(); self.custom.clear(); self.custom_at.clear();
         for k in [0u8, 3, 5, 1] { self.ensure(k); }
+        glows_go();
+        crate::wmanga::forget();
         true
     }
 
@@ -1396,6 +1398,54 @@ impl Painter {
 
     /// text in the text font (0), the icon font (1) or the emoji font (2)
     #[allow(clippy::too_many_arguments)]
+    /// the soft glow of words (the words themselves aren't drawn): each letter laid eight times on a
+    /// ring `e` px round where it goes and eight on one twice as far, the first `near` strong, the
+    /// second `far`. A letter's sixteen are worked out once, as one picture, and kept: laid one by
+    /// one they were most of what a widget with glowing words took to draw. Returns where it ends
+    #[allow(clippy::too_many_arguments)]
+    pub fn glow_k(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, e: f32, (near, far): (f32, f32), col: Color, k: u8) -> f32 {
+        let s = if k == 1 || k == 2 { std::borrow::Cow::Borrowed(s) } else { self.seen(crate::i18n::drawn(s)) };
+        let (asc, desc) = self.line(px, k);
+        let base = (mid + (asc + desc) / 2.0).round();
+        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        let cp = col.premultiply().to_color_u8();
+        let src = [cp.red() as u32, cp.green() as u32, cp.blue() as u32, cp.alpha() as u32];
+        let one = self.one;
+        for ch in s.chars() {
+            let Some((m, bmp)) = self.glyph_k(ch, px, k) else { continue };
+            let (gx, gy) = ((x + m.xmin as f32).round() as i32, (base - m.height as f32 - m.ymin as f32).round() as i32);
+            x += m.advance_width;
+            if m.width == 0 || m.height == 0 { continue; }
+            let key = (ch, (px * 4.0) as u32, k, one, [e, near, far].map(f32::to_bits));
+            GLOWS.with(|g| {
+                let mut g = g.borrow_mut();
+                if !g.map.contains_key(&key) {
+                    let made = glow_of(m.width, m.height, bmp, e, near, far);
+                    if g.bytes + made.2.len() > GLOWS_MOST { g.map.clear(); g.bytes = 0; }
+                    g.bytes += made.2.len();
+                    g.map.insert(key, made);
+                }
+                g.used = std::time::Instant::now();
+                let (room, wide, cov) = &g.map[&key];
+                let (gx, gy, wide) = (gx - *room, gy - *room, *wide as i32);
+                let data = pm.data_mut();
+                let (a, b) = ((-gx).max(0), wide.min(w - gx));
+                if a >= b { return; }
+                for (n, line) in cov.chunks_exact(wide as usize).enumerate() {
+                    let y = gy + n as i32;
+                    if y < 0 || y >= h { continue; }
+                    let from = ((y * w + gx + a) * 4) as usize;
+                    for (q, v) in data[from..from + (b - a) as usize * 4].chunks_exact_mut(4).zip(&line[a as usize..b as usize]) {
+                        if *v == 0 { continue; }
+                        let v = *v as u32;
+                        let ia = 255 - src[3] * v / 255;
+                        for i in 0..4 { q[i] = (src[i] * v / 255 + q[i] as u32 * ia / 255) as u8; }
+                    }
+                }
+            });
+        }
+        x
+    }
     pub fn text_k(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
         let _part = crate::prof::Part::new(&crate::prof::TEXT_NS);
         // (words of the shell's own in the language picked: i18n.rs; never icons or emoji)
@@ -1999,6 +2049,10 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     pub aero: bool,
     /// Aqua Aero (Frutiger Aero under the sea): fish, seaweed and water light in the menus (aqua.rs)
     pub aqua: bool,
+    /// Dark Aero (Frutiger Aero in black glass): a dark gloss with silver edges (aero.rs)
+    pub noir: bool,
+    /// Dark Aero in light mode: its glass is charcoal, with more light on it (in dark mode it's true black)
+    pub charcoal: bool,
     /// Manga: pen-weight outlines, screentone and focus lines on the panels (manga.rs)
     pub manga: bool,
     /// game mode stripping the shell down: the style's effects off (it's drawn plain)
@@ -2014,7 +2068,9 @@ pub fn style_now() -> serde_json::Value {
         if c.1.is_none_or(|t| t.elapsed().as_millis() > 1000) {
             let v = crate::prefs::load();
             let id = v["theme"]["style"].as_str().unwrap_or("material").to_string();
-            c.0 = crate::helper::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default().into_iter().find(|s| s["id"].as_str() == Some(id.as_str())).unwrap_or_default();
+            let raw = crate::helper::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default().into_iter().find(|s| s["id"].as_str() == Some(id.as_str())).unwrap_or_default();
+            // (with what it is in light mode, where it has a set for that: Dark Aero is see-through there)
+            c.0 = crate::makepal::schemed(raw, &v["theme"]);
             c.1 = Some(std::time::Instant::now());
         }
         c.0.clone()
@@ -2033,13 +2089,13 @@ impl Drop for Boxy { fn drop(&mut self) { BOXY.with(|b| b.set(self.0)); } }
 pub fn look() -> Look {
     let l = look_set();
     if !BOXY.with(|b| b.get()) { return l; }
-    Look { round: 0.0, square: true, chamfer: false, wavy: false, hard_shadow: 0.0, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, manga: false, ..l }
+    Look { round: 0.0, square: true, chamfer: false, wavy: false, hard_shadow: 0.0, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, noir: false, charcoal: false, manga: false, ..l }
 }
 
 fn look_set() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<(std::time::SystemTime, u64)>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, manga: false, lean: false }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<(std::time::SystemTime, u64)>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, noir: false, charcoal: false, manga: false, lean: false }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
@@ -2081,9 +2137,11 @@ fn look_set() -> Look {
                 festive: style["festive"].as_bool() == Some(true),
                 aero: style["aero"].as_bool() == Some(true),
                 aqua: style["aqua"].as_bool() == Some(true),
+                noir: style["noir"].as_bool() == Some(true),
+                charcoal: style["noir"].as_bool() == Some(true) && th["mode"].as_str() == Some("light"),
                 manga: style["manga"].as_bool() == Some(true),
                 smooth: if square || th["continuousCorners"].as_bool() == Some(false) { 0.0 } else { th["cornerSmoothing"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32 }, lean };
-            if lean { look.fx = ""; look.blobs = false; look.liquid = false; look.festive = false; look.aero = false; look.aqua = false; look.manga = false; look.hard_shadow = 0.0; }
+            if lean { look.fx = ""; look.blobs = false; look.liquid = false; look.festive = false; look.aero = false; look.aqua = false; look.noir = false; look.charcoal = false; look.manga = false; look.hard_shadow = 0.0; }
         }
         l.set((look, Some(std::time::Instant::now()), t));
         look
@@ -3431,6 +3489,48 @@ pub fn blit_clip(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: f32, y: f32, w:
     blit_over(pm, src, 0, 0, Some((x.round() as i32, y.round() as i32, (x + w).round() as i32, (y + h).round() as i32)));
 }
 
+/// a letter's glow: how far it reaches past the letter (px), how wide it is, how strong at each pixel
+type Glow = (i32, usize, Vec<u8>);
+/// a letter, its size (quarter px), its weight, what all words are in now, the glow's three numbers
+type GlowKey = (char, u32, u8, Option<(u8, u8)>, [u32; 3]);
+struct Glows { map: std::collections::HashMap<GlowKey, Glow>, bytes: usize, used: std::time::Instant }
+/// no more than this many bytes of them (a clock's digits at twice the size are some 150 KB)
+const GLOWS_MOST: usize = 1 << 20;
+thread_local! { static GLOWS: std::cell::RefCell<Glows> = std::cell::RefCell::new(Glows { map: Default::default(), bytes: 0, used: std::time::Instant::now() }); }
+fn glows_go() { GLOWS.with(|g| { let mut g = g.borrow_mut(); g.map = Default::default(); g.bytes = 0; }); }
+/// none drawn for a while: let go
+pub fn glows_idle() { if GLOWS.with(|g| { let g = g.borrow(); g.bytes > 0 && g.used.elapsed().as_secs() > 20 }) { glows_go(); } }
+fn glow_of(w: usize, h: usize, bmp: &[u8], e: f32, near: f32, far: f32) -> Glow {
+    let room = (2.4 * e).ceil() as usize + 1;
+    let (gw, gh) = (w + 2 * room, h + 2 * room);
+    // (what's left of what's behind it, after each of the sixteen)
+    let mut left = vec![1.0f32; gw * gh];
+    for (r, a) in [(2.0f32, far), (1.0, near)] {
+        for i in 0..8 {
+            let q = i as f32 / 8.0 * std::f32::consts::TAU;
+            let (dx, dy) = ((room as f32 + r * e * q.cos()).round() as usize, (room as f32 + r * e * q.sin() + 0.4 * e).round() as usize);
+            for (y, line) in bmp.chunks_exact(w).enumerate() {
+                let at = (y + dy) * gw + dx;
+                for (l, c) in left[at..at + w].iter_mut().zip(line) { if *c > 0 { *l *= 1.0 - a * *c as f32 / 255.0; } }
+            }
+        }
+    }
+    (room as i32, gw, left.iter().map(|l| ((1.0 - l) * 255.0 + 0.5) as u8).collect())
+}
+
+/// a picture laid at `x`, `y`, turned by `deg` about `cx`, `cy` (px), its outline smooth. tiny-skia
+/// cuts a turned picture off without smoothing: a widget's card reaches to its picture's very edge, so
+/// a tilted one had steps all along its sides. With a clear margin round it there's something for its
+/// edge to run out into
+pub fn blit_turned(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: i32, y: i32, deg: f32, cx: f32, cy: f32) {
+    const ROOM: usize = 2;
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    let Some(mut wide) = tiny_skia::Pixmap::new((w + 2 * ROOM) as u32, (h + 2 * ROOM) as u32) else { return };
+    let row = (w + 2 * ROOM) * 4;
+    for (n, line) in src.data().chunks_exact(w * 4).enumerate() { let at = (n + ROOM) * row + ROOM * 4; wide.data_mut()[at..at + w * 4].copy_from_slice(line); }
+    pm.draw_pixmap(x - ROOM as i32, y - ROOM as i32, wide.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_rotate_at(deg, cx, cy), None);
+}
+
 pub fn blit_over(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: i32, y: i32, clip: Option<(i32, i32, i32, i32)>) {
     let (dw, dh) = (pm.width() as i32, pm.height() as i32);
     let (cx0, cy0, cx1, cy1) = clip.map_or((0, 0, dw, dh), |c| (c.0.max(0), c.1.max(0), c.2.min(dw), c.3.min(dh)));
@@ -3981,8 +4081,11 @@ impl Glide {
 /// touchpad moves exactly as far as it says
 pub fn wheel_px(a: &smithay_client_toolkit::seat::pointer::AxisScroll) -> (f32, bool) {
     let notches = if a.value120 != 0 { a.value120 as f32 / 120.0 } else { a.discrete as f32 };
-    if notches != 0.0 { (notches * 110.0 * scroll_speed(), true) } else { (a.absolute as f32, false) }
+    if notches != 0.0 { (notches * notch_px(), true) } else { (a.absolute as f32, false) }
 }
+
+/// how far one whole notch of a wheel goes
+pub fn notch_px() -> f32 { 110.0 * scroll_speed() }
 
 /// Settings → Menus → Menu scroll speed (read again at most once a second)
 fn scroll_speed() -> f32 {
@@ -4062,6 +4165,8 @@ pub fn pointer_gone(surface: u32) {
 /// (`at`: where the canvas's top left is on the surface, logical)
 pub struct PtrCtx(Option<(u32, f32, f32, f32)>);
 impl Drop for PtrCtx { fn drop(&mut self) { PTR_CTX.with(|c| c.set(self.0)); } }
+/// the same menu, a part of it drawn `dx` (logical) further in than its canvas says
+pub fn pointer_in(dx: f32) -> PtrCtx { PtrCtx(PTR_CTX.with(|c| { let was = c.get(); c.set(was.map(|(i, k, x, y)| (i, k, x + dx, y))); was })) }
 pub fn pointer_ctx(surface: u32, scale: f32, at: (f32, f32)) -> PtrCtx { PtrCtx(PTR_CTX.with(|c| c.replace(Some((surface, scale, at.0, at.1))))) }
 
 /// a bubble somewhere is still swinging or leaning: its menu is drawn again with the next frame
@@ -4727,5 +4832,27 @@ mod emoji_tests {
         assert!(missing.len() * 20 < list.len());
         let flags: Vec<_> = ["🇪🇸", "🇬🇷", "🇩🇪"].iter().map(|f| emoji_glyph(&face, f)).collect();
         assert!(flags.iter().all(|f| f.is_some()) && flags[0] != flags[1] && flags[1] != flags[2]);
+    }
+}
+
+#[cfg(test)]
+mod turned_test {
+    /// a tilted card's sides are smooth: along each, solid and clear are never next to each other
+    #[test]
+    fn a_turned_picture_has_no_steps() {
+        let mut pic = tiny_skia::Pixmap::new(400, 130).unwrap();
+        pic.fill(tiny_skia::Color::BLACK);
+        for deg in [1.0f32, -1.0, 3.0, 12.0, 45.0, 359.0] {
+            let mut out = tiny_skia::Pixmap::new(460, 460).unwrap();
+            super::blit_turned(&mut out.as_mut(), &pic, 30, 165, deg, 230.0, 230.0);
+            let at = |x: usize, y: usize| out.data()[(y * 460 + x) * 4 + 3] as i32;
+            let steps = (1..460).flat_map(|y| (1..460).map(move |x| (x, y))).filter(|&(x, y)| (at(x, y) - at(x - 1, y)).abs() > 250 || (at(x, y) - at(x, y - 1)).abs() > 250).count();
+            // (where a side happens to fall right on the pixels it's as sharp as an upright one)
+            assert!(steps < 90, "{deg}: {steps} steps");
+        }
+        // (upright, it's the picture itself)
+        let mut out = tiny_skia::Pixmap::new(400, 130).unwrap();
+        super::blit_turned(&mut out.as_mut(), &pic, 0, 0, 0.0, 200.0, 65.0);
+        assert!(out.data() == pic.data());
     }
 }

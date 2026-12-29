@@ -111,7 +111,7 @@ fn weather() -> Option<crate::desk::Weather> {
     // (to about a kilometre: all a forecast needs, and not where exactly you live)
     let (lat, lon) = ((loc["latitude"].as_f64()? * 100.0).round() / 100.0, (loc["longitude"].as_f64()? * 100.0).round() / 100.0);
     let tz = loc["timezone"].as_str().unwrap_or("auto").to_string();
-    let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone={}&current=temperature_2m,apparent_temperature,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&forecast_hours=24&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=6{units}", tz.replace('/', "%2F"));
+    let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone={}&current=temperature_2m,apparent_temperature,weather_code,is_day,relative_humidity_2m,wind_speed_10m,uv_index&hourly=temperature_2m,weather_code,precipitation_probability&forecast_hours=24&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=6{units}", tz.replace('/', "%2F"));
     let o = crate::net::curl().args(["-sf", "--proto", "=https", "--tlsv1.2", "--max-time", "15", &url]).output().ok()?;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
     let h = &v["hourly"];
@@ -124,7 +124,8 @@ fn weather() -> Option<crate::desk::Weather> {
         Some((t.as_str()?.to_string(), d["temperature_2m_max"][i].as_f64()? as f32, d["temperature_2m_min"][i].as_f64()? as f32, d["weather_code"][i].as_u64().unwrap_or(0) as u32))
     }).collect();
     Some(crate::desk::Weather { temp: v["current"]["temperature_2m"].as_f64()? as f32, code: v["current"]["weather_code"].as_u64().unwrap_or(0) as u32, day: v["current"]["is_day"].as_u64() == Some(1),
-        feels: v["current"]["apparent_temperature"].as_f64().unwrap_or(0.0) as f32, city: loc["city"].as_str().unwrap_or("").to_string(), hours, rain, days })
+        feels: v["current"]["apparent_temperature"].as_f64().unwrap_or(0.0) as f32, city: loc["city"].as_str().unwrap_or("").to_string(), hours, rain, days,
+        humid: v["current"]["relative_humidity_2m"].as_f64().map(|x| x.round() as u32), wind: v["current"]["wind_speed_10m"].as_f64().map(|x| x as f32), uv: v["current"]["uv_index"].as_f64().map(|x| x as f32) })
 }
 
 /// how long until the weather is asked for again: `every` after an answer; after none, soon (5 s,

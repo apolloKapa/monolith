@@ -185,7 +185,7 @@ impl Ink {
 /// words straight on the wallpaper, that can't be read there in the theme's own
 pub fn for_spec(c: &crate::palette::Colors, s: &crate::widgets::Spec, output: &str, (sw, sh): (u32, u32), (x, y): (f32, f32), cover: bool) -> Option<Ink> {
     use crate::wspec;
-    if matches!(s.face.as_str(), "dot" | "cyber" | "manga") || s.kind == "image" || crate::widgets::of_lock(&s.kind) { return None; }
+    if matches!(s.face.as_str(), "dot" | "cyber" | "manga" | "aero" | "aqua" | "darkaero" | "paper") || s.kind == "image" || crate::widgets::of_lock(&s.kind) { return None; }
     // (lyrics on the song's cover: that's what is under the words, not the wallpaper)
     if s.kind == "media" && matches!(s.face.as_str(), "simpleLyrics" | "karaoke") && matches!(s.opts["lyricsCover"].as_str(), Some("blur" | "picture")) && cover { return None; }
     let carded = wspec::carded(&s.kind, &s.face);

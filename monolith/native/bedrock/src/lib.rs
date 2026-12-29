@@ -30,6 +30,7 @@ pub mod sats;
 pub mod ghost;
 pub mod nudge;
 pub mod outman;
+pub mod places;
 pub mod lock;
 pub mod mem;
 pub mod nvpool;

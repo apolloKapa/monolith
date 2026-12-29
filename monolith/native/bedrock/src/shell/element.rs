@@ -665,10 +665,26 @@ where
         };
         let mut v: Vec<C> = popups.into_iter().map(|e| wrap(e, clip, 0.0)).collect();
         v.extend(surfaces.into_iter().map(|e| wrap(e, clip, rad)));
+        // (a window that's glass, Strata in Liquid glass: drawn further down)
+        let glass = match &self.0.underlying_surface() {
+            WindowSurface::Wayland(t) if crate::behind::can() => crate::glass::of(t.wl_surface()),
+            _ => None,
+        };
         if top > 0 {
             let look = crate::titlebar::look();
             let (window_colour, blur) = look.as_ref().map_or((false, 0.0), |l| (l.window_colour, l.blur));
-            if window_colour {
+            // (glass: the bar is a part of the same pane, under a film of its colour. Its top row
+            // is the lit rim, which made a dark window's bar light)
+            let film = glass.as_ref().map(|g| {
+                let c = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                [c(g.look.tint[0]), c(g.look.tint[1]), c(g.look.tint[2]), if g.look.dark { 36 } else { 92 }]
+            });
+            let blur = if film.is_some() { 0.0 } else { blur };
+            if film.is_some() {
+                let mut st = self.decoration_state();
+                st.header_bar.tint = film;
+                (st.header_bar.tint_from, st.header_bar.tint_at, st.header_bar.tint_job.0) = (None, None, None);
+            } else if window_colour {
                 self.sample_top(renderer);
             }
             let mut st = self.decoration_state();
@@ -699,8 +715,30 @@ where
         // (a see-through window that asks for it: the wallpaper under it, blurred. Not where the
         // processor does the drawing: too much for it)
         if let WindowSurface::Wayland(t) = self.0.underlying_surface() {
-            let parts = if crate::udev::SOFTWARE.load(std::sync::atomic::Ordering::Relaxed) { Vec::new() } else { crate::blur::parts(t.wl_surface(), geo) };
+            let parts = if glass.is_some() || crate::udev::SOFTWARE.load(std::sync::atomic::Ordering::Relaxed) { Vec::new() } else { crate::blur::parts(t.wl_surface(), geo) };
             let mut st = self.decoration_state();
+            if let Some(asked) = glass {
+                let st = &mut *st;
+                st.lens.resize_with(asked.panes.len() + 1, Default::default);
+                let whole = Rectangle::<f64, Physical>::new(clip.loc.to_f64(), clip.size.to_f64());
+                let rows = (0.0, top as f32 + geo.size.h as f32 + 1.0);
+                for (pane, mine) in asked.panes.iter().zip(st.lens.iter_mut().skip(1)) {
+                    if let Some(l) = crate::behind::window_glass(renderer, mine, whole, rows, rad / scale.x as f32, location.to_f64(), pane, &asked.look, scale.x, alpha) {
+                        v.push(C::from(WindowRenderElement::Lens(l)));
+                    } else if pane.all && pane.k > 0.6 {
+                        // (no picture of what's behind to be had: the wallpaper there, blurred)
+                        if st.behind.is_empty() {
+                            st.behind.push((smithay::backend::renderer::element::Id::new(), Default::default(), None));
+                        }
+                        let at = clip;
+                        let far = (asked.look.frost * 2.0).max(12.0) * scale.x as f32;
+                        if let Some(g) = glass_under::<R>(renderer, at, (rad, rad), far, alpha, &mut st.behind[0]) {
+                            v.push(C::from(WindowRenderElement::Glass(g)));
+                        }
+                    }
+                }
+                drop(asked);
+            } else {
             st.behind.resize_with(parts.len(), || (smithay::backend::renderer::element::Id::new(), Default::default(), None));
             let far = crate::titlebar::look().as_ref().map_or(24.0, |l| l.behind) * scale.x as f32;
             st.lens.resize_with(parts.len() + 1, Default::default);
@@ -723,6 +761,7 @@ where
                 } else if let Some(g) = glass_under::<R>(renderer, at, corners, far, alpha, mine) {
                     v.push(C::from(WindowRenderElement::Glass(g)));
                 }
+            }
             }
         }
         {

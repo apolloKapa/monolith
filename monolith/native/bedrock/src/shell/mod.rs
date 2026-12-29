@@ -534,11 +534,13 @@ pub fn fixup_positions_with(space: &mut Space<WindowElement>, set: &std::collect
             o.change_current_state(None, None, None, Some(at.into()));
         }
     };
-    for (o, size) in outputs.iter().zip(&sizes) {
-        if let Some(&(x, y)) = set.get(&o.name()) {
-            put(space, o, (x, y));
-            right = right.max(x + size.w);
-        }
+    // (never one over another, whatever they're set to: crate::places)
+    let there: Vec<_> = outputs.iter().zip(&sizes).filter_map(|(o, s)| set.get(&o.name()).map(|&(x, y)| (o, (x, y, s.w, s.h)))).collect();
+    let mut spots: Vec<_> = there.iter().map(|t| t.1).collect();
+    crate::places::apart(&mut spots);
+    for ((o, _), at) in there.iter().zip(&spots) {
+        put(space, o, (at.0, at.1));
+        right = right.max(at.0 + at.2);
     }
     for (o, size) in outputs.iter().zip(&sizes) {
         if !set.contains_key(&o.name()) {

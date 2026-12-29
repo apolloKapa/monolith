@@ -83,6 +83,7 @@ pub struct SettingsDialog {
     wine_open: String,
     protons: Vec<(String, String)>,
     auto_ge: bool,
+    auto_dw: bool,
     wine: String,
     wines: Vec<(String, String)>,
     prefix_root: String,
@@ -161,6 +162,7 @@ impl SettingsDialog {
             wine_open: String::new(),
             protons: vec![],
             auto_ge: s.auto_ge,
+            auto_dw: s.auto_dw,
             wine: String::new(),
             wines: vec![],
             prefix_root: s.prefix_root.clone(),
@@ -222,7 +224,12 @@ impl SettingsDialog {
         if self.protons.is_empty() {
             self.protons.push(("None installed".into(), String::new()));
         }
-        self.proton = if !proton.is_empty() && self.protons.iter().any(|(_, p)| *p == proton) { proton } else { self.protons[0].1.clone() };
+        // (the one that's used with nothing picked: the newest DWProton is only for who picks it)
+        let first = self.protons[0].1.clone();
+        if let Some(dw) = runners::newest_choices().into_iter().find(|(_, v)| v == runners::NEWEST_DW) {
+            self.protons.insert(usize::from(!ge.is_empty()), dw);
+        }
+        self.proton = if !proton.is_empty() && self.protons.iter().any(|(_, p)| *p == proton) { proton } else { first };
         self.wines = runners::wine_versions().into_iter().map(|v| (v.name, v.path)).collect();
         if self.wines.is_empty() {
             self.wines.push(("None installed".into(), String::new()));
@@ -233,10 +240,12 @@ impl SettingsDialog {
     /// a Proton was downloaded: it's in the list now, and what's picked here but not saved yet stays picked.
     /// Only a GE-Proton becomes the default, and only if nothing else was picked while it downloaded (`before`)
     fn got_proton(&mut self, source: &str, before: &str, tag: &str) {
+        // (with "Newest DWProton" picked a DWProton is the default by itself)
+        let moves_on = source == "dw" && self.proton == runners::NEWEST_DW;
         let takes_over = source == "ge" && self.proton == before;
         let proton = if takes_over { String::new() } else { self.proton.clone() };
         self.fill_runners(proton, self.wine.clone());
-        self.proton_note = if takes_over {
+        self.proton_note = if takes_over || moves_on {
             format!("{tag} is installed and is now the default.")
         } else {
             format!("{tag} is installed: pick it for a game in its Proton version list, or as the default above.")
@@ -422,6 +431,7 @@ impl SettingsDialog {
             ("size", self.size.clone().into()),
             ("windows_runner", self.win_runner.clone().into()),
             ("auto_ge", self.auto_ge.into()),
+            ("auto_dw", self.auto_dw.into()),
             ("prefix_root", Value::String(root)),
             ("use_umu", self.use_umu.into()),
             ("show_nsfw", self.show_nsfw.into()),
@@ -447,6 +457,10 @@ impl SettingsDialog {
                     }
                 }));
             return false;
+        }
+        // (turned on: it's looked for now, not in six hours)
+        if self.auto_dw && !now.auto_dw {
+            net::look_now();
         }
         // (on already but another app opens them: asked for again by saving it. Off already but still there:
         // turning it off didn't work the last time, and Try again passed it over (#1277))
@@ -476,16 +490,20 @@ impl SettingsDialog {
     /// which Proton a game without a version of its own starts with next, where it is from, and the one before it
     /// (to go back to when a new one breaks a game)
     fn next_proton(&self) -> String {
-        let list: Vec<&(String, String)> = self.protons.iter().filter(|(_, p)| !p.is_empty()).collect();
-        let Some(at) = (if self.proton.is_empty() { (!list.is_empty()).then_some(0) } else { list.iter().position(|(_, p)| *p == self.proton) }) else {
+        let list: Vec<&(String, String)> = self.protons.iter().filter(|(_, p)| !p.is_empty() && runners::newest_name(p).is_none()).collect();
+        let dw = self.proton == runners::NEWEST_DW;
+        let kind = if dw { "dwproton" } else { "ge-proton" };
+        let of_kind = |n: &str| n.to_lowercase().starts_with(kind);
+        let Some(at) = (if dw { list.iter().position(|(n, _)| of_kind(n)) } else if self.proton.is_empty() { (!list.is_empty()).then_some(0) }
+                        else { list.iter().position(|(_, p)| *p == self.proton) }) else {
             return String::new();
         };
         let (name, path) = list[at];
         let from = shortcuts::display_path(&util::dirname(path));
         let mut said = format!("The next start uses {name}, from {from}.");
         // (only the newest moves on by itself)
-        if self.proton.is_empty() {
-            if let Some((before, _)) = list.get(at + 1).filter(|(n, _)| n.to_lowercase().starts_with("ge-proton")) {
+        if dw || self.proton.is_empty() {
+            if let Some((before, _)) = list.get(at + 1).filter(|(n, _)| of_kind(n)) {
                 said += &format!(" The one before it, {before}, is still here: pick it to go back. Games with a version of their own keep theirs.");
             }
         } else {
@@ -714,6 +732,12 @@ impl SettingsDialog {
                     "Vessel looks a little after it starts and every 6 hours while it runs (in the tray too), and installs \
                      each GE-Proton newer than yours, the oldest first (up to 5 at a time, the rest at the next look). Games set to \"Newest GE-Proton\" use it right away. \
                      Only once a GE-Proton is installed.");
+            });
+            form_row(ui, t, lw, "", |ui| {
+                check(ui, t, &mut self.auto_dw, "Get new DWProton releases by themselves", true).on_hover_text(
+                    "Vessel looks when you save this, a little after it starts and every 6 hours while it runs (in the tray too), and installs \
+                     the newest DWProton when you don't have it (about 340 MB to download, 1.4 GB on the disk). Older ones stay until you delete them. \
+                     Pick \"Newest DWProton\" as the default above, or as a game's version, to always use the newest one.");
             });
             form_row(ui, t, lw, "Default Wine", |ui| {
                 let cur = self.wines.iter().find(|(_, p)| *p == self.wine).map(|(n, _)| n.clone()).unwrap_or_default();
@@ -1021,6 +1045,29 @@ mod tests {
         q.answer(&mut d, 1, false, 0);
         assert!(d.saved && d.dialogs.is_empty() && !d.opener_stays && !shortcuts::opener_left() && shortcuts::opener_works().is_err());
         assert!(!SettingsDialog::new().opener_stays && d.save());
+    }
+
+    #[test]
+    fn the_newest_dwproton_as_the_default() {
+        let _h = scratch::home();
+        let dir = runners::proton_install_dir();
+        scratch::proton(&join(&dir, "dwproton-11.0-9"));
+        // (without a GE-Proton: it's offered, not picked by itself)
+        assert!(SettingsDialog::new().proton.ends_with("dwproton-11.0-9"));
+        scratch::proton(&join(&dir, "GE-Proton11-9"));
+        let mut d = SettingsDialog::new();
+        assert_eq!((d.proton.as_str(), d.protons[1].0.as_str()), ("", "Newest DWProton (now dwproton-11.0-9)"));
+        d.proton = runners::NEWEST_DW.into();
+        scratch::proton(&join(&dir, "dwproton-11.0-10"));
+        d.got_proton("dw", runners::NEWEST_DW, "dwproton-11.0-10");
+        assert!(d.proton == runners::NEWEST_DW && d.proton_note.contains("now the default"));
+        let said = d.next_proton();
+        assert!(said.starts_with("The next start uses dwproton-11.0-10,") && said.contains("before it, dwproton-11.0-9,"), "{said}");
+        assert!(!d.auto_dw);
+        d.auto_dw = true;
+        assert!(d.save());
+        let s = store::settings();
+        assert!(s.auto_dw && s.proton == runners::NEWEST_DW && SettingsDialog::new().proton == runners::NEWEST_DW);
     }
 
     #[test]

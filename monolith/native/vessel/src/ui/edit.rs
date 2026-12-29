@@ -218,6 +218,7 @@ impl EditDialog {
                 let d = runners::default_proton(&self.s);
                 let dname = if d.is_empty() { "none installed".into() } else { runners::proton_label(&util::basename(&d)) };
                 self.versions.push((format!("Default ({dname})"), String::new()));
+                self.versions.extend(runners::newest_choices());
                 runners::proton_versions()
             }
             "wine" => {
@@ -236,7 +237,8 @@ impl EditDialog {
         self.version = String::new();
         if !cur.is_empty() && runner != "native" {
             if !self.versions.iter().any(|(_, p)| *p == cur) {
-                self.versions.push((format!("{} (missing)", util::basename(&cur)), cur.clone()));
+                let name = runners::newest_name(&cur).map_or_else(|| util::basename(&cur), String::from);
+                self.versions.push((format!("{name} (missing)"), cur.clone()));
             }
             self.version = cur;
         }

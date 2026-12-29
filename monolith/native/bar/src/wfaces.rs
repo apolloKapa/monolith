@@ -1719,7 +1719,7 @@ pub fn music_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
             let bh = (h * 0.55).max(20.0 * s) * 0.55;
             let v = Vis { continuous: opt_on(n.o, "continuous", false), mirror: false, flip: false, bars: if opt_on(n.o, "continuous", false) { 48 } else { 0 }, spacing: 4.0 * s, min_bar: 6.0 * s, min_len: 3.0 * s, round: 1.0, scale_y: 1.0,
                 fade: true, dynamic: true, fill: 0.9, col: accent, col2: accent, dots: false };
-            cava_bars(pm, 0.0, h - bh, w, bh, if m.playing { n.levels } else { &[] }, false, &v, 0.2, Some(&mask));
+            cava_bars(pm, 0.0, h - bh, w, bh, if m.playing || crate::cava::sinking() { n.levels } else { &[] }, false, &v, 0.2, Some(&mask));
         }
     }
     // (square-ish or tall: stacked, the cover on top, the words, the bar and the keys under it,

@@ -276,8 +276,35 @@ pub fn wine_versions() -> Vec<Version> {
     out
 }
 
+/// picked in place of a Proton's folder: whichever of these is newest when it starts
+pub const NEWEST_GE: &str = "newest:ge";
+pub const NEWEST_DW: &str = "newest:dw";
+
+/// (its value, its name, how its folders begin)
+const NEWEST: [(&str, &str, &str); 2] = [(NEWEST_GE, "Newest GE-Proton", "ge-proton"), (NEWEST_DW, "Newest DWProton", "dwproton")];
+
+/// the newest one of a kind on this PC
+pub fn newest_of(kind: &str) -> Option<Version> {
+    let begins = NEWEST.iter().find(|n| n.0 == kind)?.2;
+    // (each kind's newest is first in the list)
+    proton_versions().into_iter().find(|v| v.name.to_lowercase().starts_with(begins))
+}
+
+/// "Newest DWProton" for its value, None for a folder
+pub fn newest_name(version: &str) -> Option<&'static str> {
+    NEWEST.iter().find(|n| n.0 == version).map(|n| n.1)
+}
+
+/// "Newest … (now …)" for the ones there are: (name, value)
+pub fn newest_choices() -> Vec<(String, String)> {
+    NEWEST.iter().filter_map(|n| Some((format!("{} (now {})", n.1, newest_of(n.0)?.name), n.0.to_string()))).collect()
+}
+
 pub fn default_proton(s: &Settings) -> String {
     let vs = proton_versions();
+    if let Some(v) = newest_of(&s.proton) {
+        return v.path;
+    }
     if !s.proton.is_empty() && vs.iter().any(|v| v.path == s.proton) {
         return s.proton.clone();
     }
@@ -296,6 +323,9 @@ pub fn default_wine(s: &Settings) -> String {
 pub fn runner_path(e: &Entry, s: &Settings) -> String {
     match e.runner.as_str() {
         "proton" => {
+            if let Some(v) = newest_of(&e.version) {
+                return v.path;
+            }
             let arch = arch_of(&basename(&e.version));
             if !e.version.is_empty() && proton_usable(&e.version) && (arch.is_empty() || arch == machine()) {
                 return e.version.clone();
@@ -355,7 +385,7 @@ pub fn runs_with(e: &Entry, s: &Settings) -> (String, String) {
     }
     let kind = runner_name(&e.runner);
     let path = runner_path(e, s);
-    let gone = if e.version.is_empty() || e.version == path { String::new() } else { version_name(&e.runner, &e.version) };
+    let gone = if e.version.is_empty() || e.version == path || newest_of(&e.version).is_some() { String::new() } else { version_name(&e.runner, &e.version) };
     if path.is_empty() {
         return (format!("{kind}: none installed"), format!("Can't run: {} isn't here", if gone.is_empty() { kind.to_string() } else { gone }));
     }
@@ -365,6 +395,9 @@ pub fn runs_with(e: &Entry, s: &Settings) -> (String, String) {
 
 /// a version's name from its path: the Proton folder's, or the one Wine's bin/wine is in
 fn version_name(runner: &str, path: &str) -> String {
+    if let Some(n) = newest_name(path) {
+        return n.into();
+    }
     if runner != "wine" {
         return proton_label(&basename(path));
     }

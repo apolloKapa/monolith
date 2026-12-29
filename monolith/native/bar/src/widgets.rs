@@ -62,10 +62,11 @@ pub const LOCK_BACK: &str = "lock-back";
 /// a look this shell draws
 pub fn drawn(kind: &str, face: &str) -> bool {
     if of_lock(kind) { return true; }
+    if face == "paper" { return !matches!(kind, "apps" | "convert" | "download" | "terminal"); }
     if face == "dot" && matches!(kind, "clock" | "date" | "weather" | "media" | "cpu" | "ram" | "temp" | "disk" | "battery" | "wellbeing") { return true; }
     if face == "cyber" || kind == "fingerprint" { return true; }
     if kind == crate::wcustom::KIND { return true; }
-    if face == "manga" { return !matches!(kind, "apps" | "convert" | "download" | "terminal"); }
+    if matches!(face, "manga" | "aero" | "aqua" | "darkaero") { return !matches!(kind, "apps" | "convert" | "download" | "terminal"); }
     matches!((kind, face), ("clock", "stretched" | "lumen" | "words" | "flip" | "orbit" | "binary" | "day" | "digital" | "minimal" | "stacked" | "lockscreen" | "analog" | "material" | "materialAnalog" | "segments" | "tuner" | "outline")
         | ("date", "full" | "compact") | ("greeting", "text") | ("user", "default" | "segments") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics" | "karaoke" | "cassette")
         | ("media", "full" | "cover" | "card") | ("visualizer", "bars" | "continuous" | "mirror" | "dots") | ("wellbeing", "card" | "ring" | "week" | "apps") | ("github", "default") | ("usage", "rings" | "bars" | "segments") | ("weather", "full" | "compact" | "round")
@@ -77,6 +78,8 @@ pub fn drawn(kind: &str, face: &str) -> bool {
 /// (the Apps widget starts apps, the Convert widget takes files, the Terminal runs what you say: not
 /// on the lock screen)
 pub fn on_lock(kind: &str) -> bool { kind != "apps" && kind != "convert" && kind != "download" && kind != crate::wterm::KIND }
+/// ...or has something to do with it: the Visualiser's bars sink when the song is paused
+pub fn minds(spec: &Spec) -> bool { hears(spec) || spec.kind == "visualizer" }
 /// it shows the song or plays one: the players are listened to while it's there
 pub fn hears(spec: &Spec) -> bool { spec.kind == "media" || spec.kind == crate::wcustom::KIND && crate::wcustom::wants_song(&spec.opts, &spec.face) }
 /// a kind the desktop shows
@@ -549,6 +552,8 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
         ("notifications", "manga") => crate::wmanga::notifications(p, &mut pm, s, &now),
         ("wellbeing", "manga") => { let d = well(); crate::wmanga::wellbeing(p, &mut pm, s, &d, &now) }
         ("fingerprint", "manga") => crate::wmanga::fingerprint(p, &mut pm, s, &now),
+        (k, f @ ("aero" | "aqua" | "darkaero")) => { let d = (k == "wellbeing").then(|| well()); return crate::waero::paint(p, &mut pm, s, &now, k, f, d.as_ref()); }
+        (k, "paper") => { let d = (k == "wellbeing").then(|| well()); return crate::wpaper::paint(p, &mut pm, s, &now, k, d.as_ref()); }
         ("clock", "cyber") => crate::wcyber::clock(p, &mut pm, wf, hf, s, &now),
         ("date", "cyber") => crate::wcyber::date(p, &mut pm, wf, hf, s, &now),
         ("weather", "cyber") => crate::wcyber::weather(p, &mut pm, wf, hf, s, &now),
@@ -699,6 +704,14 @@ pub fn has_card(canvas: &[u8], pw: i32, ph: i32, sc: i32) -> bool {
     pw > 8 && ph > 8 && solid(2 * sc, ph / 2) && solid(pw - 3 * sc, ph / 2) && solid(pw / 2, 2 * sc) && solid(pw / 2, ph - 3 * sc)
 }
 
+/// How long between two pictures of a song's straight line `wide` pixels across, `len` s long: as
+/// often as its knob moves 0.3 of a pixel, four a second at least, 60 at most. A three-minute song's
+/// knob goes 3 pixels a second, and the line was drawn 60 times for them
+pub fn knob_step(len: f64, wide: f32) -> Duration {
+    if len <= 0.0 { return Duration::from_millis(250); }
+    Duration::from_secs_f64((len * 0.3 / wide.max(1.0) as f64).clamp(0.0145, 0.25))
+}
+
 /// How long between two pictures of a clock whose second hand sweeps (the clock `side` pixels
 /// across): often enough that the hand's tip moves 0.6 of a pixel a picture at most, between 30
 /// and 60 a second. It was 60 whatever the size: a 512 px clock's hand moved a third of a pixel a
@@ -790,6 +803,8 @@ pub fn radius(spec: &Spec) -> i32 {
 fn radius_base(spec: &Spec) -> Result<f32, i32> {
     let small = (spec.h as f32) < 100.0 || (spec.w as f32) < 140.0;
     if spec.face == "manga" { return Err(crate::wmanga::corner(&spec.opts, spec.w as f32, spec.h as f32, matches!(spec.kind.as_str(), "text" | "greeting")).round() as i32); }
+    if matches!(spec.face.as_str(), "aero" | "aqua" | "darkaero") { return Err(crate::waero::corner(&spec.opts, spec.w as f32, spec.h as f32).round() as i32); }
+    if spec.face == "paper" { return Err(crate::wpaper::corner(&spec.opts, spec.w as f32, spec.h as f32).round() as i32); }
     if spec.face == "dot" { return Err(crate::wdot::radius(spec.w as f32, spec.h as f32).round() as i32); }
     let base = match (spec.kind.as_str(), spec.face.as_str()) {
         ("user", _) => crate::draw::themed(24.0), ("media", "controls") => crate::draw::themed(26f32.min((spec.h as f32).min(120.0) / 2.0)),
@@ -904,6 +919,14 @@ pub fn art(path: &str, px: u32) -> Option<Pixmap> {
 mod cover_test {
     use super::*;
 
+    /// a song's knob on a straight line: seldom for a long song, often for a short one, never more
+    /// than 60 a second nor less than 4
+    #[test]
+    fn a_knob_is_drawn_as_often_as_it_moves() {
+        let ms = |len: f64, wide: f32| knob_step(len, wide).as_millis();
+        assert!((90..110).contains(&ms(180.0, 540.0)));
+        assert_eq!((ms(3600.0, 540.0), ms(0.0, 540.0), ms(5.0, 900.0)), (250, 250, 14));
+    }
     /// a small clock's hand is drawn 30 times a second, a big one's up to 60: never more than
     /// 0.6 of a pixel between two pictures
     #[test]

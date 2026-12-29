@@ -80,6 +80,7 @@ sddm_mend_conf || true
 sddm_mend_dead || true
 sddm_theme_conf || die "The theme's files are in place, but SDDM couldn't be told to use it ($SDDM_ETC/sddm.conf.d/10-monolith.conf). The login screen you have stays."
 sddm_mend_pointer || true
+sddm_mend_drawn || true
 
 # another file SDDM reads after Monolith's may pick its own theme (KDE's kde_settings.conf,
 # sddm.conf): changed only when you say so, a copy kept

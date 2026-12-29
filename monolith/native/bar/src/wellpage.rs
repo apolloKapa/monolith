@@ -13,7 +13,32 @@ pub const W: f32 = 780.0;
 pub const H: f32 = 560.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Prev, Next, Today }
+pub enum Hit { Prev, Next, Today,
+    /// (the newer control center:) a day or its week; a day of the week's bars; an hour of a day
+    Week(bool), Day(i64), Hour(i64, usize) }
+
+/// where a press goes: how many days back, and whether the week is shown (history is six weeks)
+pub fn pressed(hit: Hit, back: i64, week: bool) -> (i64, bool) {
+    let step = if week { 7 } else { 1 };
+    match hit {
+        Hit::Prev => ((back + step).min(41), week),
+        Hit::Next => ((back - step).max(0), week),
+        Hit::Today => (0, week),
+        Hit::Week(w) => (back, w),
+        Hit::Day(b) | Hit::Hour(b, _) => (b.clamp(0, 41), false),
+    }
+}
+/// the week the day `back` is in, Monday first: each day by how many days back it is (below 0: to come)
+pub fn week_of(back: i64) -> [i64; 7] { let mon = back + (local_day(-back).tm_wday as i64 + 6) % 7; std::array::from_fn(|i| mon - i as i64) }
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/// "25 Nov"
+pub fn date(back: i64) -> String { let tm = local_day(-back); format!("{} {}", tm.tm_mday, crate::i18n::tr(MONTHS[tm.tm_mon.clamp(0, 11) as usize])) }
+/// a week's lines: how far apart (s), and the top one
+pub fn lines(most: u64) -> (u64, u64) {
+    let most = most.max(1800);
+    let step = [900u64, 1800, 3600, 7200, 10800, 14400, 21600].into_iter().find(|t| most.div_ceil(*t) <= 3).unwrap_or(28800);
+    (step, most.div_ceil(step) * step)
+}
 
 /// the local date `off` days from today (negative: back), by the calendar: midday today, the day
 /// of the month moved, put right by mktime. Days of 86 400 s skipped a day or gave today twice
@@ -40,9 +65,8 @@ pub fn day(back: i64) -> (String, String) {
     {
         let tm = local_day(-back);
         const D: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-        const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let key = format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
-        let said = match back { 0 => "Today".to_string(), 1 => "Yesterday".to_string(), _ => format!("{} {} {}", crate::i18n::tr(D[tm.tm_wday.clamp(0, 6) as usize]), tm.tm_mday, crate::i18n::tr(M[tm.tm_mon.clamp(0, 11) as usize])) };
+        let said = match back { 0 => "Today".to_string(), 1 => "Yesterday".to_string(), _ => format!("{} {} {}", crate::i18n::tr(D[tm.tm_wday.clamp(0, 6) as usize]), tm.tm_mday, crate::i18n::tr(MONTHS[tm.tm_mon.clamp(0, 11) as usize])) };
         (key, said)
     }
 }
@@ -54,12 +78,12 @@ pub fn fmt(s: u64) -> String {
 }
 
 
-fn total(d: &Value, key: &str) -> u64 { d["days"][key].as_object().map_or(0, |o| o.values().filter_map(|x| x.as_u64()).sum()) }
+pub fn total(d: &Value, key: &str) -> u64 { d["days"][key].as_object().map_or(0, |o| o.values().filter_map(|x| x.as_u64()).sum()) }
 
 /// a day's screen time on average over `days` (their dates): the days it wasn't used count too.
 /// They were left out, and 7 h on one day of seven came to 7 h a day (#796). Only the days before
 /// the first one ever counted don't: a computer two days old has no week yet
-fn average(d: &Value, days: &[String]) -> u64 {
+pub fn average(d: &Value, days: &[String]) -> u64 {
     let first = d["days"].as_object().and_then(|o| o.iter().filter(|(_, v)| v.as_object().is_some_and(|a| !a.is_empty())).map(|(k, _)| k.as_str()).min());
     let Some(first) = first else { return 0 };
     let n = days.iter().filter(|k| k.as_str() >= first).count() as u64;
@@ -175,6 +199,30 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, d: &
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_week_is_walked_and_its_days_opened() {
+        assert_eq!(pressed(Hit::Prev, 0, true), (7, true));
+        assert_eq!(pressed(Hit::Next, 3, true), (0, true));
+        assert_eq!(pressed(Hit::Prev, 40, true), (41, true));
+        assert_eq!(pressed(Hit::Prev, 4, false), (5, false));
+        assert_eq!(pressed(Hit::Day(4), 0, true), (4, false));
+        assert_eq!(pressed(Hit::Hour(2, 14), 9, true), (2, false));
+        // (Monday first, one day after the other, the day itself among them)
+        for back in 0..15 {
+            let w = week_of(back);
+            assert_eq!(local_day(-w[0]).tm_wday, 1);
+            assert!(w.contains(&back) && w.windows(2).all(|t| t[0] == t[1] + 1));
+        }
+    }
+    #[test]
+    fn a_weeks_lines_are_round_hours() {
+        assert_eq!(lines(0), (900, 1800));
+        assert_eq!(lines(3 * 3600 + 60), (7200, 14400));
+        assert_eq!(lines(9 * 3600 + 17 * 60), (14400, 43200));
+        assert_eq!(lines(24 * 3600), (28800, 86400));
+        for h in 0..=24 { let (step, top) = lines(h * 3600); assert!(top >= h * 3600 && top / step <= 3); }
+    }
 
     #[test]
     fn the_average_counts_days_without_use() {

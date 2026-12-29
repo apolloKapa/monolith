@@ -133,16 +133,36 @@ impl Glide {
     }
 }
 
+/// what a word from the sound server asks for: a look at the output, at the microphone, or only at which
+/// microphone it is (it came, it went, another one is the default, the server is there at last): no pop-up
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Look { Out, Mic, Which }
+fn asks(line: &str) -> Option<Look> {
+    let change = line.contains("'change'");
+    if line.contains(" sink ") { return change.then_some(Look::Out); }
+    if line.contains(" source ") { return Some(if change { Look::Mic } else { Look::Which }); }
+    line.contains(" server ").then_some(Look::Which)
+}
+
+/// what the bar is told of the microphone: `now`, as it was at the last look, whether it was muted when it
+/// was last there, and whether a pop-up may say so. At a login the shell is there before the sound server:
+/// the first level it hears is news for the bar (it drew "muted", and stayed that way), not for a pop-up
+fn mic_news(now: Option<(f32, bool)>, before: Option<(f32, bool)>, was: Option<bool>, loud: bool) -> Option<Level> {
+    let (volume, muted) = now.unwrap_or((0.0, true));
+    let turned = loud && now.is_some() && was.is_some_and(|w| w != muted);
+    (turned || now != before).then_some(Level { volume, muted, brightness: false, mic: true, quiet: !turned })
+}
+
 /// a Level each time the output's volume or mute changes (not at the start: that's no change), and
 /// the microphone's when it's muted or not any more. (Not each time its level does: a call sets
 /// that by itself, all the time)
 pub fn watch(tx: Sender<Level>) {
-    let (said, heard) = std::sync::mpsc::channel::<bool>();
+    let (said, heard) = std::sync::mpsc::channel::<Look>();
     // (one listens: a word for each change to an output; the shell's one `pactl subscribe`)
     let lines = crate::pulse::listen();
     std::thread::spawn(move || {
         for line in lines {
-            if line.contains("'change'") && (line.contains(" sink ") || line.contains(" source ")) && said.send(line.contains(" source ")).is_err() { return; }
+            if let Some(l) = asks(&line) { if said.send(l).is_err() { return; } }
         }
     });
     // (the other looks, at once: one look for all that was said meanwhile. It used to wait 25 ms
@@ -152,18 +172,29 @@ pub fn watch(tx: Sender<Level>) {
         let mut last = read();
         let mic = || { let m = crate::audio::get(true); if let Ok(mut g) = MIC.lock() { *g = m; } m };
         let name = || if columns() { let n = crate::audio::name(false); if let Ok(mut g) = NAME.lock() { *g = n; } };
-        let mut quiet = mic().map(|m| m.1);
+        let mut before = mic();
+        let mut quiet = before.map(|m| m.1);
+        // (the bar may be drawn already, without it)
+        if let Some(l) = mic_news(before, None, None, false) { if tx.send(l).is_err() { return; } }
         name();
-        while let Ok(first) = heard.recv() {
-            let (mut out, mut inp) = (!first, first);
-            while let Ok(m) = heard.try_recv() { if m { inp = true } else { out = true } }
-            if inp {
-                let before = MIC.lock().ok().and_then(|g| *g);
-                let m = mic();
-                if let (Some((volume, muted)), Some(was)) = (m, quiet) {
-                    if muted != was { if tx.send(Level { volume, muted, brightness: false, mic: true, quiet: false }).is_err() { return; } }
-                    else if m != before && tx.send(Level { volume, muted, brightness: false, mic: true, quiet: true }).is_err() { return; }
+        let start = std::time::Instant::now();
+        loop {
+            // (no answer yet: asked again every second of the first minute, whoever says so or not)
+            let first = if before.is_none() && start.elapsed() < Duration::from_secs(60) {
+                match heard.recv_timeout(Duration::from_secs(1)) {
+                    Ok(l) => l,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Look::Which,
+                    Err(_) => return,
                 }
+            } else { match heard.recv() { Ok(l) => l, Err(_) => return } };
+            let (mut out, mut inp, mut loud) = (false, false, false);
+            for l in std::iter::once(first).chain(heard.try_iter()) {
+                match l { Look::Out => out = true, Look::Mic => { inp = true; loud = true; } Look::Which => inp = true }
+            }
+            if inp {
+                let m = mic();
+                if let Some(l) = mic_news(m, before, quiet, loud) { if tx.send(l).is_err() { return; } }
+                before = m;
                 quiet = m.map(|m| m.1).or(quiet);
             }
             if !out { continue; }
@@ -356,6 +387,39 @@ pub fn paint_cols(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+    }
+}
+
+#[cfg(test)]
+mod mic_test {
+    use super::*;
+
+    /// a login: the bar is there before the sound server. What it hears then reaches the bar, without a pop-up
+    #[test]
+    fn the_first_level_is_for_the_bar_only() {
+        let on = Some((0.8, false));
+        assert_eq!(mic_news(None, None, None, false), None);
+        let l = mic_news(on, None, None, false).unwrap();
+        assert_eq!((l.muted, l.mic, l.quiet), (false, true, true));
+        // muted by hand: said; the same again: nothing; only its level: the bar alone
+        assert!(!mic_news(Some((0.8, true)), on, Some(false), true).unwrap().quiet);
+        assert_eq!(mic_news(on, on, Some(false), true), None);
+        assert!(mic_news(Some((0.5, false)), on, Some(false), true).unwrap().quiet);
+        // another microphone, muted: the bar shows it, nothing pops up
+        assert!(mic_news(Some((0.8, true)), on, Some(false), false).unwrap().quiet);
+        // the server went, and came back the same
+        assert!(mic_news(None, on, Some(false), false).is_some_and(|l| l.muted && l.quiet));
+        assert!(mic_news(on, None, Some(false), false).is_some_and(|l| !l.muted && l.quiet));
+    }
+
+    #[test]
+    fn the_sound_servers_words() {
+        let a = |w: &str| asks(&format!("Event {w}"));
+        assert_eq!((a("'change' on sink #56"), a("'new' on sink #56")), (Some(Look::Out), None));
+        assert_eq!((a("'change' on source #57"), a("'new' on source #57"), a("'remove' on source #57")), (Some(Look::Mic), Some(Look::Which), Some(Look::Which)));
+        assert_eq!(a("'change' on server #0"), Some(Look::Which));
+        // (what plays or records, and programs: nothing)
+        assert_eq!((a("'change' on sink-input #90"), a("'new' on source-output #91"), a("'new' on client #92")), (None, None, None));
     }
 }
 

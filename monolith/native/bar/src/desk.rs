@@ -194,7 +194,9 @@ pub struct Weather { pub temp: f32, pub code: u32, pub day: bool, pub feels: f32
     pub hours: Vec<(String, f32, u32)>,
     /// each hour's chance of rain (%), and the next days: ("2026-11-28", high, low, code)
     pub rain: Vec<u32>,
-    pub days: Vec<(String, f32, f32, u32)> }
+    pub days: Vec<(String, f32, f32, u32)>,
+    /// the air's humidity (%), the wind (km/h, or mph in °F), how strong the sun is
+    pub humid: Option<u32>, pub wind: Option<f32>, pub uv: Option<f32> }
 
 pub fn weather_icon(code: u32, day: bool) -> &'static str {
     match code {

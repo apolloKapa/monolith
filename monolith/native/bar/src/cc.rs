@@ -9,6 +9,10 @@ use tiny_skia::{Color, LineCap, Paint, PathBuilder, PixmapMut, Stroke, Transform
 use crate::draw::Painter;
 use crate::glyphs::icon;
 
+/// its two newer layouts: the pages in a list on top, or at the side
+#[path = "hublook.rs"]
+pub mod hublook;
+
 pub const PAGE_W: f32 = 1040.0;
 pub const PAD: f32 = 11.0;
 pub const W: u32 = (PAGE_W + 2.0 * PAD) as u32 + 1;
@@ -23,7 +27,8 @@ pub const H: u32 = 636;
 pub fn cal_size(orbit: bool) -> (u32, u32) { if orbit { (W, H) } else { ((780.0 + 2.0 * PAD) as u32 + 1, (NAV_Y + 490.0 + 10.0) as u32) } }
 
 /// its height on a tab (the shell's page grows and shrinks with what's on it)
-pub fn height(tab: usize) -> u32 {
+pub fn height(tab: usize) -> u32 { hublook::tall(tab, height0(tab)) }
+fn height0(tab: usize) -> u32 {
     match tab { 9 => 430, 10 => 460, 8 => (NAV_Y + crate::toolspage::H + 10.0) as u32, 7 => (NAV_Y + crate::wellpage::H + 10.0) as u32, 4 => cal_size(crate::calpage::orbit_on()).1, 3 => H + GAME_TABS as u32, _ => H }
 }
 
@@ -54,16 +59,22 @@ pub enum Hit { Tile(usize), Level(usize), LevelIcon(usize), Tab(usize), Prev, Pl
     /// holidays' setting (#84)
     MonthToday, CalLook(bool), CalDay(usize), CalHolidays,
     /// Gaming (#61): a recent game's Play, a power profile picked
-    Game(usize), Profile(usize) }
+    Game(usize), Profile(usize),
+    /// the newer layouts (#120): the greeting's buttons (settings, the power buttons, close), the
+    /// lyrics' translation on or off, a clipboard entry, all of the clipboard
+    Settings, PowerMenu, Close, Translate, Clip(usize), ClipX(usize), ClipAll,
+    /// the song's line on Controls (held, it follows the pointer), the weather's place shown for a moment
+    Song, Place }
 
 /// a page's width (the shell's hub pages each have theirs; Gaming is a tab like the first three (#61)): 4 Calendar
-pub fn width(tab: usize) -> u32 { match tab { 9 | 10 => 480, 8 => (crate::toolspage::W + 2.0 * PAD) as u32 + 1, 7 => (crate::wellpage::W + 2.0 * PAD) as u32 + 1, 4 => cal_size(crate::calpage::orbit_on()).0, 5 => crate::netpage::W, 6 => crate::mediapage::W, _ => W } }
+pub fn width(tab: usize) -> u32 { hublook::wide(tab, width0(tab)) }
+fn width0(tab: usize) -> u32 { match tab { 9 | 10 => 480, 8 => (crate::toolspage::W + 2.0 * PAD) as u32 + 1, 7 => (crate::wellpage::W + 2.0 * PAD) as u32 + 1, 4 => cal_size(crate::calpage::orbit_on()).0, 5 => crate::netpage::W, 6 => crate::mediapage::W, _ => W } }
 
 /// the Media page's height (with a song, or not)
-pub fn media_height(playing: bool) -> u32 { (NAV_Y + crate::mediapage::page_h(playing) + 10.0).ceil() as u32 }
+pub fn media_height(playing: bool) -> u32 { hublook::tall(6, (NAV_Y + crate::mediapage::page_h(playing) + 10.0).ceil() as u32) }
 
 /// the Network page's height for its content (the shell caps the page at 600)
-pub fn net_height(content: f32) -> u32 { (NAV_Y + content.min(600.0) + 10.0).ceil() as u32 }
+pub fn net_height(content: f32) -> u32 { hublook::tall(5, (NAV_Y + content.min(600.0) + 10.0).ceil() as u32) }
 
 /// game mode and its settings, as the Gaming page shows them
 #[derive(Clone, Default)]
@@ -103,12 +114,12 @@ pub struct View<'a> {
     /// the Network page: its data, state, where its controls went, the one hovered
     /// the Media page: what it shows, where its controls went
     pub media: Option<(crate::mediapage::View<'a>, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::mediapage::Hit)>>)>,
-    /// the Wellbeing page: the screen time, how many days back, the apps' names, the one hovered, where its controls went
+    /// the Wellbeing page: the screen time, how many days back, whether its week is shown, the apps' names, the one hovered, where its controls went
     /// Tools: its state, the timer, the notes, what's under the pointer, its controls
     /// the Convert and Download menus: their settings, what's under the pointer, their buttons
     pub tool: Option<(&'a serde_json::Value, Option<u8>, &'a std::cell::RefCell<crate::faces::Buttons>)>,
     pub tools: Option<(&'a crate::toolspage::Tools, crate::toolspage::Timer, &'a [crate::toolspage::Note], Option<crate::toolspage::Hit>, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::toolspage::Hit)>>)>,
-    pub well: Option<(&'a serde_json::Value, i64, &'a [(String, String)], Option<crate::wellpage::Hit>, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::wellpage::Hit)>>)>,
+    pub well: Option<(&'a serde_json::Value, i64, bool, &'a [(String, String)], Option<crate::wellpage::Hit>, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::wellpage::Hit)>>)>,
     pub net: Option<(&'a crate::netpage::Data, &'a crate::netpage::State, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::netpage::Hit)>>, Option<&'a crate::netpage::Hit>)>,
 }
 
@@ -117,12 +128,18 @@ fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() 
 fn clear(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
     crate::draw::Painter::clear_box(pm, x, y, w, h, r);
 }
+thread_local! { static LINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// while this is held, cards have their line with windows' borders off too: the newer control
+/// center's cards are told apart by it
+pub struct Lined;
+pub fn lined() -> Lined { LINED.set(true); Lined }
+impl Drop for Lined { fn drop(&mut self) { LINED.set(false); } }
 /// a box with the style's 1 px edge
 pub fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, body: Color, edge: Color) {
     // (no outline in this style: the body right to the edge. Inset under a see-through outline it
     // left a 1 px ring the blur showed through, a light line along the window's straight edges)
     // (Windows → Borders off: no line around Monolith's windows either)
-    if edge.alpha() <= 0.003 || !crate::draw::edges() { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, body); return; }
+    if edge.alpha() <= 0.003 || !(crate::draw::edges() || LINED.get()) { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, body); return; }
     // (the Fluid style's bubbles: the body over its outline, no hole cut (a hole is a plain rounded
     // box: the bubble's corners would show through))
     if crate::draw::look().blobs {
@@ -197,7 +214,8 @@ fn page_k(v: &View) -> (f32, bool) {
     let was = LAST_TAB.with(|c| c.replace(v.tab));
     if was != v.tab && was != usize::MAX { mo.set(id("ccpg", 0), 0.0); }
     // (a calm rise: the standard curve, a little longer and a little less far (#61))
-    let k = mo.to(id("ccpg", 0), 1.0, 380.0, STANDARD);
+    let (ms, curve) = if hublook::on(v.tab) { hublook::turn() } else { (380.0, STANDARD) };
+    let k = mo.to(id("ccpg", 0), 1.0, ms, curve);
     (k, k < 0.999)
 }
 
@@ -268,15 +286,36 @@ fn page_in(pm: &mut PixmapMut, bg: &[u8], top: f32, s: f32, k: f32) {
 }
 
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, Hit)> {
-    canvas.fill(0);
+    if hublook::on(v.tab) { hublook::paint(p, canvas, w, h, s, progress, v) } else { paint_page(p, canvas, w, h, s, progress, v, None) }
+}
+
+/// the panel every page is on, `dy` lower while it comes in
+fn back(p: &mut Painter, pm: &mut PixmapMut, wf: f32, hf: f32, dy: f32, s: f32) {
+    let (text, accent) = (p.colors.text, p.colors.accent);
+    let edge = { let (ow, oc) = crate::draw::outline(text, accent); if ow > 0.0 { oc } else { tiny_skia::Color::TRANSPARENT } };
+    // (out of the Frame's frame: in its colour, square and with no rim where they meet)
+    if !crate::joined::lay(pm) { edged(pm, 0.0, dy, wf, hf - dy, 16.0, s, p.colors.card(), edge); }
+    let (bx, by, bw, bh) = crate::joined::boxed(s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, 15.0 * s);
+    crate::finish::panel(pm, bx, by, bw, bh, 15.0 * s, s, accent);
+    crate::finish::glass_pane(pm, bx, by, bw, bh, 15.0 * s);
+    crate::finish::lava(pm, bx, by, bw, bh, accent, crate::draw::clock_s());
+    crate::finish::waves(pm, bx, by, bw, bh, accent, crate::draw::clock_s(), 1.0);
+}
+
+/// a page on its own panel, or (`inside`: how far down it starts, how wide and tall it is) alone,
+/// in one of the newer layouts, which have the panel, the list and the page's coming in themselves
+#[allow(clippy::too_many_arguments)]
+fn paint_page(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View, inside: Option<(f32, f32, f32)>) -> Vec<(f32, f32, f32, f32, Hit)> {
+    let alone = inside.is_none();
+    if alone { canvas.fill(0); }
     // (the Fluid style: its cards, tiles and buttons bubbles)
     let _bubbly = crate::draw::bubbly_for(p.colors.accent);
     crate::finish::glass_canvas(w, h);
     crate::draw::blob_canvas(w, h);
-    let (pg_k, pg_moving) = page_k(v);
+    let (pg_k, pg_moving) = if alone { page_k(v) } else { (1.0, false) };
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let pm = &mut pm;
-    let (wf, hf) = (w as f32 / s, h as f32 / s);
+    let (wf, hf) = inside.map_or((w as f32 / s, h as f32 / s), |i| (i.1, i.2));
     let d = v.data;
     let mut hits = Vec::new();
     let text = p.colors.text;
@@ -290,20 +329,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let on_text = p.colors.m("on_primary_container", (0, 0, 0), 1.0);
     let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
     let edge = { let (ow, oc) = crate::draw::outline(text, accent); if ow > 0.0 { oc } else { tiny_skia::Color::TRANSPARENT } };
-    let dy = (1.0 - progress) * 14.0;
-    // the panel
-    // (out of the Frame's frame: in its colour, square and with no rim where they meet)
-    if !crate::joined::lay(pm) { edged(pm, 0.0, dy, wf, hf - dy, 16.0, s, p.colors.card(), edge); }
-    let (bx, by, bw, bh) = crate::joined::boxed(s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, 15.0 * s);
-    crate::finish::panel(pm, bx, by, bw, bh, 15.0 * s, s, accent);
-    crate::finish::glass_pane(pm, bx, by, bw, bh, 15.0 * s);
-    crate::finish::lava(pm, bx, by, bw, bh, accent, crate::draw::clock_s());
-    crate::finish::waves(pm, bx, by, bw, bh, accent, crate::draw::clock_s(), 1.0);
+    let dy = inside.map_or((1.0 - progress) * 14.0, |i| i.0);
+    let progress = if alone { progress } else { 1.0 };
+    if alone { back(p, pm, wf, hf, dy, s); }
     let y0 = dy;
     // the header: the page's icon on the accent, its name
     let (pic, name) = match v.tab { 3 => ("sports_esports", "Gaming"), 4 => ("calendar_month", "Calendar"), 5 => ("wifi", "Network"), 6 => ("music_note", "Media"), 7 => ("self_improvement", "Wellbeing"), 8 => ("handyman", "Tools"), _ => ("page_info", "Control center") };
     // (the Fluid style's Controls page is laid out as its concept: controls_fluid draws all of it)
-    let fluid_controls = crate::draw::look().blobs && v.tab == 0;
+    let fluid_controls = alone && crate::draw::look().blobs && v.tab == 0;
     // (Controls, Overview, Monitor and Gaming: one header row of their own, head_row (#61))
     if v.tab >= 9 {
         // (Convert, Download: as their widgets are, on the menu's own panel; in from its corners as far as Roundness needs)
@@ -330,9 +363,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     if v.tab >= 4 {
         // (in from the panel's corner as far as it needs: Roundness)
         let t0 = (crate::draw::pad_in(16.0, wf, hf, PAD) + 8.0).max(19.0);
-        Painter::pill(pm, t0 * s, (y0 + t0) * s, 32.0 * s, 32.0 * s, 8.0 * s, accent);
-        glyph_f(p, pm, pic, t0 + 16.0, y0 + t0 + 16.0, 20.0, on_accent, s, true);
-        p.text_k(pm, name, (t0 + 38.0) * s, (y0 + t0 + 16.0) * s, 18.0 * s, text, 0);
+        if alone {
+            Painter::pill(pm, t0 * s, (y0 + t0) * s, 32.0 * s, 32.0 * s, 8.0 * s, accent);
+            glyph_f(p, pm, pic, t0 + 16.0, y0 + t0 + 16.0, 20.0, on_accent, s, true);
+            p.text_k(pm, name, (t0 + 38.0) * s, (y0 + t0 + 16.0) * s, 18.0 * s, text, 0);
+        }
+        // (beside the list its name is lit there already: only over a page whose title row has buttons)
+        else if matches!(v.tab, 4 | 7) { p.text_k(pm, name, t0 * s, (y0 + t0 + 16.0) * s, 18.0 * s, text, 5); }
     }
     // (the other menus' pages come in the same way: over the panel and its title as they are without them)
     let head_bg = if pg_moving && v.tab >= 5 { pm.data_mut().to_vec() } else { Vec::new() };
@@ -346,7 +383,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         return hits;
     }
     if v.tab == 7 {
-        if let Some((d, back, names, hov, wh)) = &v.well {
+        if let Some((d, back, _, names, hov, wh)) = &v.well {
             let name = |id: &str| names.iter().find(|(k, _)| k.eq_ignore_ascii_case(&crate::appmatch::home(id))).map(|(_, n)| n.clone()).unwrap_or_else(|| pretty_id(id));
             *wh.borrow_mut() = crate::wellpage::draw(p, pm, y0 + NAV_Y, s, wf, d, *back, &name, *hov);
         }
@@ -454,7 +491,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let orb = crate::calpage::orbit_on();
         let mut page = |p: &mut Painter, pm: &mut PixmapMut, orb: bool, wf: f32, hf: f32, left: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>| if orb {
             let t0 = (crate::draw::pad_in(16.0, wf, hf, PAD) + 8.0).max(19.0);
-            let hx = t0 + 38.0 + p.width_k(name, 18.0 * s, 0) / s + 22.0;
+            let hx = if alone { t0 + 38.0 + p.width_k(name, 18.0 * s, 0) / s } else { t0 + p.width_k(name, 18.0 * s, 5) / s } + 22.0;
             crate::calpage::orbit(p, pm, (wf, hf, y0 + NAV_Y), hx, y0 + t0 + 16.0, left, s, v, opening, hits);
         } else { calendar(p, pm, y0 + NAV_Y, s, wf - 2.0 * PAD, v, opening, hits); };
         if let Some(q) = q {
@@ -463,7 +500,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             // on the one to those on the other)
             use crate::calpage::Bare;
             let (gs, os) = (cal_size(false), cal_size(true));
-            let of = |orb: bool| { let z = if orb { os } else { gs }; (z.0 as f32, z.1 as f32) };
+            let lower = if alone { 0.0 } else { y0 };
+            let of = |orb: bool| { let z = if orb { os } else { gs }; (z.0 as f32, z.1 as f32 + lower) };
             if v.cal.borrow().wants_old() {
                 let (ow, oh) = of(!orb);
                 if let Some(mut lay) = tiny_skia::Pixmap::new((ow * s).ceil() as u32, (oh * s).ceil() as u32) {
@@ -487,7 +525,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let split = if orb { None } else { Some((((col - 6.0) * s) as usize, ((ow - wf).max(0.0) * s).round() as usize, crate::calpage::grid_a((1.0 - q) * 1.7))) };
             if let Some(Some(o)) = v.cal.borrow_mut().old() { blit_faded(pm, o, kb, rim, split); }
             let pw = gs.0 as f32 - 2.0 * PAD;
-            crate::calpage::days(p, pm, month_card(y0 + NAV_Y, pw), (os.0 as f32, os.1 as f32, y0 + NAV_Y), q, s, v.cal);
+            crate::calpage::days(p, pm, month_card(y0 + NAV_Y, pw), (os.0 as f32, os.1 as f32 + lower, y0 + NAV_Y), q, s, v.cal);
         } else { page(p, pm, orb, wf, hf, left, &mut hits); }
         page_in(pm, &bg, y0 + NAV_Y, s, pg_k);
         if progress < 0.999 {
@@ -500,7 +538,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mo = &mut *v.motion.borrow_mut();
     if pg_moving { mo.moving = true; }
     // the header: you, a hello, the time and the tabs in one row (#61)
-    if !fluid_controls { head_row(p, pm, v, s, y0, wf, hf, mo, &mut hits); }
+    if alone && !fluid_controls { head_row(p, pm, v, s, y0, wf, hf, mo, &mut hits); }
     // the other tabs (the page: coming in over the panel as it is without it)
     let bg = if pg_moving { pm.data_mut().to_vec() } else { Vec::new() };
     if (1..=3).contains(&v.tab) {
@@ -514,23 +552,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     // the tiles (the concept's places (#61): Wi-Fi two by two, Bluetooth and Do not disturb beside
     // it, then two rows of three; each says its state in words)
-    let wifi = d.wifi.unwrap_or(false);
-    let bt = d.bluetooth.unwrap_or(false);
-    let prof = d.profile.clone();
-    let prof_name = if prof.is_empty() { "—".to_string() } else { let mut c = prof.replace('-', " "); if let Some(f) = c.get_mut(0..1) { f.make_ascii_uppercase(); } c };
-    let tiles: [(&str, &str, String, bool); 9] = [
-        (if d.wifi == Some(false) { "wifi_off" } else { "wifi" }, "Wi-Fi", String::new(), wifi),
-        ("bluetooth", "Bluetooth", if d.bluetooth.is_none() { "No adapter".into() } else { String::new() }, bt),
-        ("do_not_disturb_on", "Do not disturb", String::new(), v.dnd),
-        ("nightlight", "Night light", if v.night { "On".into() } else { "Off".into() }, v.night),
-        ("coffee", "Stay awake", String::new(), v.awake),
-        // (on only with a radio there to be off: no NetworkManager and no Bluetooth adapter is not airplane mode)
-        ("airplanemode_active", "Airplane mode", String::new(), (d.wifi.is_some() || d.bluetooth.is_some()) && !wifi && !bt),
-        (if prof == "performance" { "bolt" } else if prof == "power-saver" { "energy_savings_leaf" } else { "balance" }, "Power mode", prof_name, prof == "performance"),
-        ("keyboard", "Keyboard", if !v.layout.is_empty() { v.layout.to_string() } else if d.layout.is_empty() { "—".into() } else { d.layout.clone() }, false),
-        (if v.recording.is_some() { "stop_circle" } else { "screen_record" }, if v.recording.is_some() { "Recording" } else { "Record" },
-            v.recording.map_or("A region".into(), |t| format!("{}:{:02} · stop", t / 60, t % 60)), v.recording.is_some()),
-    ];
+    let tiles = tile_list(v);
     // (ui: hub/cc/Controls.qml's Tile. Its ink under the pointer, it gives when held; the icon's
     // box grows a little, goes from round to a squircle in the accent as it goes on)
     let tint = |c: Color, ink: Color, k: f32| lerp(c, Color::from_rgba(ink.red(), ink.green(), ink.blue(), 1.0).unwrap_or(ink), k);
@@ -753,12 +775,38 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     hits
 }
 
+/// Controls' nine tiles: icon, name, what it says ("": On or Off), on
+fn tile_list(v: &View) -> [(&'static str, &'static str, String, bool); 9] {
+    let d = v.data;
+    let wifi = d.wifi.unwrap_or(false);
+    let bt = d.bluetooth.unwrap_or(false);
+    let prof = d.profile.clone();
+    let prof_name = if prof.is_empty() { "—".to_string() } else { let mut c = prof.replace('-', " "); if let Some(f) = c.get_mut(0..1) { f.make_ascii_uppercase(); } c };
+    [
+        (if d.wifi == Some(false) { "wifi_off" } else { "wifi" }, "Wi-Fi", String::new(), wifi),
+        ("bluetooth", "Bluetooth", if d.bluetooth.is_none() { "No adapter".into() } else { String::new() }, bt),
+        ("do_not_disturb_on", "Do not disturb", String::new(), v.dnd),
+        ("nightlight", "Night light", if v.night { "On".into() } else { "Off".into() }, v.night),
+        ("coffee", "Stay awake", String::new(), v.awake),
+        // (on only with a radio there to be off: no NetworkManager and no Bluetooth adapter is not airplane mode)
+        ("airplanemode_active", "Airplane mode", String::new(), (d.wifi.is_some() || d.bluetooth.is_some()) && !wifi && !bt),
+        (if prof == "performance" { "bolt" } else if prof == "power-saver" { "energy_savings_leaf" } else { "balance" }, "Power mode", prof_name, prof == "performance"),
+        ("keyboard", "Keyboard", if !v.layout.is_empty() { v.layout.to_string() } else if d.layout.is_empty() { "—".into() } else { d.layout.clone() }, false),
+        (if v.recording.is_some() { "stop_circle" } else { "screen_record" }, if v.recording.is_some() { "Recording" } else { "Record" },
+            v.recording.map_or("A region".into(), |t| format!("{}:{:02} · stop", t / 60, t % 60)), v.recording.is_some()),
+    ]
+}
+
 thread_local! {
     /// the song's place and length (s), as the shell last knew them (set_song)
     static SONG: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
 }
 /// where the song is and how long it is, for the media card's line (the shell says it each drawing)
-pub fn set_song(pos: f64, len: f64) { SONG.with(|c| c.set((pos, len))); }
+pub fn set_song(pos: f64, len: f64) { SONG.with(|c| c.set((song_held().map_or(pos, |f| f as f64 * len), len))); }
+thread_local! { static HELD: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) }; }
+/// the song's line while it's held under the pointer: how far along (0..1)
+pub fn hold_song(f: Option<f32>) { HELD.set(f); }
+pub fn song_held() -> Option<f32> { HELD.get() }
 fn song() -> (f64, f64) { SONG.with(|c| c.get()) }
 
 /// the record on Controls' media card: where it's turned to (degrees), when that was, the song it
@@ -2320,6 +2368,7 @@ fn game_tab(p: &mut Painter, pm: &mut PixmapMut, y0: f32, hf: f32, s: f32, v: &V
         if dk > 0.01 { let d = 6.0 * dk; Painter::pill(pm, (cx + 22.0 + lw + 11.0 - d / 2.0) * s, (y + h / 2.0 - d / 2.0) * s, d * s, d * s, d / 2.0 * s, accent); }
         hits.push((left, y, seg, h, Hit::GamePage(i)));
     }
+    if now > 0 && hublook::on(3) { return; }
     match v.guest.filter(|_| now > 0) {
         Some((st, at)) => {
             let mut st = st.borrow_mut();

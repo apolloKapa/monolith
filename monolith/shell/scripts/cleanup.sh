@@ -1,6 +1,8 @@
 #!/bin/sh
 # Package cleanup (Settings -> Software): what can go, and cleaning it in a terminal that asks.
-#   cleanup.sh status        one line per check that applies here: id<TAB>title<TAB>what it found
+#   cleanup.sh status        the checks that apply here, then each one's answer as it comes, a line
+#                            each: id<TAB>title<TAB>state<TAB>what<TAB>what its {} stand for…
+#                            (state: look being looked at, some, none, list only a list)
 #   cleanup.sh run ID        the cleaning itself (run inside a terminal; every step asks first)
 # Checks: depclean, distfiles, world (Portage); orphans, pkgcache, aurcache (pacman); orphans,
 # pkgcache (dnf); orphans, pkgcache (apt); pkgcache (zypper); flatunused, flatdata (Flatpak).
@@ -15,43 +17,96 @@ native() {
     esac
 }
 
+# the bytes in the files of a folder whose names fit (KiB counted, shown as du does): held DIR NAME…
+held() {
+    d=$1; shift
+    [ -d "$d" ] || { echo 0; return; }
+    for n in "$@"; do find "$d" -type f -name "$n" -exec du -k {} + 2>/dev/null; done |
+        awk '{ n += $1 } END { if (n < 1) print 0; else if (n < 1024) printf "%dK\n", n; else if (n < 1048576) printf "%.1fM\n", n / 1024; else printf "%.1fG\n", n / 1048576 }'
+}
+
+# one check's line: say ID TITLE STATE WHAT ARG…  (STATE: look = being looked at, some, none, list)
+say() { id=$1; shift; printf '%s' "$id"; printf '\t%s' "$@"; printf '\n'; }
+# …with a number or a size: nothing to clean when it's 0 or empty
+found() {
+    case "$4" in ''|0|0B|0K) say "$1" "$2" none ;; *) n=$1; t=$2; shift 2; say "$n" "$t" some "$@" ;; esac
+}
+
+# (what's there is said first, all of it, so the list stands at once and nothing moves; then each
+# one's answer, as it comes: only what the cleaning would really take away is counted)
 status() {
+    world='Your packages (Portage world set)'; deps='Unneeded dependencies'; src='Source downloads'
+    pkgs='Downloaded packages'; aur='AUR build folders'; run='Unused Flatpak runtimes'; data='Leftover Flatpak data'
+    here=''
     if command -v emerge >/dev/null; then
-        printf 'world\tYour packages (Portage world set)\t%s packages you installed\n' "$(grep -c . /var/lib/portage/world 2>/dev/null)"
-        printf 'depclean\tUnneeded dependencies\temerge --depclean lists them and asks\n'
-        [ -d /var/cache/distfiles ] && printf 'distfiles\tSource downloads\t%s in /var/cache/distfiles\n' "$(size /var/cache/distfiles)"
+        here=portage
+        say world "$world" look; say depclean "$deps" look
+        [ -d /var/cache/distfiles ] && say distfiles "$src" look
     fi
     if command -v pacman >/dev/null; then
-        printf 'orphans\tUnneeded dependencies\t%s packages nothing needs\n' "$(pacman -Qdtq 2>/dev/null | grep -c .)"
-        printf 'pkgcache\tDownloaded packages\t%s in /var/cache/pacman/pkg\n' "$(size /var/cache/pacman/pkg)"
-        for h in yay paru; do
-            [ -d "$HOME/.cache/$h" ] && printf 'aurcache\tAUR build folders\t%s in ~/.cache/%s\n' "$(size "$HOME/.cache/$h")" "$h"
-        done
+        here="$here pacman"
+        say orphans "$deps" look; say pkgcache "$pkgs" look
+        { [ -d "$HOME/.cache/yay" ] || [ -d "$HOME/.cache/paru" ]; } && say aurcache "$aur" look
+    elif [ -z "$here" ] && command -v dnf >/dev/null; then
+        here=dnf; say orphans "$deps" look; say pkgcache "$pkgs" look
+    elif native apt; then
+        here=apt; say orphans "$deps" look; say pkgcache "$pkgs" look
+    elif native zypper; then
+        here=zypper; say pkgcache "$pkgs" look
     fi
-    if command -v dnf >/dev/null && ! command -v pacman >/dev/null && ! command -v emerge >/dev/null; then
-        printf 'orphans\tUnneeded dependencies\t%s packages nothing needs\n' "$(dnf -q repoquery --unneeded 2>/dev/null | grep -c .)"
-        c=/var/cache/libdnf5; [ -d "$c" ] || c=/var/cache/dnf
-        printf 'pkgcache\tDownloaded packages\t%s in %s\n' "$(size "$c")" "$c"
-    fi
-    if native apt; then
-        printf 'orphans\tUnneeded dependencies\t%s packages nothing needs\n' "$(LC_ALL=C apt-get -s autoremove 2>/dev/null | grep -c '^Remv ')"
-        printf 'pkgcache\tDownloaded packages\t%s in /var/cache/apt/archives\n' "$(size /var/cache/apt/archives)"
-    fi
-    # (what zypper calls unneeded has packages people picked in it: not offered)
-    native zypper && printf 'pkgcache\tDownloaded packages\t%s in /var/cache/zypp/packages\n' "$(size /var/cache/zypp/packages)"
+    command -v flatpak >/dev/null && { say flatunused "$run" look; say flatdata "$data" look; }
+
+    case "$here" in *portage*)
+        say world "$world" list '{} packages you installed' "$(grep -c . /var/lib/portage/world 2>/dev/null)"
+        if [ -d /var/cache/distfiles ]; then
+            if command -v eclean-dist >/dev/null; then
+                # (the downloads of packages you still have installed stay: not counted)
+                n=$(LC_ALL=C NOCOLOR=true eclean-dist --deep --pretend 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | sed -n 's/^ *\[* *\([0-9.,]* *[KMGTB]*\) *\]* *Total space from.*/\1/p' | tail -n 1 | tr -d " ")
+            else n=$(held /var/cache/distfiles '*'); fi
+            found distfiles "$src" '{} in {}' "$n" /var/cache/distfiles
+        fi
+        # (emerge works it out, a few seconds; nothing is removed)
+        n=$(LC_ALL=C NOCOLOR=true nice emerge --pretend --depclean 2>/dev/null </dev/null | sed -n 's/^Number to remove: *\([0-9]*\).*/\1/p')
+        # (emerge couldn't say: Clean… shows why)
+        if [ -n "$n" ]; then found depclean "$deps" '{} packages nothing needs' "$n"; else say depclean "$deps" some 'emerge --depclean lists them and asks'; fi ;;
+    esac
+    case "$here" in
+        *pacman*)
+            found orphans "$deps" '{} packages nothing needs' "$(pacman -Qdtq 2>/dev/null | grep -c .)"
+            c=/var/cache/pacman/pkg
+            # (paccache keeps the last two of each: only what it would take)
+            if command -v paccache >/dev/null; then n=$(LC_ALL=C paccache -dk2 --nocolor 2>/dev/null | sed -n 's/.*disk space saved: *\([0-9.]*\) *\([KMGT]*\).*/\1\2/p'); else n=$(held "$c" '*.pkg.tar*'); fi
+            found pkgcache "$pkgs" '{} in {}' "$n" "$c"
+            y=$HOME/.cache/yay; q=$HOME/.cache/paru
+            if [ -d "$y" ] && [ -d "$q" ]; then found aurcache "$aur" '{} in {}' "$(du -shc "$y" "$q" 2>/dev/null | tail -n 1 | cut -f1)" '~/.cache/yay, ~/.cache/paru'
+            elif [ -d "$y" ]; then found aurcache "$aur" '{} in {}' "$(size "$y")" '~/.cache/yay'
+            elif [ -d "$q" ]; then found aurcache "$aur" '{} in {}' "$(size "$q")" '~/.cache/paru'; fi ;;
+        dnf)
+            c=/var/cache/libdnf5; [ -d "$c" ] || c=/var/cache/dnf
+            # (its lists of packages stay there: the packages alone)
+            found pkgcache "$pkgs" '{} in {}' "$(held "$c" '*.rpm')" "$c"
+            found orphans "$deps" '{} packages nothing needs' "$(dnf -q repoquery --unneeded 2>/dev/null | grep -c .)" ;;
+        apt)
+            found pkgcache "$pkgs" '{} in {}' "$(held /var/cache/apt/archives '*.deb')" /var/cache/apt/archives
+            found orphans "$deps" '{} packages nothing needs' "$(LC_ALL=C apt-get -s autoremove 2>/dev/null | grep -c '^Remv ')" ;;
+        # (what zypper calls unneeded has packages people picked in it: not offered)
+        zypper) found pkgcache "$pkgs" '{} in {}' "$(held /var/cache/zypp/packages '*.rpm')" /var/cache/zypp/packages ;;
+    esac
     if command -v flatpak >/dev/null; then
-        printf 'flatunused\tUnused Flatpak runtimes\t%s runtimes installed\n' "$(flatpak list --runtime --columns=application 2>/dev/null | grep -c .)"
-        n=0; s=0
-        if [ -d "$HOME/.var/app" ]; then
-            apps=$(flatpak list --app --columns=application 2>/dev/null)
+        # (flatpak says what it would remove and asks; with nobody to ask it takes that for a no)
+        n=$(LC_ALL=C flatpak uninstall --unused 2>/dev/null </dev/null | grep -cE '^ *[0-9]+\.[[:space:]]')
+        found flatunused "$run" '{} runtimes no app uses' "$n"
+        n=0
+        if [ -d "$HOME/.var/app" ] && apps=$(flatpak list --app --columns=application 2>/dev/null); then
             for d in "$HOME"/.var/app/*/; do
                 [ -d "$d" ] || continue
                 id=$(basename "$d")
                 printf '%s\n' "$apps" | grep -qx "$id" || n=$((n + 1))
             done
         fi
-        printf 'flatdata\tLeftover Flatpak data\t%s folders of apps that are gone\n' "$n"
+        found flatdata "$data" '{} folders of apps that are gone' "$n"
     fi
+    return 0
 }
 
 ask() { printf '\n%s [y/N] ' "$1"; read -r a; [ "$a" = y ] || [ "$a" = Y ]; }

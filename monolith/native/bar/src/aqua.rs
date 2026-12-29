@@ -460,6 +460,12 @@ fn fish(out: &mut PixmapMut, cx: f32, cy: f32, len: f32, dir: f32, tilt: f32, wa
     out.draw_pixmap(0, 0, own.as_ref(), &paint, Transform::from_translate(cx - half, cy - half), None);
 }
 
+/// one fish on its own, standing still (a widget's scene: waero.rs), `kind` whichever of them
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn one_fish(out: &mut PixmapMut, cx: f32, cy: f32, len: f32, dir: f32, kind: usize, fade: f32, alpha: f32, water: [f32; 3]) { fish(out, cx, cy, len, dir, 0.06, 0.5, &KINDS[kind % KINDS.len()], fade, alpha, water); }
+/// the water light at a point (px), 0..1, at the moment `t`: nothing of it fades with the depth
+pub(crate) fn net(x: f32, y: f32, s: f32, t: f32) -> f32 { CAUSTIC.with(|c| light(c.get_or_init(caustic_tile), x, y, 1.0, s, t)) }
+
 /// the fish: a few, far ones first, each crossing the menu at its own pace and depth, bobbing a
 /// little; out at one side, back in at the other
 #[allow(clippy::too_many_arguments)]

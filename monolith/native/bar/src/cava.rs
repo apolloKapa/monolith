@@ -72,6 +72,41 @@ pub fn start(tx: Sender<Vec<f32>>) -> Option<Cava> {
     Some(Cava { child, conf: text, since: std::time::Instant::now() })
 }
 
+/// the song paused: the bars sink from where they stood to nothing, slowly at first and at the end,
+/// in as long as a record takes to stop. They dropped at once (cava lets go in a few hundredths of a
+/// second, and where only a playing song shows they weren't drawn any more)
+#[derive(Default)]
+pub struct Sink { from: Vec<f32>, at: Option<f64>, playing: bool }
+/// one is on its way now: what shows the sound only while a song plays shows it till they're down
+static SINKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn sinking() -> bool { SINKING.load(std::sync::atomic::Ordering::Relaxed) }
+
+impl Sink {
+    /// whether the song plays (`now`: draw::clock), the levels as they're shown: paused just now, they
+    /// begin to sink; played again, the sound has them back. True: it begins
+    pub fn hear(&mut self, playing: bool, shown: &[f32], now: f64, moves: bool) -> bool {
+        let stopped = self.playing && !playing;
+        self.playing = playing;
+        if playing || !moves { self.at = None; }
+        let begins = stopped && moves && shown.iter().any(|x| *x > 0.01);
+        if begins { self.from = shown.to_vec(); self.at = Some(now); }
+        if self.at.is_some_and(|t| now - t >= crate::songline::DOWN as f64) { self.at = None; }
+        SINKING.store(self.at.is_some(), std::sync::atomic::Ordering::Relaxed);
+        begins
+    }
+    pub fn on(&self) -> bool { self.at.is_some() }
+    /// what the bars go to: the sound's own (`heard`: another program's may go on), never under where
+    /// they've sunk to
+    pub fn over(&self, heard: &[f32], now: f64) -> Vec<f32> {
+        let Some(at) = self.at else { return heard.to_vec() };
+        let t = ((now - at) as f32 / crate::songline::DOWN).clamp(0.0, 1.0);
+        let left = 1.0 - t * t * (3.0 - 2.0 * t);
+        // (none heard any more, or another number of them (Detail changed): those they sink from)
+        if heard.len() != self.from.len() { return self.from.iter().map(|f| f * left).collect(); }
+        heard.iter().zip(&self.from).map(|(h, f)| h.max(f * left)).collect()
+    }
+}
+
 /// `count` levels resampled from cava's (none, or all quiet: zeros)
 pub fn resample(src: &[f32], count: usize) -> Vec<f32> {
     if src.is_empty() || src.iter().all(|x| *x < 0.01) { return vec![0.0; count]; }
@@ -80,4 +115,38 @@ pub fn resample(src: &[f32], count: usize) -> Vec<f32> {
         let (a, b) = (p.floor() as usize, (p.floor() as usize + 1).min(src.len() - 1));
         src[a] + (src[b] - src[a]) * (p - a as f32)
     }).collect()
+}
+
+#[cfg(test)]
+mod sink_tests {
+    use super::*;
+    #[test]
+    fn paused_the_bars_sink_slowly() {
+        let mut s = Sink::default();
+        let up = [0.8, 0.4, 0.0];
+        assert!(!s.hear(true, &up, 10.0, true));
+        assert_eq!(s.over(&up, 10.0), up);
+        assert!(s.hear(false, &up, 11.0, true) && s.on());
+        // (cava lets go at once: they come down smoothly all the same, never up, never in a jump)
+        let (mut last, mut n) = (0.8, 0);
+        for k in 0..=120 {
+            let now = 11.0 + k as f64 / 60.0;
+            assert!(!s.hear(false, &[last, 0.0, 0.0], now, true), "it begins once");
+            let v = s.over(&[0.0; 3], now)[0];
+            assert!(v <= last && last - v < 0.02, "{last} -> {v} at {k}");
+            if v > 0.02 { n += 1; }
+            last = v;
+        }
+        assert!(n > 70 && last == 0.0 && !s.on(), "{n} pictures, then done");
+        // (another sound goes on over it; played again, it's the sound's at once)
+        s.hear(true, &up, 20.0, true); s.hear(false, &up, 21.0, true);
+        assert_eq!(s.over(&[0.0, 0.9, 0.0], 21.9)[1], 0.9);
+        assert_eq!(s.over(&[], 21.0).len(), 3);
+        s.hear(true, &up, 22.0, true);
+        assert_eq!(s.over(&[0.1; 3], 22.0), [0.1; 3]);
+        // (no animations: down at once; nothing up, nothing to sink)
+        assert!(!s.hear(false, &up, 23.0, false) && !s.on());
+        s.hear(true, &[0.0; 3], 24.0, true);
+        assert!(!s.hear(false, &[0.0; 3], 25.0, true));
+    }
 }

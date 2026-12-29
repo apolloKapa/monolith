@@ -68,10 +68,21 @@ impl App {
         p.viewport = self.viewporter.get().ok().map(|v| v.get_viewport(surface, &self.qh, ()));
         (p.zoom, p.timing, p.join, p.jd, p.framed) = (1.0, (0.0, 0.0), None, None, false);
         // (the layers a menu needs: made, never shown. Shown, the cover took the clicks past the window)
-        let bare = |a: &App| a.layer_shell.create_layer_surface(&a.qh, a.compositor.create_surface(&a.qh), Layer::Overlay, Some("monolith-native-cover"), Some(output));
+        // (a size all the same: Hyprland throws out a program that shows one without)
+        let bare = |a: &App| {
+            let l = a.layer_shell.create_layer_surface(&a.qh, a.compositor.create_surface(&a.qh), Layer::Overlay, Some("monolith-native-cover"), Some(output));
+            l.set_size(1, 1);
+            l
+        };
         p.cover = bare(self);
         p.layer = shadow::Placed::window(bare(self), win);
         Some((p, screen))
+    }
+
+    /// one of the layers made and never shown: Hyprland gives those a size too. Answered with a
+    /// picture, it ended the whole shell (#121)
+    pub(super) fn settings_app_unused(&self, layer: &LayerSurface) -> bool {
+        self.settings_win.as_ref().is_some_and(|w| w.p.layer.win().is_some() && (&w.p.cover == layer || &w.p.layer == layer))
     }
 
     /// the desktop gave it a size (none: its own)

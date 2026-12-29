@@ -622,7 +622,7 @@ where
                 return Vec::new();
             }
             let far = crate::titlebar::look().as_ref().map_or(24.0, |l| l.behind);
-            let flat = |r: &Rectangle<i32, Logical>| Pane { x: r.loc.x as f32, y: r.loc.y as f32, w: r.size.w as f32, h: r.size.h as f32, r: 0.0, k: 1.0, rows: None, lens: false, corner: (0.0, 0.0), ears: None };
+            let flat = |r: &Rectangle<i32, Logical>| Pane { x: r.loc.x as f32, y: r.loc.y as f32, w: r.size.w as f32, h: r.size.h as f32, r: 0.0, k: 1.0, rows: None, lens: false, corner: (0.0, 0.0), ears: None, all: false };
             (parts.iter().map(flat).collect(), Look { frost: far / 2.0, vivid: 1.0, tint: [0.0; 3], mix: 0.0, dark: true, limit: 0.0 })
         }
     };

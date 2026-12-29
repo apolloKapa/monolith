@@ -692,7 +692,7 @@ pub fn record(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
         let room = (reach * 0.92 * opt_num(o, "heightScale", 1.0) as f32).min(reach);
         let rest = (opt_num(o, "restHeight", 3.0) as f32 * s).min(reach);
         let mirror = opt_on(o, "ringMirror", true);
-        let live = !bands.is_empty() && (n.media.playing || opt_on(o, "ringAlways", false));
+        let live = !bands.is_empty() && (n.media.playing || opt_on(o, "ringAlways", false) || crate::cava::sinking());
         let start = match opt_str(o, "ringStart", "top") { "right" => 90.0, "bottom" => 180.0, "left" => 270.0, _ => 0.0 } + if opt_on(o, "ringTurns", false) { turn } else { 0.0 };
         let dim = opt_on(o, "dynamicOpacity", true);
         // (its colours: its own, the loud parts blending into the second; unset, from the text's to the accent)

@@ -79,7 +79,8 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
         }
     };
     // what moves: the reels, the gauge, the times
-    let turn = if has { turned(m.pos) } else { 0.0 };
+    // (the line on its way back to the start is the gauge's alone: the reels would only flicker)
+    let turn = if has { turned(m.pos - crate::songline::ahead(crate::songline::Of::Shell) as f64 * m.len) } else { 0.0 };
     for (cx, cy) in l.reels {
         circle(pm, cx, cy, l.reel, alpha(text, 0.1));
         for k in 0..6 {

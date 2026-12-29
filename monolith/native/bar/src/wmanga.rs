@@ -122,6 +122,7 @@ const MOST: usize = 12 << 20;
 /// what stands still on a widget: drawn the first time, kept from the second soon after (the song's
 /// line moves 60 times a second; a calendar is drawn once a day, and keeps nothing)
 fn still(pm: &mut PixmapMut, key: &str, draw: impl FnOnce(&mut PixmapMut, &mut Pen)) {
+    fresh();
     let key = format!("{key}|{}x{}{}", pm.width(), pm.height(), if night() { "n" } else { "" });
     KEPT.with(|k| {
         let mut k = k.borrow_mut();
@@ -136,12 +137,13 @@ fn still(pm: &mut PixmapMut, key: &str, draw: impl FnOnce(&mut PixmapMut, &mut P
             if at.is_some() { x.1 = Some(pic); }
         } else if let Some(pic) = &x.1 { crate::draw::blit_over(pm, &pic, 0, 0, None); }
         k.push(x);
-        while k.len() > 1 && bytes(&k) > MOST { k.remove(0); }
+        trim(&mut k);
     });
 }
 /// the same for another look's widgets (Cyberpunk's): kept with these, under one limit. `blank`:
 /// nothing on `pm` yet, the picture's put there as it is, not blended over it
 pub(crate) fn kept(pm: &mut PixmapMut, key: &str, blank: bool, draw: impl FnOnce(&mut PixmapMut)) {
+    fresh();
     let name = format!("{key}|{}x{}", pm.width(), pm.height());
     let had = KEPT.with(|k| {
         let mut k = k.borrow_mut();
@@ -155,6 +157,7 @@ pub(crate) fn kept(pm: &mut PixmapMut, key: &str, blank: bool, draw: impl FnOnce
 }
 /// the same for one box of a widget (whole pixels: its corner and size), drawn at (0, 0) of its own
 pub(crate) fn kept_box(pm: &mut PixmapMut, key: &str, (x, y, w, h): (i32, i32, u32, u32), draw: impl FnOnce(&mut PixmapMut)) {
+    fresh();
     let name = format!("{key}|{w}x{h}");
     let put = |pm: &mut PixmapMut, pic: &Pixmap| crate::draw::blit_over(pm, &pic, x, y, None);
     let mut known = false;
@@ -175,9 +178,23 @@ pub(crate) fn kept_box(pm: &mut PixmapMut, key: &str, (x, y, w, h): (i32, i32, u
         let mut k = k.borrow_mut();
         // (from the second time on, as the rest)
         if known { if let Some(x) = k.iter_mut().find(|x| x.0 == name) { x.1 = Some(pic); } } else { k.push((name, None, std::time::Instant::now(), Buttons::new())); }
-        while k.len() > 1 && bytes(&k) > MOST { k.remove(0); }
+        trim(&mut k);
     });
 }
+/// room made: past MOST what's not been drawn with for a moment goes, oldest first; past four times
+/// that whatever it is. What's in use stayed out of it only by luck: two big widgets with a song
+/// playing were over it together, and each was drawn whole again for every picture of the other
+fn trim(k: &mut Vec<Kept>) {
+    while k.len() > 1 && bytes(k) > MOST {
+        let Some(i) = (0..k.len()).min_by_key(|i| k[*i].2).filter(|i| k[*i].2.elapsed().as_millis() > 1300 || bytes(k) > 4 * MOST) else { return };
+        k.remove(i);
+    }
+}
+static STALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// the words are in another font or language: all of them let go before the next is asked for (not
+/// at once: it's a widget being drawn that finds out)
+pub fn forget() { STALE.store(true, std::sync::atomic::Ordering::Relaxed); }
+fn fresh() { if STALE.swap(false, std::sync::atomic::Ordering::Relaxed) { KEPT.with(|k| k.borrow_mut().clear()); } }
 fn bytes(k: &[Kept]) -> usize { k.iter().filter_map(|x| x.1.as_ref()).map(|p| p.data().len()).sum() }
 /// nothing of it drawn for a while: the kept pictures let go (the shell's quiet moments)
 pub fn idle() {
@@ -923,7 +940,7 @@ mod test {
     /// one drawn with made-up things to show (but for the disk, the battery and the notes: this computer's)
     fn show(p: &mut crate::draw::Painter, kind: &str, w: u32, h: u32, s: u32, o: &serde_json::Value, hold: Option<(u8, f32, f32)>, st: u8) -> (Pixmap, Buttons) {
         let media = crate::widgets::Media { title: "A Song With a Name".into(), artist: "Some Artist".into(), playing: true, pos: 1285.0, len: 2219.0, ..Default::default() };
-        let weather = crate::desk::Weather { temp: 7.0, code: 2, day: true, feels: 5.0, city: "Somewhere".into(), hours: vec![], rain: vec![], days: vec![] };
+        let weather = crate::desk::Weather { temp: 7.0, code: 2, day: true, feels: 5.0, city: "Somewhere".into(), hours: vec![], rain: vec![], days: vec![], ..Default::default() };
         let feed: Vec<crate::notify::Note> = [("Discord", "New message in #general"), ("Steam", "A download has finished"), ("", "A very long notification that can't possibly fit on one line of this widget")].iter().enumerate()
             .map(|(i, x)| crate::notify::Note { id: i as u32, app: x.0.into(), summary: x.1.into(), body: String::new(), actions: vec![], critical: false, quiet: false, icon: String::new(), expires: None, at: std::time::SystemTime::now(), paused: None, born: std::time::Instant::now() }).collect();
         let levels: Vec<f32> = (0..36).map(|i| ((i as f32 * 0.7).sin() * 0.4 + 0.5) * (1.0 - i as f32 / 60.0)).collect();

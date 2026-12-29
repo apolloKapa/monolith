@@ -336,8 +336,8 @@ pub struct About {
     pub state: String,
     /// the changes since yours: each one's title and the rest of its description ("" when none)
     pub newer: bool, pub new_version: String, pub log: Vec<(String, String)>, pub checked: String,
-    /// what could be cleaned up: (id, title, what it'd free)
-    pub checks: Vec<(String, String, String)>,
+    /// what could be cleaned up; it's being looked at now; asked to look once more after
+    pub checks: Vec<Check>, pub looking: bool, look_again: bool,
     /// Experimental features asked for: the warning's up
     pub asking: bool,
 }
@@ -345,6 +345,9 @@ pub static ABOUT: std::sync::Mutex<Option<About>> = std::sync::Mutex::new(None);
 fn about<R>(f: impl FnOnce(&mut About) -> R) -> R { let mut g = ABOUT.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(About::default)) }
 pub fn version() -> String { crate::helper::shell_dir().and_then(|d| std::fs::read_to_string(d.join("../version.txt")).ok()).unwrap_or_default().trim().to_string() }
 
+/// Chisel's Update was pressed: its card says what was found
+static CHISEL_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn chisel_check() { CHISEL_ASKED.store(true, std::sync::atomic::Ordering::Relaxed); about_check(); }
 /// looks for a new version now (the card's button, and once when the page opens)
 pub fn about_check() {
     // (nothing's asked with Internet lookups off, and the card says so (#70))
@@ -603,19 +606,87 @@ const LOG_FEW: usize = 5;
 
 /// what could be cleaned up, asked again (scripts/cleanup.sh status)
 pub fn about_clean() {
-    std::thread::spawn(|| {
-        let Some(dir) = crate::helper::shell_dir() else { return };
-        let out = std::process::Command::new("sh").arg(dir.join("scripts/cleanup.sh")).arg("status").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-        let checks = out.lines().filter(|l| !l.is_empty()).map(|l| { let mut p = l.split('\t'); (p.next().unwrap_or("").to_string(), p.next().unwrap_or("").to_string(), p.next().unwrap_or("").to_string()) }).collect();
-        about(|a| a.checks = checks);
+    // (asked while a look is on: once more after it, what it saw may be old by then)
+    if about(|a| { let was = std::mem::replace(&mut a.looking, true); if was { a.look_again = true; } was }) { return; }
+    redraw();
+    std::thread::spawn(|| loop {
+        about(|a| { a.look_again = false; for c in &mut a.checks { c.state = "look".into(); } });
         redraw();
+        look_once();
+        if !about(|a| a.look_again) { break; }
     });
+}
+fn look_once() {
+    use std::io::BufRead;
+    let child = crate::helper::shell_dir().and_then(|dir| std::process::Command::new("sh").arg(dir.join("scripts/cleanup.sh")).arg("status")
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok());
+    let mut seen: Vec<String> = Vec::new();
+    if let Some(mut child) = child {
+        for l in child.stdout.take().into_iter().flat_map(|o| std::io::BufReader::new(o).lines()).map_while(Result::ok) {
+            let Some(c) = Check::of(&l) else { continue };
+            if !seen.contains(&c.id) { seen.push(c.id.clone()); }
+            about(|a| match a.checks.iter_mut().find(|x| x.id == c.id) {
+                // (looked at anew: what it said stays there till its answer)
+                Some(x) if c.state == "look" => { x.title = c.title; x.state = c.state; }
+                Some(x) => *x = c,
+                None => a.checks.push(c),
+            });
+            redraw();
+        }
+        let _ = child.wait();
+    }
+    // (one that isn't there any more is gone; one left without an answer isn't being looked at)
+    about(|a| { a.checks.retain(|c| seen.contains(&c.id)); for c in &mut a.checks { if c.state == "look" { c.state = "some".into(); } } a.looking = a.look_again; });
+    redraw();
+}
+/// the page with the list is there: looked at the first time, and when something was cleaned since
+fn clean_seen() {
+    static LOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::Relaxed;
+    if !LOOKED.swap(true, Relaxed) || CLEANED.swap(false, Relaxed) { about_clean(); }
+}
+/// a cleaning started (it runs in a terminal): looked at again when the page is opened next, and
+/// when it's over
+static CLEANED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn about_cleaning(mut child: std::process::Child) {
+    CLEANED.store(true, std::sync::atomic::Ordering::Relaxed);
+    std::thread::spawn(move || { let _ = child.wait(); about_clean(); });
+}
+/// one thing that could be cleaned up, as scripts/cleanup.sh says it
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Check { pub id: String, pub title: String,
+    /// look (being looked at), some (there's something to clean), none, list (only a list to see)
+    pub state: String,
+    /// what it found, its {} still in it, and what goes there
+    pub what: String, pub args: Vec<String> }
+impl Check {
+    fn of(l: &str) -> Option<Check> {
+        let mut p = l.split('\t').map(str::to_string);
+        let c = Check { id: p.next().filter(|x| !x.is_empty())?, title: p.next()?, state: p.next()?, what: p.next().unwrap_or_default(), args: p.collect() };
+        Some(c)
+    }
+    /// its line under the title
+    pub fn says(&self) -> String {
+        match self.state.as_str() {
+            "look" => crate::i18n::tr("Looking…").to_string(),
+            "none" => crate::i18n::tr("Nothing to clean").to_string(),
+            _ => { let a: Vec<&dyn std::fmt::Display> = self.args.iter().map(|x| x as &dyn std::fmt::Display).collect(); crate::i18n::trf(&self.what, &a) }
+        }
+    }
+}
+#[cfg(test)]
+#[test]
+fn what_could_be_cleaned_up_is_read() {
+    let c = Check::of("distfiles\tSource downloads\tsome\t{} in {}\t3.5G\t/var/cache/distfiles").unwrap();
+    assert_eq!((c.id.as_str(), c.says()), ("distfiles", "3.5G in /var/cache/distfiles".to_string()));
+    let c = Check::of("depclean\tUnneeded dependencies\tnone").unwrap();
+    assert_eq!(c.says(), "Nothing to clean");
+    assert_eq!(Check::of("").or(Check::of("x\ty")), None);
 }
 /// the page's facts, gathered the first time it's shown
 pub fn about_open() {
     if about(|a| std::mem::replace(&mut a.asked, true)) { return; }
     about_facts();
-    about_clean();
     about_check();
 }
 /// the computer's own facts alone, read once (the "About this computer" window asks nothing online)
@@ -933,6 +1004,26 @@ pub fn press(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, mid: f32, labe
         crate::prefs::button(p, pm, x, mid, w, label, icon, fill, ink, k, dn, s);
     }
     hits.push((x, mid - 20.0, w, 40.0, hit));
+    w
+}
+
+/// the button at the right end of a group's name (Clean up: Check again), smaller than a row's own;
+/// `right` where it ends. How wide it is
+#[allow(clippy::too_many_arguments)]
+pub fn head_button(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, right: f32, mid: f32, a: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, s: f32) -> f32 {
+    if kind != "small:Clean up" { return 0.0; }
+    let (label, hit) = ("Check again", Hit::Set("about:do", "clean-check"));
+    let w = p.width_k(label, 12.0 * s, 0) / s + 22.0 + 24.0;
+    let x = right - w;
+    if let Some(pm) = pm {
+        let (_, _, highest, text, _, _) = tones(p);
+        let plain = if crate::prefrail::drawn() { crate::prefrail::button_fill(p) } else { highest };
+        let over = 0.08 * (st.hover.as_ref() == Some(&hit)) as u8 as f32 + 0.06 * (st.pressed.as_ref() == Some(&hit)) as u8 as f32;
+        Painter::pill(pm, x * s, (mid - 14.0) * s, w * s, 28.0 * s, 9.0 * s, fade(crate::draw::lerp(plain, text, over), a));
+        crate::cc::glyph_f(p, pm, "refresh", x + 11.0 + 8.0, mid, 15.0, fade(text, a), s, false);
+        p.text_k(pm, label, (x + 11.0 + 22.0) * s, mid * s, 12.0 * s, fade(text, a), 0);
+    }
+    hits.push((x, mid - 16.0, w, 32.0, hit));
     w
 }
 
@@ -3400,6 +3491,14 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         return Some(6.0);
     }
     // a few words in small type over a group (a muted Label, 6 in and 8 down)
+    if kind == "small:Clean up" {
+        if let Some(pm) = pm {
+            let c = crate::prefrail::dim(&p.colors);
+            p.text_k(pm, &kind[6..], (x + crate::prefrail::in_()) * s, (y + 16.0) * s, 11.0 * s, c, 0);
+            head_button(p, Some(pm), kind, x + _w, y + 16.0, 1.0, _st, _hits, s);
+        }
+        return Some(32.0);
+    }
     if let Some(t) = kind.strip_prefix("small:") {
         if let Some(pm) = pm { let c = crate::prefrail::dim(&p.colors); p.text_k(pm, t, (x + crate::prefrail::in_()) * s, (y + 11.0) * s, 11.0 * s, c, 0); }
         return Some(19.0);
@@ -4195,13 +4294,23 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             }
             return Some(total);
         }
-        // Extras → Chisel: the autoclicker, part of the shell itself: nothing to install, only to open
+        // Extras → Chisel: the autoclicker, part of the shell itself: Remove hides it everywhere,
+        // Update is Monolith's own (looked for first, so it's never fetched for nothing)
         "extras:chisel" => {
+            let gone = crate::clickwin::removed(&crate::settings::raw());
+            let a = about_now();
+            let asked = CHISEL_ASKED.load(std::sync::atomic::Ordering::Relaxed);
+            let checking = asked && a.state == "checking";
+            let state = if gone { crate::i18n::tr("Not installed").to_string() }
+                else if checking { crate::i18n::tr("Looking for updates…").to_string() }
+                else if a.newer { crate::i18n::trf("A new version is here{}", &[&(if a.new_version.is_empty() || ["new", "git"].contains(&a.new_version.as_str()) { String::new() } else { format!(": {}", a.new_version) })]) }
+                else if !asked { crate::i18n::tr("Part of Monolith").to_string() }
+                else { crate::i18n::tr(if crate::net::off() { "Not looking for updates" } else if a.state == "offline" { "Couldn't reach GitHub" } else if a.state == "failed" { "Couldn't check for updates" } else { "Monolith is up to date" }).to_string() };
             let pad = 22.0;
             let (container, _, _, text, sub, accent) = tones(p);
             let room = w - 2.0 * pad - 96.0;
             let lines = wrap(p, &crate::i18n::tr("Monolith's autoclicker. Set the time between two clicks, which button it presses and how often, and where: at the pointer, or at a place you pick on the screen. Its hotkey starts and stops it with the window shut too."), 12.5 * s, room * s);
-            let notes = wrap(p, &crate::i18n::tr("It comes with Monolith, so there's nothing to install or update. The launcher finds it too, and monolith chisel opens it from a terminal or a shortcut."), 11.5 * s, (w - 2.0 * pad) * s);
+            let notes = wrap(p, &crate::i18n::tr(if gone { "It's a part of Monolith, so it's back at once, with its settings and its shortcut." } else { "Update looks for a new version, which comes with Monolith's. Remove takes it out of the launcher, the menus and your shortcuts; its settings stay." }), 11.5 * s, (w - 2.0 * pad) * s);
             let top_h = (26.0 + 20.0 + lines.len() as f32 * 18.0 + 10.0 + 20.0).max(96.0);
             let total = pad + top_h + 16.0 + 40.0 + 12.0 + notes.len() as f32 * 16.0 + pad;
             let mut pm = pm;
@@ -4211,11 +4320,18 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 if let Some(pic) = logo_pic("chisel", (80.0 * s).round() as u32) { crate::draw::blit_over(pm, &pic.as_ref(), ((x + pad) * s).round() as i32, ((y + pad) * s).round() as i32, None); }
                 let tx = x + pad + 96.0;
                 p.text_k(pm, "Chisel", tx * s, (y + pad + 12.0) * s, 20.0 * s, text, 5);
-                p.text_k(pm, "Part of Monolith", tx * s, (y + pad + 34.0) * s, 12.0 * s, accent, 0);
+                p.text_k(pm, &state, tx * s, (y + pad + 34.0) * s, 12.0 * s, if gone { sub } else { accent }, 0);
                 for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, tx * s, (y + pad + 58.0 + i as f32 * 18.0) * s, 12.5 * s, text, 0); }
                 for (i, l) in notes.iter().enumerate() { p.text_k(pm, l, (x + pad) * s, (y + pad + top_h + 16.0 + 40.0 + 12.0 + 8.0 + i as f32 * 16.0) * s, 11.5 * s, sub, 0); }
             }
-            press(p, pm.as_deref_mut(), x + pad, y + pad + top_h + 16.0 + 20.0, "Open Chisel", "mouse", true, Hit::Set("extras:do", "chisel-open"), st, hits, s);
+            let (mut bx, mid) = (x + pad, y + pad + top_h + 16.0 + 20.0);
+            if gone { press(p, pm.as_deref_mut(), bx, mid, "Install Chisel", "download", true, Hit::Set("extras:do", "chisel-install"), st, hits, s); }
+            else {
+                bx += press(p, pm.as_deref_mut(), bx, mid, "Open Chisel", "mouse", true, Hit::Set("extras:do", "chisel-open"), st, hits, s) + 8.0;
+                let (label, act) = if a.newer && !checking { ("Update now", "chisel-update") } else { (if checking { "Checking…" } else { "Update" }, "chisel-check") };
+                bx += press(p, pm.as_deref_mut(), bx, mid, label, "download", false, Hit::Set("extras:do", act), st, hits, s) + 8.0;
+                press(p, pm.as_deref_mut(), bx, mid, "Remove", "delete", false, Hit::Set("extras:do", "chisel-remove"), st, hits, s);
+            }
             return Some(total);
         }
         // Extras → Packs: Microsoft's fonts (#99): which there are, and the buttons that put them in
@@ -4408,6 +4524,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         }
         // the version: up to date or a new one, with what's new and the buttons
         "about:update" => {
+            if pm.is_some() { clean_seen(); }
             let a = about_now();
             let (_, high, highest, text, _, accent) = tones(p);
             let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
@@ -4658,11 +4775,6 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let bw = press(p, pm.as_deref_mut(), x + 16.0, mid, "Turn on anyway", "science", true, Hit::Set("about:do", "exp-on"), st, hits, s);
             press(p, pm.as_deref_mut(), x + 16.0 + bw + 8.0, mid, "Cancel", "", false, Hit::Set("about:do", "exp-cancel"), st, hits, s);
             return Some(total);
-        }
-        // what could be cleaned up, looked at again
-        "about:recheck" => {
-            press(p, pm, x, y + 20.0, "Check again", "refresh", false, Hit::Set("about:do", "clean-check"), st, hits, s);
-            return Some(40.0);
         }
         _ => {}
     }
@@ -4962,6 +5074,21 @@ mod style_card_tests {
             assert_eq!(picks.len(), list.len());
             assert!(cards.iter().all(|c| !c.name.is_empty() && !c.desc.is_empty() && c.pieces.iter().all(|p| !p.name.is_empty() && p.colours["base"].is_string())));
         }
+    }
+    // (the three Aeros on one card, each in its own colours)
+    #[test]
+    fn the_aeros_share_a_card() {
+        let list = crate::makepal::styles(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shell"));
+        let cards = super::style_groups(&list, "darkaero", "hud");
+        let card = cards.iter().find(|c| c.id == "aero").unwrap();
+        assert_eq!(card.pieces.iter().map(|q| (q.pick.as_str(), q.on)).collect::<Vec<_>>(), [("aero", false), ("aqua", false), ("darkaero", true)]);
+        let mut p = crate::draw::Painter::new();
+        let mut pm = tiny_skia::Pixmap::new(720, 260).unwrap();
+        for (i, q) in card.pieces.iter().enumerate() { super::style_piece(&mut p, &mut pm.as_mut(), q, i, 3, (10.0, 10.0, 340.0, 110.0), 12.0, 2.0, 1.0, 0.0); }
+        // (light, light, black)
+        let at = |x: u32| { let q = pm.pixel(x, 40).unwrap(); q.red() as u32 + q.green() as u32 + q.blue() as u32 };
+        assert!(at(100) > 450 && at(360) > 450 && at(600) < 90, "{} {} {}", at(100), at(360), at(600));
+        if let Ok(d) = std::env::var("AERO_PNG") { let mut pm = pm.clone(); for q in pm.data_mut().chunks_exact_mut(4) { q.swap(0, 2); } pm.save_png(format!("{d}/style-card.png")).unwrap(); }
     }
     // (the slashed pieces fill the card, side by side, none over another)
     #[test]

@@ -363,7 +363,7 @@ impl App {
         } else { None };
         // (the song as it is by now, its lyric line: for the media widgets, as on the desktop)
         let line = self.lyric_now();
-        let media_now = if self.media.playing { widgets::Media { pos: self.media.at(self.media_at.elapsed().as_secs_f64()), ..self.media.clone() } } else { self.media.clone() };
+        let media_now = widgets::Media { pos: self.song_shown(), ..self.media.clone() };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
         let anim = draw::animations_on();
         let trans_in = crate::locktrans::pick(false);
@@ -575,6 +575,10 @@ impl App {
             let scans = anim && spec.kind == "fingerprint" && (fp.st == 1 || fp.t < 0.7);
             // (a song's line: a running wave, 30 times a second here)
             let waves = anim && spec.kind == "media" && !matches!(spec.face.as_str(), "round" | "lyrics" | "simpleLyrics" | "karaoke" | "cover" | "dot" | "cyber") && !media.title.is_empty() && crate::songline::moves(crate::songline::Of::Shell);
+            // (paused: the record runs down, the sound's own rounds over by then)
+            let spins = anim && !crate::draw::still() && spec.kind == "media" && spec.face == "round" && !media.playing && crate::songline::speed(crate::songline::Of::Shell) > 0.0;
+            if spins { faces::SPIN.store((crate::songline::spun(crate::songline::Of::Shell) * 15.0).to_bits(), Ordering::Relaxed); }
+            let waves = waves || spins;
             live |= sweeps || scans || waves;
             // (what it shows, to the second or the minute: nothing new, no drawing)
             let key = match spec.kind.as_str() {
@@ -618,7 +622,7 @@ impl App {
                 if let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) {
                     crate::digitfade::scoped((spec.kind == "clock").then(|| crate::digitfade::lock(&name, j)), || widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx));
                     pix.fill(tiny_skia::Color::TRANSPARENT);
-                    pix.draw_pixmap((lpw as i32 - pw as i32) / 2, (lph as i32 - ph as i32) / 2, face.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_rotate_at(rot, lpw as f32 / 2.0, lph as f32 / 2.0), None);
+                    crate::draw::blit_turned(&mut pix.as_mut(), &face, (lpw as i32 - pw as i32) / 2, (lph as i32 - ph as i32) / 2, rot, lpw as f32 / 2.0, lph as f32 / 2.0);
                 }
                 // (turned: the shape it makes casts it, whatever it is)
                 let (pix, room) = match widgets::with_shadow(&self.painter, &pix, &fit, s) { Some(b) => b, None => (pix, 0) };

@@ -20,8 +20,9 @@
 //   manga               pen-weight ink edges, screentone on the panels (Manga)
 //   ownMode             light or dark as it's meant: picking it puts the shell in that mode, the one before comes back after
 //   schemes             several sets of colours, one picked (theme.cyber.colours): its card comes apart into them
-//   family, short, familyName, familyDesc   styles that share one card (Frutiger and Aqua Aero), and what it says
+//   family, short, familyName, familyDesc   styles that share one card (Frutiger, Aqua and Dark Aero), and what it says
 //   aero                glossy domed panels and controls, sky and water light (Frutiger Aero)
+//   noir                aero in black glass: a dark gloss with silver edges (Dark Aero)
 //   colors              its palette (base, mantle, crust, surface0–2, overlay0–2, text, subtext0–1, accents)
 // A style changes the whole shell, not only its colours (Cyberpunk, Liquid glass and the materials);
 // the light ones were removed in 2.9.66, keeping Material (the default), Fjord, Doodle and Terminal;
@@ -577,8 +578,8 @@ var list = [
    "maroon": "#b02d26"
   },
   "short": "Frutiger",
-  "familyName": "Frutiger / Aqua Aero",
-  "familyDesc": "Glossy glass, in the sky or under the sea"
+  "familyName": "Frutiger / Aqua / Dark Aero",
+  "familyDesc": "Glossy glass: in the sky, under the sea or all in black"
  },
  {
   "name": "Aqua Aero",
@@ -621,6 +622,78 @@ var list = [
    "maroon": "#b22d3a"
   },
   "short": "Aqua",
+  "family": "aero"
+ },
+ {
+  "name": "Dark Aero",
+  "id": "darkaero",
+  "opaque": true,
+  "radiusScale": 0.9,
+  "pill": true,
+  "font": "Google Sans Flex",
+  "aero": true,
+  "noir": true,
+  "fx": "aero",
+  "fxIn": 600,
+  "fxOut": 420,
+  "onAccent": "#0b0d0f",
+  "accentContainer": "#2f353b",
+  "selected": "#23282d",
+  "desc": "Frutiger Aero in black glass: true black in dark mode, charcoal with a band of light in light mode",
+  "colors": {
+   "base": "#000000",
+   "mantle": "#050607",
+   "crust": "#000000",
+   "surface0": "#0d0f11",
+   "surface1": "#16191c",
+   "surface2": "#272c31",
+   "overlay0": "#535b63",
+   "overlay1": "#6f7881",
+   "overlay2": "#8e98a1",
+   "text": "#eef2f5",
+   "subtext0": "#a7b0b8",
+   "subtext1": "#c9d0d6",
+   "blue": "#3fc3ea",
+   "sapphire": "#1fa9cf",
+   "teal": "#35c4c0",
+   "mauve": "#c9d2da",
+   "pink": "#e07ba6",
+   "green": "#4fd13a",
+   "yellow": "#f2c230",
+   "peach": "#f29436",
+   "red": "#ee4b3e",
+   "maroon": "#b52f28"
+  },
+  "light": {
+   "opaque": false,
+   "accentContainer": "#4a525a",
+   "selected": "#3a4148",
+   "colors": {
+    "base": "#0c0e10",
+    "mantle": "#121518",
+    "crust": "#050607",
+    "surface0": "#1a1e22",
+    "surface1": "#252a2f",
+    "surface2": "#363c43",
+    "overlay0": "#535b63",
+    "overlay1": "#6f7881",
+    "overlay2": "#8e98a1",
+    "text": "#eef2f5",
+    "subtext0": "#a7b0b8",
+    "subtext1": "#c9d0d6",
+    "blue": "#3fc3ea",
+    "sapphire": "#1fa9cf",
+    "teal": "#35c4c0",
+    "mauve": "#c9d2da",
+    "pink": "#e07ba6",
+    "green": "#4fd13a",
+    "yellow": "#f2c230",
+    "peach": "#f29436",
+    "red": "#ee4b3e",
+    "maroon": "#b52f28"
+   }
+  },
+  "short": "Dark",
   "family": "aero"
  },
  {

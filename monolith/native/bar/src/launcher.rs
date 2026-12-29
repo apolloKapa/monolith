@@ -330,6 +330,7 @@ pub fn apps() -> Vec<Entry> {
                 if f.file_type().is_ok_and(|t| t.is_dir()) { if depth < 4 { todo.push((path, format!("{pre}{name}-"), depth + 1)); } continue; }
                 let id = format!("{pre}{name}");
                 if !id.ends_with(".desktop") || !seen.insert(id.clone()) { continue; }
+                if id == "monolith-clicker.desktop" && crate::clickwin::removed(&crate::settings::raw()) { continue; }
                 if let Some(mut e) = parse_in(&std::fs::read_to_string(&path).unwrap_or_default(), &locs) { e.id = id.trim_end_matches(".desktop").to_string(); out.push(e); }
             }
         }
@@ -409,10 +410,67 @@ fn clipboard() -> Vec<Entry> {
     };
     let mut out: Vec<Entry> = pins.iter().filter_map(|p| entry(&p.line, Some(p.id), Do::Pinned(p.id))).collect();
     out.extend(crate::clipkeep::rest(text.lines(), &pins).into_iter().take(300).filter_map(|l| entry(l, None, Do::Clip(l.to_string()))));
-    clip_thumbs(&out);
     crate::clipkeep::look(&crate::clipkeep::pictures(&out), false);
     out
 }
+
+/// one of the clipboard's entries as Overview shows it: what it is in a word, its colour if it's one
+#[derive(Clone, Default, Debug)]
+pub struct Clip { pub name: String, pub sub: String, pub kind: &'static str, pub icon: &'static str, pub colour: Option<(u8, u8, u8)>, pub line: String, pub pin: Option<u64> }
+fn clip_of(line: &str, pin: Option<u64>) -> Option<Clip> {
+    let (id, text) = line.split_once('\t')?;
+    let (name, sub, icon, pic) = clip_kind(id, text);
+    let kind = match icon { "image" => "Picture", "palette" => "Colour", "link" => "Link", "mail" => "Email address", "folder" => "File", "terminal" => "Command", _ => "Text" };
+    let colour = pic.strip_prefix("swatch:#").and_then(|h| u32::from_str_radix(h, 16).ok()).map(|n| ((n >> 16) as u8, (n >> 8) as u8, n as u8));
+    Some(Clip { name, sub, kind, icon, colour, line: line.to_string(), pin })
+}
+/// the first `n`: the pinned ones, then the newest
+pub fn clip_top(n: usize) -> Vec<Clip> {
+    let Ok(o) = Command::new("cliphist").arg("list").output() else { return Vec::new() };
+    let text = String::from_utf8_lossy(&o.stdout);
+    let pins = crate::clipkeep::pins();
+    let mut out: Vec<Clip> = pins.iter().filter_map(|p| clip_of(&p.line, Some(p.id))).collect();
+    out.extend(crate::clipkeep::rest(text.lines(), &pins).into_iter().take(n).filter_map(|l| clip_of(l, None)));
+    out.truncate(n);
+    out
+}
+/// the pictures among these, big enough for the control center's tiles; read on a thread, only
+/// these kept
+static SHOTS: std::sync::Mutex<Vec<(String, Option<tiny_skia::Pixmap>)>> = std::sync::Mutex::new(Vec::new());
+const SHOT: u32 = 560;
+pub fn clip_shots(l: &[Clip]) {
+    let key = |c: &Clip| c.line.split('\t').next().unwrap_or("").to_string();
+    let want: Vec<&Clip> = l.iter().filter(|c| c.icon == "image").collect();
+    if let Ok(mut s) = SHOTS.lock() { s.retain(|t| want.iter().any(|c| key(c) == t.0)); }
+    let dir = std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("monolith-clip");
+    for c in want {
+        let id = key(c);
+        if SHOTS.lock().is_ok_and(|s| s.iter().any(|t| t.0 == id)) { continue; }
+        let got = if let Some(p) = c.pin { crate::wall::render(&crate::clipkeep::file(p), SHOT, SHOT) } else {
+            // (its number only: it goes into a file's name)
+            if id.is_empty() || !id.chars().all(|x| x.is_ascii_digit()) { continue; }
+            let _ = std::fs::create_dir_all(&dir);
+            #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)); }
+            let f = dir.join(format!("{id}.shot"));
+            let got = std::fs::File::create(&f).ok().and_then(|out| Command::new("cliphist").arg("decode").arg(&id).stdout(out).stderr(std::process::Stdio::null()).status().ok())
+                .filter(|s| s.success()).and_then(|_| crate::wall::render(&f, SHOT, SHOT));
+            let _ = std::fs::remove_file(&f);
+            got
+        };
+        let pic = got.and_then(|v| tiny_skia::Pixmap::from_vec(v, tiny_skia::IntSize::from_wh(SHOT, SHOT)?));
+        if let Ok(mut s) = SHOTS.lock() { s.push((id, pic)); }
+    }
+}
+/// one of them, if it's been read
+pub fn with_shot<R>(c: &Clip, f: impl FnOnce(Option<&tiny_skia::Pixmap>) -> R) -> R {
+    let id = c.line.split('\t').next().unwrap_or("");
+    match SHOTS.lock() { Ok(s) => f(s.iter().find(|t| t.0 == id).and_then(|t| t.1.as_ref())), Err(_) => f(None) }
+}
+/// the control center gone: they go too
+pub fn drop_shots() { if let Ok(mut s) = SHOTS.lock() { *s = Vec::new(); } }
+
+/// back to the clipboard
+pub fn clip_copy(c: &Clip) { launch(&Entry { cats: String::new(), id: String::new(), name: String::new(), sub: String::new(), keywords: String::new(), icon: String::new(), glyph: None, act: match c.pin { Some(id) => Do::Pinned(id), None => Do::Clip(c.line.clone()) } }); }
 
 /// what a clipboard entry is: its name, its second line, its icon, and a picture or a swatch to
 /// show in the icon's place ("clip:<id>", "swatch:#rrggbb")
@@ -453,52 +511,6 @@ fn clip_kind(id: &str, text: &str) -> (String, String, &'static str, String) {
     let chars = t.chars().count();
     let sub = if words > 1 { crate::i18n::trf("Text · {} words", &[&words]) } else { crate::i18n::trf("Text · {} characters", &[&chars]) };
     (one, sub, "content_paste", String::new())
-}
-
-thread_local! {
-    /// the clipboard's pictures read small, by cliphist id (None: tried, couldn't be read)
-    static CLIP_PICS: std::cell::RefCell<std::collections::HashMap<String, Option<tiny_skia::Pixmap>>> = std::cell::RefCell::new(Default::default());
-}
-/// pictures read on a thread come back here (their id, the picture's pixels)
-static CLIP_READY: std::sync::Mutex<Vec<(String, Option<Vec<u8>>)>> = std::sync::Mutex::new(Vec::new());
-/// the clipboard thumbnail's size in the list (px at 1×; drawn at the screen's scale)
-const CLIP_THUMB: u32 = 68;
-
-/// the newest pictures not read yet: read small on a thread (cliphist decodes each to a file of
-/// its own in the runtime folder, gone once it's read), the list drawn again when they're in
-fn clip_thumbs(list: &[Entry]) {
-    let have: Vec<String> = CLIP_PICS.with(|c| c.borrow().keys().cloned().collect());
-    let want: Vec<String> = list.iter().filter_map(|e| e.icon.strip_prefix("clip:")).filter(|id| !have.iter().any(|h| h == id)).take(24).map(String::from).collect();
-    if want.is_empty() { return; }
-    CLIP_PICS.with(|c| { let mut c = c.borrow_mut(); for id in &want { c.insert(id.clone(), None); } });
-    std::thread::spawn(move || {
-        let dir = std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("monolith-clip");
-        let _ = std::fs::create_dir_all(&dir);
-        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)); }
-        for id in want {
-            // (a pinned one: its own file)
-            if let Some(p) = id.strip_prefix("pin").and_then(|p| p.parse().ok()) {
-                let got = crate::wall::render(&crate::clipkeep::file(p), CLIP_THUMB * 2, CLIP_THUMB * 2);
-                if let Ok(mut r) = CLIP_READY.lock() { r.push((id, got)); }
-                continue;
-            }
-            let f = dir.join(format!("{id}.pic"));
-            let got = std::fs::File::create(&f).ok().and_then(|out| Command::new("cliphist").arg("decode").arg(&id).stdout(out).stderr(std::process::Stdio::null()).status().ok())
-                .filter(|s| s.success()).and_then(|_| crate::wall::render(&f, CLIP_THUMB * 2, CLIP_THUMB * 2));
-            let _ = std::fs::remove_file(&f);
-            if let Ok(mut r) = CLIP_READY.lock() { r.push((id, got)); }
-        }
-        crate::pages::redraw();
-    });
-}
-/// a clipboard picture, if it's been read (pictures read since the last draw taken in first)
-fn clip_pic(id: &str) -> Option<tiny_skia::Pixmap> {
-    let ready: Vec<(String, Option<Vec<u8>>)> = CLIP_READY.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
-    CLIP_PICS.with(|c| {
-        let mut c = c.borrow_mut();
-        for (k, px) in ready { c.insert(k, px.and_then(|v| tiny_skia::Pixmap::from_vec(v, tiny_skia::IntSize::from_wh(CLIP_THUMB * 2, CLIP_THUMB * 2)?))); }
-        c.get(id).cloned().flatten()
-    })
 }
 
 /// the shell's emoji list (core/emoji.js), each with its group in `cats` (emojigrid.rs's lists)
@@ -752,24 +764,11 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         let at = top_i + k;
         items.push(crate::rowsway::Item { key: crate::rowsway::entry("list", e), x: fx, y: ry, w: fw, h: ROW * s });
         if at == v.sel {}
-        else if v.hover.is_some_and(|h| h == at || v.kind == Kind::Clipboard && crate::clipkeep::row(h) == at) { Painter::pill(pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.soft); }
+        else if v.hover.is_some_and(|h| h == at) { Painter::pill(pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.soft); }
         let rm = ry + (ROW - 4.0) * s / 2.0;
         // its glyph (an emoji, an icon on a tile), its app icon, else a tile with its first letter
         let isz = (34.0 * s).round() as u32;
-        // (the clipboard: a picture shown small, a colour as its swatch, in the icon's place)
-        let pic = e.icon.strip_prefix("clip:").and_then(clip_pic);
-        let swatch = e.icon.strip_prefix("swatch:#").and_then(|h| u32::from_str_radix(h, 16).ok());
-        if let Some(pic) = pic {
-            let sz = (34.0 * s).round();
-            if let Some(small) = crate::wall::render_pixmap(&pic, sz as u32, sz as u32) {
-                crate::pages::blit_round(pm, &small, (fx + 10.0 * s).round(), (rm - 17.0 * s).round(), 10.0 * s);
-            }
-        } else if let Some(c) = swatch {
-            // (the screen's pixels are blue-green-red: the code's colour turned round to them)
-            let col = tiny_skia::Color::from_rgba8((c & 0xff) as u8, (c >> 8 & 0xff) as u8, (c >> 16) as u8, 255);
-            Painter::pill(pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, p.colors.soft);
-            Painter::pill(pm, fx + 16.0 * s, rm - 11.0 * s, 22.0 * s, 22.0 * s, 11.0 * s, col);
-        } else if let Some((g, k)) = &e.glyph {
+        if let Some((g, k)) = &e.glyph {
             if *k == 1 { Painter::pill(pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, p.colors.soft); }
             if *k == 2 { p.emoji_at(pm, g, fx + 27.0 * s, rm, 24.0 * s, text); }
             else { p.text_k(pm, g, fx + 16.0 * s, rm, 20.0 * s, text, *k); }
@@ -781,29 +780,8 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
             let lw = p.width(&letter, 15.0 * s);
             p.text(pm, &letter, fx + 27.0 * s - lw / 2.0, rm, 15.0 * s, ink, false);
         }
-        // (the clipboard: a pin and a bin at the end of the row under the pointer or chosen; a
-        // pinned one's pin always)
-        let clip = v.kind == Kind::Clipboard;
-        let pinned = matches!(e.act, Do::Pinned(_));
-        let over = v.hover.filter(|h| crate::clipkeep::row(*h) == at);
-        let near = clip && (over.is_some() || at == v.sel);
-        let room = fw - 70.0 * s - if near { 72.0 * s } else if clip && pinned { 38.0 * s } else { 0.0 };
+        let room = fw - 70.0 * s;
         let (vy0, vy1) = (ry.max(y0), (ry + (ROW - 4.0) * s).min(y0 + room_h));
-        if clip && (near || pinned) {
-            for (k, base, g, on) in [(0usize, crate::clipkeep::BIN, "delete", near), (1, crate::clipkeep::PIN, "push_pin", true)] {
-                if !on { continue; }
-                let bx = fx + fw - if near { (40.0 + 34.0 * k as f32) * s } else { 40.0 * s };
-                let (hot, g) = (over == Some(base + at), crate::glyphs::icon(g));
-                if hot { Painter::pill(pm, bx, rm - 15.0 * s, 30.0 * s, 30.0 * s, 10.0 * s, p.colors.card()); }
-                let ink = if k == 1 && pinned { p.colors.accent } else if hot { if k == 0 { p.colors.m("error", (255, 180, 171), 1.0) } else { text } } else { dim };
-                let gw = p.width_k(&g.to_string(), 17.0 * s, 1);
-                p.text_k(pm, &g.to_string(), bx + 15.0 * s - gw / 2.0, rm, 17.0 * s, ink, 1);
-                // (before the row's own: the first box under the pointer counts)
-                if vy1 > vy0 + 4.0 * s { rows.push((bx / s, vy0 / s, 32.0, (vy1 - vy0) / s, base + at)); }
-            }
-        }
-        // (found by the words on a picture: those say so)
-        let found = if clip && e.icon.starts_with("clip:") && !v.query.trim().is_empty() { crate::clipkeep::words(&e.id).and_then(|t| crate::clipkeep::around(&t, v.query)) } else { None };
         let cut = |p: &mut Painter, t: &str, px: f32| { let mut t = t.to_string(); while p.width(&t, px) > room && t.chars().count() > 2 { t.pop(); t.pop(); t.push('…'); } t };
         if e.sub.is_empty() {
             let n = cut(p, &e.name, 14.0 * s);
@@ -811,7 +789,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         } else {
             let n = cut(p, &e.name, 14.0 * s);
             p.text(pm, &n, fx + 56.0 * s, rm - 8.0 * s, 14.0 * s, text, false);
-            let sb = cut(p, found.as_deref().unwrap_or(&e.sub), 12.0 * s);
+            let sb = cut(p, &e.sub, 12.0 * s);
             p.text(pm, &sb, fx + 56.0 * s, rm + 10.0 * s, 12.0 * s, dim, false);
         }
         // (only what shows can be pressed)
@@ -822,8 +800,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     crate::rowsway::lay(&mut layer, &items, v.results.iter().filter_map(|i| v.apps.get(*i)).map(|e| crate::rowsway::entry("list", e)));
     crate::draw::blit_clip(&mut pm, &layer, 0.0, y0, w as f32, room_h);
     if v.results.is_empty() {
-        let none = if v.apps.is_empty() && v.kind == Kind::Clipboard { "Nothing copied yet" } else { "Nothing matches that" };
-        p.text(&mut pm, none, fx + 14.0 * s, y0 + 24.0 * s, 13.5 * s, dim, false);
+        p.text(&mut pm, "Nothing matches that", fx + 14.0 * s, y0 + 24.0 * s, 13.5 * s, dim, false);
     }
 
     if progress < 0.999 {

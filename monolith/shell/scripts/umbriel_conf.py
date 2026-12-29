@@ -448,7 +448,17 @@ def check(text):
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
-        r = subprocess.run([exe, "config", "validate", "-c", tmp, "--json"], capture_output=True, text=True, timeout=20)
+        ask = lambda *more: subprocess.run([exe, *more], capture_output=True, text=True, timeout=20)
+        r = ask("config", "validate", "-c", tmp, "--json")
+        # (an Umbriel from before 1.0 doesn't know --json: that was taken for a config it refuses)
+        if r.returncode != 0 and "unknown option" in r.stderr + r.stdout and "--json" in r.stderr + r.stdout:
+            r = ask("config", "validate", "-c", tmp)
+            said = (r.stderr + "\n" + r.stdout).splitlines()
+            bad = [l.strip() for l in said if l.strip().startswith("error:")]
+            # (its "configuration invalid" also stands under mere warnings)
+            if bad or not any(l.strip().startswith("warning:") for l in said):
+                return None if r.returncode == 0 else (bad[0][6:].strip().replace(tmp, "config.toml") if bad else "umbriel config validate failed")
+            return None
         try:
             v = json.loads(r.stdout)
         except ValueError:

@@ -64,6 +64,32 @@ pub fn player_rate(inst: &str) -> f64 {
     })().filter(|r| r.is_finite() && (0.1..=8.0).contains(r)).unwrap_or(0.0)
 }
 
+/// when a player that played said it's paused (or stopped); None: none did, or one plays again since
+static PAUSED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// a player said a moment ago that it's paused. Known at once: what it plays is read a quarter of a
+/// second later at most (playerctl, more on a busy computer), and the sound is gone by then
+pub fn paused_just_now() -> bool {
+    PAUSED.lock().is_ok_and(|p| p.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(700)))
+}
+
+fn heard_pause(m: &zbus::Message) {
+    use std::collections::HashMap;
+    // (some say it again with every other change, though they've been paused for long)
+    static WERE: std::sync::Mutex<Option<HashMap<String, bool>>> = std::sync::Mutex::new(None);
+    let head = m.header();
+    if head.member().is_none_or(|x| x.as_str() != "PropertiesChanged") { return; }
+    let body = m.body();
+    let Ok((_, said, _)) = body.deserialize::<(String, HashMap<String, zbus::zvariant::Value>, Vec<String>)>() else { return };
+    let Some(plays) = said.get("PlaybackStatus").and_then(|v| v.downcast_ref::<&str>().ok()).map(|s| s == "Playing") else { return };
+    let who = head.sender().map(|s| s.to_string()).unwrap_or_default();
+    let Ok(mut were) = WERE.lock() else { return };
+    let were = were.get_or_insert_with(HashMap::new);
+    if were.len() > 64 { were.clear(); }
+    let did = were.insert(who, plays).unwrap_or(true);
+    if let Ok(mut p) = PAUSED.lock() { if plays { *p = None; } else if did { *p = Some(std::time::Instant::now()); } }
+}
+
 /// waits up to `most` for a media player to say something: another song, a pause, a jump in it, one
 /// come or gone. True: one did
 pub fn player_said(most: std::time::Duration) -> bool {
@@ -76,7 +102,7 @@ pub fn player_said(most: std::time::Duration) -> bool {
                 let Some(c) = session() else { return };
                 let Ok(rule) = zbus::MatchRule::try_from(rule) else { return };
                 let Ok(it) = zbus::blocking::MessageIterator::for_match_rule(rule, &c, Some(64)) else { return };
-                for m in it { if m.is_err() { return; } if let Ok(mut s) = SAID.0.lock() { *s = true; SAID.1.notify_all(); } }
+                for m in it { let Ok(m) = m else { return }; heard_pause(&m); if let Ok(mut s) = SAID.0.lock() { *s = true; SAID.1.notify_all(); } }
             });
         }
     });

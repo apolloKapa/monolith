@@ -1902,11 +1902,11 @@ mod edit_test {
         let b = geo(&e.items[1], 1920.0, 1080.0);
         assert!(b.x >= g.x + g.bw || b.x + b.bw <= g.x || b.y >= g.y + g.bh || b.y + b.bh <= g.y, "on top of the first");
         // kept to a style: its look alone, and the card puts that one down
-        assert!(e.style.is_empty() && crate::widpaint::looks("clock", e.style).iter().all(|f| !matches!(f.0, "dot" | "cyber" | "manga")));
+        assert!(e.style.is_empty() && crate::widpaint::looks("clock", e.style).iter().all(|f| !matches!(f.0, "dot" | "cyber" | "manga" | "aero" | "aqua" | "darkaero" | "paper")));
         assert!(e.cards().iter().all(|k| !crate::widpaint::looks(k.id, e.style).is_empty()));
         let plain = e.cards().len();
         e.picked = Some("clock");
-        for style in ["cyber", "manga", "dot"] {
+        for style in ["cyber", "manga", "aero", "aqua", "darkaero", "paper", "dot"] {
             e.style_to(style);
             assert_eq!(e.picked, Some(if e.cards().iter().any(|k| k.id == "clock") { "clock" } else { "" }), "{style}");
             for k in e.cards() { assert_eq!((e.card_face(k.id), crate::widpaint::looks(k.id, style).len()), (style, 1), "{}", k.id); }

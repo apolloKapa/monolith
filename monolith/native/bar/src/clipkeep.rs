@@ -14,6 +14,8 @@ use std::sync::Mutex;
 /// a row's pin and its bin, as the menu's hits: these plus the row
 pub const PIN: usize = 5_000_000;
 pub const BIN: usize = 6_000_000;
+/// the X beside the search field, that clears the history
+pub const WIPE: usize = 7_000_000;
 /// the row a hit is on, whichever part of it
 pub fn row(hit: usize) -> usize { if hit >= BIN { hit - BIN } else if hit >= PIN { hit - PIN } else { hit } }
 
@@ -36,13 +38,13 @@ fn words_file() -> PathBuf {
 /// what it holds
 pub fn file(id: u64) -> PathBuf { dir().join(format!("{id}.clip")) }
 
-fn private_dir(d: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(d: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(d)?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))
 }
 /// written whole, only yours to read
-fn write(f: &std::path::Path, b: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write(f: &std::path::Path, b: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = f.with_extension("new");
     let _ = std::fs::remove_file(&tmp);
@@ -149,6 +151,12 @@ fn feed(c: &mut Command, b: &[u8]) -> bool {
 pub fn forget(line: &str) -> bool {
     if let Ok(mut w) = WORDS.lock() { if let Some(m) = w.as_mut() { m.remove(line); save_words(m); } }
     feed(Command::new("cliphist").arg("delete"), format!("{line}\n").as_bytes())
+}
+/// the whole history gone; what's pinned stays (it's kept apart), and what was read off it
+pub fn wipe() -> bool {
+    let keep: Vec<String> = pins().into_iter().map(|p| p.line).collect();
+    if let Ok(mut w) = WORDS.lock() { if let Some(m) = w.as_mut() { m.retain(|k, _| keep.contains(k)); save_words(m); } }
+    Command::new("cliphist").arg("wipe").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 /// a pinned one on the clipboard again
 pub fn copy(id: u64) {

@@ -469,7 +469,7 @@ impl Data {
     pub fn sample() -> Data {
         let (hms, d1, d2) = crate::stats::clock_parts();
         Data { cpu: 12, mem: 48, gpu: 30, temp: 52.0, notes: 2, dnd: false, net: "wifi".into(), volume: Some((0.6, false)), mic: Some((0.8, false)), game: false, night: false, awake: false, osk: false, hms, date: (d1, d2),
-            weather: Some(Weather { temp: 18.0, code: 2, day: true, feels: 16.0, city: String::new(), hours: Vec::new(), rain: Vec::new(), days: Vec::new() }),
+            weather: Some(Weather { temp: 18.0, code: 2, day: true, feels: 16.0, city: String::new(), hours: Vec::new(), rain: Vec::new(), days: Vec::new(), ..Default::default() }),
             ws: (1..=4u64).map(|i| crate::niri::Workspace { id: 1_000_000 + i, idx: i, output: None, active: i == 2, focused: i == 2, has_windows: i <= 3 }).collect(),
             title: "Notes — Text editor".into(), media: "Song title".into(), layout: "English (US)".into(), battery: Some((0.72, false)), apps: Vec::new(), tray: 0, vram: 24, gtemp: 55.0,
             artist: "Artist".into(), art: false, app: ("Text editor".into(), "org.gnome.TextEditor".into()), bt: Some((true, 1)), link: crate::status::Link { ssid: "Home".into(), strength: 82, speed: Some((3_600_000, 240_000)) }, bar_id: usize::MAX, hover: None,
@@ -895,6 +895,18 @@ fn outline_of(p: &Painter, spec: &Spec, s: f32) -> (Color, f32, bool) {
         "subtle" => (tint(p.colors.hair), w * s, true),
         _ => { let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent); (if ow > 0.0 { tint(oc) } else { Color::TRANSPARENT }, s, false) }
     }
+}
+/// a bar `w` long with its two ears, never longer than its screen: an island as long as the screen
+/// asked for its ears' width on top. Its right end was cut off, and coming from another style as
+/// wide as the screen no answer came to the size asked for: the bar kept the old style's picture
+pub fn whole_width(w: u32, spec: &Spec, screen_w: f64) -> u32 { (w + (2.0 * ear(spec)).round() as u32).min(screen_w.max(1.0) as u32) }
+/// the line along the bar's inner edge, for what comes out of it to carry on round itself: its
+/// colour and width (logical), None where that bar has none (paint_with: Island and Fill only have
+/// one picked, Solid the style's own too, Modular's pills aren't joined to anything)
+pub fn edge_line(p: &Painter, spec: &Spec) -> Option<(Color, f32)> {
+    let (c, w, picked) = outline_of(p, spec, 1.0);
+    let has = match spec.style.as_str() { "modular" => false, "solid" => true, _ => picked };
+    (has && w > 0.0 && c.alpha() > 0.003).then_some((c, w))
 }
 /// a line `wpx` wide along the inside of whatever's drawn on the bar's surface so far (its
 /// background, any shape), as far as it goes: the edges marked `solid` (top, bottom, left, right)
@@ -1541,6 +1553,7 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                     }
                     // (how far in: a thin line along the foot of the cover)
                     if let Some(f) = pl.frac.filter(|_| pl.there) {
+                        let f = f + crate::songline::ahead(crate::songline::Of::Dock);
                         let lh = (1.5 * s).max(1.0);
                         let ly = mid + c / 2.0 - lh;
                         Painter::pill(pm, cx, ly, tw * s, lh, lh / 2.0, alpha(dim, 0.3));
@@ -1601,8 +1614,8 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                 let (x0, m0) = (x / s + 9.0, mid / s);
                 let draw = move |pm: &mut PixmapMut, levels: &[f32]| {
                     let vals: Vec<f32> = crate::cava::resample(levels, n).iter().map(|v| (v * scale).min(1.0)).collect();
-                    // (silent: the resting bars a little dimmer)
-                    let col = alpha(col, if vals.iter().all(|v| *v < 0.01) { 0.55 } else { 1.0 });
+                    // (silent: the resting bars a little dimmer, by the last bit of the way down)
+                    let col = alpha(col, 0.55 + 0.45 * (vals.iter().fold(0.0f32, |a, v| a.max(*v)) / 0.1).min(1.0));
                     crate::desk::bars_look(pm, x0, m0, vw, vh, &vals, gap, rest, col, s, anchor.as_str(), &opts);
                 };
                 // (a bar drawn apart: noted, drawn over it with each new set of levels in its box alone)
@@ -1762,7 +1775,7 @@ fn media_other(p: &mut Painter, mut pm: Option<&mut PixmapMut>, look: &str, x: f
             // (one line: 2 under it, as drawn; two: along the foot, a smaller wave)
             let (ly, amp) = if one { (mid / s + 8.5 * u, 2.2 * u) } else { (mid / s + c / 2.0 - 3.0 * u, 1.2 * u) };
             let (lx, track) = (tx / s, alpha(dim, 0.35));
-            let draw = move |pm: &mut PixmapMut, _: &[f32]| crate::songline::thin(pm, crate::songline::Of::Dock, lx, ly, tw, f, 1.5, amp, 12.0, 2.4 * u.max(0.8), s, accent, track);
+            let draw = move |pm: &mut PixmapMut, _: &[f32]| crate::songline::thin(pm, crate::songline::Of::Dock, lx, ly, tw, f + crate::songline::ahead(crate::songline::Of::Dock), 1.5, amp, 12.0, 2.4 * u.max(0.8), s, accent, track);
             if crate::digitfade::recording() { crate::digitfade::note_vis(std::rc::Rc::new(draw), (tx - 2.0 * s, (ly - amp - 3.5) * s, tx + (tw + 2.0) * s, (ly + amp + 3.5) * s)); } else { draw(pm, &[]); }
         }
     };
@@ -1859,7 +1872,7 @@ fn media_other(p: &mut Painter, mut pm: Option<&mut PixmapMut>, look: &str, x: f
 /// a record (px): black, a rim, two soft sheens that turn with it (`spun`: seconds played, once
 /// round in 1.8), a label with its hole. `from`: only what's right of this x is drawn (the rest is
 /// behind its sleeve)
-pub(crate) fn record_disc(pm: &mut PixmapMut, cx: f32, cy: f32, rad: f32, spun: f32, rim: Color, label: Color, from: Option<f32>) {
+pub(crate) fn record_disc(pm: &mut PixmapMut, cx: f32, cy: f32, rad: f32, spun: f64, rim: Color, label: Color, from: Option<f32>) {
     let side = (rad * 2.0).ceil() as u32 + 2;
     let Some(mut layer) = Pixmap::new(side, side) else { return };
     let (ox, oy) = ((cx - rad).floor() - 1.0, (cy - rad).floor() - 1.0);
@@ -1867,7 +1880,7 @@ pub(crate) fn record_disc(pm: &mut PixmapMut, cx: f32, cy: f32, rad: f32, spun: 
     {
         let mut lm = layer.as_mut();
         crate::faces::circle(&mut lm, lx, ly, rad, Color::from_rgba8(14, 14, 16, 255));
-        let turn = spun / 1.8 * std::f32::consts::TAU;
+        let turn = (spun / 1.8).fract() as f32 * std::f32::consts::TAU;
         for half in 0..2 {
             let a = turn + half as f32 * std::f32::consts::PI;
             let mut pb = tiny_skia::PathBuilder::new();
@@ -2590,6 +2603,7 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
                 if !drawn { centred(p, Some(pm), &icon("music_note").to_string(), y0 + c / 2.0, 15.0 * s, accent, 1); }
                 if let Some(f) = pl.frac.filter(|_| ring > 0.0) {
                     let (lw, rr) = (1.8 * s, c / 2.0 - 0.9 * s);
+                    let f = (f + crate::songline::ahead(crate::songline::Of::Dock)).min(1.0);
                     crate::faces::ring(pm, cx, y0 + c / 2.0, rr, lw, alpha(dim, 0.28));
                     level_arc(pm, cx, y0 + c / 2.0, rr, lw, f, accent);
                 }
@@ -2863,6 +2877,12 @@ mod desk_tests {
 /// shallow piece is a wide soft bump, not a little step with tiny corners)
 #[allow(clippy::too_many_arguments)]
 pub fn joined_line(pm: &mut PixmapMut, edge: &str, base: f32, u0: f32, u1: f32, depth: f32, r: f32, e: f32, q: f32, w: f32, col: Color) {
+    joined_line_of(pm, edge, base, u0, u1, depth, r, (e, e), q, w, col);
+}
+/// the same with each side's curve its own size (a notification pulled along the bar: the one
+/// it's pulled away from drawn out longer)
+#[allow(clippy::too_many_arguments)]
+pub fn joined_line_of(pm: &mut PixmapMut, edge: &str, base: f32, u0: f32, u1: f32, depth: f32, r: f32, (e0, e1): (f32, f32), q: f32, w: f32, col: Color) {
     if w <= 0.0 || u1 <= u0 { return; }
     let o = -w / 2.0;
     let len = if edge == "left" || edge == "right" { pm.height() as f32 } else { pm.width() as f32 };
@@ -2886,13 +2906,13 @@ pub fn joined_line(pm: &mut PixmapMut, edge: &str, base: f32, u0: f32, u1: f32, 
     use std::f32::consts::{FRAC_PI_2, PI};
     pts.push((-w, o));
     if !flat {
-        let (ev, rv) = (e * q, r * q);
+        let (ev0, ev1, rv) = (e0 * q, e1 * q, r * q);
         // (the curve up into its first side: around a middle out beside it, the empty side of it)
-        arc(&mut pts, u0 - e, ev, e - o, ev - o, -FRAC_PI_2, 0.0);
+        arc(&mut pts, u0 - e0, ev0, e0 - o, ev0 - o, -FRAC_PI_2, 0.0);
         // (up its side, round the far corners, down the other side)
         arc(&mut pts, u0 + r, depth - rv, r + o, rv + o, PI, FRAC_PI_2);
         arc(&mut pts, u1 - r, depth - rv, r + o, rv + o, FRAC_PI_2, 0.0);
-        arc(&mut pts, u1 + e, ev, e - o, ev - o, PI, 3.0 * FRAC_PI_2);
+        arc(&mut pts, u1 + e1, ev1, e1 - o, ev1 - o, PI, 3.0 * FRAC_PI_2);
     }
     pts.push((len + w, o));
     let mut pb = tiny_skia::PathBuilder::new();
@@ -2941,6 +2961,16 @@ pub fn joined_body(edge: &str, base: f32, u0: f32, u1: f32, depth: f32, r: f32, 
 #[cfg(test)]
 mod apart_test {
     use super::*;
+
+    #[test]
+    fn a_bar_is_never_longer_than_its_screen() {
+        for style in ["island", "frame", "solid", "fill"] {
+            let spec = Spec::of(&serde_json::json!({"bar": {"style": style, "lengthMode": "percent", "length": 1}}));
+            let w = spec.width(1707.0, 400.0);
+            assert!(whole_width(w, &spec, 1707.0) <= 1707, "{style}");
+            assert_eq!(whole_width(800, &spec, 1707.0), 800 + (2.0 * ear(&spec)).round() as u32);
+        }
+    }
 
     // (#62: Now playing as a player: cover, song, three buttons in order; its width as laid out;
     // the player picked but not open: the cover and its name, no buttons; nothing: not there)

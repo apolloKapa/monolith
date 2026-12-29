@@ -27,7 +27,7 @@ const HOME: &[&str] = &[
     "lock.media", "lock.designWidgets", "lock.designSize", "lock.designAcross", "lock.designDown", "lock.part", "lock.place", "lock.designItems", "lock.now", "lock.passwordScreen", "lock.passwordAt", "lock.perScreen", "lock.preview", "lock.actions",
     "health.", "switch.",
     "login:", "login.part", "login.autoenter", "login.clearpicture", "login.pickpicture", "login.picture", "login.greeting", "login.face", "login.power", "login.powerSleep", "login.powerRestart", "login.powerOff", "login.name", "login.rest", "login.font", "login.session", "login.sessionName",
-    "menus.clickAway", "menus.settingsLook", "menus.settingsAs", "menus.size", "menus.islandBack", "menus.desertSky", "menus.forestSky", "menus.islandSolid", "menus.islandBlur", "menus.lookBack", "menus.lookSolid", "menus.lookBlur", "menus.edgeDelay", "menus.edgeHideDelay", "menus.edgeHover", "menus.edgeHoverDesk", "menus.scrollSpeed",
+    "menus.clickAway", "menus.settingsLook", "menus.hubLook", "menus.hubList", "menus.hubTurn", "menus.hubSong", "menus.hubChip", "menus.hubPillars", "menus.hubWaves", "menus.settingsAs", "menus.size", "menus.islandBack", "menus.desertSky", "menus.forestSky", "menus.islandSolid", "menus.islandBlur", "menus.lookBack", "menus.lookSolid", "menus.lookBlur", "menus.edgeDelay", "menus.edgeHideDelay", "menus.edgeHover", "menus.edgeHoverDesk", "menus.scrollSpeed",
     "notifications.dnd", "notifications.fullscreen", "notifications.fullscreenSound", "notifications.presenting", "notifications.sound", "notifications.soundFile", "notifications.soundStyle",
     "notifications.soundVolume", "notifications.timeout", "notifications.tone", "notifications.muted", "notifications.group", "notifications.preview",
     "osd.enabled", "osd.show",

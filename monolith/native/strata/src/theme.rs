@@ -50,6 +50,9 @@ pub struct Theme {
     /// Monolith's colours: the shell's settings and style, to paint the window's background as the
     /// shell paints its menus (skin.rs). None for the other colour sources
     pub skin: Option<crate::skin::Source>,
+    /// Liquid glass with what's behind the window showing through (glass.rs): how it shows it.
+    /// The cards on it are films then, not solid
+    pub glass: Option<[f32; 8]>,
 }
 
 /// the shell's Roundness: the number in its Settings, what its style makes of it, the style's name
@@ -199,6 +202,7 @@ fn derive(bg: Color32, text: Color32, accent: Color32, from: &'static str) -> Th
         font: String::new(),
         from,
         skin: None,
+        glass: None,
     }
 }
 
@@ -233,6 +237,7 @@ pub fn shell_style(id: &str) -> serde_json::Value {
         "material" | "fluid" => serde_json::json!({ "radiusScale": 1.8 }),
         "christmas" => serde_json::json!({ "radiusScale": 1.5 }),
         "aero" | "aqua" => serde_json::json!({ "radiusScale": 1.4 }),
+        "darkaero" => serde_json::json!({ "radiusScale": 0.9 }),
         "doodle" => serde_json::json!({ "radiusScale": 1.3 }),
         "manga" => serde_json::json!({ "radiusScale": 0.6 }),
         "industrial" => serde_json::json!({ "radiusScale": 0.8 }),
@@ -350,13 +355,27 @@ fn monolith_from(data: &serde_json::Value, conf: &serde_json::Value) -> Option<T
     if let Some(c) = fill("containerHigh") { t.raised = c; }
     let see = sh["see"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) as f32;
     let accent = t.accent;
-    // (Liquid glass: the shell's panels are ~8 % tint over the wallpaper it bends and frosts
-    // itself. Strata can't see behind its window and Bedrock blurs nothing behind windows, so that
-    // tint alone left the side bar clear and its words unreadable: frosted glass of its own
-    // colour instead, lifted a little toward the text as frost is)
+    // (Liquid glass: the shell's panels are ~8 % tint over what's behind them, bent and frosted.
+    // Bedrock draws that behind this window too (glass.rs), so it has the shell's own film; where
+    // the desktop only blurs, a thicker one; where it does neither, frosted glass of its own
+    // colour, lifted a little toward the text as frost is: the film alone left the side bar clear
+    // and its words unreadable)
     let liquid = style["liquid"].as_bool() == Some(true);
-    let (fill, see) = if liquid { (mix(t.panel, t.text, if t.dark { 0.06 } else { 0.04 }), glass_see(th)) } else { (t.panel, see) };
-    t.skin = Some(crate::skin::Source { conf: std::sync::Arc::new(conf.clone()), style: std::sync::Arc::new(style.clone()), fill: fill.gamma_multiply(see), accent });
+    let kind = if liquid { crate::glass::kind() } else { crate::glass::Kind::None };
+    let frosted = mix(t.panel, t.text, if t.dark { 0.06 } else { 0.04 });
+    let (fill, see) = match kind {
+        // (a little thicker where words lie straight on it, the side bar: more on a light theme,
+        // whose dark words sink into a dark picture)
+        crate::glass::Kind::Real => (t.panel, see.max(if t.dark { 0.14 } else { 0.36 })),
+        crate::glass::Kind::Blur => (t.panel, (glass_see(th) - 0.35).clamp(0.4, 0.8)),
+        crate::glass::Kind::None if liquid => (frosted, glass_see(th)),
+        crate::glass::Kind::None => (t.panel, see),
+    };
+    // (and the dimmer words nearer the others)
+    let dim = t.dim;
+    if kind != crate::glass::Kind::None { t.dim = mix(t.dim, t.text, if t.dark { 0.35 } else { 0.6 }); }
+    t.glass = (kind != crate::glass::Kind::None).then(|| crate::glass::look_of(th, t.dark, dim));
+    t.skin = Some(crate::skin::Source { conf: std::sync::Arc::new(conf.clone()), style: std::sync::Arc::new(style.clone()), fill: fill.gamma_multiply(see), accent, glass: t.glass.is_some() });
     Some(t)
 }
 

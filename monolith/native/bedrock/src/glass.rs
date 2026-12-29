@@ -1,6 +1,6 @@
 //! Monolith's glass (protocols/monolith-glass-v1.xml): the shell says where its panels are glass,
-//! and what's really behind them is drawn there (behind.rs), frosted and bent. Only Monolith's
-//! shell asks; any other app's blur comes through ext-background-effect (blur.rs).
+//! and what's really behind them is drawn there (behind.rs), frosted and bent. Strata asks for its
+//! window too (shell/element.rs draws that). Only Monolith's own ask; any other app's blur comes through ext-background-effect (blur.rs).
 #![allow(non_camel_case_types, non_upper_case_globals, non_snake_case, unused_imports, unused_variables, dead_code, missing_docs, clippy::all)]
 
 pub mod server {
@@ -41,6 +41,8 @@ pub struct Pane {
     pub corner: (f32, f32),
     /// the curves joining it to the screen's edge: size, the row they start at, hanging from it
     pub ears: Option<(f32, f32, bool)>,
+    /// all of a window, whatever its size is now (Strata's)
+    pub all: bool,
 }
 
 /// how the glass shows what's behind it
@@ -73,13 +75,14 @@ struct Kept(std::sync::Mutex<Asked>);
 const MOST: usize = 256;
 
 pub fn offer<B: Backend + 'static>(dh: &DisplayHandle) {
-    dh.create_global::<AnvilState<B>, MonolithGlassManagerV1, _>(1, ());
+    dh.create_global::<AnvilState<B>, MonolithGlassManagerV1, _>(3, ());
 }
 
 impl<B: Backend + 'static> GlobalDispatch<MonolithGlassManagerV1, ()> for AnvilState<B> {
     fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, new: New<MonolithGlassManagerV1>, _: &(), init: &mut DataInit<'_, Self>) {
         init.init(new, ());
-    }    /// not offered where the processor does the drawing: no picture of what's behind is made
+    }
+    /// not offered where the processor does the drawing: no picture of what's behind is made
     /// there, and the shell keeps its own glass, which is drawn on its side
     fn can_view(_: Client, _: &()) -> bool {
         crate::behind::can()
@@ -115,6 +118,7 @@ pub fn panes_of(v: &[f32]) -> Vec<Pane> {
             lens: p[8] < 0.5,
             corner: (p[9].max(0.0), p[10].clamp(0.0, 64.0)),
             ears: (p[11] > 0.0).then_some((p[11], p[12], p[13] > 0.5)),
+            all: p[14] > 0.5,
         })
         .collect()
 }
@@ -138,6 +142,11 @@ impl<B: Backend + 'static> Dispatch<MonolithGlassSurfaceV1, Weak<WlSurface>> for
             glass::Request::SetPanes { panes } => {
                 let p = panes_of(&floats(&panes));
                 set(&mut |a| a.panes = p.clone());
+            }
+            // (a page with many: the rest of them, a message holds only so much)
+            glass::Request::AddPanes { panes } => {
+                let p = panes_of(&floats(&panes));
+                set(&mut |a| { let room = MOST.saturating_sub(a.panes.len()); a.panes.extend(p.iter().take(room).cloned()); });
             }
             glass::Request::SetLook { look } => {
                 if let Some(l) = look_of(&floats(&look)) {
@@ -175,6 +184,8 @@ mod tests {
         assert_eq!((p[0].x, p[0].y, p[0].w, p[0].h, p[0].r, p[0].k, p[0].rows, p[0].lens), (10.0, 20.0, 300.0, 200.0, 24.0, 1.0, None, true));
         // (a corner rounder than the pane, glass more than whole: held in)
         assert_eq!((p[1].r, p[1].k, p[1].rows, p[1].lens, p[1].ears), (10.0, 1.0, Some((4.0, 12.0)), false, Some((6.0, 3.0, true))));
+        // (all of a window: said by one of its last numbers)
+        assert!(!p[0].all && panes_of(&[1.0, 1.0, 9.0, 9.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])[0].all);
         assert!(panes_of(&[1.0; 15]).is_empty());
         assert_eq!(panes_of(&vec![50.0; 16 * 1000]).len(), MOST);
         // (not a number: nothing)

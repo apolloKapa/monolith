@@ -21,7 +21,11 @@ pub fn named(l: &str) -> Option<Look> {
 /// this window's look, when it's one of these
 pub fn of(st: &Prefs) -> Option<Look> { if st.guest.is_some() { None } else { named(crate::prefrail::look(&st.v)) } }
 /// the ones with a picture of their own behind them: nothing of the window is glass
-pub fn solid(st: &Prefs) -> bool { of(st) == Some(Look::Cross) || crate::prefisl::scenic(st) && !crate::prefisl::on(st) }
+pub fn solid(st: &Prefs) -> bool { of(st) == Some(Look::Cross) && !glassy() || crate::prefisl::scenic(st) && !crate::prefisl::on(st) }
+
+/// Liquid glass: Cross is a pane of it, as every other menu is, not your wallpaper. (It had its own
+/// picture of the wallpaper there, so nothing really behind it showed)
+fn glassy() -> bool { crate::draw::look().liquid }
 
 thread_local! { static NOW: std::cell::Cell<Option<Look>> = const { std::cell::Cell::new(None) }; static UNDER: std::cell::RefCell<Option<Colors>> = const { std::cell::RefCell::new(None) }; }
 /// the look being drawn
@@ -100,10 +104,14 @@ use crate::prefs::Lit;
 pub const LOOKS: &[(Lit, &str)] = &[(Lit::S("islands"), "Islands"), (Lit::S("cards"), "Index cards"), (Lit::S("list"), "List at the side"),
     (Lit::S("terminal"), "Terminal"), (Lit::S("cross"), "Cross")];
 
+/// the control center's layouts (hublook.rs)
+pub const HUBS: &[(Lit, &str)] = &[(Lit::S("classic"), "Classic"), (Lit::S("top"), "List on top"), (Lit::S("side"), "List at the side")];
+
 /// one of them drawn small on a card, its name under it
 #[allow(clippy::too_many_arguments)]
-pub fn mini(p: &mut Painter, pm: &mut PixmapMut, k: usize, x: f32, y: f32, w: f32, h: f32, s: f32, picked: f32, hov: f32) {
-    let Some((Lit::S(name), says)) = LOOKS.get(k) else { return };
+pub fn mini(p: &mut Painter, pm: &mut PixmapMut, src: &str, k: usize, x: f32, y: f32, w: f32, h: f32, s: f32, picked: f32, hov: f32) {
+    let hub = src == "hubwin";
+    let Some((Lit::S(name), says)) = (if hub { HUBS } else { LOOKS }).get(k) else { return };
     let c = &p.colors.clone();
     let (text, sub, accent) = (c.text, crate::prefrail::dim(c), c.accent);
     let (well, high, highest) = (c.m("surface_container", (20, 20, 20), 1.0), c.m("surface_container_high", (26, 26, 26), 1.0), c.m("surface_container_highest", (42, 42, 42), 1.0));
@@ -121,6 +129,44 @@ pub fn mini(p: &mut Painter, pm: &mut PixmapMut, k: usize, x: f32, y: f32, w: f3
     let line = lerp(highest, sub, 0.45);
     let mut b = |fx: f32, fy: f32, fw: f32, fh: f32, r: f32, c: Color| if fw > 0.0 && fh > 0.0 { let r = if crate::draw::look().square { 0.0 } else { r }; crate::draw::exact(|| Painter::pill_plain(pm, (bx + fx) * s, (by + fy) * s, fw * s, fh * s, r * s, c)) };
     b(0.0, 0.0, bw, bh, r, if *name == "terminal" { ground } else { lerp(ground, highest, 0.12) });
+    if hub {
+        // (the control center's: its list and its cards, tiles on it switched on)
+        let (u, v) = (bw - 10.0, bh - 10.0);
+        let mut tiles = |x: f32, y: f32, w: f32, n: usize| for i in 0..n { let t = (w - 4.0) / 3.0; b(x + (i % 3) as f32 * (t + 2.0), y + (i / 3) as f32 * 10.0, t, 8.0, 2.5, if i == 0 || i == 4 { accent } else { highest }); };
+        match *name {
+            "side" => {
+                let (l, x) = (u * 0.24, 5.0 + u * 0.24 + 6.0);
+                let w = u - l - 6.0;
+                let half = w * 0.58;
+                tiles(x, 5.0, half, 9);
+                b(5.0, 5.0, 7.0, 7.0, 3.5, line); b(14.0, 7.0, l - 12.0, 3.0, 1.5, line);
+                for q in 0..5 { let y = 16.0 + q as f32 * 9.0; if y + 7.0 < bh - 4.0 { b(5.0, y, l, 7.0, 2.5, if q == 0 { accent } else { high }); } }
+                b(x, 36.0, half, v - 31.0, 3.0, high); b(x + 5.0, 41.0, half * 0.6, 2.5, 1.2, accent);
+                let (rx, rw) = (x + half + 3.0, w - half - 3.0);
+                b(rx, 5.0, rw, v - 14.0, 3.0, high); b(rx + (rw - 18.0) / 2.0, 9.0, 18.0, 18.0, 2.5, line);
+                b(rx, v - 6.0, rw, 11.0, 3.0, high);
+            }
+            "top" => {
+                let c = u * 0.72;
+                let half = (u - 4.0) / 2.0;
+                tiles(5.0, 20.0, half, 6);
+                b(5.0 + (u - c) / 2.0, 5.0, c, 11.0, 3.5, high);
+                for q in 0..6 { let w = c / 6.0; b(5.0 + (u - c) / 2.0 + q as f32 * w + 2.0, 7.0, w - 4.0, 7.0, 2.5, if q == 0 { accent } else { line }); }
+                b(5.0, 41.0, half, v - 36.0, 3.0, high); b(9.0, 46.0, half * 0.5, 2.5, 1.2, accent);
+                b(9.0 + half, 20.0, half, 22.0, 3.0, high); b(13.0 + half, 24.0, 14.0, 14.0, 2.5, line);
+                b(9.0 + half, 45.0, half, v - 40.0, 3.0, high);
+            }
+            _ => {
+                let half = u * 0.58;
+                tiles(5.0, 17.0, half, 9);
+                b(5.0, 5.0, 8.0, 8.0, 2.5, line); b(16.0, 7.5, 26.0, 3.0, 1.5, line);
+                b(5.0 + u * 0.6, 5.0, u * 0.4, 8.0, 4.0, high); b(6.0 + u * 0.6, 6.0, u * 0.1, 6.0, 3.0, accent);
+                b(5.0, 48.0, half, v - 43.0, 3.0, high); b(9.0, 52.0, half * 0.5, 2.5, 1.2, accent);
+                b(9.0 + half, 17.0, u - half - 4.0, v - 12.0, 3.0, high); b(14.0 + half, 22.0, 18.0, 18.0, 3.0, line);
+            }
+        }
+        return;
+    }
     match *name {
         "islands" => {
             for (i, t) in [0.62f32, 0.42, 0.7, 0.5, 0.66, 0.4].into_iter().enumerate() { let tw = bw / 6.0; for q in 0..3 { let k = q as f32; b(i as f32 * tw + tw * (0.5 - 0.16 * (k + 1.0)), bh * (1.0 - t) + k * bh * t / 3.0, tw * 0.32 * (k + 1.0), (bh * t / 3.0 + 1.0).min(bh - (bh * (1.0 - t) + k * bh * t / 3.0) - 1.0), 0.0, lerp(ground, highest, 0.75)); } }
@@ -131,10 +177,10 @@ pub fn mini(p: &mut Painter, pm: &mut PixmapMut, k: usize, x: f32, y: f32, w: f3
             for q in 0..2 { b(14.0 + half, 29.0 + q as f32 * 8.0, half * 0.6, 3.0, 1.5, line); }
         }
         "cross" => {
-            b(18.0, 10.0, 17.0, 17.0, 5.0, accent); b(6.0, 15.5, 6.0, 6.0, 2.0, line);
-            for q in 0..6 { b(44.0 + q as f32 * 15.0, 15.5, 6.0, 6.0, 2.0, if 50.0 + q as f32 * 15.0 < bw - 4.0 { line } else { Color::TRANSPARENT }); }
-            b(14.0, 33.0, bw * 0.34, 8.0, 3.0, highest); for q in 0..3 { b(18.0, 35.5 + q as f32 * 11.0, bw * 0.2, 3.0, 1.5, if q == 0 { text } else { line }); }
-            let x = 20.0 + bw * 0.36;
+            b(6.0, 4.0, 12.0, 3.0, 1.5, text); b(14.0, 11.0, 17.0, 17.0, 5.0, accent); b(3.0, 16.5, 6.0, 6.0, 2.0, line);
+            for q in 0..6 { b(40.0 + q as f32 * 15.0, 16.5, 6.0, 6.0, 2.0, if 46.0 + q as f32 * 15.0 < bw - 4.0 { line } else { Color::TRANSPARENT }); }
+            b(8.0, 33.0, bw * 0.3, 8.0, 3.0, highest); for q in 0..3 { b(12.0, 35.5 + q as f32 * 11.0, bw * 0.2, 3.0, 1.5, if q == 0 { text } else { line }); }
+            let x = 13.0 + bw * 0.3;
             b(x, 32.0, bw - x - 6.0, bh - 37.0, 4.0, high);
             for q in 0..3 { let y = 38.0 + q as f32 * 8.0; b(x + 5.0, y, 24.0, 3.0, 1.5, line); b(bw - 18.0, y - 0.5, 7.0, 4.0, 2.0, accent); }
         }
@@ -170,9 +216,11 @@ pub struct Geo { pub x: f32, pub w: f32, pub top: f32, pub bottom: f32, pub lead
 
 /// Cross: the open part's tile, the pages under it, the page's card (left, top), the line of words
 /// at its foot
-const TILE: (f32, f32, f32) = (160.0, 92.0, 88.0);
-const PAGES: (f32, f32, f32) = (146.0, 252.0, 304.0);
-const CARD: (f32, f32) = (474.0, 212.0);
+const TILE: (f32, f32, f32) = (98.0, 92.0, 88.0);
+const PAGES: (f32, f32, f32) = (84.0, 252.0, 288.0);
+const CARD: (f32, f32) = (388.0, 212.0);
+/// from one part's icon to the next, and how far the one before the open one is from its middle
+const STEP: (f32, f32) = (104.0, 100.0);
 const SAYS: f32 = 50.0;
 /// Index cards: the first row of tabs, how far from one row to the next, their height, how much
 /// narrower one behind is, the front card's top
@@ -236,7 +284,7 @@ fn found_right(l: Look, wl: f32) -> f32 { let f = find_at(l, wl); (f.0 + f.2).ma
 
 /// what's behind changes with these: part of what the kept background is known by
 pub fn stamp(l: Look, st: &Prefs, w: u32, h: u32) -> String {
-    let wall = if l == Look::Cross && !crate::prefisl::behind() { { let path = crate::wall::still_of(st.v["wallpaper"]["path"].as_str().unwrap_or("")); format!("{path} {}", ours(&path, w, h).is_some()) } } else { String::new() };
+    let wall = if l == Look::Cross && !crate::prefisl::behind() && !glassy() { { let path = crate::wall::still_of(st.v["wallpaper"]["path"].as_str().unwrap_or("")); format!("{path} {}", ours(&path, w, h).is_some()) } } else { String::new() };
     format!(" {l:?} {wall}")
 }
 
@@ -326,11 +374,15 @@ fn veil(pm: &mut PixmapMut, at: (f32, f32, f32, f32), r: f32, c: Color, a: f32, 
 pub fn back(l: Look, p: &mut Painter, pm: &mut PixmapMut, st: &Prefs, wl: f32, hl: f32, at: (f32, f32, f32, f32), r: f32, s: f32) {
     let surface = p.colors.m("surface", (19, 19, 19), 1.0);
     match l {
+        // (Liquid glass: the window's own pane is there already)
+        Look::Cross if glassy() => {}
         Look::Cross => {
             wall(p, pm, st, at, r);
             veil(pm, at, r, surface, 0.52, 0.93);
         }
         // (the box the cards stand in, in the theme's own colours. Its tabs move: drawn over it)
+        // (out of the bar: in its colour, and no outline of its own across where they meet)
+        Look::Cards if crate::joined::on() => { crate::joined::lay(pm); }
         Look::Cards => under(p, |p| {
             let c = &p.colors;
             let (ow, oc) = crate::draw::outline(c.text, c.accent);
@@ -392,6 +444,14 @@ fn clock() -> String {
 /// the wheel at `x` moves the list of parts, not the page
 pub fn over_parts(l: Look, x: f32) -> bool { x < match l { Look::Term => crate::prefterm::PARTS.0 + crate::prefterm::PARTS.1, _ => 0.0 } }
 
+/// Cross: the wheel at `y` opens the part beside the open one
+pub fn over_row(l: Look, y: f32) -> bool { l == Look::Cross && (TILE.1 - 20.0..TILE.1 + TILE.2 + 8.0).contains(&y) }
+/// where a part's icon is, `d` parts from the open one (between two while it changes)
+fn part_x(d: f32) -> f32 {
+    let (big, first) = (TILE.0 + TILE.2 / 2.0, TILE.0 + TILE.2 + 74.0);
+    if d <= -1.0 { big - STEP.1 + STEP.0 * (d + 1.0) } else if d < 0.0 { big + STEP.1 * d } else if d < 1.0 { big + (first - big) * d } else { first + STEP.0 * (d - 1.0) }
+}
+
 /// a word on a key, and what the key does: gives back where the next one starts
 fn cap(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, key: &str, does: &str, s: f32) -> f32 {
     let (text, sub) = (p.colors.text, crate::prefrail::dim(&p.colors));
@@ -408,27 +468,25 @@ fn cross(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: &mut
     let (text, sub, accent) = (c.text, crate::prefrail::dim(c), c.accent);
     let on_accent = c.m("on_primary", (0, 0, 0), 1.0);
     let cat = &cats[ci];
-    // the time and you
-    let e = p.text_k(pm, &clock(), (TILE.0 + 2.0) * s, 47.0 * s, 20.0 * s, text, 3) / s;
+    // the time and you, in the corner
+    let e = p.text_k(pm, &clock(), 28.0 * s, 36.0 * s, 20.0 * s, text, 3) / s;
     let me = crate::lock::user();
-    let e2 = p.text_k(pm, &me, (e + 14.0) * s, 48.0 * s, 13.0 * s, lerp(sub, text, 0.5), 0) / s;
-    hits.push((TILE.0, 28.0, e2 - TILE.0 + 8.0, 40.0, Hit::Me));
+    let e2 = p.text_k(pm, &me, (e + 14.0) * s, 37.0 * s, 13.0 * s, lerp(sub, text, 0.5), 0) / s;
+    hits.push((20.0, 16.0, e2 - 20.0 + 8.0, 40.0, Hit::Me));
     // the parts: the open one's tile stays, the row slides under it
     let mid = TILE.1 + TILE.2 / 2.0;
     let now = st.motion.to(id("crx", 0), ci as f32, 340.0, OUT_CUBIC);
-    Painter::pill(pm, TILE.0 * s, TILE.1 * s, TILE.2 * s, TILE.2 * s, 22.0 * s, accent);
-    let first = TILE.0 + TILE.2 + 74.0;
-    let at = |d: f32| {
-        let big = TILE.0 + TILE.2 / 2.0;
-        if d <= -1.0 { big - 116.0 + 112.0 * (d + 1.0) } else if d < 0.0 { big + 116.0 * d } else if d < 1.0 { big + (first - big) * d } else { first + 104.0 * (d - 1.0) }
-    };
+    let at = part_x;
+    // (Liquid glass: a tile of colour all the same, or its dark icon hardly showed)
+    if glassy() { Painter::pill_plain(pm, TILE.0 * s, TILE.1 * s, TILE.2 * s, TILE.2 * s, 22.0 * s, accent); }
+    else { Painter::pill(pm, TILE.0 * s, TILE.1 * s, TILE.2 * s, TILE.2 * s, 22.0 * s, accent); }
     for (k, cat) in cats.iter().enumerate() {
         let d = k as f32 - now;
         let x = at(d);
-        if x < -20.0 || x > wl + 20.0 { continue; }
+        if x < -30.0 || x > wl + 30.0 { continue; }
         let near = (1.0 - d.abs()).clamp(0.0, 1.0);
         // (running out at both sides)
-        let side = ((x - 14.0) / 34.0).clamp(0.0, 1.0) * ((wl - 14.0 - x) / 60.0).clamp(0.0, 1.0);
+        let side = if k == ci { 1.0 } else { ((x - 14.0) / 28.0).clamp(0.0, 1.0) * ((wl - 14.0 - x) / 60.0).clamp(0.0, 1.0) };
         let hit = Hit::Cat(k);
         let hk = st.motion.to(id("crh", k), (k != ci && st.hover.as_ref() == Some(&hit)) as u8 as f32, 160.0, OUT_CUBIC);
         if hk > 0.003 { Painter::pill(pm, (x - 30.0) * s, (mid - 30.0) * s, 60.0 * s, 60.0 * s, 18.0 * s, alpha(text, 0.12 * hk * side)); }
@@ -440,7 +498,7 @@ fn cross(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: &mut
         if let Some(o) = cats.get(k) { let x = at(k as f32 - now); let w = p.width_k(o.title, 12.0 * s, 0) / s; p.text_k(pm, o.title, (x - w / 2.0).clamp(12.0, (wl - 12.0 - w).max(12.0)) * s, (mid + 48.0) * s, 12.0 * s, text, 0); }
     }
     let pop = st.motion.arrive(id("crcat", ci), 0.0, 1.0, 0.0, 300.0, OUT_CUBIC);
-    let named = st.hover.as_ref().is_some_and(|h| matches!(h, Hit::Cat(k) if *k != ci && at(*k as f32 - now) < 420.0));
+    let named = st.hover.as_ref().is_some_and(|h| matches!(h, Hit::Cat(k) if *k != ci && at(*k as f32 - now) < 360.0));
     let t = p.fit(cat.title, 22.0 * s, 3, (CARD.0 - TILE.0 - 20.0) * s);
     p.text_k(pm, &t, (TILE.0 + 2.0) * s, (TILE.1 + TILE.2 + 28.0) * s, 22.0 * s, alpha(text, pop * if named { 0.35 } else { 1.0 }), 3);
 
@@ -671,6 +729,54 @@ mod tests {
                 assert!(a >= 0.0 && b <= crate::prefs::W as f32);
             }
         }
+    }
+
+    #[test]
+    fn the_row_of_parts_runs_one_way() {
+        // (one step after another, never back)
+        let xs: Vec<f32> = (-40..=40).map(|k| part_x(k as f32 / 8.0)).collect();
+        assert!(xs.windows(2).all(|w| w[1] > w[0]));
+    }
+
+    #[test]
+    fn the_wheel_over_the_row_opens_the_part_beside_it() {
+        let mut st = Prefs::new("general");
+        // (opening a part reads the settings again: the look is said before each turn)
+        let turn = |st: &mut Prefs, at: (f32, f32), d: (f32, f32), notch: bool| {
+            st.v = serde_json::json!({ "menus": { "settingsLook": "cross" } });
+            st.max_scroll = 500.0;
+            st.wheel(at, d, notch);
+        };
+        let cats = crate::prefs::cats_now();
+        let part = |st: &Prefs| cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == st.tab)).unwrap();
+        let (y, one) = (TILE.1 + 30.0, crate::draw::notch_px());
+        assert_eq!(part(&st), 0);
+        // (a notch is one part, whatever the scroll speed; the page stays where it is)
+        turn(&mut st, (600.0, y), (0.0, one), true);
+        assert_eq!((part(&st), st.scroll), (1, 0.0));
+        turn(&mut st, (600.0, y), (0.0, one * 2.0), true);
+        assert_eq!(part(&st), 3);
+        turn(&mut st, (600.0, y), (0.0, -one), true);
+        assert_eq!(part(&st), 2);
+        // (a wheel with finer steps, a touchpad sideways: when enough has come together)
+        turn(&mut st, (600.0, y), (0.0, one / 2.0), true);
+        assert_eq!(part(&st), 2);
+        turn(&mut st, (600.0, y), (0.0, one / 2.0), true);
+        assert_eq!(part(&st), 3);
+        for _ in 0..4 { turn(&mut st, (600.0, y), (-20.0, 3.0), false); }
+        assert_eq!(part(&st), 2);
+        // (never past its ends, and back from there at once)
+        turn(&mut st, (600.0, y), (0.0, -one * 40.0), true);
+        assert_eq!(part(&st), 0);
+        turn(&mut st, (600.0, y), (0.0, one), true);
+        assert_eq!(part(&st), 1);
+        turn(&mut st, (600.0, CARD.1 + 60.0), (0.0, 90.0), false);
+        assert_eq!((part(&st), st.scroll), (1, 90.0));
+        // (no other look has that row)
+        st.v = serde_json::json!({ "menus": { "settingsLook": "cards" } });
+        st.max_scroll = 500.0;
+        st.wheel((600.0, y), (0.0, 40.0), false);
+        assert_eq!((part(&st), st.scroll), (1, 130.0));
     }
 
     #[test]

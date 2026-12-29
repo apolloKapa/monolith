@@ -87,6 +87,8 @@ mod lockdesign;
 mod power;
 mod wcyber;
 mod wmanga;
+mod wpaper;
+mod waero;
 mod wclocks;
 mod wcustom;
 mod wdot;
@@ -162,6 +164,7 @@ mod umbriel;
 mod sway;
 mod outpower;
 mod mangoout;
+mod places;
 mod hyprmouse;
 mod hyprdesk;
 mod winmenu;
@@ -173,6 +176,7 @@ mod sideedit;
 mod alttab;
 mod icons;
 mod launcher;
+mod clipgrid;
 mod emojigrid;
 mod keygrid;
 mod wingrid;
@@ -977,6 +981,34 @@ mod beside_test {
 /// the control center's box gliding from one page's to another's (another width or place): both as
 /// (x, y, w, h) in its surface (logical), which covers both meanwhile; its clock starts once the
 /// surface is that big (its first frame then)
+/// when its next picture is to be drawn (the timer that has this very time draws it, an older one
+/// lets it be); and one is wanted as soon as the last is on the screen
+static HUB_LIVE_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+static HUB_LIVE_NEXT: AtomicBool = AtomicBool::new(false);
+static HUB_LIVE_TOOK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2000);
+/// the control center's moving parts, as soon as one of them has its turn (`whole`: a tenth of a second on)
+fn hub_live_later(handle: &calloop::LoopHandle<'static, App>, whole: bool) {
+    let Some(ms) = cc::hublook::art::next() else { return };
+    // (a slow computer: at least as long again for everything else)
+    let gap = Duration::from_micros(if whole { 100_000 } else { (ms as u64 * 1000).max(HUB_LIVE_TOOK.load(Ordering::Relaxed)).clamp(1_000, 250_000) });
+    let at = Instant::now() + gap;
+    {
+        let mut a = HUB_LIVE_AT.lock().unwrap_or_else(|e| e.into_inner());
+        // (one's on its way already, and sooner)
+        if a.is_some_and(|x| x <= at && x + Duration::from_millis(500) > Instant::now()) { return; }
+        *a = Some(at);
+    }
+    let _ = handle.insert_source(Timer::from_duration(gap), move |_, _, app: &mut App| {
+        let mine = { let mut a = HUB_LIVE_AT.lock().unwrap_or_else(|e| e.into_inner()); let mine = *a == Some(at); if mine { *a = None; } mine };
+        if mine { app.hub_live(); }
+        TimeoutAction::Drop
+    });
+}
+static HUB_POKE: std::sync::OnceLock<std::sync::Mutex<channel::Sender<()>>> = std::sync::OnceLock::new();
+/// a thread has read something the control center shows: drawn again
+fn hub_poke() { if let Some(tx) = HUB_POKE.get().and_then(|t| t.lock().ok()) { let _ = tx.send(()); } }
+/// the clipboard's first entries for Overview, read on a thread
+fn clips_read() { std::thread::spawn(|| { let l = launcher::clip_top(5); launcher::clip_shots(&l); cc::hublook::clips_in(l); hub_poke(); }); }
 struct BoxGlide { from: [f32; 4], to: [f32; 4], t0: Option<Instant>, dur: f32 }
 
 impl BoxGlide {
@@ -984,7 +1016,8 @@ impl BoxGlide {
     fn now(&mut self) -> ([f32; 4], bool) {
         let t0 = *self.t0.get_or_insert_with(Instant::now);
         let k = if self.dur <= 0.0 { 1.0 } else { (t0.elapsed().as_secs_f32() / self.dur).min(1.0) };
-        let e = draw::curve(draw::STANDARD, k);
+        // (the newer control center's own way from size to size)
+        let e = if cc::hublook::look() != cc::hublook::Look::Classic { cc::hublook::grow(k) } else { draw::curve(draw::STANDARD, k) };
         (std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * e), k < 1.0)
     }
 }
@@ -1033,7 +1066,7 @@ struct HubWin {
     mp_press: Option<mediapage::Hit>, mp_visit: u32, mp_was: bool,
     /// a preset just picked: when, and the bands as they were (its wave goes through them from there)
     mp_wave: Option<(Instant, [f32; 10])>,
-    wb_back: i64, wb_data: serde_json::Value, wb_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, wellpage::Hit)>>, wb_hover: Option<wellpage::Hit>,
+    wb_back: i64, wb_week: bool, wb_data: serde_json::Value, wb_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, wellpage::Hit)>>, wb_hover: Option<wellpage::Hit>,
     /// Tools: the page's state, its notes, what's under the pointer, its controls
     tl: toolspage::Tools, tl_notes: Vec<toolspage::Note>, tl_hover: Option<toolspage::Hit>, tl_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, toolspage::Hit)>>,
     /// Convert, Download (#86): what's under the pointer, their buttons
@@ -1360,6 +1393,8 @@ struct WidgetWin {
     rate: (Instant, u32),
     /// …and that moment has come: drawn, however soon after the last one it is
     sweep_due: bool,
+    /// a music widget with a straight line: all it showed but the song's place, when last drawn
+    knob_was: String,
     /// its shadow (Desktop → Widget shadows, or its own), under its card
     shadow: Option<shadow::Shadow>,
     /// its last picture, while it's one drawn over and over: only what differs from it is damaged
@@ -1434,7 +1469,7 @@ struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: 
     then: Option<launcher::Entry>,
     /// the emoji menu's groups, Super + Tab's cards (`glide` is then how far down they are, in
     /// logical px), and where the chosen card's outline is
-    emo: Option<emojigrid::Grid>, wins: Option<wingrid::Grid>, ring: Option<(draw::Tween, draw::Tween)>,
+    emo: Option<emojigrid::Grid>, clip: Option<clipgrid::Grid>, wins: Option<wingrid::Grid>, ring: Option<(draw::Tween, draw::Tween)>,
     /// Super + P's groups and rows (`ring`'s second is then where the light at the side is)
     keys: Option<keygrid::Grid>,
     /// the Riel look (Settings → Menus & launcher → Launcher), what's moving on it; and an app
@@ -1446,10 +1481,11 @@ impl LauncherWin {
     fn grid_end(&self) -> Option<f32> {
         if let Some(g) = &self.emo { return Some(emojigrid::Grid::end(&g.rows((!self.query.trim().is_empty()).then_some(self.results.len())))); }
         if let Some(g) = &self.keys { return Some(g.end(&g.rows(&self.apps, &self.results))); }
+        if let Some(g) = &self.clip { return Some(g.end(&g.spots(&self.apps, &self.results))); }
         self.wins.as_ref().map(|g| g.end(self.results.len()))
     }
-    /// one of the menus with a list of its own (the emojis, the windows, the shortcuts)
-    fn own_list(&self) -> bool { self.emo.is_some() || self.wins.is_some() || self.keys.is_some() }
+    /// one of the menus with a list of its own (the emojis, the clipboard, the windows, the shortcuts)
+    fn own_list(&self) -> bool { self.emo.is_some() || self.clip.is_some() || self.wins.is_some() || self.keys.is_some() }
     /// Super + P: down to a group, that one lit
     fn keys_to(&mut self, sec: usize, glide: bool) {
         let Some(g) = &mut self.keys else { return };
@@ -1480,6 +1516,17 @@ impl LauncherWin {
                 return true;
             }
             let y = emojigrid::Grid::show(&rows, self.sel, self.glide.to);
+            if y != self.glide.to { self.glide.go(y, true); }
+            return true;
+        }
+        if let Some(g) = &self.clip {
+            if n == 0 { return true; }
+            // (left and right are the field's while something's typed in it)
+            if dx != 0 && !self.query.is_empty() { return false; }
+            let l = g.spots(&self.apps, &self.results);
+            let dx = if (dx, dy) == (0, 0) { if back { -1 } else { 1 } } else { dx };
+            self.sel = clipgrid::Grid::go(&l, self.sel, dx, dy);
+            let y = g.show(&l, self.sel, self.glide.to);
             if y != self.glide.to { self.glide.go(y, true); }
             return true;
         }
@@ -1550,7 +1597,9 @@ struct PlayWin { p: Panel, from_dock: bool, hits: Vec<(f32, f32, f32, f32, playp
 /// the layer swiped popups are held and thrown on: the whole screen, taking no clicks, there only
 /// while something's on it
 struct ThrowWin { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPool, scale: i32, size: (u32, u32), configured: bool,
-    cards: Vec<thrown::Card>, last: Instant, frame_asked: bool, prev: Option<(i32, i32, i32, i32)> }
+    cards: Vec<thrown::Card>, last: Instant, frame_asked: bool, prev: Option<(i32, i32, i32, i32)>,
+    /// where the bar's line is open for one still joined to it (joined.rs)
+    mouth: joined::Mouth }
 /// a press on a popup: a click if let go in place, a swipe once it's moved sideways (its speed kept,
 /// px/ms, for the flick)
 struct PopPress { id: u32, act: Option<notify::Tap>, x0: f64, last_x: f64, last_t: Instant, speed: f64, dragging: bool,
@@ -1600,10 +1649,11 @@ impl Drop for QuickBar {
 
 /// where the popups go: held to these sides, this far from them (top, right, bottom, left), joined
 /// to the bar (its colour, its ears) or not, at which side of the screen
-struct PopPlace { anchor: Anchor, margin: (i32, i32, i32, i32), join: Option<(tiny_skia::Color, f32)>, side: i8 }
+struct PopPlace { anchor: Anchor, margin: (i32, i32, i32, i32), join: Option<(tiny_skia::Color, f32)>, line: Option<(tiny_skia::Color, f32)>, side: i8 }
 impl PopPlace {
     fn put(&self, layer: &LayerSurface) {
         notify::set_join(self.join);
+        notify::set_line(self.line);
         notify::set_side(self.side);
         layer.set_anchor(self.anchor);
         layer.set_margin(self.margin.0, self.margin.1, self.margin.2, self.margin.3);
@@ -1626,7 +1676,9 @@ struct Popups {
     boxes: Vec<(f32, f32, f32, f32, u32, Option<notify::Tap>)>,
     hover: Option<u32>,
     /// their picture without the time left round their icons (None while they move)
-    base: Option<Vec<u8>> }
+    base: Option<Vec<u8>>,
+    /// where the bar's line is open for the card joined to it (joined.rs)
+    mouth: joined::Mouth }
 
 enum Ipc { WidMake, Beat, Health(UnixStream), Clip(Option<u32>), ClipMark, ClipRecord, Clips, Zoom(String), Phone, Osk(Option<bool>), Hud(String), Clicker(String), Board(bool), DeskMap, SharePick(String), Goodbye(Option<String>), LockFx(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, WallSet(std::path::PathBuf, UnixStream), DeskMax, DeskShow, DeskIconUp, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), CaptureSave, WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings, Search(String),
     /// Alt+Tab where the desktop has no switcher of its own (`monolith msg alttab`, `… back`): a step
@@ -1873,6 +1925,8 @@ struct App {
     whold: Option<WHold>,
     /// the media controls' line held: the widget, the line's start and length on it, how far along
     wseek: Option<(usize, f32, f32, f32)>,
+    /// the control center's song line, held: where it is (from, how wide)
+    song_drag: Option<(f32, f32)>,
     /// what the Network page showed last (its next opening's height)
     net_last: netpage::Data,
     /// General → Location: what's typed in its box, and what was last looked up
@@ -2119,7 +2173,7 @@ struct App {
     task_zoom: Vec<f32>,
     zoom_at: Instant,
     /// the look's shapes as last drawn with (draw::look): changed, everything's drawn again
-    look_seen: (f32, bool, bool, bool, &'static str, i32, bool, bool, (bool, bool, bool, bool, bool)),
+    look_seen: (f32, bool, bool, bool, &'static str, i32, bool, bool, (bool, bool, bool, bool, bool, bool, bool)),
     zoom_big: bool,
     ws_look: std::collections::HashMap<u64, (draw::Tween, draw::Tween)>,
     pin_pick: bool,
@@ -2149,6 +2203,9 @@ struct App {
     /// the levels cava sent last (`levels` glides to them, by the time gone: advance_levels), and
     /// when they last moved; the record's turn (degrees)
     levels_target: Vec<f32>,
+    /// what the sound itself says (levels_target, but for a pause: cava::Sink)
+    levels_heard: Vec<f32>,
+    levels_sink: cava::Sink,
     /// the bar's visualiser's own levels, eased as Bar → Visualiser → Movement says
     bar_levels: Vec<f32>,
     levels_at: Instant,
@@ -2416,6 +2473,13 @@ fn main() {
             let val = match what.as_str() { "off" => serde_json::Value::Bool(v == "on"), "scale" => serde_json::json!(v.parse::<f64>().unwrap_or(1.0)), _ => serde_json::Value::String(v.clone()) };
             std::process::exit(if prefs::mango_screens(&[(n.clone(), what.clone(), val)]) { 0 } else { 1 });
         }
+        // (the others the same way: `outputs NAME WHAT VALUE`, and the screens beside it a moment later)
+        if let (Some(n), Some(what), Some(v)) = (args.get(2), args.get(3), args.get(4)) {
+            let val = if what == "scale" { serde_json::json!(v.parse::<f64>().unwrap_or(1.0)) } else { serde_json::Value::String(v.clone()) };
+            let ok = prefs::niri_write(&format!("niri:output \"{n}\"|{what}"), &val);
+            std::thread::sleep(Duration::from_millis(1500));
+            std::process::exit(if ok { 0 } else { 1 });
+        }
         println!("{}", prefs::outputs());
         return;
     }
@@ -2504,7 +2568,7 @@ fn main() {
         blur: {
             // (Bedrock's own glass, when it's Bedrock: what's really behind a pane, realglass.rs)
             if std::env::var_os("MONOLITH_NO_REAL_GLASS").is_none() {
-                if let Ok(m) = globals.bind::<realglass::client::monolith_glass_manager_v1::MonolithGlassManagerV1, _, _>(&qh, 1..=1, ()) { realglass::start(m, qh.clone()); }
+                if let Ok(m) = globals.bind::<realglass::client::monolith_glass_manager_v1::MonolithGlassManagerV1, _, _>(&qh, 1..=2, ()) { realglass::start(m, qh.clone()); }
             }
             globals.bind::<ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ()).ok()
         },
@@ -2609,7 +2673,7 @@ fn main() {
         side_sheet: None,
         share_pick: None,
         whold: None,
-        wseek: None,
+        wseek: None, song_drag: None,
         net_last: netpage::Data::default(),
         city_typed: String::new(), city_searched: String::new(),
         ddm: smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(&globals, &qh).ok(),
@@ -2725,7 +2789,7 @@ fn main() {
         typing_on: false, typing_key: Instant::now(), typing_drawn: Instant::now(), typing_asked: None,
         task_zoom: Vec::new(),
         zoom_at: Instant::now(),
-        look_seen: (0.0, false, false, false, "", 100, false, false, (false, false, false, false, false)),
+        look_seen: (0.0, false, false, false, "", 100, false, false, (false, false, false, false, false, false, false)),
         zoom_big: false,
         ws_look: Default::default(),
         pin_pick: false,
@@ -2747,6 +2811,8 @@ fn main() {
         cava: None,
         levels: Vec::new(),
         levels_target: Vec::new(),
+        levels_heard: Vec::new(),
+        levels_sink: cava::Sink::default(),
         bar_levels: Vec::new(),
         levels_at: Instant::now(),
         levels_due: false,
@@ -2797,9 +2863,10 @@ fn main() {
     }).expect("media page source");
     // the Network page's data, and a connection's end
     ev.handle().insert_source(net_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(d) = e {
+        if let channel::Event::Msg(mut d) = e {
             // (read for an opening before this one: dropped (#436))
             if !netpage::fresh(&d) { return; }
+            netpage::as_asked(&mut d);
             // (kept: the next opening is the right height from the start)
             app.net_last = d.clone();
             if let Some(m) = app.sysdrop.as_mut().and_then(|n| n.net.as_mut()) { if d.rescanned { m.st.scanning = false; } if m.st.data != d || d.rescanned { m.st.data = d; app.draw_sys(); } return; }
@@ -2909,7 +2976,7 @@ fn main() {
         }
     }).expect("page source");
     ev.handle().insert_source(ping_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(v) = e { if let Some(h) = &mut app.hub { h.pings.push(v); if h.pings.len() > 24 { h.pings.remove(0); } app.draw_hub(); } }
+        if let channel::Event::Msg(v) = e { if let Some(h) = &mut app.hub { h.pings.push(v); let most = if cc::hublook::on(h.tab) { 60 } else { 24 }; if h.pings.len() > most { h.pings.remove(0); } app.draw_hub(); } }
     }).expect("ping source");
     // the speaker's drop-down's data
     ev.handle().insert_source(sound_rx, |e, _, app: &mut App| {
@@ -2955,8 +3022,11 @@ fn main() {
             if let (Some(n), Some(o)) = (&mut d, &app.dock_play) {
                 if n.inst == o.inst && widgets::paused_place(&o.m, &n.m, o.m.pos, app.dock_play_at.elapsed().as_secs_f64()) { n.m.pos = o.m.pos; }
             }
+            let was = app.dock_play.as_ref().map(|d| d.m.len).map(|len| (app.dock_song_at(), len));
+            let back = was.zip(d.as_ref()).is_some_and(|(was, d)| songline::placed(songline::Of::Dock, was, (d.m.pos, d.m.len)));
             app.dock_play = d;
             app.dock_play_at = Instant::now();
+            if back { song_back_again(&app.handle); }
             songline::set(songline::Of::Dock, app.dock_play.as_ref().is_some_and(|d| d.m.playing));
             island::set_pl_art(app.dock_art.as_ref().map(|a| &a.1));
             for i in 0..app.bars.len() { app.draw_dock(i); }
@@ -2981,7 +3051,7 @@ fn main() {
             }
             // (a new song, and a lyrics widget showing or the Media page open: its lyrics looked for)
             let wants = app.widgets.iter().any(|w| w.spec.kind == "media" && ["lyrics", "simpleLyrics", "karaoke"].contains(&w.spec.face.as_str()))
-                || app.hub.as_ref().is_some_and(|h| h.tab == 6);
+                || app.hub.as_ref().is_some_and(|h| h.tab == 6 || h.tab == 0 && cc::hublook::on(0));
             if wants { app.lyrics_look(&m); }
             // (a player that says "playing" while its place stands still, Firefox with a video that
             // tells no position: the time is counted here from then on, through pauses, until the
@@ -2993,8 +3063,15 @@ fn main() {
             app.media_said = said;
             if widgets::paused_place(&app.media, &m, ours, app.media_at.elapsed().as_secs_f64()) { m.pos = ours; }
             (m.pos, m.fix) = widgets::glide(&app.media, &m, ours);
+            let back = songline::placed(songline::Of::Shell, (ours, app.media.len), (m.pos, m.len));
             app.media = m;
             app.media_at = Instant::now();
+            if back {
+                // (gone back to its start: every line of it that shows runs back there)
+                if app.hub.as_ref().is_some_and(|h| (h.tab == 0 || h.tab == 6) && h.p.closing.is_none()) { app.draw_hub(); }
+                if app.peek.is_some() { app.draw_peek(); }
+                song_back_again(&app.handle);
+            }
             songline::set(songline::Of::Shell, app.media.playing);
             // (Not while playing: music started or stopped, idle set up again from now)
             if app.media.playing != app.idle_playing { app.setup_idle(); }
@@ -3014,10 +3091,14 @@ fn main() {
             // new one: half a gigabyte a second with two visualisers across a 1080p screen,
             // until the computer had no memory left and the shell was stopped. That is what a
             // song starting did: the bars only move with sound)
-            app.levels_target = v;
+            app.levels_heard = v;
             app.levels_due = true;
         }
     }).expect("levels source");
+    // the control center's threads done reading
+    let (poke_tx, poke_rx) = channel::channel::<()>();
+    let _ = HUB_POKE.set(std::sync::Mutex::new(poke_tx));
+    ev.handle().insert_source(poke_rx, |e, _, app: &mut App| { if let channel::Event::Msg(()) = e { app.draw_hub(); } }).expect("hub poke source");
     // a song's lyrics found (or not)
     ev.handle().insert_source(spare_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg((found, fonts)) = e {
@@ -3062,7 +3143,7 @@ fn main() {
             app.lyrics = lyrics::Lyrics { tr, ..l };
             app.lyrics_translate();
             app.draw_widgets();
-            if app.hub.as_ref().is_some_and(|h| h.tab == 6) { app.draw_hub(); }
+            if app.hub.as_ref().is_some_and(|h| h.tab == 6 || h.tab == 0 && cc::hublook::on(0)) { app.draw_hub(); }
         } }
     }).expect("lyrics source");
     // a paste read from the clipboard (typed.rs): put into its field
@@ -3184,6 +3265,8 @@ fn main() {
     ev.handle().insert_source(clips_keys_rx, |e, _, app: &mut App| { if let channel::Event::Msg(m) = e { app.clips_msg(clipwin::Msg::Key(m)); } }).expect("clips keys source");
     ev.handle().insert_source(hud_rx, |e, _, app: &mut App| { if let channel::Event::Msg(m) = e { app.hud_msg(m); } }).expect("overlay source");
     ev.handle().insert_source(clk_rx, |e, _, app: &mut App| { if let channel::Event::Msg(m) = e { app.clk_msg(m); } }).expect("clicker source");
+    App::clk_alone_begin();
+    clickwin::file_sync();
     ev.handle().insert_source(hub_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(d) = e { if d != app.hub_data { app.hub_data = d; app.draw_hub(); } }
     }).expect("hub source");
@@ -3480,7 +3563,7 @@ fn main() {
                     // (the control center's key with one of its other pages open (the network, the
                     // media, the calendar…): to the control center, as any other menu's key goes to
                     // its menu; before, it only closed the page that was open)
-                    Ipc::Hub => { if app.hub.as_ref().is_some_and(|h| h.p.closing.is_none() && h.p.output == out && h.tab >= 4) { app.hub_tab(0); } else { app.toggle_hub(&out); } }
+                    Ipc::Hub => { if app.hub.as_ref().is_some_and(|h| h.p.closing.is_none() && h.p.output == out && h.tab >= 4 && !cc::hublook::on(h.tab)) { app.hub_tab(0); } else { app.toggle_hub(&out); } }
                     Ipc::Cc(t) => app.toggle_hub_tab(&out, t),
                     Ipc::AppImages => app.toggle_appimages(&out),
                     Ipc::Clips => app.toggle_clips(&out),
@@ -3615,7 +3698,7 @@ fn main() {
         let (ticks, next) = app.lyric_ticks();
         if line != app.lyric_line || ticks != app.lyric_ticks_seen {
             app.lyric_line = line; app.lyric_ticks_seen = ticks; app.draw_widgets();
-            if app.lyrics_tab() { app.draw_hub(); }
+            if app.lyrics_tab() || app.lyrics_line() { app.draw_hub(); }
         }
         app.lyrics_translate();
         let wait = next.map_or(250, |d| ((d * 1000.0).ceil() as u64 + 2).clamp(4, 250));
@@ -4169,6 +4252,8 @@ impl App {
         self.lock_sound = self.lock.is_some() && widgets::load_lock(lockdesign::shown(!self.media.title.is_empty())).0.iter().any(|w| w.kind == "visualizer" || (w.kind == "media" && matches!(w.face.as_str(), "round" | "full")));
         let wants = self.media.playing && (!self.media.title.is_empty() && self.bars.iter().any(|b| b.minis.iter().any(|m| m.shown && !m.tucked && m.spec.modules.iter().any(|x| x == "media" || x == "visualizer")))
             || self.widgets.iter().any(|w| w.spec.kind == "media" && (w.spec.face == "round" || (w.spec.face == "full" && w.spec.opts["showBars"].as_bool() != Some(false)))) || self.sound.is_some())
+            // (the newer control center's bars and waves, while a song plays)
+            || (self.media.playing && self.hub.as_ref().is_some_and(|h| h.p.closing.is_none() && matches!(h.tab, 0 | 6) && cc::hublook::on(h.tab)))
             // (the Visualiser widget shows any sound, a song or not)
             || self.widgets.iter().any(|w| w.spec.kind == "visualizer")
             // (the bar's own visualiser: its bars only moved when something else had cava running,
@@ -4200,7 +4285,7 @@ impl App {
         // (Settings showing a clock, the bar's preview or the themes' cards: it goes with the seconds
         // too. It was drawn again only when something else changed: a clock that went every 2 seconds)
         if tick && self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) && barclock::IN_SETTINGS.load(std::sync::atomic::Ordering::Relaxed) { self.draw_settings(); }
-        if tick { if let Some(n) = &mut self.sysdrop { n.st.ticked(); if let Some(m) = &mut n.net { m.st.ticked(); } } self.draw_sys(); if self.hub.as_ref().is_some_and(|h| h.tab == 2 || h.tab == 6) { self.draw_hub(); } }
+        if tick { if let Some(n) = &mut self.sysdrop { n.st.ticked(); if let Some(m) = &mut n.net { m.st.ticked(); } } self.draw_sys(); if self.hub.as_ref().is_some_and(|h| h.tab == 2 || h.tab == 6 || cc::hublook::on(h.tab) && (h.tab == 1 || h.tab == 0 && self.media.playing)) { self.draw_hub(); } }
         if tick { for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
     }
 
@@ -4354,6 +4439,14 @@ impl App {
             // (nor a second icon for a window of an app already there under another spelling of its name)
             if !apps.iter().any(|a| same(o, &a.id)) { apps.push(desk::App { id: o.clone(), icon: o.clone(), running: true, focused: focused.as_deref().is_some_and(|f| same(f, o)), asking: asking.iter().any(|x| same(x, o)) }); }
         }
+        // (Chisel: a panel of the shell's, no window of the desktop's, but there as an app is)
+        if self.clk_there() {
+            let open = self.clk_open();
+            match apps.iter_mut().find(|a| same(clickwin::ID, &a.id)) {
+                Some(a) => (a.running, a.focused) = (true, open),
+                None => apps.push(desk::App { id: clickwin::ID.into(), icon: clickwin::icon(), running: true, focused: open, asking: false }),
+            }
+        }
         // (in the order you put them in)
         if !self.open_order.is_empty() { apps[self.pinned.len()..].sort_by_key(|a| self.open_order.iter().position(|o| *o == a.id).unwrap_or(usize::MAX)); }
         let which = &self.stat_keys;
@@ -4387,7 +4480,7 @@ impl App {
         let d = self.island_data(name);
         let tray: Vec<Option<&tiny_skia::Pixmap>> = self.tray.iter().filter(|t| !t.passive).map(|t| t.icon.as_ref()).collect();
         if spec.side != 0 { island::side_len(&mut self.painter, spec, &d, &tray, sh) }
-        else { spec.width(sw, island::content_width(&mut self.painter, spec, &d, &tray)) + (2.0 * island::ear(spec)).round() as u32 }
+        else { island::whole_width(spec.width(sw, island::content_width(&mut self.painter, spec, &d, &tray)), spec, sw) }
     }
     /// a bar with these settings as it draws itself, that long: its picture, how wide and tall
     fn bar_pic(&mut self, spec: &island::Spec, name: &str, len: u32, sc: i32) -> morph::Pic {
@@ -4897,7 +4990,7 @@ impl App {
         self.frame_sync();
         self.joins_again();
         // (the player watched while the bar has a module that shows it)
-        let shown = self.widgets.iter().any(|w| widgets::hears(&w.spec)) || mini_has("top", "media") || bar_has_media();
+        let shown = self.widgets.iter().any(|w| widgets::minds(&w.spec)) || mini_has("top", "media") || bar_has_media();
         if shown != self.media_shown { self.media_feed_sync(shown); }
     }
 
@@ -4932,7 +5025,7 @@ impl App {
         let art = self.dock_art.as_ref().map(|a| a.0.clone()).unwrap_or_default();
         match &self.dock_play {
             Some(d) => {
-                let pos = d.m.pos + if d.m.playing { self.dock_play_at.elapsed().as_secs_f64() } else { 0.0 };
+                let pos = self.dock_song_at();
                 // (in steps of a 200th: the bar drawn again as the line moves on, not every frame)
                 let frac = (d.m.len > 0.0).then(|| ((pos / d.m.len).clamp(0.0, 1.0) * 200.0).round() as f32 / 200.0);
                 Some(island::Play { title: d.m.title.clone(), artist: d.m.artist.clone(), playing: d.m.playing, frac, there: true, art })
@@ -4991,7 +5084,7 @@ impl App {
             for j in 0..self.bars.len() { if j != i { self.draw_island(j); } }
         }
         if self.frame_near_now() { self.draw_frame(); }
-        let vis_on = self.island_vis();
+        let vis_on = self.island_vis_moves();
         let song_on = self.island_song();
         // (Blur behind panels, not over a fullscreen app when Blur over fullscreen apps is off or Game mode is on)
         let blur_on = self.blur_here(i);
@@ -5025,7 +5118,7 @@ impl App {
         // as tall as what's on it or as its length says)
         let side = spec.side != 0;
         let want_w = if side { island::side_len(&mut self.painter, &spec, &d, &tray, sh) }
-            else { spec.width(sw, island::content_width(&mut self.painter, &spec, &d, &tray)) + (2.0 * island::ear(&spec)).round() as u32 };
+            else { island::whole_width(spec.width(sw, island::content_width(&mut self.painter, &spec, &d, &tray)), &spec, sw) };
 
         // (auto-hide, "When it shows": away when it's only to come at the edge, or while a window is
         // where it sits; never while the pointer's on it (a moment's grace after) or a menu's open)
@@ -5092,7 +5185,7 @@ impl App {
                 let (uw, uh) = (w0.max(w1), (m0 + h0).max(m1 + h1));
                 let mkey = format!("morph|{uw}|{uh}|{}", spec.bottom);
                 if bar.applied != mkey {
-                    let resized = !bar.configured || bar.size_set != Some((uw, uh, false, false));
+                    let resized = !bar.configured || (bar.conf_size != (uw, uh) && bar.size_set != Some((uw, uh, false, false)));
                     bar.size_set = Some((uw, uh, false, false));
                     bar.applied = mkey;
                     bar.width = uw;
@@ -5233,7 +5326,11 @@ impl App {
             let size_now = if side { (spec.height.max(1), want_w.max(1), true, hidden) } else { (want_w.max(1), spec.height.max(1), false, hidden) };
             // (hidden or not isn't a size: switched off on a screen at the same size, no answer comes,
             // and waiting for one left the bar as it was, on that screen for good)
-            let resized = !bar.configured || bar.size_set.is_none_or(|w| (w.0, w.1, w.2) != (size_now.0, size_now.1, size_now.2));
+            // (nor when it was given that size already: the screen's scale changed, the compositor cut it
+            // to the new width by itself, and the shell asking for that same width got no answer. It waited
+            // for one, and the bar stayed as wide as it had been, half off the screen, till a restart)
+            let given = bar.conf_size == (size_now.0, size_now.1);
+            let resized = !bar.configured || (!given && bar.size_set.is_none_or(|w| (w.0, w.1, w.2) != (size_now.0, size_now.1, size_now.2)));
             bar.size_set = Some(size_now);
             bar.applied = key.clone();
             bar.hidden = hidden;
@@ -5314,12 +5411,15 @@ impl App {
         if apart { digitfade::record(); }
         bar.hits = if side { island::paint_side(&mut self.painter, canvas, w as u32, h as u32, bar.scale as f32, &spec, &d, &tray, &levels) }
             else { island::paint(&mut self.painter, canvas, w as u32, h as u32, bar.scale as f32, &spec, &d, &tray, &levels) }.into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
-        // (the Frame's line left out where a menu comes out of the bar, see-through: joined.rs)
-        if spec.style == "frame" {
+        // (its line left out where a menu or a notification comes out of the bar, see-through: joined.rs)
+        if !side || spec.style == "frame" {
             let e = match spec.edge() { "bottom" => 1u8, "left" => 2, "right" => 3, _ => 0 };
             let at = match e { 0 => h as f32, 2 => w as f32, _ => 0.0 };
             let (ow, sc) = (island::outline_pick(&spec.opts).1, bar.scale as f32);
-            for (a, b) in joined::open(&bar.output.id(), e) { joined::leave_out(canvas, w, h, e, at, ow * sc, (a * sc, b * sc)); }
+            let open = joined::open(&bar.output.id(), e);
+            // (along the screen: a bar shorter than it starts further in)
+            let x = if open.is_empty() || side { 0.0 } else { spec.place(bar.wall.size.0 as f32, bar.wall.size.1 as f32, bar.width as f32)[0] };
+            for (a, b) in open { joined::leave_out(canvas, w, h, e, at, ow * sc, ((a - x) * sc, (b - x) * sc)); }
         }
         bar.digits = None;
         bar.only_small = None;
@@ -5387,7 +5487,7 @@ impl App {
     /// a fifth of a second of a whole look, so nothing on the bar is ever older than that
     fn island_step(&mut self, i: usize) -> bool {
         if self.sail.is_some() || !self.aside.is_empty() || self.fall.is_some() || self.task_edit || self.task_drag.is_some() || self.frame_hold || island::moving_besides_digits() { return false; }
-        let vis_on = self.island_vis();
+        let vis_on = self.island_vis_moves();
         let song_on = self.island_song();
         let Some(bar) = self.bars.get_mut(i) else { return false };
         if bar.drawn.is_empty() || !bar.configured || bar.hidden || bar.tucked || bar.away_set || bar.slide.moving() || bar.morph.is_some() || bar.click.0.is_some() { return false; }
@@ -5436,7 +5536,7 @@ impl App {
             }
         }
         let n_pinned = self.pinned.len();
-        let in_scope = |id: &str| match spec.scope.as_str() {
+        let in_scope = |id: &str| appmatch::same(clickwin::ID, id) || match spec.scope.as_str() {
             "workspace" => wins.iter().any(|(ws, a)| *ws == active && active.is_some() && appmatch::same(a, id)),
             "screen" => wins.iter().any(|(ws, a)| ws.is_some_and(|w| ws_on.contains(&w)) && appmatch::same(a, id)),
             _ => true,
@@ -5771,7 +5871,7 @@ impl App {
         let pv = spec.player.as_ref().filter(|_| pk > 0.0 && !ed.on).and_then(|pick| match &self.dock_play {
             Some(d) => {
                 let m = &d.m;
-                let pos = m.pos + if m.playing { self.dock_play_at.elapsed().as_secs_f64() } else { 0.0 };
+                let pos = songline::shown(songline::Of::Dock, m.pos + if m.playing { self.dock_play_at.elapsed().as_secs_f64() } else { 0.0 }, m.len);
                 Some(dock::Player { title: m.title.clone(), artist: m.artist.clone(), playing: m.playing, art: self.dock_art.as_ref().map(|a| &a.1),
                     frac: (m.len > 0.0).then(|| (pos / m.len).clamp(0.0, 1.0) as f32), there: true, hover: pl_hover })
             }
@@ -7648,6 +7748,9 @@ impl App {
             self.draw_frame();
             for i in 0..self.bars.len() { self.bars[i].drawn.clear(); self.bars[i].digits = None; self.draw_island(i); }
         }
+        // (a menu came out of the bar under the notifications, or is gone: they let go of the bar, or
+        // are joined to it again)
+        if self.popups.as_ref().is_some_and(|p| p.configured) && self.notes_over() != notify::over() { self.draw_popups(); }
         if self.edge_bridge.is_some() && self.hover_panel().is_none() {
             self.edge_bridge = None;
             self.hover_menu = None;
@@ -7765,24 +7868,28 @@ impl App {
         // (over the whole screen, not the room the taskbar leaves: where the shell puts it)
         let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
         let mut hub_at = (0, 0);
+        cc::hublook::settle(screen.0);
+        cc::hublook::forget();
+        let first = (cc::width(0), cc::height(0));
         let p = if screen.0 > 0 {
-            let p = self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::TOP | Anchor::LEFT, (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand);
+            let p = self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::TOP | Anchor::LEFT, first, (0, 0), KeyboardInteractivity::OnDemand);
             p.layer.set_exclusive_zone(-1);
-            let (top, left) = hub_place(screen, (cc::W, cc::H), 0, p.framed);
+            let (top, left) = hub_place(screen, first, 0, p.framed);
             p.layer.set_margin(top, 0, 0, left);
             p.layer.commit();
             hub_at = (left, top);
             p
-        } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
+        } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), first, (0, 0), KeyboardInteractivity::OnDemand) };
         self.hub = Some(HubWin { game_page: 0, guest: None, reopen: false, ht: draw::Tween::at(0.0), ht_wait: None, place_next: None, at: hub_at, bx: None, dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key && p.zoom >= 1.0, dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
             tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, tile_hold: None, cal: std::cell::RefCell::new(calpage::Cal::off()),
             net: netpage::State::default(), net_data: self.net_last.clone(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
             mp_tab: 0, mp_player: mediapage::Player::default(), mp_sound: sound::Data::default(), mp_eq: eq::Eq::default(), mp_out_open: false, mp_feed: Arc::new(AtomicBool::new(false)), mp_press: None, mp_visit: 0, mp_was: false,
-            mp_hits: std::cell::RefCell::new(Vec::new()), mp_hover: None, mp_tone: None, mp_drag: None, mp_wave: None, wb_back: 0, wb_data: serde_json::Value::Null, wb_hits: Default::default(), wb_hover: None,
+            mp_hits: std::cell::RefCell::new(Vec::new()), mp_hover: None, mp_tone: None, mp_drag: None, mp_wave: None, wb_back: 0, wb_week: false, wb_data: serde_json::Value::Null, wb_hits: Default::default(), wb_hover: None,
             tl: Default::default(), tl_notes: Vec::new(), tl_hover: None, tl_hits: Default::default(), cv_hover: None, cv_hits: Default::default() });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
         hub::watch(self.hub_tx.clone(), self.hub_feed.clone());
+        if cc::hublook::on(0) { let m = self.media.clone(); self.lyrics_look(&m); }
     }
 
     fn close_hub(&mut self) {
@@ -7845,6 +7952,7 @@ impl App {
         if let Some(s) = self.hub.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let mline = self.lyric_now();
         let mbal = self.mp_balance();
+        self.hub_told();
         // (its next place, when it goes there with this picture: with no animation it's the only one)
         let _glass = match self.hub.as_ref() { Some(h) => self.glass_for(Some(h.p.layer.wl_surface()), &h.p.output, Some(h.place_next.map_or(h.at, |(t, l)| (l, t))), h.p.size.0 as f32), None => finish::GlassCtx };
         let Some(h) = &mut self.hub else { return };
@@ -7942,7 +8050,8 @@ impl App {
             let art_key = format!("{}\u{1}{:.3} {:.3} {:.3}", self.media_art.as_ref().map(|a| a.0.as_str()).unwrap_or_default(), ac.red(), ac.green(), ac.blue());
             if h.mp_tone.as_ref().is_none_or(|t| t.0 != art_key) { h.mp_tone = Some((art_key, mediapage::tone(self.media_art.as_ref().map(|a| &a.1), self.painter.colors.accent))); }
         }
-        let mpos = self.media.at(self.media_at.elapsed().as_secs_f64());
+        let mpos = songline::shown(songline::Of::Shell, self.media.at(self.media_at.elapsed().as_secs_f64()), self.media.len);
+        let mpos = cc::song_held().map_or(mpos, |f| f as f64 * self.media.len);
         // (Controls' media card shows where the song is too (#61))
         cc::set_song(if self.media.len > 0.0 { mpos.min(self.media.len) } else { mpos }, self.media.len);
         // (a preset's wave through the equaliser's bands: where they are now, and more frames while it runs)
@@ -7958,7 +8067,7 @@ impl App {
             tone: h.mp_tone.as_ref().map_or(self.painter.colors.accent, |t| t.1), player: &h.mp_player, sound: &h.mp_sound, eq: &h.mp_eq, eq_shown, tab: h.mp_tab, lyrics: &self.lyrics, line: mline,
             balance: mbal, out_open: h.mp_out_open, hover: h.mp_hover.as_ref(), pressed: h.mp_press.as_ref(), motion: &h.motion, visit: h.mp_visit });
         let cv_opts = if h.tab >= 9 { settings::get(wconvert::menu_key(h.tab)) } else { serde_json::Value::Null };
-        let view = cc::View { game_page: h.game_page, guest: h.guest.as_deref(), motion: &h.motion, pressed: h.pressed, tool: (h.tab >= 9).then_some((&cv_opts, h.cv_hover, &h.cv_hits)), tools: (h.tab == 8).then_some((&h.tl, self.timer, &h.tl_notes[..], h.tl_hover, &h.tl_hits)), well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), cal: &h.cal, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
+        let view = cc::View { game_page: h.game_page, guest: h.guest.as_deref(), motion: &h.motion, pressed: h.pressed, tool: (h.tab >= 9).then_some((&cv_opts, h.cv_hover, &h.cv_hits)), tools: (h.tab == 8).then_some((&h.tl, self.timer, &h.tl_notes[..], h.tl_hover, &h.tl_hits)), well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, h.wb_week, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), cal: &h.cal, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
         let still_mode = draw::still_mode(&h.p.still, canvas.len(), progress, self.in_frame);
         // (the Calendar page's Orbit: what moves on it by itself is painted last, over the page (#78))
         let orbit = h.tab == 4 && calpage::orbit_on();
@@ -7966,7 +8075,11 @@ impl App {
         // (open and something on it changed: a short fade there; its frames are that blend alone)
         h.p.more = false;
         // (while something on it moves by itself it's drawn each frame: no fade laid over that)
-        let lively = was_moving || orbit || h.guest.is_some() || h.motion.borrow().moving || (h.tab == 6 && mediapage::turning());
+        let ours = cc::hublook::ours(h.tab);
+        // (the newer layouts' pages: what moves on them is laid over the page at rest, and moves on
+        // without it (hub_live); while they come in, grow or a style's lines move, they're one picture)
+        cc::hublook::apart(ours && still_mode == draw::Still::Paint && progress >= 0.999 && !closing && !gliding && gh >= h.p.size.1 && !scan_live && h.p.morph == 0 && !finish::carry_capturing());
+        let lively = ours || was_moving || orbit || h.guest.is_some() || h.motion.borrow().moving || (h.tab == 6 && mediapage::turning());
         let fading = !lively && still_mode == draw::Still::Paint && self.in_frame && match h.p.fade.frame(canvas, w as usize, draw::fade_ms()) { Some(more) => { h.p.more = more; true } None => false };
         if still_mode == draw::Still::Use { if let Some(v) = &h.p.still {
             if !dynamic { draw::still_apply(v, canvas, w as u32, hh as u32, progress, fade_a, h.p.anim, sc as f32); }
@@ -8048,7 +8161,7 @@ impl App {
         }
 
         h.motion.borrow_mut().instant = false;
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); if h.p.fresh == 2 { h.p.fresh = 0; h.p.opened = Instant::now(); } if !dynamic { draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, fade_a, h.p.anim, sc as f32); } else if !closing { canvas.fill(0); } h.p.still = Some(v); h.p.fade.reset(); } else { h.p.still = None; if still_mode == draw::Still::Paint { h.p.more = h.p.fade.present(canvas, w as usize, !draw::no_fade() && (!h.motion.borrow().moving && h.tab != 0 && !orbit && h.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); if h.p.fresh == 2 { h.p.fresh = 0; h.p.opened = Instant::now(); } if !dynamic { draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, fade_a, h.p.anim, sc as f32); } else if !closing { canvas.fill(0); } h.p.still = Some(v); h.p.fade.reset(); } else { h.p.still = None; if cc::hublook::is_apart() { h.p.fade.reset(); } else if still_mode == draw::Still::Paint { h.p.more = h.p.fade.present(canvas, w as usize, !ours && !draw::no_fade() && (!h.motion.borrow().moving && h.tab != 0 && !orbit && h.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
         }
         if dynamic {
             if h.dynm.is_none() {
@@ -8095,12 +8208,15 @@ impl App {
         if finish::carry_take(canvas, w as usize, hh as usize, progress >= 1.0 && !closing) { return; }
         morph_feed(&mut self.morph, h.p.morph, h.p.still.as_ref(), canvas, w as usize, hh as usize);
         if let Some(d) = &jd { d.finish(canvas, w, hh, match box_now { Some((b, _)) => Some((b[0], b[1], b[2], b[3])), None => (gh < h.p.size.1).then(|| (0.0, goy as f32, h.p.size.0 as f32, gh as f32)) }); }
+        prof::mark("rest");
+        if cc::hublook::was_apart() { cc::hublook::art::keep(&mut self.painter, canvas, w as u32, hh as u32, sc as f32); } else { cc::hublook::art::drop_base(); }
+        prof::mark("kept");
         // (Orbit's Sun and moons over it: at rest the page is kept without them, for cal_tick)
         let orbiting = {
             let mut c = h.cal.borrow_mut();
             let rest = c.apart && !scan_live && !h.motion.borrow().moving && calpage::moves();
             if rest { c.base.clear(); c.base.extend_from_slice(canvas); }
-            if c.apart { if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, hh as u32) { calpage::live(&mut self.painter, &mut pm, sc as f32, &c); } }
+            if c.apart { cal_live(&mut self.painter, canvas, (w as u32, hh as u32), sc as f32, &c); }
             rest.then_some(c.turn)
         };
         // (the blur behind it: the panel's shape as drawn while it glides, all of it after)
@@ -8119,13 +8235,14 @@ impl App {
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         // (a picture made only for Controls' record turning: only its box damaged (#61))
-        let spun = cc::SPIN_ONLY.load(Ordering::Relaxed) && cc::spin_partial() && progress >= 1.0 && box_now.is_none() && gh >= h.p.size.1 && !h.motion.borrow().moving;
+        let spun = !ours && cc::SPIN_ONLY.load(Ordering::Relaxed) && cc::spin_partial() && progress >= 1.0 && box_now.is_none() && gh >= h.p.size.1 && !h.motion.borrow().moving;
         if spun { for b in cc::turn_boxes() { s.damage_buffer((b[0] * sc as f32) as i32, (b[1] * sc as f32) as i32, (b[2] * sc as f32).ceil() as i32 + 1, (b[3] * sc as f32).ceil() as i32 + 1); } } else { s.damage_buffer(0, 0, w, hh); }
         if h.motion.borrow().moving || (h.p.closing.is_none() && draw::jiggling()) { h.p.more = true; }
         // (the Media page's record turning while a song plays)
-        if h.tab == 6 && h.p.closing.is_none() && (mediapage::turning() || songline::waves(songline::Of::Shell)) { h.p.more = true; }
+        if h.tab == 6 && !ours && h.p.closing.is_none() && (mediapage::turning() || songline::waves(songline::Of::Shell)) { h.p.more = true; }
+        if h.tab == 0 && !ours && h.p.closing.is_none() && songline::going_back(songline::Of::Shell) { h.p.more = true; }
         // (Controls' record turning while a song plays: drawn again up to 60 times a second, not every frame)
-        if h.tab == 0 && h.p.closing.is_none() && !h.p.more && progress >= 1.0 && cc::disc_turning() && !cc::SPIN_WAIT.swap(true, Ordering::Relaxed) {
+        if h.tab == 0 && !ours && h.p.closing.is_none() && !h.p.more && progress >= 1.0 && cc::disc_turning() && !cc::SPIN_WAIT.swap(true, Ordering::Relaxed) {
             static TOOK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(8000);
             let _ = self.handle.insert_source(Timer::from_duration(back_gap(Duration::from_micros(TOOK.load(Ordering::Relaxed)))), |_, _, app: &mut App| {
                 cc::SPIN_WAIT.store(false, Ordering::Relaxed);
@@ -8135,6 +8252,7 @@ impl App {
             });
         }
         h.p.there.set(progress >= 1.0 && h.p.closing.is_none());
+        if ours && h.p.closing.is_none() && progress >= 0.999 && !h.p.more { hub_live_later(&self.handle, scan_live); }
         if h.p.more || h.p.closing.is_some() || progress < 1.0 || holding { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         // (nothing on it moves but Cyberpunk's lines: their next frame, scan_frame)
         else if scan_live { s.frame(&self.qh, ScanFrame(s.clone(), h.p.scan_turn)); }
@@ -8161,6 +8279,70 @@ impl App {
             // (a size that goes with its next picture: that one, now)
             if h.p.configured && size_with_picture() { self.handle.insert_idle(|app: &mut App| app.draw_hub()); }
         }
+    }
+
+    /// what the newer layouts' pages show besides the view: the sound, the line being sung
+    fn hub_told(&mut self) {
+        let Some(tab) = self.hub.as_ref().map(|h| h.tab).filter(|t| cc::hublook::ours(*t)) else { return };
+        cc::hublook::art::hear(&self.levels);
+        if tab == 5 { if let Some(h) = &self.hub { netpage::pings(&h.pings); } }
+        let (tr_on, lang) = lyrtrans::tab(&settings::current());
+        use cc::hublook::Words;
+        let l = &self.lyrics;
+        let words = if self.media.title.is_empty() { Words::None } else if !l.lines.is_empty() { Words::Timed } else if !l.plain.is_empty() { Words::Plain } else if l.state == lyrics::State::Loading { Words::Looking } else if net::off() { Words::Off } else { Words::None };
+        let i = self.lyric_now();
+        let line = i.and_then(|i| l.lines.get(i)).map(|x| x.1.clone());
+        let tr = i.filter(|_| tr_on).and_then(|i| l.tr.iter().find(|s| s.lang == lang).and_then(|s| s.lines.get(i).cloned().flatten()));
+        let album = self.media.album.clone();
+        let sung = i.filter(|_| tab == 0).map(|i| lyrics::words_of(l, i)).unwrap_or_default();
+        cc::hublook::tell(|t| { (t.at, t.sung) = (i.map_or(0, |i| i + 1), sung); (t.album, t.line, t.tr, t.words, t.lang, t.tr_on) = (album, line, tr, words, lang, tr_on); });
+    }
+
+    /// a frame of what moves by itself on the page alone, over the page as it was drawn
+    fn hub_live(&mut self) {
+        let _prof = prof::Span::new("hub_live");
+        let Some(h) = self.hub.as_ref().filter(|h| h.p.configured && h.p.closing.is_none() && cc::hublook::ours(h.tab)) else { return };
+        // (on its way in, or to another page: looked at again a little later. It gave up here, and
+        // when no drawing of the whole page came after, what moves on it stood still for good)
+        if h.p.more || !h.p.there.get() || h.bx.is_some() { hub_live_later(&self.handle, true); return; }
+        // (a style's own lines moving over it: the page and all, less often)
+        if finish::kept_live() { self.draw_hub(); return; }
+        let surf = h.p.layer.wl_surface().clone();
+        // (not its turn, or the last picture isn't up yet: later. Asked for through `hold` it would
+        // come as a drawing of the whole page)
+        if !cc::hublook::art::due() { hub_live_later(&self.handle, false); return; }
+        // (the last one isn't on the screen yet: with its answer, at once (pace_done). It was looked at
+        // again a good while later: every other frame was missed, and the waves went in jerks)
+        if !self.in_frame && self.pace.get(&surf.id()).is_some_and(|e| e.0.is_some_and(|t| t.elapsed() < PACE_WAIT)) {
+            HUB_LIVE_NEXT.store(true, Ordering::Relaxed);
+            hub_live_later(&self.handle, true);
+            return;
+        }
+        if self.hold(&surf) { return; }
+        let t = Instant::now();
+        let pos = songline::shown(songline::Of::Shell, self.media.at(self.media_at.elapsed().as_secs_f64()), self.media.len);
+        cc::set_song(if self.media.len > 0.0 { pos.min(self.media.len) } else { pos }, self.media.len);
+        cc::hublook::art::hear(&self.levels);
+        let Some(h) = &mut self.hub else { return };
+        let sc = h.p.scale;
+        let (w, hh) = (h.p.size.0 as i32 * sc, h.p.size.1 as i32 * sc);
+        let Ok((buffer, canvas)) = h.p.pool.buffer_exact(w, hh, w * 4, wl_shm::Format::Argb8888) else { return };
+        let k = sc as f32;
+        let Some(boxes) = cc::hublook::art::live(&mut self.painter, canvas, w as u32, hh as u32, k) else {
+            // (the page isn't kept, as when its last whole drawing was still part of its way here:
+            // drawn whole once more, a few times a second at most)
+            static AGAIN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let first = { let mut l = AGAIN.lock().unwrap_or_else(|e| e.into_inner()); let first = l.is_none_or(|t| t.elapsed() > Duration::from_millis(150)); if l.is_none() { eprintln!("control center: page {} wasn't kept (tall {:.1} of {}, moves {}, morph {})", h.tab, h.ht.now(), h.p.size.1, h.ht.moving(), h.p.morph); } if first { *l = Some(Instant::now()); } first };
+            if first { self.draw_hub(); } else { hub_live_later(&self.handle, true); }
+            return;
+        };
+        // (none had its turn: nothing to show, the canvas goes back)
+        if boxes.is_empty() { hub_live_later(&self.handle, false); return; }
+        surf.set_buffer_scale(sc);
+        for b in boxes { surf.damage_buffer((b[0] * k) as i32, (b[1] * k) as i32, (b[2] * k).ceil() as i32 + 1, (b[3] * k).ceil() as i32 + 1); }
+        if buffer.attach_to(&surf).is_ok() { h.p.layer.commit(); }
+        HUB_LIVE_TOOK.store(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+        hub_live_later(&self.handle, false);
     }
 
     /// lock, sleep, log out, restart, power off (the launcher's power list does them)
@@ -8710,28 +8892,38 @@ impl App {
     fn hub_tab(&mut self, t: usize) {
         // (the Media page: this song's lyrics looked for now, the song the same or not; the Lyrics
         // tab said "No lyrics found" without looking when no lyrics widget was out (#154))
-        if t == 6 && self.hub.as_ref().is_some_and(|h| h.tab != t) { let m = self.media.clone(); self.lyrics_look(&m); }
+        if (t == 6 || t == 0 && cc::hublook::on(0)) && self.hub.as_ref().is_some_and(|h| h.tab != t) { let m = self.media.clone(); self.lyrics_look(&m); }
         let Some(h) = &mut self.hub else { return };
         if h.tab == t { return; }
+        // (the newer layouts: the page being left slides off as the new one comes, from what's shown now)
+        if cc::hublook::on(t) {
+            let whole = h.p.configured && h.p.closing.is_none() && h.bx.is_none() && !h.ht.moving() && h.p.there.get();
+            let (w, hh) = ((h.p.size.0 as i32 * h.p.scale) as usize, (h.p.size.1 as i32 * h.p.scale) as usize);
+            // (a page whose moving parts lie over it: with them, as they are now)
+            let shown = whole.then(|| cc::hublook::art::picture(&mut self.painter)).flatten();
+            cc::hublook::leave(h.tab, whole.then(|| (shown.as_deref().unwrap_or(h.p.fade.shown()), w, hh)));
+        }
         h.tab = t;
         h.hover = None;
         (h.game_page, h.guest) = (0, None);
         match t {
             // (what copying and the disks say, read on a thread: run here, they held the switch's first frame)
             // (Overview shows the disks too, in its Session card (#61))
-            1 => { std::thread::spawn(|| { let d = cc::disks(); if let Ok(mut f) = cc::FRESH.lock() { f.1 = Some(d); } }); if h.info.is_empty() { h.info = cc::info(); } }
-            2 => { std::thread::spawn(|| { let d = cc::disks(); if let Ok(mut f) = cc::FRESH.lock() { f.1 = Some(d); } }); }
+            1 => { if cc::hublook::on(1) { clips_read(); } std::thread::spawn(|| { let d = cc::disks(); cc::hublook::pages::mounts_read(); if let Ok(mut f) = cc::FRESH.lock() { f.1 = Some(d); } hub_poke(); }); if h.info.is_empty() { h.info = cc::info(); } }
+            2 => { if cc::hublook::on(2) && h.info.is_empty() { h.info = cc::info(); } std::thread::spawn(|| { let d = cc::disks(); cc::hublook::pages::mounts_read(); if let Ok(mut f) = cc::FRESH.lock() { f.1 = Some(d); } hub_poke(); }); }
             4 => { if h.info.is_empty() { h.info = cc::info(); } }
             8 => { h.tl_notes = toolspage::notes(); if h.tl.sel.is_none() { h.tl.sel = h.tl_notes.first().map(|n| n.id.clone()); } }
             _ => {}
         }
         // (pinging only while Overview or Monitor shows)
         h.ping_feed.store(false, Ordering::Relaxed);
-        if t == 1 || t == 2 {
+        if t == 1 || t == 2 || t == 5 && cc::hublook::on(5) {
             let feed = Arc::new(AtomicBool::new(true));
             h.ping_feed = feed.clone();
+            // (Overview's month has its events' dots)
+            if t == 1 && cc::hublook::on(1) { ics::watch(feed.clone()); }
             // (each core, memory's parts, the network and the busiest processes: read while they show (#61))
-            cc::mon_feed(feed.clone());
+            if t != 5 { cc::mon_feed(feed.clone()); }
             let tx = self.ping_tx.clone();
             std::thread::spawn(move || while feed.load(Ordering::Relaxed) {
                 let v = cc::ping();
@@ -8963,7 +9155,8 @@ impl App {
         let d = &h.net_data;
         match hit {
             Tab(t) => { st.to_tab(t); st.open = None; st.error = None; }
-            Switch | TurnOn => { let on = !d.wifi_on || matches!(hit, TurnOn); hub::act("nmcli", vec!["radio".into(), "wifi".into(), (if on { "on" } else { "off" }).into()]); h.net_data.wifi_on = on; if !on { h.net_data.nets.clear(); st.open = None; } }
+            Switch | TurnOn => { let on = !d.wifi_on || matches!(hit, TurnOn); hub::act("nmcli", vec!["radio".into(), "wifi".into(), (if on { "on" } else { "off" }).into()]); netpage::ask("wifi", on, self.net_tx.clone()); h.net_data.wifi_on = on; if !on { h.net_data.nets.clear(); st.open = None; } else { h.net_data.listed = false; } }
+            See => st.seen = !st.seen,
             Rescan => { if !st.scanning { st.scanning = true; netpage::rescan(self.net_tx.clone()); } }
             Row(ssid) => {
                 if st.busy.as_deref() == Some(ssid.as_str()) { return; }
@@ -8997,15 +9190,22 @@ impl App {
             Connect(ssid) => { let pw = if st.asking { st.pw.clone() } else { String::new() }; if !st.asking { st.open = None; } self.net_connect(ssid, pw); return; }
             // (its profile's id: one renamed is forgotten too (#432))
             Forget(target) => { if let Some(o) = &st.open { wifilogin::forget(o); } st.open = None; std::thread::spawn(move || netpage::forget(&target)); }
-            Disconnect => { if let Some(dev) = d.wifi_dev() { hub::act("nmcli", vec!["dev".into(), "disconnect".into(), dev.name.clone()]); } st.open = None; }
-            Wired(dev, on) => hub::act("nmcli", vec!["dev".into(), (if on { "connect" } else { "disconnect" }).into(), dev]),
-            BtSwitch => { let on = !d.bt_on; hub::act("bluetoothctl", vec!["power".into(), (if on { "on" } else { "off" }).into()]); h.net_data.bt_on = on; }
+            Disconnect => { if let Some(dev) = d.wifi_dev() { hub::act("nmcli", vec!["dev".into(), "disconnect".into(), dev.name.clone()]); netpage::soon(self.net_tx.clone()); } st.open = None; }
+            Wired(dev, on) => {
+                // (shown as on its way at once: NetworkManager's own word follows)
+                if let Some(e) = h.net_data.devices.iter_mut().find(|e| e.name == dev) { e.state = if on { "connecting" } else { "deactivating" }.into(); }
+                netpage::ask(&dev, on, self.net_tx.clone());
+                hub::act("nmcli", vec!["dev".into(), (if on { "connect" } else { "disconnect" }).into(), dev]);
+            }
+            BtSwitch => { let on = !d.bt_on; hub::act("bluetoothctl", vec!["power".into(), (if on { "on" } else { "off" }).into()]); netpage::ask("bt", on, self.net_tx.clone()); h.net_data.bt_on = on; }
             // (the search's own state: it ends by itself after 20 s (#440))
             Discover => { netpage::discover_toggle(); st.discovering = netpage::discovering(); }
             BtRow(a) => {
                 // (not known whether it's paired: nothing asked (#442))
                 if let Some(b) = d.bt.iter().find(|b| b.addr == a && b.known) {
                     let verb = if b.connected { "disconnect" } else if b.paired { "connect" } else { "pair" };
+                    netpage::bt_ask(&a, b.connected);
+                    netpage::soon(self.net_tx.clone());
                     hub::act("bluetoothctl", vec![verb.into(), a]);
                 }
             }
@@ -9066,6 +9266,34 @@ impl App {
         let tx = self.net_tx.clone();
         std::thread::spawn(move || { let _ = tx.send(netpage::read_now()); });
         self.draw_hub();
+    }
+
+    /// the control center's next page by a key, in its newer layouts: Tab and Shift+Tab where nothing
+    /// is typed (the Network page goes about itself with Tab), Ctrl+Tab on all
+    fn hub_step(&self, e: &KeyEvent) -> Option<usize> {
+        let h = self.hub.as_ref().filter(|h| h.p.closing.is_none() && cc::hublook::on(h.tab) && self.kb_on.as_ref() == Some(h.p.layer.wl_surface()))?;
+        let typing = self.guest_types() || (h.tab == 8 && (h.tl.editing || h.tl.amount_on)) || (h.tab == 5 && h.net.tab == 0 && h.net.asking && h.net.open.is_some());
+        if self.mods4[0] || self.mods4[2] { return None; }
+        let back = match e.keysym {
+            Keysym::Tab | Keysym::ISO_Left_Tab if self.ctrl || !(typing || h.tab == 5) => e.keysym == Keysym::ISO_Left_Tab || self.mods4[3],
+            _ => return None,
+        };
+        Some(cc::hublook::step(h.tab, back))
+    }
+
+    /// a key typed in the newer control center where nothing else takes it: it filters the list of
+    /// pages, a number goes to that page (true: it did something)
+    fn hub_filter(&mut self, e: &KeyEvent) -> bool {
+        use cc::hublook::Typed;
+        let Some(h) = self.hub.as_ref().filter(|h| h.p.closing.is_none() && cc::hublook::on(h.tab) && self.kb_on.as_ref() == Some(h.p.layer.wl_surface())) else { return false };
+        if self.guest_types() || self.ctrl || self.mods4[0] || self.mods4[2] || (h.tab == 5 && h.net.tab == 0 && h.net.asking && h.net.open.is_some()) { return false; }
+        // (what the page itself does with keys goes first, till something's typed)
+        if cc::hublook::find().is_empty() && (self.cal_takes(e) || self.net_takes(e) || self.lyrics_tab() && matches!(e.keysym, Keysym::t | Keysym::T)) { return false; }
+        match cc::hublook::typed(e.keysym, e.utf8.as_deref()) {
+            Typed::No => false,
+            Typed::Drawn => { self.draw_hub(); true }
+            Typed::To(t) => { if self.hub.as_ref().is_some_and(|h| h.tab == t) { self.draw_hub(); } else { self.hub_tab(t); } true }
+        }
     }
 
     /// a key for the Network page with nothing typed on it: it's open and has the keyboard
@@ -9148,13 +9376,34 @@ impl App {
         let (x, y) = (x as f32, y as f32);
         h.hits.iter().find(|(hx, hy, hw, hh, _)| x >= *hx && x <= hx + hw && y >= *hy && y <= hy + hh).map(|t| t.4)
             // (Orbit's days: the nearest one (#78))
-            .or_else(|| if h.tab == 4 { h.cal.borrow().at(x, y).map(cc::Hit::CalDay) } else { None })
+            .or_else(|| if h.tab == 4 { h.cal.borrow().at(x - cc::hublook::off(4), y).map(cc::Hit::CalDay) } else { None })
+    }
+
+    /// the song's line held: its knob goes with the pointer; the player is told once it's let go
+    fn song_to(&mut self, x: f64) {
+        let Some((at, w)) = self.song_drag else { return };
+        cc::hold_song(Some(((x as f32 - at) / w.max(1.0)).clamp(0.0, 1.0)));
+        self.draw_hub();
+    }
+    fn song_let_go(&mut self) {
+        if self.song_drag.take().is_none() { return; }
+        let Some(f) = cc::song_held() else { return };
+        cc::hold_song(None);
+        if self.media.len > 0.0 {
+            let t = self.media.len * f as f64;
+            hub::act("playerctl", vec!["position".into(), format!("{t:.1}")]);
+            // (shown there at once; the player's own word comes with its next answer)
+            self.media.pos = t; self.media.fix = 0.0; self.media_said = t; self.media_at = Instant::now();
+        }
+        self.draw_hub();
     }
 
     /// where along a level the pointer is (0..1)
-    fn level_at(&self, i: usize, x: f64) -> Option<f32> {
+    fn level_at(&self, i: usize, x: f64, y: f64) -> Option<f32> {
         let h = self.hub.as_ref()?;
-        let (hx, _, hw, _, _) = *h.hits.iter().find(|t| t.4 == cc::Hit::Level(i))?;
+        let (hx, hy, hw, hh, _) = *h.hits.iter().find(|t| t.4 == cc::Hit::Level(i))?;
+        // (a standing one: from its bottom up)
+        if hh > hw { return Some((((hy + hh - 4.0) - y as f32) / (hh - 8.0)).clamp(0.0, 1.0)); }
         Some((((x as f32) - hx) / hw).clamp(0.0, 1.0))
     }
 
@@ -9165,7 +9414,7 @@ impl App {
         if now || h.last_set.elapsed() >= Duration::from_millis(40) {
             h.last_set = Instant::now();
             match i {
-                0 => hub::act("wpctl", vec!["set-volume".into(), "@DEFAULT_AUDIO_SINK@".into(), format!("{v:.2}")]),
+                0 | 3 => hub::act("wpctl", vec!["set-volume".into(), "@DEFAULT_AUDIO_SINK@".into(), format!("{v:.2}")]),
                 1 => hub::act("wpctl", vec!["set-volume".into(), "@DEFAULT_AUDIO_SOURCE@".into(), format!("{v:.2}")]),
                 _ => { let _ = self.bright.send(bright::Ask::Set((v * 100.0).round() as u32)); }
             }
@@ -9214,7 +9463,7 @@ impl App {
         }
     }
 
-    fn press_hub(&mut self, hit: cc::Hit, x: f64) {
+    fn press_hub(&mut self, hit: cc::Hit, x: f64, y: f64) {
         if let Some(h) = &mut self.hub { h.pressed = Some(hit); }
         use cc::Hit::*;
         match hit {
@@ -9230,7 +9479,13 @@ impl App {
                 return;
             }
             Tile(i) => { self.tile_act(i); return; }
-            Level(i) => { if let Some(v) = self.level_at(i, x) { self.set_level(i, v, true); } }
+            Level(i) => { if let Some(v) = self.level_at(i, x, y) { self.set_level(i, v, true); } }
+            Song => { let r = self.hub.as_ref().and_then(|h| h.hits.iter().find(|t| t.4 == hit)).map(|t| (t.0, t.2)); if let Some(r) = r { self.song_drag = Some(r); self.song_to(x); } }
+            // (the weather's place: shown for three seconds, then hidden again)
+            Place => {
+                cc::hublook::place_ask();
+                let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis((cc::hublook::PLACE_S * 1000.0) as u64 + 30)), |_, _, app: &mut App| { if app.hub.as_ref().is_some_and(|h| h.p.closing.is_none()) { app.draw_hub(); } TimeoutAction::Drop });
+            }
             LevelIcon(0) => { hub::act("wpctl", vec!["set-mute".into(), "@DEFAULT_AUDIO_SINK@".into(), "toggle".into()]); self.hub_data.muted = !self.hub_data.muted; }
             LevelIcon(1) => { hub::act("wpctl", vec!["set-mute".into(), "@DEFAULT_AUDIO_SOURCE@".into(), "toggle".into()]); self.hub_data.mic_muted = !self.hub_data.mic_muted; }
             Prev => hub::act("playerctl", vec!["previous".into()]),
@@ -9241,6 +9496,27 @@ impl App {
             // (Lock at a click; the rest held a second, as the shell asks)
             Power(0) => self.power_action(0),
             Power(i) => { if let Some(h) = &mut self.hub { h.hold = Some((i, Instant::now())); h.hint = None; } }
+            Settings => { let out = self.hub.as_ref().map(|h| h.p.output.clone()); self.close_hub(); if let Some(o) = out { self.open_settings(&o, ""); } return; }
+            PowerMenu => { let on = cc::hublook::powers(false); cc::hublook::powers(!on); }
+            Close => { self.close_hub(); return; }
+            Translate => { let on = settings::get("lyrics.translate").as_bool() == Some(true); settings::write("lyrics.translate", (!on).into()); self.lyrics_translate(); }
+            Clip(i) => if let Some(c) = cc::hublook::clip(i) {
+                launcher::clip_copy(&c);
+                cc::hublook::pages::copied(i);
+                // (the list with it first, once it's there; and its tick gone after a moment)
+                let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(1450)), |_, _, app: &mut App| { if app.hub.as_ref().is_some_and(|h| h.tab == 1 && h.p.closing.is_none()) { clips_read(); app.draw_hub(); } TimeoutAction::Drop });
+            }
+            // (its X: out of the history, the next one in its place)
+            ClipX(i) => if let Some(c) = cc::hublook::clip(i) {
+                std::thread::spawn(move || {
+                    match c.pin { Some(id) => clipkeep::bin(id, &c.line), None => { clipkeep::forget(&c.line); } }
+                    let l = launcher::clip_top(5);
+                    launcher::clip_shots(&l);
+                    cc::hublook::clips_in(l);
+                    hub_poke();
+                });
+            }
+            ClipAll => { let out = self.hub.as_ref().map(|h| h.p.output.clone()); self.close_hub(); if let Some(o) = out { self.toggle_launcher(&o, launcher::Kind::Clipboard); } return; }
             Avatar => { let out = self.hub.as_ref().map(|h| h.p.output.clone()); self.close_hub(); if let Some(o) = out { self.open_settings(&o, "general"); } }
             Tab(t) => { self.hub_tab(t); return; }
             // (the time and date: the Calendar; the media card's corner: the Media page (#61))
@@ -9308,7 +9584,7 @@ impl App {
         let _prof = prof::Span::new("draw_peek");
         if let Some(s) = self.peek.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let _glass = match self.peek.as_ref() { Some(x) => self.glass_for_h(Some(x.p.layer.wl_surface()), &x.p.output, self.glass_at.get(&x.p.layer.wl_surface().id()).copied(), x.p.size.0 as f32, x.p.size.1), None => finish::GlassCtx };
-        let at = self.media.at(self.media_at.elapsed().as_secs_f64());
+        let at = self.song_shown();
         let art = self.media_art.as_ref().map(|a| a.1.clone());
         let Some(n) = &mut self.peek else { return };
         if !n.p.configured { return; }
@@ -9673,7 +9949,7 @@ impl App {
         let _card = joined::card(jd);
         let Ok((buffer, canvas)) = n.p.pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let pos = d.m.pos + if d.m.playing { self.dock_play_at.elapsed().as_secs_f64() } else { 0.0 };
-        let pos = if d.m.len > 0.0 { pos.min(d.m.len) } else { pos };
+        let pos = songline::shown(songline::Of::Dock, if d.m.len > 0.0 { pos.min(d.m.len) } else { pos }, d.m.len);
         let v = playpop::View { d, pos, art: self.dock_art.as_ref().map(|a| &a.1), hover: n.hover, seek: n.seek, vol: n.vol };
         n.hits = playpop::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &v);
         // (opening and closing: as faint as it is far, as the drop-downs' own pictures are)
@@ -9877,6 +10153,7 @@ impl App {
                 },
                 _ => { let on = !st.data.bt_on; hub::act("bluetoothctl", vec!["power".into(), (if on { "on" } else { "off" }).into()]); st.data.bt_on = on; if !on { st.data.bt.clear(); } }
             },
+            netdrop::Hit::See(name) => st.see(name),
             netdrop::Hit::Copy(i, text) => {
                 st.copied = Some((i, Instant::now()));
                 std::thread::spawn(move || { let _ = std::process::Command::new("wl-copy").arg("--").arg(&text).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); });
@@ -10055,6 +10332,7 @@ impl App {
         }
         realglass::tidy();
         wmanga::idle();
+        draw::glows_idle();
         // (the Frame style's border: its screens there once the bars are (at the start they weren't yet))
         if self.island.as_ref().is_some_and(|s| s.style == "frame") && self.frame_parts.len() < (if self.frame_near_now() { 4 } else { 3 }) * self.bars.iter().filter(|b| self.island.as_ref().is_some_and(|s| !s.hidden.contains(&b.name))).count() { self.frame_sync(); }
         // (the fonts let go when nothing new's been written for a while; made again when your font or
@@ -10186,6 +10464,7 @@ impl App {
     fn task_activate(&mut self, i: usize) {
         let b = self.bottom();
         let Some(a) = b.apps.get(i).cloned() else { return };
+        if appmatch::same(clickwin::ID, &a.id) { self.clk_task(); return; }
         if niri_here() && self.deskwin.activate(&a.id) { return; }
         if hypr::here() && hyprdesk::want(&prefs::load()).on && hyprdesk::activate(&a.id) { return; }
         // (mango, sway, Umbriel: the window in front minimised, a minimised one brought back)
@@ -10315,7 +10594,7 @@ impl App {
         if let Ok(mut s) = pages::PLACE_SAID.lock() { s.clear(); }
         // (the song's lyrics looked for again, where they're shown)
         if self.lyrics.lines.is_empty() || !net::off() { self.lyrics.key.clear(); }
-        let shown = self.hub.as_ref().is_some_and(|h| h.tab == 6) || self.widgets.iter().any(|w| w.spec.kind == "media" && ["lyrics", "simpleLyrics", "karaoke"].contains(&w.spec.face.as_str()));
+        let shown = self.hub.as_ref().is_some_and(|h| h.tab == 6 || h.tab == 0 && cc::hublook::on(0)) || self.widgets.iter().any(|w| w.spec.kind == "media" && ["lyrics", "simpleLyrics", "karaoke"].contains(&w.spec.face.as_str()));
         if shown { let m = self.media.clone(); self.lyrics_look(&m); }
         self.draw_widgets();
         self.draw_hub();
@@ -10691,7 +10970,7 @@ impl App {
         let hs = self.history.clone();
         let max = self.notes_max_scroll();
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
-        let media_now = if self.media.playing { widgets::Media { pos: self.media.at(self.media_at.elapsed().as_secs_f64()), ..self.media.clone() } } else { self.media.clone() };
+        let media_now = widgets::Media { pos: self.song_shown(), ..self.media.clone() };
         let sw = self.notelist.as_ref().and_then(|n| self.outputs.info(&n.p.output)).and_then(|i| i.logical_size).map(|(w, _)| w.max(1)).unwrap_or(1920);
         let Some(n) = &mut self.notelist else { return };
         if !n.p.configured { return; }
@@ -11245,7 +11524,7 @@ impl App {
         we.e.quiet = quiet;
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
         // (as the placed ones show it: the song where it is by now, its lyric line, its sound)
-        let media_now = if self.media.playing { widgets::Media { pos: self.media.at(self.media_at.elapsed().as_secs_f64()), ..self.media.clone() } } else { self.media.clone() };
+        let media_now = widgets::Media { pos: songline::shown(songline::Of::Shell, self.media.at(self.media_at.elapsed().as_secs_f64()), self.media.len), ..self.media.clone() };
         let ctx = widgets::Ctx { fp: Default::default(), sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &self.history, editing: true, frost: false, media: &media_now, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels, hold: None };
         let debug = std::env::var_os("MONOLITH_BAR_DEBUG").is_some();
         if we.closing && !we.fading { we.fading = self.widgets.iter().all(|w| w.configured && !w.drawn.is_empty()) || we.shut_at.is_none_or(|t| t.elapsed() > Duration::from_millis(250)); }
@@ -13489,7 +13768,7 @@ impl App {
     fn keys_inhibit_sync(&mut self) {
         let guest = self.guest_on() && self.hub.as_ref().and_then(|h| h.guest.as_ref()).is_some_and(|g| g.0.borrow().recording.is_some());
         let want = if guest { self.hub.as_ref().map(|h| h.p.layer.wl_surface().clone()) } else { self.settings_win.as_ref().filter(|w| w.p.closing.is_none() && w.st.recording.is_some()).map(|w| w.p.layer.wl_surface().clone()) };
-        let want = want.or_else(|| self.clk_recording());
+        let want = want.or_else(|| self.clk_recording()).or_else(|| self.clk_typed_alone());
         if self.keys_inhibit.as_ref().map(|k| &k.0) == want.as_ref() { return; }
         if let Some((_, i)) = self.keys_inhibit.take() { i.destroy(); }
         if let (Some(s), Some(mgr), Some(seat)) = (want, &self.keys_inhibit_mgr, &self.seat) {
@@ -13668,7 +13947,7 @@ impl App {
         }
         if finish::carry_take(canvas, pw as usize, ph as usize, progress >= 1.0 && w.p.closing.is_none()) { return; }
         morph_feed(&mut self.morph, w.p.morph, w.p.still.as_ref(), canvas, pw as usize, ph as usize);
-        if let Some(d) = &jd { d.finish(canvas, pw, ph, None); }
+        if let Some(d) = &jd { d.melt(canvas, pw, ph); d.finish(canvas, pw, ph, None); }
         if w.p.layer.win().is_some() && !loose { setapp::square(canvas, pw as usize, ph as usize, (40 * sc) as usize); }
         // (another layout, or something else behind it: it opens over the one before)
         let before = w.reveal.k();
@@ -13694,7 +13973,7 @@ impl App {
             let (painter, st) = (&mut self.painter, &mut w.st);
             w.sky.rest(canvas, pw as usize, |c| badge::aside(|| {
                 prefs::paint(painter, c, pw as u32, ph as u32, sc as f32, progress, st);
-                if let Some(d) = &jd { d.finish(c, pw, ph, None); }
+                if let Some(d) = &jd { d.melt(c, pw, ph); d.finish(c, pw, ph, None); }
                 if app { setapp::square(c, pw as usize, ph as usize, (40 * sc) as usize); }
             }));
             w.sky.badge = turns;
@@ -14040,7 +14319,7 @@ impl App {
         let lk = draw::look();
         // (and the finishes: Material, its strength, Film grain, Edge light; and which style it is:
         // two in the same colours, a theme picked, changed nothing but what was drawn again anyway)
-        let lk = (lk.round, lk.square, lk.chamfer, lk.wavy, lk.material, (lk.mat_strength * 100.0) as i32, lk.grain, lk.edge_light, (lk.aero, lk.aqua, lk.liquid, lk.manga, lk.festive));
+        let lk = (lk.round, lk.square, lk.chamfer, lk.wavy, lk.material, (lk.mat_strength * 100.0) as i32, lk.grain, lk.edge_light, (lk.aero, lk.aqua, lk.noir, lk.charcoal, lk.liquid, lk.manga, lk.festive));
         if lk == self.look_seen { return; }
         self.look_seen = lk;
         for b in &mut self.bars { b.drawn.clear(); if let Some(d) = &mut b.dock { d.drawn.clear(); } for m in &mut b.minis { m.drawn.clear(); } }
@@ -15052,7 +15331,7 @@ impl App {
                 }
                 // (a style picked: its own colours with it, as Look.pickStyle did)
                 if key == "theme.style" { settings::write("theme.palette", "".into()); }
-                // (and its own widgets: Cyberpunk and Manga bring looks for them)
+                // (and its own widgets: Cyberpunk, Manga, Paper and the Aeros bring looks for them)
                 if key == "theme.style" { self.widgets_follow_style(value.as_str().unwrap_or("")); }
                 if key == "widgets.followStyle" {
                     settings::write(key, value.clone());
@@ -15222,6 +15501,11 @@ impl App {
                         "strata-install" => Some(vec!["sh".into(), "-c".into(), "monolith strata install; echo; printf 'Done: press Enter to close'; read _".into()]),
                         "strata-remove" => Some(vec!["sh".into(), "-c".into(), "monolith strata remove; echo; printf 'Done: press Enter to close'; read _".into()]),
                         "chisel-open" => { self.clk_cmd("show"); None }
+                        "chisel-remove" => { self.clk_cmd("remove"); None }
+                        "chisel-install" => { self.clk_cmd("install"); None }
+                        // (it's part of the shell: what's new for it comes with Monolith)
+                        "chisel-check" => { pages::chisel_check(); None }
+                        "chisel-update" => { updates::update(); self.close_settings(); return; }
                         "vessel-open" => { crate::reap::bg(std::process::Command::new("monolith").args(["vessel", "open"]).spawn()); None }
                         "vessel-install" => Some(vec!["sh".into(), "-c".into(), "monolith vessel install; echo; printf 'Done: press Enter to close'; read _".into()]),
                         "vessel-remove" => Some(vec!["sh".into(), "-c".into(), "monolith vessel remove; echo; printf 'Done: press Enter to close'; read _".into()]),
@@ -15452,7 +15736,10 @@ impl App {
                         // (in your terminal: what it'd remove is shown and asked about there)
                         if let Some(script) = helper::shell_dir().map(|d| d.join("scripts/cleanup.sh")) {
                             let t = launcher::terminal_argv();
-                            let started = t.split_first().is_some_and(|(first, rest)| crate::reap::ok(std::process::Command::new(first).args(rest).arg("sh").arg(&script).arg("run").arg(&a[6..]).spawn()));
+                            let run = t.split_first().and_then(|(first, rest)| std::process::Command::new(first).args(rest).arg("sh").arg(&script).arg("run").arg(&a[6..]).spawn().ok());
+                            let started = run.is_some();
+                            // (over: looked at again by itself)
+                            if let Some(child) = run { pages::about_cleaning(child); }
                             // (no terminal to run it in: said, and Settings stays as it is)
                             if !started {
                                 crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Clean up", "No terminal could be started. Pick yours in Settings → Menus & launcher → Search → Terminal"]).spawn());
@@ -15989,7 +16276,7 @@ impl App {
             let blur = (widgets::glass(&spec) && rot == 0.0).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
             let w_shadow = self.make_shadow(&layer);
-            self.widgets.push(WidgetWin { rate: (Instant::now(), 0), tab: was.as_ref().map(|o| o.tab.clone()).unwrap_or_default(), aside: None, force: false, lyric_moving: false, vis: Default::default(), vis_levels, was, vis_at: Instant::now(), shadow_at: Instant::now(), shadow_wait: false, rot, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, sweep_due: false, shadow: w_shadow, last: Vec::new(), conf_size: (0, 0), raised: false });
+            self.widgets.push(WidgetWin { knob_was: String::new(), rate: (Instant::now(), 0), tab: was.as_ref().map(|o| o.tab.clone()).unwrap_or_default(), aside: None, force: false, lyric_moving: false, vis: Default::default(), vis_levels, was, vis_at: Instant::now(), shadow_at: Instant::now(), shadow_wait: false, rot, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, sweep_due: false, shadow: w_shadow, last: Vec::new(), conf_size: (0, 0), raised: false });
         }
         // (taken away)
         for (_, w) in old { w.end(&mut self.glass_at); }
@@ -16010,8 +16297,8 @@ impl App {
         // the media playing read only while a media widget shows it (or idle waits on it)
         // (the widget editor's and the lock screen's media widgets too)
         let design = lockdesign::picked();
-        let elsewhere = self.widedit.is_some() || matches!(design, Some(lockdesign::Design::Record | lockdesign::Design::Rail | lockdesign::Design::Away)) || widgets::load_lock(None).0.iter().any(widgets::hears) || design.is_some() && widgets::load_lock(design).0.iter().any(|w| w.kind == "media");
-        self.media_feed_sync(self.widgets.iter().any(|w| widgets::hears(&w.spec)) || mini_has("top", "media") || bar_has_media() || elsewhere);
+        let elsewhere = self.widedit.is_some() || matches!(design, Some(lockdesign::Design::Record | lockdesign::Design::Rail | lockdesign::Design::Away)) || widgets::load_lock(None).0.iter().any(widgets::minds) || design.is_some() && widgets::load_lock(design).0.iter().any(|w| w.kind == "media");
+        self.media_feed_sync(self.widgets.iter().any(|w| widgets::minds(&w.spec)) || mini_has("top", "media") || bar_has_media() || elsewhere);
     }
 
     /// these widgets drawn again a moment from now (several asked for in that time: once)
@@ -16058,6 +16345,10 @@ impl App {
 
     /// where the song is now, seconds (the position read last, moved on while playing)
     fn song_now(&self) -> f64 { self.media.at(self.media_at.elapsed().as_secs_f64()) }
+    /// where its line and its times show it: there, or on the way back to its start (songline)
+    fn song_shown(&self) -> f64 { songline::shown(songline::Of::Shell, self.song_now(), self.media.len) }
+    /// where the dock's and the bar's song is by now
+    fn dock_song_at(&self) -> f64 { self.dock_play.as_ref().map_or(0.0, |d| d.m.pos + if d.m.playing { self.dock_play_at.elapsed().as_secs_f64() } else { 0.0 }) }
 
     /// each lyrics widget's line and how many of its words are in (word by word), with its own
     /// Timing; and when the next of those comes, seconds from now
@@ -16081,6 +16372,12 @@ impl App {
             if settings::get("lyrics.look").as_str() == Some("mask") { out.push(self.mask_tick(line, pos, &mut next)); }
             else { out.push((line, 0)); if self.media.playing { if let Some(t) = lyrics::next_after(&self.lyrics, line, pos, false) { next = Some(next.map_or(t - pos, |n: f64| n.min(t - pos))); } } }
         }
+        // (Controls' line in the newer layouts)
+        if self.lyrics_line() {
+            let line = lyrics::index_at(&self.lyrics.lines, pos);
+            out.push((line, 0));
+            if self.media.playing { if let Some(t) = lyrics::next_after(&self.lyrics, line, pos, false) { next = Some(next.map_or(t - pos, |n: f64| n.min(t - pos))); } }
+        }
         // (a song played faster: its next word sooner)
         (out, next.map(|n| n / self.media.speed()))
     }
@@ -16094,12 +16391,15 @@ impl App {
     /// the Media page's Lyrics tab is on screen, with timed lyrics
     fn lyrics_tab(&self) -> bool { !self.lyrics.lines.is_empty() && self.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 3 && h.p.closing.is_none()) }
 
+    /// the newer control center's Controls is on screen, with the line being sung on it
+    fn lyrics_line(&self) -> bool { !self.lyrics.lines.is_empty() && self.hub.as_ref().is_some_and(|h| h.tab == 0 && cc::hublook::on(0) && h.p.closing.is_none()) }
+
     /// the languages this song's lines are wanted in now (the tab's, each Mask widget's) and not
     /// there yet: asked for, one at a time, on a thread. Once a song: what came, or didn't, stays
     fn lyrics_translate(&mut self) {
         if self.lyrics_translating || self.lyrics.more || self.lyrics.lines.is_empty() || self.lyrics.state != lyrics::State::Ok { return; }
         let mut want: Vec<String> = self.widgets.iter().filter(|w| w.spec.kind == "media" && lyrmask::picked(&w.spec.face, &w.spec.opts)).filter_map(|w| lyrtrans::widget(&w.spec.opts)).collect();
-        if self.lyrics_tab() { let (on, to) = lyrtrans::tab(&settings::current()); if on { want.push(to); } }
+        if self.lyrics_tab() || self.lyrics_line() { let (on, to) = lyrtrans::tab(&settings::current()); if on { want.push(to); } }
         let Some(to) = want.into_iter().find(|t| !self.lyrics.tr.iter().any(|s| s.lang == *t)) else { return };
         self.lyrics.tr.push(lyrtrans::Set { lang: to.clone(), waiting: true, lines: vec![None; self.lyrics.lines.len()] });
         self.lyrics_translating = true;
@@ -16123,7 +16423,7 @@ impl App {
     fn lyrics_shown(&mut self) {
         self.lyrics_came += 1;
         for i in 0..self.widgets.len() { if widgets::hears(&self.widgets[i].spec) { self.draw_widget(i); } }
-        if self.lyrics_tab() { self.draw_hub(); }
+        if self.lyrics_tab() || self.lyrics_line() { self.draw_hub(); }
     }
 
     /// the lyric line playing now (the position read last, moved on while playing)
@@ -16210,14 +16510,20 @@ impl App {
     /// followed by 30 ms for everything else (the levels go on being kept meanwhile)
     /// cava stopped: every level's target nothing, drawn falling there ~60 times a second until it is
     fn levels_fall(&mut self) {
-        for t in self.levels_target.iter_mut() { *t = 0.0; }
-        if self.levels_falling { return; }
+        for t in self.levels_heard.iter_mut() { *t = 0.0; }
+        if !self.levels_falling { self.levels_sinking(); }
+    }
+    /// their timer
+    fn levels_sinking(&mut self) {
         self.levels_falling = true;
-        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(16)), |_, _, app: &mut App| {
-            if !app.levels_falling || app.cava.is_some() { app.levels_falling = false; return TimeoutAction::Drop; }
+        // (as often as the sound's own pictures; cava still there for something else: until they're
+        // down it may have nothing to say, asleep in the silence)
+        let beat = Duration::from_micros(sound_beat());
+        let _ = self.handle.insert_source(Timer::from_duration(beat), move |_, _, app: &mut App| {
+            if !app.levels_falling || (app.cava.is_some() && !app.levels_sink.on()) { app.levels_falling = false; return TimeoutAction::Drop; }
             app.levels_drawn = Instant::now() - Duration::from_secs(1);
             app.draw_levels();
-            if app.levels_falling { TimeoutAction::ToDuration(Duration::from_millis(16)) } else { TimeoutAction::Drop }
+            if app.levels_falling { TimeoutAction::ToDuration(beat) } else { TimeoutAction::Drop }
         });
     }
 
@@ -16232,12 +16538,15 @@ impl App {
         // (fallen all the way: no more frames for them)
         if self.cava.is_none() && (!moving || self.levels.iter().chain(&self.bar_levels).all(|x| *x <= 0.001)) {
             self.levels_falling = false;
-            self.levels.clear(); self.bar_levels.clear(); self.levels_target.clear();
+            self.levels.clear(); self.bar_levels.clear(); self.levels_target.clear(); self.levels_heard.clear();
         }
         // (behind the lock screen nothing of the desktop shows: only the lock's own are drawn)
         if !self.lock_covers() {
+            // (the newer control center's bars and waves: they go on by themselves (hub_live); one
+            // that had come to rest starts again with the first sound)
+            if self.hub.as_ref().is_some_and(|h| h.p.closing.is_none() && cc::hublook::ours(h.tab)) { hub_live_later(&self.handle, false); }
             for i in 0..self.bars.len() { if self.minis_hear(i) { self.draw_minis(i); } }
-            if self.island_vis() || falling { for i in 0..self.bars.len() { if !self.island_step(i) { self.draw_island(i); } } }
+            if self.island_vis_moves() || falling { for i in 0..self.bars.len() { if !self.island_step(i) { self.draw_island(i); } } }
             if self.dock_vis() || (falling && self.dock_spec.has_mod(&["visualizer"])) { for i in 0..self.bars.len() { self.draw_dock(i); } }
             for i in 0..self.widgets.len() { if self.widgets[i].spec.kind == "visualizer" || (self.widgets[i].spec.kind == "media" && matches!(self.widgets[i].spec.face.as_str(), "round" | "full")) { self.draw_widget(i); } }
         }
@@ -16258,14 +16567,23 @@ impl App {
             && sp.zones.iter().flatten().chain(sp.free.iter().map(|f| &f.0)).any(|x| crate::barpage::kind_of(x) == "visualizer"))
     }
 
+    /// ...or its bars are still on their way down after a pause (without this the bar was drawn once a
+    /// second then, and they went down in three jumps)
+    fn island_vis_moves(&self) -> bool {
+        self.island_vis() || (self.levels_falling && self.island.as_ref().is_some_and(|sp|
+            sp.zones.iter().flatten().chain(sp.free.iter().map(|f| &f.0)).any(|x| crate::barpage::kind_of(x) == "visualizer")))
+    }
+
     /// the bar's Now playing has something that moves by itself now: as Segments or Record (Bar →
     /// Now playing → Look) the song's line is a wave with Wavy lines on, and the Record's disc
     /// turns while the song plays and slides out and back
     fn island_song(&self) -> bool {
         let Some(sp) = self.island.as_ref() else { return false };
         let look = island::media_look(sp);
-        if look == "classic" || self.dock_play.is_none() || sp.side != 0 || !draw::animations_on() || draw::still() { return false; }
+        let back = songline::going_back(songline::Of::Dock);
+        if ((look == "classic" || sp.side != 0) && !back) || self.dock_play.is_none() || !draw::animations_on() || draw::still() { return false; }
         if !sp.zones.iter().flatten().chain(sp.free.iter().map(|f| &f.0)).any(|x| crate::barpage::kind_of(x) == "media") { return false; }
+        if back { return true; }
         songline::waves(songline::Of::Dock) || (look == "record" && (self.dock_play.as_ref().is_some_and(|d| d.m.playing) || songline::sliding(songline::Of::Dock)))
     }
 
@@ -16280,9 +16598,14 @@ impl App {
     fn advance_levels(&mut self) -> bool {
         let dt = self.levels_at.elapsed().as_secs_f32().min(0.25);
         self.levels_at = Instant::now();
+        // (the song paused: they sink slowly, drawn on a timer of their own till they're down)
+        let sinks = self.levels_sink.on();
+        if self.levels_sink.hear(self.media.playing && !bus::paused_just_now(), &self.levels, draw::clock(), draw::animations_on() && !draw::still()) && !self.levels_falling { self.levels_sinking(); }
+        self.levels_target = self.levels_sink.over(&self.levels_heard, draw::clock());
+        let sinks = sinks || self.levels_sink.on();
         if self.levels.len() != self.levels_target.len() { self.levels = self.levels_target.clone(); }
         let k = 1.0 - (-dt / 0.045).exp();
-        let mut moving = false;
+        let mut moving = sinks;
         for (l, t) in self.levels.iter_mut().zip(&self.levels_target) {
             *l += (t - *l) * k;
             if (t - *l).abs() > 0.002 { moving = true; } else { *l = *t; }
@@ -16297,8 +16620,9 @@ impl App {
         }
         // (not wrapped at a turn: each record turns at its own speed, a multiple of this)
         // (No animations: the records don't turn; the levels are the sound's, they go on)
-        let turning = self.media.playing && !draw::still();
-        if turning { self.spin += dt as f64 * 15.0; }
+        // (paused, they run down to a stop; played, up to their speed: songline)
+        let turning = !draw::still() && (self.media.playing || songline::speed(songline::Of::Shell) > 0.0);
+        if turning { self.spin = songline::spun(songline::Of::Shell) * 15.0; }
         faces::SPIN.store(self.spin.to_bits(), std::sync::atomic::Ordering::Relaxed);
         moving || turning
     }
@@ -16369,19 +16693,26 @@ impl App {
         // (the media controls: the played part of their line is a wave that runs while it plays,
         // and the knob and the times go on between playerctl's answers, 2 s apart)
         let controls = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && !matches!(w.spec.face.as_str(), "round" | "lyrics" | "simpleLyrics" | "karaoke" | "cover" | "dot" | "cyber"));
-        let batt_face = self.widgets.get(i).is_some_and(|w| w.spec.kind == "battery" && !matches!(w.spec.face.as_str(), "dot" | "cyber" | "manga"));
+        let batt_face = self.widgets.get(i).is_some_and(|w| w.spec.kind == "battery" && !matches!(w.spec.face.as_str(), "dot" | "cyber" | "manga" | "aero" | "aqua" | "darkaero" | "paper"));
         // (the Cassette: its reels turn while the song plays; System usage's Segments: its levels glide)
         let cassette = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && w.spec.face == "cassette");
         let seg_use = self.widgets.get(i).is_some_and(|w| w.spec.kind == "usage" && w.spec.face == "segments");
         // (a usage card (CPU, memory, temperature, disk) is liquid: by frames while it moves)
-        let metric_kind = self.widgets.get(i).filter(|w| matches!(w.spec.kind.as_str(), "cpu" | "ram" | "temp" | "disk") && !matches!(w.spec.face.as_str(), "circle" | "dot" | "cyber" | "manga")).map(|w| w.spec.kind.clone());
+        let metric_kind = self.widgets.get(i).filter(|w| matches!(w.spec.kind.as_str(), "cpu" | "ram" | "temp" | "disk") && !matches!(w.spec.face.as_str(), "circle" | "dot" | "cyber" | "manga" | "aero" | "aqua" | "darkaero" | "paper")).map(|w| w.spec.kind.clone());
         // (your own widget: its rings and bars glide to each new number)
         let own = self.widgets.get(i).is_some_and(|w| w.spec.kind == wcustom::KIND);
-        let covered = (controls || batt_face || seg_use || own || metric_kind.is_some() || self.widgets.get(i).is_some_and(|w| (w.spec.kind == "media" && matches!(w.spec.face.as_str(), "round" | "cyber")) || (w.spec.kind == "clock" && w.spec.face == "lumen"))) && self.widget_covered(i);
+        // (the Frutiger and Aqua Aero looks: their levels flow to each new reading)
+        let aero_kind = self.widgets.get(i).filter(|w| matches!(w.spec.kind.as_str(), "usage" | "cpu" | "ram" | "temp" | "disk" | "battery") && matches!(w.spec.face.as_str(), "aero" | "aqua" | "darkaero")).map(|w| w.spec.kind.clone());
+        // (the Paper look: its strokes are drawn one after the other up to each new reading)
+        let paper_kind = self.widgets.get(i).filter(|w| matches!(w.spec.kind.as_str(), "usage" | "cpu" | "ram" | "temp" | "disk" | "battery") && w.spec.face == "paper").map(|w| w.spec.kind.clone());
+        let covered = (controls || batt_face || seg_use || own || paper_kind.is_some() || aero_kind.is_some() || metric_kind.is_some() || self.widgets.get(i).is_some_and(|w| (w.spec.kind == "media" && matches!(w.spec.face.as_str(), "round" | "cyber")) || (w.spec.kind == "clock" && w.spec.face == "lumen"))) && self.widget_covered(i);
         // (a battery widget whose charge glides, or that's charging: drawn by frames, 60 a second as
         // the rest; at 30 its liquid stuttered)
         let batt = batt_face && !covered && wfaces::BATT_MOVING.load(std::sync::atomic::Ordering::Relaxed);
         let waves = controls && !cassette && !covered && !self.media.title.is_empty() && songline::moves(songline::Of::Shell);
+        // (the looks whose line is always straight, and Manga's with Wavy lines off: only the knob moves)
+        let straight = waves && self.widgets.get(i).is_some_and(|w| matches!(w.spec.face.as_str(), "aero" | "aqua" | "darkaero" | "paper") || (w.spec.face == "manga" && !draw::look().wavy));
+        let waves = waves && (!straight || self.media.playing);
         let reels = cassette && !covered && self.media.playing && !self.media.title.is_empty() && !draw::still();
         let glides = seg_use && !covered && wsegs::MOVING.load(std::sync::atomic::Ordering::Relaxed);
         let own_go = own && !covered && self.widgets.get(i).is_some_and(|w| wcustom::moving(&w.spec.id));
@@ -16391,7 +16722,10 @@ impl App {
         // (No animations: it goes once a second, as a clock's hand does)
         let sweeps = !covered && !draw::still() && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "lumen" && w.spec.opts["showSeconds"].as_bool() != Some(false));
         let flows = !covered && metric_kind.as_deref().is_some_and(wfaces::metric_moving);
-        let live = live || sweeps || waves || batt || flows || reels || glides || own_go;
+        let flows = flows || (!covered && (aero_kind.as_deref().is_some_and(waero::moving) || paper_kind.as_deref().is_some_and(wpaper::moving)));
+        // (its line on its way back to the song's start)
+        let back = !covered && songline::going_back(songline::Of::Shell) && self.widgets.get(i).is_some_and(|w| widgets::hears(&w.spec) && !matches!(w.spec.face.as_str(), "round" | "lyrics" | "simpleLyrics" | "karaoke" | "cover"));
+        let live = live || sweeps || waves || batt || flows || reels || glides || own_go || back;
         let flip = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "flip");
         // (a clock whose digits are changing: drawn every frame while they fade)
         let a_clock = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock");
@@ -16449,7 +16783,12 @@ impl App {
             // (a hand that only sweeps: as often as its tip's way shows, 30 to 60 a second)
             let only_sweeps = sweeps && !waves && !(w.spec.kind == "media");
             let beat = sound_beat.filter(|_| !only_sweeps).unwrap_or(BEAT);
-            let (since, step) = (w.drawn_at.elapsed(), if only_sweeps { widgets::sweep_step((w.spec.w.min(w.spec.h) as i32 * w.scale) as f32) } else { live_step(beat) });
+            // (a song's knob on a straight line: as often as it's seen to move, unless anything else is new)
+            let knob = straight && waves && !back && {
+                let now = format!("{}|{}|{:?}|{:?}", self.media.title, self.media.len, w.hover, self.wseek.filter(|k| k.0 == i).map(|k| k.3));
+                now == std::mem::replace(&mut w.knob_was, now.clone())
+            };
+            let (since, step) = (w.drawn_at.elapsed(), if only_sweeps { widgets::sweep_step((w.spec.w.min(w.spec.h) as i32 * w.scale) as f32) } else if knob { widgets::knob_step(self.media.len, (w.spec.w as i32 * w.scale) as f32 * 0.9) } else { live_step(beat) });
             let step = if is_menu_busy() { step.max(BEHIND_STEP) } else { step };
             let due = std::mem::take(&mut w.sweep_due);
             if since < step && !due {
@@ -16458,7 +16797,9 @@ impl App {
                     // (the ones that move 60 times a second all at the same moments: the record at
                     // its own and the song's line at another had the compositor put the screen
                     // together twice as often as anything on it moved)
-                    let left = if only_sweeps || step == BEHIND_STEP { step - since } else { live_beat(since, beat) };
+                    // (a knob's: sooner, where the song's time turns to the next second before)
+                    let left = if knob { (step - since).min(Duration::from_secs_f64(1.005 - self.media.at(self.media_at.elapsed().as_secs_f64()).max(0.0).fract())) }
+                        else if only_sweeps || step == BEHIND_STEP { step - since } else { live_beat(since, beat) };
                     let _ = self.handle.insert_source(Timer::from_duration(left), move |_, _, app: &mut App| {
                         if let Some(w) = app.widgets.get_mut(i) { w.sweep_wait = false; w.sweep_due = true; }
                         app.draw_widget(i);
@@ -16484,7 +16825,8 @@ impl App {
                 let by_second = lockdesign::picked().is_some_and(|d| lockdesign::by_second(d, w.spec.opts["part"].as_u64().unwrap_or(0) as usize));
                 format!("lp{}:{}|{}|{:?}|{:?}|{}|{:?}|{}|{:?}", hms.0, hms.1, if by_second { format!("{} {}", hms.2, self.media.at(self.media_at.elapsed().as_secs_f64()) as i64) } else { String::new() }, self.media.title, self.media.playing, self.lyrics.lines.len(), (self.media_art.as_ref().map(|a| &a.0), line), self.avatar.is_some(), self.status.weather.as_ref().map(|w| (w.temp.round() as i32, w.code)))
             }
-            ("media", "round") => format!("{:?}|{:?}|{:?}|{:.2}", self.media.title, self.levels, self.media_art.is_some(), self.spin),
+            // (its first and last turns are slow: every bit of them counts, or it'd be taken for standing)
+            ("media", "round") => format!("{:?}|{:?}|{:?}|{}|{}", self.media.title, self.levels, self.media_art.is_some(), self.spin, self.media.playing),
             ("visualizer", _) => format!("{:?}", w.vis_levels),
             ("media", "cover") => format!("{:?}|{:?}|{:?}", self.media.title, self.media.artist, self.media_art.as_ref().map(|a| &a.0)),
             ("media", "cassette") => format!("{:?}|{:?}|{}", self.media, w.hover, if reels { self.media_at.elapsed().as_micros() / 500 } else { 0 }),
@@ -16502,8 +16844,8 @@ impl App {
             ("clock", "lumen") => format!("{hms:?} {}", if sweeps { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros() / 500) } else { 0 }),
             ("greeting", _) => format!("{}|{}", hms.0, self.history.len()),
             ("github", _) => format!("gh|{}|{}", github::GEN.load(Ordering::Relaxed), settings::get("widgets.github.user")),
-            ("clock", "manga") if w.spec.opts["showSeconds"].as_bool() == Some(false) => format!("{:?}|{date}|{}", (hms.0, hms.1), clockfmt::h12()),
-            ("clock", "analog" | "materialAnalog" | "dot" | "cyber" | "manga") => format!("{hms:?}|{}", clockfmt::h12()),
+            ("clock", "manga" | "aero" | "aqua" | "darkaero" | "paper") if w.spec.opts["showSeconds"].as_bool() == Some(false) => format!("{:?}|{date}|{}", (hms.0, hms.1), clockfmt::h12()),
+            ("clock", "analog" | "materialAnalog" | "dot" | "cyber" | "manga" | "aero" | "aqua" | "darkaero" | "paper") => format!("{hms:?}|{}", clockfmt::h12()),
             ("usage" | "cpu" | "ram" | "temp" | "disk", _) => format!("{:?}", sys_of(&self.stats)),
             ("battery", _) => format!("{:?}", wfaces::battery()),
             // (all it shows: the city, feels-like and the forecast's values too; two places with
@@ -16523,6 +16865,7 @@ impl App {
         };
         let key = format!("{key}|{}|{sail_w:.3}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
         let key = if w.spec.face == "cyber" { format!("{key}|{:?}", wcyber::scheme()) } else { key };
+        let key = if back { format!("{key}|{}", songline::ahead(songline::Of::Shell)) } else { key };
         // (the lyrics scrolling to the next line: drawn every frame until they're there)
         let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics" | "karaoke");
         let scrolling = (lyrics && w.lyric_moving) || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || batt || flows || glides || own_go || shift.is_some() || (a_clock && digitfade::moving_in(digitfade::widget(i)));
@@ -16550,8 +16893,9 @@ impl App {
         let media = if let Some(at) = held {
             media_now = widgets::Media { pos: at, ..self.media.clone() };
             &media_now
-        } else if (controls || lyrics || own) && self.media.playing {
-            media_now = widgets::Media { pos: self.media.at(self.media_at.elapsed().as_secs_f64()), ..self.media.clone() };
+        } else if back || ((controls || lyrics || own) && self.media.playing) {
+            let at = self.media.at(self.media_at.elapsed().as_secs_f64());
+            media_now = widgets::Media { pos: if back { songline::shown(songline::Of::Shell, at, self.media.len) } else { at }, ..self.media.clone() };
             &media_now
         } else { &self.media };
         let own_levels = if w.spec.kind == "visualizer" { w.vis_levels.clone() } else { Vec::new() };
@@ -16565,6 +16909,8 @@ impl App {
         let quarter = (w.rot / 90.0).round();
         let (vis_face, wave) = (w.spec.kind == "visualizer" && matches!(w.spec.face.as_str(), "bars" | "continuous" | "mirror" | "dots"), w.spec.face == "continuous");
         wcyber::SHIFT.with(|t| t.set(shift));
+        wpaper::LIVE.with(|f| f.set(paper_kind.is_some() && !covered));
+        waero::FLOWS.with(|f| f.set(aero_kind.is_some() && !covered));
         let fast = vis_face && (w.rot - quarter * 90.0).abs() < 0.01 && sail_w >= 1.0;
         let mut changed: Option<Vec<[i32; 4]>> = None;
         let a = if settings::lean() { 1.0 } else { w.spec.opts["opacity"].as_f64().unwrap_or(1.0).clamp(0.05, 1.0) as f32 };
@@ -16591,11 +16937,12 @@ impl App {
             canvas.fill(0);
             if let (Some(mut face), Some(mut pm)) = (tiny_skia::Pixmap::new(fw as u32, fh as u32), tiny_skia::PixmapMut::from_bytes(canvas, pw as u32, ph as u32)) {
                 w.buttons = digitfade::scoped(a_clock.then(|| digitfade::widget(i)), || widgets::paint(&mut self.painter, face.data_mut(), fw as u32, fh as u32, sc as f32, &w.spec, &ctx));
-                pm.draw_pixmap((pw - fw) / 2, (ph - fh) / 2, face.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
-                    tiny_skia::Transform::from_rotate_at(w.rot, pw as f32 / 2.0, ph as f32 / 2.0), None);
+                draw::blit_turned(&mut pm, &face, (pw - fw) / 2, (ph - fh) / 2, w.rot, pw as f32 / 2.0, ph as f32 / 2.0);
             }
         } else { w.buttons = digitfade::scoped(a_clock.then(|| digitfade::widget(i)), || widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx)); }
         wcyber::SHIFT.with(|t| t.set(None));
+        wpaper::LIVE.with(|f| f.set(false));
+        waero::FLOWS.with(|f| f.set(false));
         if let Some(was) = ink_was { was.back(&mut self.painter.colors); }
         // (a card for each notification: what's frosted follows how many there are)
         if w.spec.kind == "notifications" {
@@ -16611,14 +16958,16 @@ impl App {
         let live = live || (lyrics && w.lyric_moving);
         // (a flip clock turning a card: known once it's drawn)
         let live = live || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (batt_face && !covered && wfaces::BATT_MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (a_clock && digitfade::moving_in(digitfade::widget(i)))
-            || (!covered && metric_kind.as_deref().is_some_and(wfaces::metric_moving)) || (seg_use && !covered && wsegs::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (own && !covered && wcustom::moving(&w.spec.id));
+            || (!covered && aero_kind.as_deref().is_some_and(waero::moving)) || (!covered && paper_kind.as_deref().is_some_and(wpaper::moving)) || (!covered && metric_kind.as_deref().is_some_and(wfaces::metric_moving)) || (seg_use && !covered && wsegs::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (own && !covered && wcustom::moving(&w.spec.id));
         // (one drawn over and over, the lumen clock's hand, the turning record, a line gliding:
         // only the strips that differ from its last picture are damaged. The whole picture was,
         // each frame, and the compositor took all of it in again and put it together anew, for a
         // hand a few pixels wide)
         prof::mark("paint");
         let term = w.spec.kind == wterm::KIND;
-        if changed.is_none() && (live || term) { changed = Some(diff_damage(&mut w.last, canvas, pw as usize, ph as usize)); } else if changed.is_none() { w.last = Vec::new(); }
+        // (a visualiser in a style's own look too: its card stands, only the bars' heights are new)
+        let bars = w.spec.kind == "visualizer" && !turned;
+        if changed.is_none() && (live || term || bars) { changed = Some(diff_damage(&mut w.last, canvas, pw as usize, ph as usize)); } else if changed.is_none() { w.last = Vec::new(); }
         prof::mark("diff");
         let s = w.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -17821,6 +18170,7 @@ impl App {
         entries.push(if pinned { e(menu::A_UNPIN, "Unpin") } else { e(menu::A_PIN, "Pin") });
         if file.is_some() { entries.push(e(menu::A_ICON, "Change its icon")); }
         if !wins.is_empty() { entries.push(e(menu::A_CLOSE, &if wins.len() > 1 { format!("Close {} windows", wins.len()) } else { "Close window".to_string() })); }
+        if appmatch::same(clickwin::ID, &app.id) && self.clk_there() { entries.push(e(menu::A_CLOSE, "Close window")); }
         if !wins.is_empty() { entries.push(e(menu::A_END, "End task")); }
         let key = format!("app:{}", app.id);
         // (the same app's menu asked for again: it goes, as a second click on a tray icon does)
@@ -18096,6 +18446,7 @@ impl App {
                 pinned_edit(|l| l.retain(|p| p["id"].as_str() != pin.as_deref() || pin.is_none()));
                 self.reload_pinned();
             }
+            menu::A_CLOSE if appmatch::same(clickwin::ID, &a.id) && self.clk_there() => self.clk_cmd("hide"),
             menu::A_CLOSE => {
                 for w in &a.wins { wmswitch::close_window(*w); }
             }
@@ -18153,7 +18504,7 @@ impl App {
     }
 
     /// a style was picked (or "Widgets take the style's look" switched): the widgets of the desktop
-    /// and the lock screen take the style's own look (Cyberpunk, Manga) or get theirs back, and Add
+    /// and the lock screen take the style's own look (Cyberpunk, Manga, Paper, the Aeros) or get theirs back, and Add
     /// widget's list of looks goes with it
     fn widgets_follow_style(&mut self, style: &str) {
         let face = if settings::get("widgets.followStyle").as_bool() == Some(false) { "" } else { wspec::style_face(style) };
@@ -18164,7 +18515,7 @@ impl App {
         }
         let add = settings::get("widgets.addStyle").as_str().unwrap_or("").to_string();
         if !face.is_empty() { if add != face && add != "all" { settings::write("widgets.addStyle", face.into()); } }
-        else if matches!(add.as_str(), "cyber" | "manga") && settings::get("widgets.followStyle").as_bool() != Some(false) { settings::unset("widgets.addStyle"); }
+        else if matches!(add.as_str(), "cyber" | "manga" | "aero" | "aqua" | "darkaero" | "paper") && settings::get("widgets.followStyle").as_bool() != Some(false) { settings::unset("widgets.addStyle"); }
         self.place_widgets();
     }
 
@@ -18450,6 +18801,12 @@ impl App {
         let mut riel = lay.as_ref().filter(|y| y.riel).map(|_| riel::Riel::new(&apps, &prefs::load()));
         // (the emojis in their groups; Super + Tab's windows as cards, the last used first)
         let emo = (kind == launcher::Kind::Emoji).then(|| { let (g, order) = emojigrid::Grid::new(&apps); results = order; g });
+        // (what was copied: text in rows, pictures as pictures)
+        let clip = (kind == launcher::Kind::Clipboard).then(|| {
+            let screen = self.outputs.info(output).and_then(|i| i.logical_size).map_or((1920.0, 1080.0), |(w, h)| (w as f32, h as f32));
+            let fit = fit_of((screen.0 as u32, screen.1 as u32));
+            clipgrid::Grid::new((screen.0 / fit, screen.1 / fit))
+        });
         let wins = (kind == launcher::Kind::Windows).then(|| {
             self.alt.prune(&self.niri.window_list().iter().map(|w| (w.0, w.3)).collect::<Vec<_>>());
             let focused = self.niri.focused_id().map(|f| f.to_string());
@@ -18468,7 +18825,7 @@ impl App {
             let fit = fit_of((screen.0 as u32, screen.1 as u32));
             keygrid::Grid::new(&mut self.painter, &apps, (screen.0 / fit, screen.1 / fit))
         });
-        let size = lay.as_ref().map(|l| (l.w, l.h)).or(emo.as_ref().map(|_| emojigrid::size())).or(wins.as_ref().map(|g| g.size())).or(keys.as_ref().map(|g| g.size())).unwrap_or((launcher::W, launcher::h()));
+        let size = lay.as_ref().map(|l| (l.w, l.h)).or(emo.as_ref().map(|_| emojigrid::size())).or(clip.as_ref().map(|g| g.size())).or(wins.as_ref().map(|g| g.size())).or(keys.as_ref().map(|g| g.size())).unwrap_or((launcher::W, launcher::h()));
         // (the window before this one chosen: Enter goes back to it, as a quick Alt+Tab)
         let sel = (wins.is_some() && apps.len() > 1 && self.niri.focused_id().is_some_and(|f| apps[0].id == f.to_string())) as usize;
         let p = match &start {
@@ -18530,7 +18887,7 @@ impl App {
         let icons = icons::Icons::new(&self.painter.colors.text_hex);
         let base = apps.len();
         rowsway::clear();
-        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel, top: 0, glide: draw::Glide::default(), fav_glide: draw::Glide::default(), ptr: None, hover: None, rows: Vec::new(), start, lay, base, emojis: None, keyed: false, then: None, emo, wins, ring: None, keys, riel, going: false });
+        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel, top: 0, glide: draw::Glide::default(), fav_glide: draw::Glide::default(), ptr: None, hover: None, rows: Vec::new(), start, lay, base, emojis: None, keyed: false, then: None, emo, clip, wins, ring: None, keys, riel, going: false });
         // (the windows' pictures: the ones from the last time shown at once, new ones behind them)
         if let Some((geo, sc, ids)) = self.launcher.as_ref().and_then(|l| Some((l.wins.as_ref()?.geo, l.p.scale as f32, l.apps.iter().filter_map(|e| e.id.parse::<u64>().ok()).collect::<Vec<_>>()))) {
             self.alt_thumbs.retain(|id, _| ids.contains(id));
@@ -18636,6 +18993,11 @@ impl App {
                     let view = emojigrid::View { apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, hover: l.hover, grid, y: l.glide.now() };
                     emojigrid::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &view)
                 }
+                None if l.clip.is_some() => {
+                    let Some(grid) = &l.clip else { return Vec::new() };
+                    let view = clipgrid::View { apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, hover: l.hover, grid, y: l.glide.now() };
+                    clipgrid::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &view)
+                }
                 None if l.keys.is_some() => {
                     let Some(grid) = &l.keys else { return Vec::new() };
                     let y = l.glide.now();
@@ -18709,7 +19071,7 @@ impl App {
         if finish::carry_take(canvas, w as usize, h as usize, progress >= 1.0 && l.p.closing.is_none()) { return; }
         morph_feed(&mut self.morph, l.p.morph, l.p.still.as_ref(), canvas, w as usize, h as usize);
         l.p.there.set(progress >= 1.0 && l.p.closing.is_none());
-        if l.p.more || rowsway::moving() || l.riel.as_ref().is_some_and(|r| r.moving) || l.glide.moving() || l.fav_glide.moving() || l.ring.as_ref().is_some_and(|(x, y)| x.moving() || y.moving()) || l.p.closing.is_some() || progress < 1.0 || draw::jiggling() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if l.p.more || rowsway::moving() || l.riel.as_ref().is_some_and(|r| r.moving) || l.glide.moving() || (l.clip.is_some() && clipgrid::moving()) || l.fav_glide.moving() || l.ring.as_ref().is_some_and(|(x, y)| x.moving() || y.moving()) || l.p.closing.is_some() || progress < 1.0 || draw::jiggling() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         // (nothing on it moves but Cyberpunk's lines: their next frame, scan_frame)
         else if scan_live { s.frame(&self.qh, ScanFrame(s.clone(), l.p.scan_turn)); }
         let s = &s.clone();
@@ -18849,8 +19211,26 @@ impl App {
         if !bin && l.sel == at { if let Some(k) = l.results.iter().position(|&i| l.apps[i].name == e.name && l.apps[i].sub == e.sub) { l.sel = k; } }
         else if bin && at < l.sel { l.sel -= 1; }
         l.sel = l.sel.min(n.saturating_sub(1));
-        l.top = l.top.min(n.saturating_sub(launcher::ROWS));
         l.hover = None;
+        if let Some(end) = l.grid_end() { if l.glide.to > end { l.glide.go(end, true); } }
+        self.draw_launcher();
+    }
+
+    /// the clipboard's X at the top right: the first press asks, the second clears the history
+    fn clip_wipe(&mut self) {
+        let Some(g) = self.launcher.as_mut().and_then(|l| l.clip.as_mut()) else { return };
+        if !g.sure() {
+            sounds::play("click");
+            // (not pressed again: it stops asking by itself)
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(3050)), |_, _, app: &mut App| { if app.launcher.as_ref().is_some_and(|l| l.clip.is_some()) { app.draw_launcher(); } TimeoutAction::Drop });
+            self.draw_launcher();
+            return;
+        }
+        sounds::play(if clipkeep::wipe() { "click" } else { "error" });
+        let Some(l) = &mut self.launcher else { return };
+        l.apps = launcher::load(l.kind);
+        l.results = launcher::search(&l.apps, &l.query);
+        (l.sel, l.hover, l.glide) = (0, None, draw::Glide::default());
         self.draw_launcher();
     }
 
@@ -20046,6 +20426,9 @@ impl App {
             let b = self.bars.iter().find(|b| b.output == output)?;
             let sh = self.outputs.info(&output).and_then(|i| i.logical_size).map_or(1080.0, |(_, h)| h as f32);
             let bx = spec.place(sw, sh, b.width as f32)[0] + island::ear(spec);
+            // (the Frame: between its inside corners. Pulled past them, the card's own curve and line
+            // crossed the frame's)
+            if spec.style == "frame" { let (fw, fr) = spec.frame_wr(); return Some((col, ear, fw + fr, sw - fw - fr)); }
             Some((col, ear, bx, bx + b.width as f32 - 2.0 * island::ear(spec)))
         });
         // (where the popups are on the screen: the side and the height Notifications has them at.
@@ -20072,6 +20455,7 @@ impl App {
             }
         }
         card.join = join;
+        card.line = join.and(notify::line());
         Some((output, scale, card))
     }
 
@@ -20125,7 +20509,7 @@ impl App {
                 // grows past it when it has to; untouched room costs nothing)
                 let (sw, sh) = self.outputs.info(&output).and_then(|i| i.logical_size).map_or((1920, 1080), |(w, h)| (w.max(1) as usize, h.max(1) as usize));
                 let Ok(pool) = SlotPool::new(sw * sh * (scale.max(1) as usize).pow(2) * 4 * 2, &self.shm) else { return };
-                self.thrown = Some(ThrowWin { output, layer, pool, scale, size: (0, 0), configured: false, cards: vec![card], last: Instant::now(), frame_asked: false, prev: None });
+                self.thrown = Some(ThrowWin { output, layer, pool, scale, size: (0, 0), configured: false, cards: vec![card], last: Instant::now(), frame_asked: false, prev: None, mouth: joined::Mouth::default() });
             }
         }
     }
@@ -20265,6 +20649,10 @@ impl App {
                 if c.frames == 2 && (c.hanging() || c.scattered) { hide.push(c.id); }
             }
         }
+        match t.cards.iter().find(|c| c.join.is_some_and(|j| j.0.alpha() <= 0.995)).and_then(|c| c.mouth) {
+            Some((a, z)) => t.mouth.span(t.output.id(), 0, a, z),
+            None => t.mouth.shut(),
+        }
         let s = t.layer.wl_surface();
         s.set_buffer_scale(sc);
         // (only where a card was or is: the rest of the screen's layer stays as it is, clear)
@@ -20326,7 +20714,18 @@ impl App {
         let side = if anchor.contains(Anchor::RIGHT) { 1 } else if anchor.contains(Anchor::LEFT) { -1 } else { 0 };
         // (a taskbar down that side: clear of it)
         let side_room = |side: u8| self.island.as_ref().filter(|b| b.side == side).map_or(0, |b| b.reserve());
-        PopPlace { anchor, join, side, margin: (mt, if anchor.contains(Anchor::RIGHT) { side_room(2) } else { 0 }, mb, if anchor.contains(Anchor::LEFT) { side_room(1) } else { 0 }) }
+        // (the bar's line goes on round it, as round what else comes out of it)
+        let line = join.and(self.island.as_ref()).and_then(|spec| if spec.style == "frame" { self.frame_line() } else { island::edge_line(&self.painter, spec) });
+        PopPlace { anchor, join, line, side, margin: (mt, if anchor.contains(Anchor::RIGHT) { side_room(2) } else { 0 }, mb, if anchor.contains(Anchor::LEFT) { side_room(1) } else { 0 }) }
+    }
+
+    /// is a menu out of the bar right where the popups come out of it
+    fn notes_over(&self) -> bool {
+        let Some((_, ear)) = notify::joined() else { return false };
+        let Some(out) = self.popups.as_ref().map(|p| p.output.clone()).or_else(|| self.popup_on.clone()).or_else(|| self.focused_output()) else { return false };
+        let Some(sw) = self.outputs.info(&out).and_then(|i| i.logical_size).map(|s| s.0 as f32) else { return false };
+        let half = notify::W as f32 / 2.0 + ear;
+        joined::covers(&out.id(), (sw / 2.0 - half, sw / 2.0 + half), self.island.as_ref().map_or(0, |b| b.reserve()) as f32)
     }
 
     /// the popups' surface made, resized or let go as the notes come and go; then drawn
@@ -20340,6 +20739,7 @@ impl App {
         if self.notes.is_empty() { notify::reset(); self.hide_popups(); return; }
         // (the bar is somewhere else now (a profile put on, another edge picked): they go along. One
         // joined to it hung in the air where the bar had been)
+        let wide = notify::width();
         let again = match self.popups.as_ref().filter(|p| p.moved).map(|p| p.output.clone()) {
             Some(out) => {
                 let at = self.popup_place(&out);
@@ -20350,11 +20750,12 @@ impl App {
             }
             None => false,
         };
+        let turned = { let o = self.notes_over(); let was = notify::over(); notify::set_over(o); was != notify::over() };
         let hs = notify::heights(&mut self.painter, &self.notes);
         // (and room over them for one dropping in; kept as tall while cards are still gliding up
         // into the room a gone one left, then made shorter)
-        let need = notify::total(&hs) + notify::HEAD as u32 + notify::BLEED_B;
-        let moving = notify::arriving(&self.notes);
+        let need = notify::total(&hs) + (notify::HEAD + notify::gap()) as u32 + notify::BLEED_B;
+        let moving = turned || notify::arriving(&self.notes);
         let height = match &self.popups { Some(p) if moving && need < p.height => p.height, _ => need };
         if self.popups.is_none() {
             let Some(output) = self.popup_on.take().or_else(|| self.focused_output()) else { return };
@@ -20371,13 +20772,15 @@ impl App {
             let blur: Option<ExtBackgroundEffectSurfaceV1> = None;
             layer.commit();
             let pool = SlotPool::new((notify::width() * 600 * 4) as usize * (scale * scale) as usize, &self.shm).expect("popup pool");
-            self.popups = Some(Popups { output, anchor: at.anchor, room: (at.margin.0, at.margin.2), moved: false, layer, blur, pool, scale, height, configured: false, boxes: Vec::new(), hover: None, base: None });
+            self.popups = Some(Popups { output, anchor: at.anchor, room: (at.margin.0, at.margin.2), moved: false, layer, blur, pool, scale, height, configured: false, boxes: Vec::new(), hover: None, base: None, mouth: joined::Mouth::default() });
             return;
         }
         let compositor = &self.compositor;
         let pressed = self.pop_press.as_ref().filter(|pp| pp.list.is_none()).map(|pp| pp.id);
         let Some(p) = self.popups.as_mut() else { return };
-        if p.height != height || again {
+        // (only a new size gets an answer: in the same place at the same size, waiting for one left the
+        // card as it was for good, in the bar's old colour, and there twice when it was pulled)
+        if p.height != height || (again && notify::width() != wide) {
             // a new size: drawn once the compositor says it's taken
             p.height = height;
             p.layer.set_size(notify::width(), height);
@@ -20403,6 +20806,15 @@ impl App {
         let Some(p) = self.popups.as_mut() else { return };
         let Ok((buffer, canvas)) = p.pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         p.boxes = notify::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &self.notes, &hs, p.hover);
+        // (a see-through bar leaves its line out there itself: covered with the bar's colour it'd be there twice)
+        let see = notify::joined().is_some_and(|j| j.0.alpha() <= 0.995);
+        match (notify::mouth().filter(|_| see), self.bars.iter().find(|b| b.output == p.output)) {
+            (Some((a, z)), Some(b)) => {
+                let x = ((b.wall.size.0 as i32 - notify::width() as i32) / 2) as f32;
+                p.mouth.span(p.output.id(), 0, x + a, x + z);
+            }
+            _ => p.mouth.shut(),
+        }
         // (the time left round their icons, over a picture kept without it: draw_rings)
         p.base = (!notify::arriving(&self.notes)).then(|| canvas.to_vec());
         let rings = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, h as u32).map(|mut pm| notify::rings(&mut self.painter, &mut pm, &self.notes, sc as f32)).unwrap_or_default();
@@ -20724,6 +21136,11 @@ impl App {
         // (the answer to an older draw's question, another was drawn since: not this one's)
         if e.3 != turn { return; }
         e.0 = None;
+        if !e.1 && HUB_LIVE_NEXT.load(Ordering::Relaxed) && self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface() == s) {
+            HUB_LIVE_NEXT.store(false, Ordering::Relaxed);
+            self.handle.insert_idle(|app: &mut App| app.hub_live());
+            return;
+        }
         if e.1 {
             // (once everything that came with this frame is seen to: when the surface's own
             // frame draw is among it, that one is the picture, and this isn't drawn as well)
@@ -20795,10 +21212,9 @@ impl App {
         if c.turn != turn || c.base.len() != (w * hh * 4) as usize || !calpage::moves() { return; }
         let Ok((buffer, canvas)) = h.p.pool.buffer_exact(w, hh, w * 4, wl_shm::Format::Argb8888) else { return };
         canvas.copy_from_slice(&c.base);
-        let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, hh as u32) else { return };
         let k = h.p.scale as f32;
         let s = h.p.layer.wl_surface();
-        for b in calpage::live(&mut self.painter, &mut pm, k, &c) { s.damage_buffer((b.0 * k) as i32, (b.1 * k) as i32, (b.2 * k).ceil() as i32 + 1, (b.3 * k).ceil() as i32 + 1); }
+        for b in cal_live(&mut self.painter, canvas, (w as u32, hh as u32), k, &c) { s.damage_buffer((b.0 * k) as i32, (b.1 * k) as i32, (b.2 * k).ceil() as i32 + 1, (b.3 * k).ceil() as i32 + 1); }
         s.frame(&self.qh, CalFrame(s.clone(), turn));
         if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
     }
@@ -20849,9 +21265,9 @@ impl App {
             for b in canal::live(canvas, w as u32, h as u32, k, c) { s.damage_buffer((b.0 * k) as i32, (b.1 * k) as i32, (b.2 * k).ceil() as i32 + 1, (b.3 * k).ceil() as i32 + 1); }
         }
         if let Some(c) = cal.map(|c| c.borrow()).filter(|c| c.apart) {
-            if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, h as u32) {
+            {
                 let k = p.scale as f32;
-                for b in calpage::live(&mut self.painter, &mut pm, k, &c) { s.damage_buffer((b.0 * k) as i32, (b.1 * k) as i32, (b.2 * k).ceil() as i32 + 1, (b.3 * k).ceil() as i32 + 1); }
+                for b in cal_live(&mut self.painter, canvas, (w as u32, h as u32), k, &c) { s.damage_buffer((b.0 * k) as i32, (b.1 * k) as i32, (b.2 * k).ceil() as i32 + 1, (b.3 * k).ceil() as i32 + 1); }
             }
         }
         // (only the rows the bar left and came to, unless the light rows moved on too)
@@ -20952,6 +21368,8 @@ impl OutputHandler for App {
 
 /// a cover's one see-through pixel, stretched over the screen (it only takes clicks)
 fn fill_cover(p: &mut Panel, c: &LayerSurfaceConfigure) {
+    // (Settings as an app: its cover is never shown (setapp.rs))
+    if p.layer.win().is_some() { return; }
     if let Ok((buffer, canvas)) = p.pool.buffer_exact(1, 1, 4, wl_shm::Format::Argb8888) {
         canvas.fill(0);
         if let Some(v) = &p.viewport { v.set_destination(c.new_size.0.max(1) as i32, c.new_size.1.max(1) as i32); }
@@ -21091,7 +21509,7 @@ fn hub_resize(h: &mut HubWin, ww: u32, want: u32, screen: (u32, u32), glide: boo
     if glide && draw::anim_speed() > 0.0 && h.p.configured && h.p.closing.is_none() && screen.0 > 0 {
         let (nt, nl) = hub_place(screen, (ww, want), h.tab, h.p.framed);
         let (ct, cl) = hub_place(screen, h.p.size, h.tab, h.p.framed);
-        let elsewhere = ww != h.p.size.0 || (cl - h.at.0).abs() > 1 || (ct - h.at.1).abs() > 1 || h.bx.is_some();
+        let elsewhere = ww != h.p.size.0 || (cl - h.at.0).abs() > 1 || (ct - h.at.1).abs() > 1 || h.bx.is_some() || (cc::hublook::on(h.tab) && want != h.p.size.1);
         if elsewhere {
             // (the box as it is now, on the screen)
             let cur = match &mut h.bx {
@@ -21101,7 +21519,7 @@ fn hub_resize(h: &mut HubWin, ww: u32, want: u32, screen: (u32, u32), glide: boo
             let to = [nl as f32, nt as f32, ww as f32, want as f32];
             let (ux, uy) = (cur[0].min(to[0]).floor(), cur[1].min(to[1]).floor());
             let (ux1, uy1) = ((cur[0] + cur[2]).max(to[0] + to[2]).ceil(), (cur[1] + cur[3]).max(to[1] + to[3]).ceil());
-            h.bx = Some(BoxGlide { from: [cur[0] - ux, cur[1] - uy, cur[2], cur[3]], to: [to[0] - ux, to[1] - uy, to[2], to[3]], t0: None, dur: draw::ms(320.0) });
+            h.bx = Some(BoxGlide { from: [cur[0] - ux, cur[1] - uy, cur[2], cur[3]], to: [to[0] - ux, to[1] - uy, to[2], to[3]], t0: None, dur: draw::ms(if cc::hublook::on(h.tab) { 300.0 } else { 320.0 }) });
             h.ht = draw::Tween::at(want as f32);
             h.ht_wait = None;
             let size = ((ux1 - ux) as u32, (uy1 - uy) as u32);
@@ -21381,6 +21799,7 @@ impl LayerShellHandler for App {
             self.draw_widget(i);
             return;
         }
+        if self.settings_app_unused(layer) { return; }
         if let Some(o) = &mut self.osd {
             if &o.layer == layer { o.configured = true; self.draw_osd(); return; }
         }
@@ -21640,6 +22059,8 @@ impl App {
             && !self.hub.as_ref().is_some_and(|h| (h.tab == 8 && (h.tl.editing || h.tl.amount_on)) || (h.tab == 5 && h.net.tab == 0 && h.net.asking && h.net.open.is_some())) {
             self.tab_step(if e.keysym == Keysym::ISO_Left_Tab || self.mods4[1] { -1 } else { 1 });
         }
+        else if let Some(t) = self.hub_step(&e) { self.hub_tab(t); }
+        else if self.hub_filter(&e) {}
         // (the editor's window has the keyboard: its keys)
         else if self.editor.as_ref().is_some_and(|w| self.kb_on.as_ref() == Some(w.win.wl_surface())) { self.editor_key(&e); }
         else if self.settings_app_typed() { self.settings_key(&e); self.keys_inhibit_sync(); }
@@ -21710,6 +22131,7 @@ impl App {
             if note && (texty || matches!(e.keysym, Keysym::Up | Keysym::Down | Keysym::KP_Up | Keysym::KP_Down)) || e.keysym == Keysym::BackSpace || e.utf8.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) { self.quick_key(&e); }
         }
         else if self.widedit.as_ref().is_some_and(|w| !w.closing) { if let Some(w) = &mut self.widedit { w.e.again = true; } self.widedit_key(&e); }
+        else if e.keysym == Keysym::BackSpace && self.hub_filter(&e) {}
         else if self.cal_takes(&e) { self.cal_key(&e); }
         else if matches!(e.keysym, Keysym::Up | Keysym::Down | Keysym::KP_Up | Keysym::KP_Down) && self.net_takes(&e) { self.net_nav(&e); }
         else if self.hub.as_ref().is_some_and(|h| h.tab == 8 && (h.tl.editing || h.tl.amount_on)) { self.tools_key(&e); }
@@ -22442,14 +22864,14 @@ impl App {
                         match hit {
                             Some(toolspage::Hit::Editor) => { self.press_tools(toolspage::Hit::Editor); self.hub_pen(x, y, true); }
                             Some(t) => self.press_tools(t),
-                            None => { if let Some(h) = &mut self.hub { h.tl.editing = false; h.tl.amount_on = false; } if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } else { self.draw_hub(); } }
+                            None => { if let Some(h) = &mut self.hub { h.tl.editing = false; h.tl.amount_on = false; } if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x, y); } else { self.draw_hub(); } }
                         }
                     }
                     else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 7) {
                         let hit = self.hub.as_ref().and_then(|h| h.wb_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
                         match hit {
-                            Some(w) => { if let Some(h) = &mut self.hub { h.wb_back = match w { wellpage::Hit::Prev => (h.wb_back + 1).min(41), wellpage::Hit::Next => (h.wb_back - 1).max(0), wellpage::Hit::Today => 0 }; } self.draw_hub(); }
-                            None => { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } }
+                            Some(w) => { if let Some(h) = &mut self.hub { (h.wb_back, h.wb_week) = wellpage::pressed(w, h.wb_back, h.wb_week); } self.draw_hub(); }
+                            None => { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x, y); } }
                         }
                     }
                     else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 6) {
@@ -22461,20 +22883,21 @@ impl App {
                             h.mp_press = Some(m.clone());
                             if *m == mediapage::Hit::Play && draw::animations_on() { h.motion.borrow_mut().set(draw::mid("mpop", 0), 1.10); }
                         }
-                        match hit { Some((m, r)) => self.press_media(m, r, x, y), None => { if self.hub.as_ref().is_some_and(|h| h.mp_out_open) { if let Some(h) = &mut self.hub { h.mp_out_open = false; } self.draw_hub(); } else if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } } }
+                        match hit { Some((mediapage::Hit::Seek, r)) => { self.song_drag = Some((r.0, r.2)); self.song_to(x); } Some((m, r)) => self.press_media(m, r, x, y), None => { if self.hub.as_ref().is_some_and(|h| h.mp_out_open) { if let Some(h) = &mut self.hub { h.mp_out_open = false; } self.draw_hub(); } else if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x, y); } } }
                     }
                     else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 5) {
                         let hit = self.hub.as_ref().and_then(|h| h.net_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
-                        match hit { Some(n) => self.press_net(n), None => { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } } }
+                        match hit { Some(n) => self.press_net(n), None => { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x, y); } } }
                     }
                     else if on_hub && self.guest_hit(x, y).is_some() { if let Some(h) = self.guest_hit(x, y) { self.settings_pressed(h, x, y); self.keys_inhibit_sync(); } }
-                    else if on_hub { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } }
+                    else if on_hub { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x, y); } }
                     else if on_launcher {
                         if let Some(i) = launcher_row(self) {
                             if self.launcher.as_ref().is_some_and(|l| l.going) { continue; }
                             // (a window's End button)
                             if i >= winmem::END && self.launcher.as_ref().is_some_and(|l| l.wins.is_some()) { self.win_end(i - winmem::END); continue; }
                             // (the clipboard's pin and bin)
+                            if i == clipkeep::WIPE { self.clip_wipe(); continue; }
                             if i >= clipkeep::PIN && self.launcher.as_ref().is_some_and(|l| l.kind == launcher::Kind::Clipboard) { self.clip_row(clipkeep::row(i), i >= clipkeep::BIN); continue; }
                             // (the Riel look's ×: what was typed gone)
                             if i == riel::CLEAR { let out = self.launcher.as_ref().map(|l| l.p.output.clone()); if let Some(o) = out { self.launcher_search(&o, ""); } continue; }
@@ -22703,6 +23126,7 @@ impl App {
                     // (a slider of the picker's gear panel let go: kept)
                     if self.picker.as_ref().is_some_and(|p| p.st.tune_drag.is_some()) { self.tune_let_go(); }
                     self.picker_let_go(true);
+                    self.song_let_go();
                     // (a control of the Media page let go: no longer shown pressed)
                     if self.hub.as_mut().is_some_and(|h| h.mp_press.take().is_some()) { self.draw_hub(); }
                     // (a slider of the Media page let go: where it is; a band's gain kept from here)
@@ -22760,7 +23184,7 @@ impl App {
                     if let Some(m) = &mut self.menu { if let Some((i, _)) = m.hold.take() { m.hint = Some((i, Instant::now())); self.draw_menu(); } }
                     if let Some((i, v)) = self.hub.as_ref().and_then(|h| h.drag) {
                         self.set_level(i, v, true);
-                        match i { 0 => self.hub_data.volume = v, 1 => self.hub_data.mic = v, _ => self.brightness = Some(v) }
+                        match i { 0 | 3 => self.hub_data.volume = v, 1 => self.hub_data.mic = v, _ => self.brightness = Some(v) }
                         if let Some(h) = &mut self.hub { h.drag = None; }
                         self.draw_hub();
                     }
@@ -22862,7 +23286,8 @@ impl App {
                             if band || self.mp_drag_at.elapsed() >= Duration::from_millis(30) { self.mp_drag_at = Instant::now(); self.press_media(m, r, x, y); }
                             continue;
                         }
-                        if let Some((i, _)) = self.hub.as_ref().and_then(|h| h.drag) { if let Some(v) = self.level_at(i, x) { self.set_level(i, v, false); } continue; }
+                        if self.song_drag.is_some() { self.song_to(x); continue; }
+                        if let Some((i, _)) = self.hub.as_ref().and_then(|h| h.drag) { if let Some(v) = self.level_at(i, x, y) { self.set_level(i, v, false); } continue; }
                         let hit = self.hub_hit(x, y);
                         let nh = self.hub.as_ref().filter(|h| h.tab == 5).and_then(|h| h.net_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
                         let mh = self.hub.as_ref().filter(|h| h.tab == 6).and_then(|h| h.mp_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
@@ -22998,13 +23423,19 @@ impl App {
                     let mods = self.mods4;
                     if let Some(d) = self.pst().and_then(|st| st.record_button(b, mods)) { self.settings_do(d); self.draw_settings(); }
                 }
+                // (over the list of pages: the next one, or the one before)
+                PointerEventKind::Axis { vertical, .. } if on_hub && self.hub.as_ref().is_some_and(|h| cc::hublook::on(h.tab) && h.p.closing.is_none()) && matches!(self.hub_hit(x, y), Some(cc::Hit::Tab(_))) => {
+                    let n = if vertical.value120 != 0 { vertical.value120 as f32 / 120.0 } else { vertical.discrete as f32 };
+                    let to = self.hub.as_ref().and_then(|h| cc::hublook::wheel(h.tab, n, vertical.absolute as f32));
+                    if let Some(t) = to { self.hub_tab(t); }
+                }
                 PointerEventKind::Axis { vertical, horizontal, .. } if on_hub && self.guest_on() => {
                     let mods = self.mods4;
                     let (dy, notch) = draw::wheel_px(&vertical);
                     let dx = draw::wheel_px(&horizontal).0;
                     let mut done = None;
                     if let Some(st) = self.pst() {
-                        if st.recording.is_some() && (mods[0] || mods[1] || mods[2]) { done = st.record_wheel(dx, dy, mods); } else { st.wheel(x as f32, dy, notch); }
+                        if st.recording.is_some() && (mods[0] || mods[1] || mods[2]) { done = st.record_wheel(dx, dy, mods); } else { done = Some(st.wheel((x as f32, y as f32), (0.0, dy), notch)); }
                     }
                     if let Some(d) = done { self.settings_do(d); }
                     self.draw_hub();
@@ -23059,12 +23490,11 @@ impl App {
                     let mods = self.mods4;
                     if let Some(d) = self.settings_win.as_mut().and_then(|w| w.st.record_wheel(dx, dy, mods)) { self.settings_do(d); self.draw_settings(); }
                 }
-                PointerEventKind::Axis { vertical, .. } if on_settings => {
-                    let (dy, notch) = draw::wheel_px(&vertical);
-                    if let Some(w) = &mut self.settings_win {
-                        // (the list scrolls, over a slider too: the wheel never changes a value)
-                        w.st.wheel(x as f32, dy, notch);
-                    }
+                PointerEventKind::Axis { vertical, horizontal, .. } if on_settings => {
+                    let ((dy, down), (dx, side)) = (draw::wheel_px(&vertical), draw::wheel_px(&horizontal));
+                    let notch = if dx.abs() > dy.abs() { side } else { down };
+                    // (the list scrolls, over a slider too: the wheel never changes a value)
+                    if let Some(d) = self.settings_win.as_mut().map(|w| w.st.wheel((x as f32, y as f32), (dx, dy), notch)) { self.settings_do(d); }
                     self.draw_settings();
                 }
                 PointerEventKind::Axis { vertical, horizontal, .. } if on_picker => {
@@ -23855,6 +24285,22 @@ mod beat_tests {
         assert_eq!((live_step(BEAT), BEAT), (LIVE_STEP, 16_667));
     }
 }
+/// the song's line runs back to its start (songline::placed): what shows it and has no beat of its
+/// own, the docks and the panel at the side, drawn again till it's there
+fn song_back_again(handle: &smithay_client_toolkit::reexports::calloop::LoopHandle<'static, App>) {
+    static WAIT: AtomicBool = AtomicBool::new(false);
+    if WAIT.swap(true, Ordering::Relaxed) { return; }
+    let _ = handle.insert_source(Timer::from_duration(Duration::from_millis(16)), move |_, _, app: &mut App| {
+        WAIT.store(false, Ordering::Relaxed);
+        if app.lock_covers() { return TimeoutAction::Drop; }
+        let going = [songline::Of::Shell, songline::Of::Dock].map(songline::going_back);
+        if app.dock_play.is_some() && app.dock_spec.player.is_some() { for i in 0..app.bars.len() { app.draw_dock(i); } }
+        if app.notelist.is_some() { app.draw_side(); }
+        if going[0] || going[1] { song_back_again(&app.handle); }
+        TimeoutAction::Drop
+    });
+}
+
 /// the player card (0) or the peek (1) drawn again for its song's line, 60 times a second at most
 /// (songline: a running wave, or a string coming to rest)
 /// the bar's Now playing moves by itself (island_song): its next picture, 60 a second at most.
@@ -23868,7 +24314,7 @@ fn bar_song_again(handle: &smithay_client_toolkit::reexports::calloop::LoopHandl
             // (a visualiser on the bar too: the sound's own rounds draw it, this with it)
             // (one that's hidden isn't drawn, and with none in sight nothing is: the next drawing of one begins it again)
             let seen: Vec<usize> = (0..app.bars.len()).filter(|&i| { let b = &app.bars[i]; b.configured && !b.hidden && !b.away_set && !(b.tucked && !b.slide.moving()) }).collect();
-            if !app.island_vis() { for &i in &seen { if !app.island_step(i) { app.draw_island(i); } } }
+            if !app.island_vis_moves() { for &i in &seen { if !app.island_step(i) { app.draw_island(i); } } }
             if !seen.is_empty() { bar_song_again(&app.handle); }
         } else {
             // (come to rest: once more, as it lies now)
@@ -23988,11 +24434,24 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_callback::WlCallback, App> 
     }
 }
 
+/// the Calendar page's Orbit: what moves on it by itself, painted where the page is in its menu (its
+/// boxes, as they are on the menu)
+fn cal_live(p: &mut draw::Painter, canvas: &mut [u8], (w, h): (u32, u32), k: f32, c: &calpage::Cal) -> Vec<(f32, f32, f32, f32)> {
+    let o = cc::hublook::off(4);
+    let shift = (o * k).round() as usize * 4;
+    let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(&mut canvas[shift..], w, if shift > 0 { h - 1 } else { h }) else { return Vec::new() };
+    calpage::live(p, &mut pm, k, c).into_iter().map(|b| (b.0 + o, b.1, b.2, b.3)).collect()
+}
+
 /// a hub tab's menu name, as the shell's settings call it (menus.moved.<name>)
 fn hub_page(tab: usize) -> &'static str {
     // (Gaming is one of the control center's tabs (#61): its place, its join and its moves the control center's)
+    // (in the newer layouts every page is in the one menu: one place, one way in and out)
+    if cc::hublook::on(tab) { return "quick"; }
     match tab { 4 => "calendar", 5 => "network", 6 => "media", 7 => "wellbeing", 8 => "tools", 9 => "convert", 10 => "download", _ => "quick" }
 }
+/// how far off the middle of the screen it sits (the control center's own pages, as they always did)
+fn hub_nudge(tab: usize) -> (i32, i32) { if tab >= 4 || cc::hublook::on(tab) { (0, 0) } else { (-4, 4) } }
 
 /// where a menu goes on its screen (its top and left margins): in the middle, moved by where you
 /// dragged that menu to (menus.moved.<page>: pixels from the middle, as the shell kept it), kept
@@ -24295,7 +24754,8 @@ fn hub_tab_page(tab: usize) -> &'static str {
 /// what was there. 1 on every screen big enough
 fn fit_of(screen: (u32, u32)) -> f32 {
     if screen.0 == 0 || screen.1 == 0 { return 1.0; }
-    let k = (screen.0 as f32 / 1200.0).min(screen.1 as f32 / 720.0);
+    // (the control center with its list on top is taller than that)
+    let k = (screen.0 as f32 / 1200.0).min(screen.1 as f32 / cc::hublook::need().max(720.0));
     if k >= 1.0 { 1.0 } else { ((k * 100.0).floor() / 100.0).max(0.4) }
 }
 /// the screen as a menu shown smaller on it measures it
@@ -24305,7 +24765,7 @@ fn fit_screen(screen: (u32, u32)) -> (u32, u32) {
 }
 
 fn hub_place(screen: (u32, u32), size: (u32, u32), tab: usize, framed: bool) -> (i32, i32) {
-    menu_place(screen, size, hub_page(tab), if tab >= 4 { (0, 0) } else { (-4, 4) }, framed)
+    menu_place(screen, size, hub_page(tab), hub_nudge(tab), framed)
 }
 
 impl App {
@@ -24313,7 +24773,7 @@ impl App {
     fn movable(&self, id: &wayland_client::backend::ObjectId) -> Option<(u8, String, shadow::Placed, (u32, u32), (u32, u32), (i32, i32))> {
         let screen_of = |o: &wl_output::WlOutput| self.bars.iter().find(|b| &b.output == o).map(|b| b.wall.size).unwrap_or((0, 0));
         if let Some(h) = self.hub.as_ref().filter(|h| h.p.layer.wl_surface().id() == *id && h.p.closing.is_none()) {
-            return Some((0, hub_page(h.tab).into(), h.p.layer.clone(), h.p.size, screen_of(&h.p.output), if h.tab >= 4 { (0, 0) } else { (-4, 4) }));
+            return Some((0, hub_page(h.tab).into(), h.p.layer.clone(), h.p.size, screen_of(&h.p.output), hub_nudge(h.tab)));
         }
         if let Some(w) = self.settings_win.as_ref().filter(|w| w.p.layer.wl_surface().id() == *id && w.p.closing.is_none() && w.p.layer.win().is_none()) {
             return Some((1, "settings".into(), w.p.layer.clone(), w.p.size, screen_of(&w.p.output), (0, 0)));

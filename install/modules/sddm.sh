@@ -333,7 +333,7 @@ sddm_refresh_theme() {
     fi
     # (its designs too: a new one, or a change to one)
     # (and the pictures a design brings: Monolith's desert and slab)
-    files="Main.qml metadata.desktop theme.conf Xsetup Wsetup grain.png $(cd "$src" && echo designs/*.qml designs/*.png)"
+    files="Main.qml metadata.desktop theme.conf pointer.conf Xsetup Wsetup grain.png $(cd "$src" && echo designs/*.qml designs/*.png)"
     for f in $files; do
         [ -f "$src/$f" ] || continue
         cmp -s "$src/$f" "$dest/$f" && { [[ "$f" != [XW]setup ]] || [ -x "$dest/$f" ]; } || n=$((n + 1))
@@ -701,6 +701,37 @@ sddm_mend_pointer() {
     return 0
 }
 
+# On newer AMD cards (RX 7000 and 9000) the card's own pointer can stay invisible under X: clicks land,
+# nothing is seen (the owner's 9070 XT, 29 December 2026). The login screen's X server is told to draw
+# it itself: the theme's pointer.conf, given to that server alone (ServerArguments), so an X desktop
+# you have stays as it is. Not where you have an xorg.conf of your own, or gave the server a -config
+# or arguments in a file SDDM reads after Monolith's. (A file that isn't there is no harm: X says so
+# and starts without it.)
+sddm_amd_card() {
+    local d
+    for d in "${MONOLITH_DRM:-/sys/class/drm}"/card*/device/driver; do
+        [ "$(basename "$(readlink -f "$d" 2>/dev/null)")" = amdgpu ] && return 0
+    done
+    return 1
+}
+sddm_mend_drawn() {
+    local conf="$SDDM_ETC/sddm.conf.d/10-monolith.conf" file="$SDDM_SHARE/themes/monolith/pointer.conf" win args f past=false
+    [ -f "$conf" ] && [ "$(sddm_current_in "$conf")" = monolith ] && [ -f "$file" ] || return 0
+    win="$(sddm_setting General DisplayServer)"
+    case "${win#*	}" in ""|x11) ;; *) return 0 ;; esac
+    sddm_amd_card || return 0
+    [ ! -e "${MONOLITH_XORG_CONF:-/etc/X11/xorg.conf}" ] || return 0
+    win="$(sddm_setting X11 ServerArguments)"; args="${win#*	}"
+    case " $args " in *" -config "*) return 0 ;; esac
+    for f in "$SDDM_ETC"/sddm.conf.d/* "$SDDM_ETC/sddm.conf"; do
+        [ "$past" = true ] && [ "$f" = "${win%%	*}" ] && return 0
+        [ "$f" = "$conf" ] && past=true
+    done
+    # (with none set anywhere: SDDM's own, which a line here takes the place of)
+    sddm_set_line "$conf" X11 ServerArguments "${args:--nolisten tcp} -config $file" || return 1
+    sddm_info "The login screen draws its pointer itself from the next restart: on some AMD cards it was invisible"
+}
+
 # Current= under [Theme] set to monolith in FILE (another file that SDDM reads after Monolith's). A
 # copy of it is kept first beside sddm.conf.d, not in it (SDDM reads every file in there): the first
 # time as FILE.before-monolith, later ones with the date. Prints the copy made this time
@@ -775,6 +806,7 @@ setup_sddm() {
         return 0
     fi
     sddm_mend_pointer || true
+    sddm_mend_drawn || true
     local win
     if ! sddm_theme_active; then
         win="$(sddm_theme_winner)"

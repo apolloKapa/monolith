@@ -76,6 +76,7 @@ fn ensure() {
     if CHECKED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
     let code = lang();
     if CAT.read().ok().is_some_and(|c| c.as_ref().is_some_and(|c| c.code == code)) { return; }
+    crate::wmanga::forget();
     let map: HashMap<String, &'static str> = if code == "en" { HashMap::new() } else {
         // (each translation kept for the life of the shell: a few hundred short strings, read
         // again only when the language changes)

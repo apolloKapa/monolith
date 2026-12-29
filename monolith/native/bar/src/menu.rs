@@ -158,7 +158,7 @@ pub fn desk_layout(v: &serde_json::Value) -> (Vec<String>, Vec<String>) {
     let mut seen: Vec<String> = Vec::new();
     let mut keep = |k: &String, rows: bool| -> bool {
         if k == "sep" { return rows; }
-        if desk_item(k).is_none() || seen.contains(k) { return false; }
+        if desk_item(k).is_none() || seen.contains(k) || (k == "clicker" && crate::clickwin::removed(v)) { return false; }
         seen.push(k.clone()); true
     };
     let tiles: Vec<String> = list("tiles", DESK_TILES).into_iter().filter(|k| keep(k, false)).collect();

@@ -408,12 +408,14 @@ def typing_key(pk):
     return not any(m in pk[0] for m in ("Super", "Ctrl", "Alt")) and not alone_ok(pk[1])
 
 
+ALONE = False
 TYPING = "%s is used for typing: add Super, Ctrl or Alt to it"
 
 
 def refused(pk):
     """Why a key can't be a shortcut, or None: one used for typing alone, or one Linux keeps."""
-    if typing_key(pk):
+    # (Chisel's single key: a shortcut only while Chisel is open, clickwin.rs)
+    if typing_key(pk) and not ALONE:
         return TYPING % label(*pk)
     if pk[1].startswith("Mouse"):
         if DRIFT:
@@ -1900,7 +1902,7 @@ def taken_by(key, skip=None):
 
 
 def main():
-    a = [x for x in sys.argv[1:] if x not in ("--hyprland", "--replace", "--driftwm", "--bedrock", "--umbriel", "--sway")]
+    a = [x for x in sys.argv[1:] if x not in ("--hyprland", "--replace", "--driftwm", "--bedrock", "--umbriel", "--sway", "--alone")]
     replace = "--replace" in sys.argv
 
     def holder(key, skip=None):
@@ -2012,6 +2014,8 @@ def main():
         niri_edit(g)
     if cmd == "add":
         key, action = a[1], json.loads(a[2])
+        global ALONE
+        ALONE = "--alone" in sys.argv and action.get("sub") == "clicker toggle"
         pk = parse_key(key)
         if not pk or not pk[1]:
             out({"ok": False, "error": "That isn't a key"})
